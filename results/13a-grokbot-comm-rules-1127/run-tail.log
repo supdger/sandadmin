@@ -1,0 +1,19 @@
+我先看一下本任务目录和 grokbot 交接目录的现状，确认源文件与目标文件名。源文件不在任务目录里，我搜一下 `沟通规则-给grokbot-1127.md` 的实际位置，并列出 grokbot 交接目录。`find` 还在跑（agent-work 目录可能很大）。我同时直接用更快的方式列 grokbot 目录。`queue` 目录存在，还有个 `q/tasks`。分别看看里面有没有 `13a-grokbot-comm-rules-1127`。找到了：`~/agent-work/assistant/q/tasks/13a-grokbot-comm-rules-1127`。看一下里面的文件。源文件确认。现在确认 grokbot 目录下是否有 HANDOFF 或“交接-总”类主交接文件（刚才 ls 被截断，可能有遗漏）。主交接文件确认：没有 HANDOFF 或“交接-总”，`交接-实时进度.md` 开头写明“grokbot 开工先读”，它就是主交接文件（也符合任务里给的兜底）。看一眼其他任务 RESULT.md 的惯例位置。之前的任务把 `QUEUE-1117.txt` 当过主交接文件，确认它是否还在。复制完成且校验一致。现在给 `交接-实时进度.md` 顶部加行、末尾追加条目。三处改动完成。取 `ls -l` 结果并写 RESULT.md。完成。三处改动都落在 `~/agent-work/grokbot/`：
+
+1. 复制 `沟通规则-给grokbot-1127.md` → `交接-沟通规则-1127.md`，sha256 一致（源文件实际在 `~/agent-work/assistant/q/tasks/` 检出，task.md 里写的 `queue/tasks/` 路径不存在）
+2. `交接-实时进度.md` 最开头加了必读行（grokbot 目录下没有 HANDOFF 或“交接-总”文件，它本身就是“grokbot 开工先读”的主交接文件，也符合任务兜底）
+3. `交接-实时进度.md` 末尾追加了新增条目
+
+RESULT.md 已写到 `~/agent-work/assistant/13a-grokbot-comm-rules-1127/RESULT.md`，含完整路径、加行原文和 `ls -l` 结果。未碰仓库、未提交、未碰数据库。
+
+## 模型记录
+- 主 Agent：SWE-2 / high
+- 子 Agent：未使用
+
+## 任务记录
+- 已修改：`~/agent-work/grokbot/交接-沟通规则-1127.md`（新建）、`~/agent-work/grokbot/交接-实时进度.md`（顶部一行 + 末尾一条）、`RESULT.md`
+- 已验证：sha256 源=目标一致；`head`/`tail` 确认两行写入位置；`ls -l` 记录文件大小与时间
+- 已提交/已部署：否（本任务不涉及）
+- 未完成：无
+
+=== RUN COMPLETE ===
