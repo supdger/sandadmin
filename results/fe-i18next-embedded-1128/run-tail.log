@@ -1,0 +1,20 @@
+已完成，RESULT 已写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/fe-i18next-embedded-1128/RESULT.md)
+
+结论摘要：
+
+- 采用第 2 步：已对 `@wangeditor/editor@5.1.23` 与 `@wangeditor/core@1.1.19` 的 4 个运行发行文件做 pnpm 持久补丁。
+- 独立验收 PASS：同一条公开接口 `@wangeditor/editor.i18nAddResources` 不再复现；web/artd 的 CJS 与 browser-ESM 路径均验证通过。
+- 现有前端测试与快档通过：
+  - `web pnpm test`：exit 0，125 文件，536 passed / 2 skipped
+  - `sandadmin-artd node --test ...`：exit 0，38/38
+  - `tools/pre-merge.sh --fast`：exit 0
+- 两端 `pnpm audit --prod` 仍按版本号报红，因此已按第 4 步停下：**未 push、未开 PR、未合并、未加豁免/白名单/overrides**。
+- 本地候选：
+  - repo：`/Users/supdger/agent-work/assistant/fe-i18next-embedded-1128/repo`
+  - 分支：`fix/fe-i18next-embedded-1128`
+  - HEAD：`398fe8f35ee21e3aa10e1f101788033b5a9285b4`
+  - 续做起点：`b1ff1d753f494f84f270bb536d898a9b27ba94f1`
+  - 开工基线：`f1e7c5c8bca4229e00e696d828ead2ab80d49520`
+- 本轮主/子代理均按 `swe-2-1-high`；未使用 Fable/Fusion/Opus/Ultrafast 或已下线 swe-2 系列。
+
+=== RUN COMPLETE ===
