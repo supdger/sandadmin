@@ -17,8 +17,32 @@ final class OutputConvergenceTest extends TestCase
         foreach ($this->listBootstrapFiles() as $file) {
             $source = self::readSource($file);
 
-            self::assertStringContainsString('(new CliOutput())->error', $source, $file);
+            self::assertStringContainsString('(new CliOutput($redactor))->error', $source, $file);
+            self::assertStringNotContainsString('throw $error;', $source, $file);
             self::assertDoesNotMatchRegularExpression('/fwrite\s*\(\s*STDERR[^\n]*getMessage\s*\(/', $source, $file);
+        }
+    }
+
+    public function testBootstrapGuardsRethrowSameTypeSanitizedExceptions(): void
+    {
+        $expected = [
+            'app/bootstrap/ContractIntegrityGuard.php' => ['throw new RuntimeException($message, $error->getCode());'],
+            'app/bootstrap/IdGeneratorGuard.php' => ['throw new SnowflakeConfigException($message, $error->getCode());'],
+            'app/bootstrap/LogRetentionGuard.php' => ['throw new LogRetentionException($message, $error->getCode());'],
+            'app/bootstrap/ProductionDebugGuard.php' => ['throw new RuntimeException($message, $error->getCode());'],
+            'app/bootstrap/SiteOriginGuard.php' => [
+                'throw new InvalidArgumentException($message, $error->getCode());',
+                'throw new RuntimeException($message, $error->getCode());',
+            ],
+            'app/bootstrap/WeakPasswordGuard.php' => ['throw new WeakPasswordException($message, $error->getCode());'],
+        ];
+
+        foreach ($expected as $file => $needles) {
+            $source = self::readSource($file);
+            foreach ($needles as $needle) {
+                self::assertStringContainsString($needle, $source, $file);
+            }
+            self::assertStringNotContainsString('new $', $source, $file);
         }
     }
 

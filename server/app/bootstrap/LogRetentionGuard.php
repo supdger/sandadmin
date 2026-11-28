@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace app\bootstrap;
 
+use Sandadmin\Domain\Security\Redactor;
 use Sandadmin\Infra\Cli\CliOutput;
 use Sandadmin\Infra\Log\LogRetentionException;
 use Sandadmin\Infra\Log\LogRetentionPolicy;
@@ -24,11 +25,13 @@ final class LogRetentionGuard implements Bootstrap
         try {
             LogRetentionPolicy::fromArray($logConfig ?? self::logConfig())->assertValid();
         } catch (LogRetentionException $error) {
-            (new CliOutput())->error('[sandadmin] ' . $error->getMessage());
+            $redactor = Redactor::standard();
+            $message = $redactor->redactText($error->getMessage());
+            (new CliOutput($redactor))->error('[sandadmin] ' . $message);
             if (is_object($worker)) {
                 ProductionDebugGuard::haltMaster($worker);
             }
-            throw $error;
+            throw new LogRetentionException($message, $error->getCode());
         }
     }
 

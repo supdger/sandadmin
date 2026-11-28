@@ -40,13 +40,16 @@ namespace {
         echo ($ok ? 'PASS ' : 'FAIL ') . "$name\n";
         $fail += $ok ? 0 : 1;
     };
-    $throws = function (callable $fn): bool {
+    $catchRuntime = function (callable $fn): ?RuntimeException {
         try {
             $fn();
-            return false;
-        } catch (RuntimeException) {
-            return true;
+            return null;
+        } catch (RuntimeException $error) {
+            return $error;
         }
+    };
+    $throws = function (callable $fn) use ($catchRuntime): bool {
+        return $catchRuntime($fn) !== null;
     };
     $readDebugFlag = function (): mixed {
         $appConfig = require __DIR__ . '/../../config/app.php';
@@ -74,8 +77,16 @@ namespace {
     $halt = function (object $worker) use (&$halted): void {
         $halted = true;
     };
-    $threw = $throws(fn () => G::start(new stdClass(), $halt));
-    $check($threw && $halted, 'start()：生产 + debug 抛错并停止主进程');
+    $thrown = $catchRuntime(fn () => G::start(new stdClass(), $halt));
+    $check($thrown !== null && $halted, 'start()：生产 + debug 抛错并停止主进程');
+    $check(
+        $thrown !== null && $thrown->getMessage() === '生产环境安全启动检查未通过；缺少自动加载，无法输出脱敏后的原因',
+        'start()：无 autoload 时重抛固定拒启提示',
+    );
+    $check(
+        $thrown !== null && $thrown->getPrevious() === null && !str_contains($thrown->getMessage(), '禁止开启 app.debug'),
+        'start()：无 autoload 时不带 previous 或原始异常细节',
+    );
     $GLOBALS['stubConfig'] = ['app.debug' => false];
     $check(!$throws(fn () => G::start(new stdClass(), fn () => null)), 'start()：生产 + debug=false 正常');
     putenv('APP_ENV');

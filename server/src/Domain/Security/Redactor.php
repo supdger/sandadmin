@@ -14,12 +14,30 @@ final class Redactor
 
     private const URI_CREDENTIAL_PATTERN = '~(?P<prefix>\b[a-z][a-z0-9+.-]*://[^\s/?#@:]+:)(?P<password>[^\s/?#@]+)(?=@)~i';
 
+    private const SAFE_IDENTIFIER_PATTERN = '~^[A-Za-z0-9_-]{8,128}$~';
+
+    /** @var list<string> */
+    private const TRACKING_KEY_FRAGMENTS = [
+        'request_id',
+        'x_request_id',
+        'trace_id',
+        'task_id',
+        'run_id',
+        'attempt_id',
+        'correlation_id',
+        'span_id',
+    ];
+
     /** @var list<RedactionRule> */
     private readonly array $rules;
 
     private readonly string $labeledPattern;
 
     private readonly string $escapedLabeledPattern;
+
+    private readonly string $trackingPattern;
+
+    private readonly string $escapedTrackingPattern;
 
     public function __construct()
     {
@@ -39,6 +57,20 @@ REGEX;
 ~\\"(?P<key>[A-Za-z0-9_-]*(?:%KEYS%)[A-Za-z0-9_-]*)\\"(?P<sep>\s*:\s*)(?:\\"(?P<quoted>.*?)(?=\\")|(?P<scalar>-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null))~sui
 REGEX;
         $this->escapedLabeledPattern = str_replace('%KEYS%', $alternation, $escapedPattern);
+
+        $trackingFragments = [];
+        foreach (self::TRACKING_KEY_FRAGMENTS as $fragment) {
+            $trackingFragments[] = self::buildFragmentPattern($fragment);
+        }
+        $trackingAlternation = implode('|', $trackingFragments);
+        $trackingPattern = <<<'REGEX'
+~(?<![A-Za-z0-9_-])(?P<open>["']?)(?P<key>(?:%KEYS%))(?P=open)(?P<sep>\s*[:=]\s*)(?:(?P<dq>")(?P<double>(?:\\.|[^"\\])*)"|(?P<sq>')(?P<single>(?:\\.|[^'\\])*)'|(?P<plain>[^\s,;&\]\}]+))~iu
+REGEX;
+        $this->trackingPattern = str_replace('%KEYS%', $trackingAlternation, $trackingPattern);
+        $escapedTrackingPattern = <<<'REGEX'
+~\\"(?P<key>(?:%KEYS%))\\"(?P<sep>\s*:\s*)\\"(?P<quoted>.*?)\\"~sui
+REGEX;
+        $this->escapedTrackingPattern = str_replace('%KEYS%', $trackingAlternation, $escapedTrackingPattern);
     }
 
     public static function standard(): self
@@ -55,10 +87,11 @@ REGEX;
         };
     }
 
-    /** 自由文本先处理 URI 用户信息与键值对，再按规则表处理可识别的裸值。 */
+    /** 自由文本先保护明确的追踪标识，再处理 URI 用户信息、敏感键值对与裸值。 */
     public function redactText(string $text): string
     {
-        $redacted = $this->redactUriCredentials($text);
+        [$redacted, $heldTracking] = $this->holdTrackingLabeled($text);
+        $redacted = $this->redactUriCredentials($redacted);
         $redacted = $this->redactEscapedLabeled($redacted);
         $redacted = $this->redactLabeled($redacted);
         foreach ($this->rules as $rule) {
@@ -76,7 +109,7 @@ REGEX;
             $redacted = $result;
         }
 
-        return $redacted;
+        return self::restoreTrackingLabeled($redacted, $heldTracking);
     }
 
     /**
@@ -109,6 +142,15 @@ REGEX;
 
             return self::MASK;
         }
+        if (
+            $field !== null
+            && self::isTrackingField($field)
+            && is_scalar($value)
+            && !is_bool($value)
+            && self::isSafeIdentifier((string) $value)
+        ) {
+            return $value;
+        }
         if (is_string($value)) {
             return $this->redactText($value);
         }
@@ -138,6 +180,81 @@ REGEX;
         }
 
         return $value;
+    }
+
+    /**
+     * 先把明确追踪标识的完整键值段换成内部占位符；只有整个值符合请求标识字符集才保护，
+     * 含空白、URI、凭证或 escape 的值仍按普通文本进入后续脱敏规则。
+     *
+     * @return array{0: string, 1: array<string, string>}
+     */
+    private function holdTrackingLabeled(string $text): array
+    {
+        /** @var array<string, string> $held */
+        $held = [];
+        $tokenBase = "\x00SANDTRACK\x00";
+        while (str_contains($text, $tokenBase)) {
+            $tokenBase .= 'X';
+        }
+        $hold = static function (array $matches) use (&$held, $tokenBase): string {
+            $whole = $matches[0] ?? null;
+            if (!is_string($whole)) {
+                throw new \RuntimeException('SENSITIVE_REDACTION_FAILED');
+            }
+            if (!self::isSafeIdentifier(self::matchedTrackingValue($matches))) {
+                return $whole;
+            }
+            $token = $tokenBase . count($held) . "\x00";
+            $held[$token] = $whole;
+
+            return $token;
+        };
+
+        foreach ([$this->escapedTrackingPattern, $this->trackingPattern] as $pattern) {
+            $result = preg_replace_callback($pattern, $hold, $text);
+            if ($result === null) {
+                throw new \RuntimeException('SENSITIVE_REDACTION_FAILED');
+            }
+            $text = $result;
+        }
+
+        return [$text, $held];
+    }
+
+    /** @param array<string, string> $held */
+    private static function restoreTrackingLabeled(string $text, array $held): string
+    {
+        return strtr($text, $held);
+    }
+
+    /** @param array<array-key, mixed> $matches */
+    private static function matchedTrackingValue(array $matches): string
+    {
+        foreach (['double', 'single', 'plain', 'quoted'] as $group) {
+            $value = $matches[$group] ?? null;
+            if (is_string($value) && $value !== '') {
+                return $value;
+            }
+        }
+
+        return '';
+    }
+
+    private static function isSafeIdentifier(string $value): bool
+    {
+        return preg_match(self::SAFE_IDENTIFIER_PATTERN, $value) === 1;
+    }
+
+    private static function isTrackingField(string $field): bool
+    {
+        $normalized = self::canonicalizeKey($field);
+        foreach (self::TRACKING_KEY_FRAGMENTS as $fragment) {
+            if ($normalized === self::canonicalizeKey($fragment)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function redactEscapedLabeled(string $text): string

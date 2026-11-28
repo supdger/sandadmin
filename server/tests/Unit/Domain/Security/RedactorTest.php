@@ -154,6 +154,62 @@ final class RedactorTest extends TestCase
         self::assertArrayNotHasKey('trace', $exception);
     }
 
+    public function testTrackingIdentifierFieldsArePreservedInContext(): void
+    {
+        $hex = '0123456789abcdef0123456789abcdef';
+        $redacted = (new Redactor())->redactContext([
+            'request_id' => $hex,
+            'trace_id' => $hex,
+            'task_id' => $hex,
+            'run_id' => $hex,
+            'attempt_id' => $hex,
+            'correlation_id' => $hex,
+            'span_id' => $hex,
+        ]);
+
+        foreach (['request_id', 'trace_id', 'task_id', 'run_id', 'attempt_id', 'correlation_id', 'span_id'] as $field) {
+            self::assertSame($hex, $redacted[$field], $field);
+        }
+    }
+
+    public function testLabeledTrackingIdentifiersArePreservedInTextJsonAndEscapedJson(): void
+    {
+        $hex = '0123456789abcdef0123456789abcdef';
+        $redactor = new Redactor();
+
+        self::assertSame('request_id=' . $hex, $redactor->redactText('request_id=' . $hex));
+        self::assertSame(
+            '{"request_id":"' . $hex . '"}',
+            $redactor->redactText('{"request_id":"' . $hex . '"}'),
+        );
+        self::assertSame(
+            '{\\"request_id\\":\\"' . $hex . '\\"}',
+            $redactor->redactText('{\\"request_id\\":\\"' . $hex . '\\"}'),
+        );
+        self::assertSame('X-Request-Id: ' . $hex, $redactor->redactText('X-Request-Id: ' . $hex));
+        self::assertSame('x-request-id: ' . $hex, $redactor->redactText('x-request-id: ' . $hex));
+    }
+
+    public function testBareAndSensitiveLabeledLongHexRemainMasked(): void
+    {
+        $hex = '0123456789abcdef0123456789abcdef';
+        $redacted = (new Redactor())->redactText(
+            'bare=' . $hex . ' token=' . $hex . ' secret=' . $hex . ' access_key=' . $hex,
+        );
+
+        self::assertSame('bare=[REDACTED] token=[REDACTED] secret=[REDACTED] access_key=[REDACTED]', $redacted);
+        self::assertStringNotContainsString($hex, $redacted);
+    }
+
+    public function testUnsafeTrackingIdentifierValueIsNotExempted(): void
+    {
+        $hex = '0123456789abcdef0123456789abcdef';
+        $redacted = (new Redactor())->redactText('request_id="' . $hex . ' broken"');
+
+        self::assertSame('request_id="[REDACTED] broken"', $redacted);
+        self::assertStringNotContainsString($hex, $redacted);
+    }
+
     public function testSensitiveKindEnumMatchesRuleTableCases(): void
     {
         self::assertSame('password', SensitiveKind::Password->value);

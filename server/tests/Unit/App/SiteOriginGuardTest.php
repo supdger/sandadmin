@@ -75,6 +75,26 @@ final class SiteOriginGuardTest extends TestCase
         self::assertTrue($halted);
     }
 
+    public function testMalformedSiteOriginRethrowsSanitizedInvalidArgument(): void
+    {
+        $password = 'dsn-secret-99';
+        $halted = false;
+        try {
+            $this->runStart(
+                'development',
+                ['site_origin' => 'https://user:' . $password . '@admin.example.com'],
+                $halted,
+            );
+            self::fail('带认证信息的非法 site_origin 未拒绝启动');
+        } catch (InvalidArgumentException $error) {
+            self::assertNull($error->getPrevious());
+            self::assertStringContainsString('[REDACTED]', $error->getMessage());
+            self::assertStringNotContainsString($password, $error->getMessage());
+            self::assertStringNotContainsString($password, (string) $error);
+        }
+        self::assertTrue($halted);
+    }
+
     public function testRegisteredInBootstrap(): void
     {
         $boot = require dirname(__DIR__, 3) . '/config/bootstrap.php';
