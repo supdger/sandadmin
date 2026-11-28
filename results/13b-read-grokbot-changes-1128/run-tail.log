@@ -1,0 +1,22 @@
+只读查看 grokbot 最近调整，结果写进本任务目录的 RESULT.md。不开子代理（用户明确要求）。
+
+先跑 find 列出变更文件：两个命令都还在跑，目录可能很大或在慢速挂载上。继续等。目录有 61G，find 还在跑。检查它的进度。Find 完成。2026-11-27 10:30 之后变更的文件：根目录 2 个 md + 4 个新目录（carbon-review-fable-1127、fable-carbon-1127、fable-from-scratch-1127、fable-review-carbon-1127），都是 11-27 当天的。检查是否 git 仓库，并开始读文件。读到沟通规则文件和进度文件末尾。现在读 4 个新目录的内容：session-export.md 是完整会话转储（含 Devin 系统提示）。检查里面是否注入了 grokbot 自定义规则/全局规则：再确认根目录其他规矩/人设类文件的修改时间，证明它们没动过：信息齐了。取两份评审意见的核心结论段落后写 RESULT.md：所有材料已读完。写 RESULT.md 到本任务目录：完成。RESULT.md 已写入本任务目录。
+
+要点结论：
+
+- **时间窗内变更**：`~/agent-work/grokbot` 下共 31 个文件，全部在 2026-11-27 当天（11-28 无新改动）；该目录不是 git 仓库，无 git log 可附。
+- **grokbot 人设/规矩有改**：新建 `交接-沟通规则-1127.md`（"让 grokbot 像助理一样回复"：结论第一句、消息一到三句、说人话、数字带分母、一次只问一件、先报助理再统一报老板；第一节是写好准备粘进系统提示的文案），`交接-实时进度.md` 顶部加必读行、末尾追加 13a 任务记录。其余交接/规矩文件未动。是否真的粘进了 grokbot 系统提示框，目录内无证据。
+- **4 个新目录是 AI 互评**：老板出"从零开发 Webman + Semi UI 后台框架"提示词，Gemini 4 Carbon High（Antigravity CLI）和 Fable 5.2 High（Devin CLI）各写一版方案再交叉互评。两份评审都认为"方向可用但不能照原文开工"：Fable 评 Carbon 指出安全四块空白、门禁拦不住 AI 改门禁、说满话；Carbon 评 Fable 指出步骤自相矛盾、审计行锁死穴、脱敏覆盖真数据等，各列了必改清单。
+- 未发现密码/Key/token；devin-config 里的 org_id 已按标识敏感处理写 [已略去]。
+
+## 模型记录
+- 主 Agent：SWE-2 / high
+- 子 Agent：未使用（用户要求不开下级会话）
+
+## 任务记录
+- 已修改：新建 `/Users/supdger/agent-work/assistant/13b-read-grokbot-changes-1128/RESULT.md`（仅此一个文件）；`~/agent-work/grokbot` 未做任何修改
+- 已验证：`find -newermt` 全量扫描、逐文件读取/MD5 比对、`git rev-parse` 确认非仓库、密钥扫描
+- 已提交/已部署：否
+- 未完成：无
+
+=== RUN COMPLETE ===
