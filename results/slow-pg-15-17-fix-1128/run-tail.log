@@ -1,0 +1,72 @@
+已完成修复并开了**未合并 PR**，没有合并、发布、部署或出生产包。
+
+## 交付
+
+- RESULT：[RESULT.md](file:///Users/supdger/agent-work/assistant/slow-pg-15-17-fix-1128/RESULT.md)
+- PR：<https://github.com/supdger/sandadmin/pull/130>
+- 分支：`fix/slow-pg-15-17-fix-1128`
+- 最终 HEAD：`559d35a6e2d14976461917264ab63aa6bbf1e55a`
+- PR 状态：`OPEN`，`mergedAt=null`，未合并
+
+## 基线核对
+
+用户给定失败基线是：
+
+`f1e7c5c8bca4229e00e696d828ead2ab80d49520`
+
+但开工时 `origin/main` 已前进到：
+
+`0b1fee11c39dd9915565641ae12d1da2de034adb`
+
+因此分支按当时最新 `origin/main` 拉出；这一点已写入 RESULT。
+
+## 根因与修复
+
+主要根因有两类：
+
+1. 慢档 PG 铺库用 `database/migrations/*.sql` glob，导致 `.down.sql` 也被当升级脚本执行；`0007_align_metric_sample_columns.down.sql` 失败后中断后续升级，指标表仍停留旧列结构。
+2. 多个集成测试夹具本身违反现行外键 / CHECK 约束：测试用户不存在、生命周期批量夹具组合非法、草稿公告带发布时间、未知 `stage_key` 已不能被约束允许插入。
+
+修复内容：
+
+- PG 铺库改为仓内统一迁移执行器 `php bin/migrate.php up --recovery-point=...`。
+- 新增真实测试用户夹具与 jsonb 键序规范化断言工具。
+- 修正 Dict / Package / Lifecycle / Notification 集成测试夹具。
+- 未修改 `MetricSampleColumnsTest` 的结构断言。
+- 未用 `known_failure`、allow failure、skip 或降低断言掩盖 PG15/17。
+
+## 验证结果
+
+最终手动慢档 run：
+
+<https://github.com/supdger/sandadmin/actions/runs/46167896605>
+
+其中：
+
+- postgres-15：`success`
+  - `Tests: 1208, Assertions: 8688, Incomplete: 101`
+  - 日志明确显示“基线就绪：集成测试真实执行”
+- postgres-17：`success`
+  - `Tests: 1208, Assertions: 8688, Incomplete: 101`
+  - 日志明确显示“基线就绪：集成测试真实执行”
+
+PR 快档也实际通过：`dependency-audit`、`phpunit`、`phpstan`、`security-regression`、`pre-merge --fast`。
+
+本地未启隔离测试库；已做 `php -l`、单元测试、PHPStan、YAML 解析、命名检查、diff 检查。全量本地 PHPUnit 在无 `SAND_TEST_DB_URL` 时仍有既有 `MigrationRunnerTest::tearDown()` 4 个 harness 错误，已如实写入 RESULT，未扩大范围处理。
+
+## 边界确认
+
+- 没有改 mysql-8.4 的允许失败登记。
+- 没有改 e2e 的允许失败登记。
+- 没有动 dependency-audit / composer audit / `composer.lock`。
+- 没有启动本机隔离测试库。
+- 没有合并 PR。
+- 没有把“第一批检查全部通过”写成已成立。
+- mysql-8.4 与 e2e 在慢档中仍是原始 failure，但属于既有登记槽位，未在本次掩盖或扩张处理。
+- `Incomplete: 101` 是既有状态，未解释为通过。
+
+独立验收由未参与实现的 `dv-verifier-swe` 完成，结论：**PASS，建议交付**。
+
+本轮使用档案：`dv-scout`、`dv-implementer`、`dv-verifier-swe`；未使用 Fable、Fusion、Opus、Ultrafast。
+
+=== RUN COMPLETE ===
