@@ -293,8 +293,8 @@ final class DictServiceTest extends TestCase
         );
         self::assertIsArray($audit);
         self::assertSame(
-            JsonCanonical::value(['name' => ['before' => 'cksvc旧名', 'after' => 'cksvc新名']]),
-            JsonCanonical::value(json_decode(OrgSql::str($audit['changes'] ?? null), true)),
+            JsonCanonical::canonicalize(['name' => ['before' => 'cksvc旧名', 'after' => 'cksvc新名']]),
+            JsonCanonical::canonicalize(json_decode(OrgSql::str($audit['changes'] ?? null), true)),
         );
     }
 

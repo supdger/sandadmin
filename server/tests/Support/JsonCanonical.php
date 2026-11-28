@@ -13,14 +13,14 @@ namespace Sandadmin\Tests\Support;
  */
 final class JsonCanonical
 {
-    public static function value(mixed $value): mixed
+    public static function canonicalize(mixed $value): mixed
     {
         if (!is_array($value)) {
             return $value;
         }
         $canonical = [];
         foreach ($value as $key => $item) {
-            $canonical[$key] = self::value($item);
+            $canonical[$key] = self::canonicalize($item);
         }
         if (!array_is_list($canonical)) {
             ksort($canonical);

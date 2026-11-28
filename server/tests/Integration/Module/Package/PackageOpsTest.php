@@ -332,8 +332,8 @@ final class PackageOpsTest extends TestCase
         self::assertSame('*', $row['target_code']);
         $items = json_decode(OrgSql::str($row['items'] ?? null), true);
         self::assertSame(
-            JsonCanonical::value([['code' => 'flow', 'from_version' => '1.0.0', 'to_version' => '1.1.0', 'state' => 'queued']]),
-            JsonCanonical::value($items),
+            JsonCanonical::canonicalize([['code' => 'flow', 'from_version' => '1.0.0', 'to_version' => '1.1.0', 'state' => 'queued']]),
+            JsonCanonical::canonicalize($items),
         );
     }
 
