@@ -39,11 +39,16 @@ M1 / M2 / M3，修订计划条目 M-21（9f 修订稿第 1 段 1-16）。
    必须小于 5 分钟，且要用演练实测验证，不是配置完就算数。
    可采用的机制（本项目建议，具体参数须 1.0 演练定基线）：
    - PostgreSQL 15：流式复制到跨可用区备库（传送即时的首选）；
-     归档路径用 `archive_timeout` 强制 WAL 按周期切换封口
-     （官方参数，默认 0 即不强制，参考
+     归档路径用 `archive_timeout` 限制未归档 WAL 的最长滞留时间——
+     官方语义：距上次 WAL segment 切换达到 `archive_timeout` 且期间
+     有过任何数据库活动（含一次 checkpoint）即强制切换；
+     繁忙时 segment 写满会更早切换，即 `archive_timeout` 是切换间隔的
+     上限而非固定周期（官方参数，默认 0 即不强制，参考
      https://www.postgresql.org/docs/15/runtime-config-wal.html），
-     配合 `archive_command` 即时外传——注意 `archive_timeout`
-     只保证空档期的切换周期，繁忙期 WAL 写满即切，两者取先到者；
+     配合 `archive_command` 即时外传——已切换 segment 才会走归档，
+     未封口的当前 segment 不在归档范围，所以 RPO 实战口径必须计入
+     「最长一个 `archive_timeout` 周期 + 外传耗时」，这正是流式复制
+     优先于纯归档的原因；
    - MySQL 8.4：跨可用区副本（binlog 随复制即时外传）或
      binlog 定期上传异地存储；上传频率本项目建议不超过
      5 分钟量级，**须 1.0 演练定基线**。
