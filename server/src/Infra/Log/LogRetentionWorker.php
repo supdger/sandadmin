@@ -49,7 +49,7 @@ final class LogRetentionWorker
                 ]);
             }
         } catch (Throwable $error) {
-            error_log('log_retention sweep 异常 ' . $error::class . ': ' . $error->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('log_retention sweep 异常 ' . $error::class . ': ' . $error->getMessage());
         }
     }
 }

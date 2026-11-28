@@ -47,7 +47,7 @@ final readonly class AnnouncementRuntime
                 self::actorProvider($connection),
             );
         } catch (\Throwable $exception) {
-            error_log('公告运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('公告运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
 
             return null;
         }

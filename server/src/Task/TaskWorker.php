@@ -46,7 +46,7 @@ final class TaskWorker
         } catch (\Throwable $exception) {
             // 连接可能已断开：丢弃运行时，下个周期重建
             $this->runtime = null;
-            error_log('task_worker tick 异常 ' . $exception::class . ': ' . $exception->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('task_worker tick 异常 ' . $exception::class . ': ' . $exception->getMessage());
         }
     }
 

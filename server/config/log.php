@@ -21,6 +21,9 @@ return [
         // days 缺省 183；低于下限由 LogRetentionGuard 拒绝启动。库表日志
         // （审计、登录日志表）清理同样从 LogRetentionPolicy 取天数。
         'retention' => ['kind' => 'general', 'days' => 183],
+        'processors' => [
+            ['class' => Sandadmin\Infra\Log\LogRedactor::class],
+        ],
         'handlers' => [
             [
                 'class' => Monolog\Handler\RotatingFileHandler::class,
@@ -40,6 +43,9 @@ return [
     // 安全类日志通道：登录、操作、审计等安全事件写这里（下限 183 天）
     'security' => [
         'retention' => ['kind' => 'security', 'days' => 183],
+        'processors' => [
+            ['class' => Sandadmin\Infra\Log\LogRedactor::class],
+        ],
         'handlers' => [
             [
                 'class' => Monolog\Handler\RotatingFileHandler::class,

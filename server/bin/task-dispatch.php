@@ -14,24 +14,26 @@ declare(strict_types=1);
 
 require __DIR__ . '/task-cli-autoload.php';
 
+$out = new \Sandadmin\Infra\Cli\CliOutput();
+
 $type = $argv[1] ?? '';
 $createdBy = isset($argv[2]) ? (int) $argv[2] : 0;
 $idempotencyKey = isset($argv[3]) && $argv[3] !== '' ? $argv[3] : null;
 
 $boot = \Sandadmin\Task\TaskCli::boot(dirname(__DIR__));
 if (isset($boot['error'])) {
-    fwrite(STDERR, '启动失败: ' . $boot['error'] . "\n");
+    $out->error('启动失败: ' . $boot['error']);
     exit(1);
 }
 
 try {
     $task = $boot['runtime']->dispatcher->dispatch($type, [], $createdBy, $idempotencyKey);
 } catch (\Sandadmin\Task\InvalidTaskException $exception) {
-    fwrite(STDERR, '参数不正确: ' . $exception->getMessage() . "\n");
+    $out->error('参数不正确: ' . $exception->getMessage());
     exit(2);
 } catch (\Throwable $exception) {
-    fwrite(STDERR, '投递失败: ' . $exception->getMessage() . "\n");
+    $out->error('投递失败: ' . $exception->getMessage());
     exit(1);
 }
 
-echo $task->publicId . "\n";
+$out->line($task->publicId);

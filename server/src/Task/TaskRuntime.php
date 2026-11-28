@@ -48,7 +48,7 @@ final readonly class TaskRuntime
                 self::workerId(),
             );
         } catch (\Throwable $exception) {
-            error_log('task 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('task 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
 
             return null;
         }

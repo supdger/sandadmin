@@ -81,7 +81,7 @@ final class FileService
             $this->storage->delete($record->storageKey);
         } catch (\Throwable $error) {
             // 墓碑已生效，孤儿对象由后续清理兜底；不向用户暴露存储细节
-            error_log('文件对象删除失败 file_id=' . $id . ' ' . $error::class . ': ' . $error->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('文件对象删除失败 file_id=' . $id . ' ' . $error::class . ': ' . $error->getMessage());
         }
     }
 

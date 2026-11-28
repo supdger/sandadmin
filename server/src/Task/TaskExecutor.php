@@ -104,7 +104,7 @@ final class TaskExecutor
 
     private function report(\Throwable $exception, string $publicId): void
     {
-        error_log(sprintf(
+        \Sandadmin\Infra\Log\RedactingErrorLog::write(sprintf(
             'task_run %s 执行异常 %s: %s',
             $publicId,
             $exception::class,
