@@ -16,6 +16,7 @@ use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Package\PackageGate;
 use Sandadmin\Module\Package\PackageOps;
+use Sandadmin\Tests\Support\JsonCanonical;
 use Sandadmin\Tests\Support\LifecycleFixture;
 use Sandadmin\Tests\Support\UserFixture;
 
@@ -331,8 +332,8 @@ final class PackageOpsTest extends TestCase
         self::assertSame('*', $row['target_code']);
         $items = json_decode(OrgSql::str($row['items'] ?? null), true);
         self::assertSame(
-            [['code' => 'flow', 'from_version' => '1.0.0', 'to_version' => '1.1.0', 'state' => 'queued']],
-            $items,
+            JsonCanonical::value([['code' => 'flow', 'from_version' => '1.0.0', 'to_version' => '1.1.0', 'state' => 'queued']]),
+            JsonCanonical::value($items),
         );
     }
 
@@ -393,6 +394,8 @@ final class PackageOpsTest extends TestCase
             '非法或未命中的编号不推动申请',
         );
 
+        // 单飞约束同时只允许一张活动申请；外部执行器分支另起一张活动行。
+        self::$conn->delete('sand_system_lifecycle_request', ['public_id' => self::PUBLIC_ID]);
         $other = 'aaaaaaaa-0000-4000-8000-000000000000';
         LifecycleFixture::insert(self::$conn, $other, ['state' => 'queued', 'progress' => 0, 'executor_id' => 'other-executor']);
         $this->ops->advance($other);

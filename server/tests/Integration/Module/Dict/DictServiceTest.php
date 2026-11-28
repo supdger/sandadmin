@@ -18,6 +18,7 @@ use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Tests\Support\JsonCanonical;
 use Sandadmin\Tests\Support\UserFixture;
 
 /**
@@ -292,8 +293,8 @@ final class DictServiceTest extends TestCase
         );
         self::assertIsArray($audit);
         self::assertSame(
-            ['name' => ['before' => 'cksvc旧名', 'after' => 'cksvc新名']],
-            json_decode(OrgSql::str($audit['changes'] ?? null), true),
+            JsonCanonical::value(['name' => ['before' => 'cksvc旧名', 'after' => 'cksvc新名']]),
+            JsonCanonical::value(json_decode(OrgSql::str($audit['changes'] ?? null), true)),
         );
     }
 
