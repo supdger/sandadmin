@@ -1,0 +1,16 @@
+完成。
+
+- PR：<https://github.com/supdger/sandadmin/pull/124>
+- state：`OPEN`，`mergedAt=null`，未合并
+- 分支：`docs/ops-standards-1128`
+- head SHA：`ea6b2fee336b2dcc5a90c435012a115313e360fa`
+- 开工基线 SHA：`5360129459241f4e0531fe3483f7c1f19119f7cd`
+- RESULT：[RESULT.md](file:///Users/supdger/agent-work/assistant/11d-ops-standards-1128/RESULT.md)
+
+覆盖五块文档：M-20 主从切换、M-21 故障恢复、M-23 慢查询、M-24 缓存规范、M-25 配置分层。只写文档，未建库、未启库、未改业务代码。
+
+验证结果：`git diff --check` PASS、命名检查 PASS、`tools/pre-merge.sh --fast` 全 8 步 PASS，PHPUnit 737 tests / 6877 assertions，PHPStan no errors。独立验收最终 PASS。主代理与子代理实际生成模型均核为 `swe-2-1-high`。
+
+注意：main 在任务期间已前进到 `f1e7c5c8bca4229e00e696d828ead2ab80d49520`；按约束未 rebase，PR 正文已注明基线差异。
+
+=== RUN COMPLETE ===
