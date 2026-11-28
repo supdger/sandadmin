@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\DashboardController;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Log\RequestScope;
+use Webman\Context;
 use support\Request;
 
 /**
@@ -23,6 +24,7 @@ final class ControllerRequestIdTest extends TestCase
 
     protected function setUp(): void
     {
+        Context::reset();
         $this->scope = new RequestScope();
         $this->scope->clear();
     }
@@ -30,6 +32,7 @@ final class ControllerRequestIdTest extends TestCase
     protected function tearDown(): void
     {
         $this->scope->clear();
+        Context::destroy();
     }
 
     public function testEnvelopeRequestIdMatchesScope(): void
@@ -62,8 +65,8 @@ final class ControllerRequestIdTest extends TestCase
         $controller = new DashboardController(new RequestContextStore(scope: $this->scope));
 
         $first = self::body($controller->onboarding(self::request()));
-        // 模拟请求结束：Webman\Context 按请求复位，作用域清空后进入下一请求
-        $this->scope->clear();
+        // 模拟请求结束：Webman\Context 按请求复位，上下文与日志作用域都清空
+        Context::reset();
 
         $second = self::body($controller->onboarding(self::request()));
 

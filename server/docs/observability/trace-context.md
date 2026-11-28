@@ -26,7 +26,7 @@
 | 跳 | 方向 | 头 | 规则 |
 | --- | --- | --- | --- |
 | HTTP 入站 | 客户端 → 本服务 | `x-request-id` | 合法格式透传，否则 `RequestIds` 重新生成；值写入 `RequestContext` 与 `RequestScope`，本请求全部日志/错误信封/审计共用 |
-| HTTP 内部 | 中间件 → 控制器 → Logic/Repository | 无头（进程内） | 经 `RequestContextStore`（挂 `Request::$context`）与 `RequestScope`（`Webman\Context`）传递，不走 HTTP 头 |
+| HTTP 内部 | 中间件 → 控制器 → Logic/Repository | 无头（进程内） | 经 `RequestContextStore`（请求作用域 `ContextStoreInterface`）与 `RequestScope`（`Webman\Context`）传递，不走 HTTP 头 |
 | HTTP → 后台任务 | `TaskDispatcher::dispatch` | payload 保留键 `__context.request_id` | 发起请求的 request_id 写入 payload（不落新列）；`TaskExecutor` 认领后绑进 `RequestScope`，任务日志带 `request_id`+`task_id`+`attempt`；handler 约定不读 `__context` |
 | 任务 → 再派生任务 | `TaskDispatcher::dispatch`（任务内调用） | 同上 | 任务内再投递时沿用当前 `RequestScope` 的 request_id，保持同一条业务链 |
 | 本服务 → 出网调用 | M-10 外呼封装 | `traceparent`（W3C）+ `x-md-global-request-id` | 1.1 起外呼统一经封装层注入：`traceparent` 原样透传/续链，`x-md-global-request-id` 携带当前 request_id；1.0 只定义约定不实现 |

@@ -36,7 +36,7 @@ final class AuthMiddleware implements MiddlewareInterface
         $requestId = $this->contexts->ensure($request)->requestId;
 
         $user = $this->authenticator->authenticate($this->credential($request));
-        $this->contexts->set($request, new RequestContext($user, $requestId));
+        $this->contexts->set(new RequestContext($user, $requestId));
 
         $response = $handler($request);
         if (!$response instanceof Response) {

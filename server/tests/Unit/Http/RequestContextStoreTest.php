@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Http;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Log\RequestScope;
+use Webman\Context;
 use Webman\Http\Request;
 
 final class RequestContextStoreTest extends TestCase
@@ -20,6 +21,7 @@ final class RequestContextStoreTest extends TestCase
 
     protected function setUp(): void
     {
+        Context::reset();
         $this->scope = new RequestScope();
         $this->scope->clear();
         $this->store = new RequestContextStore(scope: $this->scope);
@@ -28,6 +30,7 @@ final class RequestContextStoreTest extends TestCase
     protected function tearDown(): void
     {
         $this->scope->clear();
+        Context::destroy();
     }
 
     public function testEnsureGeneratesIdAndBindsScope(): void
@@ -59,7 +62,7 @@ final class RequestContextStoreTest extends TestCase
         $first = $this->store->ensure($request);
         // 上下文已写入用户身份后再次 ensure 不得覆盖、不得换号
         $user = new \Sandadmin\Domain\Auth\AuthenticatedUser('user-1', 3);
-        $this->store->set($request, new \Sandadmin\Domain\Auth\RequestContext($user, $first->requestId));
+        $this->store->set(new \Sandadmin\Domain\Auth\RequestContext($user, $first->requestId));
 
         $second = $this->store->ensure($request);
 

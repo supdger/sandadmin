@@ -29,7 +29,7 @@ final class PackageOpsTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['APP_ENV', 'SAND_COMPILED', 'SAND_PACKAGE_OPS'] as $name) {
+        foreach (['SAND_PACKAGE_OPS'] as $name) {
             $this->envBackup[$name] = getenv($name);
         }
         $this->super = new OrgActor(7, '超管', null, true, ['*']);
@@ -48,15 +48,11 @@ final class PackageOpsTest extends TestCase
 
     private function opsOn(): void
     {
-        putenv('APP_ENV');
-        putenv('SAND_COMPILED=0');
         putenv('SAND_PACKAGE_OPS=1');
     }
 
     private function opsOff(): void
     {
-        putenv('APP_ENV');
-        putenv('SAND_COMPILED');
         putenv('SAND_PACKAGE_OPS');
     }
 

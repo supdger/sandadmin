@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\Middleware\RequestContextMiddleware;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Log\RequestScope;
+use Webman\Context;
 use Webman\Http\Request;
 use Webman\Http\Response;
 
@@ -20,6 +21,7 @@ final class RequestContextMiddlewareTest extends TestCase
 
     protected function setUp(): void
     {
+        Context::reset();
         $this->scope = new RequestScope();
         $this->scope->clear();
     }
@@ -27,6 +29,7 @@ final class RequestContextMiddlewareTest extends TestCase
     protected function tearDown(): void
     {
         $this->scope->clear();
+        Context::destroy();
     }
 
     public function testBindsRequestIdBeforeHandler(): void
@@ -36,7 +39,7 @@ final class RequestContextMiddlewareTest extends TestCase
         $response = (new RequestContextMiddleware($contexts))->process(
             self::request(['X-Request-Id' => 'req-pass1234']),
             function (Request $request) use (&$seen, $contexts): Response {
-                $seen = $contexts->get($request)?->requestId;
+                $seen = $contexts->get()?->requestId;
 
                 return new Response(200, [], 'ok');
             },

@@ -50,7 +50,7 @@ final class ErrorMiddleware implements MiddlewareInterface
 
     private function currentRequestId(Request $request, string $fallback): string
     {
-        $context = $this->contexts->get($request);
+        $context = $this->contexts->get();
 
         return $context !== null ? $context->requestId : $fallback;
     }
