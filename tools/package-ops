@@ -199,6 +199,9 @@ if ($command === 'check') {
         fwrite(STDERR, '  ' . $problem . "\n");
     }
     if ($seen['manifest'] === null) {
+        if (($seen['error_code'] ?? null) !== null) {
+            fwrite(STDERR, '  error_code: ' . $seen['error_code'] . "\n");
+        }
         fwrite(STDERR, PackageText::message('cli_check_failed') . "\n");
         exit(1);
     }
@@ -296,4 +299,7 @@ if ($result['result'] === 'ok') {
     exit(0);
 }
 fwrite(STDERR, PackageText::message('cli_stage_failed', ['command' => $command, 'stage' => $result['stage']]) . "\n");
+if (($result['error_code'] ?? null) !== null) {
+    fwrite(STDERR, '  error_code: ' . $result['error_code'] . "\n");
+}
 exit(1);
