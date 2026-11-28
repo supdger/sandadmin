@@ -1,0 +1,50 @@
+已完成。RESULT 已写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/fe-i18next-audit-exception-1128/RESULT.md)
+
+关键结果：
+
+- 本任务 commit：`a52cc7ac843e47ada4623b48dbe7e0177cb54833`
+- 分支：`fix/fe-i18next-audit-exception-1128`
+- 未合并 PR：<https://github.com/supdger/sandadmin/pull/129>
+  - state：OPEN
+  - base：`main`
+  - head SHA：`a52cc7ac843e47ada4623b48dbe7e0177cb54833`
+  - 我刚复核 `mergedAt=null`，未合并
+- 本任务 commit 只改：`sandadmin-artd/pnpm-workspace.yaml`
+- 例外只包含：`GHSA-6jcc-5g8w-32mx`
+- 例外旁边已写入：
+  - 原因：26.4 deepExtend 修复已通过 `patchedDependencies` 打进运行路径内嵌副本，`@wangeditor/editor.i18nAddResources` 独立探针不再复现
+  - 重审/撤销条件：编辑器替换，或 patch 文件、`patchedDependencies`、lockfile `patch_hash` 丢失时撤掉
+- `sandadmin-artd`：
+  - `pnpm audit --prod` exit 0
+  - 删除该唯一 ignore 后 exit 1
+  - 换成非匹配 GHSA 后仍 exit 1
+  - pnpm 11.19.0 机制核对为按规范化 GHSA ID 精确匹配，不是包名/通配符/整步跳过
+- `web`：
+  - `pnpm audit --prod` 仍 exit 1
+  - 仍含 `GHSA-6jcc-5g8w-32mx`
+  - 仍含 3 条 dompurify low：`GHSA-c6gr-qvv4-5v3f`、`GHSA-cg2g-xh64-v4q7`、`GHSA-mrv2-3pqr-j5jr`
+  - web 未增加 ignore，也未扩进必过检查
+- `tools/pre-merge.sh --fast` exit 0；独立验收也重跑通过
+- 补丁与 `patch_hash` 未回退；独立验收复跑上一槽探针均 `VERIFY_PROBE_PASS`
+- 未改 `composer.lock`、composer 审计、workflow、`tools/pre-merge.sh`、业务功能
+- #125 未合入，#125 锁定清单未塞进本单
+- 未发布、未出生产包、未部署、未线上验证
+- 不声称远端第一批检查全部通过；远端 dependency-audit 在 #125 前仍可能卡 composer
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / 日志记录 `resolved_model_uid=swe-2-1-high`
+- 子 Agent：
+  - `dv-implementer` 实现窄审计例外 = 请求 `swe-2-1-high` → 实际运行模型记录未在 sessions.db/log 查到
+  - `dv-verifier` 独立验收 = 请求 `swe-2-1-high` → 实际运行模型记录未在 sessions.db/log 查到
+  - `dv-implementer` 推送并开单 = 请求 `swe-2-1-high` → 实际运行模型记录未在 sessions.db/log 查到
+  - `dv-implementer` 编写 RESULT = 请求 `swe-2-1-high` → 实际运行模型记录未在 sessions.db/log 查到
+
+## 任务记录
+
+- 已修改：仓库内仅 `sandadmin-artd/pnpm-workspace.yaml`；任务目录新增/更新 `RESULT.md` 与证据文件
+- 已验证：artd audit、单条精确性实验、web audit、pre-merge fast、补丁/hash、探针、命名自查、PR 状态
+- 已提交/已部署：已提交并推送分支；已开 PR #129；未合并、未部署
+- 未完成：无本轮阻塞；远端 CI/dependency-audit 未作为已通过事项声称
+
+=== RUN COMPLETE ===
