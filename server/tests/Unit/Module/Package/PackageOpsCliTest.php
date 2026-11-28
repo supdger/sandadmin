@@ -49,4 +49,30 @@ final class PackageOpsCliTest extends TestCase
             self::assertStringNotContainsString($secret, $stderr);
         }
     }
+
+    public function testPubkeyOptionIsRetired(): void
+    {
+        $script = PackageKit::repoRoot() . '/tools/package-ops';
+        $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+            . ' check /tmp/no-package.zip --pubkey /tmp/no-key.pub 2>&1';
+
+        exec($command, $output, $code);
+
+        $stderr = implode("\n", $output);
+        self::assertSame(2, $code, $stderr);
+        self::assertStringContainsString('未知参数：--pubkey', $stderr);
+    }
+
+    public function testTrustAddRejectsMemoryRegistryBeforeDatabaseFallback(): void
+    {
+        $script = PackageKit::repoRoot() . '/tools/package-ops';
+        $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+            . ' trust-add deploy-local /tmp/no-key.pub --registry memory 2>&1';
+
+        exec($command, $output, $code);
+
+        $stderr = implode("\n", $output);
+        self::assertSame(2, $code, $stderr);
+        self::assertStringContainsString('不接受 --registry memory', $stderr);
+    }
 }
