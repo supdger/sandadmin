@@ -162,6 +162,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  i18next@20.6.1: 788a55a405cbf644cef2dd1203d6dbe8997dde999c93412f74618b1cc0c8633c
+
 importers:
 
   .:
@@ -4291,7 +4294,7 @@ snapshots:
       dom7: 3.0.0
       event-emitter: 0.3.7
       html-void-elements: 2.0.1
-      i18next: 20.6.1
+      i18next: 20.6.1(patch_hash=788a55a405cbf644cef2dd1203d6dbe8997dde999c93412f74618b1cc0c8633c)
       is-hotkey: 0.2.1
       lodash.camelcase: 4.3.0
       lodash.clonedeep: 4.5.0
@@ -4891,7 +4894,7 @@ snapshots:
 
   html-void-elements@2.0.1: {}
 
-  i18next@20.6.1:
+  i18next@20.6.1(patch_hash=788a55a405cbf644cef2dd1203d6dbe8997dde999c93412f74618b1cc0c8633c):
     dependencies:
       '@babel/runtime': 7.29.10
 

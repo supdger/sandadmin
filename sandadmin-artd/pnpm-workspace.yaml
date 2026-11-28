@@ -20,3 +20,6 @@ overrides:
   # vue-img-cutter declares vue-i18n but does not import it. Drop the unused
   # 9.14.5 edge (GHSA-83rm-6c8r-g728) instead of shipping that advisory.
   'vue-img-cutter>vue-i18n': '-'
+
+patchedDependencies:
+  i18next@20.6.1: patches/i18next@20.6.1.patch

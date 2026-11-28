@@ -5,3 +5,5 @@ allowBuilds:
   "@parcel/watcher": true
   msw: true
   "es5-ext": false
+patchedDependencies:
+  i18next@20.6.1: patches/i18next@20.6.1.patch
