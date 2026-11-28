@@ -205,6 +205,173 @@ final class PackageArchiveTest extends TestCase
         self::assertSame('sand-hello', $parsed['manifest']?->app);
     }
 
+    public function testCaseVariantVendorRejected(): void
+    {
+        $this->assertRejected(['plugin/sand-hello/Vendor/pkg/a.php' => 'x'], 'Vendor');
+    }
+
+    public function testCaseVariantNodeModulesRejected(): void
+    {
+        $this->assertRejected(['web/NODE_MODULES/pkg/index.js' => 'x'], 'NODE_MODULES');
+    }
+
+    public function testCaseVariantInstallSqlRejected(): void
+    {
+        $this->assertRejected(['plugin/sand-hello/Install.SQL' => 'select 1'], 'Install.SQL');
+    }
+
+    public function testCaseVariantEnvRejected(): void
+    {
+        $this->assertRejected(['plugin/sand-hello/.ENV' => 'SECRET=1'], '.ENV');
+    }
+
+    public function testCaseVariantPharRejected(): void
+    {
+        $this->assertRejected(['plugin/sand-hello/APP.PHAR' => 'x'], '.PHAR');
+    }
+
+    public function testCaseVariantSoRejected(): void
+    {
+        $this->assertRejected(['plugin/sand-hello/LIB.SO' => 'x'], '.SO');
+    }
+
+    public function testPercentEncodedTraversalEntryRejected(): void
+    {
+        $this->assertRejected(['plugin/sand-hello/%2e%2e/evil.php' => 'x'], '解码后');
+    }
+
+    public function testDoubleEncodedTraversalEntryRejected(): void
+    {
+        $this->assertRejected(['plugin/sand-hello/%252e%252e/evil.php' => 'x'], '解码后');
+    }
+
+    public function testBackslashEntryRejected(): void
+    {
+        $this->assertRejected(['plugin\\sand-hello\\evil.php' => 'x'], '反斜杠');
+    }
+
+    public function testEntryCountLimitRejected(): void
+    {
+        $entries = ['manifest.json' => PackageKit::fixtureManifest('sand-hello')];
+        for ($i = 0; $i < 8; $i++) {
+            $entries['plugin/sand-hello/f' . $i . '.php'] = '<?php';
+        }
+        $file = $this->zip('manyentries');
+        PackageKit::makeZip($file, $entries);
+
+        $seen = PackageArchive::inspect($file, null, ['max_entries' => 4]);
+
+        self::assertNull($seen['manifest']);
+        self::assertStringContainsString('条目数', implode("\n", $seen['problems']));
+    }
+
+    public function testTotalSizeLimitRejected(): void
+    {
+        $file = $this->zip('bigtotal');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            // 随机内容压缩率低，声明尺寸即实际尺寸
+            'plugin/sand-hello/big.bin' => bin2hex(random_bytes(4096)),
+        ]);
+
+        $seen = PackageArchive::inspect($file, null, ['max_total_bytes' => 4096]);
+
+        self::assertNull($seen['manifest']);
+        self::assertStringContainsString('总大小', implode("\n", $seen['problems']));
+    }
+
+    public function testCompressionRatioLimitRejected(): void
+    {
+        $file = $this->zip('ratiobomb');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            // 全零内容压缩比数百倍，典型 zip bomb 形态
+            'plugin/sand-hello/bomb.bin' => str_repeat('0', 200000),
+        ]);
+
+        $seen = PackageArchive::inspect($file, null, ['max_ratio' => 10.0]);
+
+        self::assertNull($seen['manifest']);
+        self::assertStringContainsString('压缩比', implode("\n", $seen['problems']));
+    }
+
+    public function testRatioBombRejectedAtDefaultLimits(): void
+    {
+        $file = $this->zip('ratiobomb-default');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            'plugin/sand-hello/bomb.bin' => str_repeat('0', 200000),
+        ]);
+
+        // 缺省上限 100：200k 全零压缩比远超，正写包则远低于此
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertStringContainsString('压缩比', implode("\n", $seen['problems']));
+    }
+
+    public function testUnpackEnforcesLimitsAndCleansUp(): void
+    {
+        $file = $this->zip('limitunpack');
+        PackageKit::fixtureZip($file, 'sand-hello');
+        $seen = PackageArchive::inspect($file, null);
+        $manifest = $seen['manifest'];
+        $payload = $seen['payload'];
+        self::assertNotNull($manifest);
+        self::assertNotNull($payload);
+        $target = $this->dir . '/staged-limited';
+
+        try {
+            // 合法包 + 测试小上限：unpack 自己的上限闸必须挡住，与 inspect 无关
+            PackageArchive::unpack($file, $payload, $target, $manifest, ['max_entries' => 1]);
+            self::fail('unpack 上限闸未拦住超限包');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('上限', $error->getMessage());
+        }
+    }
+
+    public function testUnpackFailureCleansPartialTree(): void
+    {
+        // 载荷条目合法但 zip 根缺 manifest.json：条目已写出才发现，
+        // 失败必须回收整个暂存目录，不留半成品
+        $file = $this->zip('nomanifest-unpack');
+        PackageKit::makeZip($file, [
+            'plugin/sand-hello/app/x.php' => '<?php',
+            'plugin/sand-hello/contract/openapi.yaml' => 'openapi: 3.1.0',
+        ]);
+        $raw = file_get_contents(PackageKit::fixtureDir('sand-hello') . '/manifest.json');
+        self::assertIsString($raw);
+        $parsed = PluginPackageManifest::parse($raw);
+        $manifest = $parsed['manifest'];
+        self::assertNotNull($manifest);
+        $target = $this->dir . '/staged-partial';
+
+        try {
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest);
+            self::fail('缺清单的 unpack 未被拒绝');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('manifest.json', $error->getMessage());
+        }
+
+        self::assertDirectoryDoesNotExist($target, '失败回收后暂存目录不应残留');
+    }
+
+    public function testLegitMixedCaseNamesAccepted(): void
+    {
+        // 合法大写文件名不得误伤：只有名单变体与正写同罪
+        $file = $this->zip('legitcase');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            'plugin/sand-hello/App/Controller/NoteController.php' => '<?php',
+            'plugin/sand-hello/contract/openapi.yaml' => 'openapi: 3.1.0',
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertSame([], $seen['problems']);
+        self::assertSame('plugin/sand-hello/', $seen['payload']);
+    }
+
     private function zip(string $name): string
     {
         return $this->dir . '/' . $name . '.zip';

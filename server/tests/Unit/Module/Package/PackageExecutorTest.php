@@ -521,7 +521,81 @@ final class PackageExecutorTest extends TestCase
         $result = $executor->install($this->zip('hello'), null, allowUnsigned: true);
 
         self::assertSame('failed', $result['result']);
-        self::assertSame('journal', $result['stage']);
+        // work-dir 被同名文件占位时隔离复制就建不起来：按失败报告返回而非崩溃
+        self::assertSame('isolate', $result['stage']);
+    }
+
+    public function testInstallLeavesNoIsolationResidue(): void
+    {
+        // TOCTOU 隔离目录（iso-*）在成功安装后必须清掉；
+        // 验签/inspect/unpack 只操作隔离副本，原 zip 路径不再使用
+        $zip = $this->zip('hello');
+
+        $result = $this->executor()->install($zip, null, allowUnsigned: true);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        $leftovers = glob($this->dir . '/work/iso-*');
+        self::assertSame([], $leftovers === false ? [] : $leftovers, '隔离目录不应残留');
+    }
+
+    public function testFailedInstallLeavesNoIsolationResidue(): void
+    {
+        // 验签失败不解包零写入：隔离副本也随清理回收
+        $signed = $this->signedZip('hello-iso-cleanup');
+        $other = sodium_crypto_sign_keypair();
+        file_put_contents($signed['pubkey'], base64_encode(sodium_crypto_sign_publickey($other)));
+
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+
+        self::assertSame('failed', $result['result']);
+        $leftovers = glob($this->dir . '/work/iso-*');
+        self::assertSame([], $leftovers === false ? [] : $leftovers, '失败回收后隔离目录不应残留');
+    }
+
+    public function testInstallRejectsZipBomb(): void
+    {
+        // zip bomb 端到端：压缩比超限的包在 inspect 阶段拒绝，插件目录零写入
+        $file = $this->dir . '/bomb.zip';
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            'plugin/sand-hello/bomb.bin' => str_repeat('0', 200000),
+        ]);
+
+        $result = $this->executor()->install($file, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('inspect', $result['stage']);
+        self::assertStringContainsString('压缩比', implode("\n", $result['problems']));
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+    }
+
+    public function testInstallRejectsCaseVariantVendor(): void
+    {
+        // 名单大小写归一：Vendor 变体与正写同罪，端到端拒装
+        $file = $this->dir . '/casevendor.zip';
+        PackageKit::fixtureZip($file, 'sand-hello', null, ['plugin/sand-hello/Vendor/x/a.php' => '<?php']);
+
+        $result = $this->executor()->install($file, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('inspect', $result['stage']);
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+    }
+
+    public function testInstallRejectsWhenPluginDirIsSymlink(): void
+    {
+        // 软链陷阱端到端：work/plugin 根侧任一环节是链接，落位必须失败
+        // 而不是跟着链接写到根外。这里把已装插件目录换成软链再升级。
+        $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+        self::assertSame('ok', $first['result'], implode("\n", $first['problems']));
+        $pluginPath = $this->pluginPath('sand-hello');
+        $movedPluginDir = $this->dir . '/real-plugin';
+        self::assertTrue(rename($pluginPath, $movedPluginDir));
+        self::assertTrue(symlink($movedPluginDir, $pluginPath));
+
+        $result = $this->executor()->upgrade($this->zip('hello-2', ['version' => '0.2.0']), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result'], '软链插件目录上的升级必须失败');
     }
 
     public function testMemoryRegistryKeepsStateAcrossInstances(): void

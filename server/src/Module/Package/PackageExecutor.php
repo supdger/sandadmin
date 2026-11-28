@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Package;
 
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
+use Sandadmin\Infra\File\SafeFs;
 
 /**
  * 离线包安装/升级/卸载执行器（CLI 通道）。顺序：
@@ -94,9 +95,8 @@ final class PackageExecutor
         $pending = [];
         try {
             $journal->setPaths($id, backup: $backup);
-            if (!rename($pluginPath, $backup)) {
-                throw new \RuntimeException('无法挪走插件目录：' . $pluginPath);
-            }
+            // 跨根改名经 SafeFs：两端根内限定 + 拒软链，失败显式报错不降级复制
+            SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
             $journal->mark($id, 'removed');
             $this->registry->recordUninstall($app, false);
             $unregistered = true;
@@ -107,7 +107,7 @@ final class PackageExecutor
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException('插件契约收集未通过');
             }
-            PackageJournal::removeTree($backup);
+            SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             $journal->mark($id, 'purged');
             $journal->finish($id);
 
@@ -119,7 +119,14 @@ final class PackageExecutor
             return $this->report('ok', $app, $current, 'done', $problems, false, false, false);
         } catch (\Throwable $error) {
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
-            $restored = !is_dir($backup) || rename($backup, $pluginPath);
+            $restored = true;
+            if (is_dir($backup)) {
+                try {
+                    SafeFs::moveGuarded($backup, $pluginPath, [$this->workDir], [$this->pluginDir]);
+                } catch (\Throwable) {
+                    $restored = false;
+                }
+            }
             if (!$restored) {
                 $problems[] = '插件目录未能恢复，需人工核查 ' . $pluginPath;
             }
@@ -144,9 +151,29 @@ final class PackageExecutor
         $leftovers = glob($this->workDir . '/staged-*');
         if ($leftovers !== false) {
             foreach ($leftovers as $dir) {
-                if (is_dir($dir)) {
-                    PackageJournal::removeTree($dir);
+                if (!is_dir($dir)) {
+                    continue;
+                }
+                try {
+                    SafeFs::removeTreeGuarded($dir, [$this->workDir]);
                     $notes[] = '清掉无 journal 的暂存目录 ' . $dir;
+                } catch (\Throwable $error) {
+                    $notes[] = '暂存目录清理失败需人工核查 ' . $dir . '：' . $error->getMessage();
+                }
+            }
+        }
+        // 无 journal 的隔离目录同属残留：验签前中断的唯一遗物
+        $isolations = glob($this->workDir . '/iso-*');
+        if ($isolations !== false) {
+            foreach ($isolations as $dir) {
+                if (!is_dir($dir)) {
+                    continue;
+                }
+                try {
+                    SafeFs::removeTreeGuarded($dir, [$this->workDir]);
+                    $notes[] = '清掉中断操作的隔离目录 ' . $dir;
+                } catch (\Throwable $error) {
+                    $notes[] = '隔离目录清理失败需人工核查 ' . $dir . '：' . $error->getMessage();
                 }
             }
         }
@@ -198,17 +225,32 @@ final class PackageExecutor
             }
             $pluginPath = $this->pluginDir . '/' . $match[1];
             if (is_dir($pluginPath)) {
-                PackageJournal::removeTree($dir);
-                $notes[] = '清掉已完成操作的遗留备份 ' . $dir;
-            } elseif (rename($dir, $pluginPath)) {
+                try {
+                    SafeFs::removeTreeGuarded($dir, [$this->workDir]);
+                    $notes[] = '清掉已完成操作的遗留备份 ' . $dir;
+                } catch (\Throwable $error) {
+                    $notes[] = '遗留备份清理失败需人工核查 ' . $dir . '：' . $error->getMessage();
+                }
+                continue;
+            }
+            try {
+                SafeFs::moveGuarded($dir, $pluginPath, [$this->workDir], [$this->pluginDir]);
                 $notes[] = '恢复孤儿备份 ' . $dir . ' 到 ' . $pluginPath;
-            } else {
-                $notes[] = '孤儿备份恢复失败，需人工核查 ' . $dir;
+            } catch (\Throwable $error) {
+                $notes[] = '孤儿备份恢复失败，需人工核查 ' . $dir . '：' . $error->getMessage();
             }
         }
     }
 
-    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool} */
+    /**
+     * 顺序：编译闸 → 隔离复制 → 副本验签 → 副本 inspect → 安装闸 → journal
+     * → 副本解包暂存 → 落位 → 记账 → 契约收集 → 清隔离目录。
+     * TOCTOU 消解：zip 先流式拷入本操作独占的 iso-<hex> 隔离目录，之后
+     * 验签/检查/解包只操作隔离副本，原路径不再使用；验签失败零载荷写入，
+     * 隔离副本随清理回收，清理失败如实进 problems 不吞掉。
+     *
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool}
+     */
     private function applyPackage(
         string $zipFile,
         ?string $sha256,
@@ -221,7 +263,58 @@ final class PackageExecutor
         if ($this->isLocked()) {
             return $this->fail(null, null, 'gate', ['编译版或生产宿主不执行插件安装与升级'], $shaOk);
         }
-        // 先验签再解包：此时 zip 目录项都还没解析、零写入，
+        try {
+            $isolation = $this->isolatePackage($zipFile);
+        } catch (\Throwable $error) {
+            return $this->fail(null, null, 'isolate', ['操作中断：' . $error->getMessage()], $shaOk);
+        }
+        try {
+            $result = $this->applyIsolated($isolation . '/package.zip', $sha256, $signatureFile, $pubkeyFile, $allowUnsigned, $kind, $shaOk);
+        } catch (\Throwable $error) {
+            $result = $this->fail(null, null, 'isolate', ['操作中断：' . $error->getMessage()], $shaOk);
+        }
+        try {
+            SafeFs::removeTreeGuarded($isolation, [$this->workDir]);
+        } catch (\Throwable $cleanup) {
+            $result['problems'][] = '隔离目录清理失败需人工核查 ' . $isolation . '：' . $cleanup->getMessage();
+        }
+
+        return $result;
+    }
+
+    /** 包流式拷入本操作独占隔离目录，返回隔离目录绝对路径。 */
+    private function isolatePackage(string $zipFile): string
+    {
+        if (!is_file($zipFile)) {
+            throw new \RuntimeException('安装包不存在：' . $zipFile);
+        }
+        $safe = SafeFs::open($this->workDir);
+        $name = 'iso-' . bin2hex(random_bytes(6));
+        $safe->makeDir($name, 0700);
+        $source = fopen($zipFile, 'rb');
+        if ($source === false) {
+            throw new \RuntimeException('无法读取安装包：' . $zipFile);
+        }
+        try {
+            $safe->writeStream($name . '/package.zip', $source, 0600);
+        } finally {
+            fclose($source);
+        }
+
+        return $safe->root() . '/' . $name;
+    }
+
+    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool} */
+    private function applyIsolated(
+        string $zipFile,
+        ?string $sha256,
+        ?string $signatureFile,
+        ?string $pubkeyFile,
+        bool $allowUnsigned,
+        string $kind,
+        bool $shaOk,
+    ): array {
+        // 先验签再解包：此时 zip 目录项都还没解析、零载荷写入，
         // 编译版闸在前面已整体拒绝，allowUnsigned 的口子进不了生产
         $signature = PackageSignature::checkPackage($zipFile, $signatureFile, $pubkeyFile, $allowUnsigned);
         if ($signature['problems'] !== []) {
@@ -252,23 +345,18 @@ final class PackageExecutor
         $stage = 'extract';
         $pending = [];
         try {
-            if (!is_dir($this->pluginDir) && !mkdir($this->pluginDir, 0755, true) && !is_dir($this->pluginDir)) {
-                throw new \RuntimeException('无法创建插件目录：' . $this->pluginDir);
-            }
+            $this->ensurePluginDir();
             PackageArchive::unpack($zipFile, $seen['payload'], $staged, $manifest);
             $journal->setPaths($id, staged: $staged);
             $journal->mark($id, 'staged');
             $stage = 'place';
             if ($kind === 'upgrade' && is_dir($pluginPath)) {
                 $journal->setPaths($id, backup: $backup);
-                if (!rename($pluginPath, $backup)) {
-                    throw new \RuntimeException('无法挪走旧版插件目录：' . $pluginPath);
-                }
+                // 跨根改名经 SafeFs：两端根内限定 + 拒软链，失败显式报错不降级复制
+                SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
                 $journal->mark($id, 'backup');
             }
-            if (!rename($staged, $pluginPath)) {
-                throw new \RuntimeException('无法落位插件目录：' . $pluginPath);
-            }
+            SafeFs::moveGuarded($staged, $pluginPath, [$this->workDir], [$this->pluginDir]);
             $journal->mark($id, 'placed');
             $stage = 'register';
             $digest = hash_file('sha256', $pluginPath . '/manifest.json');
@@ -282,7 +370,7 @@ final class PackageExecutor
                 throw new \RuntimeException('插件契约收集未通过');
             }
             if (is_dir($backup)) {
-                PackageJournal::removeTree($backup);
+                SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             }
             $journal->finish($id);
 
@@ -293,6 +381,17 @@ final class PackageExecutor
 
             return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
         }
+    }
+
+    private function ensurePluginDir(): void
+    {
+        if (is_dir($this->pluginDir)) {
+            return;
+        }
+        if (!mkdir($this->pluginDir, 0755, true) && !is_dir($this->pluginDir)) {
+            throw new \RuntimeException('无法创建插件目录：' . $this->pluginDir);
+        }
+        chmod($this->pluginDir, 0755);
     }
 
     /**
@@ -405,7 +504,7 @@ final class PackageExecutor
 
     private function journal(): PackageJournal
     {
-        return new PackageJournal($this->workDir);
+        return new PackageJournal($this->workDir, $this->pluginDir);
     }
 
     /**
