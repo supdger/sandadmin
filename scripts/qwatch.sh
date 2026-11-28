@@ -1,6 +1,6 @@
 #!/bin/bash
-# 助理任务队列 v2：launchd com.assistant.queue 每 5 分钟调用；任务在 GitHub supdger/sandadmin 分支 assistant-queue 的 tasks/<名>/，结果推回 results/<名>/。最多同时跑 2 项。脚本自动从 scripts/ 更新。
-A=~/agent-work/assistant; Q=$A/q; MAX=2; cd "$A" || exit 0
+# 助理任务队列 v2：launchd com.assistant.queue 每 5 分钟调用；任务在 GitHub supdger/sandadmin 分支 assistant-queue 的 tasks/<名>/，结果推回 results/<名>/。最多同时跑 3 项（老板 2026-11-28 定）。脚本自动从 scripts/ 更新。
+A=~/agent-work/assistant; Q=$A/q; MAX=3; cd "$A" || exit 0
 export LC_ALL=en_US.UTF-8
 G=~/agent-work/grokbot/交接-实时进度.md
 lock() { until mkdir "$A/.gitlock" 2>/dev/null; do sleep 2; done; }
