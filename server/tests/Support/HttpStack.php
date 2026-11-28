@@ -15,8 +15,6 @@ use Sandadmin\Http\Middleware\AuthMiddleware;
 use Sandadmin\Http\Middleware\ErrorMiddleware;
 use Sandadmin\Http\Middleware\RuntimeGuardMiddleware;
 use Sandadmin\Http\RequestContextStore;
-use Sandadmin\Http\RequestHeaders;
-use Sandadmin\Http\RequestIds;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Webman\Context;
 use Webman\Http\Request;
@@ -38,12 +36,10 @@ final class HttpStack
     {
         $logger = new RecordingErrorLogger();
         $contexts = new RequestContextStore();
-        $requestIds = new RequestIds();
-        $headers = new RequestHeaders();
 
         return new self(
-            new ErrorMiddleware(new ErrorResponder($logger), new JsonErrorResponse(), $contexts, $requestIds, $headers),
-            new AuthMiddleware($authenticator, $contexts, $requestIds, $headers),
+            new ErrorMiddleware(new ErrorResponder($logger), new JsonErrorResponse(), $contexts),
+            new AuthMiddleware($authenticator, $contexts),
             // 测试里回收阈值置 0：不触发 worker 信号，只保留残留断言
             new RuntimeGuardMiddleware($contexts, new ProcessRecycle(0, 0)),
             $contexts,
