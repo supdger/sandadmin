@@ -58,6 +58,7 @@ final class BuildKindTest extends TestCase
         foreach ($cases as $label => [$content, $expected]) {
             $this->writeManifest($content);
             self::assertSame($expected, BuildKind::compiledForFile($this->file), $label);
+            self::assertSame(!$expected, BuildKind::isDevelopmentForFile($this->file), $label);
         }
     }
 

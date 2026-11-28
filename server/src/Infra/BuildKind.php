@@ -23,6 +23,16 @@ final class BuildKind
         return self::compiledForFile(dirname(__DIR__, 2) . '/build-manifest.json');
     }
 
+    public static function isDevelopment(): bool
+    {
+        return self::isDevelopmentForFile(dirname(__DIR__, 2) . '/build-manifest.json');
+    }
+
+    public static function isDevelopmentForFile(string $file): bool
+    {
+        return !self::compiledForFile($file);
+    }
+
     public static function compiledForFile(string $file): bool
     {
         $content = is_file($file) && is_readable($file) ? file_get_contents($file) : false;

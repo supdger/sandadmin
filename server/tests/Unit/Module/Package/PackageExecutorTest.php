@@ -12,12 +12,13 @@ use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
+use Sandadmin\Tests\Support\PackageSigningKit;
 
 /**
  * 离线包生命周期闭环（无库）：临时目录拼迷你仓 + 内存账本。
  * 覆盖验签各条拒绝理由、安装闸、落位/记账/契约收集顺序、失败回滚与 journal 恢复。
  * 迷你仓写入 development 构建清单才放行执行器；测试结束恢复环境变量。
- * Ed25519 测试钥在运行时生成、只落测试临时目录，不提交密钥文件。
+ * 固定 official-test 签名种子只服务 development 测试钥，不代表生产密钥。
  */
 final class PackageExecutorTest extends TestCase
 {
@@ -52,7 +53,7 @@ final class PackageExecutorTest extends TestCase
 
         $this->dir = FileKit::scratchRoot();
         $this->repoDir = $this->dir . '/repo';
-        foreach (['contract', 'server/plugin', 'work'] as $sub) {
+        foreach (['contract', 'server/plugin', 'server/config', 'work'] as $sub) {
             if (!mkdir($this->repoDir . '/' . $sub, 0755, true) && !is_dir($this->repoDir . '/' . $sub)) {
                 self::fail('无法创建临时仓目录 ' . $sub);
             }
@@ -60,6 +61,11 @@ final class PackageExecutorTest extends TestCase
         $source = PackageKit::repoRoot() . '/contract/openapi.yaml';
         if (!copy($source, $this->repoDir . '/contract/openapi.yaml')) {
             self::fail('无法复制宿主契约到临时仓');
+        }
+        foreach (['package-trust-root.json', 'package-trust-test-keys.json'] as $trustFile) {
+            if (!copy(PackageKit::repoRoot() . '/server/config/' . $trustFile, $this->repoDir . '/server/config/' . $trustFile)) {
+                self::fail('无法复制测试信任配置');
+            }
         }
         // 构建清单与源码检出同口径，临时仓默认是 development；
         // 需要验证 fail-closed 的用例自行改写或 unlink
@@ -421,7 +427,7 @@ final class PackageExecutorTest extends TestCase
     {
         $signed = $this->signedZip('hello-signed');
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
         self::assertTrue($result['signature_verified']);
@@ -437,7 +443,7 @@ final class PackageExecutorTest extends TestCase
         $bytes[16] = $bytes[16] === "\x00" ? "\x01" : "\x00";
         file_put_contents($signed['zip'], $bytes);
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('signature', $result['stage']);
@@ -445,13 +451,19 @@ final class PackageExecutorTest extends TestCase
         $this->assertNoSideEffects('sand-hello');
     }
 
-    public function testInstallRejectsWrongPublicKey(): void
+    public function testInstallRejectsSignatureFromWrongKey(): void
     {
         $signed = $this->signedZip('hello-wrong-key');
+        $bytes = file_get_contents($signed['zip']);
+        self::assertIsString($bytes);
         $other = sodium_crypto_sign_keypair();
-        file_put_contents($signed['pubkey'], base64_encode(sodium_crypto_sign_publickey($other)));
+        PackageSigningKit::writeSidecar(
+            $signed['signature'],
+            PackageSigningKit::TEST_KID,
+            sodium_crypto_sign_detached($bytes, sodium_crypto_sign_secretkey($other)),
+        );
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('signature', $result['stage']);
@@ -468,11 +480,12 @@ final class PackageExecutorTest extends TestCase
         $this->assertNoSideEffects('sand-hello');
     }
 
-    public function testInstallRejectsSignatureWithoutPublicKey(): void
+    public function testInstallRejectsSignatureWithoutTrustedKey(): void
     {
-        $signed = $this->signedZip('hello-no-pubkey');
+        $signed = $this->signedZip('hello-no-trusted-key');
+        unlink($this->repoDir . '/server/config/package-trust-test-keys.json');
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], null);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('signature', $result['stage']);
@@ -490,9 +503,13 @@ final class PackageExecutorTest extends TestCase
     public function testAllowUnsignedDoesNotRescueBadSignature(): void
     {
         $signed = $this->signedZip('hello-bad-sig');
-        file_put_contents($signed['signature'], base64_encode(str_repeat("\x07", SODIUM_CRYPTO_SIGN_BYTES)));
+        PackageSigningKit::writeSidecar(
+            $signed['signature'],
+            PackageSigningKit::TEST_KID,
+            str_repeat("\x07", SODIUM_CRYPTO_SIGN_BYTES),
+        );
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey'], true);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], true);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('signature', $result['stage']);
@@ -572,7 +589,7 @@ final class PackageExecutorTest extends TestCase
         $this->writeBuildKind('compiled');
         $signed = $this->signedZip('hello-signed-compiled');
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('gate', $result['stage']);
@@ -610,7 +627,7 @@ final class PackageExecutorTest extends TestCase
         unlink($this->manifestPath());
         $signed = $this->signedZip('hello-signed-missing');
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('gate', $result['stage']);
@@ -652,24 +669,19 @@ final class PackageExecutorTest extends TestCase
     }
 
     /**
-     * 打一个夹具 zip 并用运行时生成的一次性 Ed25519 密钥签名，
-     * 返回 zip、签名、公钥三个文件路径。密钥只活在本用例内，
-     * 不落仓不打印。
+     * 打一个夹具 zip，并用仓内 development-only 测试钥对应的测试种子签名。
      *
-     * @return array{zip: string, signature: string, pubkey: string}
+     * @return array{zip: string, signature: string}
      */
     private function signedZip(string $name): array
     {
         $zip = $this->zip($name);
         $bytes = file_get_contents($zip);
         self::assertIsString($bytes);
-        $pair = sodium_crypto_sign_keypair();
         $signatureFile = $this->dir . '/' . $name . '.sig';
-        $pubkeyFile = $this->dir . '/' . $name . '.pub';
-        file_put_contents($signatureFile, base64_encode(sodium_crypto_sign_detached($bytes, sodium_crypto_sign_secretkey($pair))));
-        file_put_contents($pubkeyFile, base64_encode(sodium_crypto_sign_publickey($pair)));
+        PackageSigningKit::writeSidecar($signatureFile, PackageSigningKit::TEST_KID, PackageSigningKit::signWithTestKey($bytes));
 
-        return ['zip' => $zip, 'signature' => $signatureFile, 'pubkey' => $pubkeyFile];
+        return ['zip' => $zip, 'signature' => $signatureFile];
     }
 
     /** 验签拒绝必须零副作用：work-dir 无文件、plugin-dir 无变化、账本无记录。 */

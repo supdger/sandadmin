@@ -23,6 +23,8 @@ final class PackageExecutor
 {
     private const DATA_POLICIES = ['keep', 'export-delete', 'delete'];
 
+    private readonly PackageTrustStore $trustStore;
+
     public function __construct(
         private readonly PluginRegistry $registry,
         private readonly string $repoRoot,
@@ -30,7 +32,9 @@ final class PackageExecutor
         private readonly string $workDir,
         private readonly string $dbDriver,
         private readonly string $buildManifest,
+        ?PackageTrustStore $trustStore = null,
     ) {
+        $this->trustStore = $trustStore ?? PackageTrustStore::forRepo($repoRoot, $buildManifest);
     }
 
     /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool} */
@@ -38,10 +42,9 @@ final class PackageExecutor
         string $zipFile,
         ?string $sha256,
         ?string $signatureFile = null,
-        ?string $pubkeyFile = null,
         bool $allowUnsigned = false,
     ): array {
-        return $this->applyPackage($zipFile, $sha256, $signatureFile, $pubkeyFile, $allowUnsigned, 'install');
+        return $this->applyPackage($zipFile, $sha256, $signatureFile, $allowUnsigned, 'install');
     }
 
     /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool} */
@@ -49,10 +52,9 @@ final class PackageExecutor
         string $zipFile,
         ?string $sha256,
         ?string $signatureFile = null,
-        ?string $pubkeyFile = null,
         bool $allowUnsigned = false,
     ): array {
-        return $this->applyPackage($zipFile, $sha256, $signatureFile, $pubkeyFile, $allowUnsigned, 'upgrade');
+        return $this->applyPackage($zipFile, $sha256, $signatureFile, $allowUnsigned, 'upgrade');
     }
 
     /**
@@ -212,7 +214,6 @@ final class PackageExecutor
         string $zipFile,
         ?string $sha256,
         ?string $signatureFile,
-        ?string $pubkeyFile,
         bool $allowUnsigned,
         string $kind,
     ): array {
@@ -222,7 +223,7 @@ final class PackageExecutor
         }
         // 先验签再解包：此时 zip 目录项都还没解析、零写入，
         // 编译版闸在前面已整体拒绝，allowUnsigned 的口子进不了生产
-        $signature = PackageSignature::checkPackage($zipFile, $signatureFile, $pubkeyFile, $allowUnsigned);
+        $signature = PackageSignature::checkPackage($zipFile, $signatureFile, $this->trustStore->load(), $allowUnsigned);
         if ($signature['problems'] !== []) {
             return $this->fail(null, null, 'signature', $signature['problems'], $shaOk);
         }

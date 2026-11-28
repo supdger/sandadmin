@@ -47,6 +47,7 @@ rm server/phpunit.xml.dist
 rm server/phpstan.neon.dist
 rm server/bin/ci
 rm server/docs
+rm server/config/package-trust-test-keys.json
 rm naming-allow.txt
 rm tools/dev-only-paths.txt
 rm tools/dev-only-paths.sand-core.txt
@@ -58,6 +59,7 @@ rm tools/strip-sand-core.php
 rm tools/strip-vendor-tests.php
 rm tools/strip-vendor-extra.php
 rm tools/build-release.sh
+rm tools/package-trust-root-check.php
 rm tools/pre-merge.sh
 # 离线包生命周期 CLI 是开发构建专用入口，生产只有查看/启用/停用
 rm tools/package-ops

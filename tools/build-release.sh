@@ -7,7 +7,7 @@
 # 元信息，autoload 覆盖路径豁免）→ web/ 前端构建并把 dist 并入
 # server/public → 自检 → 打 tar.gz。
 #
-#   tools/build-release.sh [版本号] [--self-check]
+#   tools/build-release.sh [版本号] [--self-check] [--package-trust-root <path>]
 #
 # --self-check 跑完整剔除链与全部自检断言但不打 tar.gz、不产出制品，
 # 供 CI 快档复用本脚本做发布门禁。
@@ -24,10 +24,25 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
 SELF_CHECK=0
 VERSION=""
-for arg in "$@"; do
-    case "$arg" in
-        --self-check) SELF_CHECK=1 ;;
-        *) VERSION="$arg" ;;
+TRUST_ROOT=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --self-check)
+            SELF_CHECK=1
+            shift
+            ;;
+        --package-trust-root)
+            if [ "$#" -lt 2 ]; then
+                echo "FAIL --package-trust-root 缺少文件路径" >&2
+                exit 2
+            fi
+            TRUST_ROOT="$2"
+            shift 2
+            ;;
+        *)
+            VERSION="$1"
+            shift
+            ;;
     esac
 done
 VERSION="${VERSION:-$(git -C "$ROOT" describe --tags --always 2>/dev/null || date +%Y%m%d)}"
@@ -41,7 +56,16 @@ mkdir -p "$WORK"
 git -C "$ROOT" archive --format=tar "--prefix=$PKG/" HEAD | tar -x -C "$WORK"
 SRC="$WORK/$PKG"
 
-echo "== 2/8 按清单剔除开发专用代码并标记编译制品"
+echo "== 2/8 校验并注入插件签名信任根，剔除开发专用代码并标记编译制品"
+if [ -n "$TRUST_ROOT" ]; then
+    php "$ROOT/tools/package-trust-root-check.php" "$TRUST_ROOT" --require-official
+    cp "$TRUST_ROOT" "$SRC/server/config/package-trust-root.json"
+    chmod 0644 "$SRC/server/config/package-trust-root.json"
+    echo "PASS 已注入受控插件签名信任根"
+else
+    php "$ROOT/tools/package-trust-root-check.php" "$SRC/server/config/package-trust-root.json"
+    echo "WARN 未指定 --package-trust-root，制品信任根不含正式官方公钥，官方签名包将 fail-closed"
+fi
 php "$ROOT/tools/strip-dev.php" "$SRC"
 printf '%s\n' '{"build_kind":"compiled"}' > "$SRC/server/build-manifest.json"
 
