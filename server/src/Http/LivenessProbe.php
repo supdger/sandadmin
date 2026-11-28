@@ -10,13 +10,10 @@ namespace Sandadmin\Http;
 use support\Response;
 
 /**
- * 进程存活探针的唯一应答入口（HR4-a 口径缺口补盲）：路由权限门禁只认
- * `LivenessProbe::respond(` 调用形态作为 public 存活探针证据，注释与
- * 字符串里的裸词不算数。约束由形态保证：
- *   - 不接收 Request——无从读请求体/查询参数，更谈不上按输入分支；
- *   - 不查库、不查 Redis、不读请求态，只拼固定应答；
- *   - 只回固定形态：200 + JSON {status:'ok',message:<探针文案>}；
- *     $message 只许是语言包里的固定探针文案，调用方不得喂请求派生内容。
+ * 进程存活探针的唯一应答入口：路由权限门禁只认 `LivenessProbe::respond(`
+ * 调用形态作为 public 存活探针证据。约束由形态保证：不接收 Request（无从
+ * 读请求体/查询参数分支）、不查库、只回固定形态 200 + {status,message}。
+ * $message 只许是语言包固定探针文案，不得喂请求派生内容。
  * 就绪语义（DB/迁移版本）不走这里，属 /health/ready。
  */
 final class LivenessProbe

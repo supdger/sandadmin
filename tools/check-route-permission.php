@@ -335,11 +335,9 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
 // ── PHP 源码索引与可达调用分析 ──
 
 /**
- * 进程存活探针证据判定：在 handler 可达代码里找 `LivenessProbe::respond(`
- * 静态调用。token 级匹配——注释、字符串字面量、裸类名、实例调用都不算；
- * 类名写全限定（\\Sandadmin\\Http\\LivenessProbe）或同命名空间短名都认。
- * 不验证 respond 内部约束（不读请求/不查库/固定形态由该类的形态保证），
- * 与门禁整体「存在判定调用」口径一致。
+ * 存活探针证据：token 级识别 `LivenessProbe::respond(` 真实静态调用——
+ * 注释、字符串字面量、裸类名、实例调用都不算；全限定与短名都认。
+ * 只认「存在判定调用」，respond 内部约束由该类的形态保证。
  */
 function hasLivenessProbeCall(string $evidence): bool
 {
