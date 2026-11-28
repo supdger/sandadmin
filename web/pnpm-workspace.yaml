@@ -6,4 +6,6 @@ allowBuilds:
   msw: true
   "es5-ext": false
 patchedDependencies:
+  '@wangeditor/core@1.1.19': patches/@wangeditor__core@1.1.19.patch
+  '@wangeditor/editor@5.1.23': patches/@wangeditor__editor@5.1.23.patch
   i18next@20.6.1: patches/i18next@20.6.1.patch
