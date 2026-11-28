@@ -112,10 +112,13 @@ final class SafeFs
     /**
      * 流式原子写：先写同目录随机唯一名临时文件，chmod 后 rename 落位。
      * 分块复制不整读入内存；任何一步失败回收临时文件，回收失败随异常上报。
+     * maxBytes 非空时是实际写出字节的硬切断：再写一块就越限即中止，
+     * 不越过上限、不落位，按 SIZE_EXCEEDED 拒绝——调用方不能靠
+     * 「源自称的尺寸」预估，只信逐块累计的真实字节。
      *
      * @param resource $stream
      */
-    public function writeStream(string $relative, mixed $stream, int $perm = 0644): int
+    public function writeStream(string $relative, mixed $stream, int $perm = 0644, ?int $maxBytes = null): int
     {
         if (!is_resource($stream)) {
             throw SafeFsException::of(SafeFsException::WRITE_FAILED, '写入源不是可读流');
@@ -144,6 +147,12 @@ final class SafeFs
                 }
                 if ($chunk === '') {
                     break;
+                }
+                if ($maxBytes !== null && $bytes + strlen($chunk) > $maxBytes) {
+                    throw SafeFsException::of(
+                        SafeFsException::SIZE_EXCEEDED,
+                        '实际写出字节将超过上限 ' . $maxBytes . '，流式硬切断中止',
+                    );
                 }
                 if (fwrite($out, $chunk) === false) {
                     throw SafeFsException::of(SafeFsException::WRITE_FAILED, '写入临时文件失败：' . $staging);

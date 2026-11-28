@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Infra\File;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Infra\File\SafeFsException;
+use Sandadmin\Tests\Support\FailMidwayStream;
 use Sandadmin\Tests\Support\FileKit;
 
 /**
@@ -395,25 +396,64 @@ final class SafeFsTest extends TestCase
 
     public function testWriteFailureCleansTemp(): void
     {
-        $safe = $this->open('root');
-        // 读 instantly 失败的流：fopen 一个已关闭的不可用资源无法构造，
-        // 用写入后关闭的流模拟读取失败
-        $stream = fopen('php://temp', 'w+b');
+        // 可读但中途失败的流：第一块真实写入临时文件后第二次读取返回 false，
+        // 覆盖「临时文件已创建、已写部分内容之后失败」的回收路径
+        FailMidwayStream::register();
+        $stream = fopen(FailMidwayStream::SCHEME . '://x', 'rb');
         self::assertIsResource($stream);
-        fwrite($stream, 'partial');
-        fclose($stream);
+        $safe = $this->open('root');
 
-        $thrown = false;
         try {
             $safe->writeStream('fail.bin', $stream);
-        } catch (\Throwable) {
-            // 类型错误或写入失败都行，重点是临时文件不留
-            $thrown = true;
+            self::fail('中途失败的流写入未被拒绝');
+        } catch (SafeFsException $error) {
+            self::assertSame(SafeFsException::WRITE_FAILED, $error->reason);
+        } finally {
+            fclose($stream);
         }
-        self::assertTrue($thrown, '已关闭流写入必须失败');
+
         $leftovers = glob($safe->root() . '/.tmp-*');
-        self::assertSame([], $leftovers === false ? [] : $leftovers);
+        self::assertSame([], $leftovers === false ? [] : $leftovers, '中途失败后临时文件必须回收');
         self::assertFileDoesNotExist($safe->root() . '/fail.bin');
+    }
+
+    public function testWriteStreamMaxBytesHardCutoff(): void
+    {
+        // 实际字节硬切断：源长度超过上限即中止，不越过上限、不落位、不留临时文件
+        $safe = $this->open('root');
+        $stream = fopen('php://temp', 'w+b');
+        self::assertIsResource($stream);
+        fwrite($stream, str_repeat('z', 10000));
+        rewind($stream);
+
+        try {
+            $safe->writeStream('capped.bin', $stream, 0644, 9000);
+            self::fail('超过字节上限的写入未被硬切断');
+        } catch (SafeFsException $error) {
+            self::assertSame(SafeFsException::SIZE_EXCEEDED, $error->reason);
+        } finally {
+            fclose($stream);
+        }
+
+        self::assertFileDoesNotExist($safe->root() . '/capped.bin');
+        $leftovers = glob($safe->root() . '/.tmp-*');
+        self::assertSame([], $leftovers === false ? [] : $leftovers, '硬切断后临时文件必须回收');
+    }
+
+    public function testWriteStreamWithinMaxBytesPasses(): void
+    {
+        // 上限内合法写入不得误伤；正好踩线的长度也允许（超一块才切断）
+        $safe = $this->open('root');
+        foreach ([4000, 5000] as $index => $length) {
+            $stream = fopen('php://temp', 'w+b');
+            self::assertIsResource($stream);
+            fwrite($stream, str_repeat('z', $length));
+            rewind($stream);
+            $written = $safe->writeStream('ok' . $index . '.bin', $stream, 0644, 5000);
+            fclose($stream);
+            self::assertSame($length, $written);
+            self::assertSame($length, filesize($safe->root() . '/ok' . $index . '.bin'));
+        }
     }
 
     public function testRemoveTreeFailureReportedNotSwallowed(): void

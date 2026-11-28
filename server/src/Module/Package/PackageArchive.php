@@ -164,6 +164,7 @@ final class PackageArchive
                 throw new \RuntimeException('安装包超出解压上限：' . implode('；', $limitProblems));
             }
             $safe = SafeFs::open($targetDir, 0755);
+            $compressedTotal = self::compressedBytesTotal($zip);
             $totalBytes = 0;
             for ($i = 0; $i < $zip->numFiles; $i++) {
                 $name = $zip->getNameIndex($i);
@@ -184,7 +185,16 @@ final class PackageArchive
                     $safe->makeDir($relative, 0755);
                     continue;
                 }
-                $totalBytes = self::writeEntryStreamed($zip, $name, $safe, $relative, $totalBytes, $maxTotalBytes);
+                $totalBytes = self::writeEntryStreamed(
+                    $zip,
+                    $name,
+                    $safe,
+                    $relative,
+                    $totalBytes,
+                    $maxTotalBytes,
+                    $compressedTotal,
+                    $maxRatio,
+                );
             }
             $rawManifest = self::readEntryBounded($zip, 'manifest.json', self::MANIFEST_MAX_BYTES);
             if ($rawManifest === null) {
@@ -266,7 +276,11 @@ final class PackageArchive
     }
 
     /**
-     * 逐条流式写出：不整读入内存，边写边累计总字节，超上限即中止。
+     * 逐条流式写出：不整读入内存，按实际解压字节执法。
+     * zip 中央目录的 uncompressed size 可以被伪造，因此：
+     * - 总大小上限不靠声明值预估，而把剩余额度传给 SafeFs 作实际字节硬切断；
+     * - 压缩比按累计实际解压字节对照全包压缩尺寸递增复核；
+     * - 单条写完复核声明尺寸与实际字节，不一致按异常包拒绝。
      * 返回累计后的总字节数。
      */
     private static function writeEntryStreamed(
@@ -276,6 +290,8 @@ final class PackageArchive
         string $relative,
         int $totalBytes,
         int $maxTotalBytes,
+        int $compressedTotal,
+        float $maxRatio,
     ): int {
         $source = $zip->getStream($name);
         if ($source === false) {
@@ -284,15 +300,58 @@ final class PackageArchive
         try {
             $stat = $zip->statName($name);
             $declared = is_array($stat) ? $stat['size'] : 0;
-            if ($totalBytes + $declared > $maxTotalBytes) {
+            $remaining = $maxTotalBytes - $totalBytes;
+            if ($declared > $remaining) {
                 throw new \RuntimeException('解压总大小超过上限 ' . $maxTotalBytes . ' 字节（流式计数中止）');
             }
-            $written = $safe->writeStream($relative, $source, 0644);
+            try {
+                $written = $safe->writeStream($relative, $source, 0644, $remaining);
+            } catch (SafeFsException $error) {
+                if ($error->reason === SafeFsException::SIZE_EXCEEDED) {
+                    throw new \RuntimeException(
+                        '解压总大小超过上限 ' . $maxTotalBytes . ' 字节（按实际解压字节硬切断）',
+                        0,
+                        $error,
+                    );
+                }
+
+                throw $error;
+            }
         } finally {
             fclose($source);
         }
+        $totalBytes += $written;
+        // 分母用全包声明压缩尺寸：它决定 zip 数据布局，伪造它解压本身即失败
+        if ($totalBytes > 0 && $compressedTotal === 0) {
+            throw new \RuntimeException('压缩比异常：声明压缩尺寸为零而实际解压出字节');
+        }
+        if ($compressedTotal > 0 && $totalBytes / $compressedTotal > $maxRatio) {
+            throw new \RuntimeException(
+                '压缩比 ' . round($totalBytes / $compressedTotal, 1)
+                . ' 超过上限 ' . $maxRatio . '（按实际解压字节递增复核）',
+            );
+        }
+        if ($written !== $declared) {
+            throw new \RuntimeException(
+                'zip 条目声明尺寸 ' . $declared . ' 与实际解压 ' . $written . ' 字节不符：' . $name,
+            );
+        }
 
-        return $totalBytes + $written;
+        return $totalBytes;
+    }
+
+    /** 全包条目压缩尺寸合计：压缩尺寸决定 zip 数据布局，作压缩比复核的分母。 */
+    private static function compressedBytesTotal(\ZipArchive $zip): int
+    {
+        $compressedTotal = 0;
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $stat = $zip->statIndex($i);
+            if (is_array($stat)) {
+                $compressedTotal += $stat['comp_size'];
+            }
+        }
+
+        return $compressedTotal;
     }
 
     /**

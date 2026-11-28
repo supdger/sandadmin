@@ -372,6 +372,116 @@ final class PackageArchiveTest extends TestCase
         self::assertSame('plugin/sand-hello/', $seen['payload']);
     }
 
+    public function testForgedDeclaredSizeCaughtByTotalCap(): void
+    {
+        // 中央目录 uncompressed size 伪造为 100，实际解压约 3MiB：
+        // 总大小上限必须按实际字节硬切断，且暂存目录整体回收
+        $file = $this->zip('forged-cap');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            'plugin/sand-hello/big.bin' => str_repeat("\0", 3 * 1024 * 1024),
+        ]);
+        PackageKit::forgeEntrySize($file, 'plugin/sand-hello/big.bin', 100);
+        $manifest = $this->helloManifest();
+        $target = $this->dir . '/staged-forged-cap';
+
+        try {
+            // 比例上限放宽到不触发，单独验证总大小硬切断
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
+                'max_total_bytes' => 1024 * 1024,
+                'max_ratio' => 100000.0,
+            ]);
+            self::fail('伪造声明尺寸的 unpack 未被总大小上限拦住');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('解压总大小超过上限', $error->getMessage());
+        }
+
+        self::assertDirectoryDoesNotExist($target, '失败回收后暂存目录不应残留');
+    }
+
+    public function testForgedDeclaredSizeCaughtByRatio(): void
+    {
+        // 同类伪造：声明极小让 inspect 预检放行，压缩比必须按实际解压字节递增复核命中
+        $file = $this->zip('forged-ratio');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            'plugin/sand-hello/big.bin' => str_repeat("\0", 3 * 1024 * 1024),
+        ]);
+        PackageKit::forgeEntrySize($file, 'plugin/sand-hello/big.bin', 100);
+        $manifest = $this->helloManifest();
+        $target = $this->dir . '/staged-forged-ratio';
+
+        try {
+            // 总大小放宽到不触发，压缩比测试小上限 10：3MiB 全零实际比约千倍
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
+                'max_total_bytes' => 64 * 1024 * 1024,
+                'max_ratio' => 10.0,
+            ]);
+            self::fail('伪造声明尺寸的 unpack 未被压缩比复核拦住');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('压缩比', $error->getMessage());
+        }
+
+        self::assertDirectoryDoesNotExist($target, '失败回收后暂存目录不应残留');
+    }
+
+    public function testForgedDeclaredSizeMismatchRejected(): void
+    {
+        // 不可压缩内容 + 伪造声明：比例与总大小都在限内时，
+        // 单条写完的声明/实际复核仍必须拒
+        $file = $this->zip('forged-mismatch');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            'plugin/sand-hello/blob.bin' => random_bytes(300 * 1024),
+        ]);
+        PackageKit::forgeEntrySize($file, 'plugin/sand-hello/blob.bin', 100);
+        $manifest = $this->helloManifest();
+        $target = $this->dir . '/staged-forged-mismatch';
+
+        try {
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
+                'max_total_bytes' => 64 * 1024 * 1024,
+                'max_ratio' => 100000.0,
+            ]);
+            self::fail('声明与实际不符的 unpack 未被拒绝');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('不符', $error->getMessage());
+        }
+
+        self::assertDirectoryDoesNotExist($target, '失败回收后暂存目录不应残留');
+    }
+
+    public function testForgedDeclaredSizeRejectedAtDefaultRatio(): void
+    {
+        // 缺省上限下同类伪造也必须被拒：3MiB 全零实际压缩比远超 100
+        $file = $this->zip('forged-default');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            'plugin/sand-hello/big.bin' => str_repeat("\0", 3 * 1024 * 1024),
+        ]);
+        PackageKit::forgeEntrySize($file, 'plugin/sand-hello/big.bin', 100);
+        $manifest = $this->helloManifest();
+        $target = $this->dir . '/staged-forged-default';
+
+        try {
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest);
+            self::fail('缺省上限下伪造声明尺寸的 unpack 未被拒绝');
+        } catch (\RuntimeException $error) {
+            self::assertNotSame('', $error->getMessage());
+        }
+
+        self::assertDirectoryDoesNotExist($target, '失败回收后暂存目录不应残留');
+    }
+
+    private function helloManifest(): PluginPackageManifest
+    {
+        $parsed = PluginPackageManifest::parse(PackageKit::fixtureManifest('sand-hello'));
+        $manifest = $parsed['manifest'];
+        self::assertNotNull($manifest);
+
+        return $manifest;
+    }
+
     private function zip(string $name): string
     {
         return $this->dir . '/' . $name . '.zip';

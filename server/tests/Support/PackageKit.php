@@ -45,6 +45,66 @@ final class PackageKit
         $zip->close();
     }
 
+    /**
+     * 机械改写 zip 头里指定条目的 uncompressed size 字段（本地头与中央目录都改），
+     * 模拟中央目录声明说谎的恶意包：条目内容不变，CRC 仍对得上实际数据。
+     * 只用于测试，fakeSize 须落在 uint32 内。
+     */
+    public static function forgeEntrySize(string $file, string $entry, int $fakeSize): void
+    {
+        $raw = file_get_contents($file);
+        if (!is_string($raw)) {
+            throw new \RuntimeException('无法读取测试 zip：' . $file);
+        }
+        $patched = 0;
+        // 本地文件头 PK\x03\x04：uncompressed size 在头偏移 22，名字在偏移 30
+        $patched += self::patchHeaders($raw, "PK\x03\x04", 22, 26, 30, $entry, $fakeSize);
+        // 中央目录 PK\x01\x02：uncompressed size 在头偏移 24，名字在偏移 46
+        $patched += self::patchHeaders($raw, "PK\x01\x02", 24, 28, 46, $entry, $fakeSize);
+        if ($patched === 0) {
+            throw new \RuntimeException('测试 zip 中找不到条目头：' . $entry);
+        }
+        if (file_put_contents($file, $raw) === false) {
+            throw new \RuntimeException('无法写回伪造后的测试 zip');
+        }
+    }
+
+    /**
+     * 扫描给定签名的所有头，名字匹配的条目把 uncompressed size 改写为 fakeSize。
+     * 返回改写的头数；按引用直接改 $raw。
+     */
+    private static function patchHeaders(
+        string &$raw,
+        string $signature,
+        int $sizeOffset,
+        int $nameLengthOffset,
+        int $nameOffset,
+        string $entry,
+        int $fakeSize,
+    ): int {
+        $patched = 0;
+        $position = 0;
+        $length = strlen($raw);
+        while (($found = strpos($raw, $signature, $position)) !== false) {
+            $position = $found + 1;
+            if ($found + $nameOffset > $length) {
+                continue;
+            }
+            $nameLength = unpack('vlen', substr($raw, $found + $nameLengthOffset, 2));
+            if (!is_array($nameLength) || !is_int($nameLength['len'])) {
+                continue;
+            }
+            $name = substr($raw, $found + $nameOffset, $nameLength['len']);
+            if ($name !== $entry) {
+                continue;
+            }
+            $raw = substr_replace($raw, pack('V', $fakeSize), $found + $sizeOffset, 4);
+            $patched++;
+        }
+
+        return $patched;
+    }
+
     public static function fixtureDir(string $app): string
     {
         return self::repoRoot() . '/server/tests/Fixtures/plugin/' . $app;

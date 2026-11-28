@@ -22,6 +22,7 @@ final class SafeFsException extends \RuntimeException
     public const REMOVE_FAILED = 'SAFEFS_REMOVE_FAILED';
     public const MKDIR_FAILED = 'SAFEFS_MKDIR_FAILED';
     public const ROOT_INVALID = 'SAFEFS_ROOT_INVALID';
+    public const SIZE_EXCEEDED = 'SAFEFS_SIZE_EXCEEDED';
 
     private function __construct(
         public readonly string $reason,
