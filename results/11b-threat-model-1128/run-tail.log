@@ -1,0 +1,13 @@
+完成。
+
+- PR：https://github.com/supdger/sandadmin/pull/126
+- 状态：`OPEN`、非草稿、未合并；`mergedAt=null`
+- 分支：`docs/threat-model-1128`
+- 提交 SHA：`e32beec69c82d1da4e40be06b6ab99b8403f5f7b`
+- 开工基线 SHA：`f1e7c5c8bca4229e00e696d828ead2ab80d49520`
+- PR 只含 6 个威胁模型文档，无业务代码改动
+- `tools/pre-merge.sh --fast` 全部门禁通过；命名检查 FAIL=0/WARN=0
+- 主代理与子代理模型证据均为 `swe-2-1-high`
+- RESULT 已写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/11b-threat-model-1128/RESULT.md)
+
+=== RUN COMPLETE ===
