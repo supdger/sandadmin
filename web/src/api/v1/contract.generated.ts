@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:37ab83381b7353514761d4e11ad746e34a5f53ba5a4f3b278e844bf7bd45bdd7
+// 源哈希: sha256:87c997d4e8b29dde60a6ce03ed8e10d7b5a1253b31316b4002a7ce7e8b985669
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -161,6 +161,15 @@ export interface ContractOperation {
 
 /** 契约 operation 全集（方法+路径即路由表事实） */
 export const OPERATIONS: readonly ContractOperation[] = [
+  {
+    method: 'GET',
+    path: '/health/live',
+    operationId: 'healthLive',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['system'],
+  },
   {
     method: 'POST',
     path: '/api/admin/v1/files',

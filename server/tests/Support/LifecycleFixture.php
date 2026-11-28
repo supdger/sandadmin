@@ -20,6 +20,7 @@ final class LifecycleFixture
     /** @param array<string, mixed> $override */
     public static function insert(Connection $conn, string $publicId, array $override = []): void
     {
+        $requesterId = UserFixture::ensureUser($conn, '13900001009', '生命周期申请人', '生命周期夹具部');
         $conn->insert('sand_system_lifecycle_request', array_merge([
             'public_id' => $publicId,
             'kind' => 'plugin_install',
@@ -37,7 +38,7 @@ final class LifecycleFixture
             'rolled_back' => false,
             'error_code' => null,
             'error_message' => null,
-            'requested_by' => 9,
+            'requested_by' => $requesterId,
             'request_id' => 'fx_' . bin2hex(random_bytes(8)),
             'executor_id' => 'package-ops',
             'create_time' => '2026-01-02T03:04:05+00:00',

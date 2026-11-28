@@ -1,0 +1,26 @@
+# SandAdmin webman systemd 单元模板；仓库只提供模板，不安装、不启用。
+# 使用前按实际部署调整 User/Group、WorkingDirectory、EnvironmentFile 和各路径。
+# EnvironmentFile 至少提供 SAND_IDGEN_NODE_RANGE、SAND_IDGEN_NODE_ID、
+# SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS，以及该部署要求的数据库与安全配置。
+[Unit]
+Description=SandAdmin webman service
+Documentation=https://github.com/supdger/sandadmin
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Type=forking
+User=sandadmin
+Group=sandadmin
+WorkingDirectory=/opt/sandadmin/server
+EnvironmentFile=/etc/sandadmin/sandadmin.env
+ExecStart=/usr/bin/env php /opt/sandadmin/server/start.php start -d
+ExecStop=/usr/bin/env php /opt/sandadmin/server/start.php stop
+PIDFile=/opt/sandadmin/server/runtime/webman.pid
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
