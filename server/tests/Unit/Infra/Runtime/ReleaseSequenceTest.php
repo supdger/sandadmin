@@ -1,0 +1,89 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Unit\Infra\Runtime;
+
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Runtime\ReleaseSequence;
+
+final class ReleaseSequenceTest extends TestCase
+{
+    public function testParseArgsAcceptsDocumentedOptions(): void
+    {
+        $options = ReleaseSequence::parseArgs([
+            '--server-root=/tmp/server',
+            '--base-url=http://127.0.0.1:19123',
+            '--probe-path=/health/release',
+            '--flag-file=/tmp/drain.json',
+            '--lb-wait-seconds=1',
+            '--ready-timeout-seconds=3',
+            '--reload-timeout-seconds=40',
+            '--drain-ttl-seconds=90',
+            '--dry-run',
+        ]);
+
+        self::assertSame('/tmp/server', $options['server_root']);
+        self::assertSame(19123, ReleaseSequence::readBasePort($options['base_url']));
+        self::assertSame(1, $options['lb_wait_seconds']);
+        self::assertSame(40, $options['reload_timeout_seconds']);
+        self::assertTrue($options['dry_run']);
+    }
+
+
+    public function testFlagFileDefaultFollowsServerRoot(): void
+    {
+        $options = ReleaseSequence::parseArgs(['--server-root=/tmp/custom-server']);
+
+        self::assertSame('/tmp/custom-server/runtime/release/drain.json', $options['flag_file']);
+    }
+
+    public function testParseArgsRejectsNonHealthProbe(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        ReleaseSequence::parseArgs(['--probe-path=/ready']);
+    }
+
+    public function testParseArgsRejectsAutoForFixedWait(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        ReleaseSequence::parseArgs(['--lb-wait-seconds=auto']);
+    }
+
+    public function testProcessTitleMatchersAreExact(): void
+    {
+        $startFile = '/repo/server/start.php';
+        self::assertTrue(ReleaseSequence::isMasterCommand('WorkerMan: master process  start_file=/repo/server/start.php', $startFile));
+        self::assertFalse(ReleaseSequence::isMasterCommand('WorkerMan: master process  start_file=/other/start.php', $startFile));
+        self::assertSame(19123, ReleaseSequence::readWorkerPort('WorkerMan: worker process  webman http://0.0.0.0:19123'));
+        self::assertNull(ReleaseSequence::readWorkerPort('WorkerMan: worker process  monitor none'));
+        self::assertNull(ReleaseSequence::readWorkerPort('php server.php webman http://0.0.0.0:19123'));
+    }
+
+    public function testWorkersReplacedRequiresSameCountAndNoOverlap(): void
+    {
+        self::assertTrue(ReleaseSequence::workersReplaced([101, 102], [103, 104]));
+        self::assertFalse(ReleaseSequence::workersReplaced([101, 102], [103]));
+        self::assertFalse(ReleaseSequence::workersReplaced([101, 102], [102, 103]));
+    }
+
+    public function testReloadTimeoutScalesWithWorkerCount(): void
+    {
+        self::assertSame(45, ReleaseSequence::reloadTimeout(1, 30));
+        self::assertSame(75, ReleaseSequence::reloadTimeout(2, 30));
+    }
+
+    public function testPidFileParsingRejectsMalformedContent(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'release-sequence-pid-');
+        self::assertIsString($path);
+        file_put_contents($path, "bad\n");
+        self::assertNull(ReleaseSequence::readPidFile($path));
+        file_put_contents($path, "12345\n");
+        self::assertSame(12345, ReleaseSequence::readPidFile($path));
+        unlink($path);
+    }
+}

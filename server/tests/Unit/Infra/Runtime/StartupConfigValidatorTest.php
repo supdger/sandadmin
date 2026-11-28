@@ -42,6 +42,16 @@ final class StartupConfigValidatorTest extends TestCase
         StartupConfigValidator::assertValid($config);
     }
 
+
+    public function testRejectsEmptyReleaseDrainFile(): void
+    {
+        $config = self::config();
+        $config['runtime']['release_drain_file'] = '';
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('runtime.release_drain_file');
+        StartupConfigValidator::assertValid($config);
+    }
+
     public function testRejectsNegativeStreamThreshold(): void
     {
         $config = self::config();
@@ -98,7 +108,7 @@ final class StartupConfigValidatorTest extends TestCase
     private static function config(): array
     {
         return [
-            'runtime' => ['memory_watermark_bytes' => null],
+            'runtime' => ['memory_watermark_bytes' => null, 'release_drain_file' => '/tmp/drain.json'],
             'stream' => [
                 'profiles' => [
                     'web' => [

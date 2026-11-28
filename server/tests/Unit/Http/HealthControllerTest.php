@@ -9,6 +9,7 @@ namespace Sandadmin\Tests\Unit\Http;
 
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\HealthController;
+use Sandadmin\Infra\Runtime\ReleaseDrain;
 use support\Request;
 
 final class HealthControllerTest extends TestCase
@@ -35,6 +36,43 @@ final class HealthControllerTest extends TestCase
         $body = json_decode($response->rawBody(), true);
         self::assertIsArray($body);
         self::assertSame('live', $body['message'] ?? null);
+    }
+
+    public function testReleaseReturns200WhenFlagIsMissing(): void
+    {
+        $drain = new ReleaseDrain(sys_get_temp_dir() . '/missing-release-drain-' . bin2hex(random_bytes(4)) . '.json');
+        $controller = new HealthController(static fn (): string => 'serving-message', $drain);
+        $response = $controller->release(self::request());
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('no-store', $response->getHeader('Cache-Control'));
+        self::assertNull($response->getHeader('Retry-After'));
+        self::assertSame(['status' => 'serving', 'message' => 'serving-message'], json_decode($response->rawBody(), true));
+    }
+
+    public function testReleaseReturns503WhenFlagIsInvalid(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'release-drain-health-');
+        self::assertIsString($path);
+        file_put_contents($path, '{bad json');
+        $controller = new HealthController(static fn (): string => 'draining-message', new ReleaseDrain($path));
+        $response = $controller->release(self::request());
+        unlink($path);
+
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame('1', $response->getHeader('Retry-After'));
+        self::assertSame(['status' => 'draining', 'message' => 'draining-message'], json_decode($response->rawBody(), true));
+    }
+
+    public function testReleaseFallsBackToKeyWhenMessageIsEmpty(): void
+    {
+        $drain = new ReleaseDrain(sys_get_temp_dir() . '/missing-release-drain-' . bin2hex(random_bytes(4)) . '.json');
+        $controller = new HealthController(static fn (): string => '', $drain);
+        $response = $controller->release(self::request());
+        $body = json_decode($response->rawBody(), true);
+
+        self::assertIsArray($body);
+        self::assertSame('release_serving', $body['message'] ?? null);
     }
 
     private static function request(): Request

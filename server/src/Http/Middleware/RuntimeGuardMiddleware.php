@@ -9,6 +9,8 @@ namespace Sandadmin\Http\Middleware;
 
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
+use Sandadmin\Infra\Runtime\WorkerDrain;
+use support\Container;
 use Webman\Http\Request;
 use Webman\Http\Response;
 use Webman\MiddlewareInterface;
@@ -26,25 +28,47 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
 
     private readonly ProcessRecycle $recycle;
 
-    public function __construct(?RequestContextStore $contexts = null, ?ProcessRecycle $recycle = null)
-    {
+    private readonly WorkerDrain $drain;
+
+    public function __construct(
+        ?RequestContextStore $contexts = null,
+        ?ProcessRecycle $recycle = null,
+        ?WorkerDrain $drain = null,
+    ) {
         $this->contexts = $contexts ?? new RequestContextStore();
         $this->recycle = $recycle ?? ProcessRecycle::fromConfig();
+        $this->drain = $drain ?? self::sharedDrain();
     }
 
     public function process(Request $request, callable $handler): Response
     {
+        $connection = $request->connection;
+        $this->drain->beginRequest($connection);
         try {
             $response = ($handler)($request);
         } finally {
-            $this->contexts->clear();
-            $this->contexts->assertResidueFree();
-            $this->recycle->noteRequest();
+            try {
+                $this->contexts->clear();
+                $this->contexts->assertResidueFree();
+                $this->recycle->noteRequest();
+            } finally {
+                $this->drain->endRequest($connection);
+            }
         }
         if (!$response instanceof Response) {
             throw new \RuntimeException('运行时守卫中间件下游必须返回 Response');
         }
 
         return $response;
+    }
+
+    private static function sharedDrain(): WorkerDrain
+    {
+        $drain = Container::get(WorkerDrain::class);
+        if (!$drain instanceof WorkerDrain) {
+            throw new \RuntimeException('WorkerDrain 容器实例类型非法');
+        }
+
+        return $drain;
     }
 }

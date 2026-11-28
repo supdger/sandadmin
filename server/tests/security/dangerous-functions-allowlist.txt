@@ -5,3 +5,5 @@ app/process/Monitor.php
 # MCP 开发工具固定 argv 子进程（proc_open 数组形式不过 shell，参数无调用方原文，
 # 仅在 .sand-dev-build 开发构建 + 本机回环 + 令牌三道门槛后可达）：
 src/Infra/Mcp/Dev/Subprocess.php
+# 发版序列 CLI 固定 argv 调 ps 与 start.php reload -g（数组形式 proc_open，不过 shell，不在 HTTP 请求路径）：
+src/Infra/Runtime/ReleaseSequence.php

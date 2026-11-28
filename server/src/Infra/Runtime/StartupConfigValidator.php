@@ -40,6 +40,10 @@ final class StartupConfigValidator
         if ($watermark !== null && (!is_int($watermark) || $watermark < 0)) {
             throw new \InvalidArgumentException('runtime.memory_watermark_bytes 必须是 null（自动推导）或不小于 0 的整数');
         }
+        $drainFile = $runtime['release_drain_file'] ?? null;
+        if ($drainFile !== null && (!is_string($drainFile) || $drainFile === '')) {
+            throw new \InvalidArgumentException('runtime.release_drain_file 必须是非空字符串');
+        }
     }
 
     /** @param mixed $stream */
