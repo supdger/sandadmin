@@ -20,6 +20,7 @@ use support\Response;
  */
 final class HealthController
 {
+    /** @var Closure(): string|null */
     private readonly ?Closure $message;
 
     /** @param callable(): string $message 测试注入；空走 zh_CN 语言包 */
@@ -30,15 +31,10 @@ final class HealthController
 
     public function live(Request $request): Response
     {
-        $message = $this->message?->__invoke() ?? trans('live', [], 'health');
+        $message = $this->message !== null ? ($this->message)() : trans('live', [], 'health');
 
-        return new Response(
-            200,
-            ['Content-Type' => 'application/json; charset=utf-8'],
-            json_encode(
-                ['status' => 'ok', 'message' => $message !== '' ? $message : 'live'],
-                JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR,
-            ),
-        );
+        // 应答只能经存活探针唯一入口拼出：路由权限门禁靠这个调用形态
+        // 识别 public 存活探针证据，绕过它拼应答会被门禁判缺证据。
+        return LivenessProbe::respond($message);
     }
 }
