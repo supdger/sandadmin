@@ -18,6 +18,7 @@ final class GracefulDrainAcceptanceTest extends TestCase
         self::assertStringContainsString('const GD_PORT_MIN = 19100;', $source);
         self::assertStringContainsString('const GD_PORT_MAX = 19199;', $source);
         self::assertStringContainsString('--lb-wait-seconds=1', $source);
+        self::assertStringContainsString('/tools/release-sequence.php', $source);
         self::assertStringContainsString('proc_terminate($process)', $source);
         self::assertStringNotContainsString('shell_exec(', $source);
         self::assertStringNotContainsString('pkill ', $source);

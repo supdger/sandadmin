@@ -512,7 +512,7 @@ function gdRunRelease(string $root, int $port, string $flagFile, string $environ
 {
     $command = [
         PHP_BINARY,
-        $root . '/server/bin/release-sequence.php',
+        $root . '/tools/release-sequence.php',
         '--server-root=' . $root . '/server',
         '--base-url=http://127.0.0.1:' . $port,
         '--probe-path=/health/release',

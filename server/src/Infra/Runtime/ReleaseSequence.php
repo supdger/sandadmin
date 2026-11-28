@@ -24,6 +24,15 @@ final class ReleaseSequence
 
     private const POLL_MICROSECONDS = 100000;
 
+    /** @var \Closure(list<string>, string|null):array{exit_code:int,stdout:string,stderr:string} */
+    private readonly \Closure $commandRunner;
+
+    /** @param \Closure(list<string>, string|null):array{exit_code:int,stdout:string,stderr:string} $commandRunner */
+    public function __construct(\Closure $commandRunner)
+    {
+        $this->commandRunner = $commandRunner;
+    }
+
     /**
      * @param list<string> $argv
      * @return array{server_root:string,base_url:string,probe_path:string,flag_file:string,lb_wait_seconds:int,ready_timeout_seconds:int,reload_timeout_seconds:int|null,drain_ttl_seconds:int|null,dry_run:bool,help:bool}
@@ -172,7 +181,7 @@ final class ReleaseSequence
 
     public static function usage(): string
     {
-        return '用法：php server/bin/release-sequence.php '
+        return '用法：php tools/release-sequence.php '
             . '[--server-root=PATH] [--base-url=URL] [--probe-path=/health/release] '
             . '[--flag-file=PATH] [--lb-wait-seconds=10] [--ready-timeout-seconds=5] '
             . '[--reload-timeout-seconds=auto] [--drain-ttl-seconds=auto] [--dry-run]';
@@ -261,12 +270,12 @@ final class ReleaseSequence
         if ($masterPid === null || !self::processAlive($masterPid)) {
             throw new \RuntimeException('webman pid 文件缺失或 master 不存活');
         }
-        if (!self::isMasterCommand(self::commandLine($masterPid), $startFile)) {
+        if (!self::isMasterCommand($this->commandLine($masterPid), $startFile)) {
             throw new \RuntimeException('pid 文件指向的 master 不属于当前 start.php');
         }
 
         $basePort = self::readBasePort((string) $options['base_url']);
-        $workers = self::webWorkerPids($masterPid, $basePort);
+        $workers = $this->webWorkerPids($masterPid, $basePort);
         if ($workers === []) {
             throw new \RuntimeException('没有找到与 base-url 端口一致的 web worker');
         }
@@ -294,12 +303,12 @@ final class ReleaseSequence
         $drain = new ReleaseDrain((string) $options['flag_file']);
         $drainId = bin2hex(random_bytes(16));
         try {
-            $expiresAt = $drain->activate($drainId, $drainTtl);
+            $expiresEpochSeconds = $drain->activate($drainId, $drainTtl);
         } catch (\Throwable $error) {
             $this->fail('FAIL drain_activate error=' . $error::class);
             return self::EXIT_ACTIVATE;
         }
-        $this->line(sprintf('PASS drain_activated drain_id=%s expires_at=%d', $drainId, $expiresAt));
+        $this->line(sprintf('PASS drain_activated drain_id=%s expires_epoch_seconds=%d', $drainId, $expiresEpochSeconds));
 
         $probeUrl = self::probeUrl((string) $options['base_url'], (string) $options['probe_path']);
         $probeElapsed = self::waitProbeStatus($probeUrl, 503, (float) $options['ready_timeout_seconds']);
@@ -315,7 +324,7 @@ final class ReleaseSequence
 
         $before = $preflight['worker_pids'];
         $command = [PHP_BINARY, $preflight['start_file'], 'reload', '-g'];
-        $reload = self::runCommand($command, (string) $options['server_root']);
+        $reload = $this->runCommand($command, (string) $options['server_root']);
         if ($reload['exit_code'] !== 0) {
             $drain->clear($drainId);
             $this->fail(sprintf('FAIL reload_signaling exit_code=%d', $reload['exit_code']));
@@ -323,7 +332,7 @@ final class ReleaseSequence
         }
         $this->line('PASS reload_signaled');
 
-        $replacement = self::waitReplacement(
+        $replacement = $this->waitReplacement(
             $preflight['master_pid'],
             $preflight['base_port'],
             $preflight['start_file'],
@@ -473,15 +482,15 @@ final class ReleaseSequence
      *
      * @return array{pids:list<int>,elapsed_ms:int}|null
      */
-    private static function waitReplacement(int $masterPid, int $port, string $startFile, array $before, float $timeoutSeconds): ?array
+    private function waitReplacement(int $masterPid, int $port, string $startFile, array $before, float $timeoutSeconds): ?array
     {
         $started = microtime(true);
         $deadline = $started + $timeoutSeconds;
         do {
-            if (!self::processAlive($masterPid) || !self::isMasterCommand(self::commandLine($masterPid), $startFile)) {
+            if (!self::processAlive($masterPid) || !self::isMasterCommand($this->commandLine($masterPid), $startFile)) {
                 return null;
             }
-            $current = self::webWorkerPids($masterPid, $port);
+            $current = $this->webWorkerPids($masterPid, $port);
             if (self::workersReplaced($before, $current)) {
                 return [
                     'pids' => $current,
@@ -495,11 +504,11 @@ final class ReleaseSequence
     }
 
     /** @return list<int> */
-    private static function webWorkerPids(int $masterPid, int $port): array
+    private function webWorkerPids(int $masterPid, int $port): array
     {
         $workers = [];
-        foreach (self::childPids($masterPid) as $pid) {
-            if (self::readWorkerPort(self::commandLine($pid)) === $port) {
+        foreach ($this->childPids($masterPid) as $pid) {
+            if (self::readWorkerPort($this->commandLine($pid)) === $port) {
                 $workers[] = $pid;
             }
         }
@@ -509,10 +518,10 @@ final class ReleaseSequence
     }
 
     /** @return list<int> */
-    private static function childPids(int $masterPid): array
+    private function childPids(int $masterPid): array
     {
         $pids = [];
-        foreach (self::outputLines(['ps', '-axo', 'pid=,ppid=']) as $line) {
+        foreach ($this->outputLines(['ps', '-axo', 'pid=,ppid=']) as $line) {
             if (!preg_match('/^\s*(\d+)\s+(\d+)\s*$/', $line, $matches)) {
                 continue;
             }
@@ -525,9 +534,9 @@ final class ReleaseSequence
         return $pids;
     }
 
-    private static function commandLine(int $pid): string
+    private function commandLine(int $pid): string
     {
-        return trim(implode("\n", self::outputLines(['ps', '-o', 'command=', '-p', (string) $pid])));
+        return trim(implode("\n", $this->outputLines(['ps', '-o', 'command=', '-p', (string) $pid])));
     }
 
     /**
@@ -535,9 +544,9 @@ final class ReleaseSequence
      *
      * @return list<string>
      */
-    private static function outputLines(array $command): array
+    private function outputLines(array $command): array
     {
-        $result = self::runCommand($command, null);
+        $result = $this->runCommand($command, null);
         if ($result['exit_code'] !== 0 || trim($result['stderr']) !== '') {
             return [];
         }
@@ -549,39 +558,15 @@ final class ReleaseSequence
     }
 
     /**
-     * 数组形式 proc_open，不经 shell 拼接。
+     * 真实子进程边界由 CLI 注入；本类只消费固定 argv 的执行结果。
      *
      * @param list<string> $command
      *
      * @return array{exit_code:int,stdout:string,stderr:string}
      */
-    private static function runCommand(array $command, ?string $cwd): array
+    private function runCommand(array $command, ?string $cwd): array
     {
-        $pipes = [];
-        $process = proc_open(
-            $command,
-            [
-                0 => ['file', '/dev/null', 'r'],
-                1 => ['pipe', 'w'],
-                2 => ['pipe', 'w'],
-            ],
-            $pipes,
-            $cwd,
-        );
-        if (!is_resource($process)) {
-            return ['exit_code' => 127, 'stdout' => '', 'stderr' => 'proc_open failed'];
-        }
-        $stdout = stream_get_contents($pipes[1]);
-        fclose($pipes[1]);
-        $stderr = stream_get_contents($pipes[2]);
-        fclose($pipes[2]);
-        $exitCode = proc_close($process);
-
-        return [
-            'exit_code' => $exitCode,
-            'stdout' => is_string($stdout) ? $stdout : '',
-            'stderr' => is_string($stderr) ? $stderr : '',
-        ];
+        return ($this->commandRunner)($command, $cwd);
     }
 
     /** @return array<string, mixed> */

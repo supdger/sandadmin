@@ -47,6 +47,12 @@ final class ReleaseSequenceTest extends TestCase
         ReleaseSequence::parseArgs(['--probe-path=/ready']);
     }
 
+    public function testUsagePointsAtOperationsCli(): void
+    {
+        self::assertStringContainsString('php tools/release-sequence.php', ReleaseSequence::usage());
+        self::assertStringNotContainsString('server/bin/release-sequence.php', ReleaseSequence::usage());
+    }
+
     public function testParseArgsRejectsAutoForFixedWait(): void
     {
         $this->expectException(\InvalidArgumentException::class);

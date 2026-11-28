@@ -41,7 +41,7 @@ final class ReleaseDrain
         return $this->file;
     }
 
-    /** 未过期且形状合法的旗标存在时禁止二次激活；过期旗标可覆盖。返回 expires_at。 */
+    /** 未过期且形状合法的旗标存在时禁止二次激活；过期旗标可覆盖。返回 expires_epoch_seconds。 */
     public function activate(string $drainId, int $ttlSeconds): int
     {
         if (!self::isValidId($drainId)) {
@@ -54,16 +54,16 @@ final class ReleaseDrain
             throw new \RuntimeException('已有未过期的发布摘流旗标');
         }
 
-        $createTime = time();
+        $createdEpochSeconds = time();
         $payload = json_encode([
             'version' => self::VERSION,
             'drain_id' => $drainId,
-            'created_at' => $createTime,
-            'expires_at' => $createTime + $ttlSeconds,
+            'created_epoch_seconds' => $createdEpochSeconds,
+            'expires_epoch_seconds' => $createdEpochSeconds + $ttlSeconds,
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
         $this->writeAtomically($payload);
 
-        return $createTime + $ttlSeconds;
+        return $createdEpochSeconds + $ttlSeconds;
     }
 
     /** 只按本次 drain_id 清理；身份不符、文件缺失或形状非法都返回 false。 */
@@ -117,20 +117,20 @@ final class ReleaseDrain
             return ['kind' => 'invalid', 'drain_id' => null];
         }
 
-        $expiresAt = $row['expires_at'] ?? null;
-        if (!is_int($expiresAt)) {
+        $expiresEpochSeconds = $row['expires_epoch_seconds'] ?? null;
+        if (!is_int($expiresEpochSeconds)) {
             return ['kind' => 'invalid', 'drain_id' => null];
         }
         $rawId = $row['drain_id'] ?? null;
         $validId = is_string($rawId) && self::isValidId($rawId) ? $rawId : null;
-        if ($expiresAt <= time()) {
+        if ($expiresEpochSeconds <= time()) {
             return ['kind' => 'expired', 'drain_id' => $validId];
         }
         if (($row['version'] ?? null) !== self::VERSION || $validId === null) {
             return ['kind' => 'invalid', 'drain_id' => null];
         }
-        $createTime = $row['created_at'] ?? null;
-        if (!is_int($createTime) || $createTime > $expiresAt) {
+        $createdEpochSeconds = $row['created_epoch_seconds'] ?? null;
+        if (!is_int($createdEpochSeconds) || $createdEpochSeconds > $expiresEpochSeconds) {
             return ['kind' => 'invalid', 'drain_id' => null];
         }
 
