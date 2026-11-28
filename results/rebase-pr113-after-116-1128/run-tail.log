@@ -1,0 +1,23 @@
+我先确认本轮作业目录与仓库入口，随后把合并、解冲突、检查和推送作为一个工作包派发执行；我只核对证据，不直接改仓库。独立验收已通过；验收中发现一个非阻断 caveat：本地检查运行时克隆工作树里有两个 composer 安装后遗留的未提交改动。为让 RESULT 本身完整可追溯，我让执行者只补记这一事实与精确 head 的 CI 交叉证据，不改代码、不再推送。完成。RESULT 已写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/rebase-pr113-after-116-1128/RESULT.md)
+
+关键结果：
+
+- PR #113 仍为 OPEN，未合并、未关闭：<https://github.com/supdger/sandadmin/pull/113>
+- 分支：`feat/route-permission-gate`
+- 最终 head：`ad505a99c6fa7ebefc4def9d707e24001da42bfc`
+- 该 head 是 merge commit，parents 为：
+  - `e7ec20ec2ee4123a3422cdb20096d3e1711e83bb`
+  - `7240c5ebfc8b9cdbd5b5a3c8793223f495239763`
+- `7240c5e` 已是最终分支祖先；普通 push 成功，未 force push。
+- 本次 merge 无冲突；门禁结构与 `/health/live` public 窄证据规则均保留，未放宽。
+- 本地检查：
+  - phpunit 首跑 2 个 `CurlOutboundClientTest` 回环时序偶发失败，已如实记录；
+  - phpunit 重跑通过：919 tests / 7490 assertions；
+  - phpstan 通过；
+  - `tools/pre-merge.sh --fast` 通过。
+- 未发布、未出生产包、未部署、未启隔离测试库、未建库；未触碰并行的 `12k-graceful-drain-1128`。
+- 独立验收结论：PASS。验收发现本地克隆工作树有两个未提交骨架回填类改动，但未进入 commit/PR；已作为 caveat 补记进 RESULT。精确 head 的 GitHub Actions `merge-gates` 四项 job 均 success；这不表示主线慢档全部绿。
+
+本轮使用档案：`dv-implementer-sonnet`、`dv-verifier-swe`、`dv-implementer`；均按配置走 `swe-2-1-high`，实际生成模型未另行查会话库。
+
+=== RUN COMPLETE ===
