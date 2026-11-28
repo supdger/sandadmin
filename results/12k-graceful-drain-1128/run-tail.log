@@ -1,0 +1,40 @@
+完成。RESULT 已写入 [RESULT.md](file:///Users/supdger/agent-work/assistant/12k-graceful-drain-1128/RESULT.md)。
+
+关键结果：
+
+- PR：<https://github.com/supdger/sandadmin/pull/133>
+  - state：`OPEN`
+  - mergedAt：`null`
+  - head：`20155f0f25295c09338a1e2d34b40a94f7d345d3`
+- 分支：`feat/graceful-drain`
+- 开工基线：`1cd67b2a478c426346f1ac4bc55e5c5b32435717`
+- 中途 main 前进到 `3a5a8c738ce55602045017287e95f0b375cd4f89`，分支已接入该主线后推送。
+- 模型：可核 `generation_model` 为 `swe-2-1-high`；未发现使用 Fable/Fusion/Opus/Ultrafast/旧 swe 的证据。
+- 未部署、未合并、未发布、未建库、未改 `composer.lock`、未新增豁免/白名单/baseline。
+- 当前无 19100-19199 监听残留，无验收/发版/webman 进程残留。
+
+独立验收关键证据：
+
+```text
+php tools/accept-graceful-drain.php
+exit 0
+PASS graceful_reload finite_streams=3 stream_events=18 normal_ok=1390 normal_retried=14 normal_failed=0 normal_5xx=0
+PASS hard_cutoff eof_after_reload_ms=31012 normal_failed=0
+INFO ports_released=19100,19101
+```
+
+其他门禁：
+
+- `tools/pre-merge.sh --fast`：exit 0
+- PHPUnit unit：exit 0，953 tests / 7590 assertions
+- PHPStan：exit 0，No errors
+- contract-build `--check`：exit 0
+- route-permission gate：exit 0
+- naming code/notes/terms：exit 0
+
+必须披露的两个边界已写入 RESULT：
+
+1. `web/src/api/v1/contract.generated.ts` 有 diff，但已验证只是 `contract-build` 机械生成物；无手写前端代码。
+2. 压测有 `normal_retried=14`，为空闲 keep-alive 被 drain 关闭后的重连；最终失败数与 5xx 都是 0，但“首次尝试零传输错误”未被证明。
+
+=== RUN COMPLETE ===
