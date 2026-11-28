@@ -1,0 +1,17 @@
+已完成 12y 重跑，只开了未合并 PR，未合并、未发布。
+
+- PR：<https://github.com/supdger/sandadmin/pull/123>
+- 状态：`OPEN`，非草稿，`mergedAt/mergeCommit/mergedBy` 均为 `null`
+- 分支：`docs/skill-totp-mysql-1128`
+- 提交：`e4d5a013ffabee5e0c0f34ed85ada99cc73d1072`
+- 开工基线：`5360129459241f4e0531fe3483f7c1f19119f7cd`
+- 改动范围：仅 `.agents/skills/` 下 8 个文档；只改 MySQL 8.4 LTS 下限与双因素/TOTP 两处口径
+- 上游 `~/.shared-skills/`：6 个对应文件已对齐，`tools/skill-sync.sh` 四目录全部通过
+- 门禁：`git diff --check`、命名检查、`tools/pre-merge.sh --fast` 均通过；PHPUnit `OK (737 tests, 6877 assertions)`，PHPStan 无错误
+- 独立验收：`dv-verifier` PASS，`dv-verifier-swe` PASS
+- 模型证据：CLI 日志与配置均指向 `swe-2-1-high`；`sessions.db` 的 model 字段为空，已在 RESULT 中如实注明
+- 非阻断观察：PR `mergeStateStatus=UNSTABLE`（仍 `MERGEABLE`），通常表示检查/审批状态未完全稳定；本任务不要求合并，未处理
+
+RESULT 已写入：`~/agent-work/assistant/12y-skill-docs-totp-mysql-1128/RESULT.md`
+
+=== RUN COMPLETE ===
