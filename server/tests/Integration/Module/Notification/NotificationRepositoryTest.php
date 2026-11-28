@@ -137,7 +137,11 @@ final class NotificationRepositoryTest extends TestCase
 
     public function testCountUnreadSkipsDraftExpiredAndRead(): void
     {
-        NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif草稿', 'state' => 'draft']);
+        NotificationFixture::insertAnnouncement(self::$conn, [
+            'title' => 'cknotif草稿',
+            'state' => 'draft',
+            'published_time' => null,
+        ]);
         NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif过期', 'expire_time' => '2026-01-01T00:00:00+00:00']);
         $read = NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif已读']);
         $this->addRead($read, self::$userId);
