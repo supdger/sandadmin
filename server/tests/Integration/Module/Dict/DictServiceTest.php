@@ -18,6 +18,7 @@ use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Tests\Support\UserFixture;
 
 /**
  * 选项服务落库行为：来源标记、used 引用、审计与排序。
@@ -27,6 +28,7 @@ use Sandadmin\Module\Org\OrgSql;
 final class DictServiceTest extends TestCase
 {
     private static Connection $conn;
+    private static int $actorId;
     private DictService $dicts;
     private OrgActor $actor;
 
@@ -37,6 +39,7 @@ final class DictServiceTest extends TestCase
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
         self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$actorId = UserFixture::ensureUser(self::$conn, '13900001007', '测试管理员', '字典集成部');
         // 0005 迁移的引用表：基线较旧的库可能还没有，缺才建
         self::$conn->executeStatement(
             'CREATE TABLE IF NOT EXISTS sand_system_dict_item_ref ('
@@ -67,7 +70,7 @@ final class DictServiceTest extends TestCase
     {
         self::wipe();
         $this->dicts = new DictService(self::$conn, new OrgAudit(self::$conn), new OrgIdempotency(null));
-        $this->actor = new OrgActor(7, '测试管理员', null, true, ['*']);
+        $this->actor = new OrgActor(self::$actorId, '测试管理员', null, true, ['*']);
     }
 
     private static function wipe(): void
@@ -267,7 +270,7 @@ final class DictServiceTest extends TestCase
         self::assertSame('dict', $audit['module']);
         self::assertSame('create', $audit['action']);
         self::assertSame('dict_type', $audit['target_type']);
-        self::assertSame('7', OrgSql::str($audit['actor_id'] ?? null));
+        self::assertSame((string) self::$actorId, OrgSql::str($audit['actor_id'] ?? null));
     }
 
     public function testUpdateTypeChangesNameAndRemark(): void

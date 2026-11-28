@@ -17,6 +17,7 @@ use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Package\PackageGate;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Tests\Support\LifecycleFixture;
+use Sandadmin\Tests\Support\UserFixture;
 
 /**
  * 插件与系统升级网页入口的落库行为：目录、入队（RETURNING public_id::text
@@ -29,6 +30,7 @@ final class PackageOpsTest extends TestCase
     private const PUBLIC_ID = '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed';
 
     private static Connection $conn;
+    private static int $superId;
     private PackageOps $ops;
     private OrgActor $super;
     /** @var array<string, string|false> */
@@ -41,6 +43,7 @@ final class PackageOpsTest extends TestCase
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
         self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$superId = UserFixture::ensureUser(self::$conn, '13900002007', '超管', '插件操作部');
         self::wipe();
     }
 
@@ -65,7 +68,7 @@ final class PackageOpsTest extends TestCase
         }
         self::wipe();
         $this->ops = new PackageOps(self::$conn, sys_get_temp_dir() . '/sand-package-test-' . getmypid());
-        $this->super = new OrgActor(7, '超管', null, true, ['*']);
+        $this->super = new OrgActor(self::$superId, '超管', null, true, ['*']);
     }
 
     protected function tearDown(): void
