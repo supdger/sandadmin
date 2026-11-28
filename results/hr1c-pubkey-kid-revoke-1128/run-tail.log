@@ -1,0 +1,28 @@
+Error: Agent error: Connection error, send a message to continue retrying: {
+  "cognition.ai/errorKind": "unavailable",
+  "cognition.ai/retryable": true
+}
+[Sat Nov 28 09:16:34 PST 2026] completed PR #131 OPEN head 5a794a81fecb9e8ebaa247430bf230b1c9919e38; RESULT.md written
+已完成续跑并交付：
+
+- PR：https://github.com/supdger/sandadmin/pull/131
+- 状态：OPEN、未合并，`mergeCommit=null`
+- 分支：`feat/hr1c-pubkey-kid-revoke-1128`
+- head：`5a794a81fecb9e8ebaa247430bf230b1c9919e38`
+- 开工基线：`eab418359bbc5095713dfa899c5b2c18b961132d`（#127 head）
+- RESULT 已写入：`/Users/supdger/agent-work/assistant/hr1c-pubkey-kid-revoke-1128/RESULT.md`
+
+本地验证已完成：
+
+- PHPUnit unit：`OK (765 tests, 7088 assertions)`，exit 0
+- 信任链专项测试：`OK (26 tests, 118 assertions)`，exit 0
+- 编译版/签名真值专项测试：`OK (7 tests, 42 assertions)`，exit 0
+- PHPStan：`[OK] No errors`，exit 0
+- `tools/pre-merge.sh --fast`：`全部门禁通过`
+- naming 检查：exit 0；WARN 已逐条写入 RESULT 说明
+
+远端检查已如实记录：merge-gates 两个事件均通过；pull_request 的 dependency-audit 通过；push 事件 dependency-audit 因分支未合入已修复依赖的 #125、仍审计旧 lock 而失败，未写成“全部通过”。
+
+未改前端、未动 `composer.lock`、未建库、未跑 integration tests、未合并 #125/#126/#127/#128，未发布、未出生产包。制品签名保护信任根本身仍是发布链剩余缺口，已在 PR 与 RESULT 中明确记录，未冒充完成。
+
+=== RUN COMPLETE ===
