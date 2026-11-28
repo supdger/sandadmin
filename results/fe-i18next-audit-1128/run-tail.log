@@ -1,0 +1,42 @@
+已按停止条件收口，**未开 PR、未推送、未合并**。RESULT 已写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/fe-i18next-audit-1128/RESULT.md)
+
+关键结论：
+
+- 本地候选分支：`fix/fe-i18next-audit-1128`
+- 基线：`f1e7c5c8bca4229e00e696d828ead2ab80d49520`
+- 本地未推送提交：`b1ff1d753f494f84f270bb536d898a9b27ba94f1`
+- 远端分支不存在，`gh pr list --head fix/fe-i18next-audit-1128` 为 `[]`
+- 两端 `pnpm audit --prod` 仍按版本号报红：
+  - `sandadmin-artd`：i18next moderate ×1，EXIT=1
+  - `web`：i18next moderate ×1 + 既有 dompurify low ×3，EXIT=1
+- 未加白名单/豁免，未用 overrides 写入候选，未改 `server/composer.lock`，未建库，未合并。
+- 测试证据：web vitest 125 文件、536 passed + 2 skipped；artd node:test 38/38；`tools/pre-merge.sh --fast` EXIT=0。
+- 独立验收结论为 **FAIL / 必须返工**：patch 虽正确修到 npm 的 `i18next@20.6.1` 副本，但 wangeditor dist 内 vendored 的 i18next 才是真实运行路径；经 `@wangeditor/editor.i18nAddResources()` 仍可破坏 `Object.prototype.hasOwnProperty.call`。这需要总监裁定是否另行授权 patch wangeditor 内嵌副本或按输入静态可控接受风险。
+- 「强制改密页」偶发项未做代码测稳；当前 guards 专项 8/8 通过，全量 vitest 也通过。
+- 不能写成“第一批检查全部通过”。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 / `swe-2-1-high`；启动日志记录 `resolved_model_uid=swe-2-1-high`
+- 子 Agent：`dv-scout` ×2、`dv-implementer-sonnet`、`dv-verifier`、`dv-verifier-swe`，均按 `swe-2-1-high` 派发；未用 Fable/Fusion/Opus/Ultrafast。`dv-verifier-swe` 为补充窄复核，结束前未返回；关键 vendored 事实已由 `dv-verifier` 独立证实。
+
+## 任务记录
+
+- 已修改：任务目录证据与报告；候选 repo 内 6 个前端依赖/patch 文件已进入本地提交
+- 已验证：两端 audit、web vitest、artd node:test、`tools/pre-merge.sh --fast`、独立运行时攻击复现；详见 RESULT 与证据文件
+- 已提交/已部署：本地提交是；推送/PR/合并/部署均否
+- 未完成：未开 PR；audit 仍红；wangeditor vendored runtime 修复路径需总监裁定
+
+=== RUN COMPLETE ===补充复核子代理已返回，结论与独立验收一致：候选 patch 只修到 npm 休眠副本，未修到 WangEditor 实际运行的 vendored i18next；我已把 `RESULT.md` 中“未返回”的记录更正为“已返回并独立确认 vendored runtime 阻断”。
+
+## 模型记录
+- 主 Agent：SWE-2.1 / `swe-2-1-high`
+- 子 Agent：`dv-verifier-swe` 已返回，实际自述 `swe-2-1-high`；其余子代理均按 `swe-2-1-high` 派发
+
+## 任务记录
+- 已修改：`RESULT.md` 模型/验收记录一处更正
+- 已验证：无新增验证；采用已完成子代理回报
+- 已提交/已部署：否
+- 未完成：同前，未开 PR；vendored runtime 修复路径需总监裁定
+
+=== RUN COMPLETE ===
