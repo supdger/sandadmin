@@ -1,0 +1,45 @@
+完成。PR #116 已接入当前主线并保持 **OPEN、未合并**。
+
+- RESULT：[RESULT.md](file:///Users/supdger/agent-work/assistant/rebase-pr116-main-1128/RESULT.md)
+- 开工时 `origin/main`：`ec6bb8798b153ebe09b07641d08dc2551b31db16`，确认其为第 117 号单合并提交，且不是只接到 `1cd67b2`
+- 原分支 head：`00c772dc5aac144219a793990f5bb725270e3a08`
+- 更新后分支 head：`91cf4542e7444f771315cb5a9b6aed3285fea45b`
+- merge commit parents：`00c772dc5aac144219a793990f5bb725270e3a08` + `ec6bb8798b153ebe09b07641d08dc2551b31db16`
+- 已普通 push 到 `feat/package-reject-migrations`；未 force push、未 rebase、未 reset hard、未跳 hook
+- PR：<https://github.com/supdger/sandadmin/pull/116>，最终核验为 `OPEN`、`mergedAt=null`、`mergeCommit=null`
+
+冲突处理：
+
+- 共 21 个冲突文件
+- `tools/package-ops` 手工解冲突，保留主线 `PackageText` 文案改造，同时保留 PR 的 `error_code` 机读输出
+- 其余 20 个契约生成物未机械选边，按合并后的 `contract/openapi.yaml` 运行 `php tools/contract-build` 重新生成，`--check` 通过
+
+本地检查：
+
+- `php tools/contract-build`：通过
+- `php tools/contract-build --check`：通过
+- `php -l tools/package-ops`：通过
+- `cd server && vendor/bin/phpunit --testsuite unit`：通过，`OK (880 tests, 7392 assertions)`
+- `cd server && vendor/bin/phpstan analyse`：通过，无错误
+- `tools/pre-merge.sh --fast`：通过，末尾“全部门禁通过”
+- 未启动隔离测试库、未建库、未跑慢档/三库矩阵
+
+独立验收：`dv-verifier-swe` 结论 **PASS**。同时核实远端分支 head、祖先关系、PR 状态、普通 push 证据、diff 范围和 RESULT 内容。
+
+需要注意的远端状态：同一 head 的 push event `merge-gates` 已通过；pull_request event 的 fast job 仍有 1 个 Vitest unhandled error（Semi Tooltip / `DeptsPage.test.tsx` 路径），PR 当前因此是 `mergeStateStatus=UNSTABLE`。该文件和前端依赖不在本 PR 净 diff 内，RESULT 已如实记录，没有写成通过，也没有擅自改测试或 CI。
+
+明确未做：未合入、未关闭 PR、未发布、未出生产包、未部署、未启隔离库；未改并行作业分支或禁止触碰分支。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / MEDIUM / windsurf backend；`sessions.db` 记录 `generation_model=swe-2-1-high`
+- 子 Agent：`dv-implementer-sonnet = swe-2-1-high → swe-2-1-high`；`dv-verifier-swe = swe-2-1-high → swe-2-1-high`
+
+## 任务记录
+
+- 已修改：远端 `feat/package-reject-migrations` 更新到 `91cf4542e7444f771315cb5a9b6aed3285fea45b`；本地交付文件 `/Users/supdger/agent-work/assistant/rebase-pr116-main-1128/RESULT.md` 及检查日志
+- 已验证：本地 contract build/check、phpunit unit、phpstan、pre-merge fast 均 exit 0；独立验收 PASS
+- 已提交/已部署：已提交 merge commit 并普通 push 到 PR 分支；未合并 PR；未部署
+- 未完成：无本任务阻塞；遗留外部状态是 pull_request event fast job 的前端 flake，需后续按主线口径处理
+
+=== RUN COMPLETE ===
