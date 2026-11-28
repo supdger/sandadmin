@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Closure;
+use Sandadmin\Infra\Runtime\ReleaseDrain;
 use support\Request;
 use support\Response;
 
@@ -23,10 +24,13 @@ final class HealthController
     /** @var Closure(): string|null */
     private readonly ?Closure $message;
 
+    private readonly ?ReleaseDrain $drain;
+
     /** @param callable(): string $message 测试注入；空走 zh_CN 语言包 */
-    public function __construct(?callable $message = null)
+    public function __construct(?callable $message = null, ?ReleaseDrain $drain = null)
     {
         $this->message = $message === null ? null : Closure::fromCallable($message);
+        $this->drain = $drain;
     }
 
     public function live(Request $request): Response
@@ -36,5 +40,18 @@ final class HealthController
         // 应答只能经存活探针唯一入口拼出：路由权限门禁靠这个调用形态
         // 识别 public 存活探针证据，绕过它拼应答会被门禁判缺证据。
         return LivenessProbe::respond($message);
+    }
+
+    /** 只反映本机发布摘流门；200 不声明 DB、Redis 或迁移版本就绪。 */
+    public function release(Request $request): Response
+    {
+        $draining = ($this->drain ?? ReleaseDrain::fromConfig())->isDraining();
+        $key = $draining ? 'release_draining' : 'release_serving';
+        $message = $this->message?->__invoke() ?? trans($key, [], 'health');
+        if (!is_string($message) || $message === '') {
+            $message = $key;
+        }
+
+        return ReleaseProbe::respond($draining, $message);
     }
 }

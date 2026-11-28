@@ -11,4 +11,6 @@ return [
     // 上限取 stream.profiles.*.memory_limit_bytes 的最大值，全部未配置时
     // 按 256MiB 兜底（见 Infra\Runtime\ProcessRecycle::deriveWatermark）。
     'memory_watermark_bytes' => null,
+    // 本机发布摘流旗标；runtime 目录不得跨实例共享。
+    'release_drain_file' => env('SANDADMIN_RELEASE_DRAIN_FILE') ?: runtime_path() . '/release/drain.json',
 ];

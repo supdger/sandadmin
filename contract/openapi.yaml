@@ -244,6 +244,22 @@ paths:
       x-permission: public
       responses: {'200': {description: 存活应答（非契约信封）}}
 
+  /health/release:
+    get:
+      operationId: healthRelease
+      summary: 发布摘流探针
+      description: >-
+        只反映本机发布摘流门：未摘流 200，摘流中或摘流旗标不可读 503；
+        不查库、不查 Redis、不鉴权。它不是 /health/ready，200 不声明
+        DB/Redis/迁移版本就绪；完整依赖就绪由 3I-5b 在 /health/ready
+        以 AND 聚合。应答不是契约信封。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\HealthController::release'
+      x-permission: public
+      responses:
+        '200': {description: 可接流应答（非契约信封）}
+        '503': {description: 发布摘流中（非契约信封）}
+
   # ── 文件（app\controller\FileController）──
   /api/admin/v1/files:
     post:

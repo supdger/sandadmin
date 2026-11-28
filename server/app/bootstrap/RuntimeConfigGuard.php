@@ -17,7 +17,7 @@ use Webman\Bootstrap;
  *    的关键键，非法即拒绝启动，错误写 STDERR 可定位到 config/文件.键；
  * 2. 为每个常驻 worker 挂内存水位定时器——真实内存占用到
  *    runtime.memory_watermark_bytes（缺省=进程内存上限 80%，无上限
- *    按 256MiB 兜底）即向本进程发 SIGUSR1 触发 workerman 平滑重启。
+ *    按 256MiB 兜底）即向本进程发 SIGUSR2 触发 workerman graceful reload。
  * 请求数上限回收由 RuntimeGuardMiddleware 按请求计数承担，
  * 这里只管不经过 HTTP 中间件的 worker（task 等）的水位检查。
  */

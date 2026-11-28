@@ -27,6 +27,15 @@ final class ProcessRecycleTest extends TestCase
         self::assertSame(intdiv(ProcessRecycle::FALLBACK_LIMIT_BYTES * 4, 5), $prop->getValue($recycle));
     }
 
+
+    public function testRecycleUsesGracefulReloadSignal(): void
+    {
+        $source = file_get_contents(dirname(__DIR__, 4) . '/src/Infra/Runtime/ProcessRecycle.php');
+        self::assertIsString($source);
+        self::assertStringContainsString('posix_kill(posix_getpid(), SIGUSR2)', $source);
+        self::assertStringNotContainsString('posix_kill(posix_getpid(), SIGUSR1)', $source);
+    }
+
     public function testZeroThresholdsDisableBothRecycles(): void
     {
         // 阈值全 0：noteRequest/checkMemory 直接返回，不触发任何信号路径

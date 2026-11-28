@@ -11,9 +11,9 @@ use Workerman\Worker;
 
 /**
  * 常驻进程软回收：web 组按 max_requests 计数，全部组按内存水位检查，
- * 触发后给本进程发 SIGUSR1——workerman 把它当 reload 处理，
- * master 监护发现子进程退出后自动拉起新进程（单进程平滑重启，
- * 在途请求随连接关闭冲刷发送缓冲，与 `webman reload` 同语义）。
+ * 触发后给本进程发 SIGUSR2——workerman 子进程把它当 graceful reload；
+ * SIGUSR1 是非优雅 reload，会绕过应用层 drain。master 监护发现子进程
+ * 退出后自动拉起新进程（单进程平滑重启，在途请求限期完成）。
  * 只在 Worker 处于 RUNNING 状态时发信号，测试与 CLI 进程天然不触发。
  */
 final class ProcessRecycle
@@ -114,7 +114,7 @@ final class ProcessRecycle
         }
         $this->recycleRequested = true;
         Worker::log('worker recycle triggered: ' . $reason);
-        posix_kill(posix_getpid(), SIGUSR1);
+        posix_kill(posix_getpid(), SIGUSR2);
     }
 
     private static function canSignal(): bool
