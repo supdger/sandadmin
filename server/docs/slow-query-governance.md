@@ -68,7 +68,7 @@ D6 / T3，修订计划条目 M-23（9f 修订稿第 1 段 1-16；慢查询计数
 
 | 维度 | Spring Boot | go-zero | 本项目建议 |
 | --- | --- | --- | --- |
-| 框架默认 | **无框架级慢查询阈值与采集默认**（未找到权威默认）：Spring Boot 不管 SQL 执行时间；HikariCP 池参数默认 `maximumPoolSize` 10、`connectionTimeout` 30000ms、`maxLifetime` 1800000ms（HikariCP README，https://github.com/brettwooldridge/HikariCP#readme）是连接获取语义不是慢查询语义 | 有框架级慢查询日志：sqlx 慢阈值默认 **500 毫秒**（`core/stores/sqlx/stmt.go`：`defaultSlowThreshold = time.Millisecond * 500`，`logSlowSql` 默认开），慢语句进 slow 日志，https://github.com/zeromicro/go-zero/blob/master/core/stores/sqlx/stmt.go | 对齐 go-zero 的方向但用数据库+应用双层：数据库层记录兜底、应用层按端点归因计数；阈值以压测定基线为准，不照抄 500 毫秒 |
+| 框架默认 | **无框架级慢查询阈值与采集默认**（未找到权威默认）：Spring Boot 不管 SQL 执行时间；HikariCP 池参数默认 `maximumPoolSize` 10、`connectionTimeout` 30000ms、`maxLifetime` 1800000ms（HikariCP README，https://github.com/brettwooldridge/HikariCP#readme）是连接获取语义不是慢查询语义 | 有框架级慢查询日志：sqlx 慢阈值默认 **500 毫秒**（`core/stores/sqlx/stmt.go`：`defaultSlowThreshold = time.Millisecond * 500`，`logSlowSql` 默认开），慢语句进 slow 日志，https://github.com/zeromicro/go-zero/blob/v1.11.0/core/stores/sqlx/stmt.go | 对齐 go-zero 的方向但用数据库+应用双层：数据库层记录兜底、应用层按端点归因计数；阈值以压测定基线为准，不照抄 500 毫秒 |
 | 常见实践 | 生态层补：datasource-proxy/p6spy 类拦截 + Micrometer 指标；云 RDS 慢日志 + performance insights 类 | sqlx 慢日志 + Prometheus 指标中间件（默认开，见 configuration-layers.md 引用） | 1.0：慢查询计数进 `/metrics` + 慢日志定期分析；1.1 接 OTel 后 SQL span 可查（清单 O3） |
 | 超时默认 | Spring Boot 无框架级 SQL 超时默认（未找到权威默认）；超时靠数据源/驱动/事务注解逐层设 | REST 层 `Timeout` 默认 3000ms（`rest/config.go`），但这是 HTTP 请求超时不是 SQL 超时；sqlx 无框架级语句超时（未找到权威默认） | 数据库语句超时按上表会话级硬设；端点预算分档（v4 I-4）；两者都不依赖框架默认值 |
 

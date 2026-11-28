@@ -116,7 +116,7 @@ D1 / H3，修订计划条目 M-20（9f 修订稿第 1 段 1-16）。
 
 | 维度 | Spring Boot | go-zero | 本项目建议 |
 | --- | --- | --- | --- |
-| 框架默认 | 无框架级数据库故障切换。默认连接池 HikariCP 只管池内连接有效性（`connectionTimeout` 默认 30000ms、`maximumPoolSize` 默认 10、`maxLifetime` 默认 1800000ms、`idleTimeout` 默认 600000ms，来源 HikariCP README https://github.com/brettwooldridge/HikariCP#readme），拓扑切换不在其职责内 | 无框架级数据库故障切换。`database/sql` 池 + 自建读写分离配置（sqlx 支持多从库配置），但选主/提升/延迟摘除不在框架内（未找到权威默认） | 同样不在框架内实现选主；DBAL 路由层实现读写分流 + 延迟摘除 + fail-closed 语义 |
+| 框架默认 | 无框架级数据库故障切换。默认连接池 HikariCP 只管池内连接有效性（`connectionTimeout` 默认 30000ms、`maximumPoolSize` 默认 10、`maxLifetime` 默认 1800000ms、`idleTimeout` 默认 600000ms，来源 HikariCP README https://github.com/brettwooldridge/HikariCP#readme），拓扑切换不在其职责内 | 无框架级数据库故障切换。读写分离语义注意勿高估：`SqlConf` 支持配 `Replicas` 多从库与 `Policy`（默认 round-robin，可选 random），但**即使配了从库，读默认仍走主库**——只有调用方显式 `WithReadReplica(ctx)` 标记的读才走从库，多从库按策略轮询/随机选择（v1.11.0 `core/stores/sqlx/config.go`、`rwstrategy.go`、`sqlconn.go` 已核实：`usePrimary(ctx)` 在非 read-replica 模式下一律为真）；连接池参数硬编码 64/64/1 分钟不可配（v1.11.0 `sqlmanager.go`，详见 configuration-layers.md）；选主/提升/延迟摘除均不在框架内（未找到权威默认） | 同样不在框架内实现选主；DBAL 路由层实现读写分流 + 延迟摘除 + fail-closed 语义 |
 | 常见实践 | 云托管多可用区（RDS Multi-AZ 类）或代理层（RDS Proxy / PgBouncer）把切换对应用透明化；配合 HikariCP 连接校验兜住旧连接 | 自管 MySQL 配 Orchestrator/MHA + ProxySQL；或同样交给云托管 | 首期：外部编排层（托管或运维脚本）负责提升，应用侧按本文语义行为正确；连接不经过代理层时由 DBAL 懒重建兜住 |
 | 框架边界说明 | 两者都没有内建完整数据库 failover——这不是 PHP 生态独有短板，是一流框架共同边界 | 同左 | 本项目补法 = 编排层提升 + DBAL 语义层，两层职责写进部署文档，不归咎框架 |
 
