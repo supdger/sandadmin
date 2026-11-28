@@ -69,7 +69,7 @@ final class RequestTraceResolver implements TraceContextResolver
 
     private function resolveRequestId(Request $request): string
     {
-        $context = $this->contextStore()->get($request);
+        $context = $this->contextStore()->get();
         if ($context !== null) {
             return $context->requestId;
         }

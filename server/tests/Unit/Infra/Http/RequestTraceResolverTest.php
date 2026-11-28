@@ -7,10 +7,12 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Infra\Http;
 
+use ArrayObject;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Http\RequestTraceResolver;
+use Webman\Context;
 use Webman\Http\Request;
 
 /** 入站 trace 续接与 request id 复用：RequestContextStore 优先，其次 x-request-id 头。 */
@@ -80,14 +82,20 @@ final class RequestTraceResolverTest extends TestCase
 
     public function testRequestContextStorePreferredOverHeader(): void
     {
-        $contexts = new RequestContextStore();
-        $request = $this->request('x-request-id: header-id-1' . "\r\n");
-        $contexts->set($request, new RequestContext(null, 'ctx-req-9'));
+        Context::reset(new ArrayObject());
+        try {
+            $contexts = new RequestContextStore();
+            $request = $this->request('x-request-id: header-id-1' . "\r\n");
+            $contexts->set(new RequestContext(null, 'ctx-req-9'));
 
-        self::assertSame('ctx-req-9', $this->resolver($request, $contexts)->requestId());
-        // 无 RequestContext 时回落 x-request-id 头（换一个未注入上下文的请求对象）
-        $plain = $this->request('x-request-id: header-id-1' . "\r\n");
-        self::assertSame('header-id-1', $this->resolver($plain)->requestId());
+            self::assertSame('ctx-req-9', $this->resolver($request, $contexts)->requestId());
+            // 无 RequestContext 时回落 x-request-id 头
+            $contexts->clear();
+            $plain = $this->request('x-request-id: header-id-1' . "\r\n");
+            self::assertSame('header-id-1', $this->resolver($plain)->requestId());
+        } finally {
+            Context::destroy();
+        }
     }
 
     public function testNoTraceparentStillResolvesRequestId(): void
