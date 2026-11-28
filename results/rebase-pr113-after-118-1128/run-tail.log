@@ -1,0 +1,16 @@
+完成。RESULT 已写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/rebase-pr113-after-118-1128/RESULT.md)
+
+关键结果：
+
+- `feat/route-permission-gate` 已普通 merge 当前 `origin/main` 并普通 push。
+- 更新后分支头：`e7ec20ec2ee4123a3422cdb20096d3e1711e83bb`
+- `80cc850aa3acb06a267cd460dbce8cc7f9bbe883` 已是祖先；当前 `origin/main` 也已是祖先。
+- 本轮 merge 无冲突；门禁结构与存活探针证据均保持。
+- 本地检查通过：
+  - PHPUnit unit：`OK (911 tests, 7461 assertions)`
+  - PHPStan：`[OK] No errors`
+  - `tools/pre-merge.sh --fast`：全部门禁通过
+- PR113 仍为 OPEN，未合并、未关闭：<https://github.com/supdger/sandadmin/pull/113>
+- 未发布、未出生产包、未部署、未启隔离库、未建库。
+
+=== RUN COMPLETE ===
