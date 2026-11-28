@@ -569,6 +569,25 @@ final class PackageExecutorTest extends TestCase
         self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
     }
 
+    public function testInstallRejectsForgedCompSizeBomb(): void
+    {
+        // 验收者第二轮手法端到端：只伪造 comp_size（985->30000）不改 zip 实际字节。
+        // archive amplification 口径下压缩比分母是隔离副本的真实文件字节，
+        // 伪造头部 comp_size 不再能稀释，端到端拒装、插件目录零写入
+        $file = $this->dir . '/forged-comp-bomb.zip';
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            'plugin/sand-hello/big.bin' => str_repeat("\0", 1024 * 1024),
+        ]);
+        PackageKit::forgeEntryCompSize($file, 'plugin/sand-hello/big.bin', 30000);
+
+        $result = $this->executor()->install($file, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertStringContainsString('压缩比', implode("\n", $result['problems']));
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+    }
+
     public function testInstallRejectsCaseVariantVendor(): void
     {
         // 名单大小写归一：Vendor 变体与正写同罪，端到端拒装

@@ -473,6 +473,128 @@ final class PackageArchiveTest extends TestCase
         self::assertDirectoryDoesNotExist($target, '失败回收后暂存目录不应残留');
     }
 
+    public function testForgedCompSizeRejectedByAmplification(): void
+    {
+        // 只伪造 comp_size（985->30000）、不改 zip 实际字节、uncomp 声明诚实：
+        // comp_size 是攻击者可控字段，archive amplification 口径下伪造它毫无意义，
+        // 生产默认上限（不注入测试参数）即拒
+        $file = $this->zip('forged-comp');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            'plugin/sand-hello/big.bin' => str_repeat("\0", 1024 * 1024),
+        ]);
+        PackageKit::forgeEntryCompSize($file, 'plugin/sand-hello/big.bin', 30000);
+        $manifest = $this->helloManifest();
+        $target = $this->dir . '/staged-forged-comp';
+
+        try {
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest);
+            self::fail('伪造 comp_size 的 unpack 未被拒绝');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('压缩比', $error->getMessage());
+        }
+
+        self::assertDirectoryDoesNotExist($target, '失败回收后暂存目录不应残留');
+    }
+
+    public function testPaddingDilutesAmplificationRatio(): void
+    {
+        // padding 口径对照：归档注释真实增大 zip 文件体积（不是头部字段），
+        // archive amplification 被真实稀释时按口径允许通过。
+        // 该用例同时是辨别性证据：若分母误用 comp_size 合计（约几百字节），
+        // 压缩比约数百倍必被拒；只有分母是真实文件字节才能通过
+        $file = $this->zip('padded');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            'plugin/sand-hello/data.bin' => str_repeat("\0", 300 * 1024),
+        ], str_repeat('p', 60000));
+        $zipFileBytes = filesize($file);
+        self::assertIsInt($zipFileBytes);
+        self::assertGreaterThan(60000, $zipFileBytes, 'padding 必须真实落进文件字节');
+        $manifest = $this->helloManifest();
+        $target = $this->dir . '/staged-padded';
+
+        // 300KB 实际解出 / 61KB+ 真实文件 ≈ 5 倍，测试上限 10 下按口径允许
+        PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
+            'max_total_bytes' => 64 * 1024 * 1024,
+            'max_ratio' => 10.0,
+        ]);
+
+        self::assertFileExists($target . '/data.bin');
+        self::assertSame(300 * 1024, filesize($target . '/data.bin'));
+    }
+
+    public function testForgedManifestSizeCountsIntoBudget(): void
+    {
+        // 根清单伪造声明尺寸（10）+ 实际约 10KB：必须计入同一总预算，
+        // cap 4096 下拒绝且清理——验收者曾实测此形态落盘 14037 字节且成功
+        $file = $this->zip('forged-manifest-cap');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello') . str_repeat(' ', 10000),
+            'plugin/sand-hello/x.php' => str_repeat('a', 100),
+        ]);
+        PackageKit::forgeEntrySize($file, 'manifest.json', 10);
+        $manifest = $this->helloManifest();
+        $target = $this->dir . '/staged-forged-manifest';
+
+        try {
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
+                'max_total_bytes' => 4096,
+                'max_ratio' => 100000.0,
+            ]);
+            self::fail('根清单超预算的 unpack 未被拒绝');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('解压总大小超过上限', $error->getMessage());
+        }
+
+        self::assertDirectoryDoesNotExist($target, '失败回收后暂存目录不应残留');
+    }
+
+    public function testForgedManifestSizeMismatchRejected(): void
+    {
+        // 预算放宽时，根清单声明/实际复核仍必须拒
+        $file = $this->zip('forged-manifest-mismatch');
+        PackageKit::makeZip($file, [
+            'manifest.json' => PackageKit::fixtureManifest('sand-hello') . str_repeat(' ', 10000),
+            'plugin/sand-hello/x.php' => str_repeat('a', 100),
+        ]);
+        PackageKit::forgeEntrySize($file, 'manifest.json', 10);
+        $manifest = $this->helloManifest();
+        $target = $this->dir . '/staged-manifest-mismatch';
+
+        try {
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
+                'max_total_bytes' => 64 * 1024 * 1024,
+                'max_ratio' => 100000.0,
+            ]);
+            self::fail('根清单声明与实际不符的 unpack 未被拒绝');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('不符', $error->getMessage());
+        }
+
+        self::assertDirectoryDoesNotExist($target, '失败回收后暂存目录不应残留');
+    }
+
+    public function testLegitManifestWithinBudgetAccepted(): void
+    {
+        // 合法包不误伤：预算内容纳载荷+清单时正常落盘
+        $file = $this->zip('legit-budget');
+        PackageKit::fixtureZip($file, 'sand-hello');
+        $seen = PackageArchive::inspect($file, null);
+        $manifest = $seen['manifest'];
+        $payload = $seen['payload'];
+        self::assertNotNull($manifest);
+        self::assertNotNull($payload);
+        $target = $this->dir . '/staged-legit-budget';
+
+        PackageArchive::unpack($file, $payload, $target, $manifest, [
+            'max_total_bytes' => 1024 * 1024,
+            'max_ratio' => 100.0,
+        ]);
+
+        self::assertFileExists($target . '/manifest.json');
+    }
+
     private function helloManifest(): PluginPackageManifest
     {
         $parsed = PluginPackageManifest::parse(PackageKit::fixtureManifest('sand-hello'));

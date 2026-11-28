@@ -179,8 +179,11 @@ final class SafeFs
         return $bytes;
     }
 
-    /** 小字节串原子写；大内容一律走 writeStream。 */
-    public function writeBytes(string $relative, string $bytes, int $perm = 0644): void
+    /**
+     * 小字节串原子写；大内容一律走 writeStream。
+     * maxBytes 语义同 writeStream 的实际字节硬切断，返回写入字节数。
+     */
+    public function writeBytes(string $relative, string $bytes, int $perm = 0644, ?int $maxBytes = null): int
     {
         $stream = fopen('php://temp', 'w+b');
         if ($stream === false) {
@@ -189,7 +192,7 @@ final class SafeFs
         fwrite($stream, $bytes);
         rewind($stream);
         try {
-            $this->writeStream($relative, $stream, $perm);
+            return $this->writeStream($relative, $stream, $perm, $maxBytes);
         } finally {
             fclose($stream);
         }

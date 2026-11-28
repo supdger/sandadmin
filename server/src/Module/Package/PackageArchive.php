@@ -81,7 +81,13 @@ final class PackageArchive
             $limits['max_total_bytes'] ?? self::MAX_TOTAL_BYTES,
             $limits['max_ratio'] ?? self::MAX_RATIO,
         ];
-        foreach (self::limitProblems($zip, $limitArgs[0], $limitArgs[1], $limitArgs[2]) as $issue) {
+        $zipFileBytes = filesize($zipFile);
+        if (!is_int($zipFileBytes) || $zipFileBytes <= 0) {
+            $zip->close();
+
+            return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['无法测定安装包实际字节数'])];
+        }
+        foreach (self::limitProblems($zip, $limitArgs[0], $limitArgs[1], $limitArgs[2], $zipFileBytes) as $issue) {
             $problems[] = $issue;
         }
         if ($problems !== []) {
@@ -154,17 +160,20 @@ final class PackageArchive
         $maxEntries = $limits['max_entries'] ?? self::MAX_ENTRIES;
         $maxTotalBytes = $limits['max_total_bytes'] ?? self::MAX_TOTAL_BYTES;
         $maxRatio = $limits['max_ratio'] ?? self::MAX_RATIO;
+        $zipFileBytes = filesize($zipFile);
+        if (!is_int($zipFileBytes) || $zipFileBytes <= 0) {
+            throw new \RuntimeException('无法测定安装包实际字节数：' . $zipFile);
+        }
         $zip = new \ZipArchive();
         if ($zip->open($zipFile, \ZipArchive::RDONLY) !== true) {
             throw new \RuntimeException('无法打开安装包：' . $zipFile);
         }
         try {
-            $limitProblems = self::limitProblems($zip, $maxEntries, $maxTotalBytes, $maxRatio);
+            $limitProblems = self::limitProblems($zip, $maxEntries, $maxTotalBytes, $maxRatio, $zipFileBytes);
             if ($limitProblems !== []) {
                 throw new \RuntimeException('安装包超出解压上限：' . implode('；', $limitProblems));
             }
             $safe = SafeFs::open($targetDir, 0755);
-            $compressedTotal = self::compressedBytesTotal($zip);
             $totalBytes = 0;
             for ($i = 0; $i < $zip->numFiles; $i++) {
                 $name = $zip->getNameIndex($i);
@@ -192,7 +201,7 @@ final class PackageArchive
                     $relative,
                     $totalBytes,
                     $maxTotalBytes,
-                    $compressedTotal,
+                    $zipFileBytes,
                     $maxRatio,
                 );
             }
@@ -200,8 +209,22 @@ final class PackageArchive
             if ($rawManifest === null) {
                 throw new \RuntimeException('zip 根缺少 manifest.json 或清单超过大小上限');
             }
+            // 根清单与载荷同吃一锅预算：声明/实际复核、剩余额度硬切断、
+            // 压缩比递增复核一项不少，防止 manifest 成预算外通道
+            $manifestBytes = strlen($rawManifest);
+            if ($totalBytes + $manifestBytes > $maxTotalBytes) {
+                throw new \RuntimeException('解压总大小超过上限 ' . $maxTotalBytes . ' 字节（根清单计入同一预算）');
+            }
             // 根清单覆盖 payload 内同名文件，落位后的声明以 zip 根为准
-            $safe->writeBytes('manifest.json', $rawManifest, 0644);
+            $safe->writeBytes('manifest.json', $rawManifest, 0644, $maxTotalBytes - $totalBytes);
+            $totalBytes += $manifestBytes;
+            self::assertAmplificationWithin($totalBytes, $zipFileBytes, $maxRatio);
+            $manifestStat = $zip->statName('manifest.json');
+            if (is_array($manifestStat) && $manifestStat['size'] !== $manifestBytes) {
+                throw new \RuntimeException(
+                    'zip 条目声明尺寸 ' . $manifestStat['size'] . ' 与实际解压 ' . $manifestBytes . ' 字节不符：manifest.json',
+                );
+            }
         } catch (\Throwable $error) {
             // 失败回收：目标目录是本次解包独占的暂存根，整体清掉不留半成品
             self::discardTree($targetDir, $error);
@@ -213,35 +236,37 @@ final class PackageArchive
     /**
      * zip bomb 三条上限预检（按 zip 目录项声明的尺寸）：
      * 条目数、解压后总大小、压缩比，任一命中即拒。
-     * 流式写出时另按实际字节硬卡总大小，声明说谎也写不超。
+     * 压缩比口径是 archive amplification：声明解压总字节 / zip 文件真实字节数。
+     * 头部 comp_size 同样是攻击者可控字段（deflate 流自带结束标记，改大不影响解压），
+     * 一律不作安全分母。声明值只是快速预检，解包时另按实际字节递增复核。
      *
      * @return list<string>
      */
-    private static function limitProblems(\ZipArchive $zip, int $maxEntries, int $maxTotalBytes, float $maxRatio): array
-    {
+    private static function limitProblems(
+        \ZipArchive $zip,
+        int $maxEntries,
+        int $maxTotalBytes,
+        float $maxRatio,
+        int $zipFileBytes,
+    ): array {
         $problems = [];
         if ($zip->numFiles > $maxEntries) {
             $problems[] = '条目数 ' . $zip->numFiles . ' 超过上限 ' . $maxEntries;
         }
         $totalSize = 0;
-        $totalCompressed = 0;
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $stat = $zip->statIndex($i);
             if (!is_array($stat)) {
                 continue;
             }
-            $size = $stat['size'];
-            $compressed = $stat['comp_size'];
-            $totalSize += $size;
-            $totalCompressed += $compressed;
+            $totalSize += $stat['size'];
         }
         if ($totalSize > $maxTotalBytes) {
             $problems[] = '解压后总大小 ' . $totalSize . ' 字节超过上限 ' . $maxTotalBytes;
         }
-        if ($totalSize > 0 && $totalCompressed === 0) {
-            $problems[] = '压缩比异常：声明压缩尺寸为零';
-        } elseif ($totalCompressed > 0 && $totalSize / $totalCompressed > $maxRatio) {
-            $problems[] = '压缩比 ' . round($totalSize / $totalCompressed, 1) . ' 超过上限 ' . $maxRatio;
+        if ($totalSize > 0 && $totalSize / $zipFileBytes > $maxRatio) {
+            $problems[] = '压缩比 ' . round($totalSize / $zipFileBytes, 1) . ' 超过上限 ' . $maxRatio
+                . '（archive amplification：声明解压字节 / zip 文件真实字节）';
         }
 
         return $problems;
@@ -279,7 +304,7 @@ final class PackageArchive
      * 逐条流式写出：不整读入内存，按实际解压字节执法。
      * zip 中央目录的 uncompressed size 可以被伪造，因此：
      * - 总大小上限不靠声明值预估，而把剩余额度传给 SafeFs 作实际字节硬切断；
-     * - 压缩比按累计实际解压字节对照全包压缩尺寸递增复核；
+     * - 压缩比按累计实际解压字节对照 zip 文件真实字节数递增复核；
      * - 单条写完复核声明尺寸与实际字节，不一致按异常包拒绝。
      * 返回累计后的总字节数。
      */
@@ -290,7 +315,7 @@ final class PackageArchive
         string $relative,
         int $totalBytes,
         int $maxTotalBytes,
-        int $compressedTotal,
+        int $zipFileBytes,
         float $maxRatio,
     ): int {
         $source = $zip->getStream($name);
@@ -321,16 +346,7 @@ final class PackageArchive
             fclose($source);
         }
         $totalBytes += $written;
-        // 分母用全包声明压缩尺寸：它决定 zip 数据布局，伪造它解压本身即失败
-        if ($totalBytes > 0 && $compressedTotal === 0) {
-            throw new \RuntimeException('压缩比异常：声明压缩尺寸为零而实际解压出字节');
-        }
-        if ($compressedTotal > 0 && $totalBytes / $compressedTotal > $maxRatio) {
-            throw new \RuntimeException(
-                '压缩比 ' . round($totalBytes / $compressedTotal, 1)
-                . ' 超过上限 ' . $maxRatio . '（按实际解压字节递增复核）',
-            );
-        }
+        self::assertAmplificationWithin($totalBytes, $zipFileBytes, $maxRatio);
         if ($written !== $declared) {
             throw new \RuntimeException(
                 'zip 条目声明尺寸 ' . $declared . ' 与实际解压 ' . $written . ' 字节不符：' . $name,
@@ -340,18 +356,19 @@ final class PackageArchive
         return $totalBytes;
     }
 
-    /** 全包条目压缩尺寸合计：压缩尺寸决定 zip 数据布局，作压缩比复核的分母。 */
-    private static function compressedBytesTotal(\ZipArchive $zip): int
+    /**
+     * 压缩比递增复核，口径 archive amplification：实际解出总字节 / zip 文件真实字节数。
+     * 分母取自 filesize，不信 zip 头部任何尺寸字段；padding 真实增大输入文件
+     * 体积时按同口径稀释，这是明确口径而非漏洞——膨胀的输入本身有传输/存储成本。
+     */
+    private static function assertAmplificationWithin(int $totalBytes, int $zipFileBytes, float $maxRatio): void
     {
-        $compressedTotal = 0;
-        for ($i = 0; $i < $zip->numFiles; $i++) {
-            $stat = $zip->statIndex($i);
-            if (is_array($stat)) {
-                $compressedTotal += $stat['comp_size'];
-            }
+        if ($totalBytes > 0 && $totalBytes / $zipFileBytes > $maxRatio) {
+            throw new \RuntimeException(
+                '压缩比 ' . round($totalBytes / $zipFileBytes, 1)
+                . ' 超过上限 ' . $maxRatio . '（archive amplification：实际解出字节 / zip 文件真实字节）',
+            );
         }
-
-        return $compressedTotal;
     }
 
     /**

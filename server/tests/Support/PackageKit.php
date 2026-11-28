@@ -35,12 +35,19 @@ final class PackageKit
         $zip->close();
     }
 
-    /** @param array<string, string> $entries zip 内路径 => 文本内容 */
-    public static function makeZip(string $file, array $entries): void
+    /**
+     * @param array<string, string> $entries zip 内路径 => 文本内容
+     * @param string $archiveComment zip 归档注释：真实增大文件体积的合法 padding
+     *        （EOCD 注释上限 65535 字节），测试 archive amplification 稀释口径用
+     */
+    public static function makeZip(string $file, array $entries, string $archiveComment = ''): void
     {
         $zip = self::openZip($file);
         foreach ($entries as $name => $content) {
             $zip->addFromString($name, $content);
+        }
+        if ($archiveComment !== '') {
+            $zip->setArchiveComment($archiveComment);
         }
         $zip->close();
     }
@@ -61,6 +68,28 @@ final class PackageKit
         $patched += self::patchHeaders($raw, "PK\x03\x04", 22, 26, 30, $entry, $fakeSize);
         // 中央目录 PK\x01\x02：uncompressed size 在头偏移 24，名字在偏移 46
         $patched += self::patchHeaders($raw, "PK\x01\x02", 24, 28, 46, $entry, $fakeSize);
+        if ($patched === 0) {
+            throw new \RuntimeException('测试 zip 中找不到条目头：' . $entry);
+        }
+        if (file_put_contents($file, $raw) === false) {
+            throw new \RuntimeException('无法写回伪造后的测试 zip');
+        }
+    }
+
+    /**
+     * 机械改写 zip 头里指定条目的 compressed size 字段（本地头与中央目录都改）。
+     * deflate 流自带结束标记，comp_size 改大不影响 ZipArchive 解压——
+     * 所以它是攻击者可控字段，测试压缩比分母不得依赖它。
+     */
+    public static function forgeEntryCompSize(string $file, string $entry, int $fakeSize): void
+    {
+        $raw = file_get_contents($file);
+        if (!is_string($raw)) {
+            throw new \RuntimeException('无法读取测试 zip：' . $file);
+        }
+        // 本地文件头 comp_size 在头偏移 18，中央目录在头偏移 20
+        $patched = self::patchHeaders($raw, "PK\x03\x04", 18, 26, 30, $entry, $fakeSize)
+            + self::patchHeaders($raw, "PK\x01\x02", 20, 28, 46, $entry, $fakeSize);
         if ($patched === 0) {
             throw new \RuntimeException('测试 zip 中找不到条目头：' . $entry);
         }
