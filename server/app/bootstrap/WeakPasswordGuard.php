@@ -10,6 +10,7 @@ namespace app\bootstrap;
 use Sandadmin\Infra\Auth\WeakPasswordException;
 use Sandadmin\Infra\Auth\WeakPasswordList;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
+use Sandadmin\Infra\Cli\CliOutput;
 use support\Log;
 use Webman\Bootstrap;
 
@@ -31,7 +32,7 @@ final class WeakPasswordGuard implements Bootstrap
             $list = WeakPasswordList::fromFile($path);
         } catch (WeakPasswordException $error) {
             if (self::mustReject(self::appEnv(), self::forbidWeak())) {
-                fwrite(STDERR, '[sandadmin] ' . $error->getMessage() . PHP_EOL);
+                (new CliOutput())->error('[sandadmin] ' . $error->getMessage());
                 if (is_object($worker)) {
                     ProductionDebugGuard::haltMaster($worker);
                 }

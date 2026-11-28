@@ -15,7 +15,7 @@ use Sandadmin\Domain\Security\SensitiveKind;
 
 final class RedactorTest extends TestCase
 {
-    public function testRuleTableCoversPasswordTokenSecretPhoneAndIdCard(): void
+    public function testRuleTableCoversPasswordTokenSecretPhoneIdCardAndEmail(): void
     {
         $kinds = array_map(
             static fn (RedactionRule $rule): string => $rule->kind->value,
@@ -23,7 +23,7 @@ final class RedactorTest extends TestCase
         );
         sort($kinds);
 
-        self::assertSame(['id_card', 'password', 'phone', 'secret', 'token'], $kinds);
+        self::assertSame(['email', 'id_card', 'password', 'phone', 'secret', 'token'], $kinds);
     }
 
     public function testCredentialFieldsAreFullyMaskedRecursively(): void
@@ -32,6 +32,9 @@ final class RedactorTest extends TestCase
             'password' => 'password-plain-1',
             'access_token' => 'token-plain-2',
             'client_secret' => 'secret-plain-3',
+            'access_key' => 'access-plain-4',
+            'crypto_key' => 'crypto-plain-5',
+            'master_key' => 'master-plain-6',
             'nested' => [
                 'authorization' => 'Bearer token-plain-4',
                 'cookie' => 'session=token-plain-5',
@@ -41,10 +44,35 @@ final class RedactorTest extends TestCase
         self::assertSame('[REDACTED]', $redacted['password']);
         self::assertSame('[REDACTED]', $redacted['access_token']);
         self::assertSame('[REDACTED]', $redacted['client_secret']);
+        self::assertSame('[REDACTED]', $redacted['access_key']);
+        self::assertSame('[REDACTED]', $redacted['crypto_key']);
+        self::assertSame('[REDACTED]', $redacted['master_key']);
         $nested = $redacted['nested'];
         self::assertIsArray($nested);
         self::assertSame('[REDACTED]', $nested['authorization']);
         self::assertSame('[REDACTED]', $nested['cookie']);
+    }
+
+    public function testPasswordAliasAccessKeyAndMasterKeyLabelsAreMasked(): void
+    {
+        $redacted = (new Redactor())->redactText(
+            'passwd=passwd-plain-11 access_key=access-plain-11 crypto_key=crypto-plain-11 master_key=master-plain-11',
+        );
+
+        self::assertSame(
+            'passwd=[REDACTED] access_key=[REDACTED] crypto_key=[REDACTED] master_key=[REDACTED]',
+            $redacted,
+        );
+    }
+
+    public function testBareTokenLongHexAndEmailAreMasked(): void
+    {
+        $hex = str_repeat('a1b2', 16);
+        $redacted = (new Redactor())->redactText('Bearer ' . $hex . ' raw=' . $hex . ' mail a.b+c@example.com');
+
+        self::assertStringNotContainsString($hex, $redacted);
+        self::assertStringNotContainsString('a.b+c@example.com', $redacted);
+        self::assertSame('[REDACTED] raw=[REDACTED] mail [REDACTED]', $redacted);
     }
 
     public function testPhoneAndIdCardUsePartialMasks(): void
@@ -70,11 +98,11 @@ final class RedactorTest extends TestCase
         self::assertSame('password=[REDACTED] "token":"[REDACTED]" authorization: [REDACTED]', $redacted);
     }
 
-    public function testLabeledPassportAndCertificateValuesAreMasked(): void
+    public function testShortPassportAndCertificateValuesUseConservativeMasks(): void
     {
         $redactor = new Redactor();
 
-        self::assertSame('passport=E123*5678', $redactor->redactText('passport=E12345678'));
+        self::assertSame('passport=[REDACTED]', $redactor->redactText('passport=E12345678'));
         self::assertSame(
             'certificate_number=[REDACTED]',
             $redactor->redactText('certificate_number=AB123456'),
@@ -87,6 +115,14 @@ final class RedactorTest extends TestCase
 
         self::assertSame('{\\"password\\":\\"[REDACTED]\\",\\"user\\":\\"bob\\"}', $redacted);
         self::assertStringNotContainsString('escaped-secret-89', $redacted);
+    }
+
+    public function testEscapedJsonNumericCredentialValueIsMasked(): void
+    {
+        $redacted = (new Redactor())->redactText('{\\"password\\":123456,\\"user\\":\\"bob\\"}');
+
+        self::assertSame('{\\"password\\":[REDACTED],\\"user\\":\\"bob\\"}', $redacted);
+        self::assertStringNotContainsString('123456', $redacted);
     }
 
     public function testUriPasswordIsMaskedWithoutRemovingWholeDsn(): void
@@ -125,5 +161,6 @@ final class RedactorTest extends TestCase
         self::assertSame('secret', SensitiveKind::Secret->value);
         self::assertSame('phone', SensitiveKind::Phone->value);
         self::assertSame('id_card', SensitiveKind::IdCard->value);
+        self::assertSame('email', SensitiveKind::Email->value);
     }
 }

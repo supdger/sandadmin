@@ -14,4 +14,5 @@ enum SensitiveKind: string
     case Secret = 'secret';
     case Phone = 'phone';
     case IdCard = 'id_card';
+    case Email = 'email';
 }

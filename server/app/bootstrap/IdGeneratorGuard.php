@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace app\bootstrap;
 
+use Sandadmin\Infra\Cli\CliOutput;
 use Sandadmin\Infra\Id\SnowflakeConfig;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
@@ -41,7 +42,7 @@ final class IdGeneratorGuard implements Bootstrap
             [$processName, $workerId] = self::workerIdentity($worker);
             $nodeId = $plan->resolveNodeId($config->nodeBase, $processName, $workerId);
         } catch (SnowflakeConfigException $error) {
-            fwrite(STDERR, '[sandadmin] ' . $error->getMessage() . PHP_EOL);
+            (new CliOutput())->error('[sandadmin] ' . $error->getMessage());
             if (is_object($worker)) {
                 ProductionDebugGuard::haltMaster($worker);
             }

@@ -36,7 +36,7 @@ final class Redactor
 REGEX;
         $this->labeledPattern = str_replace('%KEYS%', $alternation, $pattern);
         $escapedPattern = <<<'REGEX'
-~\\"(?P<key>[A-Za-z0-9_-]*(?:%KEYS%)[A-Za-z0-9_-]*)\\"(?P<sep>\s*:\s*)\\"(?P<value>.*?)(?=\\")~su
+~\\"(?P<key>[A-Za-z0-9_-]*(?:%KEYS%)[A-Za-z0-9_-]*)\\"(?P<sep>\s*:\s*)(?:\\"(?P<quoted>.*?)(?=\\")|(?P<scalar>-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null))~sui
 REGEX;
         $this->escapedLabeledPattern = str_replace('%KEYS%', $alternation, $escapedPattern);
     }
@@ -49,13 +49,13 @@ REGEX;
     public function maskFor(SensitiveKind $kind, string $value): string
     {
         return match ($kind) {
-            SensitiveKind::Password, SensitiveKind::Token, SensitiveKind::Secret => self::MASK,
+            SensitiveKind::Password, SensitiveKind::Token, SensitiveKind::Secret, SensitiveKind::Email => self::MASK,
             SensitiveKind::Phone => $this->maskMiddle($value, 3, 4),
-            SensitiveKind::IdCard => $this->maskMiddle($value, 4, 4),
+            SensitiveKind::IdCard => $this->maskIdDocument($value),
         };
     }
 
-    /** 自由文本先处理 URI 用户信息与键值对，再按规则表处理可识别的手机号与证件号。 */
+    /** 自由文本先处理 URI 用户信息与键值对，再按规则表处理可识别的裸值。 */
     public function redactText(string $text): string
     {
         $redacted = $this->redactUriCredentials($text);
@@ -144,8 +144,14 @@ REGEX;
     {
         $result = preg_replace_callback(
             $this->escapedLabeledPattern,
-            static fn (array $matches): string => '\\"' . ($matches['key'] ?? '') . '\\"'
-                . ($matches['sep'] ?? '') . '\\"' . self::MASK,
+            static function (array $matches): string {
+                $prefix = '\\"' . ($matches['key'] ?? '') . '\\"' . ($matches['sep'] ?? '');
+                if (($matches['scalar'] ?? '') !== '') {
+                    return $prefix . self::MASK;
+                }
+
+                return $prefix . '\\"' . self::MASK;
+            },
             $text,
         );
         if ($result === null) {
@@ -232,6 +238,16 @@ REGEX;
     private static function canonicalizeKey(string $key): string
     {
         return str_replace(['-', '_'], '', strtolower($key));
+    }
+
+    /** 短证件号只露首尾会泄露大部分本体；隐藏位数不足三位时全掩码。 */
+    private function maskIdDocument(string $value): string
+    {
+        if (strlen($value) - 8 < 3) {
+            return self::MASK;
+        }
+
+        return $this->maskMiddle($value, 4, 4);
     }
 
     private function maskMiddle(string $value, int $prefix, int $suffix): string

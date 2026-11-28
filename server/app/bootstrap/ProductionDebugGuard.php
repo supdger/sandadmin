@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace app\bootstrap;
 
 use RuntimeException;
+use Sandadmin\Infra\Cli\CliOutput;
 use Sandadmin\Infra\DevBuild;
 use Webman\Bootstrap;
 
@@ -77,7 +78,12 @@ final class ProductionDebugGuard implements Bootstrap
             $devBuild = class_exists(DevBuild::class) && DevBuild::enabled();
             self::assertDevChainOff($appEnv, $devBuild, getenv('SAND_DEV_LOGIN'), getenv('SAND_MCP_DEV_TOKEN'));
         } catch (RuntimeException $error) {
-            fwrite(STDERR, '[sandadmin] ' . $error->getMessage() . PHP_EOL);
+            // 无 autoload 的独立自检不能加载统一脱敏器时只写固定提示，避免回显异常原文。
+            if (class_exists(CliOutput::class)) {
+                (new CliOutput())->error('[sandadmin] ' . $error->getMessage());
+            } else {
+                fwrite(STDERR, '[sandadmin] 已拒绝启动；缺少自动加载，无法输出脱敏后的原因' . PHP_EOL);
+            }
             if ($worker !== null) {
                 ($halt ?? self::haltMaster(...))($worker);
             }

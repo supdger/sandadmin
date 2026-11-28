@@ -10,6 +10,7 @@ namespace app\bootstrap;
 use InvalidArgumentException;
 use RuntimeException;
 use Sandadmin\Application\Security\CsrfConfig;
+use Sandadmin\Infra\Cli\CliOutput;
 use Webman\Bootstrap;
 
 /**
@@ -29,7 +30,7 @@ final class SiteOriginGuard implements Bootstrap
             $siteOrigin = CsrfConfig::fromArray($securityConfig ?? self::securityConfig())->siteOrigin;
             self::assertConfigured(self::appEnv(), $siteOrigin);
         } catch (RuntimeException | InvalidArgumentException $error) {
-            fwrite(STDERR, '[sandadmin] ' . $error->getMessage() . PHP_EOL);
+            (new CliOutput())->error('[sandadmin] ' . $error->getMessage());
             if (is_object($worker)) {
                 ($halt ?? ProductionDebugGuard::haltMaster(...))($worker);
             }
