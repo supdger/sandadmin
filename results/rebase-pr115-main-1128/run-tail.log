@@ -1,0 +1,16 @@
+完成。PR #115 已接到当前主线并保持 OPEN、未合并。
+
+- RESULT：[RESULT.md](file:///Users/supdger/agent-work/assistant/rebase-pr115-main-1128/RESULT.md)
+- 开工时 `origin/main`：`fb087f5d7a0bbcc7f09f950a3e99d25209a9acb7`，已确认包含第 130 号单合并提交 `c5720f6137338588dc0521ae509e28491587eda4`
+- 更新后分支头：`ffe7bf6407bed76171681595bcc545af567fecc5`
+- PR：<https://github.com/supdger/sandadmin/pull/115>，验收时 `OPEN`、`mergedAt=null`、`mergeable=MERGEABLE`；`mergeStateStatus=UNSTABLE`，未宣称 CI 或慢档全绿
+- 冲突文件：仅 `tools/pre-merge.sh`；保留主线门禁结构，机械插入本单的输入输出三条禁令扫描
+- 本地检查：
+  - `vendor/bin/phpunit --testsuite unit`：通过，785 tests / 7116 assertions
+  - `vendor/bin/phpstan analyse --no-progress`：通过，无错误
+  - `tools/pre-merge.sh --fast`：通过
+- 独立验收：`PASS`
+- 未合并任何 PR、未关闭 PR、未发布、未出生产包、未部署、未启隔离测试库、未建库
+- 使用档案：`dv-implementer-sonnet`、`dv-verifier-swe`；`model.txt` 为 `swe-2-1-high`
+
+=== RUN COMPLETE ===
