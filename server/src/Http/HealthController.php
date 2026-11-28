@@ -48,24 +48,10 @@ final class HealthController
         $draining = ($this->drain ?? ReleaseDrain::fromConfig())->isDraining();
         $key = $draining ? 'release_draining' : 'release_serving';
         $message = $this->message?->__invoke() ?? trans($key, [], 'health');
-        $headers = [
-            'Content-Type' => 'application/json; charset=utf-8',
-            'Cache-Control' => 'no-store',
-        ];
-        if ($draining) {
-            $headers['Retry-After'] = '1';
+        if (!is_string($message) || $message === '') {
+            $message = $key;
         }
 
-        return new Response(
-            $draining ? 503 : 200,
-            $headers,
-            json_encode(
-                [
-                    'status' => $draining ? 'draining' : 'serving',
-                    'message' => $message !== '' ? $message : $key,
-                ],
-                JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR,
-            ),
-        );
+        return ReleaseProbe::respond($draining, $message);
     }
 }

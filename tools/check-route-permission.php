@@ -227,9 +227,9 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
                 break;
             }
         }
-        // 进程存活探针是 public 证据的窄例外：只认 LivenessProbe::respond(
+        // 固定形态健康探针是 public 证据的窄例外：只认 Probe::respond(
         // 真实调用形态（token 级），注释/字符串/裸词一律不算。
-        if (!$hit && $kind === 'public' && hasLivenessProbeCall($evidence)) {
+        if (!$hit && $kind === 'public' && (hasLivenessProbeCall($evidence) || hasReleaseProbeCall($evidence))) {
             $hit = true;
         }
         if (!$hit) {
@@ -335,11 +335,24 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
 // ── PHP 源码索引与可达调用分析 ──
 
 /**
- * 存活探针证据：token 级识别 `LivenessProbe::respond(` 真实静态调用——
- * 注释、字符串字面量、裸类名、实例调用都不算；全限定与短名都认。
- * 只认「存在判定调用」，respond 内部约束由该类的形态保证。
+ * 存活探针证据保持原函数名，供既有门禁与单测复用。
  */
 function hasLivenessProbeCall(string $evidence): bool
+{
+    return hasStaticProbeCall($evidence, 'LivenessProbe');
+}
+
+/** 发布摘流探针与存活探针同属固定形态 public 窄探针。 */
+function hasReleaseProbeCall(string $evidence): bool
+{
+    return hasStaticProbeCall($evidence, 'ReleaseProbe');
+}
+
+/**
+ * token 级识别 `<Probe>::respond(` 真实静态调用：注释、字符串字面量、
+ * 裸类名、实例调用都不算；全限定与短名都认。
+ */
+function hasStaticProbeCall(string $evidence, string $probeClass): bool
 {
     $tokens = token_get_all("<?php\n" . $evidence);
     $count = count($tokens);
@@ -349,12 +362,12 @@ function hasLivenessProbeCall(string $evidence): bool
             continue;
         }
         $isProbeClass = false;
-        if ($token[0] === T_STRING && $token[1] === 'LivenessProbe') {
+        if ($token[0] === T_STRING && $token[1] === $probeClass) {
             $isProbeClass = true;
         }
         if (defined('T_NAME_QUALIFIED') && defined('T_NAME_FULLY_QUALIFIED')
             && in_array($token[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)
-            && preg_match('/(?:^|\\\\)LivenessProbe$/', $token[1]) === 1
+            && preg_match('/(?:^|\\\\)' . preg_quote($probeClass, '/') . '$/', $token[1]) === 1
         ) {
             $isProbeClass = true;
         }

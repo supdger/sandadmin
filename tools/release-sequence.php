@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 // 单实例发版编排 CLI。真实子进程执行只存在于运维工具侧；
 // server/ 内的 ReleaseSequence 通过构造注入接收该 runner，便于离线单测。
-// 用法：php tools/release-sequence.php [--server-root=PATH] [--base-url=URL] [--dry-run]
+// 用法：php tools/release-sequence.php [--server-root=PATH] [--base-url=LOOPBACK_URL] [--dry-run]
 
 use Sandadmin\Infra\Runtime\ReleaseSequence;
 

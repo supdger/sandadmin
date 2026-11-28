@@ -7,6 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Runtime;
 
+use Sandadmin\Domain\Http\OutboundRequest;
+use Sandadmin\Infra\Http\CurlOutboundClient;
+
 /**
  * 单实例发版序列：readiness 置 0、等待外部 LB 摘流、graceful reload、
  * 精确验证 web worker 替换后恢复 readiness。脚本不同步制品、不迁移、不接 LB API。
@@ -23,6 +26,13 @@ final class ReleaseSequence
     public const EXIT_LOCKED = 7;
 
     private const POLL_MICROSECONDS = 100000;
+
+    private const PROBE_CONNECT_TIMEOUT_MS = 500;
+
+    private const PROBE_TOTAL_TIMEOUT_MS = 1000;
+
+    /** @var list<string> */
+    private const PROBE_ALLOWED_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
 
     /** @var \Closure(list<string>, string|null):array{exit_code:int,stdout:string,stderr:string} */
     private readonly \Closure $commandRunner;
@@ -110,6 +120,9 @@ final class ReleaseSequence
             throw new \InvalidArgumentException('probe-path 必须以 /health/ 开头');
         }
         self::readBasePort($options['base_url']);
+        if (!self::isLoopbackHost(self::baseParts($options['base_url'])['host'])) {
+            throw new \InvalidArgumentException('base-url 必须指向本机回环地址');
+        }
         if ($options['ready_timeout_seconds'] < 1) {
             throw new \InvalidArgumentException('ready-timeout-seconds 必须是正整数');
         }
@@ -182,7 +195,7 @@ final class ReleaseSequence
     public static function usage(): string
     {
         return '用法：php tools/release-sequence.php '
-            . '[--server-root=PATH] [--base-url=URL] [--probe-path=/health/release] '
+            . '[--server-root=PATH] [--base-url=LOOPBACK_URL] [--probe-path=/health/release] '
             . '[--flag-file=PATH] [--lb-wait-seconds=10] [--ready-timeout-seconds=5] '
             . '[--reload-timeout-seconds=auto] [--drain-ttl-seconds=auto] [--dry-run]';
     }
@@ -427,10 +440,11 @@ final class ReleaseSequence
 
     private static function waitProbeStatus(string $url, int $expected, float $timeoutSeconds): ?int
     {
+        $client = self::probeClient();
         $started = microtime(true);
         $deadline = $started + $timeoutSeconds;
         do {
-            if (self::httpStatus($url) === $expected) {
+            if (self::httpStatus($client, $url) === $expected) {
                 return (int) round((microtime(true) - $started) * 1000);
             }
             usleep(self::POLL_MICROSECONDS);
@@ -439,42 +453,49 @@ final class ReleaseSequence
         return null;
     }
 
-    private static function httpStatus(string $url): ?int
+    /**
+     * 编排脚本只探测本机实例，统一客户端按回环白名单放行；
+     * 单次失败返回 null 由外层轮询窗口消化，不能向外网或代理旁路。
+     */
+    private static function probeClient(): CurlOutboundClient
     {
-        $parts = parse_url($url);
-        if (!is_array($parts)) {
+        return CurlOutboundClient::fromConfig([
+            'connect_timeout_ms' => self::PROBE_CONNECT_TIMEOUT_MS,
+            'read_timeout_ms' => self::PROBE_TOTAL_TIMEOUT_MS,
+            'total_timeout_ms' => self::PROBE_TOTAL_TIMEOUT_MS,
+            'max_attempts' => 1,
+            'allow_private_hosts' => self::PROBE_ALLOWED_HOSTS,
+            'proxy' => '',
+        ]);
+    }
+
+    private static function httpStatus(CurlOutboundClient $client, string $url): ?int
+    {
+        try {
+            return $client->request(new OutboundRequest(
+                'GET',
+                $url,
+                ['Connection' => 'close', 'User-Agent' => 'sandadmin-release-sequence'],
+                null,
+                1,
+                false,
+            ))->status;
+        } catch (\Throwable) {
             return null;
         }
-        $scheme = $parts['scheme'] ?? '';
-        $host = $parts['host'] ?? '';
-        if ($host === '' || !in_array($scheme, ['http', 'https'], true)) {
-            return null;
+    }
+
+    private static function isLoopbackHost(string $host): bool
+    {
+        $lower = strtolower($host);
+        if ($lower === 'localhost' || $lower === '::1' || $lower === '[::1]') {
+            return true;
         }
-        $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
-        $path = $parts['path'] ?? '/';
-        $targetHost = str_contains($host, ':') ? '[' . $host . ']' : $host;
-        $transport = $scheme === 'https' ? 'ssl' : 'tcp';
-        $socket = @stream_socket_client($transport . '://' . $targetHost . ':' . $port, $errorNumber, $errorText, 0.5);
-        if ($socket === false) {
-            return null;
-        }
-        stream_set_timeout($socket, 1);
-        $request = "GET {$path} HTTP/1.1\r\nHost: {$targetHost}:{$port}\r\nConnection: close\r\nUser-Agent: sandadmin-release-sequence\r\n\r\n";
-        fwrite($socket, $request);
-        $raw = '';
-        while (!feof($socket) && strlen($raw) < 16384) {
-            $chunk = fread($socket, 8192);
-            if ($chunk === false || $chunk === '') {
-                break;
-            }
-            $raw .= $chunk;
-        }
-        fclose($socket);
-        if (!preg_match('/^HTTP\/\S+\s+(\d{3})\b/', $raw, $matches)) {
-            return null;
+        if (filter_var($lower, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            return str_starts_with($lower, '127.');
         }
 
-        return (int) $matches[1];
+        return false;
     }
 
     /**

@@ -47,6 +47,13 @@ final class ReleaseSequenceTest extends TestCase
         ReleaseSequence::parseArgs(['--probe-path=/ready']);
     }
 
+
+    public function testParseArgsRejectsNonLoopbackBaseUrl(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        ReleaseSequence::parseArgs(['--base-url=http://192.168.1.10:8787']);
+    }
+
     public function testUsagePointsAtOperationsCli(): void
     {
         self::assertStringContainsString('php tools/release-sequence.php', ReleaseSequence::usage());
