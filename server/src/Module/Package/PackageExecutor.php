@@ -9,16 +9,15 @@ namespace Sandadmin\Module\Package;
 
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
+use Sandadmin\Infra\BuildKind;
 
 /**
- * 离线包安装/升级/卸载执行器（CLI 通道）。顺序：
- * 开发构建标记 + 编译版闸 → Ed25519 验签 → 检查 zip → 安装闸 → journal
- * → 解包暂存 → 落位 → 记账本 → 契约收集。验签在解包前，拒绝零副作用；
- * 任何一步失败都回滚到操作前状态；进程中断由 journal 恢复。
- * signature_verified 如实反映验签结果：真验签通过才为 true，
- * 未签名放行（仅非编译版 + 显式 allowUnsigned）为 false。
- * devBuildMarker 由调用方给出开发构建标记文件路径：环境变量可伪造，
- * 标记文件不在就按编译版拒绝，与引导期常量判定同一口径。
+ * 离线包安装/升级/卸载执行器（CLI 通道）。顺序：构建闸 → Ed25519 验签
+ * → 检查 zip → 安装闸 → journal → 解包暂存 → 落位 → 记账本 → 契约收集。
+ * 验签在解包前，拒绝零副作用；失败回滚，进程中断由 journal 恢复。
+ * signature_verified 真验签通过才为 true，未签名放行（仅未编译版 +
+ * 显式 allowUnsigned）为 false。buildManifest 是构建清单路径，缺失或
+ * 非 development 都按编译制品拒绝。
  */
 final class PackageExecutor
 {
@@ -30,7 +29,7 @@ final class PackageExecutor
         private readonly string $pluginDir,
         private readonly string $workDir,
         private readonly string $dbDriver,
-        private readonly string $devBuildMarker,
+        private readonly string $buildManifest,
     ) {
     }
 
@@ -384,13 +383,10 @@ final class PackageExecutor
         }
     }
 
-    /**
-     * 生命周期闸：编译版一律拒绝；开发构建标记文件不在也按编译版拒绝——
-     * SAND_COMPILED 这类环境变量能伪造，标记文件是构建产物事实。
-     */
+    /** 生命周期闸只看构建清单：development 之外的缺失、坏 JSON 与取值都按编译制品拒绝。 */
     private function isLocked(): bool
     {
-        return PackageGate::compiled() || !is_file($this->devBuildMarker);
+        return BuildKind::compiledForFile($this->buildManifest);
     }
 
     private function shaMatches(string $zipFile, ?string $sha256): bool

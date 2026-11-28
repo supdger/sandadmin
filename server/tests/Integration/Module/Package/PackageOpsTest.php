@@ -60,7 +60,7 @@ final class PackageOpsTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['APP_ENV', 'SAND_COMPILED', 'SAND_PACKAGE_OPS'] as $name) {
+        foreach (['SAND_PACKAGE_OPS'] as $name) {
             $this->envBackup[$name] = getenv($name);
         }
         self::wipe();
@@ -81,8 +81,6 @@ final class PackageOpsTest extends TestCase
 
     private function opsOn(): void
     {
-        putenv('APP_ENV');
-        putenv('SAND_COMPILED=0');
         putenv('SAND_PACKAGE_OPS=1');
     }
 

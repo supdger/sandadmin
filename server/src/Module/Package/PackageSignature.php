@@ -8,10 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 /**
- * 离线包 Ed25519 分离签名验证。签名格式与信任根细则放行稿待定，
- * 当前为「分离签名 + 调用方显式提供公钥」的过渡口径：公钥不内嵌内核，
- * 由 CLI 参数传入；验签对 zip 字节整体做且先于解包，验不过一律拒绝。
- * 坏输入返回 false 或问题清单，不向外抛异常。
+ * 离线包 Ed25519 分离签名底层验证。信任根、kid 选钥、白名单与吊销
+ * 由信任根层负责；本类只按调用方给出的公钥验证 zip 字节。
+ * 验签先于解包，坏输入返回 false 或问题清单，不向外抛异常。
  */
 final class PackageSignature
 {

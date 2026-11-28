@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 生产发布包构建：git archive 干净导出 HEAD → 按 tools/dev-only-paths.txt
-# 物理剔除开发专用代码 → server 下 composer install --no-dev → vendor
-# sand-core 与 plugin/sandadmin 载荷剔除 dev-login 链、第三方测试文件 →
-# vendor 按 tools/strip-vendor-extra.php 名单剔除非运行文件（tests/docs/
-# 示例/CI 元信息，autoload 覆盖路径豁免）→ web/ 前端构建并把 dist 并入
+# 物理剔除开发专用代码并把 server/build-manifest.json 改写为 compiled →
+# server 下 composer install --no-dev → vendor sand-core 与 plugin/sandadmin
+# 载荷剔除 dev-login 链、第三方测试文件 → vendor 按
+# tools/strip-vendor-extra.php 名单剔除非运行文件（tests/docs/示例/CI
+# 元信息，autoload 覆盖路径豁免）→ web/ 前端构建并把 dist 并入
 # server/public → 自检 → 打 tar.gz。
 #
 #   tools/build-release.sh [版本号] [--self-check]
@@ -40,8 +41,9 @@ mkdir -p "$WORK"
 git -C "$ROOT" archive --format=tar "--prefix=$PKG/" HEAD | tar -x -C "$WORK"
 SRC="$WORK/$PKG"
 
-echo "== 2/8 按清单剔除开发专用代码"
+echo "== 2/8 按清单剔除开发专用代码并标记编译制品"
 php "$ROOT/tools/strip-dev.php" "$SRC"
+printf '%s\n' '{"build_kind":"compiled"}' > "$SRC/server/build-manifest.json"
 
 echo "== 3/8 composer install --no-dev --optimize-autoloader"
 ( cd "$SRC/server" && composer install --no-dev --optimize-autoloader --no-interaction )
@@ -82,8 +84,18 @@ cp -R "$SRC/web/dist/." "$SRC/server/public/"
 # msw postinstall 会往 public/ 重新铺 mockServiceWorker.js，一并清掉
 rm -rf "$SRC/web/node_modules" "$SRC/web/dist" "$SRC/web/public/mockServiceWorker.js"
 
-echo "== 6/8 自检：清单路径不存在、无开发构建标记、无 .env/密钥残留"
+echo "== 6/8 自检：清单路径不存在、compiled 构建清单、无开发构建标记、无 .env/密钥残留"
 php "$ROOT/tools/strip-dev.php" "$SRC" --verify
+php -r '
+$file = $argv[1];
+$content = is_file($file) ? file_get_contents($file) : false;
+$decoded = is_string($content) ? json_decode($content, true) : null;
+if (!is_array($decoded) || ($decoded["build_kind"] ?? null) !== "compiled") {
+    fwrite(STDERR, "FAIL server/build-manifest.json 未标记 compiled\n");
+    exit(1);
+}
+echo "PASS server/build-manifest.json 为 compiled\n";
+' "$SRC/server/build-manifest.json"
 if find "$SRC" -name '.sand-dev-build' | grep -q .; then
     echo "FAIL 产物含 .sand-dev-build 标记" >&2
     exit 1

@@ -16,7 +16,7 @@ use Sandadmin\Tests\Support\PackageKit;
 /**
  * 离线包生命周期闭环（无库）：临时目录拼迷你仓 + 内存账本。
  * 覆盖验签各条拒绝理由、安装闸、落位/记账/契约收集顺序、失败回滚与 journal 恢复。
- * SAND_COMPILED=0 才放行执行器；测试结束恢复环境变量。
+ * 迷你仓写入 development 构建清单才放行执行器；测试结束恢复环境变量。
  * Ed25519 测试钥在运行时生成、只落测试临时目录，不提交密钥文件。
  */
 final class PackageExecutorTest extends TestCase
@@ -39,14 +39,16 @@ final class PackageExecutorTest extends TestCase
     /** @var string|false */
     private string|false $appEnv = false;
 
+    /** @var string|false */
+    private string|false $opsEnv = false;
+
     private FakePluginRegistry $registry;
 
     protected function setUp(): void
     {
         $this->compiledEnv = getenv('SAND_COMPILED');
         $this->appEnv = getenv('APP_ENV');
-        putenv('SAND_COMPILED=0');
-        putenv('APP_ENV');
+        $this->opsEnv = getenv('SAND_PACKAGE_OPS');
 
         $this->dir = FileKit::scratchRoot();
         $this->repoDir = $this->dir . '/repo';
@@ -59,9 +61,9 @@ final class PackageExecutorTest extends TestCase
         if (!copy($source, $this->repoDir . '/contract/openapi.yaml')) {
             self::fail('无法复制宿主契约到临时仓');
         }
-        // 开发构建标记：与源码检出同口径，临时仓默认带上；
-        // 需要验证「标记不在按编译版拒绝」的用例自行 unlink
-        file_put_contents($this->markerPath(), '');
+        // 构建清单与源码检出同口径，临时仓默认是 development；
+        // 需要验证 fail-closed 的用例自行改写或 unlink
+        $this->writeBuildKind('development');
         $this->registry = new FakePluginRegistry();
     }
 
@@ -76,6 +78,11 @@ final class PackageExecutorTest extends TestCase
             putenv('APP_ENV');
         } else {
             putenv('APP_ENV=' . $this->appEnv);
+        }
+        if ($this->opsEnv === false) {
+            putenv('SAND_PACKAGE_OPS');
+        } else {
+            putenv('SAND_PACKAGE_OPS=' . $this->opsEnv);
         }
         if ($this->dir !== '' && is_dir($this->dir)) {
             FileKit::removeTree($this->dir);
@@ -503,7 +510,7 @@ final class PackageExecutorTest extends TestCase
         if (!is_dir($this->pluginPath('sand-hello')) && !mkdir($this->pluginPath('sand-hello'), 0755, true)) {
             self::fail('无法创建插件目录');
         }
-        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->markerPath());
+        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->manifestPath());
 
         $result = $executor->uninstall('sand-hello', 'keep');
 
@@ -516,7 +523,7 @@ final class PackageExecutorTest extends TestCase
         $workDir = $this->dir . '/work-file';
         file_put_contents($workDir, 'x');
         $registry = new FakePluginRegistry();
-        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->markerPath());
+        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->manifestPath());
 
         $result = $executor->install($this->zip('hello'), null, allowUnsigned: true);
 
@@ -538,35 +545,32 @@ final class PackageExecutorTest extends TestCase
         self::assertSame(['sand-hello' => '0.1.0'], $second->installedVersions());
     }
 
-    public function testCompiledHostRefusesInstall(): void
+    public function testCompiledManifestRefusesUnsignedInstallEvenWhenEnvLooksOpen(): void
     {
-        putenv('SAND_COMPILED=1');
-        // 编译版闸在验签之前整体拒绝，allowUnsigned 的口子进不了生产
+        $this->writeBuildKind('compiled');
+        putenv('SAND_COMPILED=0');
+        putenv('SAND_PACKAGE_OPS=1');
+        $zip = $this->zip('hello');
+        foreach ([null, 'local'] as $appEnv) {
+            if ($appEnv === null) {
+                putenv('APP_ENV');
+            } else {
+                putenv('APP_ENV=' . $appEnv);
+            }
 
-        $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+            $result = $this->executor()->install($zip, null, allowUnsigned: true);
 
-        self::assertSame('failed', $result['result']);
-        self::assertSame('gate', $result['stage']);
-        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+            self::assertSame('failed', $result['result']);
+            self::assertSame('gate', $result['stage']);
+            self::assertFalse($result['signature_verified']);
+            $this->assertNoSideEffects('sand-hello');
+        }
     }
 
-    public function testMissingDevBuildMarkerRefusesUnsignedInstall(): void
+    public function testCompiledManifestRefusesSignedInstall(): void
     {
-        // 发布制品没有开发构建标记：就算伪造 SAND_COMPILED=0 + --allow-unsigned，
-        // 也在 gate 阶段拒绝且零副作用
-        unlink($this->markerPath());
-
-        $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
-
-        self::assertSame('failed', $result['result']);
-        self::assertSame('gate', $result['stage']);
-        $this->assertNoSideEffects('sand-hello');
-    }
-
-    public function testMissingDevBuildMarkerRefusesSignedInstall(): void
-    {
-        unlink($this->markerPath());
-        $signed = $this->signedZip('hello-signed');
+        $this->writeBuildKind('compiled');
+        $signed = $this->signedZip('hello-signed-compiled');
 
         $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
 
@@ -576,11 +580,49 @@ final class PackageExecutorTest extends TestCase
         $this->assertNoSideEffects('sand-hello');
     }
 
-    public function testMissingDevBuildMarkerRefusesUninstall(): void
+    public function testCompiledManifestRefusesUninstall(): void
     {
         $installed = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
         self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
-        unlink($this->markerPath());
+        $this->writeBuildKind('compiled');
+
+        $result = $this->executor()->uninstall('sand-hello', 'keep');
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertDirectoryExists($this->pluginPath('sand-hello'));
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+    }
+
+    public function testMissingBuildManifestRefusesUnsignedInstall(): void
+    {
+        unlink($this->manifestPath());
+
+        $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        $this->assertNoSideEffects('sand-hello');
+    }
+
+    public function testMissingBuildManifestRefusesSignedInstall(): void
+    {
+        unlink($this->manifestPath());
+        $signed = $this->signedZip('hello-signed-missing');
+
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertFalse($result['signature_verified']);
+        $this->assertNoSideEffects('sand-hello');
+    }
+
+    public function testMissingBuildManifestRefusesUninstall(): void
+    {
+        $installed = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        unlink($this->manifestPath());
 
         $result = $this->executor()->uninstall('sand-hello', 'keep');
 
@@ -647,13 +689,20 @@ final class PackageExecutorTest extends TestCase
             $this->repoDir . '/server/plugin',
             $this->dir . '/work',
             $dbDriver,
-            $this->markerPath(),
+            $this->manifestPath(),
         );
     }
 
-    private function markerPath(): string
+    private function manifestPath(): string
     {
-        return $this->repoDir . '/server/.sand-dev-build';
+        return $this->repoDir . '/server/build-manifest.json';
+    }
+
+    private function writeBuildKind(string $buildKind): void
+    {
+        if (file_put_contents($this->manifestPath(), '{"build_kind":"' . $buildKind . '"}') === false) {
+            self::fail('无法写入临时构建清单');
+        }
     }
 
     private function pluginPath(string $app): string

@@ -13,8 +13,8 @@ declare(strict_types=1);
 //   php tools/package-ops uninstall <app> [--data keep|export-delete|delete]
 //   php tools/package-ops recover
 // 签名：check/install/upgrade 先验 Ed25519 分离签名再解包，验不过一律拒绝。
-//       --signature/--pubkey 各给一个文件，内容是 base64 或原样字节；
-//       公钥不内嵌内核，由调用方显式提供。缺签名默认拒绝，
+//       当前过渡格式由 --signature/--pubkey 各给一个文件，内容是 base64
+//       或原样字节；信任根内嵌与 kid 选钥不在本层实现。缺签名默认拒绝，
 //       仅本地演练可显式 --allow-unsigned（无值旗标；编译版闸在前，
 //       此口子进不了生产）。
 // 可选项：--db pgsql|mysql（默认按 SAND_DB_URL 协议推断，缺省 pgsql）
@@ -162,15 +162,15 @@ if (!in_array($dbDriver, ['pgsql', 'mysql'], true)) {
     exit(2);
 }
 
-// 开发构建标记是生命周期闸的一部分：发布制品剔除标记与本工具后
-// 仍有人把工具搬进去跑，也过不了 is_file 这道闸
+// 构建清单是生命周期闸：发布制品把它改写为 compiled；就算有人把本工具
+// 搬进制品运行，也过不了 BuildKind 这道闸
 $executor = new PackageExecutor(
     $registry,
     $repoRoot,
     $pluginDir,
     $workDir,
     $dbDriver,
-    $repoRoot . '/server/.sand-dev-build',
+    $repoRoot . '/server/build-manifest.json',
 );
 
 if ($command === 'recover') {
