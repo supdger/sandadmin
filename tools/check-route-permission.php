@@ -84,247 +84,311 @@ const PUBLIC_GUARD_EVIDENCE = [
     '/deny\s*\(/',
 ];
 
-$root = dirname(__DIR__);
-$serverDir = $root . '/server';
-$violations = [];
+// CLI 主流程：被 require（单测）时不执行，与 check-dev-refs.php 同一守卫口径。
+if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __FILE__) {
+    $root = dirname(__DIR__);
+    $serverDir = $root . '/server';
+    $violations = [];
 
-// ── 1. 契约 operations：x-permission 合法性 + handler 权限判定证据 ──
+    // ── 1. 契约 operations：x-permission 合法性 + handler 权限判定证据 ──
 
-$doc = ContractDoc::parse($root . '/contract/openapi.yaml', 'host');
-foreach ($doc['problems'] as $problem) {
-    $violations[] = "contract: {$problem}";
-}
+    $doc = ContractDoc::parse($root . '/contract/openapi.yaml', 'host');
+    foreach ($doc['problems'] as $problem) {
+        $violations[] = "contract: {$problem}";
+    }
 
-/** @var array<string, array<string, mixed>> $ops method+空格+path => operation */
-$ops = [];
-foreach ($doc['operations'] as $op) {
-    /** @var array<string, mixed> $op */
-    $ops[strtolower((string) $op['method']) . ' ' . (string) $op['path']] = $op;
-}
+    /** @var array<string, array<string, mixed>> $ops method+空格+path => operation */
+    $ops = [];
+    foreach ($doc['operations'] as $op) {
+        /** @var array<string, mixed> $op */
+        $ops[strtolower((string) $op['method']) . ' ' . (string) $op['path']] = $op;
+    }
 
-$classIndex = buildClassIndex($serverDir . '/src', $serverDir . '/app');
-$routeFiles = [
-    'server/config/route.generated.php' => $serverDir . '/config/route.generated.php',
-];
-foreach (glob($serverDir . '/plugin/*/config/route.generated.php') ?: [] as $generated) {
-    $routeFiles['server/' . substr($generated, strlen($serverDir . '/'))] = $generated;
-}
+    $classIndex = buildClassIndex($serverDir . '/src', $serverDir . '/app');
+    $routeFiles = [
+        'server/config/route.generated.php' => $serverDir . '/config/route.generated.php',
+    ];
+    foreach (glob($serverDir . '/plugin/*/config/route.generated.php') ?: [] as $generated) {
+        $routeFiles['server/' . substr($generated, strlen($serverDir . '/'))] = $generated;
+    }
 
-// 生成路由表 → 契约 operation 对账
-$generatedRoutes = [];
-foreach ($routeFiles as $rel => $file) {
-    $content = is_file($file) ? (string) file_get_contents($file) : '';
-    if ($content === '') {
-        $violations[] = "{$rel}: 生成路由文件缺失或为空";
-        continue;
-    }
-    foreach (findDevRefs($content) as $hit) {
-        $violations[] = "{$rel}: dev-only 符号出现在生产路由表 {$hit}";
-    }
-    foreach (HOST_DEV_PATHS as $devPath) {
-        if (str_contains($content, $devPath)) {
-            $violations[] = "{$rel}: 出现宿主 dev 路径 {$devPath}";
-        }
-    }
-    // 形态兜底：token 口径枚举所有 Route::<name>( 调用点（注释/字符串不产生
-    // 标识符）；凡不是「动词 + 单引号路径 + [Class::class,'m']」的形态一律判违规。
-    foreach (routeCallSites($content) as $site) {
-        $tail = substr($content, $site['offset']);
-        if (preg_match(
-            '/^(?:\\\\?[\\w\\\\]+\\\\)?Route::(?:' . implode('|', ROUTE_METHODS) . ")\\s*\\(\\s*'[^']+'\\s*,\\s*\\[[^\\]]+\\]/",
-            $tail,
-        ) !== 1) {
-            $violations[] = "{$rel}:{$site['line']} 未识别的 Route::{$site['method']} 形态，门禁无法对账";
-        }
-    }
-    $fileUses = parseUseLines($content);
-    $fileNs = '';
-    if (preg_match('/^namespace\s+([\w\\\\]+)\s*;/m', $content, $nm) === 1) {
-        $fileNs = $nm[1];
-    }
-    if (preg_match_all(
-        '/Route::(' . implode('|', ROUTE_METHODS) . ")\s*\(\s*'([^']+)'\s*,\s*\[([^\]]+)\]/",
-        $content,
-        $matches,
-        PREG_SET_ORDER,
-    ) === false) {
-        $matches = [];
-    }
-    foreach ($matches as $match) {
-        $verb = strtolower($match[1]);
-        $path = $match[2];
-        $handlerRef = $match[3];
-        $className = '';
-        $methodName = '';
-        if (preg_match('/([A-Za-z_\\\\][\w\\\\]*)::class/', $handlerRef, $cm) === 1) {
-            $className = resolveWrittenName($cm[1], $fileNs, $fileUses, $classIndex);
-        }
-        if (preg_match("/'(\\w+)'\\s*$/", $handlerRef, $mm) === 1) {
-            $methodName = $mm[1];
-        }
-        $key = $verb . ' ' . $path;
-        $generatedRoutes[$key] = ['class' => $className, 'method' => $methodName, 'file' => $rel];
-        $op = $ops[$key] ?? null;
-        if ($op === null) {
-            $violations[] = "{$rel}: {$verb} {$path} 在契约中没有对应 operation";
+    // 生成路由表 → 契约 operation 对账
+    $generatedRoutes = [];
+    foreach ($routeFiles as $rel => $file) {
+        $content = is_file($file) ? (string) file_get_contents($file) : '';
+        if ($content === '') {
+            $violations[] = "{$rel}: 生成路由文件缺失或为空";
             continue;
         }
-        $expected = ltrim((string) $op['handler'], '\\');
-        $routeHandler = $className === '' ? '' : $className . '::' . $methodName;
-        if ($expected !== '' && $routeHandler !== '' && strcasecmp($expected, $routeHandler) !== 0) {
-            $violations[] = "{$rel}: {$verb} {$path} handler 不一致：契约 {$expected}，路由 {$routeHandler}";
+        foreach (findDevRefs($content) as $hit) {
+            $violations[] = "{$rel}: dev-only 符号出现在生产路由表 {$hit}";
+        }
+        foreach (HOST_DEV_PATHS as $devPath) {
+            if (str_contains($content, $devPath)) {
+                $violations[] = "{$rel}: 出现宿主 dev 路径 {$devPath}";
+            }
+        }
+        // 形态兜底：token 口径枚举所有 Route::<name>( 调用点（注释/字符串不产生
+        // 标识符）；凡不是「动词 + 单引号路径 + [Class::class,'m']」的形态一律判违规。
+        foreach (routeCallSites($content) as $site) {
+            $tail = substr($content, $site['offset']);
+            if (preg_match(
+                '/^(?:\\\\?[\\w\\\\]+\\\\)?Route::(?:' . implode('|', ROUTE_METHODS) . ")\\s*\\(\\s*'[^']+'\\s*,\\s*\\[[^\\]]+\\]/",
+                $tail,
+            ) !== 1) {
+                $violations[] = "{$rel}:{$site['line']} 未识别的 Route::{$site['method']} 形态，门禁无法对账";
+            }
+        }
+        $fileUses = parseUseLines($content);
+        $fileNs = '';
+        if (preg_match('/^namespace\s+([\w\\\\]+)\s*;/m', $content, $nm) === 1) {
+            $fileNs = $nm[1];
+        }
+        if (preg_match_all(
+            '/Route::(' . implode('|', ROUTE_METHODS) . ")\s*\(\s*'([^']+)'\s*,\s*\[([^\]]+)\]/",
+            $content,
+            $matches,
+            PREG_SET_ORDER,
+        ) === false) {
+            $matches = [];
+        }
+        foreach ($matches as $match) {
+            $verb = strtolower($match[1]);
+            $path = $match[2];
+            $handlerRef = $match[3];
+            $className = '';
+            $methodName = '';
+            if (preg_match('/([A-Za-z_\\\\][\w\\\\]*)::class/', $handlerRef, $cm) === 1) {
+                $className = resolveWrittenName($cm[1], $fileNs, $fileUses, $classIndex);
+            }
+            if (preg_match("/'(\\w+)'\\s*$/", $handlerRef, $mm) === 1) {
+                $methodName = $mm[1];
+            }
+            $key = $verb . ' ' . $path;
+            $generatedRoutes[$key] = ['class' => $className, 'method' => $methodName, 'file' => $rel];
+            $op = $ops[$key] ?? null;
+            if ($op === null) {
+                $violations[] = "{$rel}: {$verb} {$path} 在契约中没有对应 operation";
+                continue;
+            }
+            $expected = ltrim((string) $op['handler'], '\\');
+            $routeHandler = $className === '' ? '' : $className . '::' . $methodName;
+            if ($expected !== '' && $routeHandler !== '' && strcasecmp($expected, $routeHandler) !== 0) {
+                $violations[] = "{$rel}: {$verb} {$path} handler 不一致：契约 {$expected}，路由 {$routeHandler}";
+            }
         }
     }
-}
 
-// 契约 operation → x-permission 与 handler 证据
-$opCount = 0;
-foreach ($doc['operations'] as $op) {
-    /** @var array<string, mixed> $op */
-    $opCount++;
-    $label = strtolower((string) $op['method']) . ' ' . (string) $op['path']
-        . '（' . (string) ($op['operation_id'] ?? '') . '）';
-    $kind = (string) ($op['permission_kind'] ?? '');
-    $handler = (string) ($op['handler'] ?? '');
-    if ($kind === '' || $kind === 'invalid') {
-        $violations[] = "契约 {$label}: x-permission 缺失或形状非法";
-        continue;
-    }
-    if ($handler === '' || preg_match('/^[A-Za-z_\\\\][\w\\\\]*::\w+$/', $handler) !== 1) {
-        $violations[] = "契约 {$label}: x-handler 缺失或形状非法（{$handler}）";
-        continue;
-    }
-    [$className, $methodName] = explode('::', $handler, 2);
-    $className = ltrim($className, '\\');
-    $key = strtolower((string) $op['method']) . ' ' . (string) $op['path'];
-    if (!isset($generatedRoutes[$key])) {
-        $violations[] = "契约 {$label}: 生成路由表中找不到对应 Route::{$op['method']} {$op['path']}";
-    }
+    // 契约 operation → x-permission 与 handler 证据
+    $opCount = 0;
+    foreach ($doc['operations'] as $op) {
+        /** @var array<string, mixed> $op */
+        $opCount++;
+        $label = strtolower((string) $op['method']) . ' ' . (string) $op['path']
+            . '（' . (string) ($op['operation_id'] ?? '') . '）';
+        $kind = (string) ($op['permission_kind'] ?? '');
+        $handler = (string) ($op['handler'] ?? '');
+        if ($kind === '' || $kind === 'invalid') {
+            $violations[] = "契约 {$label}: x-permission 缺失或形状非法";
+            continue;
+        }
+        if ($handler === '' || preg_match('/^[A-Za-z_\\\\][\w\\\\]*::\w+$/', $handler) !== 1) {
+            $violations[] = "契约 {$label}: x-handler 缺失或形状非法（{$handler}）";
+            continue;
+        }
+        [$className, $methodName] = explode('::', $handler, 2);
+        $className = ltrim($className, '\\');
+        $key = strtolower((string) $op['method']) . ' ' . (string) $op['path'];
+        if (!isset($generatedRoutes[$key])) {
+            $violations[] = "契约 {$label}: 生成路由表中找不到对应 Route::{$op['method']} {$op['path']}";
+        }
 
-    $evidence = collectHandlerEvidence($classIndex, $className, $methodName);
-    if ($evidence === null) {
-        $violations[] = "契约 {$label}: handler {$handler} 源文件或方法不存在，无法核对权限判定";
-        continue;
-    }
-    $patterns = match ($kind) {
-        'public' => PUBLIC_GUARD_EVIDENCE,
-        'authenticated' => IDENTITY_EVIDENCE,
-        'super' => array_merge(PERMISSION_EVIDENCE, SUPER_EVIDENCE),
-        default => PERMISSION_EVIDENCE,
-    };
-    $kindLabel = match ($kind) {
-        'public' => 'public（须自带门禁证据）',
-        'authenticated' => 'authenticated（须登录态判定）',
-        'super' => 'super（须超管判定）',
-        default => "权限码 {$kind}（须授权判定）",
-    };
-    $hit = false;
-    foreach ($patterns as $pattern) {
-        if (preg_match($pattern, $evidence) === 1) {
+        $evidence = collectHandlerEvidence($classIndex, $className, $methodName);
+        if ($evidence === null) {
+            $violations[] = "契约 {$label}: handler {$handler} 源文件或方法不存在，无法核对权限判定";
+            continue;
+        }
+        $patterns = match ($kind) {
+            'public' => PUBLIC_GUARD_EVIDENCE,
+            'authenticated' => IDENTITY_EVIDENCE,
+            'super' => array_merge(PERMISSION_EVIDENCE, SUPER_EVIDENCE),
+            default => PERMISSION_EVIDENCE,
+        };
+        $kindLabel = match ($kind) {
+            'public' => 'public（须自带门禁证据）',
+            'authenticated' => 'authenticated（须登录态判定）',
+            'super' => 'super（须超管判定）',
+            default => "权限码 {$kind}（须授权判定）",
+        };
+        $hit = false;
+        foreach ($patterns as $pattern) {
+            if (preg_match($pattern, $evidence) === 1) {
+                $hit = true;
+                break;
+            }
+        }
+        // 进程存活探针是 public 证据的窄例外：只认 LivenessProbe::respond(
+        // 真实调用形态（token 级），注释/字符串/裸词一律不算。
+        if (!$hit && $kind === 'public' && hasLivenessProbeCall($evidence)) {
             $hit = true;
-            break;
+        }
+        if (!$hit) {
+            $violations[] = "契约 {$label}: x-permission={$kindLabel}，但 handler {$handler} 可达代码中未见对应判定调用";
         }
     }
-    if (!$hit) {
-        $violations[] = "契约 {$label}: x-permission={$kindLabel}，但 handler {$handler} 可达代码中未见对应判定调用";
-    }
-}
 
-// ── 2. route.php 哨兵段：dev 路由必须整体位于 DevBuild::enabled() 内 ──
+    // ── 2. route.php 哨兵段：dev 路由必须整体位于 DevBuild::enabled() 内 ──
 
-$routePhp = $serverDir . '/config/route.php';
-if (is_file($routePhp)) {
-    $content = (string) file_get_contents($routePhp);
-    if (preg_match_all('/\/\/ SAND-DEV-BEGIN(.*?)\/\/ SAND-DEV-END/s', $content, $segments) !== false) {
-        foreach ($segments[1] as $index => $segment) {
-            if (preg_match_all(
-                '/Route::(?:' . implode('|', ROUTE_METHODS) . ')\s*\(/',
-                (string) $segment,
-                $routeCalls,
-                PREG_OFFSET_CAPTURE,
-            ) === 0 || $routeCalls[0] === []) {
-                continue;
-            }
-            // DevBuild::enabled() 通常写作 if (DevBuild::enabled()) {，条件右括号与块括号相邻
-            if (preg_match('/DevBuild::enabled\s*\([^)]*\)/', (string) $segment, $gate, PREG_OFFSET_CAPTURE) !== 1) {
-                $violations[] = 'server/config/route.php: 哨兵段含 Route:: 但没有 DevBuild::enabled() 包裹';
-                continue;
-            }
-            $bracePos = strpos((string) $segment, '{', (int) $gate[0][1] + strlen((string) $gate[0][0]));
-            if ($bracePos === false) {
-                $violations[] = 'server/config/route.php: DevBuild::enabled() 后找不到代码块';
-                continue;
-            }
-            $blockStart = $bracePos + 1;
-            $blockEnd = matchBraceEnd((string) $segment, $bracePos);
-            if ($blockEnd === null) {
-                $violations[] = 'server/config/route.php: DevBuild::enabled() 代码块括号不配对';
-                continue;
-            }
-            foreach ($routeCalls[0] as $call) {
-                $pos = (int) $call[1];
-                if ($pos < $blockStart || $pos > $blockEnd) {
-                    $violations[] = 'server/config/route.php: 哨兵段内 Route:: 位于 DevBuild::enabled() 块外';
-                    break;
+    $routePhp = $serverDir . '/config/route.php';
+    if (is_file($routePhp)) {
+        $content = (string) file_get_contents($routePhp);
+        if (preg_match_all('/\/\/ SAND-DEV-BEGIN(.*?)\/\/ SAND-DEV-END/s', $content, $segments) !== false) {
+            foreach ($segments[1] as $index => $segment) {
+                if (preg_match_all(
+                    '/Route::(?:' . implode('|', ROUTE_METHODS) . ')\s*\(/',
+                    (string) $segment,
+                    $routeCalls,
+                    PREG_OFFSET_CAPTURE,
+                ) === 0 || $routeCalls[0] === []) {
+                    continue;
+                }
+                // DevBuild::enabled() 通常写作 if (DevBuild::enabled()) {，条件右括号与块括号相邻
+                if (preg_match('/DevBuild::enabled\s*\([^)]*\)/', (string) $segment, $gate, PREG_OFFSET_CAPTURE) !== 1) {
+                    $violations[] = 'server/config/route.php: 哨兵段含 Route:: 但没有 DevBuild::enabled() 包裹';
+                    continue;
+                }
+                $bracePos = strpos((string) $segment, '{', (int) $gate[0][1] + strlen((string) $gate[0][0]));
+                if ($bracePos === false) {
+                    $violations[] = 'server/config/route.php: DevBuild::enabled() 后找不到代码块';
+                    continue;
+                }
+                $blockStart = $bracePos + 1;
+                $blockEnd = matchBraceEnd((string) $segment, $bracePos);
+                if ($blockEnd === null) {
+                    $violations[] = 'server/config/route.php: DevBuild::enabled() 代码块括号不配对';
+                    continue;
+                }
+                foreach ($routeCalls[0] as $call) {
+                    $pos = (int) $call[1];
+                    if ($pos < $blockStart || $pos > $blockEnd) {
+                        $violations[] = 'server/config/route.php: 哨兵段内 Route:: 位于 DevBuild::enabled() 块外';
+                        break;
+                    }
                 }
             }
         }
     }
-}
-foreach (checkRouteShell($root) as $routeViolation) {
-    $violations[] = $routeViolation;
-}
+    foreach (checkRouteShell($root) as $routeViolation) {
+        $violations[] = $routeViolation;
+    }
 
-// ── 3. 插件路由入口：plugin-routes.generated.json 登记一致 + dev 路径口径 ──
+    // ── 3. 插件路由入口：plugin-routes.generated.json 登记一致 + dev 路径口径 ──
 
-$pluginManifest = parseDevManifest($root . '/tools/dev-only-paths.sand-core.txt');
-$routesJson = $serverDir . '/config/plugin-routes.generated.json';
-if (!is_file($routesJson)) {
-    $violations[] = 'server/config/plugin-routes.generated.json 缺失';
-} else {
-    $decoded = json_decode((string) file_get_contents($routesJson), true);
-    $pluginRoutes = is_array($decoded) && is_array($decoded['routes'] ?? null) ? $decoded['routes'] : [];
-    foreach ($pluginRoutes as $rel) {
-        if (!is_string($rel)) {
-            continue;
-        }
-        $file = $serverDir . '/' . $rel;
-        if (!is_file($file)) {
-            $violations[] = "插件路由清单登记的文件不存在：{$rel}";
-            continue;
-        }
-        $content = (string) file_get_contents($file);
-        foreach (HOST_DEV_PATHS as $devPath) {
-            if (str_contains($content, $devPath)) {
-                $violations[] = "{$rel}: 插件路由注册了宿主 dev 路径 {$devPath}";
+    $pluginManifest = parseDevManifest($root . '/tools/dev-only-paths.sand-core.txt');
+    $routesJson = $serverDir . '/config/plugin-routes.generated.json';
+    if (!is_file($routesJson)) {
+        $violations[] = 'server/config/plugin-routes.generated.json 缺失';
+    } else {
+        $decoded = json_decode((string) file_get_contents($routesJson), true);
+        $pluginRoutes = is_array($decoded) && is_array($decoded['routes'] ?? null) ? $decoded['routes'] : [];
+        foreach ($pluginRoutes as $rel) {
+            if (!is_string($rel)) {
+                continue;
+            }
+            $file = $serverDir . '/' . $rel;
+            if (!is_file($file)) {
+                $violations[] = "插件路由清单登记的文件不存在：{$rel}";
+                continue;
+            }
+            $content = (string) file_get_contents($file);
+            foreach (HOST_DEV_PATHS as $devPath) {
+                if (str_contains($content, $devPath)) {
+                    $violations[] = "{$rel}: 插件路由注册了宿主 dev 路径 {$devPath}";
+                }
+            }
+            // 文件级特征：dev 路径字面量或 dev 类引用都算 dev 路由面
+            $hasDevRoute = preg_match(PLUGIN_DEV_PATH_PATTERN, $content) === 1
+                || findDevRefs($content) !== [];
+            // 清单条目带 server/ 前缀（相对仓库根），rel 是相对 server/ 的
+            $manifestPath = 'server/' . $rel;
+            if ($hasDevRoute && !matchAnyDevPath($pluginManifest['rm'], $manifestPath)
+                && !matchAnyDevPath($pluginManifest['strip'], $manifestPath)) {
+                $violations[] = "{$rel}: 含 dev 路由但未登记 dev-only-paths.sand-core.txt 剔除清单";
             }
         }
-        // 文件级特征：dev 路径字面量或 dev 类引用都算 dev 路由面
-        $hasDevRoute = preg_match(PLUGIN_DEV_PATH_PATTERN, $content) === 1
-            || findDevRefs($content) !== [];
-        // 清单条目带 server/ 前缀（相对仓库根），rel 是相对 server/ 的
-        $manifestPath = 'server/' . $rel;
-        if ($hasDevRoute && !matchAnyDevPath($pluginManifest['rm'], $manifestPath)
-            && !matchAnyDevPath($pluginManifest['strip'], $manifestPath)) {
-            $violations[] = "{$rel}: 含 dev 路由但未登记 dev-only-paths.sand-core.txt 剔除清单";
-        }
     }
-}
 
-// ── 输出 ──
+    // ── 输出 ──
 
-echo '路由权限门禁：契约 operation ' . $opCount . ' 条，生成路由 ' . count($generatedRoutes) . " 条\n";
-if ($violations === []) {
-    echo "全部路由已声明 x-permission 且 handler 存在对应判定，无 dev 路由泄漏\n";
-    exit(0);
+    echo '路由权限门禁：契约 operation ' . $opCount . ' 条，生成路由 ' . count($generatedRoutes) . " 条\n";
+    if ($violations === []) {
+        echo "全部路由已声明 x-permission 且 handler 存在对应判定，无 dev 路由泄漏\n";
+        exit(0);
+    }
+    foreach ($violations as $violation) {
+        echo 'FAIL ' . $violation . "\n";
+    }
+    echo '共 ' . count($violations) . " 处违规\n";
+    exit(1);
 }
-foreach ($violations as $violation) {
-    echo 'FAIL ' . $violation . "\n";
-}
-echo '共 ' . count($violations) . " 处违规\n";
-exit(1);
 
 // ── PHP 源码索引与可达调用分析 ──
+
+/**
+ * 进程存活探针证据判定：在 handler 可达代码里找 `LivenessProbe::respond(`
+ * 静态调用。token 级匹配——注释、字符串字面量、裸类名、实例调用都不算；
+ * 类名写全限定（\\Sandadmin\\Http\\LivenessProbe）或同命名空间短名都认。
+ * 不验证 respond 内部约束（不读请求/不查库/固定形态由该类的形态保证），
+ * 与门禁整体「存在判定调用」口径一致。
+ */
+function hasLivenessProbeCall(string $evidence): bool
+{
+    $tokens = token_get_all("<?php\n" . $evidence);
+    $count = count($tokens);
+    for ($i = 0; $i < $count; $i++) {
+        $token = $tokens[$i];
+        if (!is_array($token)) {
+            continue;
+        }
+        $isProbeClass = false;
+        if ($token[0] === T_STRING && $token[1] === 'LivenessProbe') {
+            $isProbeClass = true;
+        }
+        if (defined('T_NAME_QUALIFIED') && defined('T_NAME_FULLY_QUALIFIED')
+            && in_array($token[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)
+            && preg_match('/(?:^|\\\\)LivenessProbe$/', $token[1]) === 1
+        ) {
+            $isProbeClass = true;
+        }
+        if (!$isProbeClass) {
+            continue;
+        }
+        $j = $i + 1;
+        while ($j < $count && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+            $j++;
+        }
+        if ($j >= $count || !is_array($tokens[$j]) || $tokens[$j][0] !== T_DOUBLE_COLON) {
+            continue;
+        }
+        $j++;
+        while ($j < $count && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+            $j++;
+        }
+        if ($j >= $count || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING || $tokens[$j][1] !== 'respond') {
+            continue;
+        }
+        $j++;
+        while ($j < $count && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+            $j++;
+        }
+        if ($j < $count && $tokens[$j] === '(') {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 
 /**
  * 扫描 src/app 下 PHP 文件建立「类 → 方法体」索引。
