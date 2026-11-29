@@ -1,0 +1,19 @@
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 14 seconds (at 18:47 UTC).: {
+  "cognition.ai/errorKind": "unavailable",
+  "cognition.ai/retryable": true
+}
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 4 minutes (at 19:41 UTC).: {
+  "cognition.ai/errorKind": "unavailable",
+  "cognition.ai/retryable": true
+}
+我先接着上轮已经跑通的位置做最终复核：当前工作树已基于最新 `origin/main`，MySQL 集成测试上一轮已在隔离实例的 scratch 库通过；现在重新跑静态检查、单测和 MySQL 集成测试，确认没有因中断留下半成品。连接口令只在命令内部从既有权限收紧文件读取，不写入日志或正文。[2026-11-29T20:18:00Z] final: branch fix/mysql-dialect-1129 head 0b00eb7c848aad03cd6b868b77dc0e9fb0d4876a pushed; PR #138 OPEN/unmerged; merge-gates and dependency-audit green after TypePHP config fix.
+[2026-11-29T20:18:00Z] final: local postcommit validation passed for mysql/pgsql integration, plugin lifecycle, unit, contract, phpstan, typephp, naming, http-error-data; RESULT.md written.
+已完成续跑并收尾：
+
+- `RESULT.md` 已写入：`/Users/supdger/agent-work/assistant/mysql-dialect-1129/RESULT.md`
+- PR #138 保持 OPEN 且未合并：https://github.com/supdger/sandadmin/pull/138
+- 最终 HEAD：`0b00eb7c848aad03cd6b868b77dc0e9fb0d4876a`
+- 本地 MySQL/PostgreSQL 集成、插件装升卸、unit/contract、PHPStan、TypePHP、命名检查均已在最终 HEAD 复跑通过；CI 最终全部成功。
+- 未合并、未发布、未改 workflow、未碰业务库/旧任务库、未停清隔离库。
+
+=== RUN COMPLETE ===
