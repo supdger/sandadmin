@@ -238,12 +238,29 @@ paths:
       summary: 常驻进程存活探针
       description: >-
         进程存活即 200 + 简单 JSON；不查库、不查 Redis、不鉴权，
-        就绪检查（DB/迁移版本）属 /health/ready，随 3I-5b 另行接入。
+        就绪检查（DB/Redis/迁移版本）属 /health/ready。
         应答不是契约信封。
       tags: [system]
       x-handler: 'Sandadmin\Http\HealthController::live'
       x-permission: public
       responses: {'200': {description: 存活应答（非契约信封）}}
+
+  /health/ready:
+    get:
+      operationId: healthReady
+      summary: 依赖就绪探针
+      description: >-
+        数据库、迁移版本与本部署已启用的 Redis 取 AND：全部就绪 200，
+        任一失败或装配不可用 503；未启用 Redis 时该检查明确为 disabled
+        且不参与否决。迁移版本按宿主 host 迁移目录与账本核对，序列、
+        checksum、failed/缺行/未应用都视为未就绪。不鉴权，不返回异常
+        细节、连接串或内部地址。应答不是契约信封。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\HealthController::ready'
+      x-permission: public
+      responses:
+        '200': {description: 依赖就绪应答（非契约信封）}
+        '503': {description: 依赖未就绪应答（非契约信封）}
 
   /health/release:
     get:
@@ -252,8 +269,7 @@ paths:
       description: >-
         只反映本机发布摘流门：未摘流 200，摘流中或摘流旗标不可读 503；
         不查库、不查 Redis、不鉴权。它不是 /health/ready，200 不声明
-        DB/Redis/迁移版本就绪；完整依赖就绪由 3I-5b 在 /health/ready
-        以 AND 聚合。应答不是契约信封。
+        DB/Redis/迁移版本就绪；完整依赖就绪由 /health/ready 以 AND 聚合。应答不是契约信封。
       tags: [system]
       x-handler: 'Sandadmin\Http\HealthController::release'
       x-permission: public

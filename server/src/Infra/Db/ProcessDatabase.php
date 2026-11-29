@@ -1,0 +1,234 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Infra\Db;
+
+use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\Exception\TransactionResidueException;
+use support\Container;
+
+/**
+ * 单进程 PostgreSQL 连接账本：DBAL 与旧 PDO 接缝共用同一个原生连接。
+ * 对象本身可常驻 worker，但连接只在首次使用时在本进程内建立；父进程不会先
+ * 建好连接再被 fork 继承。每个请求/任务周期开始调用 beginUse()，第一次取
+ * 连接时探活；断线当前操作仍失败，下一次取连接时重建，不假装失败中的事务可继续。
+ */
+final class ProcessDatabase
+{
+    private readonly string $host;
+
+    private readonly int $port;
+
+    private readonly string $database;
+
+    private readonly string $username;
+
+    private readonly string $password;
+
+    private readonly int $connectTimeout;
+
+    private ?\PDO $pdo = null;
+
+    private ?Connection $dbal = null;
+
+    private bool $broken = false;
+
+    private bool $verified = false;
+
+    /** @param array<array-key, mixed> $databaseConfig config('database.connections.pgsql') 形状 */
+    public function __construct(array $databaseConfig)
+    {
+        $driver = $databaseConfig['driver'] ?? 'pgsql';
+        if ($driver !== 'pgsql' && $driver !== 'pdo_pgsql') {
+            throw new \RuntimeException('本进程连接入口当前只支持 PostgreSQL');
+        }
+        $host = $databaseConfig['host'] ?? '';
+        $port = $databaseConfig['port'] ?? 0;
+        $database = $databaseConfig['database'] ?? '';
+        $username = $databaseConfig['username'] ?? '';
+        $password = $databaseConfig['password'] ?? '';
+        $connectTimeout = $databaseConfig['connect_timeout'] ?? 2;
+        $this->host = is_string($host) ? $host : '';
+        $this->port = is_int($port) ? $port : (is_string($port) && preg_match('/^\d+$/', $port) === 1 ? (int) $port : 0);
+        $this->database = is_string($database) ? $database : '';
+        $this->username = is_string($username) ? $username : '';
+        $this->password = is_string($password) ? $password : '';
+        $this->connectTimeout = is_int($connectTimeout) && $connectTimeout > 0 ? $connectTimeout : 2;
+        if ($this->host === '' || $this->port < 1 || $this->database === '' || $this->username === '') {
+            throw new \RuntimeException('数据库配置不完整');
+        }
+    }
+
+    /**
+     * webman worker 内经容器取同一份进程连接；裸 CLI/单元测试没有容器定义时
+     * 退回本对象自建连接（一次性进程，不引入第二套常驻状态）。
+     *
+     * @param array<array-key, mixed> $databaseConfig
+     */
+    public static function fromConfig(array $databaseConfig): self
+    {
+        if (class_exists(Container::class)) {
+            try {
+                $container = Container::instance();
+                $candidate = $container instanceof \Psr\Container\ContainerInterface ? $container->get(self::class) : null;
+                if ($candidate instanceof self) {
+                    return $candidate;
+                }
+            } catch (\Throwable) {
+                // CLI/测试没有容器定义：按一次性进程对象处理。
+            }
+        }
+
+        return new self($databaseConfig);
+    }
+
+    public static function fromWebman(): ?self
+    {
+        if (!function_exists('config')) {
+            return null;
+        }
+        $database = config('database.connections.pgsql');
+        if (!is_array($database) || !self::configComplete($database)) {
+            return null;
+        }
+
+        return self::fromConfig($database);
+    }
+
+    /**
+     * 未安装/安装向导阶段允许配置缺位；健康探针与 RuntimeGuard 不得因此失败。
+     *
+     * @param array<array-key, mixed> $database
+     */
+    private static function configComplete(array $database): bool
+    {
+        $port = $database['port'] ?? 0;
+        $port = is_int($port) ? $port : (is_string($port) && preg_match('/^\d+$/', $port) === 1 ? (int) $port : 0);
+
+        return is_string($database['host'] ?? null) && $database['host'] !== ''
+            && $port > 0
+            && is_string($database['database'] ?? null) && $database['database'] !== ''
+            && is_string($database['username'] ?? null) && $database['username'] !== '';
+    }
+
+    /** 新请求/新任务周期开始：只重置探活标记，不触发连接，/health/live 因此不依赖数据库。 */
+    public function beginUse(): void
+    {
+        $this->verified = false;
+    }
+
+    /** 当前执行单元第一次取连接时探活；断线即重建，健康时复用同一 PDO 对象。 */
+    public function pdo(): \PDO
+    {
+        if (!$this->verified) {
+            $this->ensureConnected();
+        }
+        if (!$this->pdo instanceof \PDO) {
+            throw new \RuntimeException('数据库连接未建立');
+        }
+
+        return $this->pdo;
+    }
+
+    /** DBAL 包装是稳定对象；底层原生连接由 ProcessPdoConnection 每次代理到当前 PDO。 */
+    public function dbal(): Connection
+    {
+        if (!$this->dbal instanceof Connection) {
+            $this->dbal = new Connection([], new ProcessPgsqlDriver($this));
+        }
+
+        return $this->dbal;
+    }
+
+    /** 执行单元收尾断言；发现残留事务先尽力回滚，再让当前请求/任务失败。 */
+    public function assertNoTransaction(): void
+    {
+        $pdo = $this->pdo;
+        if (!$pdo instanceof \PDO) {
+            return;
+        }
+        $active = false;
+        try {
+            $active = $pdo->inTransaction();
+        } catch (\PDOException $error) {
+            $this->noteException($error);
+        }
+        if (!$active) {
+            return;
+        }
+        try {
+            if (!$this->broken) {
+                $pdo->rollBack();
+            }
+        } catch (\PDOException $error) {
+            $this->noteException($error);
+        }
+        if ($this->broken) {
+            $this->discard();
+        }
+
+        throw new TransactionResidueException('请求结束存在未提交事务，已回滚并拒绝复用该执行结果');
+    }
+
+    /** 记录底层异常；只有连接类故障才把连接标记为待重建。 */
+    public function noteException(\PDOException $error): void
+    {
+        if (PdoError::isConnectionFailure($error)) {
+            $this->broken = true;
+        }
+    }
+
+    private function ensureConnected(): void
+    {
+        if (!$this->pdo instanceof \PDO || $this->broken) {
+            $this->connect();
+            $this->verified = true;
+
+            return;
+        }
+        try {
+            $statement = $this->pdo->query('SELECT 1');
+            if ($statement === false) {
+                throw new \PDOException('数据库探活失败');
+            }
+        } catch (\PDOException $error) {
+            $this->noteException($error);
+            if (!$this->broken) {
+                throw $error;
+            }
+            $this->connect();
+        }
+        $this->verified = true;
+    }
+
+    private function connect(): void
+    {
+        $this->discard();
+        $options = [
+            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
+            \PDO::ATTR_EMULATE_PREPARES => false,
+        ];
+        // PHP 最低版本已是 8.4，使用按驱动拆分的 PDO 子类常量。
+        $options[\Pdo\Pgsql::ATTR_DISABLE_PREPARES] = true;
+        $this->pdo = new \PDO(
+            sprintf('pgsql:host=%s;port=%d;dbname=%s;connect_timeout=%d', $this->host, $this->port, $this->database, $this->connectTimeout),
+            $this->username,
+            $this->password,
+            $options,
+        );
+        $this->broken = false;
+    }
+
+    private function discard(): void
+    {
+        $this->pdo = null;
+        // 物理连接重建后，DBAL 包装里的事务嵌套计数不可再信；下一次取 dbal() 新建包装。
+        $this->dbal = null;
+        $this->broken = false;
+    }
+}

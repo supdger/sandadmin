@@ -12,7 +12,7 @@ use Sandadmin\Domain\File\UnavailableFileActorProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Domain\File\UsageAccess;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
-use Sandadmin\Infra\File\FileConnection;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\File\PdoFileRepository;
@@ -20,8 +20,8 @@ use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 
 /**
  * 文件子系统的运行时装配：配置、存储、仓储、服务与各接缝实现。
- * 数据库连接由 FileConnection 从 config('database.connections.pgsql') 构造；
- * 统一连接入口（§3.16.5）落地后只改 FileConnection 一处。
+ * 数据库连接由 ProcessDatabase 按进程复用；CLI 场景仍可经 FileConnection
+ * 建一次性连接。
  * 鉴权身份与引用方鉴权在底座（#56/#59）合入前使用默认拒绝实现。
  */
 final readonly class FileRuntime
@@ -47,7 +47,7 @@ final readonly class FileRuntime
         }
         try {
             $config = StorageConfig::fromArray(self::stringKeyed($fileConfig));
-            $pdo = FileConnection::pdo($database);
+            $pdo = ProcessDatabase::fromConfig($database)->pdo();
             $storage = LocalFileStorage::open($config->root);
             $repository = new PdoFileRepository($pdo);
             $cleanup = new PdoCleanupQueue($pdo);

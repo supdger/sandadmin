@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\ProcessDatabase;
+
 /**
  * 任务子系统的运行时装配：存储、投递、执行、处理器清单。
  * 数据库连接由调用方注入（webman 进程经共享连接入口，CLI 经
@@ -26,9 +28,8 @@ final readonly class TaskRuntime
     }
 
     /**
-     * webman 进程入口：从 config('database.connections.pgsql') 取连接参数。
-     * 统一数据库连接入口（B1/B2）落地前，PDO 由 TaskConnection 这个
-     * 可替换接缝构造；落地后只改这一处。
+     * webman 进程入口：经 ProcessDatabase 复用本进程连接；CLI 仍走
+     * TaskConnection 的一次性连接。
      */
     public static function fromWebman(): ?self
     {
@@ -43,7 +44,7 @@ final readonly class TaskRuntime
 
         try {
             return self::fromPdo(
-                TaskConnection::pdo($database),
+                ProcessDatabase::fromConfig($database)->pdo(),
                 is_array($taskConfig) ? $taskConfig : [],
                 self::workerId(),
             );

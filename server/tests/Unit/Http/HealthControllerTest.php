@@ -75,6 +75,55 @@ final class HealthControllerTest extends TestCase
         self::assertSame('release_serving', $body['message'] ?? null);
     }
 
+    public function testReadyReturns200WithDependencyShapeWhenChecksPass(): void
+    {
+        $checker = new \Sandadmin\Infra\Health\ReadinessChecker(
+            static fn (): bool => true,
+            static fn (): array => ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+            null,
+        );
+        $controller = new HealthController(static fn (): string => 'ready-message', null, $checker);
+        $response = $controller->ready(self::request());
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('no-store', $response->getHeader('Cache-Control'));
+        self::assertSame(
+            [
+                'status' => 'ready',
+                'message' => 'ready-message',
+                'checks' => [
+                    'database' => ['status' => 'ok'],
+                    'redis' => ['status' => 'disabled'],
+                    'migration' => ['status' => 'ok', 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+                ],
+            ],
+            json_decode($response->rawBody(), true),
+        );
+    }
+
+    public function testReadyReturns503WhenADependencyFails(): void
+    {
+        $checker = new \Sandadmin\Infra\Health\ReadinessChecker(
+            static fn (): bool => true,
+            static fn (): array => ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+            static fn (): bool => false,
+        );
+        $controller = new HealthController(static fn (): string => 'not-ready-message', null, $checker);
+        $response = $controller->ready(self::request());
+        $body = json_decode($response->rawBody(), true);
+
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame('1', $response->getHeader('Retry-After'));
+        self::assertIsArray($body);
+        self::assertSame('not_ready', $body['status'] ?? null);
+        self::assertSame('not-ready-message', $body['message'] ?? null);
+        $checks = $body['checks'] ?? null;
+        self::assertIsArray($checks);
+        $redis = $checks['redis'] ?? null;
+        self::assertIsArray($redis);
+        self::assertSame('fail', $redis['status'] ?? null);
+    }
+
     private static function request(): Request
     {
         return new Request("GET /health/live HTTP/1.1\r\nHost: example.test\r\n\r\n");

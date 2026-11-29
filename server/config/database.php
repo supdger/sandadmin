@@ -45,6 +45,7 @@ $connection = [
     'database' => $envValues['DB_NAME'],
     'username' => $envValues['DB_USER'],
     'password' => $envValues['DB_PASSWORD'],
+    'connect_timeout' => (int) env('DB_CONNECT_TIMEOUT', 2),
     'charset' => env('DB_CHARSET', $charset),
     'collation' => env('DB_COLLATION', $collation),
     'prefix' => env('DB_PREFIX', ''),

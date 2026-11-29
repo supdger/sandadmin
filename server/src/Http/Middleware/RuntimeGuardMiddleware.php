@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Http\Middleware;
 
 use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Sandadmin\Infra\Runtime\WorkerDrain;
 use support\Container;
@@ -30,26 +31,32 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
 
     private readonly WorkerDrain $drain;
 
+    private readonly ?ProcessDatabase $database;
+
     public function __construct(
         ?RequestContextStore $contexts = null,
         ?ProcessRecycle $recycle = null,
         ?WorkerDrain $drain = null,
+        ?ProcessDatabase $database = null,
     ) {
         $this->contexts = $contexts ?? new RequestContextStore();
         $this->recycle = $recycle ?? ProcessRecycle::fromConfig();
         $this->drain = $drain ?? self::sharedDrain();
+        $this->database = $database ?? ProcessDatabase::fromWebman();
     }
 
     public function process(Request $request, callable $handler): Response
     {
         $connection = $request->connection;
         $this->drain->beginRequest($connection);
+        $this->database?->beginUse();
         try {
             $response = ($handler)($request);
         } finally {
             try {
                 $this->contexts->clear();
                 $this->contexts->assertResidueFree();
+                $this->database?->assertNoTransaction();
                 $this->recycle->noteRequest();
             } finally {
                 $this->drain->endRequest($connection);
@@ -64,7 +71,8 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
 
     private static function sharedDrain(): WorkerDrain
     {
-        $drain = Container::get(WorkerDrain::class);
+        $container = Container::instance();
+        $drain = $container instanceof \Psr\Container\ContainerInterface ? $container->get(WorkerDrain::class) : null;
         if (!$drain instanceof WorkerDrain) {
             throw new \RuntimeException('WorkerDrain 容器实例类型非法');
         }

@@ -1,0 +1,193 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Infra\Health;
+
+use Closure;
+use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Migration\LedgerConsistency;
+use Sandadmin\Infra\Migration\LedgerRow;
+use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationLedger;
+
+/**
+ * 就绪检查装配与聚合。数据库/Redis/迁移各自独立判定后取 AND；
+ * Redis 只有在缓存、会话或限流配置真实选择 redis 驱动时才参与检查。
+ */
+final class ReadinessChecker
+{
+    /** @var Closure(): bool */
+    private readonly Closure $databaseProbe;
+
+    /** @var Closure(): array{ok: bool, applied: int, pending: int, current: ?string, expected: ?string} */
+    private readonly Closure $migrationProbe;
+
+    /** @var Closure(): bool|null null 表示本部署未启用 Redis */
+    private readonly ?Closure $redisProbe;
+
+    /**
+     * @param callable(): bool $databaseProbe
+     * @param callable(): array{ok: bool, applied: int, pending: int, current: ?string, expected: ?string} $migrationProbe
+     * @param callable(): bool|null $redisProbe
+     */
+    public function __construct(callable $databaseProbe, callable $migrationProbe, ?callable $redisProbe)
+    {
+        $this->databaseProbe = Closure::fromCallable($databaseProbe);
+        $this->migrationProbe = Closure::fromCallable($migrationProbe);
+        $this->redisProbe = $redisProbe === null ? null : Closure::fromCallable($redisProbe);
+    }
+
+    public static function fromWebman(): ?self
+    {
+        if (!function_exists('config') || !function_exists('base_path')) {
+            return null;
+        }
+        try {
+            $database = ProcessDatabase::fromWebman();
+            if (!$database instanceof ProcessDatabase) {
+                return null;
+            }
+            $catalog = MigrationCatalog::load([
+                'host' => base_path() . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations',
+            ]);
+
+            return new self(
+                static function () use ($database): bool {
+                    try {
+                        $value = $database->dbal()->fetchOne('SELECT 1');
+
+                        return $value === 1 || $value === '1';
+                    } catch (\Throwable) {
+                        return false;
+                    }
+                },
+                static function () use ($database, $catalog): array {
+                    return self::migrationStatus($database, $catalog);
+                },
+                self::redisProbe(),
+            );
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /** 真实部署配置决定是否检查 Redis；redis.php 文件存在不等于启用。 */
+    public static function redisEnabled(mixed $cacheDefault, mixed $thinkCacheDefault, mixed $sessionType, mixed $rateLimitDriver): bool
+    {
+        return $cacheDefault === 'redis'
+            || $thinkCacheDefault === 'redis'
+            || $rateLimitDriver === 'redis'
+            || in_array($sessionType, ['redis', 'redis_cluster'], true);
+    }
+
+    public function check(): ReadinessReport
+    {
+        $database = false;
+        try {
+            $database = ($this->databaseProbe)() === true;
+        } catch (\Throwable) {
+            $database = false;
+        }
+
+        $migration = ['ok' => false, 'applied' => 0, 'pending' => 0, 'current' => null, 'expected' => null];
+        if ($database) {
+            try {
+                $migration = ($this->migrationProbe)();
+            } catch (\Throwable) {
+                $migration = ['ok' => false, 'applied' => 0, 'pending' => 0, 'current' => null, 'expected' => null];
+            }
+        }
+
+        $redis = null;
+        if ($this->redisProbe instanceof Closure) {
+            try {
+                $redis = ($this->redisProbe)() === true;
+            } catch (\Throwable) {
+                $redis = false;
+            }
+        }
+
+        return new ReadinessReport(
+            $database,
+            $redis,
+            $migration['ok'] === true,
+            max(0, (int) $migration['applied']),
+            max(0, (int) $migration['pending']),
+            is_string($migration['current']) ? $migration['current'] : null,
+            is_string($migration['expected']) ? $migration['expected'] : null,
+        );
+    }
+
+    /**
+     * 宿主迁移版本就绪：账本形状/校验和/序列无违例，且目录中每个版本
+     * 都有 direction=up、status=applied 的账本行。
+     *
+     * @return array{ok: bool, applied: int, pending: int, current: ?string, expected: ?string}
+     */
+    public static function migrationStatus(ProcessDatabase $database, MigrationCatalog $catalog): array
+    {
+        $files = $catalog->forNamespace('host');
+        $rows = array_values(array_filter(
+            (new MigrationLedger($database->dbal()))->rows(),
+            static fn (LedgerRow $row): bool => $row->namespace === 'host',
+        ));
+        $consistent = LedgerConsistency::problems($files, $rows) === [];
+        $rowsByVersion = [];
+        foreach ($rows as $row) {
+            $rowsByVersion[$row->version] = $row;
+        }
+        $applied = 0;
+        $pending = 0;
+        $current = null;
+        $expected = null;
+        foreach ($files as $file) {
+            $expected = $file->version;
+            $row = $rowsByVersion[$file->version] ?? null;
+            if ($row instanceof LedgerRow && $row->direction === 'up' && $row->status === 'applied') {
+                $applied++;
+                $current = $file->version;
+            } else {
+                $pending++;
+            }
+        }
+
+        return [
+            'ok' => $consistent && $pending === 0,
+            'applied' => $applied,
+            'pending' => $pending,
+            'current' => $current,
+            'expected' => $expected,
+        ];
+    }
+
+    /** @return (Closure(): bool)|null */
+    private static function redisProbe(): ?Closure
+    {
+        $enabled = self::redisEnabled(
+            config('cache.default'),
+            config('think-cache.default'),
+            config('session.type'),
+            config('rate_limit.driver'),
+        );
+        if (!$enabled) {
+            return null;
+        }
+
+        return static function (): bool {
+            if (!class_exists(\support\Redis::class)) {
+                return false;
+            }
+            try {
+                \support\Redis::connection()->command('ping');
+
+                return true;
+            } catch (\Throwable) {
+                return false;
+            }
+        };
+    }
+}

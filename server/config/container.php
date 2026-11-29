@@ -17,4 +17,17 @@ declare(strict_types=1);
 
 $container = new Webman\Container;
 
+// 进程级 PostgreSQL 连接账本：config/container.php 在 worker 启动后才装载，
+// 容器实例不跨进程共享；对象只在首次取库时建立本进程连接。
+$container->addDefinitions([
+    Sandadmin\Infra\Db\ProcessDatabase::class => static function (): Sandadmin\Infra\Db\ProcessDatabase {
+        $database = config('database.connections.pgsql');
+        if (!is_array($database)) {
+            throw new RuntimeException('数据库配置缺失');
+        }
+
+        return new Sandadmin\Infra\Db\ProcessDatabase($database);
+    },
+]);
+
 return $container;
