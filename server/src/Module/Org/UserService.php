@@ -10,6 +10,8 @@ namespace Sandadmin\Module\Org;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
+use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
 
 /**
  * 用户管理写读。口令只以哈希落库，响应里不出现口令。
@@ -20,11 +22,18 @@ final class UserService
     /** @var list<string> 管理员高危码清单由契约 x-admin-permissions 派生 */
     private const ADMIN_CODES = PermissionRegistry::ADMIN_CODES;
 
+    private ?SqlDialect $dialect = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
     ) {
+    }
+
+    private function dialect(): SqlDialect
+    {
+        return $this->dialect ??= SqlDialect::fromConnection($this->connection);
     }
 
     /**
@@ -46,8 +55,12 @@ final class UserService
         $where = ['u.delete_time IS NULL'];
         $params = [];
         if ($keyword !== '') {
-            $where[] = '(u.nickname ILIKE :kw OR u.phone ILIKE :kw OR COALESCE(u.username, \'\') ILIKE :kw)';
-            $params['kw'] = '%' . addcslashes($keyword, '%_\\') . '%';
+            $dialect = $this->dialect();
+            // username 为 NULL 时 like 结果等同空串不匹配：模式含转义后的字面字符，空串命中不了
+            $where[] = '(' . $dialect->likeInsensitive('u.nickname', ':kw')
+                . ' OR ' . $dialect->likeInsensitive('u.phone', ':kw')
+                . ' OR ' . $dialect->likeInsensitive('u.username', ':kw') . ')';
+            $params['kw'] = '%' . $dialect->escapeLike($keyword) . '%';
         }
         if ($status !== null) {
             $where[] = 'u.status = :status';
@@ -162,8 +175,8 @@ final class UserService
                         'dept_id' => $draft['dept_id'],
                         'post_id' => $draft['post_id'],
                         'status' => $draft['status'],
-                        'is_super' => $flags['is_super'] ? 'true' : 'false',
-                        'is_admin' => $flags['is_admin'] ? 'true' : 'false',
+                        'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
+                        'is_admin' => (int) $this->dialect()->booleanValue($flags['is_admin']),
                         'by' => $actor->writerId(),
                         'id' => $id,
                     ],
@@ -473,8 +486,8 @@ final class UserService
                 'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin, authz_version = authz_version + 1,'
                 . ' update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 [
-                    'is_super' => $flags['is_super'] ? 'true' : 'false',
-                    'is_admin' => $flags['is_admin'] ? 'true' : 'false',
+                    'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
+                    'is_admin' => (int) $this->dialect()->booleanValue($flags['is_admin']),
                     'id' => $id,
                 ],
             );
@@ -506,12 +519,27 @@ final class UserService
         $csv = $this->exportCsv($filters);
         $fileId = UserExportFile::write($this->connection, $csv, $by);
         $result = json_encode(['file_id' => $fileId], JSON_UNESCAPED_UNICODE);
-        $publicId = OrgSql::str($this->connection->fetchOne(
-            'INSERT INTO sand_system_task_run (type, payload, state, stage, progress, result, created_by, start_time, finish_time)'
-            . ' VALUES (\'user.export\', CAST(:payload AS jsonb), \'succeeded\', \'已完成\', 100, CAST(:result AS jsonb), :by, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)'
-            . ' RETURNING public_id::text',
-            ['payload' => $payload, 'result' => is_string($result) ? $result : '{}', 'by' => $by],
-        ));
+        $dialect = $this->dialect();
+        // public_id 由库默认值生成；uuid 在 PG 经驱动读出即为文本，与回读列同形
+        $params = ['payload' => $payload, 'result' => is_string($result) ? $result : '{}', 'by' => $by];
+        $idColumn = '';
+        $idValue = '';
+        if ($dialect->isMysql()) {
+            // MySQL 基线把任务运行主键归为雪花 bigint；PostgreSQL 仍用身份列默认值
+            $params['id'] = SnowflakeRuntime::next();
+            $idColumn = 'id, ';
+            $idValue = ':id, ';
+        }
+        $inserted = $dialect->insertAndReturn(
+            $this->connection,
+            'INSERT INTO sand_system_task_run (' . $idColumn . 'type, payload, state, stage, progress, result, created_by, start_time, finish_time)'
+            . ' VALUES (' . $idValue . '\'user.export\', ' . $dialect->jsonParameter(':payload') . ', \'succeeded\', \'已完成\', 100, '
+            . $dialect->jsonParameter(':result') . ', :by, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+            $params,
+            'sand_system_task_run',
+            ['public_id'],
+        );
+        $publicId = OrgSql::str($inserted['public_id'] ?? null);
         $this->audit->record($actor, 'user', 'export', '导出了用户列表', 'task', $publicId, '用户列表', $requestId, $ip, $device);
 
         return ['task_id' => $publicId, 'state' => 'succeeded'];
@@ -565,8 +593,11 @@ final class UserService
         $where = ['u.delete_time IS NULL'];
         $params = [];
         if ($keyword !== null && $keyword !== '') {
-            $where[] = '(u.nickname ILIKE :kw OR u.phone ILIKE :kw OR COALESCE(u.username, \'\') ILIKE :kw)';
-            $params['kw'] = '%' . addcslashes($keyword, '%_\\') . '%';
+            $dialect = $this->dialect();
+            $where[] = '(' . $dialect->likeInsensitive('u.nickname', ':kw')
+                . ' OR ' . $dialect->likeInsensitive('u.phone', ':kw')
+                . ' OR ' . $dialect->likeInsensitive('u.username', ':kw') . ')';
+            $params['kw'] = '%' . $dialect->escapeLike($keyword) . '%';
         }
         if ($deptId !== null) {
             $where[] = 'u.dept_id = :dept';
@@ -700,11 +731,13 @@ final class UserService
         if ($password === '') {
             throw OrgException::invalid(['password' => ['请填写临时密码']]);
         }
-        $id = $this->connection->fetchOne(
+        // 布尔按 (int) booleanValue 绑参：execute 数组恒字符串绑定，'0'/'1' 两库布尔列都合法
+        $inserted = $this->dialect()->insertAndReturn(
+            $this->connection,
             'INSERT INTO sand_system_user (username, phone, nickname, email, dept_id, post_id, password_hash,'
             . ' password_policy_tier, must_change_password, must_change_reason, is_super, is_admin, status, created_by, updated_by)'
             . ' VALUES (:username, :phone, :nickname, :email, :dept_id, :post_id, :password_hash,'
-            . ' \'temp\', true, \'temp\', :is_super, :is_admin, :status, :by, :by) RETURNING id',
+            . ' \'temp\', true, \'temp\', :is_super, :is_admin, :status, :by, :by)',
             [
                 'username' => $draft['username'],
                 'phone' => $draft['phone'],
@@ -713,14 +746,16 @@ final class UserService
                 'dept_id' => $draft['dept_id'],
                 'post_id' => $draft['post_id'],
                 'password_hash' => $this->hashPassword($password),
-                'is_super' => $isSuper ? 'true' : 'false',
-                'is_admin' => $isAdmin ? 'true' : 'false',
+                'is_super' => (int) $this->dialect()->booleanValue($isSuper),
+                'is_admin' => (int) $this->dialect()->booleanValue($isAdmin),
                 'status' => $draft['status'],
                 'by' => $by > 0 ? $by : null,
             ],
+            'sand_system_user',
+            ['id'],
         );
 
-        return OrgSql::int($id);
+        return OrgSql::int($inserted['id'] ?? null);
     }
 
     /** @param list<int> $roleIds */
@@ -745,15 +780,25 @@ final class UserService
     private function issueSession(int $userId, string $token, ?string $ip, ?string $device): void
     {
         $address = $ip !== null && filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : '0.0.0.0';
+        $dialect = $this->dialect();
+        $params = [
+            'user' => $userId,
+            'hash' => hash('sha256', $token),
+            'ip' => $address,
+            'device' => $device === null ? '' : mb_substr($device, 0, 64),
+        ];
+        $idColumn = '';
+        $idValue = '';
+        if ($dialect->isMysql()) {
+            // MySQL 基线把会话主键归为雪花 bigint；PostgreSQL 仍用身份列默认值
+            $params['id'] = SnowflakeRuntime::next();
+            $idColumn = 'id, ';
+            $idValue = ':id, ';
+        }
         $this->connection->executeStatement(
-            'INSERT INTO sand_system_session (user_id, token_hash, auth_method, ip, device_label, expire_time)'
-            . ' VALUES (:user, :hash, \'password\', :ip, :device, CURRENT_TIMESTAMP + INTERVAL \'7 days\')',
-            [
-                'user' => $userId,
-                'hash' => hash('sha256', $token),
-                'ip' => $address,
-                'device' => $device === null ? '' : mb_substr($device, 0, 64),
-            ],
+            'INSERT INTO sand_system_session (' . $idColumn . 'user_id, token_hash, auth_method, ip, device_label, expire_time)'
+            . ' VALUES (' . $idValue . ':user, :hash, \'password\', :ip, :device, CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(7, 'day') . ')',
+            $params,
         );
     }
 

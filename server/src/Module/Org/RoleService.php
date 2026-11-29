@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Infra\Db\SqlDialect;
 
 /** 角色、数据范围和权限码。系统角色拒绝改、停、删。 */
 final class RoleService
@@ -19,11 +20,18 @@ final class RoleService
     /** @var list<string> */
     private const SCOPES = ['all', 'dept_and_child', 'dept', 'self', 'custom'];
 
+    private ?SqlDialect $dialect = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
     ) {
+    }
+
+    private function dialect(): SqlDialect
+    {
+        return $this->dialect ??= SqlDialect::fromConnection($this->connection);
     }
 
     /**
@@ -42,8 +50,9 @@ final class RoleService
         $params = [];
         $keyword = is_string($query['keyword'] ?? null) ? trim($query['keyword']) : '';
         if ($keyword !== '') {
-            $where[] = 'name ILIKE :kw';
-            $params['kw'] = '%' . addcslashes($keyword, '%_\\') . '%';
+            $dialect = $this->dialect();
+            $where[] = $dialect->likeInsensitive('name', ':kw');
+            $params['kw'] = '%' . $dialect->escapeLike($keyword) . '%';
         }
         if (($query['status'] ?? null) === 'enabled') {
             $where[] = 'status = 1';
@@ -80,9 +89,10 @@ final class RoleService
         $draft = $this->draft($body);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
-                $createdId = OrgSql::int($this->connection->fetchOne(
+                $inserted = $this->dialect()->insertAndReturn(
+                    $this->connection,
                     'INSERT INTO sand_system_role (name, code, remark, status, created_by, updated_by)'
-                    . ' VALUES (:name, :code, :remark, :status, :by, :by) RETURNING id',
+                    . ' VALUES (:name, :code, :remark, :status, :by, :by)',
                     [
                         'name' => $draft['name'],
                         'code' => 'role_' . bin2hex(random_bytes(8)),
@@ -90,7 +100,10 @@ final class RoleService
                         'status' => $draft['status'],
                         'by' => $actor->writerId(),
                     ],
-                ));
+                    'sand_system_role',
+                    ['id'],
+                );
+                $createdId = OrgSql::int($inserted['id'] ?? null);
                 $this->audit->record($actor, 'role', 'create', '添加了角色' . $draft['name'], 'role', (string) $createdId, $draft['name'], $requestId, $ip, $device);
 
                 return $this->show($createdId);
@@ -213,9 +226,10 @@ final class RoleService
         }
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.copy.' . $id, $body, function () use ($id, $source, $name, $actor, $requestId, $ip, $device): array {
-                $created = OrgSql::int($this->connection->fetchOne(
+                $copiedRow = $this->dialect()->insertAndReturn(
+                    $this->connection,
                     'INSERT INTO sand_system_role (name, code, remark, data_scope, status, created_by, updated_by)'
-                    . ' VALUES (:name, :code, :remark, :scope, 1, :by, :by) RETURNING id',
+                    . ' VALUES (:name, :code, :remark, :scope, 1, :by, :by)',
                     [
                         'name' => $name,
                         'code' => 'role_' . bin2hex(random_bytes(8)),
@@ -223,7 +237,10 @@ final class RoleService
                         'scope' => OrgSql::str($source['data_scope'] ?? 'self'),
                         'by' => $actor->writerId(),
                     ],
-                ));
+                    'sand_system_role',
+                    ['id'],
+                );
+                $created = OrgSql::int($copiedRow['id'] ?? null);
                 $this->connection->executeStatement(
                     'INSERT INTO sand_system_role_permission (role_id, permission_code)'
                     . ' SELECT :new_id, permission_code FROM sand_system_role_permission WHERE role_id = :old_id',

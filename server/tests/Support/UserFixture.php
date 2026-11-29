@@ -8,21 +8,28 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Support;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\SqlDialect;
 
 /** 集成测试用户夹具：created_by/requested_by 外键必须指向真实用户。 */
 final class UserFixture
 {
     public static function ensureUser(Connection $connection, string $phone, string $nickname, string $deptName): int
     {
+        $dialect = SqlDialect::fromConnection($connection);
+
         $deptId = self::id($connection->fetchOne(
             'SELECT id FROM sand_system_dept WHERE name = ?',
             [$deptName],
         ));
         if ($deptId === 0) {
-            $deptId = self::id($connection->fetchOne(
-                'INSERT INTO sand_system_dept (name, status) VALUES (:name, 1) RETURNING id',
+            $row = $dialect->insertAndReturn(
+                $connection,
+                'INSERT INTO sand_system_dept (name, status) VALUES (:name, 1)',
                 ['name' => $deptName],
-            ));
+                'sand_system_dept',
+                ['id'],
+            );
+            $deptId = self::id($row['id'] ?? null);
         }
 
         $userId = self::id($connection->fetchOne(
@@ -30,16 +37,20 @@ final class UserFixture
             [$phone],
         ));
         if ($userId === 0) {
-            $userId = self::id($connection->fetchOne(
+            $row = $dialect->insertAndReturn(
+                $connection,
                 'INSERT INTO sand_system_user (phone, nickname, password_hash, dept_id, status)'
-                . ' VALUES (:phone, :nickname, :password_hash, :dept_id, 1) RETURNING id',
+                . ' VALUES (:phone, :nickname, :password_hash, :dept_id, 1)',
                 [
                     'phone' => $phone,
                     'nickname' => $nickname,
                     'password_hash' => 'test-hash',
                     'dept_id' => $deptId,
                 ],
-            ));
+                'sand_system_user',
+                ['id'],
+            );
+            $userId = self::id($row['id'] ?? null);
         }
 
         return $userId;

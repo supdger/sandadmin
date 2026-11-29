@@ -26,7 +26,8 @@ use Sandadmin\Tests\Integration\Support\PgFileCase;
 use Sandadmin\Tests\Support\FileKit;
 
 /**
- * 上传→元数据→幂等→下载鉴权的 PG 端到端验证。
+ * 上传→元数据→幂等→下载鉴权的端到端验证（pgsql 与 mysql 双库通用，
+ * 文件名保留 Pg 后缀只因历史命名，见 PgFileCase 方言说明）。
  * 需要 SAND_TEST_DB_URL；存储对象落临时目录。
  */
 #[Group('integration')]
@@ -96,7 +97,7 @@ final class FileFlowPgTest extends PgFileCase
             $this->uploads()->upload($replay, null, '流程图.png', FileVisibility::Public, null, self::$userId, 'flow-key');
             self::fail('应抛 IdempotentReplay');
         } catch (IdempotentReplay $signal) {
-            // jsonb 往返后 response 为对象且不保序，按解码后内容比较
+            // json 列往返后 response 为对象且不保序，按解码后内容比较
             $encoded = json_encode($signal->response);
             self::assertIsString($encoded);
             self::assertEquals($record->toApi(), json_decode($encoded, true));

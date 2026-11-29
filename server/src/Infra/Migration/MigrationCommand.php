@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Migration;
 
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
@@ -41,9 +41,10 @@ final class MigrationCommand
 
                 return 2;
             }
-            $dir = $options['migrations'] ?? $serverRoot . '/database/migrations';
+            $conn = DriverManager::getConnection(DatabaseUrlParser::parse($dsn));
+            $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
+            $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
             $catalog = MigrationCatalog::load(['host' => $dir]);
-            $conn = DriverManager::getConnection((new DsnParser())->parse($dsn));
             $actor = getenv('SAND_MIGRATION_ACTOR');
             $actor = is_string($actor) && $actor !== '' ? $actor : (get_current_user() ?: 'cli');
             $recovery = isset($options['recovery-point'])
@@ -140,15 +141,42 @@ final class MigrationCommand
         }
         $password = getenv('DB_PASSWORD');
         $password = is_string($password) ? $password : '';
+        $type = getenv('DB_TYPE');
+        $driver = 'pdo_pgsql';
+        if (is_string($type) && $type !== '') {
+            $driver = DatabaseUrlParser::normalizeDriver($type);
+        }
+        $scheme = $driver === 'pdo_mysql' ? 'mysql' : 'pgsql';
 
         return sprintf(
-            'pgsql://%s:%s@%s:%d/%s',
+            '%s://%s:%s@%s:%d/%s',
+            $scheme,
             $user,
             rawurlencode($password),
             $host,
             (int) $port,
             $database,
         );
+    }
+
+    /**
+     * 按平台选迁移目录：PG 已发布文件在迁移目录根部；MySQL 对等文件在同名
+     * mysql/ 子目录，不存在则明确报错。自定义 --migrations 目录走同一规则。
+     */
+    public static function resolveMigrationsDir(string $baseDir, MigrationDialect $dialect): string
+    {
+        if ($dialect === MigrationDialect::Postgres) {
+            return $baseDir;
+        }
+        $mysqlDir = rtrim($baseDir, '/') . '/mysql';
+        if (!is_dir($mysqlDir)) {
+            throw new MigrationException(
+                "MySQL 迁移目录不存在：{$mysqlDir}"
+                . '（MySQL 对等迁移文件须放在迁移目录的 mysql/ 子目录）'
+            );
+        }
+
+        return $mysqlDir;
     }
 
     private static function status(MigrationRunner $runner): int
@@ -208,8 +236,11 @@ final class MigrationCommand
               up [--to=0007]                  按命名空间+版本顺序执行未应用迁移
               down --to=0003 [--namespace=host]  倒序执行 .down.sql 回退到目标版本（含）
             选项：
-              --dsn=<pgsql://u:p@host:port/db>  连接串；缺省读 SAND_TEST_DB_URL、DB_URL，再按 DB_* 拼
-              --migrations=<dir>              迁移目录，默认 server/database/migrations
+              --dsn=<scheme://u:p@host:port/db>  连接串，scheme 用 pgsql 或 mysql（pdo-mysql 亦可）；
+                                                 缺省读 SAND_TEST_DB_URL、DB_URL，再按 DB_TYPE 与 DB_* 拼
+                                                 （DB_TYPE 默认 pgsql，mysql 时拼 mysql:// 连接串）
+              --migrations=<dir>              迁移目录，默认 server/database/migrations；
+                                              MySQL 使用该目录下的 mysql/ 子目录，缺失则报错
               --recovery-point=<ref>          up/down 必填：恢复点位点（快照号/PITR/测试标识），空值拒绝执行
             退出码：0 成功；2 用法；3 锁被占用；4 半成品库；5 迁移失败；1 其他
             TXT);

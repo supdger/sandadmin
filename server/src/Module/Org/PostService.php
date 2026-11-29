@@ -8,15 +8,23 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\SqlDialect;
 
 /** 岗位。删除后用户的岗位由外键置空。 */
 final class PostService
 {
+    private ?SqlDialect $dialect = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
     ) {
+    }
+
+    private function dialect(): SqlDialect
+    {
+        return $this->dialect ??= SqlDialect::fromConnection($this->connection);
     }
 
     /**
@@ -35,8 +43,9 @@ final class PostService
         $params = [];
         $keyword = is_string($query['keyword'] ?? null) ? trim($query['keyword']) : '';
         if ($keyword !== '') {
-            $where[] = 'name ILIKE :kw';
-            $params['kw'] = '%' . addcslashes($keyword, '%_\\') . '%';
+            $dialect = $this->dialect();
+            $where[] = $dialect->likeInsensitive('name', ':kw');
+            $params['kw'] = '%' . $dialect->escapeLike($keyword) . '%';
         }
         if (($query['status'] ?? null) === 'enabled') {
             $where[] = 'status = 1';
@@ -71,9 +80,10 @@ final class PostService
         $draft = $this->draft($body);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'post.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
-                $createdId = OrgSql::int($this->connection->fetchOne(
+                $inserted = $this->dialect()->insertAndReturn(
+                    $this->connection,
                     'INSERT INTO sand_system_post (name, remark, sort, status, created_by, updated_by)'
-                    . ' VALUES (:name, :remark, :sort, :status, :by, :by) RETURNING id',
+                    . ' VALUES (:name, :remark, :sort, :status, :by, :by)',
                     [
                         'name' => $draft['name'],
                         'remark' => $draft['remark'],
@@ -81,7 +91,10 @@ final class PostService
                         'status' => $draft['status'],
                         'by' => $actor->writerId(),
                     ],
-                ));
+                    'sand_system_post',
+                    ['id'],
+                );
+                $createdId = OrgSql::int($inserted['id'] ?? null);
                 $this->audit->record($actor, 'post', 'create', '添加了岗位' . $draft['name'], 'post', (string) $createdId, $draft['name'], $requestId, $ip, $device);
 
                 return $this->show($createdId);

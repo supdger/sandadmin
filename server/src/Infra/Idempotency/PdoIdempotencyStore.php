@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Idempotency;
 
 use Sandadmin\Domain\Idempotency\IdempotencyConflict;
 use Sandadmin\Domain\Idempotency\IdempotencyStore;
+use Sandadmin\Infra\Db\SqlDialect;
 
 /**
  * sand_system_idempotency_key 的 PDO 实现（api-conventions §8）。
@@ -20,24 +21,28 @@ final class PdoIdempotencyStore implements IdempotencyStore
 {
     private const USER_KEY_INDEX = 'uk_sand_system_idempotency_key_user_key';
 
+    private readonly SqlDialect $dialect;
+
     public function __construct(private readonly \PDO $pdo)
     {
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $this->dialect = SqlDialect::fromPdo($pdo);
     }
 
     /** @return array{request_hash: string, response: array<array-key, mixed>|\stdClass|string|int|float|bool|null}|null */
     public function findActive(int $userId, string $key): ?array
     {
+        $keyColumn = $this->dialect->identifier('key');
         try {
             $delete = $this->pdo->prepare(
                 'DELETE FROM sand_system_idempotency_key'
-                . ' WHERE user_id = :user_id AND key = :key AND expire_time <= CURRENT_TIMESTAMP'
+                . ' WHERE user_id = :user_id AND ' . $keyColumn . ' = :key AND expire_time <= CURRENT_TIMESTAMP'
             );
             $delete->execute(['user_id' => $userId, 'key' => $key]);
 
             $statement = $this->pdo->prepare(
                 'SELECT request_hash, response FROM sand_system_idempotency_key'
-                . ' WHERE user_id = :user_id AND key = :key'
+                . ' WHERE user_id = :user_id AND ' . $keyColumn . ' = :key'
             );
             $statement->execute(['user_id' => $userId, 'key' => $key]);
             $row = $statement->fetch();
@@ -51,17 +56,7 @@ final class PdoIdempotencyStore implements IdempotencyStore
         if (!is_string($hash)) {
             throw new \RuntimeException('幂等记录损坏');
         }
-        $response = null;
-        $raw = $row['response'] ?? null;
-        if (is_string($raw) && $raw !== '') {
-            /** @var array<array-key, mixed>|\stdClass|string|int|float|bool|null $decoded */
-            $decoded = json_decode($raw, false);
-            if ($decoded !== null || $raw === 'null') {
-                $response = $decoded;
-            }
-        }
-
-        return ['request_hash' => $hash, 'response' => $response];
+        return ['request_hash' => $hash, 'response' => $this->decodeResponse($row['response'] ?? null)];
     }
 
     public function record(int $userId, string $key, string $requestHash, mixed $response): void
@@ -72,12 +67,13 @@ final class PdoIdempotencyStore implements IdempotencyStore
             throw new \RuntimeException('幂等结果序列化失败', 0, $error);
         }
         try {
+            $keyColumn = $this->dialect->identifier('key');
             $statement = $this->pdo->prepare(
                 'INSERT INTO sand_system_idempotency_key ('
-                . ' user_id, key, request_hash, response, expire_time'
+                . ' user_id, ' . $keyColumn . ', request_hash, response, expire_time'
                 . ' ) VALUES ('
-                . ' :user_id, :key, :request_hash, CAST(:response AS jsonb),'
-                . " CURRENT_TIMESTAMP + INTERVAL '24 hours'"
+                . ' :user_id, :key, :request_hash, ' . $this->dialect->jsonParameter(':response') . ','
+                . ' CURRENT_TIMESTAMP + ' . $this->dialect->intervalExpression(24, 'hour')
                 . ' )'
             );
             $statement->execute([
@@ -87,12 +83,43 @@ final class PdoIdempotencyStore implements IdempotencyStore
                 'response' => $encoded,
             ]);
         } catch (\PDOException $error) {
-            if (str_contains($error->getMessage(), self::USER_KEY_INDEX)) {
+            if (str_contains($error->getMessage(), self::USER_KEY_INDEX) || $this->isMysqlDuplicate($error)) {
                 throw new IdempotencyConflict('幂等键已被占用', 0, $error);
             }
             throw new \RuntimeException('幂等记录写入失败', 0, $error);
         } catch (\Throwable $error) {
             throw new \RuntimeException('幂等记录写入失败', 0, $error);
         }
+    }
+
+    /** @return array<array-key, mixed>|\stdClass|string|int|float|bool|null */
+    private function decodeResponse(mixed $raw): mixed
+    {
+        if (is_array($raw) || $raw instanceof \stdClass || is_int($raw) || is_float($raw) || is_bool($raw)) {
+            return $raw;
+        }
+        if (!is_string($raw) || $raw === '') {
+            return null;
+        }
+        /** @var array<array-key, mixed>|\stdClass|string|int|float|bool|null $decoded */
+        $decoded = json_decode($raw, false);
+        if ($decoded !== null || $raw === 'null') {
+            return $decoded;
+        }
+
+        return null;
+    }
+
+    private function isMysqlDuplicate(\PDOException $error): bool
+    {
+        if ((string) $error->getCode() !== '23000') {
+            return false;
+        }
+        $errorParts = $error->errorInfo;
+        if (!is_array($errorParts)) {
+            return false;
+        }
+
+        return ($errorParts[1] ?? null) === 1062 || ($errorParts[1] ?? null) === '1062';
     }
 }

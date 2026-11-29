@@ -12,6 +12,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Query\QueryBuilder;
 use Doctrine\DBAL\Types\Types;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Domain\Plugin\ExtensionRules;
 use Sandadmin\Domain\Plugin\InvalidExtensionException;
 use Sandadmin\Domain\Plugin\OptionGroup;
@@ -102,29 +103,29 @@ final readonly class PluginDictRepository
             return $existingId;
         }
 
-        // dict_type 无 extension_key 唯一约束，重查取回刚插入行的 identity id
-        $id = $this->connection->executeQuery(
+        // dict_type 无 extension_key 唯一约束，重查取回刚插入行的 identity id。
+        // 布尔按 (int) booleanValue 绑参（execute 数组恒字符串绑定，'0'/'1' 两库布尔列都合法）；
+        // 时间按方言格式化，insertAndReturn 没有类型通道，DateTimeImmutable 不能直接绑参。
+        $dialect = SqlDialect::fromConnection($this->connection);
+        $inserted = $dialect->insertAndReturn(
+            $this->connection,
             'INSERT INTO ' . self::TYPE_TABLE
             . ' (code, name, remark, is_system, extension_key, create_time, update_time)'
-            . ' VALUES (:code, :name, :remark, :is_system, :extension_key, :create_time, :update_time)'
-            . ' RETURNING id',
+            . ' VALUES (:code, :name, :remark, :is_system, :extension_key, :create_time, :update_time)',
             [
                 'code' => self::dictCode($extensionKey),
                 'name' => $name,
                 'remark' => '插件自带选项组',
-                'is_system' => true,
+                'is_system' => (int) $dialect->booleanValue(true),
                 'extension_key' => $extensionKey,
-                'create_time' => $at,
-                'update_time' => $at,
+                'create_time' => $dialect->formatTime($at),
+                'update_time' => $dialect->formatTime($at),
             ],
-            [
-                'is_system' => Types::BOOLEAN,
-                'create_time' => Types::DATETIME_IMMUTABLE,
-                'update_time' => Types::DATETIME_IMMUTABLE,
-            ],
-        )->fetchOne();
+            self::TYPE_TABLE,
+            ['id'],
+        );
 
-        return $this->asInt($id, 'id');
+        return $this->asInt($inserted['id'] ?? null, 'id');
     }
 
     /** @param list<OptionItem> $options */

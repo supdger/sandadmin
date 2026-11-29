@@ -8,11 +8,13 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Plugin\ExtensionCatalog;
 use Sandadmin\Domain\Plugin\InvalidExtensionException;
 use Sandadmin\Domain\Plugin\ScheduleOverride;
 use Sandadmin\Domain\Plugin\ScheduleTitle;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgException;
 
 /**
@@ -53,10 +55,12 @@ final class ScheduleHttp
         if ($found === false) {
             return ApiOutcome::fail(404, ErrorCodeRegistry::TASK_NOT_FOUND, '要找的内容不存在或已被删除', [], $requestId);
         }
+        $dialect = $this->resolveDialect();
         if ($override->enabled !== null) {
             $this->connection->executeStatement(
                 'UPDATE sand_system_schedule SET enabled = :enabled, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                ['enabled' => $override->enabled ? 'true' : 'false', 'code' => $code],
+                ['enabled' => $dialect->booleanValue($override->enabled), 'code' => $code],
+                ['enabled' => ParameterType::BOOLEAN],
             );
         }
         if (array_key_exists('schedule', $body)) {
@@ -68,7 +72,7 @@ final class ScheduleHttp
             } else {
                 $encoded = json_encode($override->schedule, JSON_UNESCAPED_UNICODE);
                 $this->connection->executeStatement(
-                    'UPDATE sand_system_schedule SET schedule = CAST(:schedule AS jsonb), update_time = CURRENT_TIMESTAMP WHERE code = :code',
+                    'UPDATE sand_system_schedule SET schedule = ' . $dialect->jsonParameter(':schedule') . ', update_time = CURRENT_TIMESTAMP WHERE code = :code',
                     ['schedule' => is_string($encoded) ? $encoded : '{}', 'code' => $code],
                 );
             }
@@ -79,6 +83,11 @@ final class ScheduleHttp
         }
 
         return ApiOutcome::ok($this->item($row), $requestId);
+    }
+
+    private function resolveDialect(): SqlDialect
+    {
+        return SqlDialect::fromConnection($this->connection);
     }
 
     /**

@@ -3,12 +3,8 @@
 declare(strict_types=1);
 
 /**
- * 数据库主机、端口、库名、用户名、密码不提供默认值，只能来自环境变量（.env 由安装向导写入）。
- *
- * - 变量已提供：直接使用。
- * - 变量缺失且 .env 已存在（已安装）：加载配置即抛出明确错误，不静默回退到固定账号。
- * - 变量缺失且 .env 不存在（未安装）：返回空值。此时安装向导需要正常打开，且不会发起任何
- *   数据库连接；配置在 worker 启动时即被加载，不能在这里抛错。
+ * 数据库连接参数只来自环境变量；已安装却缺必需变量时抛错。
+ * 未安装时返回空值让安装向导可打开，此时不会发起数据库连接。
  */
 $resolve = static function (string $name, mixed $value, bool $allowEmpty = false): string {
     if (is_string($value) && ($allowEmpty || $value !== '')) {
@@ -21,34 +17,50 @@ $resolve = static function (string $name, mixed $value, bool $allowEmpty = false
     return '';
 };
 
-return [
-    'default' => 'pgsql',
-    'connections' => [
-        'pgsql' => [
-            'driver' => env('DB_TYPE', 'pgsql'),
-            'host' => $resolve('DB_HOST', env('DB_HOST')),
-            'port' => (int) $resolve('DB_PORT', env('DB_PORT')),
-            'database' => $resolve('DB_NAME', env('DB_NAME')),
-            'username' => $resolve('DB_USER', env('DB_USER')),
-            'password' => $resolve('DB_PASSWORD', env('DB_PASSWORD'), true),
-            'charset' => env('DB_CHARSET', 'utf8'),
-            'collation' => env('DB_COLLATION', 'utf8'),
-            'prefix' => env('DB_PREFIX', ''),
-            'strict' => true,
-            'engine' => null,
-            // libpq GSSAPI 协商默认由 PGGSSENCMODE 环境变量控制（见 support/gssencmode.php）。
-            // illuminate/database 的 PostgresConnector 只按白名单拼 DSN，不支持自定义
-            // 'dsn' 或任意连接参数，故本路径不提供 gssencmode 配置键，由环境变量统一生效。
-            'options' => [
-                PDO::ATTR_EMULATE_PREPARES => false, // Must be false for Swoole and Swow drivers.
-            ],
-            'pool' => [
-                'max_connections' => 5,
-                'min_connections' => 1,
-                'wait_timeout' => 3,
-                'idle_timeout' => 60,
-                'heartbeat_interval' => 50,
-            ],
-        ],
+$dbType = env('DB_TYPE', 'pgsql');
+$dbType = is_string($dbType) ? $dbType : 'pgsql';
+$normalizedType = str_replace('-', '_', strtolower($dbType));
+$isMysql = in_array($normalizedType, ['mysql', 'mysqli', 'pdo_mysql'], true);
+$isPgsql = in_array($normalizedType, ['pgsql', 'postgres', 'postgresql', 'pdo_pgsql'], true);
+$driver = $isMysql ? 'mysql' : ($isPgsql ? 'pgsql' : $dbType);
+$charset = $isMysql ? 'utf8mb4' : 'utf8';
+$collation = $isMysql ? 'utf8mb4_unicode_ci' : 'utf8';
+
+$connection = [
+    'driver' => $driver,
+    'host' => $resolve('DB_HOST', env('DB_HOST')),
+    'port' => (int) $resolve('DB_PORT', env('DB_PORT')),
+    'database' => $resolve('DB_NAME', env('DB_NAME')),
+    'username' => $resolve('DB_USER', env('DB_USER')),
+    'password' => $resolve('DB_PASSWORD', env('DB_PASSWORD'), true),
+    'charset' => env('DB_CHARSET', $charset),
+    'collation' => env('DB_COLLATION', $collation),
+    'prefix' => env('DB_PREFIX', ''),
+    'strict' => true,
+    'engine' => null,
+    // libpq GSSAPI 协商默认由 PGGSSENCMODE 环境变量控制（见 support/gssencmode.php）。
+    // illuminate/database 的 PostgresConnector 只按白名单拼 DSN，不支持自定义
+    // 'dsn' 或任意连接参数，故本路径不提供 gssencmode 配置键，由环境变量统一生效。
+    'options' => [
+        PDO::ATTR_EMULATE_PREPARES => false, // Must be false for Swoole and Swow drivers.
     ],
+    'pool' => [
+        'max_connections' => 5,
+        'min_connections' => 1,
+        'wait_timeout' => 3,
+        'idle_timeout' => 60,
+        'heartbeat_interval' => 50,
+    ],
+];
+
+// connections.pgsql 是既有读取方使用的连接键；DB_TYPE=mysql 时它承载同一份
+// mysql 活动连接，connections.mysql 供按驱动寻址的新读取方使用。
+$connections = ['pgsql' => $connection];
+if ($isMysql) {
+    $connections['mysql'] = $connection;
+}
+
+return [
+    'default' => $isMysql ? 'mysql' : 'pgsql',
+    'connections' => $connections,
 ];
