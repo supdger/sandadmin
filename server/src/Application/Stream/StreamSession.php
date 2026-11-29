@@ -124,6 +124,11 @@ final class StreamSession
         return $this->subject;
     }
 
+    public function writer(): StreamWriterInterface
+    {
+        return $this->writer;
+    }
+
     public function isClosed(): bool
     {
         return $this->closed;

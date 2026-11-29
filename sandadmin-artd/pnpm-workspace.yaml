@@ -6,6 +6,15 @@ allowBuilds:
   esbuild: true
   vue-demi: true
 
+audit:
+  ignore:
+    # Reason: the i18next 26.3.4 deepExtend fix is already applied to the
+    # runtime-path embedded copies through patchedDependencies, and an independent
+    # probe of the public @wangeditor/editor.i18nAddResources API no longer reproduces it.
+    # Re-review and remove this entry if @wangeditor/editor is replaced, or if any
+    # patch file, patchedDependencies entry, or lockfile patch_hash is lost.
+    - GHSA-6jcc-5g8w-32mx
+
 # Production audit floors. These are patched releases inside the ranges
 # already declared by the parents; they are not advisory ignores.
 overrides:
@@ -20,3 +29,8 @@ overrides:
   # vue-img-cutter declares vue-i18n but does not import it. Drop the unused
   # 9.14.5 edge (GHSA-83rm-6c8r-g728) instead of shipping that advisory.
   'vue-img-cutter>vue-i18n': '-'
+
+patchedDependencies:
+  '@wangeditor/core@1.1.19': patches/@wangeditor__core@1.1.19.patch
+  '@wangeditor/editor@5.1.23': patches/@wangeditor__editor@5.1.23.patch
+  i18next@20.6.1: patches/i18next@20.6.1.patch
