@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Infra\Log;
 
+use Monolog\Handler\RotatingFileHandler;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Log\LogRetentionException;
 use Sandadmin\Infra\Log\LogRetentionPolicy;
@@ -27,14 +28,16 @@ final class LogRetentionPolicyTest extends TestCase
 
     public function testBelowSecurityMinIsRejected(): void
     {
-        $policy = LogRetentionPolicy::fromArray(['security' => $this->channel('security', 179)]);
+        // 183 天曾是旧下限：6 个自然月最长 184 天，183 天可能差一天不足 6 个月
+        $policy = LogRetentionPolicy::fromArray(['security' => $this->channel('security', 183)]);
         try {
             $policy->assertValid();
             self::fail('低于下限应抛异常');
         } catch (LogRetentionException $error) {
             self::assertStringContainsString('security', $error->getMessage());
-            self::assertStringContainsString('179', $error->getMessage());
             self::assertStringContainsString('183', $error->getMessage());
+            self::assertStringContainsString('184', $error->getMessage());
+            self::assertStringContainsString('6 个自然月', $error->getMessage());
         }
     }
 
@@ -48,11 +51,11 @@ final class LogRetentionPolicyTest extends TestCase
     public function testMinBoundaryIsAccepted(): void
     {
         $policy = LogRetentionPolicy::fromArray([
-            'security' => $this->channel('security', 183),
+            'security' => $this->channel('security', 184),
             'default' => $this->channel('general', 30),
         ]);
         $policy->assertValid();
-        self::assertSame(183, $policy->resolveDays('security'));
+        self::assertSame(184, $policy->resolveDays('security'));
         self::assertSame(30, $policy->resolveDays('default'));
     }
 
@@ -67,13 +70,71 @@ final class LogRetentionPolicyTest extends TestCase
         self::assertSame(90, $policy->resolveDays('default'));
     }
 
-    public function testMissingRetentionDefaultsToGeneral180(): void
+    public function testMissingRetentionDefaultsToGeneral183(): void
     {
         $policy = LogRetentionPolicy::fromArray([
             'default' => ['handlers' => [['constructor' => ['/tmp/x.log', 7]]]],
         ]);
         $policy->assertValid();
         self::assertSame(183, $policy->resolveDays('default'));
+    }
+
+    public function testSecurityChannelMissingDaysDefaultsToMin(): void
+    {
+        $policy = LogRetentionPolicy::fromArray([
+            'security' => [
+                'retention' => ['kind' => 'security'],
+                'handlers' => [['constructor' => ['/tmp/s.log', 7]]],
+            ],
+        ]);
+        $policy->assertValid();
+        self::assertSame(184, $policy->resolveDays('security'));
+    }
+
+    public function testSecurityMinCoversAnySixNaturalMonths(): void
+    {
+        // 折算依据：任意 6 个连续自然月的跨度都不超过下限天数，因此留存
+        // MIN_SECURITY_DAYS 天必然覆盖「最近 6 个自然月」。逐月遍历含闰年区间验证。
+        $cursor = new \DateTimeImmutable('2023-01-01');
+        for ($i = 0; $i < 72; $i++) {
+            $span = (int) $cursor->diff($cursor->modify('+6 months'))->format('%a');
+            self::assertLessThanOrEqual(
+                LogRetentionPolicy::MIN_SECURITY_DAYS,
+                $span,
+                $cursor->format('Y-m') . ' 起 6 个自然月跨度超下限',
+            );
+            $cursor = $cursor->modify('+1 month');
+        }
+    }
+
+    public function testShippedConfigPassesAndMaxFilesMatchesDays(): void
+    {
+        $logConfig = require dirname(__DIR__, 4) . '/config/log.php';
+        self::assertIsArray($logConfig);
+        $policy = LogRetentionPolicy::fromArray($logConfig);
+        $policy->assertValid();
+        foreach ($policy->listChannels() as $channel) {
+            $days = $policy->resolveDays($channel['name']);
+            $raw = $logConfig[$channel['name']] ?? null;
+            self::assertIsArray($raw);
+            $handlers = $raw['handlers'] ?? null;
+            self::assertIsArray($handlers);
+            foreach ($handlers as $handler) {
+                self::assertIsArray($handler);
+                self::assertSame(
+                    RotatingFileHandler::class,
+                    $handler['class'] ?? null,
+                );
+                $constructor = $handler['constructor'] ?? null;
+                self::assertIsArray($constructor);
+                // maxFiles 取留存天数 + 1：天数份滚动文件加当天活动文件
+                self::assertSame(
+                    $days + 1,
+                    $constructor[1] ?? null,
+                    $channel['name'] . ' 通道 maxFiles 应为天数 + 1',
+                );
+            }
+        }
     }
 
     public function testUnknownKindIsRejected(): void
