@@ -10,7 +10,9 @@
 # 部分是刻意拆分：分支保护按这四个 check 名单独要求必过，单 job 失败
 # 能直接看出是哪个环节。
 # 慢档（PHPUnit 三库矩阵、e2e 槽位）在 merge-gates-slow.yml，
-# 只在 main 推送、每日定时与手动触发上跑。
+# 只在 main 推送、每日定时与手动触发上跑。PostgreSQL 数据库集成测试
+# 也挂在 PR 与各分支推送上即时反馈，但当前不登记为必过 check；是否
+# 升级成必过项等仓库设置授权。
 name: merge-gates
 
 on:
@@ -152,3 +154,66 @@ jobs:
           SAND_IDGEN_NODE_ID: "0"
           SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS: "10"
         run: bash tools/assert-security-headers.sh
+
+  # PostgreSQL 数据库集成测试：支持下限 15 与当前主线 17 都跑同一套
+  # integration 套件。MySQL 档等方言迁移合入后再加入；本 check 先不登记
+  # 为分支保护必过项，避免越过仓库设置授权。
+  postgres-integration:
+    name: postgres-integration-pg${{ matrix.postgres_version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres_version: ["15", "17"]
+    env:
+      SAND_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres_version }}
+        env:
+          POSTGRES_PASSWORD: gate_test_pw
+          POSTGRES_DB: sand_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_pgsql
+          tools: composer:v2
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      # 测试库每次由服务容器新建；铺库只走统一迁移执行器，避免把 .down.sql
+      # 当升级脚本执行，也让迁移账本接受同一条路径检查。
+      - name: 应用仓内迁移到 PostgreSQL 测试库
+        run: >-
+          php bin/migrate.php up
+          --recovery-point="postgres-integration-pg${{ matrix.postgres_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
+
+      # integration 用例在缺少 SAND_TEST_DB_URL 时会按仓库约定跳过；这里显式
+      # 断言基线表存在，防止“连上空库、全套跳过却显示绿”的假象。
+      - name: 断言集成测试库结构就绪
+        run: |
+          ready="$(PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=sand_test" -tAc "SELECT to_regclass('sand_system_user')")"
+          if [ "$ready" != "sand_system_user" ]; then
+            echo "PostgreSQL 基线表 sand_system_user 未就绪，integration 不能按跳过口径放行" >&2
+            exit 1
+          fi
+
+      - name: PHPUnit integration（PostgreSQL ${{ matrix.postgres_version }}）
+        run: vendor/bin/phpunit --testsuite integration --do-not-cache-result
