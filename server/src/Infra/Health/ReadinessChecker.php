@@ -58,9 +58,7 @@ final class ReadinessChecker
             return new self(
                 static function () use ($database): bool {
                     try {
-                        $value = $database->dbal()->fetchOne('SELECT 1');
-
-                        return $value === 1 || $value === '1';
+                        return self::isDatabaseWritable($database);
                     } catch (\Throwable) {
                         return false;
                     }
@@ -82,6 +80,16 @@ final class ReadinessChecker
             || $thinkCacheDefault === 'redis'
             || $rateLimitDriver === 'redis'
             || in_array($sessionType, ['redis', 'redis_cluster'], true);
+    }
+
+    /** 数据库就绪不只是能连上；热备或只读事务状态不能让写路径继续接流量。 */
+    public static function isDatabaseWritable(ProcessDatabase $database): bool
+    {
+        $value = $database->dbal()->fetchOne(
+            "SELECT CASE WHEN pg_is_in_recovery() OR current_setting('transaction_read_only') = 'on' THEN 0 ELSE 1 END",
+        );
+
+        return $value === 1 || $value === '1';
     }
 
     public function check(): ReadinessReport

@@ -37,11 +37,7 @@ final class ReadinessCheckerPgTest extends TestCase
         self::assertSame('0007', $status['expected']);
 
         $checker = new ReadinessChecker(
-            static function () use ($database): bool {
-                $value = $database->dbal()->fetchOne('SELECT 1');
-
-                return $value === 1 || $value === '1';
-            },
+            static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
             static fn (): array => $status,
             null,
         );
@@ -54,11 +50,7 @@ final class ReadinessCheckerPgTest extends TestCase
         $database->beginUse();
         $catalog = self::catalog();
         $checker = new ReadinessChecker(
-            static function () use ($database): bool {
-                $value = $database->dbal()->fetchOne('SELECT 1');
-
-                return $value === 1 || $value === '1';
-            },
+            static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
             static fn (): array => ReadinessChecker::migrationStatus($database, $catalog),
             null,
         );
@@ -77,6 +69,24 @@ final class ReadinessCheckerPgTest extends TestCase
         self::assertIsArray($migration);
         self::assertSame('ok', $migration['status'] ?? null);
         self::assertSame('0007', $migration['current'] ?? null);
+    }
+
+
+    public function testReadOnlyTransactionRejectsDatabaseWriteProbe(): void
+    {
+        $database = self::database();
+        $database->beginUse();
+        self::assertTrue(ReadinessChecker::isDatabaseWritable($database));
+
+        $pdo = $database->pdo();
+        $pdo->exec('BEGIN READ ONLY');
+        try {
+            self::assertFalse(ReadinessChecker::isDatabaseWritable($database));
+        } finally {
+            $pdo->exec('ROLLBACK');
+        }
+
+        self::assertTrue(ReadinessChecker::isDatabaseWritable($database));
     }
 
     public function testFailedLedgerRowRejectsReadinessInsideRolledBackTransaction(): void
