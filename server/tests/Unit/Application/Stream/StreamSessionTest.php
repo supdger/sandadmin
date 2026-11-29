@@ -36,6 +36,14 @@ final class StreamSessionTest extends TestCase
         return [$session, $writer, $ticker, $probe];
     }
 
+
+    public function testWriterExposesUnderlyingWriterForDrainProtection(): void
+    {
+        [$session, $writer] = $this->makeSession();
+
+        self::assertSame($writer, $session->writer());
+    }
+
     public function testHeartbeatFiresOnInterval(): void
     {
         [$session, $writer, $ticker] = $this->makeSession();
