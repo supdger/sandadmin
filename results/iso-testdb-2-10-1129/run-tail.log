@@ -1,0 +1,119 @@
+录已初始化但尚未启动，后台执行代理还未交回。为避免停滞，我派一个前台执行代理只补齐 MySQL 实例并复核 PostgreSQL，不重做已完成部分。两套隔离库已启动并复核。现在分两路执行：PostgreSQL 走“现成迁移 + 完整 Integration”正路径；MySQL 只做同一既定入口的真实连接与失败证据采集，不手工翻译迁移、不补 schema、不把跳过伪装成通过。插件验收暴露了一个明确的基线阻断缺陷：`tools/package-ops` 在 DBAL 4 下用 `url` 键建连接，真实账本连接在创建前就失败，PG/MySQL 都无法进入装升卸。按任务要求我会先独立分诊这次暴露的缺陷，再只开未合并修复 PR；不会合并，也不会把失败口径写成通过。两项修复 PR 已开好且均未合并；我现在做独立验收与模型记录核对，随后把基线结果、修复 PR、MySQL 未满足项和全部边界写进 RESULT.md。我发现 MySQL 证据还可以更准确：此前用的是 `mysql://`（DBAL 不识别）和错误的 `pdo_mysql://` 下划线对照；DBAL 合法写法是 `pdo-mysql://`。我会补跑这个能真实连到 MySQL 的既定入口，确保 RESULT 把“驱动名不合法”和“PostgreSQL-only 拒绝”两层失败分清。已完成本轮隔离验收执行与交付整理。最终结果已写入：
+
+[RESULT.md](file:///Users/supdger/agent-work/assistant/iso-testdb-2-10-1129/RESULT.md)
+
+结论口径：**验收动作已执行完成，但验收目标未全部通过**。主要未满足项是当前 main 基线不支持 MySQL 宿主迁移/Integration，不能声称“两套库都跑通”。
+
+## 核心结果
+
+- 基线 main：`18a97d9a8fa8d01c644be810a8cf7bd67048b7f4`
+- 模型记录：本任务执行模型为 `swe-2-1-high`；未使用 Fable、Fusion、Opus、Ultrafast 或已下线 SWE 模型。
+- PostgreSQL 隔离实例：
+  - `127.0.0.1:25443`
+  - 库：`iso1129pg`
+  - 目录：`/Users/supdger/agent-work/isolated-testdb-1129/postgresql/`
+- MySQL 8.4 隔离实例：
+  - `127.0.0.1:33306`
+  - 库：`iso1129mysql`
+  - 目录：`/Users/supdger/agent-work/isolated-testdb-1129/mysql/`
+- 两套实例仍保持本机回环监听，未停止。
+
+## PostgreSQL
+
+- 已应用基线现成迁移 0001–0007，未新增迁移、未加表。
+- 迁移账本 `sand_system_schema_migration` 为 7 行。
+- 基线 Integration：
+  - exit `1`
+  - `219 tests, 1179 assertions, 2 failures`
+  - 两个失败分别是：
+    - Notification 时间断言的时区敏感测试缺陷；
+    - OrgFlow 中 `.phar` 拒绝与 busy guard 的 403/409 契约顺序问题。
+- PR #135 修复分支上 PostgreSQL Integration 已全部通过：
+  - exit `0`
+  - `OK (219 tests, 1180 assertions)`
+  - 该结果属于修复分支，不替代基线结论。
+
+## 插件装升卸、账本与 HR1-c
+
+基线 main 上：
+
+- `check` 签名包：exit `0`
+- `install`：exit `255`
+- 根因是 `tools/package-ops` 在 DBAL 4 下错误使用 `url` 键建立连接，触发 `DriverRequired`，真实 CLI+PG 账本闭环在基线上未达成。
+- 失败未造成账本、插件目录或 git 工作区残留。
+
+PR #134 修复分支上，真实 PostgreSQL CLI 生命周期已逐项跑通：
+
+- `check`：exit `0`
+- `install 0.1.0`：exit `0`
+- `upgrade 0.2.0`：exit `0`
+- `uninstall --data keep`：exit `0`
+- reinstall `0.1.0`：exit `0`
+- `uninstall --data delete`：exit `0`
+
+账本变迁已逐步核验。`--data delete` 的真实插件数据删除仍按当前仓内过渡设计留给迁移执行器，本任务未扩大范围修改该行为。
+
+HR1-c 已验证：
+
+- 缺签名、错误签名、携带 migrations 包均被拒绝；
+- `PLUGIN_MIGRATIONS_FORBIDDEN` 有真实 CLI 证据；
+- kid、吊销、信任根、development-only 测试钥、先验签后解包、隔离目录清理均有现有测试/证据；
+- 正式官方钥不在仓内，这是当前设计；本次未跑发布构建；
+- 未做“拒绝降级”“反向依赖缺失”，因为超出本任务授权范围。
+
+#94/#97 聚焦 Integration：
+
+- exit `0`
+- `OK (25 tests, 161 assertions)`
+- 但只覆盖现有 web PackageOps/契约/残留路径，不覆盖基线 CLI 真实账本闭环。
+
+## MySQL 8.4
+
+MySQL 隔离库已创建并真实连接验证，但当前基线不支持 MySQL 宿主迁移/Integration：
+
+- 未应用任何迁移；
+- `iso1129mysql` 保持 0 张表；
+- 未手工翻译迁移，未补 schema。
+
+补充用 DBAL 合法 scheme `pdo-mysql://` 验证后，失败层级已精确：
+
+- `bin/migrate.php up`：exit `1`，真实连上 MySQL 后被 `MigrationRunner::assertPostgres()` 拒绝：`本批次迁移执行器只支持 PostgreSQL`
+- `status`：exit `1`，在 PG 方言 `to_regclass` 处失败
+- Integration：exit `2`
+  - `121 tests, 204 assertions, 69 errors, 38 skipped`
+  - 错误来自空库缺表、PG-only SQL 方言和 PG-only 测试设计
+  - **0 个真实 MySQL Integration 用例通过**
+
+因此 MySQL 部分是明确的真实失败证据，不是通过结果。
+
+## 未合并修复 PR
+
+两个修复单均保持 OPEN 且未合并：
+
+1. PR #134  
+   <https://github.com/supdger/sandadmin/pull/134>  
+   - 分支：`fix/packageops-dbal4-dsn-1129`
+   - SHA：`6c0daee80d8636d0b6a9620e1d9ab9b48b1e06fc`
+   - state：`OPEN`
+   - mergedAt/mergeCommit：`null`
+
+2. PR #135  
+   <https://github.com/supdger/sandadmin/pull/135>  
+   - 分支：`fix/integration-test-determinism-1129`
+   - SHA：`3f919169b56d50fe2fc2a370ad3a9c6c68c36ec1`
+   - state：`OPEN`
+   - mergedAt/mergeCommit：`null`
+
+独立验收子代理最终复核结论为：**通过**。
+
+## 边界确认
+
+- 没有碰现有业务库或旧任务库。
+- 没有清空任何非本任务新建的库。
+- 没有合并 PR。
+- 没有发布、没有出生产包。
+- 没有使用 force push、`reset --hard`、`--no-verify`、`git add -A`。
+- 没有打开 Devin 图形界面、云端、Cursor、CloudAgent。
+- 口令未写入 RESULT、证据、git 或 PR；最终口令扫描无命中。
+
+=== RUN COMPLETE ===
