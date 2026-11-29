@@ -5,17 +5,29 @@ declare(strict_types=1);
 /**
  * 数据库连接参数只来自环境变量；已安装却缺必需变量时抛错。
  * 未安装时返回空值让安装向导可打开，此时不会发起数据库连接。
+ * 解析规则与抛出顺序固定，故按声明顺序逐变量展开，不用闭包（TypePHP 要求调用静态可确定）。
  */
-$resolve = static function (string $name, mixed $value, bool $allowEmpty = false): string {
+$envFileExists = is_file(base_path() . DIRECTORY_SEPARATOR . '.env');
+// 值 true 表示允许空字符串（仅 DB_PASSWORD）。
+$requiredEnvKeys = [
+    'DB_HOST' => false,
+    'DB_PORT' => false,
+    'DB_NAME' => false,
+    'DB_USER' => false,
+    'DB_PASSWORD' => true,
+];
+$envValues = [];
+foreach ($requiredEnvKeys as $name => $allowEmpty) {
+    $value = env($name);
     if (is_string($value) && ($allowEmpty || $value !== '')) {
-        return $value;
+        $envValues[$name] = $value;
+        continue;
     }
-    if (is_file(base_path() . DIRECTORY_SEPARATOR . '.env')) {
+    if ($envFileExists) {
         throw new \RuntimeException("缺少必需的环境变量 {$name}：请在宿主根目录 .env 中设置，不存在默认值。");
     }
-
-    return '';
-};
+    $envValues[$name] = '';
+}
 
 $dbType = env('DB_TYPE', 'pgsql');
 $dbType = is_string($dbType) ? $dbType : 'pgsql';
@@ -28,11 +40,11 @@ $collation = $isMysql ? 'utf8mb4_unicode_ci' : 'utf8';
 
 $connection = [
     'driver' => $driver,
-    'host' => $resolve('DB_HOST', env('DB_HOST')),
-    'port' => (int) $resolve('DB_PORT', env('DB_PORT')),
-    'database' => $resolve('DB_NAME', env('DB_NAME')),
-    'username' => $resolve('DB_USER', env('DB_USER')),
-    'password' => $resolve('DB_PASSWORD', env('DB_PASSWORD'), true),
+    'host' => $envValues['DB_HOST'],
+    'port' => (int) $envValues['DB_PORT'],
+    'database' => $envValues['DB_NAME'],
+    'username' => $envValues['DB_USER'],
+    'password' => $envValues['DB_PASSWORD'],
     'charset' => env('DB_CHARSET', $charset),
     'collation' => env('DB_COLLATION', $collation),
     'prefix' => env('DB_PREFIX', ''),
