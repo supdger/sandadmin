@@ -635,10 +635,10 @@ final class OrgFlowTest extends TestCase
             putenv('APP_ENV=production');
             putenv('SAND_COMPILED=1');
             $ops = new PackageOps(self::$conn);
-            $accepted = $ops->install('flow', $owner, 'req-pkg-prod');
-            $this->assertSame(200, $accepted['status']);
             $phar = $ops->upload('evil.phar', '{"code":"flow"}', $owner, 'req-pkg-phar');
             $this->assertSame(403, $phar['status']);
+            $accepted = $ops->install('flow', $owner, 'req-pkg-prod');
+            $this->assertSame(200, $accepted['status']);
             $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE executor_id = 'package-ops'"));
         });
     }
