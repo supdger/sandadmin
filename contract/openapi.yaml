@@ -14,6 +14,7 @@ x-error-catalog:
   UNAUTHENTICATED:     {http_status: 401, summary: 请先登录, common: true}
   PERMISSION_DENIED:   {http_status: 403, summary: 你没有权限做这个操作, common: true}
   CSRF_REJECTED:       {http_status: 403, summary: 请求未通过来源安全校验, common: true, note: 全局 CsrfMiddleware 对 /api/admin/v1 写操作发出}
+  RATE_LIMITED:        {http_status: 429, summary: 请求太频繁，请稍后再试, common: true, note: 全局限流中间件发出并带 Retry-After}
   INTERNAL_ERROR:      {http_status: 500, summary: 系统出了点问题，请稍后再试, common: true}
   SESSION_EXPIRED:     {http_status: 401, summary: 会话过期或已吊销（B2 链预留）}
   NOT_FOUND:           {http_status: 404, summary: 要找的内容不存在或已被删除}
