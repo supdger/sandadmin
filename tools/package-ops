@@ -30,6 +30,7 @@ require __DIR__ . '/../server/vendor/autoload.php';
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Tools\DsnParser;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
@@ -62,7 +63,9 @@ function openPackageDb(bool $memoryHint): Connection
         exit(2);
     }
 
-    return DriverManager::getConnection(['url' => $map[$scheme] . substr($dbUrl, strlen($scheme))]);
+    $dsn = $map[$scheme] . substr($dbUrl, strlen($scheme));
+
+    return DriverManager::getConnection((new DsnParser())->parse($dsn));
 }
 
 function makeTrustStore(string $repoRoot, string $trustDir, string $buildManifest): PackageTrustStore
