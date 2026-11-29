@@ -17,6 +17,8 @@ use Sandadmin\Infra\Runtime\WorkerDrain;
 use Sandadmin\Tests\Support\ManualTicker;
 use Webman\Http\Request;
 use Webman\Http\Response;
+use Webman\Context;
+use think\db\connector\Pgsql;
 
 /**
  * 进程连接账本的真实 PostgreSQL 行为：同周期复用、断线后下一周期重建、
@@ -108,6 +110,37 @@ final class ProcessDatabasePgTest extends TestCase
         self::assertSame(0, $drain->inFlightRequests());
     }
 
+    public function testRuntimeGuardRejectsThinkOrmTransactionResidueBeforeConnectionReturnsToPool(): void
+    {
+        $thinkConnection = self::thinkConnection();
+        $contextKey = 'think-orm.connections.pgsql';
+        $drain = new WorkerDrain(new ManualTicker(), 30, null, static function (): void {
+        });
+        $middleware = new RuntimeGuardMiddleware(
+            new RequestContextStore(),
+            new ProcessRecycle(0, 0),
+            $drain,
+            self::database(),
+        );
+        $request = new Request("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+
+        try {
+            $middleware->process($request, static function () use ($thinkConnection, $contextKey): Response {
+                Context::set($contextKey, $thinkConnection);
+                $thinkConnection->startTrans();
+
+                return new Response(200, [], 'ok');
+            });
+            self::fail('ThinkORM 残留事务必须让请求失败');
+        } catch (TransactionResidueException) {
+            $pdo = $thinkConnection->getPdo();
+            self::assertFalse($pdo instanceof \PDO && $pdo->inTransaction());
+        } finally {
+            Context::set($contextKey, null);
+            $thinkConnection->close();
+        }
+    }
+
     private static function one(mixed $value): int
     {
         self::assertTrue($value === 1 || $value === '1');
@@ -123,6 +156,25 @@ final class ProcessDatabasePgTest extends TestCase
         self::assertNotFalse($pid);
 
         return (int) $pid;
+    }
+
+    private static function thinkConnection(): Pgsql
+    {
+        $config = self::config();
+
+        return new Pgsql([
+            'type' => 'pgsql',
+            'hostname' => $config['host'],
+            'hostport' => (string) $config['port'],
+            'database' => $config['database'],
+            'username' => $config['username'],
+            'password' => $config['password'],
+            'charset' => 'utf8',
+            'prefix' => '',
+            'params' => [\PDO::ATTR_TIMEOUT => 2],
+            'break_reconnect' => true,
+            'trigger_sql' => false,
+        ]);
     }
 
     private static function database(): ProcessDatabase
