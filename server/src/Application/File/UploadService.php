@@ -23,7 +23,7 @@ use Sandadmin\Infra\File\LocalFileStorage;
 
 /**
  * POST /files 的上传主流程：限长复制 → 内容嗅探 → 扩展名+MIME 双白名单 →
- * 幂等预检 → Flysystem 落盘 → sand_system_file 元数据、用途登记与幂等记录
+ * 幂等预检 → SafeFs 原子落盘 → sand_system_file 元数据、用途登记与幂等记录
  * 同一事务入库。幂等重放经 IdempotentReplay 抛给 FileHttp 转成功信封。
  */
 final class UploadService
