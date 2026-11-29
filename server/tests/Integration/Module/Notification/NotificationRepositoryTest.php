@@ -166,9 +166,10 @@ final class NotificationRepositoryTest extends TestCase
         $id = NotificationFixture::insertNotification(self::$conn, self::$userId, ['read_time' => '2026-01-02T04:00:00+00:00']);
 
         self::assertTrue($this->inbox->markOneRead(self::$userId, $id, $this->now()), '已读行存在仍算找到');
-        self::assertStringStartsWith(
-            '2026-01-02 04:00:00',
-            OrgSql::str(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$id])),
+        $readTime = OrgSql::str(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$id]));
+        self::assertSame(
+            (new \DateTimeImmutable('2026-01-02T04:00:00+00:00'))->getTimestamp(),
+            (new \DateTimeImmutable($readTime))->getTimestamp(),
             '已读时间不被覆盖',
         );
     }
