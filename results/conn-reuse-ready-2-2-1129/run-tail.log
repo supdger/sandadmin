@@ -1,0 +1,20 @@
+我先核对远端主线尖并建立本任务独立克隆；随后只在分支上施工，不碰其他作业目录和隔离库。主线尖核对结果仍是 `9f9312c0071e3a874f6343b14c20d0b70d7d4b8e`，分支已从该提交切出。现在我先装后端依赖并核对 DBAL/Webman 的实际能力，再落地统一连接入口和就绪探针。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 11 seconds (at 18:47 UTC).: {
+  "cognition.ai/errorKind": "unavailable",
+  "cognition.ai/retryable": true
+}
+我先读取任务书与进度日志末尾，确认中断点和剩余工作，然后按现有约束继续派发执行。当前分支已有 3 个提交，说明上一轮实际已完成一部分实现但日志未记录细节。我先派只读核查子代理梳理现有差异、测试与缺口，避免重复施工。只读核查耗时较长。我并行派一个长程实现子代理接管施工包：先以最新主线校准分支，再审计并补齐现有 3 个提交的缺口、跑隔离 PostgreSQL 集成验证；它不会推送或开单。实现子代理已运行较久。我只做一次外部状态核对，确认它是在推进测试还是卡在进程/迁移环节。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 4 minutes (at 19:41 UTC).: {
+  "cognition.ai/errorKind": "unavailable",
+  "cognition.ai/retryable": true
+}
+已完成并交付：
+
+- 修复单：<https://github.com/supdger/sandadmin/pull/139>，确认 `OPEN` 且未合并
+- 分支：`fix/conn-reuse-ready-2-2-1129`
+- HEAD：`2cce5c806b19053a8543aa708027014452f17213`
+- RESULT：`/Users/supdger/agent-work/assistant/conn-reuse-ready-2-2-1129/RESULT.md`
+- 本地集成测试、真实 webman 就绪/存活探针、断线重连验证、快档与 PR CI 快档均通过
+- 未合并、未发布、未碰业务库/旧任务库、未清隔离库；Redis 未启用口径已写明并测到
+
+=== RUN COMPLETE ===
