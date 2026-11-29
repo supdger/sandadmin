@@ -7,8 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\Security;
 
-use support\Request;
 use Symfony\Component\HttpFoundation\IpUtils;
+use Webman\Http\Request;
 
 /**
  * 客户端 IP 唯一取口：TCP 对端不在 security.trusted_proxies CIDR 名单时

@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:bc217685e024b83701c6842d4fa377ac3a351928683a921351d6dfc39c351c41
+// 源哈希: sha256:d640cfef74984c72aa65f2b7b0a84b1eae822406f1bb6e7341cf71f4a3645555
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -67,6 +67,7 @@ export type ErrorCode =
   | 'PLUGIN_VERSION_INCOMPATIBLE'
   | 'POST_NAME_TAKEN'
   | 'POST_NOT_FOUND'
+  | 'RATE_LIMITED'
   | 'ROLE_NAME_TAKEN'
   | 'SELF_LOCKOUT'
   | 'SESSION_EXPIRED'
