@@ -1,0 +1,20 @@
+完成。RESULT 已写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/hr3-db-2-1-1129/RESULT.md)
+
+要点：
+
+- PR：<https://github.com/supdger/sandadmin/pull/136>
+  - `OPEN`、未合并，`mergedAt=null`、`mergeCommit=null`
+  - 分支：`feat/pg-integration-ci-1129`
+  - HEAD：`f7ec4ad67859c8c68ffcdf6e4292dae19e3a180d`
+  - diff 仅 `.github/workflows/merge-gates.yml`
+- 开工与收口核到的 `origin/main`：`c4533e700dab85270ee23dc36c2a50476b9f53c8`，且是分支祖先。
+- 新增 PostgreSQL 15/17 integration CI；未加入 MySQL，未加 `continue-on-error` / `known_failure`，未改仓库设置。
+- GitHub Actions 两轮真实验证：
+  - push run <https://github.com/supdger/sandadmin/actions/runs/46286336828>：`success`
+  - pull_request run <https://github.com/supdger/sandadmin/actions/runs/46286364660>：`success`
+  - 四个新增 PG job 均为 success，host/0001–0007 迁移全部应用，`OK (219 tests, 1180 assertions)`。
+- 未合并、未发布、未停/清隔离库；PostgreSQL 25443 与 MySQL 33306 收口时仍监听。
+- 实际模型为 `swe-2-1-high`，未开子代理/下级会话。
+- RESULT 中如实记录了一个过程偏差：最终防泄漏扫描曾把三份隔离库口令作为本机内存比对 needle 读取，其中两份 MySQL 口令与本任务验证无关；未输出、未复制、未写入、未用于连接。
+
+=== RUN COMPLETE ===
