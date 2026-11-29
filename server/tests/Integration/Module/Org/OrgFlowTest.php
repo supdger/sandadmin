@@ -628,18 +628,18 @@ final class OrgFlowTest extends TestCase
         }
     }
 
-    public function testProductionRefusesCompiledPluginInstall(): void
+    public function testEnvironmentDoesNotTightenDevelopmentBuild(): void
     {
-        $this->withPackageEnv('production', '0', '1', function (): void {
+        $this->withPackageOpsEnabled(function (): void {
             $owner = $this->ownerActor('13700009051', 'pkgowner', '甲测安装人');
+            putenv('APP_ENV=production');
+            putenv('SAND_COMPILED=1');
             $ops = new PackageOps(self::$conn);
-            $refused = $ops->install('flow', $owner, 'req-pkg-prod');
-            $this->assertSame(403, $refused['status']);
-            $this->assertSame('PLUGIN_OPERATION_FORBIDDEN', $refused['body']['code'] ?? null);
-            $this->assertSame(0, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow'"));
+            $accepted = $ops->install('flow', $owner, 'req-pkg-prod');
+            $this->assertSame(200, $accepted['status']);
             $phar = $ops->upload('evil.phar', '{"code":"flow"}', $owner, 'req-pkg-phar');
             $this->assertSame(403, $phar['status']);
-            $this->assertSame(0, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE executor_id = 'package-ops'"));
+            $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE executor_id = 'package-ops'"));
         });
     }
 
@@ -649,7 +649,7 @@ final class OrgFlowTest extends TestCase
         $previous = getenv('SAND_FILE_ROOT');
         putenv('SAND_FILE_ROOT=' . $root);
         try {
-            $this->withPackageEnv('development', '0', '1', function (): void {
+            $this->withPackageOpsEnabled(function (): void {
                 $owner = $this->ownerActor('13700009061', 'pkgdev', '甲测开发装');
                 $ops = new PackageOps(self::$conn);
                 $compiled = $ops->upload('pack.json', '{"compiled":true,"code":"flow"}', $owner, 'req-pkg-c');
@@ -704,7 +704,7 @@ final class OrgFlowTest extends TestCase
 
     public function testReinstallKeepsPluginExtension(): void
     {
-        $this->withPackageEnv('development', '0', '1', function (): void {
+        $this->withPackageOpsEnabled(function (): void {
             self::$conn->executeStatement("DELETE FROM sand_system_lifecycle_request WHERE target_code = 'flow'");
             self::$conn->executeStatement("DELETE FROM sand_system_plugin_extension WHERE plugin_code = 'flow'");
             self::$conn->executeStatement("DELETE FROM sand_system_plugin WHERE code = 'flow'");
@@ -747,7 +747,7 @@ final class OrgFlowTest extends TestCase
 
     public function testUninstallWithoutPurgeSuspendsResidueAndReinstallResumes(): void
     {
-        $this->withPackageEnv('development', '0', '1', function (): void {
+        $this->withPackageOpsEnabled(function (): void {
             $owner = $this->ownerActor('13700009072', 'pkgsusp', '甲测停用人');
             $ops = new PackageOps(self::$conn);
             $accepted = $ops->install('flow', $owner, 'req-pkg-sus');
@@ -825,16 +825,15 @@ final class OrgFlowTest extends TestCase
         return new OrgActor(OrgSql::int($user['id']), $nickname, null, true, ['*']);
     }
 
-    private function withPackageEnv(string $appEnv, string $compiled, string $ops, callable $work): void
+    /** @param callable(): void $work */
+    private function withPackageOpsEnabled(callable $work): void
     {
         $saved = [
             'APP_ENV' => getenv('APP_ENV'),
             'SAND_COMPILED' => getenv('SAND_COMPILED'),
             'SAND_PACKAGE_OPS' => getenv('SAND_PACKAGE_OPS'),
         ];
-        putenv('APP_ENV=' . $appEnv);
-        putenv('SAND_COMPILED=' . $compiled);
-        putenv('SAND_PACKAGE_OPS=' . $ops);
+        putenv('SAND_PACKAGE_OPS=1');
         try {
             $work();
         } finally {

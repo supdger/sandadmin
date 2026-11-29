@@ -24,6 +24,12 @@ return [
     app\bootstrap\WeakPasswordGuard::class,
     // 日志留存下限自检：通道 retention.days 低于类别下限即拒绝启动（T-4/N9/X5）。
     app\bootstrap\LogRetentionGuard::class,
+    // A-5：生产环境未配置 security.site_origin 即拒绝启动。
+    app\bootstrap\SiteOriginGuard::class,
+    // 发号器节点配置自检：节点号不在部署号段内或回拨阈值缺失即拒绝启动（v4 J-3）。
+    app\bootstrap\IdGeneratorGuard::class,
+    // 常驻进程运行配置 schema 自检 + 内存水位回收定时器（3i P2）。
+    app\bootstrap\RuntimeConfigGuard::class,
     support\bootstrap\Session::class,
     Webman\ThinkOrm\ThinkOrm::class,
 ];

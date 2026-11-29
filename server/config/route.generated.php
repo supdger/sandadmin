@@ -5,12 +5,13 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:a8cf8b7cebf97fe5e9c8c4776d63005e670511b7bf4f09d8eef32e619405f18f
+// 源哈希: sha256:bc217685e024b83701c6842d4fa377ac3a351928683a921351d6dfc39c351c41
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
 use Sandadmin\Http\DashboardController;
 use Sandadmin\Http\DictController;
+use Sandadmin\Http\HealthController;
 use Sandadmin\Http\HostReadController;
 use Sandadmin\Http\LifecycleController;
 use Sandadmin\Http\MeController;
@@ -19,6 +20,7 @@ use Sandadmin\Http\NotificationController;
 use Sandadmin\Http\OrgController;
 use Sandadmin\Http\PackageController;
 use Sandadmin\Http\TaskController;
+use Sandadmin\Http\UpdateProbeController;
 use app\controller\FileController;
 use Webman\Route;
 
@@ -30,6 +32,8 @@ if (!defined('SAND_CONTRACT_ROUTE_LOAD')) {
     return [];
 }
 
+Route::get('/health/live', [HealthController::class, 'live']);
+Route::get('/health/release', [HealthController::class, 'release']);
 Route::post('/api/admin/v1/files', [FileController::class, 'store']);
 Route::get('/api/admin/v1/files', [FileController::class, 'index']);
 Route::get('/api/admin/v1/files/{file_id}', [FileController::class, 'show']);
@@ -128,5 +132,6 @@ Route::post('/api/admin/v1/plugins/{plugin_code}/upgrade', [PackageController::c
 Route::post('/api/admin/v1/plugins/{plugin_code}/uninstall', [PackageController::class, 'uninstall']);
 Route::get('/api/admin/v1/system/update/status', [HostReadController::class, 'updateStatus']);
 Route::post('/api/admin/v1/system/update/check', [HostReadController::class, 'updateCheck']);
+Route::get('/api/admin/v1/system/update/probe', [UpdateProbeController::class, 'probe']);
 Route::post('/api/admin/v1/system/update/start', [PackageController::class, 'startUpdate']);
 Route::put('/api/admin/v1/scheduled-tasks/{code}', [HostReadController::class, 'scheduledTaskUpdate']);

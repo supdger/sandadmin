@@ -1,0 +1,305 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+// 离线包生命周期薄壳：全部逻辑在 Sandadmin\Module\Package，这里只解析参数。
+//   php tools/package-ops check <zip> [--sha256 X]           只校验不解包
+//   php tools/package-ops install <zip> [--sha256 X]
+//   php tools/package-ops upgrade <zip> [--sha256 X]
+//   php tools/package-ops uninstall <app> [--data keep|export-delete|delete]
+//   php tools/package-ops trust-add <kid> <pubkey-file>
+//   php tools/package-ops trust-list
+//   php tools/package-ops recover
+// 签名：check/install/upgrade 先验 Ed25519 分离签名再解包，验不过一律拒绝。
+//       签名侧车是 {"kid","alg","sig"} JSON 信封；公钥只从内核信任根、
+//       development 测试钥与本地白名单按 kid 选择，不再接受逐次传入公钥。
+//       缺签名默认拒绝，仅本地演练可显式 --allow-unsigned（无值旗标；
+//       编译版闸在前，此口子进不了生产）。
+// 可选项：--db pgsql|mysql（默认按 SAND_DB_URL 协议推断，缺省 pgsql）
+//         --repo-root/--plugin-dir/--work-dir/--trust-dir 覆盖默认路径
+// 账本：install/upgrade/uninstall 默认要连库，从 SAND_DB_URL 建 DBAL 连接；
+//       未配置如实报错退出，不假造内存账本——除非显式 --registry memory
+//       （仅供本地无库演练，进程退出账本即丢）。trust-add 必须写审计，
+//       不接受 memory 账本，也没有无库绕过口。
+
+require __DIR__ . '/../server/vendor/autoload.php';
+
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
+use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\MemoryPluginRegistry;
+use Sandadmin\Module\Package\PackageArchive;
+use Sandadmin\Module\Package\PackageExecutor;
+use Sandadmin\Module\Package\PackageSignature;
+use Sandadmin\Module\Package\PackageText;
+use Sandadmin\Module\Package\PackageTrustAddition;
+use Sandadmin\Module\Package\PackageTrustAudit;
+use Sandadmin\Module\Package\PackageTrustFile;
+use Sandadmin\Module\Package\PackageTrustKey;
+use Sandadmin\Module\Package\PackageTrustStore;
+
+function openPackageDb(bool $memoryHint): Connection
+{
+    $dbUrl = getenv('SAND_DB_URL');
+    if (!is_string($dbUrl) || $dbUrl === '') {
+        $hint = $memoryHint ? PackageText::message('cli_db_memory_hint') : '';
+        fwrite(STDERR, PackageText::message('cli_db_missing', ['hint' => $hint]) . "\n");
+        exit(2);
+    }
+    $scheme = parse_url($dbUrl, PHP_URL_SCHEME);
+    $map = [
+        'pgsql' => 'pdo-pgsql', 'postgres' => 'pdo-pgsql', 'postgresql' => 'pdo-pgsql',
+        'mysql' => 'pdo-mysql', 'mysqli' => 'pdo-mysql',
+    ];
+    if (!is_string($scheme) || !isset($map[$scheme])) {
+        // 不回显整条连接串：串里带口令，报错会进终端与日志
+        $shown = is_string($scheme) && $scheme !== '' ? $scheme : PackageText::message('cli_db_scheme_unknown');
+        fwrite(STDERR, PackageText::message('cli_db_scheme_unsupported', ['scheme' => $shown]) . "\n");
+        exit(2);
+    }
+
+    return DriverManager::getConnection(['url' => $map[$scheme] . substr($dbUrl, strlen($scheme))]);
+}
+
+function makeTrustStore(string $repoRoot, string $trustDir, string $buildManifest): PackageTrustStore
+{
+    return new PackageTrustStore(
+        $repoRoot . '/server/config/package-trust-root.json',
+        $repoRoot . '/server/config/package-trust-test-keys.json',
+        $trustDir . '/whitelist.json',
+        $buildManifest,
+    );
+}
+
+$args = $_SERVER['argv'];
+array_shift($args);
+$command = array_shift($args);
+
+$options = [
+    'sha256' => null,
+    'signature' => null,
+    'allow-unsigned' => false,
+    'data' => 'keep',
+    'db' => null,
+    'repo-root' => null,
+    'plugin-dir' => null,
+    'work-dir' => null,
+    'trust-dir' => null,
+    'registry' => null,
+];
+// 无值旗标：出现即置 true，不吃下一个参数
+$flags = ['allow-unsigned'];
+$operands = [];
+for ($i = 0; $i < count($args); $i++) {
+    if (str_starts_with((string) $args[$i], '--')) {
+        $key = substr((string) $args[$i], 2);
+        if (!array_key_exists($key, $options)) {
+            fwrite(STDERR, PackageText::message('cli_unknown_option', ['option' => $key]) . "\n");
+            exit(2);
+        }
+        if (in_array($key, $flags, true)) {
+            $options[$key] = true;
+            continue;
+        }
+        $options[$key] = $args[++$i] ?? null;
+        continue;
+    }
+    $operands[] = $args[$i];
+}
+
+$usage = PackageText::message('cli_usage');
+
+if ($command === null || !in_array($command, ['check', 'install', 'upgrade', 'uninstall', 'recover', 'trust-add', 'trust-list'], true)) {
+    fwrite(STDERR, $usage);
+    exit(2);
+}
+
+$repoRoot = is_string($options['repo-root']) ? $options['repo-root'] : dirname(__DIR__);
+$pluginDir = is_string($options['plugin-dir']) ? $options['plugin-dir'] : $repoRoot . '/server/plugin';
+$workDir = is_string($options['work-dir']) ? $options['work-dir'] : $repoRoot . '/server/runtime/package-ops';
+$trustDir = is_string($options['trust-dir']) ? $options['trust-dir'] : $repoRoot . '/server/runtime/package-trust';
+$buildManifest = $repoRoot . '/server/build-manifest.json';
+$trustStore = makeTrustStore($repoRoot, $trustDir, $buildManifest);
+$whitelistFile = $trustDir . '/whitelist.json';
+$sha256 = is_string($options['sha256']) ? $options['sha256'] : null;
+$signatureFile = is_string($options['signature']) ? $options['signature'] : null;
+$allowUnsigned = $options['allow-unsigned'] === true;
+
+if ($command === 'trust-list') {
+    $trusted = PackageTrustFile::load($whitelistFile, PackageTrustKey::SOURCE_WHITELIST, true);
+    if ($trusted->problems() !== []) {
+        fwrite(STDERR, '  ' . PackageText::message('trust_whitelist_invalid') . "\n");
+        exit(1);
+    }
+    $keys = $trusted->keys();
+    if ($keys === []) {
+        echo PackageText::message('trust_list_empty') . "\n";
+        exit(0);
+    }
+    echo PackageText::message('trust_list_header') . "\n";
+    foreach ($keys as $key) {
+        echo '  ' . $key->kid . '  ' . $key->fingerprint . "\n";
+    }
+    exit(0);
+}
+
+if ($command === 'trust-add') {
+    $kid = $operands[0] ?? null;
+    $pubkeyFile = $operands[1] ?? null;
+    if (!is_string($kid) || !is_string($pubkeyFile)) {
+        fwrite(STDERR, $usage);
+        exit(2);
+    }
+    if ($options['registry'] === 'memory') {
+        fwrite(STDERR, PackageText::message('trust_add_memory_rejected') . "\n");
+        exit(2);
+    }
+    $connection = openPackageDb(false);
+    try {
+        $audit = new PackageTrustAudit($connection, PackageTrustAudit::resolveCliActor());
+        $addition = new PackageTrustAddition($whitelistFile, $audit);
+        $result = $addition->add($kid, $pubkeyFile);
+    } finally {
+        $connection->close();
+    }
+    foreach ($result['problems'] as $problem) {
+        fwrite(STDERR, '  ' . $problem . "\n");
+    }
+    if (!$result['added']) {
+        fwrite(STDERR, PackageText::message('trust_add_failed') . "\n");
+        exit(1);
+    }
+    echo PackageText::message('trust_added', [
+        'kid' => (string) $result['kid'],
+        'fingerprint' => (string) $result['fingerprint'],
+    ]) . "\n";
+    exit(0);
+}
+
+if ($command === 'check') {
+    $zipFile = $operands[0] ?? null;
+    if (!is_string($zipFile)) {
+        fwrite(STDERR, $usage);
+        exit(2);
+    }
+    $signature = PackageSignature::checkPackage($zipFile, $signatureFile, $trustStore->load(), $allowUnsigned);
+    if ($signature['problems'] !== []) {
+        foreach ($signature['problems'] as $problem) {
+            fwrite(STDERR, '  ' . $problem . "\n");
+        }
+        fwrite(STDERR, PackageText::message('cli_signature_failed') . "\n");
+        exit(1);
+    }
+    $seen = PackageArchive::inspect($zipFile, $sha256);
+    foreach ($seen['problems'] as $problem) {
+        fwrite(STDERR, '  ' . $problem . "\n");
+    }
+    if ($seen['manifest'] === null) {
+        if (($seen['error_code'] ?? null) !== null) {
+            fwrite(STDERR, '  error_code: ' . $seen['error_code'] . "\n");
+        }
+        fwrite(STDERR, PackageText::message('cli_check_failed') . "\n");
+        exit(1);
+    }
+    $manifest = $seen['manifest'];
+    echo PackageText::message('cli_check_pass', [
+        'app' => $manifest->app,
+        'version' => $manifest->version,
+        'kernel_min' => $manifest->kernelApiMin,
+        'kernel_max' => $manifest->kernelApiMax,
+        'databases' => implode(',', $manifest->databases),
+        'payload' => (string) $seen['payload'],
+        'signature' => PackageText::message($signature['verified'] ? 'cli_signature_verified' : 'cli_signature_unsigned'),
+    ]) . "\n";
+    exit(0);
+}
+
+// recover 不碰账本，装/升/卸才需要登记口
+$registry = null;
+if ($command === 'recover') {
+    $registry = new MemoryPluginRegistry();
+} elseif ($options['registry'] === 'memory') {
+    // 仅供本地无库演练：账本落 work-dir 下 registry.state（刻意不叫
+    // .json，免得被 recoverPending 当成 journal 扫描），跨命令进程的
+    // 装/升/卸才读到同一状态；不产生真实登记
+    try {
+        $registry = new MemoryPluginRegistry($workDir . '/registry.state');
+    } catch (\RuntimeException $error) {
+        // 账本打不开时报干净失败退出，不能让构造异常以裸错误冒出来
+        fwrite(STDERR, '  ' . PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()]) . "\n");
+        exit(1);
+    }
+} else {
+    $registry = new DbalPluginRegistry(openPackageDb(true));
+}
+
+$dbDriver = is_string($options['db']) ? $options['db'] : 'pgsql';
+if (!in_array($dbDriver, ['pgsql', 'mysql'], true)) {
+    fwrite(STDERR, PackageText::message('cli_db_invalid') . "\n");
+    exit(2);
+}
+
+// 构建清单是生命周期闸：发布制品把它改写为 compiled；就算有人把本工具
+// 搬进制品运行，也过不了 BuildKind 这道闸
+$executor = new PackageExecutor(
+    $registry,
+    $repoRoot,
+    $pluginDir,
+    $workDir,
+    $dbDriver,
+    $buildManifest,
+    $trustStore,
+);
+
+if ($command === 'recover') {
+    $result = $executor->recover();
+    foreach ($result['notes'] as $note) {
+        echo '  ' . $note . "\n";
+    }
+    foreach ($result['problems'] as $problem) {
+        fwrite(STDERR, '  ' . $problem . "\n");
+    }
+    exit($result['result'] === 'ok' ? 0 : 1);
+}
+
+if ($command === 'uninstall') {
+    $app = $operands[0] ?? null;
+    if (!is_string($app)) {
+        fwrite(STDERR, $usage);
+        exit(2);
+    }
+    $dataPolicy = is_string($options['data']) ? $options['data'] : 'keep';
+    $result = $executor->uninstall($app, $dataPolicy);
+} else {
+    $zipFile = $operands[0] ?? null;
+    if (!is_string($zipFile)) {
+        fwrite(STDERR, $usage);
+        exit(2);
+    }
+    $result = $command === 'install'
+        ? $executor->install($zipFile, $sha256, $signatureFile, $allowUnsigned)
+        : $executor->upgrade($zipFile, $sha256, $signatureFile, $allowUnsigned);
+}
+
+foreach ($result['problems'] as $problem) {
+    fwrite(STDERR, '  ' . $problem . "\n");
+}
+if ($result['result'] === 'ok') {
+    $signatureNote = '';
+    if ($command === 'install' || $command === 'upgrade') {
+        $signatureNote = PackageText::message($result['signature_verified'] ? 'cli_signature_note_verified' : 'cli_signature_note_unverified');
+    }
+    echo 'PASS ' . $command . ' ' . (string) $result['app']
+        . ($result['version'] !== null ? ' ' . $result['version'] : '')
+        . $signatureNote . "\n";
+    exit(0);
+}
+fwrite(STDERR, PackageText::message('cli_stage_failed', ['command' => $command, 'stage' => $result['stage']]) . "\n");
+if (($result['error_code'] ?? null) !== null) {
+    fwrite(STDERR, '  error_code: ' . $result['error_code'] . "\n");
+}
+exit(1);

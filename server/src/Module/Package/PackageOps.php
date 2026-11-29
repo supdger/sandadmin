@@ -19,7 +19,7 @@ use Sandadmin\Module\Org\UserExportFile;
 
 /**
  * 插件与系统升级的网页入口。只登记元数据和生命周期，不执行上传内容，不 include 任何安装包。
- * 生产环境和编译版一律拒绝。官方目录里的条目也只是名称和版本，没有可执行代码。
+ * 编译制品（生产）一律拒绝。官方目录里的条目也只是名称和版本，没有可执行代码。
  */
 final class PackageOps
 {
@@ -99,6 +99,24 @@ final class PackageOps
     public function updateStatus(string $requestId): array
     {
         return ApiOutcome::ok($this->statusBody(), $requestId);
+    }
+
+    /**
+     * 「检查更新」＝离线回环探测 + 状态刷新：探测只打本机回环，
+     * 明细如实进 data.probe，checked_time 记本次探测时间。
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function updateCheck(string $requestId, ?UpdateProbe $probe = null): array
+    {
+        $status = $this->statusBody();
+        $report = $probe?->run();
+        $status['probe'] = $report;
+        if ($report !== null) {
+            $status['checked_time'] = $report['checked_time'];
+        }
+
+        return ApiOutcome::ok($status, $requestId);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
@@ -582,7 +600,8 @@ final class PackageOps
                 'state' => $installed ? 'installed' : 'uninstalled',
                 'task_state' => $this->taskState($entry['code']),
                 'rolled_back' => false,
-                'signature_verified' => true,
+                // 未接真验签，一律如实 false：目录条目只做了 sha256 完整性校验
+                'signature_verified' => false,
                 'description' => $entry['description'],
                 'provides' => [
                     'menus' => [
