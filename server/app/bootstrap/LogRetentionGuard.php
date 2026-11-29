@@ -9,9 +9,9 @@ use Sandadmin\Infra\Log\LogRetentionPolicy;
 use Webman\Bootstrap;
 
 /**
- * 日志留存启动自检（T-4/N9）：任一通道 retention.days 低于所属类别下限
- * 即拒绝启动——安全类下限 183 天、普通类下限 30 天。只在启动期判定，
- * 不持有请求状态。
+ * 日志留存启动自检（T-4/N9/X5）：任一通道 retention.days 低于所属类别下限
+ * 即拒绝启动——安全类下限 6 个自然月（按最长跨度折 184 天）、普通类下限
+ * 30 天。只在启动期判定，不持有请求状态。
  */
 final class LogRetentionGuard implements Bootstrap
 {
