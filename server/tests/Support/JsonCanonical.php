@@ -8,8 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Support;
 
 /**
- * PostgreSQL jsonb 不保留写入键序；集成断言先规范化关联数组键序，
- * 列表顺序仍按业务语义参与比较。
+ * json 列（pgsql jsonb / mysql json）都不保证保留写入键序；集成断言先
+ * 规范化关联数组键序，列表顺序仍按业务语义参与比较。
  */
 final class JsonCanonical
 {

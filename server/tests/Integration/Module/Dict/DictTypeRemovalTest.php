@@ -9,8 +9,9 @@ namespace Sandadmin\Tests\Integration\Module\Dict;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Dict\DictException;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Org\OrgActor;
@@ -34,7 +35,7 @@ final class DictTypeRemovalTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::wipe();
     }
 
@@ -90,16 +91,22 @@ final class DictTypeRemovalTest extends TestCase
 
     private function addType(string $code, string $name, bool $isSystem, ?string $extensionKey): int
     {
-        return OrgSql::int(self::$conn->fetchOne(
+        // is_system 绑 1/0：PG 布尔列接受 '0'/'1' 输入，MySQL tinyint 原生接受
+        $row = SqlDialect::fromConnection(self::$conn)->insertAndReturn(
+            self::$conn,
             'INSERT INTO sand_system_dict_type (code, name, is_system, extension_key)'
-            . ' VALUES (:code, :name, :system, :ext) RETURNING id',
+            . ' VALUES (:code, :name, :system, :ext)',
             [
                 'code' => $code,
                 'name' => $name,
-                'system' => $isSystem ? 'true' : 'false',
+                'system' => $isSystem ? 1 : 0,
                 'ext' => $extensionKey,
             ],
-        ));
+            'sand_system_dict_type',
+            ['id'],
+        );
+
+        return OrgSql::int($row['id'] ?? null);
     }
 
     /** @return array<string, mixed>|null */

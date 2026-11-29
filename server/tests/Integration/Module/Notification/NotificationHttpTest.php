@@ -9,8 +9,9 @@ namespace Sandadmin\Tests\Integration\Module\Notification;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Tests\Support\UserFixture;
 use Sandadmin\Module\Announcement\AnnouncementActor;
 use Sandadmin\Module\Announcement\AnnouncementAuditWriter;
 use Sandadmin\Module\Announcement\AnnouncementHttp;
@@ -43,15 +44,14 @@ final class NotificationHttpTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '1380001705%'");
         self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name IN ('铃铛测试部', '铃铛部外')");
         self::$conn->executeStatement("INSERT INTO sand_system_dept (name, status) VALUES ('铃铛测试部', 1), ('铃铛部外', 1)");
         self::$deptId = self::toInt(self::$conn->fetchOne("SELECT id FROM sand_system_dept WHERE name = '铃铛测试部'"));
         self::$otherDeptId = self::toInt(self::$conn->fetchOne("SELECT id FROM sand_system_dept WHERE name = '铃铛部外'"));
-        $insert = "INSERT INTO sand_system_user (phone, nickname, password_hash, dept_id, status) VALUES (:p,:n,'h',:d,1) RETURNING id";
-        self::$userId = self::toInt(self::$conn->fetchOne($insert, ['p' => '13800017051', 'n' => '铃铛本人', 'd' => self::$deptId]));
-        self::$outsiderId = self::toInt(self::$conn->fetchOne($insert, ['p' => '13800017052', 'n' => '铃铛外人', 'd' => self::$otherDeptId]));
+        self::$userId = UserFixture::ensureUser(self::$conn, '13800017051', '铃铛本人', '铃铛测试部');
+        self::$outsiderId = UserFixture::ensureUser(self::$conn, '13800017052', '铃铛外人', '铃铛部外');
     }
 
     public static function tearDownAfterClass(): void

@@ -9,6 +9,7 @@ namespace Sandadmin\Http;
 
 use app\support\DevLoginGate;
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use support\Request;
@@ -65,30 +66,14 @@ final class DevPrincipal implements PrincipalProvider
         }
         $hash = password_hash(bin2hex(random_bytes(16)), PASSWORD_ARGON2ID);
         $created = $this->connection->transactional(function () use ($hash): array {
-            $deptId = OrgSql::int($this->connection->fetchOne(
-                'INSERT INTO sand_system_dept (name, status) VALUES (\'开发部门\', 1)'
-                . ' ON CONFLICT ON CONSTRAINT uk_sand_system_dept_parent_name DO NOTHING RETURNING id',
-            ));
-            if ($deptId <= 0) {
-                $deptId = OrgSql::int($this->connection->fetchOne(
-                    'SELECT id FROM sand_system_dept WHERE parent_id IS NULL AND name = \'开发部门\'',
-                ));
-            }
+            $deptId = $this->ensureDeptId();
             $roleId = OrgSql::int($this->connection->fetchOne(
                 'SELECT id FROM sand_system_role WHERE is_super LIMIT 1',
             ));
             if ($roleId <= 0) {
-                $roleId = OrgSql::int($this->connection->fetchOne(
-                    'INSERT INTO sand_system_role (name, code, is_system, is_super, data_scope)'
-                    . ' VALUES (\'超级管理员\', \'super\', true, true, \'all\') RETURNING id',
-                ));
+                $roleId = $this->createSuperRole();
             }
-            $userId = OrgSql::int($this->connection->fetchOne(
-                'INSERT INTO sand_system_user (username, phone, nickname, dept_id, password_hash, password_policy_tier,'
-                . ' is_super, is_admin, status) VALUES (\'admin\', \'13900001111\', \'开发账号\', :dept, :hash, \'admin\', true, true, 1)'
-                . ' RETURNING id',
-                ['dept' => $deptId, 'hash' => $hash],
-            ));
+            $userId = $this->createAdminUser($deptId, $hash);
             $this->connection->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
             $loaded = $this->connection->fetchAssociative(
                 'SELECT id, nickname, dept_id FROM sand_system_user WHERE id = ?',
@@ -99,5 +84,68 @@ final class DevPrincipal implements PrincipalProvider
         });
 
         return $created === [] ? null : $created;
+    }
+
+    private function ensureDeptId(): int
+    {
+        $existing = OrgSql::int($this->connection->fetchOne(
+            'SELECT id FROM sand_system_dept WHERE parent_id IS NULL AND name = \'开发部门\'',
+        ));
+        if ($existing > 0) {
+            return $existing;
+        }
+        $this->connection->executeStatement(
+            'INSERT INTO sand_system_dept (name, status) VALUES (\'开发部门\', 1) '
+            . $this->resolveDialect()->upsertNothingClause(['parent_id', 'name']),
+        );
+        $created = OrgSql::int($this->connection->fetchOne(
+            'SELECT id FROM sand_system_dept WHERE parent_id IS NULL AND name = \'开发部门\'',
+        ));
+        if ($created <= 0) {
+            throw new \RuntimeException('开发部门创建后未取到编号');
+        }
+
+        return $created;
+    }
+
+    private function createSuperRole(): int
+    {
+        $row = $this->resolveDialect()->insertAndReturn(
+            $this->connection,
+            'INSERT INTO sand_system_role (name, code, is_system, is_super, data_scope)'
+            . ' VALUES (\'超级管理员\', \'super\', true, true, \'all\')',
+            [],
+            'sand_system_role',
+            ['id'],
+        );
+        $roleId = OrgSql::int($row['id'] ?? null);
+        if ($roleId <= 0) {
+            throw new \RuntimeException('开发角色创建后未取到编号');
+        }
+
+        return $roleId;
+    }
+
+    private function createAdminUser(int $deptId, string $hash): int
+    {
+        $row = $this->resolveDialect()->insertAndReturn(
+            $this->connection,
+            'INSERT INTO sand_system_user (username, phone, nickname, dept_id, password_hash, password_policy_tier,'
+            . ' is_super, is_admin, status) VALUES (\'admin\', \'13900001111\', \'开发账号\', :dept, :hash, \'admin\', true, true, 1)',
+            ['dept' => $deptId, 'hash' => $hash],
+            'sand_system_user',
+            ['id'],
+        );
+        $userId = OrgSql::int($row['id'] ?? null);
+        if ($userId <= 0) {
+            throw new \RuntimeException('开发账号创建后未取到编号');
+        }
+
+        return $userId;
+    }
+
+    private function resolveDialect(): SqlDialect
+    {
+        return SqlDialect::fromConnection($this->connection);
     }
 }

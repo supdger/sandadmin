@@ -9,10 +9,11 @@ namespace Sandadmin\Tests\Integration\Module\Org;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Http\ScheduleHttp;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Dict\DictException;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
@@ -24,11 +25,12 @@ use Sandadmin\Task\TaskState;
 
 /**
  * 用户、部门、角色、岗位、选项的写后回读，以及定时任务时间错误码。
- * 需要 SAND_TEST_DB_URL 指向已应用 0001-0004 的 PostgreSQL。
+ * 按 SAND_TEST_DB_URL 的 scheme 支持 pgsql 与 mysql 两套库，须已应用基线迁移。
  */
 final class OrgFlowTest extends TestCase
 {
     private static Connection $conn;
+    private static SqlDialect $dialect;
     private static BizKernel $kernel;
     private OrgActor $actor;
 
@@ -36,25 +38,61 @@ final class OrgFlowTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        self::$dialect = SqlDialect::fromConnection(self::$conn);
         self::$kernel = BizKernel::fromConnection(self::$conn);
+        self::ensureDictRefTable();
+        self::wipe();
+    }
+
+    /**
+     * 兼容只应用到老迁移的测试库：0005 已含此表时下列语句全是空操作。
+     * MySQL 没有 CREATE INDEX IF NOT EXISTS，先查 information_schema 再补。
+     */
+    private static function ensureDictRefTable(): void
+    {
+        if (self::$dialect->isPostgresql()) {
+            self::$conn->executeStatement(
+                'CREATE TABLE IF NOT EXISTS sand_system_dict_item_ref ('
+                . ' item_id bigint NOT NULL,'
+                . ' subject_type varchar(64) NOT NULL,'
+                . ' subject_id varchar(64) NOT NULL,'
+                . ' create_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,'
+                . ' CONSTRAINT pk_sand_system_dict_item_ref PRIMARY KEY (item_id, subject_type, subject_id),'
+                . ' CONSTRAINT fk_sand_system_dict_item_ref_item FOREIGN KEY (item_id)'
+                . ' REFERENCES sand_system_dict_item (id) ON DELETE CASCADE)'
+            );
+            self::$conn->executeStatement(
+                'CREATE INDEX IF NOT EXISTS ix_sand_system_dict_item_ref_subject'
+                . ' ON sand_system_dict_item_ref (subject_type, subject_id)'
+            );
+
+            return;
+        }
         self::$conn->executeStatement(
             'CREATE TABLE IF NOT EXISTS sand_system_dict_item_ref ('
             . ' item_id bigint NOT NULL,'
             . ' subject_type varchar(64) NOT NULL,'
             . ' subject_id varchar(64) NOT NULL,'
-            . ' create_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,'
+            . ' create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,'
             . ' CONSTRAINT pk_sand_system_dict_item_ref PRIMARY KEY (item_id, subject_type, subject_id),'
             . ' CONSTRAINT fk_sand_system_dict_item_ref_item FOREIGN KEY (item_id)'
             . ' REFERENCES sand_system_dict_item (id) ON DELETE CASCADE)'
+            . ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin'
         );
-        self::$conn->executeStatement(
-            'CREATE INDEX IF NOT EXISTS ix_sand_system_dict_item_ref_subject'
-            . ' ON sand_system_dict_item_ref (subject_type, subject_id)'
+        $indexCount = self::$conn->fetchOne(
+            'SELECT COUNT(*) FROM information_schema.statistics'
+            . ' WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?',
+            ['sand_system_dict_item_ref', 'ix_sand_system_dict_item_ref_subject'],
         );
-        self::wipe();
+        if (OrgSql::int($indexCount) === 0) {
+            self::$conn->executeStatement(
+                'CREATE INDEX ix_sand_system_dict_item_ref_subject'
+                . ' ON sand_system_dict_item_ref (subject_type, subject_id)'
+            );
+        }
     }
 
     public static function tearDownAfterClass(): void
@@ -166,10 +204,13 @@ final class OrgFlowTest extends TestCase
         ], $this->actor, 'req-cv-d2', '127.0.0.1', null);
         $this->assertSame('甲测并发部门改', $renamed['name']);
 
-        // 模拟另一个人先保存：直接把 update_time 改到新值
+        // 模拟另一个人先保存：直接把 update_time 改到新值；时间字面量按方言格式化
         self::$conn->executeStatement(
-            "UPDATE sand_system_dept SET update_time = '2030-01-01 00:00:00+00' WHERE id = ?",
-            [$deptId],
+            'UPDATE sand_system_dept SET update_time = ? WHERE id = ?',
+            [
+                self::$dialect->formatTime(new \DateTimeImmutable('2030-01-01 00:00:00', new \DateTimeZone('UTC'))),
+                $deptId,
+            ],
         );
         try {
             self::$kernel->depts->update($deptId, [
@@ -414,7 +455,7 @@ final class OrgFlowTest extends TestCase
         $second = self::$kernel->depts->create($body, $actor, 'req-idem-d2', '127.0.0.1', null, 'idem-dept-1');
         $this->assertSame($first['id'], $second['id']);
         $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_dept WHERE name = '幂等部门'"));
-        $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_idempotency_key WHERE key = 'idem-dept-1'"));
+        $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_idempotency_key WHERE " . self::quoteKeyColumn() . " = 'idem-dept-1'"));
 
         try {
             self::$kernel->depts->create(['name' => '幂等部门另'], $actor, 'req-idem-d3', '127.0.0.1', null, 'idem-dept-1');
@@ -457,7 +498,8 @@ final class OrgFlowTest extends TestCase
         $this->assertSame($user['id'], $userAgain['id']);
         $this->assertArrayNotHasKey('password', $userAgain);
         $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_user WHERE phone = '13700009101'"));
-        $stored = self::$conn->fetchOne("SELECT response::text FROM sand_system_idempotency_key WHERE key = 'idem-user-1'");
+        // json/jsonb 列直取即为文本，无需方言 cast
+        $stored = self::$conn->fetchOne("SELECT response FROM sand_system_idempotency_key WHERE " . self::quoteKeyColumn() . " = 'idem-user-1'");
         $this->assertIsString($stored);
         $this->assertStringNotContainsString('temp-pass-1', $stored);
 
@@ -474,7 +516,7 @@ final class OrgFlowTest extends TestCase
         $this->assertSame($item['id'], $itemAgain['id']);
         $this->assertSame($item['value'], $itemAgain['value']);
         $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_dict_item WHERE label = '幂等选项'"));
-        $this->assertSame(6, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_idempotency_key WHERE key LIKE 'idem-%'"));
+        $this->assertSame(6, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_idempotency_key WHERE " . self::quoteKeyColumn() . " LIKE 'idem-%'"));
     }
 
     public function testScheduleInvalidReturns422BeforeWrite(): void
@@ -585,8 +627,9 @@ final class OrgFlowTest extends TestCase
             $owner = $this->ownerActor('13700009031', 'exportowner', '甲测导出人');
             $exported = self::$kernel->users->export([], $owner, 'req-exp', '127.0.0.1', null);
             $this->assertSame('succeeded', $exported['state']);
+            // json/jsonb 列直取即为文本，无需方言 cast
             $raw = self::$conn->fetchOne(
-                'SELECT result::text FROM sand_system_task_run WHERE public_id = ?',
+                'SELECT result FROM sand_system_task_run WHERE public_id = ?',
                 [$exported['task_id']],
             );
             $this->assertIsString($raw);
@@ -852,15 +895,21 @@ final class OrgFlowTest extends TestCase
         return OrgSql::int(self::$conn->fetchOne($sql));
     }
 
+    /** key 是 MySQL 保留字，裸写 SQL 里的列引用必须按方言加引号。 */
+    private static function quoteKeyColumn(): string
+    {
+        return self::$dialect->identifier('key');
+    }
+
     private static function wipe(): void
     {
         self::$conn->executeStatement("DELETE FROM sand_system_lifecycle_request WHERE executor_id = 'package-ops' OR target_code IN ('flow', 'host')");
         self::$conn->executeStatement("DELETE FROM sand_system_task_run WHERE created_by IN (SELECT id FROM sand_system_user WHERE phone LIKE '13700009%')");
         self::$conn->executeStatement("DELETE FROM sand_system_file WHERE uploader_id IN (SELECT id FROM sand_system_user WHERE phone LIKE '13700009%')");
         self::$conn->executeStatement("DELETE FROM sand_system_plugin WHERE code = 'flow'");
-        self::$conn->executeStatement("DELETE FROM sand_system_setting WHERE key = 'host.version'");
+        self::$conn->executeStatement("DELETE FROM sand_system_setting WHERE " . self::quoteKeyColumn() . " = 'host.version'");
         self::$conn->executeStatement("DELETE FROM sand_system_schedule WHERE code = 'host.log-cleanup'");
-        self::$conn->executeStatement("DELETE FROM sand_system_idempotency_key WHERE key LIKE 'idem-%'");
+        self::$conn->executeStatement("DELETE FROM sand_system_idempotency_key WHERE " . self::quoteKeyColumn() . " LIKE 'idem-%'");
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '13700009%'");
         self::$conn->executeStatement("DELETE FROM sand_system_role WHERE name LIKE '甲测%' OR name LIKE '幂等%'");
         self::$conn->executeStatement("DELETE FROM sand_system_post WHERE name LIKE '甲测%' OR name LIKE '幂等%'");

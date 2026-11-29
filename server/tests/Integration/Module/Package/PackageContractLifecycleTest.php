@@ -9,7 +9,7 @@ namespace Sandadmin\Tests\Integration\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Org\OrgActor;
@@ -49,7 +49,7 @@ final class PackageContractLifecycleTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$kernel = BizKernel::fromConnection(self::$conn);
         self::wipe();
     }
@@ -94,7 +94,7 @@ final class PackageContractLifecycleTest extends TestCase
                 $this->assertStringContainsString('sand-bad', $message);
                 $this->assertStringContainsString('NOT_FOUND', $message);
                 $rolledBack = $row['rolled_back'];
-                $this->assertTrue($rolledBack === true || $rolledBack === 't' || $rolledBack === '1');
+                $this->assertTrue($rolledBack === true || $rolledBack === 't' || $rolledBack === '1' || $rolledBack === 1);
                 // apply 没跑过：插件元数据一行都没有，临时仓也没落任何产物
                 $this->assertSame(0, OrgSql::int(self::$conn->fetchOne(
                     "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow'",

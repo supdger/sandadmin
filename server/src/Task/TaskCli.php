@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\DatabaseUrlParser;
+
 /**
  * CLI 入口装配：加载 .env 与 config/task.php，构造 TaskRuntime。
  * 不创建表结构——sand_system_task_run 由基线迁移负责。
@@ -71,14 +73,26 @@ final class TaskCli
         if ($database === '' || $username === '') {
             return null;
         }
+        $type = $env['DB_TYPE'] ?? 'pgsql';
+        $defaultPort = self::isMysqlType($type) ? 3306 : 5432;
 
         return [
+            'driver' => $type,
             'host' => $env['DB_HOST'] ?? '127.0.0.1',
-            'port' => (int) ($env['DB_PORT'] ?? 5432),
+            'port' => (int) ($env['DB_PORT'] ?? $defaultPort),
             'database' => $database,
             'username' => $username,
             'password' => $env['DB_PASSWORD'] ?? '',
         ];
+    }
+
+    private static function isMysqlType(string $type): bool
+    {
+        try {
+            return DatabaseUrlParser::normalizeDriver($type) === 'pdo_mysql';
+        } catch (\InvalidArgumentException) {
+            return false;
+        }
     }
 
     /**

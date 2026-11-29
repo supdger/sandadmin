@@ -8,7 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Migration\Exception;
 
 /**
- * 单份迁移执行失败：该迁移已整体回滚，账本已记 failed，后续执行一律拒绝。
+ * 单份迁移执行失败：账本已记 failed，后续执行一律拒绝。
+ * PG 下该迁移已整体回滚；MySQL 下 DDL 隐式提交，库中可能残留半成品结构。
  */
 final class MigrationFailedException extends MigrationException
 {

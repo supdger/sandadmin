@@ -15,7 +15,7 @@ use Sandadmin\Task\TaskState;
 use Sandadmin\Tests\Integration\Support\PgTaskCase;
 
 /**
- * 投递 → 认领 → 执行 → 回写 的端到端验证（真实 PostgreSQL）。
+ * 投递 → 认领 → 执行 → 回写 的端到端验证（真实数据库，pgsql 与 mysql 双库通用）。
  */
 #[Group('integration')]
 final class TaskLifecycleTest extends PgTaskCase

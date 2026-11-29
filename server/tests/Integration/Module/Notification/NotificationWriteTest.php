@@ -9,8 +9,9 @@ namespace Sandadmin\Tests\Integration\Module\Notification;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Tests\Support\UserFixture;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Announcement\AnnouncementActor;
 use Sandadmin\Module\Notification\NotificationHttp;
@@ -36,15 +37,12 @@ final class NotificationWriteTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '1380000070%'");
         self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name = 'ckwrite部'");
         self::$conn->executeStatement("INSERT INTO sand_system_dept (name, status) VALUES ('ckwrite部', 1)");
         self::$deptId = self::toInt(self::$conn->fetchOne("SELECT id FROM sand_system_dept WHERE name = 'ckwrite部'"));
-        self::$userId = self::toInt(self::$conn->fetchOne(
-            "INSERT INTO sand_system_user (phone, nickname, password_hash, dept_id, status) VALUES (:p,:n,'h',:d,1) RETURNING id",
-            ['p' => '13800000701', 'n' => 'ckwrite本人', 'd' => self::$deptId],
-        ));
+        self::$userId = UserFixture::ensureUser(self::$conn, '13800000701', 'ckwrite本人', 'ckwrite部');
         self::wipe();
     }
 
