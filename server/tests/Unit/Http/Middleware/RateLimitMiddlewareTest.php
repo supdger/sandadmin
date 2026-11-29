@@ -43,7 +43,7 @@ final class RateLimitMiddlewareTest extends TestCase
     }
 
     /** @param array<string, mixed> $rules */
-    private function middleware(array $rules = [], ?\Closure $warn = null): RateLimitMiddleware
+    private function middleware(array $rules = []): RateLimitMiddleware
     {
         return new RateLimitMiddleware(
             $this->store(),
@@ -58,7 +58,6 @@ final class RateLimitMiddlewareTest extends TestCase
                 ],
             ],
             static fn (Request $request): string => $request->getRemoteIp(),
-            $warn,
         );
     }
 
@@ -153,19 +152,6 @@ final class RateLimitMiddlewareTest extends TestCase
 
         self::assertSame(503, $response->getStatusCode());
         self::assertSame('5', $response->getHeader('Retry-After'));
-    }
-
-    public function testBrokenStoreFailsOpenForOrdinaryPublicEndpoint(): void
-    {
-        $warnings = [];
-        $middleware = $this->middleware([], static function (string $message) use (&$warnings): void {
-            $warnings[] = $message;
-        });
-        $this->fakeStore->broken = true;
-        $response = $middleware->process($this->request('GET', '/api/auth/dev-login/available'), $this->pass());
-
-        self::assertSame(204, $response->getStatusCode());
-        self::assertCount(1, $warnings);
     }
 
     public function testOptionsPreflightDoesNotCount(): void

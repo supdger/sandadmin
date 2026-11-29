@@ -23,21 +23,18 @@ use Webman\MiddlewareInterface;
 
 /**
  * 登录与公开认证端点的共享计数限流。第一批覆盖现有 /core 登录、验证码、
- * 开发登录及预留 /api/auth 登录/验证码/找回路径；健康探针按契约不查库、
- * 不查 Redis，故不在本批计数面内。每条命中请求先计全局公开桶，安全端点
+ * 及预留 /api/auth 登录/验证码/找回路径；健康探针按契约不查库、不查 Redis，
+ * 故不在本批计数面内。每条命中请求先计全局公开桶，安全端点
  * 再计自己的敏感桶；账号失败软阈值/验证码票据属后续登录链，本批只按既定公开阈值限速。
- * 存储不可用时安全端点 fail-closed，普通公开端点放行并告警。
+ * 本批覆盖端点全是安全敏感公开面，存储不可用时 fail-closed。
  */
 final class RateLimitMiddleware implements MiddlewareInterface
 {
     /** @var list<string> */
     private const LOGIN_PATHS = [
         '/core/login',
-        '/core/dev-login',
         '/api/auth/login',
-        '/api/auth/dev-login',
         '/api/admin/v1/auth/login',
-        '/api/admin/v1/auth/dev-login',
     ];
 
     /** @var list<string> */
@@ -49,13 +46,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
         '/api/admin/v1/auth/captcha/verify',
     ];
 
-    /** @var list<string> */
-    private const PUBLIC_PATHS = [
-        '/core/dev-login/available',
-        '/api/auth/dev-login/available',
-        '/api/admin/v1/auth/dev-login/available',
-    ];
-
+    /** worker 级共享计数存储；只在首次命中时 lazy 绑定，不保存请求状态。 */
     private ?RateLimitStore $store;
 
     /** @var array<string, mixed> */
@@ -64,9 +55,6 @@ final class RateLimitMiddleware implements MiddlewareInterface
     /** @var \Closure(Request): string */
     private readonly \Closure $ipOf;
 
-    /** @var \Closure(string): void */
-    private readonly \Closure $warn;
-
     private readonly JsonErrorResponse $json;
 
     private readonly RequestContextStore $contexts;
@@ -74,20 +62,15 @@ final class RateLimitMiddleware implements MiddlewareInterface
     /**
      * @param null|array<string, mixed> $rules
      * @param null|\Closure(Request): string $ipOf
-     * @param null|\Closure(string): void $warn
      */
     public function __construct(
         ?RateLimitStore $store = null,
         ?array $rules = null,
         ?\Closure $ipOf = null,
-        ?\Closure $warn = null,
     ) {
         $this->store = $store;
         $this->rules = $rules ?? self::configRules();
         $this->ipOf = $ipOf ?? static fn (Request $request): string => ClientIpResolver::clientIp($request);
-        $this->warn = $warn ?? static function (string $message): void {
-            error_log($message);
-        };
         $this->json = new JsonErrorResponse();
         $this->contexts = new RequestContextStore();
     }
@@ -100,16 +83,10 @@ final class RateLimitMiddleware implements MiddlewareInterface
         }
 
         $ip = ClientIpBucket::normalize(($this->ipOf)($request));
-        $security = $group !== 'public';
         try {
             $store = $this->storeInstance();
         } catch (\Throwable $error) {
-            if ($security) {
-                return $this->reject($request, 503, '限流服务暂时不可用，请稍后再试', 5);
-            }
-            ($this->warn)('公开端点限流计数不可用，本次放行 ' . $error::class);
-
-            return $this->downstream($request, $handler);
+            return $this->reject($request, 503, '限流服务暂时不可用，请稍后再试', 5);
         }
 
         $publicRule = $this->ipRule('public');
@@ -120,7 +97,6 @@ final class RateLimitMiddleware implements MiddlewareInterface
             'public|ip:' . $ip,
             $publicRule['limit'],
             $publicRule['window'],
-            $security,
         );
         if ($public instanceof Response) {
             return $public;
@@ -135,7 +111,6 @@ final class RateLimitMiddleware implements MiddlewareInterface
                 'endpoint:' . strtoupper($request->method()) . ' ' . $request->path() . '|ip:' . $ip,
                 $rule['limit'],
                 $rule['window'],
-                true,
             );
             if ($result instanceof Response) {
                 return $result;
@@ -151,7 +126,6 @@ final class RateLimitMiddleware implements MiddlewareInterface
                 $group . '|ip:' . $ip,
                 $rule['ip_limit'],
                 $rule['ip_window'],
-                true,
             );
             if ($result instanceof Response) {
                 return $result;
@@ -165,7 +139,6 @@ final class RateLimitMiddleware implements MiddlewareInterface
                     $group . '|account:' . $account,
                     $rule['account_limit'],
                     $rule['account_window'],
-                    true,
                 );
                 if ($result instanceof Response) {
                     return $result;
@@ -194,17 +167,10 @@ final class RateLimitMiddleware implements MiddlewareInterface
         string $subject,
         int $limit,
         int $windowSeconds,
-        bool $security,
     ): true|Response {
         try {
             $decision = $store->hit($kind, $subject, $limit, $windowSeconds);
         } catch (\Throwable $error) {
-            if (!$security) {
-                ($this->warn)('公开端点限流计数不可用，本次放行 ' . $error::class);
-
-                return true;
-            }
-
             return $this->reject($request, 503, '限流服务暂时不可用，请稍后再试', 5);
         }
         if (!$decision->allowed) {
@@ -254,9 +220,6 @@ final class RateLimitMiddleware implements MiddlewareInterface
         }
         if (str_starts_with($path, '/api/auth/recovery/') || str_starts_with($path, '/api/admin/v1/auth/recovery/')) {
             return 'recovery';
-        }
-        if (in_array($path, self::PUBLIC_PATHS, true)) {
-            return 'public';
         }
 
         return null;
