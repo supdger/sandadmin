@@ -8,11 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Package;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
 
 /**
- * tools/package-ops 的进程级断言：连接串含口令时，协议不支持的
- * 报错只回显协议名，不把整条 SAND_DB_URL 打进 stderr（进日志即泄密）。
+ * tools/package-ops 的进程级断言：连接串含口令时，
+ * 报错不把整条 SAND_DB_URL 打进 stderr（进日志即泄密）。
  */
 final class PackageOpsCliTest extends TestCase
 {
@@ -47,6 +48,37 @@ final class PackageOpsCliTest extends TestCase
         self::assertStringContainsString('协议不支持：oracle', $stderr);
         foreach (['s3cr3t-word', 'deploy', 'db.internal'] as $secret) {
             self::assertStringNotContainsString($secret, $stderr);
+        }
+    }
+
+    public function testUnreachablePgsqlDsnPassesDriverResolution(): void
+    {
+        $root = sys_get_temp_dir() . '/sand-package-ops-' . bin2hex(random_bytes(6));
+        if (!mkdir($root, 0700, true)) {
+            self::fail('无法创建临时测试目录');
+        }
+        try {
+            $zip = $root . '/sand-hello.zip';
+            PackageKit::fixtureZip($zip, 'sand-hello');
+            putenv('SAND_DB_URL=pgsql://package_ops_test:p4ckage-secret@127.0.0.1:1/package_ops_test');
+            $script = PackageKit::repoRoot() . '/tools/package-ops';
+            $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+                . ' install ' . escapeshellarg($zip)
+                . ' --db pgsql --work-dir ' . escapeshellarg($root . '/work')
+                . ' --plugin-dir ' . escapeshellarg($root . '/plugin')
+                . ' --trust-dir ' . escapeshellarg($root . '/trust')
+                . ' --allow-unsigned 2>&1';
+
+            exec($command, $output, $code);
+
+            $stderr = implode("\n", $output);
+            self::assertSame(1, $code, $stderr);
+            self::assertStringContainsString('操作中断：', $stderr);
+            self::assertStringNotContainsString('DriverRequired', $stderr);
+            self::assertStringNotContainsString('The options "driver" or "driverClass" are mandatory', $stderr);
+            self::assertStringNotContainsString('p4ckage-secret', $stderr);
+        } finally {
+            FileKit::removeTree($root);
         }
     }
 
