@@ -151,27 +151,55 @@ final class ProcessDatabase
         if (!$pdo instanceof \PDO) {
             return;
         }
+        $dbalWasActive = $this->rollbackDbal();
         $active = false;
         try {
             $active = $pdo->inTransaction();
         } catch (\PDOException $error) {
             $this->noteException($error);
         }
-        if (!$active) {
-            return;
-        }
-        try {
-            if (!$this->broken) {
-                $pdo->rollBack();
+        if ($active) {
+            try {
+                if (!$this->broken) {
+                    $pdo->rollBack();
+                }
+            } catch (\PDOException $error) {
+                $this->noteException($error);
             }
-        } catch (\PDOException $error) {
-            $this->noteException($error);
+        }
+        if (!$dbalWasActive && !$active) {
+            return;
         }
         if ($this->broken) {
             $this->discard();
         }
 
         throw new TransactionResidueException('请求结束存在未提交事务，已回滚并拒绝复用该执行结果');
+    }
+
+    /** DBAL 嵌套计数必须按自己的回滚路径清零；直接物理回滚会让下一层误用保存点。 */
+    private function rollbackDbal(): bool
+    {
+        $dbal = $this->dbal;
+        if (!$dbal instanceof Connection || !$dbal->isTransactionActive()) {
+            return false;
+        }
+        $levels = max(1, $dbal->getTransactionNestingLevel());
+        for ($index = 0; $index < $levels && $dbal->isTransactionActive(); $index++) {
+            try {
+                $dbal->rollBack();
+            } catch (\Throwable) {
+                break;
+            }
+        }
+        if ($dbal->isTransactionActive()) {
+            $dbal->close();
+            if ($this->dbal === $dbal) {
+                $this->dbal = null;
+            }
+        }
+
+        return true;
     }
 
     /** 记录底层异常；只有连接类故障才把连接标记为待重建。 */
@@ -227,8 +255,8 @@ final class ProcessDatabase
     private function discard(): void
     {
         $this->pdo = null;
-        // 物理连接重建后，DBAL 包装里的事务嵌套计数不可再信；下一次取 dbal() 新建包装。
-        $this->dbal = null;
+        // DBAL 包装经代理跟随当前 PDO，不能因重建物理连接就拆散对象关系；
+        // 事务嵌套计数由 assertNoTransaction() 按 DBAL 自己的回滚语义清理。
         $this->broken = false;
     }
 }

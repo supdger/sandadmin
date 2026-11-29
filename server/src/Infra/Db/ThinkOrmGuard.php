@@ -41,7 +41,9 @@ final class ThinkOrmGuard
             }
             $dirty = true;
             try {
-                $connection->rollback();
+                // 收尾不是正常嵌套事务语义：物理 ROLLBACK 一次退出整棵事务树，
+                // 再由 close 清零 ThinkORM 自己的嵌套计数。
+                $pdo->rollBack();
             } catch (\Throwable) {
                 // 连接已断时 close 仍是可靠清理路径。
             }

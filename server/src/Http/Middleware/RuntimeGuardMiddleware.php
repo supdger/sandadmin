@@ -70,9 +70,12 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
                         }
                     }
                 }
-                $this->recycle->noteRequest();
             } finally {
-                $this->drain->endRequest($connection);
+                try {
+                    $this->recycle->noteRequest();
+                } finally {
+                    $this->drain->endRequest($connection);
+                }
             }
         }
         if (!$response instanceof Response) {

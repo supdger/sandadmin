@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Infra\Db;
 
+use Illuminate\Database\Connection as IlluminateConnection;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Db\ProcessDatabase;
@@ -66,7 +67,7 @@ final class ProcessDatabasePgTest extends TestCase
         self::assertNotSame($oldPdo, $rebuiltPdo);
         self::assertNotSame($oldPid, self::backendPid($rebuiltPdo));
         self::assertSame(1, self::one($database->dbal()->fetchOne('SELECT 1')));
-        self::assertNotSame($oldDbal, $database->dbal(), '物理重连后 DBAL 事务状态必须重新起账');
+        self::assertSame($oldDbal, $database->dbal(), 'DBAL 代理包装应跨物理重连保持稳定');
     }
 
     public function testTransactionResidueIsRolledBackAndReported(): void
@@ -114,6 +115,7 @@ final class ProcessDatabasePgTest extends TestCase
     {
         $thinkConnection = self::thinkConnection();
         $contextKey = 'think-orm.connections.pgsql';
+        $thinkPdo = null;
         $drain = new WorkerDrain(new ManualTicker(), 30, null, static function (): void {
         });
         $middleware = new RuntimeGuardMiddleware(
@@ -125,19 +127,77 @@ final class ProcessDatabasePgTest extends TestCase
         $request = new Request("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n");
 
         try {
-            $middleware->process($request, static function () use ($thinkConnection, $contextKey): Response {
+            $middleware->process($request, static function () use ($thinkConnection, $contextKey, &$thinkPdo): Response {
                 Context::set($contextKey, $thinkConnection);
                 $thinkConnection->startTrans();
+                $thinkConnection->startTrans();
+                $pdo = $thinkConnection->getPdo();
+                $thinkPdo = $pdo instanceof \PDO ? $pdo : null;
 
                 return new Response(200, [], 'ok');
             });
             self::fail('ThinkORM 残留事务必须让请求失败');
         } catch (TransactionResidueException) {
-            $pdo = $thinkConnection->getPdo();
-            self::assertFalse($pdo instanceof \PDO && $pdo->inTransaction());
+            self::assertInstanceOf(\PDO::class, $thinkPdo);
+            self::assertFalse($thinkPdo->inTransaction(), '嵌套事务也必须整棵回滚');
         } finally {
             Context::set($contextKey, null);
             $thinkConnection->close();
+        }
+    }
+
+    public function testDoctrineTransactionResidueIsRolledBackAndWrapperReusable(): void
+    {
+        $database = self::database();
+        $database->beginUse();
+        $dbal = $database->dbal();
+        $dbal->beginTransaction();
+        $dbal->beginTransaction();
+
+        try {
+            $database->assertNoTransaction();
+            self::fail('DBAL 残留事务必须抛出断言异常');
+        } catch (TransactionResidueException) {
+            self::assertFalse($database->pdo()->inTransaction());
+            self::assertFalse($dbal->isTransactionActive());
+        }
+
+        $dbal->beginTransaction();
+        $dbal->commit();
+        self::assertFalse($dbal->isTransactionActive());
+    }
+
+    public function testRuntimeGuardRejectsIlluminateTransactionResidueBeforeConnectionReturnsToPool(): void
+    {
+        $contextKey = 'database.connections.pgsql';
+        $illuminatePdo = self::rawPdo();
+        $config = self::config();
+        $illuminate = new IlluminateConnection($illuminatePdo, $config['database'], '', []);
+        $drain = new WorkerDrain(new ManualTicker(), 30, null, static function (): void {
+        });
+        $middleware = new RuntimeGuardMiddleware(
+            new RequestContextStore(),
+            new ProcessRecycle(0, 0),
+            $drain,
+            self::database(),
+        );
+        $request = new Request("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+
+        try {
+            $middleware->process($request, static function () use ($illuminate, $contextKey): Response {
+                Context::set($contextKey, $illuminate);
+                $illuminate->beginTransaction();
+                $illuminate->beginTransaction();
+
+                return new Response(200, [], 'ok');
+            });
+            self::fail('Illuminate 残留事务必须让请求失败');
+        } catch (TransactionResidueException) {
+            self::assertFalse($illuminatePdo->inTransaction());
+            self::assertSame(0, $illuminate->transactionLevel());
+        } finally {
+            Context::set($contextKey, null);
+            $illuminate->disconnect();
         }
     }
 
