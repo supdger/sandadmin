@@ -9,8 +9,9 @@ namespace Sandadmin\Tests\Integration\Module\Notification;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Tests\Support\UserFixture;
 use Sandadmin\Module\Notification\NotificationRepository;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Tests\Support\NotificationFixture;
@@ -37,7 +38,7 @@ final class NotificationRepositoryTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '1380000060%'");
         self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name LIKE 'cknotif%'");
         self::$conn->executeStatement(
@@ -45,9 +46,8 @@ final class NotificationRepositoryTest extends TestCase
         );
         self::$deptId = self::toInt(self::$conn->fetchOne("SELECT id FROM sand_system_dept WHERE name = 'cknotif本部'"));
         self::$otherDeptId = self::toInt(self::$conn->fetchOne("SELECT id FROM sand_system_dept WHERE name = 'cknotif外部'"));
-        $insert = "INSERT INTO sand_system_user (phone, nickname, password_hash, dept_id, status) VALUES (:p,:n,'h',:d,1) RETURNING id";
-        self::$userId = self::toInt(self::$conn->fetchOne($insert, ['p' => '13800000601', 'n' => 'cknotif本人', 'd' => self::$deptId]));
-        self::$otherUserId = self::toInt(self::$conn->fetchOne($insert, ['p' => '13800000602', 'n' => 'cknotif他人', 'd' => self::$otherDeptId]));
+        self::$userId = UserFixture::ensureUser(self::$conn, '13800000601', 'cknotif本人', 'cknotif本部');
+        self::$otherUserId = UserFixture::ensureUser(self::$conn, '13800000602', 'cknotif他人', 'cknotif外部');
         self::wipe();
     }
 

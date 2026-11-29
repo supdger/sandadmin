@@ -103,26 +103,26 @@ final class SqlDialectTest extends TestCase
     public function testLikeInsensitiveGoldenSql(): void
     {
         self::assertSame(
-            "n.name ILIKE :needle ESCAPE '\\'",
+            "n.name ILIKE :needle ESCAPE '!'",
             $this->createPostgresql()->likeInsensitive('n.name', ':needle'),
         );
         self::assertSame(
-            "LOWER(n.name) LIKE LOWER(:needle) ESCAPE '\\'",
+            "LOWER(n.name) LIKE LOWER(:needle) ESCAPE '!'",
             $this->createMysql()->likeInsensitive('n.name', ':needle'),
         );
         self::assertSame(
-            "\"n\".\"name\" ILIKE :needle ESCAPE '\\'",
+            "\"n\".\"name\" ILIKE :needle ESCAPE '!'",
             $this->createPostgresql()->likeInsensitive('"n"."name"', ':needle'),
         );
         self::assertSame(
-            "LOWER(`n`.`name`) LIKE LOWER(:needle) ESCAPE '\\'",
+            "LOWER(`n`.`name`) LIKE LOWER(:needle) ESCAPE '!'",
             $this->createMysql()->likeInsensitive('`n`.`name`', ':needle'),
         );
     }
 
     public function testEscapeLikeEscapesWildcardsAndEscapeChar(): void
     {
-        self::assertSame("\\%\\_\\\\", $this->createMysql()->escapeLike("%_\\"));
+        self::assertSame("!!!%!_", $this->createMysql()->escapeLike("!%_"));
     }
 
     public function testUpsertClauseGoldenSql(): void

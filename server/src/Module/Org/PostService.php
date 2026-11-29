@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Sandadmin\Infra\Db\SqlDialect;
 
 /** 岗位。删除后用户的岗位由外键置空。 */
@@ -61,6 +62,7 @@ final class PostService
             . ' (SELECT COUNT(*) FROM sand_system_user u WHERE u.post_id = sand_system_post.id AND u.delete_time IS NULL) AS user_count'
             . ' FROM sand_system_post WHERE ' . $sqlWhere . ' ORDER BY sort, id LIMIT :lim OFFSET :off',
             $params,
+            ['lim' => ParameterType::INTEGER, 'off' => ParameterType::INTEGER],
         );
         $items = [];
         foreach ($rows as $row) {

@@ -48,7 +48,7 @@ final class MigrationRunnerTest extends TestCase
         }
         $params = DatabaseUrlParser::parse($url);
         $dbname = $params['dbname'] ?? '';
-        if (!is_string($dbname) || $dbname === '' || preg_match('/^[a-z0-9_]+$/', $dbname) !== 1) {
+        if ($dbname === '' || preg_match('/^[a-z0-9_]+$/', $dbname) !== 1) {
             self::fail('SAND_TEST_DB_URL 库名非法');
         }
         self::$url = $url;

@@ -9,8 +9,9 @@ namespace Sandadmin\Tests\Integration\Module\Dict;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Dict\DictException;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Org\OrgActor;
@@ -39,23 +40,28 @@ final class DictServiceTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$actorId = UserFixture::ensureUser(self::$conn, '13900001007', '测试管理员', '字典集成部');
-        // 0005 迁移的引用表：基线较旧的库可能还没有，缺才建
-        self::$conn->executeStatement(
-            'CREATE TABLE IF NOT EXISTS sand_system_dict_item_ref ('
-            . ' item_id bigint NOT NULL,'
-            . ' subject_type varchar(64) NOT NULL,'
-            . ' subject_id varchar(64) NOT NULL,'
-            . ' create_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,'
-            . ' CONSTRAINT pk_sand_system_dict_item_ref PRIMARY KEY (item_id, subject_type, subject_id),'
-            . ' CONSTRAINT fk_sand_system_dict_item_ref_item FOREIGN KEY (item_id)'
-            . ' REFERENCES sand_system_dict_item (id) ON DELETE CASCADE)'
-        );
-        self::$conn->executeStatement(
-            'CREATE INDEX IF NOT EXISTS ix_sand_system_dict_item_ref_subject'
-            . ' ON sand_system_dict_item_ref (subject_type, subject_id)'
-        );
+        // 0005 迁移的引用表：基线较旧的 PG 库可能还没有，缺才建。
+        // MySQL 即使表已存在也会先解析 DDL，timestamptz 直接语法错误；
+        // 且 MySQL 迁移只能整套 0001–0007 应用，此处跳过建表兜底。
+        $isMysql = (self::$conn->getParams()['driver'] ?? '') === 'pdo_mysql';
+        if (!$isMysql) {
+            self::$conn->executeStatement(
+                'CREATE TABLE IF NOT EXISTS sand_system_dict_item_ref ('
+                . ' item_id bigint NOT NULL,'
+                . ' subject_type varchar(64) NOT NULL,'
+                . ' subject_id varchar(64) NOT NULL,'
+                . ' create_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,'
+                . ' CONSTRAINT pk_sand_system_dict_item_ref PRIMARY KEY (item_id, subject_type, subject_id),'
+                . ' CONSTRAINT fk_sand_system_dict_item_ref_item FOREIGN KEY (item_id)'
+                . ' REFERENCES sand_system_dict_item (id) ON DELETE CASCADE)'
+            );
+            self::$conn->executeStatement(
+                'CREATE INDEX IF NOT EXISTS ix_sand_system_dict_item_ref_subject'
+                . ' ON sand_system_dict_item_ref (subject_type, subject_id)'
+            );
+        }
         self::wipe();
     }
 
@@ -88,16 +94,21 @@ final class DictServiceTest extends TestCase
     /** @return array<string, mixed> */
     private function addType(string $name, bool $isSystem = false, ?string $extensionKey = null): array
     {
-        $id = self::$conn->fetchOne(
+        // 布尔列绑 1/0：PG 接受 '0'/'1' 输入，MySQL tinyint 原生接受
+        $inserted = SqlDialect::fromConnection(self::$conn)->insertAndReturn(
+            self::$conn,
             'INSERT INTO sand_system_dict_type (code, name, remark, is_system, extension_key)'
-            . ' VALUES (:code, :name, NULL, :system, :ext) RETURNING id',
+            . ' VALUES (:code, :name, NULL, :system, :ext)',
             [
                 'code' => 'cksvc_' . $name,
                 'name' => 'cksvc' . $name,
-                'system' => $isSystem ? 'true' : 'false',
+                'system' => $isSystem ? 1 : 0,
                 'ext' => $extensionKey,
             ],
+            'sand_system_dict_type',
+            ['id'],
         );
+        $id = $inserted['id'] ?? null;
         $row = self::$conn->fetchAssociative('SELECT * FROM sand_system_dict_type WHERE id = ?', [$id]);
         self::assertIsArray($row);
 
@@ -107,17 +118,21 @@ final class DictServiceTest extends TestCase
     /** @return array<string, mixed> */
     private function addItem(int $typeId, string $label, bool $isDefault = false, bool $isSystem = false): array
     {
-        $id = self::$conn->fetchOne(
+        $inserted = SqlDialect::fromConnection(self::$conn)->insertAndReturn(
+            self::$conn,
             'INSERT INTO sand_system_dict_item (type_id, label, value, is_default, is_system)'
-            . ' VALUES (:type, :label, :value, :default, :system) RETURNING id',
+            . ' VALUES (:type, :label, :value, :default, :system)',
             [
                 'type' => $typeId,
                 'label' => $label,
                 'value' => 'cksvc_item_' . $label,
-                'default' => $isDefault ? 'true' : 'false',
-                'system' => $isSystem ? 'true' : 'false',
+                'default' => $isDefault ? 1 : 0,
+                'system' => $isSystem ? 1 : 0,
             ],
+            'sand_system_dict_item',
+            ['id'],
         );
+        $id = $inserted['id'] ?? null;
         $row = self::$conn->fetchAssociative('SELECT * FROM sand_system_dict_item WHERE id = ?', [$id]);
         self::assertIsArray($row);
 

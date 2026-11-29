@@ -9,7 +9,7 @@ namespace Sandadmin\Tests\Integration\Infra\Audit;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Audit\AuditModuleOptions;
 
@@ -30,7 +30,7 @@ final class AuditModuleOptionsTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        $this->conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         $this->conn->executeStatement('DELETE FROM sand_system_plugin');
         $this->options = new AuditModuleOptions($this->conn);
     }

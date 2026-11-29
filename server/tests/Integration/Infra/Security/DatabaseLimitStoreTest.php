@@ -8,12 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Infra\Security;
 
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Security\DatabaseLimitStore;
 
 /**
- * 数据库驱动的真实 PostgreSQL 验证：单条 upsert 计数、超限拒绝、窗口过期重置。
+ * 数据库驱动的真实库验证（PostgreSQL / MySQL）：单条 upsert 计数、超限拒绝、窗口过期重置。
  * 表结构须已应用 0001 基线；测试只写带随机命名空间的 subject 行，收尾只删这些行。
  */
 final class DatabaseLimitStoreTest extends TestCase
@@ -22,14 +22,14 @@ final class DatabaseLimitStoreTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
-        $conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         $subject = 'integration|' . bin2hex(random_bytes(8));
         $hash = hash('sha256', 'rate-limit|ip|' . $subject);
         try {
-            if ($conn->fetchOne("SELECT to_regclass('sand_system_auth_throttle')") === null) {
-                self::markTestSkipped('需要已应用 0001 基线的 PostgreSQL');
+            if (!self::throttleTableExists($conn)) {
+                self::markTestSkipped('需要已应用 0001 基线的 PostgreSQL 或 MySQL');
             }
             $store = new DatabaseLimitStore($conn);
 
@@ -49,9 +49,12 @@ final class DatabaseLimitStoreTest extends TestCase
             self::assertSame($hash, $storedHash);
             self::assertStringNotContainsString($subject, (string) $storedHash);
 
+            $params = DatabaseUrlParser::parse($url);
+            $backdate = ($params['driver'] ?? '') === 'pdo_mysql'
+                ? 'UPDATE sand_system_auth_throttle SET first_failed_time = NOW() - INTERVAL 2 MINUTE'
+                : "UPDATE sand_system_auth_throttle SET first_failed_time = now() - INTERVAL '2 minutes'";
             $conn->executeStatement(
-                "UPDATE sand_system_auth_throttle SET first_failed_time = now() - INTERVAL '2 minutes'"
-                . ' WHERE subject_kind = :kind AND subject_hash = :hash',
+                $backdate . ' WHERE subject_kind = :kind AND subject_hash = :hash',
                 ['kind' => 'ip', 'hash' => $hash],
             );
             $reset = $store->hit('ip', $subject, 2, 60);
@@ -81,14 +84,14 @@ final class DatabaseLimitStoreTest extends TestCase
         }
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
         $subject = 'integration-concurrent|' . bin2hex(random_bytes(8));
         $hash = hash('sha256', 'rate-limit|ip|' . $subject);
         $conn = self::connect($url);
         try {
-            if ($conn->fetchOne("SELECT to_regclass('sand_system_auth_throttle')") === null) {
-                self::markTestSkipped('需要已应用 0001 基线的 PostgreSQL');
+            if (!self::throttleTableExists($conn)) {
+                self::markTestSkipped('需要已应用 0001 基线的 PostgreSQL 或 MySQL');
             }
         } finally {
             $conn->close();
@@ -146,7 +149,23 @@ final class DatabaseLimitStoreTest extends TestCase
 
     private static function connect(string $url): \Doctrine\DBAL\Connection
     {
-        return DriverManager::getConnection((new DsnParser())->parse($url));
+        return DriverManager::getConnection(DatabaseUrlParser::parse($url));
+    }
+
+    private static function throttleTableExists(\Doctrine\DBAL\Connection $conn): bool
+    {
+        $driver = $conn->getParams()['driver'] ?? '';
+        if ($driver === 'pdo_mysql') {
+            $value = $conn->fetchOne(
+                'SELECT COUNT(*) FROM information_schema.tables'
+                . ' WHERE table_schema = DATABASE() AND table_name = ?',
+                ['sand_system_auth_throttle'],
+            );
+
+            return is_numeric($value) && (int) $value > 0;
+        }
+
+        return $conn->fetchOne("SELECT to_regclass('sand_system_auth_throttle')") !== null;
     }
 
     private static function intValue(mixed $value): int

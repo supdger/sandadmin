@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Db\SqlDialect;
 
@@ -70,6 +71,7 @@ final class RoleService
             . ' (SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = sand_system_role.id) AS user_count'
             . ' FROM sand_system_role WHERE ' . $sqlWhere . ' ORDER BY id LIMIT :lim OFFSET :off',
             $params,
+            ['lim' => ParameterType::INTEGER, 'off' => ParameterType::INTEGER],
         );
         $items = [];
         foreach ($rows as $row) {

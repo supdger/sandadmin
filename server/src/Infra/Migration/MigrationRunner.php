@@ -322,10 +322,8 @@ final class MigrationRunner
     }
 
     /**
-     * 迁移文件是多语句 SQL。PG 必须走原生连接的 simple query 协议（预处理协议一次
-     * 只接受一条语句）：pdo_pgsql 用 PDO::exec，ext-pgsql 用 pg_query。
-     * MySQL 的 PDO::exec 一次执行多语句依赖驱动实现细节、失败时无法界定执行到
-     * 哪一句，改用 SqlStatementSplitter 逐条执行，错误定位到具体语句。
+     * PG 预处理协议一次只接受一条语句，迁移文件必须走原生 simple query。
+     * MySQL 多语句执行边界依赖驱动，拆分逐条执行以定位失败语句。
      */
     private function execFile(string $path): void
     {

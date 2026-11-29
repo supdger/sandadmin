@@ -43,7 +43,7 @@ final class OrgFlowTest extends TestCase
         self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$dialect = SqlDialect::fromConnection(self::$conn);
         self::$kernel = BizKernel::fromConnection(self::$conn);
-        self::ensureDictItemRefTable();
+        self::ensureDictRefTable();
         self::wipe();
     }
 
@@ -51,7 +51,7 @@ final class OrgFlowTest extends TestCase
      * 兼容只应用到老迁移的测试库：0005 已含此表时下列语句全是空操作。
      * MySQL 没有 CREATE INDEX IF NOT EXISTS，先查 information_schema 再补。
      */
-    private static function ensureDictItemRefTable(): void
+    private static function ensureDictRefTable(): void
     {
         if (self::$dialect->isPostgresql()) {
             self::$conn->executeStatement(

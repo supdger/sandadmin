@@ -108,7 +108,9 @@ final class SqlDialect
     {
         $columnSql = $this->assertIdentifierSql($columnSql, '列表达式');
         $placeholder = $this->assertPlaceholder($placeholder);
-        $escape = " ESCAPE '\\'";
+        // 两边都把 ! 当转义符：MySQL 字符串里的反斜杠要二次转义，PG 又按标准字符串处理，
+        // 用非特殊字符能避开两套字符串字面量语义差。
+        $escape = " ESCAPE '!'";
 
         if ($this->isPostgresql()) {
             return $columnSql . ' ILIKE ' . $placeholder . $escape;
@@ -119,7 +121,7 @@ final class SqlDialect
 
     public function escapeLike(string $value): string
     {
-        return addcslashes($value, '%_\\');
+        return str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $value);
     }
 
     /**

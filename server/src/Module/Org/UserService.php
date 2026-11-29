@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
@@ -94,6 +95,7 @@ final class UserService
             . ' WHERE ' . $sqlWhere
             . ' ORDER BY u.create_time DESC, u.id DESC LIMIT :lim OFFSET :off',
             $params,
+            ['lim' => ParameterType::INTEGER, 'off' => ParameterType::INTEGER],
         );
         $ids = [];
         foreach ($rows as $row) {
