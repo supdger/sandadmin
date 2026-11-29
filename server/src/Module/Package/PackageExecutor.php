@@ -9,20 +9,21 @@ namespace Sandadmin\Module\Package;
 
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
+use Sandadmin\Infra\BuildKind;
 
 /**
- * 离线包安装/升级/卸载执行器（CLI 通道）。顺序：
- * 开发构建标记 + 编译版闸 → Ed25519 验签 → 检查 zip → 安装闸 → journal
- * → 解包暂存 → 落位 → 记账本 → 契约收集。验签在解包前，拒绝零副作用；
- * 任何一步失败都回滚到操作前状态；进程中断由 journal 恢复。
- * signature_verified 如实反映验签结果：真验签通过才为 true，
- * 未签名放行（仅非编译版 + 显式 allowUnsigned）为 false。
- * devBuildMarker 由调用方给出开发构建标记文件路径：环境变量可伪造，
- * 标记文件不在就按编译版拒绝，与引导期常量判定同一口径。
+ * 离线包安装/升级/卸载执行器（CLI 通道）。顺序：构建闸 → Ed25519 验签
+ * → 检查 zip → 安装闸 → journal → 解包暂存 → 落位 → 记账本 → 契约收集。
+ * 验签在解包前，拒绝零副作用；失败回滚，进程中断由 journal 恢复。
+ * signature_verified 真验签通过才为 true，未签名放行（仅未编译版 +
+ * 显式 allowUnsigned）为 false。buildManifest 是构建清单路径，缺失或
+ * 非 development 都按编译制品拒绝。
  */
 final class PackageExecutor
 {
     private const DATA_POLICIES = ['keep', 'export-delete', 'delete'];
+
+    private readonly PackageTrustStore $trustStore;
 
     public function __construct(
         private readonly PluginRegistry $registry,
@@ -30,30 +31,30 @@ final class PackageExecutor
         private readonly string $pluginDir,
         private readonly string $workDir,
         private readonly string $dbDriver,
-        private readonly string $devBuildMarker,
+        private readonly string $buildManifest,
+        ?PackageTrustStore $trustStore = null,
     ) {
+        $this->trustStore = $trustStore ?? PackageTrustStore::forRepo($repoRoot, $buildManifest);
     }
 
-    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool} */
+    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
     public function install(
         string $zipFile,
         ?string $sha256,
         ?string $signatureFile = null,
-        ?string $pubkeyFile = null,
         bool $allowUnsigned = false,
     ): array {
-        return $this->applyPackage($zipFile, $sha256, $signatureFile, $pubkeyFile, $allowUnsigned, 'install');
+        return $this->applyPackage($zipFile, $sha256, $signatureFile, $allowUnsigned, 'install');
     }
 
-    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool} */
+    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
     public function upgrade(
         string $zipFile,
         ?string $sha256,
         ?string $signatureFile = null,
-        ?string $pubkeyFile = null,
         bool $allowUnsigned = false,
     ): array {
-        return $this->applyPackage($zipFile, $sha256, $signatureFile, $pubkeyFile, $allowUnsigned, 'upgrade');
+        return $this->applyPackage($zipFile, $sha256, $signatureFile, $allowUnsigned, 'upgrade');
     }
 
     /**
@@ -62,7 +63,7 @@ final class PackageExecutor
      * 「账本已卸+文件待删」两种状态。
      * dataPolicy 只影响结果报告：删数据要连库，留给迁移执行器另行执行。
      *
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
      */
     public function uninstall(string $app, string $dataPolicy = 'keep'): array
     {
@@ -136,7 +137,7 @@ final class PackageExecutor
      * 恢复被中断的操作：回滚未完结 journal、清掉无 journal 的暂存与备份残留，
      * 再重跑契约收集让生成物与目录现状一致。
      *
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, notes: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, notes: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
      */
     public function recover(): array
     {
@@ -169,6 +170,7 @@ final class PackageExecutor
             'sha256_verified' => false,
             'signature_verified' => false,
             'data_removed' => false,
+            'error_code' => null,
         ];
     }
 
@@ -208,12 +210,11 @@ final class PackageExecutor
         }
     }
 
-    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool} */
+    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
     private function applyPackage(
         string $zipFile,
         ?string $sha256,
         ?string $signatureFile,
-        ?string $pubkeyFile,
         bool $allowUnsigned,
         string $kind,
     ): array {
@@ -223,13 +224,15 @@ final class PackageExecutor
         }
         // 先验签再解包：此时 zip 目录项都还没解析、零写入，
         // 编译版闸在前面已整体拒绝，allowUnsigned 的口子进不了生产
-        $signature = PackageSignature::checkPackage($zipFile, $signatureFile, $pubkeyFile, $allowUnsigned);
+        $signature = PackageSignature::checkPackage($zipFile, $signatureFile, $this->trustStore->load(), $allowUnsigned);
         if ($signature['problems'] !== []) {
             return $this->fail(null, null, 'signature', $signature['problems'], $shaOk);
         }
         $seen = PackageArchive::inspect($zipFile, $sha256);
         if ($seen['manifest'] === null || $seen['payload'] === null) {
-            return $this->fail(null, null, 'inspect', $seen['problems'], $shaOk);
+            // inspect 命中的结构化拒因（如带 migrations 的包）透传成 error_code，
+            // 其余问题为 null；install/upgrade 共用此路，两边同时生效
+            return $this->fail(null, null, 'inspect', $seen['problems'], $shaOk, $seen['error_code']);
         }
         $manifest = $seen['manifest'];
         $app = $manifest->app;
@@ -255,7 +258,7 @@ final class PackageExecutor
             if (!is_dir($this->pluginDir) && !mkdir($this->pluginDir, 0755, true) && !is_dir($this->pluginDir)) {
                 throw new \RuntimeException('无法创建插件目录：' . $this->pluginDir);
             }
-            PackageArchive::extract($zipFile, $seen['payload'], $staged, $manifest);
+            PackageArchive::unpack($zipFile, $seen['payload'], $staged, $manifest);
             $journal->setPaths($id, staged: $staged);
             $journal->mark($id, 'staged');
             $stage = 'place';
@@ -384,13 +387,10 @@ final class PackageExecutor
         }
     }
 
-    /**
-     * 生命周期闸：编译版一律拒绝；开发构建标记文件不在也按编译版拒绝——
-     * SAND_COMPILED 这类环境变量能伪造，标记文件是构建产物事实。
-     */
+    /** 生命周期闸只看构建清单：development 之外的缺失、坏 JSON 与取值都按编译制品拒绝。 */
     private function isLocked(): bool
     {
-        return PackageGate::compiled() || !is_file($this->devBuildMarker);
+        return BuildKind::compiledForFile($this->buildManifest);
     }
 
     private function shaMatches(string $zipFile, ?string $sha256): bool
@@ -410,9 +410,9 @@ final class PackageExecutor
 
     /**
      * @param list<string> $problems
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
      */
-    private function report(string $result, ?string $app, ?string $version, string $stage, array $problems, bool $shaOk, bool $sigOk, bool $dataRemoved): array
+    private function report(string $result, ?string $app, ?string $version, string $stage, array $problems, bool $shaOk, bool $sigOk, bool $dataRemoved, ?string $errorCode = null): array
     {
         return [
             'result' => $result,
@@ -423,15 +423,16 @@ final class PackageExecutor
             'sha256_verified' => $shaOk,
             'signature_verified' => $sigOk,
             'data_removed' => $dataRemoved,
+            'error_code' => $errorCode,
         ];
     }
 
     /**
      * @param list<string> $problems
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
      */
-    private function fail(?string $app, ?string $version, string $stage, array $problems, bool $shaOk): array
+    private function fail(?string $app, ?string $version, string $stage, array $problems, bool $shaOk, ?string $errorCode = null): array
     {
-        return $this->report('failed', $app, $version, $stage, $problems, false, false, false);
+        return $this->report('failed', $app, $version, $stage, $problems, false, false, false, $errorCode);
     }
 }

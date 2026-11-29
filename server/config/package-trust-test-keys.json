@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "keys": [
+    {
+      "kid": "official-test-hr1c-v1",
+      "alg": "Ed25519",
+      "public_key": "IprPjqmNySY23L9CZOClG08tASsALrSaPARUn6X+wds=",
+      "fingerprint": "1b0fb128e7e3367299c56e0b6f62daa0c78d6967c6c2a64862f837180dbbf147"
+    }
+  ],
+  "revoked_kids": []
+}
