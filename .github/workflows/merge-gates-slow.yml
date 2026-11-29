@@ -83,18 +83,14 @@ jobs:
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
 
-      # 铺测试库：基线迁移 0001–0003 尚未随仓发布，仓内 0004–0007 单独
-      # 应用必失败；MySQL 档同理且仓内迁移只有 PG 方言。失败只作记录
-      # （不阻断），基线/方言进仓后本步自然转绿。
-      - name: 应用仓内迁移到测试库（缺基线/方言时降级为记录）
-        continue-on-error: true
+      # PG 铺测试库必须走统一迁移执行器：它只收集升级文件，事务执行并记账；
+      # 直接 glob 会把 .down.sql 当升级脚本执行。MySQL 档方言未落地，仍是已登记允许失败槽位。
+      - name: 应用仓内迁移到测试库
+        continue-on-error: ${{ matrix.known_failure }}
         run: |
           if [ "${{ matrix.family }}" = "pgsql" ]; then
-            export PGPASSWORD=gate_test_pw
-            for f in database/migrations/*.sql; do
-              echo "应用 $f"
-              psql "host=127.0.0.1 port=${{ matrix.db_port }} user=postgres dbname=sand_test" -v ON_ERROR_STOP=1 -f "$f"
-            done
+            export SAND_TEST_DB_URL="${{ matrix.test_db_url }}"
+            php bin/migrate.php up --recovery-point="merge-gates-${{ matrix.db }}-${{ github.run_id }}"
           else
             php -r '
               $pdo = new PDO("mysql:host=127.0.0.1;port=" . (int) getenv("DB_PORT") . ";dbname=sand_test", "root", "gate_test_pw");
@@ -106,9 +102,8 @@ jobs:
         env:
           DB_PORT: ${{ matrix.db_port }}
 
-      # 基线没铺上的库不设 SAND_TEST_DB_URL：连得通但无表结构时部分
-      # 集成用例会报错而非跳过，不设 URL 才是仓库约定的跳过口径；
-      # 基线落库后这里自动写入 URL，集成测试随之真实开跑。
+      # PG 迁移步骤失败会直接红；这里只在结构就绪时写入 SAND_TEST_DB_URL，
+      # 连得通但无表结构时不设 URL，依赖数据库的用例按仓库约定跳过。
       - name: 判定集成测试库就绪（缺基线则跳过集成用例）
         run: |
           if [ "${{ matrix.family }}" = "pgsql" ]; then
@@ -124,7 +119,7 @@ jobs:
             echo "SAND_TEST_DB_URL=${{ matrix.test_db_url }}" >> "$GITHUB_ENV"
             echo "基线就绪：集成测试真实执行"
           else
-            echo "基线未就位（0001–0003 或 MySQL 方言未落地）：依赖数据库的用例按仓库约定跳过"
+            echo "基线未就位（MySQL 方言未落地或库未铺好）：依赖数据库的用例按仓库约定跳过"
           fi
         env:
           DB_PORT: ${{ matrix.db_port }}

@@ -12,12 +12,13 @@ use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
+use Sandadmin\Tests\Support\PackageSigningKit;
 
 /**
  * 离线包生命周期闭环（无库）：临时目录拼迷你仓 + 内存账本。
  * 覆盖验签各条拒绝理由、安装闸、落位/记账/契约收集顺序、失败回滚与 journal 恢复。
- * SAND_COMPILED=0 才放行执行器；测试结束恢复环境变量。
- * Ed25519 测试钥在运行时生成、只落测试临时目录，不提交密钥文件。
+ * 迷你仓写入 development 构建清单才放行执行器；测试结束恢复环境变量。
+ * 固定 official-test 签名种子只服务 development 测试钥，不代表生产密钥。
  */
 final class PackageExecutorTest extends TestCase
 {
@@ -39,18 +40,20 @@ final class PackageExecutorTest extends TestCase
     /** @var string|false */
     private string|false $appEnv = false;
 
+    /** @var string|false */
+    private string|false $opsEnv = false;
+
     private FakePluginRegistry $registry;
 
     protected function setUp(): void
     {
         $this->compiledEnv = getenv('SAND_COMPILED');
         $this->appEnv = getenv('APP_ENV');
-        putenv('SAND_COMPILED=0');
-        putenv('APP_ENV');
+        $this->opsEnv = getenv('SAND_PACKAGE_OPS');
 
         $this->dir = FileKit::scratchRoot();
         $this->repoDir = $this->dir . '/repo';
-        foreach (['contract', 'server/plugin', 'work'] as $sub) {
+        foreach (['contract', 'server/plugin', 'server/config', 'work'] as $sub) {
             if (!mkdir($this->repoDir . '/' . $sub, 0755, true) && !is_dir($this->repoDir . '/' . $sub)) {
                 self::fail('无法创建临时仓目录 ' . $sub);
             }
@@ -59,9 +62,14 @@ final class PackageExecutorTest extends TestCase
         if (!copy($source, $this->repoDir . '/contract/openapi.yaml')) {
             self::fail('无法复制宿主契约到临时仓');
         }
-        // 开发构建标记：与源码检出同口径，临时仓默认带上；
-        // 需要验证「标记不在按编译版拒绝」的用例自行 unlink
-        file_put_contents($this->markerPath(), '');
+        foreach (['package-trust-root.json', 'package-trust-test-keys.json'] as $trustFile) {
+            if (!copy(PackageKit::repoRoot() . '/server/config/' . $trustFile, $this->repoDir . '/server/config/' . $trustFile)) {
+                self::fail('无法复制测试信任配置');
+            }
+        }
+        // 构建清单与源码检出同口径，临时仓默认是 development；
+        // 需要验证 fail-closed 的用例自行改写或 unlink
+        $this->writeBuildKind('development');
         $this->registry = new FakePluginRegistry();
     }
 
@@ -76,6 +84,11 @@ final class PackageExecutorTest extends TestCase
             putenv('APP_ENV');
         } else {
             putenv('APP_ENV=' . $this->appEnv);
+        }
+        if ($this->opsEnv === false) {
+            putenv('SAND_PACKAGE_OPS');
+        } else {
+            putenv('SAND_PACKAGE_OPS=' . $this->opsEnv);
         }
         if ($this->dir !== '' && is_dir($this->dir)) {
             FileKit::removeTree($this->dir);
@@ -168,6 +181,42 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('failed', $result['result']);
         self::assertSame('inspect', $result['stage']);
         self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+    }
+
+    public function testInstallRejectsPackageWithMigrations(): void
+    {
+        // 迁移执行器未实现前的过渡闸：带 migrations 的包装了也建不出表，
+        // install 在 inspect 阶段拒收，零副作用且 error_code 可机读
+        $zip = $this->zip('migrations', null, ['plugin/sand-hello/migrations/0001_init.sql' => 'create table t(id int)']);
+
+        $result = $this->executor()->install($zip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('inspect', $result['stage']);
+        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        self::assertStringContainsString('migrations', implode("\n", $result['problems']));
+        $this->assertNoSideEffects('sand-hello');
+    }
+
+    public function testUpgradeRejectsPackageWithMigrations(): void
+    {
+        // install/upgrade 共用 applyPackage 一处闸：升级带 migrations 的包同样拒，
+        // 已装旧版原样保留
+        $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+        self::assertSame('ok', $first['result'], implode("\n", $first['problems']));
+        $zip = $this->zip('hello-migrations', ['version' => '0.2.0'], [
+            'plugin/sand-hello/migrations/0001_init.sql' => 'create table t(id int)',
+        ]);
+
+        $result = $this->executor()->upgrade($zip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('inspect', $result['stage']);
+        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        $manifest = file_get_contents($this->pluginPath('sand-hello') . '/manifest.json');
+        self::assertIsString($manifest);
+        self::assertStringContainsString('0.1.0', $manifest);
     }
 
     public function testInstallTwiceRejected(): void
@@ -414,7 +463,7 @@ final class PackageExecutorTest extends TestCase
     {
         $signed = $this->signedZip('hello-signed');
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
         self::assertTrue($result['signature_verified']);
@@ -430,7 +479,7 @@ final class PackageExecutorTest extends TestCase
         $bytes[16] = $bytes[16] === "\x00" ? "\x01" : "\x00";
         file_put_contents($signed['zip'], $bytes);
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('signature', $result['stage']);
@@ -438,13 +487,19 @@ final class PackageExecutorTest extends TestCase
         $this->assertNoSideEffects('sand-hello');
     }
 
-    public function testInstallRejectsWrongPublicKey(): void
+    public function testInstallRejectsSignatureFromWrongKey(): void
     {
         $signed = $this->signedZip('hello-wrong-key');
+        $bytes = file_get_contents($signed['zip']);
+        self::assertIsString($bytes);
         $other = sodium_crypto_sign_keypair();
-        file_put_contents($signed['pubkey'], base64_encode(sodium_crypto_sign_publickey($other)));
+        PackageSigningKit::writeSidecar(
+            $signed['signature'],
+            PackageSigningKit::TEST_KID,
+            sodium_crypto_sign_detached($bytes, sodium_crypto_sign_secretkey($other)),
+        );
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('signature', $result['stage']);
@@ -461,11 +516,12 @@ final class PackageExecutorTest extends TestCase
         $this->assertNoSideEffects('sand-hello');
     }
 
-    public function testInstallRejectsSignatureWithoutPublicKey(): void
+    public function testInstallRejectsSignatureWithoutTrustedKey(): void
     {
-        $signed = $this->signedZip('hello-no-pubkey');
+        $signed = $this->signedZip('hello-no-trusted-key');
+        unlink($this->repoDir . '/server/config/package-trust-test-keys.json');
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], null);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('signature', $result['stage']);
@@ -483,9 +539,13 @@ final class PackageExecutorTest extends TestCase
     public function testAllowUnsignedDoesNotRescueBadSignature(): void
     {
         $signed = $this->signedZip('hello-bad-sig');
-        file_put_contents($signed['signature'], base64_encode(str_repeat("\x07", SODIUM_CRYPTO_SIGN_BYTES)));
+        PackageSigningKit::writeSidecar(
+            $signed['signature'],
+            PackageSigningKit::TEST_KID,
+            str_repeat("\x07", SODIUM_CRYPTO_SIGN_BYTES),
+        );
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey'], true);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], true);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('signature', $result['stage']);
@@ -503,7 +563,7 @@ final class PackageExecutorTest extends TestCase
         if (!is_dir($this->pluginPath('sand-hello')) && !mkdir($this->pluginPath('sand-hello'), 0755, true)) {
             self::fail('无法创建插件目录');
         }
-        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->markerPath());
+        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->manifestPath());
 
         $result = $executor->uninstall('sand-hello', 'keep');
 
@@ -516,7 +576,7 @@ final class PackageExecutorTest extends TestCase
         $workDir = $this->dir . '/work-file';
         file_put_contents($workDir, 'x');
         $registry = new FakePluginRegistry();
-        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->markerPath());
+        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->manifestPath());
 
         $result = $executor->install($this->zip('hello'), null, allowUnsigned: true);
 
@@ -542,10 +602,13 @@ final class PackageExecutorTest extends TestCase
     {
         // 验签失败不解包零写入：隔离副本也随清理回收
         $signed = $this->signedZip('hello-iso-cleanup');
-        $other = sodium_crypto_sign_keypair();
-        file_put_contents($signed['pubkey'], base64_encode(sodium_crypto_sign_publickey($other)));
+        PackageSigningKit::writeSidecar(
+            $signed['signature'],
+            PackageSigningKit::TEST_KID,
+            str_repeat("\x07", SODIUM_CRYPTO_SIGN_BYTES),
+        );
 
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('failed', $result['result']);
         $leftovers = glob($this->dir . '/work/iso-*');
@@ -631,37 +694,34 @@ final class PackageExecutorTest extends TestCase
         self::assertSame(['sand-hello' => '0.1.0'], $second->installedVersions());
     }
 
-    public function testCompiledHostRefusesInstall(): void
+    public function testCompiledManifestRefusesUnsignedInstallEvenWhenEnvLooksOpen(): void
     {
-        putenv('SAND_COMPILED=1');
-        // 编译版闸在验签之前整体拒绝，allowUnsigned 的口子进不了生产
+        $this->writeBuildKind('compiled');
+        putenv('SAND_COMPILED=0');
+        putenv('SAND_PACKAGE_OPS=1');
+        $zip = $this->zip('hello');
+        foreach ([null, 'local'] as $appEnv) {
+            if ($appEnv === null) {
+                putenv('APP_ENV');
+            } else {
+                putenv('APP_ENV=' . $appEnv);
+            }
 
-        $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+            $result = $this->executor()->install($zip, null, allowUnsigned: true);
 
-        self::assertSame('failed', $result['result']);
-        self::assertSame('gate', $result['stage']);
-        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+            self::assertSame('failed', $result['result']);
+            self::assertSame('gate', $result['stage']);
+            self::assertFalse($result['signature_verified']);
+            $this->assertNoSideEffects('sand-hello');
+        }
     }
 
-    public function testMissingDevBuildMarkerRefusesUnsignedInstall(): void
+    public function testCompiledManifestRefusesSignedInstall(): void
     {
-        // 发布制品没有开发构建标记：就算伪造 SAND_COMPILED=0 + --allow-unsigned，
-        // 也在 gate 阶段拒绝且零副作用
-        unlink($this->markerPath());
+        $this->writeBuildKind('compiled');
+        $signed = $this->signedZip('hello-signed-compiled');
 
-        $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
-
-        self::assertSame('failed', $result['result']);
-        self::assertSame('gate', $result['stage']);
-        $this->assertNoSideEffects('sand-hello');
-    }
-
-    public function testMissingDevBuildMarkerRefusesSignedInstall(): void
-    {
-        unlink($this->markerPath());
-        $signed = $this->signedZip('hello-signed');
-
-        $result = $this->executor()->install($signed['zip'], null, $signed['signature'], $signed['pubkey']);
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('gate', $result['stage']);
@@ -669,11 +729,49 @@ final class PackageExecutorTest extends TestCase
         $this->assertNoSideEffects('sand-hello');
     }
 
-    public function testMissingDevBuildMarkerRefusesUninstall(): void
+    public function testCompiledManifestRefusesUninstall(): void
     {
         $installed = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
         self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
-        unlink($this->markerPath());
+        $this->writeBuildKind('compiled');
+
+        $result = $this->executor()->uninstall('sand-hello', 'keep');
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertDirectoryExists($this->pluginPath('sand-hello'));
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+    }
+
+    public function testMissingBuildManifestRefusesUnsignedInstall(): void
+    {
+        unlink($this->manifestPath());
+
+        $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        $this->assertNoSideEffects('sand-hello');
+    }
+
+    public function testMissingBuildManifestRefusesSignedInstall(): void
+    {
+        unlink($this->manifestPath());
+        $signed = $this->signedZip('hello-signed-missing');
+
+        $result = $this->executor()->install($signed['zip'], null, $signed['signature']);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertFalse($result['signature_verified']);
+        $this->assertNoSideEffects('sand-hello');
+    }
+
+    public function testMissingBuildManifestRefusesUninstall(): void
+    {
+        $installed = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        unlink($this->manifestPath());
 
         $result = $this->executor()->uninstall('sand-hello', 'keep');
 
@@ -703,24 +801,19 @@ final class PackageExecutorTest extends TestCase
     }
 
     /**
-     * 打一个夹具 zip 并用运行时生成的一次性 Ed25519 密钥签名，
-     * 返回 zip、签名、公钥三个文件路径。密钥只活在本用例内，
-     * 不落仓不打印。
+     * 打一个夹具 zip，并用仓内 development-only 测试钥对应的测试种子签名。
      *
-     * @return array{zip: string, signature: string, pubkey: string}
+     * @return array{zip: string, signature: string}
      */
     private function signedZip(string $name): array
     {
         $zip = $this->zip($name);
         $bytes = file_get_contents($zip);
         self::assertIsString($bytes);
-        $pair = sodium_crypto_sign_keypair();
         $signatureFile = $this->dir . '/' . $name . '.sig';
-        $pubkeyFile = $this->dir . '/' . $name . '.pub';
-        file_put_contents($signatureFile, base64_encode(sodium_crypto_sign_detached($bytes, sodium_crypto_sign_secretkey($pair))));
-        file_put_contents($pubkeyFile, base64_encode(sodium_crypto_sign_publickey($pair)));
+        PackageSigningKit::writeSidecar($signatureFile, PackageSigningKit::TEST_KID, PackageSigningKit::signWithTestKey($bytes));
 
-        return ['zip' => $zip, 'signature' => $signatureFile, 'pubkey' => $pubkeyFile];
+        return ['zip' => $zip, 'signature' => $signatureFile];
     }
 
     /** 验签拒绝必须零副作用：work-dir 无文件、plugin-dir 无变化、账本无记录。 */
@@ -740,13 +833,20 @@ final class PackageExecutorTest extends TestCase
             $this->repoDir . '/server/plugin',
             $this->dir . '/work',
             $dbDriver,
-            $this->markerPath(),
+            $this->manifestPath(),
         );
     }
 
-    private function markerPath(): string
+    private function manifestPath(): string
     {
-        return $this->repoDir . '/server/.sand-dev-build';
+        return $this->repoDir . '/server/build-manifest.json';
+    }
+
+    private function writeBuildKind(string $buildKind): void
+    {
+        if (file_put_contents($this->manifestPath(), '{"build_kind":"' . $buildKind . '"}') === false) {
+            self::fail('无法写入临时构建清单');
+        }
     }
 
     private function pluginPath(string $app): string

@@ -17,7 +17,8 @@ declare(strict_types=1);
 
 return [
     'event_loop' => '',
-    'stop_timeout' => 2,
+    // reload -g 下框架不强杀 worker；30 秒硬上限由应用层 drain timer 执行。
+    'stop_timeout' => 30,
     'pid_file' => runtime_path() . '/webman.pid',
     'status_file' => runtime_path() . '/webman.status',
     'stdout_file' => runtime_path() . '/logs/stdout.log',

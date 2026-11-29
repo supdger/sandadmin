@@ -54,6 +54,7 @@ x-error-catalog:
   PLUGIN_VERSION_INCOMPATIBLE: {http_status: 409, summary: 不能装比现在更旧的版本}
   PLUGIN_BUSY:         {http_status: 409, summary: 已有别的安装或升级在进行}
   PLUGIN_PACKAGE_INVALID: {http_status: 422, summary: 这个文件不是能用的安装包}
+  PLUGIN_MIGRATIONS_FORBIDDEN: {http_status: 422, summary: 这个安装包带数据库迁移，迁移执行器上线前不能安装或升级}
   PLUGIN_CONTRACT_CONFLICT: {http_status: 409, summary: 插件契约与现有声明冲突，本次安装或升级没有生效}
   PLUGIN_OPERATION_FORBIDDEN: {http_status: 403, summary: 只有超级管理员能安装和升级；编译版拒绝}
   SYSTEM_UPDATE_OPERATION_FORBIDDEN: {http_status: 403, summary: 系统更新被禁（编译版或开关关闭）}
@@ -229,6 +230,36 @@ x-mcp-tools:
 # 契约面之外，继续在 route.php 哨兵段手写，由开发构建剔除。
 
 paths:
+  # ── 存活探针（Sandadmin\Http\HealthController，宿主独占 /health/ 前缀）──
+  /health/live:
+    get:
+      operationId: healthLive
+      summary: 常驻进程存活探针
+      description: >-
+        进程存活即 200 + 简单 JSON；不查库、不查 Redis、不鉴权，
+        就绪检查（DB/迁移版本）属 /health/ready，随 3I-5b 另行接入。
+        应答不是契约信封。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\HealthController::live'
+      x-permission: public
+      responses: {'200': {description: 存活应答（非契约信封）}}
+
+  /health/release:
+    get:
+      operationId: healthRelease
+      summary: 发布摘流探针
+      description: >-
+        只反映本机发布摘流门：未摘流 200，摘流中或摘流旗标不可读 503；
+        不查库、不查 Redis、不鉴权。它不是 /health/ready，200 不声明
+        DB/Redis/迁移版本就绪；完整依赖就绪由 3I-5b 在 /health/ready
+        以 AND 聚合。应答不是契约信封。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\HealthController::release'
+      x-permission: public
+      responses:
+        '200': {description: 可接流应答（非契约信封）}
+        '503': {description: 发布摘流中（非契约信封）}
+
   # ── 文件（app\controller\FileController）──
   /api/admin/v1/files:
     post:
@@ -1117,7 +1148,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upload'
       x-permission: super
-      x-error-codes: [PLUGIN_PACKAGE_INVALID, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, PLUGIN_ALREADY_INSTALLED]
+      x-error-codes: [PLUGIN_PACKAGE_INVALID, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, PLUGIN_ALREADY_INSTALLED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/plugins/{plugin_code}:
     get:
@@ -1137,7 +1168,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::install'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_ALREADY_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_ALREADY_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1148,7 +1179,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upgrade'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}

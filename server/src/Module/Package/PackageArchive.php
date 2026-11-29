@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package;
 
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Infra\File\SafeFsException;
 
@@ -34,15 +35,21 @@ final class PackageArchive
     private const MANIFEST_MAX_BYTES = 1048576;
 
     /**
+     * migrations 判定口径（迁移执行器未实现前的过渡闸）：zip 任一条目路径含
+     * migrations 目录段即拒（不限 payload 子树，口径零歧义），manifest.json
+     * 显式声明非空 migrations 字段同样拒（空数组视为未声明）。都在内存目录项
+     * 扫描阶段命中，早于 extract 零副作用；命中时 error_code 固定为
+     * PLUGIN_MIGRATIONS_FORBIDDEN，其余问题为 null。
+     *
      * @param array{max_entries?: int, max_total_bytes?: int, max_ratio?: float} $limits
      *        测试用小上限；生产缺省走类常量
      *
-     * @return array{manifest: ?PluginPackageManifest, payload: ?string, problems: list<string>}
+     * @return array{manifest: ?PluginPackageManifest, payload: ?string, problems: list<string>, error_code: ?string}
      *         payload 是 zip 内插件目录前缀（plugin/<app>/ 或 server/）
      */
     public static function inspect(string $zipFile, ?string $expectedSha256, array $limits = []): array
     {
-        $empty = ['manifest' => null, 'payload' => null, 'problems' => []];
+        $empty = ['manifest' => null, 'payload' => null, 'problems' => [], 'error_code' => null];
         if (!is_file($zipFile)) {
             $empty['problems'][] = '安装包不存在：' . $zipFile;
 
@@ -58,7 +65,7 @@ final class PackageArchive
         }
         $zip = new \ZipArchive();
         if ($zip->open($zipFile, \ZipArchive::RDONLY) !== true) {
-            return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['安装包不是可读取的 zip 文件'])];
+            return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['安装包不是可读取的 zip 文件']), 'error_code' => null];
         }
 
         $names = [];
@@ -70,10 +77,14 @@ final class PackageArchive
             $names[] = $name;
         }
 
+        $errorCode = null;
         foreach ($names as $name) {
             $issue = self::entryProblem($name);
             if ($issue !== null) {
                 $problems[] = $issue;
+                if (self::isMigrationsEntry($name)) {
+                    $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
+                }
             }
         }
         $limitArgs = [
@@ -85,7 +96,7 @@ final class PackageArchive
         if (!is_int($zipFileBytes) || $zipFileBytes <= 0) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['无法测定安装包实际字节数'])];
+            return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['无法测定安装包实际字节数']), 'error_code' => null];
         }
         foreach (self::limitProblems($zip, $limitArgs[0], $limitArgs[1], $limitArgs[2], $zipFileBytes) as $issue) {
             $problems[] = $issue;
@@ -93,22 +104,29 @@ final class PackageArchive
         if ($problems !== []) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => $problems];
+            return ['manifest' => null, 'payload' => null, 'problems' => $problems, 'error_code' => $errorCode];
         }
 
         $rawManifest = self::readEntryBounded($zip, 'manifest.json', self::MANIFEST_MAX_BYTES);
         if ($rawManifest === null) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => ['zip 根缺少 manifest.json 或清单超过大小上限']];
+            return ['manifest' => null, 'payload' => null, 'problems' => ['zip 根缺少 manifest.json 或清单超过大小上限'], 'error_code' => null];
         }
         $parsed = PluginPackageManifest::parse($rawManifest);
         if ($parsed['manifest'] === null) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => $parsed['problems']];
+            return ['manifest' => null, 'payload' => null, 'problems' => $parsed['problems'], 'error_code' => null];
         }
         $manifest = $parsed['manifest'];
+
+        // manifest 显式声明 migrations 也是迁移内容：parse 不消费未知字段，这里单独看一眼
+        $decodedManifest = json_decode($rawManifest, true);
+        if (is_array($decodedManifest) && !empty($decodedManifest['migrations'])) {
+            $problems[] = 'manifest.json 声明了 migrations 字段，迁移执行器未实现，暂不支持';
+            $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
+        }
 
         $hasPluginTree = false;
         $hasServerTree = false;
@@ -133,10 +151,10 @@ final class PackageArchive
         $zip->close();
 
         if ($problems !== []) {
-            return ['manifest' => null, 'payload' => null, 'problems' => $problems];
+            return ['manifest' => null, 'payload' => null, 'problems' => $problems, 'error_code' => $errorCode];
         }
 
-        return ['manifest' => $manifest, 'payload' => $payload, 'problems' => []];
+        return ['manifest' => $manifest, 'payload' => $payload, 'problems' => [], 'error_code' => null];
     }
 
     /**
@@ -286,6 +304,11 @@ final class PackageArchive
             if (in_array(strtolower($segment), self::BANNED_SEGMENTS, true)) {
                 return 'zip 条目含禁带目录 ' . $segment . '/：' . $name;
             }
+            // migrations 段单独成条：拒因不是「禁带文件」而是「执行器未实现」，
+            // inspect 据此回填 error_code，文案要让安装方看懂；名单比较大小写归一
+            if (strtolower($segment) === 'migrations') {
+                return 'zip 条目含 migrations 迁移目录，迁移执行器未实现，暂不支持：' . $name;
+            }
         }
         if (in_array($baseLower, self::BANNED_FILES, true)) {
             return 'zip 条目含禁带迁移脚本：' . $name;
@@ -298,6 +321,23 @@ final class PackageArchive
         }
 
         return null;
+    }
+
+    /** 条目路径是否含 migrations 目录段（目录项自身也算；大小写归一）。 */
+    private static function isMigrationsEntry(string $name): bool
+    {
+        try {
+            $segments = SafeFs::normalizeSegments($name);
+        } catch (SafeFsException) {
+            return false;
+        }
+        foreach ($segments as $segment) {
+            if (strtolower($segment) === 'migrations') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
