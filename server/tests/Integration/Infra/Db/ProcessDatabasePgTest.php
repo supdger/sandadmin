@@ -146,7 +146,7 @@ final class ProcessDatabasePgTest extends TestCase
         }
     }
 
-    public function testDoctrineTransactionResidueIsRolledBackAndWrapperReusable(): void
+    public function testDoctrineTransactionResidueIsRolledBackAndConnectionReusable(): void
     {
         $database = self::database();
         $database->beginUse();
