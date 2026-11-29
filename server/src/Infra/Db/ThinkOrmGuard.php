@@ -16,7 +16,7 @@ use Webman\Context;
  * 因此必须在归还前发现未收尾事务；先尽力回滚，再 close 重置连接内部
  * 事务计数，避免脏连接被下一个请求复用。
  */
-final class ThinkOrmTransactionGuard
+final class ThinkOrmGuard
 {
     public static function assertNoTransaction(): void
     {

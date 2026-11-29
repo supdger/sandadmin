@@ -62,9 +62,9 @@ final class ProcessDatabasePgTest extends TestCase
         usleep(200000);
 
         $database->beginUse();
-        $newPdo = $database->pdo();
-        self::assertNotSame($oldPdo, $newPdo);
-        self::assertNotSame($oldPid, self::backendPid($newPdo));
+        $rebuiltPdo = $database->pdo();
+        self::assertNotSame($oldPdo, $rebuiltPdo);
+        self::assertNotSame($oldPid, self::backendPid($rebuiltPdo));
         self::assertSame(1, self::one($database->dbal()->fetchOne('SELECT 1')));
         self::assertNotSame($oldDbal, $database->dbal(), '物理重连后 DBAL 事务状态必须重新起账');
     }

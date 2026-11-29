@@ -10,7 +10,7 @@ namespace Sandadmin\Http\Middleware;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Db\IlluminateTransactionGuard;
 use Sandadmin\Infra\Db\ProcessDatabase;
-use Sandadmin\Infra\Db\ThinkOrmTransactionGuard;
+use Sandadmin\Infra\Db\ThinkOrmGuard;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Sandadmin\Infra\Runtime\WorkerDrain;
 use support\Container;
@@ -56,15 +56,18 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
             $response = ($handler)($request);
         } finally {
             try {
-                $this->contexts->clear();
-                $this->contexts->assertResidueFree();
                 try {
-                    $this->database?->assertNoTransaction();
+                    $this->contexts->clear();
+                    $this->contexts->assertResidueFree();
                 } finally {
                     try {
-                        ThinkOrmTransactionGuard::assertNoTransaction();
+                        $this->database?->assertNoTransaction();
                     } finally {
-                        IlluminateTransactionGuard::assertNoTransaction();
+                        try {
+                            ThinkOrmGuard::assertNoTransaction();
+                        } finally {
+                            IlluminateTransactionGuard::assertNoTransaction();
+                        }
                     }
                 }
                 $this->recycle->noteRequest();
