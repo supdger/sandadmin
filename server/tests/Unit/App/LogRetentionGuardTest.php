@@ -19,14 +19,14 @@ final class LogRetentionGuardTest extends TestCase
         $this->expectNotToPerformAssertions();
         LogRetentionGuard::start(null, [
             'default' => ['retention' => ['kind' => 'general', 'days' => 183]],
-            'security' => ['retention' => ['kind' => 'security', 'days' => 183]],
+            'security' => ['retention' => ['kind' => 'security', 'days' => 184]],
         ]);
     }
 
     public function testBelowMinRejectsStartup(): void
     {
         $this->expectException(LogRetentionException::class);
-        $this->expectExceptionMessageMatches('/security.*30.*183/');
+        $this->expectExceptionMessageMatches('/security.*30.*184/');
         LogRetentionGuard::start(null, [
             'security' => ['retention' => ['kind' => 'security', 'days' => 30]],
         ]);
