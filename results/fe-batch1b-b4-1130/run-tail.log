@@ -1,0 +1,94 @@
+��已全部清零。提交前我再派一个未参与实现的常规验收子代理对照契约审查实际 diff 与禁改边界；通过后执行最终检查、质量扫描、提交并开未合并 PR。独立 diff 审查也未发现阻塞提交的问题。现在执行最后收口：最终全量检查、暂存内容审查记录、提交、推送分支，并以 `feat/fe-batch1a-1129` 为 base 开未合并 PR。已完成并交验，未合并、未发布、未做生产包。
+
+## 交付结果
+
+- PR：https://github.com/supdger/sandadmin/pull/145
+- base：`feat/fe-batch1a-1129`
+- head：`feat/fe-batch1b-b4-1130`
+- commit：`6d5c3f928c6aa88a070bfdc8feb83d148250f78f`
+- PR 状态：OPEN、非草稿、未合并
+- 本地工作树：干净，与 `origin/feat/fe-batch1b-b4-1130` 一致
+
+本路只做了清单第 15、16、17 项：
+
+1. `/system/tasks`：定时任务只读列表与执行记录抽屉  
+   [TasksPage.tsx](file:///Users/supdger/agent-work/assistant/fe-batch1b-b4-1130/sandadmin/web/src/pages/system/tasks/TasksPage.tsx)
+2. `/system/monitor`：服务监控四张状态卡  
+   [ServiceMonitorPage.tsx](file:///Users/supdger/agent-work/assistant/fe-batch1b-b4-1130/sandadmin/web/src/pages/system/monitor/ServiceMonitorPage.tsx)
+3. `/system/plugins` 与 `/system/update`：同一个「插件与系统版本」生产只读查看页  
+   [PluginsPage.tsx](file:///Users/supdger/agent-work/assistant/fe-batch1b-b4-1130/sandadmin/web/src/pages/system/plugins/PluginsPage.tsx)
+
+未改总路由表、总菜单、公共 mock、公共语言包、`_batch1aWriteBoundary.ts`、`lifecycleShared.ts`、`params`、`recycle`、`web/src/pages/plugin` 或其他组页面；未改产品稿、范围稿、技术稿和清单；未改仓库设置。
+
+## 验证结果
+
+最终候选提交前已跑：
+
+- `pnpm typecheck`：通过
+- `pnpm lint`：通过
+- `pnpm test`：131/131 个测试文件通过，572 passed、2 skipped
+- `pnpm test:smoke`：4 passed
+- `git diff --check`：通过
+- `scan_change_quality.py --repository-review prepare/record/check`：通过，审查记录与暂存树匹配
+- 命名机械检查：无 FAIL；两条 WARN 已逐条复核并写入 PR 说明
+
+独立浏览器复验结论：**可以验收，阻断 0、严重 0、一般 0、建议 0**。覆盖了三种宽度、深浅色、滚动、控制台、失败态/重试、查询编号复制、定时任务抽屉、服务监控四卡、插件说明抽屉和 `/system/update` 同页行为。
+
+复验报告：[ux-rerun-report.md](file:///Users/supdger/agent-work/assistant/fe-batch1b-b4-1130/ux-report/2026-11-30/rerun/ux-rerun-report.md)
+
+仓库内容审查记录：[repository-review-b4.json](file:///Users/supdger/agent-work/assistant/fe-batch1b-b4-1130/repository-review-b4.json)
+
+## GitHub Checks
+
+通过：
+
+- `快档：pre-merge --fast`
+- `phpunit`
+- `phpstan`
+- `security-regression`
+- MySQL / PostgreSQL 集成检查
+
+未通过但按现有证据不是本路引入：
+
+- `dependency-audit` 失败，失败点是 release pipeline self-check 中 `web/src/layouts/AnnouncementPopup.tsx`、`web/src/lib/adminClient.ts` 的 `enableMocks` 类型问题；这两个文件不在本 PR diff 内。
+- 同一 `dependency-audit` 在 base 侧 PR #141 也失败，符合基线既有问题的证据链；本路未越权修改。
+
+另记录：第一轮独立验收曾发现 `webhook` 英文残留、模拟时间不一致、白话文案不够清楚等问题，已全部返工；第二轮复验清零。第一轮还记录了 1a `/system/params` 在人为慢请求下故障弹窗出现时机的问题；该页不属于本路改动范围，未擅自处理。
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / medium / provider 未记录
+- 子 Agent：
+  - `dv-executor` 准备与契约：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-scout` 清单提炼：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-scout` 前端结构梳理：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-implementer` 基线安装检查：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-implementer` 第 15 项：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-implementer` 第 16 项：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-implementer-sonnet` 第 17 项：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-implementer-sonnet` 集成检查：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-verifier` 首轮成品验收：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-implementer` 验收返工：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-verifier` 返工复验：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-verifier-swe` diff 验收：`swe-2-1-high` → `generation_model=swe-2-1-high`
+  - `dv-executor` 提交与 PR：`swe-2-1-high` → `generation_model=swe-2-1-high`
+
+本轮未使用 Claude / `dv-escalation`。
+
+## 任务记录
+
+- 已修改：`web/src/pages/system/tasks`、`system/monitor`、`system/plugins`、`system/update`，对应 API/mock/locale/测试、`routes/modules/systemMonitor.tsx`、`routes/paths-b4.ts`
+- 已验证：`typecheck` / `lint` / 全量 `vitest` / `test:smoke` / 独立浏览器复验 / diff 验收 / 命名检查 / 仓库内容审查，结果如上
+- 已提交/已部署：已提交并推送 `6d5c3f928c6aa88a070bfdc8feb83d148250f78f`；已开 PR #145；未部署、未发布、未合并
+- 未完成：菜单挂载、真实后端接入、生产包与合并发布均为任务明确排除项；`dependency-audit` 基线既有失败未在本路越权修复
+已接续核查，上一轮实际已完成，无需重复施工：
+
+- PR：https://github.com/supdger/sandadmin/pull/145
+- 状态：OPEN、非草稿、未合并
+- base：`feat/fe-batch1a-1129`
+- head：`feat/fe-batch1b-b4-1130`
+- 当前提交：`6d5c3f928c6aa88a070bfdc8feb83d148250f78f`
+- 本地工作树：干净，与远程分支一致
+- 范围：仅完成清单第 15、16、17 项；未合并、未发布、未做生产包
+
+=== RUN COMPLETE ===
