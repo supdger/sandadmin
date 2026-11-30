@@ -1,10 +1,10 @@
-import { useEffect, useMemo } from 'react';
+import { useMemo } from 'react';
 
 import { IconFile, IconImage } from '@douyinfe/semi-icons';
 import { useQuery } from '@tanstack/react-query';
 
-import { downloadFile, type FileObject } from '@/api/v1/files';
-import { blobObjectUrl } from './fileActions';
+import type { FileObject } from '@/api/v1/files';
+import { blobObjectUrl, fetchFileBlob } from './fileActions';
 
 const KIND_ICON: Record<FileObject['kind'], typeof IconFile> = {
   image: IconImage,
@@ -21,20 +21,19 @@ interface FileThumbProps {
 
 /**
  * 文件缩略图：图片懒加载真实内容，其余类型显示类型图标。
- * 图片 blob 地址随组件卸载回收。
+ * 缩略图 blob 地址保留给浏览器会话复用，避免行删除或分页时正在加载的图片报错。
  */
 export function FileThumb({ file, size = 32 }: FileThumbProps) {
   const isImage = file.kind === 'image';
 
   const imageBlob = useQuery({
     queryKey: ['file-blob', file.id],
-    queryFn: () => downloadFile(file.id),
+    queryFn: () => fetchFileBlob(file).then((blob) => ({ blob })),
     enabled: isImage,
     staleTime: 5 * 60_000,
     retry: false,
   });
 
-  // blob 地址只随数据变化重建；卸载或换文件时统一回收。
   // 个别环境（如测试 DOM）没有 createObjectURL，退回类型图标而不是让整页崩掉。
   const objectUrl = useMemo(() => {
     if (!isImage || !imageBlob.data) return null;
@@ -44,11 +43,6 @@ export function FileThumb({ file, size = 32 }: FileThumbProps) {
       return null;
     }
   }, [isImage, imageBlob.data]);
-  useEffect(() => {
-    if (!objectUrl) return;
-    return () => URL.revokeObjectURL(objectUrl);
-  }, [objectUrl]);
-
   if (objectUrl) {
     return (
       <img

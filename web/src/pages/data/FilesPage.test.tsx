@@ -99,9 +99,9 @@ describe('FilesPage', () => {
     );
   });
 
-  it('deletes an unused file after confirmation', async () => {
+  it('deletes an unused file after confirmation and keeps it deleted after remount', async () => {
     setToken('mock-admin-token');
-    renderPage();
+    const first = renderPage();
 
     await screen.findByText('合同扫描件.pdf');
     await userEvent.type(screen.getByPlaceholderText('搜索文件名'), '发票');
@@ -120,6 +120,11 @@ describe('FilesPage', () => {
       expect(screen.queryByText('发票_2026-10.pdf')).not.toBeInTheDocument(),
     );
     expect(await screen.findByText('没有找到符合条件的文件')).toBeInTheDocument();
+
+    first.unmount();
+    renderPage();
+    expect(await screen.findByText('合同扫描件.pdf')).toBeInTheDocument();
+    expect(screen.queryByText('发票_2026-10.pdf')).not.toBeInTheDocument();
   });
 
   it('rejects files larger than 100 MB before upload', async () => {
@@ -139,6 +144,44 @@ describe('FilesPage', () => {
     ).toBeInTheDocument();
     // 超限文件不进入上传队列。
     expect(screen.queryByText('超大压缩包.zip')).not.toBeInTheDocument();
+  });
+
+
+  it('uploads a file in visible chunks and keeps it after remount', async () => {
+    setToken('mock-admin-token');
+    const first = renderPage();
+
+    await screen.findByText('合同扫描件.pdf');
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input).not.toBeNull();
+
+    await userEvent.upload(input, new File(['hello'], '验收说明.txt', { type: 'text/plain' }));
+
+    await waitFor(() =>
+      expect(window.localStorage.getItem('sandadmin.mock.batch1b.files') ?? '').toContain('验收说明.txt'),
+    );
+    expect((await screen.findAllByText('已完成')).length).toBeGreaterThan(0);
+
+    first.unmount();
+    renderPage();
+    expect(await screen.findByText('验收说明.txt')).toBeInTheDocument();
+  });
+
+  it('lets a failed chunked upload retry and finish', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    await screen.findByText('合同扫描件.pdf');
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await userEvent.upload(input, new File(['hello'], '失败重试.txt', { type: 'text/plain' }));
+
+    expect(await screen.findByText('这一段没有传上去，可以重试；不想传了就取消')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '重试' }));
+
+    await waitFor(() =>
+      expect(window.localStorage.getItem('sandadmin.mock.batch1b.files') ?? '').toContain('失败重试.txt'),
+    );
+    expect((await screen.findAllByText('已完成')).length).toBeGreaterThan(0);
   });
 
   it('hides delete and cleanup controls for read-only accounts', async () => {

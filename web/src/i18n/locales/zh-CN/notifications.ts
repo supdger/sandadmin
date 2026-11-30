@@ -25,6 +25,7 @@ export default {
     empty: '还没有消息',
     emptyDesc: '有需要你知道的事情时，会在这里提醒你',
     emptyUnread: '消息都看过了',
+    emptyUnreadDesc: '有新提醒时，会先出现在未读里',
     announcementTag: '公告',
   },
 
