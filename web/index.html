@@ -11,9 +11,9 @@
     <div id="root"></div>
     <div id="boot-fallback">
       <main>
-        <h1>页面没能打开</h1>
-        <p>网络好像断了。连上以后点重试，或刷新页面再看。</p>
-        <button type="button" onclick="location.reload()">重试</button>
+        <h1 id="boot-title">正在打开后台</h1>
+        <p id="boot-message">请稍等。</p>
+        <button id="boot-retry" type="button" hidden onclick="location.reload()">重试</button>
       </main>
     </div>
     <style>
@@ -27,7 +27,7 @@
         background: #f7f8fa;
       }
       #boot-fallback main { max-width: 420px; text-align: center; }
-      #boot-fallback button {
+      #boot-retry {
         margin-top: 16px;
         padding: 8px 16px;
         border: 0;
@@ -39,6 +39,16 @@
       #root:not(:empty) + #boot-fallback { display: none; }
     </style>
     <script>
+      window.setTimeout(function () {
+        var root = document.getElementById('root');
+        if (root && root.childNodes.length > 0) return;
+        var title = document.getElementById('boot-title');
+        var message = document.getElementById('boot-message');
+        var retry = document.getElementById('boot-retry');
+        if (title) title.textContent = '页面没能打开';
+        if (message) message.textContent = '网络好像断了。连上以后点重试，或刷新页面再看。';
+        if (retry) retry.hidden = false;
+      }, 8000);
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('/offline-sw.js');
       }

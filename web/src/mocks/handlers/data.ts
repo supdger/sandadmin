@@ -1,7 +1,9 @@
 import { http, HttpResponse, type HttpHandler } from 'msw';
 
 import { mockUserForToken, type MockUser } from './auth';
-import { findDept, mockDepts, mockTasks } from './_v1data';
+import { findDept, mockDepts, mockTasks, registerV1Resetter } from './_v1data';
+import { isRecord, nullableString, readStorageJson, removeStorage, replaceArray, writeStorageJson } from './_mockStorage';
+import { addRecycleRecord } from './_recycleData';
 import { failV1, okV1, v1Base } from './_v1';
 
 const base = v1Base;
@@ -54,6 +56,7 @@ interface DictTypeRecord {
   remark: string | null;
   is_system: boolean;
   source?: { kind: 'system' | 'plugin' | 'custom'; plugin_label: string | null };
+  extension_key?: string | null;
 }
 
 interface DictItemRecord {
@@ -128,6 +131,84 @@ const dictItems: DictItemRecord[] = [
   dictItem('item-mb-3', 'dict-type-6', '金卡会员', 3, { used: false, color: '#C7A252' }),
   dictItem('item-mb-4', 'dict-type-6', '钻石会员', 4, { used: null, color: '#7B61FF' }),
 ];
+
+
+const DICT_STORAGE_KEY = 'sandadmin.mock.v1.dict';
+const seedDictTypes = structuredClone(dictTypes);
+const seedDictItems = structuredClone(dictItems);
+
+function isDictTypeRecord(value: unknown): value is DictTypeRecord {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.code === 'string' &&
+    nullableString(value.remark) &&
+    typeof value.is_system === 'boolean'
+  );
+}
+
+function isDictItemRecord(value: unknown): value is DictItemRecord {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    typeof value.type_id === 'string' &&
+    typeof value.label === 'string' &&
+    typeof value.value === 'string' &&
+    nullableString(value.color) &&
+    typeof value.is_default === 'boolean' &&
+    typeof value.is_system === 'boolean' &&
+    typeof value.sort === 'number' &&
+    (value.status === 'enabled' || value.status === 'disabled') &&
+    (typeof value.used === 'boolean' || value.used === null) &&
+    typeof value.create_time === 'string'
+  );
+}
+
+function hydrateDictMock(): void {
+  const stored = readStorageJson(DICT_STORAGE_KEY);
+  if (!isRecord(stored)) return;
+  if (Array.isArray(stored.types) && stored.types.every(isDictTypeRecord)) {
+    replaceArray(dictTypes, stored.types);
+  }
+  if (Array.isArray(stored.items) && stored.items.every(isDictItemRecord)) {
+    replaceArray(dictItems, stored.items);
+  }
+}
+
+export function persistDictMock(): void {
+  writeStorageJson(DICT_STORAGE_KEY, { types: dictTypes, items: dictItems });
+}
+
+export function resetDictMock(): void {
+  removeStorage(DICT_STORAGE_KEY);
+  replaceArray(dictTypes, seedDictTypes);
+  replaceArray(dictItems, seedDictItems);
+}
+
+/** 回收站恢复选项组；同 id 已存在时视为位置被占用。 */
+export function restoreDictTypeRecord(type: DictTypeRecord, items: DictItemRecord[]): boolean {
+  if (findDictType(type.id) || dictItems.some((item) => items.some((saved) => saved.id === item.id))) {
+    return false;
+  }
+  dictTypes.push(structuredClone(type));
+  dictItems.push(...structuredClone(items));
+  persistDictMock();
+  return true;
+}
+
+/** 回收站恢复单个选项；原选项组不在时不假装恢复成功。 */
+export function restoreDictItemRecord(item: DictItemRecord): boolean {
+  if (!findDictType(item.type_id) || findDictItem(item.id)) {
+    return false;
+  }
+  dictItems.push(structuredClone(item));
+  persistDictMock();
+  return true;
+}
+
+hydrateDictMock();
+registerV1Resetter(resetDictMock);
 
 /** 测试改过「电话咨询」后把它改回，避免后面的用例找不到这一行。 */
 export function restorePhoneConsultItem(): void {
@@ -605,6 +686,7 @@ export default [
       source: { kind: 'custom', plugin_label: null },
     };
     dictTypes.push(created);
+    persistDictMock();
     return okV1(dictTypeView(created));
   }),
 
@@ -641,6 +723,7 @@ export default [
     }
     type.name = name;
     type.remark = body.remark?.trim() || null;
+    persistDictMock();
     return okV1(dictTypeView(type));
   }),
 
@@ -655,11 +738,22 @@ export default [
     if (type.is_system) {
       return failV1(409, 'DICT_TYPE_SYSTEM', '系统自带的选项组不能删除');
     }
+    const deletedType = structuredClone(type);
+    const deletedItems = structuredClone(dictItems.filter((item) => item.type_id === typeId));
     const index = dictTypes.indexOf(type);
     dictTypes.splice(index, 1);
     for (let i = dictItems.length - 1; i >= 0; i -= 1) {
       if (dictItems[i].type_id === typeId) dictItems.splice(i, 1);
     }
+    persistDictMock();
+    addRecycleRecord({
+      id: `recycle-dict-type-${Date.now().toString(36)}`,
+      kind: 'dict_type',
+      title: deletedType.name,
+      delete_time: new Date().toISOString(),
+      dict_type: { ...deletedType, item_count: deletedItems.length },
+      items: deletedItems,
+    });
     return okV1({});
   }),
 
@@ -703,6 +797,7 @@ export default [
     };
     if (created.is_default) clearGroupDefaults(type.id, created.id);
     dictItems.push(created);
+    persistDictMock();
     return okV1({ ...created });
   }),
 
@@ -725,6 +820,7 @@ export default [
       const item = findDictItem(id);
       if (item) item.sort = index + 1;
     });
+    persistDictMock();
     return okV1({});
   }),
 
@@ -740,6 +836,7 @@ export default [
       return failV1(422, 'VALIDATION_FAILED', '状态只能是启用或停用');
     }
     item.status = body.status;
+    persistDictMock();
     return okV1({});
   }),
 
@@ -772,6 +869,7 @@ export default [
     }
     item.is_default = body.is_default === true;
     if (item.is_default) clearGroupDefaults(item.type_id, item.id);
+    persistDictMock();
     return okV1({ ...item });
   }),
 
@@ -786,7 +884,16 @@ export default [
     if (item.is_system) {
       return failV1(409, 'DICT_ITEM_SYSTEM', '系统自带的选项不能删除');
     }
+    const deleted = structuredClone(item);
     dictItems.splice(dictItems.indexOf(item), 1);
+    persistDictMock();
+    addRecycleRecord({
+      id: `recycle-dict-item-${Date.now().toString(36)}`,
+      kind: 'dict_item',
+      title: deleted.label,
+      delete_time: new Date().toISOString(),
+      dict_item: deleted,
+    });
     return okV1({});
   }),
 

@@ -114,4 +114,39 @@ export default {
     todayAt: '今天 {{time}}',
     dateTime: '{{date}} {{time}}',
   },
+
+  enterprise: {
+    title: '系统工作台',
+    subtitle: '管理本单位账号、插件与系统运行状态',
+    createAccount: '新建后台账号',
+    cards: {
+      enabledUsers: '在用账号数',
+      onlineUsers: '当前在线人数',
+      enabledPlugins: '已启用插件数',
+      serviceState: '系统服务状态',
+      normal: '运行正常',
+      peopleUnit: '人',
+      pluginUnit: '个',
+    },
+    remindersTitle: '待办与安全提醒',
+    reminders: {
+      mfa: {
+        title: '有账号还没有绑定双因素',
+        description: '建议提醒他们下次进入后台时完成绑定',
+        action: '去看账号',
+      },
+      recycle: {
+        title: '回收站里有待处理内容',
+        description: '确认误删就恢复，确认无用再彻底删除',
+        action: '去回收站',
+      },
+      params: {
+        title: '普通参数已经很久没检查',
+        description: '建议定期核对系统显示名称和列表默认值',
+        action: '查看参数',
+      },
+    },
+    handle: '去处理',
+    summaryFailed: '工作台汇总没能加载出来',
+  },
 } as const;

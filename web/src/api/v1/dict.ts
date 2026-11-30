@@ -17,7 +17,7 @@ export interface DictType {
   code: string;
   remark: string | null;
   is_system: boolean;
-  extension_key: string | null;
+  extension_key?: string | null;
   item_count: number;
   /** 老接口可能不带该字段，缺省时前端按 is_system 推导。 */
   source?: DictTypeSource;

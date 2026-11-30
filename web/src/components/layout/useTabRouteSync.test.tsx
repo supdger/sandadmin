@@ -23,7 +23,7 @@ function renderAt(entry: string, enabled = true) {
         element: <Probe enabled={enabled} />,
         children: [
           { path: '/', element: <div /> },
-          { path: '/preferences', element: <div /> },
+          { path: '/system/user', element: <div /> },
           { path: '/secret', element: <div />, handle: { title: 'workbench.title' } },
         ],
       },
@@ -46,11 +46,11 @@ describe('useTabRouteSync', () => {
 
   it('路由命中菜单节点时用菜单标题登记标签', async () => {
     setToken('mock-admin-token');
-    renderAt('/preferences');
+    renderAt('/system/user');
 
     await waitFor(() => {
-      const tab = getTabsState().tabs.find((item) => item.key === '/preferences');
-      expect(tab?.title).toBe('偏好设置');
+      const tab = getTabsState().tabs.find((item) => item.key === '/system/user');
+      expect(tab?.title).toBe('账号管理');
     });
   });
 
@@ -66,7 +66,7 @@ describe('useTabRouteSync', () => {
 
   it('enabled=false 时不登记', async () => {
     setToken('mock-admin-token');
-    renderAt('/preferences', false);
+    renderAt('/system/user', false);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(getTabsState().tabs).toHaveLength(0);
   });

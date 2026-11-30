@@ -17,5 +17,5 @@ export function confirmAction(props: ConfirmProps): ReturnType<typeof Modal.conf
 
 /** 删除/停用/恢复默认等破坏性确认：统一红色警告图标。 */
 export function confirmDanger(props: ConfirmProps): ReturnType<typeof Modal.confirm> {
-  return confirmAction({ icon: DANGER_ICON, ...props });
+  return confirmAction({ icon: DANGER_ICON, ...props, okType: 'danger' });
 }

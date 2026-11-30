@@ -46,7 +46,7 @@ describe('PostsPage', () => {
     renderPage();
 
     await screen.findByText('高级后端工程师');
-    await userEvent.click(screen.getByRole('button', { name: /添加岗位/ }));
+    await userEvent.click(screen.getByRole('button', { name: /新建岗位/ }));
 
     const nameInput = await screen.findByPlaceholderText('岗位名称');
     await userEvent.type(nameInput, '高级后端工程师');

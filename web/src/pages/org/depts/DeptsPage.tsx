@@ -695,7 +695,7 @@ export function DeptsPage() {
               {t('depts.filters.clear')}
             </Button>
           ) : canCreate ? (
-            <Button theme="solid" onClick={() => setSheetState({ open: true, mode: 'create', dept: null })}>
+            <Button type="primary" onClick={() => setSheetState({ open: true, mode: 'create', dept: null })}>
               {t('depts.addDept')}
             </Button>
           ) : null}

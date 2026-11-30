@@ -4,7 +4,8 @@ import { http } from 'msw';
 import type { Dept, DeptWrite } from '@/api/v1/depts';
 import type { Role } from '@/api/v1/roles';
 import { failV1, okV1, queryParam, requirePermission, v1Base } from './_v1';
-import { flattenDepts, mockDepts, mockRolePermissions, mockRoles, mockUsers } from './_v1data';
+import { addRecycleRecord } from './_recycleData';
+import { flattenDepts, mockDepts, mockRolePermissions, mockRoles, mockUsers, persistOrgMock } from './_v1data';
 
 const DEPT_PERMS = {
   index: 'system:dept:index',
@@ -154,6 +155,7 @@ export default [
     } else {
       mockDepts.push(dept);
     }
+    persistOrgMock();
     return okV1(dept, { status: 201 });
   }),
 
@@ -215,6 +217,7 @@ export default [
       update_time: new Date().toISOString(),
     });
     insertDept(mockDepts, dept);
+    persistOrgMock();
     return okV1(dept);
   }),
 
@@ -243,7 +246,16 @@ export default [
       return failV1(409, 'DEPT_NOT_EMPTY', '部门下还有子部门或成员，不能删除');
     }
     downgradeAffectedRoles(dept.id);
+    const deleted = structuredClone(dept);
     removeFromTree(mockDepts, dept.id);
+    persistOrgMock();
+    addRecycleRecord({
+      id: `recycle-dept-${Date.now().toString(36)}`,
+      kind: 'dept',
+      title: deleted.name,
+      delete_time: new Date().toISOString(),
+      dept: deleted,
+    });
     return okV1({});
   }),
 ] satisfies HttpHandler[];

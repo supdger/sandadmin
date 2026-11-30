@@ -100,5 +100,5 @@ export function messageForErrorCode(code: string): string {
   if (Object.prototype.hasOwnProperty.call(API_ERROR_MESSAGES, code)) {
     return API_ERROR_MESSAGES[code as ApiErrorCode];
   }
-  return `系统出了点问题，请稍后再试（${code}）`;
+  return `系统出了点问题，请稍后再试。（${code}）`;
 }

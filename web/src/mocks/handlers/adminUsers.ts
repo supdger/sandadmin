@@ -11,6 +11,8 @@ import {
   mockRoles,
   mockUsers,
   bumpAuthzVersion,
+  persistOrgMock,
+  isOrdinaryMockRole,
 } from './_v1data';
 
 const USER_PERMS = {
@@ -72,9 +74,59 @@ function applyFilters(url: URL): User[] {
 
 function validateWrite(body: Partial<UserWrite>): string | null {
   if (!body.nickname?.trim()) return '昵称不能为空';
-  if (body.phone && !/^1\d{10}$/.test(body.phone)) return '手机号格式不正确';
-  if (body.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(body.email)) return '邮箱格式不正确';
   return null;
+}
+
+
+function invalidOrdinaryRoleIds(roleIds: string[] | undefined): string[] {
+  return (roleIds ?? []).filter((roleId) => {
+    const role = mockRoles.find((item) => item.id === roleId);
+    return !role || !isOrdinaryMockRole(role);
+  });
+}
+
+function ordinaryRoleError(roleIds: string[] | undefined): string | null {
+  if (!roleIds || roleIds.length === 0) return '请选择一个普通角色';
+  if (roleIds.length > 1) return '一个账号只能分配一个普通角色';
+  return invalidOrdinaryRoleIds(roleIds).length > 0 ? '只能给普通账号分配普通角色' : null;
+}
+
+function deptWriteError(deptId: string | undefined, currentDeptId?: string): string | null {
+  if (!deptId) return '请选择主部门';
+  const dept = flattenDepts(mockDepts).find((item) => item.id === deptId);
+  if (!dept) {
+    return currentDeptId === deptId ? null : '请选择有效的主部门';
+  }
+  if (dept.status !== 'enabled' && currentDeptId !== deptId) {
+    return '请选择有效的主部门';
+  }
+  return null;
+}
+
+
+const ORDINARY_WRITE_KEYS = new Set(['nickname', 'username', 'dept_id', 'post_id', 'role_ids']);
+
+function unsupportedWriteFields(body: object): string[] {
+  return Object.keys(body).filter((key) => !ORDINARY_WRITE_KEYS.has(key));
+}
+
+function unsupportedWriteResponse(body: object) {
+  const unsupported = unsupportedWriteFields(body);
+  if (unsupported.length === 0) return null;
+  return failV1(422, 'VALIDATION_FAILED', '提交的内容有误，请检查后重试', {
+    unsupported: [`第一批普通账号暂不支持这些项：${unsupported.join('、')}`],
+  });
+}
+
+function hasHighRiskRole(roleIds: string[]): boolean {
+  return roleIds.some((roleId) => {
+    const role = mockRoles.find((item) => item.id === roleId);
+    return !role || !isOrdinaryMockRole(role);
+  });
+}
+
+function isOrdinaryTarget(user: User): boolean {
+  return !(user.is_admin || user.is_super || hasHighRiskRole(user.role_ids));
 }
 
 function usernameTaken(username: string, exceptId?: string): boolean {
@@ -105,6 +157,8 @@ export default [
     const auth = requirePermission(request, USER_PERMS.create);
     if ('response' in auth) return auth.response;
     const body = (await request.json()) as Partial<UserWrite>;
+    const unsupported = unsupportedWriteResponse(body);
+    if (unsupported) return unsupported;
     const invalid = validateWrite(body);
     if (invalid) {
       return failV1(400, 'VALIDATION_FAILED', '提交的内容有误，请检查后重试', {
@@ -116,18 +170,31 @@ export default [
         username: ['这个登录名已经有人用了，请换一个'],
       });
     }
+    const roleError = ordinaryRoleError(body.role_ids);
+    if (roleError) {
+      return failV1(422, 'VALIDATION_FAILED', '提交的内容有误，请检查后重试', {
+        role_ids: [roleError],
+      });
+    }
+    const deptError = deptWriteError(body.dept_id);
+    if (deptError) {
+      return failV1(422, 'VALIDATION_FAILED', '提交的内容有误，请检查后重试', {
+        dept_id: [deptError],
+      });
+    }
     const user: User = {
       id: `u-${Date.now().toString(36)}`,
       username: body.username ?? null,
       nickname: body.nickname!.trim(),
       avatar: null,
       avatar_file_id: null,
-      phone: body.phone ?? '',
-      email: body.email ?? null,
-      status: body.status ?? 'enabled',
+      phone: '',
+      email: null,
+      status: 'enabled',
       is_admin: false,
       is_super: false,
       must_change_password: true,
+      mfa_enabled: false,
       permissions: [],
       dept_id: body.dept_id!,
       dept_name:
@@ -139,6 +206,7 @@ export default [
       create_time: new Date().toISOString(),
     };
     mockUsers.push(user);
+    persistOrgMock();
     return okV1(user, { status: 201 });
   }),
 
@@ -160,10 +228,27 @@ export default [
       return failV1(404, 'USER_NOT_FOUND', '要操作的用户不存在或已被删除');
     }
     const body = (await request.json()) as Partial<UserUpdate>;
+    const unsupported = unsupportedWriteResponse(body);
+    if (unsupported) return unsupported;
+    if (!isOrdinaryTarget(user)) {
+      return failV1(403, 'USER_OUT_OF_ORDINARY_SCOPE', '管理账号和高危角色账号不在普通账号路径编辑');
+    }
     const invalid = validateWrite(body);
     if (invalid) {
       return failV1(400, 'VALIDATION_FAILED', '提交的内容有误，请检查后重试', {
         nickname: [invalid],
+      });
+    }
+    const roleError = ordinaryRoleError(body.role_ids);
+    if (roleError) {
+      return failV1(422, 'VALIDATION_FAILED', '提交的内容有误，请检查后重试', {
+        role_ids: [roleError],
+      });
+    }
+    const deptError = deptWriteError(body.dept_id, user.dept_id);
+    if (deptError) {
+      return failV1(422, 'VALIDATION_FAILED', '提交的内容有误，请检查后重试', {
+        dept_id: [deptError],
       });
     }
     if (body.username && usernameTaken(body.username, user.id)) {
@@ -176,14 +261,13 @@ export default [
     Object.assign(user, {
       username: 'username' in body ? (body.username ?? null) : user.username,
       nickname: body.nickname?.trim() ?? user.nickname,
-      phone: body.phone ?? user.phone,
-      email: 'email' in body ? (body.email ?? null) : user.email,
       dept_id: body.dept_id ?? user.dept_id,
+      dept_name: flattenDepts(mockDepts).find((dept) => dept.id === (body.dept_id ?? user.dept_id))?.name ?? null,
       post_id: postId,
       role_ids: roleIds,
-      status: body.status ?? user.status,
       ...nameFields(postId, roleIds),
     });
+    persistOrgMock();
     return okV1(user);
   }),
 
@@ -200,6 +284,7 @@ export default [
     const body = (await request.json().catch(() => ({}))) as { transfer_to_user_id?: string | null };
     const idx = mockUsers.indexOf(user);
     if (idx >= 0) mockUsers.splice(idx, 1);
+    persistOrgMock();
     // transfer_to_user_id 仅为契约对齐而接收；mock 不转交名下资源。
     void body;
     return okV1({});
@@ -217,6 +302,7 @@ export default [
       return failV1(409, 'LAST_ADMIN', '至少要保留一个超级管理员，不能停用');
     }
     user.status = body.status;
+    persistOrgMock();
     bumpAuthzVersion();
     return okV1({});
   }),
@@ -257,6 +343,7 @@ export default [
       });
     }
     user.must_change_password = true;
+    persistOrgMock();
     return okV1({});
   }),
 
@@ -269,6 +356,7 @@ export default [
     }
     const body = (await request.json()) as { role_ids?: string[] };
     user.role_ids = body.role_ids ?? [];
+    persistOrgMock();
     bumpAuthzVersion();
     return okV1({});
   }),

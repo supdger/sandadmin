@@ -6,47 +6,33 @@ import { useTranslation } from 'react-i18next';
 import {
   Avatar,
   Button,
-  Dropdown,
   Input,
-  Notification,
   Pagination,
   Select,
   Space,
   Table,
   Tag,
-  Toast,
   Tooltip,
   Tree,
   TreeSelect,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconDownload, IconPlus, IconSearch } from '@douyinfe/semi-icons';
+import { IconPlus, IconSearch } from '@douyinfe/semi-icons';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
 
 import { PageHeader } from '@/components/PageHeader';
 import { Empty } from '@/components/Empty';
 import { useCan } from '@/hooks/useCan';
 import { useUrlQuery, type UrlQueryFields } from '@/hooks/useUrlQuery';
-import { downloadTask, getTask } from '@/api/v1/tasks';
 import {
-  deleteUser,
-  exportUsers,
-  getUserDisableCheck,
   listUsers,
-  updateUserStatus,
-  type DisableCheckItem,
   type User,
 } from '@/api/v1/users';
 import type { UserStatus } from '@/api/v1/types';
-import { formatRelativeTime, maskPhone } from '@/lib/format';
-import { isAdminSystemError } from '@/lib/adminClient';
+import { formatRelativeTime } from '@/lib/format';
 import { StatusTag } from '../shared/StatusTag';
 import { OrgErrorState } from '../shared/OrgErrorState';
-import { adminErrorMessage } from '@/lib/adminError';
-import { AdminCopyButton } from '@/components/AdminErrorNotice';
-import { saveDownloadedFile } from '../shared/download';
 import {
-  useOrgMe,
   useRoleOptions,
   useEnabledPostOptions,
   useUserDeptTree,
@@ -54,9 +40,7 @@ import {
 import { useViewportWidth } from '../shared/useViewportWidth';
 import type { DeptTreeOption } from '../shared/deptTree';
 import { UserFormSheet } from './UserFormSheet';
-import { ResetPasswordModal } from './ResetPasswordModal';
-import { TransferConfirmModal } from './TransferConfirmModal';
-import { confirmAction, confirmDanger } from '@/lib/confirmAction';
+import { canUseOrdinaryRole } from './ordinaryRole';
 
 const URL_FIELDS: UrlQueryFields = {
   keyword: {},
@@ -66,17 +50,14 @@ const URL_FIELDS: UrlQueryFields = {
   post_id: {},
   page: { kind: 'number', defaultValue: 1 },
   page_size: { kind: 'number', defaultValue: 20 },
+  create: {},
 };
 
-const EXPORT_POLL_MS = 1500;
-const EXPORT_MAX_POLLS = 60;
-
-// 操作列用紧凑文字按钮：默认 padding 会让三个按钮超出 170px 列宽。
+// 操作列只保留一个文字按钮，压缩按钮内边距后 56px 列宽足够。
 const ACTION_BUTTON_STYLE = { padding: '0 4px' } as const;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+// 1280px 展开部门栏后表格约 776px；用 Semi 的单元格钩子压缩 padding，
+// 让 8 列真实放下，而不是用 overflow 把列藏起来。
+const COMPACT_CELL_PROPS = { style: { padding: '8px 8px' } } as const;
 
 interface DeptPanelNode {
   key: string;
@@ -132,9 +113,6 @@ export function UsersPage() {
 
   const canCreate = useCan('system:user:create');
   const canUpdate = useCan('system:user:update');
-  const canDelete = useCan('system:user:delete');
-  const canReset = useCan('system:user:reset-password');
-  const canExport = useCan('system:user:export');
 
   const { values, setValues } = useUrlQuery(URL_FIELDS);
   const keyword = (values.keyword as string | undefined) ?? '';
@@ -204,8 +182,10 @@ export function UsersPage() {
   const rolesQuery = useRoleOptions();
   const postsQuery = useEnabledPostOptions();
   const deptTreeQuery = useUserDeptTree();
-  const meQuery = useOrgMe();
-  const selfId = meQuery.data?.id;
+  const roleById = useMemo(
+    () => new Map((rolesQuery.data?.items ?? []).map((role) => [role.id, role])),
+    [rolesQuery.data],
+  );
 
   const [panelOpen, setPanelOpen] = useState(() => viewportWidth >= 1600);
   const [deptKeyword, setDeptKeyword] = useState('');
@@ -246,41 +226,9 @@ export function UsersPage() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetMode, setSheetMode] = useState<'create' | 'edit'>('create');
   const [editingUser, setEditingUser] = useState<User | null>(null);
-  const [resetTarget, setResetTarget] = useState<User | null>(null);
-  const [transferDialog, setTransferDialog] = useState<{
-    kind: 'disable' | 'delete';
-    user: User;
-    items: DisableCheckItem[];
-  } | null>(null);
-  const [pendingRowId, setPendingRowId] = useState<string | null>(null);
-  const [selectedKeys, setSelectedKeys] = useState<(string | number)[]>([]);
-  const [exporting, setExporting] = useState(false);
-  const exportCancelled = useRef(false);
-  useEffect(
-    () => () => {
-      exportCancelled.current = true;
-    },
-    [],
-  );
-
   const invalidateUsers = () => {
     void queryClient.invalidateQueries({ queryKey: ['v1', 'users'] });
     void queryClient.invalidateQueries({ queryKey: ['v1', 'org', 'user-options'] });
-  };
-
-  const toastAdminError = (error: unknown, fallback: string) => {
-    if (isAdminSystemError(error)) {
-      Toast.error({
-        content: (
-          <span>
-            {t('common:errors.system.message')} <AdminCopyButton error={error} />
-          </span>
-        ),
-        duration: 8,
-      });
-      return;
-    }
-    Toast.error(adminErrorMessage(error, fallback));
   };
 
   const openCreate = () => {
@@ -294,280 +242,71 @@ export function UsersPage() {
     setSheetOpen(true);
   };
 
-  const runStatus = async (user: User, next: UserStatus, transferTo?: string) => {
-    await updateUserStatus(user.id, {
-      status: next,
-      ...(transferTo ? { transfer_to_user_id: transferTo } : {}),
-    });
-  };
-
-  const runDelete = async (user: User, transferTo?: string) => {
-    await deleteUser(user.id, transferTo ? { transferToUserId: transferTo } : undefined);
-  };
-
-  /** 停用/删除前先拉 disable-check；空清单直接确认，非空走转交弹窗。 */
-  const requestDanger = async (user: User, kind: 'disable' | 'delete') => {
-    setPendingRowId(user.id);
-    try {
-      const items = await getUserDisableCheck(user.id);
-      const isDisable = kind === 'disable';
-      if (items.length === 0) {
-        confirmDanger({
-          title: t(isDisable ? 'users.danger.disableTitle' : 'users.danger.deleteTitle', {
-            name: user.nickname,
-          }),
-          content: t(isDisable ? 'users.danger.disableContent' : 'users.danger.deleteContent'),
-          okText: t(isDisable ? 'users.danger.disableOk' : 'users.danger.deleteOk'),
-          cancelText: t('common.thinkAgain'),
-          okType: isDisable ? 'primary' : 'danger',
-          onOk: async () => {
-            try {
-              if (isDisable) {
-                await runStatus(user, 'disabled');
-                Toast.success(t('users.danger.doneDisable', { name: user.nickname }));
-              } else {
-                await runDelete(user);
-                Toast.success(t('users.danger.doneDelete', { name: user.nickname }));
-              }
-              invalidateUsers();
-            } catch (error) {
-              toastAdminError(error, t('common:errors.system.message'));
-            }
-          },
-        });
-      } else {
-        setTransferDialog({ kind, user, items });
-      }
-    } catch (error) {
-      toastAdminError(error, t('common:errors.system.message'));
-    } finally {
-      setPendingRowId(null);
-    }
-  };
-
-  const onEnable = (user: User) => {
-    confirmAction({
-      title: t('users.danger.enableTitle', { name: user.nickname }),
-      content: t('users.danger.enableContent'),
-      okText: t('common.enable'),
-      cancelText: t('common.thinkAgain'),
-      okType: 'primary',
-      onOk: async () => {
-        setPendingRowId(user.id);
-        try {
-          await runStatus(user, 'enabled');
-          Toast.success(t('users.danger.doneEnable', { name: user.nickname }));
-          invalidateUsers();
-        } catch (error) {
-          toastAdminError(error, t('common:errors.system.message'));
-        } finally {
-          setPendingRowId(null);
-        }
-      },
-    });
-  };
-
-  /** 返回是否成功；失败时由调用方留在弹窗里并提示。 */
-  const onTransferConfirm = async (transferTo: string | undefined): Promise<boolean> => {
-    if (!transferDialog) {
-      return false;
-    }
-    const { kind, user } = transferDialog;
-    try {
-      if (kind === 'disable') {
-        await runStatus(user, 'disabled', transferTo);
-        Toast.success(t('users.danger.doneDisable', { name: user.nickname }));
-      } else {
-        await runDelete(user, transferTo);
-        Toast.success(t('users.danger.doneDelete', { name: user.nickname }));
-      }
-      setTransferDialog(null);
-      invalidateUsers();
-      return true;
-    } catch (error) {
-      toastAdminError(error, t('common:errors.system.message'));
-      return false;
-    }
-  };
-
-  const batchRun = async (kind: 'disable' | 'delete') => {
-    const targets = users.filter((u) => selectedKeys.includes(u.id));
-    const results = await Promise.allSettled(
-      targets.map((u) => (kind === 'disable' ? runStatus(u, 'disabled') : runDelete(u))),
-    );
-    const failures = results
-      .map((r, i) => ({ user: targets[i], reason: r.status === 'rejected' ? r.reason : null }))
-      .filter((f) => f.reason !== null);
-    const okCount = targets.length - failures.length;
-    const action =
-      kind === 'disable' ? t('users.batch.actionDisable') : t('users.batch.actionRemove');
-    if (failures.length === 0) {
-      Toast.success(t('users.batch.doneAll', { action, count: okCount }));
-    } else {
-      Notification.warning({
-        title: t('users.batch.donePartial', { ok: okCount, fail: failures.length, action }),
-        content: failures
-          .map((f) => `${f.user.nickname}：${adminErrorMessage(f.reason, t('common:errors.system.message'))}`)
-          .join('\n'),
-        duration: 0,
-      });
-    }
-    setSelectedKeys([]);
-    invalidateUsers();
-  };
-
-  const confirmBatch = (kind: 'disable' | 'delete') => {
-    const count = selectedKeys.length;
-    const isDisable = kind === 'disable';
-    confirmDanger({
-      title: t(isDisable ? 'users.batch.disableTitle' : 'users.batch.removeTitle', { count }),
-      content: t(isDisable ? 'users.batch.disableContent' : 'users.batch.removeContent'),
-      okText: t(isDisable ? 'users.batch.disableOk' : 'users.batch.removeOk'),
-      cancelText: t('common.thinkAgain'),
-      okType: isDisable ? 'primary' : 'danger',
-      onOk: () => batchRun(kind),
-    });
-  };
-
-  const runExport = async () => {
-    setExporting(true);
-    exportCancelled.current = false;
-    try {
-      const accepted = await exportUsers({
-        keyword: keyword || undefined,
-        status,
-        dept_id: deptId,
-        role_id: roleId,
-        post_id: postId,
-      });
-      let finished = false;
-      for (let i = 0; i < EXPORT_MAX_POLLS; i += 1) {
-        await sleep(EXPORT_POLL_MS);
-        if (exportCancelled.current) {
-          return;
-        }
-        const task = await getTask(accepted.task_id);
-        if (task.state === 'succeeded') {
-          const file = await downloadTask(accepted.task_id);
-          saveDownloadedFile(file, 'users.csv');
-          Toast.success(t('users.exportDone'));
-          finished = true;
-          break;
-        }
-        if (task.state === 'failed' || task.state === 'cancelled') {
-          Toast.error(task.error?.message || t('users.exportFailed'));
-          finished = true;
-          break;
-        }
-      }
-      if (!finished) {
-        Toast.error(t('users.exportFailed'));
-      }
-    } catch (error) {
-      toastAdminError(error, t('users.exportFailed'));
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const showLastLogin = viewportWidth >= 1400;
-  // 岗位列与「最近登录」同档显示：1280 宽放不下，岗位名并进姓名下的灰字行。
-  const showPostColumn = viewportWidth >= 1400;
-  const [moreOpenId, setMoreOpenId] = useState<string | null>(null);
+  useEffect(() => {
+    if (values.create !== '1' || !canCreate) return undefined;
+    const timer = window.setTimeout(() => {
+      openCreate();
+      setValues({ create: undefined });
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [values.create, canCreate]);
 
   const columns: ColumnProps<User>[] = [
     {
-      title: t('users.table.user'),
-      width: 220,
-      render: (_: unknown, record: User) => {
-        // 岗位列显示时灰字行只留登录账号，避免同一信息出现两次。
-        const subline = showPostColumn
-          ? (record.username ?? '')
-          : [record.username, record.post_name].filter(Boolean).join(' · ');
-        return (
-          <div className="flex items-center gap-2">
-            <Avatar size="small" src={record.avatar ?? undefined}>
-              {record.nickname.slice(0, 1)}
-            </Avatar>
-            <div className="min-w-0">
-              {canUpdate ? (
-                <Button type="tertiary" size="small" theme="borderless" onClick={() => openEdit(record)}>
-                  <Typography.Text strong ellipsis={{ showTooltip: true }}>
-                    {record.nickname}
-                  </Typography.Text>
-                </Button>
-              ) : (
-                <Typography.Text strong ellipsis={{ showTooltip: true }}>
-                  {record.nickname}
-                </Typography.Text>
-              )}
-              {subline ? (
-                <div>
-                  <Typography.Text type="secondary" size="small" ellipsis={{ showTooltip: true }}>
-                    {subline}
-                  </Typography.Text>
-                </div>
-              ) : null}
-            </div>
+      title: t('users.table.name'),
+      width: 86,
+      onHeaderCell: () => COMPACT_CELL_PROPS,
+      onCell: () => COMPACT_CELL_PROPS,
+      render: (_: unknown, record: User) => (
+        <div className="flex items-center gap-2">
+          <Avatar size="extra-small" src={record.avatar ?? undefined}>{record.nickname.slice(0, 1)}</Avatar>
+          <Typography.Text strong ellipsis={{ showTooltip: true }}>{record.nickname}</Typography.Text>
+        </div>
+      ),
+    },
+    {
+      title: t('users.table.loginName'),
+      width: 86,
+      onHeaderCell: () => COMPACT_CELL_PROPS,
+      onCell: () => COMPACT_CELL_PROPS,
+      render: (_: unknown, record: User) => (
+        <Typography.Text type="secondary" ellipsis={{ showTooltip: true }}>
+          {record.username ?? '—'}
+        </Typography.Text>
+      ),
+    },
+    {
+      title: t('users.table.deptPost'),
+      width: 120,
+      onHeaderCell: () => COMPACT_CELL_PROPS,
+      onCell: () => COMPACT_CELL_PROPS,
+      render: (_: unknown, record: User) => (
+        <div className="min-w-0">
+          <Typography.Text ellipsis={{ showTooltip: true }}>{record.dept_name ?? '—'}</Typography.Text>
+          <div>
+            <Typography.Text type="secondary" size="small" ellipsis={{ showTooltip: true }}>
+              {record.post_name ?? t('common.unset')}
+            </Typography.Text>
           </div>
-        );
-      },
-    },
-    {
-      title: t('users.table.phone'),
-      width: 140,
-      render: (_: unknown, record: User) => (
-        <Tooltip content={record.phone}>
-          <Typography.Text>{maskPhone(record.phone) || '—'}</Typography.Text>
-        </Tooltip>
+        </div>
       ),
     },
-    {
-      title: t('users.table.dept'),
-      width: 140,
-      render: (_: unknown, record: User) => (
-        <Typography.Text ellipsis={{ showTooltip: true }}>{record.dept_name ?? '—'}</Typography.Text>
-      ),
-    },
-    ...(showPostColumn
-      ? [
-          {
-            title: t('users.table.post'),
-            width: 140,
-            render: (_: unknown, record: User) => (
-              <Typography.Text ellipsis={{ showTooltip: true }}>
-                {record.post_name ?? '—'}
-              </Typography.Text>
-            ),
-          } satisfies ColumnProps<User>,
-        ]
-      : []),
     {
       title: t('users.table.roles'),
-      width: 170,
+      width: 105,
+      onHeaderCell: () => COMPACT_CELL_PROPS,
+      onCell: () => COMPACT_CELL_PROPS,
       render: (_: unknown, record: User) => {
-        if (record.role_names.length === 0) {
-          return <Typography.Text type="secondary">—</Typography.Text>;
-        }
+        if (record.role_names.length === 0) return <Typography.Text type="secondary">—</Typography.Text>;
         const shown = record.role_names.slice(0, 2);
         const overflow = record.role_names.length - shown.length;
-        const tooltip =
-          record.role_names.join('、') +
-          (record.role_ids.length > record.role_names.length
-            ? `，${t('users.table.otherRoles', { count: record.role_ids.length })}`
-            : '');
         return (
           <Space spacing={4} wrap>
-            {shown.map((name, index) => (
-              <Tag key={record.role_ids[index] ?? name} size="small">
-                {name}
-              </Tag>
-            ))}
+            {shown.map((name, index) => <Tag key={record.role_ids[index] ?? name} size="small">{name}</Tag>)}
             {overflow > 0 ? (
-              <Tooltip content={tooltip}>
-                <Typography.Text type="secondary" size="small">
-                  {t('users.table.moreRoles', { count: overflow })}
-                </Typography.Text>
+              <Tooltip content={record.role_names.join('、')}>
+                <Typography.Text type="secondary" size="small">{t('users.table.moreRoles', { count: overflow })}</Typography.Text>
               </Tooltip>
             ) : null}
           </Space>
@@ -575,118 +314,62 @@ export function UsersPage() {
       },
     },
     {
-      title: t('users.table.status'),
-      width: 100,
-      render: (_: unknown, record: User) => <StatusTag status={record.status} />,
-    },
-    ...(showLastLogin
-      ? [
-          {
-            title: t('users.table.lastLogin'),
-            width: 120,
-            render: (_: unknown, record: User) => (
-              <Typography.Text type="secondary">
-                {record.last_login_time
-                  ? formatRelativeTime(record.last_login_time)
-                  : t('users.table.neverLogin')}
-              </Typography.Text>
-            ),
-          } satisfies ColumnProps<User>,
-        ]
-      : []),
-    {
-      title: t('users.table.actions'),
-      width: 170,
-      fixed: 'right',
+      title: t('users.table.mfa'),
+      width: 104,
+      onHeaderCell: () => COMPACT_CELL_PROPS,
+      onCell: () => COMPACT_CELL_PROPS,
       render: (_: unknown, record: User) => {
-        const isSelf = record.id === selfId;
-        const menuItems = [
-          canUpdate && !isSelf
-            ? {
-                key: 'toggle',
-                name:
-                  record.status === 'enabled'
-                    ? t('users.table.disable')
-                    : t('users.table.enable'),
-                onClick: () =>
-                  record.status === 'enabled'
-                    ? void requestDanger(record, 'disable')
-                    : void onEnable(record),
-              }
-            : null,
-          canReset
-            ? {
-                key: 'reset',
-                name: t('users.table.resetPassword'),
-                onClick: () => setResetTarget(record),
-              }
-            : null,
-          canDelete && !isSelf
-            ? {
-                key: 'delete',
-                name: t('users.table.delete'),
-                onClick: () => void requestDanger(record, 'delete'),
-              }
-            : null,
-        ].filter((item): item is { key: string; name: string; onClick: () => void } => item !== null);
-        return (
-          <Space spacing={0}>
-            {canUpdate ? (
-              <Button
-                type="primary"
-                size="small"
-                theme="borderless"
-                style={ACTION_BUTTON_STYLE}
-                onClick={() => openEdit(record)}
-              >
-                {t('users.table.edit')}
-              </Button>
-            ) : null}
-            {menuItems.length > 0 ? (
-              <Dropdown
-                trigger="click"
-                position="bottomRight"
-                visible={moreOpenId === record.id}
-                onVisibleChange={(v) => setMoreOpenId(v ? record.id : null)}
-                render={
-                  <Dropdown.Menu>
-                    {menuItems.map((item) => (
-                      <Dropdown.Item
-                        key={item.key}
-                        onClick={() => {
-                          setMoreOpenId(null);
-                          item.onClick();
-                        }}
-                      >
-                        {item.name}
-                      </Dropdown.Item>
-                    ))}
-                  </Dropdown.Menu>
-                }
-              >
-                <Button
-                  type="primary"
-                  size="small"
-                  theme="borderless"
-                  style={ACTION_BUTTON_STYLE}
-                  loading={pendingRowId === record.id}
-                >
-                  {t('users.table.more')}
-                </Button>
-              </Dropdown>
-            ) : null}
-          </Space>
-        );
+        const enabled = record.mfa_enabled ?? record.is_admin;
+        return enabled ? <Tag color="green">{t('users.mfa.bound')}</Tag> : <Tag>{t('users.mfa.unbound')}</Tag>;
       },
     },
-  ];
+    {
+      title: t('users.table.lastEnter'),
+      width: 104,
+      onHeaderCell: () => COMPACT_CELL_PROPS,
+      onCell: () => COMPACT_CELL_PROPS,
+      render: (_: unknown, record: User) => (
+        <Typography.Text type="secondary">
+          {record.last_login_time ? formatRelativeTime(record.last_login_time) : t('users.table.neverLogin')}
+        </Typography.Text>
+      ),
+    },
+    {
+      title: t('users.table.status'),
+      width: 56,
+      onHeaderCell: () => COMPACT_CELL_PROPS,
+      onCell: () => COMPACT_CELL_PROPS,
+      render: (_: unknown, record: User) => <StatusTag status={record.status} />,
+    },
+    {
+      title: t('users.table.actions'),
+      width: 56,
+      onHeaderCell: () => COMPACT_CELL_PROPS,
+      onCell: () => COMPACT_CELL_PROPS,
+      render: (_: unknown, record: User) => {
+        const isRisky = record.role_ids.some((id) => {
+          const role = roleById.get(id);
+          return !role || !canUseOrdinaryRole(role);
+        });
+        const isManagedAdmin = record.is_admin || record.is_super || isRisky;
+        return canUpdate && !isManagedAdmin ? (
+          <Button type="primary" size="small" theme="borderless" style={ACTION_BUTTON_STYLE} onClick={() => openEdit(record)}>
+            {t('users.table.edit')}
+          </Button>
+        ) : (
+          <Tooltip content={t('users.adminOutOfScope')}>
+            <Typography.Text type="secondary" size="small">—</Typography.Text>
+          </Tooltip>
+        );
+      },
+    },  ];
 
   const isFirstLoading = usersQuery.isPending && !usersQuery.data;
 
   return (
     <div className="flex gap-4">
       {panelOpen ? (
-        <aside className="flex w-[220px] shrink-0 flex-col gap-2">
+        <aside className="flex w-[200px] shrink-0 flex-col gap-2">
           <Input
             prefix={<IconSearch />}
             placeholder={t('users.deptPanel.searchPlaceholder')}
@@ -724,16 +407,6 @@ export function UsersPage() {
               <Button type="tertiary" size="small" onClick={() => setPanelOpen((v) => !v)}>
                 {panelOpen ? t('users.deptPanel.hide') : t('users.deptPanel.show')}
               </Button>
-              {canExport ? (
-                <Button
-                  type="tertiary"
-                  icon={<IconDownload />}
-                  loading={exporting}
-                  onClick={() => void runExport()}
-                >
-                  {exporting ? t('users.exporting') : t('users.export')}
-                </Button>
-              ) : null}
               {canCreate ? (
                 <Button theme="solid" icon={<IconPlus />} onClick={openCreate}>
                   {t('users.addUser')}
@@ -804,29 +477,7 @@ export function UsersPage() {
           ) : null}
         </div>
 
-        {selectedKeys.length > 0 ? (
-          <div className="flex items-center gap-3 rounded-md border border-[var(--semi-color-border)] bg-[var(--semi-color-fill-0)] px-3 py-2">
-            <Typography.Text>{t('users.batch.selected', { count: selectedKeys.length })}</Typography.Text>
-            {canUpdate ? (
-              <Button type="tertiary" size="small" onClick={() => confirmBatch('disable')}>
-                {t('users.batch.disable')}
-              </Button>
-            ) : null}
-            {canDelete ? (
-              <Button
-                type="tertiary"
-                size="small"
-                theme="solid"
-                onClick={() => confirmBatch('delete')}
-              >
-                {t('users.batch.remove')}
-              </Button>
-            ) : null}
-            <Button type="tertiary" size="small" onClick={() => setSelectedKeys([])}>
-              {t('users.batch.cancel')}
-            </Button>
-          </div>
-        ) : null}
+
 
         {usersQuery.isError || usersQuery.isPaused ? (
           <OrgErrorState
@@ -837,18 +488,24 @@ export function UsersPage() {
             onRetry={() => void usersQuery.refetch()}
           />
         ) : isFirstLoading ? (
-          <Table<User> columns={columns} dataSource={[]} loading rowKey="id" pagination={false} />
+          <Table<User> columns={columns} dataSource={[]} loading rowKey="id" pagination={false} size="small" />
         ) : users.length === 0 ? (
           <Empty
-            title={hasFilters ? t('users.noResult.title') : t('users.empty.title')}
-            description={hasFilters ? t('users.noResult.description') : t('users.empty.description')}
+            title={
+              deptId && !keyword && !status && !roleId && !postId
+                ? t('users.emptyDept.title')
+                : hasFilters
+                  ? t('users.noResult.title')
+                  : t('users.empty.title')
+            }
+            description={hasFilters && !deptId ? t('users.noResult.description') : t('users.empty.description')}
           >
-            {hasFilters ? (
+            {deptId && !keyword && !status && !roleId && !postId ? (
+              canCreate ? <Button type="primary" onClick={openCreate}>{t('users.emptyDept.createHere')}</Button> : null
+            ) : hasFilters ? (
               <Button onClick={clearFilters}>{t('users.filters.clear')}</Button>
             ) : canCreate ? (
-              <Button theme="solid" onClick={openCreate}>
-                {t('users.addUser')}
-              </Button>
+              <Button type="primary" onClick={openCreate}>{t('users.addUser')}</Button>
             ) : null}
           </Empty>
         ) : (
@@ -857,13 +514,9 @@ export function UsersPage() {
               columns={columns}
               dataSource={users}
               rowKey="id"
-              size="default"
+              size="small"
               loading={usersQuery.isFetching && !isFirstLoading}
               pagination={false}
-              rowSelection={{
-                selectedRowKeys: selectedKeys,
-                onChange: (keys) => setSelectedKeys(keys as (string | number)[]),
-              }}
             />
             {total > pageSize || page > 1 ? (
               <div className="flex justify-end">
@@ -891,17 +544,6 @@ export function UsersPage() {
         defaultDeptId={deptId}
         onClose={() => setSheetOpen(false)}
         onSaved={invalidateUsers}
-      />
-      <ResetPasswordModal
-        key={resetTarget?.id ?? 'reset-password-closed'}
-        user={resetTarget}
-        onClose={() => setResetTarget(null)}
-      />
-      <TransferConfirmModal
-        key={transferDialog ? `${transferDialog.kind}-${transferDialog.user.id}` : 'transfer-confirm-closed'}
-        state={transferDialog}
-        onClose={() => setTransferDialog(null)}
-        onConfirm={onTransferConfirm}
       />
     </div>
   );

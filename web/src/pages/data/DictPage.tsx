@@ -390,10 +390,25 @@ export function DictPage() {
 
   const groups = types.data?.items ?? [];
   const searching = debouncedKeyword.length > 0;
+  const primaryAction = canCreate ? (
+    <Button
+      theme="solid"
+      icon={<IconPlus />}
+      onClick={() => {
+        if (selectedTypeId) {
+          setItemModal({ open: true, item: null });
+        } else {
+          setTypeModal({ open: true, type: null });
+        }
+      }}
+    >
+      {selectedTypeId ? t('detail.addItem') : t('group.add')}
+    </Button>
+  ) : null;
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+      <PageHeader title={t('title')} subtitle={t('subtitle')} extra={primaryAction} />
 
       <div className="flex gap-4">
         {/* 左栏：选项组 */}
@@ -437,6 +452,13 @@ export function DictPage() {
                       }}
                     >
                       {t('group.clearSearch')}
+                    </Button>
+                  ) : canCreate ? (
+                    <Button
+                      size="small"
+                      onClick={() => setTypeModal({ open: true, type: null })}
+                    >
+                      {t('group.goAdd')}
                     </Button>
                   ) : null}
                 </Empty>
@@ -551,7 +573,6 @@ export function DictPage() {
                   ) : null}
                   {canCreate ? (
                     <Button
-                      theme="solid"
                       size="small"
                       onClick={() => setItemModal({ open: true, item: null })}
                     >
@@ -615,10 +636,10 @@ export function DictPage() {
                     {canCreate ? (
                       <Button
                         size="small"
-                        theme="solid"
+                        type="primary"
                         onClick={() => setItemModal({ open: true, item: null })}
                       >
-                        {t('detail.addItem')}
+                        {t('group.goAdd')}
                       </Button>
                     ) : null}
                   </Empty>

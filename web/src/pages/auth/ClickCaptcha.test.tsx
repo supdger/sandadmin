@@ -46,8 +46,8 @@ describe('ClickCaptcha', () => {
 
     renderCaptcha();
 
-    expect(await screen.findByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
+    expect(await screen.findByText('系统出了点问题，请稍后再试。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制查询编号' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '重试' }));
 

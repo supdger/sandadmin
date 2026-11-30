@@ -111,7 +111,7 @@ describe('PreferencesPage', () => {
 
     expect(await screen.findByText('出了点问题')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '复制问题信息' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '复制查询编号' })).not.toBeInTheDocument();
   });
 
   it('shows the unified system notice with a copy action on HTTP 5xx', async () => {
@@ -126,8 +126,8 @@ describe('PreferencesPage', () => {
 
     // Kind title stays; the description switches to the unified system copy.
     expect(await screen.findByText('出了点问题')).toBeInTheDocument();
-    expect(screen.getByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
+    expect(screen.getByText('系统出了点问题，请稍后再试。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制查询编号' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 

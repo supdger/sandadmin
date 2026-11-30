@@ -68,6 +68,45 @@ async function menuPagePaths(page: Page): Promise<string[]> {
   return paths;
 }
 
+
+test('dev=1 一键进入后台，不需要填写口令', async ({ page }) => {
+  await page.goto('/login?dev=1');
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByText('系统工作台')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('管理本单位账号、插件与系统运行状态')).toBeVisible();
+});
+
+test('非生产 mock_fault 能触发系统故障弹窗', async ({ page }) => {
+  await page.goto('/login?dev=1&redirect=%2Fsystem%2Fuser%3Fmock_fault%3D1');
+  const modal = page.locator('.semi-modal').filter({ hasText: '查询编号' });
+  await expect(modal.getByText('系统出了点问题，请稍后再试。')).toBeVisible({ timeout: 15_000 });
+  await expect(modal.getByText('查询编号', { exact: true })).toBeVisible();
+  await expect(modal.getByText(/^[2-9A-HJ-KM-NP-Z]{6}$/)).toBeVisible();
+  await expect(modal.getByText(/查询编号：[2-9A-HJ-KM-NP-Z]{6}。把查询编号告诉客服即可。/)).toBeVisible();
+  await expect(modal.getByRole('button', { name: '复制查询编号' })).toBeVisible();
+  const text = (await modal.innerText()).replace(/[2-9A-HJ-KM-NP-Z]{6}/, '');
+  expect(text).not.toContain('HTTP');
+  expect(text).not.toContain('请求编号');
+  expect(text).not.toContain('INTERNAL_ERROR');
+  expect(text).not.toContain('/api/');
+});
+
+
+test('深色模式下第一批菜单页不回落到刺眼白底', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.addInitScript(() => window.localStorage.setItem('sandadmin.theme', 'dark'));
+  await loginAsAdmin(page);
+  await page.goto('/');
+  const paths = await menuPagePaths(page);
+  for (const path of paths) {
+    await page.goto(path);
+    await page.waitForSelector('#root > *', { timeout: 10_000 });
+    await expect(page.locator('body')).toHaveAttribute('theme-mode', 'dark');
+    const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(background, `${path} 深色模式 body 背景不应是纯白`).not.toBe('rgb(255, 255, 255)');
+  }
+});
+
 test('每个菜单页可打开且无报错、无空白', async ({ page }) => {
   test.setTimeout(300_000);
   await loginAsAdmin(page);
@@ -105,6 +144,12 @@ test('每个菜单页可打开且无报错、无空白', async ({ page }) => {
         errors.push('加载未收敛：页面 Spin 持续存在');
       }
 
+      const horizontalOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      );
+      if (horizontalOverflow) {
+        errors.push('1280 宽下出现页面级横向滚动');
+      }
       const rootText = await page.evaluate(
         () => document.getElementById('root')?.innerText.trim() ?? '',
       );

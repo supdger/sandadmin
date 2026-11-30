@@ -1,5 +1,5 @@
 export default {
-  title: '个人设置',
+  title: '个人中心',
   subtitle: '管理你自己的资料和密码',
 
   tabs: {

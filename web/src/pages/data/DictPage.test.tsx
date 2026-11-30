@@ -65,14 +65,17 @@ describe('DictPage', () => {
     setToken('mock-admin-token');
     renderPage();
 
-    expect(await screen.findByText('选项管理')).toBeInTheDocument();
+    expect(await screen.findByText('数据字典')).toBeInTheDocument();
     const group = await screen.findByText('客户来源');
     await userEvent.click(group);
 
     expect(await screen.findByText('电话咨询')).toBeInTheDocument();
     expect(screen.getByText('朋友介绍')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /添加选项组/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '添加选项' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /新建选项组/ })).toBeInTheDocument();
+    const primaryButtons = screen
+      .getAllByRole('button')
+      .filter((el) => el.textContent === '新建选项' && el.className.includes('solid'));
+    expect(primaryButtons).toHaveLength(1);
     // 系统组带「系统自带」标记。
     expect(screen.getAllByText('系统自带').length).toBeGreaterThan(0);
   });
@@ -82,7 +85,8 @@ describe('DictPage', () => {
     renderPage();
 
     await screen.findByText('客户来源');
-    await userEvent.click(screen.getByRole('button', { name: /添加选项组/ }));
+    // 页头和左栏都保留入口时，页头的主按钮排在 DOM 前面。
+    await userEvent.click(screen.getAllByRole('button', { name: /新建选项组/ })[0]);
 
     // 弹窗打开后出现组名输入框。
     await screen.findByPlaceholderText('例如：客户来源');
@@ -177,8 +181,8 @@ describe('DictPage', () => {
     await userEvent.click(await screen.findByText('客户来源'));
     await screen.findByText('电话咨询');
 
-    expect(screen.queryByRole('button', { name: /添加选项组/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '添加选项' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /新建选项组/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '新建选项' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '编辑选项组' })).not.toBeInTheDocument();
     expect(screen.queryAllByLabelText('拖动调整顺序')).toHaveLength(0);
     // 行内不出现「编辑」按钮与「更多」下拉。

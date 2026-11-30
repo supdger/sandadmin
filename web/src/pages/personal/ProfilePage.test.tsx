@@ -49,7 +49,7 @@ describe('ProfilePage', () => {
     setToken('mock-admin-token');
     renderPage();
 
-    expect(await screen.findByText('个人设置')).toBeInTheDocument();
+    expect(await screen.findByText('个人中心')).toBeInTheDocument();
     expect(await screen.findByDisplayValue('管理员')).toBeInTheDocument();
     expect(screen.getByDisplayValue('13800000001')).toBeInTheDocument();
     // Read-only section explains admin-managed fields (all tabs stay mounted).
@@ -117,7 +117,7 @@ describe('ProfilePage', () => {
 
     // Every mounted tab hits the same failing query and shows its own error.
     expect(
-      (await screen.findAllByText('系统出了点问题，请稍后再试')).length,
+      (await screen.findAllByText('系统出了点问题，请稍后再试。')).length,
     ).toBeGreaterThan(0);
   });
 });

@@ -1,11 +1,11 @@
 export default {
   cancel: '取消',
-  title: '选项管理',
+  title: '数据字典',
   subtitle: '管理各个下拉框里能选的内容，改完立即生效',
 
   group: {
     searchPlaceholder: '搜索选项组',
-    add: '添加选项组',
+    add: '新建选项组',
     itemCount: '{{count}} 个选项',
     systemTag: '系统自带',
     pluginTag: '插件：{{name}}',
@@ -14,12 +14,13 @@ export default {
     emptyDesc: '添加后，就能在业务页面的下拉框里使用',
     noResult: '没有找到这个选项组',
     clearSearch: '清空搜索',
+    goAdd: '去添加',
   },
 
   detail: {
     noSelection: '在左边选一个选项组',
     remark: '说明',
-    addItem: '添加选项',
+    addItem: '新建选项',
     editType: '编辑选项组',
     more: '更多',
     deleteType: '删除选项组',
@@ -85,16 +86,16 @@ export default {
 
     deleteUsedTitle: '“{{label}}”可能已经有数据在用',
     deleteUsedContent:
-      '删除后，已经选了它的数据可能显示不出名称，不能撤销。建议改为停用。',
+      '删除后，已经选了它的数据可能显示不出名称；这条选项会先进入回收站，可以恢复。建议改为停用。',
     disableInstead: '改为停用',
     deleteAnyway: '仍然删除',
 
     deleteItemTitle: '删除「{{label}}」？',
-    deleteItemContent: '删除后不能撤销，已经选了这个选项的数据会显示为空。',
+    deleteItemContent: '删除后会先进入回收站，可以恢复；已经选了这个选项的数据会显示为空。',
     deleteOk: '删除',
 
     deleteTypeTitle: '删除「{{name}}」？',
-    deleteTypeContent: '组里的 {{count}} 个选项会一起删除，不能撤销。',
+    deleteTypeContent: '组里的 {{count}} 个选项会一起进入回收站，可以恢复。',
 
     added: '已添加「{{name}}」',
     deleted: '已删除「{{name}}」',

@@ -33,6 +33,41 @@ function renderHost(entry: string) {
   return router;
 }
 
+function mockMenusWithPlugin() {
+  server.use(
+    http.get(`${v1}/me/menus`, () =>
+      HttpResponse.json({ code: 'OK',
+        data: {
+          menu_version: 1,
+          items: [
+            {
+              key: 'plugin:sand-hello',
+              type: 'group',
+              title: '你好插件',
+              icon: 'star',
+              path: null,
+              url: null,
+              children: [
+                {
+                  key: 'plugin:sand-hello:home',
+                  type: 'page',
+                  title: '插件首页',
+                  title_key: 'menu.home',
+                  plugin: 'sand-hello',
+                  icon: null,
+                  path: '/plugin/sand-hello',
+                  url: null,
+                },
+              ],
+            },
+          ],
+        },
+        request_id: 't',
+      }),
+    ),
+  );
+}
+
 function mockMenusWithoutPlugin() {
   server.use(
     http.get(`${v1}/me/menus`, () =>
@@ -63,6 +98,7 @@ describe('PluginHostPage', () => {
 
   it('renders the plugin index page when installed and permitted', async () => {
     setToken('mock-admin-token');
+    mockMenusWithPlugin();
     renderHost('/plugin/sand-hello');
 
     expect(await screen.findByText('你好，插件')).toBeInTheDocument();
@@ -70,6 +106,7 @@ describe('PluginHostPage', () => {
 
   it('renders plugin-declared sub routes', async () => {
     setToken('mock-admin-token');
+    mockMenusWithPlugin();
     renderHost('/plugin/sand-hello/about');
 
     expect(await screen.findByText('关于你好插件')).toBeInTheDocument();

@@ -84,7 +84,7 @@ describe('adminClient', () => {
     expect(err).toBeInstanceOf(AdminApiError);
     const apiErr = err as AdminApiError;
     expect(apiErr.system).toBe(true);
-    expect(apiErr.message).toBe('系统出了点问题，请稍后再试');
+    expect(apiErr.message).toBe('系统出了点问题，请稍后再试。');
     expect(apiErr.httpStatus).toBe(500);
     expect(apiErr.requestId).toBe('req-500');
     expect(isAdminSystemError(err)).toBe(true);

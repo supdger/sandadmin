@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { env } from '@/config/env';
 import { getAnnouncementPopup } from '@/api/v1/notifications';
 import { ImportantAnnouncementModal } from '@/components/ImportantAnnouncementModal';
 
@@ -15,11 +16,12 @@ export function AnnouncementPopup() {
     queryFn: getAnnouncementPopup,
     staleTime: 60_000,
     retry: 1,
+    enabled: !env.enableMocks,
   });
   const [closed, setClosed] = useState(false);
 
   const items = popup.data?.items ?? [];
-  if (closed || items.length === 0) {
+  if (env.enableMocks || closed || items.length === 0) {
     return null;
   }
   return (

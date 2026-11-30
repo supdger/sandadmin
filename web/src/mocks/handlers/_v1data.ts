@@ -6,9 +6,11 @@ import type { User } from '@/api/v1/users';
 import type { MenuTree } from '@/api/v1/menus';
 import type { PermissionGroup } from '@/api/v1/permissions';
 
+import { isRecord, nullableString, readStorageJson, removeStorage, replaceArray, writeStorageJson } from './_mockStorage';
+
 /**
- * `/api/admin/v1` mock 的可变内存状态。写入在页面生命周期内持久
- * （模块级状态）；测试通过 `resetV1Mock` 重置。
+ * `/api/admin/v1` mock 的可变演示状态。组织域写入会同步到浏览器 localStorage，
+ * 刷新后仍保留；测试通过 `resetV1Mock` 清除持久化并恢复出厂种子。
  */
 
 // 涉及权限的数据每次变化都递增，让客户端的
@@ -146,9 +148,9 @@ export const mockRoles: Role[] = [
   { id: 'role-super', name: '超级管理员', remark: '内置角色，不可修改', is_system: true, is_super: true, status: 'enabled', data_scope: 'all', user_count: 1, update_time: T0 },
   { id: 'role-admin', name: '系统管理员', remark: '日常运维权限', is_system: true, is_super: false, status: 'enabled', data_scope: 'all', user_count: 2, update_time: T0 },
   { id: 'role-tech-lead', name: '技术负责人', remark: null, is_system: false, is_super: false, status: 'enabled', data_scope: 'dept_and_child', user_count: 3, update_time: T0 },
-  { id: 'role-ops', name: '运营专员', remark: null, is_system: false, is_super: false, status: 'enabled', data_scope: 'dept', user_count: 4, update_time: T0 },
+  { id: 'role-ops', name: '运营专员', remark: null, is_system: false, is_super: false, status: 'enabled', data_scope: 'dept_and_child', user_count: 4, update_time: T0 },
   { id: 'role-viewer', name: '只读访客', remark: '仅查看', is_system: false, is_super: false, status: 'disabled', data_scope: 'self', user_count: 0, update_time: T0 },
-  { id: 'role-brand', name: '品牌推广', remark: '只看指定部门的数据', is_system: false, is_super: false, status: 'enabled', data_scope: 'custom', user_count: 1, update_time: T0 },
+  { id: 'role-brand', name: '品牌推广', remark: '只看指定部门的数据', is_system: false, is_super: false, status: 'enabled', data_scope: 'dept_and_child', user_count: 1, update_time: T0 },
 ];
 
 function makeUser(i: number, overrides: Partial<User> = {}): User {
@@ -166,7 +168,7 @@ function makeUser(i: number, overrides: Partial<User> = {}): User {
           ? 'post-2'
           : 'post-3';
   const roleIds =
-    overrides.role_ids ?? (i % 4 === 0 ? ['role-admin'] : i % 4 === 1 ? ['role-tech-lead'] : ['role-ops']);
+    overrides.role_ids ?? (i % 3 === 0 ? ['role-tech-lead'] : i % 3 === 1 ? ['role-ops'] : ['role-brand']);
   return {
     id: `u-${String(i + 1).padStart(3, '0')}`,
     username: `user${String(i + 1).padStart(3, '0')}`,
@@ -179,6 +181,7 @@ function makeUser(i: number, overrides: Partial<User> = {}): User {
     is_admin: i === 0,
     is_super: i === 0,
     must_change_password: i === 1,
+    mfa_enabled: i === 0,
     permissions: i === 0 ? ['*'] : [],
     dept_id: deptId,
     dept_name: { 'dept-tech': '技术部', 'dept-product': '产品部', 'dept-ops': '运营部', 'dept-root': '沙盒网络' }[deptId] ?? null,
@@ -190,6 +193,26 @@ function makeUser(i: number, overrides: Partial<User> = {}): User {
     create_time: `2026-0${1 + (i % 5)}-${String(3 + (i % 25)).padStart(2, '0')}T10:00:00+08:00`,
     ...overrides,
   };
+}
+
+
+const HIGH_RISK_ROLE_PERMISSION = /(?:^|:)(?:role:permission:update|user:reset-password|user:delete|user:export|menu:(?:create|update|delete|reset)|update:(?:start|upload)|plugin:(?:install|upgrade|uninstall|upload)|credential|token|security|open-api|api-client)/;
+
+/** 普通账号路径只接受非系统、非超管且不带高危权限码的角色。 */
+export function isRiskyRole(role: Role): boolean {
+  if (role.is_system || role.is_super) return true;
+  const codes = mockRolePermissions.get(role.id)?.permission_codes ?? [];
+  return codes.some((code) => HIGH_RISK_ROLE_PERMISSION.test(code));
+}
+
+/** 角色列表对外补充高危标记；普通账号表单据此收窄，不靠名称猜测。 */
+export function roleListView(role: Role): Role {
+  return { ...role, is_high_risk: isRiskyRole(role) };
+}
+
+/** 普通账号新建/编辑允许选择的角色。 */
+export function isOrdinaryMockRole(role: Role): boolean {
+  return role.status === 'enabled' && !isRiskyRole(role);
 }
 
 export const mockUsers: User[] = [
@@ -323,6 +346,22 @@ export const mockPermissionTree: PermissionGroup[] = [
         actions: [{ code: 'system:task:index', action: 'index', label: '查看' }],
       },
       {
+        menu_key: 'system:param',
+        title: '参数配置',
+        actions: [
+          { code: 'system:param:index', action: 'index', label: '查看' },
+          { code: 'system:param:update', action: 'update', label: '保存' },
+        ],
+      },
+      {
+        menu_key: 'system:recycle',
+        title: '回收站',
+        actions: [
+          { code: 'system:recycle:index', action: 'index', label: '查看' },
+          { code: 'system:recycle:update', action: 'update', label: '恢复和彻底删除' },
+        ],
+      },
+      {
         menu_key: 'system:plugin',
         title: '插件管理',
         actions: [
@@ -370,11 +409,11 @@ export function buildMenuTree(): MenuTree {
         visible: true,
         locked: { move: false, hide: false },
         children: [
-          { key: 'system:user', type: 'page', title: '用户管理', icon: 'user', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/user' },
+          { key: 'system:user', type: 'page', title: '账号管理', icon: 'user', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/user' },
           { key: 'system:dept', type: 'page', title: '部门管理', icon: 'building', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/dept' },
           { key: 'system:post', type: 'page', title: '岗位管理', icon: 'idcard', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/post' },
-          { key: 'system:role', type: 'page', title: '角色权限', icon: 'safe', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/role' },
-          { key: 'system:menu', type: 'page', title: '菜单管理', icon: 'menu', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/menu' },
+          { key: 'system:role', type: 'page', title: '角色权限', icon: 'safe', source: { kind: 'system' }, visible: false, locked: { move: false, hide: false }, url: '/system/role' },
+          { key: 'system:menu', type: 'page', title: '菜单管理', icon: 'menu', source: { kind: 'system' }, visible: false, locked: { move: false, hide: false }, url: '/system/menu' },
         ],
       },
       {
@@ -386,9 +425,9 @@ export function buildMenuTree(): MenuTree {
         visible: true,
         locked: { move: false, hide: false },
         children: [
-          { key: 'system:dict', type: 'page', title: '选项管理', icon: 'list', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/data/dict' },
-          { key: 'system:file', type: 'page', title: '文件管理', icon: 'folder', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/data/file' },
-          { key: 'system:announcement', type: 'page', title: '公告管理', icon: 'bell', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/data/notice' },
+          { key: 'system:dict', type: 'page', title: '数据字典', icon: 'list', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/data/dict' },
+          { key: 'system:file', type: 'page', title: '文件管理', icon: 'folder', source: { kind: 'system' }, visible: false, locked: { move: false, hide: false }, url: '/data/file' },
+          { key: 'system:announcement', type: 'page', title: '公告管理', icon: 'bell', source: { kind: 'system' }, visible: false, locked: { move: false, hide: false }, url: '/data/notice' },
         ],
       },
       {
@@ -400,11 +439,13 @@ export function buildMenuTree(): MenuTree {
         visible: true,
         locked: { move: false, hide: false },
         children: [
-          { key: 'preferences', type: 'page', title: '偏好设置', icon: 'setting', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/preferences' },
-          { key: 'custom:docs', type: 'link', title: '帮助文档', icon: null, source: { kind: 'custom' }, visible: true, locked: { move: false, hide: false }, url: 'https://docs.example.com' },
-          { key: 'system:plugin', type: 'page', title: '插件管理', icon: 'layers', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/plugins' },
-          { key: 'system:update', type: 'page', title: '系统更新', icon: 'refresh', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/update' },
-          { key: 'system:task', type: 'page', title: '任务中心', icon: 'clock', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/tasks' },
+          { key: 'system:param', type: 'page', title: '参数配置', icon: 'setting', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/params' },
+          { key: 'system:recycle', type: 'page', title: '回收站', icon: 'delete', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/recycle' },
+          { key: 'preferences', type: 'page', title: '偏好设置', icon: 'setting', source: { kind: 'system' }, visible: false, locked: { move: false, hide: false }, url: '/preferences' },
+          { key: 'custom:docs', type: 'link', title: '帮助文档', icon: null, source: { kind: 'custom' }, visible: false, locked: { move: false, hide: false }, url: 'https://docs.example.com' },
+          { key: 'system:plugin', type: 'page', title: '插件管理', icon: 'layers', source: { kind: 'system' }, visible: false, locked: { move: false, hide: false }, url: '/system/plugins' },
+          { key: 'system:update', type: 'page', title: '系统更新', icon: 'refresh', source: { kind: 'system' }, visible: false, locked: { move: false, hide: false }, url: '/system/update' },
+          { key: 'system:task', type: 'page', title: '任务中心', icon: 'clock', source: { kind: 'system' }, visible: false, locked: { move: false, hide: false }, url: '/system/tasks' },
         ],
       },
       {
@@ -425,7 +466,7 @@ export function buildMenuTree(): MenuTree {
         title: '你好插件',
         icon: 'star',
         source: { kind: 'plugin', plugin_label: '你好插件' },
-        visible: true,
+        visible: false,
         locked: { move: false, hide: false },
         children: [
           {
@@ -465,7 +506,7 @@ const seededRolePermissions: [string, RolePermissionsState][] = [
   [
     'role-brand',
     {
-      data_scope: 'custom',
+      data_scope: 'dept_and_child',
       dept_ids: ['dept-frontend'],
       permission_codes: ['system:user:index'],
       base_version: 1,
@@ -548,6 +589,146 @@ export const mockTasks: MockTask[] = [
   },
 ];
 
+
+const ORG_STORAGE_KEY = 'sandadmin.mock.v1.org';
+
+function enabledStatus(value: unknown): boolean {
+  return value === 'enabled' || value === 'disabled';
+}
+
+function isDeptRecord(value: unknown): value is Dept {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    nullableString(value.parent_id) &&
+    typeof value.name === 'string' &&
+    nullableString(value.leader_id) &&
+    nullableString(value.leader_name) &&
+    nullableString(value.leader_avatar) &&
+    (value.leader_status === null || enabledStatus(value.leader_status)) &&
+    nullableString(value.phone) &&
+    typeof value.sort === 'number' &&
+    enabledStatus(value.status) &&
+    typeof value.user_count === 'number' &&
+    typeof value.update_time === 'string' &&
+    Array.isArray(value.children) &&
+    value.children.every(isDeptRecord)
+  );
+}
+
+function isPostRecord(value: unknown): value is Post {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    nullableString(value.remark) &&
+    typeof value.sort === 'number' &&
+    enabledStatus(value.status) &&
+    typeof value.user_count === 'number' &&
+    typeof value.create_time === 'string'
+  );
+}
+
+function isRoleRecord(value: unknown): value is Role {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    nullableString(value.remark) &&
+    typeof value.is_system === 'boolean' &&
+    typeof value.is_super === 'boolean' &&
+    enabledStatus(value.status) &&
+    typeof value.data_scope === 'string' &&
+    typeof value.user_count === 'number' &&
+    typeof value.update_time === 'string'
+  );
+}
+
+function isUserRecord(value: unknown): value is User {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    nullableString(value.username) &&
+    typeof value.nickname === 'string' &&
+    nullableString(value.avatar) &&
+    nullableString(value.avatar_file_id) &&
+    typeof value.phone === 'string' &&
+    nullableString(value.email) &&
+    enabledStatus(value.status) &&
+    typeof value.is_admin === 'boolean' &&
+    typeof value.is_super === 'boolean' &&
+    typeof value.must_change_password === 'boolean' &&
+    (value.mfa_enabled === undefined || typeof value.mfa_enabled === 'boolean') &&
+    Array.isArray(value.permissions) &&
+    value.permissions.every((item) => typeof item === 'string') &&
+    typeof value.dept_id === 'string' &&
+    nullableString(value.dept_name) &&
+    nullableString(value.post_id) &&
+    nullableString(value.post_name) &&
+    Array.isArray(value.role_ids) &&
+    value.role_ids.every((item) => typeof item === 'string') &&
+    Array.isArray(value.role_names) &&
+    value.role_names.every((item) => typeof item === 'string') &&
+    nullableString(value.last_login_time) &&
+    typeof value.create_time === 'string'
+  );
+}
+
+
+function normalizeScope(scope: string): Role['data_scope'] {
+  if (scope === 'all' || scope === 'dept_and_child' || scope === 'self') return scope;
+  // 第一批只保留三档；旧的 dept/custom 种子统一归到“本部门及下级”。
+  return 'dept_and_child';
+}
+
+export function normalizeOrgSeed(): void {
+  for (const role of mockRoles) {
+    role.data_scope = normalizeScope(role.data_scope);
+  }
+  for (const state of mockRolePermissions.values()) {
+    state.data_scope = normalizeScope(state.data_scope);
+  }
+  for (const user of mockUsers) {
+    if (user.is_admin || user.is_super) continue;
+    const normalized = user.role_ids.map((roleId) => {
+      const role = mockRoles.find((item) => item.id === roleId);
+      return role && isOrdinaryMockRole(role) ? roleId : 'role-tech-lead';
+    });
+    user.role_ids = Array.from(new Set(normalized));
+    user.role_names = user.role_ids.map((roleId) => mockRoles.find((role) => role.id === roleId)?.name ?? roleId);
+  }
+}
+
+function hydrateOrgMock(): void {
+  const stored = readStorageJson(ORG_STORAGE_KEY);
+  if (!isRecord(stored)) {
+    return;
+  }
+  if (Array.isArray(stored.depts) && stored.depts.every(isDeptRecord)) {
+    replaceArray(mockDepts, stored.depts);
+  }
+  if (Array.isArray(stored.posts) && stored.posts.every(isPostRecord)) {
+    replaceArray(mockPosts, stored.posts);
+  }
+  if (Array.isArray(stored.roles) && stored.roles.every(isRoleRecord)) {
+    replaceArray(mockRoles, stored.roles);
+  }
+  if (Array.isArray(stored.users) && stored.users.every(isUserRecord)) {
+    replaceArray(mockUsers, stored.users);
+  }
+  normalizeOrgSeed();
+}
+
+/** 组织域演示数据写后落盘：刷新浏览器仍保留新建、编辑、删除结果。 */
+export function persistOrgMock(): void {
+  writeStorageJson(ORG_STORAGE_KEY, {
+    depts: mockDepts,
+    posts: mockPosts,
+    roles: mockRoles,
+    users: mockUsers,
+  });
+}
+
 export function findDept(depts: Dept[], id: string): Dept | undefined {
   for (const dept of depts) {
     if (dept.id === id) return dept;
@@ -603,12 +784,18 @@ export function pollTask(task: MockTask): MockTask {
   return task;
 }
 
-// 模块加载时的快照，供测试完整重置被改动的状态。
-const initialUsers = structuredClone(mockUsers);
-const initialTasks = structuredClone(mockTasks);
-const initialPosts = structuredClone(mockPosts);
-const initialRoles = structuredClone(mockRoles);
-const initialDepts = structuredClone(mockDepts);
+// 先固定出厂种子，再读取浏览器持久化数据；测试重置始终回到出厂种子。
+const seedUsers = structuredClone(mockUsers);
+const seedTasks = structuredClone(mockTasks);
+const seedPosts = structuredClone(mockPosts);
+const seedRoles = structuredClone(mockRoles);
+const seedDepts = structuredClone(mockDepts);
+hydrateOrgMock();
+const initialUsers = seedUsers;
+const initialTasks = seedTasks;
+const initialPosts = seedPosts;
+const initialRoles = seedRoles;
+const initialDepts = seedDepts;
 
 /** 其他 mock 数据模块（如 lifecycle.ts）注册的清理函数；避免反向 import 成环。 */
 const extraResetters: Array<() => void> = [];
@@ -617,6 +804,7 @@ export function registerV1Resetter(fn: () => void): void {
 }
 
 export function resetV1Mock(): void {
+  removeStorage(ORG_STORAGE_KEY);
   authzVersionCounter = 1;
   mockMenuTree = buildMenuTree();
   for (const fn of extraResetters) fn();

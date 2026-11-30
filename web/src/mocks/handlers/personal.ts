@@ -178,7 +178,7 @@ function sessionsFor(user: MockUser): SessionEntry[] {
 
 const AUTO_SHORTCUTS = [
   { menu_key: 'workbench', title: '工作台', icon: 'home', link: '/' },
-  { menu_key: 'preferences', title: '偏好设置', icon: 'setting', link: '/preferences' },
+  { menu_key: 'system:param', title: '参数配置', icon: 'setting', link: '/system/params' },
 ];
 
 const shortcutOverrides = new Map<string, string[]>();

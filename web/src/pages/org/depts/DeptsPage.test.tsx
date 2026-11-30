@@ -46,7 +46,7 @@ describe('DeptsPage', () => {
     renderPage();
 
     await screen.findByText('沙盒网络');
-    await userEvent.click(screen.getByRole('button', { name: /添加部门/ }));
+    await userEvent.click(screen.getByRole('button', { name: /新建部门/ }));
 
     // 抽屉表单字段（「部门名称」同时是表格列名，用只在表单出现的标签断言）。
     expect(await screen.findByText('上级部门')).toBeInTheDocument();
@@ -79,7 +79,7 @@ describe('DeptsPage', () => {
     renderPage();
 
     await screen.findByText('沙盒网络');
-    expect(screen.queryByRole('button', { name: /添加部门/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /新建部门/ })).not.toBeInTheDocument();
     expect(screen.queryByText('⋮⋮')).not.toBeInTheDocument();
   });
 });

@@ -11,6 +11,8 @@ export interface Role {
   data_scope: PermScope;
   user_count: number;
   update_time: string;
+  /** mock/后端判定：含系统或高危管理能力的角色不得走普通账号路径。 */
+  is_high_risk?: boolean;
 }
 
 export interface RoleWrite {

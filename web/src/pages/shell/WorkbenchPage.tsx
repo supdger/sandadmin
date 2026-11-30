@@ -1,103 +1,151 @@
-import { useEffect, useState } from 'react';
+import { useMemo } from 'react';
 
-import { Banner, Button } from '@douyinfe/semi-ui';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
+import { Button, Card, Skeleton, Typography } from '@douyinfe/semi-ui';
 
-import { isNetworkFailure } from '@/lib/networkFailure';
-import { ActivityFeed } from './workbench/ActivityFeed';
-import { GreetingHeader } from './workbench/GreetingHeader';
-import { NoticeBanner } from './workbench/NoticeBanner';
-import { OnboardingCard } from './workbench/OnboardingCard';
-import { ShortcutBar } from './workbench/ShortcutBar';
-import { SummaryCards } from './workbench/SummaryCards';
-import { TodoPanel } from './workbench/TodoPanel';
-import { TrendCharts } from './workbench/TrendCharts';
+import { listUsers } from '@/api/v1/users';
+import { listRecycleItems } from '@/api/v1/recycle';
+import { PageHeader } from '@/components/PageHeader';
+import { PATH_SYSTEM_PARAMS, PATH_SYSTEM_RECYCLE, PATH_SYSTEM_USER } from '@/routes/paths';
 
-function useDashboardOffline(): boolean {
-  const queryClient = useQueryClient();
-  const [offline, setOffline] = useState(false);
-
-  useEffect(() => {
-    const update = () => {
-      const browserOff = typeof navigator !== 'undefined' && navigator.onLine === false;
-      const queries = queryClient.getQueryCache().findAll({ queryKey: ['dashboard'] });
-      const failed = queries.some((query) => {
-        if (query.state.fetchStatus === 'paused') {
-          return true;
-        }
-        return query.state.status === 'error' && isNetworkFailure(query.state.error);
-      });
-      setOffline(browserOff || failed);
-    };
-    update();
-    const unsubscribe = queryClient.getQueryCache().subscribe(update);
-    window.addEventListener('online', update);
-    window.addEventListener('offline', update);
-    return () => {
-      unsubscribe();
-      window.removeEventListener('online', update);
-      window.removeEventListener('offline', update);
-    };
-  }, [queryClient]);
-
-  return offline;
+interface SummaryCard {
+  key: string;
+  title: string;
+  value: string;
 }
 
-/**
- * Workbench landing page — the first screen after login. Every block owns
- * its query and degrades independently: a failed card never blanks the page,
- * and permission-filtered sections simply don't render for unauthorized
- * users (the API omits them).
- */
+interface Reminder {
+  key: string;
+  title: string;
+  description: string;
+  action: string;
+  link: string;
+}
+
+const CARD_STYLE = { minHeight: 132 } as const;
+
+/** 企业 IT 系统工作台：汇总数字是 mock 的本套后台状态，不展示律所服务开关。 */
 export function WorkbenchPage() {
-  const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const offline = useDashboardOffline();
+  const { t } = useTranslation('workbench');
+  const navigate = useNavigate();
+  const usersQuery = useQuery({
+    queryKey: ['v1', 'workbench-users'],
+    queryFn: () => listUsers({ page: 1, page_size: 100, status: 'enabled' }),
+  });
+  const recycleQuery = useQuery({
+    queryKey: ['v1', 'workbench-recycle'],
+    queryFn: listRecycleItems,
+  });
+
+  const loading = usersQuery.isPending || recycleQuery.isPending;
+  const enabledUsers = usersQuery.data?.items ?? [];
+  const unboundMfaCount = enabledUsers.filter((user) => !(user.mfa_enabled ?? user.is_admin)).length;
+  const recycleCount = recycleQuery.data?.items.length ?? 0;
+
+  const cards = useMemo<SummaryCard[]>(
+    () => [
+      {
+        key: 'enabled-users',
+        title: t('enterprise.cards.enabledUsers'),
+        value: `${enabledUsers.length} ${t('enterprise.cards.peopleUnit')}`,
+      },
+      {
+        key: 'online-users',
+        title: t('enterprise.cards.onlineUsers'),
+        value: `2 ${t('enterprise.cards.peopleUnit')}`,
+      },
+      {
+        key: 'enabled-plugins',
+        title: t('enterprise.cards.enabledPlugins'),
+        value: `1 ${t('enterprise.cards.pluginUnit')}`,
+      },
+      {
+        key: 'service-state',
+        title: t('enterprise.cards.serviceState'),
+        value: t('enterprise.cards.normal'),
+      },
+    ],
+    [enabledUsers.length, t],
+  );
+
+  const reminders = useMemo<Reminder[]>(() => {
+    const items: Reminder[] = [];
+    if (unboundMfaCount > 0) {
+      items.push({
+        key: 'mfa',
+        title: t('enterprise.reminders.mfa.title'),
+        description: t('enterprise.reminders.mfa.description'),
+        action: t('enterprise.handle'),
+        link: PATH_SYSTEM_USER,
+      });
+    }
+    if (recycleCount > 0) {
+      items.push({
+        key: 'recycle',
+        title: t('enterprise.reminders.recycle.title'),
+        description: t('enterprise.reminders.recycle.description'),
+        action: t('enterprise.handle'),
+        link: PATH_SYSTEM_RECYCLE,
+      });
+    }
+    items.push({
+      key: 'params',
+      title: t('enterprise.reminders.params.title'),
+      description: t('enterprise.reminders.params.description'),
+      action: t('enterprise.handle'),
+      link: PATH_SYSTEM_PARAMS,
+    });
+    return items;
+  }, [recycleCount, t, unboundMfaCount]);
 
   return (
-    <div className="flex flex-col gap-4">
-      {offline ? (
-        <Banner
-          type="warning"
-          fullMode={false}
-          closeIcon={null}
-          description={
-            <span className="inline-flex items-center gap-3">
-              {t('errors.network.message')}
-              <Button size="small" onClick={() => void queryClient.invalidateQueries({ queryKey: ['dashboard'] })}>
-                {t('actions.retry')}
+    <div className="flex flex-col gap-5">
+      <PageHeader
+        title={t('enterprise.title')}
+        subtitle={t('enterprise.subtitle')}
+        extra={
+          <Button theme="solid" onClick={() => navigate(`${PATH_SYSTEM_USER}?create=1`)}>
+            {t('enterprise.createAccount')}
+          </Button>
+        }
+      />
+
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+        {cards.map((card) => (
+          <Card key={card.key} style={CARD_STYLE}>
+            <div className="flex h-full min-h-[84px] flex-col justify-between gap-4">
+              <Typography.Text type="secondary">{card.title}</Typography.Text>
+              {loading ? (
+                <Skeleton.Title style={{ width: 90 }} />
+              ) : (
+                <Typography.Title heading={3} style={{ margin: 0, textAlign: 'right' }}>
+                  {card.value}
+                </Typography.Title>
+              )}
+            </div>
+          </Card>
+        ))}
+      </div>
+
+      <Card title={t('enterprise.remindersTitle')}>
+        <div className="flex flex-col divide-y divide-[var(--semi-color-border)]">
+          {reminders.map((item) => (
+            <div key={item.key} className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0">
+              <div className="min-w-0">
+                <Typography.Text strong>{item.title}</Typography.Text>
+                <div>
+                  <Typography.Text type="secondary" size="small">{item.description}</Typography.Text>
+                </div>
+              </div>
+              <Button type="primary" theme="borderless" onClick={() => navigate(item.link)}>
+                {item.action}
               </Button>
-            </span>
-          }
-        />
-      ) : null}
-      <GreetingHeader />
-      {offline ? (
-        <>
-          <div data-testid="offline-placeholder" className="h-24 rounded-lg" style={{ background: 'var(--semi-color-fill-0)' }} />
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-            <div data-testid="offline-placeholder" className="h-40 rounded-lg xl:col-span-2" style={{ background: 'var(--semi-color-fill-0)' }} />
-            <div data-testid="offline-placeholder" className="h-40 rounded-lg" style={{ background: 'var(--semi-color-fill-0)' }} />
-          </div>
-        </>
-      ) : (
-        <>
-          <NoticeBanner />
-          <SummaryCards />
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-            <div className="flex flex-col gap-4 xl:col-span-2">
-              <TrendCharts />
-              <ShortcutBar />
             </div>
-            <div className="flex flex-col gap-4">
-              <TodoPanel />
-              <OnboardingCard />
-              <ActivityFeed />
-            </div>
-          </div>
-        </>
-      )}
+          ))}
+        </div>
+      </Card>
     </div>
   );
 }

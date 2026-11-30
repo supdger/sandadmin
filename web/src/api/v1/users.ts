@@ -13,6 +13,8 @@ export interface User {
   is_admin: boolean;
   is_super: boolean;
   must_change_password: boolean;
+  /** 是否已绑定手机验证器；老接口缺省时按 is_admin 推导展示。 */
+  mfa_enabled?: boolean;
   permissions: string[];
   dept_id: Id;
   dept_name: string | null;
@@ -33,17 +35,13 @@ export interface UserDetail extends User {
 export interface UserWrite {
   username?: string | null;
   nickname: string;
-  password: string;
-  phone: string;
-  email?: string | null;
   dept_id: Id;
   post_id?: Id | null;
   role_ids: Id[];
-  status?: UserStatus;
 }
 
-/** 更新用户入参：字段同 UserWrite 但不含 password，改密码走 reset-password。 */
-export type UserUpdate = Omit<UserWrite, 'password'>;
+/** 第一批普通账号只允许资料字段；联系方式、状态、口令和高危身份字段会被 mock 明确拒绝。 */
+export type UserUpdate = UserWrite;
 
 export interface DisableCheckItem {
   source: string;
