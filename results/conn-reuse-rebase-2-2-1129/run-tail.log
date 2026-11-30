@@ -1,0 +1,29 @@
+我先建立本任务专用克隆并核对远端主线与 #139 当前状态；确认后再动分支，避免接到旧尖或误碰其他作业目录。主线确认仍是 `1fde3aac9d2c3921516ba5c0a506e9ed9c0d7364`，#139 当前落后 4 个提交且 PR 为 OPEN/CONFLICTING。我现在按总监要求直接变基该分支；冲突只在指定范围内解决，不碰工作流与仓库设置。变基已机械完成且 `origin/main...HEAD` 为 0/6；但当前语义仍是 #139 原稿：进程连接只认 PostgreSQL。我接下来把它接到 #138 的驱动归一化层，让同一个进程复用账本按 `pdo_pgsql`/`pdo_mysql` 分别建连，并把就绪检查的迁移目录与可写判定按方言分流。两套隔离库的数据目录和配置都在，但进程当前未运行（我没有停库；日志显示它们在本任务前已关闭）。我会按既有数据目录原样拉起实例用于测试，不重建、不清库、不碰本机业务库。核心单测已全绿（1187 个）。两类定向集成也已在真实隔离库通过：PG 11 个、MySQL 8 个。由于进程连接入口会被多个宿主模块共用，我继续在两套隔离库上跑完整 integration 套件，确认这不只覆盖新测试本身。实现与双库集成验证已收口：PG 240 个集成测试通过（8 个 MySQL 专用跳过）、MySQL 240 个集成测试通过（11 个 PG 专用跳过），PHPStan level max 无错误。现在跑该单快档 `tools/pre-merge.sh --fast`；本地 PHP CLI 默认 128M 不够 PHPStan 并行worker，我只用临时 ini 把本次进程内存上限调到 1G，不改仓库或门禁脚本。快档已完整通过（输出结论“全部门禁通过”），且确认没有改 `.github/workflows`。主线 fetch 后仍是 `1fde3aac9d2c3921516ba5c0a506e9ed9c0d7364`，当前分支相对主线 behind=0/ahead=7；现在只对既有 PR 分支做带 lease 的强推。远端两组同 SHA 快档都已通过，PR 现在是 `MERGEABLE` / `mergeStateStatus=CLEAN`，仍是 OPEN 且未合并。我做最后一次 fetch 与状态核对，然后把最终检查状态补进 RESULT。已完成 2-2 收口，`RESULT.md` 已写入：
+
+`/Users/supdger/agent-work/assistant/conn-reuse-rebase-2-2-1129/RESULT.md`
+
+关键结果：
+
+- PR #139 已原地更新：https://github.com/supdger/sandadmin/pull/139
+- PR 状态：OPEN、未合并、非草稿、`mergeable=MERGEABLE`、`mergeStateStatus=CLEAN`
+- 新 head：`6e8f20d0378631050bc9d6c3b69039cc0ee6302a`
+- 收口时 `origin/main` 仍为 `1fde3aac9d2c3921516ba5c0a506e9ed9c0d7364`，分支相对主线 `behind=0 / ahead=7`
+- 本地快档 `tools/pre-merge.sh --fast` 通过；远端两组同 SHA 快档均 pass
+- PG 隔离库完整集成：240 tests / 1353 assertions / exit 0，8 个 MySQL 专用测试按方言跳过
+- MySQL 隔离库完整集成：240 tests / 1307 assertions / exit 0，11 个 PG 专用测试按方言跳过
+- MySQL 已补上进程级连接复用，未走 PostgreSQL 驱动；`/health/ready` 有 MySQL 等价可写检查；`/health/live` 仍不连库/Redis
+- 未改 workflow、未合并、未发布、未碰业务库/旧任务库、未停清隔离库
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High（`swe-2-1-high`） / medium
+- 子 Agent：未使用
+
+## 任务记录
+
+- 已修改：`fix/conn-reuse-ready-2-2-1129` 上的双库进程连接、就绪检查与集成测试；RESULT.md 在任务目录，不入仓
+- 已验证：本地单测、双隔离库集成、PHPStan、pre-merge fast、远端 PR 检查
+- 已提交/已部署：已提交并 force-with-lease 推送既有 PR 分支；未部署、未合并、未发布
+- 未完成：无；剩余动作是技术总监验收与合入
+
+=== RUN COMPLETE ===
