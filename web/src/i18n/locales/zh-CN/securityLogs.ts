@@ -132,6 +132,7 @@ export default {
       title: '改动详情',
       actor: '操作人',
       time: '操作时间',
+      action: '做了什么',
       device: '设备',
       location: '所在地区',
       target: '操作对象',

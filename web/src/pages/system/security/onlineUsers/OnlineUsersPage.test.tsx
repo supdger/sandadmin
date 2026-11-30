@@ -54,7 +54,9 @@ describe('OnlineUsersPage', () => {
 
     expect(await screen.findByText(/强制下线张三？/)).toBeInTheDocument();
     expect(screen.getByText(/不会真的断开对方设备/)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'confirm' }));
+    expect(screen.getByRole('button', { name: '再想想' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'close' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认强制下线' }));
 
     expect(await screen.findByText('已下线')).toBeInTheDocument();
     expect(await screen.findByText('已按模拟数据把张三标记为已下线')).toBeInTheDocument();

@@ -43,6 +43,9 @@ export function OnlineUsersPage() {
       content: t('online.confirm.content'),
       okText: t('online.confirm.ok'),
       cancelText: t('online.confirm.cancel'),
+      closable: false,
+      okButtonProps: { 'aria-label': t('online.confirm.ok') },
+      cancelButtonProps: { 'aria-label': t('online.confirm.cancel') },
       onOk: () => {
         if (!offlineIds.includes(item.id)) {
           setValues({ offline_ids: [...offlineIds, item.id].join(',') });

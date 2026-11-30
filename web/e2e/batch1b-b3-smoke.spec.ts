@@ -37,11 +37,27 @@ test('登录日志详情打码，操作审计抽屉用白话展示', async ({ pa
 
   await page.goto('/system/audit-log');
   await page.getByRole('button', { name: /查看改动详情/ }).first().click();
-  await expect(page.getByText('改动详情', { exact: true })).toBeVisible();
-  await expect(page.getByText('修改项名称')).toBeVisible();
-  await expect(page.getByText('修改前内容')).toBeVisible();
-  await expect(page.getByText('修改后内容')).toBeVisible();
-  await expect(page.getByText('查看明文')).toHaveCount(0);
+  const detailDrawer = page.locator('.semi-sidesheet-inner');
+  await expect(detailDrawer.getByText('改动详情', { exact: true })).toBeVisible();
+  await expect(detailDrawer.getByText('做了什么', { exact: true })).toBeVisible();
+  await expect(detailDrawer.getByText('停用了账号「张三」')).toBeVisible();
+  await expect(detailDrawer).toBeFocused();
+  await page.keyboard.press('Tab');
+  expect(await page.evaluate(() => document.activeElement?.closest('.semi-sidesheet-inner') !== null)).toBe(true);
+  await expect(detailDrawer.getByText('修改项名称')).toBeVisible();
+  await expect(detailDrawer.getByText('修改前内容')).toBeVisible();
+  await expect(detailDrawer.getByText('修改后内容')).toBeVisible();
+  await expect(detailDrawer.getByText('查看明文')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('改动详情', { exact: true })).toBeHidden();
+  expect(await page.evaluate(() => document.activeElement?.textContent ?? '')).toContain('查看改动详情');
+
+  await page.goto('/system/audit-log?actor=%E7%B3%BB%E7%BB%9F');
+  await page.getByRole('button', { name: /查看改动详情/ }).first().click();
+  const backupDrawer = page.locator('.semi-sidesheet-inner');
+  await expect(backupDrawer.getByText('完成了每晚数据备份')).toBeVisible();
+  await expect(backupDrawer.getByText('这条记录没有字段改动')).toBeVisible();
+  await expect(backupDrawer.getByText('这里还没有内容')).toHaveCount(0);
 });
 
 test('在线用户强制下线先确认，确认后刷新仍保持模拟下线态', async ({ page }) => {
@@ -52,7 +68,13 @@ test('在线用户强制下线先确认，确认后刷新仍保持模拟下线�
   await page.getByRole('button', { name: /强制下线/ }).first().click();
   await expect(page.getByText(/强制下线张三？/)).toBeVisible();
   await expect(page.getByText(/不会真的断开对方设备/)).toBeVisible();
-  await page.getByRole('button', { name: 'confirm' }).click();
+  const cancelButton = page.getByRole('button', { name: '再想想' });
+  const okButton = page.getByRole('button', { name: '确认强制下线' });
+  await expect(cancelButton).toBeVisible();
+  await expect(cancelButton).toHaveAttribute('aria-label', '再想想');
+  await expect(okButton).toHaveAttribute('aria-label', '确认强制下线');
+  await expect(page.getByRole('button', { name: 'close' })).toHaveCount(0);
+  await okButton.click();
   await expect(page.getByText('已下线').first()).toBeVisible();
 
   await page.reload();

@@ -1,7 +1,7 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -55,7 +55,10 @@ describe('AuditLogsPage', () => {
     const buttons = await screen.findAllByRole('button', { name: /查看改动详情/ });
     await user.click(buttons[0]);
 
-    expect(await screen.findByText('改动详情')).toBeInTheDocument();
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('改动详情')).toBeInTheDocument();
+    expect(within(dialog).getByText('做了什么')).toBeInTheDocument();
+    expect(within(dialog).getByText('停用了账号「张三」')).toBeInTheDocument();
     expect(screen.getByText('修改项名称')).toBeInTheDocument();
     expect(screen.getByText('修改前内容')).toBeInTheDocument();
     expect(screen.getByText('修改后内容')).toBeInTheDocument();
@@ -73,10 +76,49 @@ describe('AuditLogsPage', () => {
     const button = await screen.findByRole('button', { name: /查看改动详情/ });
     await user.click(button);
 
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('做了什么')).toBeInTheDocument();
+    expect(within(dialog).getByText('修改了账号「李四」的联系方式')).toBeInTheDocument();
     expect(await screen.findByText('138****0002')).toBeInTheDocument();
     expect(screen.getByText('li***@example.com')).toBeInTheDocument();
     expect(screen.queryByText('13800000002')).not.toBeInTheDocument();
     expect(screen.queryByText('li@example.com')).not.toBeInTheDocument();
+  });
+
+  it('系统备份详情说明做了什么，无字段改动空态只保留一句白话', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    renderPage('/system/audit-log?actor=%E7%B3%BB%E7%BB%9F');
+
+    const button = await screen.findByRole('button', { name: /查看改动详情/ });
+    await user.click(button);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('做了什么')).toBeInTheDocument();
+    expect(within(dialog).getByText('完成了每晚数据备份')).toBeInTheDocument();
+    expect(within(dialog).getByText('这条记录没有字段改动')).toBeInTheDocument();
+    expect(within(dialog).queryByText('这里还没有内容')).not.toBeInTheDocument();
+  });
+
+  it('抽屉打开后焦点进入抽屉，Tab 留在抽屉内，Escape 后焦点回到行按钮', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    renderPage();
+
+    const buttons = await screen.findAllByRole('button', { name: /查看改动详情/ });
+    const opener = buttons[0];
+    await user.click(opener);
+    const dialog = await screen.findByRole('dialog');
+
+    await waitFor(() => expect(document.activeElement).toBe(dialog));
+    for (let count = 0; count < 4; count += 1) {
+      await user.keyboard('{Tab}');
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).not.toBe(opener);
+    }
+
+    fireEvent.keyDown(window, { key: 'Escape', keyCode: 27 });
+    await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
   it('远过去时间筛不到记录时空态给出下一步', async () => {
