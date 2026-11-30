@@ -18,6 +18,17 @@ import { adminErrorMessage } from '@/lib/adminError';
 import { formatRelativeTime } from './relativeTime';
 
 
+function isMockMode(): boolean {
+  // 生产剔除会把 enableMocks 从 env 类型和对象里一起移除；这里按运行时是否存在读取。
+  const config: unknown = env;
+  return (
+    typeof config === 'object' &&
+    config !== null &&
+    'enableMocks' in config &&
+    config.enableMocks === true
+  );
+}
+
 const READ_STORAGE_KEY = 'sandadmin.mock.batch1b.notifications.read';
 // 演示种子时间横跨过去和未来；静态 mock 的「全部已读」要覆盖全部种子。
 const READ_ALL_SENTINEL = '9999-12-31T23:59:59.000Z';
@@ -88,7 +99,7 @@ function localReadTime(item: NotificationItem, state: NotificationReadState): st
 }
 
 function applyLocalReadState(items: NotificationItem[]): NotificationItem[] {
-  if (!env.enableMocks) return items;
+  if (!isMockMode()) return items;
   const state = readNotificationState();
   return items.map((item) => ({
     ...item,
@@ -109,7 +120,7 @@ function rememberAllRead(): void {
 }
 
 async function markItemRead(item: NotificationItem): Promise<unknown> {
-  if (env.enableMocks) {
+  if (isMockMode()) {
     rememberItemRead(item);
     return { read: true };
   }
@@ -117,7 +128,7 @@ async function markItemRead(item: NotificationItem): Promise<unknown> {
 }
 
 async function markEveryItemRead(): Promise<unknown> {
-  if (env.enableMocks) {
+  if (isMockMode()) {
     rememberAllRead();
     return { read: true };
   }

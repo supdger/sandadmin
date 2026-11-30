@@ -64,6 +64,17 @@ import { useDebouncedValue } from './useDebouncedValue';
 import { useMediaQuery } from './useMediaQuery';
 import { confirmAction } from '@/lib/confirmAction';
 
+function isMockMode(): boolean {
+  // 生产剔除会把 enableMocks 从 env 类型和对象里一起移除；这里按运行时是否存在读取。
+  const config: unknown = env;
+  return (
+    typeof config === 'object' &&
+    config !== null &&
+    'enableMocks' in config &&
+    config.enableMocks === true
+  );
+}
+
 const FILES_QUERY_KEY = ['files'] as const;
 const PAGE_SIZE = 20;
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -148,10 +159,10 @@ export function FilesPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const [localUploads, setLocalUploads] = useState<FileObject[]>(() =>
-    env.enableMocks ? listMockUploadedFiles() : [],
+    isMockMode() ? listMockUploadedFiles() : [],
   );
   const [deletedFileIds, setDeletedFileIds] = useState<string[]>(() =>
-    env.enableMocks ? readDeletedFileIds() : [],
+    isMockMode() ? readDeletedFileIds() : [],
   );
   const [dragActive, setDragActive] = useState(false);
   const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
@@ -197,8 +208,8 @@ export function FilesPage() {
   const requestParams = useMemo(
     () => ({
       ...filterParams,
-      page: env.enableMocks ? 1 : page,
-      page_size: env.enableMocks ? 100 : pageSize,
+      page: isMockMode() ? 1 : page,
+      page_size: isMockMode() ? 100 : pageSize,
     }),
     [filterParams, page, pageSize],
   );
@@ -231,26 +242,26 @@ export function FilesPage() {
     [files.data, deletedFileIds],
   );
   const visibleLocalUploads = useMemo(
-    () => (env.enableMocks ? localUploads.filter(matchesLocalFilters) : []),
+    () => (isMockMode() ? localUploads.filter(matchesLocalFilters) : []),
     [localUploads, matchesLocalFilters],
   );
   const mergedItems = useMemo(() => {
-    if (!env.enableMocks) return remoteItems;
+    if (!isMockMode()) return remoteItems;
     return [...visibleLocalUploads, ...remoteItems].sort(
       (a, b) => Date.parse(b.create_time) - Date.parse(a.create_time),
     );
   }, [remoteItems, visibleLocalUploads]);
   const items = useMemo(
-    () => (env.enableMocks ? mergedItems.slice((page - 1) * pageSize, page * pageSize) : mergedItems),
+    () => (isMockMode() ? mergedItems.slice((page - 1) * pageSize, page * pageSize) : mergedItems),
     [mergedItems, page, pageSize],
   );
-  const total = env.enableMocks ? mergedItems.length : (files.data?.total ?? 0);
+  const total = isMockMode() ? mergedItems.length : (files.data?.total ?? 0);
 
   const usedBytes = useMemo(() => {
     const remote = (space.data?.items ?? [])
       .filter((file) => !deletedFileIds.includes(file.id))
       .reduce((sum, file) => sum + file.size_bytes, 0);
-    const local = env.enableMocks
+    const local = isMockMode()
       ? localUploads.reduce((sum, file) => sum + file.size_bytes, 0)
       : 0;
     return remote + local;
@@ -274,7 +285,7 @@ export function FilesPage() {
   };
 
   const refreshMockFiles = () => {
-    if (!env.enableMocks) return;
+    if (!isMockMode()) return;
     setLocalUploads(listMockUploadedFiles());
     setDeletedFileIds(readDeletedFileIds());
   };
@@ -302,7 +313,7 @@ export function FilesPage() {
     });
 
     try {
-      if (env.enableMocks) {
+      if (isMockMode()) {
         while (control.completedChunks < control.totalChunks) {
           if (control.cancelled) throw new Error('cancelled');
           const start = control.completedChunks * control.chunkBytes;
@@ -440,7 +451,7 @@ export function FilesPage() {
   /* 删除 */
 
   const removeFile = async (file: FileObject) => {
-    if (!env.enableMocks) {
+    if (!isMockMode()) {
       await deleteFile(file.id);
       return;
     }
@@ -604,7 +615,7 @@ export function FilesPage() {
   const runCleanup = async () => {
     setCleanupRunning(true);
     try {
-      if (env.enableMocks) {
+      if (isMockMode()) {
         const result = await runMockCleanup();
         Toast.success(t('cleaned', { count: result.count, size: formatSize(result.freedBytes) }));
         invalidateFiles();
