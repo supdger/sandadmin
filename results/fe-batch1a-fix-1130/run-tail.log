@@ -1,0 +1,105 @@
+登记错误码不露出英文码**
+   - 未登记码只返回「系统出了点问题，请稍后再试。」
+   - 6 位查询编号与复制文案机制未改。
+   - 关键文件：[errorMessages.ts](file:///Users/supdger/agent-work/assistant/fe-batch1a-fix-1130/repo/web/src/api/errorMessages.ts)
+
+4. **写边界收紧**
+   - 非生产写边界不再放行 `POST /auth/login`、`POST /auth/captcha/verify`。
+   - `dev-login` / `logout` 仍放行；部门、岗位、字典、普通账号、参数、回收站等本批普通写操作未被封掉。
+   - e2e 不再走账密登录。
+   - 关键文件：[_batch1aWriteBoundary.ts](file:///Users/supdger/agent-work/assistant/fe-batch1a-fix-1130/repo/web/src/mocks/handlers/_batch1aWriteBoundary.ts)
+
+5. **工作台失败态**
+   - 账号/回收站请求失败或暂停时，卡片区和提醒区原位显示中文说明和重试，不再显示误导性的 `0 人`。
+   - 正常四卡、新建后台账号、提醒跳转未改坏。
+   - 关键文件：[WorkbenchPage.tsx](file:///Users/supdger/agent-work/assistant/fe-batch1a-fix-1130/repo/web/src/pages/shell/WorkbenchPage.tsx)
+
+6. **参数页**
+   - 空态有「重新加载」出口。
+   - 校验改为逐项提示，不再一个文本项清空导致所有文本项一起报错。
+   - 显式持久化空数组可复验空态。
+   - `mock_fault=1` 对参数列表连续注入两次失败后自愈：先耗尽真实应用的自动重试，让原位失败态真正出现；用户不改 URL 点「重试」即可恢复。
+   - 安全策略仍不可保存。
+   - 关键文件：[SystemParamsPage.tsx](file:///Users/supdger/agent-work/assistant/fe-batch1a-fix-1130/repo/web/src/pages/system/params/SystemParamsPage.tsx)、[_mockFault.ts](file:///Users/supdger/agent-work/assistant/fe-batch1a-fix-1130/repo/web/src/mocks/handlers/_mockFault.ts)
+
+## 核验结果
+
+独立验收子代理两轮发现阻断点，已返工并复核关闭。最终机器核验结果：
+
+- `cd web && pnpm typecheck`：通过
+- `cd web && pnpm lint`：通过
+- `cd web && pnpm test`：128 个测试文件通过，574 passed / 2 skipped / 0 failed
+- `cd web && pnpm test:smoke`：4 passed
+- `git diff --check`：通过
+
+独立浏览器回归覆盖到的关键点：
+
+- 字典页新建状态项后，账号管理筛选可见，刷新后仍在。
+- 空部门新建账号后人数 0→1，有成员时删除被拦，人数点击后按该部门精确筛选。
+- 工作台失败态原位展示并可重试恢复，不显示误导性 0。
+- 参数页 `mock_fault=1` 真实请求序列为 `500 / 500 / 200`，不改 URL 可原位重试恢复。
+- 回收站恢复和单条彻底删除可用，只有红色确认，无验证器。
+- 普通参数保存刷新仍在，安全策略仍不可保存。
+- 浅色/深色冒烟通过。
+- 故障弹窗查询编号和复制文案未破坏。
+
+## 怎么复验
+
+PR 描述顶部已经写入完整复验步骤。核心是：
+
+```bash
+cd web
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm test:smoke
+pnpm dev
+```
+
+浏览器打开 `/login?dev=1`，重点复验：
+
+1. 字典新建项 → 账号状态筛选可见并刷新仍在。
+2. 空部门建账号 → 部门人数变 1 → 删除被拦。
+3. `/system/params?mock_fault=1` → 等原位失败态出现 → 不改 URL 点重试恢复。
+4. 回收站恢复、单条彻底删除。
+5. 普通参数保存刷新仍在。
+6. 浅色/深色。
+
+## 未做与边界
+
+- 未合并、未发布、未出生产包。
+- 未改 #142/#143/#144/#145。
+- 未做总菜单、总路径表、写边界总收口。
+- 未改产品稿、范围稿、技术稿、清单原文、仓库设置。
+- 未接真实登录、待确认整页、高危再验证提交。
+- Neon「建议」项未作为本单必做项收口。
+- `isPaused` 真离线分支未在真实浏览器断网复验，只经代码和单测层面核验。
+- 故障注入两次失败期间系统故障弹窗可能随两次失败刷新/再提示；不阻断原位重试，已作为观察项保留。
+
+**我没有宣布验收通过。** 以上是本会话修复与机器回归结果；最终点测仍应由验收岗另开新会话执行。
+
+## 进度口径
+
+- 本轮 6 个必改项：6/6，100%（指修复与机器核验完成，不等于最终验收）。
+- 适用 FLOW 关口按本任务计 4 个：需求/票据、模块实现、本地业务闭环、正式验收；当前计 3/4，75%。正式验收未计入，因为点测需另会话执行；“可上线部署”按任务要求不适用。
+- 当前本任务票据：1/1，100%（修复、推送、PR 更新动作完成）。
+
+## 模型与档案记录
+
+本轮使用档案：`dv-scout`、`dv-implementer`、`dv-implementer-sonnet`、`dv-verifier`、`dv-verifier-swe`。主代理为 SWE-2.1 High；子代理实际运行模型未另行查询会话记录，记为“未记录”。
+我先完整读取任务文件和进度日志末尾，确认中断点与剩余验收项，然后只补做未完成部分。日志显示上一轮实际已完成修复、推送和 PR 更新，疑似只在输出完成标记前被打断。我现在做少量状态核验，不重复已实现工作；若远端与本地证据一致，就直接补齐结束标记。续跑核验完成：上一轮修复工作已经交付，本轮未重复实现、未再改代码。
+
+- 本地分支：`feat/fe-batch1a-1129`
+- 本地 HEAD：`a285fd839df7a95d7a03c63c451cfab23fd656a6`
+- 远程分支：`origin/feat/fe-batch1a-1129` 同 SHA
+- PR #141：仍是 OPEN，head 同 SHA，未合并
+- PR 描述已更新「2026-11-30 修复更新」
+- 工作区干净
+- 清单原文已在任务目录，18444 字节，SHA-256 核验匹配：`e197b1ff47120310ab779ba1b4528e33b7648f18a682b5f8b0d27392e43c324e`
+
+结论：任务要求的修复、推送和 PR 更新均已完成；我没有宣布验收通过，最终点测仍应由验收岗另开新会话执行。
+
+模型与档案：本轮续跑只做主代理只读核验，主代理 SWE-2.1 High；未新派子代理。
+
+=== RUN COMPLETE ===
