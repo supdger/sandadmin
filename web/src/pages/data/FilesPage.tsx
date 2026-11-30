@@ -933,6 +933,7 @@ export function FilesPage() {
                   <Progress
                     percent={u.progress}
                     showInfo
+                    motion={false}
                     size="small"
                     aria-label={t('uploadPanel.progress', { name: u.name })}
                   />
