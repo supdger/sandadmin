@@ -1,0 +1,22 @@
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+已完成并收口：
+
+- 未合并 PR：<https://github.com/supdger/sandadmin/pull/141>
+- 状态：`OPEN`，未合并
+- 分支：`feat/fe-batch1a-1129`
+- SHA：`83ba2276b67d7b3ca1ad100f5b8f605f3ef22e7d`
+- 收口 `origin/main`：`b012dad91fed413b9e0fa6bc0b95dbd636820704`，behind 0
+- post-commit `tools/pre-merge.sh --fast`：退出码 0，全部门禁通过
+- 前端：typecheck / lint / test / test:smoke / diff-check 均通过；vitest 556 passed / 2 skipped
+- RESULT 已写入：`/Users/supdger/agent-work/assistant/fe-batch1a-1129/RESULT.md`
+
+未合并、未发布、未出生产包。
+
+=== RUN COMPLETE ===
