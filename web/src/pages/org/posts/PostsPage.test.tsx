@@ -37,6 +37,8 @@ describe('PostsPage', () => {
     // remark 为空的岗位显示「未填写」。
     expect(screen.getAllByText('未填写').length).toBeGreaterThan(0);
     expect(screen.getAllByText('已停用').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: '刷新' })).toBeInTheDocument();
+    expect(screen.getByText('共 6 条')).toBeInTheDocument();
     // 用户数可点击跳用户页。
     expect(screen.getAllByRole('button').length).toBeGreaterThan(0);
   });

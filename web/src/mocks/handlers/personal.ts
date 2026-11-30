@@ -597,7 +597,7 @@ export default [
         { actor_name: '管理员', action_text: '修改了「选项管理」配置', target_label: '选项管理', create_time: iso(0, 9, 40) },
         { actor_name: '系统', action_text: '完成了每晚数据备份', target_label: null, create_time: iso(0, 3, 0) },
         { actor_name: '王五', action_text: '提交了请假申请', target_label: '请假申请', create_time: iso(1, 14, 22) },
-        { actor_name: '管理员', action_text: '重置了「李四」的密码', target_label: '李四', create_time: iso(2, 10, 15) },
+        { actor_name: '管理员', action_text: '调整了「李四」的账号资料', target_label: '李四', create_time: iso(2, 10, 15) },
         { actor_name: '系统', action_text: '检测到一次异常登录并已记录', target_label: null, create_time: iso(3, 23, 5) },
       ],
     });

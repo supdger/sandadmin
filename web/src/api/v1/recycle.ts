@@ -1,7 +1,7 @@
-import { adminDelete, adminGet, adminPost } from '@/lib/adminClient';
+import { adminDelete, adminGet, adminPost, type AdminQuery } from '@/lib/adminClient';
 import type { Dept } from './depts';
 import type { DictItem, DictType } from './dict';
-import type { EmptyResult, Id } from './types';
+import type { EmptyResult, Id, Page } from './types';
 import type { Post } from './posts';
 
 interface RecycleBase {
@@ -18,12 +18,17 @@ export type RecycleItem = RecycleBase &
     | { kind: 'dict_item'; dict_item: DictItem }
   );
 
-export interface RecycleList {
-  items: RecycleItem[];
+export type RecycleList = Page<RecycleItem>;
+
+export interface RecycleListQuery extends AdminQuery {
+  keyword?: string;
+  kind?: RecycleItem['kind'];
+  page?: number;
+  page_size?: number;
 }
 
-export function listRecycleItems(): Promise<RecycleList> {
-  return adminGet<RecycleList>('/recycle-bin/items');
+export function listRecycleItems(query?: RecycleListQuery): Promise<RecycleList> {
+  return adminGet<RecycleList>('/recycle-bin/items', { query });
 }
 
 export function restoreRecycleItem(id: Id): Promise<EmptyResult> {

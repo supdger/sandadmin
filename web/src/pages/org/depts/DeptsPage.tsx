@@ -10,6 +10,7 @@ import {
   Dropdown,
   Input,
   Modal,
+  Select,
   Space,
   Table,
   Toast,
@@ -18,6 +19,7 @@ import {
 } from '@douyinfe/semi-ui';
 import { IconPlus, IconSearch } from '@douyinfe/semi-icons';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
+import type { UserStatus } from '@/api/v1/types';
 
 import { PageHeader } from '@/components/PageHeader';
 import { Empty } from '@/components/Empty';
@@ -55,6 +57,7 @@ function isStaleWriteError(error: unknown): boolean {
 
 const URL_FIELDS: UrlQueryFields = {
   keyword: {},
+  status: {},
 };
 
 function flattenIds(depts: Dept[]): string[] {
@@ -72,6 +75,7 @@ export function DeptsPage() {
 
   const { values, setValues } = useUrlQuery(URL_FIELDS);
   const keyword = (values.keyword as string | undefined) ?? '';
+  const status = values.status as UserStatus | undefined;
 
   const [keywordInput, setKeywordInput] = useState(keyword);
   const lastPushed = useRef(keyword);
@@ -93,8 +97,8 @@ export function DeptsPage() {
   }, [keywordInput, keyword, setValues]);
 
   const treeQuery = useQuery({
-    queryKey: ['v1', 'depts', 'tree', { keyword: keyword || undefined }],
-    queryFn: () => getDeptTree(keyword ? { keyword } : undefined),
+    queryKey: ['v1', 'depts', 'tree', { keyword: keyword || undefined, status }],
+    queryFn: () => getDeptTree({ keyword: keyword || undefined, status }),
   });
   const depts = useMemo(() => treeQuery.data?.items ?? [], [treeQuery.data]);
 
@@ -151,7 +155,7 @@ export function DeptsPage() {
     return !isDescendantOf(depts, dragId, targetId);
   };
 
-  const treeKey = ['v1', 'depts', 'tree', { keyword: keyword || undefined }];
+  const treeKey = ['v1', 'depts', 'tree', { keyword: keyword || undefined, status }];
 
   const moveDept = async (deptId: string, targetParentId: string | null) => {
     const tree = treeQuery.data?.items;
@@ -589,6 +593,13 @@ export function DeptsPage() {
 
   const isFirstLoading = treeQuery.isPending && !treeQuery.data;
   const hasKeyword = keyword.trim().length > 0;
+  const hasFilter = hasKeyword || Boolean(status);
+
+  const clearFilters = () => {
+    lastPushed.current = '';
+    setKeywordInput('');
+    setValues({ keyword: undefined, status: undefined });
+  };
 
   return (
     <div className="flex flex-col gap-4">
@@ -617,6 +628,20 @@ export function DeptsPage() {
           showClear
           style={{ width: 260 }}
         />
+        <Select
+          placeholder={t('depts.filters.statusPlaceholder')}
+          value={status}
+          showClear
+          size="small"
+          style={{ width: 126 }}
+          onChange={(v) => setValues({ status: (v as UserStatus) || undefined })}
+        >
+          <Select.Option value="enabled">{t('status.enabled')}</Select.Option>
+          <Select.Option value="disabled">{t('status.disabled')}</Select.Option>
+        </Select>
+        <Button type="tertiary" size="small" onClick={() => void treeQuery.refetch()}>
+          {t('common:actions.refresh')}
+        </Button>
         {canUpdate ? (
           <>
             <Button type="tertiary" size="small" onClick={() => setManualKeys(allIds)}>
@@ -631,16 +656,8 @@ export function DeptsPage() {
             </Button>
           </>
         ) : null}
-        {hasKeyword ? (
-          <Button
-            type="tertiary"
-            size="small"
-            onClick={() => {
-              lastPushed.current = '';
-              setKeywordInput('');
-              setValues({ keyword: undefined });
-            }}
-          >
+        {hasFilter ? (
+          <Button type="tertiary" size="small" onClick={clearFilters}>
             {t('depts.filters.clear')}
           </Button>
         ) : null}
@@ -681,17 +698,11 @@ export function DeptsPage() {
         <Table<Dept> columns={columns} dataSource={[]} loading rowKey="id" pagination={false} />
       ) : depts.length === 0 ? (
         <Empty
-          title={hasKeyword ? t('depts.noResult.title') : t('depts.empty.title')}
-          description={hasKeyword ? t('depts.noResult.description') : t('depts.empty.description')}
+          title={hasFilter ? t('depts.noResult.title') : t('depts.empty.title')}
+          description={hasFilter ? t('depts.noResult.description') : t('depts.empty.description')}
         >
-          {hasKeyword ? (
-            <Button
-              onClick={() => {
-                lastPushed.current = '';
-                setKeywordInput('');
-                setValues({ keyword: undefined });
-              }}
-            >
+          {hasFilter ? (
+            <Button onClick={clearFilters}>
               {t('depts.filters.clear')}
             </Button>
           ) : canCreate ? (

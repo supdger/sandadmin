@@ -93,7 +93,7 @@ describe('WorkbenchPage', () => {
     expect((await screen.findAllByText('账号汇总没能加载出来')).length).toBeGreaterThan(0);
     expect(screen.queryByText(/^0 人$/)).not.toBeInTheDocument();
     expect(screen.getByText('在用账号数')).toBeInTheDocument();
-    expect(screen.getByText('普通参数已经很久没检查')).toBeInTheDocument();
+    expect(screen.queryByText('普通参数已经很久没检查')).not.toBeInTheDocument();
 
     server.resetHandlers();
     await userEvent.click((await screen.findAllByRole('button', { name: '重试' }))[0]);

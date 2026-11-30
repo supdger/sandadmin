@@ -54,12 +54,14 @@ describe('HeaderBar', () => {
     expect(screen.getByRole('button', { name: '展开菜单' })).toBeInTheDocument();
   });
 
-  it('设置齿轮打开设置面板', async () => {
+  it('日常顶栏不提供布局设置齿轮', async () => {
     setToken('mock-admin-token');
     renderBar();
 
-    await userEvent.click(await screen.findByRole('button', { name: '设置' }));
-    expect(getGlobalUi().settingsOpen).toBe(true);
+    await screen.findByRole('button', { name: '收起菜单' });
+    expect(screen.queryByRole('button', { name: '设置' })).not.toBeInTheDocument();
+    expect(getGlobalUi().settingsOpen).toBe(false);
+    expect(screen.getByRole('button', { name: '切换到深色模式' })).toBeInTheDocument();
   });
 
   it('明暗切换只改本机偏好', async () => {

@@ -714,6 +714,31 @@ export default [
     return okV1(dictTypeView(created));
   }),
 
+  http.get(`${base}/dicts/:typeId/items`, ({ request, params }) => {
+    const auth = requireUser(request, 'system:dict:index');
+    if ('denied' in auth) return auth.denied;
+    const type = findDictType(String(params.typeId));
+    if (!type) {
+      return failV1(404, 'DICT_TYPE_NOT_FOUND', '这个选项组不存在或已被删除');
+    }
+    const sp = new URL(request.url).searchParams;
+    const keyword = sp.get('keyword')?.trim() ?? '';
+    const page = Math.max(1, Number(sp.get('page') ?? '1') || 1);
+    const pageSize = Math.max(1, Number(sp.get('page_size') ?? '20') || 20);
+    const filtered = dictItems
+      .filter((i) => i.type_id === type.id)
+      .filter((i) => !keyword || i.label.includes(keyword))
+      .sort((a, b) => a.sort - b.sort)
+      .map((i) => ({ ...i }));
+    const start = (page - 1) * pageSize;
+    return okV1({
+      items: filtered.slice(start, start + pageSize),
+      total: filtered.length,
+      page,
+      page_size: pageSize,
+    });
+  }),
+
   http.get(`${base}/dicts/:typeId`, ({ request, params }) => {
     const auth = requireUser(request, 'system:dict:index');
     if ('denied' in auth) return auth.denied;

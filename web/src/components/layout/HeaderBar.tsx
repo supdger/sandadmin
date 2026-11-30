@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-import { IconMenu, IconMoon, IconSetting, IconSun } from '@douyinfe/semi-icons';
+import { IconMenu, IconMoon, IconSun } from '@douyinfe/semi-icons';
 import { IconButton, Layout } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 
@@ -8,7 +8,6 @@ import { NotificationBell } from '@/layouts/NotificationBell';
 import { useThemeMode } from '@/layouts/themeMode';
 import { UserMenu } from '@/layouts/UserMenu';
 import { setSidebarCollapsed, useLayoutSettings } from '@/stores/layout';
-import { openSettings } from './globalUi';
 import { RouteBreadcrumb } from './RouteBreadcrumb';
 
 export interface HeaderBarProps {
@@ -23,8 +22,8 @@ export interface HeaderBarProps {
 }
 
 /**
- * 顶栏：折叠触发、面包屑、右侧操作位三段。右侧默认操作沿用壳层
- * 既有组件（通知、主题、用户菜单），设置齿轮打开设置面板。
+ * 顶栏：折叠触发、面包屑、右侧操作位三段。右侧只保留产品已定
+ * 的常用入口：通知、明暗切换、用户菜单。
  */
 export function HeaderBar({
   collapseTrigger = true,
@@ -48,12 +47,6 @@ export function HeaderBar({
         icon={isDark ? <IconSun /> : <IconMoon />}
         aria-label={isDark ? t('header.themeToLight') : t('header.themeToDark')}
         onClick={handleToggleTheme}
-      />
-      <IconButton
-        theme="borderless"
-        icon={<IconSetting />}
-        aria-label={t('header.settings')}
-        onClick={openSettings}
       />
       <UserMenu />
     </>

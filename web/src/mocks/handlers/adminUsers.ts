@@ -59,6 +59,7 @@ function applyFilters(url: URL): User[] {
   const deptId = queryParam(url, 'dept_id');
   const roleId = queryParam(url, 'role_id');
   const postId = queryParam(url, 'post_id');
+  const lastLoginDate = queryParam(url, 'last_login_date');
   return mockUsers.filter((u) => {
     if (keyword && keyword !== '__error__') {
       const hay = `${u.username ?? ''}${u.nickname}${u.phone}${u.email ?? ''}`;
@@ -68,6 +69,7 @@ function applyFilters(url: URL): User[] {
     if (deptId && u.dept_id !== deptId) return false;
     if (roleId && !u.role_ids.includes(roleId)) return false;
     if (postId && u.post_id !== postId) return false;
+    if (lastLoginDate && u.last_login_time?.slice(0, 10) !== lastLoginDate) return false;
     return true;
   });
 }

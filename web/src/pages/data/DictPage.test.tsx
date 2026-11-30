@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import '@/i18n/i18n';
 import { clearToken, setToken } from '@/lib/authToken';
 import { restorePhoneConsultItem } from '@/mocks/handlers/data';
+import { resetV1Mock } from '@/mocks/handlers/_v1data';
 import { DictPage } from './DictPage';
 
 function renderPage() {
@@ -53,11 +54,13 @@ async function clickDialogButton(text: string) {
 
 describe('DictPage', () => {
   beforeEach(() => {
+    resetV1Mock();
     restorePhoneConsultItem();
   });
 
   afterEach(() => {
     clearToken();
+    resetV1Mock();
     restorePhoneConsultItem();
   });
 
@@ -172,6 +175,25 @@ describe('DictPage', () => {
     await waitFor(() =>
       expect(screen.queryByText('网上搜索')).not.toBeInTheDocument(),
     );
+  });
+
+  it('选项可按名称搜索并显示分页底栏', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    await userEvent.click(await screen.findByText('客户来源'));
+    expect(await screen.findByText('电话咨询')).toBeInTheDocument();
+    expect(await screen.findByText('共 6 条')).toBeInTheDocument();
+
+    await userEvent.type(screen.getByPlaceholderText('搜索选项名称'), '网上');
+    await waitFor(() => {
+      expect(screen.getByText('网上搜索')).toBeInTheDocument();
+      expect(screen.queryByText('电话咨询')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('共 1 条')).toBeInTheDocument();
+
+    await userEvent.click(screen.getAllByRole('button', { name: '清空搜索' })[0]);
+    expect(await screen.findByText('电话咨询')).toBeInTheDocument();
   });
 
   it('hides write controls and drag handles for read-only accounts', async () => {

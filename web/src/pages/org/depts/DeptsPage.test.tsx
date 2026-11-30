@@ -82,4 +82,13 @@ describe('DeptsPage', () => {
     expect(screen.queryByRole('button', { name: /新建部门/ })).not.toBeInTheDocument();
     expect(screen.queryByText('⋮⋮')).not.toBeInTheDocument();
   });
+
+  it('状态筛选只保留符合条件的部门和必要祖先', async () => {
+    setToken('mock-admin-token');
+    renderPage('/system/dept?status=disabled');
+
+    expect(await screen.findByText('运营部')).toBeInTheDocument();
+    expect(screen.queryByText('技术部')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '刷新' })).toBeInTheDocument();
+  });
 });

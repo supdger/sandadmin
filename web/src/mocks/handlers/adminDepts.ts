@@ -109,11 +109,12 @@ export default [
     }
     const filter = (nodes: Dept[]): Dept[] =>
       nodes
-        .filter((dept) => (status ? dept.status === status : true))
         .map((dept) => {
           const children = filter(dept.children);
-          const selfMatch = !keyword || dept.name.includes(keyword);
-          if (keyword && !selfMatch && children.length === 0) return null;
+          const selfMatch =
+            (!keyword || dept.name.includes(keyword)) &&
+            (!status || dept.status === status);
+          if (!selfMatch && children.length === 0) return null;
           return { ...dept, children };
         })
         .filter((dept): dept is Dept => dept !== null);

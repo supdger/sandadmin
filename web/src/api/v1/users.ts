@@ -57,6 +57,8 @@ export interface UserListQuery extends AdminQuery {
   dept_id?: Id;
   role_id?: Id;
   post_id?: Id;
+  /** 最近进入时间的本地日期（YYYY-MM-DD），空值表示不限日期。 */
+  last_login_date?: string;
   page?: number;
   page_size?: number;
 }

@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
 import { clearToken, setToken } from '@/lib/authToken';
+import { hydrateParams } from '@/mocks/handlers/adminParams';
+import { resetV1Mock } from '@/mocks/handlers/_v1data';
 import { UsersPage } from './UsersPage';
 import { canUseOrdinaryRole } from './ordinaryRole';
 
@@ -27,6 +29,7 @@ function renderPage(initialEntry = '/system/user') {
 describe('UsersPage', () => {
   afterEach(() => {
     clearToken();
+    resetV1Mock();
   });
 
   it('renders the ordinary-account columns, roles, two-factor state and status', async () => {
@@ -44,6 +47,9 @@ describe('UsersPage', () => {
     expect(screen.getByText('分配角色')).toBeInTheDocument();
     expect(screen.getByText('双因素状态')).toBeInTheDocument();
     expect(screen.getByText('最近进入时间')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('最近进入日期')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '刷新' })).toBeInTheDocument();
+    expect(screen.getByText('共 28 条')).toBeInTheDocument();
     expect(screen.queryByText('13810000000')).not.toBeInTheDocument();
     expect(screen.queryByText('手机')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /新建账号/ })).toBeInTheDocument();
@@ -57,21 +63,17 @@ describe('UsersPage', () => {
     expect(canUseOrdinaryRole({ is_system: false, is_super: false, is_high_risk: true })).toBe(false);
   });
 
-  it('状态筛选的选项来自「用户状态」字典', async () => {
+  it('状态筛选是全部、已启用、已停用的分段控件', async () => {
     setToken('mock-admin-token');
     renderPage();
 
     expect(await screen.findByText('张伟')).toBeInTheDocument();
-    const placeholder = screen.getByText('全部状态');
-    const select = placeholder.closest('.semi-select');
-    expect(select).not.toBeNull();
-    await userEvent.click(select as HTMLElement);
-    // 字典组的三项都在；不是硬编码的「已启用/已停用」。
-    const options = await screen.findAllByText('已注销');
-    expect(options.length).toBeGreaterThan(0);
-    expect(document.body.querySelector('.semi-select-option-list')?.textContent).toContain('正常');
-    expect(document.body.querySelector('.semi-select-option-list')?.textContent).toContain('冻结');
-    expect(document.body.querySelector('.semi-select-option-list')?.textContent).not.toContain('已启用');
+    expect(screen.getByText('全部')).toBeInTheDocument();
+    expect(screen.getByText('已启用')).toBeInTheDocument();
+    await userEvent.click(screen.getByText('已停用'));
+
+    expect(await screen.findByText('李芳')).toBeInTheDocument();
+    expect(screen.queryByText('张伟')).not.toBeInTheDocument();
   });
 
   it('按字典存储值筛选状态：冻结只剩停用账号，已注销为空但不报错', async () => {
@@ -85,6 +87,40 @@ describe('UsersPage', () => {
 
     renderPage('/system/user?status=cancelled');
     expect(await screen.findByText('没有找到符合条件的用户')).toBeInTheDocument();
+  });
+
+  it('列表默认每页条数参数会真实改变账号分页', async () => {
+    window.localStorage.setItem(
+      'sandadmin.mock.v1.params',
+      JSON.stringify([
+        {
+          key: 'default_page_size',
+          name: '列表默认每页条数',
+          description: '普通列表第一次打开时每页显示多少条',
+          input_kind: 'number',
+          value: 10,
+          min: 10,
+          max: 100,
+          unit: '条',
+          update_time: '2026-01-05T09:30:00+08:00',
+        },
+      ]),
+    );
+    hydrateParams();
+    setToken('mock-admin-token');
+    renderPage();
+
+    expect(await screen.findByText('共 28 条')).toBeInTheDocument();
+    expect(document.querySelectorAll('.semi-table-tbody tr')).toHaveLength(10);
+  });
+
+  it('最近进入日期筛选会传给列表查询', async () => {
+    setToken('mock-admin-token');
+    renderPage('/system/user?last_login_date=2026-06-10');
+
+    expect(await screen.findByText('管理员')).toBeInTheDocument();
+    expect(screen.queryByText('张三')).not.toBeInTheDocument();
+    expect(screen.getByText('共 1 条')).toBeInTheDocument();
   });
 
   it('shows the filtered empty state for a keyword with no matches', async () => {

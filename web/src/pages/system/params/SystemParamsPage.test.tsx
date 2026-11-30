@@ -81,7 +81,8 @@ describe('SystemParamsPage', () => {
 
     const displayName = await screen.findByDisplayValue('SandAdmin 后台');
     const saveButton = screen.getByRole('button', { name: '保存当前参数' });
-    expect(saveButton).not.toBeDisabled();
+    // 没有改动时不需要保存；一旦改动或校验状态变化，按钮再按可保存性切换。
+    expect(saveButton).toBeDisabled();
 
     await userEvent.clear(displayName);
     expect(screen.getByRole('button', { name: '保存当前参数' })).toBeDisabled();
