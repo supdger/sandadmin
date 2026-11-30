@@ -17,27 +17,23 @@ permissions:
 
 jobs:
   # PHPUnit 三库矩阵（v4 L-1 / T-8）：PG 最低支持版本 15 + PG 新主线 17
-  # + MySQL 8.4 LTS（8.0 系列已停更，不再占槽位）。当前仓库迁移与测试
-  # 连接只有 PG 方言，MySQL 档先占槽位并记为已知失败（允许失败，不阻断
-  # 合并），方言层落地后撤掉允许标记。
+  # + MySQL 8.4 LTS（8.0 系列已停更，不再占槽位）。三个槽位都按统一迁移
+  # 执行器真实铺库并跑测试；基线未就绪即失败，不按跳过口径放行。
   phpunit:
     name: 慢档：PHPUnit 三库矩阵（${{ matrix.db }}）
     runs-on: ubuntu-latest
-    continue-on-error: ${{ matrix.known_failure }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - db: postgres-15
             family: pgsql
-            known_failure: false
             image: postgres:15
             db_port: 5432
             health_cmd: "pg_isready -U postgres"
             test_db_url: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
           - db: postgres-17
             family: pgsql
-            known_failure: false
             image: postgres:17
             db_port: 5432
             health_cmd: "pg_isready -U postgres"
@@ -45,7 +41,6 @@ jobs:
           # MySQL 8.4 LTS 推荐线（8.0 系列不再占槽位）。
           - db: mysql-8.4
             family: mysql
-            known_failure: true
             image: mysql:8.4
             db_port: 3306
             health_cmd: "mysqladmin ping -h 127.0.0.1 -uroot -pgate_test_pw"
@@ -83,66 +78,34 @@ jobs:
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
 
-      # PG 铺测试库必须走统一迁移执行器：它只收集升级文件，事务执行并记账；
-      # 直接 glob 会把 .down.sql 当升级脚本执行。MySQL 档方言未落地，仍是已登记允许失败槽位。
+      # 铺测试库必须走统一迁移执行器：它按方言选择迁移目录、只收集升级文件，
+      # 迁移执行与账本记录走同一路径；直接 glob 会把 .down.sql 当升级脚本执行。
       - name: 应用仓内迁移到测试库
-        continue-on-error: ${{ matrix.known_failure }}
         run: |
-          if [ "${{ matrix.family }}" = "pgsql" ]; then
-            export SAND_TEST_DB_URL="${{ matrix.test_db_url }}"
-            php bin/migrate.php up --recovery-point="merge-gates-${{ matrix.db }}-${{ github.run_id }}"
-          else
-            php -r '
-              $pdo = new PDO("mysql:host=127.0.0.1;port=" . (int) getenv("DB_PORT") . ";dbname=sand_test", "root", "gate_test_pw");
-              foreach (glob("database/migrations/*.sql") as $file) {
-                fwrite(STDERR, "应用 {$file}\n");
-                $pdo->exec(file_get_contents($file));
-              }'
-          fi
-        env:
-          DB_PORT: ${{ matrix.db_port }}
+          export SAND_TEST_DB_URL="${{ matrix.test_db_url }}"
+          php bin/migrate.php up --recovery-point="merge-gates-${{ matrix.db }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
-      # PG 迁移步骤失败会直接红；这里只在结构就绪时写入 SAND_TEST_DB_URL，
-      # 连得通但无表结构时不设 URL，依赖数据库的用例按仓库约定跳过。
-      - name: 判定集成测试库就绪（缺基线则跳过集成用例）
+      # 迁移步骤失败会直接红；这里再显式断言基线表就绪后才写入
+      # SAND_TEST_DB_URL，防止“连上空库、全套跳过却显示绿”的假象。
+      - name: 断言集成测试库结构就绪
         run: |
           if [ "${{ matrix.family }}" = "pgsql" ]; then
-            PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=${{ matrix.db_port }} user=postgres dbname=sand_test" \
-              -tAc "SELECT to_regclass('sand_system_user')" > /tmp/db_ready.txt
+            ready="$(PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=${{ matrix.db_port }} user=postgres dbname=sand_test" \
+              -tAc "SELECT to_regclass('sand_system_user')")"
           else
-            php -r 'try {
-                $pdo = new PDO("mysql:host=127.0.0.1;port=" . (int) getenv("DB_PORT") . ";dbname=sand_test", "root", "gate_test_pw");
-                echo (int) (bool) $pdo->query("SHOW TABLES LIKE \"sand_system_user\"")->fetchColumn();
-              } catch (Throwable) { echo "0"; }' > /tmp/db_ready.txt
+            ready="$(php -r '$pdo = new PDO("mysql:host=127.0.0.1;port=" . (int) getenv("DB_PORT") . ";dbname=sand_test", "root", "gate_test_pw"); echo (int) (bool) $pdo->query("SHOW TABLES LIKE \"sand_system_user\"")->fetchColumn();')"
           fi
-          if grep -qE "sand_system_user|^1$" /tmp/db_ready.txt; then
-            echo "SAND_TEST_DB_URL=${{ matrix.test_db_url }}" >> "$GITHUB_ENV"
-            echo "基线就绪：集成测试真实执行"
-          else
-            echo "基线未就位（MySQL 方言未落地或库未铺好）：依赖数据库的用例按仓库约定跳过"
+          if [ "$ready" != "sand_system_user" ] && [ "$ready" != "1" ]; then
+            echo "${{ matrix.db }} 基线表 sand_system_user 未就绪，integration 不能按跳过口径放行" >&2
+            exit 1
           fi
+          echo "SAND_TEST_DB_URL=${{ matrix.test_db_url }}" >> "$GITHUB_ENV"
+          echo "基线就绪：集成测试真实执行"
         env:
           DB_PORT: ${{ matrix.db_port }}
 
       - name: PHPUnit
         run: vendor/bin/phpunit
-
-      # MySQL 档（已知失败槽位）：前面允许失败处只作记录，这里把
-      # 「迁移与测试连接只有 PG 方言」落成明确的失败信号，挡住
-      # 「全跳过显示绿」的误导。方言落地后撤掉本档位的 continue-on-error。
-      - name: MySQL 方言就绪断言（已知失败：迁移仅 PG 方言）
-        if: matrix.known_failure
-        run: |
-          php -r 'try {
-              $pdo = new PDO("mysql:host=127.0.0.1;port=" . (int) getenv("DB_PORT") . ";dbname=sand_test", "root", "gate_test_pw");
-              $ready = (bool) $pdo->query("SHOW TABLES LIKE \"sand_system_user\"")->fetchColumn();
-            } catch (Throwable) { $ready = false; }
-            if (!$ready) {
-              fwrite(STDERR, "基线模式缺失：MySQL 方言迁移未落地（v4 L-1 双库矩阵槽位）\n");
-              exit(1);
-            }'
-        env:
-          DB_PORT: ${{ matrix.db_port }}
 
   # e2e 槽位：仓内暂无 playwright/cypress 套件。沿用已知失败槽位模式——
   # continue-on-error 让缺口如实显示又不阻断；套件落地后把断言换成
