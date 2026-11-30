@@ -12,7 +12,7 @@ use Doctrine\DBAL\Connection;
 /** DBAL 统一入口：webman 进程内经 ProcessDatabase 复用同一物理连接。 */
 final class DbalConnection
 {
-    /** @param array<array-key, mixed> $databaseConfig config('database.connections.pgsql') */
+    /** @param array<array-key, mixed> $databaseConfig 活动数据库连接配置 */
     public static function connection(array $databaseConfig): Connection
     {
         return ProcessDatabase::fromConfig($databaseConfig)->dbal();

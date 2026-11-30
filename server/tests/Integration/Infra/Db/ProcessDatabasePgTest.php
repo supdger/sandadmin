@@ -29,7 +29,8 @@ final class ProcessDatabasePgTest extends TestCase
 {
     protected function setUp(): void
     {
-        if (!is_string(getenv('SAND_TEST_DB_URL')) || getenv('SAND_TEST_DB_URL') === '') {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || !str_starts_with(strtolower($url), 'pgsql://')) {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
     }

@@ -10,7 +10,6 @@ namespace Sandadmin\Tests\Integration\Infra\Health;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Health\ReadinessChecker;
-use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Http\HealthController;
 use support\Request;
 
@@ -19,7 +18,8 @@ final class ReadinessCheckerPgTest extends TestCase
 {
     protected function setUp(): void
     {
-        if (!is_string(getenv('SAND_TEST_DB_URL')) || getenv('SAND_TEST_DB_URL') === '') {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || !str_starts_with(strtolower($url), 'pgsql://')) {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
     }
@@ -28,7 +28,7 @@ final class ReadinessCheckerPgTest extends TestCase
     {
         $database = self::database();
         $database->beginUse();
-        $status = ReadinessChecker::migrationStatus($database, self::catalog());
+        $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
 
         self::assertTrue($status['ok']);
         self::assertSame(7, $status['applied']);
@@ -48,7 +48,7 @@ final class ReadinessCheckerPgTest extends TestCase
     {
         $database = self::database();
         $database->beginUse();
-        $catalog = self::catalog();
+        $catalog = ReadinessChecker::loadHostCatalog($database);
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
             static fn (): array => ReadinessChecker::migrationStatus($database, $catalog),
@@ -100,20 +100,13 @@ final class ReadinessCheckerPgTest extends TestCase
                 "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = '0007'",
             );
             self::assertSame(1, $changed);
-            $status = ReadinessChecker::migrationStatus($database, self::catalog());
+            $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
             self::assertFalse($status['ok']);
         } finally {
             $dbal->rollBack();
         }
 
-        self::assertTrue(ReadinessChecker::migrationStatus($database, self::catalog())['ok']);
-    }
-
-    private static function catalog(): MigrationCatalog
-    {
-        return MigrationCatalog::load([
-            'host' => dirname(__DIR__, 4) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations',
-        ]);
+        self::assertTrue(ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database))['ok']);
     }
 
     private static function database(): ProcessDatabase

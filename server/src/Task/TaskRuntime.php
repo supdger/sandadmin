@@ -36,15 +36,15 @@ final readonly class TaskRuntime
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
+        $database = ProcessDatabase::fromWebman();
+        if (!$database instanceof ProcessDatabase) {
             return null;
         }
         $taskConfig = config('task');
 
         try {
             return self::fromPdo(
-                ProcessDatabase::fromConfig($database)->pdo(),
+                $database->pdo(),
                 is_array($taskConfig) ? $taskConfig : [],
                 self::workerId(),
             );

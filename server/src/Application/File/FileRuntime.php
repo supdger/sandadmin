@@ -41,13 +41,13 @@ final readonly class FileRuntime
             return null;
         }
         $fileConfig = config('file');
-        $database = config('database.connections.pgsql');
-        if (!is_array($fileConfig) || !is_array($database)) {
+        $database = ProcessDatabase::fromWebman();
+        if (!is_array($fileConfig) || !$database instanceof ProcessDatabase) {
             return null;
         }
         try {
             $config = StorageConfig::fromArray(self::stringKeyed($fileConfig));
-            $pdo = ProcessDatabase::fromConfig($database)->pdo();
+            $pdo = $database->pdo();
             $storage = LocalFileStorage::open($config->root);
             $repository = new PdoFileRepository($pdo);
             $cleanup = new PdoCleanupQueue($pdo);

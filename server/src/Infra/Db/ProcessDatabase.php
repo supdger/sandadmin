@@ -12,13 +12,16 @@ use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use support\Container;
 
 /**
- * 单进程 PostgreSQL 连接账本：DBAL 与旧 PDO 接缝共用同一个原生连接。
+ * 单进程数据库连接账本：DBAL 与旧 PDO 接缝共用同一个原生连接。
  * 对象本身可常驻 worker，但连接只在首次使用时在本进程内建立；父进程不会先
  * 建好连接再被 fork 继承。每个请求/任务周期开始调用 beginUse()，第一次取
  * 连接时探活；断线当前操作仍失败，下一次取连接时重建，不假装失败中的事务可继续。
  */
 final class ProcessDatabase
 {
+    /** @var 'pdo_mysql'|'pdo_pgsql' */
+    private readonly string $driver;
+
     private readonly string $host;
 
     private readonly int $port;
@@ -28,6 +31,11 @@ final class ProcessDatabase
     private readonly string $username;
 
     private readonly string $password;
+
+    private readonly string $charset;
+
+    /** @var array<string, mixed> */
+    private readonly array $urlOptions;
 
     private readonly int $connectTimeout;
 
@@ -39,28 +47,23 @@ final class ProcessDatabase
 
     private bool $verified = false;
 
-    /** @param array<array-key, mixed> $databaseConfig config('database.connections.pgsql') 形状 */
+    /** @param array<array-key, mixed> $databaseConfig 活动数据库连接配置形状 */
     public function __construct(array $databaseConfig)
     {
-        $driver = $databaseConfig['driver'] ?? 'pgsql';
-        if ($driver !== 'pgsql' && $driver !== 'pdo_pgsql') {
-            throw new \RuntimeException('本进程连接入口当前只支持 PostgreSQL');
+        try {
+            $normalized = DatabaseConfig::normalize($databaseConfig);
+        } catch (\InvalidArgumentException $exception) {
+            throw new \RuntimeException($exception->getMessage(), 0, $exception);
         }
-        $host = $databaseConfig['host'] ?? '';
-        $port = $databaseConfig['port'] ?? 0;
-        $database = $databaseConfig['database'] ?? '';
-        $username = $databaseConfig['username'] ?? '';
-        $password = $databaseConfig['password'] ?? '';
-        $connectTimeout = $databaseConfig['connect_timeout'] ?? 2;
-        $this->host = is_string($host) ? $host : '';
-        $this->port = is_int($port) ? $port : (is_string($port) && preg_match('/^\d+$/', $port) === 1 ? (int) $port : 0);
-        $this->database = is_string($database) ? $database : '';
-        $this->username = is_string($username) ? $username : '';
-        $this->password = is_string($password) ? $password : '';
-        $this->connectTimeout = is_int($connectTimeout) && $connectTimeout > 0 ? $connectTimeout : 2;
-        if ($this->host === '' || $this->port < 1 || $this->database === '' || $this->username === '') {
-            throw new \RuntimeException('数据库配置不完整');
-        }
+        $this->driver = $normalized['driver'];
+        $this->host = $normalized['host'];
+        $this->port = $normalized['port'];
+        $this->database = $normalized['dbname'];
+        $this->username = $normalized['user'];
+        $this->password = $normalized['password'];
+        $this->charset = $normalized['charset'];
+        $this->urlOptions = $normalized['options'];
+        $this->connectTimeout = self::readConnectTimeout($databaseConfig, $normalized['options']);
     }
 
     /**
@@ -91,12 +94,34 @@ final class ProcessDatabase
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database) || !self::configComplete($database)) {
+        $database = self::activeWebmanConfig();
+        if ($database === null) {
             return null;
         }
 
         return self::fromConfig($database);
+    }
+
+    /** @return array<array-key, mixed>|null */
+    private static function activeWebmanConfig(): ?array
+    {
+        $database = null;
+        $default = config('database.default');
+        if (is_string($default) && $default !== '') {
+            $candidate = config('database.connections.' . $default);
+            if (is_array($candidate)) {
+                $database = $candidate;
+            }
+        }
+        if (!is_array($database)) {
+            // connections.pgsql 兼容键在双库配置里始终承载活动连接。
+            $database = config('database.connections.pgsql');
+        }
+        if (!is_array($database) || !self::configComplete($database)) {
+            return null;
+        }
+
+        return $database;
     }
 
     /**
@@ -106,13 +131,40 @@ final class ProcessDatabase
      */
     private static function configComplete(array $database): bool
     {
-        $port = $database['port'] ?? 0;
-        $port = is_int($port) ? $port : (is_string($port) && preg_match('/^\d+$/', $port) === 1 ? (int) $port : 0);
+        try {
+            DatabaseConfig::normalize($database);
 
-        return is_string($database['host'] ?? null) && $database['host'] !== ''
-            && $port > 0
-            && is_string($database['database'] ?? null) && $database['database'] !== ''
-            && is_string($database['username'] ?? null) && $database['username'] !== '';
+            return true;
+        } catch (\InvalidArgumentException) {
+            return false;
+        }
+    }
+
+    /**
+     * @param array<array-key, mixed> $databaseConfig
+     * @param array<string, mixed> $urlOptions
+     */
+    private static function readConnectTimeout(array $databaseConfig, array $urlOptions): int
+    {
+        $value = $databaseConfig['connect_timeout'] ?? $urlOptions['connect_timeout'] ?? 2;
+        if (is_int($value) && $value > 0) {
+            return $value;
+        }
+        if (is_string($value) && preg_match('/^\d+$/', $value) === 1 && (int) $value > 0) {
+            return (int) $value;
+        }
+
+        return 2;
+    }
+
+    public function isMysql(): bool
+    {
+        return $this->driver === 'pdo_mysql';
+    }
+
+    public function isPostgresql(): bool
+    {
+        return $this->driver === 'pdo_pgsql';
     }
 
     /** 新请求/新任务周期开始：只重置探活标记，不触发连接，/health/live 因此不依赖数据库。 */
@@ -138,7 +190,19 @@ final class ProcessDatabase
     public function dbal(): Connection
     {
         if (!$this->dbal instanceof Connection) {
-            $this->dbal = new Connection([], new ProcessPgsqlDriver($this));
+            $driver = match ($this->driver) {
+                'pdo_mysql' => new ProcessMysqlDriver($this),
+                'pdo_pgsql' => new ProcessPgsqlDriver($this),
+            };
+            $this->dbal = new Connection([
+                'driver' => $this->driver,
+                'host' => $this->host,
+                'port' => $this->port,
+                'dbname' => $this->database,
+                'user' => $this->username,
+                'password' => $this->password,
+                'charset' => $this->charset,
+            ], $driver);
         }
 
         return $this->dbal;
@@ -241,14 +305,42 @@ final class ProcessDatabase
             \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
             \PDO::ATTR_EMULATE_PREPARES => false,
         ];
-        // PHP 最低版本已是 8.4，使用按驱动拆分的 PDO 子类常量。
-        $options[\Pdo\Pgsql::ATTR_DISABLE_PREPARES] = true;
+        $config = [
+            'driver' => $this->driver,
+            'host' => $this->host,
+            'port' => $this->port,
+            'dbname' => $this->database,
+            'user' => $this->username,
+            'password' => $this->password,
+            'charset' => $this->charset,
+            'options' => [],
+        ];
+        $dsn = DatabaseConfig::buildPdoDsn($config);
+        if ($this->isPostgresql()) {
+            foreach (['application_name', 'gssencmode', 'sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'sslcrl'] as $key) {
+                $value = $this->urlOptions[$key] ?? null;
+                if (is_string($value) && $value !== '') {
+                    $dsn .= ';' . $key . '=' . $value;
+                }
+            }
+            $dsn .= ';connect_timeout=' . $this->connectTimeout;
+            // PHP 最低版本已是 8.4，使用按驱动拆分的 PDO 子类常量。
+            $options[\Pdo\Pgsql::ATTR_DISABLE_PREPARES] = true;
+        } else {
+            $options[\PDO::ATTR_TIMEOUT] = $this->connectTimeout;
+        }
         $this->pdo = new \PDO(
-            sprintf('pgsql:host=%s;port=%d;dbname=%s;connect_timeout=%d', $this->host, $this->port, $this->database, $this->connectTimeout),
+            $dsn,
             $this->username,
             $this->password,
             $options,
         );
+        if ($this->isPostgresql() && $this->charset !== '') {
+            if (preg_match('/^[A-Za-z0-9_\-]+$/', $this->charset) !== 1) {
+                throw new \RuntimeException('PostgreSQL 字符集配置非法');
+            }
+            $this->pdo->exec('SET NAMES ' . $this->pdo->quote($this->charset));
+        }
         $this->broken = false;
     }
 

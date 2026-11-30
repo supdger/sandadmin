@@ -12,6 +12,8 @@ use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Migration\LedgerConsistency;
 use Sandadmin\Infra\Migration\LedgerRow;
 use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationCommand;
+use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationLedger;
 
 /**
@@ -51,9 +53,7 @@ final class ReadinessChecker
             if (!$database instanceof ProcessDatabase) {
                 return null;
             }
-            $catalog = MigrationCatalog::load([
-                'host' => base_path() . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations',
-            ]);
+            $catalog = self::loadHostCatalog($database);
 
             return new self(
                 static function () use ($database): bool {
@@ -85,11 +85,22 @@ final class ReadinessChecker
     /** 数据库就绪不只是能连上；热备或只读事务状态不能让写路径继续接流量。 */
     public static function isDatabaseWritable(ProcessDatabase $database): bool
     {
-        $value = $database->dbal()->fetchOne(
-            "SELECT CASE WHEN pg_is_in_recovery() OR current_setting('transaction_read_only') = 'on' THEN 0 ELSE 1 END",
-        );
+        $sql = $database->isMysql()
+            ? 'SELECT CASE WHEN @@global.read_only = 1 OR @@global.super_read_only = 1'
+                . ' OR @@session.transaction_read_only = 1 THEN 0 ELSE 1 END'
+            : "SELECT CASE WHEN pg_is_in_recovery() OR current_setting('transaction_read_only') = 'on' THEN 0 ELSE 1 END";
+        $value = $database->dbal()->fetchOne($sql);
 
         return $value === 1 || $value === '1';
+    }
+
+    /** MySQL 对等迁移在 migrations/mysql 子目录；目录选择必须跟随真实连接平台。 */
+    public static function loadHostCatalog(ProcessDatabase $database): MigrationCatalog
+    {
+        $baseDir = base_path() . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
+        $dir = MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($database->dbal()));
+
+        return MigrationCatalog::load(['host' => $dir]);
     }
 
     public function check(): ReadinessReport
