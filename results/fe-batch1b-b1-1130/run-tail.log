@@ -1,0 +1,112 @@
+改总路由、总菜单、共用 `personal.ts` / `data.ts`、1a 写边界。
+
+主要文件：<ref_file file="/Users/supdger/agent-work/assistant/fe-batch1b-b1-1130/sandadmin/web/src/pages/data/FilesPage.tsx" />、[NotificationsPage.tsx](file:///Users/supdger/agent-work/assistant/fe-batch1b-b1-1130/sandadmin/web/src/pages/personal/NotificationsPage.tsx)
+
+## 验证结果
+
+在最终 head `f59e966` 上：
+
+- `pnpm typecheck`：通过
+- `pnpm lint`：通过
+- `pnpm test`：127 个测试文件通过，560 passed / 2 skipped
+- `FilesPage.test.tsx` + `NotificationsPage.test.tsx`：14/14 通过
+- 命名检查：通过
+- 最终独立验收：`dv-verifier-swe` 结论为“通过——可交技术总监验收”
+
+真实浏览器验收已完成：上传刷新保留、下载、失败重试、图片预览关闭后可继续操作、通知已读刷新保留、审批类通知不跳转、深浅色和 1280×800 / 1366×768 / 1440×900 均检查。
+
+UX 报告与截图在仓库外任务目录：
+
+[report.md](file:///Users/supdger/agent-work/assistant/fe-batch1b-b1-1130/ux-report/2026-11-30/report.md)
+
+为便于验收，本地 dev server 仍开着：`http://127.1:5173/login?dev=1`
+
+## CI 与已知限制
+
+- `快档：pre-merge --fast`、phpunit、phpstan、security-regression、MySQL/PostgreSQL integration：通过。
+- `dependency-audit` 仍失败，但失败日志只剩 base 已存在且本路无权修改的：
+  - `src/layouts/AnnouncementPopup.tsx`
+  - `src/lib/adminClient.ts`
+  
+  二者直接引用会被生产剔除的 `env.enableMocks`。本路新增的 FilesPage/NotificationsPage 相关错误已在 `f59e966` 消除。
+- 顶栏铃铛弹层自己的“标已读 / 全部已读”按钮仍会被 1a 写边界拦截；`NotificationBell.tsx` 和 1a 写边界均不在本路授权范围。任务要求的“从铃铛进入列表，在列表里标已读”已验证通过。建议四路收口时统一处理。
+
+## 进度汇报
+
+- 本路产品条目：2/2，100%
+- 适用 FLOW 关口：4/4，100%（可上线部署/生产包本批明确不做）
+- 当前负责票据：1/1，100%
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / medium
+- 子 Agent：
+  - `f2f94734` = `dv-verifier`，配置 `swe-2-1-high` → 完成独立验收，结论通过但提示铃铛写边界属跨批严重限制
+  - `7d44abef` = `dv-verifier`，配置 `swe-2-1-high` → 未及时返回，未作为验收依据
+  - `b6a94c84` = `dv-verifier-swe`，配置 `swe-2-1-high` → 完成最终 head 独立复核，结论通过
+
+## 任务记录
+
+- 已修改：授权范围内 10 个前端页面、测试、文案、mock 文件
+- 已验证：typecheck、lint、最终 head 全量测试、目标测试、命名检查、真实浏览器 UX、独立验收
+- 已提交/已部署：已提交并推送；已开未合并 PR #143；未部署、未合并、未做生产包
+- 未完成：铃铛弹层写边界与 `dependency-audit` 的 base 遗留问题，需技术总监另行授权收口收到。这个迟到的独立验收又发现了 1 个可修的一般问题：**上传进度条本体前进，但百分比文字停在 0%**。我已立即修掉并更新 PR。
+
+## 追加处理结果
+
+- 新提交：`e4f8f1f`「修正上传进度百分比显示」
+- PR 已更新：**https://github.com/supdger/sandadmin/pull/143**
+- 当前 PR 状态：OPEN，未合并
+- 工作树：干净
+
+修复方式：给 Semi `Progress` 增加 `motion={false}`，避免分段更新快于内置 300ms 数字动画时百分比文字一直重置。
+
+已用真实浏览器复验，50 MB 文件上传时数字与 aria 同步走过：
+
+`0% → 14% → 29% → 43% → 57% → 71% → 86% → 100%`
+
+## 最终验证
+
+在最终 head `e4f8f1f` 上：
+
+- `pnpm typecheck`：通过
+- `pnpm lint`：通过
+- `FilesPage.test.tsx`：7/7 通过
+- 全量 `pnpm test`：127 个测试文件通过，560 passed / 2 skipped
+- 追加修复的独立复核：通过，确认未引入新问题
+- CI：`pre-merge --fast`、phpunit、phpstan、security-regression、MySQL/PostgreSQL integration 均通过
+- `dependency-audit` 仍只失败在 base 遗留、且本路无权修改的 `AnnouncementPopup.tsx` / `adminClient.ts` 对 `env.enableMocks` 的直接引用
+
+UX 报告也已更新到 `e4f8f1f`：
+
+[report.md](file:///Users/supdger/agent-work/assistant/fe-batch1b-b1-1130/ux-report/2026-11-30/report.md)
+
+剩余仍属跨批收口事项：铃铛小面板自己的写操作、`/todos` 跳转、b1 写边界合并、通知“全部已读”9999 哨兵时间。这些已写进 PR，不在本路授权范围内擅自处理。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / medium
+- 子 Agent：
+  - `f2f94734` = `dv-verifier`，配置 `swe-2-1-high` → 首轮独立验收通过
+  - `7d44abef` = `dv-verifier`，配置 `swe-2-1-high` → 迟到的第二轮真实浏览器独立验收通过，并发现进度数字问题
+  - `b6a94c84` = `dv-verifier-swe`，配置 `swe-2-1-high` → 最终 head 与追加修复复核通过
+
+## 任务记录
+
+- 已修改：授权范围内 10 个文件；追加仅改 `FilesPage.tsx` 一行
+- 已验证：最终 head 全量测试、目标测试、typecheck、lint、真实浏览器进度采样、独立复核、CI pre-merge
+- 已提交/已部署：已提交并推送至 PR #143；未部署、未合并、未做生产包
+- 未完成：铃铛/写边界/dependency-audit base 遗留，待技术总监收口裁决
+已接续核对完成，无需重复施工：
+
+- 本地分支：`feat/fe-batch1b-b1-1130`
+- 最终提交：`e4f8f1f317543c6a1900e68585791e55f9a6181c`（修正上传进度百分比显示）
+- 工作树：干净
+- PR：#143，OPEN，未合并，base 正确指向 `feat/fe-batch1a-1129`  
+  https://github.com/supdger/sandadmin/pull/143
+- 本路范围：文件、站内通知 2/2，100%
+- 当前负责票据：1/1，100%
+- 未合并、未发布、未做生产包；剩余铃铛写边界与 `dependency-audit` base 遗留属于跨批收口事项，不属于本路未完工作
+- 本轮未派发子代理；主 Agent：SWE-2.1 High
+
+=== RUN COMPLETE ===
