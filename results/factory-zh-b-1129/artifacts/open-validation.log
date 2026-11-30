@@ -1,0 +1,9 @@
+[Sun Nov 29 19:23:32 PST 2026] open -n /Users/supdger/agent-work/assistant/factory-zh/out/Factory-zh.app
+open rc=0
+[2026-11-29T19:23:52] matching Factory-zh processes after 20s: 6
+16473 S /Users/supdger/agent-work/assistant/factory-zh/out/Factory-zh.app/Contents/MacOS/Factory
+16485 S /Users/supdger/agent-work/assistant/factory-zh/out/Factory-zh.app/Contents/Frameworks/Factory Helper.app/Contents/MacOS/Factory Helper --type=gpu-process --user-data-dir=/Users/supdger/Library/Application Support/Factory
+16486 S /Users/supdger/agent-work/assistant/factory-zh/out/Factory-zh.app/Contents/Frameworks/Factory Helper.app/Contents/MacOS/Factory Helper --type=utility --utility-sub-type=network.mojom.NetworkService --lang=zh-CN --service
+16522 S /Users/supdger/agent-work/assistant/factory-zh/out/Factory-zh.app/Contents/Frameworks/Factory Helper (Renderer).app/Contents/MacOS/Factory Helper (Renderer) --type=renderer --user-data-dir=/Users/supdger/Library/Applicat
+16736 S /Users/supdger/agent-work/assistant/factory-zh/out/Factory-zh.app/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler --no-rate-limit --monitor-self-annotation=ptype=crashpad-handler --databa
+16742 S /Users/supdger/agent-work/assistant/factory-zh/out/Factory-zh.app/Contents/Resources/bin/droid daemon --droid-path /Users/supdger/agent-work/assistant/factory-zh/out/Factory-zh.app/Contents/Resources/bin/droid --listen i

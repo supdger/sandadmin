@@ -1,0 +1,10 @@
+parsing /Users/supdger/agent-work/assistant/factory-zh/extracted/app/.vite/renderer/main_window/assets/index-7wu57Wme.js 24482819
+namespaces 19 missing  componentsScore 28
+desktop resource object Cj score 216
+{"entries": 21369, "renderer": {"translated": 21213, "untranslated": 0}, "main": {"translated": 156, "untranslated": 0}, "unmatched": 0}
+syntax ok resources-zh-CN.js
+syntax ok index-7wu57Wme.js
+syntax ok initLifecycle-Dz9LWLa1.js
+updated ElectronAsarIntegrity f22ebd76508cc3a9a61d5b858acb41cbaf408d3152d854256abf60caf704f8b5
+/Users/supdger/agent-work/assistant/factory-zh/out/Factory-zh.app: replacing existing signature
+rezh complete: entries=21369 translated_renderer=21213 translated_main=156 unmatched=0

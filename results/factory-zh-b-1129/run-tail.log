@@ -1,0 +1,12 @@
+已完成，详细结果在 [RESULT.md](file:///Users/supdger/agent-work/assistant/factory-zh-b-1129/RESULT.md)。
+
+要点：
+
+- 旧任务没回结果的原因已查清：10:09 被另一个 assistant 停止后，状态既不是 `done` 也不是 `gave up`，队列不补发；同时 `.launched` 已存在，队列也不会重跑。
+- 汉化成品副本：`/Users/supdger/agent-work/assistant/factory-zh/out/Factory-zh.app`
+- 状态为**部分成功**：主界面本地语言包已汉化，21,369 条资源文案完成映射，未匹配 0；副本可启动、签名校验通过、无新崩溃报告。
+- 最终构建启动后出现 macOS 钥匙串授权弹窗，按你的要求没有输入密码或点击授权，所以最终构建的完整登录态界面未继续人工验收。
+- 未改原版 `/Applications/Factory.app`，未读取或输出凭据，未开下级会话，未使用 Cursor 或 Claude。
+- `zh-map.json`、`rezh.sh`、补丁报告和无隐私截图已复制到 `/Users/supdger/agent-work/assistant/factory-zh-b-1129/artifacts/`，并预置到队列结果目录。
+
+=== RUN COMPLETE ===

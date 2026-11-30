@@ -1,0 +1,87 @@
+{
+  "patchpoints": [
+    {
+      "label": "renderer supported locales",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "renderer zh resource loader",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "renderer default locale",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "renderer copy-specific language preference key",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "main supported locales",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "main default locale",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "main zh resource object",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "main zh resource registration",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "macOS Edit menu label",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "macOS Window menu label",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "package productName Factory-zh",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "initial loader zh messages",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "initial loader zh integration stages",
+      "occurrences": 1,
+      "status": "patched"
+    },
+    {
+      "label": "initial loader default locale",
+      "occurrences": 1,
+      "status": "patched"
+    }
+  ],
+  "rendererIndex": ".vite/renderer/main_window/assets/index-7wu57Wme.js",
+  "mainBundle": ".vite/build/initLifecycle-Dz9LWLa1.js",
+  "rendererLeafStrings": {
+    "translated": 21213,
+    "untranslated": 0
+  },
+  "mainLeafStrings": {
+    "translated": 156,
+    "untranslated": 0
+  },
+  "entries": 21369,
+  "unmatchedEntries": 0,
+  "translationCacheEntries": 16749
+}
