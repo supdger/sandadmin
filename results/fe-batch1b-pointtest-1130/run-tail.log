@@ -1,0 +1,60 @@
+我先只做协调与核对：把环境准备、逐单启动与浏览器点测分别派给子代理；本任务不修代码、不提交、不推送、不合并。先核对清单原件与 4 个 PR head，发现 SHA 不符会停下报告。独立核验发现 `RESULT.md` 还不能交付：主要缺口是人工验收第 3 条（空部门新建普通账号、刷新仍在、按部门筛到）未真正覆盖；另有若干编号/行数/截图文件名引用错误。我先补齐第 3 条的四个工作树轻量回归，再让汇总返工。点测已完成，`RESULT.md` 已写好，并经独立复核为“可交付”。这只是点测记录，**不表示最终验收通过**。
+
+## 交付物
+
+- 汇总点测表：[RESULT.md](file:///Users/supdger/agent-work/assistant/fe-batch1b-pointtest-1130/RESULT.md)
+  - 主表 124 行
+  - 覆盖第二节 9–18、人工验收四-5/6、四-1/2/3/4/7/8
+  - 截图引用缺失 0
+- 分单记录：
+  - [POINTTEST-b1.md](file:///Users/supdger/agent-work/assistant/fe-batch1b-pointtest-1130/POINTTEST-b1.md)
+  - [POINTTEST-b2.md](file:///Users/supdger/agent-work/assistant/fe-batch1b-pointtest-1130/POINTTEST-b2.md)
+  - [POINTTEST-b3.md](file:///Users/supdger/agent-work/assistant/fe-batch1b-pointtest-1130/POINTTEST-b3.md)
+  - [POINTTEST-b4.md](file:///Users/supdger/agent-work/assistant/fe-batch1b-pointtest-1130/POINTTEST-b4.md)
+  - 人工验收四-3 补测：[POINTTEST-supplement-manual3.md](file:///Users/supdger/agent-work/assistant/fe-batch1b-pointtest-1130/POINTTEST-supplement-manual3.md)
+- 截图共 199 张：
+  - `screenshots/b1` 28
+  - `screenshots/b2` 58
+  - `screenshots/b3` 43
+  - `screenshots/b4` 38
+  - `screenshots/manual3` 32
+
+## 简短结论
+
+- **b1 / #143 文件与站内通知**：文件上传、分段进度、失败重试/取消、刷新持久、下载一致、通知列表标读持久等核心项均有点测证据；未发现 b1 阻断/严重新问题。铃铛弹层“全部标为已读”被 1a 写边界拦截，且界面弹的是系统故障窗而不是“暂未开放”类业务提示，记为跨路既定/收口需核对。
+- **b2 / #144 外观与个人中心**：外观设置保存刷新仍在，个人中心只读、注销时限说明、无导出/改密/双因素入口均通过；未发现 b2 阻断/严重新问题。手机号、邮箱明文展示是否应打码仍需对照总方案裁决。
+- **b3 / #142 登录日志、在线用户、操作审计**：三页核心证据齐，敏感字段打码、白话改前改后、强制下线确认流程均通过；强制下线只按模拟演示记录，未写成真实会话吊销。问题是默认 mock 数据不足，分页和在线用户空态靠浏览器会话内 MSW override 补验。
+- **b4 / #145 定时任务、监控、插件与系统版本**：核心项全部通过；在 b4 head 上确认插件/更新页没有启停、上传、在线升级、卸载、立即执行、死信重放、密钥轮换入口。未发现 b4 新增问题。
+- **跨路严重观察**：b2/b3/b4 各自独立工作树里的 base 版文件页存在“上传实际失败、刷新后不存在，但弹‘已上传 1 个文件’假成功 Toast”。这归因于 b1 文件页与 1a 写边界交叉的 base 观察，不误伤 b2/b3/b4，也不等于 b1 head 已确认存在同问题。
+- **人工验收四-3 补测**：空部门新建普通账号、刷新仍在、按部门筛到，b1/b2/b3/b4 四树均通过。
+
+## 环境与卫生
+
+- 4 个 worktree 的 HEAD 均仍是指定 SHA，`git status --porcelain` 均为 0 行。
+- 未 rebase、未合 main、未做临时合流分支。
+- 本任务端口 5311/5321/5331/5341 无残留监听；当前 5173 有别的任务进程，但不是本任务残留，未动。
+- 未改代码、未提交、未推送、未合并、未发布、未出生产包、未改 PR 分支、未开新单、未使用 Cursor。
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / high；本地日志记录 `model_input=swe-2-1-high resolved_model=SWE-2.1 resolved_model_uid=swe-2-1-high`
+- 子 Agent：`dv-implementer`、`dv-implementer-sonnet`、`dv-verifier-swe` 均按 SWE-2.1 High 档案请求；本地主日志未找到每个子代理的 `generation_model` 明细，实际记录查不到。未使用 Claude / `dv-escalation`。
+
+## 任务记录
+
+- 已修改：仅本任务目录点测产物（`RESULT.md`、`POINTTEST-*.md`、截图、点测脚本/机器记录）；未修改仓库源码
+- 已验证：四单指定 head、清单 hash、199 张截图存在性、主表覆盖、端口与 worktree 卫生；独立复核结论为 `RESULT.md` 可交付
+- 已提交/已部署：否
+- 未完成：最终验收未做；是否进入最终验收由人决定
+已从中断处核对完毕：上一轮点测与返工实际已经全部完成，本轮未重复点测，也未补写或修改任何交付物。
+
+- 汇总点测表已存在且可交付：[RESULT.md](file:///Users/supdger/agent-work/assistant/fe-batch1b-pointtest-1130/RESULT.md)
+- 分单记录与补测记录齐全：`POINTTEST-b1.md`、`POINTTEST-b2.md`、`POINTTEST-b3.md`、`POINTTEST-b4.md`、`POINTTEST-supplement-manual3.md`
+- 截图递归统计共 199 张；b3 的 44 是包含了 1 个快照目录，manual3 的 32 张分布在 4 个子目录中，均不是缺失
+- 已覆盖清单第二节 9–18、人工验收四-5/6，以及四-1/2/3/4/7/8 要求
+- 四个 worktree 仍停在指定 head，工作树干净；未改源码、未提交、未推送、未合并、未发布
+- 独立核验结论：无必须补做项。仍需注意，这只是点测记录，不表示最终验收通过
+
+模型记录：主 Agent 为 `swe-2-1-high`；本轮仅使用 `dv-verifier-swe` 做只读复核，按 SWE-2.1 High 档案请求，子代理具体 `generation_model` 本地明细查不到。未使用 Claude。
+
+=== RUN COMPLETE ===
