@@ -10,4 +10,6 @@ return [
     'live' => '服务存活',
     'release_serving' => '未处于发布摘流',
     'release_draining' => '发布摘流中',
+    'ready' => '服务就绪',
+    'not_ready' => '服务未就绪',
 ];

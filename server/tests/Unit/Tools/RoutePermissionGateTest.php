@@ -55,6 +55,14 @@ final class RoutePermissionGateTest extends TestCase
         self::assertFalse(hasReleaseProbeCall('$probe->respond($draining, $message);'));
     }
 
+    public function testReadyProbeStaticCallRecognized(): void
+    {
+        self::assertTrue(hasReadyProbeCall('return ReadinessProbe::respond($report, $message);'));
+        self::assertTrue(hasReadyProbeCall('return Sandadmin\Http\ReadinessProbe::respond($report, $message);'));
+        self::assertFalse(hasReadyProbeCall('// ReadinessProbe::respond($report, $message);'));
+        self::assertFalse(hasReadyProbeCall('$probe->respond($report, $message);'));
+    }
+
     public function testHealthControllerLiveCarriesProbeEvidence(): void
     {
         // 真实接线回归：handler 源码必须含门禁可识别的调用形态
@@ -68,5 +76,12 @@ final class RoutePermissionGateTest extends TestCase
         $source = file_get_contents(dirname(__DIR__, 4) . '/server/src/Http/HealthController.php');
         self::assertIsString($source);
         self::assertTrue(hasReleaseProbeCall($source));
+    }
+
+    public function testHealthControllerReadyCarriesProbeEvidence(): void
+    {
+        $source = file_get_contents(dirname(__DIR__, 4) . '/server/src/Http/HealthController.php');
+        self::assertIsString($source);
+        self::assertTrue(hasReadyProbeCall($source));
     }
 }

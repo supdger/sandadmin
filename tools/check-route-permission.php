@@ -229,7 +229,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         }
         // 固定形态健康探针是 public 证据的窄例外：只认 Probe::respond(
         // 真实调用形态（token 级），注释/字符串/裸词一律不算。
-        if (!$hit && $kind === 'public' && (hasLivenessProbeCall($evidence) || hasReleaseProbeCall($evidence))) {
+        if (!$hit && $kind === 'public' && (hasLivenessProbeCall($evidence) || hasReleaseProbeCall($evidence) || hasReadyProbeCall($evidence))) {
             $hit = true;
         }
         if (!$hit) {
@@ -346,6 +346,12 @@ function hasLivenessProbeCall(string $evidence): bool
 function hasReleaseProbeCall(string $evidence): bool
 {
     return hasStaticProbeCall($evidence, 'ReleaseProbe');
+}
+
+/** 就绪探针同样是固定形态 public 窄探针；依赖检查发生在 Checker，不在应答入口分支。 */
+function hasReadyProbeCall(string $evidence): bool
+{
+    return hasStaticProbeCall($evidence, 'ReadinessProbe');
 }
 
 /**

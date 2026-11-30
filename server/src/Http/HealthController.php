@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Closure;
+use Sandadmin\Infra\Health\ReadinessChecker;
+use Sandadmin\Infra\Health\ReadinessReport;
 use Sandadmin\Infra\Runtime\ReleaseDrain;
 use support\Request;
 use support\Response;
@@ -26,11 +28,14 @@ final class HealthController
 
     private readonly ?ReleaseDrain $drain;
 
+    private readonly ?ReadinessChecker $readiness;
+
     /** @param callable(): string $message 测试注入；空走 zh_CN 语言包 */
-    public function __construct(?callable $message = null, ?ReleaseDrain $drain = null)
+    public function __construct(?callable $message = null, ?ReleaseDrain $drain = null, ?ReadinessChecker $readiness = null)
     {
         $this->message = $message === null ? null : Closure::fromCallable($message);
         $this->drain = $drain;
+        $this->readiness = $readiness;
     }
 
     public function live(Request $request): Response
@@ -40,6 +45,20 @@ final class HealthController
         // 应答只能经存活探针唯一入口拼出：路由权限门禁靠这个调用形态
         // 识别 public 存活探针证据，绕过它拼应答会被门禁判缺证据。
         return LivenessProbe::respond($message);
+    }
+
+    /** 数据库、迁移版本和已启用 Redis 的 AND 就绪；未启用 Redis 时显式 disabled，不参与否决。 */
+    public function ready(Request $request): Response
+    {
+        $checker = $this->readiness ?? ReadinessChecker::fromWebman();
+        $report = $checker instanceof ReadinessChecker ? $checker->check() : ReadinessReport::unavailable();
+        $key = $report->ready() ? 'ready' : 'not_ready';
+        $message = $this->message?->__invoke() ?? trans($key, [], 'health');
+        if (!is_string($message) || $message === '') {
+            $message = $key;
+        }
+
+        return ReadinessProbe::respond($report, $message);
     }
 
     /** 只反映本机发布摘流门；200 不声明 DB、Redis 或迁移版本就绪。 */

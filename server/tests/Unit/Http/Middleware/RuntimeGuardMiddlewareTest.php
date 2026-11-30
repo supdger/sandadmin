@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Http\Middleware;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\Middleware\RuntimeGuardMiddleware;
 use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Sandadmin\Infra\Runtime\WorkerDrain;
 use Sandadmin\Tests\Support\ManualTicker;
@@ -38,6 +39,26 @@ final class RuntimeGuardMiddlewareTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
         self::assertSame(1, $seen);
         self::assertSame(0, $drain->inFlightRequests());
+    }
+
+    public function testProbeStyleRequestDoesNotConnectDatabase(): void
+    {
+        $database = new ProcessDatabase([
+            'host' => '127.0.0.1',
+            'port' => 1,
+            'database' => 'unreachable',
+            'username' => 'unreachable',
+            'password' => '',
+            'connect_timeout' => 1,
+        ]);
+        $drain = new WorkerDrain(new ManualTicker(), 30, null, static function (): void {
+        });
+        $middleware = new RuntimeGuardMiddleware(new RequestContextStore(), new ProcessRecycle(0, 0), $drain, $database);
+        $request = new Request("GET /health/live HTTP/1.1\r\nHost: example.test\r\n\r\n");
+
+        $response = $middleware->process($request, static fn (): Response => new Response(200, [], 'ok'));
+
+        self::assertSame(200, $response->getStatusCode());
     }
 
     public function testRequestCountEndsWhenHandlerThrows(): void
