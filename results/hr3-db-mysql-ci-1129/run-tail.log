@@ -1,0 +1,21 @@
+我先核对当前 `origin/main` 是否仍包含指定尖，并只更新远端引用；随后会在本任务目录新建独立 worktree，不复用也不修改其他作业目录。依赖已安装完成（exit 0）。下一步先用隔离 MySQL 做只读/状态核对，再执行统一迁移器与 integration 基线验证；口令只在本命令进程内从收紧文件读入，不写入输出或仓库。两份 workflow 已改完并通过 YAML 解析、抽取后的 bash/PHP 语法检查；另外我发现 `composer install` 的发布钩子会覆盖 `server/webman`/`server/windows.php`，已把这两个与本任务无关的生成性改动还原，当前 diff 只剩两份 workflow。接下来做提交前质量审查与本地门禁核对。本地门禁已通过，提交已完成。现在先复核远端 main 未移动，再普通推送 feature 分支并开 OPEN 未合并 PR；不会合并、不会改仓库设置。PR 触发的 `merge-gates` 快档已全绿，包括新增的 `mysql-integration-mysql8.4`。我现在做收口复核：PR 仍 OPEN 未合并、head SHA 不变、origin/main behind 为 0，并写入 RESULT.md。完成。交付记录已写入：
+
+`/Users/supdger/agent-work/assistant/hr3-db-mysql-ci-1129/RESULT.md`
+
+要点：
+
+- 模型/任务记录：主会话使用 `swe-2-1-high`；未使用子代理；未使用 Fable、Fusion、Opus、Ultrafast、Cursor、CloudAgent。
+- PR：<https://github.com/supdger/sandadmin/pull/140>
+- 状态：OPEN、未合并、非 draft；head `ci/mysql-integration-1129` @ `e46d0aa1adf9105ae81e830301d0987fdb51fdf5`。
+- 收口时 `origin/main` 仍为 `399e5d7b646d771c5488ae9d6060d80fd9f4b79c`，分支 ahead=1、behind=0。
+- diff 仅含：
+  - `.github/workflows/merge-gates.yml`
+  - `.github/workflows/merge-gates-slow.yml`
+- PR 自己的快档已通过：`merge-gates` pull_request run `46342694135` success，包括新增的 `mysql-integration-mysql8.4`。
+- CI MySQL integration 实际执行结果：240 tests / 1307 assertions / 11 skipped，success；基线表断言通过，不是空库跳过。
+- `dependency-audit` 也通过。
+- 没有合并、没有发布、没有改仓库设置、没有把新检查设为必过。
+- 没有碰现有业务库或旧任务库，没有停/清隔离库，没有触碰本机原有 MySQL 数据目录或 `/usr/local/mysql`。
+- 慢档改动已落地，但慢档不属于 PR 快档，未实际运行；RESULT 中未把它写成“已验证绿”。
+
+=== RUN COMPLETE ===
