@@ -1,0 +1,45 @@
+我先按任务边界做入场核对：两份原文哈希已对上；本机 canonical 仓库入口是 `/Users/supdger/agent-work/pub-sandadmin`。接下来派环境准备子代理建立本单独立工作树并启动开发服务，验收点测再由未参与环境准备的独立子代理执行。浏览器与机器证据都已交回，但有两处不能直接收口：一是首次删除字典项出现过一次 404/静默失败、后又能成功，需要判断是不是可复现的 mock 缺口；二是「账号状态筛接用户状态字典且新建项可选到」的契约解释与现有报告表述不一致。我先派一个复核子代理把这两处查准，再写最终 RESULT。`RESULT.md` 已写完：[RESULT.md](file:///Users/supdger/agent-work/assistant/fe-batch1a-complete-pointtest-1130/RESULT.md)
+
+关键事实：
+
+- 远程分支与独立 worktree 均为 `7d8b0d14fd4cfdcb4955675d20b22fdf430cb9b2`；base 记录为 `a285fd839df7a95d7a03c63c451cfab23fd656a6`；两份输入稿字节数与 SHA-256 均核对一致。
+- 真实 Chromium 1280×800 点测完成，截图 `evidence/screenshots/` 共 **80 张**；浅色完整走查，深色关键页可读。
+- 短清单第 1–4、6、7 条记录为通过；第 5 条为「通过（附间歇故障事实/风险）」；第 8 条明确「本单不测」。
+- 记录到 **1 项 #141 回归不通过**：账号状态筛选控件未接「用户状态」字典，新建项 `PT1130状态` 在筛选控件中不可选。
+- 回收站链路最终走通，但首次删除字典项曾发生一次 MSW service worker 生命周期/竞态导致的 vite 空 404、故障弹窗和删除未生效；后续自然复测删除 3/3 成功，报告已如实保留该风险。
+- 机器检查：`typecheck`/`lint` 通过；Vitest 129/129 文件、585 passed、2 skipped、0 failed；回归定向 41/41；系统故障定向 10/10。
+- `dependency-audit` 仍红，但与 #141 头 `a285fd83` 同一组 `enableMocks` 错误，已按继承基线记录，未当作本单新引入缺陷。
+- 未提交、未推送、未改 PR 分支、未合并、未发布、未 build、未改候选源码；worktree 收尾仍 clean。
+- dev server 仍在 `http://localhost:5173/` 运行，便于复核证据；本单未自行停止服务。
+
+辅助报告：
+- [POINTTEST-UI.md](file:///Users/supdger/agent-work/assistant/fe-batch1a-complete-pointtest-1130/POINTTEST-UI.md)
+- [MACHINE-CHECKS.md](file:///Users/supdger/agent-work/assistant/fe-batch1a-complete-pointtest-1130/MACHINE-CHECKS.md)
+- [FOLLOWUP-REG1-DELETE404.md](file:///Users/supdger/agent-work/assistant/fe-batch1a-complete-pointtest-1130/FOLLOWUP-REG1-DELETE404.md)
+- [FOLLOWUP-PARAMS-REG6.md](file:///Users/supdger/agent-work/assistant/fe-batch1a-complete-pointtest-1130/FOLLOWUP-PARAMS-REG6.md)
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / medium（日志记录：`resolved_model=SWE-2.1`，`resolved_model_uid=swe-2-1-high`）
+- 子 Agent：
+  - `dv-implementer`（环境准备）= 请求 SWE-2.1 High → agent_id 无法与单条模型日志精确绑定；同期可核子进程均为 `resolved_model_uid=swe-2-1-high`
+  - `dv-verifier`（浏览器点测）= 请求 SWE-2.1 High → 同上，实际记录可核为 `swe-2-1-high`
+  - `dv-verifier-swe`（机器/static 核查）= 请求 SWE-2.1 High → 同上，实际记录可核为 `swe-2-1-high`
+  - `dv-verifier-swe`（回归 1、删除 404、参数空态、刷新证据复核）= 请求 SWE-2.1 High → 同上，实际记录可核为 `swe-2-1-high`
+  - `dv-implementer`（RESULT 汇总与修订）= 请求 SWE-2.1 High → 同上，实际记录可核为 `swe-2-1-high`
+
+## 任务记录
+
+- 已修改：仅本任务目录内的 `RESULT.md`、环境/点测/复核报告、输入复制件、运行日志、截图与证据文件；候选 worktree 源码未修改
+- 已验证：远程/工作树 SHA 一致且 clean；两份输入稿哈希一致；真实浏览器点测完成；80 张截图存在；`pnpm typecheck`、`pnpm lint`、`pnpm test` 及定向测试通过；`dependency-audit` 继承失败已核对
+- 已提交/已部署：否
+- 未完成：无；未停止本任务 dev server，留作复核入口
+我先做一次独立收尾核验：确认上一轮产物确实完整覆盖任务要求、证据文件存在、候选工作树未被改动；若发现缺口再按缺口补做。该核验只读，不碰源码、不提交、不停止服务。独立核验结论是 PASS-READY：交付物与证据链已齐，无最小补做项。现在只把本次续跑收尾记录追加到任务目录的 `run.log`，不碰候选仓库。
+
+[2026-11-30 15:09:05 PST] [续跑收尾] PASS-READY
+- 本轮续跑只新增独立核验与日志记录，未改动 RESULT.md、截图证据与候选 worktree
+- dv-verifier-swe 独立核验结论 PASS-READY：交付物齐全，80 张非空 PNG 均 1280 宽；RESULT 覆盖短清单1-7、完整度项、#141 六项回归，第8条本单不测
+- 已如实记录：账号状态筛选未接用户状态字典（该项不通过）；回收站首次删除字典项存在间歇 MSW 404 风险
+- 输入两份原文哈希一致；worktree HEAD 7d8b0d14fd4cfdcb4955675d20b22fdf430cb9b2 且 clean；无本地提交/推送/build 痕迹；dev server 保留
+- 无最小补做项
+=== RUN COMPLETE ===
