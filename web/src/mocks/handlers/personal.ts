@@ -1,5 +1,6 @@
 import { http, type HttpHandler } from 'msw';
 
+import type { ServiceSummary, ServiceSummaryRow } from '@/api/v1/dashboard';
 import { mockUserForToken, rotateMockToken, type MockUser } from './auth';
 import { announcementMarkRead, announcementReadTime, inboxAnnouncements } from './data';
 import { failV1, okV1, v1Base } from './_v1';
@@ -308,6 +309,22 @@ function dashboardTodos(user: MockUser) {
   return { items, total: items.length };
 }
 
+const mockServiceRows: ServiceSummaryRow[] = [
+  { key: 'database', state: 'normal' },
+  { key: 'cache', state: 'normal' },
+  { key: 'queue', state: 'normal' },
+  { key: 'storage', state: 'normal' },
+];
+
+function serviceSummary(): ServiceSummary {
+  const rows = mockServiceRows.map((row) => ({ ...row }));
+  return {
+    state: rows.some((row) => row.state === 'attention') ? 'attention' : 'normal',
+    rows,
+    checked_time: new Date().toISOString(),
+  };
+}
+
 function dashboardSummary(user: MockUser) {
   const cards = [];
   if (hasPermission(user, 'system:user:index')) {
@@ -350,7 +367,7 @@ function dashboardSummary(user: MockUser) {
       error: null,
     });
   }
-  return { cards };
+  return { cards, service_summary: serviceSummary() };
 }
 
 function dashboardCharts(range: string, user: MockUser) {

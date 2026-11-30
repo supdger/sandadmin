@@ -24,6 +24,7 @@ export default {
   kinds: {
     dept: '部门',
     post: '岗位',
+    dict: '字典',
     dictType: '选项组',
     dictItem: '选项',
   },

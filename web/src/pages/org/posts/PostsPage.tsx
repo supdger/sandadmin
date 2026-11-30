@@ -354,6 +354,14 @@ export function PostsPage() {
         >
           {hasFilter ? (
             <Button onClick={clearFilters}>{t('common.clearFilters')}</Button>
+          ) : canCreate ? (
+            <Button
+              type="primary"
+              theme="light"
+              onClick={() => setFormState({ open: true, post: null })}
+            >
+              {t('posts.addPost')}
+            </Button>
           ) : null}
         </Empty>
       ) : (

@@ -55,6 +55,23 @@ describe('UsersPage', () => {
     expect(screen.getByRole('button', { name: /新建账号/ })).toBeInTheDocument();
   });
 
+  it('1280 宽默认展开部门栏，仍可手动收起', async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 });
+    try {
+      setToken('mock-admin-token');
+      renderPage();
+
+      expect(await screen.findByRole('button', { name: '收起部门栏' })).toBeInTheDocument();
+      expect(screen.getByPlaceholderText('搜部门名称')).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: '收起部门栏' }));
+      expect(screen.getByRole('button', { name: '显示部门栏' })).toBeInTheDocument();
+      expect(screen.queryByPlaceholderText('搜部门名称')).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: originalWidth });
+    }
+  });
 
   it('普通角色过滤排除系统、超管和带高危标记的角色', () => {
     expect(canUseOrdinaryRole({ is_system: false, is_super: false, is_high_risk: false })).toBe(true);

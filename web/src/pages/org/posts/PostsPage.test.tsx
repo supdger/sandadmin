@@ -3,11 +3,13 @@ import '@douyinfe/semi-ui/react19-adapter';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { HttpResponse, http } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
 import { clearToken, setToken } from '@/lib/authToken';
+import { server } from '@/mocks/server';
 import { PostsPage } from './PostsPage';
 
 function renderPage(initialEntry = '/system/post') {
@@ -41,6 +43,32 @@ describe('PostsPage', () => {
     expect(screen.getByText('共 6 条')).toBeInTheDocument();
     // 用户数可点击跳用户页。
     expect(screen.getAllByRole('button').length).toBeGreaterThan(0);
+  });
+
+  it('本来没有岗位时空态给出浅色新建岗位出口', async () => {
+    server.use(
+      http.get('/api/admin/v1/posts', () =>
+        HttpResponse.json({
+          code: 'OK',
+          message: '操作成功',
+          data: { items: [], total: 0, page: 1, page_size: 20 },
+          request_id: 'test',
+        }),
+      ),
+    );
+    setToken('mock-admin-token');
+    renderPage();
+
+    expect(await screen.findByText('还没有岗位')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: /新建岗位/ })).toHaveLength(2);
+    });
+    const createButtons = screen.getAllByRole('button', { name: /新建岗位/ });
+    expect(createButtons[1].className).toContain('semi-button-light');
+    expect(createButtons[1].className).not.toContain('semi-button-solid');
+
+    await userEvent.click(createButtons[1]);
+    expect(await screen.findByPlaceholderText('岗位名称')).toBeInTheDocument();
   });
 
   it('keeps the modal open and shows the backend reason on duplicate name', async () => {

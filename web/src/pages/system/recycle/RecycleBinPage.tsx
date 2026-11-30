@@ -6,7 +6,13 @@ import { useNavigate } from 'react-router';
 import { Button, Input, Select, Table, Tag, Toast, Typography } from '@douyinfe/semi-ui';
 import { IconSearch } from '@douyinfe/semi-icons';
 
-import { listRecycleItems, purgeRecycleItem, restoreRecycleItem, type RecycleItem } from '@/api/v1/recycle';
+import {
+  listRecycleItems,
+  purgeRecycleItem,
+  restoreRecycleItem,
+  type RecycleItem,
+  type RecycleKindFilter,
+} from '@/api/v1/recycle';
 import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { ListPagination } from '@/components/ListPagination';
@@ -45,7 +51,7 @@ export function RecycleBinPage() {
   const { values, setValues } = useUrlQuery(URL_FIELDS);
 
   const keyword = (values.keyword as string | undefined) ?? '';
-  const kind = values.kind as RecycleItem['kind'] | undefined;
+  const kind = values.kind as RecycleKindFilter | undefined;
   const page = (values.page as number | undefined) ?? 1;
   const defaultPageSize = useDefaultPageSize();
   const pageSize = (values.page_size as number | undefined) ?? defaultPageSize;
@@ -155,12 +161,11 @@ export function RecycleBinPage() {
           showClear
           size="small"
           style={{ width: 150 }}
-          onChange={(value) => setValues({ kind: (value as RecycleItem['kind']) || undefined, page: 1 })}
+          onChange={(value) => setValues({ kind: (value as RecycleKindFilter) || undefined, page: 1 })}
           optionList={[
             { value: 'dept', label: t('kinds.dept') },
             { value: 'post', label: t('kinds.post') },
-            { value: 'dict_type', label: t('kinds.dictType') },
-            { value: 'dict_item', label: t('kinds.dictItem') },
+            { value: 'dict', label: t('kinds.dict') },
           ]}
         />
         <Button type="tertiary" size="small" onClick={() => void query.refetch()}>

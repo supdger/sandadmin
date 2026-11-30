@@ -62,6 +62,7 @@ const ACTION_BUTTON_STYLE = { padding: '0 6px' } as const;
 // 1280px 展开部门栏后表格约 800px；用 Semi 的单元格钩子压缩 padding，
 // 让 8 列真实放下，而不是用 overflow 把列藏起来。
 const COMPACT_CELL_PROPS = { style: { padding: '8px 8px' } } as const;
+const PANEL_DEFAULT_MIN_WIDTH = 1280;
 
 interface DeptPanelNode {
   key: string;
@@ -195,7 +196,7 @@ export function UsersPage() {
     [rolesQuery.data],
   );
 
-  const [panelOpen, setPanelOpen] = useState(() => viewportWidth >= 1440);
+  const [panelOpen, setPanelOpen] = useState(() => viewportWidth >= PANEL_DEFAULT_MIN_WIDTH);
   const [deptKeyword, setDeptKeyword] = useState('');
   // 手动展开记录；搜索时全部可见节点展开，不写回。
   const [manualKeys, setManualKeys] = useState<string[] | null>(null);

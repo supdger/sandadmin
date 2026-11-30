@@ -48,6 +48,45 @@ function seedPostAndDept(): void {
   });
 }
 
+function seedDicts(): void {
+  const dictType = {
+    id: 'deleted-dict-type-1',
+    name: '旧选项组',
+    code: 'old_dict',
+    remark: null,
+    is_system: false,
+    item_count: 1,
+  };
+  const dictItem = {
+    id: 'deleted-dict-item-1',
+    type_id: dictType.id,
+    label: '旧选项',
+    value: 'old',
+    color: null,
+    is_default: false,
+    is_system: false,
+    sort: 1,
+    status: 'enabled' as const,
+    used: false,
+    create_time: '2026-05-01T10:00:00+08:00',
+  };
+  addRecycleRecord({
+    id: 'recycle-dict-type-1',
+    kind: 'dict_type',
+    title: '旧选项组',
+    delete_time: '2026-06-03T10:00:00+08:00',
+    dict_type: dictType,
+    items: [dictItem],
+  });
+  addRecycleRecord({
+    id: 'recycle-dict-item-1',
+    kind: 'dict_item',
+    title: '旧选项',
+    delete_time: '2026-06-04T10:00:00+08:00',
+    dict_item: dictItem,
+  });
+}
+
 describe('RecycleBinPage', () => {
   beforeEach(() => {
     resetV1Mock();
@@ -76,6 +115,20 @@ describe('RecycleBinPage', () => {
     expect(screen.queryByText('旧部门')).not.toBeInTheDocument();
     expect(screen.getByText('共 1 条')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '刷新' })).toBeInTheDocument();
+  });
+
+  it('字典筛选同时命中选项组和选项，表格仍显示细分类型', async () => {
+    seedPostAndDept();
+    seedDicts();
+    renderPage('/system/recycle?kind=dict');
+
+    expect(await screen.findByText('旧选项组')).toBeInTheDocument();
+    expect(screen.getByText('旧选项')).toBeInTheDocument();
+    expect(screen.queryByText('旧岗位')).not.toBeInTheDocument();
+    expect(screen.queryByText('旧部门')).not.toBeInTheDocument();
+    expect(screen.getByText('选项组')).toBeInTheDocument();
+    expect(screen.getByText('选项')).toBeInTheDocument();
+    expect(screen.getByText('共 2 条')).toBeInTheDocument();
   });
 
   it('按名称搜索无结果时提供清空筛选', async () => {

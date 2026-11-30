@@ -8,9 +8,9 @@ import { Button, Card, Skeleton, Typography } from '@douyinfe/semi-ui';
 import { listUsers, type User } from '@/api/v1/users';
 import { listInstalledPlugins } from '@/api/v1/plugins';
 import { listRecycleItems } from '@/api/v1/recycle';
-import { listSystemParams } from '@/api/v1/systemParams';
+import { getSummaryCards } from '@/api/v1/dashboard';
 import { PageHeader } from '@/components/PageHeader';
-import { PATH_SYSTEM_PARAMS, PATH_SYSTEM_RECYCLE, PATH_SYSTEM_USER } from '@/routes/paths';
+import { PATH_SYSTEM_RECYCLE, PATH_SYSTEM_USER } from '@/routes/paths';
 import { ActivityFeed } from './workbench/ActivityFeed';
 
 interface SummaryCard {
@@ -29,7 +29,6 @@ interface Reminder {
 }
 
 const CARD_STYLE = { minHeight: 148 } as const;
-const DAY_MS = 86_400_000;
 
 function sameDay(left: string, right: string): boolean {
   return new Date(left).toDateString() === new Date(right).toDateString();
@@ -62,9 +61,9 @@ export function WorkbenchPage() {
     queryKey: ['v1', 'workbench-recycle'],
     queryFn: () => listRecycleItems({ page: 1, page_size: 1 }),
   });
-  const paramsQuery = useQuery({
-    queryKey: ['v1', 'workbench-params'],
-    queryFn: listSystemParams,
+  const dashboardQuery = useQuery({
+    queryKey: ['v1', 'workbench-service-summary'],
+    queryFn: getSummaryCards,
   });
 
   const users = usersQuery.data?.items ?? [];
@@ -78,8 +77,15 @@ export function WorkbenchPage() {
   const usersFailed = usersQuery.isError || usersQuery.isPaused;
   const pluginsFailed = pluginsQuery.isError || pluginsQuery.isPaused;
   const recycleFailed = recycleQuery.isError || recycleQuery.isPaused;
-  const paramsFailed = paramsQuery.isError || paramsQuery.isPaused;
-  const serviceNormal = !usersFailed && !pluginsFailed && !recycleFailed && !paramsFailed;
+  const serviceFailed = dashboardQuery.isError || dashboardQuery.isPaused;
+  const serviceSummary = dashboardQuery.data?.service_summary;
+  const serviceNormal = serviceSummary?.state === 'normal';
+  const serviceNames = (serviceSummary?.rows ?? [])
+    .map((row) => t(`enterprise.serviceRows.${row.key}`))
+    .join('、');
+  const serviceHint = serviceSummary && serviceNames
+    ? t('enterprise.cards.serviceStateHint', { services: serviceNames })
+    : t('enterprise.cards.serviceStateMissing');
 
   const cards = useMemo<SummaryCard[]>(
     () => [
@@ -105,10 +111,10 @@ export function WorkbenchPage() {
         key: 'service',
         title: t('enterprise.cards.serviceState'),
         value: serviceNormal ? t('enterprise.cards.normal') : t('enterprise.cards.attention'),
-        hint: t('enterprise.cards.serviceStateHint'),
+        hint: serviceHint,
       },
     ],
-    [enabledUserCount, onlineUserCount, pluginCount, serviceNormal, t],
+    [enabledUserCount, onlineUserCount, pluginCount, serviceHint, serviceNormal, t],
   );
 
   const reminders = useMemo<Reminder[]>(() => {
@@ -140,51 +146,34 @@ export function WorkbenchPage() {
         link: PATH_SYSTEM_RECYCLE,
       });
     }
-    const oldestParamUpdate = Math.min(
-      ...(paramsQuery.data?.items ?? []).map((item) => Date.parse(item.update_time)),
-    );
-    const latestUserActivity = Math.max(
-      0,
-      ...(usersQuery.data?.items ?? []).map((user) => (user.last_login_time ? Date.parse(user.last_login_time) : 0)),
-    );
-    if (
-      Number.isFinite(oldestParamUpdate) &&
-      latestUserActivity > 0 &&
-      latestUserActivity - oldestParamUpdate > 30 * DAY_MS
-    ) {
-      items.push({
-        key: 'params',
-        title: t('enterprise.reminders.params.title'),
-        description: t('enterprise.reminders.params.description'),
-        action: t('enterprise.handle'),
-        link: PATH_SYSTEM_PARAMS,
-      });
-    }
     return items;
-  }, [disabledUserCount, paramsQuery.data, recycleCount, t, unboundMfaCount, usersQuery.data]);
+  }, [disabledUserCount, recycleCount, t, unboundMfaCount]);
 
   const renderCardValue = (card: SummaryCard) => {
     const failed =
       (card.key === 'users' || card.key === 'online') ? usersFailed :
       card.key === 'plugins' ? pluginsFailed :
-      card.key === 'service' ? usersFailed && pluginsFailed && recycleFailed && paramsFailed :
+      card.key === 'service' ? serviceFailed :
       false;
     const loading =
       (card.key === 'users' || card.key === 'online') ? usersQuery.isPending && !usersQuery.isPaused :
       card.key === 'plugins' ? pluginsQuery.isPending && !pluginsQuery.isPaused :
-      card.key === 'service'
-        ? [usersQuery, pluginsQuery, recycleQuery, paramsQuery].some((query) => query.isPending && !query.isPaused)
-        : false;
+      card.key === 'service' ? dashboardQuery.isPending && !dashboardQuery.isPaused :
+      false;
     if (failed) {
       // 失败时在卡片原位说明并给重试，不把汇总渲染成误导性的 0。
       const retry =
         card.key === 'plugins' ? pluginsQuery.refetch :
-        card.key === 'service' ? usersQuery.refetch :
+        card.key === 'service' ? dashboardQuery.refetch :
         usersQuery.refetch;
       return (
         <div className="flex flex-col items-start gap-2">
           <Typography.Text type="danger" size="small">
-            {card.key === 'plugins' ? t('enterprise.loadFailed.plugins') : t('enterprise.loadFailed.users')}
+            {card.key === 'plugins'
+              ? t('enterprise.loadFailed.plugins')
+              : card.key === 'service'
+                ? t('enterprise.loadFailed.service')
+                : t('enterprise.loadFailed.users')}
           </Typography.Text>
           <Button size="small" onClick={() => void retry()}>
             {t('common:actions.retry')}
@@ -245,15 +234,7 @@ export function WorkbenchPage() {
                 onRetry={() => void recycleQuery.refetch()}
               />
             ) : null}
-            {paramsFailed ? (
-              <ReminderFailure
-                title={t('enterprise.loadFailed.params')}
-                description={t('enterprise.loadFailed.paramsHint')}
-                action={t('common:actions.retry')}
-                onRetry={() => void paramsQuery.refetch()}
-              />
-            ) : null}
-            {reminders.length === 0 && !usersFailed && !recycleFailed && !paramsFailed ? (
+            {reminders.length === 0 && !usersFailed && !recycleFailed ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-1 py-12 text-center">
                 <Typography.Text strong>{t('enterprise.noReminder')}</Typography.Text>
                 <Typography.Text type="secondary" size="small">

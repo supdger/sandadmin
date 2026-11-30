@@ -19,10 +19,12 @@ export type RecycleItem = RecycleBase &
   );
 
 export type RecycleList = Page<RecycleItem>;
+/** `dict` 是筛选口径，一次命中选项组和选项；记录本身的 kind 仍保留细分类型。 */
+export type RecycleKindFilter = 'dept' | 'post' | 'dict';
 
 export interface RecycleListQuery extends AdminQuery {
   keyword?: string;
-  kind?: RecycleItem['kind'];
+  kind?: RecycleKindFilter;
   page?: number;
   page_size?: number;
 }

@@ -62,7 +62,11 @@ export default [
     const page = Math.max(1, Number(sp.get('page') ?? '1') || 1);
     const pageSize = Math.max(1, Number(sp.get('page_size') ?? '20') || 20);
     const items = [...mockRecycleItems]
-      .filter((item) => !kind || item.kind === kind)
+      .filter((item) => {
+        if (!kind) return true;
+        if (kind === 'dict') return item.kind === 'dict_type' || item.kind === 'dict_item';
+        return item.kind === kind;
+      })
       .filter((item) => !keyword || item.title.includes(keyword))
       .sort((a, b) => Date.parse(b.delete_time) - Date.parse(a.delete_time));
     const start = (page - 1) * pageSize;
