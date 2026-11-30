@@ -1,0 +1,116 @@
+��模块：[settings.tsx](file:///Users/supdger/agent-work/assistant/fe-batch1b-b2-1130/sandadmin/web/src/routes/modules/settings.tsx)
+- 写边界与 mock：[_batch1b-b2-writeBoundary.ts](file:///Users/supdger/agent-work/assistant/fe-batch1b-b2-1130/sandadmin/web/src/mocks/handlers/_batch1b-b2-writeBoundary.ts)
+- 语言包：[systemSettings.ts](file:///Users/supdger/agent-work/assistant/fe-batch1b-b2-1130/sandadmin/web/src/i18n/locales/zh-CN/systemSettings.ts)
+
+实现要点：
+
+- 四个标签按总方案展示；只有「外观与基础信息」可编辑。
+- 支持系统标志、系统名称、欢迎语；保存后刷新仍在。
+- 标志限制 PNG/JPG/WebP、不超过 200KB，纯 mock 下以 data URL 持久化。
+- 非外观三个标签只显示“本批暂不提供”的说明，没有输入或保存控件。
+- 底部保存栏只有「保存当前设置」一个实心蓝主按钮。
+- 写通道按验收结论使用 1a 已放行的 `PUT /params`；b2 handler 只接管三个 `appearance_*` 键，其他键 fall-through 回 1a 普通参数链路。
+
+### 18. 个人中心（只读说明）
+
+- 页面入口仍用已有 `/profile`，未改菜单和布局。
+- 页面：[ProfilePage.tsx](file:///Users/supdger/agent-work/assistant/fe-batch1b-b2-1130/sandadmin/web/src/pages/personal/ProfilePage.tsx)
+- 基本资料 Tab：[ProfileBasicTab.tsx](file:///Users/supdger/agent-work/assistant/fe-batch1b-b2-1130/sandadmin/web/src/pages/personal/ProfileBasicTab.tsx)
+- 安全 Tab：[ProfileSecurityTab.tsx](file:///Users/supdger/agent-work/assistant/fe-batch1b-b2-1130/sandadmin/web/src/pages/personal/ProfileSecurityTab.tsx)
+- 语言包：[profile.ts](file:///Users/supdger/agent-work/assistant/fe-batch1b-b2-1130/sandadmin/web/src/i18n/locales/zh-CN/profile.ts)
+
+实现要点：
+
+- 基本资料改为只读查看。
+- 移除更换头像、编辑资料、保存、修改密码等本批不能真实完成的入口。
+- 明确显示：「账号本人申请注销后，须在 15 个工作日内办完匿名化。」
+- 没有导出个人信息、换绑验证器、代改联系方式入口。
+
+## 验证结果
+
+独立验收结论：**通过，无阻断/严重问题**。
+
+已由未参与实现的 `dv-verifier` 独立重跑：
+
+- `pnpm typecheck`：通过
+- `pnpm lint`：通过
+- `pnpm test`：128 个测试文件通过，565 passed / 2 skipped
+- `pnpm test:smoke`：6 passed
+- 命名自查：无 FAIL/WARN
+- 真实浏览器验收：
+  - 1280×800、1366×768、1440×900 三种视口
+  - 浅色、深色关键页
+  - 系统设置保存、刷新持久化、空值校验、非外观标签不可保存
+  - 个人中心只读、15 个工作日匿名化说明、无禁用范围内入口
+  - 普通参数页保存链路未被 b2 写边界破坏
+
+截图与验收证据在仓库外：
+
+`/Users/supdger/agent-work/assistant/fe-batch1b-b2-1130/ux-report/2026-11-30/screens/`
+
+质量审查记录：
+
+`/Users/supdger/agent-work/assistant/fe-batch1b-b2-1130/review/batch1b-b2-review.json`
+
+## 边界确认
+
+未修改这些冻结/共享入口：
+
+- `web/src/routes/paths.ts`
+- `web/src/routes/index.tsx`
+- 已有 `web/src/routes/modules/*.tsx`
+- `web/src/mocks/handlers/index.ts`
+- `_batch1aWriteBoundary.ts`
+- `adminMenus.ts`
+- `personal.ts`
+- `data.ts`
+- 总菜单和布局组件
+- 公共语言包 `common.ts`、`shell.ts`
+- `PreferencesPage`、`SettingsPanel`、参数配置页
+
+清单副本开工时目录里缺失，我从指定源文件复制后核对：**18444 字节，SHA-256 一致**。
+
+Semi MCP 查询因确认层拒绝未能调用；按任务说明改用本机官方 Semi Skills 与仓库内 Semi 2.104.0 既有用法完成。
+
+## 独立验收剩余的一般/建议项
+
+不阻断本次交验，已写入 PR：
+
+1. Semi Tabs 的键盘左右切换不可用。
+2. 保存栏是 sticky 模式，短视口下要滚到底部才完全可见；不是始终 fixed 贴住视口底部。
+3. 界面仍出现 PNG/JPG/WebP/KB 缩写。
+4. 超长输入会被 `maxLength=80` 静默截断，建议后续加提示。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / medium
+- 子 Agent：
+  - `dv-implementer` 建工作树 = SWE-2.1 High → 实际记录 SWE-2.1 High
+  - `dv-scout` 契约抽取 = SWE-2.1 High → 实际记录 SWE-2.1 High
+  - `dv-implementer` 系统设置实现 = SWE-2.1 High → 实际记录 SWE-2.1 High
+  - `dv-implementer` 个人中心实现 = SWE-2.1 High → 实际记录 SWE-2.1 High
+  - `dv-verifier` 独立验收 = SWE-2.1 High → 实际记录 SWE-2.1 High
+  - `dv-implementer` 提交开 PR = SWE-2.1 High → 实际记录 SWE-2.1 High
+
+## 任务记录
+
+- 已修改：系统设置新页/路由/语言包/mock/API/测试；个人中心只读改造与测试；详见 PR #144
+- 已验证：typecheck、lint、565 项测试、6 项 smoke、三视口深浅色浏览器验收均通过
+- 已提交/已部署：已提交并推送；PR 未合并；未部署
+- 未完成：等待技术总监验收与后续统一收口；本路未做菜单挂载、总路径表和写边界收口
+续跑核查完成：上一轮实质工作已经全部完成，本轮没有重复执行已实现或已验收的内容。
+
+- PR：<https://github.com/supdger/sandadmin/pull/144>
+- 状态：OPEN，未合并
+- base：`feat/fe-batch1a-1129`
+- head：`feat/fe-batch1b-b2-1130`
+- HEAD / PR head commit：`ae5ca7b17897f3c73d6b97ee34c794f0d3c4af3f`
+- 工作树：干净，本地与 `origin/feat/fe-batch1b-b2-1130` 同步
+- 变更范围：独立复核确认 12 个文件均落在 b2 授权范围内，未触碰冻结入口和其他组页面
+- 验收证据：`review/batch1b-b2-review.json` 与三档视口截图目录均存在
+- 剩余必须补做事项：无；缺失的只是上一轮未及输出的完成标记
+
+模型记录：主 Agent 为 SWE-2.1 High；本轮使用 `dv-verifier-swe` 做只读收口复核，实际 `generation_model` 未记录。  
+任务记录：已修改内容已提交并推送；已验证结论沿用上一轮独立验收与本轮收口复核；未合并、未发布、未部署。
+
+=== RUN COMPLETE ===
