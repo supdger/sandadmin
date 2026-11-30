@@ -1,0 +1,107 @@
+�清空、刷新和三态说明。
+3. 岗位管理：补刷新、分页底栏、每页条数、空态内新建出口。
+4. 数据字典：选项列表补搜索、刷新、分页底栏，删除仍进回收站。
+5. 参数配置：按用途分组，底部固定「保存当前参数」；默认每页条数会真实影响列表。
+6. 账号管理：1280 宽默认左树右表；状态分段、搜索、角色、部门、岗位、最近进入日期筛选外露；8 列不变；底栏完整；操作列用文字按钮。
+7. 回收站：名称 / 类型 / 分页齐备；统一「字典」筛选可同时命中选项组和选项；空态能回部门、岗位、字典。
+8. 企业 IT 系统工作台：四卡由 mock 汇总驱动；待办提醒不再固定出现「参数很久没检查」；服务状态来自演示服务汇总；全页唯一实心蓝主按钮是「新建后台账号」。
+
+未做文件页、总菜单 / 总路径表、真实登录链、待确认、验证器提交、高危账号操作、清空回收站、律所开通 / 停用、进销存或生产包。
+
+## 验证结果
+
+实现方和未参与实现的独立核验方都复跑过：
+
+- `cd web && pnpm typecheck`：通过
+- `cd web && pnpm lint`：通过
+- `cd web && pnpm test`：129 个测试文件通过，585 passed / 2 skipped / 0 failed
+- `cd web && pnpm exec playwright test`：4/4 通过
+- `git diff --check`：通过
+- 命名规范自查：无 FAIL/WARN
+
+独立核验还做了浏览器证据核查，覆盖：
+
+- 1280×800 浅色 / 深色关键页
+- 账号页左树默认展开且无横向滚动
+- 岗位空态内新建出口
+- 回收站统一「字典」筛选
+- 工作台服务汇总与提醒区
+- 新建部门 / 岗位 / 字典 / 普通账号后刷新仍在
+- 回收站恢复和彻底删除红色确认
+- 高危写边界未回退
+
+证据目录：
+
+- `/Users/supdger/agent-work/assistant/fe-batch1a-complete-1130/ux-evidence/`
+- `/Users/supdger/agent-work/assistant/fe-batch1a-complete-1130/verification-evidence/`
+
+## 怎么按正式稿第 1–7 条复验
+
+```bash
+cd /Users/supdger/agent-work/assistant/fe-batch1a-complete-1130/sandadmin/web
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+浏览器只打开 `/login?dev=1`：
+
+1. 进工作台：看四卡说明、数字、下半屏内容；确认没有律所开通 / 停用。
+2. 新建部门、岗位、一条字典，保存后刷新仍在；部门按状态筛。
+3. 在空部门新建普通账号，保存后刷新仍在；按状态、部门、角色、最近进入时间筛；看底栏和「编辑」。
+4. 改「列表默认每页条数」并保存，到岗位或账号列表确认条数变化，刷新仍在。
+5. 删一条字典或部门，回收站按类型找到；恢复一条，再彻底删除一条，只看红色确认。
+6. 用 `mock_fault` 或既有故障入口制造失败，核对白话说明、下一步和查询编号。
+7. 看壳子：默认就是左侧菜单 + 顶栏，不靠布局切换才能用。
+
+第 8 条文件页分段上传不属于本单，未测未做。
+
+## CI 状态
+
+`pre-merge --fast`、phpunit、phpstan、security-regression、PostgreSQL / MySQL 集成检查都已通过。
+
+`dependency-audit` 仍失败，但这是从 #141 base 继承的问题：base PR #141 在同样的 release pipeline self-check 中已经报 `AppEnv.enableMocks` 类型缺失。错误位置是：
+
+- `src/layouts/AnnouncementPopup.tsx`
+- `src/lib/adminClient.ts`
+
+本次 33 个文件没有引入该问题；按任务边界，我没有在本单重做 #141 或发布链返工。PR 正文里已如实写明。
+
+## 仍需注意
+
+- 正式点测仍需另开新会话做；本轮只是实现自查和独立证据核验。
+- 数字参数清空后目前会显示 0 并触发校验禁用，后续可优化为保持空白。
+- 默认每页条数加载前可能先发出一次旧默认值请求，随后稳定为参数值；不影响最终显示，但后续可优化时序。
+- `service_summary` 只是本批 mock `/dashboard/summary` 的演示字段，不代表正式后端 OpenAPI 契约。
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / medium（本轮系统信息） / windsurf；`sessions.db` 消息记录确认 `generation_model=swe-2-1-high`
+- 子 Agent：
+  - 核验仓库并拉起新分支 = `dv-implementer` → 实际模型未记录
+  - 抽取正式稿验收口径 = `dv-scout` → 实际模型未记录
+  - 实现第一批页面完整度改造 = `dv-implementer-sonnet` → 实际模型未记录
+  - 梳理实现方案与风险点 = `dv-executor` → 实际模型未记录
+  - 独立核验第一批界面改版 / 复核返修 = `dv-verifier` → 实际模型未记录
+  - 返修独立核验发现的硬细节 = `dv-implementer` → 实际模型未记录
+
+## 任务记录
+
+- 已修改：`sandadmin/web/src` 下第一批 8 页相关前端、mock、i18n、测试，共 33 个文件；任务目录内保留依据文件副本和截图证据
+- 已验证：typecheck、lint、Vitest、Playwright、diff check、命名自查、独立浏览器证据核验、GitHub Checks
+- 已提交/已部署：已提交并推送到 `feat/fe-batch1a-complete-1130`，已开未合并 PR #146；未部署、未发布、未合并
+- 未完成：正式人工点测未做；`dependency-audit` 有 #141 继承失败；两个非阻断体验优化项留后续
+已核对任务书、进度日志和当前远程状态：上一轮实际已经完成交付，本轮无需重复实现或重复验证。
+
+当前事实：
+
+- PR #146 仍为 `OPEN`，未合并：`https://github.com/supdger/sandadmin/pull/146`
+- head：`7d8b0d14fd4cfdcb4955675d20b22fdf430cb9b2`
+- base：`feat/fe-batch1a-1129`
+- 远程分支 `feat/fe-batch1a-complete-1130` 已推送且与本地一致
+- `feat/fe-batch1a-1129` 仍是确认的 `a285fd839df7a95d7a03c63c451cfab23fd656a6`
+- 本地工作区干净
+- 正式点测仍未做；本轮也不宣布验收通过、不合并、不发布
+
+本轮模型记录：主 Agent 为 `swe-2-1-high`；未新派子代理。上一轮使用过的档案已记录在 `run.log`。
+
+=== RUN COMPLETE ===
