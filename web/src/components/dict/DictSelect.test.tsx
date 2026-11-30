@@ -28,11 +28,11 @@ describe('DictSelect', () => {
     );
     await userEvent.click(container.querySelector('.semi-select') as HTMLElement);
     await userEvent.click(await screen.findByText('冻结'));
-    expect(onChange).toHaveBeenCalledWith('v_item-st-2');
+    expect(onChange).toHaveBeenCalledWith('disabled');
   });
 
   it('shows the controlled value label', async () => {
-    render(<DictSelect code="user_state" value="v_item-st-1" />, { wrapper: wrap });
+    render(<DictSelect code="user_state" value="enabled" />, { wrapper: wrap });
     expect(await screen.findByText('正常')).toBeInTheDocument();
   });
 
@@ -47,6 +47,6 @@ describe('DictSelect', () => {
     );
     await userEvent.click(container.querySelector('.semi-select') as HTMLElement);
     await userEvent.click(await screen.findByText('已注销'));
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith(['v_item-st-3']));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(['cancelled']));
   });
 });

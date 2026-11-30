@@ -2,7 +2,7 @@ import '@douyinfe/semi-ui/react19-adapter';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { createDept, deleteDept, getDeptTree, type Dept } from '@/api/v1/depts';
+import { createDept, deleteDept, deptDeleteCheck, getDeptTree, type Dept } from '@/api/v1/depts';
 import { createDictItem, createDictType, deleteDictType, listDictTypes, getDictType } from '@/api/v1/dict';
 import { createPost, deletePost, listPosts } from '@/api/v1/posts';
 import { createUser, listUsers, resetUserPassword, updateUser, getUser } from '@/api/v1/users';
@@ -14,6 +14,7 @@ import { AdminApiError, adminDelete, adminPatch, adminPost, adminPut } from '@/l
 import { apiPost, ApiError } from '@/lib/apiClient';
 import { clearToken, setToken } from '@/lib/authToken';
 import { mockRoles, mockUsers, normalizeOrgSeed, resetV1Mock } from '@/mocks/handlers/_v1data';
+import { hydrateParams } from '@/mocks/handlers/adminParams';
 import { WRITE_BOUNDARY_TEST_KEY } from '@/mocks/handlers/_batch1aWriteBoundary';
 
 function flatten(nodes: Dept[]): Dept[] {
@@ -75,6 +76,75 @@ describe('第一批 mock 持久化、回收站与查询编号', () => {
     );
     const filtered = await listUsers({ dept_id: dept.id, page: 1, page_size: 20 });
     expect(filtered.items.some((user) => user.username === username)).toBe(true);
+  });
+
+  it('部门人数跟随成员新建与改部门，删除预检和删除都拦住有成员的部门', async () => {
+    const dept = await createDept({ name: '联动部门', parent_id: null });
+    const countOf = async (id: string) =>
+      flatten((await getDeptTree()).items).find((item) => item.id === id)?.user_count;
+    expect(await countOf(dept.id)).toBe(0);
+
+    const username = `m_${Date.now().toString(36)}`.slice(0, 18);
+    const created = await createUser(
+      {
+        nickname: '联动成员',
+        username,
+        dept_id: dept.id,
+        post_id: null,
+        role_ids: ['role-ops'],
+      },
+      'batch1a-dept-count-test',
+    );
+    expect(await countOf(dept.id)).toBe(1);
+
+    const check = await deptDeleteCheck(dept.id);
+    expect(check.user_count).toBe(1);
+    const deleteError = await deleteDept(dept.id).catch((reason: unknown) => reason);
+    expect(deleteError).toBeInstanceOf(AdminApiError);
+    expect((deleteError as AdminApiError).httpStatus).toBe(409);
+    expect((deleteError as AdminApiError).code).toBe('DEPT_NOT_EMPTY');
+    expect(flatten((await getDeptTree()).items).some((item) => item.id === dept.id)).toBe(true);
+
+    await updateUser(created.id, {
+      nickname: '联动成员',
+      username,
+      dept_id: 'dept-product',
+      post_id: null,
+      role_ids: ['role-ops'],
+    });
+    expect(await countOf(dept.id)).toBe(0);
+    // 改走之后删除预检放行，删除可以成功并进入回收站。
+    const afterMove = await deptDeleteCheck(dept.id);
+    expect(afterMove.user_count).toBe(0);
+    await deleteDept(dept.id);
+    expect(flatten((await getDeptTree()).items).some((item) => item.id === dept.id)).toBe(false);
+  });
+
+  it('用户状态字典项的存储值可直接作为账号状态筛选值', async () => {
+    const detail = await getDictType('dict-type-2');
+    expect(detail.items.find((item) => item.id === 'item-st-1')?.value).toBe('enabled');
+    expect(detail.items.find((item) => item.id === 'item-st-2')?.value).toBe('disabled');
+
+    const enabledUsers = await listUsers({ status: 'enabled', page: 1, page_size: 1 });
+    expect(enabledUsers.total).toBeGreaterThan(0);
+    const frozen = await listUsers({ status: 'disabled', page: 1, page_size: 1 });
+    expect(frozen.items.every((user) => user.status === 'disabled')).toBe(true);
+    // 已注销在本批没有账号，筛选为空但不报错。
+    const cancelled = await listUsers({ status: 'cancelled', page: 1, page_size: 1 });
+    expect(cancelled.total).toBe(0);
+
+    // 新建的字典项即使暂时没有账号使用，也能作为筛选值且不崩溃。
+    const created = await createDictItem('dict-type-2', { label: '点测状态项' });
+    const filtered = await listUsers({ status: created.value, page: 1, page_size: 1 });
+    expect(filtered.total).toBe(0);
+  });
+
+  it('出厂种子的部门人数与按部门筛选的成员数一致', async () => {
+    const tree = flatten((await getDeptTree()).items);
+    for (const dept of tree) {
+      const filtered = await listUsers({ dept_id: dept.id, page: 1, page_size: 1 });
+      expect(filtered.total, dept.id).toBe(dept.user_count);
+    }
   });
 
   it('部门删除进回收站，能恢复；彻底删除只在回收站确认后消失', async () => {
@@ -140,6 +210,47 @@ describe('第一批 mock 持久化、回收站与查询编号', () => {
     expect((error as AdminApiError).httpStatus).toBe(500);
   });
 
+  it('非生产 mock_fault 参数能专门让参数列表请求失败', async () => {
+    window.history.pushState({}, '', '/system/params?mock_fault=1');
+    const error = await listSystemParams().catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(AdminApiError);
+    expect((error as AdminApiError).system).toBe(true);
+    expect((error as AdminApiError).httpStatus).toBe(500);
+  });
+
+  it('mock_fault 故障耗尽自动重试才自愈：参数请求前两次失败、第三次成功', async () => {
+    window.history.pushState({}, '', '/system/params?mock_fault=1');
+    // 前两次都失败：真实应用 retry:1 的首载（首次 + 自动重试）两次请求全被注入，
+    // 自动重试耗尽后页面才进入原位失败态，不会被第二次成功掩盖。
+    for (const label of ['第一次', '第二次']) {
+      const error = await listSystemParams().catch((reason: unknown) => reason);
+      expect(error, label).toBeInstanceOf(AdminApiError);
+      expect((error as AdminApiError).httpStatus, label).toBe(500);
+    }
+
+    // URL 不变、查询参数不变，第三次请求不再注入故障，原位恢复。
+    expect(window.location.search).toContain('mock_fault=1');
+    const recovered = await listSystemParams();
+    expect(recovered.items.length).toBeGreaterThan(0);
+    // 自愈之后持续放行。
+    const again = await listSystemParams();
+    expect(again.items.length).toBeGreaterThan(0);
+  });
+
+  it('mock_fault 对账号列表同样前两次失败、第三次成功，且不影响其他接口', async () => {
+    window.history.pushState({}, '', '/system/user?mock_fault=1');
+    for (const label of ['第一次', '第二次']) {
+      const error = await listUsers({ page: 1, page_size: 20 }).catch((reason: unknown) => reason);
+      expect(error, label).toBeInstanceOf(AdminApiError);
+      expect((error as AdminApiError).httpStatus, label).toBe(500);
+    }
+    const recovered = await listUsers({ page: 1, page_size: 20 });
+    expect(recovered.items.length).toBeGreaterThan(0);
+
+    // users/params 之外的接口不注入故障。
+    const tree = await getDeptTree();
+    expect(tree.items.length).toBeGreaterThan(0);
+  });
 
   it('普通账号路径直接提交系统管理员角色会失败且不写入', async () => {
     const username = `bad_${Date.now().toString(36)}`.slice(0, 18);
@@ -314,6 +425,32 @@ describe('第一批 mock 持久化、回收站与查询编号', () => {
     expect(window.localStorage.getItem('sandadmin.mock.v1.params') ?? '').not.toContain('login_password_min_length');
   });
 
+  it('显式持久化的空参数列表 hydration 后仍是空，不补回种子', async () => {
+    window.localStorage.setItem('sandadmin.mock.v1.params', '[]');
+    hydrateParams();
+    const list = await listSystemParams();
+    expect(list.items).toHaveLength(0);
+
+    // 持久化的普通值仍然覆盖种子值，缺省的键按种子补齐。
+    window.localStorage.setItem(
+      'sandadmin.mock.v1.params',
+      JSON.stringify([
+        {
+          key: 'system_display_name',
+          name: '系统显示名称',
+          description: 'x',
+          input_kind: 'text',
+          value: '持久化名称',
+          update_time: '2026-01-06T00:00:00+08:00',
+        },
+      ]),
+    );
+    hydrateParams();
+    const merged = await listSystemParams();
+    expect(merged.items).toHaveLength(3);
+    expect(merged.items.find((item) => item.key === 'system_display_name')?.value).toBe('持久化名称');
+  });
+
   it('角色数据范围只保留三档，旧持久化数据会归一化', async () => {
     const roles = await listRoles({ page: 1, page_size: 50 });
     expect(roles.items.every((role) => ['all', 'dept_and_child', 'self'].includes(role.data_scope))).toBe(true);
@@ -402,6 +539,22 @@ describe('第一批 mock 持久化、回收站与查询编号', () => {
       expect((error as ApiError).code).toBe(4030);
       expect((error as ApiError).message).toContain('暂未开放');
     }
+  });
+
+  it('日常登录与点选验证码提交不能越过边界，一键进入和退出仍放行', async () => {
+    const loginError = await apiPost('/auth/login', { username: 'admin', password: 'x' }).catch((reason: unknown) => reason);
+    expect(loginError).toBeInstanceOf(ApiError);
+    expect((loginError as ApiError).code).toBe(4030);
+    expect((loginError as ApiError).message).toContain('暂未开放');
+
+    const captchaError = await apiPost('/auth/captcha/verify', { captchaId: 'c-1', points: [1, 2, 3, 4, 5, 6] }).catch((reason: unknown) => reason);
+    expect(captchaError).toBeInstanceOf(ApiError);
+    expect((captchaError as ApiError).code).toBe(4030);
+
+    // 一键进入与退出不被边界拦截：不抛错即放行（logout 的 data 为 null）。
+    const devLogin = await apiPost<{ access_token?: string }>('/auth/dev-login');
+    expect(devLogin.access_token).toBeTruthy();
+    await expect(apiPost('/auth/logout')).resolves.toBeNull();
   });
 
   it('测试重置会清除持久化种子并恢复出厂数据', async () => {

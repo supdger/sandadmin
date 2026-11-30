@@ -42,11 +42,11 @@ const ALLOWED_ADMIN_WRITES: Array<{ method: string; pattern: RegExp }> = [
   { method: 'POST', pattern: /^\/dashboard\/visits$/ },
 ];
 
+// 日常登录与点选验证码属「等登录链到位后再排」的提交，本批不放行；
+// 进后台只走一键进入（dev-login）和退出。
 const ALLOWED_LEGACY_WRITES = new Set([
-  'POST /auth/login',
   'POST /auth/dev-login',
   'POST /auth/logout',
-  'POST /auth/captcha/verify',
 ]);
 
 function isAllowedAdminWrite(method: string, path: string): boolean {

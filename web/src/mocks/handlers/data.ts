@@ -114,9 +114,11 @@ const dictItems: DictItemRecord[] = [
   dictItem('item-src-4', 'dict-type-1', '网上搜索', 4, { used: false }),
   dictItem('item-src-5', 'dict-type-1', '展会活动', 5, { used: false, color: '#F77234' }),
   dictItem('item-src-6', 'dict-type-1', '其他', 6, { is_system: true, used: null, status: 'disabled' }),
-  dictItem('item-st-1', 'dict-type-2', '正常', 1, { is_default: true, used: true }),
-  dictItem('item-st-2', 'dict-type-2', '冻结', 2, { used: true, color: '#D83931' }),
-  dictItem('item-st-3', 'dict-type-2', '已注销', 3, { used: false }),
+  // 「用户状态」组的存储值即账号 status 的筛选值：正常/冻结与现有
+  // enabled/disabled 账号一一对应；已注销在本批没有账号，筛出来为空。
+  dictItem('item-st-1', 'dict-type-2', '正常', 1, { is_default: true, used: true, value: 'enabled' }),
+  dictItem('item-st-2', 'dict-type-2', '冻结', 2, { used: true, color: '#D83931', value: 'disabled' }),
+  dictItem('item-st-3', 'dict-type-2', '已注销', 3, { used: false, value: 'cancelled' }),
   dictItem('item-lv-1', 'dict-type-3', '年假', 1, { is_default: true, used: true }),
   dictItem('item-lv-2', 'dict-type-3', '病假', 2, { used: true }),
   dictItem('item-lv-3', 'dict-type-3', '事假', 3, { used: false }),
@@ -165,6 +167,23 @@ function isDictItemRecord(value: unknown): value is DictItemRecord {
   );
 }
 
+// 「用户状态」种子项的存储值曾与账号 status 对不上（自动生成的 v_*）。
+// 按稳定的种子 id 纠偏持久化下来的旧值；label 可改、id 不变，不靠文案反查。
+const USER_STATE_SEED_VALUES: Record<string, string> = {
+  'item-st-1': 'enabled',
+  'item-st-2': 'disabled',
+  'item-st-3': 'cancelled',
+};
+
+function normalizeUserStateValues(items: DictItemRecord[]): void {
+  for (const item of items) {
+    const canonical = USER_STATE_SEED_VALUES[item.id];
+    if (canonical && item.type_id === 'dict-type-2' && item.value !== canonical) {
+      item.value = canonical;
+    }
+  }
+}
+
 function hydrateDictMock(): void {
   const stored = readStorageJson(DICT_STORAGE_KEY);
   if (!isRecord(stored)) return;
@@ -174,6 +193,7 @@ function hydrateDictMock(): void {
   if (Array.isArray(stored.items) && stored.items.every(isDictItemRecord)) {
     replaceArray(dictItems, stored.items);
   }
+  normalizeUserStateValues(dictItems);
 }
 
 export function persistDictMock(): void {
@@ -192,7 +212,9 @@ export function restoreDictTypeRecord(type: DictTypeRecord, items: DictItemRecor
     return false;
   }
   dictTypes.push(structuredClone(type));
-  dictItems.push(...structuredClone(items));
+  const restored = structuredClone(items);
+  normalizeUserStateValues(restored);
+  dictItems.push(...restored);
   persistDictMock();
   return true;
 }
@@ -202,7 +224,9 @@ export function restoreDictItemRecord(item: DictItemRecord): boolean {
   if (!findDictType(item.type_id) || findDictItem(item.id)) {
     return false;
   }
-  dictItems.push(structuredClone(item));
+  const restored = structuredClone(item);
+  normalizeUserStateValues([restored]);
+  dictItems.push(restored);
   persistDictMock();
   return true;
 }

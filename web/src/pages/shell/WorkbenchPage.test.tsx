@@ -3,11 +3,13 @@ import '@douyinfe/semi-ui/react19-adapter';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { HttpResponse, http } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
 import { clearToken, setToken } from '@/lib/authToken';
+import { server } from '@/mocks/server';
 import { WorkbenchPage } from './WorkbenchPage';
 
 function renderPage(entry = '/') {
@@ -73,5 +75,50 @@ describe('WorkbenchPage', () => {
 
     await userEvent.click((await screen.findAllByRole('button', { name: '去处理' })).at(-1)!);
     await waitFor(() => expect(router.state.location.pathname).toBe('/system/params'));
+  });
+
+  it('账号汇总请求失败时卡片和提醒区在原位说明并可重试恢复', async () => {
+    server.use(
+      http.get('/api/admin/v1/users', () =>
+        HttpResponse.json(
+          { code: 'INTERNAL_ERROR', message: '账号列表查询失败，请稍后再试', data: null, request_id: 'test' },
+          { status: 500 },
+        ),
+      ),
+    );
+    setToken('mock-admin-token');
+    renderPage();
+
+    // 卡片原位失败说明 + 重试；不把在用账号数渲染成误导性的 0 人。
+    expect((await screen.findAllByText('账号汇总没能加载出来')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/^0 人$/)).not.toBeInTheDocument();
+    expect(screen.getByText('在用账号数')).toBeInTheDocument();
+    expect(screen.getByText('普通参数已经很久没检查')).toBeInTheDocument();
+
+    server.resetHandlers();
+    await userEvent.click((await screen.findAllByRole('button', { name: '重试' }))[0]);
+    await waitFor(() => expect(screen.queryByText('账号汇总没能加载出来')).not.toBeInTheDocument());
+    expect((await screen.findAllByText(/^\d+ 人$/)).length).toBeGreaterThan(0);
+  });
+
+  it('回收站请求失败时提醒区在原位说明并可重试恢复', async () => {
+    server.use(
+      http.get('/api/admin/v1/recycle-bin/items', () =>
+        HttpResponse.json(
+          { code: 'INTERNAL_ERROR', message: '回收站查询失败，请稍后再试', data: null, request_id: 'test' },
+          { status: 500 },
+        ),
+      ),
+    );
+    setToken('mock-admin-token');
+    renderPage();
+
+    expect(await screen.findByText('回收站内容没能加载出来')).toBeInTheDocument();
+    // 账号汇总不受影响，仍正常出数字。
+    expect((await screen.findAllByText(/^\d+ 人$/)).length).toBeGreaterThan(0);
+
+    server.resetHandlers();
+    await userEvent.click(await screen.findByRole('button', { name: '重试' }));
+    await waitFor(() => expect(screen.queryByText('回收站内容没能加载出来')).not.toBeInTheDocument());
   });
 });

@@ -39,8 +39,15 @@ export function WorkbenchPage() {
     queryFn: listRecycleItems,
   });
 
-  const loading = usersQuery.isPending || recycleQuery.isPending;
+  // 离线暂停的查询 isPending 也是 true，但那是停住不是在加载；
+  // 算加载要去掉 paused，否则失败说明永远被骨架屏挡住。
+  const loading =
+    (usersQuery.isPending && !usersQuery.isPaused) ||
+    (recycleQuery.isPending && !recycleQuery.isPaused);
+  const usersFailed = usersQuery.isError || usersQuery.isPaused;
+  const recycleFailed = recycleQuery.isError || recycleQuery.isPaused;
   const enabledUsers = usersQuery.data?.items ?? [];
+  const enabledUserCount = usersQuery.data?.total ?? 0;
   const unboundMfaCount = enabledUsers.filter((user) => !(user.mfa_enabled ?? user.is_admin)).length;
   const recycleCount = recycleQuery.data?.items.length ?? 0;
 
@@ -49,7 +56,7 @@ export function WorkbenchPage() {
       {
         key: 'enabled-users',
         title: t('enterprise.cards.enabledUsers'),
-        value: `${enabledUsers.length} ${t('enterprise.cards.peopleUnit')}`,
+        value: `${enabledUserCount} ${t('enterprise.cards.peopleUnit')}`,
       },
       {
         key: 'online-users',
@@ -67,7 +74,7 @@ export function WorkbenchPage() {
         value: t('enterprise.cards.normal'),
       },
     ],
-    [enabledUsers.length, t],
+    [enabledUserCount, t],
   );
 
   const reminders = useMemo<Reminder[]>(() => {
@@ -117,7 +124,17 @@ export function WorkbenchPage() {
           <Card key={card.key} style={CARD_STYLE}>
             <div className="flex h-full min-h-[84px] flex-col justify-between gap-4">
               <Typography.Text type="secondary">{card.title}</Typography.Text>
-              {loading ? (
+              {card.key === 'enabled-users' && usersFailed ? (
+                // 失败时在卡片原位说明并给重试，不把账号数渲染成误导性的 0 人。
+                <div className="flex flex-col items-start gap-2">
+                  <Typography.Text type="danger" size="small">
+                    {t('enterprise.loadFailed.users')}
+                  </Typography.Text>
+                  <Button size="small" onClick={() => void usersQuery.refetch()}>
+                    {t('common:actions.retry')}
+                  </Button>
+                </div>
+              ) : loading ? (
                 <Skeleton.Title style={{ width: 90 }} />
               ) : (
                 <Typography.Title heading={3} style={{ margin: 0, textAlign: 'right' }}>
@@ -131,6 +148,22 @@ export function WorkbenchPage() {
 
       <Card title={t('enterprise.remindersTitle')}>
         <div className="flex flex-col divide-y divide-[var(--semi-color-border)]">
+          {usersFailed ? (
+            <ReminderFailure
+              title={t('enterprise.loadFailed.users')}
+              description={t('enterprise.loadFailed.usersHint')}
+              action={t('common:actions.retry')}
+              onRetry={() => void usersQuery.refetch()}
+            />
+          ) : null}
+          {recycleFailed ? (
+            <ReminderFailure
+              title={t('enterprise.loadFailed.recycle')}
+              description={t('enterprise.loadFailed.recycleHint')}
+              action={t('common:actions.retry')}
+              onRetry={() => void recycleQuery.refetch()}
+            />
+          ) : null}
           {reminders.map((item) => (
             <div key={item.key} className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0">
               <div className="min-w-0">
@@ -146,6 +179,33 @@ export function WorkbenchPage() {
           ))}
         </div>
       </Card>
+    </div>
+  );
+}
+
+/** 提醒区原位失败行：白话说明 + 重试，不假装没有提醒。 */
+function ReminderFailure({
+  title,
+  description,
+  action,
+  onRetry,
+}: {
+  title: string;
+  description: string;
+  action: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0">
+      <div className="min-w-0">
+        <Typography.Text strong type="danger">{title}</Typography.Text>
+        <div>
+          <Typography.Text type="secondary" size="small">{description}</Typography.Text>
+        </div>
+      </div>
+      <Button size="small" onClick={onRetry}>
+        {action}
+      </Button>
     </div>
   );
 }

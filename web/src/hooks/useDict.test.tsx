@@ -45,7 +45,7 @@ describe('useDictByCode', () => {
   it('resolves the type by code and returns its items', async () => {
     const { result } = renderHook(() => useDictByCode('user_state'), { wrapper });
     await waitFor(() => expect(result.current.options.length).toBeGreaterThan(0));
-    expect(result.current.labelOf('v_item-st-1')).toBe('正常');
+    expect(result.current.labelOf('enabled')).toBe('正常');
   });
 
   it('returns empty options for an unknown code', async () => {

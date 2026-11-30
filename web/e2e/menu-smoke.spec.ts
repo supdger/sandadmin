@@ -16,19 +16,20 @@ const TOKEN_KEY = 'sandadmin.token';
 const ERROR_TITLES = ['页面不存在', '没有权限', '出了点问题'];
 
 async function loginAsAdmin(page: Page): Promise<void> {
+  // 不带 dev 参数停在登录页，避免一键进入的自动跳转打断 evaluate。
   await page.goto('/login');
   // bootstrap 要等 msw worker.start 才 render；见到根节点说明 mock 已接管请求。
   await page.waitForSelector('#root > *', { timeout: 15_000 });
+  // 本批写边界不放行日常登录提交，冒烟统一走一键进入的 dev-login。
   const token = await page.evaluate(async () => {
-    const res = await fetch('/api/auth/login', {
+    const res = await fetch('/api/auth/dev-login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ username: 'admin', password: 'Admin@123456' }),
     });
     const body = (await res.json()) as { data?: { access_token?: string } };
     return body.data?.access_token ?? null;
   });
-  expect(token, 'mock 登录应返回 access_token').toBeTruthy();
+  expect(token, 'dev-login 应返回 access_token').toBeTruthy();
   await page.evaluate(
     ([key, value]) => window.localStorage.setItem(key, value),
     [TOKEN_KEY, token as string],

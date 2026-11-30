@@ -52,7 +52,8 @@ export interface DisableCheckItem {
 
 export interface UserListQuery extends AdminQuery {
   keyword?: string;
-  status?: UserStatus;
+  /** 状态筛选值来自「用户状态」字典项的存储值，不限于实体自身的 enabled/disabled。 */
+  status?: string;
   dept_id?: Id;
   role_id?: Id;
   post_id?: Id;

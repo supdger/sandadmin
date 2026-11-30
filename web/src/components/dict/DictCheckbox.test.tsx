@@ -20,11 +20,11 @@ describe('DictCheckbox', () => {
     const onChange = vi.fn();
     render(<DictCheckbox code="user_state" value={[]} onChange={onChange} />, { wrapper: wrap });
     await userEvent.click(await screen.findByText('冻结'));
-    expect(onChange).toHaveBeenCalledWith(['v_item-st-2']);
+    expect(onChange).toHaveBeenCalledWith(['disabled']);
   });
 
   it('keeps controlled checked state', async () => {
-    render(<DictCheckbox code="user_state" value={['v_item-st-1', 'v_item-st-3']} />, {
+    render(<DictCheckbox code="user_state" value={['enabled', 'cancelled']} />, {
       wrapper: wrap,
     });
     expect(await screen.findByRole('checkbox', { name: '正常' })).toBeChecked();

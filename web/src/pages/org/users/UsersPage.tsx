@@ -28,8 +28,9 @@ import {
   listUsers,
   type User,
 } from '@/api/v1/users';
-import type { UserStatus } from '@/api/v1/types';
 import { formatRelativeTime } from '@/lib/format';
+import { DictLabel } from '@/components/dict/DictLabel';
+import { DictSelect } from '@/components/dict/DictSelect';
 import { StatusTag } from '../shared/StatusTag';
 import { OrgErrorState } from '../shared/OrgErrorState';
 import {
@@ -116,7 +117,7 @@ export function UsersPage() {
 
   const { values, setValues } = useUrlQuery(URL_FIELDS);
   const keyword = (values.keyword as string | undefined) ?? '';
-  const status = values.status as UserStatus | undefined;
+  const status = values.status as string | undefined;
   const deptId = values.dept_id as string | undefined;
   const roleId = values.role_id as string | undefined;
   const postId = values.post_id as string | undefined;
@@ -229,6 +230,10 @@ export function UsersPage() {
   const invalidateUsers = () => {
     void queryClient.invalidateQueries({ queryKey: ['v1', 'users'] });
     void queryClient.invalidateQueries({ queryKey: ['v1', 'org', 'user-options'] });
+    // 成员增删改会变动部门人数和工作台汇总，一并刷新。
+    void queryClient.invalidateQueries({ queryKey: ['v1', 'depts'] });
+    void queryClient.invalidateQueries({ queryKey: ['v1', 'org', 'dept-options'] });
+    void queryClient.invalidateQueries({ queryKey: ['v1', 'workbench-users'] });
   };
 
   const openCreate = () => {
@@ -339,7 +344,14 @@ export function UsersPage() {
       width: 56,
       onHeaderCell: () => COMPACT_CELL_PROPS,
       onCell: () => COMPACT_CELL_PROPS,
-      render: (_: unknown, record: User) => <StatusTag status={record.status} />,
+      render: (_: unknown, record: User) => (
+        // 状态文案与筛选共用「用户状态」字典口径；字典不可用或值对不上时回退到启停标签。
+        <DictLabel
+          code="user_state"
+          value={record.status}
+          fallback={<StatusTag status={record.status} />}
+        />
+      ),
     },
     {
       title: t('users.table.actions'),
@@ -425,16 +437,13 @@ export function UsersPage() {
             showClear
             style={{ width: 260 }}
           />
-          <Select
+          <DictSelect
+            code="user_state"
             placeholder={t('users.filters.statusPlaceholder')}
-            showClear
-            filter
-            value={status}
-            onChange={(v) => setValues({ status: (v as UserStatus) || undefined, page: 1 })}
-            optionList={[
-              { value: 'enabled', label: t('status.enabled') },
-              { value: 'disabled', label: t('status.disabled') },
-            ]}
+            value={status ?? null}
+            onChange={(v) =>
+              setValues({ status: typeof v === 'string' && v ? v : undefined, page: 1 })
+            }
             style={{ width: 140 }}
           />
           <Select

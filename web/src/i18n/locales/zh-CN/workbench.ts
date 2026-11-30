@@ -148,5 +148,11 @@ export default {
     },
     handle: '去处理',
     summaryFailed: '工作台汇总没能加载出来',
+    loadFailed: {
+      users: '账号汇总没能加载出来',
+      usersHint: '在用账号数和双因素提醒暂时看不到',
+      recycle: '回收站内容没能加载出来',
+      recycleHint: '回收站提醒暂时看不到',
+    },
   },
 } as const;

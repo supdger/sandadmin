@@ -54,8 +54,14 @@ function isParamRecord(value: unknown): value is SystemParam {
   );
 }
 
-function hydrateParams(): void {
+/** 模块加载时执行一次；测试改写持久化存储后可再次调用复验 hydration 行为。 */
+export function hydrateParams(): void {
   const stored = readStorageJson(PARAM_STORAGE_KEY);
+  // 显式持久化的空数组就是空列表（验收空态用），不再把种子补回去。
+  if (Array.isArray(stored) && stored.length === 0) {
+    replaceArray(mockParams, []);
+    return;
+  }
   const storedByKey = new Map<string, SystemParam>();
   if (Array.isArray(stored)) {
     for (const item of stored) {
@@ -64,6 +70,7 @@ function hydrateParams(): void {
       }
     }
   }
+  // 种子之外新增的 key 以后进种子也能跟上；持久化值覆盖同名种子值。
   replaceArray(
     mockParams,
     seedParams.map((seed) => {

@@ -37,16 +37,16 @@ export function SystemParamsPage() {
   });
 
   const items = query.data?.items ?? [];
-  const invalidNumber = items.some((item) => {
-    if (item.input_kind !== 'number') return false;
+  // 校验按当前项逐项判断；保存禁用仍看整体。
+  const itemInvalid = (item: (typeof items)[number]): boolean => {
     const value = draft[item.key];
-    return typeof value !== 'number' || value < (item.min ?? 0) || value > (item.max ?? 100);
-  });
-  const invalidText = items.some((item) => {
-    if (item.input_kind !== 'text') return false;
-    const value = draft[item.key];
+    if (item.input_kind === 'number') {
+      // NaN 是 number 但比较全为 false，必须单独挡掉，否则清空输入会被当成合法值。
+      return typeof value !== 'number' || !Number.isFinite(value) || value < (item.min ?? 0) || value > (item.max ?? 100);
+    }
     return typeof value !== 'string' || value.trim().length === 0;
-  });
+  };
+  const hasInvalid = items.some(itemInvalid);
 
   return (
     <div className="flex flex-col gap-4">
@@ -58,7 +58,7 @@ export function SystemParamsPage() {
             <Button
               theme="solid"
               loading={save.isPending}
-              disabled={invalidNumber || invalidText}
+              disabled={hasInvalid}
               onClick={() => save.mutate(draft)}
             >
               {save.isPending ? t('saving') : t('save')}
@@ -74,7 +74,9 @@ export function SystemParamsPage() {
           <Skeleton placeholder={<Skeleton.Paragraph rows={5} />} loading />
         </Card>
       ) : items.length === 0 ? (
-        <Empty title={t('empty')} description={t('emptyDesc')} />
+        <Empty title={t('empty')} description={t('emptyDesc')}>
+          <Button onClick={() => void query.refetch()}>{t('retry')}</Button>
+        </Empty>
       ) : (
         <Card>
           <div className="flex flex-col gap-5">
@@ -107,7 +109,7 @@ export function SystemParamsPage() {
                       onChange={(value) => setEditedDraft({ ...draft, [item.key]: value })}
                     />
                   )}
-                  {(item.input_kind === 'text' && invalidText) || (item.input_kind === 'number' && invalidNumber) ? (
+                  {itemInvalid(item) ? (
                     <div>
                       <Typography.Text type="danger" size="small">
                         {item.input_kind === 'number'

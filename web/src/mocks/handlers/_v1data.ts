@@ -699,6 +699,25 @@ export function normalizeOrgSeed(): void {
   }
 }
 
+/**
+ * 部门人数口径：直接归属该部门（dept_id 等于该部门 id）的在册成员数，
+ * 与人数列点击后按部门精确筛选的结果一致。每次组织域落盘前重算，
+ * 顺带纠偏旧种子和旧持久化里对不上的 user_count。
+ */
+export function syncDeptUserCounts(): void {
+  const counts = new Map<string, number>();
+  for (const user of mockUsers) {
+    counts.set(user.dept_id, (counts.get(user.dept_id) ?? 0) + 1);
+  }
+  const walk = (nodes: Dept[]): void => {
+    for (const node of nodes) {
+      node.user_count = counts.get(node.id) ?? 0;
+      walk(node.children);
+    }
+  };
+  walk(mockDepts);
+}
+
 function hydrateOrgMock(): void {
   const stored = readStorageJson(ORG_STORAGE_KEY);
   if (!isRecord(stored)) {
@@ -717,10 +736,12 @@ function hydrateOrgMock(): void {
     replaceArray(mockUsers, stored.users);
   }
   normalizeOrgSeed();
+  syncDeptUserCounts();
 }
 
 /** 组织域演示数据写后落盘：刷新浏览器仍保留新建、编辑、删除结果。 */
 export function persistOrgMock(): void {
+  syncDeptUserCounts();
   writeStorageJson(ORG_STORAGE_KEY, {
     depts: mockDepts,
     posts: mockPosts,
@@ -785,6 +806,9 @@ export function pollTask(task: MockTask): MockTask {
 }
 
 // 先固定出厂种子，再读取浏览器持久化数据；测试重置始终回到出厂种子。
+// 出厂种子的 user_count 是展示用估值，初始化先按真实成员重算一遍，
+// 让首次打开（还没有持久化数据）人数列就与筛选结果一致。
+syncDeptUserCounts();
 const seedUsers = structuredClone(mockUsers);
 const seedTasks = structuredClone(mockTasks);
 const seedPosts = structuredClone(mockPosts);
@@ -817,6 +841,7 @@ export function resetV1Mock(): void {
   mockRoles.splice(0, mockRoles.length, ...structuredClone(initialRoles));
   mockDepts.splice(0, mockDepts.length, ...structuredClone(initialDepts));
   mockTasks.splice(0, mockTasks.length, ...structuredClone(initialTasks));
+  syncDeptUserCounts();
   taskSeq = 6;
 }
 
