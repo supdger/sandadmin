@@ -5,47 +5,12 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
-import type { LifecycleRequest } from '@/api/v1/lifecycle';
-import { getLifecycleRequest } from '@/api/v1/lifecycle';
 import { clearToken, setToken } from '@/lib/authToken';
 import { server } from '@/mocks/server';
-import { mockPluginsOverview, resetLifecycleMock } from '@/mocks/handlers/lifecycle';
-import { resetV1Mock } from '@/mocks/handlers/_v1data';
 import { PluginsPage } from './PluginsPage';
-
-vi.mock('@/api/v1/lifecycle', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('@/api/v1/lifecycle')>();
-  return { ...orig, getLifecycleRequest: vi.fn() };
-});
-
-const fetchRequest = vi.mocked(getLifecycleRequest);
-
-function makeRequest(patch: Partial<LifecycleRequest>): LifecycleRequest {
-  return {
-    id: 'req-1',
-    kind: 'plugin_install',
-    target_code: 'stats',
-    source: 'official',
-    from_version: null,
-    to_version: '2.1.0',
-    purge_data: false,
-    items: null,
-    state: 'running',
-    stage: '正在处理',
-    stage_key: null,
-    progress: 30,
-    rolled_back: false,
-    error_code: null,
-    error_message: null,
-    create_time: '2026-06-10T10:00:00+08:00',
-    start_time: '2026-06-10T10:00:01+08:00',
-    finish_time: null,
-    ...patch,
-  };
-}
 
 function renderPage() {
   const queryClient = new QueryClient({
@@ -60,116 +25,109 @@ function renderPage() {
   );
 }
 
-function cardOf(name: string): HTMLElement {
-  const card = screen.getByTestId(
-    `plugin-card-${{ 流程审批: 'flow', 微信互通: 'wechat', 数据看板: 'stats', 打卡签到: 'signin' }[name]}`,
-  );
-  return card;
-}
-
-describe('PluginsPage', () => {
+describe('PluginsPage（生产查看页）', () => {
   beforeEach(() => {
-    resetV1Mock();
-    resetLifecycleMock();
     setToken('mock-admin-token');
   });
   afterEach(() => {
     clearToken();
-    fetchRequest.mockReset();
   });
 
-  it('按市场列表渲染卡片并区分安装态', async () => {
+  it('页头、横幅和唯一实心主按钮都在', async () => {
     renderPage();
-    expect(await screen.findByText('插件管理')).toBeInTheDocument();
-    expect(await screen.findByText('给后台加功能，或者升级、卸载已有的功能')).toBeInTheDocument();
-    expect(await screen.findByText('流程审批')).toBeInTheDocument();
-    expect(screen.getByText('微信互通')).toBeInTheDocument();
-    expect(screen.getByText('数据看板')).toBeInTheDocument();
-    // 「数据看板」未安装：卡片上是「安装」按钮
-    expect(within(cardOf('数据看板')).getByRole('button', { name: '安装' })).toBeInTheDocument();
-    // 「流程审批」已安装且有新版本：卡片上是「升级」按钮 + 有新版本标记
-    expect(within(cardOf('流程审批')).getByRole('button', { name: '升级' })).toBeInTheDocument();
-    expect(within(cardOf('流程审批')).getByText('有新版本')).toBeInTheDocument();
-    // 头部「全部升级（1）」
-    expect(screen.getByRole('button', { name: /全部升级（1）/ })).toBeInTheDocument();
-  });
-
-  it('点安装 → 受理后轮询 → 完成提示带名字', async () => {
-    fetchRequest
-      .mockResolvedValueOnce(makeRequest({ state: 'running', progress: 40 }))
-      .mockResolvedValue(makeRequest({ state: 'succeeded', progress: 100 }));
-    renderPage();
-
-    await screen.findByText('数据看板');
-    await userEvent.click(within(cardOf('数据看板')).getByRole('button', { name: '安装' }));
-
-    // 进行中横幅出现（自己的申请在跑）
-    expect(await screen.findByText(/「数据看板」正在安装/)).toBeInTheDocument();
-    // 其他按钮在忙碌时被禁按
-    expect(within(cardOf('打卡签到')).getByRole('button', { name: '安装' })).toBeDisabled();
-
-    // 终态提示带返回的名字
+    expect(await screen.findByText('插件与系统版本')).toBeInTheDocument();
+    expect(screen.getByText('查看当前系统版本与已安装插件运行状态')).toBeInTheDocument();
     expect(
-      await screen.findByText(/已安装「数据看板」/, {}, { timeout: 8000 }),
+      screen.getByText(/网页上不能安装、升级或停用插件/),
     ).toBeInTheDocument();
+
+    const solidButtons = document.querySelectorAll('.semi-button-primary.semi-button-solid');
+    expect(solidButtons).toHaveLength(1);
+    expect(solidButtons[0].textContent).toBe('查看升级与新装插件说明');
   });
 
-  it('别人的申请在跑时整页互斥，只显示提示条', async () => {
-    // 已有进行中申请（flow 升级中）：市场列表带 task_state，无 request_id 可看进度。
+  it('系统版本区和插件五项信息齐全，插件 code 不上界面', async () => {
+    renderPage();
+    expect(await screen.findByText('流程审批')).toBeInTheDocument();
+    expect(screen.getByText('当前版本')).toBeInTheDocument();
+    expect(screen.getByText('1.0.0')).toBeInTheDocument();
+    expect(screen.getByText(/有新版本 1\.1\.0，请联系负责部署的人升级/)).toBeInTheDocument();
+
+    expect(screen.getByText('请假、报销这类事在网上走审批，不用纸面条子')).toBeInTheDocument();
+    expect(screen.getByText('2.1.0')).toBeInTheDocument();
+    expect(screen.getAllByText('底座 1.0 到 1 系列版本').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/1\.x/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('正常运行').length).toBeGreaterThan(0);
+    expect(screen.getByText('运行异常')).toBeInTheDocument();
+
+    expect(screen.queryByText('flow')).not.toBeInTheDocument();
+    expect(screen.queryByText('stats')).not.toBeInTheDocument();
+  });
+
+  it('没有上传、安装、升级、卸载、启停开关和 market 标签页', async () => {
+    renderPage();
+    await screen.findByText('流程审批');
+
+    const names = screen.getAllByRole('button').map((b) => b.textContent ?? '');
+    for (const name of names) {
+      expect(name).not.toMatch(/上传/);
+      expect(name).not.toMatch(/^安装/);
+      expect(name).not.toMatch(/卸载/);
+      expect(name).not.toMatch(/^升级/);
+      expect(name).not.toMatch(/全部升级/);
+    }
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+    expect(screen.queryByText('全部插件')).not.toBeInTheDocument();
+  });
+
+  it('使用说明抽屉渲染标题、步骤和表格，无 markdown 源码残留，能关闭', async () => {
+    renderPage();
+    await screen.findByText('流程审批');
+
+    const guideButtons = screen.getAllByRole('button', { name: '使用说明' });
+    await userEvent.click(guideButtons[0]);
+
+    const content = await screen.findByTestId('plugin-guide-content');
+    expect(content.querySelector('h1')?.textContent).toBe('流程审批使用说明');
+    expect(content.querySelector('ol')).not.toBeNull();
+    // 第一步先说明权限前提，不让用户直接去找可能看不到的「审批」菜单。
+    expect(content.textContent).toContain('如果你已经有审批权限');
+    expect(content.textContent).toContain('看不到时请管理员给你开通');
+    expect(content.querySelector('table')).not.toBeNull();
+    expect(content.querySelector('th')?.textContent).toBe('问题');
+    expect(content.textContent).not.toContain('#');
+    expect(content.textContent).not.toContain('|');
+    expect(content.textContent).not.toContain('*');
+
+    await userEvent.click(screen.getByRole('button', { name: '关闭' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('plugin-guide-content')).not.toBeInTheDocument();
+    });
+  });
+
+  it('升级与新装插件说明抽屉能打开，白话说明联系负责部署的人', async () => {
+    renderPage();
+    await screen.findByText('流程审批');
+
+    await userEvent.click(screen.getByRole('button', { name: '查看升级与新装插件说明' }));
+    expect(await screen.findByText('怎么升级系统或插件')).toBeInTheDocument();
+    expect(screen.getByText('怎么安装新插件')).toBeInTheDocument();
+    expect(screen.getByText(/告诉负责部署的人/)).toBeInTheDocument();
+  });
+
+  it('接口失败时原位失败态并给重试', async () => {
     server.use(
-      http.get('/api/admin/v1/plugins/market', () =>
-        HttpResponse.json({ code: 'OK',
-          request_id: 'x',
-          data: {
-            items: [
-              {
-                id: 'plugin-flow', code: 'flow', name: '流程审批', version: '1.2.0',
-                state: 'installed', task_state: 'running', rolled_back: false,
-                signature_verified: true, description: null, provides: null,
-                install_time: null, latest_version: '1.4.0', installed: true, upgrade_available: true,
-              },
-              {
-                id: 'plugin-stats', code: 'stats', name: '数据看板', version: '2.1.0',
-                state: 'uninstalled', task_state: null, rolled_back: false,
-                signature_verified: true, description: null, provides: null,
-                install_time: null, latest_version: '2.1.0', installed: false, upgrade_available: false,
-              },
-            ],
-          },
-        }),
+      http.get('/api/admin/v1/production/status', () =>
+        HttpResponse.json(
+          { code: 'INTERNAL', message: '系统故障', request_id: 't' },
+          { status: 500 },
+        ),
       ),
     );
     renderPage();
-
-    await screen.findByText('数据看板');
-    // 顶部互斥提示条 + 其他卡片按钮禁按
-    expect(await screen.findByText(/「流程审批」还没做完/)).toBeInTheDocument();
-    await waitFor(() =>
-      expect(within(cardOf('数据看板')).getByRole('button', { name: '安装' })).toBeDisabled(),
-    );
-    expect(within(cardOf('流程审批')).getByText('执行中')).toBeInTheDocument();
-  });
-
-  it('编译版只读：副标题不提升级卸载，卡片没有操作按钮', async () => {
-    mockPluginsOverview.compiled = true;
-    renderPage();
-    expect(await screen.findByText('查看已经安装的插件')).toBeInTheDocument();
-    expect(await screen.findByText(/不能在网页上安装或升级插件/)).toBeInTheDocument();
-    expect(screen.queryByText('给后台加功能，或者升级、卸载已有的功能')).not.toBeInTheDocument();
-    await screen.findByText('数据看板');
-    expect(within(cardOf('数据看板')).queryByRole('button', { name: '安装' })).not.toBeInTheDocument();
-    expect(within(cardOf('流程审批')).queryByRole('button', { name: '升级' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /全部升级/ })).not.toBeInTheDocument();
-  });
-
-  it('详情抽屉显示版本与菜单清单', async () => {
-    renderPage();
-    await screen.findByText('流程审批');
-    await userEvent.click(screen.getByText('流程审批'));
-
-    expect(await screen.findByText('插件详情')).toBeInTheDocument();
-    expect(await screen.findByText(/审批中心/)).toBeInTheDocument();
-    // 抽屉里有卸载入口（更多按钮）
-    expect(await screen.findByLabelText('更多')).toBeInTheDocument();
+    expect(await screen.findByText('版本和插件信息没能加载出来')).toBeInTheDocument();
+    const main = document.body;
+    expect(within(main).queryByText('流程审批')).not.toBeInTheDocument();
   });
 });

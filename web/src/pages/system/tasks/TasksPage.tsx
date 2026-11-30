@@ -1,172 +1,107 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 
-import {
-  Button,
-  Checkbox,
-  Input,
-  Pagination,
-  Progress,
-  Select,
-  Table,
-  Toast,
-  Typography,
-} from '@douyinfe/semi-ui';
-import { IconDownload, IconEyeOpened, IconRefresh } from '@douyinfe/semi-icons';
+import { Button, Card, Skeleton, Table, Tag, Typography } from '@douyinfe/semi-ui';
+import { IconEyeOpened, IconRefresh } from '@douyinfe/semi-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
 
-import { downloadTask, listTasks, type Task } from '@/api/v1/tasks';
-import type { TaskState } from '@/api/v1/types';
+import { listSchedules, type Schedule } from '@/api/v1/schedules';
 import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
-import { useUrlQuery, type UrlQueryFields } from '@/hooks/useUrlQuery';
-import { adminErrorMessage } from '@/lib/adminError';
 import { formatDateTime } from '@/lib/format';
-import { saveDownloadedFile } from '@/pages/org/shared/download';
-import { TaskDetailDrawer } from './TaskDetailDrawer';
-import { TaskStateTag } from './TaskStateTag';
+import { ScheduleRunsDrawer } from './ScheduleRunsDrawer';
 
-const PAGE_SIZE = 20;
+const QUERY_KEY = ['v1', 'schedules'] as const;
 
-const URL_FIELDS: UrlQueryFields = {
-  type: {},
-  state: {},
-  mine: { kind: 'boolean' },
-  page: { defaultValue: 1, kind: 'number' },
-};
-
-const STATE_OPTIONS: TaskState[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
+function LastResultCell({ schedule }: { schedule: Schedule }) {
+  const { t } = useTranslation('tasks');
+  if (schedule.last_run_succeeded === null || schedule.last_run_time === null) {
+    return <Typography.Text type="tertiary">{t('lastResult.none')}</Typography.Text>;
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      <Tag color={schedule.last_run_succeeded ? 'green' : 'red'}>
+        {schedule.last_run_succeeded ? t('lastResult.succeeded') : t('lastResult.failed')}
+      </Tag>
+      <Typography.Text type="secondary" size="small">
+        {formatDateTime(schedule.last_run_time)}
+      </Typography.Text>
+    </div>
+  );
+}
 
 /**
- * /tasks — 任务中心：后台任务（导出、清理等）的进度与结果列表。
- * 契约按登录人收口：持 system:task:index 看全部，本页路由即按该码挂门。
+ * /system/tasks — 定时任务只读查看页：看执行周期、上次结果和执行记录。
+ * 契约明确网页不做启停、立即执行与死信重放，本页因此没有任何写入口。
  */
 export function TasksPage() {
   const { t } = useTranslation('tasks');
   const queryClient = useQueryClient();
 
-  const { values, setValues } = useUrlQuery(URL_FIELDS);
-  const type = (values.type as string | undefined) ?? '';
-  const state = values.state as TaskState | undefined;
-  const mine = values.mine === true;
-  const page = (values.page as number | undefined) ?? 1;
+  const listQuery = useQuery({ queryKey: QUERY_KEY, queryFn: listSchedules });
+  const schedules = useMemo(() => listQuery.data?.items ?? [], [listQuery.data]);
 
-  const [typeInput, setTypeInput] = useState(type);
-  const lastPushed = useRef(type);
-  useEffect(() => {
-    if (type !== lastPushed.current) {
-      lastPushed.current = type;
-      setTypeInput(type);
-    }
-  }, [type]);
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const next = typeInput.trim();
-      if (next !== type) {
-        lastPushed.current = next;
-        setValues({ type: next || undefined, page: 1 });
-      }
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [typeInput, type, setValues]);
-
-  const listQuery = useQuery({
-    queryKey: ['v1', 'tasks', { type: type || undefined, state, mine, page }],
-    queryFn: () =>
-      listTasks({
-        type: type || undefined,
-        state,
-        mine: mine || undefined,
-        page,
-        page_size: PAGE_SIZE,
-      }),
-  });
-  const tasks = useMemo(() => listQuery.data?.items ?? [], [listQuery.data]);
-  const total = listQuery.data?.total ?? 0;
-
-  const [detailId, setDetailId] = useState<string | null>(null);
-
-  const handleDownload = async (item: Task) => {
-    try {
-      const file = await downloadTask(item.id);
-      saveDownloadedFile(file, `${item.id}-result.csv`);
-      Toast.success(t('actions.downloaded'));
-    } catch (error) {
-      Toast.error(adminErrorMessage(error, t('actions.downloadFailed')));
-    }
-  };
+  const [current, setCurrent] = useState<Schedule | null>(null);
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ['v1', 'tasks'] });
+    void queryClient.invalidateQueries({ queryKey: QUERY_KEY });
   };
 
-  const columns: ColumnProps<Task>[] = [
+  const columns: ColumnProps<Schedule>[] = [
     {
-      title: t('columns.type'),
-      dataIndex: 'type',
-      render: (value) => <Typography.Text code>{String(value ?? '')}</Typography.Text>,
+      title: t('columns.name'),
+      dataIndex: 'name',
+      render: (_value, schedule) => (
+        <div className="flex flex-col">
+          <Typography.Text strong>{schedule.name}</Typography.Text>
+          {schedule.description ? (
+            <Typography.Text type="secondary" size="small">
+              {schedule.description}
+            </Typography.Text>
+          ) : null}
+        </div>
+      ),
     },
     {
-      title: t('columns.state'),
-      dataIndex: 'state',
-      render: (value) => <TaskStateTag state={String(value ?? '') as TaskState} />,
+      title: t('columns.schedule'),
+      dataIndex: 'schedule_text',
+      width: 140,
+      render: (value) => String(value ?? ''),
     },
     {
-      title: t('columns.progress'),
-      dataIndex: 'progress',
-      render: (value) =>
-        value === null || value === undefined ? (
-          '—'
-        ) : (
-          <Progress
-            percent={Number(value)}
-            size="small"
-            style={{ width: 96 }}
-            aria-label={t('columns.progress')}
-          />
-        ),
+      title: t('columns.lastResult'),
+      dataIndex: 'last_run_succeeded',
+      width: 170,
+      render: (_value, schedule) => <LastResultCell schedule={schedule} />,
     },
     {
-      title: t('columns.stage'),
-      dataIndex: 'stage',
-      render: (value) => (value ? String(value) : '—'),
-    },
-    {
-      title: t('columns.createTime'),
-      dataIndex: 'create_time',
-      render: (value) => formatDateTime(String(value ?? '')),
-    },
-    {
-      title: t('columns.finishTime'),
-      dataIndex: 'finish_time',
-      render: (value) => formatDateTime(String(value ?? '')),
+      title: t('columns.status'),
+      dataIndex: 'status',
+      width: 110,
+      render: (value) => {
+        const status = String(value ?? '') as Schedule['status'];
+        return (
+          <Tag color={status === 'enabled' ? 'green' : 'grey'}>
+            {t(`statusLabels.${status}`)}
+          </Tag>
+        );
+      },
     },
     {
       title: t('columns.actions'),
       dataIndex: 'actions',
-      render: (_value, task) => (
-        <span className="flex items-center gap-2">
-          <Button
-            size="small"
-            theme="borderless"
-            icon={<IconEyeOpened />}
-            onClick={() => setDetailId(task.id)}
-          >
-            {t('actions.detail')}
-          </Button>
-          {task.state === 'succeeded' ? (
-            <Button
-              size="small"
-              theme="borderless"
-              icon={<IconDownload />}
-              onClick={() => void handleDownload(task)}
-            >
-              {t('actions.download')}
-            </Button>
-          ) : null}
-        </span>
+      width: 130,
+      render: (_value, schedule) => (
+        <Button
+          size="small"
+          theme="borderless"
+          icon={<IconEyeOpened />}
+          onClick={() => setCurrent(schedule)}
+        >
+          {t('actions.runs')}
+        </Button>
       ),
     },
   ];
@@ -187,68 +122,30 @@ export function TasksPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-3">
-        <Input
-          value={typeInput}
-          placeholder={t('search.typePlaceholder')}
-          style={{ width: 220 }}
-          showClear
-          onChange={(value) => setTypeInput(value)}
-        />
-        <Select
-          value={state ?? ''}
-          placeholder={t('search.stateAll')}
-          style={{ width: 140 }}
-          onChange={(value) => {
-            const next = String(value ?? '');
-            setValues({ state: next || undefined, page: 1 });
-          }}
-          optionList={[
-            { label: t('search.stateAll'), value: '' },
-            ...STATE_OPTIONS.map((key) => ({ label: t(`states.${key}`), value: key })),
-          ]}
-        />
-        <Checkbox
-          checked={mine}
-          onChange={(e) => setValues({ mine: e.target.checked || undefined, page: 1 })}
-        >
-          {t('search.mineOnly')}
-        </Checkbox>
-      </div>
-
-      {listQuery.isPending ? (
-        <Table columns={columns} dataSource={[]} loading pagination={false} />
-      ) : listQuery.isError && tasks.length === 0 ? (
+      {listQuery.isError || listQuery.isPaused ? (
         <ErrorState
           kind="error"
           error={listQuery.error}
-          onRetry={refresh}
+          paused={listQuery.isPaused}
+          onRetry={() => void listQuery.refetch()}
           showHome={false}
         />
+      ) : listQuery.isPending ? (
+        <Card>
+          <Skeleton placeholder={<Skeleton.Paragraph rows={5} />} loading />
+        </Card>
+      ) : schedules.length === 0 ? (
+        <Empty title={t('empty')} description={t('emptyDesc')} />
       ) : (
-        <>
-          <Table
-            columns={columns}
-            dataSource={tasks}
-            rowKey="id"
-            pagination={false}
-            empty={<Empty title={t('empty')} description={t('emptyDesc')} />}
-          />
-          {total > PAGE_SIZE ? (
-            <div className="flex justify-end">
-              <Pagination
-                currentPage={page}
-                pageSize={PAGE_SIZE}
-                total={total}
-                showTotal
-                onPageChange={(next) => setValues({ page: next <= 1 ? 1 : next })}
-              />
-            </div>
-          ) : null}
-        </>
+        <Table
+          columns={columns}
+          dataSource={schedules}
+          rowKey="code"
+          pagination={false}
+        />
       )}
 
-      <TaskDetailDrawer taskId={detailId} onClose={() => setDetailId(null)} />
+      <ScheduleRunsDrawer schedule={current} onClose={() => setCurrent(null)} />
     </div>
   );
 }
