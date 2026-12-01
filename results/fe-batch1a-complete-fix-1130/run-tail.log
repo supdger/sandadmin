@@ -1,0 +1,117 @@
+## 交付完成（不代表正式验收通过）
+
+已按要求在 **PR #146 原分支**上修复并推回，未另开 PR、未合并、未发布。
+
+### PR 与 HEAD
+
+- PR：<https://github.com/supdger/sandadmin/pull/146>
+- 分支：`feat/fe-batch1a-complete-1130`
+- 起点 HEAD 已核对：`7d8b0d14fd4cfdcb4955675d20b22fdf430cb9b2`
+- 新 head：**`c8cb729c6e2474ebb2631cac45c0a8f2441c77af`**
+- 远程分支当前指向同一 SHA；普通非 force push
+- base 仍为 `feat/fe-batch1a-1129` / `a285fd839df7a95d7a03c63c451cfab23fd656a6`
+- PR 仍是 OPEN；`gh` 显示 `mergeStateStatus=UNSTABLE`，未按任务边界展开处理 `dependency-audit`
+- 本地 worktree 干净
+
+两份原文已拷入 `inputs/`，SHA-256 均核对一致。
+
+### 改了什么
+
+最新提交只改了 2 个文件：
+
+- `web/src/pages/org/users/UsersPage.tsx`
+- `web/src/pages/org/users/UsersPage.test.tsx`
+
+核心实现：
+
+- 账号列表继续使用外露的 Semi `Radio.Group type="button"` 分段控件，没有退回单一 Select。
+- 分段数据接回 `useDictByCode('user_state')`。
+- `enabled` / `disabled` 两个常用启停值固定排在「全部」后，展示文案优先取字典；当前 mock 字典中是「正常 / 冻结」。
+- 其他「用户状态」字典项进入同一套分段；新增项按其存储值写入 `status` 查询参数。
+- 「全部」只作为前端哨兵值，查询时移除 `status`。
+- 字典项增多时允许分段控件换行，不做横向隐藏。
+- 未合并姓名和登录名，未改 8 列，未加「助手」，未换皮。
+
+关键位置：
+
+- 字典选项合并逻辑 [UsersPage.tsx:134-151](file:///Users/supdger/agent-work/assistant/fe-batch1a-complete-fix-1130/repo/web/src/pages/org/users/UsersPage.tsx)
+- 分段筛选控件 [UsersPage.tsx:462-477](file:///Users/supdger/agent-work/assistant/fe-batch1a-complete-fix-1130/repo/web/src/pages/org/users/UsersPage.tsx)
+- 新增覆盖测试 [UsersPage.test.tsx:110-154](file:///Users/supdger/agent-work/assistant/fe-batch1a-complete-fix-1130/repo/web/src/pages/org/users/UsersPage.test.tsx)
+
+### 验证结果
+
+实现侧已跑：
+
+- `pnpm install --frozen-lockfile`：通过
+- `pnpm vitest run src/pages/org/users/UsersPage.test.tsx`：11/11 通过
+- `pnpm typecheck`：通过
+- `pnpm lint`：通过
+- `pnpm test`：129 个测试文件通过，586 passed / 2 skipped / 0 failed
+- `php tests/http-error-data-test.php`：11 条断言通过
+- `git diff --check`：通过
+- 命名自查无 FAIL
+
+独立验证子代理又用 dev server + MSW + Chromium/Playwright 复核：
+
+- 新建「用户状态」字典项后，账号列表同一分段出现该项；
+- 点击后 URL 使用字典存储值，例如 `status=opt_101`；
+- 整页刷新后选项和选中态仍保留；
+- 「全部 / 正常 / 冻结」分段可筛、可清空；独立验证认为「正常 / 冻结」与表格状态列用词一致，属于产品尺允许的“同等清晰的状态切换”；
+- 鼠标和键盘路径都复核过；
+- 部门人数与删除保护、工作台失败态、参数空态与 `mock_fault` 原位重试、回收站恢复/彻底删除红色确认、短清单第 1–7 条主路径、浅色/深色关键页均已走查；
+- 定向测试 6 个文件、39 个测试全部通过；`typecheck` / `lint` 复核通过。
+
+完整独立验证报告：[verification-report.md](file:///Users/supdger/agent-work/assistant/fe-batch1a-complete-fix-1130/verification-report.md)
+
+证据目录：
+
+`/Users/supdger/agent-work/assistant/fe-batch1a-complete-fix-1130/verification-evidence/`
+
+### 如何复验
+
+```bash
+cd /Users/supdger/agent-work/assistant/fe-batch1a-complete-fix-1130/repo/web
+pnpm install --frozen-lockfile
+pnpm vitest run src/pages/org/users/UsersPage.test.tsx
+pnpm typecheck
+pnpm lint
+pnpm dev
+```
+
+浏览器进入：
+
+`http://localhost:5173/login?dev=1`
+
+主路径：
+
+1. 数据字典 →「用户状态」新增一项；
+2. 账号管理 → 状态分段中能看到并选中新增项；
+3. 整页刷新后仍选中；
+4. 点「全部」或「清空筛选条件」回到未筛选列表。
+
+### 剩余风险 / 未做
+
+- 正式点测未在本会话执行，需按你的安排另开新会话；本会话只完成修复与内部独立回归。
+- 未接真实后端、真实登录、数据库；未出生产包。
+- 未修既有 `dependency-audit`。
+- 未把 MSW 间歇 404 当本任务修复。
+- 独立验证发现一个既有 mock 保真问题：字典 mock 的 `dictItemSeq` 整页刷新后重新从 100 计数，若刷新后再新增第二个字典项，本地 MSW 数据可能出现重复 id/value 和 React duplicate key 警告。该问题在基线中已存在，不影响本轮“首个新增字典项可选、刷新仍在”的核心链路，但建议后续单独修 mock。
+
+本轮使用档案：`dv-implementer`、`dv-verifier`；`sessions.db` 中观察到的 `generation_model` 均为 `swe-2-1-high`。
+已核对中断点：上一轮实际已经完成修复、回归、推送和交付记录，本轮未重复执行已完成工作。
+
+当前确认结果：
+
+- PR #146 仍为 **OPEN**、非草稿
+- 分支：`feat/fe-batch1a-complete-1130`
+- 本地与远程 head 均为：`c8cb729c6e2474ebb2631cac45c0a8f2441c77af`
+- base 仍为：`feat/fe-batch1a-1129`
+- 本地 worktree 与远程同步，无未提交改动
+- `mergeStateStatus=UNSTABLE` 仍存在；按任务边界未处理既有 `dependency-audit`
+- 正式点测未在本会话替代执行，仍需另开正式点测会话
+
+详细交付与验证记录见：
+
+`/Users/supdger/agent-work/assistant/fe-batch1a-complete-fix-1130/run.log`
+
+=== RUN COMPLETE ===
