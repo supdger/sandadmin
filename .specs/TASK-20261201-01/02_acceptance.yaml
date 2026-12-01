@@ -1,0 +1,110 @@
+task_id: "TASK-20261201-01"
+planner_model: "SWE-2.1 High (swe-2-1-high)"
+executor_agent: "Devin CLI / SWE-2.1 High"
+auditor_model: "SWE-2.1 High (independent context)"
+
+execution_limits:
+  max_rounds: 8
+  max_minutes: 45
+  round_definition: "修改测试/实现 -> 跑失败门禁 -> 根据输出修复"
+  stop_rule: "达到任一轮数或时间上限即停止；最终状态只能写 通过 / 没通过 / 被停，并写明卡住的 GATE 或 ASSERT"
+
+planner_preflight:
+  note: "规划层未改业务代码，只安装 web 锁定依赖并试跑命令；以下命令在基线 21eadd4a7e75f807e020e4820e71e79bd89c74f6 上均确认真实存在且退出码为 0"
+  checks:
+    - command: "cd web && pnpm test src/pages/org/depts/DeptsPage.test.tsx src/pages/data/DictPage.test.tsx"
+      exit_code: 0
+      observed: "Test Files 2 passed (2); Tests 12 passed (12)"
+    - command: "cd web && pnpm test:smoke"
+      exit_code: 0
+      observed: "4 passed (24.3s)，含深色模式菜单页白底回归与每个菜单页打开冒烟"
+    - command: "cd web && pnpm typecheck"
+      exit_code: 0
+      observed: "tsc --noEmit 无输出"
+    - command: "cd web && pnpm lint"
+      exit_code: 0
+      observed: "eslint . 无输出"
+    - command: "git diff -U0 21eadd4a7e75f807e020e4820e71e79bd89c74f6 -- web/src | python3 tools/naming_check.py code --diff -"
+      exit_code: 0
+      observed: "基线无 diff，退出码 0"
+    - command: "php tests/http-error-data-test.php"
+      exit_code: 0
+      observed: "ALL HTTP-ERROR-DATA ASSERTIONS PASSED"
+
+# 一、自动化硬门禁（执行 Agent 必须全部跑通且退出码为 0 才允许提交）
+automated_gates:
+  - id: "GATE-01"
+    type: "unit_test"
+    description: "部门树底栏、字典右侧空态按钮、系统自带选项组禁用原因的单元与组件测试"
+    command: "cd web && pnpm test src/pages/org/depts/DeptsPage.test.tsx src/pages/data/DictPage.test.tsx"
+    expected: "exit code 0；Test Files 2 passed (2)；所有测试 passed、0 failed；必须覆盖 01_spec.md 的 DEPT-T1..T4 与 DICT-T1..T6"
+    execution_proof:
+      status: "PENDING" # 执行层改为 PASS / FAIL
+      exit_code: null
+      output_summary: "" # 粘贴关键终端输出摘要
+
+  - id: "GATE-02"
+    type: "browser_smoke"
+    description: "既有 Playwright 菜单页冒烟，覆盖深色模式白底回归以及 /system/dept、/data/dict 可打开"
+    command: "cd web && pnpm test:smoke"
+    expected: "exit code 0；4 passed、0 failed；不得出现 console error、页面级横向滚动、错误态或深色模式纯白 body"
+    execution_proof:
+      status: "PENDING"
+      exit_code: null
+      output_summary: ""
+
+  - id: "GATE-03"
+    type: "static_types_lint"
+    description: "前端 TypeScript 类型检查与 ESLint"
+    command: "cd web && pnpm typecheck && pnpm lint"
+    expected: "exit code 0；tsc --noEmit 与 eslint . 均无错误输出"
+    execution_proof:
+      status: "PENDING"
+      exit_code: null
+      output_summary: ""
+
+  - id: "GATE-04"
+    type: "naming_diff"
+    description: "命名与注释规范 diff 检查；只检查相对指定基线新增或修改的 web/src 行"
+    command: "git diff -U0 21eadd4a7e75f807e020e4820e71e79bd89c74f6 -- web/src | python3 tools/naming_check.py code --diff -"
+    expected: "exit code 0；无 FAIL；若有 WARN 必须在 output_summary 逐条说明"
+    execution_proof:
+      status: "PENDING"
+      exit_code: null
+      output_summary: ""
+
+  - id: "GATE-05"
+    type: "api_contract_static"
+    description: "既有接口信封与前端 adminClient 静态契约断言，防止本任务误改成功/失败判定"
+    command: "php tests/http-error-data-test.php"
+    expected: "exit code 0；输出 ALL HTTP-ERROR-DATA ASSERTIONS PASSED"
+    execution_proof:
+      status: "PENDING"
+      exit_code: null
+      output_summary: ""
+
+# 二、逻辑与规范断言（审校模型逐条对照 git diff 核验）
+semantic_assertions:
+  - id: "ASSERT-01"
+    rule: "范围控制：除 .specs/TASK-20261201-01/ 任务包外，实现 diff 只修改 01_spec.md 允许的 5 个文件；未改 server、contract、mock、api、sandadmin-artd、依赖、lockfile、e2e 或未列明文件"
+    verify_method: "比对 git diff --name-only 21eadd4a7e75f807e020e4820e71e79bd89c74f6 与 Blast Radius 清单；任务包内除 02_acceptance.yaml execution_proof 外不得有执行期改写"
+
+  - id: "ASSERT-02"
+    rule: "部门树底栏口径正确：仅成功且非空时显示；N 为当前响应树递归全部节点数，含过滤保留祖先；共 7/1/2/0 边界符合 01_spec.md DEPT-T1..T4；Table 仍 pagination=false，页面无分页控件"
+    verify_method: "审查 DeptsPage.tsx diff 与 DEPT-T1..T4 测试断言；核对 GATE-01/GATE-02 输出"
+
+  - id: "ASSERT-03"
+    rule: "字典右侧未选择空态：有 system:dict:create 权限时 Empty children 内存在页内新建选项组按钮，点击只打开新建弹窗；无权限不显示；明暗主题均使用共享 Empty 与 Semi Button 主题机制，无硬编码浅色样式"
+    verify_method: "审查 DictPage.tsx、dict.ts 与 DICT-T1/T2 测试断言；核对 GATE-01/GATE-02 输出"
+
+  - id: "ASSERT-04"
+    rule: "删除禁用原因边界正确：所有 source.kind 为 system（含缺省 source 但 is_system=true 推导为 system）的选项组显示系统专属原因；插件组不误用系统专属原因；自建组删除保持可用"
+    verify_method: "审查 typeSourceKind 使用处、Tooltip/Dropdown.Item diff 与 DICT-T3..T6 测试断言"
+
+  - id: "ASSERT-05"
+    rule: "契约与权限未漂移：未新增请求、未改 OpenAPI/错误码/权限码/接口类型；空态按钮本身不发 POST；id 仍按字符串处理，响应字段未做 snake_case/camelCase 转换"
+    verify_method: "审查 git diff 中 API 调用与类型；核对 GATE-03/GATE-05 输出"
+
+  - id: "ASSERT-06"
+    rule: "无假完成/占位符：新增代码和测试不存在 TODO、skip、only、mock 写死返回值、被削弱的断言或为通过门禁而删除既有用例"
+    verify_method: "全局搜索 diff 中 TODO / skip / only / hardcode，并逐条对照既有测试改动原因"
