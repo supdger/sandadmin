@@ -6,8 +6,9 @@ import { useTranslation } from 'react-i18next';
 import {
   Avatar,
   Button,
+  DatePicker,
   Input,
-  Pagination,
+  Radio,
   Select,
   Space,
   Table,
@@ -21,6 +22,8 @@ import { IconPlus, IconSearch } from '@douyinfe/semi-icons';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
 
 import { PageHeader } from '@/components/PageHeader';
+import { ListPagination } from '@/components/ListPagination';
+import { useDefaultPageSize } from '@/hooks/useDefaultPageSize';
 import { Empty } from '@/components/Empty';
 import { useCan } from '@/hooks/useCan';
 import { useUrlQuery, type UrlQueryFields } from '@/hooks/useUrlQuery';
@@ -30,7 +33,7 @@ import {
 } from '@/api/v1/users';
 import { formatRelativeTime } from '@/lib/format';
 import { DictLabel } from '@/components/dict/DictLabel';
-import { DictSelect } from '@/components/dict/DictSelect';
+import { useDictByCode } from '@/hooks/useDict';
 import { StatusTag } from '../shared/StatusTag';
 import { OrgErrorState } from '../shared/OrgErrorState';
 import {
@@ -49,16 +52,18 @@ const URL_FIELDS: UrlQueryFields = {
   dept_id: {},
   role_id: {},
   post_id: {},
+  last_login_date: {},
   page: { kind: 'number', defaultValue: 1 },
-  page_size: { kind: 'number', defaultValue: 20 },
+  page_size: { kind: 'number' },
   create: {},
 };
 
-// 操作列只保留一个文字按钮，压缩按钮内边距后 56px 列宽足够。
-const ACTION_BUTTON_STYLE = { padding: '0 4px' } as const;
-// 1280px 展开部门栏后表格约 776px；用 Semi 的单元格钩子压缩 padding，
+// 操作列文字按钮要在 1280 宽下直接看清「编辑」。
+const ACTION_BUTTON_STYLE = { padding: '0 6px' } as const;
+// 1280px 展开部门栏后表格约 800px；用 Semi 的单元格钩子压缩 padding，
 // 让 8 列真实放下，而不是用 overflow 把列藏起来。
 const COMPACT_CELL_PROPS = { style: { padding: '8px 8px' } } as const;
+const PANEL_DEFAULT_MIN_WIDTH = 1280;
 
 interface DeptPanelNode {
   key: string;
@@ -67,12 +72,12 @@ interface DeptPanelNode {
   children?: DeptPanelNode[];
 }
 
-function toPanelNodes(nodes: DeptTreeOption[]): DeptPanelNode[] {
+function toPanelNodes(nodes: DeptTreeOption[], disabledLabel: string): DeptPanelNode[] {
   return nodes.map((n) => ({
     key: n.value,
     value: n.value,
-    label: n.label,
-    children: n.children?.length ? toPanelNodes(n.children) : undefined,
+    label: n.disabled ? `${n.label}（${disabledLabel}）` : n.label,
+    children: n.children?.length ? toPanelNodes(n.children, disabledLabel) : undefined,
   }));
 }
 
@@ -93,6 +98,17 @@ function filterPanelNodes(nodes: DeptPanelNode[], keyword: string): DeptPanelNod
 
 function collectKeys(nodes: DeptPanelNode[]): string[] {
   return nodes.flatMap((n) => [n.key, ...collectKeys(n.children ?? [])]);
+}
+
+/** 字典暂不可用时，启停仍按既定文案展示；扩展状态至少不把原值误标成停用。 */
+function AccountStatusFallback({ status }: { status: string }) {
+  if (status === 'enabled') {
+    return <StatusTag status="enabled" />;
+  }
+  if (status === 'disabled') {
+    return <StatusTag status="disabled" />;
+  }
+  return <Tag shape="circle">{status}</Tag>;
 }
 
 /** 默认展开前两层：根节点 + 每个根的直接子级。 */
@@ -118,11 +134,27 @@ export function UsersPage() {
   const { values, setValues } = useUrlQuery(URL_FIELDS);
   const keyword = (values.keyword as string | undefined) ?? '';
   const status = values.status as string | undefined;
+  // 地址里的 all 与空值同义；实际查询只把具体状态值传给后端。
+  const effectiveStatus = !status || status === 'all' ? undefined : status;
   const deptId = values.dept_id as string | undefined;
   const roleId = values.role_id as string | undefined;
   const postId = values.post_id as string | undefined;
+  const lastLoginDate = values.last_login_date as string | undefined;
   const page = (values.page as number) ?? 1;
-  const pageSize = (values.page_size as number) ?? 20;
+  const defaultPageSize = useDefaultPageSize();
+  const pageSize = (values.page_size as number | undefined) ?? defaultPageSize;
+
+  const statusDict = useDictByCode('user_state');
+  const statusOptions = useMemo(() => {
+    const dictOptions = statusDict.options;
+    const optionOf = (value: string) => dictOptions.find((option) => option.value === value);
+    // 日常分段固定三枚；字典里的已注销和自建项只用于状态列展示，不追加到这里。
+    return [
+      { value: 'all', label: t('users.filters.statusAll') },
+      { value: 'enabled', label: optionOf('enabled')?.label ?? t('users.filters.statusEnabled') },
+      { value: 'disabled', label: optionOf('disabled')?.label ?? t('users.filters.statusDisabled') },
+    ];
+  }, [statusDict.options, t]);
 
   const [keywordInput, setKeywordInput] = useState(keyword);
   const lastPushedKeyword = useRef<string | undefined>(undefined);
@@ -143,7 +175,7 @@ export function UsersPage() {
     return () => clearTimeout(timer);
   }, [keywordInput, keyword, setValues]);
 
-  const hasFilters = Boolean(keyword || status || deptId || roleId || postId);
+  const hasFilters = Boolean(keyword || effectiveStatus || deptId || roleId || postId || lastLoginDate);
 
   const clearFilters = () => {
     lastPushedKeyword.current = '';
@@ -154,6 +186,7 @@ export function UsersPage() {
       dept_id: undefined,
       role_id: undefined,
       post_id: undefined,
+      last_login_date: undefined,
       page: 1,
     });
   };
@@ -163,15 +196,16 @@ export function UsersPage() {
       'v1',
       'users',
       'list',
-      { keyword, status, dept_id: deptId, role_id: roleId, post_id: postId, page, page_size: pageSize },
+      { keyword, status: effectiveStatus, dept_id: deptId, role_id: roleId, post_id: postId, last_login_date: lastLoginDate, page, page_size: pageSize },
     ],
     queryFn: () =>
       listUsers({
         keyword: keyword || undefined,
-        status,
+        status: effectiveStatus,
         dept_id: deptId,
         role_id: roleId,
         post_id: postId,
+        last_login_date: lastLoginDate,
         page,
         page_size: pageSize,
       }),
@@ -188,13 +222,13 @@ export function UsersPage() {
     [rolesQuery.data],
   );
 
-  const [panelOpen, setPanelOpen] = useState(() => viewportWidth >= 1600);
+  const [panelOpen, setPanelOpen] = useState(() => viewportWidth >= PANEL_DEFAULT_MIN_WIDTH);
   const [deptKeyword, setDeptKeyword] = useState('');
   // 手动展开记录；搜索时全部可见节点展开，不写回。
   const [manualKeys, setManualKeys] = useState<string[] | null>(null);
 
   const allDeptNodes = useMemo<DeptPanelNode[]>(() => {
-    const children = toPanelNodes(deptTreeQuery.data?.options ?? []);
+    const children = toPanelNodes(deptTreeQuery.data?.options ?? [], t('status.disabled'));
     return [
       {
         key: '__all__',
@@ -341,21 +375,21 @@ export function UsersPage() {
     },
     {
       title: t('users.table.status'),
-      width: 56,
+      width: 64,
       onHeaderCell: () => COMPACT_CELL_PROPS,
       onCell: () => COMPACT_CELL_PROPS,
       render: (_: unknown, record: User) => (
-        // 状态文案与筛选共用「用户状态」字典口径；字典不可用或值对不上时回退到启停标签。
+        // 状态文案与筛选共用「用户状态」字典口径；字典不可用或值对不上时回退到账号状态本身。
         <DictLabel
           code="user_state"
           value={record.status}
-          fallback={<StatusTag status={record.status} />}
+          fallback={<AccountStatusFallback status={record.status} />}
         />
       ),
     },
     {
       title: t('users.table.actions'),
-      width: 56,
+      width: 96,
       onHeaderCell: () => COMPACT_CELL_PROPS,
       onCell: () => COMPACT_CELL_PROPS,
       render: (_: unknown, record: User) => {
@@ -370,7 +404,7 @@ export function UsersPage() {
           </Button>
         ) : (
           <Tooltip content={t('users.adminOutOfScope')}>
-            <Typography.Text type="secondary" size="small">—</Typography.Text>
+            <Typography.Text type="tertiary" size="small">{t('users.table.unavailable')}</Typography.Text>
           </Tooltip>
         );
       },
@@ -381,7 +415,7 @@ export function UsersPage() {
   return (
     <div className="flex gap-4">
       {panelOpen ? (
-        <aside className="flex w-[200px] shrink-0 flex-col gap-2">
+        <aside className="flex w-[168px] shrink-0 flex-col gap-2">
           <Input
             prefix={<IconSearch />}
             placeholder={t('users.deptPanel.searchPlaceholder')}
@@ -428,28 +462,33 @@ export function UsersPage() {
           }
         />
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--semi-color-border)] bg-[var(--semi-color-bg-1)] p-2">
+          <Radio.Group
+            type="button"
+            buttonSize="small"
+            value={status ?? 'all'}
+            aria-label={t('users.filters.statusLabel')}
+            className="min-w-0 max-w-full flex-wrap gap-y-1"
+            onChange={(e) => {
+              const next = String(e.target.value);
+              setValues({ status: next === 'all' ? undefined : next, page: 1 });
+            }}
+            options={statusOptions}
+          />
           <Input
             prefix={<IconSearch />}
             placeholder={t('users.filters.keywordPlaceholder')}
             value={keywordInput}
             onChange={setKeywordInput}
             showClear
-            style={{ width: 260 }}
-          />
-          <DictSelect
-            code="user_state"
-            placeholder={t('users.filters.statusPlaceholder')}
-            value={status ?? null}
-            onChange={(v) =>
-              setValues({ status: typeof v === 'string' && v ? v : undefined, page: 1 })
-            }
-            style={{ width: 140 }}
+            size="small"
+            style={{ width: 150 }}
           />
           <Select
             placeholder={t('users.filters.rolePlaceholder')}
             showClear
             filter
+            size="small"
             value={roleId}
             onChange={(v) => setValues({ role_id: (v as string) || undefined, page: 1 })}
             optionList={(rolesQuery.data?.items ?? []).map((r) => ({
@@ -457,36 +496,51 @@ export function UsersPage() {
               label: r.name,
               disabled: r.status === 'disabled',
             }))}
-            style={{ width: 160 }}
+            style={{ width: 112 }}
           />
-          {!panelOpen ? (
-            <TreeSelect
-              placeholder={t('users.filters.deptPlaceholder')}
-              showClear
-              filterTreeNode
-              value={deptId}
-              onChange={(v) => setValues({ dept_id: (v as string) || undefined, page: 1 })}
-              treeData={deptTreeQuery.data?.options ?? []}
-              style={{ width: 180 }}
-            />
-          ) : null}
+          <TreeSelect
+            placeholder={t('users.filters.deptPlaceholder')}
+            showClear
+            filterTreeNode
+            size="small"
+            value={deptId}
+            onChange={(v) => setValues({ dept_id: (v as string) || undefined, page: 1 })}
+            treeData={deptTreeQuery.data?.options ?? []}
+            style={{ width: 122 }}
+          />
+          <DatePicker
+            type="date"
+            size="small"
+            density="compact"
+            placeholder={t('users.filters.lastLoginDatePlaceholder')}
+            value={lastLoginDate ? new Date(`${lastLoginDate}T00:00:00`) : undefined}
+            showClear
+            onChange={(_date, dateString) => {
+              const raw = Array.isArray(dateString) ? dateString[0] : dateString;
+              const next = typeof raw === 'string' ? raw.slice(0, 10) : '';
+              setValues({ last_login_date: next || undefined, page: 1 });
+            }}
+            style={{ width: 132 }}
+          />
           <Select
             placeholder={t('users.filters.postPlaceholder')}
             showClear
             filter
+            size="small"
             value={postId}
             onChange={(v) => setValues({ post_id: (v as string) || undefined, page: 1 })}
             optionList={(postsQuery.data?.items ?? []).map((p) => ({ value: p.id, label: p.name }))}
-            style={{ width: 160 }}
+            style={{ width: 112 }}
           />
+          <Button type="tertiary" size="small" onClick={() => void usersQuery.refetch()}>
+            {t('common:actions.refresh')}
+          </Button>
           {hasFilters ? (
             <Button type="tertiary" size="small" onClick={clearFilters}>
               {t('users.filters.clear')}
             </Button>
           ) : null}
         </div>
-
-
 
         {usersQuery.isError || usersQuery.isPaused ? (
           <OrgErrorState
@@ -499,17 +553,26 @@ export function UsersPage() {
         ) : isFirstLoading ? (
           <Table<User> columns={columns} dataSource={[]} loading rowKey="id" pagination={false} size="small" />
         ) : users.length === 0 ? (
+          (() => {
+            const onlyDeptScope = Boolean(deptId) && !keyword && !effectiveStatus && !roleId && !postId && !lastLoginDate;
+            return (
           <Empty
             title={
-              deptId && !keyword && !status && !roleId && !postId
+              onlyDeptScope
                 ? t('users.emptyDept.title')
                 : hasFilters
                   ? t('users.noResult.title')
                   : t('users.empty.title')
             }
-            description={hasFilters && !deptId ? t('users.noResult.description') : t('users.empty.description')}
+            description={
+              onlyDeptScope
+                ? t('users.emptyDept.description')
+                : hasFilters
+                  ? t('users.noResult.description')
+                  : t('users.empty.description')
+            }
           >
-            {deptId && !keyword && !status && !roleId && !postId ? (
+            {onlyDeptScope ? (
               canCreate ? <Button type="primary" onClick={openCreate}>{t('users.emptyDept.createHere')}</Button> : null
             ) : hasFilters ? (
               <Button onClick={clearFilters}>{t('users.filters.clear')}</Button>
@@ -517,6 +580,8 @@ export function UsersPage() {
               <Button type="primary" onClick={openCreate}>{t('users.addUser')}</Button>
             ) : null}
           </Empty>
+            );
+          })()
         ) : (
           <>
             <Table<User>
@@ -527,18 +592,18 @@ export function UsersPage() {
               loading={usersQuery.isFetching && !isFirstLoading}
               pagination={false}
             />
-            {total > pageSize || page > 1 ? (
-              <div className="flex justify-end">
-                <Pagination
-                  total={total}
-                  currentPage={page}
-                  pageSize={pageSize}
-                  pageSizeOpts={[10, 20, 50, 100]}
-                  onChange={(p, ps) => setValues({ page: p, page_size: ps })}
-                  showTotal
-                  showSizeChanger
-                />
-              </div>
+            {total > 0 ? (
+              <ListPagination
+                total={total}
+                page={page}
+                pageSize={pageSize}
+                onChange={(nextPage, nextSize) =>
+                  setValues({
+                    page: nextPage,
+                    page_size: nextSize === defaultPageSize ? undefined : nextSize,
+                  })
+                }
+              />
             ) : null}
           </>
         )}

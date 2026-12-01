@@ -56,10 +56,26 @@ export default [
   http.get(`${v1Base}/recycle-bin/items`, ({ request }) => {
     const auth = requirePermission(request, RECYCLE_PERMS.index);
     if ('response' in auth) return auth.response;
-    const items = [...mockRecycleItems].sort(
-      (a, b) => Date.parse(b.delete_time) - Date.parse(a.delete_time),
-    );
-    return okV1({ items });
+    const sp = new URL(request.url).searchParams;
+    const keyword = sp.get('keyword')?.trim() ?? '';
+    const kind = sp.get('kind') ?? '';
+    const page = Math.max(1, Number(sp.get('page') ?? '1') || 1);
+    const pageSize = Math.max(1, Number(sp.get('page_size') ?? '20') || 20);
+    const items = [...mockRecycleItems]
+      .filter((item) => {
+        if (!kind) return true;
+        if (kind === 'dict') return item.kind === 'dict_type' || item.kind === 'dict_item';
+        return item.kind === kind;
+      })
+      .filter((item) => !keyword || item.title.includes(keyword))
+      .sort((a, b) => Date.parse(b.delete_time) - Date.parse(a.delete_time));
+    const start = (page - 1) * pageSize;
+    return okV1({
+      items: items.slice(start, start + pageSize),
+      total: items.length,
+      page,
+      page_size: pageSize,
+    });
   }),
 
   http.post(`${v1Base}/recycle-bin/items/:itemId/restore`, ({ request, params }) => {

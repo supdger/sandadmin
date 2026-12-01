@@ -9,7 +9,8 @@ export interface User {
   avatar_file_id: Id | null;
   phone: string;
   email: string | null;
-  status: UserStatus;
+  /** 账号实际状态是可扩展存储值；日常启停操作仍只写 enabled/disabled。 */
+  status: string;
   is_admin: boolean;
   is_super: boolean;
   must_change_password: boolean;
@@ -57,6 +58,8 @@ export interface UserListQuery extends AdminQuery {
   dept_id?: Id;
   role_id?: Id;
   post_id?: Id;
+  /** 最近进入时间的本地日期（YYYY-MM-DD），空值表示不限日期。 */
+  last_login_date?: string;
   page?: number;
   page_size?: number;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import {
   Button,
@@ -23,6 +23,7 @@ import {
   deleteDictType,
   DICT_QUERY_KEY,
   getDictType,
+  listDictItems,
   listDictTypes,
   sortDictItems,
   updateDictItemStatus,
@@ -32,6 +33,8 @@ import {
 import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
+import { ListPagination } from '@/components/ListPagination';
+import { useDefaultPageSize } from '@/hooks/useDefaultPageSize';
 import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage } from '@/lib/adminError';
 import { DictItemModal } from './DictItemModal';
@@ -63,6 +66,15 @@ export function DictPage() {
   const [keywordInput, setKeywordInput] = useState(keywordParam);
   const debouncedKeyword = useDebouncedValue(keywordInput);
   const selectedTypeId = searchParams.get('type');
+  const itemKeywordParam = searchParams.get('ikw') ?? '';
+  const [itemKeywordInput, setItemKeywordInput] = useState(itemKeywordParam);
+  const debouncedItemKeyword = useDebouncedValue(itemKeywordInput);
+  const itemPage = Math.max(1, Number(searchParams.get('ipage') ?? '1') || 1);
+  const defaultPageSize = useDefaultPageSize();
+  const itemPageSize = Math.max(
+    1,
+    Number(searchParams.get('ips') ?? String(defaultPageSize)) || defaultPageSize,
+  );
 
   // 输入防抖后写回 URL，刷新/分享后筛选仍在。
   useEffect(() => {
@@ -77,6 +89,21 @@ export function DictPage() {
     );
   }, [debouncedKeyword, setSearchParams]);
 
+  // 选项搜索和分页也写回 URL；切换选项组时在 selectType 里重置。
+  useEffect(() => {
+    setSearchParams(
+      (prev) => {
+        if ((prev.get('ikw') ?? '') === debouncedItemKeyword) return prev;
+        const next = new URLSearchParams(prev);
+        if (debouncedItemKeyword) next.set('ikw', debouncedItemKeyword);
+        else next.delete('ikw');
+        next.delete('ipage');
+        return next;
+      },
+      { replace: true },
+    );
+  }, [debouncedItemKeyword, setSearchParams]);
+
   const types = useQuery({
     queryKey: [...DICT_QUERY_KEY, 'types', debouncedKeyword],
     queryFn: () => listDictTypes({ keyword: debouncedKeyword || undefined }),
@@ -85,6 +112,22 @@ export function DictPage() {
   const detail = useQuery({
     queryKey: [...DICT_QUERY_KEY, 'type', selectedTypeId],
     queryFn: () => getDictType(selectedTypeId as string),
+    enabled: Boolean(selectedTypeId),
+  });
+
+  const itemPageQuery = useQuery({
+    queryKey: [
+      ...DICT_QUERY_KEY,
+      'type-items',
+      selectedTypeId,
+      { keyword: debouncedItemKeyword || undefined, page: itemPage, page_size: itemPageSize },
+    ],
+    queryFn: () =>
+      listDictItems(selectedTypeId as string, {
+        keyword: debouncedItemKeyword || undefined,
+        page: itemPage,
+        page_size: itemPageSize,
+      }),
     enabled: Boolean(selectedTypeId),
   });
 
@@ -145,7 +188,7 @@ export function DictPage() {
     onSuccess: async (_data, vars) => {
       Toast.success(
         t(vars.status === 'disabled' ? 'confirm.disabled' : 'confirm.enabled', {
-          name: detail.data?.items.find((i) => i.id === vars.itemId)?.label ?? '',
+          name: allItems.find((i) => i.id === vars.itemId)?.label ?? '',
         }),
       );
       await invalidateAll();
@@ -185,13 +228,30 @@ export function DictPage() {
     },
   });
 
-  const items = useMemo(() => detail.data?.items ?? [], [detail.data]);
+  const allItems = detail.data?.items ?? [];
+  const displayItems = itemPageQuery.data?.items ?? [];
+  const itemTotal = itemPageQuery.data?.total ?? 0;
   const currentType = detail.data ?? null;
 
+  const setItemPage = (page: number, pageSize: number) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (page > 1) next.set('ipage', String(page));
+      else next.delete('ipage');
+      if (pageSize !== defaultPageSize) next.set('ips', String(pageSize));
+      else next.delete('ips');
+      return next;
+    });
+  };
+
   const selectType = (id: string) => {
+    setItemKeywordInput('');
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
       next.set('type', id);
+      next.delete('ikw');
+      next.delete('ipage');
+      next.delete('ips');
       return next;
     });
   };
@@ -201,7 +261,7 @@ export function DictPage() {
     const draggedId = e.dataTransfer.getData('text/plain') || draggingId;
     setDraggingId(null);
     if (!draggedId || !selectedTypeId || draggedId === target.id) return;
-    const ids = items.map((i) => i.id);
+    const ids = allItems.map((i) => i.id);
     const from = ids.indexOf(draggedId);
     const to = ids.indexOf(target.id);
     if (from < 0 || to < 0 || from === to) return;
@@ -625,35 +685,84 @@ export function DictPage() {
                 </div>
               </div>
 
-              <Table<DictItem>
-                size="default"
-                columns={columns}
-                dataSource={items}
-                rowKey="id"
-                pagination={false}
-                empty={
-                  <Empty title={t('detail.itemEmpty')}>
-                    {canCreate ? (
-                      <Button
-                        size="small"
-                        type="primary"
-                        onClick={() => setItemModal({ open: true, item: null })}
-                      >
-                        {t('group.goAdd')}
+              {itemPageQuery.isPaused || itemPageQuery.isError ? (
+                <div className="rounded-lg border border-[var(--semi-color-border)] p-4">
+                  <ErrorState
+                    kind="error"
+                    error={itemPageQuery.error}
+                    paused={itemPageQuery.isPaused}
+                    onRetry={() => void itemPageQuery.refetch()}
+                    showHome={false}
+                  />
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      prefix={<IconSearch />}
+                      placeholder={t('detail.itemSearchPlaceholder')}
+                      value={itemKeywordInput}
+                      onChange={setItemKeywordInput}
+                      showClear
+                      size="small"
+                      style={{ width: 220 }}
+                    />
+                    <Button type="tertiary" size="small" onClick={() => void itemPageQuery.refetch()}>
+                      {t('common:actions.refresh')}
+                    </Button>
+                    {debouncedItemKeyword ? (
+                      <Button type="tertiary" size="small" onClick={() => setItemKeywordInput('')}>
+                        {t('detail.clearItemSearch')}
                       </Button>
                     ) : null}
-                  </Empty>
-                }
-                onRow={(record) =>
-                  record
-                    ? {
-                        onDragOver: canUpdate ? (e) => e.preventDefault() : undefined,
-                        onDrop: canUpdate ? (e) => handleDrop(e, record) : undefined,
-                        style: draggingId ? { opacity: 0.6 } : undefined,
-                      }
-                    : {}
-                }
-              />
+                  </div>
+                  <Table<DictItem>
+                    size="default"
+                    columns={columns}
+                    dataSource={displayItems}
+                    rowKey="id"
+                    pagination={false}
+                    loading={itemPageQuery.isFetching && !itemPageQuery.isPending}
+                    empty={
+                      <Empty
+                        title={debouncedItemKeyword ? t('detail.itemNoResult') : t('detail.itemEmpty')}
+                        description={debouncedItemKeyword ? t('detail.itemNoResultDesc') : undefined}
+                      >
+                        {debouncedItemKeyword ? (
+                          <Button size="small" onClick={() => setItemKeywordInput('')}>
+                            {t('detail.clearItemSearch')}
+                          </Button>
+                        ) : canCreate ? (
+                          <Button
+                            size="small"
+                            type="primary"
+                            onClick={() => setItemModal({ open: true, item: null })}
+                          >
+                            {t('group.goAdd')}
+                          </Button>
+                        ) : null}
+                      </Empty>
+                    }
+                    onRow={(record) =>
+                      record
+                        ? {
+                            onDragOver: canUpdate ? (e) => e.preventDefault() : undefined,
+                            onDrop: canUpdate ? (e) => handleDrop(e, record) : undefined,
+                            style: draggingId ? { opacity: 0.6 } : undefined,
+                          }
+                        : {}
+                    }
+                  />
+                  {itemTotal > 0 ? (
+                    <ListPagination
+                      total={itemTotal}
+                      page={itemPage}
+                      pageSize={itemPageSize}
+                      onChange={setItemPage}
+                    />
+                  ) : null}
+                </>
+              )}
             </div>
           ) : null}
         </div>
@@ -672,7 +781,7 @@ export function DictPage() {
         key={itemModal.open ? `item-${itemModal.item?.id ?? 'new'}` : 'item-closed'}
         visible={itemModal.open}
         typeId={selectedTypeId ?? ''}
-        items={items}
+        items={allItems}
         item={itemModal.item}
         onClose={() => setItemModal({ open: false, item: null })}
         onSaved={() => undefined}

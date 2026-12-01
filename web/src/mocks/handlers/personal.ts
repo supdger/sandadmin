@@ -1,5 +1,6 @@
 import { http, type HttpHandler } from 'msw';
 
+import type { ServiceSummary, ServiceSummaryRow } from '@/api/v1/dashboard';
 import { mockUserForToken, rotateMockToken, type MockUser } from './auth';
 import { announcementMarkRead, announcementReadTime, inboxAnnouncements } from './data';
 import { failV1, okV1, v1Base } from './_v1';
@@ -198,7 +199,7 @@ interface NotificationSeed {
 const NOTIFICATION_SEEDS: NotificationSeed[] = [
   { kind: 'notification', source_code: 'system', text: '你的密码已在另一台设备上修改，其余登录已退出', title: null, announcement_id: null, link: '/profile?tab=security', create_time: iso(0, 8, 0) },
   { kind: 'notification', source_code: 'system', text: '系统将于本周日凌晨 2:00 至 4:00 进行维护', title: null, announcement_id: null, link: null, create_time: iso(0, 9, 30) },
-  { kind: 'notification', source_code: 'sand-ai', text: '‘AI 助手’插件已升级到 1.2.0', title: null, announcement_id: null, link: null, create_time: iso(1, 14, 10) },
+  { kind: 'notification', source_code: 'workflow', text: '「流程审批」插件已升级到 1.2.0', title: null, announcement_id: null, link: null, create_time: iso(1, 14, 10) },
   { kind: 'notification', source_code: 'workflow', text: '你有 1 条流程审批等你处理', title: null, announcement_id: null, link: '/todos', create_time: iso(1, 16, 45) },
   { kind: 'notification', source_code: 'system', text: '新用户「李四」已完成注册', title: null, announcement_id: null, link: null, create_time: iso(2, 10, 5) },
   { kind: 'notification', source_code: 'system', text: '「运营部」本月考勤已汇总完成', title: null, announcement_id: null, link: null, create_time: iso(2, 15, 20) },
@@ -308,6 +309,22 @@ function dashboardTodos(user: MockUser) {
   return { items, total: items.length };
 }
 
+const mockServiceRows: ServiceSummaryRow[] = [
+  { key: 'database', state: 'normal' },
+  { key: 'cache', state: 'normal' },
+  { key: 'queue', state: 'normal' },
+  { key: 'storage', state: 'normal' },
+];
+
+function serviceSummary(): ServiceSummary {
+  const rows = mockServiceRows.map((row) => ({ ...row }));
+  return {
+    state: rows.some((row) => row.state === 'attention') ? 'attention' : 'normal',
+    rows,
+    checked_time: new Date().toISOString(),
+  };
+}
+
 function dashboardSummary(user: MockUser) {
   const cards = [];
   if (hasPermission(user, 'system:user:index')) {
@@ -350,7 +367,7 @@ function dashboardSummary(user: MockUser) {
       error: null,
     });
   }
-  return { cards };
+  return { cards, service_summary: serviceSummary() };
 }
 
 function dashboardCharts(range: string, user: MockUser) {
@@ -597,7 +614,7 @@ export default [
         { actor_name: '管理员', action_text: '修改了「选项管理」配置', target_label: '选项管理', create_time: iso(0, 9, 40) },
         { actor_name: '系统', action_text: '完成了每晚数据备份', target_label: null, create_time: iso(0, 3, 0) },
         { actor_name: '王五', action_text: '提交了请假申请', target_label: '请假申请', create_time: iso(1, 14, 22) },
-        { actor_name: '管理员', action_text: '重置了「李四」的密码', target_label: '李四', create_time: iso(2, 10, 15) },
+        { actor_name: '管理员', action_text: '调整了「李四」的账号资料', target_label: '李四', create_time: iso(2, 10, 15) },
         { actor_name: '系统', action_text: '检测到一次异常登录并已记录', target_label: null, create_time: iso(3, 23, 5) },
       ],
     });

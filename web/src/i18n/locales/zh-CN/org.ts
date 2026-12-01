@@ -49,6 +49,11 @@ export default {
       rolePlaceholder: '全部角色',
       deptPlaceholder: '全部部门',
       postPlaceholder: '全部岗位',
+      statusLabel: '账号状态',
+      statusAll: '全部',
+      statusEnabled: '已启用',
+      statusDisabled: '已停用',
+      lastLoginDatePlaceholder: '最近进入日期',
       more: '更多条件',
       clear: '清空筛选条件',
     },
@@ -85,6 +90,7 @@ export default {
       resetPassword: '重置密码',
       delete: '删除',
       neverLogin: '还没进入过',
+      unavailable: '暂未开放',
       moreRoles: '+{{count}}',
       otherRoles: '等 {{count}} 个角色',
     },
@@ -95,6 +101,7 @@ export default {
     adminOutOfScope: '管理账号不在普通账号路径操作',
     emptyDept: {
       title: '这个部门还没有后台成员',
+      description: '可以直接在这个部门新建账号；想看全部账号时，清空部门筛选即可',
       createHere: '在此部门新建账号',
     },
     empty: {
@@ -102,7 +109,7 @@ export default {
       description: '新建账号后，同事就能按分配的部门、岗位和普通角色进入后台',
     },
     noResult: {
-      title: '没有找到符合条件的用户',
+      title: '没有找到符合条件的后台成员',
       description: '换个关键词试试，或清空筛选条件',
     },
     loadFailed: {
@@ -113,7 +120,7 @@ export default {
       sectionBasic: '基本信息',
       sectionLogin: '登录',
       sectionMore: '更多设置',
-      nickname: '称呼',
+      nickname: '姓名',
       nicknameRequired: '请填写姓名',
       nicknameTooLong: '姓名最多 20 个字',
       phone: '手机号',
@@ -209,8 +216,8 @@ export default {
       description: '添加部门后，就能把用户分到各个部门',
     },
     noResult: {
-      title: '没有找到叫这个名字的部门',
-      description: '换个关键词试试',
+      title: '没有找到符合条件的部门',
+      description: '换个关键词或状态试试，也可以清空筛选条件',
     },
     loadFailed: {
       title: '部门列表没能加载出来',
@@ -260,9 +267,9 @@ export default {
       deleteBlockedContent: '该部门下还有成员或下级部门，不能删除。先把人调到别的部门、把下级挪走，再来删除。',
       deleteBlockedUsers: '里面还有 {{count}} 个人。先把人调到别的部门，再来删除。',
       deleteBlockedChildren: '里面还有 {{count}} 个下级部门。先把下级挪走，再来删除。',
-      deleteChildHint: '先删掉或移走下级部门',
       deleteBlockedBoth: '里面还有 {{users}} 个人和 {{children}} 个下级部门。先把人调到别的部门、把下级挪走，再来删除。',
       viewUsers: '去看这 {{count}} 个人',
+      viewChildren: '去看这 {{count}} 个下级部门',
       gotIt: '知道了',
     },
   },

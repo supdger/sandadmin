@@ -26,6 +26,10 @@ export default {
     deleteType: '删除选项组',
     deleteTypeLockedHint: '系统或插件在用，不能删除',
     itemEmpty: '这个组还没有选项',
+    itemSearchPlaceholder: '搜索选项名称',
+    itemNoResult: '没有找到符合条件的选项',
+    itemNoResultDesc: '换个名称试试，也可以清空搜索',
+    clearItemSearch: '清空搜索',
   },
 
   table: {

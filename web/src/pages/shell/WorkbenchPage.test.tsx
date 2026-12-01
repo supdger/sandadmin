@@ -51,9 +51,11 @@ describe('WorkbenchPage', () => {
     expect(screen.getByText('已启用插件数')).toBeInTheDocument();
     expect(screen.getByText('系统服务状态')).toBeInTheDocument();
     expect(screen.getByText('运行正常')).toBeInTheDocument();
+    expect(screen.getByText('演示服务汇总覆盖：数据库连接、缓存服务、后台队列、文件存储空间')).toBeInTheDocument();
 
     expect(screen.getByText('待办与安全提醒')).toBeInTheDocument();
-    expect(screen.getByText('普通参数已经很久没检查')).toBeInTheDocument();
+    expect(screen.getByText('有账号还没有绑定双因素')).toBeInTheDocument();
+    expect(screen.queryByText('普通参数已经很久没检查')).not.toBeInTheDocument();
     expect(screen.queryByText(/律所/)).not.toBeInTheDocument();
   });
 
@@ -73,8 +75,8 @@ describe('WorkbenchPage', () => {
     setToken('mock-admin-token');
     const router = renderPage();
 
-    await userEvent.click((await screen.findAllByRole('button', { name: '去处理' })).at(-1)!);
-    await waitFor(() => expect(router.state.location.pathname).toBe('/system/params'));
+    await userEvent.click((await screen.findAllByRole('button', { name: '去处理' }))[0]);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/system/user'));
   });
 
   it('账号汇总请求失败时卡片和提醒区在原位说明并可重试恢复', async () => {
@@ -91,14 +93,37 @@ describe('WorkbenchPage', () => {
 
     // 卡片原位失败说明 + 重试；不把在用账号数渲染成误导性的 0 人。
     expect((await screen.findAllByText('账号汇总没能加载出来')).length).toBeGreaterThan(0);
+    expect(screen.getByText('在用账号数和双因素提醒暂时看不到')).toBeInTheDocument();
     expect(screen.queryByText(/^0 人$/)).not.toBeInTheDocument();
     expect(screen.getByText('在用账号数')).toBeInTheDocument();
-    expect(screen.getByText('普通参数已经很久没检查')).toBeInTheDocument();
+    expect(screen.queryByText('普通参数已经很久没检查')).not.toBeInTheDocument();
 
     server.resetHandlers();
     await userEvent.click((await screen.findAllByRole('button', { name: '重试' }))[0]);
     await waitFor(() => expect(screen.queryByText('账号汇总没能加载出来')).not.toBeInTheDocument());
     expect((await screen.findAllByText(/^\d+ 人$/)).length).toBeGreaterThan(0);
+  });
+
+  it('服务汇总请求失败时只在服务卡片原位说明并可重试恢复', async () => {
+    server.use(
+      http.get('/api/admin/v1/dashboard/summary', () =>
+        HttpResponse.json(
+          { code: 'INTERNAL_ERROR', message: '服务状态查询失败，请稍后再试', data: null, request_id: 'test' },
+          { status: 500 },
+        ),
+      ),
+    );
+    setToken('mock-admin-token');
+    renderPage();
+
+    expect(await screen.findByText('服务状态汇总没能加载出来')).toBeInTheDocument();
+    expect((await screen.findAllByText(/^\d+ 人$/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText('数据库、缓存、队列和存储检查')).not.toBeInTheDocument();
+
+    server.resetHandlers();
+    await userEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(screen.queryByText('服务状态汇总没能加载出来')).not.toBeInTheDocument());
+    expect(await screen.findByText('运行正常')).toBeInTheDocument();
   });
 
   it('回收站请求失败时提醒区在原位说明并可重试恢复', async () => {

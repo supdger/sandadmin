@@ -22,7 +22,7 @@ export function DictLabel({ code, value, fallback }: DictLabelProps) {
   if (dict.isPending) {
     return <Spin size="small" />;
   }
-  const option = value ? dict.optionOf(value) : undefined;
+  const option = value ? dict.displayOptionOf(value) : undefined;
   if (!option) {
     return <>{fallback ?? t('dict.emptyValue')}</>;
   }

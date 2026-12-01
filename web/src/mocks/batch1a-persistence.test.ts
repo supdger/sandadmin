@@ -16,6 +16,7 @@ import { clearToken, setToken } from '@/lib/authToken';
 import { mockRoles, mockUsers, normalizeOrgSeed, resetV1Mock } from '@/mocks/handlers/_v1data';
 import { hydrateParams } from '@/mocks/handlers/adminParams';
 import { WRITE_BOUNDARY_TEST_KEY } from '@/mocks/handlers/_batch1aWriteBoundary';
+import { hydrateDictMock } from '@/mocks/handlers/data';
 
 function flatten(nodes: Dept[]): Dept[] {
   return nodes.flatMap((node) => [node, ...flatten(node.children)]);
@@ -123,12 +124,14 @@ describe('第一批 mock 持久化、回收站与查询编号', () => {
   it('用户状态字典项的存储值可直接作为账号状态筛选值', async () => {
     const detail = await getDictType('dict-type-2');
     expect(detail.items.find((item) => item.id === 'item-st-1')?.value).toBe('enabled');
+    expect(detail.items.find((item) => item.id === 'item-st-1')?.label).toBe('已启用');
     expect(detail.items.find((item) => item.id === 'item-st-2')?.value).toBe('disabled');
+    expect(detail.items.find((item) => item.id === 'item-st-2')?.label).toBe('已停用');
 
     const enabledUsers = await listUsers({ status: 'enabled', page: 1, page_size: 1 });
     expect(enabledUsers.total).toBeGreaterThan(0);
-    const frozen = await listUsers({ status: 'disabled', page: 1, page_size: 1 });
-    expect(frozen.items.every((user) => user.status === 'disabled')).toBe(true);
+    const disabledUsers = await listUsers({ status: 'disabled', page: 1, page_size: 1 });
+    expect(disabledUsers.items.every((user) => user.status === 'disabled')).toBe(true);
     // 已注销在本批没有账号，筛选为空但不报错。
     const cancelled = await listUsers({ status: 'cancelled', page: 1, page_size: 1 });
     expect(cancelled.total).toBe(0);
@@ -137,6 +140,23 @@ describe('第一批 mock 持久化、回收站与查询编号', () => {
     const created = await createDictItem('dict-type-2', { label: '点测状态项' });
     const filtered = await listUsers({ status: created.value, page: 1, page_size: 1 });
     expect(filtered.total).toBe(0);
+  });
+
+  it('上一版持久化的正常/冻结种子文案会迁移成已启用/已停用', async () => {
+    const types = await listDictTypes();
+    const detail = await getDictType('dict-type-2');
+    const legacyItems = detail.items.map((item) => {
+      if (item.id === 'item-st-1') return { ...item, label: '正常' };
+      if (item.id === 'item-st-2') return { ...item, label: '冻结' };
+      return item;
+    });
+    window.localStorage.setItem(DICT_KEY, JSON.stringify({ types: types.items, items: legacyItems }));
+
+    hydrateDictMock();
+
+    const migrated = await getDictType('dict-type-2');
+    expect(migrated.items.find((item) => item.id === 'item-st-1')?.label).toBe('已启用');
+    expect(migrated.items.find((item) => item.id === 'item-st-2')?.label).toBe('已停用');
   });
 
   it('出厂种子的部门人数与按部门筛选的成员数一致', async () => {
@@ -382,7 +402,6 @@ describe('第一批 mock 持久化、回收站与查询编号', () => {
       ['空角色', { ...base, username: `rq${suffix}b`.slice(0, 18), role_ids: [] }, 'role_ids'],
       ['多个角色', { ...base, username: `rq${suffix}c`.slice(0, 18), role_ids: ['role-ops', 'role-brand'] }, 'role_ids'],
       ['不存在部门', { ...base, username: `rq${suffix}d`.slice(0, 18), role_ids: ['role-ops'], dept_id: 'dept-not-exist' }, 'dept_id'],
-      ['停用部门', { ...base, username: `rq${suffix}e`.slice(0, 18), role_ids: ['role-ops'], dept_id: 'dept-ops' }, 'dept_id'],
     ];
     for (const [label, body, field] of creates) {
       const error = await adminPost('/users', body).catch((reason: unknown) => reason);
@@ -406,6 +425,37 @@ describe('第一批 mock 持久化、回收站与查询编号', () => {
     expect(clearError).toBeInstanceOf(AdminApiError);
     expect((clearError as AdminApiError).httpStatus).toBe(422);
     expect((await getUser('u-zhangsan')).role_ids).toEqual(beforeUser.role_ids);
+  });
+
+  it('停用部门仍可作为普通账号主部门创建和编辑', async () => {
+    const username = `op${Date.now().toString(36)}`.slice(0, 18);
+    const created = await createUser({
+      nickname: '运营成员',
+      username,
+      dept_id: 'dept-ops',
+      post_id: null,
+      role_ids: ['role-ops'],
+    });
+    expect(created.dept_id).toBe('dept-ops');
+    expect(created.dept_name).toBe('运营部');
+
+    await updateUser(created.id, {
+      nickname: '运营成员',
+      username,
+      dept_id: 'dept-backend',
+      post_id: null,
+      role_ids: ['role-ops'],
+    });
+    const saved = await updateUser(created.id, {
+      nickname: '运营成员',
+      username,
+      dept_id: 'dept-ops',
+      post_id: null,
+      role_ids: ['role-ops'],
+    });
+    expect(saved.dept_id).toBe('dept-ops');
+    expect(saved.dept_name).toBe('运营部');
+    expect(window.localStorage.getItem(ORG_KEY) ?? '').toContain(username);
   });
 
   it('参数配置拒绝未知或安全策略键且不写入', async () => {

@@ -3,6 +3,7 @@ import { http } from 'msw';
 
 import type { Dept, DeptWrite } from '@/api/v1/depts';
 import type { Role } from '@/api/v1/roles';
+import type { UserStatus } from '@/api/v1/types';
 import { failV1, okV1, queryParam, requirePermission, v1Base } from './_v1';
 import { addRecycleRecord } from './_recycleData';
 import { flattenDepts, mockDepts, mockRolePermissions, mockRoles, mockUsers, persistOrgMock } from './_v1data';
@@ -62,6 +63,11 @@ function insertDept(depts: Dept[], dept: Dept): void {
   }
 }
 
+function leaderStatusOf(status: string | undefined): UserStatus | null {
+  if (!status) return null;
+  return status === 'enabled' ? 'enabled' : 'disabled';
+}
+
 /** 负责人冗余字段：列表直接展示，不用再联查用户。 */
 function leaderFields(leaderId: string | null) {
   const leader = leaderId ? mockUsers.find((user) => user.id === leaderId) : undefined;
@@ -69,7 +75,7 @@ function leaderFields(leaderId: string | null) {
     leader_id: leaderId,
     leader_name: leader?.nickname ?? null,
     leader_avatar: leader?.avatar ?? null,
-    leader_status: leader?.status ?? null,
+    leader_status: leaderStatusOf(leader?.status),
   };
 }
 
@@ -109,11 +115,12 @@ export default [
     }
     const filter = (nodes: Dept[]): Dept[] =>
       nodes
-        .filter((dept) => (status ? dept.status === status : true))
         .map((dept) => {
           const children = filter(dept.children);
-          const selfMatch = !keyword || dept.name.includes(keyword);
-          if (keyword && !selfMatch && children.length === 0) return null;
+          const selfMatch =
+            (!keyword || dept.name.includes(keyword)) &&
+            (!status || dept.status === status);
+          if (!selfMatch && children.length === 0) return null;
           return { ...dept, children };
         })
         .filter((dept): dept is Dept => dept !== null);

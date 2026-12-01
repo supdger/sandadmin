@@ -25,7 +25,7 @@ describe('DictRadio', () => {
 
   it('reflects the controlled value', async () => {
     render(<DictRadio code="user_state" value="disabled" />, { wrapper: wrap });
-    const frozen = await screen.findByText('冻结');
-    expect(frozen.closest('label')?.querySelector('input')).toBeChecked();
+    const disabled = await screen.findByText('已停用');
+    expect(disabled.closest('label')?.querySelector('input')).toBeChecked();
   });
 });

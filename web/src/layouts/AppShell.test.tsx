@@ -288,6 +288,7 @@ describe('AppShell', () => {
     // Open the bell panel: latest items + mark-all + view-all actions.
     await userEvent.click(screen.getByRole('button', { name: '消息' }));
     expect(await screen.findByText('全部标为已读')).toBeInTheDocument();
+    expect(screen.queryByText(/AI 助手/)).not.toBeInTheDocument();
     await userEvent.click(screen.getByText('查看全部'));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/notifications');

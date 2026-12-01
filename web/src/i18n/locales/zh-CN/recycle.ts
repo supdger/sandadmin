@@ -2,10 +2,19 @@ export default {
   title: '回收站',
   subtitle: '误删的部门、岗位和字典内容可以先恢复，确认无用后再彻底删除',
   empty: '回收站是空的，平时误删的内容会先存放在这里方便找回',
-  emptyDesc: '',
+  emptyDesc: '如果刚才不是在回收站误删，可以回到原来的列表继续处理。',
+  noResult: '没有找到符合条件的回收内容',
+  noResultDesc: '换个名称或类型试试，也可以清空筛选条件',
   backToDepts: '返回部门管理',
+  backToPosts: '返回岗位管理',
+  backToDicts: '返回数据字典',
   loadFailed: '回收站没能加载出来',
   retry: '重新加载',
+  filters: {
+    keywordPlaceholder: '搜名称',
+    typePlaceholder: '全部类型',
+    clear: '清空筛选条件',
+  },
   columns: {
     type: '类型',
     name: '名称',
@@ -15,6 +24,7 @@ export default {
   kinds: {
     dept: '部门',
     post: '岗位',
+    dict: '字典',
     dictType: '选项组',
     dictItem: '选项',
   },
