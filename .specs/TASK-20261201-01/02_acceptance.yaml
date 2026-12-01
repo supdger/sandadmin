@@ -39,9 +39,11 @@ automated_gates:
     command: "cd web && pnpm test src/pages/org/depts/DeptsPage.test.tsx src/pages/data/DictPage.test.tsx"
     expected: "exit code 0；Test Files 2 passed (2)；所有测试 passed、0 failed；必须覆盖 01_spec.md 的 DEPT-T1..T4 与 DICT-T1..T6"
     execution_proof:
-      status: "PENDING" # 执行层改为 PASS / FAIL
-      exit_code: null
-      output_summary: "" # 粘贴关键终端输出摘要
+      status: "PASS"
+      exit_code: 0
+      output_summary: >-
+        Test Files 2 passed (2); Tests 22 passed (22); 0 failed。
+        覆盖 DEPT-T1..T4 与 DICT-T1..T6；运行时长 5.80s。
 
   - id: "GATE-02"
     type: "browser_smoke"
@@ -49,9 +51,11 @@ automated_gates:
     command: "cd web && pnpm test:smoke"
     expected: "exit code 0；4 passed、0 failed；不得出现 console error、页面级横向滚动、错误态或深色模式纯白 body"
     execution_proof:
-      status: "PENDING"
-      exit_code: null
-      output_summary: ""
+      status: "PASS"
+      exit_code: 0
+      output_summary: >-
+        4 passed (24.1s); 深色模式菜单页白底回归通过；每个菜单页可打开且无报错，
+        输出含 ok /system/dept 与 ok /data/dict。
 
   - id: "GATE-03"
     type: "static_types_lint"
@@ -59,9 +63,11 @@ automated_gates:
     command: "cd web && pnpm typecheck && pnpm lint"
     expected: "exit code 0；tsc --noEmit 与 eslint . 均无错误输出"
     execution_proof:
-      status: "PENDING"
-      exit_code: null
-      output_summary: ""
+      status: "PASS"
+      exit_code: 0
+      output_summary: >-
+        pnpm typecheck 输出 $ tsc --noEmit；pnpm lint 输出 $ eslint .；
+        二者均无错误输出，命令链退出码 0。
 
   - id: "GATE-04"
     type: "naming_diff"
@@ -69,9 +75,10 @@ automated_gates:
     command: "git diff -U0 21eadd4a7e75f807e020e4820e71e79bd89c74f6 -- web/src | python3 tools/naming_check.py code --diff -"
     expected: "exit code 0；无 FAIL；若有 WARN 必须在 output_summary 逐条说明"
     execution_proof:
-      status: "PENDING"
-      exit_code: null
-      output_summary: ""
+      status: "PASS"
+      exit_code: 0
+      output_summary: >-
+        命令无终端输出，退出码 0；命名与注释 diff 检查无 FAIL，也无 WARN 需要说明。
 
   - id: "GATE-05"
     type: "api_contract_static"
@@ -79,9 +86,11 @@ automated_gates:
     command: "php tests/http-error-data-test.php"
     expected: "exit code 0；输出 ALL HTTP-ERROR-DATA ASSERTIONS PASSED"
     execution_proof:
-      status: "PENDING"
-      exit_code: null
-      output_summary: ""
+      status: "PASS"
+      exit_code: 0
+      output_summary: >-
+        11 项 [PASS] 检查后输出 ALL HTTP-ERROR-DATA ASSERTIONS PASSED；
+        覆盖 OK 成功信封、失败信封透传与 adminClient code===OK 判定。
 
 # 二、逻辑与规范断言（审校模型逐条对照 git diff 核验）
 semantic_assertions:
