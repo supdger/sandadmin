@@ -33,6 +33,7 @@ import {
 } from '@/api/v1/users';
 import { formatRelativeTime } from '@/lib/format';
 import { DictLabel } from '@/components/dict/DictLabel';
+import { useDictByCode } from '@/hooks/useDict';
 import { StatusTag } from '../shared/StatusTag';
 import { OrgErrorState } from '../shared/OrgErrorState';
 import {
@@ -129,6 +130,25 @@ export function UsersPage() {
   const page = (values.page as number) ?? 1;
   const defaultPageSize = useDefaultPageSize();
   const pageSize = (values.page_size as number | undefined) ?? defaultPageSize;
+
+  const statusDict = useDictByCode('user_state');
+  const statusOptions = useMemo(() => {
+    const dictOptions = statusDict.options;
+    const optionOf = (value: string) => dictOptions.find((option) => option.value === value);
+    // enabled/disabled 是账号实体的常用启停值，固定在「全部」后；其余项仍按字典顺序外露。
+    const commonOptions = [
+      { value: 'enabled', label: optionOf('enabled')?.label ?? t('users.filters.statusEnabled') },
+      { value: 'disabled', label: optionOf('disabled')?.label ?? t('users.filters.statusDisabled') },
+    ];
+    const extraOptions = dictOptions.filter(
+      (option) => !['all', 'enabled', 'disabled'].includes(option.value),
+    );
+    return [
+      { value: 'all', label: t('users.filters.statusAll') },
+      ...commonOptions,
+      ...extraOptions,
+    ];
+  }, [statusDict.options, t]);
 
   const [keywordInput, setKeywordInput] = useState(keyword);
   const lastPushedKeyword = useRef<string | undefined>(undefined);
@@ -442,15 +462,12 @@ export function UsersPage() {
             buttonSize="small"
             value={status ?? 'all'}
             aria-label={t('users.filters.statusLabel')}
+            className="min-w-0 max-w-full flex-wrap gap-y-1"
             onChange={(e) => {
               const next = String(e.target.value);
               setValues({ status: next === 'all' ? undefined : next, page: 1 });
             }}
-            options={[
-              { value: 'all', label: t('users.filters.statusAll') },
-              { value: 'enabled', label: t('users.filters.statusEnabled') },
-              { value: 'disabled', label: t('users.filters.statusDisabled') },
-            ]}
+            options={statusOptions}
           />
           <Input
             prefix={<IconSearch />}

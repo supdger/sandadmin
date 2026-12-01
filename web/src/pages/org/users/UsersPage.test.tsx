@@ -1,19 +1,33 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
+import { useEffect } from 'react';
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
 import { clearToken, setToken } from '@/lib/authToken';
+import { createDictItem } from '@/api/v1/dict';
 import { hydrateParams } from '@/mocks/handlers/adminParams';
 import { resetV1Mock } from '@/mocks/handlers/_v1data';
 import { UsersPage } from './UsersPage';
 import { canUseOrdinaryRole } from './ordinaryRole';
 
+let currentSearch = '';
+
+function LocationProbe() {
+  const { search } = useLocation();
+  useEffect(() => {
+    currentSearch = search;
+  }, [search]);
+  return null;
+}
+
 function renderPage(initialEntry = '/system/user') {
+  currentSearch = '';
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -21,9 +35,22 @@ function renderPage(initialEntry = '/system/user') {
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <UsersPage />
+        <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function statusFilter(): HTMLElement {
+  const group = document.querySelector('[aria-label="账号状态"]');
+  expect(group).not.toBeNull();
+  return group as HTMLElement;
+}
+
+function usersTable(): HTMLElement {
+  const table = document.querySelector('.semi-table-tbody');
+  expect(table).not.toBeNull();
+  return table as HTMLElement;
 }
 
 describe('UsersPage', () => {
@@ -80,17 +107,50 @@ describe('UsersPage', () => {
     expect(canUseOrdinaryRole({ is_system: false, is_super: false, is_high_risk: true })).toBe(false);
   });
 
-  it('状态筛选是全部、已启用、已停用的分段控件', async () => {
+  it('状态分段外露常用启停项并使用「用户状态」字典', async () => {
     setToken('mock-admin-token');
     renderPage();
 
     expect(await screen.findByText('张伟')).toBeInTheDocument();
-    expect(screen.getByText('全部')).toBeInTheDocument();
-    expect(screen.getByText('已启用')).toBeInTheDocument();
-    await userEvent.click(screen.getByText('已停用'));
+    await waitFor(() => expect(within(statusFilter()).getByText('已注销')).toBeInTheDocument());
+    expect(within(statusFilter()).getByText('全部')).toBeInTheDocument();
+    expect(within(statusFilter()).getByText('正常')).toBeInTheDocument();
+    expect(within(statusFilter()).getByText('冻结')).toBeInTheDocument();
 
+    await userEvent.click(within(statusFilter()).getByText('冻结'));
     expect(await screen.findByText('李芳')).toBeInTheDocument();
     expect(screen.queryByText('张伟')).not.toBeInTheDocument();
+    await waitFor(() => expect(currentSearch).toContain('status=disabled'));
+
+    await userEvent.click(within(statusFilter()).getByText('正常'));
+    expect(await screen.findByText('张伟')).toBeInTheDocument();
+    expect(screen.queryByText('李芳')).not.toBeInTheDocument();
+    await waitFor(() => expect(currentSearch).toContain('status=enabled'));
+
+    await userEvent.click(within(statusFilter()).getByText('全部'));
+    expect(await screen.findByText('张伟')).toBeInTheDocument();
+    expect(await screen.findByText('李芳')).toBeInTheDocument();
+    await waitFor(() => expect(currentSearch).not.toContain('status='));
+  });
+
+  it('新增「用户状态」字典项出现在同一分段并按存储值筛选', async () => {
+    setToken('mock-admin-token');
+    const created = await createDictItem('dict-type-2', { label: '试用状态' });
+    const first = renderPage();
+
+    expect(await screen.findByText('张伟')).toBeInTheDocument();
+    await waitFor(() => expect(within(statusFilter()).getByText('试用状态')).toBeInTheDocument());
+    await userEvent.click(within(statusFilter()).getByText('试用状态'));
+
+    await waitFor(() => expect(currentSearch).toContain(`status=${created.value}`));
+    expect(await screen.findByText('没有找到符合条件的用户')).toBeInTheDocument();
+    first.unmount();
+
+    renderPage(`/system/user?status=${encodeURIComponent(created.value)}`);
+    await waitFor(() => expect(within(statusFilter()).getByText('试用状态')).toBeInTheDocument());
+    expect(await screen.findByText('没有找到符合条件的用户')).toBeInTheDocument();
+    const selected = within(statusFilter()).getByText('试用状态');
+    await waitFor(() => expect(selected.className).toContain('semi-radio-addon-buttonRadio-checked'));
   });
 
   it('按字典存储值筛选状态：冻结只剩停用账号，已注销为空但不报错', async () => {
@@ -98,8 +158,8 @@ describe('UsersPage', () => {
     const { unmount } = renderPage('/system/user?status=disabled');
 
     expect(await screen.findByText('李芳')).toBeInTheDocument();
-    expect((await screen.findAllByText('冻结')).length).toBeGreaterThan(0);
-    expect(screen.queryByText('正常')).not.toBeInTheDocument();
+    await waitFor(() => expect(within(usersTable()).getAllByText('冻结').length).toBeGreaterThan(0));
+    expect(within(usersTable()).queryByText('正常')).not.toBeInTheDocument();
     unmount();
 
     renderPage('/system/user?status=cancelled');
