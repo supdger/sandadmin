@@ -13,7 +13,7 @@ import { FIELD_ACCOUNT_WIDTH, FIELD_CHOICE_WIDTH, FIELD_NAME_WIDTH } from '@/com
 import { useFormIdempotencyKey } from '@/hooks/useFormIdempotencyKey';
 import { useEnabledPostOptions, useRoleOptions, useUserDeptTree } from '../shared/useOrgOptions';
 import { canUseOrdinaryRole } from './ordinaryRole';
-import type { DeptTreeOption } from '../shared/deptTree';
+import { makeDeptNodesSelectable, type DeptTreeOption } from '../shared/deptTree';
 import { confirmAction } from '@/lib/confirmAction';
 
 interface FormValues {
@@ -71,7 +71,8 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
     if (isEdit && user?.dept_id && !findOption(options, user.dept_id)) {
       options.push({ value: user.dept_id, key: user.dept_id, label: user.dept_name ?? user.dept_id, children: [] });
     }
-    return options;
+    // 主部门不因部门停用而禁选；禁选标记只保留给确实需要限制的场景。
+    return makeDeptNodesSelectable(options);
   }, [deptOptions, isEdit, user]);
 
   const postOptions = useMemo(

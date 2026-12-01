@@ -99,9 +99,6 @@ function deptWriteError(deptId: string | undefined, currentDeptId?: string): str
   if (!dept) {
     return currentDeptId === deptId ? null : '请选择有效的主部门';
   }
-  if (dept.status !== 'enabled' && currentDeptId !== deptId) {
-    return '请选择有效的主部门';
-  }
   return null;
 }
 

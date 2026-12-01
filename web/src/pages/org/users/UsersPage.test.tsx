@@ -129,6 +129,26 @@ describe('UsersPage', () => {
     }
   });
 
+  it('新建账号主部门可选择已停用部门', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: /新建账号/ }));
+    const deptField = screen.getByText('主部门').closest('.semi-form-field');
+    expect(deptField).not.toBeNull();
+    const trigger = deptField!.querySelector('.semi-tree-select');
+    expect(trigger).not.toBeNull();
+    await userEvent.click(trigger as HTMLElement);
+
+    const popover = document.querySelector('.semi-tree-select-popover');
+    expect(popover).not.toBeNull();
+    await userEvent.click(within(popover as HTMLElement).getByRole('button', { name: 'Collapse the tree item' }));
+    await userEvent.click(within(popover as HTMLElement).getByText('运营部'));
+    await waitFor(() => {
+      expect(within(deptField as HTMLElement).getByText('运营部')).toBeInTheDocument();
+    });
+  });
+
   it('状态分段固定全部、已启用、已停用三枚并使用「用户状态」字典', async () => {
     setToken('mock-admin-token');
     renderPage();
@@ -156,12 +176,23 @@ describe('UsersPage', () => {
     await waitFor(() => expect(currentSearch).not.toContain('status='));
   });
 
-  it('新增「用户状态」字典项不会进入日常三枚分段，重新打开也不出现', async () => {
+  it('新增「用户状态」字典项不会进入日常三枚分段，但状态列按字典显示', async () => {
     setToken('mock-admin-token');
-    await createDictItem('dict-type-2', { label: '试用状态' });
+    const customItem = await createDictItem('dict-type-2', { label: '试用状态' });
+    const seed = mockUsers.find((user) => user.status === 'enabled');
+    expect(seed).toBeTruthy();
+    mockUsers.unshift({
+      ...seed!,
+      id: 'u-custom-state-test',
+      username: 'custom_state_user',
+      nickname: '试用成员',
+      status: customItem.value,
+      last_login_time: null,
+    });
     const first = renderPage();
 
-    expect(await screen.findByText('张伟')).toBeInTheDocument();
+    expect(await screen.findByText('试用成员')).toBeInTheDocument();
+    expect(await within(usersTable()).findByText('试用状态')).toBeInTheDocument();
     await waitFor(() => expect(within(statusFilter()).getByText('已启用')).toBeInTheDocument());
     expect(within(statusFilter()).queryByText('试用状态')).not.toBeInTheDocument();
     expect(within(statusFilter()).getAllByRole('radio')).toHaveLength(3);
@@ -170,6 +201,27 @@ describe('UsersPage', () => {
     renderPage();
     await waitFor(() => expect(within(statusFilter()).getByText('已启用')).toBeInTheDocument());
     expect(within(statusFilter()).queryByText('试用状态')).not.toBeInTheDocument();
+    expect(within(statusFilter()).getAllByRole('radio')).toHaveLength(3);
+  });
+
+  it('账号状态命中已停用字典项时状态列仍显示字典文案', async () => {
+    setToken('mock-admin-token');
+    const disabledItem = await createDictItem('dict-type-2', { label: '封存状态', status: 'disabled' });
+    const seed = mockUsers.find((user) => user.status === 'enabled');
+    expect(seed).toBeTruthy();
+    mockUsers.unshift({
+      ...seed!,
+      id: 'u-disabled-dict-state-test',
+      username: 'disabled_dict_user',
+      nickname: '封存成员',
+      status: disabledItem.value,
+      last_login_time: null,
+    });
+    renderPage();
+
+    expect(await screen.findByText('封存成员')).toBeInTheDocument();
+    expect(await within(usersTable()).findByText('封存状态')).toBeInTheDocument();
+    expect(within(statusFilter()).queryByText('封存状态')).not.toBeInTheDocument();
     expect(within(statusFilter()).getAllByRole('radio')).toHaveLength(3);
   });
 

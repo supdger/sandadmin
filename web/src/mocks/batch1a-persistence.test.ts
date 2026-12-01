@@ -402,7 +402,6 @@ describe('第一批 mock 持久化、回收站与查询编号', () => {
       ['空角色', { ...base, username: `rq${suffix}b`.slice(0, 18), role_ids: [] }, 'role_ids'],
       ['多个角色', { ...base, username: `rq${suffix}c`.slice(0, 18), role_ids: ['role-ops', 'role-brand'] }, 'role_ids'],
       ['不存在部门', { ...base, username: `rq${suffix}d`.slice(0, 18), role_ids: ['role-ops'], dept_id: 'dept-not-exist' }, 'dept_id'],
-      ['停用部门', { ...base, username: `rq${suffix}e`.slice(0, 18), role_ids: ['role-ops'], dept_id: 'dept-ops' }, 'dept_id'],
     ];
     for (const [label, body, field] of creates) {
       const error = await adminPost('/users', body).catch((reason: unknown) => reason);
@@ -426,6 +425,37 @@ describe('第一批 mock 持久化、回收站与查询编号', () => {
     expect(clearError).toBeInstanceOf(AdminApiError);
     expect((clearError as AdminApiError).httpStatus).toBe(422);
     expect((await getUser('u-zhangsan')).role_ids).toEqual(beforeUser.role_ids);
+  });
+
+  it('停用部门仍可作为普通账号主部门创建和编辑', async () => {
+    const username = `op${Date.now().toString(36)}`.slice(0, 18);
+    const created = await createUser({
+      nickname: '运营成员',
+      username,
+      dept_id: 'dept-ops',
+      post_id: null,
+      role_ids: ['role-ops'],
+    });
+    expect(created.dept_id).toBe('dept-ops');
+    expect(created.dept_name).toBe('运营部');
+
+    await updateUser(created.id, {
+      nickname: '运营成员',
+      username,
+      dept_id: 'dept-backend',
+      post_id: null,
+      role_ids: ['role-ops'],
+    });
+    const saved = await updateUser(created.id, {
+      nickname: '运营成员',
+      username,
+      dept_id: 'dept-ops',
+      post_id: null,
+      role_ids: ['role-ops'],
+    });
+    expect(saved.dept_id).toBe('dept-ops');
+    expect(saved.dept_name).toBe('运营部');
+    expect(window.localStorage.getItem(ORG_KEY) ?? '').toContain(username);
   });
 
   it('参数配置拒绝未知或安全策略键且不写入', async () => {

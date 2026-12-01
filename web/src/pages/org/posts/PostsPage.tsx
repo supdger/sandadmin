@@ -37,6 +37,7 @@ import { OrgErrorState } from '../shared/OrgErrorState';
 import { adminErrorMessage } from '@/lib/adminError';
 import { AdminCopyButton } from '@/components/AdminErrorNotice';
 import { PostFormModal } from './PostFormModal';
+import { resolveRowMenuPosition } from './rowMenuPosition';
 import { confirmAction, confirmDanger } from '@/lib/confirmAction';
 
 const URL_FIELDS: UrlQueryFields = {
@@ -223,7 +224,6 @@ export function PostsPage() {
       width: 180,
       fixed: 'right',
       render: (_: unknown, record: Post, rowIndex: number) => {
-        const menuPosition = rowIndex === posts.length - 1 ? 'topRight' : 'bottomRight';
         const menuItems = [
           canUpdate
             ? {
@@ -236,6 +236,11 @@ export function PostsPage() {
             ? { key: 'delete', name: t('common.delete'), onClick: () => removePost(record) }
             : null,
         ].filter((i): i is { key: string; name: string; onClick: () => void } => i !== null);
+        const menuPosition = resolveRowMenuPosition({
+          rowIndex,
+          rowCount: posts.length,
+          itemCount: menuItems.length,
+        });
         return (
           <Space spacing={4}>
             {canUpdate ? (
