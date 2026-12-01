@@ -1,0 +1,64 @@
+已接上上一会话本地提交并完成续做，未合并、未发布、未另开新单，也未自行宣布验收通过。
+
+## 交付结果
+
+- PR #146：<https://github.com/supdger/sandadmin/pull/146>
+- 当前远程 head：`979c08dd9b5f9629cb76aca68d5138e27ab08a74`
+- base 未变：`feat/fe-batch1a-1129` / `a285fd839df7a95d7a03c63c451cfab23fd656a6`
+- 分支：`feat/fe-batch1a-complete-1130`
+- PR 状态：OPEN，未合并
+- PR 正文已在顶部加入「2026-12-01 UX 修复更新（当前有效）」
+- PR 评论：<https://github.com/supdger/sandadmin/pull/146#issuecomment-7315567812>
+- RESULT：[RESULT.md](file:///Users/supdger/agent-work/assistant/fe-batch1a-ux-fix-resume-1201/RESULT.md)
+- 回归报告：[REGRESSION.md](file:///Users/supdger/agent-work/assistant/fe-batch1a-ux-fix-resume-1201/verification/REGRESSION.md)
+
+## 本轮接上的提交
+
+1. `2463f92cd0c6182584ed225bcfd358c22cacb59b`  
+   上一会话 `71094d57f4cf0fe9ce58a5558f3a323aa7b673bc` 的等价 cherry-pick，tree 完全一致。
+
+2. `979c08dd9b5f9629cb76aca68d5138e27ab08a74`  
+   补齐审查发现的剩余缺口：
+   - 岗位倒数第一、倒数第二行「更多」菜单不再压到底栏「每页条数」；
+   - 已停用部门在账号左树保留「（已停用）」标注，同时不再被额外拦截为不可选主部门；
+   - 状态列的字典展示 lookup 可查停用字典项，但选择控件仍只使用启用项，分段仍固定三枚芯片。
+
+## 验证摘要
+
+- `pnpm typecheck`：通过
+- `pnpm lint`：通过
+- `pnpm test`：130 个测试文件，598 passed / 2 skipped
+- `pnpm test:smoke`：4 passed
+- `git diff --check`：通过
+- 命名自查：无 FAIL；仅有 diff 外既有 `newParent` WARN
+- 真实浏览器回归：58 张截图，覆盖否决项、一般 5–11、建议 3、短验收第 1–7 条、浅色/深色、1280×800 / 1366×768 / 1440×900
+- 普通页面无 console error、pageerror、requestfailed 或意外 4xx/5xx；仅 `mock_fault=1` 场景有预期注入的 500
+- 终态独立核对结论：通过；未发现误合并、发布、另开新单、改 #141–#145 或改产品原文
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / medium effort；sessions.db `generation_model` 记录为 `swe-2-1-high`
+- 子 Agent：`dv-scout` = SWE-2.1 High → 实际记录 `swe-2-1-high`；`dv-implementer` = SWE-2.1 High → 实际记录 `swe-2-1-high`；`dv-verifier` = SWE-2.1 High → 实际记录 `swe-2-1-high`；`dv-verifier-swe` = SWE-2.1 High → 实际记录 `swe-2-1-high`
+
+## 任务记录
+
+- 已修改：`web/` 前端源码与测试；本任务目录新增 `inputs/`、`verification/`、`RESULT.md`；PR #146 正文与评论已更新
+- 已验证：`typecheck` / `lint` / Vitest / Playwright smoke / 真实浏览器回归 / 终态独立核对均通过
+- 已提交/已部署：已提交并推送；未部署
+- 未完成：无本单剩余项；正式点测和是否再请产品复验由技术总监另排
+续跑核对完成：上一轮实际已经交付完整，本轮无需补改、补提交或补推送。
+
+独立 `dv-verifier` 终态核对结论：**通过**。
+
+- 仓库工作树干净，分支 `feat/fe-batch1a-complete-1130` 本地与远程 head 均为 `979c08dd9b5f9629cb76aca68d5138e27ab08a74`
+- 相对验收头 `c8cb729c6e2474ebb2631cac45c0a8f2441c77af` 只有预期 2 个提交，无额外提交、无历史改写
+- PR #146 仍为 OPEN、未合并；base 未变；正文已有「2026-12-01 UX 修复更新（当前有效）」，指定评论存在
+- `RESULT.md`、回归报告、58 张截图、测试记录均存在且与结论一致：[RESULT.md](file:///Users/supdger/agent-work/assistant/fe-batch1a-ux-fix-resume-1201/RESULT.md)、[REGRESSION.md](file:///Users/supdger/agent-work/assistant/fe-batch1a-ux-fix-resume-1201/verification/REGRESSION.md)
+- 独立重跑 `pnpm typecheck` 通过；`pnpm test` 结果为 130 个测试文件、598 passed / 2 skipped，与报告一致
+- 未发现合并、发布、另开新单、改 #141–#145、改产品原文或自行宣布产品验收通过
+
+进度口径：本单交付项 3/3（推送、更新 PR、写 RESULT）已完成；必改与建议项按回归证据 9/9 已覆盖。正式点测和是否再请产品复验仍按原要求由技术总监另排，不属于本轮擅自执行范围。
+
+模型记录：主 Agent 为 SWE-2.1 High；本轮使用子代理档案 `dv-verifier`。sessions.db 中当前会话/子代理未查到可用的精确 `generation_model` 记录，实际生成模型记录为“未记录/查不到”。
+
+=== RUN COMPLETE ===
