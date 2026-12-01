@@ -1,0 +1,12 @@
+A 段只读盘点已有初步结果：Codex/Claude/Devin/Cursor/Antigravity 目前都不是同一份规则文件的软链接；`agy` CLI 存在且能列出 Neon/Carbon。现在开始只在实验目录内搭 B 段玩具项目并做 3 次路由实测。C 段两次收费模型都已在会话数据库看到对应实际模型：Fable 5.2 Medium 和 Opus 5.5 Medium；主会话仍是 `swe-2-1-high`。现在做 D 段 Antigravity/Neon 无人值守调起测试。已完成，完整报告在 [RESULT.md](file:///Users/supdger/agent-work/assistant/model-routing-test-1201/RESULT.md)。
+
+四句结论：
+
+1. 不能：各工具现在没有都链接到同一份通用规则。
+2. 能：Devin 薄入口可让子代理按任务类型路由，profile 3/3 选对，但模型完全吻合 2/3。
+3. 能：Fable 5.2 Medium、Opus 5.5 Medium 都能作为自定义子代理切入，主会话仍是免费的 `swe-2-1-high`。
+4. 不能：`agy` CLI 能调起，但 Neon 检查被 API 位置限制拒绝，未发生可验证生成。
+
+本轮主会话实际模型：`swe-2-1-high`。实验子进程使用的自定义档案：`planner`、`coder`、`reviewer`；本主会话未派发内部子代理。
+
+=== RUN COMPLETE ===
