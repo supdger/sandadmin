@@ -114,10 +114,10 @@ const dictItems: DictItemRecord[] = [
   dictItem('item-src-4', 'dict-type-1', '网上搜索', 4, { used: false }),
   dictItem('item-src-5', 'dict-type-1', '展会活动', 5, { used: false, color: '#F77234' }),
   dictItem('item-src-6', 'dict-type-1', '其他', 6, { is_system: true, used: null, status: 'disabled' }),
-  // 「用户状态」组的存储值即账号 status 的筛选值：正常/冻结与现有
-  // enabled/disabled 账号一一对应；已注销在本批没有账号，筛出来为空。
-  dictItem('item-st-1', 'dict-type-2', '正常', 1, { is_default: true, used: true, value: 'enabled' }),
-  dictItem('item-st-2', 'dict-type-2', '冻结', 2, { used: true, color: '#D83931', value: 'disabled' }),
+  // 「用户状态」组的存储值即账号 status 的筛选值：已启用/已停用与现有
+  // enabled/disabled 账号一一对应；已注销只作状态列展示值，不进日常三段。
+  dictItem('item-st-1', 'dict-type-2', '已启用', 1, { is_default: true, used: true, value: 'enabled' }),
+  dictItem('item-st-2', 'dict-type-2', '已停用', 2, { used: true, color: '#D83931', value: 'disabled' }),
   dictItem('item-st-3', 'dict-type-2', '已注销', 3, { used: false, value: 'cancelled' }),
   dictItem('item-lv-1', 'dict-type-3', '年假', 1, { is_default: true, used: true }),
   dictItem('item-lv-2', 'dict-type-3', '病假', 2, { used: true }),
@@ -174,6 +174,11 @@ const USER_STATE_SEED_VALUES: Record<string, string> = {
   'item-st-2': 'disabled',
   'item-st-3': 'cancelled',
 };
+const USER_STATE_LABEL_VERSION = 2;
+const USER_STATE_LEGACY_LABELS: Record<string, { legacy: string; current: string }> = {
+  'item-st-1': { legacy: '正常', current: '已启用' },
+  'item-st-2': { legacy: '冻结', current: '已停用' },
+};
 
 function normalizeUserStateValues(items: DictItemRecord[]): void {
   for (const item of items) {
@@ -184,20 +189,40 @@ function normalizeUserStateValues(items: DictItemRecord[]): void {
   }
 }
 
-function hydrateDictMock(): void {
+/** 只迁移上一版出厂文案；用户后来改过的 label 原样保留。 */
+function migrateUserStateLabels(items: DictItemRecord[]): void {
+  for (const item of items) {
+    const labels = USER_STATE_LEGACY_LABELS[item.id];
+    if (labels && item.type_id === 'dict-type-2' && item.label === labels.legacy) {
+      item.label = labels.current;
+    }
+  }
+}
+
+export function hydrateDictMock(): void {
   const stored = readStorageJson(DICT_STORAGE_KEY);
   if (!isRecord(stored)) return;
-  if (Array.isArray(stored.types) && stored.types.every(isDictTypeRecord)) {
-    replaceArray(dictTypes, stored.types);
+  const hasTypes = Array.isArray(stored.types) && stored.types.every(isDictTypeRecord);
+  const hasItems = Array.isArray(stored.items) && stored.items.every(isDictItemRecord);
+  if (hasTypes) {
+    replaceArray(dictTypes, stored.types as DictTypeRecord[]);
   }
-  if (Array.isArray(stored.items) && stored.items.every(isDictItemRecord)) {
-    replaceArray(dictItems, stored.items);
+  if (hasItems) {
+    replaceArray(dictItems, stored.items as DictItemRecord[]);
   }
   normalizeUserStateValues(dictItems);
+  if (hasTypes && hasItems && stored.user_state_label_version !== USER_STATE_LABEL_VERSION) {
+    migrateUserStateLabels(dictItems);
+    persistDictMock();
+  }
 }
 
 export function persistDictMock(): void {
-  writeStorageJson(DICT_STORAGE_KEY, { types: dictTypes, items: dictItems });
+  writeStorageJson(DICT_STORAGE_KEY, {
+    types: dictTypes,
+    items: dictItems,
+    user_state_label_version: USER_STATE_LABEL_VERSION,
+  });
 }
 
 export function resetDictMock(): void {

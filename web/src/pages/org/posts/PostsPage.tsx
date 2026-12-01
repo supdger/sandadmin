@@ -222,7 +222,8 @@ export function PostsPage() {
       title: t('posts.table.actions'),
       width: 180,
       fixed: 'right',
-      render: (_: unknown, record: Post) => {
+      render: (_: unknown, record: Post, rowIndex: number) => {
+        const menuPosition = rowIndex === posts.length - 1 ? 'topRight' : 'bottomRight';
         const menuItems = [
           canUpdate
             ? {
@@ -250,7 +251,7 @@ export function PostsPage() {
             {menuItems.length > 0 ? (
               <Dropdown
                 trigger="click"
-                position="bottomRight"
+                position={menuPosition}
                 visible={moreOpenId === record.id}
                 onVisibleChange={(v) => setMoreOpenId(v ? record.id : null)}
                 render={

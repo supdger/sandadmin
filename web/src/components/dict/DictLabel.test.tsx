@@ -17,7 +17,7 @@ describe('DictLabel', () => {
 
   it('maps the value to its dict label with the configured color', async () => {
     render(<DictLabel code="user_state" value="disabled" />, { wrapper: wrap });
-    const tag = await screen.findByText('冻结');
+    const tag = await screen.findByText('已停用');
     // 颜色打在 Tag 容器上，不在内层文字节点。
     expect(tag.closest('.semi-tag')).toHaveStyle({ backgroundColor: '#D83931' });
   });

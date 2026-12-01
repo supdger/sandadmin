@@ -45,7 +45,7 @@ function findOption(nodes: DeptTreeOption[], id: string): boolean {
   return nodes.some((node) => node.value === id || findOption(node.children ?? [], id));
 }
 
-/** 普通账号表单只暴露称呼、登录名、主部门、岗位和普通角色，不碰密码与高危安全项。 */
+/** 普通账号表单只暴露姓名、登录名、主部门、岗位和普通角色，不碰密码与高危安全项。 */
 export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onSaved }: UserFormSheetProps) {
   const { t } = useTranslation('org');
   const [formApi, setFormApi] = useState<FormApi<FormValues> | null>(null);
@@ -224,7 +224,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
             maxLength={20}
             showClear
             rules={[
-              { required: true, message: t('users.form.nicknameRequired', { defaultValue: '请填写称呼' }) },
+              { required: true, message: t('users.form.nicknameRequired', { defaultValue: '请填写姓名' }) },
               { type: 'string', max: 20, message: t('users.form.nicknameTooLong') },
             ]}
           />

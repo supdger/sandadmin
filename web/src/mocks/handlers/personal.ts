@@ -199,7 +199,7 @@ interface NotificationSeed {
 const NOTIFICATION_SEEDS: NotificationSeed[] = [
   { kind: 'notification', source_code: 'system', text: '你的密码已在另一台设备上修改，其余登录已退出', title: null, announcement_id: null, link: '/profile?tab=security', create_time: iso(0, 8, 0) },
   { kind: 'notification', source_code: 'system', text: '系统将于本周日凌晨 2:00 至 4:00 进行维护', title: null, announcement_id: null, link: null, create_time: iso(0, 9, 30) },
-  { kind: 'notification', source_code: 'sand-ai', text: '‘AI 助手’插件已升级到 1.2.0', title: null, announcement_id: null, link: null, create_time: iso(1, 14, 10) },
+  { kind: 'notification', source_code: 'workflow', text: '「流程审批」插件已升级到 1.2.0', title: null, announcement_id: null, link: null, create_time: iso(1, 14, 10) },
   { kind: 'notification', source_code: 'workflow', text: '你有 1 条流程审批等你处理', title: null, announcement_id: null, link: '/todos', create_time: iso(1, 16, 45) },
   { kind: 'notification', source_code: 'system', text: '新用户「李四」已完成注册', title: null, announcement_id: null, link: null, create_time: iso(2, 10, 5) },
   { kind: 'notification', source_code: 'system', text: '「运营部」本月考勤已汇总完成', title: null, announcement_id: null, link: null, create_time: iso(2, 15, 20) },

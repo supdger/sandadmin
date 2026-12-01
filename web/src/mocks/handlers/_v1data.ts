@@ -654,7 +654,7 @@ function isUserRecord(value: unknown): value is User {
     nullableString(value.avatar_file_id) &&
     typeof value.phone === 'string' &&
     nullableString(value.email) &&
-    enabledStatus(value.status) &&
+    typeof value.status === 'string' &&
     typeof value.is_admin === 'boolean' &&
     typeof value.is_super === 'boolean' &&
     typeof value.must_change_password === 'boolean' &&

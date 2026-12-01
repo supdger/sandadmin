@@ -29,7 +29,7 @@ describe('DictSwitch', () => {
     expect(theSwitch()).not.toBeChecked();
 
     await userEvent.click(theSwitch());
-    // 打开 = 字典第 1 项（正常）。
+    // 打开 = 字典第 1 项（已启用）。
     expect(onChange).toHaveBeenCalledWith('enabled');
   });
 

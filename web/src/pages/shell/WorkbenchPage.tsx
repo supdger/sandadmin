@@ -244,13 +244,15 @@ export function WorkbenchPage() {
             ) : (
               reminders.map((item) => (
                 <div key={item.key} className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <Typography.Text strong>{item.title}</Typography.Text>
                     <div>
-                      <Typography.Text type="secondary" size="small">{item.description}</Typography.Text>
+                      <Typography.Text type="secondary" size="small" className="whitespace-normal break-words">
+                        {item.description}
+                      </Typography.Text>
                     </div>
                   </div>
-                  <Button type="primary" theme="borderless" onClick={() => navigate(item.link)}>
+                  <Button type="primary" theme="borderless" className="shrink-0" onClick={() => navigate(item.link)}>
                     {item.action}
                   </Button>
                 </div>
@@ -279,13 +281,15 @@ function ReminderFailure({
 }) {
   return (
     <div className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0">
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <Typography.Text strong type="danger">{title}</Typography.Text>
         <div>
-          <Typography.Text type="secondary" size="small">{description}</Typography.Text>
+          <Typography.Text type="secondary" size="small" className="whitespace-normal break-words">
+            {description}
+          </Typography.Text>
         </div>
       </div>
-      <Button size="small" onClick={onRetry}>
+      <Button size="small" className="shrink-0" onClick={onRetry}>
         {action}
       </Button>
     </div>

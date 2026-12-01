@@ -72,12 +72,12 @@ interface DeptPanelNode {
   children?: DeptPanelNode[];
 }
 
-function toPanelNodes(nodes: DeptTreeOption[]): DeptPanelNode[] {
+function toPanelNodes(nodes: DeptTreeOption[], disabledLabel: string): DeptPanelNode[] {
   return nodes.map((n) => ({
     key: n.value,
     value: n.value,
-    label: n.label,
-    children: n.children?.length ? toPanelNodes(n.children) : undefined,
+    label: n.disabled ? `${n.label}（${disabledLabel}）` : n.label,
+    children: n.children?.length ? toPanelNodes(n.children, disabledLabel) : undefined,
   }));
 }
 
@@ -98,6 +98,17 @@ function filterPanelNodes(nodes: DeptPanelNode[], keyword: string): DeptPanelNod
 
 function collectKeys(nodes: DeptPanelNode[]): string[] {
   return nodes.flatMap((n) => [n.key, ...collectKeys(n.children ?? [])]);
+}
+
+/** 字典暂不可用时，启停仍按既定文案展示；扩展状态至少不把原值误标成停用。 */
+function AccountStatusFallback({ status }: { status: string }) {
+  if (status === 'enabled') {
+    return <StatusTag status="enabled" />;
+  }
+  if (status === 'disabled') {
+    return <StatusTag status="disabled" />;
+  }
+  return <Tag shape="circle">{status}</Tag>;
 }
 
 /** 默认展开前两层：根节点 + 每个根的直接子级。 */
@@ -123,6 +134,8 @@ export function UsersPage() {
   const { values, setValues } = useUrlQuery(URL_FIELDS);
   const keyword = (values.keyword as string | undefined) ?? '';
   const status = values.status as string | undefined;
+  // 地址里的 all 与空值同义；实际查询只把具体状态值传给后端。
+  const effectiveStatus = !status || status === 'all' ? undefined : status;
   const deptId = values.dept_id as string | undefined;
   const roleId = values.role_id as string | undefined;
   const postId = values.post_id as string | undefined;
@@ -135,18 +148,11 @@ export function UsersPage() {
   const statusOptions = useMemo(() => {
     const dictOptions = statusDict.options;
     const optionOf = (value: string) => dictOptions.find((option) => option.value === value);
-    // enabled/disabled 是账号实体的常用启停值，固定在「全部」后；其余项仍按字典顺序外露。
-    const commonOptions = [
-      { value: 'enabled', label: optionOf('enabled')?.label ?? t('users.filters.statusEnabled') },
-      { value: 'disabled', label: optionOf('disabled')?.label ?? t('users.filters.statusDisabled') },
-    ];
-    const extraOptions = dictOptions.filter(
-      (option) => !['all', 'enabled', 'disabled'].includes(option.value),
-    );
+    // 日常分段固定三枚；字典里的已注销和自建项只用于状态列展示，不追加到这里。
     return [
       { value: 'all', label: t('users.filters.statusAll') },
-      ...commonOptions,
-      ...extraOptions,
+      { value: 'enabled', label: optionOf('enabled')?.label ?? t('users.filters.statusEnabled') },
+      { value: 'disabled', label: optionOf('disabled')?.label ?? t('users.filters.statusDisabled') },
     ];
   }, [statusDict.options, t]);
 
@@ -169,7 +175,7 @@ export function UsersPage() {
     return () => clearTimeout(timer);
   }, [keywordInput, keyword, setValues]);
 
-  const hasFilters = Boolean(keyword || status || deptId || roleId || postId || lastLoginDate);
+  const hasFilters = Boolean(keyword || effectiveStatus || deptId || roleId || postId || lastLoginDate);
 
   const clearFilters = () => {
     lastPushedKeyword.current = '';
@@ -190,12 +196,12 @@ export function UsersPage() {
       'v1',
       'users',
       'list',
-      { keyword, status, dept_id: deptId, role_id: roleId, post_id: postId, last_login_date: lastLoginDate, page, page_size: pageSize },
+      { keyword, status: effectiveStatus, dept_id: deptId, role_id: roleId, post_id: postId, last_login_date: lastLoginDate, page, page_size: pageSize },
     ],
     queryFn: () =>
       listUsers({
         keyword: keyword || undefined,
-        status,
+        status: effectiveStatus,
         dept_id: deptId,
         role_id: roleId,
         post_id: postId,
@@ -222,7 +228,7 @@ export function UsersPage() {
   const [manualKeys, setManualKeys] = useState<string[] | null>(null);
 
   const allDeptNodes = useMemo<DeptPanelNode[]>(() => {
-    const children = toPanelNodes(deptTreeQuery.data?.options ?? []);
+    const children = toPanelNodes(deptTreeQuery.data?.options ?? [], t('status.disabled'));
     return [
       {
         key: '__all__',
@@ -373,11 +379,11 @@ export function UsersPage() {
       onHeaderCell: () => COMPACT_CELL_PROPS,
       onCell: () => COMPACT_CELL_PROPS,
       render: (_: unknown, record: User) => (
-        // 状态文案与筛选共用「用户状态」字典口径；字典不可用或值对不上时回退到启停标签。
+        // 状态文案与筛选共用「用户状态」字典口径；字典不可用或值对不上时回退到账号状态本身。
         <DictLabel
           code="user_state"
           value={record.status}
-          fallback={<StatusTag status={record.status} />}
+          fallback={<AccountStatusFallback status={record.status} />}
         />
       ),
     },
@@ -548,7 +554,7 @@ export function UsersPage() {
           <Table<User> columns={columns} dataSource={[]} loading rowKey="id" pagination={false} size="small" />
         ) : users.length === 0 ? (
           (() => {
-            const onlyDeptScope = Boolean(deptId) && !keyword && !status && !roleId && !postId && !lastLoginDate;
+            const onlyDeptScope = Boolean(deptId) && !keyword && !effectiveStatus && !roleId && !postId && !lastLoginDate;
             return (
           <Empty
             title={

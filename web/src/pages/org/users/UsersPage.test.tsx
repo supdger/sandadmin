@@ -12,7 +12,7 @@ import '@/i18n/i18n';
 import { clearToken, setToken } from '@/lib/authToken';
 import { createDictItem } from '@/api/v1/dict';
 import { hydrateParams } from '@/mocks/handlers/adminParams';
-import { resetV1Mock } from '@/mocks/handlers/_v1data';
+import { mockUsers, resetV1Mock } from '@/mocks/handlers/_v1data';
 import { UsersPage } from './UsersPage';
 import { canUseOrdinaryRole } from './ordinaryRole';
 
@@ -64,9 +64,9 @@ describe('UsersPage', () => {
     renderPage();
 
     expect(await screen.findByText('张伟')).toBeInTheDocument();
-    // 状态列与状态筛选共用「用户状态」字典口径：启用中账号显示「正常」，停用账号显示「冻结」。
-    expect((await screen.findAllByText('正常')).length).toBeGreaterThan(0);
-    expect(screen.getAllByText('冻结').length).toBeGreaterThan(0);
+    // 状态列与状态筛选共用「用户状态」字典口径：启用中账号显示「已启用」，停用账号显示「已停用」。
+    expect((await screen.findAllByText('已启用')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('已停用').length).toBeGreaterThan(0);
     // 普通账号表格不展示手机号；姓名与登录名、部门岗位、双因素在同一行结构里。
     expect(screen.getByText('姓名')).toBeInTheDocument();
     expect(screen.getByText('登录名')).toBeInTheDocument();
@@ -107,22 +107,45 @@ describe('UsersPage', () => {
     expect(canUseOrdinaryRole({ is_system: false, is_super: false, is_high_risk: true })).toBe(false);
   });
 
-  it('状态分段外露常用启停项并使用「用户状态」字典', async () => {
+  it('新建账号抽屉与表格列一样叫姓名', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: /新建账号/ }));
+    await waitFor(() => expect(screen.getAllByText('姓名').length).toBeGreaterThan(1));
+    expect(screen.queryByText('称呼')).not.toBeInTheDocument();
+  });
+
+  it('左侧部门树标注已停用部门', async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 });
+    try {
+      setToken('mock-admin-token');
+      renderPage();
+
+      expect(await screen.findByText('运营部（已停用）')).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: originalWidth });
+    }
+  });
+
+  it('状态分段固定全部、已启用、已停用三枚并使用「用户状态」字典', async () => {
     setToken('mock-admin-token');
     renderPage();
 
     expect(await screen.findByText('张伟')).toBeInTheDocument();
-    await waitFor(() => expect(within(statusFilter()).getByText('已注销')).toBeInTheDocument());
+    await waitFor(() => expect(within(statusFilter()).getByText('已启用')).toBeInTheDocument());
     expect(within(statusFilter()).getByText('全部')).toBeInTheDocument();
-    expect(within(statusFilter()).getByText('正常')).toBeInTheDocument();
-    expect(within(statusFilter()).getByText('冻结')).toBeInTheDocument();
+    expect(within(statusFilter()).getByText('已停用')).toBeInTheDocument();
+    expect(within(statusFilter()).queryByText('已注销')).not.toBeInTheDocument();
+    expect(within(statusFilter()).getAllByRole('radio')).toHaveLength(3);
 
-    await userEvent.click(within(statusFilter()).getByText('冻结'));
+    await userEvent.click(within(statusFilter()).getByText('已停用'));
     expect(await screen.findByText('李芳')).toBeInTheDocument();
     expect(screen.queryByText('张伟')).not.toBeInTheDocument();
     await waitFor(() => expect(currentSearch).toContain('status=disabled'));
 
-    await userEvent.click(within(statusFilter()).getByText('正常'));
+    await userEvent.click(within(statusFilter()).getByText('已启用'));
     expect(await screen.findByText('张伟')).toBeInTheDocument();
     expect(screen.queryByText('李芳')).not.toBeInTheDocument();
     await waitFor(() => expect(currentSearch).toContain('status=enabled'));
@@ -133,37 +156,56 @@ describe('UsersPage', () => {
     await waitFor(() => expect(currentSearch).not.toContain('status='));
   });
 
-  it('新增「用户状态」字典项出现在同一分段并按存储值筛选', async () => {
+  it('新增「用户状态」字典项不会进入日常三枚分段，重新打开也不出现', async () => {
     setToken('mock-admin-token');
-    const created = await createDictItem('dict-type-2', { label: '试用状态' });
+    await createDictItem('dict-type-2', { label: '试用状态' });
     const first = renderPage();
 
     expect(await screen.findByText('张伟')).toBeInTheDocument();
-    await waitFor(() => expect(within(statusFilter()).getByText('试用状态')).toBeInTheDocument());
-    await userEvent.click(within(statusFilter()).getByText('试用状态'));
-
-    await waitFor(() => expect(currentSearch).toContain(`status=${created.value}`));
-    expect(await screen.findByText('没有找到符合条件的用户')).toBeInTheDocument();
+    await waitFor(() => expect(within(statusFilter()).getByText('已启用')).toBeInTheDocument());
+    expect(within(statusFilter()).queryByText('试用状态')).not.toBeInTheDocument();
+    expect(within(statusFilter()).getAllByRole('radio')).toHaveLength(3);
     first.unmount();
 
-    renderPage(`/system/user?status=${encodeURIComponent(created.value)}`);
-    await waitFor(() => expect(within(statusFilter()).getByText('试用状态')).toBeInTheDocument());
-    expect(await screen.findByText('没有找到符合条件的用户')).toBeInTheDocument();
-    const selected = within(statusFilter()).getByText('试用状态');
-    await waitFor(() => expect(selected.className).toContain('semi-radio-addon-buttonRadio-checked'));
+    renderPage();
+    await waitFor(() => expect(within(statusFilter()).getByText('已启用')).toBeInTheDocument());
+    expect(within(statusFilter()).queryByText('试用状态')).not.toBeInTheDocument();
+    expect(within(statusFilter()).getAllByRole('radio')).toHaveLength(3);
   });
 
-  it('按字典存储值筛选状态：冻结只剩停用账号，已注销为空但不报错', async () => {
+  it('地址里的 status=all 按全部账号查询，停用处只留已停用账号', async () => {
     setToken('mock-admin-token');
-    const { unmount } = renderPage('/system/user?status=disabled');
+    const { unmount } = renderPage('/system/user?status=all');
 
+    expect(await screen.findByText('张伟')).toBeInTheDocument();
     expect(await screen.findByText('李芳')).toBeInTheDocument();
-    await waitFor(() => expect(within(usersTable()).getAllByText('冻结').length).toBeGreaterThan(0));
-    expect(within(usersTable()).queryByText('正常')).not.toBeInTheDocument();
     unmount();
 
-    renderPage('/system/user?status=cancelled');
-    expect(await screen.findByText('没有找到符合条件的用户')).toBeInTheDocument();
+    renderPage('/system/user?status=disabled');
+    expect(await screen.findByText('李芳')).toBeInTheDocument();
+    await waitFor(() => expect(within(usersTable()).getAllByText('已停用').length).toBeGreaterThan(0));
+    expect(within(usersTable()).queryByText('已启用')).not.toBeInTheDocument();
+  });
+
+  it('状态列按字典显示已注销账号，全部里可见但不进入日常分段', async () => {
+    setToken('mock-admin-token');
+    const seed = mockUsers.find((user) => user.status === 'enabled');
+    expect(seed).toBeTruthy();
+    mockUsers.unshift({
+      ...seed!,
+      id: 'u-cancelled-test',
+      username: 'cancelled_user',
+      nickname: '注销成员',
+      status: 'cancelled',
+      last_login_time: null,
+    });
+    renderPage();
+
+    expect(await screen.findByText('注销成员')).toBeInTheDocument();
+    expect(await within(usersTable()).findByText('已注销')).toBeInTheDocument();
+    await waitFor(() => expect(within(statusFilter()).getByText('已启用')).toBeInTheDocument());
+    expect(within(statusFilter()).queryByText('已注销')).not.toBeInTheDocument();
+    expect(within(statusFilter()).getAllByRole('radio')).toHaveLength(3);
   });
 
   it('列表默认每页条数参数会真实改变账号分页', async () => {
@@ -204,7 +246,7 @@ describe('UsersPage', () => {
     setToken('mock-admin-token');
     renderPage('/system/user?keyword=%E8%BF%90%E8%90%A5');
 
-    expect(await screen.findByText('没有找到符合条件的用户')).toBeInTheDocument();
+    expect(await screen.findByText('没有找到符合条件的后台成员')).toBeInTheDocument();
     // 筛选栏和空态各有一个「清空筛选条件」。
     expect(screen.getAllByRole('button', { name: /清空筛选条件/ }).length).toBeGreaterThan(0);
   });

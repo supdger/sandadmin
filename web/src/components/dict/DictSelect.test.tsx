@@ -27,13 +27,13 @@ describe('DictSelect', () => {
       expect(container.querySelector('.semi-select .semi-spin')).toBeNull(),
     );
     await userEvent.click(container.querySelector('.semi-select') as HTMLElement);
-    await userEvent.click(await screen.findByText('冻结'));
+    await userEvent.click(await screen.findByText('已停用'));
     expect(onChange).toHaveBeenCalledWith('disabled');
   });
 
   it('shows the controlled value label', async () => {
     render(<DictSelect code="user_state" value="enabled" />, { wrapper: wrap });
-    expect(await screen.findByText('正常')).toBeInTheDocument();
+    expect(await screen.findByText('已启用')).toBeInTheDocument();
   });
 
   it('supports multiple selection', async () => {

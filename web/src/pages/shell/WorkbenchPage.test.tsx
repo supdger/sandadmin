@@ -93,6 +93,7 @@ describe('WorkbenchPage', () => {
 
     // 卡片原位失败说明 + 重试；不把在用账号数渲染成误导性的 0 人。
     expect((await screen.findAllByText('账号汇总没能加载出来')).length).toBeGreaterThan(0);
+    expect(screen.getByText('在用账号数和双因素提醒暂时看不到')).toBeInTheDocument();
     expect(screen.queryByText(/^0 人$/)).not.toBeInTheDocument();
     expect(screen.getByText('在用账号数')).toBeInTheDocument();
     expect(screen.queryByText('普通参数已经很久没检查')).not.toBeInTheDocument();

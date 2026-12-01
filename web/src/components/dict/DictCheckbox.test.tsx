@@ -19,7 +19,7 @@ describe('DictCheckbox', () => {
   it('renders enabled dict options and emits the value array', async () => {
     const onChange = vi.fn();
     render(<DictCheckbox code="user_state" value={[]} onChange={onChange} />, { wrapper: wrap });
-    await userEvent.click(await screen.findByText('冻结'));
+    await userEvent.click(await screen.findByText('已停用'));
     expect(onChange).toHaveBeenCalledWith(['disabled']);
   });
 
@@ -27,7 +27,7 @@ describe('DictCheckbox', () => {
     render(<DictCheckbox code="user_state" value={['enabled', 'cancelled']} />, {
       wrapper: wrap,
     });
-    expect(await screen.findByRole('checkbox', { name: '正常' })).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: '冻结' })).not.toBeChecked();
+    expect(await screen.findByRole('checkbox', { name: '已启用' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: '已停用' })).not.toBeChecked();
   });
 });

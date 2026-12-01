@@ -293,7 +293,13 @@ export function DeptsPage() {
     });
   };
 
-  /** 还有人或下级的部门不给删除按钮：只给「去看人」和「知道了」。backendReason 用于后端拦下时原样显示原因。 */
+  /** 关闭阻断提示后展开这个部门，让人直接处理还在树里的下级。 */
+  const revealDeptChildren = (dept: Dept) => {
+    const base = manualKeys ?? defaultExpandedKeys(depts);
+    setManualKeys([...new Set([...base, dept.id])]);
+  };
+
+  /** 还有人或下级的部门不给删除：给出看成员和看下级部门两条路。backendReason 用于后端拦下时原样显示原因。 */
   const showDeleteBlocked = (dept: Dept, check: DeptDeleteCheck | null, backendReason?: string) => {
     const userCount = check?.user_count ?? dept.user_count;
     const childCount = check?.child_count ?? dept.children.length;
@@ -306,18 +312,36 @@ export function DeptsPage() {
           : childCount > 0
             ? t('depts.danger.deleteBlockedChildren', { count: childCount })
             : t('depts.danger.deleteBlockedContent'));
-    Modal.info({
+    confirmAction({
       title: t('depts.danger.deleteBlockedTitle', { name: dept.name }),
       content,
-      okText:
-        userCount > 0 ? t('depts.danger.viewUsers', { count: userCount }) : t('depts.danger.gotIt'),
-      cancelText: t('depts.danger.gotIt'),
-      hasCancel: userCount > 0,
-      onOk: () => {
-        if (userCount > 0) {
-          navigate(`/system/user?dept_id=${encodeURIComponent(dept.id)}`);
-        }
-      },
+      closable: true,
+      footer: (
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button onClick={() => Modal.destroyAll()}>{t('depts.danger.gotIt')}</Button>
+          {childCount > 0 ? (
+            <Button
+              onClick={() => {
+                Modal.destroyAll();
+                revealDeptChildren(dept);
+              }}
+            >
+              {t('depts.danger.viewChildren', { count: childCount })}
+            </Button>
+          ) : null}
+          {userCount > 0 ? (
+            <Button
+              type="primary"
+              onClick={() => {
+                Modal.destroyAll();
+                navigate(`/system/user?dept_id=${encodeURIComponent(dept.id)}`);
+              }}
+            >
+              {t('depts.danger.viewUsers', { count: userCount })}
+            </Button>
+          ) : null}
+        </div>
+      ),
     });
   };
 
@@ -497,7 +521,6 @@ export function DeptsPage() {
       width: 180,
       fixed: 'right',
       render: (_: unknown, record: Dept) => {
-        const hasChildren = (record.children?.length ?? 0) > 0;
         const menuItems: {
           key: string;
           name: string;
@@ -525,8 +548,6 @@ export function DeptsPage() {
                 key: 'delete',
                 name: t('common.delete'),
                 danger: true,
-                disabled: hasChildren,
-                hint: hasChildren ? t('depts.danger.deleteChildHint') : undefined,
                 onClick: () => void removeDept(record),
               }
             : null,

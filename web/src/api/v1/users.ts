@@ -9,7 +9,8 @@ export interface User {
   avatar_file_id: Id | null;
   phone: string;
   email: string | null;
-  status: UserStatus;
+  /** 账号实际状态是可扩展存储值；日常启停操作仍只写 enabled/disabled。 */
+  status: string;
   is_admin: boolean;
   is_super: boolean;
   must_change_password: boolean;
