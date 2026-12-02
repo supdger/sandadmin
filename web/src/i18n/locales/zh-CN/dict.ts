@@ -25,6 +25,7 @@ export default {
     more: '更多',
     deleteType: '删除选项组',
     deleteTypeLockedHint: '系统或插件在用，不能删除',
+    deleteTypeSystemLockedHint: '系统自带字典正被系统功能使用，不能删除',
     itemEmpty: '这个组还没有选项',
     itemSearchPlaceholder: '搜索选项名称',
     itemNoResult: '没有找到符合条件的选项',

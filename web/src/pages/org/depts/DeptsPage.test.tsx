@@ -1,7 +1,7 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -69,6 +69,44 @@ describe('DeptsPage', () => {
     expect(screen.getByRole('button', { name: '去看这 5 个人' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '去看这 2 个下级部门' })).toBeInTheDocument();
     expect(screen.queryByText('已删除「技术部」')).not.toBeInTheDocument();
+  });
+
+  it('DEPT-T1 非空部门树显示唯一总数底栏且无分页控件', async () => {
+    setToken('mock-admin-token');
+    const { container } = renderPage();
+
+    expect(await screen.findByText('共 7 条')).toBeInTheDocument();
+    expect(screen.getAllByText('共 7 条')).toHaveLength(1);
+    expect(container.querySelector('.semi-pagination')).toBeNull();
+  });
+
+  it('DEPT-T2 关键词命中一个部门时总数只算当前响应树', async () => {
+    setToken('mock-admin-token');
+    const { container } = renderPage('/system/dept?keyword=沙盒');
+
+    expect(await screen.findByText('共 1 条')).toBeInTheDocument();
+    expect(screen.queryByText('技术部')).not.toBeInTheDocument();
+    expect(container.querySelector('.semi-pagination')).toBeNull();
+  });
+
+  it('DEPT-T3 状态过滤保留的必要祖先也计入总数', async () => {
+    setToken('mock-admin-token');
+    const { container } = renderPage('/system/dept?status=disabled');
+
+    expect(await screen.findByText('运营部')).toBeInTheDocument();
+    expect(await screen.findByText('共 2 条')).toBeInTheDocument();
+    expect(container.querySelector('.semi-pagination')).toBeNull();
+  });
+
+  it('DEPT-T4 无结果时保留空态且不显示共 0 条或分页控件', async () => {
+    setToken('mock-admin-token');
+    const { container } = renderPage('/system/dept?keyword=不存在');
+
+    expect(await screen.findByText('没有找到符合条件的部门')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText('共 0 条')).not.toBeInTheDocument();
+    });
+    expect(container.querySelector('.semi-pagination')).toBeNull();
   });
 
   it('hides write controls for view-only accounts', async () => {
