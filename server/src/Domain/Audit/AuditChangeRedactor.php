@@ -45,10 +45,9 @@ final class AuditChangeRedactor
 
     /**
      * @var list<string> 凭据核心词：键名按非字母数字与驼峰边界切词后，任一词命中即脱敏。
-     * 用于覆盖 old_password/new_password/access_token/refresh_token/client_secret 这类复合键。
-     * 宁严勿宽：key/token/session 等词命中面较大，password_changed_time、public_key、
-     * session_id 这类非秘密元数据会被一并脱敏——审计 changes 只是排障补充明细，
-     * 误脱敏的代价低于漏脱敏凭据，属有意取舍。fingerprint/kid 不含核心词，不受影响。
+     * 覆盖 old_password/access_token/client_secret 等复合键。宁严勿宽：
+     * password_changed_time、public_key、session_id 等非秘密元数据也会脱敏；
+     * changes 只是排障补充明细，漏脱敏凭据的代价更高。fingerprint/kid 不受影响。
      */
     private const SECRET_WORDS = [
         'password',
@@ -94,10 +93,8 @@ final class AuditChangeRedactor
     }
 
     /**
-     * 凭据键识别：大小写不敏感。先剔除全部非字母数字做紧凑精确匹配
-     * （覆盖 apikey/appsecret/passwordhash 这类无分隔写法），
-     * 再按非字母数字与驼峰边界切词做核心词匹配（覆盖 old_password、
-     * access_token、client_secret、accessToken 这类复合键）。
+     * 凭据键识别：大小写不敏感。先剔除分隔符做紧凑精确匹配，
+     * 再按非字母数字与驼峰边界切词做核心词匹配。
      */
     private static function isSecretKey(string $key): bool
     {
