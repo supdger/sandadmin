@@ -16,14 +16,21 @@ use Sandadmin\Infra\Db\SqlDialect;
 /**
  * 用业务同一条 DBAL 连接写 sand_system_idempotency_key。
  * 调用方要在自己的事务里 record，重复键才能把业务插入一起回滚。
- * 有效期 24 小时，过期行在读取时删除。表只由基线迁移创建。
+ * 新行 expire_time 按 retentionHours 计算；清理兜底只删除 expire_time 已到期
+ * 且 create_time 满 72 小时的行，升级前按 24 小时写入的行因此保留到创建满 72 小时。
+ * 表只由基线迁移创建。
  */
 final class ConnectionIdempotencyStore implements IdempotencyStore
 {
     private ?SqlDialect $dialect = null;
 
-    public function __construct(private readonly Connection $connection)
-    {
+    public function __construct(
+        private readonly Connection $connection,
+        private readonly int $retentionHours = IdempotencyStore::DEFAULT_RETENTION_HOURS,
+    ) {
+        if ($retentionHours < IdempotencyStore::MIN_RETENTION_HOURS) {
+            throw new \InvalidArgumentException('幂等留存时间不能低于 72 小时');
+        }
     }
 
     /** @return array{request_hash: string, response: array<array-key, mixed>|\stdClass|string|int|float|bool|null}|null */
@@ -33,7 +40,10 @@ final class ConnectionIdempotencyStore implements IdempotencyStore
             $keyColumn = $this->dialect()->identifier('key');
             $this->connection->executeStatement(
                 'DELETE FROM sand_system_idempotency_key'
-                . ' WHERE user_id = :user_id AND ' . $keyColumn . ' = :key AND expire_time <= CURRENT_TIMESTAMP',
+                . ' WHERE user_id = :user_id AND ' . $keyColumn . ' = :key'
+                . ' AND expire_time <= CURRENT_TIMESTAMP'
+                . ' AND create_time <= CURRENT_TIMESTAMP - '
+                . $this->dialect()->intervalExpression(IdempotencyStore::MIN_RETENTION_HOURS, 'hours'),
                 ['user_id' => $userId, 'key' => $key],
             );
             $row = $this->connection->fetchAssociative(
@@ -68,7 +78,7 @@ final class ConnectionIdempotencyStore implements IdempotencyStore
                 . ' user_id, ' . $keyColumn . ', request_hash, response, expire_time'
                 . ' ) VALUES ('
                 . ' :user_id, :key, :request_hash, ' . $this->dialect()->jsonParameter(':response') . ','
-                . ' CURRENT_TIMESTAMP + ' . $this->dialect()->intervalExpression(24, 'hour')
+                . ' CURRENT_TIMESTAMP + ' . $this->dialect()->intervalExpression($this->retentionHours, 'hour')
                 . ' )',
                 [
                     'user_id' => $userId,
