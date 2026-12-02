@@ -16,8 +16,8 @@ export interface AppEnv {
    */
   csrfHeaderName: string;
   csrfHeaderValue: string;
+  enableMocks?: boolean;
   // SAND-DEV-BEGIN
-  enableMocks: boolean;
   /**
    * Passwords for the extra MSW demo accounts (`viewer` = read-only,
    * `guest` = no permissions). `null` disables that account's login —
