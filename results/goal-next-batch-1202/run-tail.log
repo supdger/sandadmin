@@ -1,0 +1,26 @@
+已完成。结果文件在：
+
+`/Users/supdger/agent-work/assistant/goal-next-batch-1202/RESULT.md`
+
+本批按最终方案完成并合并两项：
+
+1. C6 根 `AGENTS.md` 纠偏  
+   PR #151：https://github.com/supdger/sandadmin/pull/151  
+   已合并，Neon PASS，16/16 托管检查全绿。
+
+2. C7 单机文件存储启动守卫  
+   PR #154：https://github.com/supdger/sandadmin/pull/154  
+   已合并，Neon PASS，16/16 托管检查全绿。  
+   本地 `tools/pre-merge.sh --fast` 全绿，PHPUnit unit 1266 tests / 8947 assertions。
+
+未做 C1/C2/C3/C4/C5，原因已写入 RESULT：超 4 小时、与在途 PR 冲突、事实前置不足或本批时间不够。未建库、未迁移、未改编号表、未 force push、未输出秘密。两项均无前端页面，因此 Semi MCP 未调用，页面截图/逐页体验按最终方案为不适用。
+
+=== RUN COMPLETE ===Continuing goal (turn 2)
+目标已完成并关闭。
+
+- C6 根 `AGENTS.md` 纠偏：PR #151 已合并，Neon PASS，16/16 检查全绿。
+- C7 单机文件存储启动守卫：PR #154 已合并，Neon PASS，16/16 检查全绿。
+- 最终结果与证据：`/Users/supdger/agent-work/assistant/goal-next-batch-1202/RESULT.md`
+- 未做项及原因已写入 RESULT；未建库、未迁移、未改编号表、未 force push。
+
+=== RUN COMPLETE ===
