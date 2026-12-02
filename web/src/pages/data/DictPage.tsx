@@ -536,7 +536,11 @@ export function DictPage() {
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate">{type.name}</span>
+                    <Tooltip content={type.name}>
+                      <span tabIndex={-1} className="truncate">
+                        {type.name}
+                      </span>
+                    </Tooltip>
                     {typeSourceKind(type) === 'system' ? (
                       <Tag size="small" color="grey">
                         {t('group.systemTag')}

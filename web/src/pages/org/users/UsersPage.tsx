@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -64,6 +64,15 @@ const ACTION_BUTTON_STYLE = { padding: '0 6px' } as const;
 // 让 8 列真实放下，而不是用 overflow 把列藏起来。
 const COMPACT_CELL_PROPS = { style: { padding: '8px 8px' } } as const;
 const PANEL_DEFAULT_MIN_WIDTH = 1280;
+
+function renderFilterValue(option: { label?: ReactNode }) {
+  const label = option.label ?? null;
+  return (
+    <Tooltip content={label}>
+      <span tabIndex={-1}>{label}</span>
+    </Tooltip>
+  );
+}
 
 interface DeptPanelNode {
   key: string;
@@ -482,7 +491,7 @@ export function UsersPage() {
             onChange={setKeywordInput}
             showClear
             size="small"
-            style={{ width: 150 }}
+            style={{ width: 170 }}
           />
           <Select
             placeholder={t('users.filters.rolePlaceholder')}
@@ -491,12 +500,13 @@ export function UsersPage() {
             size="small"
             value={roleId}
             onChange={(v) => setValues({ role_id: (v as string) || undefined, page: 1 })}
+            renderSelectedItem={renderFilterValue}
             optionList={(rolesQuery.data?.items ?? []).map((r) => ({
               value: r.id,
               label: r.name,
               disabled: r.status === 'disabled',
             }))}
-            style={{ width: 112 }}
+            style={{ minWidth: 112, maxWidth: '100%' }}
           />
           <TreeSelect
             placeholder={t('users.filters.deptPlaceholder')}
@@ -505,8 +515,9 @@ export function UsersPage() {
             size="small"
             value={deptId}
             onChange={(v) => setValues({ dept_id: (v as string) || undefined, page: 1 })}
+            renderSelectedItem={renderFilterValue}
             treeData={deptTreeQuery.data?.options ?? []}
-            style={{ width: 122 }}
+            style={{ minWidth: 122, maxWidth: '100%' }}
           />
           <DatePicker
             type="date"
@@ -529,8 +540,9 @@ export function UsersPage() {
             size="small"
             value={postId}
             onChange={(v) => setValues({ post_id: (v as string) || undefined, page: 1 })}
+            renderSelectedItem={renderFilterValue}
             optionList={(postsQuery.data?.items ?? []).map((p) => ({ value: p.id, label: p.name }))}
-            style={{ width: 112 }}
+            style={{ minWidth: 112, maxWidth: '100%' }}
           />
           <Button type="tertiary" size="small" onClick={() => void usersQuery.refetch()}>
             {t('common:actions.refresh')}
