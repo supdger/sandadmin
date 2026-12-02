@@ -1,0 +1,5 @@
+我会按你的 8 项顺序做只读核查；所有密码、token、外部节点地址都只记录“是否设置/是否本机端口”，不输出原值。目前已确认：当前会话 8 个代理环境变量都未设置；launchd 配置也没有注入环境变量。下一步按允许的第 1 次最小调用验证当前环境下的实际结果。关键差异已定位：`agy` 实际生成请求打在 `daily-cloudcode-pa.googleapis.com`，不是现有规则单独覆盖的 `generativelanguage.googleapis.com`；我会把证据和建议写进本目录的 `RESULT.md`，不改任何配置。已完成，结果写入 [RESULT.md](file:///Users/supdger/agent-work/assistant/agy-proxy-diag-1201/RESULT.md)。
+
+核心结论：失败不是简单因为后台任务没设代理变量；当前同一队列环境在 8 个代理变量都未设置的情况下，`agy` 最小请求已成功。上午失败的直接证据是 Google 侧识别出口为 `CN`。`agy` 的关键生成域名是 `daily-cloudcode-pa.googleapis.com`，还会访问 `aicode.googleapis.com`；现有分流只固定了 `generativelanguage.googleapis.com`，建议把前两个域名也加入同一 AI 专线规则。`HTTPS_PROXY=http://127.0.0.1:7897` 可作为兜底，但不能替代修正分流出口。
+
+=== RUN COMPLETE ===
