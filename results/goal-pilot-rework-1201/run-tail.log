@@ -1,0 +1,47 @@
+已按指令停在检查失败证据。
+
+完成情况：
+
+- `tools/dev-only-paths.txt` 已完整还原到基线 `21eadd4a7e75f807e020e4820e71e79bd89c74f6`。
+- 已提交并推送：`a6fc6043806592d74a7f8e5161db2e39b9d244dd`
+- 分支：`feat/goal-pilot-batch1-leftovers-1201`
+- PR #147 标题和正文已更新为实际改动，不再写「只交施工单」。
+- 相对基线的 diff 现在除 `.specs/TASK-20261201-01/` 外，只剩施工单允许的 5 个 `web/src` 文件；未再改三项页面实现。
+- 还原后运行 `php tools/check-dev-refs.php`，真实退出码 `1`：
+  - `.specs/TASK-20261201-01/01_spec.md:src/mocks/@31`
+  - `.specs/TASK-20261201-01/03_audit_report.md:src/mocks/@21`
+  - `.specs/TASK-20261201-01/03_audit_report.md:src/mocks/@40`
+
+这正命中返工指令规定的停止点，所以没有再次修改 `tools/**`，也没有继续重跑或回填 `GATE-01` 至 `GATE-05`。完整证据已写入 [RESULT.md](file:///Users/supdger/agent-work/assistant/goal-pilot-rework-1201/RESULT.md)。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High（`swe-2-1-high`） / medium
+- 子 Agent：未使用
+
+## 任务记录
+
+- 已修改：仓库内仅 `tools/dev-only-paths.txt`（还原）；工作目录新增 `RESULT.md`
+- 已验证：`git diff --exit-code 21eadd4a7e75f807e020e4820e71e79bd89c74f6 -- tools/dev-only-paths.txt` 退出码 0；`php tools/check-dev-refs.php` 退出码 1 并已记录完整输出
+- 已提交/已部署：已提交并推送；未部署、未合并、未发布
+- 未完成：`GATE-01` 至 `GATE-05` 未重跑、`02_acceptance.yaml` 未回填新证据；原因是按返工指令停在 `check-dev-refs` 失败证据
+
+[2026-12-01 21:29:17 PST] resume #1 verified existing completion evidence; no repo changes needed; run complete.
+续跑核查完成：上一轮实际已经做到返工指令规定的停止点，本轮没有重复执行已完成工作，也没有再改仓库文件。
+
+结论：**按指令停在检查失败证据**。
+
+已复核：
+
+- 本地分支：`feat/goal-pilot-batch1-leftovers-1201`
+- 本地 HEAD / PR 远端 head：`a6fc6043806592d74a7f8e5161db2e39b9d244dd`
+- 工作树干净。
+- `tools/dev-only-paths.txt` 与基线 `21eadd4a7e75f807e020e4820e71e79bd89c74f6` 无差异。
+- 相对基线 diff 只剩 `.specs/TASK-20261201-01/` 三份文件和施工单允许的 5 个 `web/src` 文件。
+- PR #147 仍为打开状态，目标分支 `feat/fe-batch1a-1129`，标题已是 `fix(web): 补齐部门与字典页遗留体验`。
+- `RESULT.md` 已存在并记录 `check-dev-refs` 退出码 `1` 的完整停止点证据：[RESULT.md](file:///Users/supdger/agent-work/assistant/goal-pilot-rework-1201/RESULT.md)
+- 已按续跑要求在工作目录 `run.log` / `status.log` 补记本轮完成状态。
+
+模型记录：主 Agent 为 SWE-2.1 High（`swe-2-1-high`）；未使用子 Agent。
+
+=== RUN COMPLETE ===
