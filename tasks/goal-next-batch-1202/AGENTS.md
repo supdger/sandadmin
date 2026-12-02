@@ -21,4 +21,4 @@ Carbon、Neon 只在 Antigravity 里用命令行调，不用 Devin 里的同名�
 ## 限制
 - 除上面四个子代理外不许派别的子代理，不许再开会话。不读本目录、所用仓库 checkout 和任务里点名的文件以外的规范或规则。
 - 收费模型（Fable、Astra、Opus、Sol）只在上面的关口用，不拿来跑命令、读大量文件。
-- 开工第一步：在 `~/agent-work/assistant/models.txt` 核对 `.devin/agents/` 里每个 model 都存在。`sol-check` 优先用名字含 `6-2` 和 `sol` 的型号；没有就用列表里档位最高的不带 fusion、sidekick 的 sol 型号，改写 `.devin/agents/sol-check.md`，在 RESULT.md 写明实际用的型号。其他型号不存在就停并写明。
+- 开工第一步：在 `~/agent-work/assistant/models.txt` 核对 `.devin/agents/` 里每个 model 都存在。`sol-check` 用 GPT-6.2 Sol（老板截图确认列表里有，Medium Thinking）；文件里写的是 `gpt-6-2-sol-medium`，若 models.txt 里写法不同就改成列表里 GPT-6.2 Sol 的确切名字，不换别的型号。其他型号不存在就停并写明。
