@@ -9,14 +9,14 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\ProcessDatabase;
+
 /**
  * 任务 worker：webman 自定义进程入口，周期性认领并执行任务。
  * 不创建表结构——sand_system_task_run 由基线迁移负责。
  */
 final class TaskWorker
 {
-    private ?TaskRuntime $runtime = null;
-
     public function onWorkerStart(object $worker): void
     {
         if (!class_exists(\Workerman\Timer::class)) {
@@ -34,18 +34,20 @@ final class TaskWorker
     private function tick(int $maxBatch): void
     {
         try {
-            $this->runtime ??= TaskRuntime::fromWebman();
-            if ($this->runtime === null) {
+            $database = ProcessDatabase::fromWebman();
+            $database?->beginUse();
+            $runtime = TaskRuntime::fromWebman();
+            if ($runtime === null) {
                 return;
             }
             for ($index = 0; $index < $maxBatch; $index++) {
-                if ($this->runtime->executor->tick() === null) {
+                if ($runtime->executor->tick() === null) {
                     break;
                 }
             }
+            $database?->assertNoTransaction();
         } catch (\Throwable $exception) {
-            // 连接可能已断开：丢弃运行时，下个周期重建
-            $this->runtime = null;
+            // 连接可能已断开：下个周期重建运行时，ProcessDatabase 负责探活重连
             error_log('task_worker tick 异常 ' . $exception::class . ': ' . $exception->getMessage());
         }
     }

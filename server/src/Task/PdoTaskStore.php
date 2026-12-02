@@ -9,9 +9,11 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\SqlDialect;
+
 /**
  * sand_system_task_run 的 PDO 实现。表结构只由基线迁移创建，
- * 本类不做任何 DDL；所有时间列按 timestamptz(0) 读写 UTC。
+ * 本类不做任何 DDL；所有时间列按 UTC 读写。
  */
 final class PdoTaskStore implements TaskStore
 {
@@ -21,9 +23,12 @@ final class PdoTaskStore implements TaskStore
         . ' error_code, error_message, created_by, idempotency_key, locked_by,'
         . ' lease_expire_time, attempt, start_time, finish_time, create_time, update_time';
 
+    private readonly SqlDialect $dialect;
+
     public function __construct(private readonly \PDO $pdo)
     {
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $this->dialect = SqlDialect::fromPdo($pdo);
     }
 
     public function insert(TaskRun $task): void
@@ -34,7 +39,8 @@ final class PdoTaskStore implements TaskStore
                 created_by, idempotency_key, attempt,
                 create_time, update_time
              ) VALUES (
-                CAST(:public_id AS uuid), :type, CAST(:payload AS jsonb), :state, :stage, :progress,
+                ' . $this->dialect->uuidParameter(':public_id') . ', :type, '
+                . $this->dialect->jsonParameter(':payload') . ', :state, :stage, :progress,
                 :created_by, :idempotency_key, :attempt,
                 :create_time, :update_time
              )'
@@ -62,7 +68,7 @@ final class PdoTaskStore implements TaskStore
     {
         $statement = $this->prepare(
             'SELECT ' . self::COLUMNS . ' FROM ' . self::TABLE
-            . ' WHERE public_id = CAST(:public_id AS uuid)'
+            . ' WHERE public_id = ' . $this->dialect->uuidParameter(':public_id')
         );
         $statement->execute(['public_id' => $publicId]);
         $row = $this->row($statement);
@@ -106,7 +112,7 @@ final class PdoTaskStore implements TaskStore
                 OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now)
              ORDER BY create_time, id
              LIMIT 10
-             FOR UPDATE SKIP LOCKED'
+             ' . $this->dialect->forUpdateSkipLocked()
         );
         $select->execute(['now' => $this->time($now)]);
         $candidates = $this->rows($select);
@@ -117,23 +123,23 @@ final class PdoTaskStore implements TaskStore
         $exhausted = [];
         $types = [];
         foreach ($candidates as $candidate) {
-            $publicId = self::text($candidate['public_id']);
+            $publicId = self::readString($candidate['public_id']);
             if (self::integer($candidate['attempt']) + 1 > $policy->maxAttempts) {
                 $this->failExhausted($publicId, $now);
                 $exhausted[$publicId] = true;
                 continue;
             }
-            $types[self::text($candidate['type'])] = true;
+            $types[self::readString($candidate['type'])] = true;
         }
 
         $runningCounts = $this->runningCountsByType(array_keys($types), $now);
 
         foreach ($candidates as $candidate) {
-            $publicId = self::text($candidate['public_id']);
+            $publicId = self::readString($candidate['public_id']);
             if (isset($exhausted[$publicId])) {
                 continue;
             }
-            $type = self::text($candidate['type']);
+            $type = self::readString($candidate['type']);
             $limit = $policy->limitFor($type);
             $running = $runningCounts[$type] ?? 0;
             if ($limit > 0 && $running >= $limit) {
@@ -147,14 +153,18 @@ final class PdoTaskStore implements TaskStore
                      attempt = attempt + 1,
                      start_time = COALESCE(start_time, :now),
                      update_time = :now2
-                 WHERE public_id = CAST(:public_id AS uuid)
+                 WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                    AND (state = \'queued\'
                         OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now3))'
             );
-            $leaseUntil = $now->modify(sprintf('+%d seconds', $policy->leaseSeconds));
+            try {
+                $leaseUntil = $now->modify(sprintf('+%d seconds', $policy->leaseSeconds));
+            } catch (\DateMalformedStringException) {
+                $leaseUntil = $now;
+            }
             $update->execute([
                 'worker' => $workerId,
-                'lease' => $this->time($leaseUntil instanceof \DateTimeImmutable ? $leaseUntil : $now),
+                'lease' => $this->time($leaseUntil),
                 'now' => $this->time($now),
                 'now2' => $this->time($now),
                 'public_id' => $publicId,
@@ -199,7 +209,7 @@ final class PdoTaskStore implements TaskStore
         $statement->execute($params);
         $counts = [];
         foreach ($this->rows($statement) as $row) {
-            $counts[self::text($row['type'])] = self::integer($row['running_count']);
+            $counts[self::readString($row['type'])] = self::integer($row['running_count']);
         }
 
         return $counts;
@@ -213,7 +223,7 @@ final class PdoTaskStore implements TaskStore
                  error_code = \'max_attempts_exceeded\',
                  error_message = \'任务多次执行未成功，已停止重试\',
                  finish_time = :now, lease_expire_time = NULL, update_time = :now2
-             WHERE public_id = CAST(:public_id AS uuid)
+             WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                AND state IN (\'queued\', \'running\')'
         );
         $statement->execute([
@@ -235,14 +245,18 @@ final class PdoTaskStore implements TaskStore
             'UPDATE ' . self::TABLE . '
              SET stage = :stage, progress = :progress,
                  lease_expire_time = :lease, update_time = :now
-             WHERE public_id = CAST(:public_id AS uuid)
+             WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                AND state = \'running\' AND locked_by = :worker'
         );
-        $leaseUntil = $now->modify(sprintf('+%d seconds', $leaseSeconds));
+        try {
+            $leaseUntil = $now->modify(sprintf('+%d seconds', $leaseSeconds));
+        } catch (\DateMalformedStringException) {
+            $leaseUntil = $now;
+        }
         $statement->execute([
             'stage' => $stage,
             'progress' => $progress,
-            'lease' => $this->time($leaseUntil instanceof \DateTimeImmutable ? $leaseUntil : $now),
+            'lease' => $this->time($leaseUntil),
             'now' => $this->time($now),
             'public_id' => $publicId,
             'worker' => $workerId,
@@ -257,10 +271,10 @@ final class PdoTaskStore implements TaskStore
         $statement = $this->prepare(
             'UPDATE ' . self::TABLE . '
              SET state = \'succeeded\', stage = \'已完成\', progress = 100,
-                 result = CAST(:result AS jsonb),
+                 result = ' . $this->dialect->jsonParameter(':result') . ',
                  error_code = NULL, error_message = NULL,
                  finish_time = :now, lease_expire_time = NULL, update_time = :now2
-             WHERE public_id = CAST(:public_id AS uuid)
+             WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                AND state = \'running\' AND locked_by = :worker'
         );
         $statement->execute([
@@ -287,7 +301,7 @@ final class PdoTaskStore implements TaskStore
              SET state = \'failed\', stage = \'执行失败\',
                  error_code = :error_code, error_message = :error_message,
                  finish_time = :now, lease_expire_time = NULL, update_time = :now2
-             WHERE public_id = CAST(:public_id AS uuid)
+             WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                AND state = \'running\' AND locked_by = :worker'
         );
         $statement->execute([
@@ -330,7 +344,11 @@ final class PdoTaskStore implements TaskStore
             . ' ORDER BY create_time DESC, id DESC LIMIT :size OFFSET :offset'
         );
         $listParams = $params + ['size' => $pageSize, 'offset' => ($page - 1) * $pageSize];
-        $listStatement->execute($listParams);
+        foreach ($listParams as $key => $value) {
+            $type = is_int($value) ? \PDO::PARAM_INT : \PDO::PARAM_STR;
+            $listStatement->bindValue(':' . $key, $value, $type);
+        }
+        $listStatement->execute();
         $items = [];
         foreach ($this->rows($listStatement) as $row) {
             $items[] = $this->hydrate($row);
@@ -350,11 +368,11 @@ final class PdoTaskStore implements TaskStore
     }
 
     /**
-     * timestamptz(0) 统一按 UTC 写入；读回由 DateTimeImmutable 解析。
+     * 时间列统一按 UTC 写入；MySQL 用无时区字面量，PostgreSQL 保留偏移。
      */
     private function time(\DateTimeImmutable $time): string
     {
-        return $time->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:sP');
+        return $this->dialect->formatTime($time->setTimezone(new \DateTimeZone('UTC')));
     }
 
     /**
@@ -407,7 +425,7 @@ final class PdoTaskStore implements TaskStore
         return $rows;
     }
 
-    private static function text(mixed $value): string
+    private static function readString(mixed $value): string
     {
         if (is_string($value)) {
             return $value;
@@ -421,7 +439,7 @@ final class PdoTaskStore implements TaskStore
 
     private static function nullableText(mixed $value): ?string
     {
-        return $value === null ? null : self::text($value);
+        return $value === null ? null : self::readString($value);
     }
 
     private static function integer(mixed $value): int
@@ -442,14 +460,14 @@ final class PdoTaskStore implements TaskStore
     private function hydrate(array $row): TaskRun
     {
         try {
-            $state = TaskState::from(self::text($row['state'] ?? null));
+            $state = TaskState::from(self::readString($row['state'] ?? null));
         } catch (\ValueError $exception) {
             throw new TaskStorageException('任务记录状态不正确', 0, $exception);
         }
 
         return new TaskRun(
-            publicId: self::text($row['public_id'] ?? null),
-            type: self::text($row['type'] ?? null),
+            publicId: self::readString($row['public_id'] ?? null),
+            type: self::readString($row['type'] ?? null),
             state: $state,
             stage: self::nullableText($row['stage'] ?? null),
             progress: self::integer($row['progress'] ?? null),
@@ -470,7 +488,7 @@ final class PdoTaskStore implements TaskStore
     }
 
     /**
-     * jsonb 经 PDO 返回字符串；NULL 与 JSON null 都按空结果处理。
+     * PDO 驱动可能把 JSON 按字符串或已解码数组返回；NULL 与 JSON null 都按空结果处理。
      *
      * @return array<string, mixed>|null
      */
@@ -479,12 +497,15 @@ final class PdoTaskStore implements TaskStore
         if ($value === null) {
             return null;
         }
-        if (!is_string($value)) {
-            return null;
-        }
-        try {
-            $decoded = json_decode($value, true, 512, JSON_THROW_ON_ERROR);
-        } catch (\JsonException) {
+        if (is_array($value)) {
+            $decoded = $value;
+        } elseif (is_string($value)) {
+            try {
+                $decoded = json_decode($value, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                throw new TaskStorageException('任务记录 JSON 列损坏');
+            }
+        } else {
             throw new TaskStorageException('任务记录 JSON 列损坏');
         }
         if ($decoded === null) {
@@ -512,7 +533,7 @@ final class PdoTaskStore implements TaskStore
             throw new TaskStorageException('任务记录时间列不正确');
         }
 
-        return new \DateTimeImmutable((string) $value);
+        return $this->parseTime((string) $value);
     }
 
     private function dateRequired(mixed $value): \DateTimeImmutable
@@ -524,25 +545,53 @@ final class PdoTaskStore implements TaskStore
             throw new TaskStorageException('任务记录时间列不正确');
         }
 
-        return new \DateTimeImmutable((string) $value);
+        return $this->parseTime((string) $value);
+    }
+
+    private function parseTime(string $value): \DateTimeImmutable
+    {
+        if ($this->dialect->isMysql()) {
+            return new \DateTimeImmutable($value, new \DateTimeZone('UTC'));
+        }
+
+        return new \DateTimeImmutable($value);
     }
 
     private function throwTranslated(\PDOException $exception): never
     {
         $sqlState = (string) $exception->getCode();
-        if ($sqlState === '23505') {
+        $driverCode = self::driverErrorCode($exception);
+        $isUnique = $sqlState === '23505' || ($sqlState === '23000' && $driverCode === 1062);
+        if ($isUnique) {
             if (str_contains($exception->getMessage(), 'uk_sand_system_task_run_idempotency')) {
                 throw new TaskIdempotencyConflictException('相同幂等键的任务已存在', 0, $exception);
             }
             throw new TaskStorageException('任务记录唯一约束冲突', 0, $exception);
         }
-        if ($sqlState === '42P01') {
+        if ($sqlState === '42P01' || $driverCode === 1146) {
             throw new TaskStorageException('任务表不存在，请先应用基线迁移', 0, $exception);
         }
-        if ($sqlState === '23503') {
+        if ($sqlState === '23503' || $driverCode === 1451 || $driverCode === 1452) {
             throw new TaskStorageException('任务关联的用户不存在', 0, $exception);
         }
 
         throw new TaskStorageException('任务存储写入失败', 0, $exception);
+    }
+
+    private static function driverErrorCode(\PDOException $exception): ?int
+    {
+        $errorParts = $exception->errorInfo;
+        if (!is_array($errorParts)) {
+            return null;
+        }
+        $code = $errorParts[1] ?? null;
+        if (is_int($code)) {
+            return $code;
+        }
+        if (is_string($code) && preg_match('/^\d+$/', $code) === 1) {
+            return (int) $code;
+        }
+
+        return null;
     }
 }

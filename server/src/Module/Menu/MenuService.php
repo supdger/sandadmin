@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Menu;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Domain\Plugin\PluginMenuEntry;
 use Sandadmin\Application\Plugin\PluginManifestLoader;
 use Sandadmin\Module\Org\OrgActor;
@@ -28,6 +29,8 @@ final class MenuService
 
     private readonly PluginManifestLoader $manifests;
 
+    private ?SqlDialect $dialect = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
@@ -35,6 +38,11 @@ final class MenuService
         ?PluginManifestLoader $manifests = null,
     ) {
         $this->manifests = $manifests ?? PluginManifestLoader::atDefault();
+    }
+
+    private function dialect(): SqlDialect
+    {
+        return $this->dialect ??= SqlDialect::fromConnection($this->connection);
     }
 
     /**
@@ -293,7 +301,7 @@ final class MenuService
                 [
                     'title' => $title,
                     'icon' => $icon,
-                    'visible' => $visible ? 'true' : 'false',
+                    'visible' => (int) $this->dialect()->booleanValue($visible),
                     'by' => $actor->writerId(),
                     'menu_key' => $key,
                 ],
@@ -315,14 +323,18 @@ final class MenuService
             throw MenuException::invalid(['title' => ['请填写名称']]);
         }
         $this->connection->transactional(function () use ($key, $title, $icon, $visible, $actor, $requestId, $ip, $device): void {
+            $dialect = $this->dialect();
             $this->connection->executeStatement(
                 'INSERT INTO sand_system_menu_override (menu_key, title, icon, visible) VALUES (:menu_key, :title, :icon, :visible)'
-                . ' ON CONFLICT (menu_key) DO UPDATE SET title = EXCLUDED.title, icon = EXCLUDED.icon, visible = EXCLUDED.visible, update_time = CURRENT_TIMESTAMP',
+                . ' ' . $dialect->upsertClause(
+                    ['menu_key'],
+                    ['title' => null, 'icon' => null, 'visible' => null, 'update_time' => 'CURRENT_TIMESTAMP'],
+                ),
                 [
                     'menu_key' => $key,
                     'title' => $title,
                     'icon' => $icon,
-                    'visible' => $visible ? 'true' : 'false',
+                    'visible' => (int) $dialect->booleanValue($visible),
                 ],
             );
             $this->bumpVersion();
@@ -984,7 +996,10 @@ final class MenuService
 
     private function version(): int
     {
-        $raw = $this->connection->fetchOne("SELECT value FROM sand_system_setting WHERE key = 'menu.version'");
+        // key 是 MySQL 保留字，列引用必须按方言加引号
+        $raw = $this->connection->fetchOne(
+            "SELECT value FROM sand_system_setting WHERE " . $this->dialect()->identifier('key') . " = 'menu.version'",
+        );
         if (is_int($raw)) {
             return $raw;
         }
@@ -1001,9 +1016,11 @@ final class MenuService
     private function bumpVersion(): void
     {
         $next = $this->version() + 1;
+        $dialect = $this->dialect();
         $this->connection->executeStatement(
-            "INSERT INTO sand_system_setting (key, value, group_code) VALUES ('menu.version', CAST(:value AS jsonb), 'basic')"
-            . ' ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, update_time = CURRENT_TIMESTAMP',
+            'INSERT INTO sand_system_setting (' . $dialect->identifier('key') . ", value, group_code) VALUES ('menu.version', "
+            . $dialect->jsonParameter(':value') . ", 'basic')"
+            . ' ' . $dialect->upsertClause(['key'], ['value' => null, 'update_time' => 'CURRENT_TIMESTAMP']),
             ['value' => (string) $next],
         );
     }

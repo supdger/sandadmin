@@ -10,7 +10,7 @@ namespace Sandadmin\Tests\Integration\Infra\Plugin;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Plugin\DisableCheckItem;
 use Sandadmin\Domain\Plugin\ExtensionCatalog;
@@ -46,7 +46,7 @@ final class ExtensionRegistryTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         $this->conn = is_string($url) && $url !== ''
-            ? DriverManager::getConnection((new DsnParser())->parse($url))
+            ? DriverManager::getConnection(DatabaseUrlParser::parse($url))
             : DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         if (($this->conn->getParams()['driver'] ?? null) === 'pdo_sqlite') {
             $this->createSqliteSchema();
@@ -153,9 +153,13 @@ final class ExtensionRegistryTest extends TestCase
 
     private function addPluginRow(string $code): void
     {
+        $exists = $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_plugin WHERE code = ?', [$code]);
+        if (is_numeric($exists) && (int) $exists > 0) {
+            return;
+        }
         $this->conn->executeStatement(
             'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)
-             VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING',
+             VALUES (?, ?, ?, ?, ?, ?)',
             [$code, $code, '1.0.0', '^1.0', str_repeat('a', 64), 'installed'],
         );
     }
@@ -287,8 +291,9 @@ final class ExtensionRegistryTest extends TestCase
 
         $this->expectException(UniqueConstraintViolationException::class);
         $this->conn->executeStatement(
-            'INSERT INTO ' . self::TABLE . ' (plugin_code, kind, extension_key, enabled, "sort")
-             VALUES (?, ?, ?, ?, ?)',
+            'INSERT INTO ' . self::TABLE . ' (plugin_code, kind, extension_key, enabled, '
+            . $this->conn->quoteSingleIdentifier('sort')
+            . ') VALUES (?, ?, ?, ?, ?)',
             ['acme', 'file_usage', 'cover', true, 1],
         );
     }

@@ -108,7 +108,10 @@ final class DeptRepository extends Repository
      */
     public function listLeaderViews(): array
     {
-        $rows = $this->connection->iterateAssociative(<<<'SQL'
+        // 根部门（parent_id 为 NULL）排最前：PG 用 NULLS FIRST，MySQL 无此语法；
+        // IS NOT NULL 在两边都是可排序布尔/0-1 表达式，false/0 在前等价于 NULLS FIRST。
+        $nullsFirst = $this->dialect()->isMysql() ? '(d.parent_id IS NOT NULL), d.parent_id' : 'd.parent_id NULLS FIRST';
+        $rows = $this->connection->iterateAssociative(<<<SQL
             SELECT d.id AS dept_id,
                    CASE WHEN u.id IS NULL OR u.delete_time IS NOT NULL THEN NULL ELSE u.id END AS leader_id,
                    CASE WHEN u.id IS NULL OR u.delete_time IS NOT NULL THEN NULL ELSE u.nickname END AS leader_name,
@@ -117,7 +120,7 @@ final class DeptRepository extends Repository
                         WHEN u.status = 2 THEN 'disabled' ELSE 'enabled' END AS leader_status
               FROM sand_system_dept d
               LEFT JOIN sand_system_user u ON u.id = d.leader_id
-             ORDER BY d.parent_id NULLS FIRST, d.sort, d.id
+             ORDER BY {$nullsFirst}, d.sort, d.id
         SQL);
 
         $views = [];

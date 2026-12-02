@@ -8,18 +8,26 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\Exception\DeptNotEmptyException;
 use Sandadmin\Module\Org\Exception\DeptNotFoundException;
 
 /** 部门树的查询、改名、挪动和删除。删除非空仍走 DeptDeletion。 */
 final class DeptService
 {
+    private ?SqlDialect $dialect = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly DeptDeletion $deletion,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
     ) {
+    }
+
+    private function dialect(): SqlDialect
+    {
+        return $this->dialect ??= SqlDialect::fromConnection($this->connection);
     }
 
     /**
@@ -70,9 +78,10 @@ final class DeptService
         $this->assertLeader($draft['leader_id']);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'dept.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
-                $createdId = OrgSql::int($this->connection->fetchOne(
+                $inserted = $this->dialect()->insertAndReturn(
+                    $this->connection,
                     'INSERT INTO sand_system_dept (parent_id, name, leader_id, phone, sort, status, created_by, updated_by)'
-                    . ' VALUES (:parent_id, :name, :leader_id, :phone, :sort, :status, :by, :by) RETURNING id',
+                    . ' VALUES (:parent_id, :name, :leader_id, :phone, :sort, :status, :by, :by)',
                     [
                         'parent_id' => $draft['parent_id'],
                         'name' => $draft['name'],
@@ -82,7 +91,10 @@ final class DeptService
                         'status' => $draft['status'],
                         'by' => $actor->writerId(),
                     ],
-                ));
+                    'sand_system_dept',
+                    ['id'],
+                );
+                $createdId = OrgSql::int($inserted['id'] ?? null);
                 $this->audit->record($actor, 'dept', 'create', '添加了部门' . $draft['name'], 'dept', (string) $createdId, $draft['name'], $requestId, $ip, $device);
 
                 return $this->one($createdId);
@@ -237,7 +249,7 @@ final class DeptService
 
     /**
      * base_version 是该行 update_time 的原样回传，解析不出来的按版本不匹配处理。
-     * 归一成 PG 接受的带时区字面量，交给 UPDATE 的 WHERE 做原子比较。
+     * 归一成当前库接受的时间字面量（PG 带时区、MySQL 归一 UTC），交给 UPDATE 的 WHERE 做原子比较。
      *
      * @param array<string, mixed> $body
      */
@@ -256,7 +268,7 @@ final class DeptService
             throw OrgException::stale();
         }
 
-        return $at->format('Y-m-d H:i:sP');
+        return $this->dialect()->formatTime($at);
     }
 
     private function assertParent(?int $parentId): void

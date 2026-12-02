@@ -10,7 +10,7 @@ namespace Sandadmin\Tests\Integration\Infra\Plugin;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\ParameterType;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Doctrine\DBAL\Types\Types;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Plugin\ExtensionKind;
@@ -36,7 +36,7 @@ final class PluginResidueTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        $this->conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         try {
             $this->conn->executeQuery('SELECT suspend_time FROM sand_system_schedule LIMIT 0');
         } catch (\Throwable) {
@@ -62,7 +62,9 @@ final class PluginResidueTest extends TestCase
         $this->insertPlugin(self::PLUGIN, 'installed');
         $this->insertSchedule(self::PLUGIN . '.tick', self::PLUGIN, $past);
         $this->conn->executeStatement(
-            'INSERT INTO sand_system_schedule_run (schedule_code, trigger, start_time) VALUES (?, ?, ?)',
+            'INSERT INTO sand_system_schedule_run (schedule_code, '
+            . $this->conn->quoteSingleIdentifier('trigger')
+            . ', start_time) VALUES (?, ?, ?)',
             [self::PLUGIN . '.tick', 'schedule', $past],
             [ParameterType::STRING, ParameterType::STRING, Types::DATETIME_IMMUTABLE],
         );

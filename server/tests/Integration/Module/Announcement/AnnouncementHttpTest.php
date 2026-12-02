@@ -9,8 +9,9 @@ namespace Sandadmin\Tests\Integration\Module\Announcement;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Tests\Support\UserFixture;
 use Sandadmin\Module\Announcement\AnnouncementActor;
 use Sandadmin\Module\Announcement\AnnouncementAuditWriter;
 use Sandadmin\Module\Announcement\AnnouncementException;
@@ -40,19 +41,24 @@ final class AnnouncementHttpTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         // 上次中断可能残留夹具，先清再建
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '138000000%'");
         self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name LIKE '公告%部'");
         // 0004 把 level 加宽到 varchar(16)，important（9 字符）才能写入。不改已发布的 0001。
-        $migration = file_get_contents(dirname(__DIR__, 4) . '/database/migrations/0004_widen_announcement_level.sql');
+        $isMysql = (self::$conn->getParams()['driver'] ?? '') === 'pdo_mysql';
+        $migrationFile = $isMysql
+            ? '/database/migrations/mysql/0004_widen_announcement_level.sql'
+            : '/database/migrations/0004_widen_announcement_level.sql';
+        $migration = file_get_contents(dirname(__DIR__, 4) . $migrationFile);
         if (!is_string($migration) || $migration === '') {
             self::fail('缺少 0004 迁移文件');
         }
         self::$conn->executeStatement($migration);
         $width = self::$conn->fetchOne(
             "SELECT character_maximum_length FROM information_schema.columns"
-            . " WHERE table_schema = 'public' AND table_name = 'sand_system_announcement' AND column_name = 'level'",
+            . ' WHERE table_schema = ' . ($isMysql ? 'DATABASE()' : "'public'")
+            . " AND table_name = 'sand_system_announcement' AND column_name = 'level'",
         );
         if (!is_numeric($width) || (int) $width !== 16) {
             self::fail('announcement.level 应为 varchar(16)');
@@ -60,10 +66,9 @@ final class AnnouncementHttpTest extends TestCase
         self::$conn->executeStatement("INSERT INTO sand_system_dept (name, status) VALUES ('公告甲部', 1), ('公告乙部', 1)");
         self::$deptA = self::toInt(self::$conn->fetchOne("SELECT id FROM sand_system_dept WHERE name='公告甲部'"));
         self::$deptB = self::toInt(self::$conn->fetchOne("SELECT id FROM sand_system_dept WHERE name='公告乙部'"));
-        $insert = "INSERT INTO sand_system_user (phone, nickname, password_hash, dept_id, status) VALUES (:p,:n,'h',:d,1) RETURNING id";
-        self::$userA = self::toInt(self::$conn->fetchOne($insert, ['p' => '13800000011', 'n' => '公告管理员', 'd' => self::$deptA]));
-        self::$userB = self::toInt(self::$conn->fetchOne($insert, ['p' => '13800000012', 'n' => '甲部成员', 'd' => self::$deptA]));
-        self::$userOutside = self::toInt(self::$conn->fetchOne($insert, ['p' => '13800000013', 'n' => '乙部成员', 'd' => self::$deptB]));
+        self::$userA = UserFixture::ensureUser(self::$conn, '13800000011', '公告管理员', '公告甲部');
+        self::$userB = UserFixture::ensureUser(self::$conn, '13800000012', '甲部成员', '公告甲部');
+        self::$userOutside = UserFixture::ensureUser(self::$conn, '13800000013', '乙部成员', '公告乙部');
     }
 
     public static function tearDownAfterClass(): void

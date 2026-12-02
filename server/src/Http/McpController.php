@@ -11,8 +11,12 @@ use Sandadmin\Application\Mcp\McpHttpBridge;
 use Sandadmin\Application\Mcp\McpKernel;
 use Sandadmin\Application\Mcp\McpServerFactory;
 use Sandadmin\Application\Mcp\ToolCatalog;
+use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Stream\StreamWriterInterface;
+use Sandadmin\Infra\Mcp\Biz\BusinessCatalog;
+use Sandadmin\Infra\Mcp\Biz\KernelBizGateway;
+use Sandadmin\Infra\Mcp\Biz\OrgActorSource;
 use Sandadmin\Infra\Mcp\Dev\DevCatalog;
 use Sandadmin\Infra\Mcp\DevTokenVerifier;
 use Sandadmin\Infra\Mcp\LogAuditSink;
@@ -40,9 +44,12 @@ final class McpController
      */
     private readonly StreamWriterInterface $streamWriter;
 
-    public function __construct(?StreamWriterInterface $streamWriter = null)
+    private readonly RequestContextStore $contexts;
+
+    public function __construct(?StreamWriterInterface $streamWriter = null, ?RequestContextStore $contexts = null)
     {
         $this->streamWriter = $streamWriter ?? new MemoryStreamWriter();
+        $this->contexts = $contexts ?? new RequestContextStore();
     }
 
     public function streamWriter(): StreamWriterInterface
@@ -66,8 +73,7 @@ final class McpController
             return $this->json(401, ErrorCodeRegistry::MCP_UNAUTHORIZED, '凭据无效或未配置')
                 ->withHeader('WWW-Authenticate', 'Bearer realm="mcp"');
         }
-        $incomingId = $request->header('x-request-id');
-        $requestId = (new RequestIds())->resolve(is_string($incomingId) ? $incomingId : null);
+        $requestId = $this->contexts->ensure($request)->requestId;
         $limiter = new WindowRateLimiter();
         $window = self::intConfig('mcp.dev.window_seconds', 60);
         if (!$limiter->hit('mcp:credential:' . $identity->credential, self::intConfig('mcp.dev.credential_limit', 60), $window)) {
@@ -76,9 +82,9 @@ final class McpController
         $kernel = new McpKernel(
             $identity,
             $limiter,
-            new LogAuditSink(\support\Log::channel('default')),
+            new LogAuditSink(\support\Log::channel('security')),
             $requestId,
-            $request->getRemoteIp(),
+            ClientIpResolver::clientIp($request),
             self::intConfig('mcp.dev.tool_limit', 30),
             $window,
         );
@@ -86,11 +92,25 @@ final class McpController
             'sandadmin',
             '1.x',
             new \Sandadmin\Infra\Log\SdkQuietLogger(\support\Log::channel('default')),
-        ))->build(new ToolCatalog($this->devSpecs()), $kernel);
+        ))->build(new ToolCatalog($this->specs()), $kernel);
 
         return McpHttpBridge::fromPsr7(
             $transport->handle(McpHttpBridge::toPsr7($request, $identity)),
         );
+    }
+
+    /**
+     * 工具清单 = 开发期工具 + 业务工具（v1 接口映射）。
+     * 业务工具的 BizKernel 延迟求值，库不可用时单个工具回 INTERNAL_ERROR，
+     * 不影响 tools/list 与其余工具。
+     *
+     * @return list<\Sandadmin\Domain\Mcp\ToolSpec>
+     */
+    private function specs(): array
+    {
+        $gateway = new KernelBizGateway(BizKernel::fromWebman(...), new OrgActorSource());
+
+        return [...$this->devSpecs(), ...BusinessCatalog::specs($gateway)];
     }
 
     /** @return list<\Sandadmin\Domain\Mcp\ToolSpec> */

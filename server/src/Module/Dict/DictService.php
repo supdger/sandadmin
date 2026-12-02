@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Dict;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
@@ -28,11 +29,18 @@ final class DictService
     /** @var array<string, string>|null 插件编码 → 显示名，一次请求里只查一次 */
     private ?array $pluginNames = null;
 
+    private ?SqlDialect $dialect = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
     ) {
+    }
+
+    private function dialect(): SqlDialect
+    {
+        return $this->dialect ??= SqlDialect::fromConnection($this->connection);
     }
 
     /** @return array{items: list<array<string, mixed>>} */
@@ -41,8 +49,9 @@ final class DictService
         $params = [];
         $where = '1=1';
         if ($keyword !== null && $keyword !== '') {
-            $where = 'name ILIKE :kw';
-            $params['kw'] = '%' . addcslashes($keyword, '%_\\') . '%';
+            $dialect = $this->dialect();
+            $where = $dialect->likeInsensitive('name', ':kw');
+            $params['kw'] = '%' . $dialect->escapeLike($keyword) . '%';
         }
         $rows = $this->connection->fetchAllAssociative(
             'SELECT t.id, t.name, t.code, t.remark, t.is_system, t.extension_key,'
@@ -90,16 +99,20 @@ final class DictService
         $draft = $this->typeDraft($body);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'dict.type.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
-                $createdId = OrgSql::int($this->connection->fetchOne(
+                $inserted = $this->dialect()->insertAndReturn(
+                    $this->connection,
                     'INSERT INTO sand_system_dict_type (code, name, remark, created_by, updated_by)'
-                    . ' VALUES (:code, :name, :remark, :by, :by) RETURNING id',
+                    . ' VALUES (:code, :name, :remark, :by, :by)',
                     [
                         'code' => 'dict_' . bin2hex(random_bytes(8)),
                         'name' => $draft['name'],
                         'remark' => $draft['remark'],
                         'by' => $actor->writerId(),
                     ],
-                ));
+                    'sand_system_dict_type',
+                    ['id'],
+                );
+                $createdId = OrgSql::int($inserted['id'] ?? null);
                 $this->audit->record($actor, 'dict', 'create', '添加了选项组' . $draft['name'], 'dict_type', (string) $createdId, $draft['name'], $requestId, $ip, $device);
 
                 return $this->typeItem($this->requireType($createdId));
@@ -177,20 +190,25 @@ final class DictService
                         [$typeId],
                     );
                 }
-                $createdId = OrgSql::int($this->connection->fetchOne(
+                // 布尔按 (int) booleanValue 绑参：execute 数组恒字符串绑定，'0'/'1' 两库布尔列都合法
+                $inserted = $this->dialect()->insertAndReturn(
+                    $this->connection,
                     'INSERT INTO sand_system_dict_item (type_id, label, value, color, is_default, status, sort, created_by, updated_by)'
-                    . ' VALUES (:type_id, :label, :value, :color, :is_default, :status, :sort, :by, :by) RETURNING id',
+                    . ' VALUES (:type_id, :label, :value, :color, :is_default, :status, :sort, :by, :by)',
                     [
                         'type_id' => $typeId,
                         'label' => $draft['label'],
                         'value' => 'item_' . bin2hex(random_bytes(8)),
                         'color' => $draft['color'],
-                        'is_default' => $draft['is_default'] ? 'true' : 'false',
+                        'is_default' => (int) $this->dialect()->booleanValue($draft['is_default']),
                         'status' => $draft['status'],
                         'sort' => $draft['sort'],
                         'by' => $actor->writerId(),
                     ],
-                ));
+                    'sand_system_dict_item',
+                    ['id'],
+                );
+                $createdId = OrgSql::int($inserted['id'] ?? null);
                 $this->audit->record($actor, 'dict', 'create', '添加了选项' . $draft['label'], 'dict_item', (string) $createdId, $draft['label'], $requestId, $ip, $device);
 
                 return $this->item($this->requireItem($createdId));
@@ -225,7 +243,7 @@ final class DictService
                     [
                         'label' => $draft['label'],
                         'color' => $draft['color'],
-                        'is_default' => $draft['is_default'] ? 'true' : 'false',
+                        'is_default' => (int) $this->dialect()->booleanValue($draft['is_default']),
                         'status' => $draft['status'],
                         'by' => $actor->writerId(),
                         'id' => $id,

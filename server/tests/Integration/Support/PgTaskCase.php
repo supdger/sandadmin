@@ -10,6 +10,8 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Support;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Task\MappedTaskHandlerFactory;
 use Sandadmin\Task\PdoTaskStore;
 use Sandadmin\Task\SystemClock;
@@ -19,10 +21,9 @@ use Sandadmin\Task\TaskExecutor;
 use Sandadmin\Task\TaskHandlerCatalog;
 
 /**
- * 需要真实 PostgreSQL 的任务集成测试基类。
- * 连接串取环境变量 SAND_TEST_DB_URL（pgsql://user[:pass]@host:port/db），
- * 未设置或连不上时全部跳过；表结构须已应用 0001 基线迁移，
- * 测试自身不建表。
+ * 需要真实数据库的任务集成测试基类，按 SAND_TEST_DB_URL 的 scheme
+ * 支持 pgsql 与 mysql 两方言。未设置、解析失败或连不上时全部跳过；
+ * 表结构须已应用 0001 基线迁移，测试自身不建表。
  */
 abstract class PgTaskCase extends TestCase
 {
@@ -36,10 +37,19 @@ abstract class PgTaskCase extends TestCase
 
     protected static int $otherUserId = 0;
 
+    private static ?SqlDialect $dialect = null;
+
     public static function setUpBeforeClass(): void
     {
         $pdo = self::connect();
         if ($pdo === null) {
+            self::$available = false;
+
+            return;
+        }
+        try {
+            self::$dialect = SqlDialect::fromPdo($pdo);
+        } catch (\InvalidArgumentException) {
             self::$available = false;
 
             return;
@@ -59,7 +69,7 @@ abstract class PgTaskCase extends TestCase
     protected function setUp(): void
     {
         if (!self::$available) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向已应用基线迁移的 PostgreSQL');
+            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向已应用基线迁移的 PostgreSQL 或 MySQL');
         }
         self::pdo()->exec('DELETE FROM sand_system_task_run');
     }
@@ -113,64 +123,75 @@ abstract class PgTaskCase extends TestCase
      */
     private static function ensureFixtureUsers(\PDO $pdo): void
     {
+        $dialect = self::$dialect;
+        if (!$dialect instanceof SqlDialect) {
+            throw new \LogicException('测试数据库方言未初始化');
+        }
+
         $findUser = $pdo->prepare('SELECT id FROM sand_system_user WHERE phone = :phone');
-        $insertUser = $pdo->prepare(
-            'INSERT INTO sand_system_user (phone, nickname, password_hash, dept_id, status)
-             VALUES (:phone, :nickname, :hash, :dept, 1) RETURNING id'
-        );
         $dept = $pdo->query("SELECT id FROM sand_system_dept WHERE name = '任务测试部' LIMIT 1");
         $deptId = $dept === false ? false : $dept->fetchColumn();
         if ($deptId === false) {
-            $stmt = $pdo->prepare("INSERT INTO sand_system_dept (name, status) VALUES ('任务测试部', 1) RETURNING id");
-            $stmt->execute();
-            $deptId = (int) $stmt->fetchColumn();
+            $row = $dialect->pdoInsertAndReturn(
+                $pdo,
+                "INSERT INTO sand_system_dept (name, status) VALUES ('任务测试部', 1)",
+                [],
+                'sand_system_dept',
+                ['id'],
+            );
+            $deptId = $row['id'] ?? null;
         }
-        self::$deptId = (int) $deptId;
+        self::$deptId = is_numeric($deptId) ? (int) $deptId : 0;
 
         foreach ([self::class, 'other'] as $label) {
             $phone = $label === self::class ? '13900000001' : '13900000002';
             $findUser->execute(['phone' => $phone]);
             $id = $findUser->fetchColumn();
             if ($id === false) {
-                $insertUser->execute([
-                    'phone' => $phone,
-                    'nickname' => '任务测试用户',
-                    'hash' => 'test-hash',
-                    'dept' => self::$deptId,
-                ]);
-                $id = $insertUser->fetchColumn();
+                $row = $dialect->pdoInsertAndReturn(
+                    $pdo,
+                    'INSERT INTO sand_system_user (phone, nickname, password_hash, dept_id, status)'
+                    . ' VALUES (:phone, :nickname, :hash, :dept, 1)',
+                    [
+                        'phone' => $phone,
+                        'nickname' => '任务测试用户',
+                        'hash' => 'test-hash',
+                        'dept' => self::$deptId,
+                    ],
+                    'sand_system_user',
+                    ['id'],
+                );
+                $id = $row['id'] ?? null;
             }
+            $id = is_numeric($id) ? (int) $id : 0;
             if ($label === self::class) {
-                self::$userId = (int) $id;
+                self::$userId = $id;
             } else {
-                self::$otherUserId = (int) $id;
+                self::$otherUserId = $id;
             }
         }
     }
 
+    /**
+     * 只按 SAND_TEST_DB_URL 建一条 PDO 连接，解析与 DSN 生成走
+     * DatabaseConfig，不再手写 scheme 判断。
+     */
     private static function connect(): ?\PDO
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
             return null;
         }
-        $parts = parse_url($url);
-        if (!is_array($parts) || ($parts['scheme'] ?? '') !== 'pgsql') {
-            return null;
-        }
-        $host = (string) ($parts['host'] ?? '127.0.0.1');
-        $port = (int) ($parts['port'] ?? 5432);
-        $database = ltrim((string) ($parts['path'] ?? ''), '/');
-        $username = (string) ($parts['user'] ?? 'postgres');
-        $password = (string) ($parts['pass'] ?? '');
-        if ($database === '') {
+        try {
+            $config = DatabaseConfig::normalize(['url' => $url]);
+        } catch (\InvalidArgumentException) {
             return null;
         }
         try {
             return new \PDO(
-                sprintf('pgsql:host=%s;port=%d;dbname=%s', $host, $port, $database),
-                $username,
-                $password,
+                DatabaseConfig::buildPdoDsn($config),
+                $config['user'],
+                $config['password'],
                 [
                     \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
                     \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,

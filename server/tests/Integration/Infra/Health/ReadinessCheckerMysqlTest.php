@@ -1,0 +1,124 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Integration\Infra\Health;
+
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Http\HealthController;
+use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Health\ReadinessChecker;
+use support\Request;
+
+/** 隔离 MySQL 上的迁移版本与可写状态就绪判定；改坏账本的用例全程在事务内并回滚。 */
+final class ReadinessCheckerMysqlTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || !str_starts_with(strtolower($url), 'mysql://')) {
+            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 MySQL');
+        }
+    }
+
+    public function testHostMigrationVersionIsReadyWhenMysqlLedgerMatchesCatalog(): void
+    {
+        $database = self::database();
+        $database->beginUse();
+        $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
+
+        self::assertTrue($status['ok']);
+        self::assertSame(7, $status['applied']);
+        self::assertSame(0, $status['pending']);
+        self::assertSame('0007', $status['current']);
+        self::assertSame('0007', $status['expected']);
+
+        $checker = new ReadinessChecker(
+            static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
+            static fn (): array => $status,
+            null,
+        );
+        self::assertTrue($checker->check()->ready());
+    }
+
+    public function testReadyEndpointReturns200AgainstIsolatedMysqlWhenRedisIsDisabled(): void
+    {
+        $database = self::database();
+        $database->beginUse();
+        $catalog = ReadinessChecker::loadHostCatalog($database);
+        $checker = new ReadinessChecker(
+            static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
+            static fn (): array => ReadinessChecker::migrationStatus($database, $catalog),
+            null,
+        );
+        $controller = new HealthController(static fn (): string => '服务就绪', null, $checker);
+        $response = $controller->ready(new Request("GET /health/ready HTTP/1.1\r\nHost: example.test\r\n\r\n"));
+        $body = json_decode($response->rawBody(), true);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertIsArray($body);
+        self::assertSame('ready', $body['status'] ?? null);
+        $checks = $body['checks'] ?? null;
+        self::assertIsArray($checks);
+        self::assertSame(['status' => 'ok'], $checks['database'] ?? null);
+        self::assertSame(['status' => 'disabled'], $checks['redis'] ?? null);
+        $migration = $checks['migration'] ?? null;
+        self::assertIsArray($migration);
+        self::assertSame('ok', $migration['status'] ?? null);
+        self::assertSame('0007', $migration['current'] ?? null);
+    }
+
+    public function testReadOnlyTransactionRejectsMysqlWriteProbe(): void
+    {
+        $database = self::database();
+        $database->beginUse();
+        self::assertTrue(ReadinessChecker::isDatabaseWritable($database));
+
+        $pdo = $database->pdo();
+        $pdo->exec('SET SESSION transaction_read_only = 1');
+        $pdo->exec('START TRANSACTION READ ONLY');
+        try {
+            self::assertFalse(ReadinessChecker::isDatabaseWritable($database));
+        } finally {
+            if ($pdo->inTransaction()) {
+                $pdo->exec('ROLLBACK');
+            }
+            $pdo->exec('SET SESSION transaction_read_only = 0');
+        }
+
+        self::assertTrue(ReadinessChecker::isDatabaseWritable($database));
+    }
+
+    public function testFailedLedgerRowRejectsReadinessInsideRolledBackTransaction(): void
+    {
+        $database = self::database();
+        $database->beginUse();
+        $dbal = $database->dbal();
+        $dbal->beginTransaction();
+        try {
+            $changed = $dbal->executeStatement(
+                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = '0007'",
+            );
+            self::assertSame(1, $changed);
+            $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
+            self::assertFalse($status['ok']);
+        } finally {
+            $dbal->rollBack();
+        }
+
+        self::assertTrue(
+            ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database))['ok'],
+        );
+    }
+
+    private static function database(): ProcessDatabase
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+
+        return new ProcessDatabase(['url' => $url, 'connect_timeout' => 2]);
+    }
+}

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Module\Org;
 
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
@@ -108,9 +109,10 @@ final class PasswordChangeTest extends OrgCase
 
     private function addSession(int $userId, string $token): void
     {
+        $dialect = SqlDialect::fromConnection($this->conn);
         $this->conn->executeStatement(
             'INSERT INTO sand_system_session (user_id, token_hash, auth_method, ip, expire_time)'
-            . ' VALUES (?, ?, \'password\', \'127.0.0.1\', CURRENT_TIMESTAMP + INTERVAL \'1 hour\')',
+            . ' VALUES (?, ?, \'password\', \'127.0.0.1\', CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(1, 'hour') . ')',
             [$userId, hash('sha256', $token)],
         );
     }

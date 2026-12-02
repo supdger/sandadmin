@@ -18,11 +18,12 @@ use Sandadmin\Domain\File\FileRepository;
 use Sandadmin\Domain\File\FileUsage;
 use Sandadmin\Domain\File\FileUsageState;
 use Sandadmin\Domain\File\FileVisibility;
+use Sandadmin\Infra\Db\SqlDialect;
 
 /**
  * sand_system_file / sand_system_file_usage 的 PDO 实现。
  * 表结构只由 0001 基线迁移创建，本类不做任何 DDL；
- * 全部时间列按 timestamptz(0) 读写。
+ * 全部时间列按 UTC 读写。
  */
 final class PdoFileRepository implements FileRepository
 {
@@ -37,37 +38,44 @@ final class PdoFileRepository implements FileRepository
     private const FILE_FROM = ' FROM sand_system_file f'
         . ' LEFT JOIN sand_system_user usr ON usr.id = f.uploader_id';
 
+    private readonly SqlDialect $dialect;
+
     public function __construct(private readonly \PDO $pdo)
     {
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $this->dialect = SqlDialect::fromPdo($pdo);
     }
 
     public function insert(FileDraft $draft): int
     {
         try {
-            $statement = $this->pdo->prepare(
+            $row = $this->dialect->pdoInsertAndReturn(
+                $this->pdo,
                 'INSERT INTO sand_system_file ('
                 . ' original_name, kind, media_type, extension, size_bytes, sha256,'
                 . ' storage_key, visibility, purpose, usage_tracked, uploader_id'
                 . ' ) VALUES ('
                 . ' :original_name, :kind, :media_type, :extension, :size_bytes, :sha256,'
                 . ' :storage_key, :visibility, :purpose, :usage_tracked, :uploader_id'
-                . ' ) RETURNING id'
+                . ' )',
+                [
+                    'original_name' => $draft->originalName,
+                    'kind' => $draft->kind->value,
+                    'media_type' => $draft->mediaType,
+                    'extension' => $draft->extension,
+                    'size_bytes' => $draft->sizeBytes,
+                    'sha256' => $draft->sha256,
+                    'storage_key' => $draft->storageKey,
+                    'visibility' => $draft->visibility->value,
+                    'purpose' => $draft->purpose->value,
+                    // execute 数组恒按字符串绑定；0/1 在两种库的布尔列都是合法输入。
+                    'usage_tracked' => (int) $this->dialect->booleanValue($draft->usageTracked),
+                    'uploader_id' => $draft->uploaderId,
+                ],
+                'sand_system_file',
+                ['id'],
             );
-            $statement->execute([
-                'original_name' => $draft->originalName,
-                'kind' => $draft->kind->value,
-                'media_type' => $draft->mediaType,
-                'extension' => $draft->extension,
-                'size_bytes' => $draft->sizeBytes,
-                'sha256' => $draft->sha256,
-                'storage_key' => $draft->storageKey,
-                'visibility' => $draft->visibility->value,
-                'purpose' => $draft->purpose->value,
-                'usage_tracked' => $draft->usageTracked ? 't' : 'f',
-                'uploader_id' => $draft->uploaderId,
-            ]);
-            $id = $statement->fetchColumn();
+            $id = $row['id'] ?? null;
         } catch (\Throwable $error) {
             throw FileException::internal('文件元数据写入失败', $error);
         }
@@ -115,10 +123,10 @@ final class PdoFileRepository implements FileRepository
                 . ' ORDER BY f.create_time DESC, f.id DESC'
                 . ' LIMIT :limit OFFSET :offset'
             );
-            $statement->bindValue('limit', $pageSize, \PDO::PARAM_INT);
-            $statement->bindValue('offset', ($page - 1) * $pageSize, \PDO::PARAM_INT);
+            $statement->bindValue(':limit', $pageSize, \PDO::PARAM_INT);
+            $statement->bindValue(':offset', ($page - 1) * $pageSize, \PDO::PARAM_INT);
             foreach ($params as $key => $value) {
-                $statement->bindValue($key, $value);
+                $statement->bindValue(':' . $key, $value);
             }
             $statement->execute();
             $rows = $statement->fetchAll();
@@ -184,8 +192,8 @@ final class PdoFileRepository implements FileRepository
         try {
             $statement = $this->pdo->prepare(
                 'INSERT INTO sand_system_file_usage (file_id, subject_type, subject_id, label)'
-                . ' VALUES (:file_id, :subject_type, :subject_id, :label)'
-                . ' ON CONFLICT (file_id, subject_type, subject_id) DO NOTHING'
+                . ' VALUES (:file_id, :subject_type, :subject_id, :label) '
+                . $this->dialect->upsertNothingClause(['file_id', 'subject_type', 'subject_id'])
             );
             $statement->execute([
                 'file_id' => $usage->fileId,
@@ -253,8 +261,8 @@ final class PdoFileRepository implements FileRepository
         $conditions = ['f.delete_time IS NULL', "f.purpose = 'attachment'"];
         $params = [];
         if ($query->keyword !== null && $query->keyword !== '') {
-            $conditions[] = "f.original_name ILIKE :keyword ESCAPE '\\'";
-            $params['keyword'] = '%' . $this->escapeLike($query->keyword) . '%';
+            $conditions[] = $this->dialect->likeInsensitive('f.original_name', ':keyword');
+            $params['keyword'] = '%' . $this->dialect->escapeLike($query->keyword) . '%';
         }
         if ($query->kind !== null) {
             $conditions[] = 'f.kind = :kind';
@@ -274,19 +282,19 @@ final class PdoFileRepository implements FileRepository
         }
         if ($query->createTimeFrom !== null) {
             $conditions[] = 'f.create_time >= :create_time_from';
-            $params['create_time_from'] = $query->createTimeFrom->format(\DateTimeInterface::ATOM);
+            $params['create_time_from'] = $this->time($query->createTimeFrom);
         }
         if ($query->createTimeTo !== null) {
             $conditions[] = 'f.create_time <= :create_time_to';
-            $params['create_time_to'] = $query->createTimeTo->format(\DateTimeInterface::ATOM);
+            $params['create_time_to'] = $this->time($query->createTimeTo);
         }
 
         return [implode(' AND ', $conditions), $params];
     }
 
-    private function escapeLike(string $value): string
+    private function time(\DateTimeImmutable $time): string
     {
-        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
+        return $this->dialect->formatTime($time->setTimezone(new \DateTimeZone('UTC')));
     }
 
     /**
@@ -333,7 +341,7 @@ final class PdoFileRepository implements FileRepository
                 uploaderName: is_string($uploaderName) ? $uploaderName : null,
                 usageState: FileUsageState::resolve(self::bool($hasUsage), self::bool($usageTracked)),
                 usageLabel: is_string($usageLabel) ? $usageLabel : null,
-                createTime: new \DateTimeImmutable($createTime),
+                createTime: $this->parseTime($createTime),
             );
         } catch (FileException $error) {
             throw $error;
@@ -362,13 +370,22 @@ final class PdoFileRepository implements FileRepository
                 $subjectType,
                 $subjectId,
                 $label,
-                new \DateTimeImmutable($createTime),
+                $this->parseTime($createTime),
             );
         } catch (FileException $error) {
             throw $error;
         } catch (\Throwable $error) {
             throw FileException::internal('文件引用记录损坏', $error);
         }
+    }
+
+    private function parseTime(string $value): \DateTimeImmutable
+    {
+        if ($this->dialect->isMysql()) {
+            return new \DateTimeImmutable($value, new \DateTimeZone('UTC'));
+        }
+
+        return new \DateTimeImmutable($value);
     }
 
     private static function bool(mixed $value): bool

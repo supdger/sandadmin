@@ -9,10 +9,12 @@ namespace Sandadmin\Infra\Log;
 
 /**
  * 日志留存策略：解析 config('log') 各通道的 retention 配置并校验下限。
- * 安全类（security）下限 183 天、普通类（general）下限 30 天，缺省按 general、
- * 183 天——网络安全法要求网络日志留存不少于六个月是下限依据（T-4/N9）。
- * 文件日志清理（LogFileCleaner/LogRetentionWorker）与将来的库表日志
- * （审计、登录日志表）清理统一从本类取留存天数。
+ * 安全类（security：登录、操作、审计、找回/双因素、权限变更）下限 6 个自然月
+ * 不可调低，按最长跨度折 184 天（6 个连续自然月最多 184 天，如 7–12 月）；
+ * 普通类（general）缺省 183 天、下限 30 天——网络安全法要求网络日志留存
+ * 不少于六个月是安全类下限依据（T-4/N9/X5）。文件日志清理
+ * （LogFileCleaner/LogRetentionWorker）与将来的库表日志（审计、登录日志表）
+ * 清理统一从本类取留存天数。
  *
  * @phpstan-type ChannelRetention array{name:string,kind:string,days:int,files:list<string>}
  */
@@ -20,9 +22,11 @@ final class LogRetentionPolicy
 {
     public const KIND_SECURITY = 'security';
     public const KIND_GENERAL = 'general';
-    public const MIN_SECURITY_DAYS = 183;
+    public const MIN_SECURITY_MONTHS = 6;
+    public const MIN_SECURITY_DAYS = 184;
     public const MIN_GENERAL_DAYS = 30;
     public const DEFAULT_DAYS = 183;
+    public const DEFAULT_SECURITY_DAYS = self::MIN_SECURITY_DAYS;
 
     /** @var array<string, ChannelRetention> */
     private readonly array $channels;
@@ -46,7 +50,9 @@ final class LogRetentionPolicy
                 $retention = [];
             }
             $kind = $retention['kind'] ?? self::KIND_GENERAL;
-            $days = $retention['days'] ?? self::DEFAULT_DAYS;
+            $days = $retention['days'] ?? ($kind === self::KIND_SECURITY
+                ? self::DEFAULT_SECURITY_DAYS
+                : self::DEFAULT_DAYS);
             $channels[$name] = [
                 'name' => $name,
                 'kind' => is_string($kind) ? $kind : '',
@@ -60,7 +66,8 @@ final class LogRetentionPolicy
 
     /**
      * 任一通道配置非法或 days 低于所属类别下限时抛 LogRetentionException，
-     * 错误信息写明通道、配置值与下限，由启动守卫转成拒绝启动。
+     * 错误信息写明通道、配置值与下限，由启动守卫转成拒绝启动。安全类下限
+     * 按月折算：MIN_SECURITY_MONTHS 个连续自然月最长 MIN_SECURITY_DAYS 天。
      */
     public function assertValid(): void
     {
@@ -78,13 +85,21 @@ final class LogRetentionPolicy
                 continue;
             }
             if ($channel['days'] < $min) {
-                $errors[] = sprintf(
-                    '日志通道 %s 留存 %d 天低于 %s 类下限 %d 天',
-                    $channel['name'],
-                    $channel['days'],
-                    $channel['kind'],
-                    $min,
-                );
+                $errors[] = $channel['kind'] === self::KIND_SECURITY
+                    ? sprintf(
+                        '日志通道 %s 留存 %d 天低于 security 类下限 %d 天（%d 个自然月）',
+                        $channel['name'],
+                        $channel['days'],
+                        $min,
+                        self::MIN_SECURITY_MONTHS,
+                    )
+                    : sprintf(
+                        '日志通道 %s 留存 %d 天低于 %s 类下限 %d 天',
+                        $channel['name'],
+                        $channel['days'],
+                        $channel['kind'],
+                        $min,
+                    );
             }
         }
         if ($errors !== []) {

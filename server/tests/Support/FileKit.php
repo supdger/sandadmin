@@ -17,7 +17,7 @@ use Sandadmin\Tests\Support\FakeCleanupQueue;
 use Sandadmin\Tests\Support\FakeFileRepository;
 use Sandadmin\Tests\Support\FakeIdempotencyStore;
 
-/** 单元测试装配：真实 Flysystem 本地存储（临时目录）+ 内存仓储。 */
+/** 单元测试装配：真实本机存储（临时目录，走 SafeFs）+ 内存仓储。 */
 final class FileKit
 {
     public static function scratchRoot(): string
@@ -41,10 +41,11 @@ final class FileKit
                 continue;
             }
             $path = $item->getPathname();
-            if ($item->isDir()) {
-                rmdir($path);
-            } else {
+            // 链接只解链：isDir 跟随符号链接，会把指向外部的链当真目录 rmdir
+            if ($item->isLink() || !$item->isDir()) {
                 unlink($path);
+            } else {
+                rmdir($path);
             }
         }
         rmdir($root);
