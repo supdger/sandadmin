@@ -38,6 +38,7 @@ AGENTS.md 和 skill 让 AI 上手，框架自己带 MCP 服务让 AI 能查能�
 | 用/改 MCP 服务、给 AI 工具开能力、接外部 MCP | `references/mcp.md` |
 | 分支、测试、静态检查、编译检查、合并、发版、回退 | `references/delivery-loop.md` |
 | 写/改 AGENTS.md、给项目新增自带 skill | `references/project-selfdesc.md` |
+| 验收项目自描述能力（全新 AI 会话盲测）、填盲测验收记录 | `references/ai-blind-test.md` |
 
 3. 后端分层、命名、编号、响应壳等代码写法规矩不在本 skill，按 AGENTS.md
    指的 backend/frontend skill 走；本 skill 只管「流程怎么走、门禁过没过」。

@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\DatabaseUrlParser;
+
 /**
  * CLI 入口装配：加载 .env 与 config/task.php，构造 TaskRuntime。
  * 不创建表结构——sand_system_task_run 由基线迁移负责。
@@ -24,6 +26,7 @@ final class TaskCli
         if (is_file($basePath . DIRECTORY_SEPARATOR . 'support' . DIRECTORY_SEPARATOR . 'gssencmode.php')) {
             require_once $basePath . DIRECTORY_SEPARATOR . 'support' . DIRECTORY_SEPARATOR . 'gssencmode.php';
         }
+        self::loadConfig($basePath);
         $databaseConfig = self::databaseConfig();
         $taskConfig = self::taskConfig($basePath);
         if ($databaseConfig === null || $taskConfig === null) {
@@ -44,6 +47,20 @@ final class TaskCli
     }
 
     /**
+     * 装载 config/ 让 support\Log 等宿主设施在 CLI 可用（任务执行日志
+     * 走 default 通道，与 webman task_worker 同一份配置）；排除项与
+     * webman 启动口径一致（route/container 不在此装载）。
+     */
+    private static function loadConfig(string $basePath): void
+    {
+        $configPath = $basePath . DIRECTORY_SEPARATOR . 'config';
+        if (!is_dir($configPath) || !class_exists(\Webman\Config::class)) {
+            return;
+        }
+        \Webman\Config::load($configPath, ['route', 'container']);
+    }
+
+    /**
      * @return array<string, mixed>|null
      */
     private static function databaseConfig(): ?array
@@ -56,14 +73,26 @@ final class TaskCli
         if ($database === '' || $username === '') {
             return null;
         }
+        $type = $env['DB_TYPE'] ?? 'pgsql';
+        $defaultPort = self::isMysqlType($type) ? 3306 : 5432;
 
         return [
+            'driver' => $type,
             'host' => $env['DB_HOST'] ?? '127.0.0.1',
-            'port' => (int) ($env['DB_PORT'] ?? 5432),
+            'port' => (int) ($env['DB_PORT'] ?? $defaultPort),
             'database' => $database,
             'username' => $username,
             'password' => $env['DB_PASSWORD'] ?? '',
         ];
+    }
+
+    private static function isMysqlType(string $type): bool
+    {
+        try {
+            return DatabaseUrlParser::normalizeDriver($type) === 'pdo_mysql';
+        } catch (\InvalidArgumentException) {
+            return false;
+        }
     }
 
     /**

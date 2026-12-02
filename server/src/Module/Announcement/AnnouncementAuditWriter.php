@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Announcement;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Types\Types;
+use Sandadmin\Domain\Audit\AuditChangeRedactor;
 
 /**
  * 公告操作审计：写 sand_system_audit_log（只增不改）。
@@ -44,12 +46,17 @@ final class AnnouncementAuditWriter
             'target_type' => 'announcement',
             'target_id' => (string) $announcementId,
             'target_label' => mb_substr($title, 0, 128),
-            'succeeded' => 'true',
-            'changes' => $changes === null ? null : json_encode($changes, JSON_UNESCAPED_UNICODE),
+            'succeeded' => true,
+            'changes' => $changes === null ? null : json_encode(
+                AuditChangeRedactor::redact('announcement', 'announcement', $changes),
+                JSON_UNESCAPED_UNICODE,
+            ),
             'ip' => $ip,
             'location' => '',
             'device_label' => $deviceLabel ?? '',
             'request_id' => $requestId,
+        ], [
+            'succeeded' => Types::BOOLEAN,
         ]);
     }
 }

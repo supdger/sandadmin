@@ -7,9 +7,11 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package;
 
+use Sandadmin\Infra\BuildKind;
+
 /**
- * 网页安装开关。生产环境一律视为编译版，不允许在线安装或升级。
- * 未设置 SAND_COMPILED 时也按编译版处理，避免漏配就放开安装。
+ * 网页安装开关。生产等于编译制品，构建形态只委托 BuildKind 判定；
+ * SAND_PACKAGE_OPS 只是未编译开发构建里的网页申请通道开关。
  */
 final class PackageGate
 {
@@ -19,29 +21,23 @@ final class PackageGate
 
     public const COMPILED_PLUGIN_MESSAGE = '这个后台不能在网页上安装或升级插件，要加插件请找负责部署的人。';
 
-    public static function production(): bool
+    public static function production(?string $buildManifest = null): bool
     {
-        $env = getenv('APP_ENV');
-
-        return is_string($env) && $env === 'production';
+        return self::compiled($buildManifest);
     }
 
-    public static function compiled(): bool
+    public static function compiled(?string $buildManifest = null): bool
     {
-        if (self::production()) {
-            return true;
-        }
-        $flag = getenv('SAND_COMPILED');
-        if (!is_string($flag) || $flag === '') {
-            return true;
+        if ($buildManifest !== null) {
+            return BuildKind::compiledForFile($buildManifest);
         }
 
-        return $flag !== '0';
+        return BuildKind::compiled();
     }
 
-    public static function opsEnabled(): bool
+    public static function opsEnabled(?string $buildManifest = null): bool
     {
-        if (self::compiled()) {
+        if (self::compiled($buildManifest)) {
             return false;
         }
 

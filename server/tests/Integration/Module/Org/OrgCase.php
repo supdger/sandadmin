@@ -9,7 +9,7 @@ namespace Sandadmin\Tests\Integration\Module\Org;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Org\DeptRepository;
 use Sandadmin\Module\Org\RoleRepository;
@@ -33,7 +33,7 @@ abstract class OrgCase extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        $this->conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         $this->resetTables();
         $this->depts = new DeptRepository($this->conn);
         $this->users = new UserRepository($this->conn);
@@ -58,6 +58,9 @@ abstract class OrgCase extends TestCase
         $this->conn->executeStatement('DELETE FROM sand_system_task_run');
         $this->conn->executeStatement('DELETE FROM sand_system_role_dept');
         $this->conn->executeStatement('DELETE FROM sand_system_user_role');
+        // MySQL 对自引用 RESTRICT 逐行检查，整表 DELETE 也会被既有父子行挡住；
+        // 测试清场先把自引用与负责人引用断开，再按外键方向删行。
+        $this->conn->executeStatement('UPDATE sand_system_dept SET parent_id = NULL, leader_id = NULL');
         $this->conn->executeStatement('DELETE FROM sand_system_user');
         $this->conn->executeStatement('DELETE FROM sand_system_dept');
         $this->conn->executeStatement('DELETE FROM sand_system_role');

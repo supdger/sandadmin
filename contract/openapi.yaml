@@ -8,11 +8,13 @@ info:
     人读约定见 contract/api-conventions.md。
 
 # ── 错误码总表：code → {http_status, summary}
-# common: true 的四个通用码接口不用逐个声明；业务码才写进 x-error-codes。
+# common: true 的五个通用码接口不用逐个声明；业务码才写进 x-error-codes。
 x-error-catalog:
   VALIDATION_FAILED:   {http_status: 422, summary: 请求内容有误，请按提示修改, common: true, note: 装配层部分路径按 400 返回，取值语义不变}
   UNAUTHENTICATED:     {http_status: 401, summary: 请先登录, common: true}
   PERMISSION_DENIED:   {http_status: 403, summary: 你没有权限做这个操作, common: true}
+  CSRF_REJECTED:       {http_status: 403, summary: 请求未通过来源安全校验, common: true, note: 全局 CsrfMiddleware 对 /api/admin/v1 写操作发出}
+  RATE_LIMITED:        {http_status: 429, summary: 请求太频繁，请稍后再试, common: true, note: 全局限流中间件发出并带 Retry-After}
   INTERNAL_ERROR:      {http_status: 500, summary: 系统出了点问题，请稍后再试, common: true}
   SESSION_EXPIRED:     {http_status: 401, summary: 会话过期或已吊销（B2 链预留）}
   NOT_FOUND:           {http_status: 404, summary: 要找的内容不存在或已被删除}
@@ -53,6 +55,7 @@ x-error-catalog:
   PLUGIN_VERSION_INCOMPATIBLE: {http_status: 409, summary: 不能装比现在更旧的版本}
   PLUGIN_BUSY:         {http_status: 409, summary: 已有别的安装或升级在进行}
   PLUGIN_PACKAGE_INVALID: {http_status: 422, summary: 这个文件不是能用的安装包}
+  PLUGIN_MIGRATIONS_FORBIDDEN: {http_status: 422, summary: 这个安装包带数据库迁移，迁移执行器上线前不能安装或升级}
   PLUGIN_CONTRACT_CONFLICT: {http_status: 409, summary: 插件契约与现有声明冲突，本次安装或升级没有生效}
   PLUGIN_OPERATION_FORBIDDEN: {http_status: 403, summary: 只有超级管理员能安装和升级；编译版拒绝}
   SYSTEM_UPDATE_OPERATION_FORBIDDEN: {http_status: 403, summary: 系统更新被禁（编译版或开关关闭）}
@@ -228,6 +231,52 @@ x-mcp-tools:
 # 契约面之外，继续在 route.php 哨兵段手写，由开发构建剔除。
 
 paths:
+  # ── 存活探针（Sandadmin\Http\HealthController，宿主独占 /health/ 前缀）──
+  /health/live:
+    get:
+      operationId: healthLive
+      summary: 常驻进程存活探针
+      description: >-
+        进程存活即 200 + 简单 JSON；不查库、不查 Redis、不鉴权，
+        就绪检查（DB/Redis/迁移版本）属 /health/ready。
+        应答不是契约信封。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\HealthController::live'
+      x-permission: public
+      responses: {'200': {description: 存活应答（非契约信封）}}
+
+  /health/ready:
+    get:
+      operationId: healthReady
+      summary: 依赖就绪探针
+      description: >-
+        数据库、迁移版本与本部署已启用的 Redis 取 AND：全部就绪 200，
+        任一失败或装配不可用 503；未启用 Redis 时该检查明确为 disabled
+        且不参与否决。迁移版本按宿主 host 迁移目录与账本核对，序列、
+        checksum、failed/缺行/未应用都视为未就绪。不鉴权，不返回异常
+        细节、连接串或内部地址。应答不是契约信封。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\HealthController::ready'
+      x-permission: public
+      responses:
+        '200': {description: 依赖就绪应答（非契约信封）}
+        '503': {description: 依赖未就绪应答（非契约信封）}
+
+  /health/release:
+    get:
+      operationId: healthRelease
+      summary: 发布摘流探针
+      description: >-
+        只反映本机发布摘流门：未摘流 200，摘流中或摘流旗标不可读 503；
+        不查库、不查 Redis、不鉴权。它不是 /health/ready，200 不声明
+        DB/Redis/迁移版本就绪；完整依赖就绪由 /health/ready 以 AND 聚合。应答不是契约信封。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\HealthController::release'
+      x-permission: public
+      responses:
+        '200': {description: 可接流应答（非契约信封）}
+        '503': {description: 发布摘流中（非契约信封）}
+
   # ── 文件（app\controller\FileController）──
   /api/admin/v1/files:
     post:
@@ -1116,7 +1165,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upload'
       x-permission: super
-      x-error-codes: [PLUGIN_PACKAGE_INVALID, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, PLUGIN_ALREADY_INSTALLED]
+      x-error-codes: [PLUGIN_PACKAGE_INVALID, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, PLUGIN_ALREADY_INSTALLED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/plugins/{plugin_code}:
     get:
@@ -1136,7 +1185,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::install'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_ALREADY_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_ALREADY_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1147,7 +1196,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upgrade'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1179,6 +1228,17 @@ paths:
       x-permission: authenticated
       x-error-codes: [UPDATE_NOT_AVAILABLE]
       responses: {'200': {description: 契约信封}}
+  /api/admin/v1/system/update/probe:
+    get:
+      operationId: systemUpdateProbe
+      summary: 系统更新回环探测应答
+      description: >-
+        离线探测的应答端点：探测发起方是实例自身（POST /system/update/check 签发一次性挑战后回环取回），
+        只认回环来源 + 未过期挑战 + token 一致，其余一律 404。不挂会话鉴权，应答不是契约信封。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\UpdateProbeController::probe'
+      x-permission: public
+      responses: {'200': {description: 回环挑战回显（非契约信封，私有探测协议）}}
   /api/admin/v1/system/update/start:
     post:
       operationId: systemUpdateStart

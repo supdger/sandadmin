@@ -20,12 +20,12 @@ description: 在 SandAdmin 1.x（PHP/Webman + Doctrine DBAL，PostgreSQL/MySQL �
 
 1. **内核权威在 `server/src`（命名空间 `Sandadmin\`）**，`server/app` 只是薄壳、`server/config` 管路由/中间件/进程/数据库、`server/plugin/` 是 Composer 产物目录不是源码 —— 新代码进 `src`，分层和目录见 [references/backend-structure.md](references/backend-structure.md)。
 2. **数据访问只走 DBAL 仓储层（`src/Infra/Db`）**：禁止裸写 PDO/拼接 SQL/`SELECT *`/非白名单字段；方言差异只许出现在 `Infra/Db` 方言文件里，规则见 [references/database.md](references/database.md)。
-3. **双库是硬要求**：PostgreSQL 15+ 和 MySQL 8.0+ 都支持（推荐并测试 8.4 LTS，特性小版本见 v4 L-1）；每份迁移覆盖两库——方言无关子集优先、差异处同一逻辑两套方言由迁移层分流——且都带回退脚本；**生产环境不执行回退脚本**，生产回退只切上一版制品 + 按需恢复备份，写法见 [references/database.md](references/database.md)。
+3. **双库是硬要求**：PostgreSQL 15+ 和 MySQL 8.4 LTS+ 都支持（8.4 LTS 即支持下限——MySQL 8.0 系列 2026-04 已停官方支持，11-19 口径；特性小版本见 v4 L-1）；每份迁移覆盖两库——方言无关子集优先、差异处同一逻辑两套方言由迁移层分流——且都带回退脚本；**生产环境不执行回退脚本**，生产回退只切上一版制品 + 按需恢复备份，写法见 [references/database.md](references/database.md)。
 4. **编号分两类**：数量可预见的表（部门、岗位、菜单、角色等）用 `int` 自增；不可预见持续增长的表（日志、会话、票据等）用雪花 64 位 `bigint`（方案甲 41 位毫秒 + 13 位节点 + 9 位序列，应用层发号、接口输出字符串）；nanoid 只作对外不可猜链接的单独一列、不当主键；逐表归类以《编号两列表-修订》为准（老板审表前是草稿）；分区表两库一律不建数据库级外键，见 [references/database.md](references/database.md)。
 5. **TypePHP 兼容写法是硬规矩**：`declare(strict_types=1)`、全量类型标注、禁魔术方法/动态属性/动态调用/可变变量、常驻进程不存请求态；PHPStan 最高级别是合并门禁，见 [references/typephp.md](references/typephp.md)。
 6. **响应壳走 v1 契约信封**：`/api/admin/v1` 内出 `{code,message,...,request_id}` 形状，业务拒绝抛契约异常不自己拼响应；路由、中间件链、异常 handler 写法见 [references/backend-structure.md](references/backend-structure.md)。
 7. **鉴权只认内核会话 + v1 权限码**：身份一律走 `IdentityProvider`/`RequestContext`，代码里不自己解析令牌、不构造身份；RBAC、数据范围、审计、sudo 高危操作规则见 [references/security-auth.md](references/security-auth.md)。
-8. **安全开关口径固定**：日志留存可配置——安全日志（登录、操作、审计、找回/双因素事件、权限变更）下限 183 天、界面不许调低，普通日志默认 183 天、可下调到 30 天；TOTP 双因素和密码定期更换是后台开关、默认关（等保三级部署必须开双因素）；开发免登录整条链只在开发构建存在、生产包编译期剔除；机器令牌走 `sand_system_api_token`（摘要 + scope + 过期 + authz_version 联动），MCP 高危写只生成待确认请求由人 sudo 批准，见 [references/security-auth.md](references/security-auth.md)。
+8. **安全开关口径固定**：日志留存可配置——安全日志（登录、操作、审计、找回/双因素事件、权限变更）下限 183 天、界面不许调低，普通日志默认 183 天、可下调到 30 天；TOTP 双因素对后台管理员账号强制绑定（TOTP 手机验证器 + 恢复码，无开关可关，11-19 口径），普通后台账号默认不要求、管理员可按角色强制（等保三级部署在此之上扩大强制面），密码定期更换是后台开关、默认关；开发免登录整条链只在开发构建存在、生产包编译期剔除；机器令牌走 `sand_system_api_token`（摘要 + scope + 过期 + authz_version 联动），MCP 高危写只生成待确认请求由人 sudo 批准，见 [references/security-auth.md](references/security-auth.md)。
 9. **部署形态**：生产环境 = CI 构建的编译制品，不安装、不编译、无网页安装器；生产上插件动作只有查看/启用/停用，见 [references/backend-structure.md](references/backend-structure.md)。
 10. **不做代码生成器**——网页版、命令行脚手架都不做（生成业务代码的工具才算；从 OpenAPI 机械派生的路由表/权限注册表/MCP 工具表/TS 类型/测试骨架是构建产物【老板 2026-11-17 已定 R-2】）；新模块和大方案先做能力对照表（对照 saiadmin 6.x、若依、Laravel、ThinkPHP 生态、webman 官方插件），没有对照表不通过。
 

@@ -10,6 +10,7 @@ namespace Sandadmin\Infra\File;
 use Ramsey\Uuid\Uuid;
 use Sandadmin\Application\File\CleanupQueue;
 use Sandadmin\Domain\File\FileException;
+use Sandadmin\Infra\Db\SqlDialect;
 
 /**
  * 清理任务的受理实现：向 sand_system_task_run 投递 type=cleanup.files 的
@@ -21,9 +22,12 @@ final class PdoCleanupQueue implements CleanupQueue
 {
     private const TASK_TYPE = 'cleanup.files';
 
+    private readonly SqlDialect $dialect;
+
     public function __construct(private readonly \PDO $pdo)
     {
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $this->dialect = SqlDialect::fromPdo($pdo);
     }
 
     public function enqueue(int $createdBy, ?string $idempotencyKey): array
@@ -38,20 +42,22 @@ final class PdoCleanupQueue implements CleanupQueue
             }
         }
         $taskId = Uuid::uuid4()->toString();
-        $now = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d H:i:sP');
+        $now = $this->time(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
         try {
             $statement = $this->pdo->prepare(
                 'INSERT INTO sand_system_task_run ('
                 . ' public_id, type, payload, state, stage, progress,'
                 . ' created_by, idempotency_key, attempt, create_time, update_time'
                 . ' ) VALUES ('
-                . ' CAST(:public_id AS uuid), :type, \'{}\'::jsonb, \'queued\', \'排队中\', 0,'
+                . ' ' . $this->dialect->uuidParameter(':public_id') . ', :type, '
+                . $this->dialect->jsonParameter(':payload') . ', \'queued\', \'排队中\', 0,'
                 . ' :created_by, :idempotency_key, 0, :create_time, :update_time'
                 . ' )'
             );
             $statement->execute([
                 'public_id' => $taskId,
                 'type' => self::TASK_TYPE,
+                'payload' => '{}',
                 'created_by' => $createdBy,
                 'idempotency_key' => $idempotencyKey,
                 'create_time' => $now,
@@ -78,7 +84,7 @@ final class PdoCleanupQueue implements CleanupQueue
     {
         try {
             $statement = $this->pdo->prepare(
-                'SELECT public_id::text AS public_id, state FROM sand_system_task_run'
+                'SELECT ' . $this->dialect->textExpression('public_id') . ' AS public_id, state FROM sand_system_task_run'
                 . ' WHERE type = :type AND idempotency_key = :key'
             );
             $statement->execute(['type' => self::TASK_TYPE, 'key' => $idempotencyKey]);
@@ -96,5 +102,10 @@ final class PdoCleanupQueue implements CleanupQueue
         }
 
         return ['task_id' => $publicId, 'state' => $state];
+    }
+
+    private function time(\DateTimeImmutable $time): string
+    {
+        return $this->dialect->formatTime($time->setTimezone(new \DateTimeZone('UTC')));
     }
 }

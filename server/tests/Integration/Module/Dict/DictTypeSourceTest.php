@@ -9,7 +9,8 @@ namespace Sandadmin\Tests\Integration\Module\Dict;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Doctrine\DBAL\Types\Types;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Org\OrgAudit;
@@ -32,7 +33,7 @@ final class DictTypeSourceTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::wipe();
     }
 
@@ -80,9 +81,11 @@ final class DictTypeSourceTest extends TestCase
             [
                 'code' => $code,
                 'name' => $name,
-                'system' => $isSystem ? 'true' : 'false',
+                'system' => $isSystem,
                 'ext' => $extensionKey,
             ],
+            // 布尔必须显式声明类型：PG 按 'true'/'false' 字面量、MySQL 按 1/0 转换
+            ['system' => Types::BOOLEAN],
         );
     }
 

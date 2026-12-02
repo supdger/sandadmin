@@ -1,0 +1,59 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Infra\Db;
+
+/** PDO 异常分类：只把连接类故障标成可重建连接，约束/语法错误不误判重连。 */
+final class PdoError
+{
+    public static function isConnectionFailure(\PDOException $error): bool
+    {
+        $state = self::sqlState($error);
+        if ($state !== '' && (str_starts_with($state, '08') || in_array($state, ['57P01', '57P02', '57P03'], true))) {
+            return true;
+        }
+        if (self::isMysqlConnectionError($error)) {
+            return true;
+        }
+        $message = strtolower($error->getMessage());
+
+        return str_contains($message, 'server closed the connection')
+            || str_contains($message, 'connection refused')
+            || str_contains($message, 'connection reset')
+            || str_contains($message, 'terminating connection')
+            || str_contains($message, 'no connection to the server')
+            || str_contains($message, 'could not connect to server')
+            || str_contains($message, 'gone away')
+            || str_contains($message, 'lost connection');
+    }
+
+    /** MySQL 连接故障常报 HY000，需要按错误信息的驱动错误码再分类。 */
+    private static function isMysqlConnectionError(\PDOException $error): bool
+    {
+        $info = $error->errorInfo;
+        if (!is_array($info)) {
+            return false;
+        }
+        $driverCode = $info[1] ?? null;
+        if (is_string($driverCode) && preg_match('/^\d+$/', $driverCode) === 1) {
+            $driverCode = (int) $driverCode;
+        }
+
+        return is_int($driverCode) && in_array($driverCode, [2002, 2003, 2006, 2013, 2055], true);
+    }
+
+    private static function sqlState(\PDOException $error): string
+    {
+        $info = $error->errorInfo;
+        if (is_array($info) && isset($info[0]) && is_string($info[0])) {
+            return strtoupper($info[0]);
+        }
+        $code = $error->getCode();
+
+        return is_string($code) ? strtoupper($code) : '';
+    }
+}

@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\ProcessDatabase;
+
 /**
  * 任务子系统的运行时装配：存储、投递、执行、处理器清单。
  * 数据库连接由调用方注入（webman 进程经共享连接入口，CLI 经
@@ -26,24 +28,23 @@ final readonly class TaskRuntime
     }
 
     /**
-     * webman 进程入口：从 config('database.connections.pgsql') 取连接参数。
-     * 统一数据库连接入口（B1/B2）落地前，PDO 由 TaskConnection 这个
-     * 可替换接缝构造；落地后只改这一处。
+     * webman 进程入口：经 ProcessDatabase 复用本进程连接；CLI 仍走
+     * TaskConnection 的一次性连接。
      */
     public static function fromWebman(): ?self
     {
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
+        $database = ProcessDatabase::fromWebman();
+        if (!$database instanceof ProcessDatabase) {
             return null;
         }
         $taskConfig = config('task');
 
         try {
             return self::fromPdo(
-                TaskConnection::pdo($database),
+                $database->pdo(),
                 is_array($taskConfig) ? $taskConfig : [],
                 self::workerId(),
             );
@@ -74,9 +75,27 @@ final readonly class TaskRuntime
         return new self(
             store: $store,
             dispatcher: new TaskDispatcher($store, $clock),
-            executor: new TaskExecutor($store, $handlers, $clock, $workerId, $config),
+            executor: new TaskExecutor($store, $handlers, $clock, $workerId, $config, null, self::taskLogger()),
             handlers: $handlers,
             config: $config,
         );
+    }
+
+    /**
+     * 任务执行日志走 default 通道（结构化 JSON + RequestScope 注入）；
+     * 配置未装载（裸 CLI/测试）时返回 null，执行器回落 error_log。
+     */
+    private static function taskLogger(): ?\Psr\Log\LoggerInterface
+    {
+        try {
+            $log = function_exists('config') ? config('log') : null;
+            if (!is_array($log) || !isset($log['default']) || !is_array($log['default'])) {
+                return null;
+            }
+
+            return \support\Log::channel('default');
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }

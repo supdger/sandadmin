@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\File;
 
 use Sandadmin\Domain\File\FileException;
+use Sandadmin\Infra\Db\DatabaseConfig;
 
 /**
  * 文件模块的临时连接入口：从数据库配置数组构造 PDO。
@@ -22,32 +23,24 @@ final class FileConnection
      */
     public static function pdo(array $databaseConfig): \PDO
     {
-        $driver = $databaseConfig['driver'] ?? null;
-        if ($driver !== 'pgsql' && $driver !== 'pdo_pgsql') {
-            throw FileException::internal('文件模块只支持 PostgreSQL');
+        try {
+            $normalized = DatabaseConfig::normalize($databaseConfig);
+        } catch (\InvalidArgumentException $exception) {
+            throw FileException::internal($exception->getMessage(), $exception);
         }
-        $host = $databaseConfig['host'] ?? '127.0.0.1';
-        $port = $databaseConfig['port'] ?? 5432;
-        $database = $databaseConfig['database'] ?? '';
-        $username = $databaseConfig['username'] ?? '';
-        $password = $databaseConfig['password'] ?? '';
-        $host = is_string($host) && $host !== '' ? $host : '127.0.0.1';
-        $port = is_int($port) ? $port : (is_string($port) && preg_match('/^\d+$/', $port) === 1 ? (int) $port : 5432);
-        $database = is_string($database) ? $database : '';
-        $username = is_string($username) ? $username : '';
-        $password = is_string($password) ? $password : '';
-        if ($database === '' || $username === '') {
-            throw FileException::internal('数据库配置不完整');
+        $options = [
+            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
+        ];
+        if ($normalized['driver'] === 'pdo_mysql') {
+            $options[\PDO::ATTR_EMULATE_PREPARES] = false;
         }
 
         return new \PDO(
-            sprintf('pgsql:host=%s;port=%d;dbname=%s', $host, $port, $database),
-            $username,
-            $password,
-            [
-                \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-                \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
-            ]
+            DatabaseConfig::buildPdoDsn($normalized),
+            $normalized['user'],
+            $normalized['password'],
+            $options,
         );
     }
 }

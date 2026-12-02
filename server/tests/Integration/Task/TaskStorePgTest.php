@@ -19,7 +19,7 @@ use Sandadmin\Tests\Support\TaskRunFixture;
 
 /**
  * PdoTaskStore 对 sand_system_task_run 基线表的读写与认领语义验证。
- * 需要 SAND_TEST_DB_URL 指向已应用 0001 基线迁移的 PostgreSQL。
+ * 需要 SAND_TEST_DB_URL 指向已应用 0001 基线迁移的 PostgreSQL 或 MySQL。
  */
 #[Group('integration')]
 final class TaskStorePgTest extends PgTaskCase
@@ -38,7 +38,7 @@ final class TaskStorePgTest extends PgTaskCase
         self::assertNotNull($found);
         self::assertSame('export.users', $found->type);
         self::assertSame(TaskState::Queued, $found->state);
-        // jsonb 不保留键序，逐键断言而不是整体比对
+        // json 列不保证保留键序，逐键断言而不是整体比对
         self::assertSame('all', $found->payload['scope'] ?? null);
         self::assertSame(1, $found->payload['page'] ?? null);
         self::assertSame(self::$userId, $found->createdBy);

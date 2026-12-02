@@ -121,6 +121,12 @@ final class SseStreamWriter implements StreamWriterInterface
         return $this->paused;
     }
 
+    /** drain 按连接号保护活跃流；新增网络 writer 时必须提供同等入口。 */
+    public function connectionId(): int
+    {
+        return $this->connection->id;
+    }
+
     public function whenClientGone(\Closure $gone): void
     {
         $this->gone = $gone;

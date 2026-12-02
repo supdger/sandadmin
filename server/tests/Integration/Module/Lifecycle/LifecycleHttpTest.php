@@ -9,8 +9,9 @@ namespace Sandadmin\Tests\Integration\Module\Lifecycle;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Tests\Support\UserFixture;
 use Sandadmin\Module\Lifecycle\LifecycleActor;
 use Sandadmin\Module\Lifecycle\LifecycleHttp;
 use Sandadmin\Module\Lifecycle\LifecycleRepository;
@@ -32,14 +33,14 @@ final class LifecycleHttpTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '1380000002%'");
         self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name='生命周期部'");
-        self::$conn->executeStatement("INSERT INTO sand_system_dept (name, status) VALUES ('生命周期部', 1) ON CONFLICT DO NOTHING");
+        // 前一行已按名删除，直接插入即可（MySQL 无 ON CONFLICT）
+        self::$conn->executeStatement("INSERT INTO sand_system_dept (name, status) VALUES ('生命周期部', 1)");
         $dept = self::toInt(self::$conn->fetchOne("SELECT id FROM sand_system_dept WHERE name='生命周期部'"));
-        $insert = "INSERT INTO sand_system_user (phone, nickname, password_hash, dept_id, status) VALUES (:p,:n,'h',:d,1) RETURNING id";
-        self::$userId = self::toInt(self::$conn->fetchOne($insert, ['p' => '13800000021', 'n' => '申请人', 'd' => $dept]));
-        self::$otherId = self::toInt(self::$conn->fetchOne($insert, ['p' => '13800000022', 'n' => '旁观人', 'd' => $dept]));
+        self::$userId = UserFixture::ensureUser(self::$conn, '13800000021', '申请人', '生命周期部');
+        self::$otherId = UserFixture::ensureUser(self::$conn, '13800000022', '旁观人', '生命周期部');
     }
 
     public static function tearDownAfterClass(): void

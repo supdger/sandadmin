@@ -8,7 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\LocalFileStorage;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
 
 /** 把用户导出表写成 purpose=export 的文件，供任务下载。不记录文件内容。 */
 final class UserExportFile
@@ -45,26 +47,42 @@ final class UserExportFile
         fclose($stream);
         $sha = hash('sha256', $csv);
 
-        return OrgSql::int($connection->fetchOne(
+        $dialect = SqlDialect::fromConnection($connection);
+        $params = [
+            'original_name' => '用户列表.csv',
+            'kind' => 'sheet',
+            'media_type' => 'text/csv',
+            'extension' => 'csv',
+            'size_bytes' => strlen($csv),
+            'sha256' => $sha,
+            'storage_key' => $key,
+            'visibility' => 'private',
+            'purpose' => 'export',
+            'uploader_id' => $uploaderId,
+        ];
+        $idColumn = '';
+        $idValue = '';
+        if ($dialect->isMysql()) {
+            // MySQL 基线把文件主键归为雪花 bigint；PostgreSQL 仍用身份列默认值
+            $params['id'] = SnowflakeRuntime::next();
+            $idColumn = 'id, ';
+            $idValue = ':id, ';
+        }
+        // usage_tracked 恒为 false 内联字面量，两库都是合法布尔写法
+        $inserted = $dialect->insertAndReturn(
+            $connection,
             'INSERT INTO sand_system_file ('
-            . ' original_name, kind, media_type, extension, size_bytes, sha256,'
+            . ' ' . $idColumn . 'original_name, kind, media_type, extension, size_bytes, sha256,'
             . ' storage_key, visibility, purpose, usage_tracked, uploader_id'
             . ' ) VALUES ('
-            . ' :original_name, :kind, :media_type, :extension, :size_bytes, :sha256,'
+            . ' ' . $idValue . ':original_name, :kind, :media_type, :extension, :size_bytes, :sha256,'
             . ' :storage_key, :visibility, :purpose, false, :uploader_id'
-            . ' ) RETURNING id',
-            [
-                'original_name' => '用户列表.csv',
-                'kind' => 'sheet',
-                'media_type' => 'text/csv',
-                'extension' => 'csv',
-                'size_bytes' => strlen($csv),
-                'sha256' => $sha,
-                'storage_key' => $key,
-                'visibility' => 'private',
-                'purpose' => 'export',
-                'uploader_id' => $uploaderId,
-            ],
-        ));
+            . ' )',
+            $params,
+            'sand_system_file',
+            ['id'],
+        );
+
+        return OrgSql::int($inserted['id'] ?? null);
     }
 }

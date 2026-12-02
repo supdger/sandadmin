@@ -22,8 +22,16 @@ return [
     app\bootstrap\ContractIntegrityGuard::class,
     // 弱密码命中表：进程启动载入一次 + 生产缺失拒启自检（C-18）。
     app\bootstrap\WeakPasswordGuard::class,
-    // 日志留存下限自检：通道 retention.days 低于类别下限即拒绝启动（T-4/N9）。
+    // 日志留存下限自检：通道 retention.days 低于类别下限即拒绝启动（T-4/N9/X5）。
     app\bootstrap\LogRetentionGuard::class,
+    // A-5：生产环境未配置 security.site_origin 即拒绝启动。
+    app\bootstrap\SiteOriginGuard::class,
+    // C7：按 file.instances 判定本地盘文件存储能否启动；生产多副本或任意环境非法值拒启。
+    app\bootstrap\FileStorageGuard::class,
+    // 发号器节点配置自检：节点号不在部署号段内或回拨阈值缺失即拒绝启动（v4 J-3）。
+    app\bootstrap\IdGeneratorGuard::class,
+    // 常驻进程运行配置 schema 自检 + 内存水位回收定时器（3i P2）。
+    app\bootstrap\RuntimeConfigGuard::class,
     support\bootstrap\Session::class,
     Webman\ThinkOrm\ThinkOrm::class,
 ];

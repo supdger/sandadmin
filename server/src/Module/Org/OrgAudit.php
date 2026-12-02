@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Types\Types;
+use Sandadmin\Domain\Audit\AuditChangeRedactor;
 
 /** 组织模块审计：与业务写共用连接，由调用方放进同一事务。 */
 final class OrgAudit
@@ -40,12 +42,17 @@ final class OrgAudit
             'target_type' => $targetType,
             'target_id' => $targetId,
             'target_label' => mb_substr($targetLabel, 0, 128),
-            'succeeded' => 'true',
-            'changes' => $changes === null ? null : json_encode($changes, JSON_UNESCAPED_UNICODE),
+            'succeeded' => true,
+            'changes' => $changes === null ? null : json_encode(
+                AuditChangeRedactor::redact($module, $targetType, $changes),
+                JSON_UNESCAPED_UNICODE,
+            ),
             'ip' => self::ip($ip),
             'location' => '',
             'device_label' => $deviceLabel === null ? '' : mb_substr($deviceLabel, 0, 64),
             'request_id' => mb_substr($requestId, 0, 64),
+        ], [
+            'succeeded' => Types::BOOLEAN,
         ]);
     }
 

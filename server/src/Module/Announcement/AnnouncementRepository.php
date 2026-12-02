@@ -12,6 +12,7 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Query\Page;
 use Sandadmin\Infra\Db\Repository;
 use Sandadmin\Infra\Db\Row;
+use Sandadmin\Infra\Db\SqlDialect;
 
 /**
  * sand_system_announcement 仓储。公告本体只负责主表行；
@@ -78,7 +79,7 @@ final class AnnouncementRepository extends Repository
         $this->whereLikePrefix($builder, 'title', $query->keyword, 'kw');
         if ($query->state === AnnouncementState::DERIVED_EXPIRED) {
             $builder->andWhere('expire_time IS NOT NULL AND expire_time <= :now');
-            $builder->setParameter('now', new \DateTimeImmutable()->format(DATE_ATOM));
+            $builder->setParameter('now', $this->resolveDialect()->formatTime(new \DateTimeImmutable()));
         } elseif ($query->state !== null) {
             $this->whereEq($builder, 'state', $query->state, 'st');
         }
@@ -88,29 +89,32 @@ final class AnnouncementRepository extends Repository
 
     public function create(AnnouncementDraft $draft, int $userId): int
     {
-        // insert() 只回受影响行数，identity 主键要用 RETURNING 取
+        $dialect = $this->resolveDialect();
         $now = new \DateTimeImmutable();
-        $id = $this->connection->fetchOne(
+        $pinnedSql = $draft->pinned ? 'true' : 'false';
+        $row = $dialect->insertAndReturn(
+            $this->connection,
             'INSERT INTO sand_system_announcement'
             . ' (title, content, scope, level, pinned, state, expire_time,'
             . '  create_time, update_time, created_by, updated_by)'
-            . ' VALUES (:title, :content, :scope, :level, :pinned, :state, :expire_time,'
-            . '  :create_time, :update_time, :created_by, :updated_by)'
-            . ' RETURNING id',
+            . ' VALUES (:title, :content, :scope, :level, ' . $pinnedSql . ', :state, :expire_time,'
+            . '  :create_time, :update_time, :created_by, :updated_by)',
             [
                 'title' => $draft->title,
                 'content' => $draft->content,
                 'scope' => $draft->scope->value,
                 'level' => $draft->level->value,
-                'pinned' => $draft->pinned ? 'true' : 'false',
                 'state' => AnnouncementState::Draft->value,
-                'expire_time' => $draft->expireTime?->format(DATE_ATOM),
-                'create_time' => $now->format(DATE_ATOM),
-                'update_time' => $now->format(DATE_ATOM),
+                'expire_time' => $draft->expireTime === null ? null : $dialect->formatTime($draft->expireTime),
+                'create_time' => $dialect->formatTime($now),
+                'update_time' => $dialect->formatTime($now),
                 'created_by' => $userId,
                 'updated_by' => $userId,
             ],
+            'sand_system_announcement',
+            ['id'],
         );
+        $id = $row['id'] ?? null;
         if (!is_numeric($id)) {
             throw new \RuntimeException('公告创建后未取到编号');
         }
@@ -120,14 +124,15 @@ final class AnnouncementRepository extends Repository
 
     public function update(int $id, AnnouncementDraft $draft, int $userId): void
     {
+        $dialect = $this->resolveDialect();
         $this->updateRow($id, [
             'title' => $draft->title,
             'content' => $draft->content,
             'scope' => $draft->scope->value,
             'level' => $draft->level->value,
-            'pinned' => $draft->pinned,
-            'expire_time' => $draft->expireTime,
-            'update_time' => new \DateTimeImmutable(),
+            'pinned' => $dialect->booleanValue($draft->pinned),
+            'expire_time' => $draft->expireTime === null ? null : $dialect->formatTime($draft->expireTime),
+            'update_time' => $dialect->formatTime(new \DateTimeImmutable()),
             'updated_by' => $userId,
         ]);
     }
@@ -135,6 +140,7 @@ final class AnnouncementRepository extends Repository
     public function publish(int $id, int $userId): void
     {
         // 重新发布保留首次发布时间：已读记录不清空，老收件人不再弹窗
+        $dialect = $this->resolveDialect();
         $firstPublished = $this->connection->fetchOne(
             'SELECT published_time FROM sand_system_announcement WHERE id = :id',
             ['id' => $id],
@@ -143,17 +149,18 @@ final class AnnouncementRepository extends Repository
             'state' => AnnouncementState::Published->value,
             'published_time' => is_string($firstPublished) && $firstPublished !== ''
                 ? $firstPublished
-                : new \DateTimeImmutable(),
-            'update_time' => new \DateTimeImmutable(),
+                : $dialect->formatTime(new \DateTimeImmutable()),
+            'update_time' => $dialect->formatTime(new \DateTimeImmutable()),
             'updated_by' => $userId,
         ]);
     }
 
     public function withdraw(int $id, int $userId): void
     {
+        $dialect = $this->resolveDialect();
         $this->updateRow($id, [
             'state' => AnnouncementState::Withdrawn->value,
-            'update_time' => new \DateTimeImmutable(),
+            'update_time' => $dialect->formatTime(new \DateTimeImmutable()),
             'updated_by' => $userId,
         ]);
     }
@@ -247,6 +254,7 @@ final class AnnouncementRepository extends Repository
     /** @param list<int> $fileIds */
     public function replaceImageUsages(int $announcementId, array $fileIds, string $title): void
     {
+        $dialect = $this->resolveDialect();
         $this->connection->delete('sand_system_file_usage', [
             'subject_type' => 'announcement',
             'subject_id' => (string) $announcementId,
@@ -257,7 +265,7 @@ final class AnnouncementRepository extends Repository
                 'subject_type' => 'announcement',
                 'subject_id' => (string) $announcementId,
                 'label' => '公告《' . mb_substr($title, 0, 40) . '》',
-                'create_time' => new \DateTimeImmutable()->format(DATE_ATOM),
+                'create_time' => $dialect->formatTime(new \DateTimeImmutable()),
             ]);
         }
     }
@@ -326,10 +334,12 @@ final class AnnouncementRepository extends Repository
     public function markRead(int $announcementId, int $userId): void
     {
         // 主键冲突即已读过，幂等
+        $dialect = $this->resolveDialect();
         $this->connection->executeStatement(
             'INSERT INTO sand_system_announcement_read (announcement_id, user_id, read_time)'
-            . ' VALUES (:aid, :uid, :time) ON CONFLICT DO NOTHING',
-            ['aid' => $announcementId, 'uid' => $userId, 'time' => new \DateTimeImmutable()->format(DATE_ATOM)],
+            . ' VALUES (:aid, :uid, :time) '
+            . $dialect->upsertNothingClause(['announcement_id', 'user_id']),
+            ['aid' => $announcementId, 'uid' => $userId, 'time' => $dialect->formatTime(new \DateTimeImmutable())],
         );
     }
 
@@ -386,7 +396,7 @@ final class AnnouncementRepository extends Repository
     public function popupFor(AnnouncementActor $actor, \DateTimeImmutable $now): array
     {
         $params = [
-            'now' => $now->format(DATE_ATOM),
+            'now' => $this->resolveDialect()->formatTime($now),
             'uid' => $actor->userId,
         ];
         $types = [];
@@ -430,6 +440,11 @@ final class AnnouncementRepository extends Repository
         );
 
         return is_string($name) ? $name : null;
+    }
+
+    private function resolveDialect(): SqlDialect
+    {
+        return SqlDialect::fromConnection($this->connection);
     }
 
     /**

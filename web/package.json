@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:smoke": "playwright test",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -22,7 +23,7 @@
     "@tanstack/react-query": "5.105.0",
     "@wangeditor/editor": "5.1.23",
     "@wangeditor/editor-for-react": "1.0.6",
-    "dompurify": "3.4.16",
+    "dompurify": "3.4.18",
     "echarts": "^6.1.0",
     "i18next": "26.5.12",
     "marked": "^18.2.0",
@@ -36,6 +37,7 @@
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
+    "@playwright/test": "1.65.0",
     "@testing-library/jest-dom": "7.0.1",
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.8",

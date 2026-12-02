@@ -26,8 +26,18 @@ use Sandadmin\Infra\Db\Query\Page;
  */
 abstract class Repository
 {
+    private ?SqlDialect $dialect = null;
+
     public function __construct(protected readonly Connection $connection)
     {
+    }
+
+    /**
+     * 方言实例惰性缓存：判定依赖连接参数/一次版本查询，不在构造期连库。
+     */
+    protected function dialect(): SqlDialect
+    {
+        return $this->dialect ??= SqlDialect::fromConnection($this->connection);
     }
 
     abstract protected function table(): string;
@@ -187,8 +197,10 @@ abstract class Repository
         if (!in_array($field, $this->likeFields(), true)) {
             throw new InvalidQueryException("字段不支持模糊查询：{$field}", [$field => 'like_not_allowed']);
         }
-        $queryBuilder->setParameter($param, addcslashes($value, '%_\\') . '%');
-        $queryBuilder->andWhere($queryBuilder->expr()->like($this->column($field, '筛选'), ':' . $param, "'\\'"));
+        // 转义符用 !：MySQL 字符串里反斜杠要二次转义，PG 按标准字符串处理，两边语义不一致；
+        // ! 在两种字符串字面量里都不是特殊字符。
+        $queryBuilder->setParameter($param, $this->dialect()->escapeLike($value) . '%');
+        $queryBuilder->andWhere($this->column($field, '筛选') . ' LIKE :' . $param . " ESCAPE '!'");
     }
 
     /**
@@ -231,8 +243,8 @@ abstract class Repository
     }
 
     /**
-     * DBAL 把未显式声明类型的参数按字符串绑定，DateTimeInterface 需先转成
-     * 带时区偏移的 ISO 8601（timestamptz 按字面量解析，不能丢时区）。
+     * DBAL 把未显式声明类型的参数按字符串绑定，DateTimeInterface 需按方言格式化
+     * （PG timestamptz 带时区偏移，MySQL datetime 存 UTC 墙钟）。
      *
      * @param array<string, scalar|\DateTimeInterface|null> $data
      *
@@ -250,10 +262,16 @@ abstract class Repository
     private function bindValue(string|int|float|bool|\DateTimeInterface|null $value): string|int|float|null
     {
         if ($value instanceof \DateTimeInterface) {
-            return $value->format(DATE_ATOM);
+            // PG timestamptz 需要带时区偏移的字面量；MySQL datetime 拒收时区后缀，统一存 UTC 墙钟。
+            return $this->dialect()->formatTime(\DateTimeImmutable::createFromInterface($value));
         }
-        // pgsql 布尔列不接受空串：PHP false 未声明类型会绑定成 ''，显式转字面量
+        // pgsql 布尔列不接受空串：PHP false 未声明类型会绑定成 ''，显式转字面量；
+        // MySQL tinyint(1) 拒收 'true'/'false' 字符串，要绑 1/0。
         if (is_bool($value)) {
+            if ($this->dialect()->isMysql()) {
+                return $value ? 1 : 0;
+            }
+
             return $value ? 'true' : 'false';
         }
 
