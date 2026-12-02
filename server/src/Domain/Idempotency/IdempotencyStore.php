@@ -9,14 +9,19 @@ namespace Sandadmin\Domain\Idempotency;
 
 /**
  * 写接口幂等记录端口（sand_system_idempotency_key，api-conventions §8）。
- * 同键同请求 24 小时内重放首次结果；同键不同内容返回 409。
+ * 同键同请求在留存窗口内重放首次结果，默认 96 小时，最短硬下限 72 小时；
+ * 同键不同内容返回 409。
  * record 必须与业务写入在同一事务内调用，保证结果与幂等记录原子提交；
  * 统一请求上下文/幂等中间件（B2）落地后由其实现替换本端口的使用方。
  */
 interface IdempotencyStore
 {
+    public const MIN_RETENTION_HOURS = 72;
+
+    public const DEFAULT_RETENTION_HOURS = 96;
+
     /**
-     * 查询有效期内记录；过期记录顺手删除并视为不存在。
+     * 查询留存窗口内记录；符合清理条件的记录顺手删除并视为不存在。
      *
      * @return array{request_hash: string, response: array<array-key, mixed>|\stdClass|string|int|float|bool|null}|null
      *         response 为首次响应 data 快照（jsonb 解码值），无记录返回 null

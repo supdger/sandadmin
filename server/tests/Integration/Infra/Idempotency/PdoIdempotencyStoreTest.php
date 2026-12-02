@@ -9,7 +9,7 @@ namespace Sandadmin\Tests\Integration\Infra\Idempotency;
 
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Domain\Idempotency\IdempotencyConflict;
-use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Domain\Idempotency\IdempotencyStore;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 
@@ -62,20 +62,48 @@ final class PdoIdempotencyStoreTest extends PgFileCase
     {
         $store = $this->store();
         $store->record(self::$userId, 'k3', $this->hash('old'), ['v' => 'old']);
-        // 手工把时间拨到过去，模拟 24h 已过；ck 约束要求 expire_time > create_time，需一并回拨；
-        // key 是 MySQL 保留字，列引用与 interval 写法都走方言
-        $dialect = SqlDialect::fromPdo(self::pdo());
-        self::pdo()->exec(
-            "UPDATE sand_system_idempotency_key"
-            . " SET create_time = CURRENT_TIMESTAMP - " . $dialect->intervalExpression(25, 'hours') . ","
-            . " expire_time = CURRENT_TIMESTAMP - " . $dialect->intervalExpression(1, 'hour')
-            . " WHERE user_id = " . self::$userId . " AND " . $dialect->identifier('key') . " = 'k3'"
-        );
+        // ck 约束要求 expire_time > create_time，两个时间要一并回拨
+        self::moveIdempotencyTime(self::$userId, 'k3', 73, 1);
         self::assertNull($store->findActive(self::$userId, 'k3'));
         // 过期行已被清理，同键可重新记录
         $store->record(self::$userId, 'k3', $this->hash('new'), ['v' => 'new']);
         $found = $store->findActive(self::$userId, 'k3');
         self::assertSame($this->hash('new'), $found['request_hash'] ?? null);
+    }
+
+    public function testRecordKeepsDefaultRetention(): void
+    {
+        $store = $this->store();
+        $store->record(self::$userId, 'k-default', $this->hash('retention'), ['v' => 1]);
+
+        self::assertEqualsWithDelta(
+            (float) (IdempotencyStore::DEFAULT_RETENTION_HOURS * 3600),
+            (float) self::readIdempotencyLifetimeSeconds(self::$userId, 'k-default'),
+            2.0,
+        );
+    }
+
+    public function testLegacyExpiredRowStaysActiveUntilCreateRetention(): void
+    {
+        $store = $this->store();
+        $store->record(self::$userId, 'legacy', $this->hash('old'), ['v' => 'old']);
+        // 升级前写入的行只有 24 小时 expire_time，但 create_time 未满 72 小时时仍要可读
+        self::moveIdempotencyTime(self::$userId, 'legacy', 25, 1);
+        $found = $store->findActive(self::$userId, 'legacy');
+        self::assertSame($this->hash('old'), $found['request_hash'] ?? null);
+
+        // 49 小时前到期让两个时间仍相差 24 小时，继续模拟升级前旧行
+        self::moveIdempotencyTime(self::$userId, 'legacy', 73, 49);
+        self::assertNull($store->findActive(self::$userId, 'legacy'));
+        $store->record(self::$userId, 'legacy', $this->hash('new'), ['v' => 'new']);
+        $again = $store->findActive(self::$userId, 'legacy');
+        self::assertSame($this->hash('new'), $again['request_hash'] ?? null);
+    }
+
+    public function testRejectsRetentionBelowMinimum(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new PdoIdempotencyStore(self::pdo(), IdempotencyStore::MIN_RETENTION_HOURS - 1);
     }
 
     public function testEmptyObjectResponseRoundtrip(): void
