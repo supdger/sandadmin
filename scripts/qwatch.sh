@@ -13,6 +13,11 @@ unlock
 for s in qwatch.sh runjob.sh; do
   if [ -e "$Q/scripts/$s" ] && ! cmp -s "$Q/scripts/$s" "$A/$s"; then cp "$Q/scripts/$s" "$A/.$s.new" && mv "$A/.$s.new" "$A/$s"; fi
 done
+# 暂停开关（老板 2026-12-02 额度问题）：队列根目录有 PAUSE 文件就停掉正在跑的队列任务，不再起新任务
+if [ -e "$Q/PAUSE" ]; then
+  pkill -f "$A/runjob.sh" 2>/dev/null; pkill -f -- "--prompt-file" 2>/dev/null
+  date > "$A/.paused"; exit 0
+fi
 hq() { # 结果推回后追加一段到 grokbot 实时进度（时间/任务名/状态/结论/结果路径）
   n=$1; f=$Q/results/$n/RESULT.md; st=done
   tail -1 "$A/$n/status.log" 2>/dev/null | grep -q "gave up" && st=failed
