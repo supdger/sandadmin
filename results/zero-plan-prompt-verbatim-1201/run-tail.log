@@ -1,0 +1,5 @@
+已完成，结果写入 [RESULT.md](file:///Users/supdger/agent-work/assistant/zero-plan-prompt-verbatim-1201/RESULT.md)。
+
+核对结果：找到 Fable、Carbon 两份提示词；两份完整包装不逐字相同，但中间的老板需求原文相同。已核对嵌入全文、diff、222 行 astra 记录；未找到两边的 `run.sh` 或可逐字还原的启动命令，已在 RESULT.md 里写明查过的位置。只写了 `RESULT.md`，未改其他文件、未提交 git。
+
+=== RUN COMPLETE ===
