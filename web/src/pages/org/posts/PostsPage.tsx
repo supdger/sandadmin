@@ -8,7 +8,6 @@ import {
   Button,
   Dropdown,
   Input,
-  Pagination,
   Select,
   Space,
   Table,
@@ -19,6 +18,8 @@ import { IconPlus, IconSearch } from '@douyinfe/semi-icons';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
 
 import { PageHeader } from '@/components/PageHeader';
+import { ListPagination } from '@/components/ListPagination';
+import { useDefaultPageSize } from '@/hooks/useDefaultPageSize';
 import { Empty } from '@/components/Empty';
 import { useCan } from '@/hooks/useCan';
 import { useUrlQuery, type UrlQueryFields } from '@/hooks/useUrlQuery';
@@ -36,13 +37,14 @@ import { OrgErrorState } from '../shared/OrgErrorState';
 import { adminErrorMessage } from '@/lib/adminError';
 import { AdminCopyButton } from '@/components/AdminErrorNotice';
 import { PostFormModal } from './PostFormModal';
+import { resolveRowMenuPosition } from './rowMenuPosition';
 import { confirmAction, confirmDanger } from '@/lib/confirmAction';
 
 const URL_FIELDS: UrlQueryFields = {
   keyword: {},
   status: {},
-  page: { defaultValue: 1 },
-  page_size: { defaultValue: 10 },
+  page: { kind: 'number', defaultValue: 1 },
+  page_size: { kind: 'number' },
 };
 
 export function PostsPage() {
@@ -58,7 +60,8 @@ export function PostsPage() {
   const keyword = (values.keyword as string | undefined) ?? '';
   const status = values.status as UserStatus | undefined;
   const page = (values.page as number | undefined) ?? 1;
-  const pageSize = (values.page_size as number | undefined) ?? 10;
+  const defaultPageSize = useDefaultPageSize();
+  const pageSize = (values.page_size as number | undefined) ?? defaultPageSize;
 
   const [keywordInput, setKeywordInput] = useState(keyword);
   const lastPushed = useRef(keyword);
@@ -220,7 +223,7 @@ export function PostsPage() {
       title: t('posts.table.actions'),
       width: 180,
       fixed: 'right',
-      render: (_: unknown, record: Post) => {
+      render: (_: unknown, record: Post, rowIndex: number) => {
         const menuItems = [
           canUpdate
             ? {
@@ -233,6 +236,11 @@ export function PostsPage() {
             ? { key: 'delete', name: t('common.delete'), onClick: () => removePost(record) }
             : null,
         ].filter((i): i is { key: string; name: string; onClick: () => void } => i !== null);
+        const menuPosition = resolveRowMenuPosition({
+          rowIndex,
+          rowCount: posts.length,
+          itemCount: menuItems.length,
+        });
         return (
           <Space spacing={4}>
             {canUpdate ? (
@@ -248,7 +256,7 @@ export function PostsPage() {
             {menuItems.length > 0 ? (
               <Dropdown
                 trigger="click"
-                position="bottomRight"
+                position={menuPosition}
                 visible={moreOpenId === record.id}
                 onVisibleChange={(v) => setMoreOpenId(v ? record.id : null)}
                 render={
@@ -325,6 +333,9 @@ export function PostsPage() {
           <Select.Option value="enabled">{t('status.enabled')}</Select.Option>
           <Select.Option value="disabled">{t('status.disabled')}</Select.Option>
         </Select>
+        <Button type="tertiary" size="small" onClick={() => void listQuery.refetch()}>
+          {t('common:actions.refresh')}
+        </Button>
         {hasFilter ? (
           <Button type="tertiary" size="small" onClick={clearFilters}>
             {t('common.clearFilters')}
@@ -349,32 +360,41 @@ export function PostsPage() {
         >
           {hasFilter ? (
             <Button onClick={clearFilters}>{t('common.clearFilters')}</Button>
+          ) : canCreate ? (
+            <Button
+              type="primary"
+              theme="light"
+              onClick={() => setFormState({ open: true, post: null })}
+            >
+              {t('posts.addPost')}
+            </Button>
           ) : null}
         </Empty>
       ) : (
-        <Table<Post>
-          columns={columns}
-          dataSource={posts}
-          rowKey="id"
-          size="default"
-          loading={listQuery.isFetching && !isFirstLoading}
-          pagination={false}
-        />
-      )}
-
-      {total > 0 ? (
-        <div className="flex justify-end">
-          <Pagination
-            total={total}
-            currentPage={page}
-            pageSize={pageSize}
-            showSizeChanger
-            pageSizeOpts={[10, 20, 50]}
-            onPageChange={(p) => setValues({ page: p })}
-            onPageSizeChange={(size) => setValues({ page: 1, page_size: size })}
+        <>
+          <Table<Post>
+            columns={columns}
+            dataSource={posts}
+            rowKey="id"
+            size="default"
+            loading={listQuery.isFetching && !isFirstLoading}
+            pagination={false}
           />
-        </div>
-      ) : null}
+          {total > 0 ? (
+            <ListPagination
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              onChange={(nextPage, nextSize) =>
+                setValues({
+                  page: nextPage,
+                  page_size: nextSize === defaultPageSize ? undefined : nextSize,
+                })
+              }
+            />
+          ) : null}
+        </>
+      )}
 
       <PostFormModal
         visible={formState.open}

@@ -94,6 +94,7 @@ export function NotificationBell() {
 
   const count = countQuery.data?.count ?? 0;
   const items = panelQuery.data?.items ?? [];
+  const bellButton = <IconButton icon={<IconBell />} aria-label={t('bell.tooltip')} />;
 
   return (
     <Popover
@@ -103,9 +104,11 @@ export function NotificationBell() {
       position="bottomRight"
       content={
         <div className="w-[360px]">
-          <div className="flex items-center justify-between border-b px-3 py-2" style={{ borderColor: 'var(--semi-color-border)' }}>
-            <Typography.Text strong>{t('panel.title')}</Typography.Text>
-            <Button size="small" theme="borderless" onClick={() => void handleMarkAll()}>
+          <div className="flex items-center justify-between gap-3 border-b px-3 py-2" style={{ borderColor: 'var(--semi-color-border)' }}>
+            <Typography.Text strong className="min-w-0">
+              {t('panel.title')}
+            </Typography.Text>
+            <Button size="small" theme="borderless" className="shrink-0 whitespace-nowrap" onClick={() => void handleMarkAll()}>
               {t('panel.markAll')}
             </Button>
           </div>
@@ -173,9 +176,13 @@ export function NotificationBell() {
     >
       <span className="inline-flex">
         <Badge count={count > 0 ? count : undefined} overflowCount={99} type="danger">
-          <Tooltip content={t('bell.tooltip')} position="bottom">
-            <IconButton icon={<IconBell />} aria-label={t('bell.tooltip')} />
-          </Tooltip>
+          {open ? (
+            bellButton
+          ) : (
+            <Tooltip content={t('bell.tooltip')} position="bottom">
+              {bellButton}
+            </Tooltip>
+          )}
         </Badge>
       </span>
     </Popover>

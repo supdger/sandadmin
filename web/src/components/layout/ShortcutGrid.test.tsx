@@ -22,7 +22,7 @@ function renderGrid(entry = '/') {
         element: <ShortcutGrid />,
         children: [
           { path: '/', element: <div /> },
-          { path: '/preferences', element: <div /> },
+          { path: '/system/params', element: <div /> },
         ],
       },
     ],
@@ -46,10 +46,10 @@ describe('ShortcutGrid', () => {
     const router = renderGrid('/');
 
     expect(await screen.findByText('工作台')).toBeInTheDocument();
-    expect(screen.getByText('偏好设置')).toBeInTheDocument();
+    expect(screen.getByText('参数配置')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByText('偏好设置'));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/preferences'));
+    await userEvent.click(screen.getByText('参数配置'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/system/params'));
   });
 
   it('超管展示菜单树允许的全部入口', async () => {
@@ -61,8 +61,8 @@ describe('ShortcutGrid', () => {
           data: {
             mode: 'auto',
             items: [
-              { menu_key: 'system:user', title: '用户管理', icon: null, link: '/system/user' },
-              { menu_key: 'system:plugin', title: '插件管理', icon: null, link: '/system/plugins' },
+              { menu_key: 'system:user', title: '账号管理', icon: null, link: '/system/user' },
+              { menu_key: 'system:param', title: '参数配置', icon: null, link: '/system/params' },
             ],
           },
           request_id: 'test',
@@ -72,8 +72,8 @@ describe('ShortcutGrid', () => {
     setToken('mock-admin-token');
     renderGrid('/');
 
-    expect(await screen.findByText('用户管理')).toBeInTheDocument();
-    expect(screen.getByText('插件管理')).toBeInTheDocument();
+    expect(await screen.findByText('账号管理')).toBeInTheDocument();
+    expect(screen.getByText('参数配置')).toBeInTheDocument();
   });
 
   it('隐藏菜单树里不存在的入口（无权限不显示）', async () => {
@@ -85,7 +85,7 @@ describe('ShortcutGrid', () => {
           data: {
             mode: 'auto',
             items: [
-              { menu_key: 'preferences', title: '偏好设置', icon: null, link: '/preferences' },
+              { menu_key: 'system:user', title: '账号管理', icon: null, link: '/system/user' },
               { menu_key: 'system:plugin', title: '插件管理', icon: null, link: '/system/plugins' },
             ],
           },
@@ -97,7 +97,7 @@ describe('ShortcutGrid', () => {
     setToken('mock-viewer-token');
     renderGrid('/');
 
-    expect(await screen.findByText('偏好设置')).toBeInTheDocument();
+    expect(await screen.findByText('账号管理')).toBeInTheDocument();
     expect(screen.queryByText('插件管理')).not.toBeInTheDocument();
   });
 
@@ -106,6 +106,6 @@ describe('ShortcutGrid', () => {
     renderGrid('/');
 
     expect(await screen.findByText('暂无快捷入口')).toBeInTheDocument();
-    expect(screen.queryByText('偏好设置')).not.toBeInTheDocument();
+    expect(screen.queryByText('参数配置')).not.toBeInTheDocument();
   });
 });

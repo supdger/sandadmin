@@ -48,7 +48,7 @@ describe('RolesPage', () => {
 
     expect(await screen.findByText('系统管理员')).toBeInTheDocument();
     expect(screen.getByText('技术负责人')).toBeInTheDocument();
-    expect(screen.getByText('本部门及下级部门')).toBeInTheDocument();
+    expect(screen.getAllByText('本部门及下级部门').length).toBeGreaterThan(0);
     expect(screen.getByText('已停用')).toBeInTheDocument();
     expect(screen.getAllByText('系统自带').length).toBeGreaterThan(0);
     // 「设置权限」收在「更多」菜单里；打开技术负责人那一行的菜单能看到。
@@ -97,8 +97,8 @@ describe('RolesPage', () => {
     setToken('mock-admin-token');
     renderPage('/system/role?keyword=__error__');
 
-    expect(await screen.findByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
-    expect(screen.getByText('复制问题信息')).toBeInTheDocument();
+    expect(await screen.findByText('系统出了点问题，请稍后再试。')).toBeInTheDocument();
+    expect(screen.getByText('复制查询编号')).toBeInTheDocument();
   });
 
   it('hides write actions for a read-only user', async () => {

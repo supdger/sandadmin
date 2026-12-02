@@ -53,10 +53,8 @@ describe('v1 users API against MSW', () => {
     const err = await createUser({
       username: 'admin',
       nickname: '撞名',
-      password: 'Passw0rd!',
-      phone: '13900000000',
       dept_id: 'dept-tech',
-      role_ids: [],
+      role_ids: ['role-ops'],
     }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(AdminApiError);
     const apiErr = err as AdminApiError;
@@ -69,9 +67,6 @@ describe('v1 users API against MSW', () => {
     const created = await createUser({
       username: 'newbie2',
       nickname: '新人二号',
-      password: 'Passw0rd!',
-      phone: '13911112222',
-      email: 'n2@example.com',
       dept_id: 'dept-backend',
       post_id: 'post-1',
       role_ids: ['role-tech-lead'],
@@ -159,7 +154,7 @@ describe('v1 depts/posts/roles APIs', () => {
     expect(before.base_version).toBe(1);
 
     const stale = await saveRolePermissions('role-ops', {
-      data_scope: 'dept',
+      data_scope: 'dept_and_child',
       dept_ids: ['dept-product'],
       permission_codes: ['system:user:index'],
       base_version: 99,
@@ -168,7 +163,7 @@ describe('v1 depts/posts/roles APIs', () => {
     expect((stale as AdminApiError).httpStatus).toBe(409);
 
     const saved = await saveRolePermissions('role-ops', {
-      data_scope: 'dept',
+      data_scope: 'dept_and_child',
       dept_ids: ['dept-product'],
       permission_codes: ['system:user:index'],
       base_version: before.base_version,

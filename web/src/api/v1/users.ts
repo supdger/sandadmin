@@ -9,10 +9,13 @@ export interface User {
   avatar_file_id: Id | null;
   phone: string;
   email: string | null;
-  status: UserStatus;
+  /** 账号实际状态是可扩展存储值；日常启停操作仍只写 enabled/disabled。 */
+  status: string;
   is_admin: boolean;
   is_super: boolean;
   must_change_password: boolean;
+  /** 是否已绑定手机验证器；老接口缺省时按 is_admin 推导展示。 */
+  mfa_enabled?: boolean;
   permissions: string[];
   dept_id: Id;
   dept_name: string | null;
@@ -33,17 +36,13 @@ export interface UserDetail extends User {
 export interface UserWrite {
   username?: string | null;
   nickname: string;
-  password: string;
-  phone: string;
-  email?: string | null;
   dept_id: Id;
   post_id?: Id | null;
   role_ids: Id[];
-  status?: UserStatus;
 }
 
-/** 更新用户入参：字段同 UserWrite 但不含 password，改密码走 reset-password。 */
-export type UserUpdate = Omit<UserWrite, 'password'>;
+/** 第一批普通账号只允许资料字段；联系方式、状态、口令和高危身份字段会被 mock 明确拒绝。 */
+export type UserUpdate = UserWrite;
 
 export interface DisableCheckItem {
   source: string;
@@ -54,10 +53,13 @@ export interface DisableCheckItem {
 
 export interface UserListQuery extends AdminQuery {
   keyword?: string;
-  status?: UserStatus;
+  /** 状态筛选值来自「用户状态」字典项的存储值，不限于实体自身的 enabled/disabled。 */
+  status?: string;
   dept_id?: Id;
   role_id?: Id;
   post_id?: Id;
+  /** 最近进入时间的本地日期（YYYY-MM-DD），空值表示不限日期。 */
+  last_login_date?: string;
   page?: number;
   page_size?: number;
 }

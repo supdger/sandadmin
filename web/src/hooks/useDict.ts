@@ -16,10 +16,16 @@ export interface DictOption {
 export interface UseDictResult {
   /** 已启用、按 sort 排好的原始项。 */
   items: DictItem[];
+  /** 选择控件使用的启用项。 */
   options: DictOption[];
+  /** 展示 lookup 使用的全部项，含后来被停用的字典项。 */
+  displayOptions: DictOption[];
   /** 按存储值取展示标签；查不到返回空串（页面决定兜底）。 */
   labelOf: (value: string) => string;
+  /** 只查启用项，供选择控件保持一致语义。 */
   optionOf: (value: string) => DictOption | undefined;
+  /** 展示用 lookup，含停用项。 */
+  displayOptionOf: (value: string) => DictOption | undefined;
   isPending: boolean;
   isError: boolean;
   refetch: () => void;
@@ -29,11 +35,16 @@ function toOption(item: DictItem): DictOption {
   return { label: item.label, value: item.value, color: item.color };
 }
 
-function pickItems(detail: { items: DictItem[] } | undefined): DictItem[] {
-  return (detail?.items ?? [])
-    .filter((item) => item.status === 'enabled')
-    .slice()
-    .sort((a, b) => a.sort - b.sort);
+function sortDictItems(items: DictItem[]): DictItem[] {
+  return items.slice().sort((a, b) => a.sort - b.sort);
+}
+
+function pickEnabledItems(detail: { items: DictItem[] } | undefined): DictItem[] {
+  return sortDictItems((detail?.items ?? []).filter((item) => item.status === 'enabled'));
+}
+
+function pickDisplayItems(detail: { items: DictItem[] } | undefined): DictItem[] {
+  return sortDictItems(detail?.items ?? []);
 }
 
 /** 按选项组 id 取字典项；typeId 为空不发请求，展示集为空。 */
@@ -45,18 +56,26 @@ export function useDict(typeId: Id | null | undefined): UseDictResult {
     staleTime: 60_000,
   });
 
-  const items = useMemo(() => pickItems(query.data), [query.data]);
+  const items = useMemo(() => pickEnabledItems(query.data), [query.data]);
+  const displayItems = useMemo(() => pickDisplayItems(query.data), [query.data]);
   const options = useMemo(() => items.map(toOption), [items]);
+  const displayOptions = useMemo(() => displayItems.map(toOption), [displayItems]);
   const optionOf = useMemo(
     () => (value: string) => options.find((option) => option.value === value),
     [options],
+  );
+  const displayOptionOf = useMemo(
+    () => (value: string) => displayOptions.find((option) => option.value === value),
+    [displayOptions],
   );
 
   return {
     items,
     options,
+    displayOptions,
     optionOf,
-    labelOf: (value: string) => optionOf(value)?.label ?? '',
+    displayOptionOf,
+    labelOf: (value: string) => displayOptionOf(value)?.label ?? '',
     isPending: Boolean(typeId) && query.isPending,
     isError: query.isError,
     refetch: () => void query.refetch(),

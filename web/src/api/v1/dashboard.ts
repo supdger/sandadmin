@@ -19,8 +19,24 @@ export interface DashboardCard {
   error: { code: string; request_id?: string } | null;
 }
 
+export type ServiceKey = 'database' | 'cache' | 'queue' | 'storage';
+export type ServiceState = 'normal' | 'attention';
+
+export interface ServiceSummaryRow {
+  key: ServiceKey;
+  state: ServiceState;
+}
+
+/** 演示环境的服务汇总；state 由服务端/mock 汇总，不由前端查询成败反推。 */
+export interface ServiceSummary {
+  state: ServiceState;
+  rows: ServiceSummaryRow[];
+  checked_time: string;
+}
+
 export interface DashboardCardList {
   cards: DashboardCard[];
+  service_summary?: ServiceSummary;
 }
 
 export interface OnboardingStep {

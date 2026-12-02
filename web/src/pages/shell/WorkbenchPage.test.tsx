@@ -1,9 +1,10 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
-import { MemoryRouter } from 'react-router';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { HttpResponse, http } from 'msw';
+import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
@@ -11,33 +12,25 @@ import { clearToken, setToken } from '@/lib/authToken';
 import { server } from '@/mocks/server';
 import { WorkbenchPage } from './WorkbenchPage';
 
-// jsdom has no ResizeObserver; Semi's observer component needs a no-op stub.
-if (typeof globalThis.ResizeObserver === 'undefined') {
-  globalThis.ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  } as unknown as typeof ResizeObserver;
-}
-
-// jsdom's Range lacks getBoundingClientRect; Semi's typography ellipsis
-// measurement calls it in a floating promise.
-if (typeof Range !== 'undefined' && !Range.prototype.getBoundingClientRect) {
-  Range.prototype.getBoundingClientRect = () =>
-    ({ width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0 }) as DOMRect;
-}
-
-function renderPage() {
+function renderPage(entry = '/') {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  const router = createMemoryRouter(
+    [
+      { path: '/', element: <WorkbenchPage /> },
+      { path: '/system/user', element: <div>账号页</div> },
+      { path: '/system/recycle', element: <div>回收站页</div> },
+      { path: '/system/params', element: <div>参数页</div> },
+    ],
+    { initialEntries: [entry] },
+  );
+  render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <WorkbenchPage />
-      </MemoryRouter>
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return router;
 }
 
 describe('WorkbenchPage', () => {
@@ -45,96 +38,112 @@ describe('WorkbenchPage', () => {
     clearToken();
   });
 
-  it('greets the admin and renders permission-filtered dashboard blocks', async () => {
+  it('renders the enterprise IT workbench header, summary cards and reminders', async () => {
     setToken('mock-admin-token');
     renderPage();
 
-    expect(await screen.findByText(/好，管理员/)).toBeInTheDocument();
-    expect(screen.getByText(/这里是每天先看的地方/)).toBeInTheDocument();
+    expect(await screen.findByText('系统工作台')).toBeInTheDocument();
+    expect(screen.getByText('管理本单位账号、插件与系统运行状态')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '新建后台账号' })).toBeInTheDocument();
 
-    // Admin (wildcard) sees all four summary cards.
-    expect(await screen.findByText('用户')).toBeInTheDocument();
-    expect(screen.getByText('今天登录')).toBeInTheDocument();
-    expect(screen.getByText('本月 AI 使用')).toBeInTheDocument();
-    expect(screen.getByText('待处理流程')).toBeInTheDocument();
+    expect(await screen.findByText('在用账号数')).toBeInTheDocument();
+    expect(screen.getByText('当前在线人数')).toBeInTheDocument();
+    expect(screen.getByText('已启用插件数')).toBeInTheDocument();
+    expect(screen.getByText('系统服务状态')).toBeInTheDocument();
+    expect(screen.getByText('运行正常')).toBeInTheDocument();
+    expect(screen.getByText('演示服务汇总覆盖：数据库连接、缓存服务、后台队列、文件存储空间')).toBeInTheDocument();
 
-    // Todos, shortcuts, charts and activities all render from the mocks.
-    expect(await screen.findByText('待我处理')).toBeInTheDocument();
-    expect(screen.getByText('「请假申请」等待你审批')).toBeInTheDocument();
-    expect(screen.getByText('快捷入口')).toBeInTheDocument();
-    expect(screen.getByText('数据趋势')).toBeInTheDocument();
-    expect(screen.getByText('最近动态')).toBeInTheDocument();
+    expect(screen.getByText('待办与安全提醒')).toBeInTheDocument();
+    expect(screen.getByText('有账号还没有绑定双因素')).toBeInTheDocument();
+    expect(screen.queryByText('普通参数已经很久没检查')).not.toBeInTheDocument();
+    expect(screen.queryByText(/律所/)).not.toBeInTheDocument();
   });
 
-  it('hides summary cards the viewer has no permission for', async () => {
-    setToken('mock-viewer-token');
-    renderPage();
-
-    expect(await screen.findByText(/好，/)).toBeInTheDocument();
-    // Viewer permissions cover none of the card gates — the whole row is gone.
-    await screen.findByText('待我处理');
-    expect(screen.queryByText('今天登录')).not.toBeInTheDocument();
-    expect(screen.queryByText('待处理流程')).not.toBeInTheDocument();
-    // Personal blocks still render for every signed-in user.
-    expect(screen.getByText('快捷入口')).toBeInTheDocument();
-  });
-
-  it('shows the all-clear copy when there are no todos', async () => {
+  it('新建后台账号 jumps to the ordinary account creation path', async () => {
     setToken('mock-admin-token');
-    renderPage();
-    // Admin mock has todos; assert the section exists rather than empty copy.
-    expect(await screen.findByText('待我处理')).toBeInTheDocument();
+    const router = renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: '新建后台账号' }));
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/system/user');
+      expect(router.state.location.search).toBe('?create=1');
+    });
   });
 
-  it('renders empty states when dashboard lists are missing', async () => {
+  it('reminder actions only navigate to pages available in this batch', async () => {
+    setToken('mock-admin-token');
+    const router = renderPage();
+
+    await userEvent.click((await screen.findAllByRole('button', { name: '去处理' }))[0]);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/system/user'));
+  });
+
+  it('账号汇总请求失败时卡片和提醒区在原位说明并可重试恢复', async () => {
     server.use(
-      http.get('/api/admin/v1/dashboard/summary', () => HttpResponse.json({ code: 'OK', data: {}, request_id: 'empty' })),
-      http.get('/api/admin/v1/dashboard/todos', () =>
-        HttpResponse.json({ code: 'OK', data: { items: null, total: 0 }, request_id: 'empty' }),
-      ),
-      http.get('/api/admin/v1/dashboard/charts', () =>
-        HttpResponse.json({ code: 'OK', data: { charts: null }, request_id: 'empty' }),
-      ),
-      http.get('/api/admin/v1/dashboard/activities', () => HttpResponse.json({ code: 'OK', data: {}, request_id: 'empty' })),
-      http.get('/api/admin/v1/dashboard/notices', () =>
-        HttpResponse.json({ code: 'OK', data: { items: null }, request_id: 'empty' }),
-      ),
-      http.get('/api/admin/v1/dashboard/shortcuts', () =>
-        HttpResponse.json({ code: 'OK', data: { mode: 'auto', items: null }, request_id: 'empty' }),
-      ),
-      http.get('/api/admin/v1/dashboard/onboarding', () =>
-        HttpResponse.json({ code: 'OK', data: { done: false, steps: null }, request_id: 'empty' }),
+      http.get('/api/admin/v1/users', () =>
+        HttpResponse.json(
+          { code: 'INTERNAL_ERROR', message: '账号列表查询失败，请稍后再试', data: null, request_id: 'test' },
+          { status: 500 },
+        ),
       ),
     );
     setToken('mock-admin-token');
     renderPage();
 
-    expect(await screen.findByText(/好，管理员/)).toBeInTheDocument();
-    expect(await screen.findByText('都处理完了，没有要你处理的事')).toBeInTheDocument();
-    expect(screen.getByText('数据会在明天出现')).toBeInTheDocument();
-    expect(screen.getByText('还没有动态，有人操作后会显示在这里')).toBeInTheDocument();
-    expect(screen.getByText('暂无快捷入口')).toBeInTheDocument();
-    expect(screen.queryByText('这张卡没能加载出来')).not.toBeInTheDocument();
+    // 卡片原位失败说明 + 重试；不把在用账号数渲染成误导性的 0 人。
+    expect((await screen.findAllByText('账号汇总没能加载出来')).length).toBeGreaterThan(0);
+    expect(screen.getByText('在用账号数和双因素提醒暂时看不到')).toBeInTheDocument();
+    expect(screen.queryByText(/^0 人$/)).not.toBeInTheDocument();
+    expect(screen.getByText('在用账号数')).toBeInTheDocument();
+    expect(screen.queryByText('普通参数已经很久没检查')).not.toBeInTheDocument();
+
+    server.resetHandlers();
+    await userEvent.click((await screen.findAllByRole('button', { name: '重试' }))[0]);
+    await waitFor(() => expect(screen.queryByText('账号汇总没能加载出来')).not.toBeInTheDocument());
+    expect((await screen.findAllByText(/^\d+ 人$/)).length).toBeGreaterThan(0);
   });
 
-  it('keeps a retryable offline notice inside each block', async () => {
+  it('服务汇总请求失败时只在服务卡片原位说明并可重试恢复', async () => {
     server.use(
-      http.get('/api/admin/v1/dashboard/summary', () => HttpResponse.error()),
-      http.get('/api/admin/v1/dashboard/todos', () => HttpResponse.error()),
-      http.get('/api/admin/v1/dashboard/charts', () => HttpResponse.error()),
-      http.get('/api/admin/v1/dashboard/activities', () => HttpResponse.error()),
-      http.get('/api/admin/v1/dashboard/notices', () => HttpResponse.error()),
-      http.get('/api/admin/v1/dashboard/shortcuts', () => HttpResponse.error()),
-      http.get('/api/admin/v1/dashboard/onboarding', () => HttpResponse.error()),
+      http.get('/api/admin/v1/dashboard/summary', () =>
+        HttpResponse.json(
+          { code: 'INTERNAL_ERROR', message: '服务状态查询失败，请稍后再试', data: null, request_id: 'test' },
+          { status: 500 },
+        ),
+      ),
     );
     setToken('mock-admin-token');
     renderPage();
 
-    const notes = await screen.findAllByText('网络好像断了，请检查网络后再试');
-    expect(notes).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: '重试' })).toHaveLength(1);
-    expect(screen.getAllByTestId('offline-placeholder').length).toBeGreaterThan(0);
-    expect(screen.queryByText('数据趋势')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '复制问题信息' })).not.toBeInTheDocument();
+    expect(await screen.findByText('服务状态汇总没能加载出来')).toBeInTheDocument();
+    expect((await screen.findAllByText(/^\d+ 人$/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText('数据库、缓存、队列和存储检查')).not.toBeInTheDocument();
+
+    server.resetHandlers();
+    await userEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(screen.queryByText('服务状态汇总没能加载出来')).not.toBeInTheDocument());
+    expect(await screen.findByText('运行正常')).toBeInTheDocument();
+  });
+
+  it('回收站请求失败时提醒区在原位说明并可重试恢复', async () => {
+    server.use(
+      http.get('/api/admin/v1/recycle-bin/items', () =>
+        HttpResponse.json(
+          { code: 'INTERNAL_ERROR', message: '回收站查询失败，请稍后再试', data: null, request_id: 'test' },
+          { status: 500 },
+        ),
+      ),
+    );
+    setToken('mock-admin-token');
+    renderPage();
+
+    expect(await screen.findByText('回收站内容没能加载出来')).toBeInTheDocument();
+    // 账号汇总不受影响，仍正常出数字。
+    expect((await screen.findAllByText(/^\d+ 人$/)).length).toBeGreaterThan(0);
+
+    server.resetHandlers();
+    await userEvent.click(await screen.findByRole('button', { name: '重试' }));
+    await waitFor(() => expect(screen.queryByText('回收站内容没能加载出来')).not.toBeInTheDocument());
   });
 });

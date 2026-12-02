@@ -3,6 +3,7 @@ import type { ZodType } from 'zod';
 import { env } from '@/config/env';
 import i18n from '@/i18n/i18n';
 import { getToken } from './authToken';
+import { eventBus } from './eventBus';
 
 export interface ApiErrorShape {
   code: number;
@@ -90,13 +91,17 @@ function systemError(init: {
   network?: boolean;
 }): ApiError {
   const network = init.network === true;
-  return new ApiError({
+  const error = new ApiError({
     code: -1,
     message: i18n.t(network ? 'errors.network.message' : 'errors.system.message'),
     system: true,
     ...init,
     network,
   });
+  if (!network) {
+    eventBus.emit('system:error', { requestId: error.requestId });
+  }
+  return error;
 }
 
 async function request<T>(

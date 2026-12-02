@@ -13,7 +13,7 @@ import { CopyErrorButton, SystemErrorNotice } from './SystemErrorNotice';
 
 const systemError = new ApiError({
   code: -1,
-  message: '系统出了点问题，请稍后再试',
+  message: '系统出了点问题，请稍后再试。',
   system: true,
   method: 'GET',
   url: '/api/me/preferences',
@@ -27,8 +27,8 @@ describe('SystemErrorNotice', () => {
   it('shows the unified message, copy action and retry for system errors', () => {
     render(<SystemErrorNotice error={systemError} onRetry={() => undefined} />);
 
-    expect(screen.getByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
+    expect(screen.getByText('系统出了点问题，请稍后再试。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制查询编号' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 
@@ -38,30 +38,29 @@ describe('SystemErrorNotice', () => {
     );
 
     expect(screen.getByText('业务错误占位')).toBeInTheDocument();
-    expect(screen.queryByText('系统出了点问题，请稍后再试')).not.toBeInTheDocument();
+    expect(screen.queryByText('系统出了点问题，请稍后再试。')).not.toBeInTheDocument();
   });
 });
 
 describe('CopyErrorButton', () => {
-  it('copies a multi-line report and confirms with a toast', async () => {
+  it('copies the exact query-code sentence and confirms with a toast', async () => {
     const user = userEvent.setup();
     render(<CopyErrorButton error={systemError} />);
 
-    await user.click(screen.getByRole('button', { name: '复制问题信息' }));
+    await user.click(screen.getByRole('button', { name: '复制查询编号' }));
 
     // user-event installs a working clipboard stub on setup(); read it back.
     await waitFor(async () => {
       const text = await navigator.clipboard.readText();
-      expect(text).toContain('请求路径');
+      expect(text).toMatch(/^查询编号：[2-9A-HJ-KM-NP-Z]{6}。把查询编号告诉客服即可。$/);
     });
     const text = await navigator.clipboard.readText();
-    expect(text).toContain('/api/me/preferences');
-    expect(text).toContain('GET');
-    expect(text).toContain('请求编号');
-    expect(text).toContain('req-123');
-    expect(text).toContain(window.location.href);
+    expect(text).not.toContain('/api/me/preferences');
+    expect(text).not.toContain('GET');
+    expect(text).not.toContain('req-123');
+    expect(text).not.toContain(window.location.href);
 
-    expect(await screen.findByText(/问题信息已复制/)).toBeInTheDocument();
+    expect(await screen.findByText(/查询编号已复制/)).toBeInTheDocument();
   });
 });
 
@@ -75,8 +74,8 @@ describe('ErrorState with an API error', () => {
 
     // Kind title stays, description becomes the unified system message.
     expect(screen.getByText('出了点问题')).toBeInTheDocument();
-    expect(screen.getByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
+    expect(screen.getByText('系统出了点问题，请稍后再试。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制查询编号' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 
@@ -88,7 +87,7 @@ describe('ErrorState with an API error', () => {
     );
 
     expect(screen.getByText('请稍后再试')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '复制问题信息' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '复制查询编号' })).not.toBeInTheDocument();
   });
 
   it('shows the offline sentence without a copy action', () => {
@@ -108,6 +107,6 @@ describe('ErrorState with an API error', () => {
 
     expect(screen.getByText('网络好像断了，请检查网络后再试')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '复制问题信息' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '复制查询编号' })).not.toBeInTheDocument();
   });
 });

@@ -158,7 +158,7 @@ describe('SystemUpdatePage', () => {
     expect(await screen.findByText('上次升级没做完，已自动恢复')).toBeInTheDocument();
     expect(screen.getByText('原因：下载新版本时网络断了')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '再试一次' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制查询编号' })).toBeInTheDocument();
   });
 
   it('不能网页升级时失败未恢复：没有再试一次，恢复与复制仍在', async () => {
@@ -185,7 +185,7 @@ describe('SystemUpdatePage', () => {
     expect(screen.getByText('原因：下载新版本时网络断了')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '再试一次' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '恢复到原来的版本' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制查询编号' })).toBeInTheDocument();
   });
 
   it('网页能升级时失败页仍给「再试一次」', async () => {

@@ -103,6 +103,6 @@ describe('NotificationsPage', () => {
     );
     renderPage();
 
-    expect(await screen.findByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
+    expect(await screen.findByText('系统出了点问题，请稍后再试。')).toBeInTheDocument();
   });
 });

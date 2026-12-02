@@ -95,10 +95,10 @@ export const API_ERROR_MESSAGES: Record<ApiErrorCode, string> = {
   [API_ERROR_CODES.STREAM_AUTHZ_REVOKED]: '权限已变更，流式连接已断开',
 };
 
-/** 未登记的码也给出带码的中文，避免页面只显示一个英文码。 */
+/** 未登记的码只给纯中文白话兜底；界面不暴露英文码，系统故障走 6 位查询编号。 */
 export function messageForErrorCode(code: string): string {
   if (Object.prototype.hasOwnProperty.call(API_ERROR_MESSAGES, code)) {
     return API_ERROR_MESSAGES[code as ApiErrorCode];
   }
-  return `系统出了点问题，请稍后再试（${code}）`;
+  return '系统出了点问题，请稍后再试。';
 }

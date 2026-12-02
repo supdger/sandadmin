@@ -33,10 +33,10 @@ describe('FieldItem', () => {
       { type: 'dictRadio', field: 'state', label: '状态', code: 'user_state' },
     ];
     render(<ConfigForm fields={fields} onSubmit={onSubmit} />, { wrapper: wrap });
-    await userEvent.click(await screen.findByText('冻结'));
+    await userEvent.click(await screen.findByText('已停用'));
     await userEvent.click(screen.getByText('提交'));
     await waitFor(() =>
-      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ state: 'v_item-st-2' })),
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ state: 'disabled' })),
     );
   });
 

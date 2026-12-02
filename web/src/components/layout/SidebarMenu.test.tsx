@@ -21,7 +21,7 @@ function renderMenu(entry = '/', collapsed?: boolean) {
         element: <SidebarMenu collapsed={collapsed} />,
         children: [
           { path: '/', element: <div /> },
-          { path: '/preferences', element: <div /> },
+          { path: '/system/params', element: <div /> },
           { path: '*', element: <div /> },
         ],
       },
@@ -62,9 +62,9 @@ describe('SidebarMenu', () => {
 
     await screen.findByText('系统设置');
     await userEvent.click(screen.getByText('系统设置'));
-    await userEvent.click(await screen.findByText('偏好设置'));
+    await userEvent.click(await screen.findByText('参数配置'));
 
-    await waitFor(() => expect(router.state.location.pathname).toBe('/preferences'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/system/params'));
   });
 
   it('菜单请求失败时给重试入口', async () => {

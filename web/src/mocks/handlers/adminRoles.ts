@@ -9,6 +9,7 @@ import {
   mockRolePermissions,
   mockRoles,
   mockUsers,
+  roleListView,
 } from './_v1data';
 
 const ROLE_PERMS = {
@@ -59,7 +60,7 @@ export default [
     const { page, page_size } = queryPage(url);
     const start = (page - 1) * page_size;
     return okV1({
-      items: filtered.slice(start, start + page_size),
+      items: filtered.slice(start, start + page_size).map(roleListView),
       total: filtered.length,
       page,
       page_size,

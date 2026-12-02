@@ -20,12 +20,12 @@ describe('DictRadio', () => {
     const onChange = vi.fn();
     render(<DictRadio code="user_state" onChange={onChange} />, { wrapper: wrap });
     await userEvent.click(await screen.findByText('已注销'));
-    expect(onChange).toHaveBeenCalledWith('v_item-st-3');
+    expect(onChange).toHaveBeenCalledWith('cancelled');
   });
 
   it('reflects the controlled value', async () => {
-    render(<DictRadio code="user_state" value="v_item-st-2" />, { wrapper: wrap });
-    const frozen = await screen.findByText('冻结');
-    expect(frozen.closest('label')?.querySelector('input')).toBeChecked();
+    render(<DictRadio code="user_state" value="disabled" />, { wrapper: wrap });
+    const disabled = await screen.findByText('已停用');
+    expect(disabled.closest('label')?.querySelector('input')).toBeChecked();
   });
 });

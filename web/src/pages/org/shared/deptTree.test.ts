@@ -7,6 +7,7 @@ import {
   defaultExpandedKeys,
   findDeptNode,
   isDescendantOf,
+  makeDeptNodesSelectable,
   nextChildSort,
   nextRootSort,
   relocateDept,
@@ -58,6 +59,17 @@ describe('buildDeptTreeOptions', () => {
     const disabled = { ...makeDept('x', null, 1), status: 'disabled' };
     const [node] = buildDeptTreeOptions([disabled]);
     expect(node.disabled).toBe(true);
+  });
+
+  it('makeDeptNodesSelectable 解除停用节点及后代的禁选标记且不改原树', () => {
+    const root = makeDept('root', null, 1);
+    const child = { ...makeDept('child', 'root', 1), status: 'disabled' as const };
+    root.children = [child];
+    const tree = buildDeptTreeOptions([root, child]);
+
+    const selectable = makeDeptNodesSelectable(tree);
+    expect(selectable[0].children?.[0].disabled).toBeUndefined();
+    expect(tree[0].children?.[0].disabled).toBe(true);
   });
 });
 

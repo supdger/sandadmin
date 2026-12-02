@@ -44,6 +44,8 @@ const MENU_PERMISSION: Record<string, string> = {
   'system:role': 'system:role:index',
   'system:menu': 'system:menu:index',
   'system:task': 'system:task:index',
+  'system:param': 'system:param:index',
+  'system:recycle': 'system:recycle:index',
   preferences: 'preferences:view',
   'system:dict': 'system:dict:index',
   'system:file': 'system:file:index',
