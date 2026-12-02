@@ -23,7 +23,7 @@
     "@tanstack/react-query": "5.105.0",
     "@wangeditor/editor": "5.1.23",
     "@wangeditor/editor-for-react": "1.0.6",
-    "dompurify": "3.4.16",
+    "dompurify": "3.4.18",
     "echarts": "^6.1.0",
     "i18next": "26.5.12",
     "marked": "^18.2.0",
