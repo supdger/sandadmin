@@ -43,7 +43,7 @@ automated_gates:
       exit_code: 0
       output_summary: >-
         Test Files 2 passed (2); Tests 22 passed (22); 0 failed。
-        覆盖 DEPT-T1..T4 与 DICT-T1..T6；运行时长 5.80s。
+        覆盖 DEPT-T1..T4 与 DICT-T1..T6；最终头重跑运行时长 7.40s。
 
   - id: "GATE-02"
     type: "browser_smoke"
@@ -54,7 +54,7 @@ automated_gates:
       status: "PASS"
       exit_code: 0
       output_summary: >-
-        4 passed (24.1s); 深色模式菜单页白底回归通过；每个菜单页可打开且无报错，
+        4 passed (23.3s); 深色模式菜单页白底回归通过；每个菜单页可打开且无报错，
         输出含 ok /system/dept 与 ok /data/dict。
 
   - id: "GATE-03"
