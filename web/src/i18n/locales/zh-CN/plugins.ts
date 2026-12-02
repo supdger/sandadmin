@@ -1,84 +1,50 @@
 export default {
-  title: '插件管理',
-  subtitle: '给后台加功能，或者升级、卸载已有的功能',
-  subtitleReadonly: '查看已经安装的插件',
+  title: '插件与系统版本',
+  subtitle: '查看当前系统版本与已安装插件运行状态',
 
-  compiledNotice: '这个后台不能在网页上安装或升级插件，要加插件请找负责部署的人。',
-  opsDisabledNotice: '网页上的安装和升级已关闭，请联系负责部署的人。',
-  marketDown: '暂时看不到可以安装的新插件，请稍后再试。已安装的插件不受影响。',
+  productionNotice: '这是生产环境，网页上不能安装、升级或停用插件。需要变动请联系负责部署的人。',
+  upgradeGuideButton: '查看升级与新装插件说明',
 
-  tabs: {
-    all: '全部插件',
-    installed: '已安装（{{count}}）',
-    upgradeable: '有新版本（{{count}}）',
-  },
-  searchPlaceholder: '搜插件名或它能做什么',
-  clearSearch: '清空搜索',
-
-  states: {
-    installed: '已安装',
-    uninstalled: '未安装',
-    upgradeable: '有新版本',
-    rolledBack: '没装好，已自动恢复',
-  },
-  versionArrow: '{{from}} → {{to}}',
-
-  actions: {
-    install: '安装',
-    upgrade: '升级',
-    open: '打开',
-    upgradeAll: '全部升级（{{count}}）',
-    upload: '上传安装包',
-    detail: '详情',
+  version: {
+    cardTitle: '系统版本',
+    currentLabel: '当前版本',
+    latest: '已经是最新版本',
+    updateAvailable: '有新版本 {{version}}，请联系负责部署的人升级',
   },
 
-  detail: {
-    title: '插件详情',
-    version: '版本',
-    latestVersion: '可升级到 {{version}}',
-    provides: '装好后会多出这些菜单',
-    more: '更多',
-    uninstall: '卸载',
+  list: {
+    cardTitle: '已安装插件',
+    columns: {
+      name: '名称',
+      purpose: '用途',
+      version: '版本',
+      requiresBase: '要求的底座版本',
+      runState: '运行状态',
+      actions: '操作',
+    },
+    runStates: {
+      running: '正常运行',
+      abnormal: '运行异常',
+    },
+    guide: '使用说明',
+    empty: '还没有安装插件',
+    emptyDesc: '需要安装插件时，请联系负责部署的人',
   },
 
-  uninstall: {
-    title: '卸载「{{name}}」？',
-    content: '卸载后左侧菜单里的「{{name}}」相关功能会消失，用它的人也打不开了。数据默认保留，重新安装后会回来。',
-    purge: '同时删除这个插件的所有数据（删了就找不回来）',
-    confirm: '卸载',
-    confirmPurge: '卸载并删除数据',
-    cancel: '再想想',
-    blockedTitle: '现在还不能卸载「{{name}}」',
-    blockedOk: '知道了',
+  upgradeGuide: {
+    title: '升级与新装插件说明',
+    intro: '这个后台是生产环境，为了不出错，网页上不提供升级和安装的按钮。',
+    upgradeTitle: '怎么升级系统或插件',
+    upgradeSteps: '要升级时，告诉负责部署的人。他们会按部署流程在服务器上完成升级，完成后你刷新页面就能看到新版本。',
+    installTitle: '怎么安装新插件',
+    installSteps: '想要新功能时，先和负责部署的人说要加什么。由他们评估后在服务器上安装，装好会出现在这个列表里。',
+    close: '关闭',
   },
 
-  progress: {
-    batchSummary: '已升级 {{done}} / {{total}} 个',
+  guideDrawer: {
+    title: '使用说明',
+    close: '关闭',
   },
 
-  success: {
-    installed: '已安装「{{name}}」，左侧菜单里已经能看到了',
-    upgraded: '已升级「{{name}}」到 {{version}}',
-    uninstalled: '已卸载「{{name}}」，数据已保留，重新安装后会恢复',
-    uninstalledPurged: '已卸载「{{name}}」并删除了它的数据',
-    batchDone: '已升级 {{count}} 个插件',
-    batchPartial: '{{done}} 个已升级，{{failed}} 个没做完，已自动恢复到原来的版本：{{names}}',
-  },
-
-  failed: {
-    rolledBackTitle: '没做完，已自动恢复',
-    rolledBackDesc: '升级没有完成，系统已自动恢复到原来的版本，你的数据没有变化。可以稍后再试。',
-    notRecoveredTitle: '没做完，也没能自动恢复，请马上联系负责部署的人',
-  },
-
-  empty: {
-    installed: '还没有安装插件',
-    installedDesc: '在「全部插件」里挑一个，点「安装」就能用',
-    installedReadonlyDesc: '要装插件，请联系负责部署的人',
-    goMarket: '去看全部插件',
-    noResult: '没有找到相关的插件',
-  },
-
-  loadFailed: '插件列表没能加载出来',
-  uploadInvalid: '这个文件不是能用的安装包，请检查后再试',
+  loadFailed: '版本和插件信息没能加载出来',
 } as const;
