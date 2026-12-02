@@ -1,0 +1,5 @@
+完整技术方案已写入 [RESULT.md](file:///Users/supdger/agent-work/assistant/zero-plan-astra-1201/RESULT.md)。方案以一条工作便签贯穿六部分：从契约生成 Webman 校验、Semi UI 页面和 MCP 工具，再走通“代理申请删除 → 人工审批 → 执行留痕”的验收链路。
+
+已校验文档结构、示例 JSON、字段引用及 MCP 工具白名单。本次仅新增方案文件，未初始化 Git、生成脚手架或实施代码。
+
+=== RUN COMPLETE ===
