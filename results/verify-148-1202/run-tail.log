@@ -1,0 +1,28 @@
+Starting the read-only verification. First I'll locate the repo and the reference materials.The sandadmin 1.x merge-gate skill is relevant to this check, so I'll read its current rules and keep looking for the repo at the same time.Now the PR itself: description, files, checks, and the related PRs.#148 adds two lines to `tools/dev-only-paths.txt`. I'll fetch the repo into this folder (read-only use) to look at the diff, the reverted commit, and how the release gate reads this file.Diff is exactly the two lines claimed. The base branch has moved since #148 was cut, so I'll check what landed, the reverted commit, and how the release tooling reads this file.Key compatibility question: `.specs` doesn't exist on the base branch yet (only #147 adds it). I'll check whether the strip tool or tests reject manifest entries for missing paths.Important: `strip-dev.php` throws "清单 rm 路径不存在" when an `rm` entry is missing from the tree. `.specs` isn't on the base branch, so I'll test this directly and pull the CI checks.Merging #147 and #148 together passes both gates locally. Next I'll check the decision table and the tech director's rules on gate/allowlist files, approvals, and `.specs`.Two rules matter here: changes to gate files need human review, and baselines/exemptions may only shrink, never grow. I'll read the exact wording in the repo's own rules.`tools/` is a CODEOWNERS path (@supdger, human review required; AI commits can't self-approve). I'll check #148's reviews, the base branch's protection, and the naming check the PR says it ran.I'll confirm the base branch's dependency-audit is green now (so #148's red is its own), and test whether a placeholder file under `.specs` would make #148 pass on its own.That second failure comes from my test folder, which the earlier run had already partly stripped. Retrying on a fresh export:I have everything I need. Cleaning up my temporary export folders, then writing RESULT.md.先说明：本会话主模型是 Fusion（Claude Opus 5.5 Medium + SWE-2 Medium），不是全局规则要求的日常默认 SWE-2.1 High。
+
+**结论：REJECT（打回）。** 这张单子只在发布剔除清单 `tools/dev-only-paths.txt` 里加了两行，内容和撤回的 `399c116` 逐字节相同，也没越界改别的文件。但它自己的发布自检过不了：清单要求剔除的 `.specs` 目录在 `feat/fe-batch1a-1129` 上不存在，剔除脚本直接报错 `FAIL 清单 rm 路径不存在：.specs`。
+
+这次 dependency-audit 失败**不是**大家共同的那个问题：
+- **共同问题已修好**：#150 已经把共同的依赖问题修好并并入基线，基线 ce863a5 自己的 dependency-audit 是绿的，#149 最新一次也是绿的。
+- **#148 仍然红**：它在新基线上重跑后照样红，日志里审计步骤都过了，只死在上面那一行。
+- **本地能复现**：我在本地也复现了同样的失败。
+
+所以它不能照现在的样子在「dependency-audit 修好后」合进去。
+
+**合并顺序被锁死：**
+- #147 单独合会挂，因为施工单文档里写了 `src/mocks/`，会被 dev 引用检查拦下。
+- #148 单独合也会挂，原因同上。
+- 两张一起合就都能过。
+- 但已定事项写着「仍不合 #147」，等于把 #148 绑在一张暂不合并的单子上。
+- #149 和 #148 没有冲突。
+
+**要返工的点：**
+1. 在 #148 里加一个不含开发符号的占位文件 `.specs/README.md`，让它单独合入也能过。我在本地加占位后重跑，剔除和复检都过了。不要去改剔除脚本绕过。
+2. 改完后，在新提交上贴出发布自检通过的日志。
+3. 合入前补上 `tools/` 的真人审批（CODEOWNERS 里是 @supdger）。现在这张 PR 没有任何审批，目标分支也没设保护。
+
+改好后可以先合 #148。#147 还有一个自己的测试报错要处理，合不合由技术总监定。
+
+全程只读：没有推送、合并或评论。临时合并分支和导出目录都已删掉，没开下级会话，也没派子代理。逐项证据表见 [RESULT.md](file:///Users/supdger/agent-work/assistant/verify-148-1202/RESULT.md)。
+
+=== RUN COMPLETE ===
