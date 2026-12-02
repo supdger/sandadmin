@@ -1,0 +1,24 @@
+我先拉取失败日志并准备仓库副本；目前 GitHub 列表显示 main 最近一次 `dependency-audit` 是成功，但要以失败日志和本地复核为准。已确认关键点：#149 的失败不是 composer 漏洞，也不是前端漏洞审计步骤退出；真正让 job 变红的是发布链自检里的 `tsc`——生产剔除 `SAND-DEV` 块后，`AppEnv` 类型少了 `enableMocks`，而页面分支新增了引用。main 本身最近一次 dependency-audit 是通过的。接下来我做最小主干修复，并顺带升级能安全升级的直接前端依赖。本地门禁已经跑完：快档全部通过、前端构建通过、release 自检通过；我还用 #149 头部代码做了剥离后复现，补上这次类型修正后 `tsc --noEmit` 通过。现在推送分支并开 PR。已完成。结果文件在 [RESULT.md](file:///Users/supdger/agent-work/assistant/dep-audit-fix-1202/RESULT.md)。
+
+要点：
+
+- #149 红不是因为依赖漏洞审计失败；`composer audit` 和 `sandadmin-artd` 生产依赖审计步骤都过了，真正失败是 release 自检剥离 dev 代码后 `tsc` 报 `AppEnv.enableMocks` 不存在。
+- main 最近一次 `dependency-audit` 是通过的。
+- 已开 PR #150：https://github.com/supdger/sandadmin/pull/150
+- PR 未合并；16 项检查全部 SUCCESS，状态 `CLEAN`。
+- 本地 pre-merge 快档、phpunit unit+contract、phpstan、前端 build、release self-check 等均通过。
+- 剩余：`i18next@20.6.1` 间接依赖无兼容 20.x 官方修复版；仓库已有运行补丁，本次未新增忽略项。#141–#149 也不会自动变绿，需之后吸收 main 修复再重跑。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / medium
+- 子 Agent：未使用
+
+## 任务记录
+
+- 已修改：`web/src/config/env.ts`、`web/package.json`、`web/pnpm-lock.yaml`；结果文件 `RESULT.md`
+- 已验证：本地 pre-merge、phpunit、phpstan、前端构建、release 自检、审计与命名自查均通过；PR 16 项检查全绿
+- 已提交/已部署：已提交并推送分支、已开 PR；未合并、未部署
+- 未完成：#141–#149 尚未吸收该修复；`i18next` 无兼容上游修复版
+
+=== RUN COMPLETE ===
