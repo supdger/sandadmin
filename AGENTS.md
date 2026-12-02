@@ -2,23 +2,23 @@
 
 ## 本仓是什么
 
-SandAdmin 宿主：SaiAdmin 6.x 的独立 PostgreSQL fork，包含可运行的 Webman/Workerman 后端与 Vue3 管理端前端工程。
+SandAdmin 宿主：SaiAdmin 6.x 衍生的独立管理后台宿主，包含本仓 1.x 内核与可运行的 Webman/Workerman 后端、`web/` React 19 + Semi Design 管理端，以及逐步退役的 0.x Vue3 工程。
 
 主要目录：
 
-- `server/`：可运行 Webman 宿主——`app/middleware`、`app/process`、`config/`、`public/`、`support/`、`start.php`、`composer.json`、`.env.example`。
+- `server/`：可运行 Webman 宿主——1.x 内核权威在 `server/src`（`Application`/`Contract`/`Domain`/`Http`/`Infra`/`Module`/`Task`），`server/app` 是宿主薄壳，`config/`、`public/`、`support/`、`start.php`、`composer.json`、`.env.example` 支撑运行。
 - `web/`：1.x 管理端前端工程（React 19 + Semi Design；规范见 `sandadmin1x-frontend`）。
 - `sandadmin-artd/`：0.x 管理端前端工程（Vue3 + TS + Vite + pnpm，含 package.json、pnpm-lock；1.x 前端在 `web/`，本目录逐步退役——见 `sandadmin1x-frontend`）。
 - `tests/`：宿主验证脚本（`http-error-data-test.php`）。
 - `catalog.json`：插件目录；`RELEASE-CHECKLIST.md`：发布清单。
 
-注意：核心业务后端与插件安装器不在本仓——由 `supdger/sand-core`、`supdger/sand-package` 经 Composer 安装到 `server/plugin/`（运行目录，非源码权威）。宿主迁移在 `server/database/migrations/`（0001–0003 基线 + 增量，增量带同名 `.down.sql` 回退文件），由统一迁移执行器 `server/bin/migrate.php` 按账本 `sand_system_schema_migration` 执行；新增插件表前缀 `sand_<域>_*`，历史 `sa_*` 表保留原名不改。
+注意：1.x 内核源码在本仓 `server/src`；`supdger/sand-core`、`supdger/sand-package` 仍经 Composer 安装到 `server/plugin/`（运行目录，非 1.x 内核源码权威）。接口契约源是 `contract/openapi.yaml`，生成产物由 `php tools/contract-build` 维护。宿主迁移在 `server/database/migrations/`，MySQL 方言在 `server/database/migrations/mysql/`，由统一迁移执行器 `server/bin/migrate.php` 按账本 `sand_system_schema_migration` 执行；新增插件表前缀 `sand_<域>_*`，历史 `sa_*` 表保留原名不改。
 
 ## 命名与注释规范
 
-PHP ≥8.2（Webman/Workerman，PSR-12/PSR-4）+ Vue3/TS 前端。完整规范见 `/Users/supdger/agent-work/grokbot/devin-queue/命名与注释规范.md`，要点：
+PHP ≥8.4（Webman/Workerman，PSR-12/PSR-4）+ React 19/TypeScript 前端。命名规范正文见仓内工具 `tools/naming_check.py` 与词表 `tools/naming-terms.tsv`，要点：
 
-**数据库（PostgreSQL，小写蛇形）**
+**数据库（PostgreSQL 15+ 与 MySQL 8.4 LTS+，小写蛇形）**
 
 - 业务表前缀 `sand_<域>_*`（核心为 `sand_system_*`/`sand_tool_*`，插件用 `sand_<插件域>_*`），主键 `id`；列名主体 ≤3 词、≤30 字符。
 - 布尔 `is_`/`has_`/`can_`/`must_` 或形容词；时间点 `*_time`、日期 `*_date`，固定三列 `create_time`/`update_time`/`delete_time`；数量带单位。
@@ -43,7 +43,7 @@ PHP ≥8.2（Webman/Workerman，PSR-12/PSR-4）+ Vue3/TS 前端。完整规范�
 
 **统一叫法**（同一概念全仓一个词）：`dept`、`file`、`create_time`/`update_time`/`delete_time`、`status`=启停、`state`=流转、`announcement`、`task`/`task_run`（后台任务）、`schedule`/`schedule_run`（定时任务）、`dict_type`、`audit_log`、`visibility`、`cancelled`（双写 l）、`client`（OAuth 接入方）。
 
-交付前自查：`python3 /Users/supdger/agent-work/grokbot/devin-queue/naming_check.py sql|code|notes|terms ...`（用法见脚本开头）。
+交付前自查：`python3 tools/naming_check.py sql|code|notes|terms ...`（用法见脚本开头）。
 
 ## 提交规矩
 
@@ -54,18 +54,19 @@ PHP ≥8.2（Webman/Workerman，PSR-12/PSR-4）+ Vue3/TS 前端。完整规范�
 ## 测试和检查命令
 
 - 后端：`cd server && composer install`；`composer run sand:publish`（`post-install-cmd`/`post-update-cmd` 自动执行 `php support/sand-publish.php` 发布核心前端源码）。
-- 前端：`cd sandadmin-artd && pnpm dev` / `pnpm lint` / `pnpm build`（含 `vue-tsc --noEmit`）/ `pnpm lint:prettier` / `pnpm lint:stylelint`；Node ≥20.19、pnpm 固定 11.19.0。
+- 前端：`cd web && pnpm dev` / `pnpm typecheck` / `pnpm lint` / `pnpm test`；pnpm 版本以 `web/package.json` 为准，Node 版本见 CI workflow。`sandadmin-artd/` 是退役中的 0.x Vue 工程，新页面不得加入。
 - `php tests/http-error-data-test.php`（对前端源文件做静态契约断言）；
   `cd server && vendor/bin/phpunit`（B1 起引入 PHPUnit，`tests/Unit` 与 `tests/Integration` 分套件，
-  集成测试需 `SAND_TEST_DB_URL` 指向 PostgreSQL）、`vendor/bin/phpstan analyse`。
-- 无 CI；本地开发用 `pnpm dev`，不做多余构建。
+  集成测试需 `SAND_TEST_DB_URL` 指向目标数据库）、`vendor/bin/phpstan analyse`。
+- 合并前本地快档：`tools/pre-merge.sh --fast`；完整档用 `tools/pre-merge.sh --full`。
+- CI 已存在：`.github/workflows/merge-gates.yml`（快档、phpunit、phpstan、security-regression、PostgreSQL/MySQL 集成）、`merge-gates-slow.yml`、`dependency-audit.yml`；workflow 中存在不等于仓库设置已列为必过。
 
 ## AI 开发必读 skill
 
 动手改本仓代码前，先读 `.agents/skills/` 下随仓分发的四个 skill（上游权威副本在 `~/.shared-skills/`，本目录是同步副本）：
 
 - `sandadmin1x-backend`：宿主后端（Webman/Workerman、`server/`）的写法与约束；
-- `sandadmin1x-frontend`：管理端前端（Vue3/TS，`web/`、`sandadmin-artd/`）的写法与约束；
+- `sandadmin1x-frontend`：1.x 管理端前端（React 19 + Semi Design，`web/` 及插件前端）的写法与约束；
 - `sandadmin1x-plugin`：插件开发约定；
 - `sandadmin1x-ai-loop`：AI 参与开发的闭环流程。
 
