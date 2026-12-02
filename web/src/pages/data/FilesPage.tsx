@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   Button,
@@ -9,6 +9,7 @@ import {
   Input,
   Modal,
   Pagination,
+  Progress,
   Radio,
   Select,
   Skeleton,
@@ -27,12 +28,13 @@ import {
 } from '@douyinfe/semi-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+
+import { env } from '@/config/env';
 import { useSearchParams } from 'react-router';
 
 import {
   cleanupFiles,
   deleteFile,
-  downloadFile,
   getTask,
   listFiles,
   uploadFile,
@@ -44,11 +46,34 @@ import { PageHeader } from '@/components/PageHeader';
 import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage } from '@/lib/adminError';
 import { FileThumb } from './FileThumb';
-import { blobObjectUrl, isPdfPreview, openBlobTab, saveBlob } from './fileActions';
+import {
+  blobObjectUrl,
+  fetchFileBlob,
+  isMockLocalFile,
+  isPdfPreview,
+  readDeletedFileIds,
+  listMockUploadedFiles,
+  markMockFileDeleted,
+  openBlobTab,
+  removeMockUploadedFile,
+  saveBlob,
+  saveMockUploadedFile,
+} from './fileActions';
 import { formatBytes as formatSize, formatDateTime as formatTime, toDateKey } from './format';
 import { useDebouncedValue } from './useDebouncedValue';
 import { useMediaQuery } from './useMediaQuery';
 import { confirmAction } from '@/lib/confirmAction';
+
+function isMockMode(): boolean {
+  // 生产剔除会把 enableMocks 从 env 类型和对象里一起移除；这里按运行时是否存在读取。
+  const config: unknown = env;
+  return (
+    typeof config === 'object' &&
+    config !== null &&
+    'enableMocks' in config &&
+    config.enableMocks === true
+  );
+}
 
 const FILES_QUERY_KEY = ['files'] as const;
 const PAGE_SIZE = 20;
@@ -58,13 +83,38 @@ const VIEW_STORAGE_KEY = 'sand.data.files.view';
 const KIND_OPTIONS = ['image', 'document', 'sheet', 'archive', 'other'] as const;
 const USAGE_OPTIONS = ['used', 'unused', 'unknown'] as const;
 
-type UploadStatus = 'uploading' | 'done' | 'failed';
+type UploadStatus = 'uploading' | 'done' | 'failed' | 'cancelled';
 
 interface UploadItem {
   key: string;
   name: string;
   status: UploadStatus;
+  progress: number;
   error?: string;
+}
+
+interface UploadControl {
+  file: File;
+  totalChunks: number;
+  chunkBytes: number;
+  completedChunks: number;
+  cancelled: boolean;
+  failureTriggered: boolean;
+}
+
+function planChunks(size: number): { totalChunks: number; chunkBytes: number } {
+  if (size <= 0) return { totalChunks: 1, chunkBytes: 1 };
+  const totalChunks = Math.min(8, Math.max(3, Math.ceil(size / (8 * 1024 * 1024))));
+  return { totalChunks, chunkBytes: Math.max(1, Math.ceil(size / totalChunks)) };
+}
+
+function shouldFailFirstTry(name: string): boolean {
+  return name.includes('失败') || /fail/i.test(name);
+}
+
+function pauseForChunk(): Promise<void> {
+  const ms = import.meta.env.MODE === 'test' ? 1 : 180;
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function usageText(
@@ -108,12 +158,19 @@ export function FilesPage() {
   const [moreFilters, setMoreFilters] = useState(usage !== '');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [uploads, setUploads] = useState<UploadItem[]>([]);
+  const [localUploads, setLocalUploads] = useState<FileObject[]>(() =>
+    isMockMode() ? listMockUploadedFiles() : [],
+  );
+  const [deletedFileIds, setDeletedFileIds] = useState<string[]>(() =>
+    isMockMode() ? readDeletedFileIds() : [],
+  );
   const [dragActive, setDragActive] = useState(false);
   const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
   const [cleanupRunning, setCleanupRunning] = useState(false);
   // 「更多」下拉受控：点删除先收起菜单再弹确认框。
   const [moreOpenId, setMoreOpenId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadControls = useRef(new Map<string, UploadControl>());
   const dragDepth = useRef(0);
 
   // 输入防抖后写回 URL；关键词真正变化时回到第一页。
@@ -134,7 +191,7 @@ export function FilesPage() {
     );
   }, [debouncedKeyword, setSearchParams]);
 
-  const apiParams = useMemo(() => {
+  const filterParams = useMemo(() => {
     const fromIso = dateFrom ? new Date(`${dateFrom}T00:00:00`).toISOString() : undefined;
     const toIso = dateTo ? new Date(`${dateTo}T23:59:59.999`).toISOString() : undefined;
     return {
@@ -143,14 +200,23 @@ export function FilesPage() {
       usage_state: (usage || undefined) as FileObject['usage_state'] | undefined,
       create_time_from: fromIso,
       create_time_to: toIso,
-      page,
-      page_size: pageSize,
     };
-  }, [debouncedKeyword, kind, usage, dateFrom, dateTo, page, pageSize]);
+  }, [debouncedKeyword, kind, usage, dateFrom, dateTo]);
+
+  // mock 演示要把本机新上传的文件合并进列表：先取前 100 条种子，再在本页重排分页；
+  // 生产模式仍完全交给后端分页。
+  const requestParams = useMemo(
+    () => ({
+      ...filterParams,
+      page: isMockMode() ? 1 : page,
+      page_size: isMockMode() ? 100 : pageSize,
+    }),
+    [filterParams, page, pageSize],
+  );
 
   const files = useQuery({
-    queryKey: [...FILES_QUERY_KEY, 'list', apiParams],
-    queryFn: () => listFiles(apiParams),
+    queryKey: [...FILES_QUERY_KEY, 'list', requestParams],
+    queryFn: () => listFiles(requestParams),
   });
 
   // 页头「已用」汇总：拉一页足够大的全量做求和（mock 与真实后端 page_size 上限一致）。
@@ -159,10 +225,47 @@ export function FilesPage() {
     queryFn: () => listFiles({ page: 1, page_size: 100 }),
     staleTime: 30_000,
   });
-  const usedBytes = useMemo(
-    () => (space.data?.items ?? []).reduce((sum, f) => sum + f.size_bytes, 0),
-    [space.data],
+
+  const matchesLocalFilters = useCallback((file: FileObject): boolean => {
+    const keyword = filterParams.keyword?.trim().toLowerCase();
+    if (keyword && !file.original_name.toLowerCase().includes(keyword)) return false;
+    if (filterParams.kind && file.kind !== filterParams.kind) return false;
+    if (filterParams.usage_state && file.usage_state !== filterParams.usage_state) return false;
+    const created = Date.parse(file.create_time);
+    if (filterParams.create_time_from && created < Date.parse(filterParams.create_time_from)) return false;
+    if (filterParams.create_time_to && created > Date.parse(filterParams.create_time_to)) return false;
+    return true;
+  }, [filterParams]);
+
+  const remoteItems = useMemo(
+    () => (files.data?.items ?? []).filter((file) => !deletedFileIds.includes(file.id)),
+    [files.data, deletedFileIds],
   );
+  const visibleLocalUploads = useMemo(
+    () => (isMockMode() ? localUploads.filter(matchesLocalFilters) : []),
+    [localUploads, matchesLocalFilters],
+  );
+  const mergedItems = useMemo(() => {
+    if (!isMockMode()) return remoteItems;
+    return [...visibleLocalUploads, ...remoteItems].sort(
+      (a, b) => Date.parse(b.create_time) - Date.parse(a.create_time),
+    );
+  }, [remoteItems, visibleLocalUploads]);
+  const items = useMemo(
+    () => (isMockMode() ? mergedItems.slice((page - 1) * pageSize, page * pageSize) : mergedItems),
+    [mergedItems, page, pageSize],
+  );
+  const total = isMockMode() ? mergedItems.length : (files.data?.total ?? 0);
+
+  const usedBytes = useMemo(() => {
+    const remote = (space.data?.items ?? [])
+      .filter((file) => !deletedFileIds.includes(file.id))
+      .reduce((sum, file) => sum + file.size_bytes, 0);
+    const local = isMockMode()
+      ? localUploads.reduce((sum, file) => sum + file.size_bytes, 0)
+      : 0;
+    return remote + local;
+  }, [space.data, deletedFileIds, localUploads]);
 
   const patchParams = (patch: Record<string, string | null>, resetPage = true) => {
     setSearchParams((prev) => {
@@ -181,12 +284,75 @@ export function FilesPage() {
     patchParams({ view: next === 'list' ? null : next });
   };
 
+  const refreshMockFiles = () => {
+    if (!isMockMode()) return;
+    setLocalUploads(listMockUploadedFiles());
+    setDeletedFileIds(readDeletedFileIds());
+  };
+
   const invalidateFiles = () => {
+    refreshMockFiles();
     void queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY });
     setSelectedIds([]);
   };
 
   /* 上传 */
+
+  const updateUpload = (key: string, patch: Partial<UploadItem>) => {
+    setUploads((prev) => prev.map((item) => (item.key === key ? { ...item, ...patch } : item)));
+  };
+
+  const runUpload = async (key: string) => {
+    const control = uploadControls.current.get(key);
+    if (!control) return;
+    control.cancelled = false;
+    updateUpload(key, {
+      status: 'uploading',
+      error: undefined,
+      progress: Math.round((control.completedChunks / control.totalChunks) * 100),
+    });
+
+    try {
+      if (isMockMode()) {
+        while (control.completedChunks < control.totalChunks) {
+          if (control.cancelled) throw new Error('cancelled');
+          const start = control.completedChunks * control.chunkBytes;
+          // mock 也按切片逐段推进，进度、重试续传和取消与真实分段上传保持同一操作模型。
+          control.file.slice(start, Math.min(start + control.chunkBytes, control.file.size));
+          await pauseForChunk();
+          if (control.cancelled) throw new Error('cancelled');
+          control.completedChunks += 1;
+          updateUpload(key, {
+            progress: Math.round((control.completedChunks / control.totalChunks) * 100),
+          });
+          if (
+            shouldFailFirstTry(control.file.name) &&
+            !control.failureTriggered &&
+            control.completedChunks >= Math.min(2, control.totalChunks)
+          ) {
+            control.failureTriggered = true;
+            throw new Error('mock upload failed');
+          }
+        }
+        await saveMockUploadedFile(control.file);
+      } else {
+        updateUpload(key, { progress: 30 });
+        await uploadFile(control.file);
+      }
+      updateUpload(key, { status: 'done', progress: 100 });
+      Toast.success(t('uploaded', { count: 1 }));
+      invalidateFiles();
+    } catch (error) {
+      if (control.cancelled) {
+        updateUpload(key, { status: 'cancelled' });
+      } else {
+        updateUpload(key, {
+          status: 'failed',
+          error: adminErrorMessage(error, t('uploadPanel.failedHint')),
+        });
+      }
+    }
+  };
 
   const startUploads = (fileList: File[]) => {
     const accepted = fileList.filter((file) => {
@@ -198,39 +364,46 @@ export function FilesPage() {
     });
     if (accepted.length === 0) return;
 
-    const items = accepted.map((file, i) => ({
-      key: `${Date.now()}-${i}-${file.name}`,
-      name: file.name,
-      status: 'uploading' as const,
-    }));
-    setUploads((prev) => [...items, ...prev]);
-
-    void Promise.allSettled(
-      accepted.map((file, i) =>
-        uploadFile(file).then(
-          () => {
-            setUploads((prev) =>
-              prev.map((u) => (u.key === items[i].key ? { ...u, status: 'done' as const } : u)),
-            );
-          },
-          (error: unknown) => {
-            setUploads((prev) =>
-              prev.map((u) =>
-                u.key === items[i].key
-                  ? { ...u, status: 'failed' as const, error: adminErrorMessage(error, t('downloadFailed')) }
-                  : u,
-              ),
-            );
-          },
-        ),
-      ),
-    ).then((results) => {
-      const done = results.filter((r) => r.status === 'fulfilled').length;
-      if (done > 0) {
-        Toast.success(t('uploaded', { count: done }));
-        invalidateFiles();
-      }
+    const items = accepted.map((file, i) => {
+      const key = `${Date.now()}-${i}-${file.name}`;
+      const plan = planChunks(file.size);
+      uploadControls.current.set(key, {
+        file,
+        totalChunks: plan.totalChunks,
+        chunkBytes: plan.chunkBytes,
+        completedChunks: 0,
+        cancelled: false,
+        failureTriggered: false,
+      });
+      return {
+        key,
+        name: file.name,
+        status: 'uploading' as const,
+        progress: 0,
+      };
     });
+    setUploads((prev) => [...items, ...prev]);
+    for (const item of items) {
+      void runUpload(item.key);
+    }
+    // 上传完成后回到第一页，马上能看到新文件。
+    patchParams({ page: null });
+  };
+
+  const retryUpload = (key: string) => {
+    if (!uploadControls.current.has(key)) return;
+    void runUpload(key);
+  };
+
+  const cancelUpload = (key: string) => {
+    const control = uploadControls.current.get(key);
+    const item = uploads.find((upload) => upload.key === key);
+    if (control && item?.status === 'uploading') {
+      control.cancelled = true;
+      return;
+    }
+    uploadControls.current.delete(key);
+    setUploads((prev) => prev.filter((upload) => upload.key !== key));
   };
 
   const onPickFiles = (list: FileList | null) => {
@@ -243,7 +416,7 @@ export function FilesPage() {
 
   const onDownload = async (file: FileObject) => {
     try {
-      const blob = (await downloadFile(file.id)).blob;
+      const blob = await fetchFileBlob(file);
       saveBlob(blob, file.original_name);
     } catch (error) {
       Toast.error(adminErrorMessage(error, t('downloadFailed')));
@@ -251,7 +424,7 @@ export function FilesPage() {
   };
 
   const onBatchDownload = async () => {
-    const targets = (files.data?.items ?? []).filter((f) => selectedIds.includes(f.id));
+    const targets = mergedItems.filter((file) => selectedIds.includes(file.id));
     // 契约没有批量打包接口：逐个走授权下载，浏览器会分别保存。
     for (const file of targets) {
       await onDownload(file);
@@ -260,7 +433,7 @@ export function FilesPage() {
 
   const onPreview = async (file: FileObject) => {
     try {
-      const blob = (await downloadFile(file.id)).blob;
+      const blob = await fetchFileBlob(file);
       if (isPdfPreview({ fileId: file.id, name: file.original_name, mediaType: file.media_type, kind: file.kind })) {
         openBlobTab(blob);
         return;
@@ -277,17 +450,35 @@ export function FilesPage() {
 
   /* 删除 */
 
+  const removeFile = async (file: FileObject) => {
+    if (!isMockMode()) {
+      await deleteFile(file.id);
+      return;
+    }
+    if (isMockLocalFile(file.id)) {
+      await removeMockUploadedFile(file.id);
+    } else {
+      markMockFileDeleted(file.id);
+    }
+  };
+
   const deleteMutation = useMutation({
-    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => deleteFile(id))),
+    mutationFn: (ids: string[]) =>
+      Promise.all(
+        ids.map((id) => {
+          const target = mergedItems.find((file) => file.id === id);
+          return target ? removeFile(target) : Promise.resolve();
+        }),
+      ),
     onSuccess: (_data, ids) => {
-      const freed = (files.data?.items ?? [])
-        .filter((f) => ids.includes(f.id))
-        .reduce((sum, f) => sum + f.size_bytes, 0);
+      const freed = mergedItems
+        .filter((file) => ids.includes(file.id))
+        .reduce((sum, file) => sum + file.size_bytes, 0);
       Toast.success(t('deleted', { count: ids.length, size: formatSize(freed) }));
       invalidateFiles();
     },
     onError: (error) => {
-      Toast.error(adminErrorMessage(error, t('downloadFailed')));
+      Toast.error(adminErrorMessage(error, t('deleteFailed')));
       invalidateFiles();
     },
   });
@@ -393,11 +584,46 @@ export function FilesPage() {
 
   /* 清理 */
 
+  const runMockCleanup = async (): Promise<{ count: number; freedBytes: number }> => {
+    const cutoff = Date.now() - 30 * 86_400_000;
+    let count = 0;
+    let freedBytes = 0;
+
+    for (const file of localUploads) {
+      if (file.usage_state === 'unused' && Date.parse(file.create_time) < cutoff) {
+        freedBytes += file.size_bytes;
+        count += 1;
+        await removeMockUploadedFile(file.id);
+      }
+    }
+
+    const remoteAll = space.data?.items ?? files.data?.items ?? [];
+    for (const file of remoteAll) {
+      if (
+        file.usage_state === 'unused' &&
+        Date.parse(file.create_time) < cutoff &&
+        !deletedFileIds.includes(file.id)
+      ) {
+        freedBytes += file.size_bytes;
+        count += 1;
+        markMockFileDeleted(file.id);
+      }
+    }
+    return { count, freedBytes };
+  };
+
   const runCleanup = async () => {
     setCleanupRunning(true);
     try {
+      if (isMockMode()) {
+        const result = await runMockCleanup();
+        Toast.success(t('cleaned', { count: result.count, size: formatSize(result.freedBytes) }));
+        invalidateFiles();
+        return;
+      }
+
       const accepted = await cleanupFiles();
-      // 轮询任务直到结束；mock 立即成功，真实后端为异步任务。
+      // 轮询任务直到结束；真实后端为异步任务。
       for (let i = 0; i < 40; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 800));
         const task = await getTask(accepted.task_id);
@@ -437,8 +663,6 @@ export function FilesPage() {
 
   /* 渲染 */
 
-  const items = files.data?.items ?? [];
-  const total = files.data?.total ?? 0;
   const filtering = Boolean(debouncedKeyword || kind || usage || dateFrom || dateTo);
   const selectedFiles = items.filter((f) => selectedIds.includes(f.id));
   const selectedHasUnknown = selectedFiles.some((f) => f.usage_state === 'unknown');
@@ -622,7 +846,7 @@ export function FilesPage() {
           }}
         />
         <Button
-          theme={moreFilters || usage ? 'solid' : 'borderless'}
+          theme="borderless"
           type={moreFilters || usage ? 'primary' : 'tertiary'}
           onClick={() => setMoreFilters((v) => !v)}
         >
@@ -696,20 +920,59 @@ export function FilesPage() {
         </div>
       ) : null}
 
-      {/* 上传队列 */}
+      {/* 上传队列：分段进度、失败重试和取消都留在原位置。 */}
       {uploads.length > 0 ? (
-        <div className="flex flex-col gap-1 rounded-lg border border-[var(--semi-color-border)] p-3">
+        <div className="flex flex-col gap-3 rounded-lg border border-[var(--semi-color-border)] p-3">
           {uploads.slice(0, 5).map((u) => (
-            <div key={u.key} className="flex items-center gap-2 text-sm">
-              <Typography.Text ellipsis={{ showTooltip: true }} className="min-w-0 flex-1">
-                {u.name}
-              </Typography.Text>
+            <div key={u.key} className="flex items-center gap-3 text-sm">
+              <div className="min-w-0 flex-1">
+                <Typography.Text ellipsis={{ showTooltip: true }} className="block">
+                  {u.name}
+                </Typography.Text>
+                {u.status === 'uploading' ? (
+                  <Progress
+                    percent={u.progress}
+                    showInfo
+                    motion={false}
+                    size="small"
+                    aria-label={t('uploadPanel.progress', { name: u.name })}
+                  />
+                ) : null}
+                {u.status === 'failed' ? (
+                  <Typography.Text type="danger" size="small">
+                    {u.error ?? t('uploadPanel.failedHint')}
+                  </Typography.Text>
+                ) : null}
+              </div>
               {u.status === 'uploading' ? (
-                <Tag color="blue" size="small">{t('uploadPanel.uploading')}</Tag>
+                <>
+                  <Tag color="blue" size="small">{t('uploadPanel.uploading')}</Tag>
+                  <Button size="small" theme="borderless" onClick={() => cancelUpload(u.key)}>
+                    {t('uploadPanel.cancel')}
+                  </Button>
+                </>
               ) : u.status === 'done' ? (
                 <Tag color="green" size="small">{t('uploadPanel.done')}</Tag>
+              ) : u.status === 'cancelled' ? (
+                <>
+                  <Tag color="grey" size="small">{t('uploadPanel.cancelled')}</Tag>
+                  <Button size="small" theme="borderless" onClick={() => retryUpload(u.key)}>
+                    {t('uploadPanel.retry')}
+                  </Button>
+                  <Button size="small" theme="borderless" onClick={() => cancelUpload(u.key)}>
+                    {t('uploadPanel.remove')}
+                  </Button>
+                </>
               ) : (
-                <Tag color="red" size="small">{t('uploadPanel.failed')}</Tag>
+                <>
+                  <Tag color="red" size="small">{t('uploadPanel.failed')}</Tag>
+                  <Button size="small" onClick={() => retryUpload(u.key)}>
+                    {t('uploadPanel.retry')}
+                  </Button>
+                  <Button size="small" theme="borderless" onClick={() => cancelUpload(u.key)}>
+                    {t('uploadPanel.cancel')}
+                  </Button>
+                </>
               )}
             </div>
           ))}
@@ -755,7 +1018,11 @@ export function FilesPage() {
                 >
                   {t('filters.clearFilters')}
                 </Button>
-              ) : null}
+              ) : (
+                <Button size="small" theme="borderless" type="primary" onClick={() => fileInputRef.current?.click()}>
+                  {t('upload')}
+                </Button>
+              )}
             </Empty>
           }
         />
@@ -766,7 +1033,13 @@ export function FilesPage() {
               <Empty
                 title={filtering ? t('noResult') : t('empty.title')}
                 description={filtering ? undefined : t('empty.desc')}
-              />
+              >
+                {!filtering ? (
+                  <Button size="small" theme="borderless" type="primary" onClick={() => fileInputRef.current?.click()}>
+                    {t('upload')}
+                  </Button>
+                ) : null}
+              </Empty>
             </div>
           ) : (
             items.map((file) => {
@@ -873,6 +1146,7 @@ export function FilesPage() {
           src={preview.url}
           visible
           showTooltip={false}
+          closeOnEsc
           onClose={() => {
             URL.revokeObjectURL(preview.url);
             setPreview(null);

@@ -69,6 +69,12 @@ export default {
     uploading: '上传中…',
     done: '已完成',
     failed: '失败',
+    failedHint: '这一段没有传上去，可以重试；不想传了就取消',
+    retry: '重试',
+    cancel: '取消',
+    cancelled: '已取消',
+    remove: '移除',
+    progress: '{{name}} 的上传进度',
     dismiss: '收起',
   },
 
@@ -79,6 +85,7 @@ export default {
   cleanedDone: '清理完成',
   cleanedFailed: '清理失败了，请稍后再试',
   downloadFailed: '下载失败了，请稍后再试',
+  deleteFailed: '删除失败了，请稍后再试',
 
   confirmDeleteUnusedTitle: '删除这 {{count}} 个文件？',
   confirmDeleteUnusedContent: '删除后不能找回，会空出 {{size}}。',
