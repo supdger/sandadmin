@@ -26,6 +26,8 @@ return [
     app\bootstrap\LogRetentionGuard::class,
     // A-5：生产环境未配置 security.site_origin 即拒绝启动。
     app\bootstrap\SiteOriginGuard::class,
+    // C7：按 file.instances 判定本地盘文件存储能否启动；生产多副本或任意环境非法值拒启。
+    app\bootstrap\FileStorageGuard::class,
     // 发号器节点配置自检：节点号不在部署号段内或回拨阈值缺失即拒绝启动（v4 J-3）。
     app\bootstrap\IdGeneratorGuard::class,
     // 常驻进程运行配置 schema 自检 + 内存水位回收定时器（3i P2）。
