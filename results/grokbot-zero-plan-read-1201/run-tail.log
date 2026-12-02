@@ -1,0 +1,9 @@
+任务完成。`RESULT.md`（95,107 B）已写入 `~/agent-work/assistant/grokbot-zero-plan-read-1201/`，核心结论：
+
+- **找到了**：2026-11-27 完整一轮——Carbon 原稿（22 KB，Gemini 4 Carbon High）、Fable 干净重出稿（40 KB，`claude-fable-5-2-high`）、两份交叉审意见、《给总监的互审对照》、《技术总监已定规则》。另有一份 Fable 早先在 1.x 目录写的污染样本（主张不从零、在 1.x 上补），已标注不作正式样本。
+- **结论**：两稿都是真正从零设计，方向一致（机器门禁、契约驱动、双 MCP、高危审批冻结参数、不开协程、预留 tenant_id），主要分歧在数据库（Fable 选 MySQL、Carbon 强推 PostgreSQL+RLS）。两份互审共同结论是“方向可用，但不能照原文直接开工”。总监没有推翻现有 1.x 重做，而是把互审规则补进现行方案，数据库维持 MySQL 8.4 LTS。
+- **找不到的**：没有单独题为《技术总监裁定》的 11-27 原件（最接近的是《技术总监已定规则-1127》）；Carbon 原稿精确完成时间和对应 agy 日志缺失；Opus/Neon 未参与本轮。
+- `found/` 里 7 个文件全部与原文件 SHA-256 一致；扫描结果中 "token/Bearer" 仅为稿件里的设计术语（MCP token、省 Token 等），无实际密钥，无需隐去行。
+- 两稿全文（均小于 60 KB）已按要求附在 RESULT.md 末尾。
+
+=== RUN COMPLETE ===
