@@ -1,0 +1,5 @@
+已完成，结果写入 [RESULT.md](file:///Users/supdger/agent-work/assistant/agy-neon-verify-1201/RESULT.md)。
+
+要点：三条规则已在运行配置里并指向 `Claude专线`，排在泛 `google` 前；两次 Neon 调用都 45 秒超时未通；日志未写谷歌识别地区，`aicode` 是超时不是 403，且未出现 `streamGenerateContent` 成功记录。
+
+=== RUN COMPLETE ===
