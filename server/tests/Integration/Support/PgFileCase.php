@@ -79,6 +79,50 @@ abstract class PgFileCase extends TestCase
     }
 
     /**
+     * PostgreSQL 与 MySQL 的时间差表达式不同，只放在测试基类中组装。
+     */
+    protected static function moveIdempotencyTime(
+        int $userId,
+        string $key,
+        int $createHoursAgo,
+        int $expireHoursAgo,
+    ): void {
+        $dialect = self::$dialect;
+        if (!$dialect instanceof SqlDialect) {
+            throw new \LogicException('测试数据库方言未初始化');
+        }
+        $statement = self::pdo()->prepare(
+            'UPDATE sand_system_idempotency_key'
+            . ' SET create_time = CURRENT_TIMESTAMP - ' . $dialect->intervalExpression($createHoursAgo, 'hours') . ','
+            . ' expire_time = CURRENT_TIMESTAMP - ' . $dialect->intervalExpression($expireHoursAgo, 'hours')
+            . ' WHERE user_id = :user_id AND ' . $dialect->identifier('key') . ' = :key'
+        );
+        $statement->execute(['user_id' => $userId, 'key' => $key]);
+    }
+
+    protected static function readIdempotencyLifetimeSeconds(int $userId, string $key): int
+    {
+        $dialect = self::$dialect;
+        if (!$dialect instanceof SqlDialect) {
+            throw new \LogicException('测试数据库方言未初始化');
+        }
+        $difference = $dialect->isPostgresql()
+            ? 'EXTRACT(EPOCH FROM (expire_time - create_time))'
+            : 'TIMESTAMPDIFF(SECOND, create_time, expire_time)';
+        $statement = self::pdo()->prepare(
+            'SELECT ' . $difference . ' FROM sand_system_idempotency_key'
+            . ' WHERE user_id = :user_id AND ' . $dialect->identifier('key') . ' = :key'
+        );
+        $statement->execute(['user_id' => $userId, 'key' => $key]);
+        $seconds = $statement->fetchColumn();
+        if (!is_numeric($seconds)) {
+            throw new \RuntimeException('幂等测试行不存在');
+        }
+
+        return (int) round((float) $seconds);
+    }
+
+    /**
      * created_by/uploader_id 有外键，测试用户每个类建一次、用完保留。
      */
     private static function ensureFixtureUsers(\PDO $pdo): void

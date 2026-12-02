@@ -14,7 +14,8 @@ use Sandadmin\Infra\Db\SqlDialect;
 /**
  * sand_system_idempotency_key 的 PDO 实现（api-conventions §8）。
  * 表结构只由 0001 基线迁移创建，本类不做任何 DDL；
- * 有效期固定 24 小时（expire_time = create_time + 24h），过期行就地删除。
+ * 新行 expire_time 按 retentionHours 计算；清理兜底只删除 expire_time 已到期
+ * 且 create_time 满 72 小时的行，升级前按 24 小时写入的行因此保留到创建满 72 小时。
  * 存储故障抛 RuntimeException，由上层统一转 500，不属于业务错误。
  */
 final class PdoIdempotencyStore implements IdempotencyStore
@@ -23,8 +24,13 @@ final class PdoIdempotencyStore implements IdempotencyStore
 
     private readonly SqlDialect $dialect;
 
-    public function __construct(private readonly \PDO $pdo)
-    {
+    public function __construct(
+        private readonly \PDO $pdo,
+        private readonly int $retentionHours = IdempotencyStore::DEFAULT_RETENTION_HOURS,
+    ) {
+        if ($retentionHours < IdempotencyStore::MIN_RETENTION_HOURS) {
+            throw new \InvalidArgumentException('幂等留存时间不能低于 72 小时');
+        }
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
         $this->dialect = SqlDialect::fromPdo($pdo);
     }
@@ -36,7 +42,10 @@ final class PdoIdempotencyStore implements IdempotencyStore
         try {
             $delete = $this->pdo->prepare(
                 'DELETE FROM sand_system_idempotency_key'
-                . ' WHERE user_id = :user_id AND ' . $keyColumn . ' = :key AND expire_time <= CURRENT_TIMESTAMP'
+                . ' WHERE user_id = :user_id AND ' . $keyColumn . ' = :key'
+                . ' AND expire_time <= CURRENT_TIMESTAMP'
+                . ' AND create_time <= CURRENT_TIMESTAMP - '
+                . $this->dialect->intervalExpression(IdempotencyStore::MIN_RETENTION_HOURS, 'hours')
             );
             $delete->execute(['user_id' => $userId, 'key' => $key]);
 
@@ -73,7 +82,7 @@ final class PdoIdempotencyStore implements IdempotencyStore
                 . ' user_id, ' . $keyColumn . ', request_hash, response, expire_time'
                 . ' ) VALUES ('
                 . ' :user_id, :key, :request_hash, ' . $this->dialect->jsonParameter(':response') . ','
-                . ' CURRENT_TIMESTAMP + ' . $this->dialect->intervalExpression(24, 'hour')
+                . ' CURRENT_TIMESTAMP + ' . $this->dialect->intervalExpression($this->retentionHours, 'hour')
                 . ' )'
             );
             $statement->execute([
