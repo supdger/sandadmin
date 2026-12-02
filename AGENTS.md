@@ -54,7 +54,7 @@ PHP ≥8.4（Webman/Workerman，PSR-12/PSR-4）+ React 19/TypeScript 前端。�
 ## 测试和检查命令
 
 - 后端：`cd server && composer install`；`composer run sand:publish`（`post-install-cmd`/`post-update-cmd` 自动执行 `php support/sand-publish.php` 发布核心前端源码）。
-- 前端：`cd web && pnpm dev` / `pnpm typecheck` / `pnpm lint` / `pnpm test`；Node 与 pnpm 版本以 `web/package.json` 为准。`sandadmin-artd/` 是退役中的 0.x Vue 工程，新页面不得加入。
+- 前端：`cd web && pnpm dev` / `pnpm typecheck` / `pnpm lint` / `pnpm test`；pnpm 版本以 `web/package.json` 为准，Node 版本见 CI workflow。`sandadmin-artd/` 是退役中的 0.x Vue 工程，新页面不得加入。
 - `php tests/http-error-data-test.php`（对前端源文件做静态契约断言）；
   `cd server && vendor/bin/phpunit`（B1 起引入 PHPUnit，`tests/Unit` 与 `tests/Integration` 分套件，
   集成测试需 `SAND_TEST_DB_URL` 指向目标数据库）、`vendor/bin/phpstan analyse`。
