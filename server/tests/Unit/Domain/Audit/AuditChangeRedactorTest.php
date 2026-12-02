@@ -60,15 +60,25 @@ final class AuditChangeRedactorTest extends TestCase
     public function testSecretKeysAreRedactedInAnyModule(): void
     {
         $secretKeys = [
+            // TaskDispatcher::FORBIDDEN_KEYS 全清单
             'password',
-            'password_hash',
-            'token',
+            'passwd',
+            'pwd',
             'secret',
+            'token',
+            'apikey',
             'api_key',
+            'appsecret',
+            'app_secret',
+            'privatekey',
+            'private_key',
+            'credential',
+            'credentials',
             'authorization',
             'cookie',
-            'credential',
-            'private_key',
+            'session',
+            // redactor 既有口令/验证码类键
+            'password_hash',
             'access_key',
             'login_ticket',
             'sms_code',
@@ -89,6 +99,57 @@ final class AuditChangeRedactorTest extends TestCase
         }
     }
 
+    public function testCompoundCredentialKeysAreRedacted(): void
+    {
+        // reviewer 指出的复合凭据键：按非字母数字切词后命中核心词即脱敏
+        $compoundKeys = [
+            'old_password',
+            'new_password',
+            'access_token',
+            'refresh_token',
+            'client_secret',
+            'session',
+            'credentials',
+            'app_secret',
+            'session_id',
+            'deploy_private_key',
+        ];
+        foreach ($compoundKeys as $key) {
+            $changes = [$key => ['before' => 'old-value', 'after' => 'new-value']];
+
+            $redacted = AuditChangeRedactor::redact('user', 'user', $changes);
+
+            $entry = $redacted[$key] ?? null;
+            self::assertIsArray($entry);
+            self::assertSame(AuditChangeRedactor::PLACEHOLDER, $entry['before'] ?? null, $key);
+            self::assertSame(AuditChangeRedactor::PLACEHOLDER, $entry['after'] ?? null, $key);
+        }
+    }
+
+    public function testSecretKeyMatchingIsCaseInsensitiveAndCamelAware(): void
+    {
+        foreach (['Password', 'PASSWORD', 'accessToken', 'AccessToken', 'CLIENT_SECRET', 'ApiKey'] as $key) {
+            $changes = [$key => 'plain-secret'];
+
+            $redacted = AuditChangeRedactor::redact('user', 'user', $changes);
+
+            self::assertSame(AuditChangeRedactor::PLACEHOLDER, $redacted[$key] ?? null, $key);
+        }
+    }
+
+    public function testNonSecretMetadataWithCredentialWordIsRedactedByDesign(): void
+    {
+        // 宁严勿宽的有意取舍：password_changed_time/password_updated_time 这类
+        // 非秘密元数据命中核心词 password 会被误脱敏，代价低于漏脱敏凭据。
+        $changes = ['password_changed_time' => ['before' => '2026-01-01 00:00:00', 'after' => '2026-12-01 00:00:00']];
+
+        $redacted = AuditChangeRedactor::redact('user', 'user', $changes);
+
+        $entry = $redacted['password_changed_time'] ?? null;
+        self::assertIsArray($entry);
+        self::assertSame(AuditChangeRedactor::PLACEHOLDER, $entry['before'] ?? null);
+    }
+
     public function testUnlistedFieldsAreKept(): void
     {
         $changes = [
@@ -96,6 +157,7 @@ final class AuditChangeRedactorTest extends TestCase
             'scope' => ['before' => 'all', 'after' => 'dept'],
             'fingerprint' => 'abc123',
             'kid' => 'deploy-main',
+            'keyboard' => 'in-stock',
             'status' => ['before' => 1, 'after' => 2],
         ];
 
@@ -165,6 +227,16 @@ final class AuditChangeRedactorTest extends TestCase
         $redacted = AuditChangeRedactor::redact('plugin', 'package_trust_key', $changes);
 
         self::assertSame(AuditChangeRedactor::PLACEHOLDER, $redacted['token'] ?? null);
+    }
+
+    public function testNonDiffArraySecretIsReplacedWholesale(): void
+    {
+        // 只有 before/after diff 保留键形状；其他数组命中后整体替换为占位符
+        $changes = ['credentials' => ['username' => 'u', 'password' => 'p']];
+
+        $redacted = AuditChangeRedactor::redact('user', 'user', $changes);
+
+        self::assertSame(AuditChangeRedactor::PLACEHOLDER, $redacted['credentials'] ?? null);
     }
 
     public function testEmptyChangesStayEmpty(): void

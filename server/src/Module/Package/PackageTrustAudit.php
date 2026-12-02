@@ -47,7 +47,8 @@ final class PackageTrustAudit
             'fingerprint' => $fingerprint,
             'time' => gmdate('Y-m-d\TH:i:s\Z'),
         ];
-        // fingerprint 是公钥摘要、属证据链字段，redactor 只按精确键名脱敏口令/密钥类键，不会误伤。
+        // fingerprint 是公钥摘要、属证据链字段；redactor 按凭据核心词切词匹配，
+        // fingerprint/kid 不含核心词，不会被误伤。
         $encoded = json_encode(
             AuditChangeRedactor::redact('plugin', 'package_trust_key', $changes),
             JSON_UNESCAPED_SLASHES,

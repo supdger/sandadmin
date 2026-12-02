@@ -18,14 +18,18 @@
 2. **业务明细补充**：`changes` 列的改前/改后差异只是排障与复核用的
    补充明细，不是证据链必需。按写时最小化原则，落库前经
    `Sandadmin\Domain\Audit\AuditChangeRedactor` 处理：
-   - 口令/密钥类键（`password`、`token`、`secret`、`api_key` 等精确键名，
-     名单见 redactor 源码）在任何模块的 changes 中都替换为占位符
-     `[已脱敏]`；
+   - 凭据类键在任何模块的 changes 中都替换为占位符 `[已脱敏]`。识别方式
+     为大小写不敏感的「紧凑精确匹配 + 切词核心词匹配」（名单与核心词见
+     redactor 源码），覆盖 `password`、`token`、`secret`、`api_key` 及
+     `old_password`、`access_token`、`client_secret` 这类复合键。宁严勿宽：
+     `password_changed_time`、`public_key` 这类非秘密元数据命中核心词时
+     会被一并脱敏，属有意取舍；
    - 仅当 `module=user` 且 `target_type=user` 时，`nickname` / `name` /
      `email` / `phone` 键下的改前/改后值替换为占位符；
-   - `null` 保持 `null`，changes 的键形状保留，不脱敏部门、岗位、角色、
-     字典等非用户对象的 `name`，不脱敏公告标题、`scope`、公钥
-     `fingerprint`。
+   - `null` 保持 `null`；命中键的值只有含 `before`/`after` 的 diff 数组
+     保留键形状（两端分别换占位符），其他数组与标量整体替换为占位符。
+     不脱敏部门、岗位、角色、字典等非用户对象的 `name`，不脱敏公告标题、
+     `scope`、公钥 `fingerprint`。
 
 占位符是不可逆的：脱敏后无法从审计日志还原原值，需要原值时回到
 业务表当前状态或受控的业务备份。
