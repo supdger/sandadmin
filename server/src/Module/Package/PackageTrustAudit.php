@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Audit\AuditChangeRedactor;
 
 /**
  * 部署方公钥白名单审计。CLI 操作人不是后台用户表用户，固定 actor_type=system、
@@ -46,7 +47,12 @@ final class PackageTrustAudit
             'fingerprint' => $fingerprint,
             'time' => gmdate('Y-m-d\TH:i:s\Z'),
         ];
-        $encoded = json_encode($changes, JSON_UNESCAPED_SLASHES);
+        // fingerprint 是公钥摘要、属证据链字段；redactor 按凭据核心词切词匹配，
+        // fingerprint/kid 不含核心词，不会被误伤。
+        $encoded = json_encode(
+            AuditChangeRedactor::redact('plugin', 'package_trust_key', $changes),
+            JSON_UNESCAPED_SLASHES,
+        );
         if (!is_string($encoded)) {
             throw new \RuntimeException('audit changes encode failed');
         }
