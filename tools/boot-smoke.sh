@@ -21,7 +21,8 @@
 # 保证 .env、.env.*、webhook*.env、各层级 *.key/*.pem、private/、根级
 # runtime/ 不进副本——源码检出里的真实 .env 根本不会被打开；实际启动目录仍带
 # .env（排除失效或生产包混入）时直接 FAIL。无库时依赖 DB 才能到的判定
-# （v1 未登录 401 语义等）以 SKIP/NOTE 形式写明，不算 FAIL。
+# （v1 未登录 401 语义等）以 SKIP/NOTE 形式写明，不算 FAIL。雪花发号器三项
+# 启动必填 env 在冒烟内固定为测试号段 0-1023/0/10，不读也不沿用真实部署值。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -131,6 +132,10 @@ run_form() {
                 SANDADMIN_CHANNEL_PORT="$channel_port" \
                 SANDADMIN_WEB_WORKERS="${BOOT_SMOKE_WEB_WORKERS:-1}" \
                 SANDADMIN_TASK_WORKERS=1 \
+                SANDADMIN_INSTANCES=1 \
+                SAND_IDGEN_NODE_RANGE=0-1023 \
+                SAND_IDGEN_NODE_ID=0 \
+                SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS=10 \
                 "$@" \
                 php start.php start
         ) >"$log" 2>&1 &
