@@ -1,0 +1,26 @@
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 2 minutes (at 11:11 UTC).: {
+  "cognition.ai/errorKind": "unavailable",
+  "cognition.ai/retryable": true
+}
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 minute (at 11:26 UTC).: {
+  "cognition.ai/errorKind": "unavailable",
+  "cognition.ai/retryable": true
+}
+我已恢复上下文：上一轮不是完全没做，已留下 4 张 PR 的初步证据；#95/#121 解冲突到一半，#96 已合并最新 main 并推送但在等/修检查。现在先拉最新远端状态，避免重复或误判。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 48 seconds (at 11:46 UTC).: {
+  "cognition.ai/errorKind": "unavailable",
+  "cognition.ai/retryable": true
+}
+
+2026-12-02 04:48 PST 续跑收口：#79 CLOSED；#96 MERGED；#95/#121 16/16 checks SUCCESS + Neon PASS，但因 CODEOWNERS 保护路径等待真人审批。RESULT.md 已写。
+已完成续跑并写入 `RESULT.md`：[RESULT.md](file:///Users/supdger/agent-work/assistant/goal-stale-prs-1202/RESULT.md)
+
+结果概要：
+
+- `#79`：已关闭，按旧实现基础被后续契约化架构取代处理；后续能力需从最新 `main` 拆小单重做。
+- `#96`：Neon PASS、检查全绿，已合并进 `main`。
+- `#95`：已解冲突，16/16 检查全绿，Neon PASS；因命中 `tools/` 与 workflow 保护路径，等待真人审批，未代合。
+- `#121`：已解冲突并修正 strict-types 对 `__set_state` 的误判，16/16 检查全绿，Neon PASS；因命中 `tools/` 与 `server/tests/security/` 保护路径，等待真人审批，未代合。
+- 无页面改动交付，页面真点/截图与逐页体验验收均已在 RESULT 中写明不适用；证据在 `evidence/` 与 `agy/`。
+
+=== RUN COMPLETE ===
