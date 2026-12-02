@@ -1,0 +1,49 @@
+通过。第一批 8 页体验验收遗留的 3 项已完成、独立验收通过，并已开 PR，未合并。
+
+- 分支：`feat/fe-batch1-leftovers-1201`
+- 基线 SHA：`21eadd4a7e75f807e020e4820e71e79bd89c74f6`
+- 实现提交：`7594bed60f460463a772ffe27a1b91cafe95c50f`
+- PR： https://github.com/supdger/sandadmin/pull/149
+  - base：`feat/fe-batch1a-1129`
+  - 状态：`OPEN`
+  - 仓库内改动仅 5 个文件
+- RESULT：[RESULT.md](file:///Users/supdger/agent-work/assistant/goal-expand-leftovers-124-1201/RESULT.md)
+
+已验证：
+
+- `typecheck` 通过
+- `lint` 通过
+- 单测通过：130 个测试文件，598 passed、2 skipped
+- Playwright smoke 通过：5/5
+- 独立验收用浏览器复核标题一行、字典组名 Tooltip、账号搜索占位、长短筛选值、负责人停用单行；1280/1024/768 宽度无页面横向滚动
+- 本地验证用 dev server 已停止
+
+边界已守：未合并、未发布、未出生产包、未建库、未改 #141 本身、未改 #142–#145、未碰 #147 禁止范围。
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / effort 未单独记录 / windsurf；`sessions.db` 多条 assistant 消息 `metadata.generation_model=swe-2-1-high`
+- 子 Agent：
+  - `dv-implementer`：指派 `swe-2-1-high` → 实际记录 `swe-2-1-high`
+  - `dv-verifier-swe`：指派 `swe-2-1-high` → 实际记录 `swe-2-1-high`
+- 未使用 Fable、Opus、Sonnet 或其他 Claude 模型
+
+## 任务记录
+
+- 已修改：`web/src/components/PageHeader.tsx`、`web/src/pages/data/DictPage.tsx`、`web/src/pages/org/users/UsersPage.tsx`、`web/src/pages/org/depts/DeptsPage.tsx`、`web/e2e/menu-smoke.spec.ts`；RESULT.md 在仓库外任务目录
+- 已验证：上述静态检查、单测、e2e、浏览器实测、独立验收均通过
+- 已提交/已部署：已提交并推送；已创建 PR #149；未部署
+- 未完成：无本目标内剩余项；PR 未合并是任务要求
+我先读取任务文件和进度日志末尾，确认中断点与剩余工作，再按既定约束继续推进。进度日志显示 3 项已全部完成并已交付；我再核对 RESULT.md 与 PR 当前状态，避免把历史记录误当现状。RESULT.md 已完整存在；刚才按惯用路径核对 PR 时未进入仓库。我继续定位实际仓库路径，只核对状态，不重复实施。核对完成：上一轮其实已全部做完，本轮未重复实施、未产生新改动。
+
+- 状态：通过，独立验收已通过
+- 分支：`feat/fe-batch1-leftovers-1201`
+- 基线 SHA：`21eadd4a7e75f807e020e4820e71e79bd89c74f6`
+- 实现提交：`7594bed60f460463a772ffe27a1b91cafe95c50f`
+- PR：#149，OPEN，base 为 `feat/fe-batch1a-1129`，GitHub 显示 `MERGEABLE`
+- RESULT.md 已存在并完整记录修改文件、三项验证方式、测试证据、模型与子代理记录
+- 当前工作树干净，本地分支与远端一致
+- 端口 19100 无监听进程，未遗留验证服务
+- 未合并、未发布、未出生产包、未改禁止范围
+
+=== RUN COMPLETE ===
