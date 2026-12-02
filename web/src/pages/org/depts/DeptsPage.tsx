@@ -472,7 +472,7 @@ export function DeptsPage() {
     },
     {
       title: t('depts.table.leader'),
-      width: 112,
+      width: 144,
       render: (_: unknown, record: Dept) => {
         // leader_status 为 null 表示未设置或负责人已删除，统一按「未设置」显示。
         if (record.leader_status === 'disabled') {
@@ -481,7 +481,9 @@ export function DeptsPage() {
               <Avatar size="extra-small" src={record.leader_avatar ?? undefined}>
                 {(record.leader_name ?? '').slice(0, 1)}
               </Avatar>
-              <Typography.Text type="warning">{t('common.leaderDisabled')}</Typography.Text>
+              <Typography.Text type="warning" className="whitespace-nowrap">
+                {t('common.leaderDisabled')}
+              </Typography.Text>
             </Space>
           );
         }
