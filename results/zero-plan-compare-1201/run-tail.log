@@ -1,0 +1,29 @@
+I'll do this myself in this session. First I'll check the inputs.Now verifying byte-identical boss text across the three prompts.Now reading the three drafts.Now checking `~/agent-work/grokbot/` for files recording the boss's settled decisions (I'm excluding the cross-reviews and the director's rulings).注：这次运行在 Fusion 模型上（主模型 Claude Opus 5.5 Medium），不是日常默认的 SWE-2.1 High。你要求不开下级会话，所以整件事我自己做完，没有派给子代理。
+
+三份稿子比完了，结果在 [RESULT.md](file:///Users/supdger/agent-work/assistant/zero-plan-compare-1201/RESULT.md)，18.7 KB，按 1 到 8 分节，最后一行是结束标记。除了这个文件，没写别的，也没改仓库。
+
+**公平性：** 我用脚本核对过，老板的需求原文在三份提示词里逐字相同。Fable 和 Astra 的外包装只差两处：模型名和输出文件名，Astra 末尾还多一句“输出结束标记”。Carbon 没有那 5 条隔离约束，还自己读了 3 份 Webman 规范，结尾在问要不要开工，这是它所在环境造成的，打分时不扣它。
+
+**用时：** Fable 约 7 分钟，Astra 约 3.5 分钟。Carbon 只查到开始时间，结束时间没有记录，写的是“拿不准”。
+
+**高下：** 只按“能不能直接指导 AI 施工”排，Fable 比 Astra 好，Astra 比 Carbon 好，结论只对这三份稿子成立，每家只跑了一次。
+- **Fable：** 六部分都写到了文件名和能自动判定的验收，但篇幅约是另外两家的两倍多，违背了“精炼”。
+- **Astra：** 判断最严谨，绝对化说法最少，但细节不够施工，还把较重的认证和日志异地封存放进了第一阶段。
+- **Carbon：** 硬伤和说满的话最多：审批执行到一半进程崩溃，单子会永远卡住；日志防篡改说过头；它自己的第一步验收和数据库机制对不上。
+
+**和老板已定事项冲突，三稿都有：**
+- **数据库：** Carbon 和 Astra 用 PostgreSQL；Fable 用 MySQL 8.0，不是定下的 8.4。
+- **主键：** Fable 用 ULID，Astra 用 UUID，Carbon 没写主键类型；三家都没用“自增 int + 雪花 bigint”。
+- **性能目标：** 三家都没给对标 Go/Java 的性能数字。Fable 只有一个响应时间目标。
+
+**最值得吸收：**
+- **Fable：** 审批闭环设计、AI 令牌的权限求交规则，以及“新开 AI 会话盲测”这条验收。
+- **Astra：** 防重复执行审批的做法，以及上线前必须实测备份恢复。
+
+现行 1.x 方案这次没读，所以这些能不能直接接进去，文中标了“拿不准”。
+
+**有两点要你知道：**
+- 我在 `~/agent-work/grokbot/` 里没找到专门记录老板已定事项的文件，冲突是按任务里给的三条对照的。
+- Fable 那条硬伤“MySQL 8.0 已在 2026 年 4 月停止支持”是凭记忆写的，没联网核实。
+
+=== RUN COMPLETE ===
