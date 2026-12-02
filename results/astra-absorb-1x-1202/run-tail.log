@@ -1,0 +1,42 @@
+I'll do this myself: read-only, no subagents, and the only thing I write is RESULT.md in the current directory. First, locating the materials.Now reading the plan's approval section (§6.3–6.5) and key sections.Evidence collected. Writing RESULT.md now.I checked all 17 items against the current 1.x plan. I recommend taking in 5, each only as a small addition. 10 are already covered, and 2 can't be taken because they conflict with settled decisions. The overall plan doesn't need to change. The full table is in `/Users/supdger/agent-work/assistant/astra-absorb-1x-1202/RESULT.md`.
+
+"Already covered" means it's settled in the plan or the repo's rule files, not that it's built. On the latest main, the approval workflow, tenant isolation, read/write splitting, the worker ID lease table for snowflake IDs, and the insert-only rights on the audit tables are all still unbuilt.
+
+The 1129 tech plan had already done one round of pick-and-reject on the Fable and Carbon drafts (§1.3). So this round only adds what that round missed.
+
+**The three most important additions:**
+1. **Crashes during approval execution need cleanup.** The plan has an "executing" state, but if the process crashes there, nothing ever moves the request on. The fix: if execution doesn't finish in time, mark it failed with no automatic retry and let a person decide. And if the system can't tell whether the commit succeeded, look up the result by request ID first instead of running it again.
+2. **The duplicate-submission guard expires before the request does.** In code, the duplicate-submission records last 24 hours (`PdoIdempotencyStore.php:17`). Pending approvals can wait up to 72 hours (plan §6.4). So a retry with the same key after 24 hours creates a second request. Those records should last at least as long as the longest wait.
+3. **Add a "fresh AI session" test to acceptance.** Open a new session with only the project's own instructions and tools, and see whether it can add a small feature on its own. Nothing like this exists in the repo or the plan today.
+
+**The other two additions:**
+- **Names and emails in audit records.** They aren't on the masking list, so their before/after values stay in the security audit for 184 days after an account is deleted. Either add them to the list, or state that keeping them is a legal-retention exception.
+- **Approver alerts.** Nothing emails approvers when a new request arrives or one is about to expire. Add that. I don't recommend adding an approver-delegate feature, because handing off approvals belongs to the workflow plugin, per the boss's decision #61.
+
+**Not taken because of conflicts:**
+- **Fable:** a tenant ID on every table conflicts with "the framework itself is single-tenant" (boss's decision #11). Putting the delete time into unique keys is the reverse of a current rule.
+- **Carbon:** writing contracts as PHP classes conflicts with the rule that OpenAPI is the only contract source. The plan marks that rule as the boss's decision, but the boss's list has no direct entry for it.
+
+That comes to about 4 document changes. The code side is about 7–8 extra files, done with the parts above that aren't built yet.
+
+**Side finding:** line 92 of the repo's design checklist (`.agents/skills/sandadmin1x-design-standard/SKILL.md`) contradicts the plan and the tech director's rules. It says the 1.0 audit log should be written in the background with tamper-proof chaining. The settled rules say: write it in the same transaction, 1.0 only forbids changes and deletes, and the chaining comes in 1.1. Anyone reviewing a draft against that line would wrongly send back a compliant one, so it should be corrected.
+
+Everything was read-only. I made a temporary local copy of the repo in the working folder for checking and deleted it afterwards. No subagents were used. This session's model was the explicit Fusion pairing (Opus 5.5 + SWE-2 Medium).
+I checked the files: the last run had already finished before it was cut off, so I didn't redo anything this time. The result file is [RESULT.md](file:///Users/supdger/agent-work/assistant/astra-absorb-1x-1202/RESULT.md). It has the plain-language opening paragraph, all 17 rows of the table and the closing line the task asks for. The temporary copy of the repo used for checking has been deleted, and nothing outside this folder was written.
+
+**What it concludes:**
+- **Take in 5 of the 17.** Each is a short addition to the current plan, and the overall plan doesn't need to change.
+- **The three most important:**
+  1. If the process crashes while an approval is being carried out, it needs to be cleaned up. When it's unclear whether the change went through, look up the result by request number instead of running it again.
+  2. The guard against duplicate submissions only lasts 24 hours, but an approval can wait up to 72 hours. The guard needs to last at least as long as the longest wait.
+  3. Add a check to acceptance testing: a brand-new AI session, given only the project's own instructions and tools, should be able to add a small feature by itself.
+- **Already covered (10):** these are settled in the plan or the repo's rules. Several of them, including the approval workflow, aren't built yet.
+- **Not taken because of conflicts with settled decisions (2):**
+  - Fable's draft wants a tenant ID on every table and the delete time added to unique keys.
+  - Carbon's draft wants contracts written as PHP classes.
+
+**Side finding:** one line of the repo's design checklist (line 92 of `.agents/skills/sandadmin1x-design-standard/SKILL.md`) contradicts the plan on how the audit log is written in 1.0. Anyone reviewing a draft against that line would wrongly reject a compliant one, so it should be corrected.
+
+This run used no subagents and made no further changes.
+
+=== RUN COMPLETE ===
