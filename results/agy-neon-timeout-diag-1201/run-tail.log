@@ -1,0 +1,5 @@
+已完成，结果写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/agy-neon-timeout-diag-1201/RESULT.md)
+
+结论简版：没有查实专线到两个域名不通；22:56/22:58 最直接的卡点是 agy 本地等待 codegraph MCP，未能走到可见的 `streamGenerateContent` 阶段。23:27 唯一一次 150 秒调用在 14.706 秒成功返回 `ok`，说明 22:52 那三条规则不是必然导致超时。codegraph 入口存在，但平台包缺内置 `node`，实际无法正常运行；它为何有时拖住有时不拖住仍只能推断。
+
+=== RUN COMPLETE ===
