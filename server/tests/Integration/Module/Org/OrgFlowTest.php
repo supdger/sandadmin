@@ -133,6 +133,27 @@ final class OrgFlowTest extends TestCase
         $this->assertSame('甲测改名', $renamed['nickname']);
         $this->assertSame('甲测改名', $again['nickname']);
 
+        // 审计证据链字段保留，changes 里的用户昵称写前脱敏
+        $auditRow = self::$conn->fetchAssociative(
+            "SELECT * FROM sand_system_audit_log WHERE request_id = 'req-user-2' AND module = 'user' AND action = 'update'",
+        );
+        $this->assertIsArray($auditRow);
+        $this->assertSame('测试账号', $auditRow['actor_name']);
+        $this->assertSame('保存了用户甲测改名', $auditRow['action_text']);
+        $this->assertSame('user', $auditRow['target_type']);
+        $this->assertSame((string) OrgSql::int($created['id']), OrgSql::str($auditRow['target_id']));
+        $this->assertSame('甲测改名', $auditRow['target_label']);
+        $changesJson = $auditRow['changes'] ?? null;
+        $this->assertIsString($changesJson);
+        $auditChanges = json_decode($changesJson, true);
+        $this->assertIsArray($auditChanges);
+        $nicknameChange = $auditChanges['nickname'] ?? null;
+        $this->assertIsArray($nicknameChange);
+        $this->assertSame('[已脱敏]', $nicknameChange['before'] ?? null);
+        $this->assertSame('[已脱敏]', $nicknameChange['after'] ?? null);
+        $this->assertStringNotContainsString('甲测用户', $changesJson);
+        $this->assertStringNotContainsString('甲测改名', $changesJson);
+
         try {
             self::$kernel->users->create([
                 'nickname' => '另一个',
