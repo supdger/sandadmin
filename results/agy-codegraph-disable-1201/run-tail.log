@@ -1,0 +1,9 @@
+我先做备份并只查看配置键名与摘要，不输出任何配置值。确认到 `codegraph` 位于 `mcpServers` 下。现在备份原配置，并用 Python 只删除这一个键；脚本会在写回前逐项校验其他配置未变化。配置已改完并通过写回校验。接下来按原命令复测三次；我只记录退出码、stdout、耗时和指定日志关键词是否出现。三次复测都已跑完且退出码为 0。现在整理证据文件并写 RESULT.md。已完成，结果写入 [RESULT.md](file:///Users/supdger/agent-work/assistant/agy-codegraph-disable-1201/RESULT.md)；被删除项存于 [removed-codegraph.json](file:///Users/supdger/agent-work/assistant/agy-codegraph-disable-1201/removed-codegraph.json)。
+
+- 已从 `~/.gemini/config/mcp_config.json` 删除 `mcpServers.codegraph`，其余配置逐项校验不变。
+- 备份在 `~/.gemini/config/mcp_config.json.bak-1201-codegraph`，备份 sha256 与原文件一致。
+- 三次 Neon 复测全部通过：退出码均为 0，stdout 均为 `ok`；耗时分别为 18.584 秒、17.210 秒、13.837 秒。
+- 三次日志均有 `streamGenerateContent`，均未出现 `still connecting`、`Detected location`、`Failed to append MCP servers`。
+- 未改代理配置、未改 agy 其他配置、未动 codegraph 工具目录、未重装任何东西。
+
+=== RUN COMPLETE ===
