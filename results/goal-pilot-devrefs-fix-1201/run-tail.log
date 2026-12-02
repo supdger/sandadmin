@@ -1,0 +1,36 @@
+我先核对到根因与机制一致：`check-dev-refs` 对 `rm` 清单条目整棵跳过，而发布构建也会用同一份清单物理剔除并复检。因此把 `.specs/` 登记为发布剔除目录，是比加文档豁免更符合仓库既有口径的最小修补。单点门禁已通过，`DevReleaseGateTest` 15 个用例也通过；我还用 `git archive` 临时导出验证了发布剔除流程会实际移除 `.specs/`。现在按仓库 CI 同一入口重跑完整快档。快档已完整通过（`premerge_exit=0`，结尾为「全部门禁通过」）。初次本地快档只因 `server/vendor` 依赖不完整而卡在 phpstan/deptrac；补齐依赖后复跑通过，且我已恢复 composer 顺带覆盖的 `server/webman`，当前业务差异仍只有清单文件。**通过。**
+
+- 已在 `feat/goal-pilot-batch1-leftovers-1201` 提交并推送：`399c1164d278b732775c18e0c8f6e43470da6605`
+- 只改了 `tools/dev-only-paths.txt`：新增 `rm .specs`，让施工单过程文档按发布剔除目录处理，不再被 `check-dev-refs` 当业务源码扫描。
+- 未改 5 个业务文件、施工单、`02_acceptance.yaml` 断言，也未填写 `03_audit_report.md`。
+- 本地 `tools/pre-merge.sh --fast` 已完整通过：`exit 0`，结尾为「全部门禁通过」。
+  - `check-dev-refs`：PASS，1788 个文件
+  - 前端：130 个测试文件通过，608 passed / 2 skipped
+  - PHPUnit：1187 tests / 8535 assertions 通过
+- `dependency-audit` 未处理，按任务允许保持原基线失败。
+- PR 仍是：https://github.com/supdger/sandadmin/pull/147
+- 未合并、未关闭 PR、未发布、未出生产包、未做审校。
+
+结果文件已写好：[RESULT.md](file:///Users/supdger/agent-work/assistant/goal-pilot-devrefs-fix-1201/RESULT.md)
+**通过。**上一轮已完成实现、验证、提交与推送；本轮只核对任务文件、进度日志、RESULT 与远端分支，未重做已完成工作。
+
+- 结果文件已存在：[RESULT.md](file:///Users/supdger/agent-work/assistant/goal-pilot-devrefs-fix-1201/RESULT.md)
+- 远端分支已确认：`feat/goal-pilot-batch1-leftovers-1201` 指向 `399c1164d278b732775c18e0c8f6e43470da6605`
+- 记录的完整快档结果：`tools/pre-merge.sh --fast` exit 0，结尾为「全部门禁通过」
+- `check-dev-refs` 已通过；`dependency-audit` 按任务要求保持原基线失败、未处理
+- PR 仍是：https://github.com/supdger/sandadmin/pull/147
+- 未合并、未关闭 PR、未发布、未出生产包、未做审校
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / effort 未记录（`sessions.db` 的 `generation_model` 证实模型）
+- 子 Agent：未使用
+
+## 任务记录
+
+- 已修改：本轮无新增修改；任务总计仅 `tools/dev-only-paths.txt`
+- 已验证：本轮复核 `task.md`、`run.log`、`RESULT.md`，并用 `git ls-remote` 确认远端分支指向上述提交；既有记录显示完整快档通过
+- 已提交/已部署：已提交并推送；未部署
+- 未完成：无
+
+=== RUN COMPLETE ===
