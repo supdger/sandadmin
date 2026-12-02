@@ -48,7 +48,7 @@ for t in "$Q"/tasks/*/; do
   [ -e "$t/task.md" ] || continue; n=$(basename "$t")
   [ -e "$A/$n/.launched" ] && continue
   [ "$(running)" -ge $MAX ] && break
-  mkdir -p "$A/$n"; cp "$t/task.md" "$A/$n/task.md"; [ -e "$t/model.txt" ] && cp "$t/model.txt" "$A/$n/model.txt"
+  mkdir -p "$A/$n"; cp -R "$t/." "$A/$n/"
   date > "$A/$n/.launched"
   ( bash "$A/runjob.sh" "$n"; ) >/dev/null 2>&1 &
   echo $! > "$A/$n/.pid"
