@@ -1,0 +1,12 @@
+我先做只读排查：看任务目录、`agy` 本体、相关配置日志目录，再汇总写 RESULT.md。run.sh 拿到了。接下来查上午失败记录、agy 二进制性质、配置目录和日志。核心日志找到了。继续对比上午失败和傍晚成功两次的细节。早晚两次的接口级差异已经清晰。现在查发起方式和代理日志。代理规则拿到关键事实了，再核对规则命中顺序和组定义。现在查上午那次失败调用的具体发起方式。事实链条已经齐了，写 RESULT.md。核查完成，RESULT.md 已写入本任务目录。核心结论：
+
+**总监是怎么调通的**：18:23 他在 `~/agent-work/grokbot/goal-pilot-neon-audit-1201/` 手写了一个 bash 脚本 `run.sh`，直接执行 `agy --sandbox --model gemini-4-neon-medium --dangerously-skip-permissions --print="$(cat PROMPT.md)"`，用的是本机缓存的谷歌账号登录态（silent auth，不是接口密钥），18:33–18:35 在 `daily-cloudcode-pa.googleapis.com` 上生成成功。18:20–18:23 之间他对网络做过什么，文件里没有任何记载。
+
+**和上午失败那次差在哪**：
+- 相同点（查证属实）：同一个 `agy` 二进制（Mach-O 原生可执行文件，进程名就是 `agy`，不命中 Gemini/ChatGPT/Claude 三条进程名专线规则）、同一套接口域名、同一种登录方式、代理规则命中结果完全一样（两次都只能命中 `DOMAIN-KEYWORD,google → 狗狗加速.com` 这个 select 组）。
+- 不同点：上午是 Devin 子进程调起、参数和模型（neon-low）不同——但这些都不是关键。关键是谷歌服务器上午那次检测到**出口位置是 CN**（403 `Detected location: CN` + 400 `User location is not supported`），傍晚那次没有——即两次的实际出口 IP 不同，差别在网络出口，不在调用方式。
+- **查不到的**：上午为什么会走 CN 出口（没进代理还是节点状态问题）没有证据——Clash Verge 没有落盘的连接级日志；总监从哪个程序发起 run.sh 也无记录（grokbot 队列脚本都对不上，只能确认是 ad-hoc shell 调用）。环境变量部分是 agy-proxy-diag-1201 的范围，未重复查。
+
+换句话说：老板问「是不是该验证好再让他改」——从证据看，总监没改任何配置就跑通了，因为失败根源是出口 IP 位置，而出口位置在傍晚本身已是通的状态；上午失败时是不是只要切换/恢复代理线路就能通，现有文件无法证实也无法证伪。
+
+=== RUN COMPLETE ===
