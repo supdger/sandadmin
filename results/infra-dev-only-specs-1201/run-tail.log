@@ -1,0 +1,25 @@
+基线核对一致：`feat/fe-batch1a-1129` 当前头仍是指定的 `21eadd4a7e75f807e020e4820e71e79bd89c74f6`。现在拉取仓库并只从该基线开新分支。已核对撤回提交 `399c1164…` 的远端补丁：确实只是在同一位置插入指定的两行。现在按原样落到独立分支，不碰 #147 或任何其他文件。通过，已停止。
+
+- PR：https://github.com/supdger/sandadmin/pull/148
+- 分支：`chore/infra-dev-only-specs-1201`
+- 基线：`21eadd4a7e75f807e020e4820e71e79bd89c74f6`
+- 实现提交：`93100df7726246adc96c58c72ff63da10f80a595`
+- 目标分支：`feat/fe-batch1a-1129`
+- 改动范围：仅 `tools/dev-only-paths.txt`，只加指定两行
+- 未合并、未发布、未改 #147 / #141 / #142–#145，未做独立审校
+
+RESULT 已写好：[RESULT.md](file:///Users/supdger/agent-work/assistant/infra-dev-only-specs-1201/RESULT.md)
+
+本轮未派子代理；使用档案：无。
+续跑核查：上一轮已完成全部交付，本轮未重复施工、未改任何文件。
+
+- 结论：通过，已停止
+- PR：https://github.com/supdger/sandadmin/pull/148
+- 分支：`chore/infra-dev-only-specs-1201`
+- 基线 SHA：`21eadd4a7e75f807e020e4820e71e79bd89c74f6`
+- 实现提交 SHA：`93100df7726246adc96c58c72ff63da10f80a595`
+- 改动范围：仅 `tools/dev-only-paths.txt`
+- 交付记录已写好：[RESULT.md](file:///Users/supdger/agent-work/assistant/infra-dev-only-specs-1201/RESULT.md)
+- 未合并、未发布、未做独立审校，未改 #141 / #142–#145 / #147
+
+=== RUN COMPLETE ===
