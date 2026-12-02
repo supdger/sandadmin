@@ -17,6 +17,7 @@ use Sandadmin\Domain\File\FileQuery;
 use Sandadmin\Domain\File\FileUsage;
 use Sandadmin\Domain\File\FileUsageState;
 use Sandadmin\Domain\File\FileVisibility;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\PdoFileRepository;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 
@@ -227,8 +228,10 @@ final class PdoFileRepositoryTest extends PgFileCase
     {
         $repo = $this->repository();
         $old = $repo->insert($this->draft());
+        // 时间字面量按方言格式化：MySQL datetime 拒收时区后缀
+        $oldTime = SqlDialect::fromPdo(self::pdo())->formatTime(new \DateTimeImmutable('2020-01-01T00:00:00+00:00'));
         self::pdo()->exec(
-            "UPDATE sand_system_file SET create_time = '2020-01-01 00:00:00+00' WHERE id = " . $old
+            "UPDATE sand_system_file SET create_time = '" . $oldTime . "' WHERE id = " . $old
         );
         $repo->insert($this->draft());
 

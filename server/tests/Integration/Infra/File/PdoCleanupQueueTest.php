@@ -30,10 +30,12 @@ final class PdoCleanupQueueTest extends PgFileCase
         );
         self::assertSame('queued', $accepted['state']);
 
+        // json/jsonb 与 uuid/char(36) 列经预处理参数比较即可，无需方言 cast
         $statement = self::pdo()
-            ->query("SELECT type, state, stage, progress, created_by, payload::text AS payload"
-                . " FROM sand_system_task_run WHERE public_id = CAST('" . $accepted['task_id'] . "' AS uuid)");
+            ->prepare('SELECT type, state, stage, progress, created_by, payload'
+                . ' FROM sand_system_task_run WHERE public_id = :public_id');
         self::assertInstanceOf(\PDOStatement::class, $statement);
+        $statement->execute(['public_id' => $accepted['task_id']]);
         $row = $statement->fetch();
         self::assertIsArray($row);
         self::assertSame('cleanup.files', $row['type']);

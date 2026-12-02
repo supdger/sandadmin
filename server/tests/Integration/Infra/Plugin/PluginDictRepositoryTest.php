@@ -9,7 +9,7 @@ namespace Sandadmin\Tests\Integration\Infra\Plugin;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Plugin\OptionGroup;
 use Sandadmin\Domain\Plugin\OptionItem;
@@ -31,7 +31,7 @@ final class PluginDictRepositoryTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        $this->conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         // 删组即级联删选项
         $this->conn->executeStatement('DELETE FROM ' . PluginDictRepository::TYPE_TABLE);
         $this->repo = new PluginDictRepository($this->conn);

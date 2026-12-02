@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\DatabaseConfig;
+
 /**
  * CLI 场景的临时连接入口：从数据库配置数组构造 PDO。
  *
@@ -22,29 +24,24 @@ final class TaskConnection
      */
     public static function pdo(array $databaseConfig): \PDO
     {
-        $host = $databaseConfig['host'] ?? '';
-        $port = $databaseConfig['port'] ?? 0;
-        $database = $databaseConfig['database'] ?? '';
-        $username = $databaseConfig['username'] ?? '';
-        $password = $databaseConfig['password'] ?? '';
-        $host = is_string($host) ? $host : '';
-        $port = is_int($port) ? $port : (is_string($port) && preg_match('/^\d+$/', $port) === 1 ? (int) $port : 0);
-        $database = is_string($database) ? $database : '';
-        $username = is_string($username) ? $username : '';
-        $password = is_string($password) ? $password : '';
-        if ($host === '' || $port < 1 || $database === '' || $username === '') {
-            throw new TaskStorageException('数据库配置不完整');
+        try {
+            $normalized = DatabaseConfig::normalize($databaseConfig);
+        } catch (\InvalidArgumentException $exception) {
+            throw new TaskStorageException($exception->getMessage(), 0, $exception);
         }
-        $pdo = new \PDO(
-            sprintf('pgsql:host=%s;port=%d;dbname=%s', $host, $port, $database),
-            $username,
-            $password,
-            [
-                \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-                \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
-            ]
-        );
+        $options = [
+            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
+        ];
+        if ($normalized['driver'] === 'pdo_mysql') {
+            $options[\PDO::ATTR_EMULATE_PREPARES] = false;
+        }
 
-        return $pdo;
+        return new \PDO(
+            DatabaseConfig::buildPdoDsn($normalized),
+            $normalized['user'],
+            $normalized['password'],
+            $options,
+        );
     }
 }

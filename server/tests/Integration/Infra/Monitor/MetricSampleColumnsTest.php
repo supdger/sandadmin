@@ -8,14 +8,14 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Infra\Monitor;
 
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 
 /**
  * sand_system_metric_sample 的列名与 ServerStatus 接口字段路径逐字同名
  * （openapi.yaml：collected_time、cpu.*、memory.*、disk.*、process.*）。
  * db_ok 是采样时的数据库连通性记录，不属于接口字段。
- * 需要 SAND_TEST_DB_URL 指向已应用 0001 与 0007 的 PostgreSQL。
+ * 需要 SAND_TEST_DB_URL 指向已应用 0001 与 0007 的 PostgreSQL 或 MySQL。
  */
 final class MetricSampleColumnsTest extends TestCase
 {
@@ -23,16 +23,29 @@ final class MetricSampleColumnsTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
-        $conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         try {
-            if ($conn->fetchOne("SELECT to_regclass('sand_system_metric_sample')") === null) {
-                self::markTestSkipped('需要已应用 0001 基线的 PostgreSQL');
+            $params = DatabaseUrlParser::parse($url);
+            $isMysql = ($params['driver'] ?? '') === 'pdo_mysql';
+            if ($isMysql) {
+                $exists = $conn->fetchOne(
+                    'SELECT COUNT(*) FROM information_schema.tables'
+                    . ' WHERE table_schema = DATABASE() AND table_name = ?',
+                    ['sand_system_metric_sample'],
+                );
+                $schemaSql = 'DATABASE()';
+            } else {
+                $exists = $conn->fetchOne("SELECT to_regclass('sand_system_metric_sample')");
+                $schemaSql = "'public'";
+            }
+            if ($exists === null || $exists === 0 || $exists === '0') {
+                self::markTestSkipped('需要已应用 0001 基线的 PostgreSQL 或 MySQL');
             }
             $columns = $conn->fetchFirstColumn(
                 "SELECT column_name FROM information_schema.columns"
-                . " WHERE table_schema = 'public' AND table_name = 'sand_system_metric_sample'"
+                . " WHERE table_schema = {$schemaSql} AND table_name = 'sand_system_metric_sample'"
                 . " ORDER BY column_name",
             );
             self::assertSame([

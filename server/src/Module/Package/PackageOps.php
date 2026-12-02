@@ -11,7 +11,9 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Http\ApiOutcome;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\LocalFileStorage;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Plugin\PluginResidue;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
@@ -19,7 +21,7 @@ use Sandadmin\Module\Org\UserExportFile;
 
 /**
  * 插件与系统升级的网页入口。只登记元数据和生命周期，不执行上传内容，不 include 任何安装包。
- * 生产环境和编译版一律拒绝。官方目录里的条目也只是名称和版本，没有可执行代码。
+ * 编译制品（生产）一律拒绝。官方目录里的条目也只是名称和版本，没有可执行代码。
  */
 final class PackageOps
 {
@@ -46,6 +48,8 @@ final class PackageOps
 
     /** 契约收集扫的仓根（contract/ + server/plugin/ 都从它下面找）。 */
     private readonly string $repoRoot;
+
+    private ?SqlDialect $dialect = null;
 
     /** @return array{status: int, body: array<string, mixed>} */
     public function overview(string $requestId): array
@@ -264,6 +268,7 @@ final class PackageOps
         if (preg_match('/^[0-9a-fA-F-]{36}$/', $publicId) !== 1) {
             return;
         }
+        $publicId = strtolower($publicId);
         $row = $this->connection->fetchAssociative(
             'SELECT id, kind, target_code, from_version, to_version, purge_data, state, stage_key, progress, items'
             . ' FROM sand_system_lifecycle_request WHERE public_id = ? AND executor_id = ?'
@@ -394,6 +399,15 @@ final class PackageOps
         return null;
     }
 
+    private function resolveDialect(): SqlDialect
+    {
+        if ($this->dialect === null) {
+            $this->dialect = SqlDialect::fromConnection($this->connection);
+        }
+
+        return $this->dialect;
+    }
+
     /**
      * @return array{status: int, body: array<string, mixed>}
      */
@@ -409,6 +423,7 @@ final class PackageOps
         ?int $packageFileId,
         string $requestId,
     ): array {
+        $dialect = $this->resolveDialect();
         $clientKey = 'pkg_' . bin2hex(random_bytes(16));
         $params = [
             'kind' => $kind,
@@ -416,27 +431,29 @@ final class PackageOps
             'from_version' => $fromVersion,
             'to_version' => $toVersion,
             'source' => $source,
-            'purge' => $deletePluginRow ? 'true' : 'false',
+            'purge' => (int) $dialect->booleanValue($deletePluginRow),
             'by' => $actor->userId,
             'request_id' => $clientKey,
             'executor' => self::EXECUTOR,
             'package_file_id' => $packageFileId,
+            'items' => $items,
         ];
-        $itemsSql = 'NULL';
-        if ($items !== null) {
-            $itemsSql = 'CAST(:items AS jsonb)';
-            $params['items'] = $items;
-        }
-        $publicId = $this->connection->fetchOne(
+        // insertAndReturn 不带参数类型；0/1 经比较表达式写入，PostgreSQL 得 boolean、MySQL 得 0/1。
+        $inserted = $dialect->insertAndReturn(
+            $this->connection,
             'INSERT INTO sand_system_lifecycle_request ('
             . ' kind, target_code, from_version, to_version, source, purge_data, package_file_id, items, state, stage, progress,'
             . ' requested_by, request_id, executor_id'
             . ' ) VALUES ('
-            . ' :kind, :target, :from_version, :to_version, :source, :purge, :package_file_id, ' . $itemsSql . ', \'queued\', \'排队中\', 0,'
+            . ' :kind, :target, :from_version, :to_version, :source, (:purge <> 0), :package_file_id, '
+            . $dialect->jsonParameter(':items') . ', \'queued\', \'排队中\', 0,'
             . ' :by, :request_id, :executor'
-            . ' ) RETURNING public_id::text',
+            . ' )',
             $params,
+            'sand_system_lifecycle_request',
+            ['public_id'],
         );
+        $publicId = $inserted['public_id'] ?? null;
 
         return ApiOutcome::ok([
             'request_id' => is_string($publicId) ? $publicId : '',
@@ -460,23 +477,37 @@ final class PackageOps
         $key = $storage->writeStream($stream);
         fclose($stream);
         $safeName = $fileName === '' ? '安装包.json' : $fileName;
-
-        return OrgSql::int($this->connection->fetchOne(
+        $dialect = $this->resolveDialect();
+        $params = [
+            'original_name' => mb_substr($safeName, 0, 255),
+            'size_bytes' => strlen($bytes),
+            'sha256' => hash('sha256', $bytes),
+            'storage_key' => $key,
+            'uploader_id' => $uploaderId,
+        ];
+        $idColumn = '';
+        $idValue = '';
+        if ($dialect->isMysql()) {
+            // MySQL 基线把文件主键归为雪花 bigint；PostgreSQL 仍用身份列默认值。
+            $params['id'] = SnowflakeRuntime::next();
+            $idColumn = 'id, ';
+            $idValue = ':id, ';
+        }
+        $inserted = $dialect->insertAndReturn(
+            $this->connection,
             'INSERT INTO sand_system_file ('
-            . ' original_name, kind, media_type, extension, size_bytes, sha256,'
+            . ' ' . $idColumn . 'original_name, kind, media_type, extension, size_bytes, sha256,'
             . ' storage_key, visibility, purpose, usage_tracked, uploader_id'
             . ' ) VALUES ('
-            . ' :original_name, \'other\', \'application/json\', \'json\', :size_bytes, :sha256,'
+            . ' ' . $idValue . ':original_name, \'other\', \'application/json\', \'json\', :size_bytes, :sha256,'
             . ' :storage_key, \'private\', \'package\', false, :uploader_id'
-            . ' ) RETURNING id',
-            [
-                'original_name' => mb_substr($safeName, 0, 255),
-                'size_bytes' => strlen($bytes),
-                'sha256' => hash('sha256', $bytes),
-                'storage_key' => $key,
-                'uploader_id' => $uploaderId,
-            ],
-        ));
+            . ' )',
+            $params,
+            'sand_system_file',
+            ['id'],
+        );
+
+        return OrgSql::int($inserted['id'] ?? null);
     }
 
     /**
@@ -489,16 +520,19 @@ final class PackageOps
         if ($kind === 'system_upgrade') {
             $version = is_string($row['to_version'] ?? null) ? $row['to_version'] : '1.2.0';
             $encoded = json_encode($version, JSON_UNESCAPED_UNICODE);
+            $dialect = $this->resolveDialect();
             $this->connection->executeStatement(
-                'INSERT INTO sand_system_setting (key, value, group_code) VALUES (\'host.version\', CAST(:value AS jsonb), \'basic\')'
-                . ' ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, update_time = CURRENT_TIMESTAMP',
+                'INSERT INTO sand_system_setting (' . $dialect->identifier('key') . ', ' . $dialect->identifier('value') . ', group_code)'
+                . ' VALUES (\'host.version\', ' . $dialect->jsonParameter(':value') . ', \'basic\') '
+                . $dialect->upsertClause(['key'], ['value' => null, 'update_time' => 'CURRENT_TIMESTAMP']),
                 ['value' => is_string($encoded) ? $encoded : '"1.2.0"'],
             );
 
             return;
         }
         if ($kind === 'plugin_uninstall') {
-            $purge = ($row['purge_data'] ?? null) === true || ($row['purge_data'] ?? null) === 't' || ($row['purge_data'] ?? null) === '1';
+            $purge = ($row['purge_data'] ?? null) === true || ($row['purge_data'] ?? null) === 1
+                || ($row['purge_data'] ?? null) === 't' || ($row['purge_data'] ?? null) === '1';
             if ($purge) {
                 $this->connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
             } else {
@@ -622,7 +656,10 @@ final class PackageOps
     private function statusBody(): array
     {
         $current = '1.1.0';
-        $stored = $this->connection->fetchOne('SELECT value FROM sand_system_setting WHERE key = ?', ['host.version']);
+        $stored = $this->connection->fetchOne(
+            'SELECT value FROM sand_system_setting WHERE ' . $this->resolveDialect()->identifier('key') . ' = ?',
+            ['host.version'],
+        );
         if (is_string($stored) && $stored !== '') {
             $decoded = json_decode($stored, true);
             if (is_string($decoded) && $decoded !== '') {
@@ -651,7 +688,7 @@ final class PackageOps
     private function latestFailedUpdate(): ?array
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT public_id::text AS public_id, kind, target_code, source, from_version, to_version, purge_data,'
+            'SELECT ' . $this->resolveDialect()->textExpression('public_id') . ' AS public_id, kind, target_code, source, from_version, to_version, purge_data,'
             . ' state, stage, stage_key, progress, rolled_back, error_code, error_message, create_time, start_time, finish_time'
             . ' FROM sand_system_lifecycle_request WHERE kind = \'system_upgrade\' AND state = \'failed\''
             . ' ORDER BY id DESC LIMIT 1',
@@ -667,7 +704,7 @@ final class PackageOps
     private function runningUpdate(): ?array
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT public_id::text AS public_id, kind, target_code, source, from_version, to_version, purge_data,'
+            'SELECT ' . $this->resolveDialect()->textExpression('public_id') . ' AS public_id, kind, target_code, source, from_version, to_version, purge_data,'
             . ' state, stage, stage_key, progress, rolled_back, error_code, error_message, create_time, start_time, finish_time'
             . ' FROM sand_system_lifecycle_request WHERE kind = \'system_upgrade\' AND state IN (\'queued\', \'running\')'
             . ' ORDER BY id DESC LIMIT 1',
@@ -693,13 +730,15 @@ final class PackageOps
             'source' => $row['source'],
             'from_version' => $row['from_version'],
             'to_version' => $row['to_version'],
-            'purge_data' => ($row['purge_data'] ?? null) === true || ($row['purge_data'] ?? null) === 't',
+            'purge_data' => ($row['purge_data'] ?? null) === true || ($row['purge_data'] ?? null) === 1
+                || ($row['purge_data'] ?? null) === 't' || ($row['purge_data'] ?? null) === '1',
             'items' => null,
             'state' => $row['state'],
             'stage' => $row['stage'],
             'stage_key' => $row['stage_key'],
             'progress' => OrgSql::int($row['progress'] ?? 0),
-            'rolled_back' => ($row['rolled_back'] ?? null) === true || ($row['rolled_back'] ?? null) === 't' || ($row['rolled_back'] ?? null) === '1',
+            'rolled_back' => ($row['rolled_back'] ?? null) === true || ($row['rolled_back'] ?? null) === 1
+                || ($row['rolled_back'] ?? null) === 't' || ($row['rolled_back'] ?? null) === '1',
             'error_code' => $row['error_code'],
             'error_message' => $row['error_message'],
             'create_time' => is_string($row['create_time'] ?? null) ? $row['create_time'] : '',

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Module\Dict\DictException;
@@ -20,7 +21,12 @@ use Throwable;
 /** 选项组与选项。 */
 final class DictController
 {
-    private const REQUEST_ID_PATTERN = '/^[A-Za-z0-9._~-]{1,128}$/';
+    private readonly RequestContextStore $contexts;
+
+    public function __construct(?RequestContextStore $contexts = null)
+    {
+        $this->contexts = $contexts ?? new RequestContextStore();
+    }
 
     public function index(Request $request): Response
     {
@@ -39,18 +45,18 @@ final class DictController
 
     public function store(Request $request): Response
     {
-        return $this->run($request, PermissionRegistry::DICT_CREATE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->dicts->createType($this->body($request), $actor, $requestId, $request->getRemoteIp(), $this->device($request), $this->idempotencyKey($request)), $requestId));
+        return $this->run($request, PermissionRegistry::DICT_CREATE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->dicts->createType($this->body($request), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), $this->idempotencyKey($request)), $requestId));
     }
 
     public function update(Request $request, string $type_id): Response
     {
-        return $this->run($request, PermissionRegistry::DICT_UPDATE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->dicts->updateType(OrgInput::pathId($type_id, 'type_id'), $this->body($request), $actor, $requestId, $request->getRemoteIp(), $this->device($request)), $requestId));
+        return $this->run($request, PermissionRegistry::DICT_UPDATE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->dicts->updateType(OrgInput::pathId($type_id, 'type_id'), $this->body($request), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request)), $requestId));
     }
 
     public function destroy(Request $request, string $type_id): Response
     {
         return $this->run($request, PermissionRegistry::DICT_DELETE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($type_id): array {
-            $kernel->dicts->removeType(OrgInput::pathId($type_id, 'type_id'), $actor, $requestId, $request->getRemoteIp(), $this->device($request));
+            $kernel->dicts->removeType(OrgInput::pathId($type_id, 'type_id'), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -58,18 +64,18 @@ final class DictController
 
     public function storeItem(Request $request, string $type_id): Response
     {
-        return $this->run($request, PermissionRegistry::DICT_CREATE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->dicts->createItem(OrgInput::pathId($type_id, 'type_id'), $this->body($request), $actor, $requestId, $request->getRemoteIp(), $this->device($request), $this->idempotencyKey($request)), $requestId));
+        return $this->run($request, PermissionRegistry::DICT_CREATE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->dicts->createItem(OrgInput::pathId($type_id, 'type_id'), $this->body($request), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), $this->idempotencyKey($request)), $requestId));
     }
 
     public function updateItem(Request $request, string $item_id): Response
     {
-        return $this->run($request, PermissionRegistry::DICT_UPDATE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->dicts->updateItem(OrgInput::pathId($item_id, 'item_id'), $this->body($request), $actor, $requestId, $request->getRemoteIp(), $this->device($request)), $requestId));
+        return $this->run($request, PermissionRegistry::DICT_UPDATE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->dicts->updateItem(OrgInput::pathId($item_id, 'item_id'), $this->body($request), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request)), $requestId));
     }
 
     public function destroyItem(Request $request, string $item_id): Response
     {
         return $this->run($request, PermissionRegistry::DICT_DELETE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($item_id): array {
-            $kernel->dicts->removeItem(OrgInput::pathId($item_id, 'item_id'), $actor, $requestId, $request->getRemoteIp(), $this->device($request));
+            $kernel->dicts->removeItem(OrgInput::pathId($item_id, 'item_id'), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -78,7 +84,7 @@ final class DictController
     public function itemStatus(Request $request, string $item_id): Response
     {
         return $this->run($request, PermissionRegistry::DICT_UPDATE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($item_id): array {
-            $kernel->dicts->setItemStatus(OrgInput::pathId($item_id, 'item_id'), OrgInput::status($this->body($request)), $actor, $requestId, $request->getRemoteIp(), $this->device($request));
+            $kernel->dicts->setItemStatus(OrgInput::pathId($item_id, 'item_id'), OrgInput::status($this->body($request)), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -89,7 +95,7 @@ final class DictController
         return $this->run($request, PermissionRegistry::DICT_UPDATE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
             $body = $this->body($request);
             $typeId = OrgInput::requiredId($body, 'type_id');
-            $kernel->dicts->sortItems($typeId, OrgInput::idList($body, 'item_ids', true), $actor, $requestId, $request->getRemoteIp(), $this->device($request));
+            $kernel->dicts->sortItems($typeId, OrgInput::idList($body, 'item_ids', true), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -100,7 +106,7 @@ final class DictController
      */
     private function run(Request $request, string $permission, callable $work): Response
     {
-        $requestId = $this->requestId($request);
+        $requestId = $this->contexts->ensure($request)->requestId;
         try {
             $kernel = BizKernel::fromWebman();
             if ($kernel === null) {
@@ -171,16 +177,6 @@ final class DictController
         $agent = $request->header('user-agent');
 
         return is_string($agent) ? mb_substr($agent, 0, 64) : null;
-    }
-
-    private function requestId(Request $request): string
-    {
-        $incoming = $request->header('x-request-id');
-        if (is_string($incoming) && preg_match(self::REQUEST_ID_PATTERN, $incoming) === 1) {
-            return $incoming;
-        }
-
-        return 'req_' . bin2hex(random_bytes(8));
     }
 
     /** @param array{status: int, body: array<string, mixed>} $outcome */

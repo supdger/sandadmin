@@ -6,6 +6,7 @@ declare(strict_types=1);
 // SPDX-License-Identifier: MIT
 
 use Sandadmin\Application\File\StorageConfig;
+use Sandadmin\Application\File\StorageTopology;
 
 return [
     // 存储根在 web 根之外（webman 的 public/ 才是 web 根），且对象键是随机串、不可被猜到路径
@@ -13,4 +14,10 @@ return [
     'max_bytes' => StorageConfig::DEFAULT_MAX_BYTES,
     'allowed_mime_types' => StorageConfig::defaultAllowedMimeTypes(),
     'allowed_extensions' => StorageConfig::defaultAllowedExtensions(),
+    // 同时接流量的部署副本数，由 FileStorageGuard 启动时判定。直接取原始环境串：
+    // 未设置保持 null（旧版单机兼容），空串等显式值原样交给 StorageTopology 严格校验，
+    // 不经 env() 以免 "null"/"true" 之类字面量被转换成缺省或布尔。
+    'instances' => getenv(StorageTopology::ENV_KEY) === false
+        ? ($_ENV[StorageTopology::ENV_KEY] ?? null)
+        : getenv(StorageTopology::ENV_KEY),
 ];

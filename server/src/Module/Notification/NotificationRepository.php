@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Notification;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Sandadmin\Infra\Db\SqlDialect;
 
 /**
  * 消息列表 = 本人站内通知 + 当前可见公告。
@@ -22,7 +23,7 @@ final class NotificationRepository
 
     public function countUnread(int $userId, ?int $deptId, \DateTimeImmutable $now): int
     {
-        $params = ['uid' => $userId, 'now' => $now->format(DATE_ATOM)];
+        $params = ['uid' => $userId, 'now' => $this->resolveDialect()->formatTime($now)];
         $scope = $this->scopeSql($deptId, $params);
         $count = $this->connection->fetchOne(
             'SELECT ('
@@ -47,7 +48,7 @@ final class NotificationRepository
      */
     public function listInbox(int $userId, ?int $deptId, bool $unreadOnly, int $page, int $pageSize, \DateTimeImmutable $now): array
     {
-        $params = ['uid' => $userId, 'now' => $now->format(DATE_ATOM)];
+        $params = ['uid' => $userId, 'now' => $this->resolveDialect()->formatTime($now)];
         $scope = $this->scopeSql($deptId, $params);
         $unread = $unreadOnly ? ' WHERE inbox.read_time IS NULL' : '';
         $from = '(' . $this->inboxSql($scope) . ') inbox' . $unread;
@@ -76,16 +77,16 @@ final class NotificationRepository
 
     public function markOneRead(int $userId, int $notificationId, \DateTimeImmutable $now): bool
     {
-        $updated = $this->connection->executeStatement(
+        $affectedRows = $this->connection->executeStatement(
             'UPDATE sand_system_notification SET read_time = :time'
             . ' WHERE id = :id AND user_id = :uid AND read_time IS NULL',
             [
-                'time' => $now->format(DATE_ATOM),
+                'time' => $this->resolveDialect()->formatTime($now),
                 'id' => $notificationId,
                 'uid' => $userId,
             ],
         );
-        if ($updated > 0) {
+        if ($affectedRows > 0) {
             return true;
         }
         $exists = $this->connection->fetchOne(
@@ -98,23 +99,25 @@ final class NotificationRepository
 
     public function markAllRead(int $userId, ?int $deptId, \DateTimeImmutable $now): void
     {
-        $this->connection->transactional(function (Connection $connection) use ($userId, $deptId, $now): void {
+        $dialect = $this->resolveDialect();
+        $time = $dialect->formatTime($now);
+        $this->connection->transactional(function (Connection $connection) use ($userId, $deptId, $time, $dialect): void {
             $connection->executeStatement(
                 'UPDATE sand_system_notification SET read_time = :time'
                 . ' WHERE user_id = :uid AND read_time IS NULL',
-                ['time' => $now->format(DATE_ATOM), 'uid' => $userId],
+                ['time' => $time, 'uid' => $userId],
             );
-            $params = ['uid' => $userId, 'now' => $now->format(DATE_ATOM), 'time' => $now->format(DATE_ATOM)];
+            $params = ['uid' => $userId, 'now' => $time, 'time' => $time];
             $scope = $this->scopeSql($deptId, $params);
-            $connection->executeStatement(
-                'INSERT INTO sand_system_announcement_read (announcement_id, user_id, read_time)'
+            $insertSql = 'INSERT INTO sand_system_announcement_read (announcement_id, user_id, read_time)'
                 . ' SELECT a.id, :uid, :time FROM sand_system_announcement a'
                 . " WHERE a.state = 'published'"
                 . ' AND (a.expire_time IS NULL OR a.expire_time > :now)'
                 . ' AND NOT EXISTS (SELECT 1 FROM sand_system_announcement_read r'
                 . '  WHERE r.announcement_id = a.id AND r.user_id = :uid)'
-                . $scope
-                . ' ON CONFLICT (announcement_id, user_id) DO NOTHING',
+                . $scope;
+            $connection->executeStatement(
+                $insertSql . ' ' . $dialect->upsertNothingClause(['announcement_id', 'user_id']),
                 $params,
             );
         });
@@ -135,13 +138,29 @@ final class NotificationRepository
             . ' WHERE d.announcement_id = a.id AND d.dept_id = :dept))';
     }
 
+    private function resolveNullText(SqlDialect $dialect): string
+    {
+        // SqlDialect 的文本转换只接受标识符；PostgreSQL 由 UNION 另一侧的文本列推断空值类型。
+        return $dialect->isMysql() ? 'CAST(NULL AS CHAR)' : 'NULL';
+    }
+
     private function inboxSql(string $scope): string
     {
-        return 'SELECT n.id::text AS id, \'notification\' AS kind, n.source_code, n.text,'
-            . ' NULL::text AS title, NULL::text AS announcement_id, n.link, n.read_time, n.create_time, false AS pinned'
+        $dialect = $this->resolveDialect();
+        $nullText = $this->resolveNullText($dialect);
+        $notificationId = $dialect->textExpression('n.id');
+        $announcementId = $dialect->textExpression('a.id');
+        $sourceCode = $dialect->textExpression('n.source_code');
+        $text = $dialect->textExpression('n.text');
+        $link = $dialect->textExpression('n.link');
+        $title = $dialect->textExpression('a.title');
+
+        return 'SELECT ' . $notificationId . ' AS id, \'notification\' AS kind, ' . $sourceCode . ' AS source_code, ' . $text . ' AS text,'
+            . ' ' . $nullText . ' AS title, ' . $nullText . ' AS announcement_id, ' . $link . ' AS link,'
+            . ' n.read_time, n.create_time, false AS pinned'
             . ' FROM sand_system_notification n WHERE n.user_id = :uid'
             . ' UNION ALL'
-            . ' SELECT a.id::text, \'announcement\', NULL::text, a.title, a.title, a.id::text, NULL::text,'
+            . ' SELECT ' . $announcementId . ', \'announcement\', ' . $nullText . ', ' . $title . ', ' . $title . ', ' . $announcementId . ', ' . $nullText . ','
             . ' r.read_time, COALESCE(a.published_time, a.create_time), a.pinned'
             . ' FROM sand_system_announcement a'
             . ' LEFT JOIN sand_system_announcement_read r'
@@ -149,6 +168,11 @@ final class NotificationRepository
             . " WHERE a.state = 'published'"
             . ' AND (a.expire_time IS NULL OR a.expire_time > :now)'
             . $scope;
+    }
+
+    private function resolveDialect(): SqlDialect
+    {
+        return SqlDialect::fromConnection($this->connection);
     }
 
     /**

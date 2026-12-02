@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Package;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Tests\Support\FileKit;
 
@@ -245,7 +246,7 @@ final class PackageJournalTest extends TestCase
         self::assertTrue(symlink($outside . '/keep.txt', $tree . '/file-link'));
         self::assertTrue(symlink($this->dir . '/missing', $tree . '/dangling'));
 
-        PackageJournal::removeTree($tree);
+        SafeFs::removeTreeGuarded($tree, [$this->dir]);
 
         self::assertDirectoryDoesNotExist($tree);
         self::assertDirectoryExists($outside);
@@ -260,7 +261,7 @@ final class PackageJournalTest extends TestCase
         $link = $this->dir . '/link';
         self::assertTrue(symlink($target, $link));
 
-        PackageJournal::removeTree($link);
+        SafeFs::removeTreeGuarded($link, [$this->dir]);
 
         self::assertFalse(is_link($link));
         self::assertDirectoryExists($target);

@@ -8,20 +8,22 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Migration;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 
 /**
  * 统一迁移执行器：宿主与插件共用，账本按命名连接各记一本（M-05）。
- * 执行纪律：单进程 advisory lock、每份迁移单独一个事务、checksum 防改、
- * 半成品库拒绝、批次前必须拿到恢复点。本批只支持 PostgreSQL。
+ * 执行纪律：单进程会话锁、checksum 防改、半成品库拒绝、批次前必须拿到恢复点。
+ * 支持 PostgreSQL 15+ 与 MySQL 8.4+：PG 每份迁移单独一个事务、失败整体回滚；
+ * MySQL DDL 逐语句隐式提交、包事务覆盖不了 DDL，失败时已执行语句保留在库里，
+ * 记 failed 后按账本指引人工恢复再重跑。
  */
 final class MigrationRunner
 {
     private readonly MigrationLedger $ledger;
     private readonly MigrationLock $lock;
+    private ?MigrationDialect $dialect = null;
 
     public function __construct(
         private readonly Connection $conn,
@@ -46,7 +48,7 @@ final class MigrationRunner
      */
     public function upgrade(?string $to = null): array
     {
-        $this->assertPostgres();
+        $this->assertSupportedPlatform();
         $this->lock->acquire();
         try {
             $files = $this->catalog->all();
@@ -92,7 +94,7 @@ final class MigrationRunner
      */
     public function downgrade(string $namespace, string $to): array
     {
-        $this->assertPostgres();
+        $this->assertSupportedPlatform();
         $this->lock->acquire();
         try {
             $files = $this->catalog->forNamespace($namespace);
@@ -179,6 +181,9 @@ final class MigrationRunner
      */
     private function apply(MigrationFile $file): int
     {
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            return $this->applyMysql($file);
+        }
         $start = microtime(true);
         try {
             $this->conn->beginTransaction();
@@ -213,6 +218,9 @@ final class MigrationRunner
      */
     private function revert(MigrationFile $file): int
     {
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            return $this->revertMysql($file);
+        }
         $start = microtime(true);
         $downName = $file->downName ?? '';
         try {
@@ -242,8 +250,80 @@ final class MigrationRunner
     }
 
     /**
-     * 迁移文件是多语句 SQL，必须走原生连接的 simple query 协议；
-     * 预处理协议一次只接受一条语句。pdo_pgsql 用 PDO::exec，ext-pgsql 用 pg_query。
+     * MySQL 单份升级：DDL 逐语句隐式提交，包事务覆盖不了 DDL，故不开启事务——
+     * 开了也只在记账 DML 上有效，反而暗示可整体回滚。失败记 failed，
+     * 错误文案写明半成品风险与人工恢复路径。
+     *
+     * @return int 执行耗时（毫秒）
+     */
+    private function applyMysql(MigrationFile $file): int
+    {
+        $start = microtime(true);
+        try {
+            $this->execFile($file->path);
+            $ms = $this->elapsedMs($start);
+            $this->ledger->ensureTable();
+            $this->ledger->record(
+                $file, 'up', 'applied', $file->name, $file->checksum, $this->actor, $ms
+            );
+
+            return $ms;
+        } catch (\Throwable $error) {
+            $this->ledger->recordFailed(
+                $file, 'up', $file->name, $file->checksum, $this->actor, $this->elapsedMs($start)
+            );
+            throw new MigrationFailedException(
+                self::mysqlFailureMessage('迁移', $file->name, $error->getMessage()),
+                0,
+                $error,
+            );
+        }
+    }
+
+    /**
+     * MySQL 单份回退：同 applyMysql，执行 .down.sql 并记账 rolled_back。
+     *
+     * @return int 执行耗时（毫秒）
+     */
+    private function revertMysql(MigrationFile $file): int
+    {
+        $start = microtime(true);
+        $downName = $file->downName ?? '';
+        try {
+            $this->execFile((string) $file->downPath);
+            $ms = $this->elapsedMs($start);
+            $this->ledger->ensureTable();
+            $this->ledger->record(
+                $file, 'down', 'rolled_back', $downName, $file->downChecksum(), $this->actor, $ms
+            );
+
+            return $ms;
+        } catch (\Throwable $error) {
+            $this->ledger->recordFailed(
+                $file, 'down', $downName, $file->downChecksum(), $this->actor, $this->elapsedMs($start)
+            );
+            throw new MigrationFailedException(
+                self::mysqlFailureMessage('回退', $downName, $error->getMessage()),
+                0,
+                $error,
+            );
+        }
+    }
+
+    /**
+     * MySQL 失败文案：必须写明 DDL 已隐式提交、不许暗示整体回滚，
+     * 并指明按账本 failed 指引人工恢复后重跑。
+     */
+    public static function mysqlFailureMessage(string $action, string $filename, string $error): string
+    {
+        return "{$action} {$filename} 执行失败，已记 failed。MySQL DDL 逐语句隐式提交，"
+            . '已成功执行的语句不会回滚，库中可能残留半成品结构；'
+            . "请按账本 failed 指引人工恢复后重跑：{$error}";
+    }
+
+    /**
+     * PG 预处理协议一次只接受一条语句，迁移文件必须走原生 simple query。
+     * MySQL 多语句执行边界依赖驱动，拆分逐条执行以定位失败语句。
      */
     private function execFile(string $path): void
     {
@@ -252,12 +332,6 @@ final class MigrationRunner
             throw new MigrationException("迁移文件不可读：{$path}");
         }
         $native = $this->conn->getNativeConnection();
-        if ($native instanceof \PDO) {
-            $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
-            $native->exec($sql);
-
-            return;
-        }
         if ($native instanceof \PgSql\Connection) {
             // pg_query 失败既返回 false 又发 warning，错误信息统一走 pg_last_error
             if (@pg_query($native, $sql) === false) {
@@ -268,7 +342,20 @@ final class MigrationRunner
 
             return;
         }
-        throw new MigrationException('迁移执行器要求 pdo_pgsql 或 pgsql 连接');
+        if ($native instanceof \PDO) {
+            $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+            if ($this->dialect() === MigrationDialect::Mysql) {
+                foreach (SqlStatementSplitter::split($sql) as $statement) {
+                    $native->exec($statement);
+                }
+
+                return;
+            }
+            $native->exec($sql);
+
+            return;
+        }
+        throw new MigrationException('迁移执行器要求 pdo_pgsql、pdo_mysql 或 pgsql 连接');
     }
 
     /**
@@ -299,11 +386,29 @@ final class MigrationRunner
         return $applied;
     }
 
-    private function assertPostgres(): void
+    /**
+     * 受支持平台断言：PostgreSQL 或 MySQL；MySQL 版本可可靠取得时必须达到 8.4，
+     * 版本串无法解析时不臆断拒绝。
+     */
+    private function assertSupportedPlatform(): void
     {
-        if (!$this->conn->getDatabasePlatform() instanceof PostgreSQLPlatform) {
-            throw new MigrationException('本批次迁移执行器只支持 PostgreSQL');
+        if ($this->dialect() !== MigrationDialect::Mysql) {
+            return;
         }
+        $version = $this->conn->executeQuery('SELECT VERSION()')->fetchOne();
+        if (!is_string($version) || $version === '') {
+            return;
+        }
+        if (MigrationDialect::mysqlVersionSupported($version) === false) {
+            throw new MigrationException(
+                "迁移执行器要求 MySQL 8.4+，当前服务器版本不受支持：{$version}"
+            );
+        }
+    }
+
+    private function dialect(): MigrationDialect
+    {
+        return $this->dialect ??= MigrationDialect::fromConnection($this->conn);
     }
 
     private function releaseLock(): void

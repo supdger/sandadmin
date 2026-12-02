@@ -7,24 +7,49 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package;
 
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Infra\File\SafeFs;
+use Sandadmin\Infra\File\SafeFsException;
+
 /**
  * 发行 zip 的只读检查与解包。完整性只靠 sha256，不做验签。
  * 检查全在内存里读目录项，不 extractTo：条目逐个过白名单后
  * 才写到目标目录，zip slip 与禁带内容到不了文件系统。
+ * M-03 口径：名单比较大小写归一；条目数/解压总大小/压缩比三条上限，
+ * 任一命中即拒；条目逐条流式写出不整读入内存；落盘一律经 SafeFs
+ * （根内限定 + lstat 拒软链 + 同目录临时文件 rename 原子写）；
+ * 解包失败回收已写内容，回收失败随异常上报。
  */
 final class PackageArchive
 {
-    /** 包内任何位置都不许出现的段名或文件名。 */
+    /** 包内任何位置都不许出现的段名或文件名（比较前大小写归一）。 */
     private const BANNED_SEGMENTS = ['vendor', 'node_modules'];
     private const BANNED_FILES = ['install.sql', 'update.sql', 'uninstall.sql'];
 
+    /** zip bomb 三条上限默认值；解压总大小按未压缩字节计。 */
+    public const MAX_ENTRIES = 4096;
+    public const MAX_TOTAL_BYTES = 536870912;
+    public const MAX_RATIO = 100.0;
+
+    /** manifest.json 是有界小文件，超过即按异常包拒绝。 */
+    private const MANIFEST_MAX_BYTES = 1048576;
+
     /**
-     * @return array{manifest: ?PluginPackageManifest, payload: ?string, problems: list<string>}
+     * migrations 判定口径（迁移执行器未实现前的过渡闸）：zip 任一条目路径含
+     * migrations 目录段即拒（不限 payload 子树，口径零歧义），manifest.json
+     * 显式声明非空 migrations 字段同样拒（空数组视为未声明）。都在内存目录项
+     * 扫描阶段命中，早于 extract 零副作用；命中时 error_code 固定为
+     * PLUGIN_MIGRATIONS_FORBIDDEN，其余问题为 null。
+     *
+     * @param array{max_entries?: int, max_total_bytes?: int, max_ratio?: float} $limits
+     *        测试用小上限；生产缺省走类常量
+     *
+     * @return array{manifest: ?PluginPackageManifest, payload: ?string, problems: list<string>, error_code: ?string}
      *         payload 是 zip 内插件目录前缀（plugin/<app>/ 或 server/）
      */
-    public static function inspect(string $zipFile, ?string $expectedSha256): array
+    public static function inspect(string $zipFile, ?string $expectedSha256, array $limits = []): array
     {
-        $empty = ['manifest' => null, 'payload' => null, 'problems' => []];
+        $empty = ['manifest' => null, 'payload' => null, 'problems' => [], 'error_code' => null];
         if (!is_file($zipFile)) {
             $empty['problems'][] = '安装包不存在：' . $zipFile;
 
@@ -40,7 +65,7 @@ final class PackageArchive
         }
         $zip = new \ZipArchive();
         if ($zip->open($zipFile, \ZipArchive::RDONLY) !== true) {
-            return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['安装包不是可读取的 zip 文件'])];
+            return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['安装包不是可读取的 zip 文件']), 'error_code' => null];
         }
 
         $names = [];
@@ -49,34 +74,59 @@ final class PackageArchive
             if (!is_string($name) || $name === '') {
                 continue;
             }
-            $names[] = str_replace('\\', '/', $name);
+            $names[] = $name;
         }
 
+        $errorCode = null;
         foreach ($names as $name) {
             $issue = self::entryProblem($name);
             if ($issue !== null) {
                 $problems[] = $issue;
+                if (self::isMigrationsEntry($name)) {
+                    $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
+                }
             }
+        }
+        $limitArgs = [
+            $limits['max_entries'] ?? self::MAX_ENTRIES,
+            $limits['max_total_bytes'] ?? self::MAX_TOTAL_BYTES,
+            $limits['max_ratio'] ?? self::MAX_RATIO,
+        ];
+        $zipFileBytes = filesize($zipFile);
+        if (!is_int($zipFileBytes) || $zipFileBytes <= 0) {
+            $zip->close();
+
+            return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['无法测定安装包实际字节数']), 'error_code' => null];
+        }
+        foreach (self::limitProblems($zip, $limitArgs[0], $limitArgs[1], $limitArgs[2], $zipFileBytes) as $issue) {
+            $problems[] = $issue;
         }
         if ($problems !== []) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => $problems];
+            return ['manifest' => null, 'payload' => null, 'problems' => $problems, 'error_code' => $errorCode];
         }
 
-        $rawManifest = $zip->getFromName('manifest.json');
-        if (!is_string($rawManifest)) {
+        $rawManifest = self::readEntryBounded($zip, 'manifest.json', self::MANIFEST_MAX_BYTES);
+        if ($rawManifest === null) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => ['zip 根缺少 manifest.json']];
+            return ['manifest' => null, 'payload' => null, 'problems' => ['zip 根缺少 manifest.json 或清单超过大小上限'], 'error_code' => null];
         }
         $parsed = PluginPackageManifest::parse($rawManifest);
         if ($parsed['manifest'] === null) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => $parsed['problems']];
+            return ['manifest' => null, 'payload' => null, 'problems' => $parsed['problems'], 'error_code' => null];
         }
         $manifest = $parsed['manifest'];
+
+        // manifest 显式声明 migrations 也是迁移内容：parse 不消费未知字段，这里单独看一眼
+        $decodedManifest = json_decode($rawManifest, true);
+        if (is_array($decodedManifest) && !empty($decodedManifest['migrations'])) {
+            $problems[] = 'manifest.json 声明了 migrations 字段，迁移执行器未实现，暂不支持';
+            $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
+        }
 
         $hasPluginTree = false;
         $hasServerTree = false;
@@ -101,38 +151,53 @@ final class PackageArchive
         $zip->close();
 
         if ($problems !== []) {
-            return ['manifest' => null, 'payload' => null, 'problems' => $problems];
+            return ['manifest' => null, 'payload' => null, 'problems' => $problems, 'error_code' => $errorCode];
         }
 
-        return ['manifest' => $manifest, 'payload' => $payload, 'problems' => []];
+        return ['manifest' => $manifest, 'payload' => $payload, 'problems' => [], 'error_code' => null];
     }
 
     /**
      * 把 payload 子树解到 $targetDir（相对路径逐个过白名单），
      * 并把 zip 根 manifest.json 写进 $targetDir/manifest.json。
      * 只在 inspect 通过后调用；IO 失败抛 RuntimeException。
+     * 目标目录即本次解包的登记根：一切写入经 SafeFs 限定在根内，
+     * 流式复制边写边计总字节，超上限即中止并回收整个目标目录，
+     * 回收失败随异常消息上报。
+     *
+     * @param array{max_entries?: int, max_total_bytes?: int, max_ratio?: float} $limits
+     *        测试用小上限；生产缺省走类常量
      */
-    public static function extract(
+    public static function unpack(
         string $zipFile,
         string $payloadPrefix,
         string $targetDir,
         PluginPackageManifest $manifest,
+        array $limits = [],
     ): void {
+        $maxEntries = $limits['max_entries'] ?? self::MAX_ENTRIES;
+        $maxTotalBytes = $limits['max_total_bytes'] ?? self::MAX_TOTAL_BYTES;
+        $maxRatio = $limits['max_ratio'] ?? self::MAX_RATIO;
+        $zipFileBytes = filesize($zipFile);
+        if (!is_int($zipFileBytes) || $zipFileBytes <= 0) {
+            throw new \RuntimeException('无法测定安装包实际字节数：' . $zipFile);
+        }
         $zip = new \ZipArchive();
         if ($zip->open($zipFile, \ZipArchive::RDONLY) !== true) {
             throw new \RuntimeException('无法打开安装包：' . $zipFile);
         }
-        if (!is_dir($targetDir) && !mkdir($targetDir, 0755, true) && !is_dir($targetDir)) {
-            $zip->close();
-            throw new \RuntimeException('无法创建暂存目录：' . $targetDir);
-        }
         try {
+            $limitProblems = self::limitProblems($zip, $maxEntries, $maxTotalBytes, $maxRatio, $zipFileBytes);
+            if ($limitProblems !== []) {
+                throw new \RuntimeException('安装包超出解压上限：' . implode('；', $limitProblems));
+            }
+            $safe = SafeFs::open($targetDir, 0755);
+            $totalBytes = 0;
             for ($i = 0; $i < $zip->numFiles; $i++) {
                 $name = $zip->getNameIndex($i);
                 if (!is_string($name)) {
                     continue;
                 }
-                $name = str_replace('\\', '/', $name);
                 if (!str_starts_with($name, $payloadPrefix)) {
                     continue;
                 }
@@ -143,75 +208,253 @@ final class PackageArchive
                 if ($relative === '') {
                     continue;
                 }
-                $dest = $targetDir . '/' . $relative;
                 if (str_ends_with($name, '/')) {
-                    if (!is_dir($dest) && !mkdir($dest, 0755, true) && !is_dir($dest)) {
-                        throw new \RuntimeException('无法创建目录：' . $dest);
-                    }
+                    $safe->makeDir($relative, 0755);
                     continue;
                 }
-                self::writeEntry($zip, $name, $dest);
+                $totalBytes = self::writeEntryStreamed(
+                    $zip,
+                    $name,
+                    $safe,
+                    $relative,
+                    $totalBytes,
+                    $maxTotalBytes,
+                    $zipFileBytes,
+                    $maxRatio,
+                );
             }
-            $rawManifest = $zip->getFromName('manifest.json');
-            if (!is_string($rawManifest)) {
-                throw new \RuntimeException('zip 根缺少 manifest.json');
+            $rawManifest = self::readEntryBounded($zip, 'manifest.json', self::MANIFEST_MAX_BYTES);
+            if ($rawManifest === null) {
+                throw new \RuntimeException('zip 根缺少 manifest.json 或清单超过大小上限');
+            }
+            // 根清单与载荷同吃一锅预算：声明/实际复核、剩余额度硬切断、
+            // 压缩比递增复核一项不少，防止 manifest 成预算外通道
+            $manifestBytes = strlen($rawManifest);
+            if ($totalBytes + $manifestBytes > $maxTotalBytes) {
+                throw new \RuntimeException('解压总大小超过上限 ' . $maxTotalBytes . ' 字节（根清单计入同一预算）');
             }
             // 根清单覆盖 payload 内同名文件，落位后的声明以 zip 根为准
-            if (file_put_contents($targetDir . '/manifest.json', $rawManifest) === false) {
-                throw new \RuntimeException('无法写入 manifest.json 到 ' . $targetDir);
+            $safe->writeBytes('manifest.json', $rawManifest, 0644, $maxTotalBytes - $totalBytes);
+            $totalBytes += $manifestBytes;
+            self::assertAmplificationWithin($totalBytes, $zipFileBytes, $maxRatio);
+            $manifestStat = $zip->statName('manifest.json');
+            if (is_array($manifestStat) && $manifestStat['size'] !== $manifestBytes) {
+                throw new \RuntimeException(
+                    'zip 条目声明尺寸 ' . $manifestStat['size'] . ' 与实际解压 ' . $manifestBytes . ' 字节不符：manifest.json',
+                );
             }
+        } catch (\Throwable $error) {
+            // 失败回收：目标目录是本次解包独占的暂存根，整体清掉不留半成品
+            self::discardTree($targetDir, $error);
         } finally {
             $zip->close();
         }
     }
 
-    /** 条目路径是否踩红线；返回问题描述或 null。 */
+    /**
+     * zip bomb 三条上限预检（按 zip 目录项声明的尺寸）：
+     * 条目数、解压后总大小、压缩比，任一命中即拒。
+     * 压缩比口径是 archive amplification：声明解压总字节 / zip 文件真实字节数。
+     * 头部 comp_size 同样是攻击者可控字段（deflate 流自带结束标记，改大不影响解压），
+     * 一律不作安全分母。声明值只是快速预检，解包时另按实际字节递增复核。
+     *
+     * @return list<string>
+     */
+    private static function limitProblems(
+        \ZipArchive $zip,
+        int $maxEntries,
+        int $maxTotalBytes,
+        float $maxRatio,
+        int $zipFileBytes,
+    ): array {
+        $problems = [];
+        if ($zip->numFiles > $maxEntries) {
+            $problems[] = '条目数 ' . $zip->numFiles . ' 超过上限 ' . $maxEntries;
+        }
+        $totalSize = 0;
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $stat = $zip->statIndex($i);
+            if (!is_array($stat)) {
+                continue;
+            }
+            $totalSize += $stat['size'];
+        }
+        if ($totalSize > $maxTotalBytes) {
+            $problems[] = '解压后总大小 ' . $totalSize . ' 字节超过上限 ' . $maxTotalBytes;
+        }
+        if ($totalSize > 0 && $totalSize / $zipFileBytes > $maxRatio) {
+            $problems[] = '压缩比 ' . round($totalSize / $zipFileBytes, 1) . ' 超过上限 ' . $maxRatio
+                . '（archive amplification：声明解压字节 / zip 文件真实字节）';
+        }
+
+        return $problems;
+    }
+
+    /** 条目路径是否踩红线；返回问题描述或 null。名单比较大小写归一。 */
     private static function entryProblem(string $name): ?string
     {
-        if (str_starts_with($name, '/') || preg_match('/^[A-Za-z]:\//', $name) === 1) {
-            return 'zip 条目是绝对路径：' . $name;
+        try {
+            $segments = SafeFs::normalizeSegments($name);
+        } catch (SafeFsException $error) {
+            return 'zip 条目路径非法：' . $name . '（' . $error->getMessage() . '）';
         }
-        $segments = explode('/', $name);
-        $isDirectory = str_ends_with($name, '/');
-        $base = $isDirectory ? ($segments[count($segments) - 2] ?? '') : $segments[count($segments) - 1];
+        $base = $segments[count($segments) - 1];
+        $baseLower = strtolower($base);
         foreach ($segments as $segment) {
-            if ($segment === '..') {
-                return 'zip 条目含 .. 段：' . $name;
-            }
-            if (in_array($segment, self::BANNED_SEGMENTS, true)) {
+            if (in_array(strtolower($segment), self::BANNED_SEGMENTS, true)) {
                 return 'zip 条目含禁带目录 ' . $segment . '/：' . $name;
             }
+            // migrations 段单独成条：拒因不是「禁带文件」而是「执行器未实现」，
+            // inspect 据此回填 error_code，文案要让安装方看懂；名单比较大小写归一
+            if (strtolower($segment) === 'migrations') {
+                return 'zip 条目含 migrations 迁移目录，迁移执行器未实现，暂不支持：' . $name;
+            }
         }
-        if (in_array($base, self::BANNED_FILES, true)) {
+        if (in_array($baseLower, self::BANNED_FILES, true)) {
             return 'zip 条目含禁带迁移脚本：' . $name;
         }
-        if (preg_match('/^\.env(\..*)?$/', $base) === 1) {
+        if (preg_match('/^\.env(\..*)?$/', $baseLower) === 1) {
             return 'zip 条目含环境配置：' . $name;
         }
-        if (str_ends_with($base, '.phar') || str_ends_with($base, '.so')) {
+        if (str_ends_with($baseLower, '.phar') || str_ends_with($baseLower, '.so')) {
             return 'zip 条目含编译产物：' . $name;
         }
 
         return null;
     }
 
-    private static function writeEntry(\ZipArchive $zip, string $name, string $dest): void
+    /** 条目路径是否含 migrations 目录段（目录项自身也算；大小写归一）。 */
+    private static function isMigrationsEntry(string $name): bool
     {
-        $parent = dirname($dest);
-        if (!is_dir($parent) && !mkdir($parent, 0755, true) && !is_dir($parent)) {
-            throw new \RuntimeException('无法创建目录：' . $parent);
+        try {
+            $segments = SafeFs::normalizeSegments($name);
+        } catch (SafeFsException) {
+            return false;
         }
+        foreach ($segments as $segment) {
+            if (strtolower($segment) === 'migrations') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 逐条流式写出：不整读入内存，按实际解压字节执法。
+     * zip 中央目录的 uncompressed size 可以被伪造，因此：
+     * - 总大小上限不靠声明值预估，而把剩余额度传给 SafeFs 作实际字节硬切断；
+     * - 压缩比按累计实际解压字节对照 zip 文件真实字节数递增复核；
+     * - 单条写完复核声明尺寸与实际字节，不一致按异常包拒绝。
+     * 返回累计后的总字节数。
+     */
+    private static function writeEntryStreamed(
+        \ZipArchive $zip,
+        string $name,
+        SafeFs $safe,
+        string $relative,
+        int $totalBytes,
+        int $maxTotalBytes,
+        int $zipFileBytes,
+        float $maxRatio,
+    ): int {
         $source = $zip->getStream($name);
         if ($source === false) {
             throw new \RuntimeException('无法读取 zip 条目：' . $name);
         }
-        $target = fopen($dest, 'wb');
-        if ($target === false) {
+        try {
+            $stat = $zip->statName($name);
+            $declared = is_array($stat) ? $stat['size'] : 0;
+            $remaining = $maxTotalBytes - $totalBytes;
+            if ($declared > $remaining) {
+                throw new \RuntimeException('解压总大小超过上限 ' . $maxTotalBytes . ' 字节（流式计数中止）');
+            }
+            try {
+                $written = $safe->writeStream($relative, $source, 0644, $remaining);
+            } catch (SafeFsException $error) {
+                if ($error->reason === SafeFsException::SIZE_EXCEEDED) {
+                    throw new \RuntimeException(
+                        '解压总大小超过上限 ' . $maxTotalBytes . ' 字节（按实际解压字节硬切断）',
+                        0,
+                        $error,
+                    );
+                }
+
+                throw $error;
+            }
+        } finally {
             fclose($source);
-            throw new \RuntimeException('无法写入文件：' . $dest);
         }
-        stream_copy_to_stream($source, $target);
-        fclose($target);
-        fclose($source);
+        $totalBytes += $written;
+        self::assertAmplificationWithin($totalBytes, $zipFileBytes, $maxRatio);
+        if ($written !== $declared) {
+            throw new \RuntimeException(
+                'zip 条目声明尺寸 ' . $declared . ' 与实际解压 ' . $written . ' 字节不符：' . $name,
+            );
+        }
+
+        return $totalBytes;
+    }
+
+    /**
+     * 压缩比递增复核，口径 archive amplification：实际解出总字节 / zip 文件真实字节数。
+     * 分母取自 filesize，不信 zip 头部任何尺寸字段；padding 真实增大输入文件
+     * 体积时按同口径稀释，这是明确口径而非漏洞——膨胀的输入本身有传输/存储成本。
+     */
+    private static function assertAmplificationWithin(int $totalBytes, int $zipFileBytes, float $maxRatio): void
+    {
+        if ($totalBytes > 0 && $totalBytes / $zipFileBytes > $maxRatio) {
+            throw new \RuntimeException(
+                '压缩比 ' . round($totalBytes / $zipFileBytes, 1)
+                . ' 超过上限 ' . $maxRatio . '（archive amplification：实际解出字节 / zip 文件真实字节）',
+            );
+        }
+    }
+
+    /**
+     * 读取单个 zip 条目为字符串，按上限流式截停：超限或不存在返回 null。
+     * 只用于有界小文件（manifest.json），载荷条目一律走 writeEntryStreamed。
+     */
+    private static function readEntryBounded(\ZipArchive $zip, string $name, int $maxBytes): ?string
+    {
+        $source = $zip->getStream($name);
+        if ($source === false) {
+            return null;
+        }
+        $content = '';
+        try {
+            while (!feof($source)) {
+                $chunk = fread($source, 8192);
+                if ($chunk === false) {
+                    return null;
+                }
+                if ($chunk === '') {
+                    break;
+                }
+                $content .= $chunk;
+                if (strlen($content) > $maxBytes) {
+                    return null;
+                }
+            }
+        } finally {
+            fclose($source);
+        }
+
+        return $content;
+    }
+
+    /** 解包失败回收目标目录；回收失败并进原异常消息上报，不吞掉。 */
+    private static function discardTree(string $targetDir, \Throwable $cause): never
+    {
+        $note = '';
+        if (is_dir($targetDir)) {
+            try {
+                SafeFs::removeTreeGuarded($targetDir, [dirname($targetDir)]);
+            } catch (\Throwable $cleanup) {
+                $note = '；已写内容回收失败需人工清理 ' . $targetDir . '：' . $cleanup->getMessage();
+            }
+        }
+
+        throw new \RuntimeException($cause->getMessage() . $note, 0, $cause);
     }
 }

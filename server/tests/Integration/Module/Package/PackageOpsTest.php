@@ -9,14 +9,16 @@ namespace Sandadmin\Tests\Integration\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Package\PackageGate;
 use Sandadmin\Module\Package\PackageOps;
+use Sandadmin\Tests\Support\JsonCanonical;
 use Sandadmin\Tests\Support\LifecycleFixture;
+use Sandadmin\Tests\Support\UserFixture;
 
 /**
  * 插件与系统升级网页入口的落库行为：目录、入队（RETURNING public_id::text
@@ -29,6 +31,7 @@ final class PackageOpsTest extends TestCase
     private const PUBLIC_ID = '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed';
 
     private static Connection $conn;
+    private static int $superId;
     private PackageOps $ops;
     private OrgActor $super;
     /** @var array<string, string|false> */
@@ -40,7 +43,8 @@ final class PackageOpsTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        self::$superId = UserFixture::ensureUser(self::$conn, '13900002007', '超管', '插件操作部');
         self::wipe();
     }
 
@@ -60,12 +64,12 @@ final class PackageOpsTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['APP_ENV', 'SAND_COMPILED', 'SAND_PACKAGE_OPS'] as $name) {
+        foreach (['SAND_PACKAGE_OPS'] as $name) {
             $this->envBackup[$name] = getenv($name);
         }
         self::wipe();
         $this->ops = new PackageOps(self::$conn, sys_get_temp_dir() . '/sand-package-test-' . getmypid());
-        $this->super = new OrgActor(7, '超管', null, true, ['*']);
+        $this->super = new OrgActor(self::$superId, '超管', null, true, ['*']);
     }
 
     protected function tearDown(): void
@@ -81,8 +85,6 @@ final class PackageOpsTest extends TestCase
 
     private function opsOn(): void
     {
-        putenv('APP_ENV');
-        putenv('SAND_COMPILED=0');
         putenv('SAND_PACKAGE_OPS=1');
     }
 
@@ -328,8 +330,8 @@ final class PackageOpsTest extends TestCase
         self::assertSame('*', $row['target_code']);
         $items = json_decode(OrgSql::str($row['items'] ?? null), true);
         self::assertSame(
-            [['code' => 'flow', 'from_version' => '1.0.0', 'to_version' => '1.1.0', 'state' => 'queued']],
-            $items,
+            JsonCanonical::canonicalize([['code' => 'flow', 'from_version' => '1.0.0', 'to_version' => '1.1.0', 'state' => 'queued']]),
+            JsonCanonical::canonicalize($items),
         );
     }
 
@@ -390,6 +392,8 @@ final class PackageOpsTest extends TestCase
             '非法或未命中的编号不推动申请',
         );
 
+        // 单飞约束同时只允许一张活动申请；外部执行器分支另起一张活动行。
+        self::$conn->delete('sand_system_lifecycle_request', ['public_id' => self::PUBLIC_ID]);
         $other = 'aaaaaaaa-0000-4000-8000-000000000000';
         LifecycleFixture::insert(self::$conn, $other, ['state' => 'queued', 'progress' => 0, 'executor_id' => 'other-executor']);
         $this->ops->advance($other);

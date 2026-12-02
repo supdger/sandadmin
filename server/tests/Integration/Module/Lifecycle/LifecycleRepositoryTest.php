@@ -8,8 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Module\Lifecycle;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Lifecycle\LifecycleKind;
 use Sandadmin\Module\Lifecycle\LifecycleRepository;
@@ -18,7 +19,7 @@ use Sandadmin\Task\TaskState;
 use Sandadmin\Tests\Support\LifecycleFixture;
 
 /**
- * 生命周期仓储水合：items JSON 解码、stage_key 枚举兜底、布尔与时间归一。
+ * 生命周期仓储水合：items JSON 解码、stage_key 枚举约束、布尔与时间归一。
  * 需要 SAND_TEST_DB_URL 指向已应用基线迁移的 PostgreSQL。
  */
 final class LifecycleRepositoryTest extends TestCase
@@ -34,7 +35,7 @@ final class LifecycleRepositoryTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection((new DsnParser())->parse($url));
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::wipe();
     }
 
@@ -61,6 +62,7 @@ final class LifecycleRepositoryTest extends TestCase
     {
         LifecycleFixture::insert(self::$conn, self::PUBLIC_ID, [
             'kind' => 'plugin_upgrade_batch',
+            'target_code' => '*',
             'state' => 'running',
             'stage_key' => 'verify',
             'purge_data' => true,
@@ -84,6 +86,8 @@ final class LifecycleRepositoryTest extends TestCase
     public function testItemsDecodeSkipsMalformedEntries(): void
     {
         LifecycleFixture::insert(self::$conn, self::PUBLIC_ID, [
+            'kind' => 'plugin_upgrade_batch',
+            'target_code' => '*',
             'items' => '[{"code":"flow"},42,{"code":"sand-x","state":"failed"}]',
         ]);
         $item = $this->requests->findByPublicId(self::PUBLIC_ID);
@@ -108,13 +112,16 @@ final class LifecycleRepositoryTest extends TestCase
         self::assertNull($item->items);
     }
 
-    public function testUnknownStageKeyFallsBackToNull(): void
+    public function testUnknownStageKeyRejected(): void
     {
-        LifecycleFixture::insert(self::$conn, self::PUBLIC_ID, ['stage_key' => 'bogus']);
-        $item = $this->requests->findByPublicId(self::PUBLIC_ID);
+        try {
+            LifecycleFixture::insert(self::$conn, self::PUBLIC_ID, ['stage_key' => 'bogus']);
+            self::fail('未登记阶段键应被 CHECK 约束拒绝');
+        } catch (DriverException $error) {
+            self::assertStringContainsString('ck_sand_system_lifecycle_request_stage_key', $error->getMessage());
+        }
 
-        self::assertNotNull($item);
-        self::assertNull($item->stageKey, '未登记阶段键用 tryFrom 兜底为 null');
+        self::assertNull($this->requests->findByPublicId(self::PUBLIC_ID));
     }
 
     public function testFindByPublicIdMissesReturnNull(): void

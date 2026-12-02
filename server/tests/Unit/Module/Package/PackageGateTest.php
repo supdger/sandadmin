@@ -10,17 +10,24 @@ namespace Sandadmin\Tests\Unit\Module\Package;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Package\PackageGate;
 
-/** 网页安装开关：环境变量矩阵，测后原样恢复。 */
+/** 网页安装开关：构建形态只看注入的构建清单，环境变量不能放宽。 */
 final class PackageGateTest extends TestCase
 {
     /** @var array<string, string|false> */
     private array $envBackup = [];
+
+    private string $file = '';
 
     protected function setUp(): void
     {
         foreach (['APP_ENV', 'SAND_COMPILED', 'SAND_PACKAGE_OPS'] as $name) {
             $this->envBackup[$name] = getenv($name);
         }
+        $file = tempnam(sys_get_temp_dir(), 'sand-package-gate-');
+        if (!is_string($file)) {
+            self::fail('无法创建临时构建清单');
+        }
+        $this->file = $file;
     }
 
     protected function tearDown(): void
@@ -32,58 +39,78 @@ final class PackageGateTest extends TestCase
                 putenv($name . '=' . $value);
             }
         }
+        if ($this->file !== '' && is_file($this->file)) {
+            unlink($this->file);
+        }
     }
 
-    private function env(?string $appEnv, ?string $compiled, ?string $ops): void
+    public function testCompiledOnlyComesFromBuildKind(): void
     {
-        foreach (['APP_ENV' => $appEnv, 'SAND_COMPILED' => $compiled, 'SAND_PACKAGE_OPS' => $ops] as $name => $value) {
+        $combinations = [
+            [null, null],
+            ['production', '0'],
+            ['local', '1'],
+            ['local', '0'],
+            ['testing', '0'],
+        ];
+        foreach ($combinations as [$appEnv, $compiledEnv]) {
+            $this->setEnv($appEnv, $compiledEnv, null);
+            $this->writeManifest('{"build_kind":"development"}');
+            self::assertFalse(PackageGate::compiled($this->file));
+            $this->writeManifest('{"build_kind":"compiled"}');
+            self::assertTrue(PackageGate::compiled($this->file));
+        }
+    }
+
+    public function testMalformedUnknownAndMissingManifestAreCompiled(): void
+    {
+        foreach (['not-json', '{}', '{"build_kind":"staging"}'] as $content) {
+            $this->writeManifest($content);
+            self::assertTrue(PackageGate::compiled($this->file));
+        }
+        self::assertTrue(PackageGate::compiled($this->file . '.missing'));
+    }
+
+    public function testProductionAliasesCompiled(): void
+    {
+        $this->setEnv('production', '0', '1');
+        $this->writeManifest('{"build_kind":"development"}');
+        self::assertFalse(PackageGate::production($this->file));
+        $this->writeManifest('{"build_kind":"compiled"}');
+        self::assertTrue(PackageGate::production($this->file));
+    }
+
+    public function testOpsEnabledRequiresDevelopmentManifestAndOpsFlag(): void
+    {
+        $this->writeManifest('{"build_kind":"development"}');
+        $this->setEnv('production', '0', '1');
+        self::assertTrue(PackageGate::opsEnabled($this->file), 'APP_ENV 与 SAND_COMPILED 不参与构建判定');
+        $this->setEnv(null, null, '0');
+        self::assertFalse(PackageGate::opsEnabled($this->file));
+        $this->setEnv(null, null, null);
+        self::assertFalse(PackageGate::opsEnabled($this->file));
+
+        $this->writeManifest('{"build_kind":"compiled"}');
+        $this->setEnv('local', '0', '1');
+        self::assertFalse(PackageGate::opsEnabled($this->file), '编译清单下 ops 开关无效');
+        self::assertFalse(PackageGate::opsEnabled($this->file . '.missing'), '清单缺失按编译制品');
+    }
+
+    private function writeManifest(string $content): void
+    {
+        if (file_put_contents($this->file, $content) === false) {
+            self::fail('无法写入临时构建清单');
+        }
+    }
+
+    private function setEnv(?string $appEnv, ?string $compiledEnv, ?string $opsEnv): void
+    {
+        foreach (['APP_ENV' => $appEnv, 'SAND_COMPILED' => $compiledEnv, 'SAND_PACKAGE_OPS' => $opsEnv] as $name => $value) {
             if ($value === null) {
                 putenv($name);
             } else {
                 putenv($name . '=' . $value);
             }
         }
-    }
-
-    public function testProductionOnlyWhenEnvSaysSo(): void
-    {
-        $this->env('production', null, null);
-        self::assertTrue(PackageGate::production());
-        $this->env('local', null, null);
-        self::assertFalse(PackageGate::production());
-        $this->env(null, null, null);
-        self::assertFalse(PackageGate::production());
-    }
-
-    public function testCompiledDefaultsTrue(): void
-    {
-        $this->env('local', null, null);
-        self::assertTrue(PackageGate::compiled(), '未设置 SAND_COMPILED 按编译版处理');
-        $this->env('local', '', null);
-        self::assertTrue(PackageGate::compiled(), '空串同样按编译版');
-        $this->env('local', '1', null);
-        self::assertTrue(PackageGate::compiled());
-        $this->env('local', '0', null);
-        self::assertFalse(PackageGate::compiled());
-    }
-
-    public function testProductionImpliesCompiled(): void
-    {
-        $this->env('production', '0', '1');
-        self::assertTrue(PackageGate::compiled(), '生产环境无视 SAND_COMPILED=0');
-    }
-
-    public function testOpsEnabledRequiresCompiledOffAndOpsFlag(): void
-    {
-        $this->env('local', '0', '1');
-        self::assertTrue(PackageGate::opsEnabled());
-        $this->env('local', '0', '0');
-        self::assertFalse(PackageGate::opsEnabled());
-        $this->env('local', '0', null);
-        self::assertFalse(PackageGate::opsEnabled());
-        $this->env('local', '1', '1');
-        self::assertFalse(PackageGate::opsEnabled(), '编译版下 ops 开关无效');
-        $this->env('production', '0', '1');
-        self::assertFalse(PackageGate::opsEnabled());
     }
 }
