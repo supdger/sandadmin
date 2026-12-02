@@ -579,7 +579,17 @@ export function DictPage() {
           {!selectedTypeId ? (
             groups.length === 0 ? null : (
               <div className="rounded-lg border border-[var(--semi-color-border)] p-10">
-                <Empty title={t('detail.noSelection')} />
+                <Empty title={t('detail.noSelection')}>
+                  {canCreate ? (
+                    <Button
+                      type="primary"
+                      theme="solid"
+                      onClick={() => setTypeModal({ open: true, type: null })}
+                    >
+                      {t('group.add')}
+                    </Button>
+                  ) : null}
+                </Empty>
               </div>
             )
           ) : detail.isPaused || detail.isError ? (
@@ -652,7 +662,12 @@ export function DictPage() {
                       render={
                         <Dropdown.Menu>
                           {(() => {
-                            const locked = typeSourceKind(currentType) !== 'custom';
+                            const sourceKind = typeSourceKind(currentType);
+                            const locked = sourceKind !== 'custom';
+                            const lockedHint =
+                              sourceKind === 'system'
+                                ? t('detail.deleteTypeSystemLockedHint')
+                                : t('detail.deleteTypeLockedHint');
                             const entry = (
                               <Dropdown.Item
                                 type="danger"
@@ -670,10 +685,7 @@ export function DictPage() {
                               </Dropdown.Item>
                             );
                             return locked ? (
-                              <Tooltip
-                                content={t('detail.deleteTypeLockedHint')}
-                                position="left"
-                              >
+                              <Tooltip content={lockedHint} position="left">
                                 <span style={{ display: 'block' }}>{entry}</span>
                               </Tooltip>
                             ) : (

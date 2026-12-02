@@ -4,12 +4,15 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
+import { http } from 'msw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
 import { clearToken, setToken } from '@/lib/authToken';
 import { restorePhoneConsultItem } from '@/mocks/handlers/data';
+import { v1Base } from '@/mocks/handlers/_v1';
 import { resetV1Mock } from '@/mocks/handlers/_v1data';
+import { server } from '@/mocks/server';
 import { DictPage } from './DictPage';
 
 function renderPage() {
@@ -52,6 +55,24 @@ async function clickDialogButton(text: string) {
   await userEvent.click(button as HTMLElement);
 }
 
+
+async function openTypeMore(groupName: string): Promise<HTMLElement> {
+  await userEvent.click(await screen.findByText(groupName));
+  await screen.findByRole('button', { name: '编辑选项组' });
+  const moreButtons = screen.getAllByRole('button', { name: '更多' });
+  await userEvent.click(moreButtons[0]);
+  return screen.findByText('删除选项组');
+}
+
+async function expectLockedDeleteReason(groupName: string, reason: string) {
+  const deleteEntry = await openTypeMore(groupName);
+  expect(deleteEntry.closest('[aria-disabled="true"]')).not.toBeNull();
+  await userEvent.hover(deleteEntry);
+
+  expect(await screen.findByText(reason)).toBeInTheDocument();
+  expect(screen.queryByText(`删除「${groupName}」？`)).not.toBeInTheDocument();
+}
+
 describe('DictPage', () => {
   beforeEach(() => {
     resetV1Mock();
@@ -81,6 +102,71 @@ describe('DictPage', () => {
     expect(primaryButtons).toHaveLength(1);
     // 系统组带「系统自带」标记。
     expect(screen.getAllByText('系统自带').length).toBeGreaterThan(0);
+  });
+
+  it('DICT-T1 右侧未选择空态内有新建按钮，点击只打开新建弹窗', async () => {
+    let postCount = 0;
+    server.use(
+      http.post(`${v1Base}/dicts`, () => {
+        postCount += 1;
+        return undefined;
+      }),
+    );
+    setToken('mock-admin-token');
+    renderPage();
+
+    const emptyTitle = await screen.findByText('在左边选一个选项组');
+    const empty = emptyTitle.closest('.semi-empty');
+    expect(empty).not.toBeNull();
+    const addButton = within(empty as HTMLElement).getByRole('button', { name: '新建选项组' });
+    await userEvent.click(addButton);
+
+    expect(await screen.findByPlaceholderText('例如：客户来源')).toBeInTheDocument();
+    expect(postCount).toBe(0);
+    expect(screen.queryByText('这个组还没有选项')).not.toBeInTheDocument();
+  });
+
+  it('DICT-T2 无新建权限时右侧未选择空态不显示新建按钮', async () => {
+    setToken('mock-viewer-token');
+    renderPage();
+
+    const emptyTitle = await screen.findByText('在左边选一个选项组');
+    const empty = emptyTitle.closest('.semi-empty');
+    expect(empty).not.toBeNull();
+    expect(within(empty as HTMLElement).queryByRole('button', { name: '新建选项组' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '新建选项组' })).not.toBeInTheDocument();
+  });
+
+  it('DICT-T3 用户状态系统组的删除禁用原因说明系统占用', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    await expectLockedDeleteReason('用户状态', '系统自带字典正被系统功能使用，不能删除');
+  });
+
+  it('DICT-T4 客户来源系统组也显示同一条系统占用原因', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    await expectLockedDeleteReason('客户来源', '系统自带字典正被系统功能使用，不能删除');
+  });
+
+  it('DICT-T5 插件组删除禁用时不误用系统专属原因', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    await expectLockedDeleteReason('审批状态', '系统或插件在用，不能删除');
+    expect(screen.queryByText('系统自带字典正被系统功能使用，不能删除')).not.toBeInTheDocument();
+  });
+
+  it('DICT-T6 自建组删除入口保持可用且未确认前不出现删除确认框', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    const deleteEntry = await openTypeMore('请假类型');
+    expect(deleteEntry.closest('[aria-disabled="true"]')).toBeNull();
+    expect(screen.queryByText('删除「请假类型」？')).not.toBeInTheDocument();
+    expect(screen.getAllByText('请假类型').length).toBeGreaterThan(0);
   });
 
   it('creates a new option group', async () => {

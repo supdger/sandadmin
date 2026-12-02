@@ -746,6 +746,11 @@ export function DeptsPage() {
           indentSize={24}
           expandedRowKeys={expandedKeys}
           onExpand={onExpand}
+          footer={
+            <Typography.Text type="secondary" size="small">
+              {t('common:list.total', { count: allIds.length })}
+            </Typography.Text>
+          }
         />
       )}
 
