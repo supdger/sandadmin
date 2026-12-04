@@ -23,8 +23,10 @@ return [
         'retention' => ['kind' => 'general', 'days' => 183],
         // RequestScope processor：请求/任务执行期把 request_id（任务另带
         // task_id、attempt）注入 record.extra，无绑定时不产生字段、不报错。
+        // 按数组顺序执行：LogRedactor 排最后，连同注入的 extra 一并脱敏。
         'processors' => [
             ['class' => Sandadmin\Infra\Log\RequestScope::class, 'constructor' => []],
+            ['class' => Sandadmin\Infra\Log\LogRedactor::class],
         ],
         'handlers' => [
             [
@@ -50,6 +52,7 @@ return [
         'retention' => ['kind' => 'security', 'days' => 184],
         'processors' => [
             ['class' => Sandadmin\Infra\Log\RequestScope::class, 'constructor' => []],
+            ['class' => Sandadmin\Infra\Log\LogRedactor::class],
         ],
         'handlers' => [
             [

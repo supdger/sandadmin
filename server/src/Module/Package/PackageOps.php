@@ -320,7 +320,7 @@ final class PackageOps
         try {
             $report = ContractBuild::collectPlugins($this->repoRoot);
         } catch (\Throwable $error) {
-            error_log('契约收集失败 ' . $error::class . ': ' . $error->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('契约收集失败 ' . $error::class . ': ' . $error->getMessage());
             $this->markFailed(
                 $requestId,
                 '契约收集异常',

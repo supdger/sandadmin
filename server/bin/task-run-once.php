@@ -12,17 +12,19 @@ declare(strict_types=1);
 
 require __DIR__ . '/task-cli-autoload.php';
 
+$out = new \Sandadmin\Infra\Cli\CliOutput();
+
 $boot = \Sandadmin\Task\TaskCli::boot(dirname(__DIR__));
 if (isset($boot['error'])) {
-    fwrite(STDERR, '启动失败: ' . $boot['error'] . "\n");
+    $out->error('启动失败: ' . $boot['error']);
     exit(1);
 }
 
 $task = $boot['runtime']->executor->tick();
 if ($task === null) {
-    echo "null\n";
+    $out->line('null');
     exit(0);
 }
 
-echo json_encode(\Sandadmin\Task\TaskHttp::task($task), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+$out->json(\Sandadmin\Task\TaskHttp::task($task));
 exit(0);

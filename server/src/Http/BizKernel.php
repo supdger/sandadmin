@@ -52,7 +52,7 @@ final readonly class BizKernel
 
             return self::fromConnection($connection);
         } catch (\Throwable $error) {
-            error_log('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
 
             return null;
         }

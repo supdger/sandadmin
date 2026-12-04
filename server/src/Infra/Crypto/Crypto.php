@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Crypto;
 
+use Sandadmin\Domain\Crypto\FieldCipher;
 use Sandadmin\Domain\Crypto\KeyProviderInterface;
 
 /**
@@ -14,7 +15,7 @@ use Sandadmin\Domain\Crypto\KeyProviderInterface;
  * 新写入用当前 keyver；解密按密文首段 keyver 取主密钥，
  * 旧版本密文靠 SAND_CRYPTO_PREVIOUS_KEYS 轮换解密。
  */
-final class Crypto
+final class Crypto implements FieldCipher
 {
     public function __construct(private readonly KeyProviderInterface $provider)
     {

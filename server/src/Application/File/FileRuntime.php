@@ -69,7 +69,7 @@ final readonly class FileRuntime
                 actors: new UnavailableFileActorProvider(),
             );
         } catch (\Throwable $exception) {
-            error_log('file 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('file 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
 
             return null;
         }

@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Mcp\Dev;
 
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use Sandadmin\Domain\Security\Redactor;
 use Sandadmin\Infra\Mcp\Dev\LogRedactor;
 
 /** 日志/命令输出脱敏：密钥、令牌、手机号、邮箱不原样出镜。 */
@@ -37,6 +39,22 @@ final class LogRedactorTest extends TestCase
 
         self::assertStringNotContainsString('13812345678', $redacted);
         self::assertStringNotContainsString('a.b+c@example.com', $redacted);
+    }
+
+    public function testDelegatesToUnifiedRedactor(): void
+    {
+        $line = 'passwd=passwd-plain-12 access_key=access-plain-12 crypto_key=crypto-plain-12 master_key=master-plain-12 mail a.b+c@example.com';
+
+        self::assertSame((new Redactor())->redactText($line), LogRedactor::redact($line));
+        self::assertStringNotContainsString('passwd-plain-12', LogRedactor::redact($line));
+        self::assertStringNotContainsString('access-plain-12', LogRedactor::redact($line));
+        self::assertStringNotContainsString('crypto-plain-12', LogRedactor::redact($line));
+        self::assertStringNotContainsString('master-plain-12', LogRedactor::redact($line));
+    }
+
+    public function testDoesNotKeepIndependentRuleTable(): void
+    {
+        self::assertFalse((new ReflectionClass(LogRedactor::class))->hasConstant('RULES'));
     }
 
     public function testNormalLineUntouched(): void

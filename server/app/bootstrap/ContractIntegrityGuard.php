@@ -9,6 +9,8 @@ namespace app\bootstrap;
 
 use RuntimeException;
 use Sandadmin\Contract\GeneratedIntegrity;
+use Sandadmin\Domain\Security\Redactor;
+use Sandadmin\Infra\Cli\CliOutput;
 use Webman\Bootstrap;
 
 /**
@@ -22,9 +24,11 @@ final class ContractIntegrityGuard implements Bootstrap
         try {
             GeneratedIntegrity::assert(base_path());
         } catch (RuntimeException $error) {
-            // bootstrap 异常会让进程退出；先把原因打到 stderr 再抛
-            fwrite(STDERR, '[contract] ' . $error->getMessage() . PHP_EOL);
-            throw $error;
+            // bootstrap 异常会让进程退出；重抛新异常，切断原异常对象的 previous 链与调用细节。
+            $redactor = Redactor::standard();
+            $message = $redactor->redactText($error->getMessage());
+            (new CliOutput($redactor))->error('[contract] ' . $message);
+            throw new RuntimeException($message, $error->getCode());
         }
     }
 }

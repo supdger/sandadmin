@@ -51,7 +51,7 @@ final class LifecycleController
 
             return $this->respond($outcome['status'], $outcome['body'], $envelopeId);
         } catch (Throwable $error) {
-            error_log('LifecycleController 异常 ' . $error::class . ': ' . $error->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('LifecycleController 异常 ' . $error::class . ': ' . $error->getMessage());
 
             return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', $envelopeId);
         }

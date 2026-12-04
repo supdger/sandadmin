@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Migration;
 
 use Doctrine\DBAL\DriverManager;
+use Sandadmin\Infra\Cli\CliOutput;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
@@ -26,10 +27,11 @@ final class MigrationCommand
      */
     public static function main(array $argv, string $serverRoot): int
     {
+        $out = new CliOutput();
         $command = $argv[1] ?? '';
         $options = self::options(array_slice($argv, 2));
         if (!in_array($command, ['up', 'down', 'status'], true)) {
-            self::usage();
+            self::usage($out);
 
             return 2;
         }
@@ -37,7 +39,7 @@ final class MigrationCommand
         try {
             $dsn = self::dsn($options);
             if ($dsn === null) {
-                fwrite(STDERR, "缺少连接参数：传 --dsn 或设 SAND_TEST_DB_URL / DB_URL / DB_* 环境变量\n");
+                $out->error('缺少连接参数：传 --dsn 或设 SAND_TEST_DB_URL / DB_URL / DB_* 环境变量');
 
                 return 2;
             }
@@ -54,45 +56,45 @@ final class MigrationCommand
             $runner = new MigrationRunner($conn, $catalog, $recovery, $actor);
 
             if ($command === 'status') {
-                return self::status($runner);
+                return self::status($runner, $out);
             }
             if (!isset($options['recovery-point'])) {
-                fwrite(STDERR, "up/down 必须带 --recovery-point=<位点>：拿不到可用恢复点拒绝迁移\n");
+                $out->error('up/down 必须带 --recovery-point=<位点>：拿不到可用恢复点拒绝迁移');
 
                 return 2;
             }
             if ($command === 'up') {
                 $to = $options['to'] ?? null;
                 $report = $runner->upgrade($to);
-                self::printReport('升级', $report);
+                self::printReport('升级', $report, $out);
 
                 return 0;
             }
             $to = $options['to'] ?? null;
             if ($to === null) {
-                fwrite(STDERR, "down 必须带 --to=<版本>\n");
+                $out->error('down 必须带 --to=<版本>');
 
                 return 2;
             }
             $namespace = $options['namespace'] ?? 'host';
             $report = $runner->downgrade($namespace, $to);
-            self::printReport('回退', $report);
+            self::printReport('回退', $report, $out);
 
             return 0;
         } catch (MigrationBusyException $error) {
-            fwrite(STDERR, $error->getMessage() . "\n");
+            $out->error($error->getMessage());
 
             return 3;
         } catch (MigrationConsistencyException $error) {
-            fwrite(STDERR, $error->getMessage() . "\n");
+            $out->error($error->getMessage());
 
             return 4;
         } catch (MigrationFailedException $error) {
-            fwrite(STDERR, $error->getMessage() . "\n");
+            $out->error($error->getMessage());
 
             return 5;
         } catch (\Throwable $error) {
-            fwrite(STDERR, '迁移执行失败：' . $error->getMessage() . "\n");
+            $out->error('迁移执行失败：' . $error->getMessage());
 
             return 1;
         }
@@ -179,14 +181,14 @@ final class MigrationCommand
         return $mysqlDir;
     }
 
-    private static function status(MigrationRunner $runner): int
+    private static function status(MigrationRunner $runner, CliOutput $out): int
     {
         $status = $runner->status();
         if ($status['rows'] === []) {
-            echo "账本为空\n";
+            $out->line('账本为空');
         }
         foreach ($status['rows'] as $row) {
-            echo implode(' ', [
+            $out->line(implode(' ', [
                 $row->namespace,
                 $row->version,
                 $row->direction,
@@ -195,13 +197,13 @@ final class MigrationCommand
                 "release={$row->releaseVersion}",
                 "by={$row->appliedBy}",
                 "{$row->executionMs}ms",
-            ]) . "\n";
+            ]));
         }
         if ($status['pending'] !== []) {
-            echo '待执行：' . implode(', ', array_map(
+            $out->line('待执行：' . implode(', ', array_map(
                 static fn (MigrationFile $file): string => $file->namespace . '/' . $file->version,
                 $status['pending'],
-            )) . "\n";
+            )));
         }
 
         return 0;
@@ -210,16 +212,16 @@ final class MigrationCommand
     /**
      * @param array{recovery_point: string, executed: list<array{namespace: string, version: string, execution_ms: int}>} $report
      */
-    private static function printReport(string $label, array $report): void
+    private static function printReport(string $label, array $report, CliOutput $out): void
     {
         if ($report['executed'] === []) {
-            echo "无待执行迁移\n";
+            $out->line('无待执行迁移');
 
             return;
         }
-        echo "恢复点：{$report['recovery_point']}\n";
+        $out->line("恢复点：{$report['recovery_point']}");
         foreach ($report['executed'] as $item) {
-            echo "{$label} {$item['namespace']}/{$item['version']} 完成 {$item['execution_ms']}ms\n";
+            $out->line("{$label} {$item['namespace']}/{$item['version']} 完成 {$item['execution_ms']}ms");
         }
     }
 
@@ -228,9 +230,9 @@ final class MigrationCommand
         return new ManualRecoveryPoint('');
     }
 
-    private static function usage(): void
+    private static function usage(CliOutput $out): void
     {
-        fwrite(STDERR, <<<'TXT'
+        $out->error(<<<'TXT'
             用法：php bin/migrate.php <命令> [选项]
               status                          打印账本与待执行清单
               up [--to=0007]                  按命名空间+版本顺序执行未应用迁移

@@ -48,7 +48,7 @@ final class TaskWorker
             $database?->assertNoTransaction();
         } catch (\Throwable $exception) {
             // 连接可能已断开：下个周期重建运行时，ProcessDatabase 负责探活重连
-            error_log('task_worker tick 异常 ' . $exception::class . ': ' . $exception->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('task_worker tick 异常 ' . $exception::class . ': ' . $exception->getMessage());
         }
     }
 
