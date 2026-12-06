@@ -1,0 +1,31 @@
+我先核对免费模型约束、读取上次中断会话的遗留材料，并加载 SandAdmin 1.x 相关开发契约；随后从最新仓库状态继续，不重复已有工作。
+
+已确认当前目录要求与 12-02 旧目录要求不同：本轮不调用 Antigravity 或收费模型。我继续核对 `swe-2-1-high` 的免费标记，并盘点旧会话已经压测/编写的内容，尽量复用其脚本与证据。
+
+`models.txt` 里没有检索到 `swe-2-1-high`，这是本目录写明的停工条件；我先确认该文件是否过期以及能否用本机 Devin CLI 重新生成权威模型清单。若刷新后仍没有免费标记，我会按规矩停止并把阻塞写入 RESULT.md。
+
+免费模型门禁未能通过：`models.txt` 是 11-19 旧清单，没有 `swe-2-1-high`；本机日志只能证明当前会话解析到该模型，不能证明它免费；尝试用 Devin CLI 拉取最新模型清单时网络接口连接失败。按本目录“核对不到就停”的硬规矩，我不继续改仓库或开 PR，先把阻塞和已核对的遗留材料写入 RESULT.md。
+
+已按硬门禁停止，原因写在 [RESULT.md](file:///Users/supdger/agent-work/assistant/goal-perf-free-1206/RESULT.md)：
+
+- `~/agent-work/assistant/models.txt` 是 2026-11-19 旧清单，查不到 `swe-2-1-high`，更无法确认 Free 标记。
+- 当前 Devin 日志只能证明本会话解析为 `swe-2-1-high`，不能证明免费。
+- 尝试用本机 Devin CLI 拉取最新模型清单失败：`server.codeium.com` 连接失败。
+- 因此未改仓库、未开 PR、未派子代理、未使用任何收费模型。
+
+需要你二选一解除阻塞：
+
+1. 更新 `~/agent-work/assistant/models.txt`，让其中明确列出 `swe-2-1-high` 为 Free；或
+2. 明确书面确认：即使旧清单没有该模型，本轮仍允许继续用当前会话的 `swe-2-1-high`。
+
+## 模型记录
+- 主 Agent：SWE-2.1 High / `swe-2-1-high`（本机 Devin 日志证实解析；Free 标记未证实）
+- 子 Agent：未使用
+
+## 任务记录
+- 已修改：仅 `~/agent-work/assistant/goal-perf-free-1206/RESULT.md`
+- 已验证：指定 `models.txt` 无 `swe-2-1-high`；Devin CLI 拉取模型清单失败；已只读盘点上次中断会话材料
+- 已提交/已部署：否
+- 未完成：性能压测基线全部交付，阻塞于免费模型证据门禁
+
+=== RUN COMPLETE ===
