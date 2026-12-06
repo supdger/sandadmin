@@ -1,7 +1,7 @@
 #!/bin/bash
 # 助理任务队列 v2：launchd com.assistant.queue 每 5 分钟调用；任务在 GitHub supdger/sandadmin 分支 assistant-queue 的 tasks/<名>/，结果推回 results/<名>/。最多同时跑 5 项（老板 2026-11-30 定）。脚本自动从 scripts/ 更新。
-A=~/agent-work/assistant; Q=$A/q; MAX=5; cd "$A" || exit 0
-# SWE 限速一次减一个进程（5→4→3→2，最少 2）；恢复后试着加：上次变动后 60 分钟没再限速就加 1，最多 5（老板 2026-12-06）
+A=~/agent-work/assistant; Q=$A/q; MAX=4; cd "$A" || exit 0
+# 平时 4 个；SWE 限速一次减一个（最少 2）；上次变动后 60 分钟没再限速就加 1，最多试到 5（老板 2026-12-06）
 F="$A/.maxslots"
 if [ -s "$F" ]; then read SL ST < "$F"; MAX=${SL:-5}
   if [ "$MAX" -lt 5 ] && [ $(( $(date +%s) - ${ST:-0} )) -ge 3600 ]; then MAX=$((MAX+1)); echo "$MAX $(date +%s)" > "$F"; fi
@@ -54,11 +54,13 @@ for d in "$A"/*/; do n=$(basename "$d"); [ -e "$d/.launched" ] || continue; [ -e
   grep -q "done $n\|gave up" "$d/status.log" 2>/dev/null || continue
   if [ -e "$d/.pid" ] && kill -0 "$(cat "$d/.pid")" 2>/dev/null; then continue; fi
   publish "$n"; done
-# 免费模型刚限速过：30 分钟内不起新任务
+# 错峰：每轮（5 分钟）最多起 1 个新任务，避免同时开工挤爆限流
+started=0
 for t in "$Q"/tasks/*/; do
   [ -e "$t/task.md" ] || continue; n=$(basename "$t")
   [ -e "$A/$n/.launched" ] && continue
   [ "$(running)" -ge $MAX ] && break
+  [ $started -ge 1 ] && break; started=1
   mkdir -p "$A/$n"; cp -R "$t/." "$A/$n/"
   date > "$A/$n/.launched"
   ( bash "$A/runjob.sh" "$n"; ) >/dev/null 2>&1 &
