@@ -1,0 +1,12 @@
+已按硬门槛停止，结果写在：
+
+[RESULT.md](file:///Users/supdger/agent-work/assistant/goal-next-free-1206/RESULT.md)
+
+原因：`~/agent-work/assistant/models.txt` 里没有 `swe-2-1-high` 条目，更没有标为 Free；本目录规则要求这种情况必须停。未改代码、未建分支、未开 PR、未派子代理。
+
+需要你二选一后才能继续：
+
+1. 更新/确认 `models.txt`，让 `swe-2-1-high` 明确标为 Free；
+2. 或明确修改本目录 `AGENTS.md` 的开工门槛。
+
+然后可用 `/goal resume` 继续。
