@@ -6,6 +6,8 @@ name=$1; W=~/agent-work/assistant/$name; cd "$W" || exit 1
 log=run.log; tries=0
 M=""; [ -s model.txt ] && M="--model $(cat model.txt)"
 echo "[$(date)] start $name" >> status.log
+T0=$(date +%s)
+trap 'echo "$(date "+%F %T")	$name	${M#--model }	$(( ($(date +%s)-T0)/60 ))min	$(grep -c run_subagent run.log 2>/dev/null)subagent	$(grep -c "agy " run.log 2>/dev/null)agy" >> ~/agent-work/assistant/usage.log; cp ~/agent-work/assistant/usage.log "$W/usage-all.log" 2>/dev/null' EXIT
 $D $M --permission-mode dangerous --respect-workspace-trust false -p --prompt-file task.md >> "$log" 2>&1
 # 免费模型限速：记下全局标记，qwatch 30 分钟内不起新任务（老板 2026-12-06）
 if tail -c 4000 "$log" | grep -qi "rate limit\|quota"; then date > ~/agent-work/assistant/.ratelimited; echo "[$(date)] rate limited" >> status.log; fi
