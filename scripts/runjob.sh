@@ -9,7 +9,8 @@ echo "[$(date)] start $name" >> status.log
 $D $M --permission-mode dangerous --respect-workspace-trust false -p --prompt-file task.md >> "$log" 2>&1
 while ! grep -q "=== RUN COMPLETE ===" "$log"; do
   tries=$((tries+1))
-  if [ $tries -gt 8 ]; then echo "[$(date)] gave up after $tries" >> status.log; exit 1; fi
+  if [ $tries -gt 0 ]; then  # 老板 2026-12-02：不再自动续跑，断了就停
+    echo "[$(date)] gave up after $tries" >> status.log; exit 1; fi
   if tail -c 2000 "$log" | grep -qi "rate limit\|quota"; then sleep 900; else sleep 60; fi
   cat > resume.md <<P
 # 续跑（第 $tries 次）：上一轮被打断
