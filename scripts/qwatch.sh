@@ -49,6 +49,8 @@ for d in "$A"/*/; do n=$(basename "$d"); [ -e "$d/.launched" ] || continue; [ -e
   grep -q "done $n\|gave up" "$d/status.log" 2>/dev/null || continue
   if [ -e "$d/.pid" ] && kill -0 "$(cat "$d/.pid")" 2>/dev/null; then continue; fi
   publish "$n"; done
+# 免费模型刚限速过：30 分钟内不起新任务
+if [ -e "$A/.ratelimited" ] && [ -n "$(find "$A/.ratelimited" -mmin -30)" ]; then exit 0; fi
 for t in "$Q"/tasks/*/; do
   [ -e "$t/task.md" ] || continue; n=$(basename "$t")
   [ -e "$A/$n/.launched" ] && continue

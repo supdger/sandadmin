@@ -7,6 +7,8 @@ log=run.log; tries=0
 M=""; [ -s model.txt ] && M="--model $(cat model.txt)"
 echo "[$(date)] start $name" >> status.log
 $D $M --permission-mode dangerous --respect-workspace-trust false -p --prompt-file task.md >> "$log" 2>&1
+# 免费模型限速：记下全局标记，qwatch 30 分钟内不起新任务（老板 2026-12-06）
+if tail -c 4000 "$log" | grep -qi "rate limit\|quota"; then date > ~/agent-work/assistant/.ratelimited; echo "[$(date)] rate limited" >> status.log; fi
 while ! grep -q "=== RUN COMPLETE ===" "$log"; do
   tries=$((tries+1))
   if [ $tries -gt 0 ]; then  # 老板 2026-12-02：不再自动续跑，断了就停
