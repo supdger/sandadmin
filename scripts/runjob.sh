@@ -10,7 +10,7 @@ T0=$(date +%s)
 trap 'echo "$(date "+%F %T")	$name	${M#--model }	$(( ($(date +%s)-T0)/60 ))min	$(grep -c run_subagent run.log 2>/dev/null)subagent	$(grep -c "agy " run.log 2>/dev/null)agy" >> ~/agent-work/assistant/usage.log; cp ~/agent-work/assistant/usage.log "$W/usage-all.log" 2>/dev/null' EXIT
 $D $M --permission-mode dangerous --respect-workspace-trust false -p --prompt-file task.md >> "$log" 2>&1
 # 免费模型限速：记下全局标记，qwatch 30 分钟内不起新任务（老板 2026-12-06）
-if tail -c 4000 "$log" | grep -qi "rate limit\|quota"; then F=~/agent-work/assistant/.maxslots; C=5; if [ -s $F ]; then read SL SD < $F; [ "$SD" = "$(date +%F)" ] && C=$SL; fi; C=$((C-1)); [ $C -lt 1 ] && C=1; echo "$C $(date +%F)" > $F; echo "[$(date)] rate limited, max slots now $C" >> status.log; fi
+if tail -c 4000 "$log" | grep -qi "rate limit\|quota"; then F=~/agent-work/assistant/.maxslots; C=5; [ -s $F ] && read C T < $F; C=$((C-1)); [ $C -lt 2 ] && C=2; echo "$C $(date +%s)" > $F; echo "[$(date)] rate limited, max slots now $C" >> status.log; fi
 while ! grep -q "=== RUN COMPLETE ===" "$log"; do
   tries=$((tries+1))
   if [ $tries -gt 0 ]; then  # 老板 2026-12-02：不再自动续跑，断了就停

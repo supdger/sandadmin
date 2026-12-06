@@ -1,8 +1,11 @@
 #!/bin/bash
 # 助理任务队列 v2：launchd com.assistant.queue 每 5 分钟调用；任务在 GitHub supdger/sandadmin 分支 assistant-queue 的 tasks/<名>/，结果推回 results/<名>/。最多同时跑 5 项（老板 2026-11-30 定）。脚本自动从 scripts/ 更新。
 A=~/agent-work/assistant; Q=$A/q; MAX=5; cd "$A" || exit 0
-# SWE 限速一次就减一个进程，最少 1 个；第二天回到 5（老板 2026-12-06）
-if [ -s "$A/.maxslots" ]; then read SL SD < "$A/.maxslots"; [ "$SD" = "$(date +%F)" ] && MAX=$SL; fi
+# SWE 限速一次减一个进程（5→4→3→2，最少 2）；恢复后试着加：上次变动后 60 分钟没再限速就加 1，最多 5（老板 2026-12-06）
+F="$A/.maxslots"
+if [ -s "$F" ]; then read SL ST < "$F"; MAX=${SL:-5}
+  if [ "$MAX" -lt 5 ] && [ $(( $(date +%s) - ${ST:-0} )) -ge 3600 ]; then MAX=$((MAX+1)); echo "$MAX $(date +%s)" > "$F"; fi
+fi
 export LC_ALL=en_US.UTF-8
 G=~/agent-work/grokbot/交接-实时进度.md
 lock() { until mkdir "$A/.gitlock" 2>/dev/null; do sleep 2; done; }
