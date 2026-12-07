@@ -92,7 +92,10 @@ final class RawSqlRule implements Rule
 
         // Infra 是方言/连接适配集中区；遗留 PDO 仓储在那里用 SqlDialect
         // 组合固定 SQL 与具名参数。业务 Module/Http/app 无此豁免。
-        return str_contains($file, '/src/Infra/')
+        return str_contains($file, '/src/Infra/Db/')
+            || str_contains($file, '/src/Infra/Migration/')
+            || str_contains($file, '/src/Infra/File/Pdo')
+            || str_contains($file, '/src/Infra/Idempotency/Pdo')
             || str_ends_with($file, '/src/Task/PdoTaskStore.php');
     }
 }

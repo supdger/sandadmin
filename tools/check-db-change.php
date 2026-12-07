@@ -220,7 +220,7 @@ function ocValidateSql(array $plan, string $sql, string $sourcePath, array &$iss
     if (str_starts_with($base, '0007_align_metric_sample_columns')) {
         ocAdd($issues, 'FROZEN_MIGRATION_REPLAY', ['file' => $base]);
     }
-    if (preg_match('/\bCREATE\s+INDEX\s+CONCURRENTLY\b/i', $sql) === 1) {
+    if (preg_match('/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i', $sql) === 1) {
         $hasTimeout = preg_match('/\b(lock_timeout|statement_timeout|MAX_EXECUTION_TIME)\b/i', $sql) === 1;
         ocAdd($issues, $hasTimeout ? 'ONLINE_EXECUTION_BLOCKED' : 'CONCURRENT_INDEX_UNGUARDED', [
             'detail' => $hasTimeout ? '当前阶段只交付预检与离线计划，不执行在线 DDL' : '并发索引缺少超时、取消与恢复证据',

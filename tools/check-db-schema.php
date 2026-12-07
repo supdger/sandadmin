@@ -487,7 +487,8 @@ function dbgateApplyIndex(array &$schema, string $statement): void
         if (preg_match('/^(?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*)$/', $part) !== 1) { return; }
         $plain[] = dbgateIdent($part);
     }
-    if ($plain !== []) { $schema['tables'][$table]['uniques'][] = $plain; }
+    // 带 WHERE 的部分唯一索引不能保证全表唯一，不能作为外键目标证明。
+    if ($plain !== [] && preg_match('/\bWHERE\b/i', substr($statement, $end + 1)) !== 1) { $schema['tables'][$table]['uniques'][] = $plain; }
 }
 
 /** @return array{tables:array<string,mixed>,issues:list<array<string,mixed>>} */
@@ -597,6 +598,12 @@ function dbgateCompareForeignKeys(array $pg, array $mysql): array
                 if ($pcol !== null && $mcol !== null && $pcol['logical'] !== $mcol['logical']) {
                     dbgateAdd($issues, 'CROSS_FK_TYPE_MISMATCH', ['table' => $table, 'fk' => $fkName, 'column' => $col, 'pg_raw' => $pcol['raw'], 'mysql_raw' => $mcol['raw']]);
                 }
+                $refCol = $pfk['ref_columns'][$i] ?? null;
+                $pref = $refCol !== null && isset($pg['tables'][$pfk['ref_table']]) ? ($pg['tables'][$pfk['ref_table']]['columns'][$refCol] ?? null) : null;
+                $mref = $refCol !== null && isset($mysql['tables'][$pfk['ref_table']]) ? ($mysql['tables'][$pfk['ref_table']]['columns'][$refCol] ?? null) : null;
+                if ($pref !== null && $mref !== null && $pref['logical'] !== $mref['logical']) {
+                    dbgateAdd($issues, 'CROSS_FK_TYPE_MISMATCH', ['table' => $pfk['ref_table'], 'fk' => $fkName, 'column' => $refCol, 'pg_raw' => $pref['raw'], 'mysql_raw' => $mref['raw']]);
+                }
             }
         }
         foreach ($myTable['fks'] as $fkName => $mfk) {
@@ -690,7 +697,7 @@ function dbgateValidateStructuralUnit(string $sql, string $dialect, string $vers
     foreach ($statements as $item) {
         $statementText = trim($item['sql']);
         if (preg_match('/\bIF\s+NOT\s+EXISTS\b/i', $statementText) === 1) { dbgateAdd($issues, 'IF_NOT_EXISTS_FORBIDDEN', ['dialect' => $dialect, 'version' => $version, 'file' => $file, 'line' => $item['line']]); }
-        if (preg_match('/\bCREATE\s+INDEX\s+CONCURRENTLY\b/i', $statementText) === 1) { dbgateAdd($issues, 'CONCURRENT_INDEX_IN_MIGRATION', ['dialect' => $dialect, 'version' => $version, 'file' => $file, 'line' => $item['line']]); }
+        if (preg_match('/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i', $statementText) === 1) { dbgateAdd($issues, 'CONCURRENT_INDEX_IN_MIGRATION', ['dialect' => $dialect, 'version' => $version, 'file' => $file, 'line' => $item['line']]); }
         if (preg_match('/\b(BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION|SET\s+SESSION)\b/i', $statementText) === 1) { dbgateAdd($issues, 'SESSION_OR_TRANSACTION_SQL', ['dialect' => $dialect, 'version' => $version, 'file' => $file, 'line' => $item['line']]); }
         if (preg_match('/^(INSERT|UPDATE|DELETE)\b/i', $statementText) === 1) { dbgateAdd($issues, 'BACKFILL_IN_MIGRATION', ['dialect' => $dialect, 'version' => $version, 'file' => $file, 'line' => $item['line']]); }
         if (preg_match('/^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\S+)/i', $statementText, $match) === 1) { $kinds['create_table'] = true; $structuralCount++; $objects[] = dbgateIdent($match[1]); }
@@ -703,8 +710,10 @@ function dbgateValidateStructuralUnit(string $sql, string $dialect, string $vers
                 if (preg_match('/\b(?:ALTER\s+COLUMN\s+\S+\s+TYPE|MODIFY(?:\s+COLUMN)?)\b/i', $action) === 1) { $kinds['type_change'] = true; $structuralCount++; }
                 elseif (preg_match('/\bDROP\s+COLUMN\b/i', $action) === 1) { $kinds['drop_column'] = true; $structuralCount++; }
                 elseif (preg_match('/\bADD\s+COLUMN\b/i', $action) === 1) { $kinds['add_column'] = true; $structuralCount++; }
-                elseif (preg_match('/\bADD\s+CONSTRAINT\b/i', $action) === 1) { $kinds['add_constraint'] = true; $structuralCount++; }
-                elseif (preg_match('/\bDROP\s+(?:CONSTRAINT|CHECK)\b/i', $action) === 1) { $kinds['drop_constraint'] = true; $structuralCount++; }
+                elseif (preg_match('/\bADD\s+(?:CONSTRAINT|UNIQUE|INDEX|KEY)\b/i', $action) === 1) { $kinds['add_constraint'] = true; $structuralCount++; }
+                elseif (preg_match('/\bDROP\s+(?:CONSTRAINT|CHECK|PRIMARY\s+KEY|INDEX|KEY)\b/i', $action) === 1) { $kinds['drop_constraint'] = true; $structuralCount++; }
+                elseif (preg_match('/\bALTER\s+COLUMN\s+\S+\s+(?:SET|DROP)\s+(?:DEFAULT|NOT\s+NULL)\b/i', $action) === 1) { $kinds['column_default'] = true; $structuralCount++; }
+                elseif (trim($action) !== '') { $kinds['alter_other'] = true; $structuralCount++; }
             }
         } elseif (preg_match('/^DROP\s+TABLE\s+(\S+)/i', $statementText, $match) === 1) { $kinds['drop_table'] = true; $structuralCount++; $objects[] = dbgateIdent($match[1]); }
         elseif (preg_match('/^DROP\s+INDEX\b/i', $statementText) === 1) { $kinds['drop_index'] = true; $structuralCount++; }
