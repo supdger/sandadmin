@@ -264,7 +264,9 @@ final class MigrationRunnerTest extends TestCase
             "SELECT id, step_count FROM sand_system_migration_attempt WHERE version = '0007' AND direction = 'up'"
         );
         self::assertIsArray($attempt);
-        $attemptId = (string) $attempt['id'];
+        self::assertIsString($attempt['id'] ?? null);
+        self::assertTrue(is_int($attempt['step_count'] ?? null) || is_string($attempt['step_count'] ?? null));
+        $attemptId = $attempt['id'];
         $stepCount = (int) $attempt['step_count'];
         $this->conn()->executeStatement(
             "DELETE FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0007'"
