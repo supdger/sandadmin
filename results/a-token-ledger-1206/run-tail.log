@@ -1,0 +1,11 @@
+完成。
+
+- 脚本：[tokens.sh](file:///Users/supdger/agent-work/assistant/tokens.sh)
+- 结果：[RESULT.md](file:///Users/supdger/agent-work/assistant/a-token-ledger-1206/RESULT.md)
+- 已跑：`~/agent-work/assistant/tokens.sh 2026-11-29 2026-12-06`，TSV 和 7 天合计已贴进 RESULT.md。
+- 口径：Devin 本地库可按 `generation_model` 分模型；子代理/Fusion 配角归到实际生成模型；同一 `message_id` 复制行已去重。
+- agy 只有配额剩余比例，拿不到 token 明细；ChatGPT CLI 没有可拆到日期×模型的本地记录，RESULT.md 已按要求写“无记录/拿不到”。
+- 未使用子代理；主代理模型为 `swe-2-1-high`。
+- 命名检查：`notes` 无 FAIL；`terms` 的 7 处 `created_at` 是 Devin SQLite 既有只读 schema 列名，不能改名，已在 RESULT.md 说明。
+
+=== RUN COMPLETE ===
