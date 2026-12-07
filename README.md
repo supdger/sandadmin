@@ -1,99 +1,92 @@
 # SandAdmin
 
-SandAdmin 是一个基于 Webman 的 PostgreSQL 原生后台管理项目，提供权限管理、系统配置、代码生成、任务调度和插件化扩展能力。本仓库维护可直接运行的 `server/` Webman 宿主和与之锁定的 `sandadmin-artd/` Vue 管理前端；核心与插件安装器的权威源码分别由 Composer 包 `supdger/sand-core`、`supdger/sand-package` 维护。
+SandAdmin 1.x 是基于 Webman/Workerman 常驻内存模型的 PHP 企业后台框架。本仓包含宿主后端、1.x 管理端前端、插件目录与工程门禁；目标是在安全、稳定、性能和 AI 开发闭环上对标一流后台框架，而不是沿用 0.x 的双前端、双安装器形态。
 
-> **来源说明**：SandAdmin 是基于 [SaiAdmin 6.x](https://github.com/saithink/saiadmin6.x) 修改和维护的独立 PostgreSQL fork。它不是 SaiAdmin 官方发行版，也不代表 SaiAdmin 或其作者的背书。名称、目录和运行配置已按 SandAdmin 维护；为了已有实例与第三方依赖兼容，部分历史标识仍会保留在实现层。
+> **版本状态**：1.x 仍在开发与验证中，尚未形成 1.0 稳定性承诺。仓库同时保留退役中的 0.x 兼容载荷；本文、 [DEPLOYMENT.md](DEPLOYMENT.md) 与 [SUPPORT.md](SUPPORT.md) 写的是 1.x 目标口径。涉及实际发布的版本能力与已验证范围，以对应 Release、CHANGELOG 和发布验收证据为准。
 
-> **版本状态**：SandAdmin 尚处于早期开发与验证阶段，版本线从 `0.x` 开始。在完成更大范围的安装、升级、插件生命周期和业务链验证前，不作 1.0 稳定性承诺。当前版本号见 [变更记录](CHANGELOG.md)与[版本与验证范围](https://github.com/supdger/sandadmin/wiki/version-scope)。
+## 仓库结构
 
-## 特性与边界
+| 路径 | 1.x 口径 |
+| --- | --- |
+| `server/src/` | 1.x 内核权威源码（应用、契约、领域、HTTP、基础设施、模块、任务） |
+| `server/app/` | Webman 宿主薄壳与进程装配 |
+| `server/database/migrations/` | 宿主迁移；由统一迁移执行器按账本执行 |
+| `web/` | 唯一 1.x 管理端前端（React 19 + Semi Design），插件前端构建期集成 |
+| `server/plugin/` | Composer 或插件安装产生的运行目录，不是源码权威 |
+| `contract/` | OpenAPI 与接口约定权威来源 |
+| `catalog.json` | 可选插件目录元数据；1.x 契约以 `kernel_api` 区间为准 |
+| `sandadmin-artd/` | 退役中的 0.x Vue3 前端，不接收新页面 |
+| `supdger/sand-core` | 旧兼容层（legacy），不接收新功能 |
+| `supdger/sand-package` | 下线中的旧安装器，能力收进内核 PackageOps |
 
-- PostgreSQL 优先：`sand-core` 安装到宿主后的核心安装器按数据库驱动选择初始化脚本，核心 SQL 运行路径为 `server/plugin/sandadmin/db/`。
-- 插件化：Sand 平台新插件使用 `sand_<domain>_*` 表前缀；可选插件独立打包发布，插件仓库直接读取 GitHub 清单和 Release 附件，无需独立市场平台。
-- 兼容优先：部分历史核心 `sa_*` 表和必要的第三方兼容标识不会因品牌更名被强制改写。
-- 非迁移工具：本仓库不承诺将既有 MySQL 实例原地迁移到 PostgreSQL；升级或迁移应先在隔离环境验证。
+## 能力与边界速览
 
-## 快速开始
+| 能力 | 1.x 口径 | 当前边界 |
+| --- | --- | --- |
+| 身份与权限 | 内核统一管理后台账号、会话、角色、权限码与数据权限 | 产品用户体系归 SandIAM，不进内核 |
+| 插件体系 | 内核 PackageOps 管生命周期、签名、依赖、契约冲突与启停 | 生产环境只查看/启用/停用；安装和升级走离线包 + CLI |
+| 数据库 | PostgreSQL 15+ 与 MySQL 8.4 LTS+ 双库写法，统一连接、迁移和编号规则 | 不支持更低版本；SQLite 不进服务端；分布式数据库暂不承诺 |
+| 异步任务 | 任务队列、定时任务、通知与审计归内核 | 工作流引擎不进内核，SandWorkflow 是独立插件 |
+| AI 能力 | SandAI 是 1.x 内置 AI 能力，经框架 MCP 与权限审计边界接入 | SandAI 不需要也不支持 MySQL；宿主为 MySQL 时须另接 PostgreSQL 给 SandAI，否则仅该能力不可用 |
+| 前端 | `web/` React 19 + Semi Design 单栈，插件前端随构建期集成 | `sandadmin-artd/`、Element Plus、Arco Design 和在线发布前端源码均退役 |
+| 可观测与安全 | 结构化日志、请求号、健康检查、限流、密钥、插件签名与审计是 1.x 基线 | 未压测、未演练、未审计通过前不作为生产稳定性承诺 |
 
-运行环境、配置项和首次安装步骤见[本地运行与首次安装](https://github.com/supdger/sandadmin/wiki/getting-started)。简要流程为：
+## 明确不支持
 
-1. 下载源码 ZIP 或克隆仓库。源码 ZIP 包含 `server/`、`sandadmin-artd/` 及必须保留的版权文件；克隆后的工作目录还包含 README、插件目录和 Git 配置。
-2. 在 `server/` 执行 `composer install`，保持 `.env` 不存在；Windows 运行 `php windows.php`，macOS/Linux 运行 `php start.php start`，保持后端终端运行。
-3. 准备 Node.js 22（至少 22.12.0）和 pnpm 11.19.0，在 `sandadmin-artd/` 按需复制 `.env*.example`，执行 `pnpm install --frozen-lockfile` 和 `pnpm run dev`，保持前端终端运行。
-4. 自行准备空 PostgreSQL 数据库，访问 `http://localhost:8787/core/install`。安装令牌在服务端控制台输出，同时保存到 `server/runtime/install-token`；在安装表单填入令牌、数据库连接信息和管理员账号后完成初始化。
+1.x 文档先把边界写死，避免误用：
 
-安装完成页会检查管理端静态资源；前端尚未启动时，页面保留安装成功结果和启动步骤，启动后点击“重新检查”再进入登录。安装完成后 `/core/install` 返回 404，不能再次打开安装向导，之后直接访问后台地址。默认前端端口为 `3006`，端口占用时会明确报错；独立域名或子路径部署请配置后台地址，见[首次安装与后台入口](https://github.com/supdger/sandadmin/wiki/getting-started#完成安装并进入后台)。
+- 不支持框架内核多租户、分库分表、分布式事务或跨库数据搬运；租户路由等接口只为以后独立多租户版本留口。产品侧租户隔离归 SandIAM/产品实现。
+- 不支持分布式数据库、PostgreSQL 15 以下、MySQL 8.4 LTS 以下或服务端 SQLite。
+- 不支持第二套数据访问栈；新代码只走内核 DBAL 仓储层，think-orm/Eloquent 随旧面退役。
+- 不支持生产网页安装/升级插件、网页终端、上传 zip 后执行包内任意 PHP/SQL、生产实例在线拉包。
+- 不支持插件直写 `sand_system_*` 内核表、插件自带登录/权限/用户体系、绕过扩展点隐式登记菜单或权限。
+- 不支持“装上立刻跑任意代码”的热重载插件模型；安装动作与代码生效分离，经重启/发布流程生效。
+- 不在内核内置商业许可管理功能；该能力归 SandLicense 插件。MIT 是软件版权许可证，不是商业许可管理系统。
+- 不支持公共 Composer 基础包发布链；插件 SDK 由宿主内核随版本提供。
+- 不支持代码生成器、开发免登录或开发发信驱动进入生产包。
+- 不支持生产会话、缓存、文件存储使用 file/本机驱动；唯一例外是显式声明 `SANDADMIN_INSTANCES=1` 的单机文件存储，且升多实例前必须换共享存储。
+- 机器令牌不能直接执行高危动作；高危写一律生成待确认请求，由人按 sudo/再验证流程批准。
+- 不支持第二本迁移账本、插件私有迁移执行器、int 时间戳或 `*_at` 时间列命名；业务代码不支持 `SELECT *` 和非 `fieldMap` 白名单字段读写。
+- 前端不再调用 `/core`、`/tool` 旧路由；1.x 接口以 OpenAPI 契约和 v1 路由为准。
+- 不支持 `sandadmin-artd/` 继续承接新页面，也不支持 zip 内拷贝 `sandadmin-artd/` 目录树作为 1.x 插件前端发布方式；替代方式是插件自带 `web/` 前端源并由宿主构建期收集。
 
-管理员用户名和密码在安装表单中填写，密码至少 12 位；密码留空则随机生成强密码，仅在安装成功页显示一次，首次登录须先修改密码。安装器不创建任何内置默认口令；已安装实例不会被安装器重置管理员密码。静态资源响应不等于登录成功，请确认后台菜单与用户信息正常加载。
+更完整的部署边界、替代方案与升级纪律见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
-默认前端目录为 `sandadmin-artd`；服务与 Channel 端口变量为 `SANDADMIN_SERVER_PORT`、`SANDADMIN_CHANNEL_PORT`。
+## 运行要求
 
-已有 Webman 项目可直接安装后台核心：
+- PHP >= 8.4（`server/composer.json` 的平台约束）；
+- PostgreSQL 15+ 或 MySQL 8.4 LTS+；
+- 前端构建使用 Node.js 与 pnpm，版本以 `web/package.json`、CI workflow 与 [web/README.md](web/README.md) 为准；
+- Redis 只在会话、缓存或限流实际选择 Redis 驱动时必需；
+- 生产部署必须显式配置环境、密钥、发号器节点、站点源、可信代理与实例数，见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+
+前端本地开发常用命令：
 
 ```bash
-composer require supdger/sand-core
+cd server && composer install
+cd ../web && pnpm install --frozen-lockfile
+pnpm dev
 ```
 
-需要插件管理能力时，再安装：
+以上命令只覆盖依赖安装和前端开发服务。后端启动、数据库准备、安装令牌、生产配置和升级回退步骤统一按 [DEPLOYMENT.md](DEPLOYMENT.md) 执行。
 
-```bash
-composer require supdger/sand-package
-```
+## 插件开发与分发
 
-Composer 会自动发布对应的后端插件和 `sandadmin-artd` 前端源码；安装过程不会安装前端依赖、构建前端或初始化数据库。
+- 插件开发先看 `.agents/skills/sandadmin1x-plugin/references/contract.md` 与 `packaging.md`，再看根目录 `catalog.json` 的登记形态；不要再看 sand-package 的旧安装器文档。
+- 插件是独立仓库、zip 分发、catalog 元数据登记、真实签名校验的功能包。zip 内禁止 `vendor/`、`node_modules/`、`install.sql`/`update.sql`/`uninstall.sql` 和“解包即执行”入口。
+- 1.x 插件后端源码放 `server/`、前端源码放 `web/`；宿主前端构建期收集插件前端。历史上 `extra.sandadmin.frontend-path` 指向 `sandadmin-artd`、`sand-publish` 复制前端源码、zip 内携带 `sandadmin-artd/` 目录树的约定都属于 0.x 退役兼容链，不用于新插件。
+- 插件兼容性按 `kernel_api_min` / `kernel_api_max` 语义化区间声明；旧 `host_min` 单版本号只是 0.x 目录兼容字段，不是 1.x 契约目标。
 
-未指定版本时，由 Composer 根据项目依赖和可用版本选择合适的版本；只有需要固定版本时才在命令中指定版本。
+## 文档入口
 
-本仓库通过 `server/composer.json` 声明 Sand Core 与 SandPackage 的依赖约束，实际锁定版本以 `server/composer.lock` 为准；源码下载附带与之匹配的管理前端。各版本号及验证范围见[版本与验证范围](https://github.com/supdger/sandadmin/wiki/version-scope)。
-
-SandPackage 提供后台「插件管理 → 系统更新」，可检查并升级宿主核心和插件管理器。标准宿主由框架识别服务重载、健康检查和专用静态发布环境，超级管理员在页面检查所选升级并确认执行；最低版本要求和自定义部署扩展见 [后台系统更新](https://github.com/supdger/sandadmin/wiki/getting-started#后台系统更新)。当前执行器支持 Linux/macOS，以及具备 PHP CLI、`proc_open` 和 PowerShell 的 Windows 宿主；涉及数据库或宿主骨架变更的发行不会进入这一更新入口。
-
-各版本的具体修复、升级影响和已知限制见 [基础包更新记录](https://github.com/supdger/sandadmin/wiki/plugin-updates)；基础包发行不会自动升级已有部署，已有实例需更新依赖并重新构建、发布管理端。从低于 Sand Core 0.2.7 升级的已有实例，还须在目标库手动执行一次幂等的 `db/update-0.2.7.pgsql`（位于安装后的 `server/plugin/sandadmin/db/`），并立即修改仍在使用的旧默认口令。
-
-## 文档
-
-使用与安装：
-
-- [文档总览](https://github.com/supdger/sandadmin/wiki)
-- [本地运行与首次安装](https://github.com/supdger/sandadmin/wiki/getting-started)
-- [配置参考](https://github.com/supdger/sandadmin/wiki/configuration)
-- [从仓库安装插件](https://github.com/supdger/sandadmin/wiki/repository-plugin-distribution)
-- [排障](https://github.com/supdger/sandadmin/wiki/troubleshooting)
-
-部署与版本：
-
-- [部署与升级](https://github.com/supdger/sandadmin/wiki/deployment)
-- [版本与验证范围](https://github.com/supdger/sandadmin/wiki/version-scope)
-- [基础包与插件版本更新](https://github.com/supdger/sandadmin/wiki/plugin-updates)
-- [宿主发布与消费同步](https://github.com/supdger/sandadmin/wiki/host-consumer-sync)
-
-开发与治理：
-
-- [架构与插件边界](https://github.com/supdger/sandadmin/wiki/architecture)
-- [仓库与插件治理](https://github.com/supdger/sandadmin/wiki/repository-governance)
-- [插件开发与发布约定](https://github.com/supdger/sandadmin/wiki/plugin-development)
-- [插件管理端载荷激活契约（设计契约，未实现）](https://github.com/supdger/sandadmin/wiki/frontend-plugin-activation)
-- [更名与插件兼容性通知](https://github.com/supdger/sandadmin/wiki/sandadmin-rename-notice)
-- [上游来源、署名与许可证说明](https://github.com/supdger/sandadmin/wiki/upstream-and-licensing)
-- [发布验收清单与新用户验收关卡](RELEASE-CHECKLIST.md)
-
-## 可选插件
-
-根目录 `catalog.json` 只维护统一插件目录。`sand-core` 与 `sand-package` 是宿主基础 Composer 包，不属于 ZIP 业务插件；每个可选业务插件拥有独立源码仓库和 Release，宿主不保存其源码、安装包、运行副本或专属自动加载映射。安装器按目录声明的受信仓库下载所选插件；未选择插件的用户只会获取 SandAdmin 主体。
-
-演示与验收使用维护者指定的独立宿主工作区，只从 SandAdmin 和各插件权威仓库单向接收源码或发布包，不反向承载源码开发。插件实际安装与验收在该消费工作区或可丢弃的隔离宿主完成。
-
-插件发布包必须在其自己的源码单元保留安装、升级、卸载、权限、兼容性和
-已知限制说明；宿主只维护公共约定与兼容性入口，避免两处文档漂移。
-
-## 基础包更新
-
-`sand-core` 或 `sand-package` 完成修复并发布后，由基础包维护方主动向宿主维护者交接版本、固定源码引用、变更内容、宿主兼容范围和验证结果。宿主维护者据此更新依赖约束与锁文件，通过 Composer 发布匹配的前后端载荷，完成宿主组合验收后发布。测试和部署宿主再按明确版本同步，并核对实际加载的版本；基础包发布不会自动改动已有部署。
-
-## 版本
-
-版本线仍为 `0.x`，尚未形成 1.0 稳定性承诺。当前版本与逐版本变化见 [变更记录](CHANGELOG.md)，组合版本与验证范围见[版本与验证范围](https://github.com/supdger/sandadmin/wiki/version-scope)。
+- [部署与不支持边界](DEPLOYMENT.md)
+- [支持周期与弃用政策](SUPPORT.md)
+- [安全漏洞报告](SECURITY.md)
+- [发布验收清单](RELEASE-CHECKLIST.md)
+- [后端说明](server/README.md)
+- [前端说明](web/README.md)
+- [AI 开发入口](AGENTS.md)
 
 ## 来源与许可证
 
-本仓库及保留的上游源代码遵循 MIT 许可证。发布、分发或再修改时，必须保留适用的版权与许可证声明；完整来源和第三方组件说明见 [NOTICE](NOTICE)。
+本仓及 1.x 自有插件许可证统一为 MIT；上游 SaiAdmin、Art Design Pro 与其他第三方组件保留各自版权、许可证与 NOTICE 要求。SandAdmin 是衍生自 SaiAdmin 6.x 的独立维护项目，不是 SaiAdmin 官方发行版。完整说明见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
