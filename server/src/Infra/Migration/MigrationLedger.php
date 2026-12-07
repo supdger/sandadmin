@@ -300,7 +300,7 @@ final class MigrationLedger
     {
         if ($this->dialect() === MigrationDialect::Mysql) {
             $rows = $this->conn->fetchAllAssociative(
-                'SELECT cc.constraint_name, cc.enforced FROM information_schema.check_constraints cc'
+                'SELECT cc.constraint_name, tc.enforced FROM information_schema.check_constraints cc'
                 . ' JOIN information_schema.table_constraints tc'
                 . ' ON tc.constraint_catalog = cc.constraint_catalog'
                 . ' AND tc.constraint_schema = cc.constraint_schema'
