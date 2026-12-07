@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Infra\File;
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Infra\File\PdoCleanupQueue;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Tests\Integration\Support\LegacyIdTestSupport;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 
@@ -80,10 +81,14 @@ final class PdoCleanupQueueTest extends PgFileCase
         $this->expectException(FileException::class);
         $queue->enqueue(0, null);
     }
+
     public function testLegacyNumberingCompatibility(): void
     {
         $backup = LegacyIdTestSupport::enableLeased();
+        $mounted = SnowflakeRuntime::generator();
+        SnowflakeRuntime::reset();
         try {
+            // 未挂载发号器也能投递，证明清理队列没有越过 task_run 激活门禁。
             $queue = new PdoCleanupQueue(self::pdo());
             $accepted = $queue->enqueue(self::$userId, 'legacy-compat-cleanup');
             self::assertSame('queued', $accepted['state']);
@@ -91,11 +96,12 @@ final class PdoCleanupQueueTest extends PgFileCase
             $statement->execute(['public_id' => $accepted['task_id']]);
             $id = $statement->fetchColumn();
             self::assertTrue(is_numeric($id));
-            self::assertLessThan(1_000_000_000_000, (int) $id, 'task_run 未激活统一雪花，仍走数据库默认取号');
 
             $again = $queue->enqueue(self::$userId, 'legacy-compat-cleanup');
             self::assertSame($accepted['task_id'], $again['task_id']);
         } finally {
+            SnowflakeRuntime::reset();
+            SnowflakeRuntime::mount($mounted);
             LegacyIdTestSupport::restoreEnv($backup);
         }
     }

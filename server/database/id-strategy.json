@@ -16,8 +16,7 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Module\\Org\\UserService::insertUser",
-        "Sandadmin\\Http\\DevPrincipal::ensureUser"
+        "Sandadmin\\Module\\Org\\UserService::insertUser"
       ],
       "cutover_gate": "none"
     },
@@ -26,8 +25,7 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Module\\Org\\DeptService::add",
-        "Sandadmin\\Http\\DevPrincipal::ensureDept"
+        "Sandadmin\\Module\\Org\\DeptService::add"
       ],
       "cutover_gate": "none"
     },
@@ -45,8 +43,7 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Module\\Org\\RoleService::add",
-        "Sandadmin\\Http\\DevPrincipal::ensureRole"
+        "Sandadmin\\Module\\Org\\RoleService::add"
       ],
       "cutover_gate": "none"
     },
