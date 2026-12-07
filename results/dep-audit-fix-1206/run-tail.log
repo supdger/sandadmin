@@ -1,0 +1,20 @@
+我已核对 `swe-2-1-high` 在 `models.txt` 里标为 Free；本任务只用主会话和本目录的 reviewer。现在先克隆最新 `main`、对照 PR #150 的修复方式，并复现两个审计失败。
+
+仓库规则和 workflow 已读到：实际门禁是 `server/composer audit --locked` 加 `sandadmin-artd/pnpm audit --prod`，随后还会跑发布链自检；我会同时用用户点名的 `pnpm audit --audit-level=high` 口径核对前端锁文件，避免只修到第一层。
+
+已复现并拆出清单：`composer` 是 PHPMailer 7.1.1 命中 8 条公告，7.4.x 才修；`sandadmin-artd` 生产依赖是 vue-i18n 11.4.18 命中高危；`web` 是 dompurify 3.4.18 命中高危，另有 dev 链 cross-spawn。`artd` 的完整 high 档还暴露一批 dev 构建链传递依赖，我先按“能升级就不加忽略”的口径逐项收敛。
+
+三个阻断点已经收敛：`composer audit --locked` 现在无公告，`sandadmin-artd` 的 high/prod 审计退出码为 0，`web` 的 high 审计退出码为 0。剩下我在做两件收尾：一是给 `web` 里 wangEditor 间接带入、无兼容 20.x 修复版但已被仓库补丁修掉的 i18next 补登记忽略和复查日期；二是跑构建与全套门禁，确认这批 dev 链升级没把工程弄坏。
+
+`pre-merge --fast` 的唯一失败不是代码问题：PHPStan 子进程碰到本机 PHP 默认 `128M` 内存上限；其余门禁和 1303 个后端测试都已经跑完。我先用不改仓库配置的临时 `PHP_INI_SCAN_DIR` 验证 PHPStan，再复跑一次完整快档，确保最终有一个真实 exit 0 的门禁记录。
+
+PR 已开到 ready 状态：https://github.com/supdger/sandadmin/pull/162 。我现在按本目录约束派唯一允许的 reviewer 独立审 diff、验证证据和剩余审计项；在结论回来前不合并、不继续改分支。
+
+完成。
+
+- PR：https://github.com/supdger/sandadmin/pull/162 ，ready、未合并
+- reviewer 初审发现证据缺口，返工后复审最终 **PASS**
+- PR 当前 CI 全绿，包括 `dependency-audit`、pre-merge 快档、phpstan、phpunit、security-regression、PostgreSQL/MySQL 集成
+- 结果文件：[RESULT.md](file:///Users/supdger/agent-work/assistant/dep-audit-fix-1206/RESULT.md)
+
+=== RUN COMPLETE ===
