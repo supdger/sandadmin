@@ -197,6 +197,14 @@ final class MigrationRunnerTest extends TestCase
             "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE error_code = '{$expectedErrorCode}'"
         ));
 
+        $replayed = false;
+        try {
+            $runner->upgrade();
+        } catch (MigrationConsistencyException) {
+            $replayed = true;
+        }
+        self::assertTrue($replayed, '开放意图未结案时普通 upgrade 必须零重放并拒绝');
+
         $attemptId = $this->conn()->fetchOne(
             'SELECT id FROM sand_system_migration_attempt WHERE open_slot = 1'
         );
@@ -208,6 +216,53 @@ final class MigrationRunnerTest extends TestCase
         $expectedCompletedSteps = self::dialect() === MigrationDialect::Mysql ? 1 : 0;
         self::assertSame(1, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE state = 'aborted' AND completed_steps = {$expectedCompletedSteps}"
+        ));
+    }
+
+
+    public function testMysqlSqlDoneFinalizeRequiresCompleteDmlReceipt(): void
+    {
+        if (self::dialect() !== MigrationDialect::Mysql) {
+            self::markTestSkipped('MySQL DML 回执结案矩阵专用');
+        }
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+
+        $attempt = $this->conn()->fetchAssociative(
+            "SELECT id, step_count FROM sand_system_migration_attempt WHERE version = '0007' AND direction = 'up'"
+        );
+        self::assertIsArray($attempt);
+        $attemptId = (string) $attempt['id'];
+        $stepCount = (int) $attempt['step_count'];
+        $this->conn()->executeStatement(
+            "DELETE FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0007'"
+        );
+        $this->conn()->executeStatement(
+            "UPDATE sand_system_migration_attempt SET state = 'executing', open_slot = 1, completed_steps = :steps WHERE id = :id",
+            ['steps' => $stepCount - 1, 'id' => $attemptId],
+        );
+
+        try {
+            $runner->reconcile($attemptId, 'finalize', 'integration-finalize-evidence');
+            self::fail('0007 缺最后一条 DML 回执时 finalize 必须拒绝');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('0007 缺少 DML 回执', $exception->getMessage());
+        }
+        self::assertSame(1, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+
+        $this->conn()->executeStatement(
+            'UPDATE sand_system_migration_attempt SET completed_steps = :steps WHERE id = :id',
+            ['steps' => $stepCount, 'id' => $attemptId],
+        );
+        $runner->reconcile($attemptId, 'finalize', 'integration-finalize-evidence');
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0007' AND status = 'applied'"
         ));
     }
 
