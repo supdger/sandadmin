@@ -271,6 +271,11 @@ final class OutboundAddressGate
             && substr($packed, 4, 8) === str_repeat("\0", 8)) {
             return self::isNonPublicV4(substr($packed, 12));
         }
+        // NAT64 local-use 64:ff9b:1::/48 非全局路由，整段拒绝
+        if ($first === 0x00 && $second === 0x64 && ord($packed[2]) === 0xFF && ord($packed[3]) === 0x9B
+            && ord($packed[4]) === 0x00 && ord($packed[5]) === 0x01) {
+            return true;
+        }
         // 6to4 2002::/16：第 3-6 字节嵌入 IPv4；Teredo 2001::/32：末 4 字节按位取反嵌入外部 IPv4
         if ($first === 0x20 && $second === 0x02 && self::isNonPublicV4(substr($packed, 2, 4))) {
             return true;
@@ -287,6 +292,9 @@ final class OutboundAddressGate
         }
         if ($first === 0xFE && ($second & 0xC0) === 0x80) {
             return true; // fe80::/10 链路本地
+        }
+        if ($first === 0xFE && ($second & 0xC0) === 0xC0) {
+            return true; // fec0::/10 已废弃站点本地
         }
         // 2001:db8::/32 文档保留段
         return $first === 0x20 && $second === 0x01
