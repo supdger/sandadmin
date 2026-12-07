@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\File;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Domain\File\FileActor;
@@ -57,7 +58,7 @@ final class FileHttp
         string $requestId,
     ): array {
         if ($actor === null) {
-            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', [], $requestId);
+            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), [], $requestId);
         }
         $fields = [];
         $keyError = self::idempotencyKeyError($idempotencyKey);
@@ -67,7 +68,7 @@ final class FileHttp
         $visibility = self::visibility($visibilityParam, $fields);
         $usage = self::usage($usageParam, $fields);
         if ($fields !== []) {
-            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', $fields, $requestId);
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), $fields, $requestId);
         }
         try {
             $record = $uploads->upload(
@@ -97,15 +98,15 @@ final class FileHttp
     public static function index(FileService $files, ?FileActor $actor, array $query, string $requestId): array
     {
         if ($actor === null) {
-            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', [], $requestId);
+            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), [], $requestId);
         }
         if (!$actor->can(self::PERMISSION_INDEX)) {
-            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作', [], $requestId);
+            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::forCode(ErrorCodeRegistry::PERMISSION_DENIED), [], $requestId);
         }
         $fields = [];
         $fileQuery = self::fileQuery($query, $fields);
         if ($fields !== []) {
-            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', $fields, $requestId);
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), $fields, $requestId);
         }
         try {
             $page = $files->search($fileQuery);
@@ -129,14 +130,14 @@ final class FileHttp
     public static function show(FileService $files, ?FileActor $actor, string $fileId, string $requestId): array
     {
         if ($actor === null) {
-            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', [], $requestId);
+            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), [], $requestId);
         }
         if (!$actor->can(self::PERMISSION_INDEX)) {
-            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作', [], $requestId);
+            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::forCode(ErrorCodeRegistry::PERMISSION_DENIED), [], $requestId);
         }
         $id = self::fileId($fileId);
         if ($id === null) {
-            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['file_id' => ['文件编号不正确']], $requestId);
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['file_id' => [ErrorText::detail('file_id_invalid')]], $requestId);
         }
         try {
             return self::success($files->findForManagement($id)->toApi(), $requestId);
@@ -153,10 +154,10 @@ final class FileHttp
     public static function destroy(FileService $files, ?FileActor $actor, string $fileId, ?string $idempotencyKey, string $requestId): array
     {
         if ($actor === null) {
-            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', [], $requestId);
+            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), [], $requestId);
         }
         if (!$actor->can(self::PERMISSION_DELETE)) {
-            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作', [], $requestId);
+            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::forCode(ErrorCodeRegistry::PERMISSION_DENIED), [], $requestId);
         }
         $fields = [];
         $keyError = self::idempotencyKeyError($idempotencyKey);
@@ -165,11 +166,11 @@ final class FileHttp
         }
         $id = self::fileId($fileId);
         if ($id === null) {
-            $fields['file_id'] = ['文件编号不正确'];
-            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', $fields, $requestId);
+            $fields['file_id'] = [ErrorText::detail('file_id_invalid')];
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), $fields, $requestId);
         }
         if ($fields !== []) {
-            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', $fields, $requestId);
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), $fields, $requestId);
         }
         try {
             $files->remove($id, $actor->userId, $idempotencyKey);
@@ -190,11 +191,11 @@ final class FileHttp
     public static function download(FileService $files, UsageAccess $access, ?FileActor $actor, string $fileId, string $requestId): array
     {
         if ($actor === null) {
-            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', [], $requestId);
+            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), [], $requestId);
         }
         $id = self::fileId($fileId);
         if ($id === null) {
-            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['file_id' => ['文件编号不正确']], $requestId);
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['file_id' => [ErrorText::detail('file_id_invalid')]], $requestId);
         }
         try {
             // 下载分流：只服务 purpose=attachment，export/package/plugin 按 FILE_NOT_FOUND
@@ -223,10 +224,10 @@ final class FileHttp
     public static function cleanup(FileService $files, ?FileActor $actor, ?string $idempotencyKey, string $requestId): array
     {
         if ($actor === null) {
-            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', [], $requestId);
+            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), [], $requestId);
         }
         if (!$actor->can(self::PERMISSION_CLEANUP)) {
-            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作', [], $requestId);
+            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::forCode(ErrorCodeRegistry::PERMISSION_DENIED), [], $requestId);
         }
         $fields = [];
         $keyError = self::idempotencyKeyError($idempotencyKey);
@@ -234,7 +235,7 @@ final class FileHttp
             $fields['idempotency_key'] = [$keyError];
         }
         if ($fields !== []) {
-            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', $fields, $requestId);
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), $fields, $requestId);
         }
         try {
             return self::success($files->cleanup($actor->userId, $idempotencyKey), $requestId);
@@ -257,7 +258,7 @@ final class FileHttp
         if ($value === 'public') {
             return FileVisibility::Public;
         }
-        $fields['visibility'] = ['取值必须是 private 或 public'];
+        $fields['visibility'] = [ErrorText::detail('file_visibility_invalid')];
 
         return null;
     }
@@ -271,14 +272,14 @@ final class FileHttp
             return null;
         }
         if (!is_string($value)) {
-            $fields['usage'] = ['用途标识格式应为 类型:编号'];
+            $fields['usage'] = [ErrorText::detail('file_usage_invalid')];
 
             return null;
         }
         try {
             return UsageDraft::parse($value);
         } catch (FileException) {
-            $fields['usage'] = ['用途标识格式应为 类型:编号'];
+            $fields['usage'] = [ErrorText::detail('file_usage_invalid')];
 
             return null;
         }
@@ -292,14 +293,14 @@ final class FileHttp
     {
         $keyword = self::stringParam($query, 'keyword');
         if ($keyword !== null && mb_strlen($keyword) > 100) {
-            $fields['keyword'] = ['关键词过长'];
+            $fields['keyword'] = [ErrorText::detail('keyword_too_long')];
         }
         $kind = null;
         $kindParam = self::stringParam($query, 'kind');
         if ($kindParam !== null) {
             $kind = FileKind::tryFrom($kindParam);
             if ($kind === null) {
-                $fields['kind'] = ['文件类型不正确'];
+                $fields['kind'] = [ErrorText::detail('file_kind_invalid')];
             }
         }
         $usageState = null;
@@ -307,7 +308,7 @@ final class FileHttp
         if ($stateParam !== null) {
             $usageState = FileUsageState::tryFrom($stateParam);
             if ($usageState === null) {
-                $fields['usage_state'] = ['使用情况取值不正确'];
+                $fields['usage_state'] = [ErrorText::detail('usage_state_invalid')];
             }
         }
         $uploaderId = self::intParam($query, 'uploader_id', null, 1, PHP_INT_MAX, 'uploader_id', $fields);
@@ -344,7 +345,7 @@ final class FileHttp
             return null;
         }
         if (preg_match(self::IDEMPOTENCY_PATTERN, $key) !== 1) {
-            return '幂等键不正确';
+            return ErrorText::detail('idempotency_key_invalid');
         }
 
         return null;
@@ -381,18 +382,18 @@ final class FileHttp
             return $default;
         }
         if (!is_string($value) && !is_int($value)) {
-            $fields[$field] = ['必须是整数'];
+            $fields[$field] = [ErrorText::detail('integer_invalid')];
 
             return $default;
         }
         if (!preg_match('/^-?\d+$/', (string) $value)) {
-            $fields[$field] = ['必须是整数'];
+            $fields[$field] = [ErrorText::detail('integer_invalid')];
 
             return $default;
         }
         $number = (int) $value;
         if ($number < $min || $number > $max) {
-            $fields[$field] = ['取值超出允许范围'];
+            $fields[$field] = [ErrorText::detail('integer_range_invalid')];
 
             return $default;
         }
@@ -412,14 +413,14 @@ final class FileHttp
         }
         $value = trim($value);
         if (preg_match('/\A\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?\z/', $value) !== 1) {
-            $fields[$key] = ['时间格式应为 ISO 8601'];
+            $fields[$key] = [ErrorText::detail('time_format_invalid')];
 
             return null;
         }
         try {
             return new \DateTimeImmutable($value);
         } catch (\Exception) {
-            $fields[$key] = ['时间格式应为 ISO 8601'];
+            $fields[$key] = [ErrorText::detail('time_format_invalid')];
 
             return null;
         }

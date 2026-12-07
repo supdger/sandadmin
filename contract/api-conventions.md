@@ -8,8 +8,8 @@
 
 - 管理端接口统一挂在 `/api/admin/v1` 前缀下；插件接口统一挂
   `/api/admin/v1/plugin/<app>/`（`plugin/` 段做命名空间隔离）。
-- 路由表、权限注册表、MCP 工具表、错误码注册表、前端 TS 类型、测试骨架
-  六样产物全部由 `tools/contract-build` 从契约机械生成；手改产物会在
+- 路由表、权限注册表、MCP 工具表、错误码注册表、错误码中文语言包、
+  前端 TS 类型、测试骨架七样产物全部由 `tools/contract-build` 从契约机械生成；手改产物会在
   `tools/contract-build --check` 一致性门禁被打回。
 - 三组路由清单口径（openapi.yaml `x-permission` 取值决定归属）：
   - **公开清单**（`public`）：不鉴权。当前 100 条常驻路由里没有公开端点。
@@ -50,7 +50,15 @@
 ### 2.4 错误码总表
 
 权威清单是 openapi.yaml 顶层 `x-error-catalog`（`码 → {http_status, summary}`），
-生成 `ErrorCodeRegistry::HTTP_STATUS`/`ALL` 常量表。
+生成 `ErrorCodeRegistry::HTTP_STATUS`/`ALL` 常量表、`MESSAGE_KEYS` 映射和
+`server/resource/translations/zh_CN/error.php` 默认文案包。`summary` 就是
+该错误码的用户可见默认文案；错误码 `FOO_BAR` 的语言包 key 是小写蛇形
+`foo_bar`。1.0 只出中文包；新增语言时只增加对应 locale 的 `error.php` /
+`error_detail.php` 并调整 translation 配置，不改错误装配代码。字段级与
+场景文案放在手维护的 `zh_CN/error_detail.php`，代码经
+`ErrorText::detail('<小写蛇形 key>')` 取用。`php tools/check-error-i18n.php`
+校验错误码覆盖、detail key 登记和接口错误面新增硬编码中文；存量硬编码用
+`tools/error-i18n-baseline.json` 记数，只许收缩不许扩大。
 
 - 条目可加 `const: <大写蛇形常量名>` 给 PHP 常量另取短名：线上码值不变，
   只有常量名变化（用于码名超 4 词上限的既有码，如

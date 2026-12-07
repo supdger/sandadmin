@@ -1,0 +1,157 @@
+{
+    "server/app/controller/FileController.php": {
+        "'系统出了点问题，请稍后再试'": 8,
+        "'请求内容有误，请按提示修改'": 4,
+        "'一次只能上传一个文件'": 1,
+        "'请使用 file 字段上传文件'": 1,
+        "'上传未完成'": 1,
+        "'无法读取上传文件'": 1
+    },
+    "server/src/Application/Error/ErrorResponder.php": {
+        "'request_id 不能为空'": 1
+    },
+    "server/src/Application/Mcp/McpKernel.php": {
+        "'该凭据没有这个工具需要的权限码'": 1,
+        "'高危写工具本期未开放，只能生成待确认请求'": 1,
+        "'普通写工具必须带幂等键 idempotency_key'": 1,
+        "'这个工具的调用频率超限，稍后再试'": 1,
+        "'工具执行失败，详情见服务端日志'": 1
+    },
+    "server/src/Application/Mcp/ToolCatalog.php": {
+        "'MCP 工具名重复登记：'": 1
+    },
+    "server/src/Domain/Exception/DomainException.php": {
+        "'message 不能为空'": 1,
+        "'error code 必须是大写蛇形枚举'": 1,
+        "'http status 必须是 4xx 或 5xx'": 1
+    },
+    "server/src/Domain/File/FileException.php": {
+        "'error code 必须是大写蛇形枚举'": 1
+    },
+    "server/src/Http/AnnouncementController.php": {
+        "'系统出了点问题，请稍后再试'": 2
+    },
+    "server/src/Http/ApiOutcome.php": {
+        "'操作成功'": 1
+    },
+    "server/src/Http/DashboardController.php": {
+        "'系统出了点问题，请稍后再试'": 2
+    },
+    "server/src/Http/DevPrincipal.php": {
+        "'开发账号'": 1,
+        "'SELECT id FROM sand_system_dept WHERE parent_id IS NULL AND name = \\'开发部门\\''": 2,
+        "'INSERT INTO sand_system_dept (name, status) VALUES (\\'开发部门\\', 1) '": 1,
+        "'开发部门创建后未取到编号'": 1,
+        "' VALUES (\\'超级管理员\\', \\'super\\', true, true, \\'all\\')'": 1,
+        "'开发角色创建后未取到编号'": 1,
+        "' is_super, is_admin, status) VALUES (\\'admin\\', \\'13900001111\\', \\'开发账号\\', :dept, :hash, \\'admin\\', true, true, 1)'": 1,
+        "'开发账号创建后未取到编号'": 1
+    },
+    "server/src/Http/DictController.php": {
+        "'系统出了点问题，请稍后再试'": 2
+    },
+    "server/src/Http/HostReadController.php": {
+        "'系统出了点问题，请稍后再试'": 5,
+        "'执行时间填写不正确'": 2
+    },
+    "server/src/Http/JsonSuccessResponse.php": {
+        "'request_id 不能为空'": 1,
+        "'操作成功'": 1
+    },
+    "server/src/Http/LifecycleController.php": {
+        "'系统出了点问题，请稍后再试'": 2
+    },
+    "server/src/Http/McpController.php": {
+        "'Origin 不在本机白名单'": 1,
+        "'凭据无效或未配置'": 1,
+        "'调用频率超限，稍后再试'": 1
+    },
+    "server/src/Http/MeController.php": {
+        "'系统出了点问题，请稍后再试'": 2
+    },
+    "server/src/Http/MenuController.php": {
+        "'系统出了点问题，请稍后再试'": 2
+    },
+    "server/src/Http/Middleware/AuthMiddleware.php": {
+        "'鉴权中间件下游必须返回 Response'": 1
+    },
+    "server/src/Http/Middleware/CorsMiddleware.php": {
+        "'跨域中间件下游必须返回 Response'": 1
+    },
+    "server/src/Http/Middleware/CsrfMiddleware.php": {
+        "'请求来源与站点配置不一致'": 1,
+        "'请求缺少安全校验头 '": 1,
+        "'CSRF 中间件下游必须返回 Response'": 1
+    },
+    "server/src/Http/Middleware/ErrorMiddleware.php": {
+        "'错误中间件下游必须返回 Response'": 1
+    },
+    "server/src/Http/Middleware/RateLimitMiddleware.php": {
+        "'限流服务暂时不可用，请稍后再试'": 2,
+        "'请求太频繁，请稍后再试'": 1,
+        "'限流中间件下游必须返回 Response'": 1,
+        "'限流驱动配置不正确'": 1,
+        "'数据库限流驱动缺少数据库配置'": 1
+    },
+    "server/src/Http/Middleware/RequestContextMiddleware.php": {
+        "'请求上下文中间件下游必须返回 Response'": 1
+    },
+    "server/src/Http/Middleware/RuntimeGuardMiddleware.php": {
+        "'运行时守卫中间件下游必须返回 Response'": 1,
+        "'WorkerDrain 容器实例类型非法'": 1
+    },
+    "server/src/Http/Middleware/SecurityHeadersMiddleware.php": {
+        "'安全响应头中间件下游必须返回 Response'": 1
+    },
+    "server/src/Http/NotificationController.php": {
+        "'系统出了点问题，请稍后再试'": 2
+    },
+    "server/src/Http/OrgController.php": {
+        "'请填写临时密码'": 1,
+        "'状态不正确'": 1,
+        "'系统出了点问题，请稍后再试'": 2
+    },
+    "server/src/Http/PackageController.php": {
+        "'这个文件不是能用的安装包，请检查后再试'": 2,
+        "'系统出了点问题，请稍后再试'": 4
+    },
+    "server/src/Http/ScheduleHttp.php": {
+        "'宿主'": 1
+    },
+    "server/src/Http/TaskController.php": {
+        "'系统出了点问题，请稍后再试'": 4,
+        "'结果文件已过期或不存在'": 1
+    },
+    "server/src/Infra/Mcp/Biz/BizDispatch.php": {
+        "'未登记的业务操作'": 1,
+        "'状态不正确'": 1,
+        "'请填写菜单标识'": 1
+    },
+    "server/src/Infra/Mcp/Biz/KernelBizGateway.php": {
+        "'工具执行失败，详情见服务端日志'": 1,
+        "'系统出了点问题，请稍后再试'": 2,
+        "'请先登录'": 1,
+        "'你没有权限做这个操作'": 1
+    },
+    "server/src/Infra/Mcp/Dev/ErrorsTool.php": {
+        "'kind 只能是 error / slow / all'": 1,
+        "'lines 必须是 1-200 的整数'": 1
+    },
+    "server/src/Infra/Mcp/Dev/PhpunitTool.php": {
+        "'target 必填：tests/ 下相对路径或 Sandadmin\\\\Tests\\\\* 类名'": 1,
+        "'target 不在白名单：只接受 tests/ 下已存在的 .php 文件或对应的 Sandadmin\\\\Tests\\\\* 类名'": 1
+    },
+    "server/src/Infra/Mcp/Dev/PreMergeTool.php": {
+        "'tools/pre-merge.sh 不存在'": 1
+    },
+    "server/src/Infra/Mcp/Dev/Subprocess.php": {
+        "'argv 不能为空且超时必须为正数'": 1,
+        "'子进程拉起失败'": 1
+    },
+    "server/src/Module/Announcement/AnnouncementException.php": {
+        "'error code 必须是大写蛇形枚举'": 1
+    },
+    "server/src/Module/Org/OrgException.php": {
+        "'error code 必须是大写蛇形枚举'": 1
+    }
+}

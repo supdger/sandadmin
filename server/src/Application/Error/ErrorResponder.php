@@ -29,7 +29,7 @@ final class ErrorResponder
             return new ErrorBody(422, ErrorCodeRegistry::VALIDATION_FAILED, $error->getMessage(), self::fieldMessages($error->fields), $requestId);
         }
         if ($error instanceof InvalidExtensionException && self::isScheduleError($error->fields)) {
-            return new ErrorBody(422, ErrorCodeRegistry::TASK_SCHEDULE_INVALID, '执行时间填写不正确', ['schedule' => ['执行时间填写不正确']], $requestId);
+            return new ErrorBody(422, ErrorCodeRegistry::TASK_SCHEDULE_INVALID, ErrorText::forCode(ErrorCodeRegistry::TASK_SCHEDULE_INVALID), ['schedule' => [ErrorText::forCode(ErrorCodeRegistry::TASK_SCHEDULE_INVALID)]], $requestId);
         }
         if ($error instanceof DomainException) {
             if ($error->httpStatus() >= 500) {
@@ -47,7 +47,7 @@ final class ErrorResponder
 
         $this->logger->unexpected($error, $requestId);
 
-        return new ErrorBody(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+        return new ErrorBody(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
     }
 
     /**

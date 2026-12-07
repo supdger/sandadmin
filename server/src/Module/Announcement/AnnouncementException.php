@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Announcement;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 
 /**
@@ -34,28 +35,28 @@ final class AnnouncementException extends \RuntimeException
     }
 
     /** @param array<string, list<string>> $fields */
-    public static function invalid(array $fields, string $message = '请求内容有误，请按提示修改'): self
+    public static function invalid(array $fields, ?string $message = null): self
     {
-        return new self(400, ErrorCodeRegistry::VALIDATION_FAILED, $message, $fields);
+        return new self(400, ErrorCodeRegistry::VALIDATION_FAILED, $message ?? ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), $fields);
     }
 
     public static function notFound(): self
     {
-        return new self(404, ErrorCodeRegistry::ANNOUNCEMENT_NOT_FOUND, '公告不存在或对你不可见', []);
+        return new self(404, ErrorCodeRegistry::ANNOUNCEMENT_NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::ANNOUNCEMENT_NOT_FOUND), []);
     }
 
     public static function permissionDenied(): self
     {
-        return new self(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作', []);
+        return new self(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::forCode(ErrorCodeRegistry::PERMISSION_DENIED), []);
     }
 
     public static function unauthenticated(): self
     {
-        return new self(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', []);
+        return new self(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), []);
     }
 
     public static function idempotencyConflict(): self
     {
-        return new self(409, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, '相同请求标识被用于不同内容，请刷新后重试', []);
+        return new self(409, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, ErrorText::forCode(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED), []);
     }
 }

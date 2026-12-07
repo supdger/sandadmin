@@ -16,9 +16,9 @@ x-error-catalog:
   CSRF_REJECTED:       {http_status: 403, summary: 请求未通过来源安全校验, common: true, note: 全局 CsrfMiddleware 对 /api/admin/v1 写操作发出}
   RATE_LIMITED:        {http_status: 429, summary: 请求太频繁，请稍后再试, common: true, note: 全局限流中间件发出并带 Retry-After}
   INTERNAL_ERROR:      {http_status: 500, summary: 系统出了点问题，请稍后再试, common: true}
-  SESSION_EXPIRED:     {http_status: 401, summary: 会话过期或已吊销（B2 链预留）}
+  SESSION_EXPIRED:     {http_status: 401, summary: 登录已过期，请重新登录, note: B2 链预留}
   NOT_FOUND:           {http_status: 404, summary: 要找的内容不存在或已被删除}
-  IDEMPOTENCY_KEY_REUSED: {http_status: 409, summary: 相同请求标识被用于不同内容}
+  IDEMPOTENCY_KEY_REUSED: {http_status: 409, summary: 相同请求标识被用于不同内容，请刷新后重试}
   FILE_NOT_FOUND:      {http_status: 404, summary: 文件不存在}
   FILE_TOO_LARGE:      {http_status: 413, summary: 文件超过 100MB 上限}
   FILE_TYPE_NOT_ALLOWED: {http_status: 422, summary: 这种文件类型不支持上传}
@@ -31,8 +31,8 @@ x-error-catalog:
   DEPT_REQUIRED:       {http_status: 422, summary: 请选择这个角色能查看的部门}
   POST_NOT_FOUND:      {http_status: 404, summary: 岗位不存在}
   POST_NAME_TAKEN:     {http_status: 409, summary: 这个岗位名称已经有人用了}
-  ROLE_NAME_TAKEN:     {http_status: 409, summary: 这个角色名称已经有人用了}
-  LAST_ADMIN:          {http_status: 409, summary: 系统里至少要留一个能用的超级管理员}
+  ROLE_NAME_TAKEN:     {http_status: 409, summary: 这个角色名称已经有人用了，请换一个}
+  LAST_ADMIN:          {http_status: 409, summary: 系统里至少要留一个能用的超级管理员，请先把另一个人设为超级管理员}
   SYSTEM_ROLE_READONLY: {http_status: 403, summary: 系统角色不能修改}
   STALE_VERSION:       {http_status: 409, summary: 这条刚被别人改过，刷新后再改}
   SELF_LOCKOUT:        {http_status: 403, summary: 不能移除你自己正在使用的权限}
@@ -54,7 +54,7 @@ x-error-catalog:
   PLUGIN_NOT_INSTALLED: {http_status: 409, summary: 这个插件还没安装}
   PLUGIN_VERSION_INCOMPATIBLE: {http_status: 409, summary: 不能装比现在更旧的版本}
   PLUGIN_BUSY:         {http_status: 409, summary: 已有别的安装或升级在进行}
-  PLUGIN_PACKAGE_INVALID: {http_status: 422, summary: 这个文件不是能用的安装包}
+  PLUGIN_PACKAGE_INVALID: {http_status: 422, summary: 这个文件不是能用的安装包，请检查后再试}
   PLUGIN_MIGRATIONS_FORBIDDEN: {http_status: 422, summary: 这个安装包带数据库迁移，迁移执行器上线前不能安装或升级}
   PLUGIN_CONTRACT_CONFLICT: {http_status: 409, summary: 插件契约与现有声明冲突，本次安装或升级没有生效}
   PLUGIN_OPERATION_FORBIDDEN: {http_status: 403, summary: 只有超级管理员能安装和升级；编译版拒绝}
@@ -67,7 +67,7 @@ x-error-catalog:
   MCP_IDEMPOTENCY_REQUIRED: {http_status: 400, summary: 普通写工具必须带幂等键}
   # const 是常量短名声明：线上码值不变，PHP 常量名按 4 词上限取短名
   MCP_HIGH_RISK_NOT_OPEN: {http_status: 403, summary: 高危写未开放，只能生成待确认请求, const: MCP_HIGH_RISK_CLOSED}
-  MCP_TOOL_FAILED:     {http_status: 500, summary: 工具执行失败}
+  MCP_TOOL_FAILED:     {http_status: 500, summary: 工具执行失败，详情见服务端日志}
   MCP_BAD_ARGUMENT:    {http_status: 400, summary: 工具参数不合法}
   MCP_TARGET_REJECTED: {http_status: 403, summary: 测试目标不在白名单}
   MCP_GATE_MISSING:    {http_status: 500, summary: tools/pre-merge.sh 不存在}
