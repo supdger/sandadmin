@@ -16,7 +16,7 @@ use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Package\PackageGate;
 use Sandadmin\Module\Package\PackageOps;
-use Sandadmin\Tests\Integration\Support\LegacyIdTestSupport;
+use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Support\JsonCanonical;
 use Sandadmin\Tests\Support\LifecycleFixture;
 use Sandadmin\Tests\Support\UserFixture;
@@ -465,7 +465,7 @@ final class PackageOpsTest extends TestCase
     }
     public function testLegacyNumberingCompatibility(): void
     {
-        $backup = LegacyIdTestSupport::enableLeased();
+        $backup = LegacyIdFixture::enableLeased();
         try {
             $this->opsOn();
             $accepted = $this->ops->install('flow', $this->super, 'legacy-numbering');
@@ -475,10 +475,10 @@ final class PackageOpsTest extends TestCase
             $publicId = $data['request_id'] ?? null;
             self::assertIsString($publicId);
             $row = $this->requestRow($publicId);
-            LegacyIdTestSupport::assertSnowflakeId($row['id'] ?? null);
+            LegacyIdFixture::assertSnowflakeId($row['id'] ?? null);
             self::assertSame('plugin_install', $row['kind']);
         } finally {
-            LegacyIdTestSupport::restoreEnv($backup);
+            LegacyIdFixture::restoreEnv($backup);
         }
     }
 

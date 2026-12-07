@@ -19,7 +19,7 @@ use Sandadmin\Domain\File\FileUsageState;
 use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\PdoFileRepository;
-use Sandadmin\Tests\Integration\Support\LegacyIdTestSupport;
+use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 
 /**
@@ -246,18 +246,18 @@ final class PdoFileRepositoryTest extends PgFileCase
     }
     public function testLegacyNumberingCompatibility(): void
     {
-        $backup = LegacyIdTestSupport::enableLeased();
+        $backup = LegacyIdFixture::enableLeased();
         try {
             $repo = $this->repository();
             $id = $repo->insert($this->draft(['usageTracked' => true]));
-            LegacyIdTestSupport::assertSnowflakeId($id);
+            LegacyIdFixture::assertSnowflakeId($id);
             $repo->addUsage(new FileUsage($id, 'announcement', 'legacy-compat', '兼容引用'));
             $record = $repo->findById($id);
             self::assertNotNull($record);
             self::assertSame($id, $record->id);
             self::assertCount(1, $repo->usagesFor($id));
         } finally {
-            LegacyIdTestSupport::restoreEnv($backup);
+            LegacyIdFixture::restoreEnv($backup);
         }
     }
 

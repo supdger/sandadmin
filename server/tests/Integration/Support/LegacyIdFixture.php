@@ -10,7 +10,7 @@ namespace Sandadmin\Tests\Integration\Support;
 use PHPUnit\Framework\Assert;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 
-final class LegacyIdTestSupport
+final class LegacyIdFixture
 {
     private const ENV_NAMES = [
         'DB_LEGACY_SNOWFLAKE_MODE',

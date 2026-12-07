@@ -11,7 +11,7 @@ use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
-use Sandadmin\Tests\Integration\Support\LegacyIdTestSupport;
+use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 
 /**
@@ -84,7 +84,7 @@ final class PdoCleanupQueueTest extends PgFileCase
 
     public function testLegacyNumberingCompatibility(): void
     {
-        $backup = LegacyIdTestSupport::enableLeased();
+        $backup = LegacyIdFixture::enableLeased();
         $mounted = SnowflakeRuntime::generator();
         SnowflakeRuntime::reset();
         try {
@@ -102,7 +102,7 @@ final class PdoCleanupQueueTest extends PgFileCase
         } finally {
             SnowflakeRuntime::reset();
             SnowflakeRuntime::mount($mounted);
-            LegacyIdTestSupport::restoreEnv($backup);
+            LegacyIdFixture::restoreEnv($backup);
         }
     }
 

@@ -13,7 +13,7 @@ use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Task\InvalidTaskException;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Task\TaskState;
-use Sandadmin\Tests\Integration\Support\LegacyIdTestSupport;
+use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgTaskCase;
 
 /**
@@ -60,7 +60,7 @@ final class TaskLifecycleTest extends PgTaskCase
 
     public function testLegacyNumberingCompatibility(): void
     {
-        $backup = LegacyIdTestSupport::enableLeased();
+        $backup = LegacyIdFixture::enableLeased();
         $mounted = SnowflakeRuntime::generator();
         SnowflakeRuntime::reset();
         try {
@@ -76,7 +76,7 @@ final class TaskLifecycleTest extends PgTaskCase
         } finally {
             SnowflakeRuntime::reset();
             SnowflakeRuntime::mount($mounted);
-            LegacyIdTestSupport::restoreEnv($backup);
+            LegacyIdFixture::restoreEnv($backup);
         }
     }
 

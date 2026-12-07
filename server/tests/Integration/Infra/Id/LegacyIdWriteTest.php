@@ -31,7 +31,7 @@ use Sandadmin\Module\Org\UserService;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Module\Package\PackageTrustAudit;
 use Sandadmin\Task\Clock;
-use Sandadmin\Tests\Integration\Support\LegacyIdTestSupport;
+use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 
 /** 验证 leased 模式下的显式雪花写点与存量自增行兼容。 */
@@ -65,12 +65,12 @@ final class LegacyIdWriteTest extends PgFileCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->envBackup = LegacyIdTestSupport::enableLeased();
+        $this->envBackup = LegacyIdFixture::enableLeased();
     }
 
     protected function tearDown(): void
     {
-        LegacyIdTestSupport::restoreEnv($this->envBackup);
+        LegacyIdFixture::restoreEnv($this->envBackup);
     }
 
     public function testEveryEnabledWriterUsesExplicitId(): void
@@ -90,16 +90,16 @@ final class LegacyIdWriteTest extends PgFileCase
             usageTracked: false,
             uploaderId: self::$userId,
         ));
-        LegacyIdTestSupport::assertSnowflakeId($uploadId);
+        LegacyIdFixture::assertSnowflakeId($uploadId);
 
         $exportId = UserExportFile::write($connection, "name,phone\n张三,13900000011\n", self::$userId);
-        LegacyIdTestSupport::assertSnowflakeId($exportId);
+        LegacyIdFixture::assertSnowflakeId($exportId);
 
         $ops = new PackageOps($connection);
         $storePackage = new \ReflectionMethod(PackageOps::class, 'storePackage');
         $storePackage->setAccessible(true);
         $packageId = $storePackage->invoke($ops, '安装包.json', '{"ok":true}', self::$userId);
-        LegacyIdTestSupport::assertSnowflakeId($packageId);
+        LegacyIdFixture::assertSnowflakeId($packageId);
 
         $service = new UserService($connection, new OrgAudit($connection), new OrgIdempotency(null));
         $issueSession = new \ReflectionMethod(UserService::class, 'issueSession');
@@ -110,7 +110,7 @@ final class LegacyIdWriteTest extends PgFileCase
             'SELECT id FROM sand_system_session WHERE token_hash = ?',
             [hash('sha256', $token)],
         );
-        LegacyIdTestSupport::assertSnowflakeId($sessionId);
+        LegacyIdFixture::assertSnowflakeId($sessionId);
 
         $enqueue = new \ReflectionMethod(PackageOps::class, 'enqueue');
         $enqueue->setAccessible(true);
@@ -138,7 +138,7 @@ final class LegacyIdWriteTest extends PgFileCase
             'SELECT id FROM sand_system_lifecycle_request WHERE public_id = ?',
             [$publicId],
         );
-        LegacyIdTestSupport::assertSnowflakeId($lifecycleId);
+        LegacyIdFixture::assertSnowflakeId($lifecycleId);
 
         $requestId = 'audit-' . bin2hex(random_bytes(8));
         (new OrgAudit($connection))->record(
@@ -153,7 +153,7 @@ final class LegacyIdWriteTest extends PgFileCase
             '127.0.0.1',
             'integration',
         );
-        LegacyIdTestSupport::assertSnowflakeId($connection->fetchOne(
+        LegacyIdFixture::assertSnowflakeId($connection->fetchOne(
             'SELECT id FROM sand_system_audit_log WHERE request_id = ?',
             [$requestId],
         ));
@@ -168,7 +168,7 @@ final class LegacyIdWriteTest extends PgFileCase
             '127.0.0.1',
             'integration',
         );
-        LegacyIdTestSupport::assertSnowflakeId($connection->fetchOne(
+        LegacyIdFixture::assertSnowflakeId($connection->fetchOne(
             'SELECT id FROM sand_system_audit_log WHERE request_id = ?',
             [$requestId . '-a'],
         ));
@@ -177,7 +177,7 @@ final class LegacyIdWriteTest extends PgFileCase
             'kid-' . bin2hex(random_bytes(4)),
             hash('sha256', 'trust-key'),
         );
-        LegacyIdTestSupport::assertSnowflakeId($connection->fetchOne(
+        LegacyIdFixture::assertSnowflakeId($connection->fetchOne(
             "SELECT id FROM sand_system_audit_log WHERE action = 'package_trust_add' ORDER BY id DESC LIMIT 1",
         ));
 
@@ -192,7 +192,7 @@ final class LegacyIdWriteTest extends PgFileCase
                 'SELECT id FROM sand_system_idempotency_key WHERE user_id = :user_id AND ' . $keyColumn . ' = :key'
             );
             $statement->execute(['user_id' => self::$userId, 'key' => $key]);
-            LegacyIdTestSupport::assertSnowflakeId($statement->fetchColumn());
+            LegacyIdFixture::assertSnowflakeId($statement->fetchColumn());
         }
 
         self::assertGreaterThan(0, self::$userId);

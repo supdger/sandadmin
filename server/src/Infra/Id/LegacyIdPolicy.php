@@ -179,10 +179,10 @@ final class LegacyIdPolicy
         }
         $controlled = self::stringList($decoded['controlled_tables'] ?? null, 'controlled_tables');
         $expected = self::EXPECTED_CONTROLLED_TABLES;
-        $actual = $controlled;
+        $selected = $controlled;
         sort($expected);
-        sort($actual);
-        if ($actual !== $expected) {
+        sort($selected);
+        if ($selected !== $expected) {
             throw new SnowflakeConfigException('编号策略清单的受控表集合与本期契约不一致');
         }
         $deferred = self::stringList($decoded['deferred_tables'] ?? null, 'deferred_tables');
