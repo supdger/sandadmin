@@ -13,7 +13,7 @@ use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\CsvCellCodec;
-use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /**
  * 用户管理写读。口令只以哈希落库，响应里不出现口令。
@@ -26,6 +26,8 @@ final class UserService
 
     private ?SqlDialect $dialect = null;
 
+    private ?LegacyIdPolicy $idPolicy = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
@@ -36,6 +38,11 @@ final class UserService
     private function dialect(): SqlDialect
     {
         return $this->dialect ??= SqlDialect::fromConnection($this->connection);
+    }
+
+    private function resolveIdPolicy(): LegacyIdPolicy
+    {
+        return $this->idPolicy ??= LegacyIdPolicy::fromEnvironment();
     }
 
     /**
@@ -527,9 +534,13 @@ final class UserService
         $params = ['payload' => $payload, 'result' => is_string($result) ? $result : '{}', 'by' => $by];
         $idColumn = '';
         $idValue = '';
-        if ($dialect->isMysql()) {
-            // MySQL 基线把任务运行主键归为雪花 bigint；PostgreSQL 仍用身份列默认值
-            $params['id'] = SnowflakeRuntime::next();
+        if ($this->resolveIdPolicy()->useExplicitId(
+            LegacyIdPolicy::TABLE_TASK_RUN,
+            LegacyIdPolicy::WRITER_USER_EXPORT_TASK,
+            $dialect->isMysql(),
+        )) {
+            // 兼容期保留 UserService 在 MySQL 的既有雪花写点；其他任务 writer 仍走默认取号。
+            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_TASK_RUN);
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }
@@ -781,9 +792,8 @@ final class UserService
         ];
         $idColumn = '';
         $idValue = '';
-        if ($dialect->isMysql()) {
-            // MySQL 基线把会话主键归为雪花 bigint；PostgreSQL 仍用身份列默认值
-            $params['id'] = SnowflakeRuntime::next();
+        if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_SESSION, 'Sandadmin\\Module\\Org\\UserService::issueSession')) {
+            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_SESSION);
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }

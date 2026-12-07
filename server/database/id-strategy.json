@@ -1,0 +1,381 @@
+{
+  "version": 1,
+  "controlled_tables": [
+    "sand_system_file",
+    "sand_system_session",
+    "sand_system_lifecycle_request",
+    "sand_system_audit_log",
+    "sand_system_idempotency_key"
+  ],
+  "deferred_tables": [
+    "sand_system_task_run"
+  ],
+  "tables": {
+    "sand_system_user": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [
+        "Sandadmin\\Module\\Org\\UserService::insertUser",
+        "Sandadmin\\Http\\DevPrincipal::ensureUser"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_dept": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [
+        "Sandadmin\\Module\\Org\\DeptService::add",
+        "Sandadmin\\Http\\DevPrincipal::ensureDept"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_post": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [
+        "Sandadmin\\Module\\Org\\PostService::add"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_role": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [
+        "Sandadmin\\Module\\Org\\RoleService::add",
+        "Sandadmin\\Http\\DevPrincipal::ensureRole"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_dict_type": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [
+        "Sandadmin\\Module\\Dict\\DictService::addType"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_dict_item": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [
+        "Sandadmin\\Module\\Dict\\DictService::addItem",
+        "Sandadmin\\Infra\\Plugin\\PluginDictRepository::sync"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_plugin": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [
+        "Sandadmin\\Module\\Package\\PackageOps::apply",
+        "Sandadmin\\Module\\Package\\DbalPluginRegistry::register"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_announcement": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [
+        "Sandadmin\\Module\\Announcement\\AnnouncementRepository::create"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_bootstrap_credential": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_file": {
+      "physical_key": "bigint_auto_increment_bridge",
+      "write_strategy": "legacy_id_policy",
+      "target_strategy": "application_snowflake",
+      "writers": [
+        "Sandadmin\\Infra\\File\\PdoFileRepository::insert",
+        "Sandadmin\\Module\\Org\\UserExportFile::write",
+        "Sandadmin\\Module\\Package\\PackageOps::storePackage"
+      ],
+      "cutover_gate": "leased_floor_with_target_recovery_and_approval"
+    },
+    "sand_system_session": {
+      "physical_key": "bigint_auto_increment_bridge",
+      "write_strategy": "legacy_id_policy",
+      "target_strategy": "application_snowflake",
+      "writers": [
+        "Sandadmin\\Module\\Org\\UserService::issueSession"
+      ],
+      "cutover_gate": "leased_floor_with_target_recovery_and_approval"
+    },
+    "sand_system_lifecycle_request": {
+      "physical_key": "bigint_auto_increment_bridge",
+      "write_strategy": "legacy_id_policy",
+      "target_strategy": "application_snowflake",
+      "writers": [
+        "Sandadmin\\Module\\Package\\PackageOps::enqueue"
+      ],
+      "cutover_gate": "leased_floor_with_target_recovery_and_approval"
+    },
+    "sand_system_audit_log": {
+      "physical_key": "bigint_auto_increment_bridge",
+      "write_strategy": "legacy_id_policy",
+      "target_strategy": "application_snowflake",
+      "writers": [
+        "Sandadmin\\Module\\Org\\OrgAudit::record",
+        "Sandadmin\\Module\\Announcement\\AnnouncementAuditWriter::record",
+        "Sandadmin\\Module\\Package\\PackageTrustAudit::recordAdd"
+      ],
+      "cutover_gate": "leased_floor_with_target_recovery_and_approval"
+    },
+    "sand_system_idempotency_key": {
+      "physical_key": "bigint_auto_increment_bridge",
+      "write_strategy": "legacy_id_policy",
+      "target_strategy": "application_snowflake",
+      "writers": [
+        "Sandadmin\\Infra\\Idempotency\\ConnectionIdempotencyStore::record",
+        "Sandadmin\\Infra\\Idempotency\\PdoIdempotencyStore::record"
+      ],
+      "cutover_gate": "leased_floor_with_target_recovery_and_approval"
+    },
+    "sand_system_task_run": {
+      "physical_key": "bigint_auto_increment_bridge",
+      "write_strategy": "compat_writer_matrix",
+      "target_strategy": "application_snowflake",
+      "writers": [
+        "Sandadmin\\Module\\Org\\UserService::export",
+        "Sandadmin\\Infra\\File\\PdoCleanupQueue::enqueue",
+        "Sandadmin\\Task\\PdoTaskStore::insert"
+      ],
+      "cutover_gate": "deferred_until_task_dispatch_handoff"
+    },
+    "sand_system_login_log": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "application_snowflake_when_writer_exists",
+      "writers": [],
+      "cutover_gate": "future_writer_cutover"
+    },
+    "sand_system_notification": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "application_snowflake_when_writer_exists",
+      "writers": [],
+      "cutover_gate": "future_writer_cutover"
+    },
+    "sand_system_schedule_run": {
+      "physical_key": "bigint_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "application_snowflake_when_writer_exists",
+      "writers": [],
+      "cutover_gate": "future_writer_cutover"
+    },
+    "sand_system_user_role": {
+      "physical_key": "composite_user_role",
+      "write_strategy": "member_columns",
+      "target_strategy": "member_columns",
+      "writers": [
+        "Sandadmin\\Module\\Org\\UserService::replaceRoles"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_role_dept": {
+      "physical_key": "composite_role_dept",
+      "write_strategy": "member_columns",
+      "target_strategy": "member_columns",
+      "writers": [
+        "Sandadmin\\Module\\Org\\RoleService::replaceDepts"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_role_permission": {
+      "physical_key": "composite_role_permission",
+      "write_strategy": "member_columns",
+      "target_strategy": "member_columns",
+      "writers": [
+        "Sandadmin\\Module\\Org\\RoleService::replacePermissions"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_auth_throttle": {
+      "physical_key": "subject_key",
+      "write_strategy": "natural_key",
+      "target_strategy": "natural_key",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_plugin_extension": {
+      "physical_key": "composite_plugin_extension",
+      "write_strategy": "member_columns",
+      "target_strategy": "member_columns",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_file_usage": {
+      "physical_key": "composite_file_subject",
+      "write_strategy": "member_columns",
+      "target_strategy": "member_columns",
+      "writers": [
+        "Sandadmin\\Infra\\File\\PdoFileRepository::addUsage"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_announcement_dept": {
+      "physical_key": "composite_announcement_dept",
+      "write_strategy": "member_columns",
+      "target_strategy": "member_columns",
+      "writers": [
+        "Sandadmin\\Module\\Announcement\\AnnouncementRepository::replaceDepts"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_announcement_read": {
+      "physical_key": "composite_announcement_user",
+      "write_strategy": "member_columns",
+      "target_strategy": "member_columns",
+      "writers": [
+        "Sandadmin\\Module\\Announcement\\AnnouncementRepository::markRead"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_user_shortcut": {
+      "physical_key": "composite_user_menu",
+      "write_strategy": "member_columns",
+      "target_strategy": "member_columns",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_page_visit_daily": {
+      "physical_key": "composite_page_date_user",
+      "write_strategy": "member_columns",
+      "target_strategy": "member_columns",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_dict_item_ref": {
+      "physical_key": "composite_dict_reference",
+      "write_strategy": "member_columns",
+      "target_strategy": "member_columns",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_captcha": {
+      "physical_key": "uuid",
+      "write_strategy": "uuid_key",
+      "target_strategy": "uuid_key",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_menu_override": {
+      "physical_key": "menu_key",
+      "write_strategy": "menu_key",
+      "target_strategy": "menu_key",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_menu_custom": {
+      "physical_key": "menu_key",
+      "write_strategy": "menu_key",
+      "target_strategy": "menu_key",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_setting": {
+      "physical_key": "setting_key",
+      "write_strategy": "setting_key",
+      "target_strategy": "setting_key",
+      "writers": [
+        "Sandadmin\\Module\\Package\\PackageOps::apply"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_schedule": {
+      "physical_key": "task_code",
+      "write_strategy": "task_code",
+      "target_strategy": "task_code",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_user_preference": {
+      "physical_key": "user_key",
+      "write_strategy": "user_key",
+      "target_strategy": "user_key",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_metric_sample": {
+      "physical_key": "time_key",
+      "write_strategy": "time_key",
+      "target_strategy": "time_key",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_installation": {
+      "physical_key": "singleton_smallint",
+      "write_strategy": "singleton_key",
+      "target_strategy": "singleton_key",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_schema_migration": {
+      "physical_key": "migration_key",
+      "write_strategy": "migration_ledger_key",
+      "target_strategy": "migration_ledger_key",
+      "writers": [
+        "Sandadmin\\Infra\\Migration\\MigrationRunner"
+      ],
+      "cutover_gate": "none"
+    },
+    "sand_system_id_node": {
+      "physical_key": "signed_int_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_lock": {
+      "physical_key": "signed_int_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_cache": {
+      "physical_key": "snowflake_bigint",
+      "write_strategy": "application_snowflake",
+      "target_strategy": "application_snowflake",
+      "writers": [],
+      "cutover_gate": "new_table_written_with_snowflake"
+    },
+    "sand_system_db_heartbeat": {
+      "physical_key": "singleton_smallint",
+      "write_strategy": "singleton_key",
+      "target_strategy": "singleton_key",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_system_db_sticky": {
+      "physical_key": "digest_32_bytes",
+      "write_strategy": "digest_key",
+      "target_strategy": "digest_key",
+      "writers": [],
+      "cutover_gate": "none"
+    },
+    "sand_demo_note": {
+      "physical_key": "int_auto_increment",
+      "write_strategy": "database_auto_increment",
+      "target_strategy": "database_auto_increment",
+      "writers": [
+        "Sandadmin\\Infra\\Db\\DemoNoteRepository::add"
+      ],
+      "cutover_gate": "test_table_only"
+    }
+  }
+}

@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Domain\Audit\AuditChangeRedactor;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /**
  * 部署方公钥白名单审计。CLI 操作人不是后台用户表用户，固定 actor_type=system、
@@ -16,6 +17,8 @@ use Sandadmin\Domain\Audit\AuditChangeRedactor;
  */
 final class PackageTrustAudit
 {
+    private ?LegacyIdPolicy $idPolicy = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly string $actorName,
@@ -56,7 +59,7 @@ final class PackageTrustAudit
         if (!is_string($encoded)) {
             throw new \RuntimeException('audit changes encode failed');
         }
-        $this->connection->insert('sand_system_audit_log', [
+        $row = [
             'actor_type' => 'system',
             'actor_id' => null,
             'actor_name' => mb_substr($this->actorName, 0, 20),
@@ -72,6 +75,15 @@ final class PackageTrustAudit
             'location' => '',
             'device_label' => 'cli',
             'request_id' => 'package-trust-' . bin2hex(random_bytes(8)),
-        ]);
+        ];
+        if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_AUDIT_LOG, 'Sandadmin\\Module\\Package\\PackageTrustAudit::recordAdd')) {
+            $row['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_AUDIT_LOG);
+        }
+        $this->connection->insert('sand_system_audit_log', $row);
+    }
+
+    private function resolveIdPolicy(): LegacyIdPolicy
+    {
+        return $this->idPolicy ??= LegacyIdPolicy::fromEnvironment();
     }
 }

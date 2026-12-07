@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Infra\File;
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Infra\File\PdoCleanupQueue;
+use Sandadmin\Tests\Integration\Support\LegacyIdTestSupport;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 
 /**
@@ -79,4 +80,24 @@ final class PdoCleanupQueueTest extends PgFileCase
         $this->expectException(FileException::class);
         $queue->enqueue(0, null);
     }
+    public function testLegacyNumberingCompatibility(): void
+    {
+        $backup = LegacyIdTestSupport::enableLeased();
+        try {
+            $queue = new PdoCleanupQueue(self::pdo());
+            $accepted = $queue->enqueue(self::$userId, 'legacy-compat-cleanup');
+            self::assertSame('queued', $accepted['state']);
+            $statement = self::pdo()->prepare('SELECT id FROM sand_system_task_run WHERE public_id = :public_id');
+            $statement->execute(['public_id' => $accepted['task_id']]);
+            $id = $statement->fetchColumn();
+            self::assertTrue(is_numeric($id));
+            self::assertLessThan(1_000_000_000_000, (int) $id, 'task_run 未激活统一雪花，仍走数据库默认取号');
+
+            $again = $queue->enqueue(self::$userId, 'legacy-compat-cleanup');
+            self::assertSame($accepted['task_id'], $again['task_id']);
+        } finally {
+            LegacyIdTestSupport::restoreEnv($backup);
+        }
+    }
+
 }

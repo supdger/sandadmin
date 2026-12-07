@@ -10,7 +10,7 @@ namespace Sandadmin\Module\Org;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\LocalFileStorage;
-use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /** 把用户导出表写成 purpose=export 的文件，供任务下载。不记录文件内容。 */
 final class UserExportFile
@@ -60,11 +60,11 @@ final class UserExportFile
             'purpose' => 'export',
             'uploader_id' => $uploaderId,
         ];
+        $policy = LegacyIdPolicy::fromEnvironment();
         $idColumn = '';
         $idValue = '';
-        if ($dialect->isMysql()) {
-            // MySQL 基线把文件主键归为雪花 bigint；PostgreSQL 仍用身份列默认值
-            $params['id'] = SnowflakeRuntime::next();
+        if ($policy->useExplicitId(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Module\\Org\\UserExportFile::write')) {
+            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_FILE);
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }

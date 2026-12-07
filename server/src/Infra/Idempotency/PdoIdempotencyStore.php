@@ -10,6 +10,7 @@ namespace Sandadmin\Infra\Idempotency;
 use Sandadmin\Domain\Idempotency\IdempotencyConflict;
 use Sandadmin\Domain\Idempotency\IdempotencyStore;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /**
  * sand_system_idempotency_key 的 PDO 实现（api-conventions §8）。
@@ -23,6 +24,8 @@ final class PdoIdempotencyStore implements IdempotencyStore
     private const USER_KEY_INDEX = 'uk_sand_system_idempotency_key_user_key';
 
     private readonly SqlDialect $dialect;
+
+    private ?LegacyIdPolicy $idPolicy = null;
 
     public function __construct(
         private readonly \PDO $pdo,
@@ -77,20 +80,28 @@ final class PdoIdempotencyStore implements IdempotencyStore
         }
         try {
             $keyColumn = $this->dialect->identifier('key');
-            $statement = $this->pdo->prepare(
-                'INSERT INTO sand_system_idempotency_key ('
-                . ' user_id, ' . $keyColumn . ', request_hash, response, expire_time'
-                . ' ) VALUES ('
-                . ' :user_id, :key, :request_hash, ' . $this->dialect->jsonParameter(':response') . ','
-                . ' CURRENT_TIMESTAMP + ' . $this->dialect->intervalExpression($this->retentionHours, 'hour')
-                . ' )'
-            );
-            $statement->execute([
+            $params = [
                 'user_id' => $userId,
                 'key' => $key,
                 'request_hash' => $requestHash,
                 'response' => $encoded,
-            ]);
+            ];
+            $idColumn = '';
+            $idValue = '';
+            if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY, 'Sandadmin\\Infra\\Idempotency\\PdoIdempotencyStore::record')) {
+                $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY);
+                $idColumn = 'id, ';
+                $idValue = ':id, ';
+            }
+            $statement = $this->pdo->prepare(
+                'INSERT INTO sand_system_idempotency_key ('
+                . ' ' . $idColumn . 'user_id, ' . $keyColumn . ', request_hash, response, expire_time'
+                . ' ) VALUES ('
+                . ' ' . $idValue . ':user_id, :key, :request_hash, ' . $this->dialect->jsonParameter(':response') . ','
+                . ' CURRENT_TIMESTAMP + ' . $this->dialect->intervalExpression($this->retentionHours, 'hour')
+                . ' )'
+            );
+            $statement->execute($params);
         } catch (\PDOException $error) {
             if (str_contains($error->getMessage(), self::USER_KEY_INDEX) || $this->isMysqlDuplicate($error)) {
                 throw new IdempotencyConflict('幂等键已被占用', 0, $error);
@@ -99,6 +110,11 @@ final class PdoIdempotencyStore implements IdempotencyStore
         } catch (\Throwable $error) {
             throw new \RuntimeException('幂等记录写入失败', 0, $error);
         }
+    }
+
+    private function resolveIdPolicy(): LegacyIdPolicy
+    {
+        return $this->idPolicy ??= LegacyIdPolicy::fromEnvironment();
     }
 
     /** @return array<array-key, mixed>|\stdClass|string|int|float|bool|null */

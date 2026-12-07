@@ -13,7 +13,7 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\LocalFileStorage;
-use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Plugin\PluginResidue;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
@@ -50,6 +50,8 @@ final class PackageOps
     private readonly string $repoRoot;
 
     private ?SqlDialect $dialect = null;
+
+    private ?LegacyIdPolicy $idPolicy = null;
 
     /** @return array{status: int, body: array<string, mixed>} */
     public function overview(string $requestId): array
@@ -408,6 +410,15 @@ final class PackageOps
         return $this->dialect;
     }
 
+    private function resolveIdPolicy(): LegacyIdPolicy
+    {
+        if ($this->idPolicy === null) {
+            $this->idPolicy = LegacyIdPolicy::fromEnvironment();
+        }
+
+        return $this->idPolicy;
+    }
+
     /**
      * @return array{status: int, body: array<string, mixed>}
      */
@@ -438,14 +449,21 @@ final class PackageOps
             'package_file_id' => $packageFileId,
             'items' => $items,
         ];
+        $idColumn = '';
+        $idValue = '';
+        if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue')) {
+            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST);
+            $idColumn = 'id, ';
+            $idValue = ':id, ';
+        }
         // insertAndReturn 不带参数类型；0/1 经比较表达式写入，PostgreSQL 得 boolean、MySQL 得 0/1。
         $inserted = $dialect->insertAndReturn(
             $this->connection,
             'INSERT INTO sand_system_lifecycle_request ('
-            . ' kind, target_code, from_version, to_version, source, purge_data, package_file_id, items, state, stage, progress,'
+            . ' ' . $idColumn . 'kind, target_code, from_version, to_version, source, purge_data, package_file_id, items, state, stage, progress,'
             . ' requested_by, request_id, executor_id'
             . ' ) VALUES ('
-            . ' :kind, :target, :from_version, :to_version, :source, (:purge <> 0), :package_file_id, '
+            . ' ' . $idValue . ':kind, :target, :from_version, :to_version, :source, (:purge <> 0), :package_file_id, '
             . $dialect->jsonParameter(':items') . ', \'queued\', \'排队中\', 0,'
             . ' :by, :request_id, :executor'
             . ' )',
@@ -487,9 +505,8 @@ final class PackageOps
         ];
         $idColumn = '';
         $idValue = '';
-        if ($dialect->isMysql()) {
-            // MySQL 基线把文件主键归为雪花 bigint；PostgreSQL 仍用身份列默认值。
-            $params['id'] = SnowflakeRuntime::next();
+        if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Module\\Package\\PackageOps::storePackage')) {
+            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_FILE);
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }

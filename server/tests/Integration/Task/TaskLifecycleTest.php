@@ -12,6 +12,7 @@ namespace Sandadmin\Tests\Integration\Task;
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Task\InvalidTaskException;
 use Sandadmin\Task\TaskState;
+use Sandadmin\Tests\Integration\Support\LegacyIdTestSupport;
 use Sandadmin\Tests\Integration\Support\PgTaskCase;
 
 /**
@@ -55,4 +56,22 @@ final class TaskLifecycleTest extends PgTaskCase
         self::assertSame('unknown_type', $done->errorCode);
         self::assertNotNull($done->finishTime);
     }
+    public function testLegacyNumberingCompatibility(): void
+    {
+        $backup = LegacyIdTestSupport::enableLeased();
+        try {
+            $task = self::dispatcher()->dispatch('noop', ['source' => 'legacy-numbering'], self::$userId, 'legacy-task-numbering');
+            $statement = self::pdo()->prepare('SELECT id FROM sand_system_task_run WHERE public_id = :public_id');
+            $statement->execute(['public_id' => $task->publicId]);
+            $id = $statement->fetchColumn();
+            self::assertTrue(is_numeric($id));
+            self::assertLessThan(1_000_000_000_000, (int) $id, 'task_run 未激活统一雪花，仍走数据库默认取号');
+
+            $again = self::dispatcher()->dispatch('noop', ['source' => 'legacy-numbering'], self::$userId, 'legacy-task-numbering');
+            self::assertSame($task->publicId, $again->publicId);
+        } finally {
+            LegacyIdTestSupport::restoreEnv($backup);
+        }
+    }
+
 }

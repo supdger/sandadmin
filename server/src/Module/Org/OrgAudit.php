@@ -10,10 +10,13 @@ namespace Sandadmin\Module\Org;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Types\Types;
 use Sandadmin\Domain\Audit\AuditChangeRedactor;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /** 组织模块审计：与业务写共用连接，由调用方放进同一事务。 */
 final class OrgAudit
 {
+    private ?LegacyIdPolicy $idPolicy = null;
+
     public function __construct(private readonly Connection $connection)
     {
     }
@@ -32,7 +35,7 @@ final class OrgAudit
         ?string $deviceLabel,
         ?array $changes = null,
     ): void {
-        $this->connection->insert('sand_system_audit_log', [
+        $row = [
             'actor_type' => 'user',
             'actor_id' => $actor->userId > 0 ? $actor->userId : null,
             'actor_name' => mb_substr($actor->name, 0, 20),
@@ -51,9 +54,18 @@ final class OrgAudit
             'location' => '',
             'device_label' => $deviceLabel === null ? '' : mb_substr($deviceLabel, 0, 64),
             'request_id' => mb_substr($requestId, 0, 64),
-        ], [
+        ];
+        if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_AUDIT_LOG, 'Sandadmin\\Module\\Org\\OrgAudit::record')) {
+            $row['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_AUDIT_LOG);
+        }
+        $this->connection->insert('sand_system_audit_log', $row, [
             'succeeded' => Types::BOOLEAN,
         ]);
+    }
+
+    private function resolveIdPolicy(): LegacyIdPolicy
+    {
+        return $this->idPolicy ??= LegacyIdPolicy::fromEnvironment();
     }
 
     private static function ip(?string $ip): ?string

@@ -10,7 +10,9 @@ namespace Sandadmin\Tests\Integration\Infra\Idempotency;
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Domain\Idempotency\IdempotencyConflict;
 use Sandadmin\Domain\Idempotency\IdempotencyStore;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
+use Sandadmin\Tests\Integration\Support\LegacyIdTestSupport;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 
 /**
@@ -114,4 +116,23 @@ final class PdoIdempotencyStoreTest extends PgFileCase
         self::assertNotNull($found);
         self::assertEquals(new \stdClass(), $found['response']);
     }
+    public function testLegacyNumberingCompatibility(): void
+    {
+        $backup = LegacyIdTestSupport::enableLeased();
+        try {
+            $key = 'legacy-pdo-' . bin2hex(random_bytes(4));
+            $this->store()->record(self::$userId, $key, $this->hash('legacy-numbering'), ['v' => 1]);
+            $keyColumn = SqlDialect::fromPdo(self::pdo())->identifier('key');
+            $statement = self::pdo()->prepare(
+                'SELECT id FROM sand_system_idempotency_key WHERE user_id = :user_id AND ' . $keyColumn . ' = :key'
+            );
+            $statement->execute(['user_id' => self::$userId, 'key' => $key]);
+            LegacyIdTestSupport::assertSnowflakeId($statement->fetchColumn());
+            $found = $this->store()->findActive(self::$userId, $key);
+            self::assertSame($this->hash('legacy-numbering'), $found['request_hash'] ?? null);
+        } finally {
+            LegacyIdTestSupport::restoreEnv($backup);
+        }
+    }
+
 }

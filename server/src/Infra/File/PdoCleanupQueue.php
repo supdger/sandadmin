@@ -11,6 +11,7 @@ use Ramsey\Uuid\Uuid;
 use Sandadmin\Application\File\CleanupQueue;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /**
  * 清理任务的受理实现：向 sand_system_task_run 投递 type=cleanup.files 的
@@ -43,26 +44,39 @@ final class PdoCleanupQueue implements CleanupQueue
         }
         $taskId = Uuid::uuid4()->toString();
         $now = $this->time(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
+        $policy = LegacyIdPolicy::fromEnvironment();
+        $params = [
+            'public_id' => $taskId,
+            'type' => self::TASK_TYPE,
+            'payload' => '{}',
+            'created_by' => $createdBy,
+            'idempotency_key' => $idempotencyKey,
+            'create_time' => $now,
+            'update_time' => $now,
+        ];
+        $idColumn = '';
+        $idValue = '';
+        if ($policy->useExplicitId(
+            LegacyIdPolicy::TABLE_TASK_RUN,
+            'Sandadmin\\Infra\\File\\PdoCleanupQueue::enqueue',
+            $this->dialect->isMysql(),
+        )) {
+            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_TASK_RUN);
+            $idColumn = 'id, ';
+            $idValue = ':id, ';
+        }
         try {
             $statement = $this->pdo->prepare(
                 'INSERT INTO sand_system_task_run ('
-                . ' public_id, type, payload, state, stage, progress,'
+                . ' ' . $idColumn . 'public_id, type, payload, state, stage, progress,'
                 . ' created_by, idempotency_key, attempt, create_time, update_time'
                 . ' ) VALUES ('
-                . ' ' . $this->dialect->uuidParameter(':public_id') . ', :type, '
+                . ' ' . $idValue . $this->dialect->uuidParameter(':public_id') . ', :type, '
                 . $this->dialect->jsonParameter(':payload') . ', \'queued\', \'排队中\', 0,'
                 . ' :created_by, :idempotency_key, 0, :create_time, :update_time'
                 . ' )'
             );
-            $statement->execute([
-                'public_id' => $taskId,
-                'type' => self::TASK_TYPE,
-                'payload' => '{}',
-                'created_by' => $createdBy,
-                'idempotency_key' => $idempotencyKey,
-                'create_time' => $now,
-                'update_time' => $now,
-            ]);
+            $statement->execute($params);
         } catch (\PDOException $error) {
             // 幂等键并发冲突：以先落库的记录为准
             if ($idempotencyKey !== null && str_contains($error->getMessage(), 'uk_sand_system_task_run_idempotency')) {

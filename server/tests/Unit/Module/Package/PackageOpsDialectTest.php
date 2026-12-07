@@ -30,10 +30,22 @@ final class PackageOpsDialectTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['SAND_PACKAGE_OPS'] as $name) {
+        foreach ([
+            'SAND_PACKAGE_OPS',
+            'DB_LEGACY_SNOWFLAKE_MODE',
+            'DB_LEGACY_SNOWFLAKE_FLOOR',
+            'DB_LEGACY_SNOWFLAKE_EVIDENCE',
+            'DB_LEGACY_SNOWFLAKE_TABLES',
+            'DB_LEGACY_SNOWFLAKE_TASK_RUN',
+        ] as $name) {
             $this->envBackup[$name] = getenv($name);
         }
         putenv('SAND_PACKAGE_OPS=1');
+        putenv('DB_LEGACY_SNOWFLAKE_MODE');
+        putenv('DB_LEGACY_SNOWFLAKE_FLOOR');
+        putenv('DB_LEGACY_SNOWFLAKE_EVIDENCE');
+        putenv('DB_LEGACY_SNOWFLAKE_TABLES');
+        putenv('DB_LEGACY_SNOWFLAKE_TASK_RUN');
     }
 
     protected function tearDown(): void
@@ -239,6 +251,9 @@ final class PackageOpsDialectTest extends TestCase
 
     public function testStorePackageMysqlUsesSnowflakeId(): void
     {
+        putenv('DB_LEGACY_SNOWFLAKE_MODE=leased');
+        putenv('DB_LEGACY_SNOWFLAKE_FLOOR=1');
+        putenv('DB_LEGACY_SNOWFLAKE_EVIDENCE=target=unit-db;recovery=unit-recovery;approval=unit-approval');
         SnowflakeRuntime::mount(new SnowflakeGenerator(1, new SystemClock(), 10));
         $connection = $this->mockConnection(true);
         $insert = null;
