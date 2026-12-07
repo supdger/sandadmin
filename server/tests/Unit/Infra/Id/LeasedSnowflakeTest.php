@@ -13,7 +13,7 @@ use Sandadmin\Infra\Id\LeasedSnowflake;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableReason;
-use Sandadmin\Tests\Support\GuardFakeIdNodeCommand;
+use Sandadmin\Tests\Support\FakeNodeCommand;
 use Sandadmin\Tests\Support\IdTestFactory;
 
 /** 许可发号器：每次等待后重查窗口；小回拨有限等待，大回拨、越界与截止永久熔断。 */
@@ -45,7 +45,7 @@ final class LeasedSnowflakeTest extends TestCase
         $leased = new LeasedSnowflake(
             new SnowflakeGenerator(3),
             $window,
-            new GuardFakeIdNodeCommand(),
+            new FakeNodeCommand(),
             $backwards,
             getmypid() ?: 1,
             static function () use (&$wallNow): int {
@@ -122,7 +122,7 @@ final class LeasedSnowflakeTest extends TestCase
         $wall = $base;
         $mono = 1000;
         $window = new LeaseWindow(3, str_repeat('a', 32), random_bytes(32), 1, $base, $base + 1000, $base + 15000, $mono + 10, 's', IdTestFactory::target(), $wall, $mono);
-        $command = new GuardFakeIdNodeCommand();
+        $command = new FakeNodeCommand();
         $leased = new LeasedSnowflake(new SnowflakeGenerator(3), $window, $command, 10, getmypid() ?: 1, static fn (): int => $wall, static fn (): int => $mono + 11, static function (): void {
         });
         try {

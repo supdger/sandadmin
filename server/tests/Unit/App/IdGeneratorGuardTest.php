@@ -11,8 +11,8 @@ use app\bootstrap\IdGeneratorGuard;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
-use Sandadmin\Tests\Support\FakeIdWorkerHooks;
-use Sandadmin\Tests\Support\GuardFakeIdNodeCommand;
+use Sandadmin\Tests\Support\FakeWorkerHooks;
+use Sandadmin\Tests\Support\FakeNodeCommand;
 use Sandadmin\Tests\Support\IdTestFactory;
 
 /** 启动装配：fixed 槽位解析唯一；配置或进程身份非法即拒启；只登记一个续租与退出回调。 */
@@ -36,10 +36,10 @@ final class IdGeneratorGuardTest extends TestCase
     }
 
     /** @param array<string,mixed> $override */
-    private static function startWorker(string $name, int $id, array $override = []): GuardFakeIdNodeCommand
+    private static function startWorker(string $name, int $id, array $override = []): FakeNodeCommand
     {
-        $command = new GuardFakeIdNodeCommand();
-        $hooks = new FakeIdWorkerHooks();
+        $command = new FakeNodeCommand();
+        $hooks = new FakeWorkerHooks();
         IdGeneratorGuard::start(
             ['name' => $name, 'id' => $id],
             IdTestFactory::configArray($override),

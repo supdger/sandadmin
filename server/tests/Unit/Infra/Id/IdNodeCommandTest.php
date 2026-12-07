@@ -12,18 +12,18 @@ use Sandadmin\Infra\Id\IdNodeCommand;
 use Sandadmin\Infra\Id\IdNodeRow;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableReason;
-use Sandadmin\Tests\Support\FakeIdNodeStore;
+use Sandadmin\Tests\Support\FakeNodeStore;
 use Sandadmin\Tests\Support\FakeIdWindowWitness;
 use Sandadmin\Tests\Support\IdTestFactory;
 
 /** fake witness 对抗：reserve/commit/seal 丢回复、旧令牌零行、上界只增、同身份回档冻结。 */
 final class IdNodeCommandTest extends TestCase
 {
-    /** @return array{0:IdNodeCommand,1:FakeIdNodeStore,2:FakeIdWindowWitness,int} */
+    /** @return array{0:IdNodeCommand,1:FakeNodeStore,2:FakeIdWindowWitness,int} */
     private function fixture(int $dbMs = 0): array
     {
         $dbMs = $dbMs > 0 ? $dbMs : (int) floor(microtime(true) * 1000);
-        $store = new FakeIdNodeStore($dbMs);
+        $store = new FakeNodeStore($dbMs);
         $store->registerRange(100, 109, 'test-deployment', 'fixed');
         $witness = new FakeIdWindowWitness($store->targetIdentity());
         $witness->addDeployment('test-deployment', 'fixed', 100, 109);
@@ -139,7 +139,7 @@ final class IdNodeCommandTest extends TestCase
     public function testDatabaseClockRegressionBeforeCommitFusesOperation(): void
     {
         [$command, $store, $witness] = $this->fixture();
-        $store->shiftDbClockOnWrite(-1);
+        $store->shiftClockOnWrite(-1);
         try {
             $command->acquire(100);
             self::fail('主库时钟回退必须熔断本次 token');
@@ -152,7 +152,7 @@ final class IdNodeCommandTest extends TestCase
     public function testDatabaseClockJumpBeyondMonotonicBudgetFusesOperation(): void
     {
         [$command, $store] = $this->fixture();
-        $store->shiftDbClockOnWrite(251);
+        $store->shiftClockOnWrite(251);
         try {
             $command->acquire(100);
             self::fail('主库时钟推进脱离单调钟预算必须熔断本次 token');
@@ -209,7 +209,7 @@ final class IdNodeCommandTest extends TestCase
     public function testLeaseScanSkipsOnlyBusyNodes(): void
     {
         $dbMs = (int) floor(microtime(true) * 1000);
-        $store = new FakeIdNodeStore($dbMs);
+        $store = new FakeNodeStore($dbMs);
         $store->registerRange(100, 109, 'test-deployment', 'lease');
         $witness = new FakeIdWindowWitness($store->targetIdentity());
         $witness->addDeployment('test-deployment', 'lease', 100, 109);
@@ -247,7 +247,7 @@ final class IdNodeCommandTest extends TestCase
     public function testAcquireRejectsWhenMigrationLedgerDoesNotProve0008(): void
     {
         [$command, $store] = $this->fixture();
-        $store->markIdNodeMigrationMissing();
+        $store->markMigrationMissing();
         try {
             $command->acquire(100);
             self::fail('未证明执行 0008 时不得挂载发号器');

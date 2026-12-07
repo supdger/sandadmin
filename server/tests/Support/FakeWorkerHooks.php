@@ -10,7 +10,7 @@ namespace Sandadmin\Tests\Support;
 use Sandadmin\Infra\Id\IdWorkerHooks;
 
 /** 启动装配测试钩子：只计数，不执行真实定时器或 shutdown 登记。 */
-final class FakeIdWorkerHooks implements IdWorkerHooks
+final class FakeWorkerHooks implements IdWorkerHooks
 {
     public int $timers = 0;
 

@@ -169,7 +169,7 @@ final class LeasedSnowflake
         if ($this->stopped) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Stopped, '发号许可已停止');
         }
-        if ($monoNowMs >= $this->window->localDeadlineMonoMs) {
+        if ($monoNowMs >= $this->window->deadlineMonoMs) {
             $this->fault(SnowflakeUnavailableReason::LeaseExpired, '本地发号许可截止到达');
         }
         $wallDelta = $wallNowMs - $this->window->wallAnchorMs;
@@ -187,7 +187,7 @@ final class LeasedSnowflake
 
     private function usable(int $wallNowMs, int $monoNowMs): bool
     {
-        if ($monoNowMs >= $this->window->localDeadlineMonoMs || !$this->window->contains($wallNowMs)) {
+        if ($monoNowMs >= $this->window->deadlineMonoMs || !$this->window->contains($wallNowMs)) {
             return false;
         }
         $wallDelta = $wallNowMs - $this->window->wallAnchorMs;

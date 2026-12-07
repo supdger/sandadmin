@@ -11,7 +11,7 @@ use Sandadmin\Infra\Id\IdNodeCommand;
 use Sandadmin\Infra\Id\LeaseWindow;
 
 /** 启动装配测试命令：按调用方传入节点生成内存许可，不触网触库。 */
-final class GuardFakeIdNodeCommand extends IdNodeCommand
+final class FakeNodeCommand extends IdNodeCommand
 {
     /** @var list<int> */
     public array $acquired = [];

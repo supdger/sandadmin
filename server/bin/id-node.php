@@ -50,11 +50,11 @@ if ($action !== 'status') {
 }
 
 try {
-    $configArray = config('idgen', []);
-    if (!is_array($configArray)) {
+    $idgenConfig = config('idgen', []);
+    if (!is_array($idgenConfig)) {
         throw new RuntimeException('配置形状非法');
     }
-    $config = SnowflakeConfig::fromArray($configArray);
+    $config = SnowflakeConfig::fromArray($idgenConfig);
     $command = IdGeneratorGuard::command($config);
     if ($action === 'status') {
         $rows = $command->status();

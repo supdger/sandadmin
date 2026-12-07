@@ -17,7 +17,7 @@ use Sandadmin\Infra\Id\IdNodeWriteException;
 use Sandadmin\Infra\Id\SnowflakeConfig;
 
 /** 内存节点仓储：复现条件写行数与释放/崩溃上界不降，供无库状态机测试。 */
-final class FakeIdNodeStore implements IdNodeStore
+final class FakeNodeStore implements IdNodeStore
 {
     /** @var array<int, IdNodeRow> */
     private array $rows = [];
@@ -28,9 +28,9 @@ final class FakeIdNodeStore implements IdNodeStore
 
     private bool $loseCommit = false;
 
-    private int $dbShiftOnWrite = 0;
+    private int $writeClockShift = 0;
 
-    private bool $idNodeMigrationApplied = true;
+    private bool $migrationApplied = true;
 
     private readonly IdNodeTarget $target;
 
@@ -79,9 +79,9 @@ final class FakeIdNodeStore implements IdNodeStore
     }
 
     /** 下一次占用写采样前平移 DB 时钟；单调钟不动，用于回归/跳变对抗。 */
-    public function shiftDbClockOnWrite(int $deltaMs): void
+    public function shiftClockOnWrite(int $deltaMs): void
     {
-        $this->dbShiftOnWrite = $deltaMs;
+        $this->writeClockShift = $deltaMs;
     }
 
     public function readNode(int $nodeId): ?IdNodeRow
@@ -189,19 +189,19 @@ final class FakeIdNodeStore implements IdNodeStore
 
     public function migrationApplied(string $version): bool
     {
-        return $version === '0008' && $this->idNodeMigrationApplied;
+        return $version === '0008' && $this->migrationApplied;
     }
 
-    public function markIdNodeMigrationMissing(): void
+    public function markMigrationMissing(): void
     {
-        $this->idNodeMigrationApplied = false;
+        $this->migrationApplied = false;
     }
 
     private function write(): IdNodeWrite
     {
-        if ($this->dbShiftOnWrite !== 0) {
-            $this->dbMs += $this->dbShiftOnWrite;
-            $this->dbShiftOnWrite = 0;
+        if ($this->writeClockShift !== 0) {
+            $this->dbMs += $this->writeClockShift;
+            $this->writeClockShift = 0;
         }
 
         return new IdNodeWrite(false, $this->sampleClock(), $this->sessionIdentity(), $this->target);

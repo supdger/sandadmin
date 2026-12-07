@@ -175,7 +175,7 @@ class IdNodeCommand
         }
 
         $expireMs = $write->sample->dbMs + SnowflakeConfig::LEASE_TTL_MS;
-        $deadline = $write->sample->localDeadlineMonoMs($expireMs);
+        $deadline = $write->sample->deadlineMonoMs($expireMs);
         if (($this->monoMs)() >= $deadline) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::LeaseExpired, '续租确认已超过本地截止，本 token 作废');
         }
@@ -278,28 +278,28 @@ class IdNodeCommand
         if ($domain->state !== 'frozen') {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '只有已冻结发号域允许进入恢复流程');
         }
-        $restoreUntilByNode = [];
-        $provenUntilByNode = [];
+        $restoreUpperLimits = [];
+        $provenUpperLimits = [];
         foreach ($domain->deployments as $deployment) {
             for ($nodeId = $deployment['range_start']; $nodeId <= $deployment['range_end']; $nodeId++) {
                 $node = $this->witness->readNode($nodeId);
                 $high = $node->highWatermark();
-                $restoreUntilByNode[$nodeId] = $high;
+                $restoreUpperLimits[$nodeId] = $high;
                 if ($high !== null) {
-                    $provenUntilByNode[$nodeId] = $high;
+                    $provenUpperLimits[$nodeId] = $high;
                 }
             }
         }
         foreach ($domain->deployments as $deploymentKey => $deployment) {
             $subset = [];
             for ($nodeId = $deployment['range_start']; $nodeId <= $deployment['range_end']; $nodeId++) {
-                if (array_key_exists($nodeId, $restoreUntilByNode)) {
-                    $subset[$nodeId] = $restoreUntilByNode[$nodeId];
+                if (array_key_exists($nodeId, $restoreUpperLimits)) {
+                    $subset[$nodeId] = $restoreUpperLimits[$nodeId];
                 }
             }
             $this->store->restoreRange($subset, $deploymentKey, $deployment['allocation_mode']);
         }
-        $this->witness->recover($evidence, $domain->generation, $provenUntilByNode);
+        $this->witness->recover($evidence, $domain->generation, $provenUpperLimits);
     }
 
     /** @return array{0:WitnessDomain,1:IdNodeRow,2:WitnessNode} */
@@ -417,7 +417,7 @@ class IdNodeCommand
     private function windowFromWrite(int $nodeId, string $token, int $generation, int $startMs, int $endMs, IdNodeWrite $write): LeaseWindow
     {
         $expireMs = $write->sample->dbMs + SnowflakeConfig::LEASE_TTL_MS;
-        $deadline = $write->sample->localDeadlineMonoMs($expireMs);
+        $deadline = $write->sample->deadlineMonoMs($expireMs);
         if (($this->monoMs)() >= $deadline) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::LeaseExpired, 'seal 完成时已越过本地许可截止');
         }

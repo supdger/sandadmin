@@ -20,7 +20,7 @@ use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeNodePlan;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
-use Sandadmin\Infra\Id\WorkermanIdWorkerHooks;
+use Sandadmin\Infra\Id\WorkermanIdHooks;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 use Webman\Bootstrap;
 
@@ -46,7 +46,7 @@ final class IdGeneratorGuard implements Bootstrap
         ?IdWorkerHooks $hooks = null,
         ?IdNodeCommand $command = null,
     ): void {
-        $hooks ??= new WorkermanIdWorkerHooks();
+        $hooks ??= new WorkermanIdHooks();
         try {
             $plan = SnowflakeNodePlan::fromConfigs(
                 $processConfig ?? self::processConfig(),

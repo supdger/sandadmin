@@ -10,7 +10,7 @@ namespace Sandadmin\Infra\Id;
 use Workerman\Timer;
 
 /** 生产 worker 钩子：告警写 STDERR，定时器走 Workerman，退出回调走 PHP shutdown。 */
-final class WorkermanIdWorkerHooks implements IdWorkerHooks
+final class WorkermanIdHooks implements IdWorkerHooks
 {
     public function alarm(string $message): void
     {

@@ -14,24 +14,26 @@ if (!defined('SAND_DEV_BUILD')) {
 
 // 单测统一挂载一张 fake 租约许可：业务测试可继续走 Runtime::next 静态壳，
 // 但不会触网、触库，也不会在进程间共享真实发号状态。
-$store = new \Sandadmin\Tests\Support\FakeIdNodeStore(\Sandadmin\Infra\Id\SnowflakeGenerator::EPOCH_MS + 1000);
+$store = new \Sandadmin\Tests\Support\FakeNodeStore(\Sandadmin\Infra\Id\SnowflakeGenerator::EPOCH_MS + 1000);
 $store->registerRange(1023, 1023, 'test-deployment', 'fixed');
 $witness = new \Sandadmin\Tests\Support\FakeIdWindowWitness($store->targetIdentity());
 $witness->addDeployment('test-deployment', 'fixed', 1023, 1023);
-$epoch = \Sandadmin\Infra\Id\SnowflakeGenerator::EPOCH_MS;
-$monoMs = (int) (microtime(true) * 1000);
+$wallMs = (int) floor(microtime(true) * 1000);
+$monoMs = intdiv(hrtime(true), 1_000_000);
+$lifetimeMs = 3_600_000;
+$endMs = $wallMs + $lifetimeMs;
 $window = new \Sandadmin\Infra\Id\LeaseWindow(
     1023,
     str_repeat('a', 32),
     random_bytes(32),
     1,
-    $epoch,
-    $epoch + 10000,
-    $epoch + 15000,
-    PHP_INT_MAX,
+    $wallMs - 1000,
+    $endMs,
+    $endMs + 5000,
+    $monoMs + $lifetimeMs + 5000 - \Sandadmin\Infra\Id\SnowflakeConfig::LOCAL_DEADLINE_MARGIN_MS,
     'test-session',
     $store->targetIdentity(),
-    $epoch,
+    $wallMs,
     $monoMs,
 );
 $generator = new \Sandadmin\Infra\Id\LeasedSnowflake(

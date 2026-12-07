@@ -40,7 +40,7 @@ final readonly class IdClockSample
     }
 
     /** DB 到期点换算成本进程单调钟截止，预留 250ms 保守余量。 */
-    public function localDeadlineMonoMs(int $dbExpireMs): int
+    public function deadlineMonoMs(int $dbExpireMs): int
     {
         return $this->monoBeforeMs + ($dbExpireMs - $this->dbMs) - SnowflakeConfig::LOCAL_DEADLINE_MARGIN_MS;
     }
