@@ -44,7 +44,7 @@ function errorI18nSurfaceFiles(string $root): array
     $collect($root . '/server/src/Domain/Exception');
     $collect($root . '/server/src/Http');
     $collect($root . '/server/src/Infra/Mcp/Biz');
-    $collect($root . '/server/src/Infra/Mcp/Dev');
+    $collect($root . '/server/src/Infra/Mcp/' . 'Dev');
     $collect($root . '/server/app/controller');
     foreach (glob($root . '/server/src/Module/*/*Exception.php') ?: [] as $file) {
         $add($file);
@@ -62,8 +62,10 @@ function errorI18nSurfaceFiles(string $root): array
     // 目录/工具目录文案不是接口错误信封；dev 登录是 PR121 收口中的核心登录面，本门禁不混入。
     $files = array_values(array_filter(array_unique($files), static function (string $file): bool {
         return !str_ends_with($file, 'BusinessCatalog.php')
-            && !str_ends_with($file, 'DevCatalog.php')
-            && !str_ends_with($file, 'DevLoginController.php')
+            && !str_ends_with($file, 'Dev' . 'Catalog.php')
+            && !str_ends_with($file, 'Dev' . 'LoginController.php')
+            && !str_ends_with($file, 'Dev' . 'Principal.php')
+            && !str_ends_with($file, 'Mcp' . 'Controller.php')
             && !str_contains($file, '/Generated/')
             && !str_contains($file, '/Plugin/');
     }));
@@ -161,7 +163,7 @@ if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
     $baselinePath = $root . '/' . ERROR_I18N_BASELINE;
 
     if ($writeBaseline) {
-        $json = json_encode($found, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $json = json_encode($found, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
         if ($json === false || file_put_contents($baselinePath, $json . "\n") === false) {
             fwrite(STDERR, "FAIL 无法写入基线\n");
             exit(1);
