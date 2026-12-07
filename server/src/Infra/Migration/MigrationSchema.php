@@ -508,7 +508,7 @@ final class MigrationSchema
             . ' FROM pg_constraint con'
             . ' JOIN pg_class c ON c.oid = con.conrelid'
             . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
-            . " WHERE n.nspname = 'public' ORDER BY c.relname, con.conname"
+            . " WHERE n.nspname = 'public' AND con.contype <> 'n' ORDER BY c.relname, con.conname"
         );
         foreach ($rows as $row) {
             $key = 'table:' . self::text($row, 'schema_name') . '.' . self::text($row, 'table_name');
