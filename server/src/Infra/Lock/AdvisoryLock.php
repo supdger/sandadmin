@@ -61,8 +61,9 @@ final class AdvisoryLock
             throw new LockUnavailable('busy', '咨询锁被其他会话持有：' . $resource->key());
         }
         $started = ($this->clock)();
+        $operationClosure = \Closure::fromCallable($operation);
         try {
-            $result = $operation();
+            $result = $operationClosure->__invoke();
         } catch (\Throwable $error) {
             $this->releaseOrDiscard($key, $params, $resource);
             throw $error;
@@ -76,7 +77,11 @@ final class AdvisoryLock
         return $result;
     }
 
-    /** 释放失败或返回值不明即销毁该物理会话：残留会话锁会挡住后续诊断。 */
+    /**
+     * 释放失败或返回值不明即销毁该物理会话：残留会话锁会挡住后续诊断。
+     *
+     * @param array<string, int|string> $params
+     */
     private function releaseOrDiscard(int|string $key, array $params, LockResource $resource): void
     {
         try {

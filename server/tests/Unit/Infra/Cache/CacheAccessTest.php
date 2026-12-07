@@ -23,7 +23,7 @@ use Sandadmin\Infra\Lock\LockRegistry;
 use Sandadmin\Infra\Lock\RedisLeaseLock;
 
 /** 行源可替换的 DB 副本：单测不连真库，预热行以夹具数组注入。 */
-final class FakeRowCacheStore extends DatabaseCacheStore
+final class StubCacheStore extends DatabaseCacheStore
 {
     /** @param array<string, array{payload: string|null}> $rows digest hex => row */
     public function __construct(private readonly array $rows)
@@ -58,7 +58,7 @@ final class FakeRowCacheStore extends DatabaseCacheStore
 final class CacheAccessTest extends TestCase
 {
     /** @var array<string, string> */
-    private array $redisData = [];
+    private array $redisValues = [];
 
     /** @var array<string, int> */
     private array $redisTtl = [];
@@ -68,49 +68,53 @@ final class CacheAccessTest extends TestCase
     /** @return \Closure(string, list<string>): mixed */
     private function redisCommand(): \Closure
     {
-        return function (string $command, array $args): mixed {
-            $name = strtoupper($command);
-            if ($name === 'GET') {
-                return $this->redisData[$args[0]] ?? null;
+        return \Closure::fromCallable([$this, 'fakeRedisCommand']);
+    }
+
+    /** @param list<string> $args */
+    private function fakeRedisCommand(string $command, array $args): mixed
+    {
+        $name = strtoupper($command);
+        if ($name === 'GET') {
+            return $this->redisValues[$args[0]] ?? null;
+        }
+        if ($name === 'DEL') {
+            unset($this->redisValues[$args[0]], $this->redisTtl[$args[0]]);
+
+            return 1;
+        }
+        if ($name === 'SET') {
+            $hasNx = in_array('NX', $args, true);
+            if ($hasNx && isset($this->redisValues[$args[0]])) {
+                return null;
             }
-            if ($name === 'DEL') {
-                unset($this->redisData[$args[0]], $this->redisTtl[$args[0]]);
+            $this->redisValues[$args[0]] = (string) $args[1];
+            foreach (['EX', 'PX'] as $unit) {
+                $pos = array_search($unit, $args, true);
+                if (is_int($pos) && isset($args[$pos + 1])) {
+                    $this->redisTtl[$args[0]] = (int) $args[$pos + 1];
+                }
+            }
+
+            return 'OK';
+        }
+        if ($name === 'EVAL') {
+            // 续租/释放 Lua 的极简语义：token 匹配才动作；参数序同 EVAL script numkeys key argv...
+            $key = $args[2] ?? '';
+            $token = $args[3] ?? '';
+            if (($this->redisValues[$key] ?? null) === $token) {
+                if (str_contains((string) $args[0], 'PEXPIRE')) {
+                    return 1;
+                }
+                unset($this->redisValues[$key]);
 
                 return 1;
             }
-            if ($name === 'SET') {
-                $hasNx = in_array('NX', $args, true);
-                if ($hasNx && isset($this->redisData[$args[0]])) {
-                    return null;
-                }
-                $this->redisData[$args[0]] = (string) $args[1];
-                foreach (['EX', 'PX'] as $unit) {
-                    $pos = array_search($unit, $args, true);
-                    if (is_int($pos) && isset($args[$pos + 1])) {
-                        $this->redisTtl[$args[0]] = (int) $args[$pos + 1];
-                    }
-                }
 
-                return 'OK';
-            }
-            if ($name === 'EVAL') {
-                // 续租/释放 Lua 的极简语义：token 匹配才动作；参数序同 EVAL script numkeys key argv...
-                $key = $args[2] ?? '';
-                $token = $args[3] ?? '';
-                if (($this->redisData[$key] ?? null) === $token) {
-                    if (str_contains((string) $args[0], 'PEXPIRE')) {
-                        return 1;
-                    }
-                    unset($this->redisData[$key]);
+            return 0;
+        }
 
-                    return 1;
-                }
-
-                return 0;
-            }
-
-            return null;
-        };
+        return null;
     }
 
     private function lockRegistry(): LockRegistry
@@ -135,7 +139,7 @@ final class CacheAccessTest extends TestCase
         $rebuild = new RedisLeaseLock($this->lockRegistry(), str_repeat('a', 32), $this->redisCommand(), fn (): float => $this->fakeNow);
         $circuit = $circuit ?? new CacheCircuit(fn (): float => $this->fakeNow);
         $fallback = new FallbackCache(
-            new FakeRowCacheStore($rows),
+            new StubCacheStore($rows),
             // 单测不考预算本身：给到包络上限，避免令牌桶干扰状态机断言
             new CacheBudget(fn (): float => $this->fakeNow, 32, 32, 16),
             new CacheCircuit(fn (): float => $this->fakeNow),
@@ -148,7 +152,6 @@ final class CacheAccessTest extends TestCase
             $fallback,
             300,
             60,
-            fn (): float => $this->fakeNow,
             function (int $microseconds): void {
                 $this->fakeNow += $microseconds / 1_000_000;
             },
@@ -177,7 +180,7 @@ final class CacheAccessTest extends TestCase
         $access = $this->access([], $circuit);
         $prepared = PreparedCacheKey::create($this->allowEntry(), 'deploy-test', 'core', 'color:list');
         $loads = 0;
-        $lookup = $access->rememberPrepared($prepared, static function () use (&$loads): ?string {
+        $lookup = $access->rememberPrepared($prepared, static function () use (&$loads): string {
             $loads++;
 
             return '{"a":1}';
@@ -186,7 +189,7 @@ final class CacheAccessTest extends TestCase
         self::assertSame(CacheLookup::UNAVAILABLE, $lookup->status());
 
         // 普通键在熔断期同样不得触源
-        $lookup = $access->remember($this->key(), static function () use (&$loads): ?string {
+        $lookup = $access->remember($this->key(), static function () use (&$loads): string {
             $loads++;
 
             return '{"a":1}';
@@ -227,8 +230,8 @@ final class CacheAccessTest extends TestCase
         self::assertSame(0, $loads);
 
         // 数据版本错配同理隔离
-        $wrongData = PreparedCacheKey::create($this->allowEntry('v1', 'd2'), 'deploy-test', 'core', 'color:list');
-        $lookup = $access->rememberPrepared($wrongData, static function () use (&$loads): ?string {
+        $wrongDataset = PreparedCacheKey::create($this->allowEntry('v1', 'd2'), 'deploy-test', 'core', 'color:list');
+        $lookup = $access->rememberPrepared($wrongDataset, static function () use (&$loads): ?string {
             $loads++;
 
             return null;
@@ -240,10 +243,10 @@ final class CacheAccessTest extends TestCase
         $rowsNoActivation = [
             bin2hex($correct->key()->digest()) => ['payload' => '{"colors":["red"]}'],
         ];
-        $circuit2 = new CacheCircuit(fn (): float => $this->fakeNow);
-        $circuit2->reportFailure();
-        $access2 = $this->access($rowsNoActivation, $circuit2);
-        $lookup = $access2->rememberPrepared($correct, static function () use (&$loads): ?string {
+        $coldCircuit = new CacheCircuit(fn (): float => $this->fakeNow);
+        $coldCircuit->reportFailure();
+        $coldAccess = $this->access($rowsNoActivation, $coldCircuit);
+        $lookup = $coldAccess->rememberPrepared($correct, static function () use (&$loads): ?string {
             $loads++;
 
             return null;
@@ -268,8 +271,8 @@ final class CacheAccessTest extends TestCase
         self::assertSame(CacheLookup::HIT, $lookup->status());
         self::assertTrue($lookup->value()?->isNegative());
         $redisKey = $key->redisKey();
-        self::assertArrayHasKey($redisKey, $this->redisData);
-        self::assertSame('N', $this->redisData[$redisKey]);
+        self::assertArrayHasKey($redisKey, $this->redisValues);
+        self::assertSame('N', $this->redisValues[$redisKey]);
         $ttl = $this->redisTtl[$redisKey] ?? 0;
         self::assertGreaterThanOrEqual(57, $ttl);
         self::assertLessThanOrEqual(63, $ttl);
@@ -284,11 +287,11 @@ final class CacheAccessTest extends TestCase
         self::assertSame(CacheLookup::NEGATIVE_HIT, $lookup->status());
 
         // 正值 TTL 同样在 ±5% 抖动带内，且最少一秒
-        $access2 = $this->access([]);
-        $key2 = $this->key('dict', 'v1', 'd1', 'color:detail');
-        $lookup = $access2->remember($key2, static fn (): ?string => '{"c":"red"}');
+        $coldAccess = $this->access([]);
+        $detailKey = $this->key('dict', 'v1', 'd1', 'color:detail');
+        $lookup = $coldAccess->remember($detailKey, static fn (): string => '{"c":"red"}');
         self::assertSame(CacheLookup::HIT, $lookup->status());
-        $ttl = $this->redisTtl[$key2->redisKey()] ?? 0;
+        $ttl = $this->redisTtl[$detailKey->redisKey()] ?? 0;
         self::assertGreaterThanOrEqual(285, $ttl);
         self::assertLessThanOrEqual(315, $ttl);
 

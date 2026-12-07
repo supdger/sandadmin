@@ -123,7 +123,12 @@ final class DatabaseLeaseLockTest extends TestCase
     {
         self::assertNotNull($this->connA);
 
-        return (int) $this->connA->fetchOne('SELECT COUNT(*) FROM sand_system_cache');
+        $count = $this->connA->fetchOne('SELECT COUNT(*) FROM sand_system_cache');
+        if (!is_int($count) && !(is_string($count) && ctype_digit($count))) {
+            self::fail('COUNT 查询返回了非整数值');
+        }
+
+        return (int) $count;
     }
 
     public function testExpiredOwnerCannotWriteAfterNewFence(): void
@@ -150,7 +155,9 @@ final class DatabaseLeaseLockTest extends TestCase
         // 旧持有人 A 的 fencing 核验必须失败：fence 已易主，受保护写入一行都不许进
         $digest = hash('sha256', 'victim-key');
         try {
-            $this->guardedCacheWrite($lockA, $leaseA, $this->connA, $digest);
+            $connA = $this->connA;
+        self::assertNotNull($connA);
+        $this->guardedCacheWrite($lockA, $leaseA, $connA, $digest);
             self::fail('过期持有人的受保护写入必须被拒绝');
         } catch (LockUnavailable $unavailable) {
             self::assertSame('fence_mismatch', $unavailable->reason());
@@ -158,7 +165,9 @@ final class DatabaseLeaseLockTest extends TestCase
         self::assertSame(0, $this->cacheRowCount());
 
         // 新持有人 B 的受保护写入正常提交
-        $this->guardedCacheWrite($lockB, $leaseB, $this->connB, $digest);
+        $connB = $this->connB;
+        self::assertNotNull($connB);
+        $this->guardedCacheWrite($lockB, $leaseB, $connB, $digest);
         self::assertSame(1, $this->cacheRowCount());
         $lockB->release($leaseB);
     }
@@ -220,7 +229,11 @@ final class DatabaseLeaseLockTest extends TestCase
         self::assertNull($row['owner_id']);
         self::assertNull($row['lease_token']);
         self::assertNull($row['expire_time']);
-        self::assertSame(1, (int) $row['fence_token']);
+        $fence = $row['fence_token'];
+        if (!is_int($fence) && !(is_string($fence) && ctype_digit($fence))) {
+            self::fail('fence_token 读数非法');
+        }
+        self::assertSame(1, (int) $fence);
 
         // 再领取 fence 继续单调加一，不倒退
         $second = $lockA->acquire($resource);
@@ -250,4 +263,5 @@ final class DatabaseLeaseLockTest extends TestCase
             self::assertSame('expired', $unavailable->reason());
         }
     }
+
 }

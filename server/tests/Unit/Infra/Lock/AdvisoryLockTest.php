@@ -36,6 +36,10 @@ final class AdvisoryLockTest extends TestCase
      * @param list<mixed> $fetchOneSequence executeQuery 按调用序吐出的 fetchOne 值
      * @return array{Connection, object}
      */
+    /**
+     * @param list<mixed> $fetchOneSequence
+     * @return array{\PHPUnit\Framework\MockObject\MockObject&Connection}
+     */
     private function connection(array $fetchOneSequence): array
     {
         $connection = $this->createMock(Connection::class);

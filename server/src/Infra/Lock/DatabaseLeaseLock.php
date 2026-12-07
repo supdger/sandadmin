@@ -58,7 +58,6 @@ final class DatabaseLeaseLock
         $token = random_bytes(32);
         $fence = 0;
         $expireAt = null;
-        $granted = false;
         $this->conn->beginTransaction();
         try {
             $now = $this->dbNow();
@@ -68,7 +67,7 @@ final class DatabaseLeaseLock
                 ['lock_key' => $resource->key(), 'now_time' => $nowText],
             );
             $row = $this->conn->executeQuery(
-                $this->dialect->lockSelectForUpdateSql(),
+                $this->dialect->selectForUpdateSql(),
                 ['lock_key' => $resource->key()],
             )->fetchAssociative();
             if (!is_array($row)) {
@@ -84,7 +83,11 @@ final class DatabaseLeaseLock
                     return null;
                 }
             }
-            $fence = (int) $row['fence_token'];
+            $fenceRaw = $row['fence_token'];
+            if (!is_int($fenceRaw) && !(is_string($fenceRaw) && ctype_digit($fenceRaw))) {
+                throw new LockUnavailable('grant_unknown', 'fence_token 读数非法：' . $resource->key());
+            }
+            $fence = (int) $fenceRaw;
             if ($fence >= PHP_INT_MAX) {
                 $this->conn->rollBack();
                 throw new LockUnavailable('frozen', 'fence_token 已达 signed bigint 上限，锁冻结：' . $resource->key());
@@ -108,7 +111,6 @@ final class DatabaseLeaseLock
                 ],
                 ['lease_token' => ParameterType::BINARY],
             );
-            $granted = true;
         } catch (LockUnavailable $unavailable) {
             $this->rollbackQuietly();
             throw $unavailable;
@@ -124,10 +126,6 @@ final class DatabaseLeaseLock
             $this->discardSession();
             throw new LockUnavailable('commit_unknown', '锁授予提交结果不明', $error);
         }
-        if (!$granted || $expireAt === null) {
-            throw new LockUnavailable('grant_unknown', '锁授予状态不一致');
-        }
-
         return DatabaseLease::create($resource, $this->ownerId, $token, $fence, $ttlMs, ($this->clock)());
     }
 
@@ -177,10 +175,6 @@ final class DatabaseLeaseLock
             $this->discardSession();
             throw new LockUnavailable('commit_unknown', '锁续租提交结果不明', $error);
         }
-        if (!$expireAt instanceof \DateTimeImmutable) {
-            throw new LockUnavailable('grant_unknown', '锁续租状态不一致');
-        }
-
         return DatabaseLease::create(
             $lease->resource(),
             $lease->ownerId(),
@@ -255,7 +249,7 @@ final class DatabaseLeaseLock
     private function lockRow(LockResource $resource): array
     {
         $row = $this->conn->executeQuery(
-            $this->dialect->lockSelectForUpdateSql(),
+            $this->dialect->selectForUpdateSql(),
             ['lock_key' => $resource->key()],
         )->fetchAssociative();
         if (!is_array($row)) {
@@ -273,9 +267,14 @@ final class DatabaseLeaseLock
             $token = stream_get_contents($token);
         }
 
+        $fence = $row['fence_token'];
+        if (!is_int($fence) && !(is_string($fence) && ctype_digit($fence))) {
+            return false;
+        }
+
         return $row['owner_id'] === $lease->ownerId()
             && $token === $lease->token()
-            && (int) $row['fence_token'] === $lease->fenceToken();
+            && (int) $fence === $lease->fenceToken();
     }
 
     /** @param array<string, mixed> $row */
@@ -288,12 +287,7 @@ final class DatabaseLeaseLock
 
     private static function addMs(\DateTimeImmutable $time, int $ms): \DateTimeImmutable
     {
-        $shifted = $time->modify('+' . $ms . ' milliseconds');
-        if (!$shifted instanceof \DateTimeImmutable) {
-            throw new LockUnavailable('grant_unknown', '租约截止时间计算失败');
-        }
-
-        return $shifted;
+        return $time->modify('+' . $ms . ' milliseconds');
     }
 
     private function assertResource(LockResource $resource): void

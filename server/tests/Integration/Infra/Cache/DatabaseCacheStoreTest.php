@@ -61,13 +61,6 @@ final class DatabaseCacheStoreTest extends TestCase
         return new DatabaseCacheStore($this->conn);
     }
 
-    private function isMysql(): bool
-    {
-        self::assertNotNull($this->conn);
-
-        return MigrationDialect::fromConnection($this->conn) === MigrationDialect::Mysql;
-    }
-
     private function key(string $biz, string $schema = 'v1', string $data = 'd1'): CacheKey
     {
         return CacheKey::create('deploy-test', 'dict', 'core', $schema, $data, $biz);
@@ -128,11 +121,15 @@ final class DatabaseCacheStoreTest extends TestCase
         self::assertSame([], $rows);
 
         // 同键刷新保留原 id，载荷与到期替换
-        $firstId = (int) $this->conn->fetchOne(
+        $firstIdRaw = $this->conn->fetchOne(
             'SELECT id FROM sand_system_cache WHERE cache_key = :digest',
             ['digest' => $valid->digest()],
             ['digest' => ParameterType::BINARY],
         );
+        if (!is_int($firstIdRaw) && !(is_string($firstIdRaw) && ctype_digit($firstIdRaw))) {
+            self::fail('缓存行 id 读数非法');
+        }
+        $firstId = (int) $firstIdRaw;
         $refreshed = json_encode(['pad' => 'refreshed'], JSON_THROW_ON_ERROR);
         $store->storeRows([[
             'id' => SnowflakeRuntime::next(),
@@ -146,7 +143,11 @@ final class DatabaseCacheStoreTest extends TestCase
             ['digest' => ParameterType::BINARY],
         );
         self::assertIsArray($row);
-        self::assertSame($firstId, (int) $row['id']);
+        $rowId = $row['id'];
+        if (!is_int($rowId) && !(is_string($rowId) && ctype_digit($rowId))) {
+            self::fail('缓存行 id 形状非法');
+        }
+        self::assertSame($firstId, (int) $rowId);
         $payload = $row['payload'];
         if (is_resource($payload)) {
             $payload = stream_get_contents($payload);
@@ -176,7 +177,11 @@ final class DatabaseCacheStoreTest extends TestCase
         self::assertSame(2, $second);
         self::assertSame(0, $store->deleteExpiredBatch(200));
         // 有效行不受清理影响
-        self::assertSame(2, (int) $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_cache'));
+        $remain = $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_cache');
+        if (!is_int($remain) && !(is_string($remain) && ctype_digit($remain))) {
+            self::fail('COUNT 读数非法');
+        }
+        self::assertSame(2, (int) $remain);
     }
 
     public function testMeasureUsageCountsRowsAndBytes(): void

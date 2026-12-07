@@ -17,7 +17,9 @@ use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationRunner;
 
 /**
- * 缓存与锁迁移循环真库验证：空白库 0008→0011→0008→0011。
+ * 缓存与锁迁移循环真库验证：空白库 0007→0011→0007→0011。
+ * （main 上 0008 属并行 PR 未合入，回退边界用已合入的最高版本 0007；
+ * 0008 合入后同一文件清单顺序不变，循环语义等价）
  * 结构等价、down 前锁表零行（本测试不写任何锁行）、MySQL 中断口径
  * 遵守核心契约（半成品库拒绝重跑由 MigrationRunnerTest 覆盖）。
  * 需要 SAND_TEST_DB_URL；另建 <库名>_remaining 临时库，不碰共享测试库。
@@ -105,16 +107,16 @@ final class RemainingMigrationTest extends TestCase
         $this->assertCacheTableShape();
         self::assertTrue($this->indexExists('sand_system_cache', 'ix_sand_system_cache_expire_time'));
 
-        // down 到 0008：只回退 0011/0010/0009 三步，锁表全程零行
+        // down 到 0007：只回退 0011/0010/0009 三步，锁表全程零行
         self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_lock'));
-        $report = $runner->downgrade('host', '0008');
+        $report = $runner->downgrade('host', '0007');
         self::assertSame(
             ['0011', '0010', '0009'],
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_lock'));
         self::assertFalse($this->tableExists('sand_system_cache'));
-        // 0008 之前的宿主结构不受回退影响
+        // 0007 及之前的宿主结构不受回退影响
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
 
         // 再升级到 0011：结构等价重建，索引列序与首轮一致
@@ -270,6 +272,11 @@ final class RemainingMigrationTest extends TestCase
     /** @param array<string, mixed> $params */
     private function countRows(string $sql, array $params = []): int
     {
-        return (int) $this->conn()->fetchOne($sql, $params);
+        $value = $this->conn()->fetchOne($sql, $params);
+        if (!is_int($value) && !(is_string($value) && ctype_digit($value))) {
+            self::fail('COUNT 查询返回了非整数值');
+        }
+
+        return (int) $value;
     }
 }

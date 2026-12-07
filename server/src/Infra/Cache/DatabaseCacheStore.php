@@ -32,7 +32,7 @@ class DatabaseCacheStore
      * 返回形状 digest hex => row；查询失败抛异常，由调用方折算 unavailable。
      *
      * @param list<string> $digests 32 字节二进制摘要
-     * @return array<string, array{id: string, cache_key: mixed, payload: mixed, expire_time: mixed}>
+     * @return array<string, array<string, mixed>> 键为摘要 hex，值为原始行
      */
     public function findRows(array $digests): array
     {
@@ -41,7 +41,7 @@ class DatabaseCacheStore
         }
         $placeholders = [];
         $params = [];
-        foreach (array_values($digests) as $index => $digest) {
+        foreach ($digests as $index => $digest) {
             $placeholders[] = ':key' . $index;
             $params['key' . $index] = $digest;
         }
@@ -166,10 +166,15 @@ class DatabaseCacheStore
             'SELECT COUNT(*) AS rows_total, COALESCE(SUM(' . $lengthExpr . '), 0) AS bytes_total FROM sand_system_cache',
         )->fetchAssociative();
 
-        return [
-            'rows' => is_array($row) ? (int) $row['rows_total'] : 0,
-            'bytes' => is_array($row) ? (int) $row['bytes_total'] : 0,
-        ];
+        if (!is_array($row)) {
+            return ['rows' => 0, 'bytes' => 0];
+        }
+        $rowsTotal = $row['rows_total'];
+        $bytesTotal = $row['bytes_total'];
+        $rowsCount = is_int($rowsTotal) || (is_string($rowsTotal) && ctype_digit($rowsTotal)) ? (int) $rowsTotal : 0;
+        $bytesCount = is_int($bytesTotal) || (is_string($bytesTotal) && ctype_digit($bytesTotal)) ? (int) $bytesTotal : 0;
+
+        return ['rows' => $rowsCount, 'bytes' => $bytesCount];
     }
 
     private function expireExpression(int $ttlSeconds): string

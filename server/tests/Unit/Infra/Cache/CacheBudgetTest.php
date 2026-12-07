@@ -143,12 +143,12 @@ final class CacheBudgetTest extends TestCase
         $circuit->reportFailure();
         self::assertSame(CacheCircuit::OPEN, $circuit->state());
         // 连续故障计数被成功打断：两次失败 + 成功 + 两次失败仍不开
-        $circuit2 = new CacheCircuit($clock, 10, 2000, 1, 0, 3);
-        $circuit2->reportFailure();
-        $circuit2->reportFailure();
-        $circuit2->reportSuccess();
-        $circuit2->reportFailure();
-        $circuit2->reportFailure();
-        self::assertSame(CacheCircuit::CLOSED, $circuit2->state());
+        $openCircuit = new CacheCircuit($clock, 10, 2000, 1, 0, 3);
+        $openCircuit->reportFailure();
+        $openCircuit->reportFailure();
+        $openCircuit->reportSuccess();
+        $openCircuit->reportFailure();
+        $openCircuit->reportFailure();
+        self::assertSame(CacheCircuit::CLOSED, $openCircuit->state());
     }
 }

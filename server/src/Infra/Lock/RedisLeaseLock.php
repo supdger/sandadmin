@@ -95,6 +95,9 @@ LUA;
             $this->redisKey($lease->resource()),
             [$this->ownerId . $lease->token(), (string) $ttlMs],
         );
+        if (!is_int($reply) && !(is_string($reply) && ctype_digit($reply))) {
+            throw new LockUnavailable('grant_unknown', 'Redis 锁续租返回形状非法');
+        }
         if ((int) $reply !== 1) {
             throw new LockUnavailable('fence_mismatch', 'Redis 锁续租 token 不匹配');
         }
@@ -112,6 +115,9 @@ LUA;
             $this->redisKey($lease->resource()),
             [$this->ownerId . $lease->token()],
         );
+        if (!is_int($reply) && !(is_string($reply) && ctype_digit($reply))) {
+            throw new LockUnavailable('release_unknown', 'Redis 锁释放返回形状非法');
+        }
         if ((int) $reply !== 1 && (int) $reply !== 0) {
             throw new LockUnavailable('release_unknown', 'Redis 锁释放返回形状非法');
         }

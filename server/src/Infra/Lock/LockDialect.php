@@ -63,7 +63,7 @@ enum LockDialect: string
             . ' VALUES (:lock_key, 0, :now_time, :now_time)';
     }
 
-    public function lockSelectForUpdateSql(): string
+    public function selectForUpdateSql(): string
     {
         return 'SELECT id, owner_id, lease_token, expire_time, fence_token'
             . ' FROM sand_system_lock WHERE lock_key = :lock_key FOR UPDATE';

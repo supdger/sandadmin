@@ -19,14 +19,10 @@ use Sandadmin\Infra\Lock\LockUnavailable;
  */
 final class CacheAccess
 {
-    /** @var \Closure(): float */
-    private readonly \Closure $clock;
-
     /** @var \Closure(int): void */
     private readonly \Closure $sleep;
 
     /**
-     * @param callable(): float|null $monotonicClock 测试注入单调时钟（秒）
      * @param callable(int): void|null $sleepMicroseconds 测试注入睡眠
      */
     public function __construct(
@@ -36,7 +32,6 @@ final class CacheAccess
         private readonly ?FallbackCache $fallback,
         private readonly int $ttlSeconds = 300,
         private readonly int $nullTtlSeconds = 60,
-        ?callable $monotonicClock = null,
         ?callable $sleepMicroseconds = null,
     ) {
         if ($ttlSeconds < 10 || $ttlSeconds > 86400) {
@@ -45,9 +40,6 @@ final class CacheAccess
         if ($nullTtlSeconds < 5 || $nullTtlSeconds > 120 || $nullTtlSeconds >= $ttlSeconds) {
             throw new \InvalidArgumentException('空值 TTL 必须在 5-120 秒且小于正值 TTL');
         }
-        $this->clock = $monotonicClock === null
-            ? static fn (): float => hrtime(true) / 1e9
-            : \Closure::fromCallable($monotonicClock);
         $this->sleep = $sleepMicroseconds === null
             ? static function (int $microseconds): void {
                 usleep($microseconds);
@@ -63,7 +55,7 @@ final class CacheAccess
      */
     public function remember(CacheKey $key, callable $load): CacheLookup
     {
-        return $this->resolve($key, null, $load);
+        return $this->resolve($key, null, \Closure::fromCallable($load));
     }
 
     /**
@@ -73,11 +65,10 @@ final class CacheAccess
      */
     public function rememberPrepared(PreparedCacheKey $prepared, callable $load): CacheLookup
     {
-        return $this->resolve($prepared->key(), $prepared, $load);
+        return $this->resolve($prepared->key(), $prepared, \Closure::fromCallable($load));
     }
 
-    /** @param callable(): ?string $load */
-    private function resolve(CacheKey $key, ?PreparedCacheKey $prepared, callable $load): CacheLookup
+    private function resolve(CacheKey $key, ?PreparedCacheKey $prepared, \Closure $load): CacheLookup
     {
         $circuitState = $this->circuit->state();
         if ($circuitState === CacheCircuit::OPEN) {
@@ -130,7 +121,10 @@ final class CacheAccess
             return CacheLookup::unavailable();
         }
         try {
-            $payload = $load();
+            $payload = $load->__invoke();
+            if (!is_string($payload) && $payload !== null) {
+                throw new \UnexpectedValueException('回源载荷必须是 JSON 字符串或 null');
+            }
             if ($payload === null) {
                 $value = CacheValue::negative();
                 $ttl = $this->jitter($this->nullTtlSeconds);
