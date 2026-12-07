@@ -1,0 +1,23 @@
+已核对：`origin/main` 与远端一致（`bdbc790f1a97d5f80b944793f8e5d73a9e938595`），我已在任务目录生成干净快照和 `sol-contract-input.md`；现在只发起这一次 `gpt-6.2-sol` 只读调用，过程日志会落到 `sol-contract-run.log`。
+
+第一次 CLI 在模型启动前被本机 trust 检查拦住（日志里没有 session id、没有进入 Sol，也没有产生输出）；这不是一次有效模型调用。我按刚核对过的 `codex exec --help` 补上官方参数 `--skip-git-repo-check` 重新发起，日志会保留这次前置失败痕迹，不隐瞒。
+
+已完成。核心结论如下：
+
+- 迁移器契约已定稿：先落独立提交的执行意图，再执行迁移、结构核验，最后同事务记账和结案；MySQL 中断后禁止自动重放，只能诊断、恢复或凭证据人工结案。
+- 雪花节点契约已定稿：节点永久登记、固定/动态互斥、令牌 + 租约 + 持久时间窗口上界防重；数据库回档防护必须依赖独立 witness 水位服务，未建好前生产发号不能启用。
+- `down` 门禁已收紧为：只有 `test` 环境且目标命中隔离测试白名单才允许，否则退出码 `6`。
+- 后续可免费派 SWE-2.1 直接施工 `0008` 机械 SQL、配置/DTO、纯算法、CLI 参数解析、测试夹具和文档；核心并发、恢复、门禁、witness 协议和双库故障证据必须独立复核。
+
+交付物：
+
+- 契约全文：[step2-core-contract.md](file:///Users/supdger/agent-work/assistant/sol-step2-contract-1207/step2-core-contract.md)
+- 结果汇总：[RESULT.md](file:///Users/supdger/agent-work/assistant/sol-step2-contract-1207/RESULT.md)
+- Sol 输入：[sol-contract-input.md](file:///Users/supdger/agent-work/assistant/sol-step2-contract-1207/sol-contract-input.md)
+- 运行日志：[sol-contract-run.log](file:///Users/supdger/agent-work/assistant/sol-step2-contract-1207/sol-contract-run.log)
+
+透明记录：第一次 CLI 在模型启动前被本机 trust 检查拦住，未进入模型、未产生 session/output，不计有效调用；之后只发生了 1 次有效 `gpt-6.2-sol` 只读调用，session id `01a24ff7-c538-7132-8cb4-ca2732307eef`，退出码 `0`。日志中 Sol 的 18 条本机命令均为只读检索；本任务未改真实仓库业务代码、未建库、未执行迁移。
+
+进度口径：本任务 5/5 项完成，100%；代码实现 0%（本任务明确不授权实现）；FLOW 仍处于设计契约完成、实现未开始阶段。主协调模型为 `swe-2-1-high`，未调用其他收费模型。
+
+=== RUN COMPLETE ===
