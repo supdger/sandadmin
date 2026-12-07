@@ -12,7 +12,7 @@ use Sandadmin\Domain\File\UnavailableFileActorProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Domain\File\UsageAccess;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
-use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\File\PdoFileRepository;
@@ -20,8 +20,7 @@ use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 
 /**
  * 文件子系统的运行时装配：配置、存储、仓储、服务与各接缝实现。
- * 数据库连接由 ProcessDatabase 按进程复用；CLI 场景仍可经 FileConnection
- * 建一次性连接。
+ * 数据库连接由命名连接注册表按进程复用；仓储当前的 PDO 接缝不改写。
  * 鉴权身份与引用方鉴权在底座（#56/#59）合入前使用默认拒绝实现。
  */
 final readonly class FileRuntime
@@ -41,13 +40,13 @@ final readonly class FileRuntime
             return null;
         }
         $fileConfig = config('file');
-        $database = ProcessDatabase::fromWebman();
-        if (!is_array($fileConfig) || !$database instanceof ProcessDatabase) {
+        $registry = ConnectionRegistry::fromWebman();
+        if (!is_array($fileConfig) || !$registry instanceof ConnectionRegistry) {
             return null;
         }
         try {
             $config = StorageConfig::fromArray(self::stringKeyed($fileConfig));
-            $pdo = $database->pdo();
+            $pdo = $registry->hostDatabase()->pdo();
             $storage = LocalFileStorage::open($config->root);
             $repository = new PdoFileRepository($pdo);
             $cleanup = new PdoCleanupQueue($pdo);

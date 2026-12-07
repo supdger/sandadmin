@@ -9,7 +9,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
-use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\ConnectionUsage;
+use Sandadmin\Infra\Db\Observation\SqlLogObserver;
 
 /**
  * CLI 入口装配：加载 .env 与 config/task.php，构造 TaskRuntime。
@@ -27,18 +29,22 @@ final class TaskCli
             require_once $basePath . DIRECTORY_SEPARATOR . 'support' . DIRECTORY_SEPARATOR . 'gssencmode.php';
         }
         self::loadConfig($basePath);
-        $databaseConfig = self::databaseConfig();
+        $databaseConfig = function_exists('config') ? config('database') : null;
         $taskConfig = self::taskConfig($basePath);
-        if ($databaseConfig === null || $taskConfig === null) {
+        if (!is_array($databaseConfig) || $taskConfig === null) {
             return ['error' => '配置加载失败'];
         }
 
         try {
+            $registry = ConnectionRegistry::fromDatabaseConfig($databaseConfig, SqlLogObserver::fromWebman());
+            $database = $registry->hostDatabase('default', ConnectionUsage::RuntimeWrite);
+
             return [
                 'runtime' => TaskRuntime::fromPdo(
-                    TaskConnection::pdo($databaseConfig),
+                    $database->pdo(),
                     $taskConfig,
                     self::workerId(),
+                    $database,
                 ),
             ];
         } catch (\Throwable $exception) {
@@ -61,41 +67,6 @@ final class TaskCli
     }
 
     /**
-     * @return array<string, mixed>|null
-     */
-    private static function databaseConfig(): ?array
-    {
-        // config/database.php 依赖 env() 与 base_path()，CLI 下直接解析 .env 后
-        // 手工组装等价连接参数，避免引入 webman 引导。
-        $env = self::envMap();
-        $database = $env['DB_NAME'] ?? '';
-        $username = $env['DB_USER'] ?? '';
-        if ($database === '' || $username === '') {
-            return null;
-        }
-        $type = $env['DB_TYPE'] ?? 'pgsql';
-        $defaultPort = self::isMysqlType($type) ? 3306 : 5432;
-
-        return [
-            'driver' => $type,
-            'host' => $env['DB_HOST'] ?? '127.0.0.1',
-            'port' => (int) ($env['DB_PORT'] ?? $defaultPort),
-            'database' => $database,
-            'username' => $username,
-            'password' => $env['DB_PASSWORD'] ?? '',
-        ];
-    }
-
-    private static function isMysqlType(string $type): bool
-    {
-        try {
-            return DatabaseUrlParser::normalizeDriver($type) === 'pdo_mysql';
-        } catch (\InvalidArgumentException) {
-            return false;
-        }
-    }
-
-    /**
      * @return array<array-key, mixed>|null
      */
     private static function taskConfig(string $basePath): ?array
@@ -107,22 +78,6 @@ final class TaskCli
         $config = require $file;
 
         return is_array($config) ? $config : null;
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private static function envMap(): array
-    {
-        $map = [];
-        foreach (['DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_TYPE'] as $key) {
-            $value = getenv($key);
-            if ($value !== false) {
-                $map[$key] = $value;
-            }
-        }
-
-        return $map;
     }
 
     private static function loadEnvFile(string $file): void

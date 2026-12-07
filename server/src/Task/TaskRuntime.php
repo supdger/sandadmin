@@ -9,12 +9,13 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
 
 /**
  * 任务子系统的运行时装配：存储、投递、执行、处理器清单。
- * 数据库连接由调用方注入（webman 进程经共享连接入口，CLI 经
- * TaskConnection 解析 .env），本类不感知连接来源。
+ * 数据库连接由调用方注入（webman 与 CLI 都经命名连接注册表的对应作用域），
+ * 本类不感知配置解析来源。
  */
 final readonly class TaskRuntime
 {
@@ -24,29 +25,32 @@ final readonly class TaskRuntime
         public TaskExecutor $executor,
         public TaskHandlerFactory $handlers,
         public TaskConfig $config,
+        public ?ProcessDatabase $database = null,
     ) {
     }
 
     /**
-     * webman 进程入口：经 ProcessDatabase 复用本进程连接；CLI 仍走
-     * TaskConnection 的一次性连接。
+     * webman 进程入口：经命名连接注册表复用本进程宿主写连接。
      */
     public static function fromWebman(): ?self
     {
         if (!function_exists('config')) {
             return null;
         }
-        $database = ProcessDatabase::fromWebman();
-        if (!$database instanceof ProcessDatabase) {
+        $registry = ConnectionRegistry::fromWebman();
+        if (!$registry instanceof ConnectionRegistry) {
             return null;
         }
         $taskConfig = config('task');
 
         try {
+            $database = $registry->hostDatabase();
+
             return self::fromPdo(
                 $database->pdo(),
                 is_array($taskConfig) ? $taskConfig : [],
                 self::workerId(),
+                $database,
             );
         } catch (\Throwable $exception) {
             error_log('task 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
@@ -65,7 +69,7 @@ final readonly class TaskRuntime
     /**
      * @param array<array-key, mixed> $taskConfig config/task.php 原始数组
      */
-    public static function fromPdo(\PDO $pdo, array $taskConfig, string $workerId): self
+    public static function fromPdo(\PDO $pdo, array $taskConfig, string $workerId, ?ProcessDatabase $database = null): self
     {
         $config = TaskConfig::fromArray($taskConfig);
         $store = new PdoTaskStore($pdo);
@@ -78,6 +82,7 @@ final readonly class TaskRuntime
             executor: new TaskExecutor($store, $handlers, $clock, $workerId, $config, null, self::taskLogger()),
             handlers: $handlers,
             config: $config,
+            database: $database,
         );
     }
 

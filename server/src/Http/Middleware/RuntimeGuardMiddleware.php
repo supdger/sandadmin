@@ -8,8 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Http\Middleware;
 
 use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\IlluminateTransactionGuard;
-use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Db\ThinkOrmGuard;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Sandadmin\Infra\Runtime\WorkerDrain;
@@ -33,18 +34,18 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
 
     private readonly WorkerDrain $drain;
 
-    private readonly ?ProcessDatabase $database;
+    private readonly ?ConnectionLifecycleInterface $database;
 
     public function __construct(
         ?RequestContextStore $contexts = null,
         ?ProcessRecycle $recycle = null,
         ?WorkerDrain $drain = null,
-        ?ProcessDatabase $database = null,
+        ?ConnectionLifecycleInterface $database = null,
     ) {
         $this->contexts = $contexts ?? new RequestContextStore();
         $this->recycle = $recycle ?? ProcessRecycle::fromConfig();
         $this->drain = $drain ?? self::sharedDrain();
-        $this->database = $database ?? ProcessDatabase::fromWebman();
+        $this->database = $database ?? ConnectionRegistry::fromWebman();
     }
 
     public function process(Request $request, callable $handler): Response
@@ -57,11 +58,8 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
         } finally {
             try {
                 try {
-                    $this->contexts->clear();
-                    $this->contexts->assertResidueFree();
-                } finally {
                     try {
-                        $this->database?->assertNoTransaction();
+                        $this->database?->assertNoTransactions();
                     } finally {
                         try {
                             ThinkOrmGuard::assertNoTransaction();
@@ -69,6 +67,9 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
                             IlluminateTransactionGuard::assertNoTransaction();
                         }
                     }
+                } finally {
+                    $this->contexts->clear();
+                    $this->contexts->assertResidueFree();
                 }
             } finally {
                 try {

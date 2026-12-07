@@ -9,7 +9,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
-use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 
 /**
  * 任务 worker：webman 自定义进程入口，周期性认领并执行任务。
@@ -34,8 +34,8 @@ final class TaskWorker
     private function tick(int $maxBatch): void
     {
         try {
-            $database = ProcessDatabase::fromWebman();
-            $database?->beginUse();
+            $registry = ConnectionRegistry::fromWebman();
+            $registry?->beginUse();
             $runtime = TaskRuntime::fromWebman();
             if ($runtime === null) {
                 return;
@@ -45,7 +45,7 @@ final class TaskWorker
                     break;
                 }
             }
-            $database?->assertNoTransaction();
+            $registry?->assertNoTransactions();
         } catch (\Throwable $exception) {
             // 连接可能已断开：下个周期重建运行时，ProcessDatabase 负责探活重连
             error_log('task_worker tick 异常 ' . $exception::class . ': ' . $exception->getMessage());

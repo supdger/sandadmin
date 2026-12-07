@@ -65,6 +65,29 @@ final class MigrationCommandDirTest extends TestCase
         self::assertStringNotContainsString('整体回滚', $message);
     }
 
+    public function testProductionRejectsDsnAndDownBeforeConnecting(): void
+    {
+        $previous = getenv('APP_ENV');
+        putenv('APP_ENV=production');
+        try {
+            $root = dirname(__DIR__, 4);
+            self::assertSame(2, MigrationCommand::main([
+                'migrate',
+                'status',
+                '--dsn=pgsql://u:p@db.example:5432/app',
+            ], $root));
+            self::assertSame(2, MigrationCommand::main([
+                'migrate',
+                'down',
+                '--connection=default',
+                '--to=0001',
+                '--recovery-point=test',
+            ], $root));
+        } finally {
+            putenv($previous === false ? 'APP_ENV' : 'APP_ENV=' . $previous);
+        }
+    }
+
     private function scratchDir(): string
     {
         $dir = sys_get_temp_dir() . '/sand_migration_dir_test_' . bin2hex(random_bytes(6));

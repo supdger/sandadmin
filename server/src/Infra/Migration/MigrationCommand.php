@@ -7,7 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Migration;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
@@ -16,7 +18,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 
 /**
  * 迁移执行器 CLI（bin/migrate.php）：迁移只走 CLI，不开 HTTP。
- * 连接参数只从 --dsn、SAND_TEST_DB_URL、DB_URL 或 DB_* 环境变量取，不设默认地址。
+ * 连接目标只从显式 --connection 或 --dsn 取；二者互斥，绝不从默认连接或 DB_* 隐式猜测。
  * 退出码：0 成功；2 用法错误；3 锁被占用；4 半成品库；5 迁移执行失败；1 其他错误。
  */
 final class MigrationCommand
@@ -34,50 +36,66 @@ final class MigrationCommand
             return 2;
         }
 
+        $hasDsn = isset($options['dsn']) && $options['dsn'] !== '';
+        $hasConnection = isset($options['connection']) && $options['connection'] !== '';
+        if ($hasDsn === $hasConnection) {
+            fwrite(STDERR, "迁移连接必须显式二选一：--connection=<名称> 或 --dsn=<连接串>；二者互斥且不得省略\n");
+
+            return 2;
+        }
+        if (self::isProduction() && $hasDsn) {
+            fwrite(STDERR, "生产环境正式迁移必须走已登记 --connection；--dsn 仅限隔离测试/恢复演练\n");
+
+            return 2;
+        }
+        if ($command === 'down' && self::isProduction()) {
+            fwrite(STDERR, "生产环境禁止执行迁移 down：回退只切上一版制品并按恢复点/备份恢复\n");
+
+            return 2;
+        }
+
         try {
-            $dsn = self::dsn($options);
-            if ($dsn === null) {
-                fwrite(STDERR, "缺少连接参数：传 --dsn 或设 SAND_TEST_DB_URL / DB_URL / DB_* 环境变量\n");
+            $conn = self::connection($options);
+            try {
+                $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
+                $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
+                $catalog = MigrationCatalog::load(['host' => $dir]);
+                $actor = getenv('SAND_MIGRATION_ACTOR');
+                $actor = is_string($actor) && $actor !== '' ? $actor : (get_current_user() ?: 'cli');
+                $recovery = isset($options['recovery-point'])
+                    ? new ManualRecoveryPoint($options['recovery-point'])
+                    : self::emptyRecovery();
 
-                return 2;
-            }
-            $conn = DriverManager::getConnection(DatabaseUrlParser::parse($dsn));
-            $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
-            $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
-            $catalog = MigrationCatalog::load(['host' => $dir]);
-            $actor = getenv('SAND_MIGRATION_ACTOR');
-            $actor = is_string($actor) && $actor !== '' ? $actor : (get_current_user() ?: 'cli');
-            $recovery = isset($options['recovery-point'])
-                ? new ManualRecoveryPoint($options['recovery-point'])
-                : self::emptyRecovery();
+                $runner = new MigrationRunner($conn, $catalog, $recovery, $actor);
 
-            $runner = new MigrationRunner($conn, $catalog, $recovery, $actor);
+                if ($command === 'status') {
+                    return self::status($runner);
+                }
+                if (!isset($options['recovery-point'])) {
+                    fwrite(STDERR, "up/down 必须带 --recovery-point=<位点>：拿不到可用恢复点拒绝迁移\n");
 
-            if ($command === 'status') {
-                return self::status($runner);
-            }
-            if (!isset($options['recovery-point'])) {
-                fwrite(STDERR, "up/down 必须带 --recovery-point=<位点>：拿不到可用恢复点拒绝迁移\n");
+                    return 2;
+                }
+                if ($command === 'up') {
+                    $to = $options['to'] ?? null;
+                    $report = $runner->upgrade($to);
+                    self::printReport('升级', $report);
 
-                return 2;
-            }
-            if ($command === 'up') {
+                    return 0;
+                }
                 $to = $options['to'] ?? null;
-                $report = $runner->upgrade($to);
-                self::printReport('升级', $report);
+                if ($to === null) {
+                    fwrite(STDERR, "down 必须带 --to=<版本>\n");
 
-                return 0;
+                    return 2;
+                }
+                $namespace = $options['namespace'] ?? 'host';
+                $report = $runner->downgrade($namespace, $to);
+                self::printReport('回退', $report);
+
+            } finally {
+                $conn->close();
             }
-            $to = $options['to'] ?? null;
-            if ($to === null) {
-                fwrite(STDERR, "down 必须带 --to=<版本>\n");
-
-                return 2;
-            }
-            $namespace = $options['namespace'] ?? 'host';
-            $report = $runner->downgrade($namespace, $to);
-            self::printReport('回退', $report);
-
             return 0;
         } catch (MigrationBusyException $error) {
             fwrite(STDERR, $error->getMessage() . "\n");
@@ -118,45 +136,25 @@ final class MigrationCommand
     /**
      * @param array<string, string> $options
      */
-    private static function dsn(array $options): ?string
+    private static function connection(array $options): Connection
     {
         if (isset($options['dsn']) && $options['dsn'] !== '') {
-            return $options['dsn'];
+            return DriverManager::getConnection(DatabaseUrlParser::parse($options['dsn']));
         }
-        foreach (['SAND_TEST_DB_URL', 'DB_URL'] as $name) {
-            $value = getenv($name);
-            if (is_string($value) && $value !== '') {
-                return $value;
-            }
+        $name = $options['connection'] ?? '';
+        $databaseConfig = function_exists('config') ? config('database') : null;
+        if (!is_array($databaseConfig)) {
+            throw new MigrationException('database 配置缺失，无法解析迁移连接');
         }
-        $host = getenv('DB_HOST');
-        $port = getenv('DB_PORT');
-        $database = getenv('DB_NAME');
-        $user = getenv('DB_USER');
-        if (!is_string($host) || $host === ''
-            || !is_string($port) || $port === ''
-            || !is_string($database) || $database === ''
-            || !is_string($user) || $user === '') {
-            return null;
-        }
-        $password = getenv('DB_PASSWORD');
-        $password = is_string($password) ? $password : '';
-        $type = getenv('DB_TYPE');
-        $driver = 'pdo_pgsql';
-        if (is_string($type) && $type !== '') {
-            $driver = DatabaseUrlParser::normalizeDriver($type);
-        }
-        $scheme = $driver === 'pdo_mysql' ? 'mysql' : 'pgsql';
 
-        return sprintf(
-            '%s://%s:%s@%s:%d/%s',
-            $scheme,
-            $user,
-            rawurlencode($password),
-            $host,
-            (int) $port,
-            $database,
-        );
+        return NamedMigrationConnectionProvider::fromDatabaseConfig($databaseConfig)->forMigration($name);
+    }
+
+    private static function isProduction(): bool
+    {
+        $environment = getenv('APP_ENV');
+
+        return is_string($environment) && strtolower($environment) === 'production';
     }
 
     /**
@@ -236,9 +234,9 @@ final class MigrationCommand
               up [--to=0007]                  按命名空间+版本顺序执行未应用迁移
               down --to=0003 [--namespace=host]  倒序执行 .down.sql 回退到目标版本（含）
             选项：
-              --dsn=<scheme://u:p@host:port/db>  连接串，scheme 用 pgsql 或 mysql（pdo-mysql 亦可）；
-                                                 缺省读 SAND_TEST_DB_URL、DB_URL，再按 DB_TYPE 与 DB_* 拼
-                                                 （DB_TYPE 默认 pgsql，mysql 时拼 mysql:// 连接串）
+              --connection=<名称>               已登记迁移连接（当前为 default）；配置缺失即失败，
+                                                 绝不回落运行账号或 database.default
+              --dsn=<scheme://u:p@host:port/db>  仅限隔离测试/恢复演练的显式连接串；与 --connection 互斥
               --migrations=<dir>              迁移目录，默认 server/database/migrations；
                                               MySQL 使用该目录下的 mysql/ 子目录，缺失则报错
               --recovery-point=<ref>          up/down 必填：恢复点位点（快照号/PITR/测试标识），空值拒绝执行

@@ -203,6 +203,7 @@ jobs:
       - name: 应用仓内迁移到 PostgreSQL 测试库
         run: >-
           php bin/migrate.php up
+          --dsn="$SAND_TEST_DB_URL"
           --recovery-point="postgres-integration-pg${{ matrix.postgres_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
       # integration 用例在缺少 SAND_TEST_DB_URL 时会按仓库约定跳过；这里显式
@@ -265,6 +266,7 @@ jobs:
       - name: 应用仓内迁移到 MySQL 测试库
         run: >-
           php bin/migrate.php up
+          --dsn="$SAND_TEST_DB_URL"
           --recovery-point="mysql-integration-mysql${{ matrix.mysql_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
       # integration 用例在缺少 SAND_TEST_DB_URL 时会按仓库约定跳过；这里显式
