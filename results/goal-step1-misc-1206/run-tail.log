@@ -1,0 +1,13 @@
+未完整达成，已按硬约束停住并写好 `RESULT.md`：
+
+`/Users/supdger/agent-work/assistant/goal-step1-misc-1206/RESULT.md`
+
+结论摘要：
+
+- 2-N、2-I、2-Q、2-G：确认 main 上已有合并实现，跳过。
+- 2-D：主体文档已有，但缺安全邮箱备用渠道，不能算完成。
+- 2-L：已开 PR #160：<https://github.com/supdger/sandadmin/pull/160>，未合并；本地 pre-merge 与 CI 快档全绿，但深入 reviewer 给出 REJECT，发现 SSRF host 规范化绕过、TLS 扫描等价字面量漏报、端口启动校验不足、ISATAP 漏项、回环端口例外过宽。
+- dependency-audit 剩余失败来自禁碰的 `sandadmin-artd` vue-i18n advisory；composer 侧 PHPMailer 已修。
+- 下一步需要授权继续修 #160，或用收费模型做安全设计/复验；2-D 还需老板确定安全邮箱或允许占位邮箱。
+
+=== RUN COMPLETE ===
