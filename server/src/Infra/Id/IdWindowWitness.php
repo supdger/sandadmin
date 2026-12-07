@@ -1,0 +1,40 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Infra\Id;
+
+/**
+ * 独立窗口见证端端口。所有方法返回前都必须完成类型、目标、代次与上下界校验；
+ * 网络错误、超时或不可解码一律视为结果不明，不提供撤销 pending 的旁路。
+ */
+interface IdWindowWitness
+{
+    /** @throws SnowflakeUnavailableException 结果不明、冲突或冻结 */
+    public function readDomain(): WitnessDomain;
+
+    /** @throws SnowflakeUnavailableException 结果不明、冲突或冻结 */
+    public function readNode(int $nodeId): WitnessNode;
+
+    /** @throws SnowflakeUnavailableException 条件冲突、冻结或结果不明 */
+    public function reserve(WitnessReserve $operation): void;
+
+    /** @throws SnowflakeUnavailableException 条件冲突、冻结或结果不明 */
+    public function seal(WitnessSeal $operation): void;
+
+    /** @throws SnowflakeUnavailableException 权限不足、证据不符或结果不明 */
+    public function register(WitnessRegistration $registration): void;
+
+    /** @throws SnowflakeUnavailableException 权限不足、证据不符或结果不明 */
+    public function freeze(string $evidence, int $expectedGeneration): void;
+
+    /**
+     * @param array<int, int> $untilByNode 已证明的每节点排他上界，取 max(confirmed,reserved)
+     *
+     * @throws SnowflakeUnavailableException 权限不足、证据不符或结果不明
+     */
+    public function recover(string $evidence, int $expectedGeneration, array $untilByNode): void;
+}

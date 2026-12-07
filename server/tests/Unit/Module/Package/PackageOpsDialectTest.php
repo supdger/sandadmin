@@ -15,7 +15,10 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
+use Sandadmin\Infra\Id\LeasedSnowflake;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Tests\Support\GuardFakeIdNodeCommand;
+use Sandadmin\Tests\Support\IdTestFactory;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Task\SystemClock;
@@ -239,7 +242,7 @@ final class PackageOpsDialectTest extends TestCase
 
     public function testStorePackageMysqlUsesSnowflakeId(): void
     {
-        SnowflakeRuntime::mount(new SnowflakeGenerator(1, new SystemClock(), 10));
+        SnowflakeRuntime::mount(new LeasedSnowflake(new SnowflakeGenerator(1), IdTestFactory::window(1), new GuardFakeIdNodeCommand(), 10, getmypid() ?: 1));
         $connection = $this->mockConnection(true);
         $insert = null;
         $connection->expects($this->once())

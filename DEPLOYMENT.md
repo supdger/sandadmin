@@ -68,7 +68,7 @@
    - `SAND_SITE_ORIGIN`、CSRF 自定义头、跨域白名单；
    - `SAND_TRUSTED_PROXIES`（只有反向代理/CDN 确实可信才配置）；
    - `SAND_CRYPTO_KEY` 与轮换所需 `SAND_CRYPTO_PREVIOUS_KEYS`；
-   - `SAND_IDGEN_NODE_RANGE`、`SAND_IDGEN_NODE_ID`、`SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS`；
+   - `SAND_IDGEN_ALLOCATION_MODE`、`SAND_IDGEN_DOMAIN_KEY`、`SAND_IDGEN_DEPLOYMENT_KEY`、`SAND_IDGEN_NODE_RANGE`、`SAND_IDGEN_NODE_ID`（lease 必须留空）、`SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS`、`SAND_IDGEN_REGISTRY_URL`、`SAND_IDGEN_WITNESS_URL` 与 witness mTLS 三个文件路径；
    - `SANDADMIN_INSTANCES`（同时接流量的部署副本数，不是 worker 数）。
 
 ## 5. 单实例与多实例
@@ -83,6 +83,14 @@
 - 健康检查分存活与就绪：就绪检查应覆盖真实配置的数据库、迁移状态和实际启用的 Redis；不要把“进程还在”当成“可接流量”。
 - 反向代理负责 HTTPS 终止时，`SAND_TRUSTED_PROXIES` 只填真实代理 IP/CIDR。未配置时只信直连对端 IP，转发头一律忽略。
 - 后台页面与 API 的安全响应头由内核输出；反向代理可以兜底补同一组头，但不得放宽 CSP、HSTS、Origin 与 CSRF 约定。
+
+## 6.1 雪花节点租约启用门禁
+
+- `0008_create_id_node` 必须已由统一迁移执行器完成并记账；启动器不建表、不补登记行。
+- 发号登记库必须是 witness 已登记的权威写主，连接使用专用运行角色和可验证 TLS；禁止用 `DB_URL`、从库或代理后的不可识别写主替代。
+- witness 的持久化与备份边界必须独立于业务库；运行、登记、恢复三类 mTLS 身份分离。缺独立 witness、缺旧写主隔离证明或缺经证明从未使用的新号段时，fixed 与 lease 都不得启用。
+- 先用受控 CLI 执行 `register --evidence=<ref>` 完成整段登记，再启用发号 worker。计划切主、还原或克隆前执行 `freeze`；恢复只能走 `recover` 并等待 witness 推进新代次后重启 worker。
+- 释放、崩溃和业务库同身份回档都不允许降低节点上界。发现 `watermark_lost/frozen/primary_unavailable` 时保持停发，不用清理命令绕过。
 
 ## 7. 迁移、升级与回退
 
@@ -106,7 +114,7 @@
 - [ ] 数据库版本在支持矩阵内，连接 TLS 与账号权限按最小化配置。
 - [ ] `.env` 不含占位口令，未进入仓库、日志或截图。
 - [ ] `APP_ENV=production`、`APP_DEBUG=false`，开发登录和开发发信驱动不存在于生产包。
-- [ ] 发号器节点段不与另一套部署重叠。
+- [ ] 发号器节点段不与另一套部署重叠，登记库、独立 witness、清白号段和恢复演练证据齐全。
 - [ ] 反向代理、可信代理、站点源、CSRF、CORS 与 HTTPS 配置一致。
 - [ ] 迁移在测试库完成“升级 → 回退 → 再升级”，生产备份/恢复点可用。
 - [ ] 插件包验签、digest、SBOM、kernel_api 与数据库声明全部通过。
