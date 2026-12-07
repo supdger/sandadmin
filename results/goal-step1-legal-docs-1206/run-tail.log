@@ -1,0 +1,22 @@
+我已核对 `swe-2-1-high` 在 `models.txt` 中标为 Free。接下来会克隆当前 `main` 做纯文档分支，先查清现有版本线和个人数据字段，再写两份合规文档并走检查、PR、reviewer。
+
+个人数据现状已经查清：核心表里有账号、手机号、邮箱、会话 IP/设备、审计操作人、导出文件等真实字段；接口返回和审计 `changes` 的脱敏口径不一致，库表清理与用户匿名化也还没实现。接下来我会把这些按“现状/待实现”分开写进文档，不把设计目标冒充已完成能力。
+
+快档已经全绿（含 PHPStan、deptrac、命名 diff、前端三道和 1303 个 unit 测试），文档词表单独检查也通过。现在只推这一个文档分支并开 ready PR，不合并。
+
+已收口完成，RESULT.md 在：
+
+`/Users/supdger/agent-work/assistant/goal-step1-legal-docs-1206/RESULT.md`
+
+结果要点：
+
+- 完成 N-j/N6：新增 `CONTRIBUTING.md`（DCO 1.1、`git commit -s`、MIT 口径、开发/PR 流程），并重写真实版本线的 `CHANGELOG.md`。
+- 完成 N-n/N13：新增 `PRIVACY.md`，按当前真实字段和实现写清个人信息、脱敏、审计、删除与未实现清理能力。
+- Ready PR 已开且未合并：<https://github.com/supdger/sandadmin/pull/166>
+- 最终提交：`9904b770fa58408ea0861f1cc108b11844074e03`
+- 本地快档通过：PHPUnit unit `OK (1303 tests, 9432 assertions)`；命名词表和 notes 检查 exit 0。
+- GitHub merge-gates 全部通过。
+- reviewer 第一轮 REJECT 后已返工，复审总结论 **PASS**。
+- 唯一遗留说明：`dependency-audit` 同 HEAD 有一次失败、一次通过；失败是既有 `phpmailer/phpmailer` 新公开 advisories，不是本次纯文档改动引入，合并前需单独分流。
+
+=== RUN COMPLETE ===
