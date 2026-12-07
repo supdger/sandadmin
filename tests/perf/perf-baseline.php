@@ -717,7 +717,7 @@ function renderReport(array $results, ?array $sse, array $micro, array $gate, ar
     foreach ($snapshotBefore as $worker) {
         $lines[] = '- before pid ' . $worker['pid'] . '：RSS ' . round($worker['rss_kb'] / 1024, 1) . ' MiB，CPU ' . $worker['cpu'] . '%';
     }
-    $lines[] = '压测后：' . workerSummaryLine($snapshotAfter);
+    $lines[] = '主测量后、精确状态校验前：' . workerSummaryLine($snapshotAfter);
     foreach ($snapshotAfter as $worker) {
         $lines[] = '- after pid ' . $worker['pid'] . '：RSS ' . round($worker['rss_kb'] / 1024, 1) . ' MiB，CPU ' . $worker['cpu'] . '%';
     }
