@@ -28,6 +28,7 @@ final class MigrationCommand
      */
     public static function main(array $argv, string $serverRoot): int
     {
+        self::bootstrapCli($serverRoot);
         $command = $argv[1] ?? '';
         $options = self::options(array_slice($argv, 2));
         if (!in_array($command, ['up', 'down', 'status'], true)) {
@@ -113,6 +114,39 @@ final class MigrationCommand
             fwrite(STDERR, '迁移执行失败：' . $error->getMessage() . "\n");
 
             return 1;
+        }
+    }
+
+    /** 迁移 CLI 与 HTTP 进程同为独立引导：先读 .env，再装 config，生产防护和 --connection 才看得到真实配置。 */
+    private static function bootstrapCli(string $serverRoot): void
+    {
+        self::loadEnvFile($serverRoot . DIRECTORY_SEPARATOR . '.env');
+        // gssencmode.php 是 server 发行内固定文件；路径不用变量拼，保持 TypePHP 可静态确定。
+        require_once dirname(__DIR__, 3) . '/support/gssencmode.php';
+        $configPath = $serverRoot . DIRECTORY_SEPARATOR . 'config';
+        if (is_dir($configPath) && class_exists(\Webman\Config::class)) {
+            \Webman\Config::load($configPath, ['route', 'container']);
+        }
+    }
+
+    /** 只补进程里尚不存在的变量；外部显式环境优先于 .env。 */
+    private static function loadEnvFile(string $file): void
+    {
+        if (!is_file($file)) {
+            return;
+        }
+        foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+            $line = trim($line);
+            if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
+                continue;
+            }
+            [$key, $value] = explode('=', $line, 2);
+            $key = trim($key);
+            $value = trim($value, " \t\"'");
+            if ($key !== '' && getenv($key) === false) {
+                putenv($key . '=' . $value);
+                $_ENV[$key] = $value;
+            }
         }
     }
 
