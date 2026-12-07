@@ -40,6 +40,12 @@ if ($pgType === 'pgsql' && defined('SANDADMIN_PGGSSENCMODE_DEFAULTED')) {
     $pgDsn .= ';gssencmode=' . (getenv('PGGSSENCMODE') ?: 'disable');
 }
 
+$appEnvironment = strtolower((string) env('APP_ENV', 'dev'));
+if (in_array($appEnvironment, ['production', 'prod'], true)) {
+    // 旧 ORM 适配器尚未通过 §5.2 的 TLS 验证；生产配置为空，ThinkOrm 引导直接不接管。
+    return [];
+}
+
 return [
     'default' => 'pgsql',
     'connections' => [
@@ -68,7 +74,7 @@ return [
             // 数据库表前缀
             'prefix' => env('DB_PREFIX', ''),
             // 断线重连
-            'break_reconnect' => true,
+            'break_reconnect' => false,
             // 自定义分页类
             'bootstrap' =>  '',
             // 连接池配置

@@ -9,6 +9,7 @@ namespace Sandadmin\Tests\Integration\Infra\Db;
 
 use Illuminate\Database\Connection as IlluminateConnection;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Http\Middleware\RuntimeGuardMiddleware;
@@ -202,6 +203,63 @@ final class ProcessDatabasePgTest extends TestCase
         }
     }
 
+
+    public function testRuntimeSessionSettingsAreVerifiedOnConnect(): void
+    {
+        $database = self::database();
+        $pdo = $database->pdo();
+        $statement = $pdo->query(
+            "SELECT current_setting('client_encoding') AS client_encoding, current_setting('TimeZone') AS time_zone, "
+            . "current_setting('transaction_isolation') AS transaction_isolation, "
+            . "current_setting('statement_timeout')::interval = interval '5 seconds' AS statement_timeout_ok, "
+            . "current_setting('lock_timeout')::interval = interval '5 seconds' AS lock_timeout_ok, "
+            . "current_setting('idle_in_transaction_session_timeout')::interval = interval '10 seconds' AS idle_timeout_ok"
+        );
+        self::assertNotFalse($statement);
+        $row = $statement->fetch(\PDO::FETCH_ASSOC);
+        self::assertIsArray($row);
+        self::assertSame('UTF8', strtoupper(self::rowString($row, 'client_encoding')));
+        self::assertContains(self::rowString($row, 'time_zone'), ['UTC', 'Etc/UTC']);
+        self::assertSame('read committed', strtolower(self::rowString($row, 'transaction_isolation')));
+        self::assertContains($row['statement_timeout_ok'] ?? null, [true, 't', '1', 1]);
+        self::assertContains($row['lock_timeout_ok'] ?? null, [true, 't', '1', 1]);
+        self::assertContains($row['idle_timeout_ok'] ?? null, [true, 't', '1', 1]);
+        $database->close();
+    }
+
+    public function testMigrationPurposeUsesLongStatementTimeout(): void
+    {
+        $database = new ProcessDatabase(self::config(), DatabaseSession::PURPOSE_MIGRATION);
+        $statement = $database->pdo()->query("SELECT current_setting('statement_timeout')::interval = interval '300 seconds'");
+        self::assertNotFalse($statement);
+        self::assertContains($statement->fetchColumn(), [true, 't', '1', 1]);
+        $database->close();
+    }
+
+    public function testClosingPhysicalSessionStalesPreparedStatements(): void
+    {
+        $database = self::database();
+        $driverStatement = $database->dbal()->prepare('SELECT 1')->getWrappedStatement();
+        $database->close();
+
+        $this->expectException(\Doctrine\DBAL\Driver\Exception::class);
+        $driverStatement->execute();
+    }
+
+    /** @param array<array-key, mixed> $row */
+    private static function rowString(array $row, string $key): string
+    {
+        $value = $row[$key] ?? null;
+        if (is_string($value)) {
+            return $value;
+        }
+        if (is_scalar($value)) {
+            return (string)$value;
+        }
+
+        return '';
+    }
+
     private static function one(mixed $value): int
     {
         self::assertTrue($value === 1 || $value === '1');
@@ -278,6 +336,7 @@ final class ProcessDatabasePgTest extends TestCase
             'username' => (string) ($parts['user'] ?? ''),
             'password' => (string) ($parts['pass'] ?? ''),
             'connect_timeout' => 2,
+            'app_env' => 'test',
         ];
     }
 }

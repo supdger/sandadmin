@@ -7,8 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Migration;
 
-use Doctrine\DBAL\DriverManager;
+use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
@@ -34,6 +35,7 @@ final class MigrationCommand
             return 2;
         }
 
+        $processDatabase = null;
         try {
             $dsn = self::dsn($options);
             if ($dsn === null) {
@@ -41,7 +43,8 @@ final class MigrationCommand
 
                 return 2;
             }
-            $conn = DriverManager::getConnection(DatabaseUrlParser::parse($dsn));
+            $processDatabase = new ProcessDatabase(self::databaseConfig($dsn), DatabaseSession::PURPOSE_MIGRATION);
+            $conn = $processDatabase->dbal();
             $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
             $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
             $catalog = MigrationCatalog::load(['host' => $dir]);
@@ -95,7 +98,38 @@ final class MigrationCommand
             fwrite(STDERR, '迁移执行失败：' . $error->getMessage() . "\n");
 
             return 1;
+        } finally {
+            try {
+                $processDatabase?->close();
+            } catch (\Throwable) {
+                // 进程退出前的收尾不能覆盖已经确定的迁移退出码。
+            }
         }
+    }
+
+    /**
+     * 迁移连接复用运行态传输安全工厂；CLI 不读 .env，只取显式环境变量与当前 DSN。
+     *
+     * @return array<array-key, mixed>
+     */
+    private static function databaseConfig(string $dsn): array
+    {
+        $connectTimeout = getenv('DB_CONNECT_TIMEOUT');
+
+        return [
+            'url' => $dsn,
+            'connect_timeout' => is_string($connectTimeout) && $connectTimeout !== '' ? (int)$connectTimeout : 2,
+            'app_env' => getenv('APP_ENV') ?: 'dev',
+            'connection_mode' => getenv('DB_CONNECTION_MODE') ?: 'direct',
+            'allow_insecure_transport' => getenv('DB_ALLOW_INSECURE_TRANSPORT') ?: 'false',
+            'insecure_transport_ref' => getenv('DB_INSECURE_TRANSPORT_REF') ?: '',
+            'tls' => [
+                'mode' => getenv('DB_TLS_MODE') ?: '',
+                'ca' => getenv('DB_TLS_CA') ?: '',
+                'cert' => getenv('DB_TLS_CERT') ?: '',
+                'key' => getenv('DB_TLS_KEY') ?: '',
+            ],
+        ];
     }
 
     /**
@@ -123,7 +157,11 @@ final class MigrationCommand
         if (isset($options['dsn']) && $options['dsn'] !== '') {
             return $options['dsn'];
         }
+        $appEnvironment = strtolower(trim((string)(getenv('APP_ENV') ?: '')));
         foreach (['SAND_TEST_DB_URL', 'DB_URL'] as $name) {
+            if ($name === 'SAND_TEST_DB_URL' && $appEnvironment !== 'test') {
+                continue;
+            }
             $value = getenv($name);
             if (is_string($value) && $value !== '') {
                 return $value;
@@ -139,6 +177,9 @@ final class MigrationCommand
             || !is_string($user) || $user === '') {
             return null;
         }
+        if (preg_match('/^\d+$/', $port) !== 1 || (int)$port < 1 || (int)$port > 65535) {
+            throw new \InvalidArgumentException('DB_PORT 必须是 1 到 65535 的整数');
+        }
         $password = getenv('DB_PASSWORD');
         $password = is_string($password) ? $password : '';
         $type = getenv('DB_TYPE');
@@ -151,11 +192,11 @@ final class MigrationCommand
         return sprintf(
             '%s://%s:%s@%s:%d/%s',
             $scheme,
-            $user,
+            rawurlencode($user),
             rawurlencode($password),
             $host,
             (int) $port,
-            $database,
+            rawurlencode($database),
         );
     }
 

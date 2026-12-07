@@ -103,6 +103,68 @@ final class ProcessDatabaseMysqlTest extends TestCase
         self::assertSame(0, $drain->inFlightRequests());
     }
 
+
+    public function testRuntimeSessionSettingsAreVerifiedOnConnect(): void
+    {
+        $database = self::database();
+        $statement = $database->pdo()->query(
+            'SELECT @@session.time_zone AS time_zone, @@session.sql_mode AS sql_mode, '
+            . '@@session.transaction_isolation AS transaction_isolation, @@session.max_execution_time AS max_execution_time, '
+            . '@@session.innodb_lock_wait_timeout AS innodb_lock_wait_timeout, @@session.lock_wait_timeout AS lock_wait_timeout, '
+            . '@@session.character_set_connection AS character_set_connection'
+        );
+        self::assertNotFalse($statement);
+        $row = $statement->fetch(\PDO::FETCH_ASSOC);
+        self::assertIsArray($row);
+        self::assertSame('+00:00', self::rowString($row, 'time_zone'));
+        self::assertStringContainsString('ONLY_FULL_GROUP_BY', strtoupper(self::rowString($row, 'sql_mode')));
+        self::assertStringContainsString('STRICT_ALL_TABLES', strtoupper(self::rowString($row, 'sql_mode')));
+        self::assertSame('READ-COMMITTED', strtoupper(self::rowString($row, 'transaction_isolation')));
+        self::assertSame(5000, self::rowInt($row, 'max_execution_time'));
+        self::assertSame(5, self::rowInt($row, 'innodb_lock_wait_timeout'));
+        self::assertSame(5, self::rowInt($row, 'lock_wait_timeout'));
+        self::assertSame('utf8mb4', strtolower(self::rowString($row, 'character_set_connection')));
+        $database->close();
+    }
+
+    public function testClosingPhysicalSessionStalesPreparedStatements(): void
+    {
+        $database = self::database();
+        $driverStatement = $database->dbal()->prepare('SELECT 1')->getWrappedStatement();
+        $database->close();
+
+        $this->expectException(\Doctrine\DBAL\Driver\Exception::class);
+        $driverStatement->execute();
+    }
+
+    /** @param array<array-key, mixed> $row */
+    private static function rowString(array $row, string $key): string
+    {
+        $value = $row[$key] ?? null;
+        if (is_string($value)) {
+            return $value;
+        }
+        if (is_scalar($value)) {
+            return (string)$value;
+        }
+
+        return '';
+    }
+
+    /** @param array<array-key, mixed> $row */
+    private static function rowInt(array $row, string $key): int
+    {
+        $value = $row[$key] ?? null;
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value) && preg_match('/^-?\d+$/', $value) === 1) {
+            return (int)$value;
+        }
+
+        return 0;
+    }
+
     private static function one(mixed $value): int
     {
         self::assertTrue($value === 1 || $value === '1');
@@ -143,6 +205,6 @@ final class ProcessDatabaseMysqlTest extends TestCase
         $url = getenv('SAND_TEST_DB_URL');
         self::assertIsString($url);
 
-        return ['url' => $url, 'connect_timeout' => 2];
+        return ['url' => $url, 'connect_timeout' => 2, 'app_env' => 'test'];
     }
 }
