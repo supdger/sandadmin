@@ -7,7 +7,6 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Db;
 
-use Doctrine\DBAL\Driver\Exception as ExceptionInterface;
 use Doctrine\DBAL\Driver\PDO\Exception;
 use Doctrine\DBAL\Driver\PDO\Result;
 use Doctrine\DBAL\Driver\Result as ResultInterface;
@@ -24,7 +23,7 @@ final class ProcessPdoStatement implements StatementInterface
         private readonly ProcessDatabase $database,
         private readonly int $generation,
     ) {
-        if ($this->statement instanceof SlowQueryPdoStatement) {
+        if ($this->statement instanceof SlowPdoStatement) {
             $this->statement->useEntry('dbal_prepared_execute');
         }
     }
@@ -34,25 +33,6 @@ final class ProcessPdoStatement implements StatementInterface
         $this->assertCurrentGeneration();
         try {
             $this->statement->bindValue($param, $value, $this->convertParamType($type));
-        } catch (PDOException $exception) {
-            throw PdoError::note($this->database, $exception);
-        }
-    }
-
-    /**
-     * @internal Driver options can be only specified by a PDO-based driver.
-     *
-     * @throws ExceptionInterface
-     */
-    public function bindParamWithDriverOptions(
-        string|int $param,
-        mixed &$variable,
-        ParameterType $type,
-        mixed $driverOptions,
-    ): void {
-        $this->assertCurrentGeneration();
-        try {
-            $this->statement->bindParam($param, $variable, $this->convertParamType($type), 0, $driverOptions);
         } catch (PDOException $exception) {
             throw PdoError::note($this->database, $exception);
         }

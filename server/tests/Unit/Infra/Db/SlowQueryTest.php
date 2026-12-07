@@ -10,7 +10,7 @@ namespace Sandadmin\Tests\Unit\Infra\Db;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\SlowQuery;
 use Sandadmin\Infra\Db\SlowQueryPdo;
-use Sandadmin\Infra\Db\SlowQueryPdoStatement;
+use Sandadmin\Infra\Db\SlowPdoStatement;
 
 final class SlowQueryTest extends TestCase
 {
@@ -23,7 +23,7 @@ final class SlowQueryTest extends TestCase
         $pdo = new SlowQueryPdo('sqlite::memory:', null, null, [], 'sqlite');
         $statement = $pdo->prepare('SELECT 1');
 
-        self::assertInstanceOf(SlowQueryPdoStatement::class, $statement);
+        self::assertInstanceOf(SlowPdoStatement::class, $statement);
         self::assertTrue($statement->execute());
     }
 

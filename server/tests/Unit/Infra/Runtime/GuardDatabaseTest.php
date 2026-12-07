@@ -11,7 +11,7 @@ use app\bootstrap\RuntimeConfigGuard;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Tests\Support\ManualTicker;
 
-final class RuntimeConfigGuardDatabaseTest extends TestCase
+final class GuardDatabaseTest extends TestCase
 {
     public function testWorkerStartupAttemptsConfiguredDatabaseHandshake(): void
     {

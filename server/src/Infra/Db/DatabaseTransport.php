@@ -269,9 +269,9 @@ final class DatabaseTransport
             throw new \InvalidArgumentException('数据库 TLS 只允许 verify-full 或显式受限 disable');
         }
         $isLoopback = self::isLoopbackHost($config['host']);
-        $mayUseLoopbackDefault = in_array($appEnvironment, ['dev', 'local', 'test'], true);
+        $loopbackDefaultAllowed = in_array($appEnvironment, ['dev', 'local', 'test'], true);
         $hasCertificateConfig = $ca !== null || $cert !== null || $key !== null;
-        $mode = $modeSource !== '' ? $modeSource : (($isLoopback && $mayUseLoopbackDefault && !$hasCertificateConfig) ? self::MODE_DISABLE : self::MODE_VERIFY_FULL);
+        $mode = $modeSource !== '' ? $modeSource : (($isLoopback && $loopbackDefaultAllowed && !$hasCertificateConfig) ? self::MODE_DISABLE : self::MODE_VERIFY_FULL);
 
         return [
             'mode' => $mode,

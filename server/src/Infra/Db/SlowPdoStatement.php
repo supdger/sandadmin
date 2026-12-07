@@ -11,7 +11,7 @@ use PDOException;
 use PDOStatement;
 
 /** PDO 直连预编译语句的慢查询计时壳；SQL 原文与参数只用于进程内执行，不写入事件。 */
-final class SlowQueryPdoStatement extends PDOStatement
+final class SlowPdoStatement extends PDOStatement
 {
     private string $entry = 'pdo_prepared_execute';
 

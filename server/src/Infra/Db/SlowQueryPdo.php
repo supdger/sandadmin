@@ -24,7 +24,7 @@ final class SlowQueryPdo extends PDO
         private readonly string $driverName,
     ) {
         parent::__construct($dsn, $username, $password, $options);
-        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS, [SlowQueryPdoStatement::class, [$this->driverName]]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS, [SlowPdoStatement::class, [$this->driverName]]);
     }
 
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
