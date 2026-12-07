@@ -96,7 +96,17 @@ final class MigrationCommand
                     return 0;
                 }
                 $resolve = ($options['resolve'] ?? '') === 'abort' ? 'abort' : 'finalize';
-                $runner->reconcile($options['attempt'] ?? '', $resolve, $options['evidence'] ?? '');
+                $attemptId = $options['attempt'] ?? '';
+                $attempt = (new MigrationJournal($conn))->find($attemptId);
+                if ($attempt instanceof MigrationAttempt && $attempt->direction === 'down') {
+                    // reconcile 只有连上后才能只读识别方向；一旦识别为 down，写路径必须改用
+                    // SAND_TEST_DB_URL 目标并满足同一环境门禁，显式 --dsn 直接拒绝。
+                    $policy->assertEnvironment(self::downEnvironment($environment));
+                    if (isset($options['dsn']) || self::envValue($environment, 'SAND_TEST_DB_URL') === null) {
+                        throw new MigrationDownDeniedException();
+                    }
+                }
+                $runner->reconcile($attemptId, $resolve, $options['evidence'] ?? '');
                 echo "迁移意图结案完成\n";
 
                 return 0;
@@ -170,6 +180,9 @@ final class MigrationCommand
                 throw new \InvalidArgumentException("参数必须使用 --key=value：{$arg}");
             }
             [, $key, $value] = $match;
+            if ($key === 'adopt-legacy-baseline') {
+                throw new \InvalidArgumentException('adopt-legacy-baseline 是唯一布尔开关，不允许带值');
+            }
             if (!in_array($key, $allowed, true)) {
                 throw new \InvalidArgumentException("未知或互斥参数：{$key}");
             }
@@ -379,7 +392,7 @@ final class MigrationCommand
                 . ' steps=' . $attempt->completedSteps . '/' . $attempt->stepCount . "\n";
         }
 
-        return 0;
+        return $status['open_attempts'] === [] ? 0 : 4;
     }
 
     private static function diagnose(MigrationRunner $runner, ?string $attemptId): int
@@ -425,7 +438,7 @@ final class MigrationCommand
             }
         }
 
-        return 0;
+        return ($openAttempts === [] && $schemaProblems === []) ? 0 : 4;
     }
 
     /**

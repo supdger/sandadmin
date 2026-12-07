@@ -219,7 +219,11 @@ final class MigrationLedger
             ['table' => self::TABLE],
         );
         $columns = [];
-        foreach ($rows as $row) {
+        foreach ($rows as $rawRow) {
+            $row = [];
+            foreach ($rawRow as $key => $value) {
+                $row[strtolower((string) $key)] = $value;
+            }
             if (!is_string($row['column_name'])) {
                 continue;
             }
@@ -285,7 +289,11 @@ final class MigrationLedger
                 . ' ORDER BY index_name, seq_in_index',
                 ['table' => self::TABLE],
             );
-            foreach ($rows as $row) {
+            foreach ($rows as $rawRow) {
+                $row = [];
+                foreach ($rawRow as $key => $value) {
+                    $row[strtolower((string) $key)] = $value;
+                }
                 if (($row['index_name'] ?? null) === 'uk_sand_system_schema_migration_version'
                     && ($row['seq_in_index'] ?? null) !== null
                     && (is_int($row['seq_in_index']) || is_string($row['seq_in_index']))
@@ -295,7 +303,11 @@ final class MigrationLedger
                 }
             }
             $columns = [];
-            foreach ($rows as $row) {
+            foreach ($rows as $rawRow) {
+                $row = [];
+                foreach ($rawRow as $key => $value) {
+                    $row[strtolower((string) $key)] = $value;
+                }
                 if (($row['index_name'] ?? null) === 'uk_sand_system_schema_migration_version') {
                     if ((is_int($row['seq_in_index']) || is_string($row['seq_in_index'])) && is_string($row['column_name'])) {
                         $columns[(int) $row['seq_in_index']] = $row['column_name'];

@@ -75,6 +75,53 @@ final class MigrationSchemaTest extends TestCase
         }
     }
 
+    public function testCatalogProblemsRequireCanonicalStepsAndDownTerminal(): void
+    {
+        $catalog = MigrationCatalog::load(['host' => __DIR__ . '/fixtures/migrations']);
+        $file = $catalog->forNamespace('host')[0];
+        $schema = MigrationSchema::fromDocument([
+            'format_version' => 1,
+            'dialect' => 'postgres',
+            'namespaces' => [
+                'host' => [
+                    'managed_objects' => ['table:public.alpha'],
+                    'down_terminal' => ['0001' => '0000'],
+                    'files' => [
+                        '0001' => [
+                            'up' => ['name' => $file->name, 'sha256' => $file->checksum, 'steps' => []],
+                            'down' => null,
+                        ],
+                    ],
+                    'versions' => [
+                        '0000' => ['complete' => true, 'objects' => []],
+                        '0001' => ['complete' => true, 'objects' => []],
+                    ],
+                ],
+            ],
+        ]);
+
+        $problems = $schema->catalogProblems($catalog);
+        self::assertContains('结构清单 host/0001 的 up 步骤清单不符', $problems);
+    }
+
+    public function testRelevantFilteringKeepsUndeclaredExtraObjectsVisible(): void
+    {
+        $objects = [
+            'table:public.alpha' => ['type' => 'table'],
+            'table:public.sand_system_alpha_detail' => ['type' => 'table'],
+            'table:public.unrelated' => ['type' => 'table'],
+            'sequence:public.alpha_id_seq' => ['type' => 'sequence', 'owned_by_table' => 'alpha'],
+            'table:public.sand_system_schema_migration' => ['type' => 'table'],
+        ];
+
+        $filtered = MigrationSchema::filterRelevantObjects($objects, ['table:public.alpha']);
+        self::assertArrayHasKey('table:public.alpha', $filtered);
+        self::assertArrayHasKey('table:public.sand_system_alpha_detail', $filtered);
+        self::assertArrayHasKey('sequence:public.alpha_id_seq', $filtered);
+        self::assertArrayNotHasKey('table:public.unrelated', $filtered);
+        self::assertArrayNotHasKey('table:public.sand_system_schema_migration', $filtered);
+    }
+
     public function testExpectedObjectsRequiresCompleteReviewedEntry(): void
     {
         $schema = MigrationSchema::fromDocument([

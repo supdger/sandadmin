@@ -71,9 +71,10 @@ final class MigrationRunner
             $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
             $reference = $this->recoveryPoint->describe();
             $this->assertLedgerBootstrapAllowed();
-            foreach ($pending as $file) {
-                $this->assertStructureAt($file->namespace, $this->previousVersion($file->version));
-            }
+            // 只核验当前批次入口边界；后续版本的前态由前一份迁移结案后的终态自然形成，
+            // 不得在 0000 时提前要求 0001/0002 等中间结构已经存在。
+            $first = $pending[0];
+            $this->assertStructureAt($first->namespace, $this->previousVersion($first->version));
 
             $batchId = bin2hex(random_bytes(16));
             $planHash = $this->planHash('up', $pending, $schema, $target);
@@ -283,8 +284,9 @@ final class MigrationRunner
                 $this->downPolicy->assertEnvironment();
                 $this->downPolicy->assertTarget($this->conn, $this->dialect());
             }
+            $this->assertAttemptEvidence($attempt);
             if (!$attempt->isOpen()) {
-                $this->assertTerminalAttemptConsistent($attempt);
+                $this->assertTerminalAttemptConsistent($attempt, $resolve);
 
                 return;
             }
@@ -347,9 +349,19 @@ final class MigrationRunner
             $this->journal->insertPrepared($attempt);
             $this->journal->markExecuting($attempt);
             $start = microtime(true);
+            if ($this->dialect() === MigrationDialect::Mysql) {
+                // MySQL 单条 ALTER 原子完成账本转换；只有形状核验通过后，
+                // 账本行与意图结案才进入同一个 DML 事务。
+                $this->ledger->upgradeLegacyShape();
+                if (!in_array($this->ledger->shape(), [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
+                    throw new MigrationConsistencyException('MySQL 基线接管 ALTER 后账本形状核验失败，保留开放意图');
+                }
+            }
             $this->conn->beginTransaction();
             try {
-                $this->ledger->upgradeLegacyShape();
+                if ($this->dialect() === MigrationDialect::Postgres) {
+                    $this->ledger->upgradeLegacyShape();
+                }
                 $this->ledger->record($file, 'up', 'applied', $file->name, $file->checksum, $this->actor, $this->elapsedMs($start));
                 $this->journal->closeInTransaction(
                     $attempt,
@@ -526,7 +538,11 @@ final class MigrationRunner
                     $this->journal->confirmStep($attempt, $completed);
                 }
             }
+            $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
             if ($isBaseline) {
+                // 0001 先核验全部业务终态，再把空旧账本转换成定稿形；MySQL 的转换是
+                // 单条原子 ALTER，账本行与结案仍留在最后一个 DML 事务内提交。
+                $this->assertStructureAt($file->namespace, $terminalVersion);
                 $this->ledger->ensureTable();
                 ++$completed;
                 $this->journal->confirmStep($attempt, $completed);
@@ -537,8 +553,9 @@ final class MigrationRunner
                 );
             }
             $this->journal->markSqlDone($attempt);
-            $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
-            $this->assertStructureAt($file->namespace, $terminalVersion);
+            if (!$isBaseline) {
+                $this->assertStructureAt($file->namespace, $terminalVersion);
+            }
             $elapsed = $this->elapsedMs($start);
             $this->conn->beginTransaction();
             try {
@@ -561,7 +578,7 @@ final class MigrationRunner
 
             return $elapsed;
         } catch (\Throwable $error) {
-            $this->markErrorQuietly($attempt, 'SQL_OR_CONFIRMATION_UNKNOWN');
+            $this->markErrorQuietly($attempt, 'SQL_OR_CONFIRMATION_UNKNOWN', $completed);
             if ($error instanceof MigrationConsistencyException) {
                 throw $error;
             }
@@ -713,7 +730,7 @@ final class MigrationRunner
         if ($version === '0000') {
             $this->assertBoundaryObjects($actualAll, []);
         }
-        $actual = MigrationSchema::filterManagedObjects($actualAll, array_keys($expected));
+        $actual = MigrationSchema::filterRelevantObjects($actualAll, $schema->managedObjectKeys($namespace));
         $differences = MigrationSchema::diff($expected, $actual);
         if ($differences !== []) {
             $paths = array_map(
@@ -752,6 +769,7 @@ final class MigrationRunner
         $beforeVersion = $attempt->direction === 'up'
             ? $this->previousVersion($attempt->version)
             : $attempt->version;
+        $this->assertOriginalLedgerBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $beforeVersion);
         $this->conn->beginTransaction();
         try {
@@ -762,6 +780,7 @@ final class MigrationRunner
                 MigrationAttempt::STATE_ABORTED,
                 $evidence,
                 $this->actor,
+                $attempt->completedSteps,
             );
             $this->conn->commit();
         } catch (\Throwable $error) {
@@ -780,19 +799,37 @@ final class MigrationRunner
         $terminalVersion = $attempt->direction === 'up'
             ? $attempt->version
             : $this->previousVersion($attempt->version);
+        $this->assertOriginalLedgerBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $terminalVersion);
         if ($attempt->version === '0007' && $attempt->completedSteps < $attempt->stepCount) {
             throw new MigrationConsistencyException('0007 缺少 DML 回执，完整结构不能代替缺失的提交证据');
         }
+        $isBaseline = $attempt->operation === 'adopt_baseline'
+            || ($attempt->namespace === 'host' && $attempt->version === '0001' && $attempt->direction === 'up');
+        if ($this->dialect() === MigrationDialect::Postgres && !$isBaseline) {
+            throw new MigrationConsistencyException('PostgreSQL 开放意图没有可单独补记账的终态事务证据，禁止 finalize');
+        }
         $file = $this->fileForAttempt($attempt);
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            // MySQL DDL 会隐式提交。finalize 先把单条原子建表/ALTER 做完并复核形状，
+            // 最后一个 DML 事务只承担账本行与意图结案，满足两者同事务提交。
+            if ($isBaseline && $this->ledger->shape() === MigrationLedger::SHAPE_LEGACY) {
+                $this->ledger->upgradeLegacyShape();
+            } elseif (!$isBaseline && !$this->ledger->exists()) {
+                $this->ledger->createTable();
+            }
+            if (!in_array($this->ledger->shape(), [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
+                throw new MigrationConsistencyException('MySQL 账本 DDL 后形状核验失败，finalize 拒绝结案');
+            }
+        }
         $this->conn->beginTransaction();
         try {
-            if ($attempt->operation === 'adopt_baseline' || ($attempt->namespace === 'host' && $attempt->version === '0001')) {
-                if ($this->ledger->shape() === MigrationLedger::SHAPE_LEGACY) {
+            if ($this->dialect() === MigrationDialect::Postgres) {
+                if ($isBaseline && $this->ledger->shape() === MigrationLedger::SHAPE_LEGACY) {
                     $this->ledger->upgradeLegacyShape();
+                } elseif (!$isBaseline && !$this->ledger->exists()) {
+                    $this->ledger->createTable();
                 }
-            } elseif (!$this->ledger->exists()) {
-                $this->ledger->createTable();
             }
             $filename = $attempt->direction === 'up' ? $file->name : (string) $file->downName;
             $status = $attempt->direction === 'up' ? 'applied' : 'rolled_back';
@@ -822,12 +859,99 @@ final class MigrationRunner
         }
     }
 
-    private function assertTerminalAttemptConsistent(MigrationAttempt $attempt): void
+    /** @param 'abort'|'finalize' $resolve */
+    private function assertTerminalAttemptConsistent(MigrationAttempt $attempt, string $resolve): void
     {
-        $terminalVersion = $attempt->direction === 'up'
-            ? $attempt->version
-            : $this->previousVersion($attempt->version);
+        $expectedState = $resolve === 'abort' ? MigrationAttempt::STATE_ABORTED : MigrationAttempt::STATE_SUCCEEDED;
+        if ($attempt->state !== $expectedState) {
+            throw new MigrationConsistencyException('已结案迁移意图只能用同一结案动作重查');
+        }
+        $terminalVersion = $resolve === 'finalize'
+            ? ($attempt->direction === 'up' ? $attempt->version : $this->previousVersion($attempt->version))
+            : ($attempt->direction === 'up' ? $this->previousVersion($attempt->version) : $attempt->version);
         $this->assertStructureAt($attempt->namespace, $terminalVersion);
+    }
+
+    /**
+     * reconcile 先复核原文件字节摘要、清单摘要、计划摘要、恢复点与原账本边界；
+     * 任何一项对不上都保留现场，不用当前目录或目标库反向“学习”证据。
+     */
+    private function assertAttemptEvidence(MigrationAttempt $attempt): void
+    {
+        if (!ManualRecoveryPoint::validReference($attempt->recoveryRef)) {
+            throw new MigrationConsistencyException('迁移意图绑定的原恢复点引用非法');
+        }
+        $file = $this->fileForAttempt($attempt);
+        $expectedFilename = $attempt->direction === 'up' ? $file->name : (string) $file->downName;
+        $expectedChecksum = $attempt->direction === 'up' ? $file->checksum : $file->downChecksum();
+        if ($attempt->filename !== $expectedFilename || !hash_equals($expectedChecksum, $attempt->checksum)) {
+            throw new MigrationConsistencyException('迁移意图绑定的原文件 checksum 与当前目录不一致');
+        }
+        if (!hash_equals($file->checksum, $attempt->upChecksum)) {
+            throw new MigrationConsistencyException('迁移意图绑定的 up checksum 与当前目录不一致');
+        }
+        $schema = $this->requireVerifiedSchema();
+        if (!hash_equals($schema->manifestHash(), $attempt->manifestHash)) {
+            throw new MigrationConsistencyException('迁移意图绑定的 manifest hash 与当前结构清单不一致');
+        }
+        $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+        $plan = $this->reconstructedPlanForAttempt($attempt);
+        if ($plan === [] || !hash_equals($this->planHash($attempt->direction, $plan, $schema, $target), $attempt->planHash)) {
+            throw new MigrationConsistencyException('迁移意图绑定的 plan hash 无法由当前目录、清单与原批次边界复核');
+        }
+    }
+
+    /**
+     * 用同批次已持久化尝试和当前目录重建原计划。--to 截断的早于目录末尾计划无法复原时
+     * 宁可拒绝结案，也不猜目标版本；正常完整批次能逐字复核 plan hash。
+     *
+     * @return list<MigrationFile>
+     */
+    private function reconstructedPlanForAttempt(MigrationAttempt $attempt): array
+    {
+        $files = $this->catalog->forNamespace($attempt->namespace);
+        $batchVersions = [$attempt->version];
+        foreach ($this->journal->batchAttempts($attempt->batchId) as $item) {
+            if ($item->direction === $attempt->direction) {
+                $batchVersions[] = $item->version;
+            }
+        }
+        if ($attempt->direction === 'up') {
+            $start = min($batchVersions);
+            return array_values(array_filter(
+                $files,
+                static fn (MigrationFile $file): bool => $file->version >= $start,
+            ));
+        }
+        $start = max($batchVersions);
+        $plan = array_values(array_filter(
+            $files,
+            static fn (MigrationFile $file): bool => $file->version <= $start && $file->hasDown(),
+        ));
+        usort($plan, static fn (MigrationFile $left, MigrationFile $right): int => strcmp($right->version, $left->version));
+
+        return $plan;
+    }
+
+    private function assertOriginalLedgerBoundary(MigrationAttempt $attempt): void
+    {
+        $row = null;
+        foreach ($this->ledger->rows() as $ledgerRow) {
+            if ($ledgerRow->namespace === $attempt->namespace && $ledgerRow->version === $attempt->version) {
+                $row = $ledgerRow;
+                break;
+            }
+        }
+        if ($attempt->direction === 'up') {
+            if ($row instanceof LedgerRow && $row->status === 'applied') {
+                throw new MigrationConsistencyException('原账本边界不符：up 版本已存在 applied 行');
+            }
+        } elseif (!$row instanceof LedgerRow || $row->status !== 'applied') {
+            throw new MigrationConsistencyException('原账本边界不符：down 源版本缺少 applied 行');
+        }
+        if ($attempt->operation === 'adopt_baseline' && $this->ledger->rowCount() !== 0) {
+            throw new MigrationConsistencyException('基线接管的原账本边界不符：旧账本非空');
+        }
     }
 
     private function fileForAttempt(MigrationAttempt $attempt): MigrationFile
@@ -985,10 +1109,10 @@ final class MigrationRunner
         return str_pad((string) ($number - 1), 4, '0', STR_PAD_LEFT);
     }
 
-    private function markErrorQuietly(MigrationAttempt $attempt, string $errorCode): void
+    private function markErrorQuietly(MigrationAttempt $attempt, string $errorCode, ?int $expectedProgress = null): void
     {
         try {
-            $this->journal->markError($attempt, $errorCode);
+            $this->journal->markError($attempt, $errorCode, $expectedProgress);
         } catch (\Throwable) {
             // 原开放行本身就是阻断凭据；写固定错误码失败不得掩盖首个错误
         }

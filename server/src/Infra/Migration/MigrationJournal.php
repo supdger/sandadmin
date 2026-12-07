@@ -165,33 +165,53 @@ final class MigrationJournal
         string $finalState,
         ?string $resolutionRef,
         ?string $resolvedBy,
+        ?int $closeProgress = null,
     ): void {
         $this->conditionalUpdate(
             $attempt,
             $expectedState,
             $expectedProgress,
             $finalState,
-            $attempt->stepCount,
+            $closeProgress ?? $attempt->stepCount,
             null,
             $resolutionRef,
             $resolvedBy,
         );
     }
 
-    public function markError(MigrationAttempt $attempt, string $errorCode): void
+    public function markError(MigrationAttempt $attempt, string $errorCode, ?int $expectedProgress = null): void
     {
         if (preg_match('/^[A-Z][A-Z0-9_]{0,47}$/', $errorCode) !== 1) {
             throw new \InvalidArgumentException('迁移错误码不合规范');
         }
-        $this->conn->executeStatement(
+        $current = $this->conn->fetchAssociative(
+            'SELECT state, completed_steps FROM ' . self::TABLE . ' WHERE id = :id AND open_slot = 1',
+            ['id' => $attempt->id],
+        );
+        if (!is_array($current) || !is_string($current['state'] ?? null)) {
+            throw new MigrationException("迁移意图 {$attempt->id} 原开放行不可读，拒绝错误码覆盖写");
+        }
+        $storedProgress = $current['completed_steps'] ?? 0;
+        if (!is_int($storedProgress) && !(is_string($storedProgress) && ctype_digit($storedProgress))) {
+            throw new MigrationException("迁移意图 {$attempt->id} 原进度读出非整数值，拒绝错误码覆盖写");
+        }
+        $progress = $expectedProgress ?? (int) $storedProgress;
+        $affected = $this->conn->executeStatement(
             'UPDATE ' . self::TABLE . ' SET error_code = :error_code, update_time = :update_time'
-            . ' WHERE id = :id AND open_slot = 1',
+            . ' WHERE id = :id AND state = :state AND completed_steps = :completed_steps AND open_slot = 1',
             [
                 'error_code' => $errorCode,
                 'update_time' => $this->now(),
                 'id' => $attempt->id,
+                'state' => $current['state'],
+                'completed_steps' => $progress,
             ],
         );
+        if ((int) $affected !== 1) {
+            throw new MigrationException(
+                "迁移意图 {$attempt->id} 错误码条件写未命中恰好一行，保留原开放行"
+            );
+        }
     }
 
     /** @return list<MigrationAttempt> */

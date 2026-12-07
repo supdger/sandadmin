@@ -11,7 +11,8 @@
 - PHP >= 8.4；
 - PostgreSQL 15+ 或 MySQL 8.4 LTS+；
 - Redis 只在会话、缓存或限流选择 Redis 驱动时必需；
-- 迁移统一走 `bin/migrate.php` 与 `sand_system_schema_migration` 账本。
+- 迁移统一走 `bin/migrate.php` 与 `sand_system_schema_migration` 账本；失败现场由 `sand_system_migration_attempt` 开放意图阻断，人工诊断后用 `reconcile` 结案，绝不自动重放。
+- 结构与步骤摘要以 `database/migrations/schema-contract.json`（PostgreSQL）和 `database/migrations/mysql/schema-contract.json`（MySQL）为准；候选必须由干净参考库实际升级并演练 down 后生成，CI 按 PG15/PG17/MySQL8.4 逐字节复核。
 
 Webman 是本项目使用的底层框架；其框架文档可在 [Webman 文档](https://webman.workerman.net/) 获取。框架的来源和授权不能替代 SandAdmin、SaiAdmin 及其他第三方组件的署名要求，完整说明见根目录 [NOTICE](../NOTICE)。
 

@@ -128,7 +128,7 @@ final class MigrationDownPolicy
             $schema = $identity['schema'] ?? null;
             $sessionUser = $identity['session_user'] ?? null;
             $currentUser = $identity['current_user'] ?? null;
-            if (!is_string($serverId) || $serverId === ''
+            if ((!is_string($serverId) && !is_int($serverId)) || (string) $serverId === ''
                 || !is_string($database) || $database === ''
                 || !is_string($schema) || $schema === ''
                 || !is_string($sessionUser) || $sessionUser === ''
@@ -139,7 +139,7 @@ final class MigrationDownPolicy
 
             return [
                 'dialect' => 'postgres',
-                'server_id' => $serverId,
+                'server_id' => (string) $serverId,
                 'database' => $database,
                 'schema' => $schema,
                 'database_oid' => (int) $databaseOid,
@@ -148,12 +148,12 @@ final class MigrationDownPolicy
         }
 
         $identity = $conn->fetchAssociative(
-            'SELECT DATABASE() AS database, CURRENT_USER() AS role, @@server_uuid AS server_id'
+            'SELECT DATABASE() AS database_name, CURRENT_USER() AS role, @@server_uuid AS server_id'
         );
         if (!is_array($identity)) {
             throw new MigrationException('无法读取 MySQL 会话身份');
         }
-        $database = $identity['database'] ?? null;
+        $database = $identity['database_name'] ?? null;
         $role = $identity['role'] ?? null;
         $serverId = $identity['server_id'] ?? null;
         if (!is_string($database) || $database === ''

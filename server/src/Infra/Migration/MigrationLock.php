@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Migration;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
+use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 
 /**
@@ -157,7 +158,7 @@ final class MigrationLock
             // 保留释放结果未知这个主错误
         }
 
-        throw new MigrationException('迁移锁释放返回值未知，已关闭并弃用当前物理会话');
+        throw new MigrationConsistencyException('迁移锁释放返回值未知，已关闭并弃用当前物理会话');
     }
 
     /**

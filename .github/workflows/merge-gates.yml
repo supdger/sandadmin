@@ -166,6 +166,7 @@ jobs:
       matrix:
         postgres_version: ["15", "17"]
     env:
+      APP_ENV: test
       SAND_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
     services:
       postgres:
@@ -205,6 +206,15 @@ jobs:
           php bin/migrate.php up
           --recovery-point="postgres-integration-pg${{ matrix.postgres_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
+      # 用同一服务容器里的第二个干净空库重新执行已发布迁移并演练 down，
+      # 现场探针产物必须与随仓分发的 PG 结构清单逐字节一致；不一致即 fail closed。
+      - name: 复核 PostgreSQL 结构清单参考证据
+        run: |
+          PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -c "DROP DATABASE IF EXISTS sand_schema_ref"
+          PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -c "CREATE DATABASE sand_schema_ref"
+          SAND_TEST_SCHEMA_DB_URL="pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_schema_ref" php tests/Integration/Infra/Migration/build-reference-schema-contract.php > /tmp/schema-contract.candidate.json
+          cmp -s /tmp/schema-contract.candidate.json database/migrations/schema-contract.json
+
       # integration 用例在缺少 SAND_TEST_DB_URL 时会按仓库约定跳过；这里显式
       # 断言基线表存在，防止“连上空库、全套跳过却显示绿”的假象。
       - name: 断言集成测试库结构就绪
@@ -228,6 +238,7 @@ jobs:
       matrix:
         mysql_version: ["8.4"]
     env:
+      APP_ENV: test
       SAND_TEST_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3306/sand_test
     services:
       mysql:
@@ -266,6 +277,19 @@ jobs:
         run: >-
           php bin/migrate.php up
           --recovery-point="mysql-integration-mysql${{ matrix.mysql_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
+
+      # MySQL 8.4 用第二个干净 schema 重新执行已发布迁移并演练 down，
+      # 现场探针产物必须与随仓分发的 MySQL 结构清单逐字节一致。
+      - name: 复核 MySQL 结构清单参考证据
+        run: |
+          php <<'PHP'
+          <?php
+          $pdo = new PDO('mysql:host=127.0.0.1;port=3306', 'root', 'gate_test_pw');
+          $pdo->exec('DROP DATABASE IF EXISTS sand_schema_ref');
+          $pdo->exec('CREATE DATABASE sand_schema_ref CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+          PHP
+          SAND_TEST_SCHEMA_DB_URL="mysql://root:gate_test_pw@127.0.0.1:3306/sand_schema_ref" php tests/Integration/Infra/Migration/build-reference-schema-contract.php > /tmp/schema-contract.candidate.json
+          cmp -s /tmp/schema-contract.candidate.json database/migrations/mysql/schema-contract.json
 
       # integration 用例在缺少 SAND_TEST_DB_URL 时会按仓库约定跳过；这里显式
       # 断言基线表存在，防止“连上空库、全套跳过却显示绿”的假象。

@@ -17,6 +17,8 @@ use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationDownPolicy;
+use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
 
@@ -151,11 +153,48 @@ final class MigrationRunnerTest extends TestCase
             "-- 迁移版本（release_version）：9.9.9；兼容标记：breaking\n"
             . "CREATE TABLE broken syntax error;\n",
         );
+        file_put_contents(
+            $dir . '/0001_broken_table.down.sql',
+            "-- bad 命名空间测试占位 down；up 语法错误时不会执行\n",
+        );
+        $upBytes = (string) file_get_contents($dir . '/0001_broken_table.sql');
+        $downBytes = (string) file_get_contents($dir . '/0001_broken_table.down.sql');
+        file_put_contents($dir . '/schema-contract.json', MigrationSchema::encodeCanonical([
+            'format_version' => 1,
+            'dialect' => self::dialect()->value,
+            'namespaces' => [
+                'bad' => [
+                    'managed_objects' => [self::dialect() === MigrationDialect::Mysql ? 'table:mysql.broken' : 'table:public.broken'],
+                    'down_terminal' => ['0001' => '0000'],
+                    'files' => [
+                        '0001' => [
+                            'up' => [
+                                'name' => '0001_broken_table.sql',
+                                'sha256' => hash('sha256', $upBytes),
+                                'steps' => MigrationSchema::stepsForSql($upBytes, '0001', 'up', self::dialect()),
+                            ],
+                            'down' => [
+                                'name' => '0001_broken_table.down.sql',
+                                'sha256' => hash('sha256', $downBytes),
+                                'steps' => [],
+                            ],
+                        ],
+                    ],
+                    'historical_variants' => [],
+                    'versions' => [
+                        '0000' => ['complete' => true, 'evidence' => 'test-empty-boundary', 'objects' => []],
+                        '0001' => ['complete' => true, 'evidence' => 'test-broken-never-reaches-terminal', 'objects' => []],
+                    ],
+                ],
+            ],
+        ]));
         $runner = new MigrationRunner(
             $this->conn(),
             MigrationCatalog::load(['bad' => $dir]),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
+            null,
+            self::downPolicy(),
         );
 
         try {
@@ -164,14 +203,16 @@ final class MigrationRunnerTest extends TestCase
         } catch (MigrationFailedException $exception) {
             // DDL 事务能力两边不同，失败文案必须按各自方言如实表述：
             // PG 整体回滚；MySQL 逐语句隐式提交、明示半成品风险
-            if (self::dialect() === MigrationDialect::Mysql) {
-                self::assertStringContainsString('DDL 逐语句隐式提交', $exception->getMessage());
-            } else {
-                self::assertStringContainsString('已整体回滚并记 failed', $exception->getMessage());
-            }
+            self::assertStringContainsString('开放迁移意图已保留', $exception->getMessage());
         }
         self::assertSame(1, $this->countRows(
-            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE status = 'failed'"
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        $expectedErrorCode = self::dialect() === MigrationDialect::Mysql
+            ? 'SQL_OR_CONFIRMATION_UNKNOWN'
+            : 'SQL_OR_TERMINAL_COMMIT_UNKNOWN';
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE error_code = '{$expectedErrorCode}'"
         ));
 
         $this->expectException(MigrationConsistencyException::class);
@@ -220,7 +261,17 @@ final class MigrationRunnerTest extends TestCase
             MigrationCatalog::load(['host' => self::migrationsDir()]),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
+            null,
+            $this->downPolicy(),
         );
+    }
+
+    private function downPolicy(): MigrationDownPolicy
+    {
+        $target = MigrationDownPolicy::probeTarget($this->conn(), self::dialect());
+        $target['purpose'] = 'isolated_migration_test';
+
+        return MigrationDownPolicy::forTargets([$target]);
     }
 
     /**

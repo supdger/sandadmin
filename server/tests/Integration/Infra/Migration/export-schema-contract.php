@@ -14,8 +14,9 @@ use Sandadmin\Infra\Migration\MigrationSchema;
 require dirname(__DIR__, 4) . '/vendor/autoload.php';
 
 /**
- * 结构清单导出壳：只连接事先授权的参考目标并输出 JSON 到 stdout。
- * 本脚本不建库、不改清单、不执行迁移；候选输出必须经独立复核后才可入仓。
+ * 单版本结构快照导出壳：只连接事先授权的参考目标并输出 format_version=1
+ * 候选片段到 stdout。它只是新版本人工复核材料；已发布 0001–0007 的权威
+ * 清单必须由 build-reference-schema-contract.php 在干净库重放迁移并演练 down 生成。
  */
 function exportUsage(): void
 {
@@ -50,15 +51,27 @@ try {
     $dialect = MigrationDialect::fromConnection($conn);
     $target = MigrationDownPolicy::probeTarget($conn, $dialect);
     $objects = MigrationSchema::probeObjects($conn, $dialect);
+    $managedKeys = array_keys($objects);
+    sort($managedKeys, SORT_STRING);
     $document = [
         'format_version' => 1,
         'dialect' => $dialect->value,
-        'source' => [
-            'version' => $options['version'],
-            'target' => $target,
-            'note' => 'candidate-only-requires-independent-review',
+        'namespaces' => [
+            'host' => [
+                'managed_objects' => $managedKeys,
+                'down_terminal' => [],
+                'files' => [],
+                'historical_variants' => [],
+                'versions' => [
+                    $options['version'] => [
+                        'complete' => false,
+                        'evidence' => 'candidate-only-requires-independent-review',
+                        'source_target' => $target,
+                        'objects' => $objects,
+                    ],
+                ],
+            ],
         ],
-        'snapshot' => $objects,
     ];
     echo MigrationSchema::encodeCanonical($document);
     $conn->close();
