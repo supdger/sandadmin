@@ -1,0 +1,357 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Unit\Infra\Migration;
+
+use Doctrine\DBAL\Cache\QueryCacheProfile;
+use Doctrine\DBAL\Configuration;
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Driver;
+use Doctrine\DBAL\Platforms\AbstractPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Doctrine\DBAL\Result;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Migration\ManualRecoveryPoint;
+use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationCommand;
+use Sandadmin\Infra\Migration\MigrationRunner;
+use Sandadmin\Infra\Migration\MigrationSchema;
+
+/**
+ * 用内存连接把故障注入在持久化意图边界：只要意图未能可靠进入 executing，
+ * 后续文件 SQL 一条都不允许发出。
+ */
+final class MigrationRecoveryTest extends TestCase
+{
+    /**
+     * @dataProvider durableIntentFailures
+     */
+    public function testNoDispatchWithoutDurableIntent(string $failureMode): void
+    {
+        $dir = $this->validMigrationFixture();
+        $conn = new FakeMigrationConnection(failureMode: $failureMode);
+        $runner = new MigrationRunner(
+            $conn,
+            MigrationCatalog::load(['host' => $dir]),
+            new ManualRecoveryPoint('unit-recovery-point'),
+            'phpunit',
+        );
+
+        try {
+            $runner->upgrade();
+            self::fail('意图持久化故障必须停止迁移');
+        } catch (\Throwable) {
+            // 本用例只关心分发边界；具体异常类型由上层 CLI 映射为基础设施或未知结果
+        }
+
+        self::assertSame(1, $conn->attemptInsertCount, '故障注入必须真实到达意图插入边界');
+        self::assertSame(0, $conn->businessSqlCount, '意图未持久化前不得发送迁移文件 SQL');
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function durableIntentFailures(): iterable
+    {
+        yield '意图插入失败' => ['insert-fails'];
+        yield '意图插入结果未知' => ['insert-commit-unknown'];
+        yield '转 executing 失败' => ['mark-executing-fails'];
+    }
+
+    public function testRecoveryRedactionRemovesCredentials(): void
+    {
+        $method = new \ReflectionMethod(MigrationCommand::class, 'sanitize');
+        $sanitized = $method->invoke(
+            null,
+            'driver failed pgsql://migration:super-secret-pw@db.example/app password=super-secret-pw token=abc123',
+        );
+
+        self::assertIsString($sanitized);
+        self::assertStringNotContainsString('super-secret-pw', $sanitized);
+        self::assertStringNotContainsString('abc123', $sanitized);
+        self::assertStringContainsString('[REDACTED]', $sanitized);
+    }
+
+    private function validMigrationFixture(): string
+    {
+        $dir = sys_get_temp_dir() . '/sand_migration_recovery_' . bin2hex(random_bytes(6));
+        mkdir($dir, 0700, true);
+        $up = "-- 迁移版本（release_version）：1.0.0；兼容标记：compatible\n"
+            . "CREATE TABLE business_probe (id integer);\n";
+        file_put_contents($dir . '/0001_create_business_probe.sql', $up);
+        file_put_contents($dir . '/schema-contract.json', MigrationSchema::encodeCanonical([
+            'format_version' => 1,
+            'dialect' => 'postgres',
+            'namespaces' => [
+                'host' => [
+                    'managed_objects' => ['table:public.business_probe'],
+                    'down_terminal' => [],
+                    'files' => [
+                        '0001' => [
+                            'up' => [
+                                'name' => '0001_create_business_probe.sql',
+                                'sha256' => hash('sha256', $up),
+                                'steps' => MigrationSchema::stepsForSql($up, '0001', 'up', \Sandadmin\Infra\Migration\MigrationDialect::Postgres),
+                            ],
+                            'down' => null,
+                        ],
+                    ],
+                    'historical_variants' => [],
+                    'versions' => [
+                        '0000' => ['complete' => true, 'evidence' => 'unit-empty', 'objects' => []],
+                        '0001' => ['complete' => true, 'evidence' => 'unit-terminal-not-reached', 'objects' => []],
+                    ],
+                ],
+            ],
+        ]));
+
+        return $dir;
+    }
+}
+
+/**
+ * 只模拟到达第一条业务 SQL 前的控制面查询。它不是数据库替身；任何迁移文件语句
+ * 都会计数并在测试断言中暴露。
+ */
+final class FakeMigrationConnection extends Connection
+{
+    public int $businessSqlCount = 0;
+    public int $attemptInsertCount = 0;
+    private bool $attemptTableExists = false;
+    /** @var array<string, array<string, mixed>> */
+    private array $attemptRows = [];
+    private bool $transactionActive = false;
+
+    /** @param array<string, mixed> $params */
+    public function __construct(
+        array $params = [],
+        ?Driver $driver = null,
+        ?Configuration $config = null,
+        private readonly string $failureMode = '',
+    ) {
+        if ($params !== [] || $driver instanceof Driver || $config instanceof Configuration) {
+            throw new \InvalidArgumentException('内存迁移连接不接受 DBAL 连接参数');
+        }
+    }
+
+    public function getDatabase(): string
+    {
+        return 'fake_migration_test';
+    }
+
+    public function getDatabasePlatform(): AbstractPlatform
+    {
+        return new PostgreSQLPlatform();
+    }
+
+    public function isConnected(): bool
+    {
+        return true;
+    }
+
+    public function close(): void
+    {
+    }
+
+    public function beginTransaction(): void
+    {
+        $this->transactionActive = true;
+    }
+
+    public function commit(): void
+    {
+        $this->transactionActive = false;
+    }
+
+    public function rollBack(): void
+    {
+        $this->transactionActive = false;
+    }
+
+    public function isTransactionActive(): bool
+    {
+        return $this->transactionActive;
+    }
+
+    /** @param array<string, mixed> $params */
+    public function executeQuery(
+        string $sql,
+        array $params = [],
+        array $types = [],
+        ?QueryCacheProfile $qcp = null,
+    ): Result {
+        $value = false;
+        if (str_contains($sql, 'pg_try_advisory_lock') || str_contains($sql, 'pg_advisory_unlock')) {
+            $value = true;
+        } elseif (str_contains($sql, 'to_regclass')) {
+            $name = $params['name'] ?? '';
+            if ($name === 'sand_system_migration_attempt' && $this->attemptTableExists) {
+                $value = 'public.sand_system_migration_attempt';
+            }
+        }
+
+        return new Result(new FakeDriverResult([[$value]]), $this);
+    }
+
+    /** @param array<string, mixed> $params */
+    public function executeStatement(string $sql, array $params = [], array $types = []): int
+    {
+        if (str_contains($sql, 'CREATE TABLE business_probe')) {
+            ++$this->businessSqlCount;
+            return 0;
+        }
+        if (str_contains($sql, 'CREATE TABLE sand_system_migration_attempt')) {
+            $this->attemptTableExists = true;
+            return 0;
+        }
+        if (str_contains($sql, 'INSERT INTO sand_system_migration_attempt')) {
+            ++$this->attemptInsertCount;
+            if ($this->failureMode === 'insert-fails') {
+                throw new \RuntimeException('injected insert failure');
+            }
+            $id = $params['id'] ?? '';
+            if (is_string($id)) {
+                $this->attemptRows[$id] = $params;
+            }
+            if ($this->failureMode === 'insert-commit-unknown') {
+                throw new \RuntimeException('injected commit-unknown failure');
+            }
+
+            return 1;
+        }
+        if (str_contains($sql, 'UPDATE sand_system_migration_attempt')) {
+            if ($this->failureMode === 'mark-executing-fails') {
+                return 0;
+            }
+            $id = $params['id'] ?? '';
+            if (!is_string($id) || !isset($this->attemptRows[$id])) {
+                return 0;
+            }
+            $row = $this->attemptRows[$id];
+            $storedProgress = $row['completed_steps'] ?? null;
+            $expectedProgress = $params['from_progress'] ?? null;
+            $storedInt = is_int($storedProgress) ? $storedProgress : null;
+            $expectedInt = is_int($expectedProgress) ? $expectedProgress : null;
+            if (($row['state'] ?? null) !== ($params['from_state'] ?? null)
+                || $storedInt === null || $expectedInt === null || $storedInt !== $expectedInt) {
+                return 0;
+            }
+            $row['state'] = $params['to_state'] ?? $row['state'];
+            $row['completed_steps'] = $params['to_progress'] ?? $row['completed_steps'];
+            $this->attemptRows[$id] = $row;
+
+            return 1;
+        }
+
+        return 0;
+    }
+
+    /** @param array<string, mixed> $params */
+    public function fetchAssociative(string $query, array $params = [], array $types = []): array
+    {
+        if (str_contains($query, 'current_database()')) {
+            return [
+                'database' => 'fake_migration_test',
+                'schema' => 'public',
+                'session_user' => 'migration_test_role',
+                'current_user' => 'migration_test_role',
+            ];
+        }
+        if (str_contains($query, 'pg_control_system()')) {
+            return ['system_identifier' => '123456789'];
+        }
+
+        return [];
+    }
+
+    /** @param array<string, mixed> $params */
+    public function fetchAllAssociative(string $query, array $params = [], array $types = []): array
+    {
+        return [];
+    }
+
+    /** @param array<string, mixed> $params */
+    public function fetchOne(string $query, array $params = [], array $types = []): mixed
+    {
+        if (str_contains($query, 'pg_locks')) {
+            return 1;
+        }
+        if (str_contains($query, 'server_version_num')) {
+            return 150000;
+        }
+        if (str_contains($query, 'pg_database')) {
+            return 42;
+        }
+        if (str_contains($query, 'information_schema.columns')) {
+            return $this->attemptTableExists ? 1 : 0;
+        }
+
+        return false;
+    }
+}
+
+/** @internal */
+final class FakeDriverResult implements \Doctrine\DBAL\Driver\Result
+{
+    /** @param list<list<mixed>> $rows */
+    public function __construct(private array $rows)
+    {
+    }
+
+    public function fetchNumeric(): array|false
+    {
+        return array_shift($this->rows) ?? false;
+    }
+
+    public function fetchAssociative(): array|false
+    {
+        $row = $this->fetchNumeric();
+        if ($row === false) {
+            return false;
+        }
+
+        return ['value' => $row[0] ?? null];
+    }
+
+    public function fetchOne(): mixed
+    {
+        $row = $this->fetchNumeric();
+
+        return $row === false ? false : ($row[0] ?? false);
+    }
+
+    public function fetchAllNumeric(): array
+    {
+        $rows = $this->rows;
+        $this->rows = [];
+
+        return $rows;
+    }
+
+    public function fetchAllAssociative(): array
+    {
+        return array_map(static fn (array $row): array => ['value' => $row[0] ?? null], $this->fetchAllNumeric());
+    }
+
+    public function fetchFirstColumn(): array
+    {
+        return array_map(static fn (array $row): mixed => $row[0] ?? null, $this->fetchAllNumeric());
+    }
+
+    public function rowCount(): int
+    {
+        return count($this->rows);
+    }
+
+    public function columnCount(): int
+    {
+        return 1;
+    }
+
+    public function free(): void
+    {
+        $this->rows = [];
+    }
+}

@@ -948,7 +948,11 @@ final class MigrationRunner
                 $batchVersions[] = $item->version;
             }
         }
-        $batchVersions = array_values(array_unique($batchVersions));
+        $uniqueVersions = array_values(array_unique($batchVersions));
+        if (count($uniqueVersions) !== count($batchVersions)) {
+            return [];
+        }
+        $batchVersions = $uniqueVersions;
         sort($batchVersions, SORT_STRING);
 
         $candidates = [];
