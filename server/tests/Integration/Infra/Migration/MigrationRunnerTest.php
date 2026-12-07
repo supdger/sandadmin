@@ -197,8 +197,18 @@ final class MigrationRunnerTest extends TestCase
             "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE error_code = '{$expectedErrorCode}'"
         ));
 
-        $this->expectException(MigrationConsistencyException::class);
-        $runner->upgrade();
+        $attemptId = $this->conn()->fetchOne(
+            'SELECT id FROM sand_system_migration_attempt WHERE open_slot = 1'
+        );
+        self::assertIsString($attemptId);
+        $runner->reconcile($attemptId, 'abort', 'integration-abort-evidence');
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        $expectedCompletedSteps = self::dialect() === MigrationDialect::Mysql ? 1 : 0;
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE state = 'aborted' AND completed_steps = {$expectedCompletedSteps}"
+        ));
     }
 
     public function testLockConflictRefusesWithoutQueuing(): void
