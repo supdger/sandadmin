@@ -109,6 +109,19 @@ final class ProcessDatabase implements ConnectionLifecycleInterface
         $this->verified = false;
     }
 
+    /** 显式关闭短生命周期会话；运行期 registry 不调用，CLI 迁移结束必须调用。 */
+    public function close(): void
+    {
+        $dbal = $this->dbal;
+        if ($dbal instanceof Connection) {
+            $dbal->close();
+        }
+        $this->dbal = null;
+        $this->pdo = null;
+        $this->verified = false;
+        $this->broken = false;
+    }
+
     /** 当前执行单元第一次取连接时探活；断线即重建，健康时复用同一 PDO 对象。 */
     public function pdo(): \PDO
     {

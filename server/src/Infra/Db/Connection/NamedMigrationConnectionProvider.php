@@ -15,6 +15,9 @@ use Sandadmin\Infra\Db\ProcessDatabase;
 /** CLI 迁移连接提供者：每次显式建立独立短生命周期连接，不进入运行期连接缓存。 */
 final class NamedMigrationConnectionProvider implements MigrationConnectionProviderInterface
 {
+    /** @var array<int, ProcessDatabase> 本 provider 已发出的迁移会话物理句柄。 */
+    private array $sessions = [];
+
     /** @var array<string, ConnectionDefinition> */
     private array $definitions = [];
 
@@ -74,8 +77,20 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
             $this->observer,
             'migration:' . $name,
         );
+        $connection = $database->dbal();
+        $this->sessions[spl_object_id($connection)] = $database;
 
-        return $database->dbal();
+        return $connection;
+    }
+
+    /** 关闭本 provider 发出的迁移会话；重复 close 按已关闭处理。 */
+    public function closeConnection(Connection $connection): void
+    {
+        $id = spl_object_id($connection);
+        $database = $this->sessions[$id] ?? null;
+        unset($this->sessions[$id]);
+        $database?->close();
+        $connection->close();
     }
 
     public function migrationTargetKey(string $name): string

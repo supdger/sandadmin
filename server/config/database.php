@@ -82,7 +82,7 @@ $readUser = is_string($readUser) ? trim($readUser) : '';
 $readPassword = env('DB_READ_PASSWORD');
 $readPassword = is_string($readPassword) ? $readPassword : '';
 $readConnection = null;
-if ($readHost !== '' || $readDatabase !== '' || $readUser !== '' || $readPassword !== '') {
+if ($readHost !== '' || $readDatabase !== '' || $readUser !== '' || $readPassword !== '' || (is_string(env('DB_READ_PORT')) && trim((string) env('DB_READ_PORT')) !== '')) {
     if ($readHost === '' || $readDatabase === '' || $readUser === '') {
         throw new \RuntimeException('DB_READ_HOST、DB_READ_NAME、DB_READ_USER 必须同时配置；未登记只读副本时不得静默回落主库。');
     }
@@ -112,6 +112,11 @@ $migrationUser = is_string($migrationUser) ? trim($migrationUser) : '';
 $migrationPassword = env('DB_MIGRATION_PASSWORD');
 $migrationPassword = is_string($migrationPassword) ? $migrationPassword : '';
 $migrationConnection = null;
+$migrationPartsProvided = $migrationHost !== '' || $migrationDatabase !== '' || $migrationUser !== '' || $migrationPassword !== ''
+    || (is_string(env('DB_MIGRATION_PORT')) && trim((string) env('DB_MIGRATION_PORT')) !== '');
+if ($migrationUrl !== '' && $migrationPartsProvided) {
+    throw new \RuntimeException('DB_MIGRATION_URL 与 DB_MIGRATION_HOST/PORT/NAME/USER/PASSWORD 分项只能二选一，禁止混用。');
+}
 if ($migrationUrl !== '') {
     $migrationConnection = [
         'url' => $migrationUrl,
@@ -119,17 +124,22 @@ if ($migrationUrl !== '') {
     ];
 } elseif ($migrationUser !== '') {
     $migrationConnection = $connection;
-    $migrationConnection['host'] = $migrationHost !== '' ? $migrationHost : $connection['host'];
+    if ($migrationHost === '' || $migrationDatabase === '') {
+        throw new \RuntimeException('DB_MIGRATION_HOST、DB_MIGRATION_NAME、DB_MIGRATION_USER 必须同时配置，禁止借用运行连接目标。');
+    }
+    $migrationConnection['host'] = $migrationHost;
     $migrationConnection['port'] = $migrationPort;
-    $migrationConnection['database'] = $migrationDatabase !== '' ? $migrationDatabase : $connection['database'];
+    $migrationConnection['database'] = $migrationDatabase;
     $migrationConnection['username'] = $migrationUser;
     $migrationConnection['password'] = $migrationPassword;
-} elseif ($migrationHost !== '' || $migrationDatabase !== '' || $migrationPassword !== '') {
+} elseif ($migrationPartsProvided) {
     throw new \RuntimeException('DB_MIGRATION_HOST/DB_MIGRATION_NAME/DB_MIGRATION_PASSWORD 必须与 DB_MIGRATION_USER 一起配置，禁止回退运行账号。');
 }
 
 $schema = env('DB_SCHEMA', 'public');
-$schema = is_string($schema) && preg_match('/^[A-Za-z0-9_]+$/', $schema) === 1 ? $schema : 'public';
+if (!is_string($schema) || preg_match('/^[A-Za-z0-9_]+$/', $schema) !== 1) {
+    throw new \RuntimeException('DB_SCHEMA 只能包含字母、数字、下划线，非法值不得静默回退 public。');
+}
 $targetScheme = $isMysql ? 'mysql' : 'pgsql';
 $runtimeTargetKey = $targetScheme . '://' . $connection['host'] . ':' . $connection['port'] . '/' . $connection['database']
     . ($isMysql ? '' : '/' . $schema);

@@ -56,7 +56,8 @@ final class MigrationCommand
         }
 
         try {
-            $conn = self::connection($options);
+            $session = self::connection($options);
+            $conn = $session['connection'];
             try {
                 $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
                 $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
@@ -95,7 +96,12 @@ final class MigrationCommand
                 self::printReport('回退', $report);
 
             } finally {
-                $conn->close();
+                $provider = $session['provider'];
+                if ($provider instanceof NamedMigrationConnectionProvider) {
+                    $provider->closeConnection($conn);
+                } else {
+                    $conn->close();
+                }
             }
             return 0;
         } catch (MigrationBusyException $error) {
@@ -169,11 +175,12 @@ final class MigrationCommand
 
     /**
      * @param array<string, string> $options
+     * @return array{connection: Connection, provider: NamedMigrationConnectionProvider|null}
      */
-    private static function connection(array $options): Connection
+    private static function connection(array $options): array
     {
         if (isset($options['dsn']) && $options['dsn'] !== '') {
-            return DriverManager::getConnection(DatabaseUrlParser::parse($options['dsn']));
+            return ['connection' => DriverManager::getConnection(DatabaseUrlParser::parse($options['dsn'])), 'provider' => null];
         }
         $name = $options['connection'] ?? '';
         $databaseConfig = function_exists('config') ? config('database') : null;
@@ -181,14 +188,21 @@ final class MigrationCommand
             throw new MigrationException('database 配置缺失，无法解析迁移连接');
         }
 
-        return NamedMigrationConnectionProvider::fromDatabaseConfig($databaseConfig)->forMigration($name);
+        $provider = NamedMigrationConnectionProvider::fromDatabaseConfig($databaseConfig);
+
+        return ['connection' => $provider->forMigration($name), 'provider' => $provider];
     }
 
     private static function isProduction(): bool
     {
         $environment = getenv('APP_ENV');
+        if (!is_string($environment) || trim($environment) === '') {
+            $raw = $_ENV['APP_ENV'] ?? null;
+            $environment = is_string($raw) ? $raw : '';
+        }
+        $environment = strtolower(trim($environment));
 
-        return is_string($environment) && strtolower($environment) === 'production';
+        return in_array($environment, ['production', 'prod'], true);
     }
 
     /**

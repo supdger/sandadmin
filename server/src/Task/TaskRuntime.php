@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
 
@@ -26,6 +27,7 @@ final readonly class TaskRuntime
         public TaskHandlerFactory $handlers,
         public TaskConfig $config,
         public ?ProcessDatabase $database = null,
+        public ?ConnectionLifecycleInterface $lifecycle = null,
     ) {
     }
 
@@ -51,6 +53,7 @@ final readonly class TaskRuntime
                 is_array($taskConfig) ? $taskConfig : [],
                 self::workerId(),
                 $database,
+                $registry,
             );
         } catch (\Throwable $exception) {
             error_log('task 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
@@ -69,7 +72,13 @@ final readonly class TaskRuntime
     /**
      * @param array<array-key, mixed> $taskConfig config/task.php 原始数组
      */
-    public static function fromPdo(\PDO $pdo, array $taskConfig, string $workerId, ?ProcessDatabase $database = null): self
+    public static function fromPdo(
+        \PDO $pdo,
+        array $taskConfig,
+        string $workerId,
+        ?ProcessDatabase $database = null,
+        ?ConnectionLifecycleInterface $lifecycle = null,
+    ): self
     {
         $config = TaskConfig::fromArray($taskConfig);
         $store = new PdoTaskStore($pdo);
@@ -79,10 +88,11 @@ final readonly class TaskRuntime
         return new self(
             store: $store,
             dispatcher: new TaskDispatcher($store, $clock),
-            executor: new TaskExecutor($store, $handlers, $clock, $workerId, $config, null, self::taskLogger()),
+            executor: new TaskExecutor($store, $handlers, $clock, $workerId, $config, null, self::taskLogger(), $lifecycle ?? $database),
             handlers: $handlers,
             config: $config,
             database: $database,
+            lifecycle: $lifecycle ?? $database,
         );
     }
 

@@ -199,6 +199,34 @@ final class DatabaseConfigFileTest extends TestCase
         self::loadDatabaseFile();
     }
 
+    public function testReadPortOnlyShapeIsRejected(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_READ_PORT', '5433');
+
+        $this->expectException(\RuntimeException::class);
+        self::loadDatabaseFile();
+    }
+
+    public function testMigrationUrlAndPartsConflictIsRejected(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_MIGRATION_URL', 'pgsql://migrator:secret-pass@migrate.example:5544/migrate_db');
+        self::writeEnv('DB_MIGRATION_USER', 'migrator');
+
+        $this->expectException(\RuntimeException::class);
+        self::loadDatabaseFile();
+    }
+
+    public function testMigrationPartsMayNotBorrowRuntimeTarget(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_MIGRATION_USER', 'migrator');
+
+        $this->expectException(\RuntimeException::class);
+        self::loadDatabaseFile();
+    }
+
     /**
      * @param array<array-key, mixed> $config
      * @return array<array-key, mixed>

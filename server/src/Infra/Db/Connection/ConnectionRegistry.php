@@ -26,9 +26,6 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
     /** @var array<string, ProcessDatabase> */
     private array $databases = [];
 
-    /** @var array<string, true> */
-    private array $used = [];
-
     /**
      * @param list<ConnectionDefinition> $definitions
      */
@@ -121,17 +118,12 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         foreach ($this->databases as $database) {
             $database->beginUse();
         }
-        $this->used = [];
     }
 
     public function assertNoTransactions(): void
     {
         $firstFailure = null;
-        foreach (array_keys($this->used) as $key) {
-            $database = $this->databases[$key] ?? null;
-            if (!$database instanceof ProcessDatabase) {
-                continue;
-            }
+        foreach ($this->databases as $key => $database) {
             try {
                 $database->assertNoTransaction();
             } catch (\Throwable $error) {
@@ -198,8 +190,6 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             $database = new ProcessDatabase($config, $this->observer, $key);
             $this->databases[$key] = $database;
         }
-        $this->used[$key] = true;
-
         return $database;
     }
 }

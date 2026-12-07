@@ -45,6 +45,7 @@ final class TaskCli
                     $taskConfig,
                     self::workerId(),
                     $database,
+                    $registry,
                 ),
             ];
         } catch (\Throwable $exception) {
