@@ -465,6 +465,7 @@ final class ReleaseSequence
             'total_timeout_ms' => self::PROBE_TOTAL_TIMEOUT_MS,
             'max_attempts' => 1,
             'allow_private_hosts' => self::PROBE_ALLOWED_HOSTS,
+            'allowed_ports' => [80, 443, '1024-65535'],
             'proxy' => '',
         ]);
     }

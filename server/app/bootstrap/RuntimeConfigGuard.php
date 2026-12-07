@@ -6,20 +6,17 @@ namespace app\bootstrap;
 
 use InvalidArgumentException;
 use Sandadmin\Domain\Stream\StreamTicker;
+use Sandadmin\Infra\Http\CurlOutboundClient;
+use Sandadmin\Infra\Http\TlsVerificationScanner;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Sandadmin\Infra\Stream\WorkermanTicker;
 use Sandadmin\Infra\Runtime\StartupConfigValidator;
 use Webman\Bootstrap;
 
 /**
- * 常驻进程配置启动自检与回收装配（3i §5 / M-12/M-13）：
- * 1. StartupConfigValidator 过一遍 runtime/stream/server/task/process
- *    的关键键，非法即拒绝启动，错误写 STDERR 可定位到 config/文件.键；
- * 2. 为每个常驻 worker 挂内存水位定时器——真实内存占用到
- *    runtime.memory_watermark_bytes（缺省=进程内存上限 80%，无上限
- *    按 256MiB 兜底）即向本进程发 SIGUSR2 触发 workerman graceful reload。
- * 请求数上限回收由 RuntimeGuardMiddleware 按请求计数承担，
- * 这里只管不经过 HTTP 中间件的 worker（task 等）的水位检查。
+ * 常驻进程配置启动自检与回收装配：配置 schema 非法、生产源码含出网 TLS
+ * 禁用写法（R61）即拒绝启动；随后为 worker 挂内存水位回收定时器。
+ * 请求数回收由 RuntimeGuardMiddleware 承担，这里管非 HTTP worker。
  */
 final class RuntimeConfigGuard implements Bootstrap
 {
@@ -29,11 +26,13 @@ final class RuntimeConfigGuard implements Bootstrap
     /**
      * @param array<mixed>|null $config 测试注入；空取五组运行配置
      * @param StreamTicker|null $ticker 测试注入；空走 Workerman\Timer（仅 worker 内可用）
+     * @param string|null $sourceRoot 测试注入；空取 server 根
      */
-    public static function start(mixed $worker, ?array $config = null, ?StreamTicker $ticker = null): void
+    public static function start(mixed $worker, ?array $config = null, ?StreamTicker $ticker = null, ?string $sourceRoot = null): void
     {
         try {
             StartupConfigValidator::assertValid($config ?? self::runtimeConfig());
+            self::assertOutboundTls(self::appEnv(), $sourceRoot ?? base_path(), self::outboundConfig());
         } catch (InvalidArgumentException $error) {
             fwrite(STDERR, '[sandadmin] 启动配置校验失败: ' . $error->getMessage() . PHP_EOL);
             if (is_object($worker)) {
@@ -46,6 +45,61 @@ final class RuntimeConfigGuard implements Bootstrap
         ($ticker ?? new WorkermanTicker())->every(self::MEMORY_CHECK_SECONDS, static function () use ($recycle): void {
             $recycle->checkMemory();
         });
+    }
+
+    /**
+     * R61 生产启动自检：静态扫描宿主源码与配置，发现关闭证书链或主机名
+     * 校验的写法即 fail-closed。开发环境不拦，静态门禁在合并前全环境拦截。
+     *
+     * @throws InvalidArgumentException
+     */
+    /** @param array<string, mixed> $outboundConfig */
+    public static function assertOutboundTls(mixed $appEnv, string $sourceRoot, array $outboundConfig = []): void
+    {
+        if (!ProductionDebugGuard::isProduction($appEnv)) {
+            return;
+        }
+        CurlOutboundClient::assertConfigValid($outboundConfig);
+        $report = TlsVerificationScanner::scan($sourceRoot);
+        if ($report['files'] === 0) {
+            throw new InvalidArgumentException('生产环境出网 TLS 校验自检失败：未找到可扫描的宿主 PHP 源码');
+        }
+        if ($report['findings'] === []) {
+            return;
+        }
+        $lines = [];
+        foreach (array_slice($report['findings'], 0, 5) as $finding) {
+            $lines[] = $finding['file'] . ':' . $finding['line'] . ' ' . $finding['rule'];
+        }
+        $suffix = count($report['findings']) > 5 ? '；其余 ' . (count($report['findings']) - 5) . ' 处略' : '';
+        throw new InvalidArgumentException('生产环境出网 TLS 校验自检失败：' . implode('；', $lines) . $suffix);
+    }
+
+    /** @return array<string, mixed> */
+    private static function outboundConfig(): array
+    {
+        if (!function_exists('config')) {
+            return [];
+        }
+        $config = config('outbound', []);
+        if (!is_array($config)) {
+            return [];
+        }
+        $outbound = [];
+        foreach ($config as $key => $value) {
+            if (is_string($key)) {
+                $outbound[$key] = $value;
+            }
+        }
+
+        return $outbound;
+    }
+
+    private static function appEnv(): mixed
+    {
+        $env = getenv('APP_ENV');
+
+        return $env === false ? ($_ENV['APP_ENV'] ?? null) : $env;
     }
 
     /** @return array<mixed> */
