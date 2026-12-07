@@ -60,18 +60,130 @@ final class MigrationRecoveryTest extends TestCase
         yield '转 executing 失败' => ['mark-executing-fails'];
     }
 
-    public function testRecoveryRedactionRemovesCredentials(): void
+    /**
+     * 恢复矩阵的核心判定：prepared/executing 在完整前态可 abort；prepared 不可 finalize；
+     * sql_done 的 baseline 可 finalize 补记账。所有结案路径都不得重放文件 SQL。
+     */
+    public function testRecoveryDecisionsAndRedaction(): void
     {
+        foreach (['prepared', 'executing'] as $state) {
+            [$dir, $conn, $runner, $attemptId] = $this->runnerWithSeededAttempt($state);
+            $runner->reconcile($attemptId, 'abort', 'unit-abort-evidence');
+            $row = $conn->attemptRow($attemptId);
+            self::assertIsArray($row);
+            self::assertSame('aborted', $row['state'] ?? null);
+            self::assertNull($row['open_slot'] ?? null);
+            self::assertSame('unit-abort-evidence', $row['resolution_ref'] ?? null);
+            self::assertSame(0, $conn->businessSqlCount);
+            unset($dir);
+        }
+
+        [, $conn, $runner, $attemptId] = $this->runnerWithSeededAttempt('prepared');
+        try {
+            $runner->reconcile($attemptId, 'finalize', 'unit-finalize-evidence');
+            self::fail('prepared 状态不得 finalize');
+        } catch (\Sandadmin\Infra\Migration\Exception\MigrationConsistencyException) {
+            self::assertSame('prepared', $conn->attemptRow($attemptId)['state'] ?? null);
+        }
+        self::assertSame(0, $conn->businessSqlCount);
+
+        [, $conn, $runner, $attemptId] = $this->runnerWithSeededAttempt('sql_done', 1);
+        $runner->reconcile($attemptId, 'finalize', 'unit-finalize-evidence');
+        self::assertSame('succeeded', $conn->attemptRow($attemptId)['state'] ?? null);
+        self::assertSame(0, $conn->businessSqlCount);
+
         $method = new \ReflectionMethod(MigrationCommand::class, 'sanitize');
         $sanitized = $method->invoke(
             null,
             'driver failed pgsql://migration:super-secret-pw@db.example/app password=super-secret-pw token=abc123',
         );
-
         self::assertIsString($sanitized);
         self::assertStringNotContainsString('super-secret-pw', $sanitized);
         self::assertStringNotContainsString('abc123', $sanitized);
         self::assertStringContainsString('[REDACTED]', $sanitized);
+    }
+
+    /** @return array{string, FakeMigrationConnection, MigrationRunner, string} */
+    private function runnerWithSeededAttempt(string $state, int $completedSteps = 0): array
+    {
+        $dir = $this->validMigrationFixture();
+        $catalog = MigrationCatalog::load(['host' => $dir]);
+        $file = $catalog->forNamespace('host')[0];
+        $schema = MigrationSchema::fromFile($dir . '/schema-contract.json', \Sandadmin\Infra\Migration\MigrationDialect::Postgres);
+        $target = FakeMigrationConnection::target();
+        $targetHash = self::canonicalHash($target);
+        $planHash = self::canonicalHash([
+            'dialect' => 'postgres',
+            'target' => $target,
+            'manifest' => $schema->manifestHash(),
+            'items' => [[
+                'namespace' => 'host',
+                'version' => '0001',
+                'direction' => 'up',
+                'up_sha256' => $file->checksum,
+                'down_sha256' => null,
+            ]],
+        ]);
+        $attemptId = str_repeat('ab', 16);
+        $conn = new FakeMigrationConnection();
+        $conn->seedAttempt([
+            'id' => $attemptId,
+            'batch_id' => str_repeat('cd', 16),
+            'namespace' => 'host',
+            'version' => '0001',
+            'direction' => 'up',
+            'operation' => 'migrate',
+            'filename' => $file->name,
+            'checksum' => $file->checksum,
+            'up_checksum' => $file->checksum,
+            'target_hash' => $targetHash,
+            'manifest_hash' => $schema->manifestHash(),
+            'plan_hash' => $planHash,
+            'recovery_ref' => 'unit-recovery-point',
+            'actor' => 'phpunit',
+            'state' => $state,
+            'open_slot' => 1,
+            'step_count' => 1,
+            'completed_steps' => $completedSteps,
+            'error_code' => null,
+            'resolution_ref' => null,
+            'resolved_by' => null,
+            'create_time' => '2026-01-01 00:00:00+00',
+            'update_time' => '2026-01-01 00:00:00+00',
+        ]);
+        $runner = new MigrationRunner(
+            $conn,
+            $catalog,
+            new ManualRecoveryPoint('unit-recovery-point'),
+            'phpunit',
+        );
+
+        return [$dir, $conn, $runner, $attemptId];
+    }
+
+    /** @param array<string, mixed> $value */
+    private static function canonicalHash(array $value): string
+    {
+        $canonical = self::canonicalize($value);
+        $json = json_encode($canonical, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        self::assertIsString($json);
+
+        return hash('sha256', $json);
+    }
+
+    private static function canonicalize(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+        foreach ($value as $key => $item) {
+            $value[$key] = self::canonicalize($item);
+        }
+        if (!array_is_list($value)) {
+            ksort($value, SORT_STRING);
+        }
+
+        return $value;
     }
 
     private function validMigrationFixture(): string
@@ -134,6 +246,35 @@ final class FakeMigrationConnection extends Connection
         if ($params !== [] || $driver instanceof Driver || $config instanceof Configuration) {
             throw new \InvalidArgumentException('内存迁移连接不接受 DBAL 连接参数');
         }
+    }
+
+    /** @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int, role: string} */
+    public static function target(): array
+    {
+        return [
+            'dialect' => 'postgres',
+            'server_id' => '123456789',
+            'database' => 'fake_migration_test',
+            'schema' => 'public',
+            'database_oid' => 42,
+            'role' => 'migration_test_role',
+        ];
+    }
+
+    /** @param array<string, mixed> $row */
+    public function seedAttempt(array $row): void
+    {
+        $this->attemptTableExists = true;
+        $id = $row['id'] ?? '';
+        if (is_string($id)) {
+            $this->attemptRows[$id] = $row;
+        }
+    }
+
+    /** @return array<string, mixed>|null */
+    public function attemptRow(string $id): ?array
+    {
+        return $this->attemptRows[$id] ?? null;
     }
 
     public function getDatabase(): string
@@ -239,7 +380,10 @@ final class FakeMigrationConnection extends Connection
                 return 0;
             }
             $row['state'] = $params['to_state'] ?? $row['state'];
+            $row['open_slot'] = $params['open_slot'] ?? null;
             $row['completed_steps'] = $params['to_progress'] ?? $row['completed_steps'];
+            $row['resolution_ref'] = $params['resolution_ref'] ?? null;
+            $row['resolved_by'] = $params['resolved_by'] ?? null;
             $this->attemptRows[$id] = $row;
 
             return 1;
@@ -249,8 +393,13 @@ final class FakeMigrationConnection extends Connection
     }
 
     /** @param array<string, mixed> $params */
-    public function fetchAssociative(string $query, array $params = [], array $types = []): array
+    public function fetchAssociative(string $query, array $params = [], array $types = []): array|false
     {
+        if (str_contains($query, 'FROM sand_system_migration_attempt') && str_contains($query, 'WHERE id')) {
+            $id = $params['id'] ?? '';
+
+            return is_string($id) ? ($this->attemptRows[$id] ?? false) : false;
+        }
         if (str_contains($query, 'current_database()')) {
             return [
                 'database' => 'fake_migration_test',
@@ -269,6 +418,10 @@ final class FakeMigrationConnection extends Connection
     /** @param array<string, mixed> $params */
     public function fetchAllAssociative(string $query, array $params = [], array $types = []): array
     {
+        if (str_contains($query, 'FROM sand_system_migration_attempt') && str_contains($query, 'batch_id')) {
+            return array_values($this->attemptRows);
+        }
+
         return [];
     }
 
