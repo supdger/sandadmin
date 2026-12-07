@@ -79,4 +79,12 @@ return [
         'count' => 1,
         'constructor' => [],
     ],
+    // Custom process: 缓存 TTL 清理与白名单预热维护。每 60s 持
+    // host.cache.cleanup 数据库租约分批硬删过期缓存行（每批独立事务
+    // 并执行 fencing 核验）；预热仅在显式授权清单存在且 Redis 健康时进行。
+    'cache_maintenance' => [
+        'handler' => Sandadmin\Infra\Cache\CacheMaintenanceWorker::class,
+        'count' => max(1, (int) env('SANDADMIN_CACHE_MAINTENANCE_WORKERS', 1)),
+        'constructor' => [],
+    ],
 ];

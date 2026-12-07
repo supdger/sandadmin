@@ -194,3 +194,25 @@ Redis 实例不可用期间的降级语义归清单 T2/A8，缓存层本身不�
 | P5 | 不涉及：进程自愈与缓存无交叉 |
 | P6 | 直接相关：进程内缓存违规写可变数据是 P6 卫生检查对象（本文分级表已写） |
 | G1 | 直接相关：缓存 TTL 基准值、开关属可调配置，分层归 configuration-layers.md |
+
+## 1.1.0 实施落点（包 B：缓存与锁，2026-12 施工）
+
+本节登记已实现口径，与上文「不代表已实现」的历史声明区分：
+
+- **锁表与缓存表分离**：`sand_system_lock`（迁移 0009）与 `sand_system_cache`
+  （迁移 0010/0011）分表；锁行永久保留 fence 上界不做 TTL 清理，缓存行硬删。
+- **固定权威后端**：`server/config/locks.php` 编译登记，同名资源不得改后端。
+  `host.cache.prewarm`/`host.cache.cleanup` 为数据库租约（fencing token 写保护），
+  `cache.rebuild:*` 为 Redis 租约（仅承受可容忍重复的重建），
+  `host.cache.prepare` 为同会话咨询锁（仅诊断短操作）。
+- **fencing 写保护**：受保护写入在自身事务与同一物理主库内对锁行
+  `FOR UPDATE` 核验 owner/token/fence 与未到期，批首批末各一次，
+  结果不明禁止重放业务。实现见 `src/Infra/Lock/DatabaseLeaseLock.php`。
+- **白名单兜底**：Redis 熔断 open 时只允许 `server/config/cache-fallback.php`
+  静态登记的预热数据集点查 DB 副本，无源表加载器；未激活（无哨兵行）、
+  错版本、过期、超预算一律结束该缓存请求，DB miss 零源表穿透。
+- **TTL 清理**：`cache_maintenance` 进程每 60s 持租约分批硬删（每批 200 行、
+  单轮最多五批、每批独立事务并执行 fencing）；`sand_system_auth_throttle`
+  的独立留存清理本期明确未实现，不归该进程。
+- **Redis 拓扑**：cache（allkeys-lru）与 session/lock（noeviction）物理分离，
+  改 DB 编号不构成物理分离；think-cache 旧兼容层 TTL 已从永久收紧为正值默认 300s。

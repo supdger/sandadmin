@@ -200,8 +200,21 @@ final class ReadinessChecker
             if (!class_exists(\support\Redis::class)) {
                 return false;
             }
+            // 分角色探测：cache/session/lock 物理实例各自独立故障，任一启用的
+            // 角色不通即未就绪；角色连接缺失时回落 default（开发单机口径）
+            $roles = [];
+            foreach (['cache', 'session', 'lock'] as $role) {
+                if (is_array(config('redis.' . $role))) {
+                    $roles[] = $role;
+                }
+            }
+            if ($roles === []) {
+                $roles[] = 'default';
+            }
             try {
-                \support\Redis::connection()->command('ping');
+                foreach (array_unique($roles) as $role) {
+                    \support\Redis::connection($role)->command('ping');
+                }
 
                 return true;
             } catch (\Throwable) {

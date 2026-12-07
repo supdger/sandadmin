@@ -19,22 +19,29 @@ use Webman\Session\FileSessionHandler;
 use Webman\Session\RedisSessionHandler;
 use Webman\Session\RedisClusterSessionHandler;
 
+$sessionDriver = env('SESSION_DRIVER', 'file');
+// 生产多实例必须显式选 redis：文件会话不跨实例，身份无法确认时按既有失败契约 503
+$sessionHandler = in_array($sessionDriver, ['redis', 'redis_cluster'], true)
+    ? ($sessionDriver === 'redis_cluster' ? RedisClusterSessionHandler::class : RedisSessionHandler::class)
+    : FileSessionHandler::class;
+
 return [
 
-    'type' => 'file', // or redis or redis_cluster
+    'type' => $sessionDriver, // file or redis or redis_cluster（SESSION_DRIVER）
 
-    'handler' => FileSessionHandler::class,
+    'handler' => $sessionHandler,
 
     'config' => [
         'file' => [
             'save_path' => runtime_path() . '/sessions',
         ],
         'redis' => [
-            'host' => '127.0.0.1',
-            'port' => 6379,
-            'auth' => '',
+            // 会话专用物理实例（noeviction），与可淘汰缓存实例分离
+            'host' => env('REDIS_SESSION_HOST') ?: env('REDIS_HOST', '127.0.0.1'),
+            'port' => (int) env('REDIS_SESSION_PORT', 6379),
+            'auth' => env('REDIS_SESSION_PASSWORD', env('REDIS_PASSWORD', '')),
             'timeout' => 2,
-            'database' => '',
+            'database' => (int) env('REDIS_SESSION_DB', 0),
             'prefix' => 'redis_session_',
         ],
         'redis_cluster' => [
