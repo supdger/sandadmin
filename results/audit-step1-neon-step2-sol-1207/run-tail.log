@@ -1,0 +1,20 @@
+我先只做第一段：整理 7 张目标 PR 的本地证据包，核对 `agy` 的真实参数；在 Neon 审计和合并完全结束前，不会启动 Sol。全程不派 Devin 子代理。
+
+证据包已经落好。现在先补上 CODEOWNERS 触碰面和安全扫查摘要，然后再发起唯一一次 Neon 打包审计；这一步仍是只读准备，不会合并。
+
+第一次 `agy` 没有进入模型审计：CLI 把 `--model` 误当 prompt，直接在参数校验阶段退出（未调用 Neon）。我按它自己返回的错误提示修正为 `--print='...'` 形式，现在发起真正的一次 Neon 打包审计。
+
+Neon 第一次真正调用被本机 headless 权限拦死：它连只读 shell 都不能跑，最终零字节报告（ stderr 已留证）。这不算有效审计结果；我会把 prompt 改成“只用内置只读文件工具、禁止 shell”，并用会话级 settings 只放行读文件/只读命令，再做本轮唯一一次有效 Neon 审计。不会用 `--dangerously-skip-permissions`。
+
+Neon 有效审计已完成并退出：#162/#158/#159/#161/#163/#164 是 PASS，#165 是 REJECT（且本来也碰 CODEOWNERS 必审路径）。我现在只按这个结论处理合并：先合 #162，再更新分支等检查绿，#165 留在 open 不强合。
+
+已完成，结果写入：
+
+- `RESULT.md`
+- `step1-neon-audit.md`
+- `step2-audit-input.md`
+- `step2-sol-audit.md`
+
+第一步 6 张 PR 已合入 `main`，#165 按 Neon 结论打回未合并；第二步 Sol 对三块均为有条件 PASS，但要求先修 MySQL 迁移记账/结构核验等阻塞项后再执行首批迁移。
+
+=== RUN COMPLETE ===
