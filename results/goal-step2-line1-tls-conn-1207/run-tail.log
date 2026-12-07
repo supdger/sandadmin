@@ -1,0 +1,9 @@
+我先完整读取施工契约与模型清单，确认边界和免费模型约束，然后再进入仓库核对现状并施工。
+
+契约和模型清单已核对：`swe-2-1-high` 标注为 Free。接下来我会基于最新 `origin/main` 建工作分支，先核对仓库现状与既有 PR 文件边界，再施工线路 1。
+
+仓库已克隆，当前 `origin/main` 与契约基线 SHA 一致。`#167–#170` 均未合并；我会只在主线现有连接接缝上做线路 1 必需的最小安全接管，不搬入 `#169` 的命名连接注册表/观测体系，并在 PR 里明确这是未合入前置接口下的最小解耦实现。现在开始装后端依赖并梳理可测试接缝。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 minute (at 17:26 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 19 seconds (at 17:26 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 3 minutes (at 17:31 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 15 seconds (at 17:31 UTC).

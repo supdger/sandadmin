@@ -1,0 +1,5 @@
+[Mon Dec  7 09:02:42 PST 2026] start goal-step2-line1-tls-conn-1207
+[Mon Dec  7 09:22:46 PST 2026] rate limited #1, max slots now 2, wait 90s then continue same session
+[Mon Dec  7 09:24:22 PST 2026] rate limited #2, max slots now 2, wait 49s then continue same session
+[Mon Dec  7 09:25:51 PST 2026] rate limited #3, max slots now 2, wait 210s then continue same session
+[Mon Dec  7 09:29:25 PST 2026] gave up after 1
