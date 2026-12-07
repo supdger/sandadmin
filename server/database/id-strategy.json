@@ -25,7 +25,7 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Module\\Org\\DeptService::add"
+        "Sandadmin\\Module\\Org\\DeptService::create"
       ],
       "cutover_gate": "none"
     },
@@ -34,7 +34,7 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Module\\Org\\PostService::add"
+        "Sandadmin\\Module\\Org\\PostService::create"
       ],
       "cutover_gate": "none"
     },
@@ -43,7 +43,8 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Module\\Org\\RoleService::add"
+        "Sandadmin\\Module\\Org\\RoleService::create",
+        "Sandadmin\\Module\\Org\\RoleService::copy"
       ],
       "cutover_gate": "none"
     },
@@ -52,7 +53,8 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Module\\Dict\\DictService::addType"
+        "Sandadmin\\Module\\Dict\\DictService::createType",
+        "Sandadmin\\Infra\\Plugin\\PluginDictRepository::saveType"
       ],
       "cutover_gate": "none"
     },
@@ -61,8 +63,8 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Module\\Dict\\DictService::addItem",
-        "Sandadmin\\Infra\\Plugin\\PluginDictRepository::sync"
+        "Sandadmin\\Module\\Dict\\DictService::createItem",
+        "Sandadmin\\Infra\\Plugin\\PluginDictRepository::saveItems"
       ],
       "cutover_gate": "none"
     },
@@ -72,7 +74,7 @@
       "target_strategy": "database_auto_increment",
       "writers": [
         "Sandadmin\\Module\\Package\\PackageOps::apply",
-        "Sandadmin\\Module\\Package\\DbalPluginRegistry::register"
+        "Sandadmin\\Module\\Package\\DbalPluginRegistry::recordInstall"
       ],
       "cutover_gate": "none"
     },
@@ -179,7 +181,8 @@
       "write_strategy": "member_columns",
       "target_strategy": "member_columns",
       "writers": [
-        "Sandadmin\\Module\\Org\\UserService::replaceRoles"
+        "Sandadmin\\Module\\Org\\UserService::replaceRoles",
+        "Sandadmin\\Module\\Org\\RoleService::copy"
       ],
       "cutover_gate": "none"
     },
@@ -188,7 +191,8 @@
       "write_strategy": "member_columns",
       "target_strategy": "member_columns",
       "writers": [
-        "Sandadmin\\Module\\Org\\RoleService::replaceDepts"
+        "Sandadmin\\Module\\Org\\RoleService::copy",
+        "Sandadmin\\Module\\Org\\RoleService::savePermissions"
       ],
       "cutover_gate": "none"
     },
@@ -197,7 +201,8 @@
       "write_strategy": "member_columns",
       "target_strategy": "member_columns",
       "writers": [
-        "Sandadmin\\Module\\Org\\RoleService::replacePermissions"
+        "Sandadmin\\Module\\Org\\RoleService::copy",
+        "Sandadmin\\Module\\Org\\RoleService::savePermissions"
       ],
       "cutover_gate": "none"
     },
@@ -220,7 +225,8 @@
       "write_strategy": "member_columns",
       "target_strategy": "member_columns",
       "writers": [
-        "Sandadmin\\Infra\\File\\PdoFileRepository::addUsage"
+        "Sandadmin\\Infra\\File\\PdoFileRepository::addUsage",
+        "Sandadmin\\Module\\Announcement\\AnnouncementRepository::replaceImageUsages"
       ],
       "cutover_gate": "none"
     },
@@ -238,7 +244,8 @@
       "write_strategy": "member_columns",
       "target_strategy": "member_columns",
       "writers": [
-        "Sandadmin\\Module\\Announcement\\AnnouncementRepository::markRead"
+        "Sandadmin\\Module\\Announcement\\AnnouncementRepository::markRead",
+        "Sandadmin\\Module\\Notification\\NotificationRepository::markAllRead"
       ],
       "cutover_gate": "none"
     },
@@ -370,7 +377,7 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Infra\\Db\\DemoNoteRepository::add"
+        "Sandadmin\\Module\\DemoNote\\DemoNoteRepository::create"
       ],
       "cutover_gate": "test_table_only"
     }
