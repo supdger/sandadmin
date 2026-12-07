@@ -1,0 +1,76 @@
+现在迁移文件已完成。开始实现 Lock 包（9 个文件）。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 2 minutes (at 17:26 UTC).
+继续施工。先修一下 `DatabaseLeaseLock` 里笨拙的毫秒加法，然后补完 RedisLeaseLock 和 AdvisoryLock。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 3 minutes (at 17:31 UTC).
+继续。Lock 包 9 个文件已完成，现在写 Cache 包 12 个文件。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 3 minutes (at 17:36 UTC).
+修复 PreparedCacheKey 的未定义属性 bug，然后继续写 Cache 包剩余文件。
+
+修复 DatabaseCacheStore 里两个写坏的方法。
+
+写 4 个必测单测文件。先把 DatabaseCacheStore 改为可测试子类化。
+
+修复 RedisLeaseLock 注入接口与测试预算问题。
+
+现在写集成测试。先快速查 MigrationRunner 的 API。
+
+完善 RedisCacheFailureTest 的争用与恢复段逻辑。
+
+继续。写最后一个集成测试 RemainingMigrationTest。
+
+继续。快速完成 ReadinessChecker 与文档更新，然后跑门禁。
+
+全部文件齐。跑本地门禁（后台跑，用仓库外 PHPRC 调内存）。
+
+提交完成。跑 pre-merge --fast。
+
+只有一个失败：迁移计数测试需要更新到 10。查看修复。
+
+单测 1350 全过。看 pre-merge 门禁进度。
+
+门禁大部分过。两类问题：TypePHP 可变调用 2 处 + PHPStan 报错。先看 PHPStan 详细错误。
+
+逐个修。先看 TypePHP 检查器如何判定可变调用，以及现有代码怎么写回调调用。
+
+开始批量修 phpstan 与 TypePHP 问题。先看问题文件现状。
+
+逐文件修。看 DatabaseLeaseLock 关键段落后一次性批量修。
+
+批量读取剩余问题代码段。
+
+写批量修复脚本，先修 src 四个文件。
+
+继续批量修测试文件。先看几处关键现状。
+
+写测试修复批量脚本。
+
+修剩余问题。看 loader 真实代码。
+
+剩 12 个错误。看详情。
+
+用对象计数器重构该测试的 loader 计数，并修其余错误。
+
+phpstan 与单测全绿。重跑完整 pre-merge 快档。
+
+趁门禁跑，核查迁移执行器对 0007→0009 编号跳档的容忍。
+
+发现关键问题：main 上无 0008，downgrade 目标须用 0007。修测试。
+
+命名门禁有冲突项：lock_key/cache_key 是契约指定列名。查命名检查的豁免机制。
+
+看 check_column 具体规则，确认是否有内置豁免。
+
+快速修全部命名违规。
+
+行数持平。全量重跑门禁并同步准备提交。
+
+pm3 抓的是提交前旧 diff。重验命名（现已提交修复）。
+
+门禁 WARN 级只剩契约词。推送开 PR，同时后台跑最终全量门禁。
+
+PR #172 已开。启动 reviewer 独立审查与 CI 监视。
+
+集成测试失败，取失败原因。
+
+本地门禁全过。等 reviewer 结论。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 13 seconds (at 18:56 UTC).
