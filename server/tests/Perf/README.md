@@ -17,7 +17,7 @@ php ../tools/perf-baseline.php --quick
 
 快速档默认：1 个 web worker、4 个 wrk 线程、64 连接、每场景 5 秒、每场景 1 次，并跑 SSE 长连接验证。跳过 SSE 可加 `--skip-sse`。
 
-脚本启动前会拒绝占用目标端口的旧服务，避免把残留进程误当本轮服务。宿主若还没有 JWT 配置，脚本会从 tinywan 模板生成一份只供本轮启动护栏使用的随机配置到 `server/config/plugin/tinywan/jwt/app.php`，停止后删除；该路径被 gitignore，已有配置绝不覆盖或删除，也不得提交或复述其中密钥。
+脚本启动前会拒绝占用目标端口的旧服务，避免把残留进程误当本轮服务。宿主若还没有 JWT 配置，脚本会从 tinywan 模板生成一份只供本轮启动护栏使用的随机配置到 `server/config/plugin/tinywan/jwt/app.php`，停止后删除；该路径被 gitignore。已有真实配置绝不覆盖或删除；若文件仍是公开占位符模板，会替换成本轮随机配置。任何情况下都不得提交或复述其中密钥。
 
 更接近基线的一轮示例：
 

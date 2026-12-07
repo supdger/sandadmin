@@ -252,7 +252,8 @@ function benchEnv(int $port, int $channelPort, int $workers): array
 function ensureBenchJwtConfig(string $serverRoot): bool
 {
     $configFile = $serverRoot . '/config/plugin/tinywan/jwt/app.php';
-    if (is_file($configFile)) {
+    $existing = is_file($configFile) ? file_get_contents($configFile) : false;
+    if (is_string($existing) && !str_contains($existing, '__JWT_ACCESS_SECRET_KEY__')) {
         return false;
     }
     $template = $serverRoot . '/vendor/tinywan/jwt/src/config/plugin/tinywan/jwt/app.php';
