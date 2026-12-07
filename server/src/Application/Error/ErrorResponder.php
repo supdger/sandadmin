@@ -26,7 +26,7 @@ final class ErrorResponder
             throw new \InvalidArgumentException('request_id 不能为空');
         }
         if ($error instanceof InvalidQueryException) {
-            return new ErrorBody(422, ErrorCodeRegistry::VALIDATION_FAILED, $error->getMessage(), self::fieldMessages($error->fields), $requestId);
+            return new ErrorBody(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), self::queryFieldMessages($error->fields), $requestId);
         }
         if ($error instanceof InvalidExtensionException && self::isScheduleError($error->fields)) {
             return new ErrorBody(422, ErrorCodeRegistry::TASK_SCHEDULE_INVALID, ErrorText::forCode(ErrorCodeRegistry::TASK_SCHEDULE_INVALID), ['schedule' => [ErrorText::forCode(ErrorCodeRegistry::TASK_SCHEDULE_INVALID)]], $requestId);
@@ -81,4 +81,41 @@ final class ErrorResponder
 
         return $messages;
     }
+
+    /**
+     * @param array<string, string> $fields 查询层机器码字段错误
+     * @return array<string, list<string>>
+     */
+    private static function queryFieldMessages(array $fields): array
+    {
+        $normalized = [];
+        foreach ($fields as $field => $raw) {
+            $normalized[$field] = [self::queryFieldMessage($raw)];
+        }
+
+        return $normalized;
+    }
+
+    private static function queryFieldMessage(string $raw): string
+    {
+        if (preg_match('/^min:(\d+)$/', $raw, $m) === 1) {
+            return ErrorText::detail('min_value', ['min' => $m[1]]);
+        }
+        if (preg_match('/^between:(\d+),(\d+)$/', $raw, $m) === 1) {
+            return ErrorText::detail('integer_between', ['min' => $m[1], 'max' => $m[2]]);
+        }
+        if (preg_match('/^enum:(.+)$/', $raw, $m) === 1) {
+            return ErrorText::detail('enum_values', ['values' => str_replace(',', ' / ', $m[1])]);
+        }
+        return match ($raw) {
+            'string' => ErrorText::detail('string_invalid'),
+            'integer' => ErrorText::detail('integer_invalid'),
+            'datetime' => ErrorText::detail('time_format_invalid'),
+            'use_named_params' => ErrorText::detail('dynamic_filter_unsupported'),
+            'like_not_allowed' => ErrorText::detail('like_not_allowed'),
+            'not_allowed' => ErrorText::detail('query_field_not_allowed'),
+            default => ErrorText::detail('field_invalid'),
+        };
+    }
+
 }

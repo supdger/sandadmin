@@ -53,4 +53,34 @@ final class ErrorI18nGateTest extends TestCase
         self::assertSame(0, $code, implode("\n", $output));
         self::assertStringContainsString('PASS 错误码语言包覆盖完整', implode("\n", $output));
     }
+
+    public function testScannerFindsInterpolatedAndHeredocChinese(): void
+    {
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Fake.php',
+            <<<'PHP_FIXTURE'
+<?php
+$name = 'x';
+$a = "{$name} 必须为字符串";
+$b = <<<TXT
+{$name} 不能这样写
+TXT;
+PHP_FIXTURE
+        );
+
+        $found = errorI18nScan($this->dir);
+        $literals = array_keys($found['server/src/Application/Error/Fake.php'] ?? []);
+
+        self::assertTrue(array_reduce($literals, static fn (bool $carry, string $literal): bool => $carry || str_contains($literal, '必须为字符串'), false));
+        self::assertTrue(array_reduce($literals, static fn (bool $carry, string $literal): bool => $carry || str_contains($literal, '不能这样写'), false));
+    }
+
+    public function testScanSurfaceCoversQueryInputAndServiceErrors(): void
+    {
+        $files = errorI18nSurfaceFiles(dirname(__DIR__, 4));
+        self::assertContains(dirname(__DIR__, 4) . '/server/src/Infra/Db/Query/ListQuery.php', $files);
+        self::assertContains(dirname(__DIR__, 4) . '/server/src/Module/Org/OrgInput.php', $files);
+        self::assertContains(dirname(__DIR__, 4) . '/server/src/Module/Menu/MenuService.php', $files);
+    }
+
 }

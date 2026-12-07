@@ -31,14 +31,14 @@ final class ErrorResponderTest extends TestCase
     public function testMapsInvalidQueryFieldErrorsToValidationFailed(): void
     {
         $body = $this->responder->respond(
-            new InvalidQueryException('page 必须 ≥ 1', ['page' => '不能小于 1', 'sort' => '只能是登记过的字段']),
+            new InvalidQueryException('page 必须 ≥ 1', ['page' => 'min:1', 'sort' => 'not_allowed']),
             'req-12345678',
         );
 
         self::assertSame(422, $body->status);
         self::assertSame('VALIDATION_FAILED', $body->code);
-        self::assertSame('page 必须 ≥ 1', $body->message);
-        self::assertSame(['page' => ['不能小于 1'], 'sort' => ['只能是登记过的字段']], $body->fields);
+        self::assertSame('请求内容有误，请按提示修改', $body->message);
+        self::assertSame(['page' => ['不能小于 1'], 'sort' => ['这个查询字段不支持']], $body->fields);
         self::assertSame('req-12345678', $body->requestId);
         self::assertSame([], $this->logger->entries);
     }

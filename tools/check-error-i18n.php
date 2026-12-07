@@ -39,12 +39,7 @@ function errorI18nSurfaceFiles(string $root): array
         }
     };
 
-    $collect($root . '/server/src/Application/Error');
-    $collect($root . '/server/src/Application/Mcp');
-    $collect($root . '/server/src/Domain/Exception');
-    $collect($root . '/server/src/Http');
-    $collect($root . '/server/src/Infra/Mcp/Biz');
-    $collect($root . '/server/src/Infra/Mcp/' . 'Dev');
+    $collect($root . '/server/src');
     $collect($root . '/server/app/controller');
     foreach (glob($root . '/server/src/Module/*/*Exception.php') ?: [] as $file) {
         $add($file);
@@ -66,8 +61,14 @@ function errorI18nSurfaceFiles(string $root): array
             && !str_ends_with($file, 'Dev' . 'LoginController.php')
             && !str_ends_with($file, 'Dev' . 'Principal.php')
             && !str_ends_with($file, 'Mcp' . 'Controller.php')
-            && !str_contains($file, '/Generated/')
-            && !str_contains($file, '/Plugin/');
+            && !str_ends_with($file, 'Log' . 'AuditSink.php')
+            && !str_ends_with($file, 'Mcp' . 'Gate.php')
+            && !str_ends_with($file, 'Window' . 'RateLimiter.php')
+            && !str_ends_with($file, 'Dev' . 'TokenVerifier.php')
+            && !str_ends_with($file, 'Dev' . 'TaskActorProvider.php')
+            && !str_ends_with($file, 'Dev' . 'AnnouncementActorProvider.php')
+            && !str_ends_with($file, 'Dev' . 'LifecycleActorProvider.php')
+            && !str_contains($file, '/Generated/');
     }));
     sort($files, SORT_STRING);
 
@@ -88,7 +89,7 @@ function errorI18nScan(string $root): array
         $count = count($tokens);
         for ($i = 0; $i < $count; $i++) {
             $token = $tokens[$i];
-            if (!is_array($token) || $token[0] !== T_CONSTANT_ENCAPSED_STRING || preg_match('/[\x{4e00}-\x{9fff}]/u', $token[1]) !== 1) {
+            if (!is_array($token) || !in_array($token[0], [T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE], true) || preg_match('/[\x{4e00}-\x{9fff}]/u', $token[1]) !== 1) {
                 continue;
             }
             // error_log/审计说明不是接口错误文案；同一物理行出现这些调用时跳过。
@@ -141,10 +142,10 @@ function errorI18nCoverageProblems(string $root): array
         if ($source === false) {
             continue;
         }
-        if (preg_match_all('/ErrorText::detail\(\'([a-z][a-z0-9_]*)\'\)/', $source, $matches) === false) {
+        if (preg_match_all('~ErrorText::detail\\(\\s*([\'\"])([a-z][a-z0-9_]*)\\1\\s*\\)~', $source, $matches) === false) {
             continue;
         }
-        foreach (array_unique($matches[1]) as $key) {
+        foreach (array_unique($matches[2]) as $key) {
             if (!isset($details[$key]) || !is_string($details[$key]) || $details[$key] === '') {
                 $rel = substr($sourceFile, strlen($root) + 1);
                 $problems[] = "{$rel} 使用未登记 error_detail key {$key}";
