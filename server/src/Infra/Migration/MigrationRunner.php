@@ -8,31 +8,38 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Migration;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
+use Sandadmin\Infra\Migration\Exception\MigrationDownDeniedException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 
 /**
- * 统一迁移执行器：宿主与插件共用，账本按命名连接各记一本（M-05）。
- * 执行纪律：单进程会话锁、checksum 防改、半成品库拒绝、批次前必须拿到恢复点。
- * 支持 PostgreSQL 15+ 与 MySQL 8.4+：PG 每份迁移单独一个事务、失败整体回滚；
- * MySQL DDL 逐语句隐式提交、包事务覆盖不了 DDL，失败时已执行语句保留在库里，
- * 记 failed 后按账本指引人工恢复再重跑。
+ * 统一迁移执行器：先持久化意图，再执行迁移；主账本更新与意图结案同事务。
+ * 普通 up/down 遇开放意图一律停止，任何恢复动作只经 reconcile 按证据人工结案。
  */
 final class MigrationRunner
 {
     private readonly MigrationLedger $ledger;
     private readonly MigrationLock $lock;
+    private readonly MigrationJournal $journal;
+    private readonly MigrationDownPolicy $downPolicy;
     private ?MigrationDialect $dialect = null;
+    private ?MigrationSchema $schema = null;
 
     public function __construct(
         private readonly Connection $conn,
         private readonly MigrationCatalog $catalog,
         private readonly RecoveryPointProvider $recoveryPoint,
         private readonly string $actor,
+        ?MigrationSchema $schema = null,
+        ?MigrationDownPolicy $downPolicy = null,
     ) {
         $this->ledger = new MigrationLedger($conn);
         $this->lock = new MigrationLock($conn);
+        $this->journal = new MigrationJournal($conn);
+        $this->schema = $schema;
+        $this->downPolicy = $downPolicy ?? MigrationDownPolicy::production();
     }
 
     public function lockKey(): int
@@ -43,67 +50,72 @@ final class MigrationRunner
     /**
      * 升级：按命名空间、版本顺序执行所有未应用的迁移。
      *
-     * @param string|null $to 只执行到该版本（含）；null = 全部
-     * @return array{recovery_point: string, executed: list<array{namespace: string, version: string, execution_ms: int}>}
+     * @return array{recovery_point: string, executed: list<array{namespace: string, version: string, execution_ms: int}>, batch_id: string|null}
      */
     public function upgrade(?string $to = null): array
     {
+        if ($to !== null && preg_match('/^\d{4}$/', $to) !== 1) {
+            throw new MigrationException('目标版本必须是四位数字');
+        }
         $this->assertSupportedPlatform();
+
         $this->lock->acquire();
         try {
-            $files = $this->catalog->all();
-            $rows = $this->ledger->rows();
-            $this->assertConsistent($files, $rows);
-
-            $applied = $this->appliedKeys($rows);
-            $pending = [];
-            foreach ($files as $file) {
-                $key = $file->namespace . '' . $file->version;
-                if (isset($applied[$key])) {
-                    continue;
-                }
-                if ($to !== null && $file->version > $to) {
-                    continue;
-                }
-                $pending[] = $file;
-            }
+            $this->assertNoOpenAttempt();
+            $this->assertLedgerConsistent();
+            $pending = $this->pendingUpgrades($to);
             if ($pending === []) {
-                return ['recovery_point' => '', 'executed' => []];
+                return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
             }
+            $schema = $this->requireVerifiedSchema();
+            $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
             $reference = $this->recoveryPoint->describe();
+            $this->assertLedgerBootstrapAllowed();
+            foreach ($pending as $file) {
+                $this->assertStructureAt($file->namespace, $this->previousVersion($file->version));
+            }
 
+            $batchId = bin2hex(random_bytes(16));
+            $planHash = $this->planHash('up', $pending, $schema, $target);
+            $this->journal->bootstrap();
             $done = [];
             foreach ($pending as $file) {
                 $done[] = [
                     'namespace' => $file->namespace,
                     'version' => $file->version,
-                    'execution_ms' => $this->apply($file),
+                    'execution_ms' => $this->applyWithIntent($file, 'up', $batchId, $planHash, $schema, $target, $reference),
                 ];
             }
 
-            return ['recovery_point' => $reference, 'executed' => $done];
+            return ['recovery_point' => $reference, 'executed' => $done, 'batch_id' => $batchId];
         } finally {
-            $this->releaseLock();
+            $this->lock->release();
         }
     }
 
     /**
      * 回退：把指定命名空间回退到版本 $to（含），倒序执行各版本的 .down.sql。
      *
-     * @return array{recovery_point: string, executed: list<array{namespace: string, version: string, execution_ms: int}>}
+     * @return array{recovery_point: string, executed: list<array{namespace: string, version: string, execution_ms: int}>, batch_id: string|null}
      */
     public function downgrade(string $namespace, string $to): array
     {
+        if (preg_match('/^\d{4}$/', $to) !== 1) {
+            throw new MigrationException('目标版本必须是四位数字');
+        }
         $this->assertSupportedPlatform();
+        // 两层门禁都在取锁和任何写入前完成；建连前门由 CLI 先执行一次。
+        $this->downPolicy->assertEnvironment();
+        $this->downPolicy->assertTarget($this->conn, $this->dialect());
+
         $this->lock->acquire();
         try {
+            $this->assertNoOpenAttempt();
+            $this->assertLedgerConsistent();
             $files = $this->catalog->forNamespace($namespace);
             if ($files === []) {
                 throw new MigrationException("命名空间 {$namespace} 没有迁移文件");
             }
-            $rows = $this->ledger->rows();
-            $this->assertConsistent($this->catalog->all(), $rows);
-
             $fileByVersion = [];
             foreach ($files as $file) {
                 $fileByVersion[$file->version] = $file;
@@ -111,246 +123,821 @@ final class MigrationRunner
             if (!isset($fileByVersion[$to])) {
                 throw new MigrationException("目标版本 {$to} 在命名空间 {$namespace} 里不存在");
             }
-
             $appliedVersions = [];
-            foreach ($rows as $row) {
+            foreach ($this->ledger->rows() as $row) {
                 if ($row->namespace === $namespace && $row->status === 'applied') {
                     $appliedVersions[] = $row->version;
                 }
             }
             if (!in_array($to, $appliedVersions, true)) {
-                throw new MigrationException(
-                    "目标版本 {$to} 未处于 applied 状态，无法作为回退边界"
-                );
+                throw new MigrationException("目标版本 {$to} 未处于 applied 状态，无法作为回退边界");
             }
-            $plan = array_values(array_filter(
+            $planVersions = array_values(array_filter(
                 $appliedVersions,
                 static fn (string $version): bool => $version > $to,
             ));
-            rsort($plan, SORT_STRING);
-            foreach ($plan as $version) {
-                if (!$fileByVersion[$version]->hasDown()) {
-                    throw new MigrationException(
-                        "迁移 {$namespace}/{$version} 没有回退文件，无法回退到 {$to}"
-                        . '（基线迁移不带回退脚本）'
-                    );
+            rsort($planVersions, SORT_STRING);
+            $plan = [];
+            foreach ($planVersions as $version) {
+                $file = $fileByVersion[$version] ?? null;
+                if (!$file instanceof MigrationFile || !$file->hasDown()) {
+                    throw new MigrationException("迁移 {$namespace}/{$version} 没有回退文件，无法回退到 {$to}");
                 }
+                $plan[] = $file;
             }
             if ($plan === []) {
-                return ['recovery_point' => '', 'executed' => []];
+                return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
             }
+            $schema = $this->requireVerifiedSchema();
+            $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
             $reference = $this->recoveryPoint->describe();
+            $this->assertDownPreflight($plan);
+            $highest = $plan[0]->version;
+            $this->assertStructureAt($namespace, $highest);
 
+            $batchId = bin2hex(random_bytes(16));
+            $planHash = $this->planHash('down', $plan, $schema, $target);
+            $this->journal->bootstrap();
             $done = [];
-            foreach ($plan as $version) {
+            foreach ($plan as $file) {
                 $done[] = [
                     'namespace' => $namespace,
-                    'version' => $version,
-                    'execution_ms' => $this->revert($fileByVersion[$version]),
+                    'version' => $file->version,
+                    'execution_ms' => $this->applyWithIntent($file, 'down', $batchId, $planHash, $schema, $target, $reference),
                 ];
             }
 
-            return ['recovery_point' => $reference, 'executed' => $done];
+            return ['recovery_point' => $reference, 'executed' => $done, 'batch_id' => $batchId];
         } finally {
-            $this->releaseLock();
+            $this->lock->release();
         }
     }
 
     /**
-     * 账本与待执行清单（status 子命令用）。账本不存在时视为全待执行。
+     * 只读状态：不建表、不修数据、不写意图；仍在同一无等待会话锁内读取。
      *
-     * @return array{rows: list<LedgerRow>, pending: list<MigrationFile>}
+     * @return array{rows: list<LedgerRow>, pending: list<MigrationFile>, open_attempts: list<MigrationAttempt>, ledger_shape: string, target: array<string, mixed>|null}
      */
     public function status(): array
     {
-        $rows = $this->ledger->exists() ? $this->ledger->rows() : [];
-        $applied = $this->appliedKeys($rows);
-        $pending = array_values(array_filter(
-            $this->catalog->all(),
-            static fn (MigrationFile $file): bool
-                => !isset($applied[$file->namespace . '' . $file->version]),
-        ));
+        $this->assertSupportedPlatform();
 
-        return ['rows' => $rows, 'pending' => $pending];
-    }
-
-    /**
-     * 单份升级迁移：文件内容 + 账本记账放在同一个事务里，失败整体回滚。
-     *
-     * @return int 执行耗时（毫秒）
-     */
-    private function apply(MigrationFile $file): int
-    {
-        if ($this->dialect() === MigrationDialect::Mysql) {
-            return $this->applyMysql($file);
-        }
-        $start = microtime(true);
+        $this->lock->acquire();
         try {
-            $this->conn->beginTransaction();
-            $this->execFile($file->path);
-            $ms = $this->elapsedMs($start);
-            $this->ledger->ensureTable();
-            $this->ledger->record(
-                $file, 'up', 'applied', $file->name, $file->checksum, $this->actor, $ms
-            );
-            $this->conn->commit();
-
-            return $ms;
-        } catch (\Throwable $error) {
-            if ($this->conn->isTransactionActive()) {
-                $this->conn->rollBack();
+            $shape = $this->ledger->shape();
+            $rows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
+                ? $this->ledger->rows()
+                : [];
+            $applied = $this->appliedKeys($rows);
+            $pending = array_values(array_filter(
+                $this->catalog->all(),
+                static fn (MigrationFile $file): bool
+                    => !isset($applied[$file->namespace . '' . $file->version]),
+            ));
+            $target = null;
+            try {
+                $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+            } catch (\Throwable) {
+                $target = null;
             }
-            $this->ledger->recordFailed(
-                $file, 'up', $file->name, $file->checksum, $this->actor, $this->elapsedMs($start)
-            );
-            throw new MigrationFailedException(
-                "迁移 {$file->name} 执行失败，已整体回滚并记 failed：{$error->getMessage()}",
-                0,
-                $error,
-            );
+
+            return [
+                'rows' => $rows,
+                'pending' => $pending,
+                'open_attempts' => $this->journal->openAttempts(),
+                'ledger_shape' => $shape,
+                'target' => $target,
+            ];
+        } finally {
+            $this->lock->release();
         }
     }
 
     /**
-     * 单份回退：同 apply，事务内执行 .down.sql 并记账 rolled_back。
+     * 只读诊断：返回形状、开放尝试、可行动作和结构差异路径。
      *
-     * @return int 执行耗时（毫秒）
+     * @return array<string, mixed>
      */
-    private function revert(MigrationFile $file): int
+    public function diagnose(?string $attemptId = null): array
     {
-        if ($this->dialect() === MigrationDialect::Mysql) {
-            return $this->revertMysql($file);
-        }
-        $start = microtime(true);
-        $downName = $file->downName ?? '';
-        try {
-            $this->conn->beginTransaction();
-            $this->execFile((string) $file->downPath);
-            $ms = $this->elapsedMs($start);
-            $this->ledger->ensureTable();
-            $this->ledger->record(
-                $file, 'down', 'rolled_back', $downName, $file->downChecksum(), $this->actor, $ms
-            );
-            $this->conn->commit();
+        $this->assertSupportedPlatform();
 
-            return $ms;
-        } catch (\Throwable $error) {
-            if ($this->conn->isTransactionActive()) {
-                $this->conn->rollBack();
+        $this->lock->acquire();
+        try {
+            $attempt = $attemptId === null ? null : $this->journal->find($attemptId);
+            $open = $this->journal->openAttempts();
+            $schemaProblems = [];
+            $schema = $this->loadSchema();
+            if (!$schema instanceof MigrationSchema) {
+                $schemaProblems[] = '结构清单缺失';
+            } else {
+                $schemaProblems = $schema->catalogProblems($this->catalog);
             }
-            $this->ledger->recordFailed(
-                $file, 'down', $downName, $file->downChecksum(), $this->actor, $this->elapsedMs($start)
-            );
-            throw new MigrationFailedException(
-                "回退 {$downName} 执行失败，已整体回滚并记 failed：{$error->getMessage()}",
-                0,
-                $error,
-            );
+            $actions = [];
+            if ($attempt instanceof MigrationAttempt && $attempt->isOpen()) {
+                if ($attempt->state === MigrationAttempt::STATE_PREPARED) {
+                    $actions[] = 'abort';
+                }
+                if (in_array($attempt->state, [MigrationAttempt::STATE_EXECUTING, MigrationAttempt::STATE_SQL_DONE], true)) {
+                    $actions[] = 'finalize-if-evidence-complete';
+                    $actions[] = 'abort-if-restored-to-original-boundary';
+                }
+            }
+
+            return [
+                'ledger_shape' => $this->ledger->shape(),
+                'open_attempts' => $open,
+                'attempt' => $attempt,
+                'schema_problems' => $schemaProblems,
+                'available_actions' => $actions,
+                'rows' => $this->ledger->shape() === MigrationLedger::SHAPE_MISSING ? [] : $this->ledger->rows(),
+            ];
+        } finally {
+            $this->lock->release();
         }
     }
 
     /**
-     * MySQL 单份升级：DDL 逐语句隐式提交，包事务覆盖不了 DDL，故不开启事务——
-     * 开了也只在记账 DML 上有效，反而暗示可整体回滚。失败记 failed，
-     * 错误文案写明半成品风险与人工恢复路径。
+     * 人工结案。结案动作不执行业务迁移 SQL；finalize 只补账本转换/记账。
      *
-     * @return int 执行耗时（毫秒）
+     * @param 'abort'|'finalize' $resolve
      */
-    private function applyMysql(MigrationFile $file): int
+    public function reconcile(string $attemptId, string $resolve, string $evidence): void
     {
-        $start = microtime(true);
-        try {
-            $this->execFile($file->path);
-            $ms = $this->elapsedMs($start);
-            $this->ledger->ensureTable();
-            $this->ledger->record(
-                $file, 'up', 'applied', $file->name, $file->checksum, $this->actor, $ms
-            );
+        if (!ManualRecoveryPoint::validReference($evidence)) {
+            throw new MigrationException('reconcile 结案动作或证据引用非法');
+        }
+        $this->assertSupportedPlatform();
 
-            return $ms;
-        } catch (\Throwable $error) {
-            $this->ledger->recordFailed(
-                $file, 'up', $file->name, $file->checksum, $this->actor, $this->elapsedMs($start)
-            );
-            throw new MigrationFailedException(
-                self::mysqlFailureMessage('迁移', $file->name, $error->getMessage()),
-                0,
-                $error,
-            );
+        $this->lock->acquire();
+        try {
+            $attempt = $this->journal->find($attemptId);
+            if (!$attempt instanceof MigrationAttempt) {
+                throw new MigrationConsistencyException("迁移意图 {$attemptId} 不存在或标识非法");
+            }
+            $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+            if (!hash_equals($attempt->targetHash, self::hashCanonical($target))) {
+                throw new MigrationConsistencyException('迁移意图绑定的物理目标与当前连接不一致');
+            }
+            if ($attempt->direction === 'down') {
+                $this->downPolicy->assertEnvironment();
+                $this->downPolicy->assertTarget($this->conn, $this->dialect());
+            }
+            if (!$attempt->isOpen()) {
+                $this->assertTerminalAttemptConsistent($attempt);
+
+                return;
+            }
+            if ($resolve === 'abort') {
+                $this->abortAttempt($attempt, $evidence);
+
+                return;
+            }
+            $this->finalizeAttempt($attempt, $evidence);
+
+            return;
+        } finally {
+            $this->lock->release();
         }
     }
 
     /**
-     * MySQL 单份回退：同 applyMysql，执行 .down.sql 并记账 rolled_back。
-     *
-     * @return int 执行耗时（毫秒）
+     * 显式接管已发布的空旧账本 + 完整 0001 基线。只转换账本并记账，不执行基线 SQL。
      */
-    private function revertMysql(MigrationFile $file): int
+    public function adoptLegacyBaseline(string $recoveryReference, string $evidence): void
     {
-        $start = microtime(true);
-        $downName = $file->downName ?? '';
-        try {
-            $this->execFile((string) $file->downPath);
-            $ms = $this->elapsedMs($start);
-            $this->ledger->ensureTable();
-            $this->ledger->record(
-                $file, 'down', 'rolled_back', $downName, $file->downChecksum(), $this->actor, $ms
-            );
+        if (!ManualRecoveryPoint::validReference($recoveryReference) || !ManualRecoveryPoint::validReference($evidence)) {
+            throw new MigrationException('基线接管的恢复点或证据引用非法');
+        }
+        $this->assertSupportedPlatform();
 
-            return $ms;
-        } catch (\Throwable $error) {
-            $this->ledger->recordFailed(
-                $file, 'down', $downName, $file->downChecksum(), $this->actor, $this->elapsedMs($start)
+        $this->lock->acquire();
+        try {
+            $this->assertNoOpenAttempt();
+            if ($this->ledger->shape() !== MigrationLedger::SHAPE_LEGACY || $this->ledger->rowCount() !== 0) {
+                throw new MigrationConsistencyException('只有空旧形账本且完整 0001 结构可显式接管');
+            }
+            $file = $this->catalog->forNamespace('host')[0] ?? null;
+            if (!$file instanceof MigrationFile || $file->version !== '0001') {
+                throw new MigrationConsistencyException('迁移目录缺少 host/0001 基线文件');
+            }
+            $schema = $this->requireVerifiedSchema();
+            $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+            $this->assertStructureAt('host', '0001');
+            $batchId = bin2hex(random_bytes(16));
+            $planHash = $this->planHash('up', [$file], $schema, $target);
+            $this->journal->bootstrap();
+            $attempt = MigrationAttempt::prepared(
+                $batchId,
+                'host',
+                '0001',
+                'up',
+                'adopt_baseline',
+                $file->name,
+                $file->checksum,
+                $file->checksum,
+                self::hashCanonical($target),
+                $schema->manifestHash(),
+                $planHash,
+                $recoveryReference,
+                $this->actor,
+                1,
+                $this->dialect(),
             );
-            throw new MigrationFailedException(
-                self::mysqlFailureMessage('回退', $downName, $error->getMessage()),
-                0,
-                $error,
-            );
+            $this->journal->insertPrepared($attempt);
+            $this->journal->markExecuting($attempt);
+            $start = microtime(true);
+            $this->conn->beginTransaction();
+            try {
+                $this->ledger->upgradeLegacyShape();
+                $this->ledger->record($file, 'up', 'applied', $file->name, $file->checksum, $this->actor, $this->elapsedMs($start));
+                $this->journal->closeInTransaction(
+                    $attempt,
+                    MigrationAttempt::STATE_EXECUTING,
+                    0,
+                    MigrationAttempt::STATE_SUCCEEDED,
+                    $evidence,
+                    $this->actor,
+                );
+                $this->conn->commit();
+            } catch (\Throwable $error) {
+                if ($this->conn->isTransactionActive()) {
+                    $this->conn->rollBack();
+                }
+                throw new MigrationConsistencyException('基线接管账本转换或结案结果未知，保留开放意图', 0, $error);
+            }
+
+            return;
+        } finally {
+            $this->lock->release();
         }
     }
 
     /**
-     * MySQL 失败文案：必须写明 DDL 已隐式提交、不许暗示整体回滚，
-     * 并指明按账本 failed 指引人工恢复后重跑。
+     * MySQL 失败文案保留给诊断输出：不再把新失败写进主账本 failed。
      */
     public static function mysqlFailureMessage(string $action, string $filename, string $error): string
     {
-        return "{$action} {$filename} 执行失败，已记 failed。MySQL DDL 逐语句隐式提交，"
+        return "{$action} {$filename} 执行失败，开放迁移意图已保留。MySQL DDL 逐语句隐式提交，"
             . '已成功执行的语句不会回滚，库中可能残留半成品结构；'
-            . "请按账本 failed 指引人工恢复后重跑：{$error}";
+            . '禁止自动重放，须诊断后由 reconcile 按证据人工结案。';
+    }
+
+    /** @return list<MigrationFile> */
+    private function pendingUpgrades(?string $to): array
+    {
+        $rows = $this->ledger->rows();
+        $applied = $this->appliedKeys($rows);
+        $pending = [];
+        foreach ($this->catalog->all() as $file) {
+            $key = $file->namespace . '' . $file->version;
+            if (isset($applied[$key])) {
+                continue;
+            }
+            if ($to !== null && $file->version > $to) {
+                continue;
+            }
+            $pending[] = $file;
+        }
+
+        return $pending;
     }
 
     /**
-     * PG 预处理协议一次只接受一条语句，迁移文件必须走原生 simple query。
-     * MySQL 多语句执行边界依赖驱动，拆分逐条执行以定位失败语句。
+     * @param 'up'|'down' $direction
+     * @param array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string} $target
      */
-    private function execFile(string $path): void
+    private function applyWithIntent(
+        MigrationFile $file,
+        string $direction,
+        string $batchId,
+        string $planHash,
+        MigrationSchema $schema,
+        array $target,
+        string $recoveryReference,
+    ): int {
+        $stepCount = $this->stepCount($file, $direction);
+        $filename = $direction === 'up' ? $file->name : (string) $file->downName;
+        $checksum = $direction === 'up' ? $file->checksum : $file->downChecksum();
+        $attempt = MigrationAttempt::prepared(
+            $batchId,
+            $file->namespace,
+            $file->version,
+            $direction,
+            'migrate',
+            $filename,
+            $checksum,
+            $file->checksum,
+            self::hashCanonical($target),
+            $schema->manifestHash(),
+            $planHash,
+            $recoveryReference,
+            $this->actor,
+            $stepCount,
+            $this->dialect(),
+        );
+        // 意图插入与 executing 转移都必须先独立提交并确认；任一失败时零条业务 SQL。
+        $this->journal->insertPrepared($attempt);
+        $this->journal->markExecuting($attempt);
+
+        return $this->dialect() === MigrationDialect::Postgres
+            ? $this->applyPostgres($file, $direction, $attempt)
+            : $this->applyMysql($file, $direction, $attempt);
+    }
+
+    /** @param 'up'|'down' $direction */
+    private function applyPostgres(MigrationFile $file, string $direction, MigrationAttempt $attempt): int
     {
-        $sql = file_get_contents($path);
-        if ($sql === false) {
-            throw new MigrationException("迁移文件不可读：{$path}");
+        $start = microtime(true);
+        $filename = $direction === 'up' ? $file->name : (string) $file->downName;
+        $checksum = $direction === 'up' ? $file->checksum : $file->downChecksum();
+        $sql = $direction === 'up' ? $file->sql() : $file->downSql();
+        $status = $direction === 'up' ? 'applied' : 'rolled_back';
+        $this->conn->beginTransaction();
+        try {
+            $this->execNative($sql);
+            $this->ledger->ensureTable();
+            $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
+            $this->assertStructureAt($file->namespace, $terminalVersion);
+            $elapsed = $this->elapsedMs($start);
+            $this->ledger->record($file, $direction, $status, $filename, $checksum, $this->actor, $elapsed);
+            $this->journal->closeInTransaction(
+                $attempt,
+                MigrationAttempt::STATE_EXECUTING,
+                0,
+                MigrationAttempt::STATE_SUCCEEDED,
+                null,
+                null,
+            );
+            $this->conn->commit();
+
+            return $elapsed;
+        } catch (\Throwable $error) {
+            if ($this->conn->isTransactionActive()) {
+                $this->conn->rollBack();
+            }
+            $this->markErrorQuietly($attempt, 'SQL_OR_TERMINAL_COMMIT_UNKNOWN');
+            if ($error instanceof MigrationConsistencyException) {
+                throw $error;
+            }
+            throw new MigrationFailedException(
+                "迁移 {$filename} 执行失败或提交结果未知，开放意图已保留，禁止自动重放",
+                0,
+                $error,
+            );
         }
+    }
+
+    /** @param 'up'|'down' $direction */
+    private function applyMysql(MigrationFile $file, string $direction, MigrationAttempt $attempt): int
+    {
+        $start = microtime(true);
+        $filename = $direction === 'up' ? $file->name : (string) $file->downName;
+        $checksum = $direction === 'up' ? $file->checksum : $file->downChecksum();
+        $sql = $direction === 'up' ? $file->sql() : $file->downSql();
+        $status = $direction === 'up' ? 'applied' : 'rolled_back';
+        $completed = 0;
+        try {
+            $isBaseline = $file->namespace === 'host' && $file->version === '0001' && $direction === 'up';
+            if (!$isBaseline && !$this->ledger->exists()) {
+                $this->ledger->createTable();
+                ++$completed;
+                $this->journal->confirmStep($attempt, $completed);
+            }
+            foreach (SqlStatementSplitter::split($sql) as $statement) {
+                if ($this->isMysqlDataStatement($statement)) {
+                    $this->conn->beginTransaction();
+                    try {
+                        $this->execNative($statement);
+                        $this->assertMysqlNoWarnings();
+                        ++$completed;
+                        $this->journal->confirmStep($attempt, $completed);
+                        $this->conn->commit();
+                    } catch (\Throwable $error) {
+                        if ($this->conn->isTransactionActive()) {
+                            $this->conn->rollBack();
+                        }
+                        throw $error;
+                    }
+                } else {
+                    $this->execNative($statement);
+                    $this->assertMysqlNoWarnings();
+                    ++$completed;
+                    $this->journal->confirmStep($attempt, $completed);
+                }
+            }
+            if ($isBaseline) {
+                $this->ledger->ensureTable();
+                ++$completed;
+                $this->journal->confirmStep($attempt, $completed);
+            }
+            if ($completed !== $attempt->stepCount) {
+                throw new MigrationConsistencyException(
+                    "迁移 {$filename} 步骤计数不符：计划 {$attempt->stepCount}，实际 {$completed}"
+                );
+            }
+            $this->journal->markSqlDone($attempt);
+            $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
+            $this->assertStructureAt($file->namespace, $terminalVersion);
+            $elapsed = $this->elapsedMs($start);
+            $this->conn->beginTransaction();
+            try {
+                $this->ledger->record($file, $direction, $status, $filename, $checksum, $this->actor, $elapsed);
+                $this->journal->closeInTransaction(
+                    $attempt,
+                    MigrationAttempt::STATE_SQL_DONE,
+                    $attempt->stepCount,
+                    MigrationAttempt::STATE_SUCCEEDED,
+                    null,
+                    null,
+                );
+                $this->conn->commit();
+            } catch (\Throwable $error) {
+                if ($this->conn->isTransactionActive()) {
+                    $this->conn->rollBack();
+                }
+                throw $error;
+            }
+
+            return $elapsed;
+        } catch (\Throwable $error) {
+            $this->markErrorQuietly($attempt, 'SQL_OR_CONFIRMATION_UNKNOWN');
+            if ($error instanceof MigrationConsistencyException) {
+                throw $error;
+            }
+            throw new MigrationFailedException(
+                self::mysqlFailureMessage('迁移', $filename, ''),
+                0,
+                $error,
+            );
+        }
+    }
+
+    /** @param 'up'|'down' $direction */
+    private function stepCount(MigrationFile $file, string $direction): int
+    {
+        if ($this->dialect() === MigrationDialect::Postgres) {
+            return 1;
+        }
+        $sql = $direction === 'up' ? $file->sql() : $file->downSql();
+        $count = count(SqlStatementSplitter::split($sql));
+        $isBaseline = $file->namespace === 'host' && $file->version === '0001';
+        if ($isBaseline || !$this->ledger->exists()) {
+            ++$count;
+        }
+
+        return max(1, $count);
+    }
+
+    private function isMysqlDataStatement(string $statement): bool
+    {
+        return preg_match('/^\s*UPDATE\s+sand_system_metric_sample\b/i', $statement) === 1;
+    }
+
+    private function assertMysqlNoWarnings(): void
+    {
+        // SHOW WARNINGS 是当前会话警告清单；任何警告都停止后续步骤
+        $rows = $this->conn->fetchAllAssociative('SHOW WARNINGS');
+        if ($rows !== []) {
+            throw new MigrationFailedException('MySQL 迁移语句产生非预期警告，停止后续步骤');
+        }
+    }
+
+    /** @param list<MigrationFile> $plan */
+    private function assertDownPreflight(array $plan): void
+    {
+        foreach ($plan as $file) {
+            if ($file->version === '0004' && $this->tableExists('sand_system_announcement')) {
+                $expression = $this->dialect() === MigrationDialect::Mysql ? 'CHAR_LENGTH(level)' : 'length(level)';
+                $count = $this->conn->fetchOne(
+                    "SELECT COUNT(*) FROM sand_system_announcement WHERE {$expression} > 8"
+                );
+                if ((is_int($count) || (is_string($count) && ctype_digit($count))) && (int) $count > 0) {
+                    throw new MigrationConsistencyException('0004 down 预检失败：存在长度大于 8 的 announcement.level');
+                }
+            }
+            if ($file->version === '0008' && $this->tableExists('sand_system_id_node')) {
+                $count = $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_id_node');
+                if ((is_int($count) || (is_string($count) && ctype_digit($count))) && (int) $count > 0) {
+                    throw new MigrationConsistencyException('0008 down 预检失败：节点表存在永久行');
+                }
+            }
+        }
+    }
+
+    private function assertLedgerBootstrapAllowed(): void
+    {
+        $shape = $this->ledger->shape();
+        if ($shape === MigrationLedger::SHAPE_UNKNOWN) {
+            throw new MigrationConsistencyException('主账本形状未知，拒绝迁移');
+        }
+        if ($shape === MigrationLedger::SHAPE_LEGACY) {
+            throw new MigrationConsistencyException(
+                '旧形账本不能由普通 up/down 自动接管；须使用 reconcile --adopt-legacy-baseline 或恢复到可信边界'
+            );
+        }
+    }
+
+    private function assertNoOpenAttempt(): void
+    {
+        $open = $this->journal->openAttempts();
+        if ($open !== []) {
+            $ids = array_map(static fn (MigrationAttempt $attempt): string => $attempt->id, $open);
+            throw new MigrationConsistencyException(
+                '存在未结案迁移意图，普通 up/down 禁止继续：' . implode(',', $ids)
+            );
+        }
+    }
+
+    private function assertLedgerConsistent(): void
+    {
+        $shape = $this->ledger->shape();
+        if ($shape === MigrationLedger::SHAPE_UNKNOWN) {
+            throw new MigrationConsistencyException('主账本形状未知，拒绝迁移');
+        }
+        $rows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
+            ? $this->ledger->rows()
+            : [];
+        $problems = LedgerConsistency::problems($this->catalog->all(), $rows);
+        if ($problems !== []) {
+            throw new MigrationConsistencyException(LedgerConsistency::guidance($problems));
+        }
+        if ($shape === MigrationLedger::SHAPE_CURRENT_UPGRADED) {
+            foreach ($this->catalog->all() as $file) {
+                if ($file->releaseVersion === null) {
+                    throw new MigrationConsistencyException(
+                        '目标账本要求 release_version NOT NULL，但迁移头缺版本值：' . $file->name
+                    );
+                }
+            }
+        }
+    }
+
+    private function requireVerifiedSchema(): MigrationSchema
+    {
+        $schema = $this->loadSchema();
+        if (!$schema instanceof MigrationSchema) {
+            throw new MigrationConsistencyException('结构清单缺失，迁移运行必须拒绝');
+        }
+        $problems = $schema->catalogProblems($this->catalog);
+        if ($problems !== []) {
+            throw new MigrationConsistencyException("结构清单核验失败：\n" . implode("\n", $problems));
+        }
+
+        return $schema;
+    }
+
+    private function loadSchema(): ?MigrationSchema
+    {
+        if ($this->schema instanceof MigrationSchema) {
+            return $this->schema;
+        }
+        $files = $this->catalog->all();
+        if ($files === []) {
+            return null;
+        }
+        $path = dirname($files[0]->path) . '/schema-contract.json';
+        if (!is_file($path)) {
+            return null;
+        }
+        $this->schema = MigrationSchema::fromFile($path, $this->dialect());
+
+        return $this->schema;
+    }
+
+    private function assertStructureAt(string $namespace, string $version): void
+    {
+        $schema = $this->requireVerifiedSchema();
+        $expected = $schema->expectedObjects($namespace, $version);
+        $actualAll = MigrationSchema::probeObjects($this->conn, $this->dialect());
+        if ($version === '0000') {
+            $this->assertBoundaryObjects($actualAll, []);
+        }
+        $actual = MigrationSchema::filterManagedObjects($actualAll, array_keys($expected));
+        $differences = MigrationSchema::diff($expected, $actual);
+        if ($differences !== []) {
+            $paths = array_map(
+                static fn (array $difference): string => (string) $difference['path'],
+                array_slice($differences, 0, 20),
+            );
+            throw new MigrationConsistencyException(
+                "结构核验失败（{$namespace}/{$version}）：" . implode('; ', $paths)
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $actualAll
+     * @param list<string> $allowedKeys
+     */
+    private function assertBoundaryObjects(array $actualAll, array $allowedKeys): void
+    {
+        foreach (array_keys($actualAll) as $key) {
+            if (!preg_match('/^table:[^.]+\.(sand_system_[a-z0-9_]+)$/', (string) $key, $match)) {
+                continue;
+            }
+            if (in_array($key, $allowedKeys, true)
+                || in_array($match[1], [MigrationLedger::TABLE, MigrationJournal::TABLE], true)) {
+                continue;
+            }
+            throw new MigrationConsistencyException('0000 边界存在未登记的宿主对象：' . $key);
+        }
+    }
+
+    private function abortAttempt(MigrationAttempt $attempt, string $evidence): void
+    {
+        if (!in_array($attempt->state, [MigrationAttempt::STATE_PREPARED, MigrationAttempt::STATE_EXECUTING], true)) {
+            throw new MigrationConsistencyException("迁移意图状态 {$attempt->state} 不允许 abort");
+        }
+        $beforeVersion = $attempt->direction === 'up'
+            ? $this->previousVersion($attempt->version)
+            : $attempt->version;
+        $this->assertStructureAt($attempt->namespace, $beforeVersion);
+        $this->conn->beginTransaction();
+        try {
+            $this->journal->closeInTransaction(
+                $attempt,
+                $attempt->state,
+                $attempt->completedSteps,
+                MigrationAttempt::STATE_ABORTED,
+                $evidence,
+                $this->actor,
+            );
+            $this->conn->commit();
+        } catch (\Throwable $error) {
+            if ($this->conn->isTransactionActive()) {
+                $this->conn->rollBack();
+            }
+            throw new MigrationConsistencyException('abort 结案提交结果未知，保留开放意图', 0, $error);
+        }
+    }
+
+    private function finalizeAttempt(MigrationAttempt $attempt, string $evidence): void
+    {
+        if (!in_array($attempt->state, [MigrationAttempt::STATE_EXECUTING, MigrationAttempt::STATE_SQL_DONE], true)) {
+            throw new MigrationConsistencyException("迁移意图状态 {$attempt->state} 不允许 finalize");
+        }
+        $terminalVersion = $attempt->direction === 'up'
+            ? $attempt->version
+            : $this->previousVersion($attempt->version);
+        $this->assertStructureAt($attempt->namespace, $terminalVersion);
+        if ($attempt->version === '0007' && $attempt->completedSteps < $attempt->stepCount) {
+            throw new MigrationConsistencyException('0007 缺少 DML 回执，完整结构不能代替缺失的提交证据');
+        }
+        $file = $this->fileForAttempt($attempt);
+        $this->conn->beginTransaction();
+        try {
+            if ($attempt->operation === 'adopt_baseline' || ($attempt->namespace === 'host' && $attempt->version === '0001')) {
+                if ($this->ledger->shape() === MigrationLedger::SHAPE_LEGACY) {
+                    $this->ledger->upgradeLegacyShape();
+                }
+            } elseif (!$this->ledger->exists()) {
+                $this->ledger->createTable();
+            }
+            $filename = $attempt->direction === 'up' ? $file->name : (string) $file->downName;
+            $status = $attempt->direction === 'up' ? 'applied' : 'rolled_back';
+            $this->ledger->record(
+                $file,
+                $attempt->direction,
+                $status,
+                $filename,
+                $attempt->checksum,
+                $this->actor,
+                0,
+            );
+            $this->journal->closeInTransaction(
+                $attempt,
+                $attempt->state,
+                $attempt->completedSteps,
+                MigrationAttempt::STATE_SUCCEEDED,
+                $evidence,
+                $this->actor,
+            );
+            $this->conn->commit();
+        } catch (\Throwable $error) {
+            if ($this->conn->isTransactionActive()) {
+                $this->conn->rollBack();
+            }
+            throw new MigrationConsistencyException('finalize 结案提交结果未知，保留开放意图', 0, $error);
+        }
+    }
+
+    private function assertTerminalAttemptConsistent(MigrationAttempt $attempt): void
+    {
+        $terminalVersion = $attempt->direction === 'up'
+            ? $attempt->version
+            : $this->previousVersion($attempt->version);
+        $this->assertStructureAt($attempt->namespace, $terminalVersion);
+    }
+
+    private function fileForAttempt(MigrationAttempt $attempt): MigrationFile
+    {
+        foreach ($this->catalog->forNamespace($attempt->namespace) as $file) {
+            if ($file->version === $attempt->version) {
+                return $file;
+            }
+        }
+        throw new MigrationConsistencyException("迁移意图 {$attempt->id} 对应文件不在当前目录");
+    }
+
+    /**
+     * @param 'up'|'down' $direction
+     * @param list<MigrationFile> $files
+     * @param array<string, mixed> $target
+     */
+    private function planHash(string $direction, array $files, MigrationSchema $schema, array $target): string
+    {
+        $items = [];
+        foreach ($files as $file) {
+            $items[] = [
+                'namespace' => $file->namespace,
+                'version' => $file->version,
+                'direction' => $direction,
+                'up_sha256' => $file->checksum,
+                'down_sha256' => $file->hasDown() ? $file->downChecksum() : null,
+            ];
+        }
+
+        return self::hashCanonical([
+            'dialect' => $this->dialect()->value,
+            'target' => $target,
+            'manifest' => $schema->manifestHash(),
+            'items' => $items,
+        ]);
+    }
+
+    /** @param array<string, mixed> $value */
+    private static function hashCanonical(array $value): string
+    {
+        $canonical = self::canonicalize($value);
+        $json = json_encode($canonical, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($json)) {
+            throw new MigrationException('计划摘要编码失败');
+        }
+
+        return hash('sha256', $json);
+    }
+
+    /** @return mixed */
+    private static function canonicalize(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+        foreach ($value as $key => $item) {
+            $value[$key] = self::canonicalize($item);
+        }
+        if (!array_is_list($value)) {
+            ksort($value, SORT_STRING);
+        }
+
+        return $value;
+    }
+
+    private function assertSupportedPlatform(): void
+    {
+        $dialect = $this->dialect();
+        if ($dialect === MigrationDialect::Postgres) {
+            $version = $this->conn->fetchOne("SELECT current_setting('server_version_num')");
+            if (!is_int($version) && !(is_string($version) && ctype_digit($version))) {
+                throw new MigrationException('无法确认 PostgreSQL server_version_num');
+            }
+            if ((int) $version < 150000) {
+                throw new MigrationException('迁移执行器要求 PostgreSQL 15+');
+            }
+            $this->conn->executeStatement('SET search_path TO public');
+            $this->conn->executeStatement("SET lock_timeout = '5s'");
+
+            return;
+        }
+        $version = $this->conn->fetchOne('SELECT VERSION()');
+        if (!is_string($version) || MigrationDialect::mysqlVersionSupported($version) !== true) {
+            throw new MigrationException('迁移执行器要求官方 MySQL 8.4+，MariaDB 或无法确认的版本均拒绝');
+        }
+        $database = $this->conn->fetchOne('SELECT DATABASE()');
+        if (!is_string($database) || $database === '') {
+            throw new MigrationException('MySQL 迁移目标必须绑定非空 DATABASE()');
+        }
+        $this->conn->executeStatement('SET SESSION lock_wait_timeout = 5');
+        $this->conn->executeStatement('SET SESSION innodb_lock_wait_timeout = 5');
+        $mode = $this->conn->fetchOne('SELECT @@sql_mode');
+        if (!is_string($mode) || stripos($mode, 'STRICT_TRANS_TABLES') === false) {
+            throw new MigrationException('MySQL 迁移会话必须使用 STRICT_TRANS_TABLES，禁止静默截断或改写');
+        }
+    }
+
+    private function execNative(string $sql): void
+    {
         $native = $this->conn->getNativeConnection();
         if ($native instanceof \PgSql\Connection) {
-            // pg_query 失败既返回 false 又发 warning，错误信息统一走 pg_last_error
             if (@pg_query($native, $sql) === false) {
-                throw new MigrationException(
-                    '迁移 SQL 执行失败：' . (pg_last_error($native) ?: '未知错误')
-                );
+                throw new MigrationException('迁移 SQL 执行失败');
             }
 
             return;
         }
         if ($native instanceof \PDO) {
             $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
-            if ($this->dialect() === MigrationDialect::Mysql) {
-                foreach (SqlStatementSplitter::split($sql) as $statement) {
-                    $native->exec($statement);
-                }
-
-                return;
-            }
             $native->exec($sql);
 
             return;
@@ -358,16 +945,18 @@ final class MigrationRunner
         throw new MigrationException('迁移执行器要求 pdo_pgsql、pdo_mysql 或 pgsql 连接');
     }
 
-    /**
-     * @param list<MigrationFile> $files
-     * @param list<LedgerRow> $rows
-     */
-    private function assertConsistent(array $files, array $rows): void
+    private function tableExists(string $table): bool
     {
-        $problems = LedgerConsistency::problems($files, $rows);
-        if ($problems !== []) {
-            throw new MigrationConsistencyException(LedgerConsistency::guidance($problems));
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            $count = $this->conn->fetchOne(
+                'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = :table',
+                ['table' => $table],
+            );
+
+            return $count === 1 || $count === '1';
         }
+
+        return is_string($this->conn->fetchOne('SELECT to_regclass(:name)', ['name' => $table]));
     }
 
     /**
@@ -386,38 +975,28 @@ final class MigrationRunner
         return $applied;
     }
 
-    /**
-     * 受支持平台断言：PostgreSQL 或 MySQL；MySQL 版本可可靠取得时必须达到 8.4，
-     * 版本串无法解析时不臆断拒绝。
-     */
-    private function assertSupportedPlatform(): void
+    private function previousVersion(string $version): string
     {
-        if ($this->dialect() !== MigrationDialect::Mysql) {
-            return;
+        $number = (int) $version;
+        if ($number < 1) {
+            throw new MigrationException("非法迁移版本：{$version}");
         }
-        $version = $this->conn->executeQuery('SELECT VERSION()')->fetchOne();
-        if (!is_string($version) || $version === '') {
-            return;
-        }
-        if (MigrationDialect::mysqlVersionSupported($version) === false) {
-            throw new MigrationException(
-                "迁移执行器要求 MySQL 8.4+，当前服务器版本不受支持：{$version}"
-            );
+
+        return str_pad((string) ($number - 1), 4, '0', STR_PAD_LEFT);
+    }
+
+    private function markErrorQuietly(MigrationAttempt $attempt, string $errorCode): void
+    {
+        try {
+            $this->journal->markError($attempt, $errorCode);
+        } catch (\Throwable) {
+            // 原开放行本身就是阻断凭据；写固定错误码失败不得掩盖首个错误
         }
     }
 
     private function dialect(): MigrationDialect
     {
         return $this->dialect ??= MigrationDialect::fromConnection($this->conn);
-    }
-
-    private function releaseLock(): void
-    {
-        try {
-            $this->lock->release();
-        } catch (\Throwable) {
-            // 释放失败不掩盖正在抛出的原始错误；连接关闭时锁自然失效
-        }
     }
 
     private function elapsedMs(float $start): int

@@ -58,9 +58,8 @@ final class MigrationCommandDirTest extends TestCase
         $message = MigrationRunner::mysqlFailureMessage('迁移', '0007_x.sql', 'boom');
         self::assertStringContainsString('隐式提交', $message);
         self::assertStringContainsString('半成品', $message);
-        self::assertStringContainsString('failed', $message);
-        self::assertStringContainsString('人工恢复', $message);
-        self::assertStringContainsString('boom', $message);
+        self::assertStringContainsString('开放迁移意图', $message);
+        self::assertStringContainsString('人工结案', $message);
         // 不许暗示已整体回滚
         self::assertStringNotContainsString('整体回滚', $message);
     }

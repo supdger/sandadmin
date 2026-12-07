@@ -1,0 +1,127 @@
+{
+  "dialect": "mysql",
+  "format_version": 1,
+  "namespaces": {
+    "host": {
+      "down_terminal": {},
+      "files": {
+        "0001": {
+          "down": null,
+          "up": {
+            "name": "0001_baseline_1_0_0.sql",
+            "sha256": "1436f225c1b264a00363acc8badc4f5daafa75a6a3afcfe3c36c40aee8cf244c",
+            "steps": []
+          }
+        },
+        "0002": {
+          "down": null,
+          "up": {
+            "name": "0002_add_dict_type_extension_key.sql",
+            "sha256": "d7ccadf09bfd7f603914f56e877f491f1e0df36cd97f27b3ebb8aa016bff4c23",
+            "steps": []
+          }
+        },
+        "0003": {
+          "down": null,
+          "up": {
+            "name": "0003_add_lifecycle_request_stage_key.sql",
+            "sha256": "35581e3e18e8900881437a1cb61faecefc006b38f621ce10f1ff161d8c9a9420",
+            "steps": []
+          }
+        },
+        "0004": {
+          "down": {
+            "name": "0004_widen_announcement_level.down.sql",
+            "sha256": "440b4885e2ee9c9e992ed861d070bb768218dc7648d826fa3fcb7a7b790b2601",
+            "steps": []
+          },
+          "up": {
+            "name": "0004_widen_announcement_level.sql",
+            "sha256": "efb969dea340c81ab79c05b2c1042a73708ccd0a8db306e78b0b2468ce914e12",
+            "steps": []
+          }
+        },
+        "0005": {
+          "down": {
+            "name": "0005_add_dict_item_ref.down.sql",
+            "sha256": "54117f5faa8013e2260ed46b3450681519a39381905ba95c5ce356dfbe51af44",
+            "steps": []
+          },
+          "up": {
+            "name": "0005_add_dict_item_ref.sql",
+            "sha256": "74efd06f2b5e3f026cad756cc444ab7eedd63fed8a21b83a74bf35e9eec5db00",
+            "steps": []
+          }
+        },
+        "0006": {
+          "down": {
+            "name": "0006_suspend_plugin_override.down.sql",
+            "sha256": "606ff21db46d1f374002dba3c08f075fa164ad1d8d0c9de7d33a6484e379cc84",
+            "steps": []
+          },
+          "up": {
+            "name": "0006_suspend_plugin_override.sql",
+            "sha256": "8d4aa3fb6c2bdd29e4c1eb7cdff7c615a89d87c8a5fb6754c8a905a7d8e13c57",
+            "steps": []
+          }
+        },
+        "0007": {
+          "down": {
+            "name": "0007_align_metric_sample_columns.down.sql",
+            "sha256": "54498cf76882c2220223ab122c268feb71fcee0e72dc1356aa73ddc52815b534",
+            "steps": []
+          },
+          "up": {
+            "name": "0007_align_metric_sample_columns.sql",
+            "sha256": "09fa05922c286e0d6b0f45e862cb1931d35f26da277ed6507844b5b355e9e5b0",
+            "steps": []
+          }
+        }
+      },
+      "historical_variants": [],
+      "managed_objects": [],
+      "versions": {
+        "0000": {
+          "complete": true,
+          "evidence": "empty-boundary-definition",
+          "objects": {}
+        },
+        "0001": {
+          "complete": false,
+          "evidence": "missing-authorized-reference-target",
+          "objects": {}
+        },
+        "0002": {
+          "complete": false,
+          "evidence": "missing-authorized-reference-target",
+          "objects": {}
+        },
+        "0003": {
+          "complete": false,
+          "evidence": "missing-authorized-reference-target",
+          "objects": {}
+        },
+        "0004": {
+          "complete": false,
+          "evidence": "missing-authorized-reference-target",
+          "objects": {}
+        },
+        "0005": {
+          "complete": false,
+          "evidence": "missing-authorized-reference-target",
+          "objects": {}
+        },
+        "0006": {
+          "complete": false,
+          "evidence": "missing-authorized-reference-target",
+          "objects": {}
+        },
+        "0007": {
+          "complete": false,
+          "evidence": "missing-authorized-reference-target",
+          "objects": {}
+        }
+      }
+    }
+  }
+}
