@@ -1,0 +1,36 @@
+我会先把两份已定稿材料和仓库现状收齐，再只运行一次本机 ChatGPT CLI Sol 生成总契约；全程不碰业务仓库代码、不建库、不跑真实迁移。完成后我会核对落盘文件与仓库状态，并用大白话写 `RESULT.md`。
+
+仓库现状扫描已经收齐主要事实：读写分离目前只有单连接，缓存/锁表还没有落地，MySQL 双库最大矛盾是编号规范与现有基线不一致，TLS/在线变更/游标分页也多是规范先行、实现未跟上。接下来我把这些事实压成 Sol 的只读输入文件，然后执行唯一一次 Sol 调用。
+
+已完成，独立复核结论为 **PASS**。
+
+交付文件：
+
+- 最终结果与大白话总结：[RESULT.md](file:///Users/supdger/agent-work/assistant/sol-step2-remaining-contract-1207/RESULT.md)
+- Sol 定稿契约：[step2-remaining-contract.md](file:///Users/supdger/agent-work/assistant/sol-step2-remaining-contract-1207/step2-remaining-contract.md)
+- Sol 输入整理：[sol-remaining-input.md](file:///Users/supdger/agent-work/assistant/sol-step2-remaining-contract-1207/sol-remaining-input.md)
+- Sol 原始运行日志：[sol-remaining-run.log](file:///Users/supdger/agent-work/assistant/sol-step2-remaining-contract-1207/sol-remaining-run.log)
+- 调用参数证据：[sol-remaining-invocation.txt](file:///Users/supdger/agent-work/assistant/sol-step2-remaining-contract-1207/sol-remaining-invocation.txt)
+
+关键结论：
+
+- 只运行了 1 次 ChatGPT CLI Sol：`gpt-6.2-sol`、high reasoning、read-only sandbox，退出码 `0`。
+- 契约拆出 6 条免费 SWE-2.1 施工线，合计约 33 人天，每条 5–6 人天。
+- 仓库快照与原始快照 `diff -qr` 一致；未改业务仓库、未连真实数据库、未执行真实迁移。
+- 独立验收确认四大包、文件落点、测试清单、54 条设计清单、施工线边界和完成标记齐全。
+- `RESULT.md` 末行已单独写入 `=== RUN COMPLETE ===`。
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / High（模型档） / provider 未记录；`sessions.db` 与 Devin 日志均记录 `resolved_model_uid=swe-2-1-high`
+- 子 Agent：`dv-scout ×5 = 请求 SWE-2.1 High → 逐个 generation_model 未记录`；`dv-verifier-swe ×1 = 请求 SWE-2.1 High → generation_model 未记录`
+- 外部 CLI：`gpt-6.2-sol / high / openai`（Sol 运行日志明确记录）
+
+## 任务记录
+
+- 已修改：仅本任务目录内的 `sol-remaining-input.md`、`sol-remaining-run.log`、`step2-remaining-contract.md`、`sol-remaining-invocation.txt`、`RESULT.md`，以及复制进任务目录的只读快照/背景材料
+- 已验证：唯一 Sol 运行记录、参数证据、契约结构、54 条覆盖、施工线工时、RESULT 末行、快照一致性；独立复核 PASS
+- 已提交/已部署：否
+- 未完成：本任务无剩余；后续施工仍需按契约单独授权临时库、主从/Redis/TLS 故障夹具和整批 Sol 复核
+
+=== RUN COMPLETE ===
