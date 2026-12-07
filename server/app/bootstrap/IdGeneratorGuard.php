@@ -47,12 +47,17 @@ final class IdGeneratorGuard implements Bootstrap
         ?IdNodeCommand $command = null,
     ): void {
         $hooks ??= new WorkermanIdHooks();
+        $rawIdgen = $idgenConfig ?? self::idgenConfig();
+        if (($rawIdgen['allocation_mode'] ?? '') === '') {
+            // 未选择 fixed/lease 即发号能力未启用；Runtime::next 仍 fail-closed。
+            return;
+        }
         try {
             $plan = SnowflakeNodePlan::fromConfigs(
                 $processConfig ?? self::processConfig(),
                 $pluginConfig ?? self::pluginConfig(),
             );
-            $config = SnowflakeConfig::fromArray($idgenConfig ?? self::idgenConfig(), $plan->workerTotal);
+            $config = SnowflakeConfig::fromArray($rawIdgen, $plan->workerTotal);
             [$processName, $workerId] = self::workerIdentity($worker);
             $nodeId = null;
             if ($config->allocationMode === 'fixed') {

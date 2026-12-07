@@ -182,6 +182,22 @@ final class LeasedSnowflakeTest extends TestCase
         self::assertStringNotContainsString($token, $debug);
         self::assertStringNotContainsString('session-secret', $debug);
         self::assertStringContainsString('[redacted]', $debug);
+        $exported = var_export($window, true);
+        self::assertStringNotContainsString($token, $exported);
+        self::assertStringNotContainsString('session-secret', print_r($window, true));
+    }
+
+    public function testRenewKeepsWaitingClockPermitAliveUntilWindowStart(): void
+    {
+        $base = SnowflakeGenerator::EPOCH_MS + 5000;
+        $wall = $base - 100;
+        $mono = 1000;
+        $window = new LeaseWindow(3, str_repeat('a', 32), random_bytes(32), 1, $base, $base + 10000, $base + 15000, $mono + 12000, 's', IdTestFactory::target(), $wall, $mono);
+        $command = new FakeNodeCommand();
+        $leased = new LeasedSnowflake(new SnowflakeGenerator(3), $window, $command, 10, getmypid() ?: 1, static fn (): int => $wall, static fn (): int => $mono, static function (): void {
+        });
+        $leased->renew();
+        self::assertFalse($leased->stopped());
     }
 
 }

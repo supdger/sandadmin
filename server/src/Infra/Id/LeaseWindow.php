@@ -11,23 +11,27 @@ namespace Sandadmin\Infra\Id;
  * 一次已三方确认的排他发号许可。令牌只留在进程内存写条件里：
  * 禁止序列化带出进程，调试输出固定遮蔽，日志也不得打印本对象原文。
  */
-final readonly class LeaseWindow
+final class LeaseWindow
 {
-    private string $token;
+    /**
+     * 令牌藏在闭包捕获值里，var_export/调试展开不会输出原文。
+     * @var \Closure(): string
+     */
+    private readonly \Closure $tokenReader;
 
     public function __construct(
-        public int $nodeId,
-        public string $ownerId,
+        public readonly int $nodeId,
+        public readonly string $ownerId,
         string $token,
-        public int $generation,
-        public int $startMs,
-        public int $endMs,
-        public int $dbExpireMs,
-        public int $deadlineMonoMs,
-        public string $sessionId,
-        public IdNodeTarget $target,
-        public int $wallAnchorMs,
-        public int $monoAnchorMs,
+        public readonly int $generation,
+        public readonly int $startMs,
+        public readonly int $endMs,
+        public readonly int $dbExpireMs,
+        public readonly int $deadlineMonoMs,
+        public readonly string $sessionId,
+        public readonly IdNodeTarget $target,
+        public readonly int $wallAnchorMs,
+        public readonly int $monoAnchorMs,
     ) {
         if ($nodeId < 0 || $nodeId > SnowflakeGenerator::NODE_MAX) {
             throw new SnowflakeConfigException('许可节点号越界');
@@ -41,7 +45,7 @@ final readonly class LeaseWindow
         if ($startMs >= $endMs) {
             throw new SnowflakeConfigException('许可窗口必须是非空半开区间');
         }
-        $this->token = $token;
+        $this->tokenReader = static fn (): string => $token;
     }
 
     /** @return array<never> */
@@ -69,7 +73,7 @@ final readonly class LeaseWindow
 
     public function token(): string
     {
-        return $this->token;
+        return ($this->tokenReader)();
     }
 
     public function contains(int $unixMs): bool

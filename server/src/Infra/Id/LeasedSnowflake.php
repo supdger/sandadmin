@@ -114,7 +114,7 @@ final class LeasedSnowflake
         try {
             $this->assertNotFused(($this->wallMs)(), ($this->monoMs)());
             $next = $this->command->renew($old);
-            if (!$this->usable(($this->wallMs)(), ($this->monoMs)())) {
+            if (!$this->alive(($this->wallMs)(), ($this->monoMs)())) {
                 throw new SnowflakeUnavailableException(
                     SnowflakeUnavailableReason::LeaseExpired,
                     '续租确认晚于本地许可截止，本次 token 已熔断',
@@ -187,7 +187,13 @@ final class LeasedSnowflake
 
     private function usable(int $wallNowMs, int $monoNowMs): bool
     {
-        if ($monoNowMs >= $this->window->deadlineMonoMs || !$this->window->contains($wallNowMs)) {
+        return $this->window->contains($wallNowMs) && $this->alive($wallNowMs, $monoNowMs);
+    }
+
+    /** 许可存活不含窗口包含：waiting_clock 期间也必须能续租到 active。 */
+    private function alive(int $wallNowMs, int $monoNowMs): bool
+    {
+        if ($monoNowMs >= $this->window->deadlineMonoMs) {
             return false;
         }
         $wallDelta = $wallNowMs - $this->window->wallAnchorMs;
