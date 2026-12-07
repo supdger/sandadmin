@@ -884,8 +884,14 @@ final class MigrationSchema
 
             return;
         }
-        $isExpectedSequence = array_is_list($expected);
-        $isObservedSequence = array_is_list($actual);
+        $isExpectedSequence = array_is_list($expected) && $expected !== [];
+        $isObservedSequence = array_is_list($actual) && $actual !== [];
+        if ($expected === [] && $actual !== []) {
+            $isExpectedSequence = $isObservedSequence;
+        }
+        if ($actual === [] && $expected !== []) {
+            $isObservedSequence = $isExpectedSequence;
+        }
         if ($isExpectedSequence !== $isObservedSequence) {
             $differences[] = ['path' => $path, 'code' => 4, 'expected' => $expected, 'actual' => $actual];
 

@@ -122,6 +122,92 @@ final class MigrationSchemaTest extends TestCase
         self::assertArrayNotHasKey('table:public.sand_system_schema_migration', $filtered);
     }
 
+
+    /**
+     * 逐属性构造漂移：列类型/符号、CHECK 生效、索引方向与谓词、FK 动作、额外触发器、
+     * 缺失对象都必须落到精确路径。该纯结构比对不发送业务 SQL。
+     *
+     * @dataProvider driftCases
+     * @param array<string, mixed> $mutation
+     */
+    public function testReportsDriftByObjectAndAttribute(array $mutation, string $expectedPath): void
+    {
+        $expected = [
+            'table:public.alpha' => [
+                'columns' => [
+                    'id' => ['type' => 'integer', 'nullable' => false],
+                ],
+                'constraints' => [
+                    'ck_alpha_id' => ['type' => 'check', 'validated' => true],
+                    'fk_alpha_parent' => ['type' => 'foreign_key', 'delete_rule' => 'CASCADE'],
+                ],
+                'indexes' => [
+                    'ix_alpha_id' => ['keys' => [['column' => 'id', 'direction' => 'ASC']], 'predicate' => 'id > 0'],
+                ],
+                'triggers' => [],
+            ],
+        ];
+        $actual = $expected;
+        foreach ($mutation as $key => $value) {
+            if ($key === 'drop_table') {
+                $actual = [];
+                continue;
+            }
+            if ($key === 'add_trigger') {
+                $triggers = isset($actual['table:public.alpha'])
+                    ? ($actual['table:public.alpha']['triggers'] ?? null)
+                    : null;
+                if (is_array($triggers)) {
+                    $triggers['trg_alpha'] = ['enabled' => 'O'];
+                    $actual['table:public.alpha']['triggers'] = $triggers;
+                }
+                continue;
+            }
+            $actual['table:public.alpha'][$key] = $value;
+        }
+
+        $paths = array_column(MigrationSchema::diff($expected, $actual), 'path');
+        self::assertContains($expectedPath, $paths);
+        foreach (MigrationSchema::diff($expected, $actual) as $difference) {
+            self::assertSame(4, $difference['code']);
+        }
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, string}> */
+    public static function driftCases(): iterable
+    {
+        yield '列类型与宽度' => [
+            ['columns' => ['id' => ['type' => 'bigint', 'nullable' => false]]],
+            '/table:public.alpha/columns/id/type',
+        ];
+        yield 'CHECK 未验证' => [
+            ['constraints' => [
+                'ck_alpha_id' => ['type' => 'check', 'validated' => false],
+                'fk_alpha_parent' => ['type' => 'foreign_key', 'delete_rule' => 'CASCADE'],
+            ]],
+            '/table:public.alpha/constraints/ck_alpha_id/validated',
+        ];
+        yield '索引方向与谓词' => [
+            ['indexes' => ['ix_alpha_id' => ['keys' => [['column' => 'id', 'direction' => 'DESC']], 'predicate' => null]]],
+            '/table:public.alpha/indexes/ix_alpha_id/keys/0/direction',
+        ];
+        yield '外键动作' => [
+            ['constraints' => [
+                'ck_alpha_id' => ['type' => 'check', 'validated' => true],
+                'fk_alpha_parent' => ['type' => 'foreign_key', 'delete_rule' => 'RESTRICT'],
+            ]],
+            '/table:public.alpha/constraints/fk_alpha_parent/delete_rule',
+        ];
+        yield '额外触发器' => [
+            ['add_trigger' => true],
+            '/table:public.alpha/triggers/trg_alpha',
+        ];
+        yield '缺失对象' => [
+            ['drop_table' => true],
+            '/table:public.alpha',
+        ];
+    }
+
     public function testExpectedObjectsRequiresCompleteReviewedEntry(): void
     {
         $schema = MigrationSchema::fromDocument([

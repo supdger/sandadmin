@@ -343,6 +343,124 @@ final class MigrationRunnerTest extends TestCase
         $runner->downgrade('host', '0001');
     }
 
+
+    public function testReadOnlyStatusDoesNotCreateControlObjects(): void
+    {
+        $this->resetSchema();
+        $before = MigrationSchema::probeObjects($this->conn(), self::dialect());
+        $status = $this->runner()->status();
+        $after = MigrationSchema::probeObjects($this->conn(), self::dialect());
+
+        self::assertCount(7, $status['pending']);
+        self::assertSame([], $status['open_attempts']);
+        self::assertSame($before, $after);
+        self::assertFalse($this->tableExists('sand_system_migration_attempt'));
+        self::assertFalse($this->tableExists('sand_system_schema_migration'));
+    }
+
+    public function testNonemptyLegacyLedgerBlocksOrdinaryUpgradeBeforeAnyIntent(): void
+    {
+        $this->resetSchema();
+        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $baseline = $catalog->forNamespace('host')[0];
+        $native = $this->conn()->getNativeConnection();
+        self::assertInstanceOf(\PDO::class, $native);
+        if (self::dialect() === MigrationDialect::Postgres) {
+            $native->exec($baseline->sql());
+        } else {
+            foreach (\Sandadmin\Infra\Migration\SqlStatementSplitter::split($baseline->sql()) as $statement) {
+                $native->exec($statement);
+            }
+        }
+        $this->conn()->executeStatement(
+            "INSERT INTO sand_system_schema_migration (version, checksum, release_version) VALUES ('0001', :checksum, '1.0.0')",
+            ['checksum' => str_repeat('0', 64)],
+        );
+
+        try {
+            $this->runner()->upgrade();
+            self::fail('非空旧账本必须阻断普通 upgrade');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('旧形账本', $exception->getMessage());
+        }
+        self::assertFalse($this->tableExists('sand_system_migration_attempt'));
+    }
+
+    public function testPartialBaselineShapeBlocksBeforeAnyIntent(): void
+    {
+        $this->resetSchema();
+        $this->conn()->executeStatement('CREATE TABLE sand_system_orphan_partial (id int)');
+
+        try {
+            $this->runner()->upgrade();
+            self::fail('0000 边界出现未登记 sand_system_* 半成品对象时必须阻断');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('0000 边界存在未登记的宿主对象', $exception->getMessage());
+        }
+        self::assertFalse($this->tableExists('sand_system_migration_attempt'));
+    }
+
+    public function testDownDataPreflightBlocksWholeBatchBeforeAnyIntent(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $this->conn()->executeStatement(
+            "INSERT INTO sand_system_announcement (title, content, scope, level, pinned, state, published_time)"
+            . " VALUES ('down-preflight', 'x', 'all', 'important', false, 'draft', NULL)"
+        );
+
+        try {
+            $runner->downgrade('host', '0003');
+            self::fail('0004 down 数据预检失败必须阻断整批');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('0004 down 预检失败', $exception->getMessage());
+        }
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0007' AND status = 'applied'"
+        ));
+    }
+
+    public function testTamperedDownChecksumBlocksBeforeAnyIntent(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $source = self::migrationsDir();
+        $copy = sys_get_temp_dir() . '/sand_migration_tampered_' . bin2hex(random_bytes(6));
+        mkdir($copy, 0700, true);
+        foreach (scandir($source) ?: [] as $name) {
+            if (is_file($source . '/' . $name)) {
+                copy($source . '/' . $name, $copy . '/' . $name);
+            }
+        }
+        foreach (glob($copy . '/*.down.sql') ?: [] as $downFile) {
+            file_put_contents($downFile, (string) file_get_contents($downFile) . "\n-- tampered\n");
+            break;
+        }
+        $tamperedRunner = new MigrationRunner(
+            $this->conn(),
+            MigrationCatalog::load(['host' => $copy]),
+            new ManualRecoveryPoint('integration-test'),
+            'phpunit',
+            null,
+            $this->downPolicy(),
+        );
+
+        try {
+            $tamperedRunner->downgrade('host', '0003');
+            self::fail('down 文件摘要被篡改时必须阻断');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('结构清单核验失败', $exception->getMessage());
+        }
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+    }
+
     private function runner(): MigrationRunner
     {
         return new MigrationRunner(

@@ -193,7 +193,7 @@ final class MigrationRunner
             $pending = array_values(array_filter(
                 $this->catalog->all(),
                 static fn (MigrationFile $file): bool
-                    => !isset($applied[$file->namespace . '' . $file->version]),
+                    => !isset($applied[$file->namespace . "\0" . $file->version]),
             ));
             $target = null;
             try {
@@ -402,7 +402,7 @@ final class MigrationRunner
         $applied = $this->appliedKeys($rows);
         $pending = [];
         foreach ($this->catalog->all() as $file) {
-            $key = $file->namespace . '' . $file->version;
+            $key = $file->namespace . "\0" . $file->version;
             if (isset($applied[$key])) {
                 continue;
             }
@@ -870,6 +870,31 @@ final class MigrationRunner
             ? ($attempt->direction === 'up' ? $attempt->version : $this->previousVersion($attempt->version))
             : ($attempt->direction === 'up' ? $this->previousVersion($attempt->version) : $attempt->version);
         $this->assertStructureAt($attempt->namespace, $terminalVersion);
+        $row = null;
+        foreach ($this->ledger->rows() as $ledgerRow) {
+            if ($ledgerRow->namespace === $attempt->namespace && $ledgerRow->version === $attempt->version) {
+                $row = $ledgerRow;
+                break;
+            }
+        }
+        if ($resolve === 'finalize') {
+            $expectedStatus = $attempt->direction === 'up' ? 'applied' : 'rolled_back';
+            if (!$row instanceof LedgerRow || $row->status !== $expectedStatus || $row->checksum !== $attempt->checksum) {
+                throw new MigrationConsistencyException('已结案迁移意图的账本终态与尝试证据不一致');
+            }
+
+            return;
+        }
+        if ($attempt->direction === 'up') {
+            if ($row instanceof LedgerRow && $row->status === 'applied') {
+                throw new MigrationConsistencyException('已 abort 的 up 尝试却存在 applied 账本行');
+            }
+
+            return;
+        }
+        if (!$row instanceof LedgerRow || $row->status !== 'applied') {
+            throw new MigrationConsistencyException('已 abort 的 down 尝试原账本边界不再是 applied');
+        }
     }
 
     /**
@@ -895,42 +920,106 @@ final class MigrationRunner
             throw new MigrationConsistencyException('迁移意图绑定的 manifest hash 与当前结构清单不一致');
         }
         $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
-        $plan = $this->reconstructedPlanForAttempt($attempt);
-        if ($plan === [] || !hash_equals($this->planHash($attempt->direction, $plan, $schema, $target), $attempt->planHash)) {
-            throw new MigrationConsistencyException('迁移意图绑定的 plan hash 无法由当前目录、清单与原批次边界复核');
+        foreach ($this->candidatePlansForAttempt($attempt) as $plan) {
+            if (hash_equals($this->planHash($attempt->direction, $plan, $schema, $target), $attempt->planHash)) {
+                return;
+            }
         }
+        throw new MigrationConsistencyException('迁移意图绑定的 plan hash 无法由当前目录、清单与原批次边界复核');
     }
 
     /**
-     * 用同批次已持久化尝试和当前目录重建原计划。--to 截断的早于目录末尾计划无法复原时
-     * 宁可拒绝结案，也不猜目标版本；正常完整批次能逐字复核 plan hash。
+     * 用同批次已持久化尝试枚举可能的原计划。plan hash 是单向摘要，不能反解 --to；
+     * 但版本空间只有四位连续编号，可以枚举所有包含已创建尝试前缀的连续候选并逐一验摘要。
+     * 找不到唯一证据时拒绝结案，绝不按当前目录末尾反向猜测。
      *
-     * @return list<MigrationFile>
+     * @return list<list<MigrationFile>>
      */
-    private function reconstructedPlanForAttempt(MigrationAttempt $attempt): array
+    private function candidatePlansForAttempt(MigrationAttempt $attempt): array
     {
         $files = $this->catalog->forNamespace($attempt->namespace);
+        $byVersion = [];
+        foreach ($files as $file) {
+            $byVersion[$file->version] = $file;
+        }
         $batchVersions = [$attempt->version];
         foreach ($this->journal->batchAttempts($attempt->batchId) as $item) {
             if ($item->direction === $attempt->direction) {
                 $batchVersions[] = $item->version;
             }
         }
-        if ($attempt->direction === 'up') {
-            $start = min($batchVersions);
-            return array_values(array_filter(
-                $files,
-                static fn (MigrationFile $file): bool => $file->version >= $start,
-            ));
-        }
-        $start = max($batchVersions);
-        $plan = array_values(array_filter(
-            $files,
-            static fn (MigrationFile $file): bool => $file->version <= $start && $file->hasDown(),
-        ));
-        usort($plan, static fn (MigrationFile $left, MigrationFile $right): int => strcmp($right->version, $left->version));
+        $batchVersions = array_values(array_unique($batchVersions));
+        sort($batchVersions, SORT_STRING);
 
-        return $plan;
+        $candidates = [];
+        if ($attempt->direction === 'up') {
+            $start = $batchVersions[0];
+            $highestBatch = $batchVersions[count($batchVersions) - 1];
+            foreach (array_keys($byVersion) as $end) {
+                if ($end < $highestBatch) {
+                    continue;
+                }
+                $plan = [];
+                $continuous = true;
+                for ($version = (int) $start; $version <= (int) $end; ++$version) {
+                    $key = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
+                    if (!isset($byVersion[$key])) {
+                        $continuous = false;
+                        break;
+                    }
+                    $plan[] = $byVersion[$key];
+                }
+                if (!$continuous || !$this->planContainsAttemptPrefix($plan, $batchVersions)) {
+                    continue;
+                }
+                $candidates[] = $plan;
+            }
+
+            return $candidates;
+        }
+
+        $start = $batchVersions[count($batchVersions) - 1];
+        $lowestBatch = $batchVersions[0];
+        for ($end = (int) $lowestBatch; $end >= 1; --$end) {
+            $plan = [];
+            $continuous = true;
+            for ($version = (int) $start; $version >= $end; --$version) {
+                $key = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
+                if (!isset($byVersion[$key]) || !$byVersion[$key]->hasDown()) {
+                    $continuous = false;
+                    break;
+                }
+                $plan[] = $byVersion[$key];
+            }
+            if (!$continuous || !$this->planContainsAttemptPrefix($plan, $batchVersions)) {
+                continue;
+            }
+            $candidates[] = $plan;
+        }
+
+        return $candidates;
+    }
+
+    /**
+     * 已持久化尝试必须按执行顺序构成候选计划前缀；否则说明账本/目录已被旁路改动。
+     *
+     * @param list<MigrationFile> $plan
+     * @param list<string> $batchVersions
+     */
+    private function planContainsAttemptPrefix(array $plan, array $batchVersions): bool
+    {
+        if (count($plan) < count($batchVersions)) {
+            return false;
+        }
+        $planned = array_map(static fn (MigrationFile $file): string => $file->version, array_slice($plan, 0, count($batchVersions)));
+        $expected = $batchVersions;
+        if (($plan[0]->version ?? '') < ($plan[count($plan) - 1]->version ?? '')) {
+            sort($expected, SORT_STRING);
+        } else {
+            rsort($expected, SORT_STRING);
+        }
+
+        return $planned === $expected;
     }
 
     private function assertOriginalLedgerBoundary(MigrationAttempt $attempt): void
@@ -1092,7 +1181,7 @@ final class MigrationRunner
         $applied = [];
         foreach ($rows as $row) {
             if ($row->status === 'applied') {
-                $applied[$row->namespace . '' . $row->version] = true;
+                $applied[$row->namespace . "\0" . $row->version] = true;
             }
         }
 
