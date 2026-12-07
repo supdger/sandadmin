@@ -1,0 +1,18 @@
+已完成。
+
+- 结果文件：[RESULT.md](file:///Users/supdger/agent-work/assistant/a-devin-zh-update-1206/RESULT.md)
+- 修正整包：`/Users/supdger/agent-work/assistant/a-devin-zh-update-1206/devin-zh-v14.zip`
+- zip SHA256：`b82a1e9ee0bf89fa3a7e60c2a96c98e18402f900aa7da16e8cba80b0608141fa`
+- 补丁运行记录：`/Users/supdger/agent-work/assistant/a-devin-zh-update-1206/repatch-final-run.log`
+
+要点：
+
+- 原因确认：官方已升到 `3.16.16`，v13 是按 `3.14.30819` 结构做的；新版语言注册表文件名/结构变了，旧脚本匹配不到。watcher 也因为放在 Downloads 被 macOS 隐私保护拦住，没能自动补回。
+- 已修复 `/Applications/Devin中文.app`，没有修改 `/Applications/Devin.app`。
+- 静态验证通过：注册表已有「简体中文」；两个日语 chunk 与官方逐字节一致；补丁文件 JS 语法检查、Python 编译、shell 语法检查和 codesign 都通过。
+- watcher 已迁到 `~/Library/Application Support/devin-zh-patcher`，重载后退出码为 `0`。
+- 截图未截成：系统弹出本地网络隐私授权框和隐私通知，我没有替老板点击隐私授权选择。老板退出并重开「Devin中文」后，到 Settings → Display language 选择「简体中文」即可。
+
+本轮使用模型/档案：主代理 `swe-2-1-high`；未派子代理、未使用收费模型。
+
+=== RUN COMPLETE ===
