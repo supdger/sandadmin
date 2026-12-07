@@ -1,0 +1,55 @@
+�拉取原 PR 分支和最新 main，在独立 worktree 里整改，避免影响现有队列分支。
+
+我已经把 `origin/main` 合进 PR 分支，未改写历史。接下来核心改法是把“URL 解析、host 规范化、curl 实际使用的主机”收敛成同一份规范形式：先严格百分号解码并识别 inet_aton 风格的非规范 IPv4，再把规范化后的 URL 交给 curl，从根上消除 PHP 与 libcurl 解析口径差。
+
+PHPStan 已清零。我先跑受影响单测与合并前快档；同时会继续核对扫描器是否存在“间接调用/动态参数”逃逸面，发现确证绕过会先修再提交。
+
+本地快档和安全回归已全绿。现在让本目录的独立 `reviewer` 对抗审查当前未提交整改；如果它指出可复现绕过，我会先返工再提交推送。
+
+复审发现 6 项，其中 5 项是实质代码问题：数字/间接 curl option、`verify` 字符串转义、`??=`、入口漏扫、IANA 特殊地址分类。我会按“无法证明安全即拒绝”的方向返工；第 6 项会同时修测试脚本默认测试发号配置，保证裸命令可复现。
+
+第二轮返工已完成并全绿：扫描器现在识别数字 option、`constant()`、转义/拼接键、`??=`，扫描覆盖根入口/bin/public；IPv4/IPv6 改按 IANA 特殊注册表最长前缀判定，Teredo/6to4/ISATAP 整类 fail-closed，NAT64 递归看嵌入 IPv4。现在交回独立 reviewer 做第二轮对抗复审。
+
+第二轮仍被打回，问题集中在静态可判定语法形态，不是运行逻辑错误。我会继续按 reviewer 的证据修：字符串 callable/use 别名、浮点截断、heredoc/nowdoc、出站原语扫描逃逸和 `resource/` 覆盖；这轮会同时补 canary，避免只靠人工样例。
+
+第三轮修复已落到代码和 canary：reviewer 点名的字符串 callable、use 别名、浮点截断、heredoc/nowdoc、注释/全限定/转义 URL、`resource/` PHP 覆盖都有对应负向测试。现在先跑 PHPStan 与相关测试，清掉实现级问题后再做完整快档。
+
+PHPStan 在全量分析面零错误；本地 128M CLI 会在 HEAD 基线上同样 OOM，因此我把 pre-merge 的 PHPStan 调用显式调到 512M，与 CI setup-php 的无限内存口径对齐，不放松任何规则。现在跑完整 `--fast` 门禁。
+
+本地证据已重新跑绿：PHPStan 0 错、相关单测、两项出站扫描、生产 debug、安全头裸命令均通过；命名机械检查 FAIL 也已清零。第三轮我除点名项外还提前堵了 `call_user_func` 字面回调这一同类直接逃逸。现在交独立 reviewer 做第三轮对抗复审。
+
+第三轮复审把范围进一步扩大到运行中的 `server/plugin` 上游包，以及高级 HTTP client/间接 callable/嵌套 stream wrapper。前两类可以继续在本仓加固；`plugin` 项涉及 `sand-core`/`sand-package` 两个上游仓库，不能直接手改生成目录充数。我先核实上游现状和可修复路径，同时落地本仓扫描缺口，避免只做表面门禁。
+
+第三轮复审里，本仓扫描缺口我已继续补上：`GuzzleHttp\Client`/SoapClient class alias、`php://filter` 嵌套远程 wrapper、数组解引用 callable、`array_map` 回调、`Closure::fromCallable`、`ReflectionFunction` 都有命中样例；相关 29 个静态扫描测试已通过，TLS 扫描仍 496 文件 0 命中。
+
+但有一项已经越出当前单仓 PR 的授权边界：reviewer 要求把生成的 `server/plugin/` 运行树也纳入同一门禁。该目录来自两个独立上游仓库 `supdger/sand-core`、`supdger/sand-package`；上游 main 里仍存在真实出网代码，包括 Crontab 的 Guzzle `verify=false`、包管理器的 curl/stream GitHub 请求。不能手改本地 generated `server/plugin` 充数；要真正满足该项，需要跨仓改上游、上游自己补门禁、发新版本/分支，再让 sandadmin 更新依赖。这已经不是 PR #160 单仓修复，也会创建额外上游 PR/分支。
+
+当前不能诚实推进到 PASS，原因不是本仓代码还差一轮小修，而是 reviewer 第三轮把验收范围扩大到了两个独立上游仓库。
+
+已完成并验证的本仓部分：
+
+- TLS 扫描补强：字符串 callable、`use function` 别名、浮点截断、heredoc/nowdoc、`call_user_func` 字面间接调用、数组解引用 callable、回调型内建函数、`Closure::fromCallable`、`ReflectionFunction`。
+- 出站原语扫描补强：注释/全限定函数名、字符串 callable、别名、转义/拼接 URL、`php://filter` 嵌套远程 wrapper、`GuzzleHttp\Client` / `SoapClient` class alias、间接 callable。
+- `resource/` 已纳入扫描；当前 TLS 扫描 496 个 PHP 文件 0 命中。
+- 相关静态扫描单测：29 tests / 90 assertions 全过。
+- PHPStan level max：0 错误。
+- 出站原语扫描：PASS。
+- 命名机械检查：无 FAIL。
+- 此前 `tools/pre-merge.sh --fast` 全绿；安全响应头、生产 debug、安全单测也都 PASS。
+
+阻塞点：
+
+- reviewer 要求把 `server/plugin/` 运行树纳入同一出网门禁。
+- `server/plugin/` 是生成目录，源码权威在独立仓库：
+  - `supdger/sand-core`
+  - `supdger/sand-package`
+- 上游 main 仍存在真实出网代码：
+  - `sand-core/server/plugin/sandadmin/app/logic/tool/CrontabLogic.php` 使用 Guzzle 且 `verify => false`
+  - `sand-package` 的包管理/更新代码直接使用 curl、stream、远程 `file_get_contents`
+- 不能手改本地 generated `server/plugin` 充数；真正修复需要跨仓改上游、给上游补同等门禁、发布/引用新版本，再更新 sandadmin 依赖。这会创建额外上游分支/PR，已经超出“只更新 PR #160”的授权范围。
+
+我没有提交、没有推送、没有合并任何 PR。请明确选择：
+
+1. 授权跨仓整改 `sand-core` / `sand-package`；或
+2. 明确 `server/plugin` 属于上游依赖边界，本 PR 只覆盖宿主第一方代码；或
+3. 暂停任务，保持当前未提交状态。
