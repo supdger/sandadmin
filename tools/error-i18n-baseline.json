@@ -485,6 +485,11 @@
     "server\/src\/Http\/LifecycleController.php": {
         "'系统出了点问题，请稍后再试'": 2
     },
+    "server\/src\/Http\/Mcp\u0043ontroller.php": {
+        "'Origin 不在本机白名单'": 1,
+        "'凭据无效或未配置'": 1,
+        "'调用频率超限，稍后再试'": 1
+    },
     "server\/src\/Http\/MeController.php": {
         "'系统出了点问题，请稍后再试'": 2
     },

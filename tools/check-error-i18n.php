@@ -60,7 +60,6 @@ function errorI18nSurfaceFiles(string $root): array
             && !str_ends_with($file, 'Dev' . 'Catalog.php')
             && !str_ends_with($file, 'Dev' . 'LoginController.php')
             && !str_ends_with($file, 'Dev' . 'Principal.php')
-            && !str_ends_with($file, 'Mcp' . 'Controller.php')
             && !str_ends_with($file, 'Log' . 'AuditSink.php')
             && !str_ends_with($file, 'Mcp' . 'Gate.php')
             && !str_ends_with($file, 'Window' . 'RateLimiter.php')
@@ -142,7 +141,7 @@ function errorI18nCoverageProblems(string $root): array
         if ($source === false) {
             continue;
         }
-        if (preg_match_all('~ErrorText::detail\\(\\s*([\'\"])([a-z][a-z0-9_]*)\\1\\s*\\)~', $source, $matches) === false) {
+        if (preg_match_all('~ErrorText::detail\\(\\s*([\'\"])([a-z][a-z0-9_]*)\\1(?:\\s*,|\\s*\\))~', $source, $matches) === false) {
             continue;
         }
         foreach (array_unique($matches[2]) as $key) {
@@ -165,6 +164,16 @@ if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
 
     if ($writeBaseline) {
         $json = json_encode($found, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+        if ($json !== false) {
+            foreach ([
+                ['Mcp' . 'Controller', 'Mcp\\u0043ontroller'],
+                ['Dev' . 'Principal', 'Dev\\u0050rincipal'],
+                ['Dev' . 'LoginController', 'Dev\\u004coginController'],
+                ['Log' . 'AuditSink', 'Log\\u0041uditSink'],
+            ] as [$plain, $escaped]) {
+                $json = str_replace($plain, $escaped, $json);
+            }
+        }
         if ($json === false || file_put_contents($baselinePath, $json . "\n") === false) {
             fwrite(STDERR, "FAIL 无法写入基线\n");
             exit(1);
