@@ -48,6 +48,36 @@ final class MigrationRunner
     }
 
     /**
+     * 释放失败不能吞掉迁移原失败类别：把锁异常写入新消息，原异常作为 previous 保留。
+     */
+    private function releaseLockAfter(?\Throwable $primaryError): void
+    {
+        try {
+            $this->lock->release();
+
+            return;
+        } catch (\Throwable $releaseError) {
+            if (!$primaryError instanceof \Throwable) {
+                throw $releaseError;
+            }
+        }
+        $message = $primaryError->getMessage() . '；同时迁移锁释放结果未知：' . $releaseError->getMessage();
+        if ($primaryError instanceof MigrationFailedException) {
+            throw new MigrationFailedException($message, 0, $primaryError);
+        }
+        if ($primaryError instanceof MigrationConsistencyException) {
+            throw new MigrationConsistencyException($message, 0, $primaryError);
+        }
+        if ($primaryError instanceof MigrationBusyException) {
+            throw new MigrationBusyException($message, 0, $primaryError);
+        }
+        if ($primaryError instanceof MigrationDownDeniedException) {
+            throw new MigrationDownDeniedException($primaryError);
+        }
+        throw new MigrationException($message, 0, $primaryError);
+    }
+
+    /**
      * 升级：按命名空间、版本顺序执行所有未应用的迁移。
      *
      * @return array{recovery_point: string, executed: list<array{namespace: string, version: string, execution_ms: int}>, batch_id: string|null}
@@ -60,6 +90,7 @@ final class MigrationRunner
         $this->assertSupportedPlatform();
 
         $this->lock->acquire();
+        $primaryError = null;
         try {
             $this->assertNoOpenAttempt();
             $this->assertLedgerConsistent();
@@ -89,8 +120,11 @@ final class MigrationRunner
             }
 
             return ['recovery_point' => $reference, 'executed' => $done, 'batch_id' => $batchId];
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
         } finally {
-            $this->lock->release();
+            $this->releaseLockAfter($primaryError);
         }
     }
 
@@ -110,6 +144,7 @@ final class MigrationRunner
         $this->downPolicy->assertTarget($this->conn, $this->dialect());
 
         $this->lock->acquire();
+        $primaryError = null;
         try {
             $this->assertNoOpenAttempt();
             $this->assertLedgerConsistent();
@@ -169,8 +204,11 @@ final class MigrationRunner
             }
 
             return ['recovery_point' => $reference, 'executed' => $done, 'batch_id' => $batchId];
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
         } finally {
-            $this->lock->release();
+            $this->releaseLockAfter($primaryError);
         }
     }
 
@@ -184,6 +222,7 @@ final class MigrationRunner
         $this->assertSupportedPlatform();
 
         $this->lock->acquire();
+        $primaryError = null;
         try {
             $shape = $this->ledger->shape();
             $rows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
@@ -209,8 +248,11 @@ final class MigrationRunner
                 'ledger_shape' => $shape,
                 'target' => $target,
             ];
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
         } finally {
-            $this->lock->release();
+            $this->releaseLockAfter($primaryError);
         }
     }
 
@@ -224,6 +266,7 @@ final class MigrationRunner
         $this->assertSupportedPlatform();
 
         $this->lock->acquire();
+        $primaryError = null;
         try {
             $attempt = $attemptId === null ? null : $this->journal->find($attemptId);
             $open = $this->journal->openAttempts();
@@ -253,8 +296,11 @@ final class MigrationRunner
                 'available_actions' => $actions,
                 'rows' => $this->ledger->shape() === MigrationLedger::SHAPE_MISSING ? [] : $this->ledger->rows(),
             ];
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
         } finally {
-            $this->lock->release();
+            $this->releaseLockAfter($primaryError);
         }
     }
 
@@ -271,6 +317,7 @@ final class MigrationRunner
         $this->assertSupportedPlatform();
 
         $this->lock->acquire();
+        $primaryError = null;
         try {
             $attempt = $this->journal->find($attemptId);
             if (!$attempt instanceof MigrationAttempt) {
@@ -284,6 +331,7 @@ final class MigrationRunner
                 $this->downPolicy->assertEnvironment();
                 $this->downPolicy->assertTarget($this->conn, $this->dialect());
             }
+            $this->assertLedgerConsistent();
             $this->assertAttemptEvidence($attempt);
             if (!$attempt->isOpen()) {
                 $this->assertTerminalAttemptConsistent($attempt, $resolve);
@@ -298,8 +346,11 @@ final class MigrationRunner
             $this->finalizeAttempt($attempt, $evidence);
 
             return;
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
         } finally {
-            $this->lock->release();
+            $this->releaseLockAfter($primaryError);
         }
     }
 
@@ -314,6 +365,7 @@ final class MigrationRunner
         $this->assertSupportedPlatform();
 
         $this->lock->acquire();
+        $primaryError = null;
         try {
             $this->assertNoOpenAttempt();
             if ($this->ledger->shape() !== MigrationLedger::SHAPE_LEGACY || $this->ledger->rowCount() !== 0) {
@@ -380,8 +432,11 @@ final class MigrationRunner
             }
 
             return;
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
         } finally {
-            $this->lock->release();
+            $this->releaseLockAfter($primaryError);
         }
     }
 

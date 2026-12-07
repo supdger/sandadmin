@@ -78,7 +78,10 @@ final class MigrationLedger
                 }
             }
 
-            return self::SHAPE_LEGACY;
+            return $this->hasConstraints([
+                'ck_sand_system_schema_migration_checksum',
+                'ck_sand_system_schema_migration_execution_ms',
+            ]) ? self::SHAPE_LEGACY : self::SHAPE_UNKNOWN;
         }
         foreach ($currentRequired as $column) {
             if (!isset($columns[$column])) {
@@ -88,7 +91,19 @@ final class MigrationLedger
         if (!$this->hasVersionUniqueKey() || !$this->hasIdPrimaryKey()) {
             return self::SHAPE_UNKNOWN;
         }
+        if (!$this->hasConstraints([
+            'ck_sand_system_schema_migration_direction',
+            'ck_sand_system_schema_migration_status',
+        ])) {
+            return self::SHAPE_UNKNOWN;
+        }
         $releaseNullable = strtolower((string) ($columns['release_version']['nullable'])) === 'yes';
+        if (!$releaseNullable && !$this->hasConstraints([
+            'ck_sand_system_schema_migration_checksum',
+            'ck_sand_system_schema_migration_execution_ms',
+        ])) {
+            return self::SHAPE_UNKNOWN;
+        }
 
         return $releaseNullable ? self::SHAPE_CURRENT_CREATED : self::SHAPE_CURRENT_UPGRADED;
     }
@@ -278,6 +293,53 @@ final class MigrationLedger
         );
 
         return $count === 1 || $count === '1';
+    }
+
+    /** @param list<string> $requiredNames */
+    private function hasConstraints(array $requiredNames): bool
+    {
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            $rows = $this->conn->fetchAllAssociative(
+                'SELECT constraint_name, enforced FROM information_schema.check_constraints'
+                . ' WHERE constraint_schema = DATABASE() AND table_name = :table',
+                ['table' => self::TABLE],
+            );
+            $found = [];
+            foreach ($rows as $rawRow) {
+                $row = [];
+                foreach ($rawRow as $key => $value) {
+                    $row[strtolower((string) $key)] = $value;
+                }
+                $name = $row['constraint_name'] ?? null;
+                $enforced = $row['enforced'] ?? null;
+                if (is_string($name) && ($enforced === 'YES' || $enforced === '1' || $enforced === 1)) {
+                    $found[$name] = true;
+                }
+            }
+        } else {
+            $rows = $this->conn->fetchAllAssociative(
+                'SELECT con.conname, con.convalidated FROM pg_constraint con'
+                . ' JOIN pg_class c ON c.oid = con.conrelid'
+                . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
+                . " WHERE n.nspname = current_schema() AND c.relname = :table AND con.contype = 'c'",
+                ['table' => self::TABLE],
+            );
+            $found = [];
+            foreach ($rows as $row) {
+                $name = $row['conname'] ?? null;
+                $validated = $row['convalidated'] ?? null;
+                if (is_string($name) && ($validated === true || $validated === 't' || $validated === 1 || $validated === '1')) {
+                    $found[$name] = true;
+                }
+            }
+        }
+        foreach ($requiredNames as $name) {
+            if (!isset($found[$name])) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function hasVersionUniqueKey(): bool
