@@ -168,6 +168,7 @@ jobs:
     env:
       APP_ENV: test
       SAND_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
+      SAND_MIGRATION_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_migration_test
     services:
       postgres:
         image: postgres:${{ matrix.postgres_version }}
@@ -212,6 +213,8 @@ jobs:
         run: |
           PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -c "DROP DATABASE IF EXISTS sand_schema_ref"
           PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -c "CREATE DATABASE sand_schema_ref"
+          PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -c "DROP DATABASE IF EXISTS sand_migration_test"
+          PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -c "CREATE DATABASE sand_migration_test"
           SAND_TEST_SCHEMA_DB_URL="pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_schema_ref" php tests/Integration/Infra/Migration/build-reference-schema-contract.php > /tmp/schema-contract.candidate.json
           cmp -s /tmp/schema-contract.candidate.json database/migrations/schema-contract.json
 
@@ -240,6 +243,7 @@ jobs:
     env:
       APP_ENV: test
       SAND_TEST_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3306/sand_test
+      SAND_MIGRATION_TEST_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3306/sand_migration_test
     services:
       mysql:
         image: mysql:${{ matrix.mysql_version }}
@@ -287,6 +291,8 @@ jobs:
           $pdo = new PDO('mysql:host=127.0.0.1;port=3306', 'root', 'gate_test_pw');
           $pdo->exec('DROP DATABASE IF EXISTS sand_schema_ref');
           $pdo->exec('CREATE DATABASE sand_schema_ref CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+          $pdo->exec('DROP DATABASE IF EXISTS sand_migration_test');
+          $pdo->exec('CREATE DATABASE sand_migration_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
           PHP
           SAND_TEST_SCHEMA_DB_URL="mysql://root:gate_test_pw@127.0.0.1:3306/sand_schema_ref" php tests/Integration/Infra/Migration/build-reference-schema-contract.php > /tmp/schema-contract.candidate.json
           cmp -s /tmp/schema-contract.candidate.json database/migrations/mysql/schema-contract.json
