@@ -63,6 +63,7 @@ final class MigrationRunner
         try {
             $this->assertNoOpenAttempt();
             $this->assertLedgerConsistent();
+            $this->assertLedgerBootstrapAllowed();
             $pending = $this->pendingUpgrades($to);
             if ($pending === []) {
                 return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
@@ -70,7 +71,6 @@ final class MigrationRunner
             $schema = $this->requireVerifiedSchema();
             $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
             $reference = $this->recoveryPoint->describe();
-            $this->assertLedgerBootstrapAllowed();
             // 只核验当前批次入口边界；后续版本的前态由前一份迁移结案后的终态自然形成，
             // 不得在 0000 时提前要求 0001/0002 等中间结构已经存在。
             $first = $pending[0];
