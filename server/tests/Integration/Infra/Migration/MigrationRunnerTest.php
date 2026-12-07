@@ -124,6 +124,37 @@ final class MigrationRunnerTest extends TestCase
         }
     }
 
+
+    public function testLegacyBaselineAdoptionAndContinuation(): void
+    {
+        $this->resetSchema();
+        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $baseline = $catalog->forNamespace('host')[0];
+        $native = $this->conn()->getNativeConnection();
+        self::assertInstanceOf(\PDO::class, $native);
+        $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        if (self::dialect() === MigrationDialect::Postgres) {
+            $native->exec($baseline->sql());
+        } else {
+            foreach (\Sandadmin\Infra\Migration\SqlStatementSplitter::split($baseline->sql()) as $statement) {
+                $native->exec($statement);
+            }
+        }
+
+        $runner = $this->runner();
+        $runner->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0001' AND status = 'applied'"
+        ));
+
+        $report = $runner->upgrade();
+        self::assertCount(6, $report['executed']);
+        self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
+    }
+
     public function testFailedMigrationLeavesFailedRowAndBlocksNextRun(): void
     {
         $this->resetSchema();
