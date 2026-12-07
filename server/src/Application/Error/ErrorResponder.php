@@ -98,14 +98,14 @@ final class ErrorResponder
 
     private static function queryFieldMessage(string $raw): string
     {
-        if (preg_match('/^min:(\d+)$/', $raw, $m) === 1) {
-            return ErrorText::detail('min_value', ['min' => $m[1]]);
+        if (preg_match('/^min:(\d+)$/', $raw, $matches) === 1) {
+            return ErrorText::detail('min_value', ['min' => $matches[1]]);
         }
-        if (preg_match('/^between:(\d+),(\d+)$/', $raw, $m) === 1) {
-            return ErrorText::detail('integer_between', ['min' => $m[1], 'max' => $m[2]]);
+        if (preg_match('/^between:(\d+),(\d+)$/', $raw, $matches) === 1) {
+            return ErrorText::detail('integer_between', ['min' => $matches[1], 'max' => $matches[2]]);
         }
-        if (preg_match('/^enum:(.+)$/', $raw, $m) === 1) {
-            return ErrorText::detail('enum_values', ['values' => str_replace(',', ' / ', $m[1])]);
+        if (preg_match('/^enum:(.+)$/', $raw, $matches) === 1) {
+            return ErrorText::detail('enum_values', ['values' => str_replace(',', ' / ', $matches[1])]);
         }
         return match ($raw) {
             'string' => ErrorText::detail('string_invalid'),
