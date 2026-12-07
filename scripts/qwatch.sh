@@ -13,7 +13,9 @@ lock() { until mkdir "$A/.gitlock" 2>/dev/null; do [ -n "$(find "$A/.gitlock" -m
 unlock() { rmdir "$A/.gitlock" 2>/dev/null; }
 lock
 if [ ! -d "$Q/.git" ]; then git clone -q -b assistant-queue https://github.com/supdger/sandadmin "$Q"; fi
-git -C "$Q" pull -q --ff-only origin assistant-queue
+git -C "$Q" pull -q --rebase --autostash origin assistant-queue
+# 本地有没推上去的结果就补推（2026-12-06：12-02 起工作区有改动，rebase 失败，结果在本机攒了 4 条没推）
+[ -n "$(git -C "$Q" log origin/assistant-queue..HEAD --oneline 2>/dev/null)" ] && git -C "$Q" push -q origin assistant-queue
 unlock
 # 自更新（mv 原子替换，不影响正在跑的旧进程）
 for s in qwatch.sh runjob.sh; do
@@ -46,7 +48,7 @@ publish() {
   [ -e "$A/$n/run.log" ] && tail -c 6000 "$A/$n/run.log" > "$R/run-tail.log"
   git -C "$Q" add "results/$n"
   git -C "$Q" -c user.name=assistant-queue -c user.email=queue@localhost commit -q -m "result: $n" || true
-  git -C "$Q" pull -q --rebase origin assistant-queue; git -C "$Q" push -q origin assistant-queue
+  git -C "$Q" pull -q --rebase --autostash origin assistant-queue; git -C "$Q" push -q origin assistant-queue
   unlock; date > "$A/$n/.published"; hq "$n"
 }
 running() { c=0; for p in "$A"/*/.pid; do [ -e "$p" ] || continue; d=$(dirname "$p"); [ -e "$d/.published" ] && continue; kill -0 "$(cat "$p")" 2>/dev/null && c=$((c+1)); done; echo $c; }
