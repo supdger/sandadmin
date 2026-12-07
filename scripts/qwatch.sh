@@ -8,7 +8,8 @@ if [ -s "$F" ]; then read SL ST < "$F"; MAX=${SL:-5}
 fi
 export LC_ALL=en_US.UTF-8
 G=~/agent-work/grokbot/交接-实时进度.md
-lock() { until mkdir "$A/.gitlock" 2>/dev/null; do sleep 2; done; }
+# 锁超过 10 分钟视为上次被杀后残留，清掉（2026-12-06：12-02 暂停时残留的锁让队列卡死四天）
+lock() { until mkdir "$A/.gitlock" 2>/dev/null; do [ -n "$(find "$A/.gitlock" -maxdepth 0 -mmin +10 2>/dev/null)" ] && rmdir "$A/.gitlock" 2>/dev/null; sleep 2; done; }
 unlock() { rmdir "$A/.gitlock" 2>/dev/null; }
 lock
 if [ ! -d "$Q/.git" ]; then git clone -q -b assistant-queue https://github.com/supdger/sandadmin "$Q"; fi
