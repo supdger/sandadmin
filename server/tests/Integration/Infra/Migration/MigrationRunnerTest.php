@@ -16,6 +16,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationSchema;
@@ -235,6 +236,14 @@ final class MigrationRunnerTest extends TestCase
             $replayed = true;
         }
         self::assertTrue($replayed, '开放意图未结案时普通 upgrade 必须零重放并拒绝');
+        self::assertSame(4, MigrationCommand::execute(
+            ['migrate.php', 'status', '--dsn=' . (string) self::$url],
+            dirname(__DIR__, 4),
+        ));
+        self::assertSame(4, MigrationCommand::execute(
+            ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url],
+            dirname(__DIR__, 4),
+        ));
 
         $attemptId = $this->conn()->fetchOne(
             'SELECT id FROM sand_system_migration_attempt WHERE open_slot = 1'
