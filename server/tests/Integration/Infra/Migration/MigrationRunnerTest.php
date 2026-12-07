@@ -108,7 +108,7 @@ final class MigrationRunnerTest extends TestCase
         $runner = $this->runner();
 
         $report = $runner->upgrade();
-        self::assertCount(7, $report['executed']);
+        self::assertCount(10, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
@@ -117,7 +117,7 @@ final class MigrationRunnerTest extends TestCase
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            ['0007', '0006', '0005', '0004'],
+            ['0011', '0010', '0009', '0007', '0006', '0005', '0004'],
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));
@@ -128,13 +128,13 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame('8', $this->varcharLength('sand_system_announcement', 'level'));
 
         $report = $runner->upgrade();
-        self::assertCount(4, $report['executed']);
+        self::assertCount(7, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
-        self::assertCount(7, $status['rows']);
+        self::assertCount(10, $status['rows']);
         foreach ($status['rows'] as $row) {
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
