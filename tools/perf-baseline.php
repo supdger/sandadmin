@@ -631,7 +631,7 @@ function renderReport(array $results, ?array $sse, array $micro, array $gate, ar
     $lines[] = '- 压测端和服务端同机，客户端可能先成为瓶颈；进入正式结论前必须做线程加倍复测。';
     $lines[] = '- 无库基线不包含会话存储、数据库、Redis、TLS、外呼与真实业务写入。';
     $lines[] = '- 鉴权场景只测真实 AuthMiddleware 加内存夹具的成本下限。';
-    $lines[] = '- 传输错误/10万请求是把 wrk socket/timeout 错误数折算到已完成请求数上的可比口径，不是服务端返回的失败率；非预期状态率才是已完成响应里的错误率。';
+    $lines[] = '- 传输错误/10万请求是把 wrk socket/timeout 错误数折算到已完成请求数上的可比口径，不是服务端返回的失败率；非预期状态率在 401/422 场景只是 wrk 错误类代理口径，测前/测后另做单请求精确状态复核。';
     $lines[] = '- web 进程按框架默认 max_requests=10000 平滑回收；本夹具不改运行时配置，回收造成的连接层抖动会如实进入传输错误列。';
     $lines[] = '';
 
