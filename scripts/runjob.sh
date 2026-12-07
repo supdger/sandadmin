@@ -12,10 +12,10 @@ $D $M --permission-mode dangerous --respect-workspace-trust false -p --prompt-fi
 # 免费模型限速（官方说法：平台算力容量限流，报错写“几秒到几分钟后重置、可重试”）：
 # 同时运行数减 1（最少 2），等到报错写的重置时间再加 30 秒，在同一个会话里接着做（devin -c，不重读任务），每项最多 3 次；只限免费 swe 任务（老板 2026-12-06）
 rl=0
-while tail -c 4000 "$log" | grep -q "Reached free model rate limit" && [ $rl -lt 3 ] && grep -q '^swe-' model.txt 2>/dev/null; do
+while tail -c 4000 "$log" | grep -q "Reached free model rate limit" && [ $rl -lt 8 ] && grep -q '^swe-' model.txt 2>/dev/null; do
   rl=$((rl+1))
   F=~/agent-work/assistant/.maxslots; C=4; [ -s $F ] && read C T < $F; C=$((C-1)); [ $C -lt 2 ] && C=2; echo "$C $(date +%s)" > $F
-  w=$(tail -c 4000 "$log" | grep -o "reset in [0-9]* [a-z]*" | tail -1 | awk '{n=$3; if ($4 ~ /^min/) n*=60; print n+30}'); [ -z "$w" ] && w=120
+  w=$(tail -c 4000 "$log" | grep -o "reset in [0-9]* [a-z]*" | tail -1 | awk '{n=$3; if ($4 ~ /^min/) n*=60; print n+60}'); [ -z "$w" ] && w=120
   echo "[$(date)] rate limited #$rl, max slots now $C, wait ${w}s then continue same session" >> status.log
   sleep "$w"
   $D $M --permission-mode dangerous --respect-workspace-trust false -c -p "刚才被免费模型限速打断了。从中断处接着做，不要重读任务文件和日志。全部完成后单独一行输出 === RUN COMPLETE ===。" >> "$log" 2>&1
