@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 /**
  * 无库性能基线编排：只管理本轮创建的测试插件链接与 Workerman 实例。
- * 用法：php tools/perf-baseline.php [--quick] [--duration=秒] [--repeat=次数]
+ * 用法：php tests/perf/perf-baseline.php [--quick] [--duration=秒] [--repeat=次数]
  *       [--workers=数] [--port=端口] [--skip-sse]
  */
 
@@ -18,7 +18,7 @@ if (PHP_SAPI !== 'cli') {
 
 $options = getopt('', ['quick', 'duration::', 'repeat::', 'workers::', 'port::', 'skip-sse', 'threads::', 'help']);
 if (isset($options['help'])) {
-    echo "php tools/perf-baseline.php [--quick] [--duration=秒] [--repeat=次数] [--workers=数] [--port=端口] [--skip-sse]\n";
+    echo "php tests/perf/perf-baseline.php [--quick] [--duration=秒] [--repeat=次数] [--workers=数] [--port=端口] [--skip-sse]\n";
     exit(0);
 }
 $quick = array_key_exists('quick', $options);
@@ -29,8 +29,9 @@ $port = max(1024, (int) ($options['port'] ?? 19101));
 $channelPort = $port + 1;
 $skipSse = array_key_exists('skip-sse', $options);
 $threads = max(1, (int) ($options['threads'] ?? 4));
+$statusDuration = $quick ? 1 : 3;
 
-$repoRoot = dirname(__DIR__);
+$repoRoot = dirname(__DIR__, 2);
 $serverRoot = $repoRoot . '/server';
 if (!is_file($serverRoot . '/vendor/autoload.php')) {
     fwrite(STDERR, "server/vendor 未安装；先安装依赖再压测\n");
@@ -99,7 +100,7 @@ try {
     $snapshotBefore = workerSnapshot($port);
 
     $scenarios = benchScenarios();
-    $results = [];
+    $measurements = [];
     foreach ($scenarios as $name => $scenario) {
         $check = benchCheck($baseUrl, $scenario);
         if ($check !== null) {
@@ -131,15 +132,35 @@ try {
             }
             $runs[] = $parsed;
         }
-        $results[$name] = summarizeRuns($runs, (int) $scenario['expect_status']);
+        $measurements[$name] = $runs;
     }
 
     $microFile = $outDir . '/micro.json';
-    $microCode = benchCommand(['php', $repoRoot . '/tools/perf-micro.php', $quick ? '1000' : '10000'], $serverRoot, $env, $microFile);
+    $microCode = benchCommand(['php', $repoRoot . '/tests/perf/perf-micro.php', $quick ? '1000' : '10000'], $serverRoot, $env, $microFile);
     $micro = $microCode === 0 ? json_decode((string) file_get_contents($microFile), true) : ['error' => 'micro failed'];
 
     assertNoDatabaseConnections($port);
     $snapshotAfter = workerSnapshot($port);
+
+    $stopMeasure = benchCommand(['php', 'start.php', 'stop'], $serverRoot, $env, $outDir . '/stop-measure.log');
+    if ($stopMeasure !== 0) {
+        throw new RuntimeException('主测量实例停止失败，不能安全启动精确状态校验实例');
+    }
+    waitPortFree($port, 10);
+    waitPortFree($channelPort, 10);
+    $started = false;
+    $startStatus = benchCommand(['php', 'start.php', 'start', '-d'], $serverRoot, $env, $outDir . '/start-status.log');
+    if ($startStatus !== 0) {
+        throw new RuntimeException('精确状态校验实例启动失败，详情见 start-status.log');
+    }
+    $started = true;
+    waitReady($baseUrl . '/health/live', 15);
+
+    $results = [];
+    foreach ($scenarios as $name => $scenario) {
+        $statusValidation = runStatusValidation($outDir, $name, $scenario, $baseUrl, $serverRoot, $env, $threads, $statusDuration);
+        $results[$name] = summarizeRuns($measurements[$name], $statusValidation);
+    }
 
     $sse = null;
     if (!$skipSse) {
@@ -410,11 +431,29 @@ function benchCheck(string $baseUrl, array $scenario): ?string
 /** @param array{method:string,body:?string} $scenario */
 function writeWrkScript(string $outDir, string $name, array $scenario): string
 {
-    $base = file_get_contents(__DIR__ . '/perf-wrk-report.lua');
+    return writeWrkScenarioScript($outDir, 'wrk-' . $name . '.lua', 'perf-wrk-report.lua', $scenario);
+}
+
+/** @param array{method:string,body:?string,expect_status:int} $scenario */
+function writeWrkStatusScript(string $outDir, string $name, array $scenario): string
+{
+    return writeWrkScenarioScript(
+        $outDir,
+        'wrk-status-' . $name . '.lua',
+        'perf-wrk-status.lua',
+        $scenario,
+        'expected_status = ' . (int) $scenario['expect_status'] . "\n",
+    );
+}
+
+/** @param array{method:string,body:?string,headers?:array<string,string>} $scenario */
+function writeWrkScenarioScript(string $outDir, string $fileName, string $templateName, array $scenario, string $extraPrefix = ''): string
+{
+    $base = file_get_contents(__DIR__ . '/' . $templateName);
     if (!is_string($base)) {
-        throw new RuntimeException('缺少 perf-wrk-report.lua');
+        throw new RuntimeException('缺少 ' . $templateName);
     }
-    $prefix = '';
+    $prefix = $extraPrefix;
     foreach (($scenario['headers'] ?? []) as $header => $value) {
         $prefix .= 'wrk.headers[' . luaString($header) . '] = ' . luaString($value) . "\n";
     }
@@ -422,10 +461,57 @@ function writeWrkScript(string $outDir, string $name, array $scenario): string
         $prefix .= 'wrk.method = ' . luaString($scenario['method']) . "\n"
             . 'wrk.body = ' . luaString((string) $scenario['body']) . "\n";
     }
-    $file = $outDir . '/wrk-' . $name . '.lua';
+    $file = $outDir . '/' . $fileName;
     file_put_contents($file, $prefix . $base);
 
     return $file;
+}
+
+/** @param array{method:string,path:string,headers:array<string,string>,body:?string,expect_status:int,expect:string} $scenario @param array<string,string> $env @return array<string,mixed> */
+function runStatusValidation(string $outDir, string $name, array $scenario, string $baseUrl, string $serverRoot, array $env, int $threads, int $duration): array
+{
+    $script = writeWrkStatusScript($outDir, $name, $scenario);
+    $rawFile = $outDir . '/' . $name . '-status.txt';
+    $command = [
+        'wrk',
+        '-t' . $threads,
+        '-c64',
+        '-d' . $duration . 's',
+        '-s',
+        $script,
+        $baseUrl . $scenario['path'],
+    ];
+    $code = benchCommand($command, $serverRoot, $env, $rawFile);
+    if ($code !== 0) {
+        throw new RuntimeException($name . ' 精确状态校验 wrk 执行失败');
+    }
+    $parsed = parseWrkJson($rawFile);
+    $counts = [];
+    foreach (($parsed['status_counts'] ?? []) as $key => $count) {
+        if (preg_match('/^s(\d+)$/', (string) $key, $match) === 1) {
+            $counts[(int) $match[1]] = (int) $count;
+        }
+    }
+    ksort($counts);
+    $responses = array_sum($counts);
+    if ($responses <= 0) {
+        throw new RuntimeException($name . ' 精确状态校验没有完成响应');
+    }
+    if ($responses !== (int) $parsed['requests'] || $responses !== (int) $parsed['status_count_total']) {
+        throw new RuntimeException($name . ' 精确状态计数与 wrk 完成请求数不一致');
+    }
+    $seconds = max(1, (int) $parsed['duration_us']) / 1000000;
+
+    return [
+        'duration_us' => (int) $parsed['duration_us'],
+        'expected_responses' => (int) $parsed['expected_responses'],
+        'file' => basename($rawFile),
+        'requests' => (int) $parsed['requests'],
+        'responses' => $responses,
+        'status_counts' => $counts,
+        'unexpected_responses' => (int) $parsed['unexpected_responses'],
+        'validation_qps' => round($responses / $seconds, 2),
+    ];
 }
 
 function luaString(string $value): string
@@ -451,14 +537,13 @@ function parseWrkJson(string $file): array
     throw new RuntimeException('wrk 输出缺少 JSON：' . $file);
 }
 
-/** @param list<array<string, mixed>> $runs */
-function summarizeRuns(array $runs, int $expectedStatus): array
+/** @param list<array<string, mixed>> $runs @param array<string, mixed> $statusValidation */
+function summarizeRuns(array $runs, array $statusValidation): array
 {
     $rates = [];
     $p50s = [];
     $p99s = [];
     $errors = 0;
-    $wrongStatus = 0;
     $requests = 0;
     foreach ($runs as $run) {
         $requests += (int) $run['requests'];
@@ -467,11 +552,9 @@ function summarizeRuns(array $runs, int $expectedStatus): array
         $p50s[] = (float) $run['latency_p50_us'];
         $p99s[] = (float) $run['latency_p99_us'];
         $errors += (int) $run['connect_errors'] + (int) $run['read_errors'] + (int) $run['write_errors'] + (int) $run['timeout_errors'];
-        $statusErrors = (int) ($run['status_errors'] ?? 0);
-        $wrongStatus += $expectedStatus < 400
-            ? $statusErrors
-            : max(0, (int) $run['requests'] - $statusErrors);
     }
+    $validationResponses = (int) $statusValidation['responses'];
+    $wrongStatus = (int) $statusValidation['unexpected_responses'];
     sort($rates);
     sort($p50s);
     sort($p99s);
@@ -488,7 +571,8 @@ function summarizeRuns(array $runs, int $expectedStatus): array
         'wrong_status' => $wrongStatus,
         'requests' => $requests,
         'transport_errors_per_100k' => $requests > 0 ? round($errors / $requests * 100000, 2) : null,
-        'wrong_status_rate' => $requests > 0 ? round($wrongStatus / $requests, 6) : null,
+        'wrong_status_rate' => $validationResponses > 0 ? round($wrongStatus / $validationResponses, 6) : null,
+        'status_validation' => $statusValidation,
     ];
 }
 
@@ -592,19 +676,31 @@ function renderReport(array $results, ?array $sse, array $micro, array $gate, ar
     $lines = [
         '# SandAdmin 无库性能基线报告',
         '',
-        '本报告由 `tools/perf-baseline.php` 生成。数字只代表本台 macOS 回环环境，不能换算生产容量。',
+        '本报告由 `tests/perf/perf-baseline.php` 生成。数字只代表本台 macOS 回环环境，不能换算生产容量。',
         '',
         '- 输出目录：`' . $outDir . '`',
         '- worker 数：' . $settings['workers'] . '；单场景时长：' . $settings['duration'] . ' 秒；重复：' . $settings['repeat'] . ' 次；进程回收：框架默认配置（本夹具不改运行时）',
         '- 门禁：' . ($gate['pass'] ? 'PASS' : 'FAIL：' . implode('；', $gate['failures'])),
         '',
-        '| 场景 | QPS 中位 | QPS 最小 | QPS 最大 | P50 μs | P99 μs | 传输错误/10万请求 | 非预期状态率 |',
+        '| 场景 | QPS 中位 | QPS 最小 | QPS 最大 | P50 μs | P99 μs | 传输错误/10万请求 | 精确非预期状态率 |',
         '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     ];
     foreach ($results as $name => $result) {
         $lines[] = '| ' . $name . ' | ' . $result['qps_median'] . ' | ' . $result['qps_min'] . ' | ' . $result['qps_max'] . ' | ' . $result['p50_us_median'] . ' | ' . $result['p99_us_median'] . ' | ' . $result['transport_errors_per_100k'] . ' | ' . $result['wrong_status_rate'] . ' |';
     }
     $lines[] = '';
+    $lines[] = '精确非预期状态率来自每场景单独的短时长状态校验轮；QPS 与延迟来自未启用 wrk response hook 的主测量轮。';
+    $lines[] = '';
+    $lines[] = '## 精确状态校验';
+    $lines[] = '| 场景 | 校验完成响应数 | 状态分布 | 非预期数 |';
+    $lines[] = '| --- | ---: | --- | ---: |';
+    foreach ($results as $name => $result) {
+        $parts = [];
+        foreach (($result['status_validation']['status_counts'] ?? []) as $status => $count) {
+            $parts[] = $status . ':' . $count;
+        }
+        $lines[] = '| ' . $name . ' | ' . $result['status_validation']['responses'] . ' | ' . implode('，', $parts) . ' | ' . $result['wrong_status'] . ' |';
+    }
     $lines[] = '';
     $lines[] = '## 进程内微基准（只用于归因，不是 HTTP QPS）';
     $lines[] = '| 项目 | 中位 ns/op | P99 ns/op |';
@@ -631,7 +727,7 @@ function renderReport(array $results, ?array $sse, array $micro, array $gate, ar
     $lines[] = '- 压测端和服务端同机，客户端可能先成为瓶颈；进入正式结论前必须做线程加倍复测。';
     $lines[] = '- 无库基线不包含会话存储、数据库、Redis、TLS、外呼与真实业务写入。';
     $lines[] = '- 鉴权场景只测真实 AuthMiddleware 加内存夹具的成本下限。';
-    $lines[] = '- 传输错误/10万请求是把 wrk socket/timeout 错误数折算到已完成请求数上的可比口径，不是服务端返回的失败率；非预期状态率在 401/422 场景只是 wrk 错误类代理口径，测前/测后另做单请求精确状态复核。';
+    $lines[] = '- 传输错误/10万请求是把 wrk socket/timeout 错误数折算到已完成请求数上的可比口径，不是服务端返回的失败率；非预期状态率由独立 `*-status.txt` 校验轮逐响应精确计数，该校验轮不用于 QPS/P50/P99。';
     $lines[] = '- web 进程按框架默认 max_requests=10000 平滑回收；本夹具不改运行时配置，回收造成的连接层抖动会如实进入传输错误列。';
     $lines[] = '';
 

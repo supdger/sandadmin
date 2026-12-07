@@ -12,7 +12,7 @@
 cd server
 composer install
 ulimit -n 10240
-php ../tools/perf-baseline.php --quick
+php ../tests/perf/perf-baseline.php --quick
 ```
 
 快速档默认：1 个 web worker、4 个 wrk 线程、64 连接、每场景 5 秒、每场景 1 次，并跑 SSE 长连接验证。跳过 SSE 可加 `--skip-sse`。
@@ -22,13 +22,14 @@ php ../tools/perf-baseline.php --quick
 更接近基线的一轮示例：
 
 ```bash
-php ../tools/perf-baseline.php --duration=10 --repeat=3 --workers=4 --threads=4
+php ../tests/perf/perf-baseline.php --duration=10 --repeat=3 --workers=4 --threads=4
 ```
 
 可选参数：`--port=19101`、`--workers=4`、`--threads=4`、`--duration=10`、`--repeat=3`。输出在 `server/runtime/bench/<UTC时间>-<提交号>/`，包含：
 
 - `env.json`：本机、PHP、worker 数、事件扩展、文件描述符上限等指纹；
-- `<场景>-<轮次>.txt`：wrk 原始输出；
+- `<场景>-<轮次>.txt`：主测量 wrk 原始输出；
+- `<场景>-status.txt`：启用 response 回调的逐响应状态校验原始输出；
 - `micro.json`：进程内组件微基准，只用于归因，不是 HTTP QPS；
 - `sse.txt`：长连接负载验证输出；
 - `result.json` / `report.md`：汇总结果。
@@ -56,12 +57,12 @@ php ../tools/perf-baseline.php --duration=10 --repeat=3 --workers=4 --threads=4
 
 - QPS：wrk 完成请求数 ÷ 测量时长；多轮时报告中位数，同时保留最小/最大。
 - P50/P99：wrk 单轮延迟分位，多轮取各轮分位的中位数；这不是跨轮重新合并后的精确全局分位。
-- 非预期状态率：成功类场景用 wrk 非 2xx/3xx 计数即可视为非预期；401/422 场景受 wrk 汇总能力限制，只能把非 2xx/3xx 总数当作“符合预期错误类”的代理口径，测前/测后另做单请求精确状态复核。它不是逐响应精确状态分布。
+- 非预期状态率：全部主测量结束后，先记录内存并重启一套同参数新实例，再逐场景另跑一轮短时长精确状态校验（quick 1 秒、正式 3 秒），避免主测量累计请求数让校验轮正好撞上 worker 回收窗口。该校验轮启用 wrk `response` 回调逐响应统计状态码，分母是校验轮完成响应数；QPS/P50/P99 仍取未启用 `response` 回调的主测量轮，避免 Lua 回调及其额外请求影响性能测量。
 - 传输错误/10万请求：wrk connect/read/write/timeout 错误数折算到已完成请求数，便于不同轮次比较；这些错误不进入 wrk 完成请求分母，所以它不是服务端返回失败率。
 - 内存：本轮 web worker 在压测前、后的 RSS（MiB），同时记录进程数、合计与单进程最大值。任务进程、monitor、master 不计入这张表。
 - SSE：`tests/stream-load-test.php` 输出已挂路数、慢上游窗口内 ping P50/P95/max、是否见到 demo 事件及退出码。
 
-当前硬门禁只保证测量有效：测前/测后响应形状正确、非预期 HTTP 状态为 0、web worker 没有数据库/Redis TCP 连接、SSE 负载脚本退出码为 0。吞吐、P99、RSS 与传输错误先作为实测基线记录，不在本夹具里设跨机器统一合格线。
+当前硬门禁只保证测量有效：测前/测后响应形状正确、独立校验轮逐响应统计的非预期 HTTP 状态为 0、web worker 没有数据库/Redis TCP 连接、SSE 负载脚本退出码为 0。吞吐、P99、RSS 与传输错误先作为实测基线记录，不在本夹具里设跨机器统一合格线。
 
 ## 无库与运行时的边界
 

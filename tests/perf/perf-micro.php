@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 /** 进程内组件微基准：只用于归因，不能当作 HTTP QPS。 */
 
-require dirname(__DIR__) . '/server/vendor/autoload.php';
+require dirname(__DIR__, 2) . '/server/vendor/autoload.php';
 
 use Sandadmin\Module\Org\OrgInput;
 use Sandadmin\Tests\Perf\BenchAuthenticator;
