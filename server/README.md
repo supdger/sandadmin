@@ -4,7 +4,7 @@
 
 当前仓库仍处在 0.x 向 1.x 迁移期：`supdger/sand-core` 是 legacy 兼容层，不接收新功能；`supdger/sand-package` 是下线中的旧安装器，能力收进内核 PackageOps。Composer 可能把它们发布到 `plugin/sandadmin/`、`plugin/sandpackage/` 等运行目录，这些目录不是 1.x 内核源码权威，也不是新插件开发位置。
 
-`install/` 保存宿主配置模板；`tests/` 保存宿主验证入口。Composer 安装不创建数据库、不执行迁移、不启停服务。数据库、部署边界、生产配置和升级回退见根目录 [DEPLOYMENT.md](../DEPLOYMENT.md)；支持周期和弃用政策见 [SUPPORT.md](../SUPPORT.md)。
+`deploy/systemd/` 保存示例 systemd 单元；`bin/` 保存迁移与任务 CLI；`tests/` 保存宿主验证入口。Composer 安装不创建数据库、不执行迁移、不启停服务。数据库、部署边界、生产配置和升级回退见根目录 [DEPLOYMENT.md](../DEPLOYMENT.md)；支持周期和弃用政策见 [SUPPORT.md](../SUPPORT.md)。
 
 ## 运行要求
 

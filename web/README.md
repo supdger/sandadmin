@@ -6,8 +6,8 @@ SandAdmin 1.x 的管理后台前端：React 19 + TypeScript + Vite + Semi Design
 
 ## 环境要求
 
-- Node.js 22.12 或更高（或 20.19+）
-- pnpm 10+（开发使用 pnpm 12；`packageManager` 字段已锁定，Corepack 可自动切换）
+- Node.js 24 LTS 或更高（与 1.x 支持矩阵和主合并门禁一致）
+- pnpm 版本以 `packageManager` 字段锁定为准（Corepack 可自动切换）
 
 ## 快速开始
 
