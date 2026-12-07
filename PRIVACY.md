@@ -42,15 +42,21 @@
 存 `password_policy_tier`、`must_change_password`、`must_change_reason`、
 `password_changed_time`。这些信息不是口令本身，但仍是账号安全状态数据。
 
+`sand_system_bootstrap_credential` 表结构也已存在，设计用于首次设置向导的
+一次性口令：`user_id` 关联账号，`secret_hash` 存 Argon2id 哈希，另存失败次数、
+过期、使用、吊销与创建时间；明文设计上只在终端显示一次、不落库。当前
+`server/src` 与 `contract/openapi.yaml` 未见该表的 1.x 写入或验证链路，本文按
+未接通表结构说明，不把它当作已运行采集能力。
+
 ### 2.2 登录会话、限流与验证码
 
 | 数据 | 当前真实字段 | 存储位置 | 说明 |
 | --- | --- | --- | --- |
-| 会话令牌 | `sand_system_session.token_hash` | 数据库 | 只存随机令牌的 SHA-256 十六进制，不存令牌原文。浏览器 Cookie 名为 `sandadmin_session`，契约要求 HttpOnly、Secure、SameSite=Lax。 |
+| 会话令牌 | `sand_system_session.token_hash` | 数据库 | 只存随机令牌的 SHA-256 十六进制，不存令牌原文。当前认证读取侧从 `sandadmin_session` Cookie 取令牌；`SessionCookie` 常量和注释要求写入方使用 HttpOnly、Secure、SameSite=Lax、Path=/，但 `server/src` 尚未找到写 `Set-Cookie` 的 1.x 登录链路。当前修改密码路径把新令牌放在响应 `data.token` 返回，因此 Cookie 安全属性不能当成已强制实施。 |
 | 会话设备与网络 | `ip`、`location`、`user_agent`、`device_label` | `sand_system_session` | `location` 只设计到城市；当前改密签发会话路径实际写入 `ip` 与截断后的 `device_label`，`location`/`user_agent` 使用表默认值。 |
 | 会话时间与吊销 | `create_time`、`last_active_time`、`expire_time`、`revoked_time`、`revoked_reason` | `sand_system_session` | 改密、重置密码、停用或删除用户时会吊销既有会话，但行不删除。 |
 | 登录失败限流 | `subject_kind`、`subject_hash`、失败计数与时间 | `sand_system_auth_throttle` 或 Redis | 只存账号/设备/IP 的 SHA-256 摘要及计数，不存账号或 IP 原文；Redis 键也只存摘要。 |
-| 点选验证码 | `answer_hash`、过期与使用时间 | `sand_system_captcha` | 只存答案 SHA-256，不存明文坐标。 |
+| 点选验证码 | `answer_hash`、过期与使用时间 | `sand_system_captcha` | 表结构已存在，设计上只存答案 SHA-256、不存明文坐标；当前 `server/src` 没有该表写入/校验实现，`contract/openapi.yaml` 也没有 1.x 验证码端点（仅限流中间件预留相关路径），按未接通表结构看待。 |
 
 `sand_system_login_log` 表结构已经存在，字段包括 `user_id`、
 `username_input`、`succeeded`、`reason`、`ip`、`location`、`device_label`、
@@ -63,7 +69,7 @@
 
 | 数据 | 当前真实字段 | 存储位置 | 说明 |
 | --- | --- | --- | --- |
-| 操作人 | `actor_type`、`actor_id`、`actor_name` | `sand_system_audit_log` | `actor_name` 冗余保存姓名/昵称，用户删除后仍可读。 |
+| 操作人 | `actor_type`、`actor_id`、`actor_name` | `sand_system_audit_log` | 后台用户操作的 `actor_name` 冗余保存姓名/昵称，用户删除后仍可读；系统/CLI 审计没有后台用户编号时，可记录部署方显式传入的操作人或操作系统用户名（如 `USER`/`USERNAME`），不是数据库账号或连接串。 |
 | 操作对象与内容 | `module`、`action`、`action_text`、`target_type`、`target_id`、`target_label` | `sand_system_audit_log` | `action_text`、`target_label` 可能含用户姓名、公告标题等。 |
 | 改前/改后差异 | `changes` | `sand_system_audit_log` | 写入前经 `AuditChangeRedactor` 处理，见第 3 节。 |
 | 操作网络上下文 | `ip`、`location`、`device_label`、`request_id`、`create_time` | `sand_system_audit_log` | 用于追溯操作来源。 |
@@ -87,7 +93,7 @@
 | 文件元数据 | `original_name`、类型、大小、SHA-256、`storage_key`、可见性、用途、`uploader_id`、时间 | `sand_system_file` | 文件内容默认在本机文件存储；`original_name` 与内容都可能含个人信息。 |
 | 文件用途 | `subject_type`、`subject_id`、`label` | `sand_system_file_usage` | `label` 会写「公告《标题》」等使用方说明。 |
 | 用户导出 | 导出 CSV 含姓名、手机、登录账号、部门、岗位、状态 | 本机文件存储 + `sand_system_file` | 当前导出文件名是 `用户列表.csv`，`purpose=export`、`visibility=private`，内容含明文手机号。 |
-| 后台任务 | `type`、`payload`、`result`、`error_message`、`created_by`、`idempotency_key`、执行时间 | `sand_system_task_run` | `created_by` 是发起人；`payload`/`result` 禁止口令、令牌、密钥类键，但没有通用个人信息识别。 |
+| 后台任务 | `type`、`payload`、`result`、`error_message`、`created_by`、`idempotency_key`、执行时间 | `sand_system_task_run` | `created_by` 是发起人；当前只有 `payload` 在投递前做口令、令牌、密钥类键拒绝检查，`result` 只校验可 JSON 编码和大小上限；二者都没有通用个人信息识别。 |
 | 幂等记录 | `user_id`、`key`、`request_hash`、`response`、`create_time`、`expire_time` | `sand_system_idempotency_key` | `response` 是首次响应快照；若原响应含个人资料，快照也会含同样内容。 |
 | 生命周期申请 | `requested_by`、`request_id`、目标插件/版本、错误信息 | `sand_system_lifecycle_request` | 记录哪位超级管理员发起安装、升级或卸载。 |
 
@@ -95,12 +101,12 @@
 
 已实现：
 
-1. 口令不明文落库，只存 Argon2id 哈希；会话令牌只存 SHA-256；验证码答案只存
-   SHA-256；登录限流主体只存 SHA-256 摘要。
+1. 口令不明文落库，只存 Argon2id 哈希；已签发的会话令牌只存 SHA-256；
+   登录限流主体只存 SHA-256 摘要。
 2. 审计 `changes` 写入前经 `AuditChangeRedactor`：任何模块的口令、令牌、密钥、
    Cookie、Authorization 等凭据键替换为 `[已脱敏]`；仅用户对象上下文里的
    `nickname`、`name`、`email`、`phone` 改前/改后值替换为 `[已脱敏]`。
-3. 任务 `payload`/`result` 对明显凭据键做拒绝写入检查。
+3. 任务 `payload` 在投递前对明显凭据键做拒绝写入检查。
 4. 开发用 MCP 读取日志或命令输出时会做一层日志脱敏。
 
 未实现或不得误认为已实现：
@@ -111,8 +117,10 @@
    `device_label` 按当前审计口径保留可读信息。
 3. **普通文件日志没有统一脱敏过滤器**：`JsonLogFormatter` 原样输出调用方
    `context`。开发 MCP 的脱敏只作用于 MCP 返回内容，不等于落盘前全量脱敏。
-4. **历史审计数据不回写清洗**：脱敏规则落地前已经写入的明文差异不追溯改写。
-5. **插件不受宿主字段级脱敏保证**：插件写入审计、通知、任务或自有表时，必须
+4. **任务 `result` 没有凭据键拒绝检查**：执行结果当前只校验 JSON 合法性和大小
+   上限；任务处理器若把令牌、口令或个人信息放入 `result`，会随任务记录落库。
+5. **历史审计数据不回写清洗**：脱敏规则落地前已经写入的明文差异不追溯改写。
+6. **插件不受宿主字段级脱敏保证**：插件写入审计、通知、任务或自有表时，必须
    自行遵守最小化与脱敏要求。
 
 ## 4. 保留期限与清理现状
