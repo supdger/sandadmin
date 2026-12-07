@@ -17,7 +17,7 @@ use PHPStan\Type\ObjectType;
 
 /**
  * 业务运行期原始 SQL 拼接门禁。允许两类边界集中存在：
- * Infra/Db 的驱动适配器和 Infra/Migration 的迁移执行器；业务代码不得把
+ * Infra 的方言/连接适配器、迁移执行器和既有 PDO 低层存储；业务代码不得把
  * 拼接/插值 SQL 直接交给 PDO query/exec/prepare。显式 SELECT * FROM <表>
  * 的业务 SQL 也判红；派生表 SELECT * 由 Repository 查询对象单独审查。
  *

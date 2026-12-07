@@ -193,14 +193,14 @@ function dbgateType(string $typeRaw): array
     elseif (in_array($base, ['uuid', 'inet'], true)) { $family = $base; $width = $base; }
     elseif (in_array($base, ['bytea', 'blob', 'varbinary'], true)) { $family = 'binary'; $width = $base; }
     elseif (in_array($base, ['numeric', 'decimal'], true)) { $family = 'decimal'; $width = 'decimal'; }
-    $length = null; $precision = null; $typeTextcale = null;
+    $length = null; $precision = null; $scale = null;
     if ($args !== null) {
         $nums = array_map('trim', explode(',', $args));
-        if ($family === 'decimal') { $precision = ctype_digit($nums[0] ?? '') ? (int) $nums[0] : null; $typeTextcale = ctype_digit($nums[1] ?? '') ? (int) $nums[1] : null; }
+        if ($family === 'decimal') { $precision = ctype_digit($nums[0] ?? '') ? (int) $nums[0] : null; $scale = ctype_digit($nums[1] ?? '') ? (int) $nums[1] : null; }
         else { $length = ctype_digit($nums[0] ?? '') ? (int) $nums[0] : null; }
     }
-    $canonical = $family . ':' . $width . ':' . ($length === null ? '' : (string) $length) . ':' . ($precision === null ? '' : (string) $precision) . ':' . ($typeTextcale === null ? '' : (string) $typeTextcale) . ':' . ($unsigned ? 'u' : 's');
-    return ['family' => $family, 'width' => $width, 'length' => $length, 'precision' => $precision, 'scale' => $typeTextcale, 'unsigned' => $unsigned, 'canonical' => $canonical, 'logical' => $canonical];
+    $canonical = $family . ':' . $width . ':' . ($length === null ? '' : (string) $length) . ':' . ($precision === null ? '' : (string) $precision) . ':' . ($scale === null ? '' : (string) $scale) . ':' . ($unsigned ? 'u' : 's');
+    return ['family' => $family, 'width' => $width, 'length' => $length, 'precision' => $precision, 'scale' => $scale, 'unsigned' => $unsigned, 'canonical' => $canonical, 'logical' => $canonical];
 }
 
 /** 双库已证实的历史等价只限本枚举；其余跨库类型不同即失败。 */
@@ -434,7 +434,7 @@ function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bo
             unset($fk);
             continue;
         }
-        if (preg_match('/^(?:ALTER\s+COLUMN\s+(\S+)\s+TYPE|MODIFY\s+COLUMN\s+(\S+))\s+(.+)$/is', $action, $tm) === 1) {
+        if (preg_match('/^(?:ALTER\s+COLUMN\s+(\S+)\s+TYPE|MODIFY(?:\s+COLUMN)?\s+(\S+))\s+(.+)$/is', $action, $tm) === 1) {
             $col = dbgateIdent($tm[1] !== '' ? $tm[1] : $tm[2]);
             $definition = $col . ' ' . $tm[3];
             $split = dbgateColumnTypeSplit($definition);
@@ -700,7 +700,7 @@ function dbgateValidateStructuralUnit(string $sql, string $dialect, string $vers
             $objects[] = dbgateIdent($match[1]);
             foreach (dbgateSplitTopLevel($match[2]) as $action) {
                 if (preg_match('/\bRENAME\s+(?:COLUMN|TO)\b/i', $action) === 1) { dbgateAdd($issues, 'DIRECT_RENAME_FORBIDDEN', ['dialect' => $dialect, 'version' => $version, 'file' => $file, 'line' => $item['line'], 'raw' => $action]); }
-                if (preg_match('/\b(?:ALTER\s+COLUMN\s+\S+\s+TYPE|MODIFY\s+COLUMN)\b/i', $action) === 1) { $kinds['type_change'] = true; $structuralCount++; }
+                if (preg_match('/\b(?:ALTER\s+COLUMN\s+\S+\s+TYPE|MODIFY(?:\s+COLUMN)?)\b/i', $action) === 1) { $kinds['type_change'] = true; $structuralCount++; }
                 elseif (preg_match('/\bDROP\s+COLUMN\b/i', $action) === 1) { $kinds['drop_column'] = true; $structuralCount++; }
                 elseif (preg_match('/\bADD\s+COLUMN\b/i', $action) === 1) { $kinds['add_column'] = true; $structuralCount++; }
                 elseif (preg_match('/\bADD\s+CONSTRAINT\b/i', $action) === 1) { $kinds['add_constraint'] = true; $structuralCount++; }

@@ -24,6 +24,6 @@ rules:
     # 单独 analyse 它必须判红。
     - Sandadmin\PHPStan\ResidentStateRule
     # 业务运行期 SQL 纪律（N-l/AC-10）：动态原始 SQL 与业务内嵌 DDL 判红；
-    # Infra/Db 驱动适配层与 Infra/Migration 执行器是唯一豁免边界。
+    # Infra 方言/连接适配层、迁移执行器与既有 PDO 低层存储是唯一豁免边界。
     - Sandadmin\PHPStan\RawSqlRule
     - Sandadmin\PHPStan\MigrationDdlRule
