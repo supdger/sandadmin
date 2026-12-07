@@ -1,0 +1,5 @@
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 minute (at 17:36 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 38 seconds (at 18:56 UTC).
+继续返工：先落 `LegacyIdPolicy` 的进程冻结与 `task_run` 硬门禁，再接启动守卫和 writer。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 53 seconds (at 19:01 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 58 minutes (at 20:01 UTC).

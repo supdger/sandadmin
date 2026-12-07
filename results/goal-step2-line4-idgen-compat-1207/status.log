@@ -1,0 +1,5 @@
+[Mon Dec  7 09:33:05 PST 2026] start goal-step2-line4-idgen-compat-1207
+[Mon Dec  7 09:33:09 PST 2026] rate limited #1, max slots now 2, wait 90s then continue same session
+[Mon Dec  7 10:54:03 PST 2026] rate limited #2, max slots now 2, wait 68s then continue same session
+[Mon Dec  7 10:58:49 PST 2026] rate limited #3, max slots now 2, wait 83s then continue same session
+[Mon Dec  7 11:00:44 PST 2026] gave up after 1
