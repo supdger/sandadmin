@@ -300,8 +300,12 @@ final class MigrationLedger
     {
         if ($this->dialect() === MigrationDialect::Mysql) {
             $rows = $this->conn->fetchAllAssociative(
-                'SELECT constraint_name, enforced FROM information_schema.check_constraints'
-                . ' WHERE constraint_schema = DATABASE() AND table_name = :table',
+                'SELECT cc.constraint_name, cc.enforced FROM information_schema.check_constraints cc'
+                . ' JOIN information_schema.table_constraints tc'
+                . ' ON tc.constraint_catalog = cc.constraint_catalog'
+                . ' AND tc.constraint_schema = cc.constraint_schema'
+                . ' AND tc.constraint_name = cc.constraint_name'
+                . " WHERE tc.constraint_schema = DATABASE() AND tc.table_name = :table AND tc.constraint_type = 'CHECK'",
                 ['table' => self::TABLE],
             );
             $found = [];
