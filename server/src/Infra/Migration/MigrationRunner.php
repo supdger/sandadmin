@@ -942,14 +942,19 @@ final class MigrationRunner
         foreach ($files as $file) {
             $byVersion[$file->version] = $file;
         }
-        $batchVersions = [$attempt->version];
+        $batchVersions = [];
+        $selfCount = 0;
         foreach ($this->journal->batchAttempts($attempt->batchId) as $item) {
-            if ($item->direction === $attempt->direction) {
-                $batchVersions[] = $item->version;
+            if ($item->direction !== $attempt->direction) {
+                continue;
+            }
+            $batchVersions[] = $item->version;
+            if ($item->id === $attempt->id) {
+                ++$selfCount;
             }
         }
         $uniqueVersions = array_values(array_unique($batchVersions));
-        if (count($uniqueVersions) !== count($batchVersions)) {
+        if ($selfCount !== 1 || count($uniqueVersions) !== count($batchVersions)) {
             return [];
         }
         $batchVersions = $uniqueVersions;
