@@ -1,0 +1,53 @@
+我会只做本地只读检查，最后用白名单字段写到本目录 `RESULT.md`，不回显任何 token/key/cookie/password。先确认相关目录和 `devin` 命令是否可用。
+
+`devin` CLI 不在 PATH；继续只读扫描本地配置/缓存里的白名单字段，并先看有哪些可读文件。
+
+找到了应用内置 CLI（只是没加进 PATH）。现在跑它的 `--help`，同时用脚本只抽取白名单字段名和非敏感值。
+
+`--help` 里有 `auth`、`models`、`cloud` 子命令；继续只查看这些子命令帮助，判断是否存在账号/用量查看命令。后台字段扫描还在跑。
+
+`auth status` 是明确的账号状态命令；我会用 in-process 跑一次，不启动会话。`models list` 只列账号可用模型，也用于交叉判断套餐线索。
+
+`auth status` 已确认套餐字段，但没有直接写管理员字段；我继续在本地状态/缓存里只找 `role/isAdmin/teamsTier` 等字段的存在位置，避免输出上下文。
+
+`.codeium` 里没有有效套餐字段，`user_settings.pb` 只有 5 字节，不能作为依据。下一步查 `auth status` 是否有更详细输出选项，并排除编辑器历史文件造成的误报。
+
+`auth status` 没有额外详细/JSON 选项。现在改看 Devin 本地 globalStorage / IndexedDB 的结构，找账号对象缓存。
+
+本地 `globalStorage/state.vscdb` 里有明确的 `cachedPlanInfoData` 和 `usages` 缓存键。现在只解析这些键里的白名单字段，确认套餐、管理员角色和用量字段。
+
+缓存里确认有 `teamsTier = 17` 和额度字段；还需把枚举 17 翻译成套餐名，并确认是否有管理员字段。先在应用内建代码/说明里查这个枚举定义。
+
+应用代码里确实有 `TEAMS_TIER` 定义。现在只截取枚举定义附近代码，确认 `17` 的含义和管理员判断逻辑。
+
+`teamsTier = 17` 已在应用代码中确认是 `TEAMS_TIER_DEVIN_MAX`。管理员状态不能只靠猜，我继续解析本地 UserStatus protobuf 的 schema/permissions 字段。
+
+接下来解码本地 `userStatusProtoBinaryBase64`，只输出非敏感的枚举/布尔/数值字段，尤其 `teams_tier` 和 `permissions`。
+
+编辑器缓存代码里的 `isAdmin` 多为程序源码，不是账号事实；但 `WebStorage/*/CacheStorage` 里有 `"plan"`，可能是网页缓存的账号响应。现在只解析这些缓存响应中的白名单字段。
+
+本地缓存没有直接的团队成员角色对象；`UserStatus` 里 `permissions` 为空，套餐/计费缓存里 `hasBillingWritePermissions=false`。我再查 CLI 本身是否暴露用量/账号更多子命令或隐藏命令。
+
+`cloud drs whoami` 是只读账号/组织状态命令，我跑一次用于交叉确认；这不是会话。
+
+`drs whoami` 只给组织 ID 和 API endpoint，没有角色。按“不猜”的要求，还需要继续在 `~/.local/share/devin` 等本地状态里找直接的角色/管理员字段。
+
+`~/.local/share/devin` 主要是会话数据和凭证；我只看凭证文件的键名，不看/不输出密钥值。
+
+凭证文件只有 API key/endpoint，不含角色。继续在浏览器 IndexedDB / Local Storage / Session Storage 里定向找账号角色字段。
+
+我再用 Devin CLI 自带文档核对一遍是否有 usage/account 命令，避免只凭 `--help` 漏掉隐藏说明。
+
+文档核对结果：有交互会话内 `/usage`，但它是会话用量，不是 shell 级账号额度命令。最后再解析 `plan_status` 里的 `isTeams/isEnterprise` 布尔位，补强套餐类型证据。
+
+找到了直接字段：`DevinPlanInfo.is_admin`。现在按 schema 解码嵌套 protobuf，只输出套餐/团队/企业/管理员这些布尔和枚举。
+
+已解码出直接字段 `devin_info.is_admin = true`，不是推测。现在写本目录 `RESULT.md`，只写结论和证据，不含任何凭证。
+
+我再补一刀确保 `RESULT.md` 最后一行也有完成标记。
+
+已完成，结果写入 [RESULT.md](file:///Users/supdger/agent-work/assistant/a-plan-tier-1206/RESULT.md)。
+
+结论：套餐是 **Devin Max**；本地账号状态解码出 **是团队管理员**；有交互会话内 `/usage` 可看会话估算用量，但未查到 shell 级账号总用量命令。未记录任何 token/key/cookie/password。
+
+=== RUN COMPLETE ===
