@@ -55,6 +55,10 @@ final class ResidentStateRule implements Rule
         'Sandadmin\\Module\\Package\\MemoryPluginRegistry' => [
             'locks' => '进程级文件锁资源登记',
         ],
+        // 数据库指标：进程级低基数有界快照，标签全集固定且有上限，不携带请求态
+        'Sandadmin\\Infra\\Health\\DatabaseMetrics' => [
+            'shared' => '进程级低基数有界指标快照',
+        ],
     ];
 
     public function getNodeType(): string

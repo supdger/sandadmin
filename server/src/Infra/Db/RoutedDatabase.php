@@ -1,0 +1,221 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Infra\Db;
+
+use Closure;
+use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Health\DatabaseMetrics;
+
+/**
+ * 逻辑连接路由器。写、事务、授权和一致读固定写主；只有显式普通 SELECT、
+ * 主体标记已到期且副本连续健康时才走副本。
+ */
+final class RoutedDatabase
+{
+    /** @var Closure(): Connection */
+    private readonly Closure $primaryFactory;
+
+    /** @var (Closure(): Connection)|null */
+    private readonly ?Closure $replicaFactory;
+
+    /** @var Closure(): ReplicaSample */
+    private readonly Closure $sampleProvider;
+
+    /**
+     * @param callable(): Connection $primaryFactory
+     * @param callable(): Connection|null $replicaFactory
+     * @param callable(): ReplicaSample|null $sampleProvider
+     */
+    public function __construct(
+        private readonly ConnectionDefinition $definition,
+        callable $primaryFactory,
+        ?callable $replicaFactory,
+        private readonly ?WriteStickiness $stickiness,
+        private readonly ReplicaHeartbeat $heartbeat,
+        private readonly ReplicaSelector $selector,
+        private readonly DatabaseMetrics $metrics,
+        ?callable $sampleProvider = null,
+    ) {
+        $this->primaryFactory = Closure::fromCallable($primaryFactory);
+        $this->replicaFactory = $replicaFactory === null ? null : Closure::fromCallable($replicaFactory);
+        $this->sampleProvider = $sampleProvider === null
+            ? static fn (): ReplicaSample => ReplicaSample::unavailable(microtime(true))
+            : Closure::fromCallable($sampleProvider);
+    }
+
+    /**
+     * @template T
+     * @param callable(ReplicaReader): T $select
+     * @return T
+     */
+    public function read(DatabaseUse $use, callable $select): mixed
+    {
+        $use->assertOpen();
+        if (!$this->canUseReplica($use)) {
+            return $this->readPrimary($use, $select, 'pinned_or_unhealthy', true);
+        }
+
+        try {
+            $connection = $this->replicaConnection();
+            $use->noteConnection($this->definition->logicalName . ':replica');
+            $this->metrics->noteReadRoute($this->definition->logicalName, 'replica', 'eligible', 'select');
+            return Closure::fromCallable($select)->__invoke(new ReplicaReader($connection, $this->definition->logicalName, 'replica', $this->metrics));
+        } catch (\Throwable $error) {
+            if (!DatabaseFailure::isConnectionFailure($error)) {
+                throw $error;
+            }
+            $this->metrics->noteConnectionFailure($this->definition->logicalName, 'replica', 'connect');
+            $this->heartbeat->observe(ReplicaSample::unavailable(microtime(true)), $this->definition->maxLagSeconds);
+
+            return $this->readPrimary($use, $select, 'replica_failure', false);
+        }
+    }
+
+    /**
+     * 一致读固定主库，不消费副本资格。
+     * @template T
+     * @param callable(ReplicaReader): T $select
+     * @return T
+     */
+    public function consistent(DatabaseUse $use, callable $select): mixed
+    {
+        return $this->readPrimary($use, $select, 'consistent', true);
+    }
+
+    /** 授权、会话、RBAC 与权限范围固定写主连接。 */
+    public function forAuthz(DatabaseUse $use): Connection
+    {
+        $use->assertOpen();
+        $use->noteConnection($this->definition->logicalName . ':primary');
+        $this->metrics->noteReadRoute($this->definition->logicalName, 'primary', 'authz', 'authz');
+
+        return $this->primaryConnection();
+    }
+
+    /**
+     * 写入口固定主库；断线时结果按不明处理，绝不自动重放。
+     * @template T
+     * @param callable(Connection): T $operation
+     * @return T
+     */
+    public function write(DatabaseUse $use, callable $operation): mixed
+    {
+        $use->pin();
+        $use->noteConnection($this->definition->logicalName . ':primary');
+        try {
+            return Closure::fromCallable($operation)->__invoke($this->primaryConnection());
+        } catch (\Throwable $error) {
+            if (DatabaseFailure::isReadOnlyFailure($error)) {
+                throw DatabaseFailure::dependencyUnavailable($error);
+            }
+            if (DatabaseFailure::isConnectionFailure($error)) {
+                $this->metrics->noteWriteUnknown($this->definition->logicalName);
+                throw DatabaseFailure::writeOutcomeUnknown($error);
+            }
+            throw $error;
+        }
+    }
+
+    /**
+     * 事务期间固定同一 DBAL 物理会话；嵌套语义由 DBAL 保存点承接。
+     * @template T
+     * @param callable(Connection): T $operation
+     * @return T
+     */
+    public function transactional(DatabaseUse $use, callable $operation): mixed
+    {
+        $use->enterTransaction();
+        $use->noteConnection($this->definition->logicalName . ':primary');
+        try {
+            return $this->primaryConnection()->transactional(static fn (Connection $connection): mixed => Closure::fromCallable($operation)->__invoke($connection));
+        } catch (\Throwable $error) {
+            if (DatabaseFailure::isReadOnlyFailure($error)) {
+                throw DatabaseFailure::dependencyUnavailable($error);
+            }
+            if (DatabaseFailure::isConnectionFailure($error)) {
+                $this->metrics->noteWriteUnknown($this->definition->logicalName);
+                throw DatabaseFailure::writeOutcomeUnknown($error);
+            }
+            throw $error;
+        } finally {
+            $use->leaveTransaction();
+        }
+    }
+
+    public function definition(): ConnectionDefinition
+    {
+        return $this->definition;
+    }
+
+    public function heartbeat(): ReplicaHeartbeat
+    {
+        return $this->heartbeat;
+    }
+
+    private function canUseReplica(DatabaseUse $use): bool
+    {
+        if ($use->pinned() || $use->transactional() || $this->replicaFactory === null) {
+            return false;
+        }
+        $subject = $use->subject();
+        if (!$subject instanceof VerifiedDatabaseSubject || !$this->stickiness instanceof WriteStickiness) {
+            return false;
+        }
+        $sample = ($this->sampleProvider)();
+        $eligible = $this->heartbeat->observe($sample, $this->definition->maxLagSeconds);
+        $this->metrics->noteReplica($this->definition->logicalName, $sample->lagSeconds(), $eligible);
+        if (!$eligible || $this->selector->select($this->definition, $sample) === null) {
+            return false;
+        }
+        try {
+            return $this->stickiness->allowsReplica($subject);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * @template T
+     * @param callable(ReplicaReader): T $select
+     * @return T
+     */
+    private function readPrimary(DatabaseUse $use, callable $select, string $reason, bool $retry): mixed
+    {
+        $use->noteConnection($this->definition->logicalName . ':primary');
+        $this->metrics->noteReadRoute($this->definition->logicalName, 'primary', $reason, 'select');
+        try {
+            return Closure::fromCallable($select)->__invoke(new ReplicaReader($this->primaryConnection(), $this->definition->logicalName, 'primary', $this->metrics));
+        } catch (\Throwable $error) {
+            if (!$retry || !DatabaseFailure::isConnectionFailure($error)) {
+                throw $error;
+            }
+            $this->metrics->noteConnectionFailure($this->definition->logicalName, 'primary', 'connect');
+            return Closure::fromCallable($select)->__invoke(new ReplicaReader($this->primaryConnection(), $this->definition->logicalName, 'primary', $this->metrics));
+        }
+    }
+
+    private function primaryConnection(): Connection
+    {
+        return ($this->primaryFactory)();
+    }
+
+    private function replicaConnection(): Connection
+    {
+        $factory = $this->replicaFactory;
+        if ($factory === null) {
+            throw new \LogicException('副本连接未配置');
+        }
+
+        $connection = Closure::fromCallable($factory)->__invoke();
+        if (!$connection instanceof Connection) {
+            throw new \LogicException('副本连接工厂返回类型非法');
+        }
+
+        return $connection;
+    }
+}

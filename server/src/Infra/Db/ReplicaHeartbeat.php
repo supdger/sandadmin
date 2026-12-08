@@ -1,0 +1,69 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Infra\Db;
+
+/** 副本资格状态机：unknown 起步，三次连续合格挂回，任一不合格立即摘除。 */
+final class ReplicaHeartbeat
+{
+    private const RESTORE_SAMPLES = 3;
+
+    private string $state = 'unknown';
+
+    private int $healthySamples = 0;
+
+    private ?float $lastPrimaryTime = null;
+
+    private ?float $lastObservedAt = null;
+
+    public function state(): string
+    {
+        return $this->state;
+    }
+
+    public function eligible(): bool
+    {
+        return $this->state === 'healthy';
+    }
+
+    public function observe(ReplicaSample $sample, int $maxLagSeconds): bool
+    {
+        $clockJump = false;
+        if ($this->lastPrimaryTime !== null) {
+            $delta = $sample->primaryTime - $this->lastPrimaryTime;
+            $clockJump = $delta < 0.0 || $delta > 0.25;
+        }
+        if ($this->lastObservedAt !== null && $sample->monotonicTime < $this->lastObservedAt) {
+            $clockJump = true;
+        }
+        $usable = !$clockJump && $sample->usable($maxLagSeconds);
+        $this->lastPrimaryTime = $sample->primaryTime > 0.0 ? $sample->primaryTime : $this->lastPrimaryTime;
+        $this->lastObservedAt = $sample->monotonicTime;
+
+        if (!$usable) {
+            $this->state = 'removed';
+            $this->healthySamples = 0;
+
+            return false;
+        }
+
+        $this->healthySamples++;
+        if ($this->state !== 'healthy' && $this->healthySamples >= self::RESTORE_SAMPLES) {
+            $this->state = 'healthy';
+        }
+
+        return $this->eligible();
+    }
+
+    public function reset(): void
+    {
+        $this->state = 'unknown';
+        $this->healthySamples = 0;
+        $this->lastPrimaryTime = null;
+        $this->lastObservedAt = null;
+    }
+}

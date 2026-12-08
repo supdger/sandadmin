@@ -79,4 +79,19 @@ return [
         'count' => 1,
         'constructor' => [],
     ],
+    // Custom process: 配置了副本的逻辑连接每 2s 推进主库心跳并采样，
+    // 每 30s 清理写后读粘滞行；未配置副本时进程空转且不建立数据库连接。
+    'db_heartbeat' => [
+        'handler' => Sandadmin\Infra\Db\ReplicaHeartbeatWorker::class,
+        'count' => 1,
+        'constructor' => [],
+    ],
+    // Custom process: /metrics 只挂独立回环监听器，不进公开路由表；
+    // 跨机采集由部署显式改 listen 并用网络 ACL 限定来源。
+    'metrics' => [
+        'handler' => Sandadmin\Http\MetricsWorker::class,
+        'listen' => env('SAND_METRICS_LISTEN') ?: 'http://127.0.0.1:9188',
+        'count' => 1,
+        'constructor' => [],
+    ],
 ];

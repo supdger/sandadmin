@@ -36,6 +36,14 @@ $container->addDefinitions([
 
         return new Sandadmin\Infra\Db\ProcessDatabase($database);
     },
+    Sandadmin\Infra\Db\ConnectionRegistry::class => static function (): Sandadmin\Infra\Db\ConnectionRegistry {
+        $database = config('database');
+        if (!is_array($database)) {
+            throw new RuntimeException('数据库配置缺失');
+        }
+
+        return Sandadmin\Infra\Db\ConnectionRegistry::fromConfig($database);
+    },
 ]);
 
 return $container;

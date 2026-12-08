@@ -10,6 +10,13 @@ namespace Sandadmin\Tests\Unit\Contract;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractDoc;
 use Sandadmin\Contract\Build\PhpEmit;
+use Sandadmin\Infra\Db\ConnectionDefinition;
+use Sandadmin\Infra\Db\ReplicaHeartbeat;
+use Sandadmin\Infra\Db\ReplicaSelector;
+use Sandadmin\Infra\Db\RoutedDatabase;
+use Sandadmin\Infra\Health\DatabaseMetrics;
+use Sandadmin\Infra\Plugin\PluginConnectionIdentity;
+use Sandadmin\Infra\Plugin\PluginDatabase;
 
 /**
  * 插件命名连接四规则（x-connections）的解析校验：合规声明通过，
@@ -301,6 +308,42 @@ final class NamedConnectionTest extends TestCase
         self::assertSame(7, $budget['total_per_process']);
         self::assertIsArray($budget['connections']);
         self::assertCount(2, $budget['connections']);
+    }
+
+
+    public function testRuntimeOnlyEnablesSupportedDeclaredSpecs(): void
+    {
+        $definition = new ConnectionDefinition(
+            'hello_ro', 'sand-hello', 'pdo_pgsql', 'hello_ro',
+            ['driver' => 'pdo_pgsql', 'host' => 'plugin-primary', 'port' => 5432, 'dbname' => 'hello', 'user' => 'u', 'password' => 'p', 'charset' => 'utf8', 'options' => []],
+            null, 'plugin:sand-hello:hello_ro', 1, null, 10, 15, 'sand_hello_',
+        );
+        $routed = new RoutedDatabase(
+            $definition,
+            static fn () => \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]),
+            null,
+            null,
+            new ReplicaHeartbeat(),
+            new ReplicaSelector(),
+            new DatabaseMetrics(),
+        );
+        $identity = new PluginConnectionIdentity('sand-hello', 'hello_ro', 'sand_hello_', 1);
+        $database = new PluginDatabase($identity, $routed);
+
+        try {
+            $database->fetchOne('SELECT id FROM sand_other_item WHERE id = 1');
+            self::fail('跨插件前缀未拒绝');
+        } catch (\InvalidArgumentException $error) {
+            self::assertStringContainsString('本插件前缀', $error->getMessage());
+        }
+        try {
+            $database->fetchOne('SELECT id FROM sand_system_user WHERE id = 1');
+            self::fail('宿主保留表未拒绝');
+        } catch (\InvalidArgumentException $error) {
+            self::assertStringContainsString('sand_system', $error->getMessage());
+        }
+        $unsupported = new PluginConnectionIdentity('sand-hello', 'hello_ro', 'sand_hello_', 1, 'business_database', 'none');
+        self::assertFalse($unsupported->runtimeSupported());
     }
 
     /** @return ParsedDoc */

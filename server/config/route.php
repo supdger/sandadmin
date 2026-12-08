@@ -51,6 +51,7 @@ if (DevBuild::enabled()) {
 }
 // SAND-DEV-END
 
+// /metrics 不进入公开路由表：它由 process.php 的独立回环监听器暴露。
 // 1.x 常驻路由全部由 contract/openapi.yaml 经 tools/contract-build 生成；
 // 本文件哨兵段外禁止手写 Route:: 调用（contract-build --check 会打回）。
 // 静态路径先于参数路径的注册语义由契约 paths 的书写顺序承载。

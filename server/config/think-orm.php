@@ -68,7 +68,7 @@ return [
             // 数据库表前缀
             'prefix' => env('DB_PREFIX', ''),
             // 断线重连
-            'break_reconnect' => true,
+            'break_reconnect' => false,
             // 自定义分页类
             'bootstrap' =>  '',
             // 连接池配置
