@@ -12,7 +12,7 @@ target=sha256:<64hex>;release=<迁移发行版>;floor=<正十进制>;writers=sha
 
 启动时逐项强绑定，任一不一致即拒绝启动：
 
-- `target`：当前物理写库摘要。PostgreSQL 绑定 `system_identifier + current_database + public schema`，MySQL 绑定 `@@server_uuid + DATABASE()`；摘要不含口令或连接串。
+- `target`：当前物理写库摘要。PostgreSQL 绑定 `system_identifier + current_database + public schema + 写库/副本状态`；物理复制共用 system_identifier，因此连到只读副本或 failover 晋升后摘要都会变化并按新目标重新签核。MySQL 绑定 `@@server_uuid + DATABASE()`；摘要不含口令或连接串。
 - `release`：当前仓迁移文件头中的最新 `release_version`。
 - `floor`：与 `DB_LEGACY_SNOWFLAKE_FLOOR` 完全相同；新号未超过该下界时写入失败，不循环取号等待越界。
 - `writers`：`server/database/id-strategy.json` 中本期受控表与延期 `task_run` 的 writer 清单 canonical JSON 摘要；增加、删除或改名 writer 后旧签核自动失效。
