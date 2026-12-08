@@ -27,7 +27,7 @@ abstract class PgScheduleCase extends PgTaskCase
         return new PdoScheduleStore(self::pdo(), $definitions);
     }
 
-    protected static function insertSchedule(string $code, string $nextRunTime, ?string $scheduleJson = null): void
+    protected static function insertSchedule(string $code, ?string $nextRunTime, ?string $scheduleJson = null): void
     {
         $dialect = SqlDialect::fromPdo(self::pdo());
         $sql = 'INSERT INTO sand_system_schedule (code, plugin_code, enabled, schedule, next_run_time)

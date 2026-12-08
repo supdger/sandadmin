@@ -110,6 +110,71 @@ final class PdoScheduleStoreTest extends PgScheduleCase
         self::assertSame('2026-01-01 00:05', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
     }
 
+    public function testFiredOnceScheduleBecomesTerminalAndLeavesPolling(): void
+    {
+        // 回归：完结的单次调度不得反复占据轮询批次（MySQL  NULLS FIRST 排序会饿死循环任务）。
+        self::insertSchedule('host.once', '2026-01-01 00:00:00', '{"freq":"once","once_at":"2026-01-01T00:00:00Z","misfire":"fire_once"}');
+        $store = self::scheduleStore(new MappedScheduleSource([]));
+        $handler = new class implements ScheduleHandler {
+            public int $count = 0;
+
+            public function handle(ScheduleContext $context): void
+            {
+                $this->count++;
+            }
+        };
+        $engine = new ScheduleEngine(
+            $store,
+            new MappedScheduleHandlerFactory(['host.once' => $handler]),
+            new ArrayScheduleLock(),
+            new FixedClock('2026-01-01 00:00:10'),
+            new ScheduleConfig(),
+            'integration-worker',
+        );
+
+        self::assertSame(1, $engine->tick());
+        self::assertSame(1, $handler->count);
+
+        $row = self::query("SELECT next_run_time, last_run_time FROM sand_system_schedule WHERE code = 'host.once'")->fetch(\PDO::FETCH_ASSOC);
+        self::assertIsArray($row);
+        self::assertNull($row['next_run_time']);
+        self::assertNotNull($row['last_run_time']);
+
+        // 完结后第二轮轮询不再选中该行，也不再产生执行记录
+        self::assertSame(0, $engine->tick());
+        self::assertSame(1, $handler->count);
+        $runs = self::query('SELECT COUNT(*) FROM sand_system_schedule_run')->fetchColumn();
+        self::assertSame(1, (int) $runs);
+    }
+
+    public function testExpiredOnceInitializationWritesTerminalMarker(): void
+    {
+        // 从未初始化过一次性的过期任务：首轮不写执行记录，但必须落下完结标记，
+        // 否则行被当作“未初始化”每秒空扫。
+        self::insertSchedule('host.expired', null, '{"freq":"once","once_at":"2026-01-01T00:00:00Z","misfire":"skip"}');
+        $store = self::scheduleStore(new MappedScheduleSource([]));
+        $handler = new class implements ScheduleHandler {
+            public function handle(ScheduleContext $context): void
+            {
+            }
+        };
+        $engine = new ScheduleEngine(
+            $store,
+            new MappedScheduleHandlerFactory(['host.expired' => $handler]),
+            new ArrayScheduleLock(),
+            new FixedClock('2026-01-02 00:00:00'),
+            new ScheduleConfig(),
+            'integration-worker',
+        );
+
+        self::assertSame(0, $engine->tick());
+        $row = self::query("SELECT next_run_time, last_run_time FROM sand_system_schedule WHERE code = 'host.expired'")->fetch(\PDO::FETCH_ASSOC);
+        self::assertIsArray($row);
+        self::assertNull($row['next_run_time']);
+        self::assertNotNull($row['last_run_time']);
+        self::assertSame(0, $engine->tick());
+    }
+
     private static function query(string $sql): \PDOStatement
     {
         $statement = self::pdo()->query($sql);

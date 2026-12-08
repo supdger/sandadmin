@@ -43,7 +43,7 @@ final class PdoScheduleStore implements ScheduleStore
              LEFT JOIN sand_system_plugin p ON p.code = s.plugin_code
              WHERE s.enabled = TRUE
                AND s.suspend_time IS NULL
-               AND (s.next_run_time IS NULL OR s.next_run_time <= :now)
+               AND ((s.next_run_time IS NULL AND s.last_run_time IS NULL) OR s.next_run_time <= :now)
                AND (s.plugin_code IS NULL OR p.state = :plugin_state)
              ORDER BY s.next_run_time, s.code'
         );
@@ -66,7 +66,7 @@ final class PdoScheduleStore implements ScheduleStore
         $this->pdo->beginTransaction();
         try {
             $statement = $this->prepare(
-                'SELECT code, plugin_code, enabled, schedule, next_run_time, suspend_time
+                'SELECT code, plugin_code, enabled, schedule, next_run_time, last_run_time, suspend_time
                  FROM ' . self::SCHEDULE_TABLE . '
                  WHERE code = :code
                  FOR UPDATE SKIP LOCKED'
@@ -85,7 +85,10 @@ final class PdoScheduleStore implements ScheduleStore
                 return null;
             }
             $entry = $this->entry($row);
-            if (!$entry->enabled || ($entry->nextRunTime !== null && $entry->nextRunTime > $now)) {
+            // next_run_time 为空且已评估过（last_run_time 非空）是完结终态：
+            // 一次性任务已经结束，不再参与轮询。
+            $terminal = $entry->nextRunTime === null && self::timeValue($row['last_run_time'] ?? null) !== null;
+            if (!$entry->enabled || $terminal || ($entry->nextRunTime !== null && $entry->nextRunTime > $now)) {
                 $this->pdo->rollBack();
 
                 return null;
@@ -166,12 +169,23 @@ final class PdoScheduleStore implements ScheduleStore
     ): void {
         $this->assertActive($claim);
         try {
-            if ($lastSucceeded === null) {
+            if ($lastSucceeded === null && $nextRunTime !== null) {
                 $statement = $this->prepare(
                     'UPDATE ' . self::SCHEDULE_TABLE . '
                      SET next_run_time = :next_run_time, update_time = :update_time
                      WHERE code = :code'
                 );
+            } elseif ($lastSucceeded === null) {
+                // 没有下次触发又没有执行记录时（跳过的单次任务、过期初始化），
+                // 把完结评估时间写进 last_run_time 作为终态标记；
+                // 否则行会一直被当作“未初始化”反复空扫，挤占轮询批次。
+                $statement = $this->prepare(
+                    'UPDATE ' . self::SCHEDULE_TABLE . '
+                     SET next_run_time = :next_run_time, last_run_time = :last_run_time,
+                         update_time = :update_time
+                     WHERE code = :code'
+                );
+                $statement->bindValue(':last_run_time', $this->dialect->formatTime($now));
             } else {
                 $statement = $this->prepare(
                     'UPDATE ' . self::SCHEDULE_TABLE . '
