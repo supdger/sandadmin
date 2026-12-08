@@ -1,0 +1,7 @@
+[Mon Dec  7 18:02:21 PST 2026] === ROUND 1 (1/3): Sol generating code ===
+[Mon Dec  7 18:08:55 PST 2026] Sol gen rc=0 lines=     123
+[Mon Dec  7 18:08:55 PST 2026] === ROUND 1 (2/3): Opus 5.5 generating code ===
+[Mon Dec  7 18:09:44 PST 2026] Opus gen rc=0 lines=     159
+[Mon Dec  7 18:09:44 PST 2026] === ROUND 1 (3/3): Neon generating code ===
+[Mon Dec  7 18:11:52 PST 2026] Neon gen rc=0 lines=     161
+./run.sh: line 133: l2ï: unbound variable
