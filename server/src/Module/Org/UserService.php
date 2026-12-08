@@ -234,18 +234,13 @@ final class UserService
     /** @return array<string, mixed> */
     public function passwordPolicy(int $id): array
     {
-        $this->requireAlive($id);
-        $admin = $this->holdsAdminTier($id);
+        return (new PasswordPolicyService($this->connection))->policy($id);
+    }
 
-        return [
-            'tier' => $admin ? 'admin' : 'normal',
-            'min_length' => $admin ? 10 : 8,
-            'require_letter' => true,
-            'require_digit' => true,
-            'forbid_weak' => self::forbidWeak(),
-            'forbid_same_as_username' => true,
-            'forbid_same_as_previous' => 0,
-        ];
+    /** 登录链或本人信息面每次进入时同步过期态；设置现读，不做进程内缓存。 */
+    public function refreshPasswordExpiration(int $id): bool
+    {
+        return (new PasswordPolicyService($this->connection))->refreshExpiration($id);
     }
 
     /**
@@ -257,7 +252,7 @@ final class UserService
      */
     public function changePassword(int $id, string $oldPassword, string $newPassword, ?string $ip = null, ?string $device = null): array
     {
-        $row = $this->requireAlive($id);
+        $this->requireAlive($id);
         $stored = $this->connection->fetchOne(
             'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL',
             ['id' => $id],
@@ -269,34 +264,18 @@ final class UserService
                 '当前密码不对，请再输一遍',
             );
         }
-        $policy = $this->passwordPolicy($id);
-        $minLength = is_int($policy['min_length']) ? $policy['min_length'] : 8;
-        if (strlen($newPassword) < $minLength) {
-            throw OrgException::invalid(
-                ['new_password' => ["密码太短了，至少要 {$minLength} 位"]],
-                '密码太短了',
-            );
-        }
-        if (preg_match('/[A-Za-z]/', $newPassword) !== 1 || preg_match('/\d/', $newPassword) !== 1) {
-            throw OrgException::invalid(
-                ['new_password' => ['密码里要有字母和数字']],
-                '密码里要有字母和数字',
-            );
-        }
-        $username = is_string($row['username'] ?? null) ? $row['username'] : '';
-        if ($username !== '' && strcasecmp($newPassword, $username) === 0) {
-            throw OrgException::invalid(
-                ['new_password' => ['密码不能和账号一样，请换一个']],
-                '密码不能和账号一样，请换一个',
-            );
-        }
-        self::assertNotWeak($newPassword, 'new_password');
+        (new PasswordPolicyService($this->connection))->assertNewPassword($id, $newPassword);
+        $admin = $this->holdsAdminTier($id);
         $token = bin2hex(random_bytes(32));
-        $this->connection->transactional(function () use ($id, $newPassword, $token, $ip, $device): void {
+        $this->connection->transactional(function () use ($id, $newPassword, $token, $ip, $device, $admin): void {
+            $hash = $this->hashPassword($newPassword);
             $this->connection->executeStatement(
-                'UPDATE sand_system_user SET password_hash = :hash, password_changed_time = CURRENT_TIMESTAMP WHERE id = :id',
-                ['hash' => $this->hashPassword($newPassword), 'id' => $id],
+                'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = :tier,'
+                . ' must_change_password = false, must_change_reason = NULL, password_changed_time = CURRENT_TIMESTAMP,'
+                . ' authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                ['hash' => $hash, 'tier' => $admin ? 'admin' : 'normal', 'id' => $id],
             );
+            (new PasswordPolicyService($this->connection))->recordPassword($id, $hash);
             $this->revokeSessions($id, 'password_changed');
             $this->issueSession($id, $token, $ip, $device);
         });
@@ -463,9 +442,10 @@ final class UserService
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = \'temp\','
                 . ' must_change_password = true, must_change_reason = \'temp\', password_changed_time = CURRENT_TIMESTAMP,'
-                . ' update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
+                . ' authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
                 ['hash' => $hash, 'by' => $actor->writerId(), 'id' => $id],
             );
+            (new PasswordPolicyService($this->connection))->recordPassword($id, $hash);
             $this->revokeSessions($id, 'password_reset');
             $this->audit->record($actor, 'user', 'reset-password', '重置了用户' . $nickname . '的密码', 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
@@ -723,6 +703,7 @@ final class UserService
         if ($password === '') {
             throw OrgException::invalid(['password' => ['请填写临时密码']]);
         }
+        $passwordHash = $this->hashPassword($password);
         // 布尔按 (int) booleanValue 绑参：execute 数组恒字符串绑定，'0'/'1' 两库布尔列都合法
         $inserted = $this->dialect()->insertAndReturn(
             $this->connection,
@@ -737,7 +718,7 @@ final class UserService
                 'email' => $draft['email'],
                 'dept_id' => $draft['dept_id'],
                 'post_id' => $draft['post_id'],
-                'password_hash' => $this->hashPassword($password),
+                'password_hash' => $passwordHash,
                 'is_super' => (int) $this->dialect()->booleanValue($isSuper),
                 'is_admin' => (int) $this->dialect()->booleanValue($isAdmin),
                 'status' => $draft['status'],
@@ -747,7 +728,10 @@ final class UserService
             ['id'],
         );
 
-        return OrgSql::int($inserted['id'] ?? null);
+        $userId = OrgSql::int($inserted['id'] ?? null);
+        (new PasswordPolicyService($this->connection))->recordPassword($userId, $passwordHash);
+
+        return $userId;
     }
 
     /** @param list<int> $roleIds */

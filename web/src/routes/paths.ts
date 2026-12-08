@@ -6,6 +6,8 @@
 export const PATH_HOME = '/';
 export const PATH_LOGIN = '/login';
 export const PATH_FORCE_CHANGE_PASSWORD = '/force-change-password';
+export const PATH_RECOVERY = '/recovery';
+export const PATH_RECOVERY_RESET = '/recovery/reset';
 export const PATH_PREFERENCES = '/preferences';
 export const PATH_PROFILE = '/profile';
 export const PATH_NOTIFICATIONS = '/notifications';

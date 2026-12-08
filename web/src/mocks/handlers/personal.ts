@@ -450,6 +450,9 @@ export default [
       forbid_weak: true,
       forbid_same_as_username: true,
       forbid_same_as_previous: 3,
+      rotation_enabled: false,
+      expire_days: 90,
+      password_expired: false,
     });
   }),
 

@@ -17,6 +17,13 @@ return [
         'account_limit' => 20,
         'account_window_seconds' => 3600,
     ],
+    // 找回密码写端点是独立敏感桶；与登录同阈值但可单独收紧。
+    'recovery' => [
+        'ip_limit' => 10,
+        'ip_window_seconds' => 60,
+        'account_limit' => 20,
+        'account_window_seconds' => 3600,
+    ],
     'captcha' => [
         'ip_limit' => 10,
         'verify_ip_limit' => 20,

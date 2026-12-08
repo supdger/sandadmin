@@ -327,9 +327,7 @@ final class OrgController
     /** @return array<string, mixed> */
     private function body(Request $request): array
     {
-        $body = $request->post();
-
-        return is_array($body) ? $this->stringKeys($body) : [];
+        return RequestBody::parse($request);
     }
 
     /**

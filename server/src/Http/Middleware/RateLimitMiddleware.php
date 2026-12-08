@@ -13,6 +13,7 @@ use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Security\RateLimitStore;
 use Sandadmin\Http\JsonErrorResponse;
+use Sandadmin\Http\RequestBody;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Db\DbalConnection;
 use Sandadmin\Infra\Security\DatabaseLimitStore;
@@ -117,8 +118,9 @@ final class RateLimitMiddleware implements MiddlewareInterface
             }
         }
 
-        if ($group === 'login' || $group === 'recovery') {
-            $rule = $this->loginRule();
+        $sensitiveRecovery = $group === 'recovery' && strtoupper($request->method()) !== 'GET';
+        if ($group === 'login' || $sensitiveRecovery) {
+            $rule = $this->sensitiveRule($group);
             $result = $this->hit(
                 $request,
                 $store,
@@ -256,9 +258,9 @@ final class RateLimitMiddleware implements MiddlewareInterface
     }
 
     /** @return array{ip_limit: int, ip_window: int, account_limit: int, account_window: int} */
-    private function loginRule(): array
+    private function sensitiveRule(string $group): array
     {
-        $row = $this->rules['login'] ?? [];
+        $row = $this->rules[$group] ?? $this->rules['login'] ?? [];
         if (!is_array($row)) {
             $row = [];
         }
@@ -277,7 +279,8 @@ final class RateLimitMiddleware implements MiddlewareInterface
      */
     private static function accountOf(Request $request): ?string
     {
-        $raw = $request->post('username', $request->post('account', ''));
+        $body = RequestBody::parse($request);
+        $raw = $body['username'] ?? $body['account'] ?? '';
         if (!is_string($raw)) {
             return null;
         }

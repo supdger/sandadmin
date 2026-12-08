@@ -5,10 +5,11 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:cb4806361c2e9d746dba6a7fc008d20890c64dc752ea941596117962e93cbde3
+// 源哈希: sha256:6200fb9215a7749c735bb88a4d750e62e5d45526e9a7d480d1a8edb2dfca76e6
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
+use Sandadmin\Http\AuthRecoveryController;
 use Sandadmin\Http\DashboardController;
 use Sandadmin\Http\DictController;
 use Sandadmin\Http\HealthController;
@@ -59,6 +60,11 @@ Route::post('/api/admin/v1/notifications/read-all', [NotificationController::cla
 Route::get('/api/admin/v1/notifications', [NotificationController::class, 'index']);
 Route::post('/api/admin/v1/notifications/{notification_id}/read', [NotificationController::class, 'markRead']);
 Route::get('/api/admin/v1/lifecycle-requests/{request_id}', [LifecycleController::class, 'show']);
+Route::get('/api/admin/v1/auth/recovery/capability', [AuthRecoveryController::class, 'capability']);
+Route::post('/api/admin/v1/auth/recovery/email-links', [AuthRecoveryController::class, 'emailLink']);
+Route::post('/api/admin/v1/auth/recovery/sms-codes', [AuthRecoveryController::class, 'smsCode']);
+Route::post('/api/admin/v1/auth/recovery/verifications', [AuthRecoveryController::class, 'verify']);
+Route::post('/api/admin/v1/auth/recovery/password', [AuthRecoveryController::class, 'resetPassword']);
 Route::get('/api/admin/v1/auth/password-policy', [MeController::class, 'passwordPolicy']);
 Route::post('/api/admin/v1/auth/password/change', [MeController::class, 'changePassword']);
 Route::get('/api/admin/v1/me', [MeController::class, 'me']);
