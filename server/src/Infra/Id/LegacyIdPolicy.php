@@ -75,7 +75,7 @@ final class LegacyIdPolicy
         $this->writers = $writers;
     }
 
-    /** 生产启动由 LegacyIdPolicyGuard 传入物理目标摘要；无上下文时 leased 必失败。 */
+    /** 生产启动由 LegacyIdGuard 传入物理目标摘要；无上下文时 leased 必失败。 */
     public static function fromEnvironment(?string $targetDigest = null): self
     {
         return self::fromArray([

@@ -17,7 +17,7 @@ use Webman\Bootstrap;
  * 进程启动时装配唯一的存量编号策略。compat 不触碰数据库；leased 必须先
  * 探测当前物理写目标，同一目标摘要再参与证据、floor、发行版与排干证明校验。
  */
-final class LegacyIdPolicyGuard implements Bootstrap
+final class LegacyIdGuard implements Bootstrap
 {
     public static function start(mixed $worker): void
     {
