@@ -24,6 +24,8 @@ final class DatabaseGuardStore implements GuardStore
 {
     private ?SqlDialect $dialect = null;
 
+    private int $writes = 0;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly int $lockThreshold = 10,
@@ -66,6 +68,13 @@ final class DatabaseGuardStore implements GuardStore
             'kind' => self::storageKind($kind),
             'hash' => $subject,
         ]);
+        // 常驻进程没有后台清理器；每 128 次失败记账顺带删除已退役行，
+        // 淘汰成本摊薄且数据库表不会随撞库账号无限增长。
+        $this->writes++;
+        if ($this->writes >= 128) {
+            $this->writes = 0;
+            $this->prune();
+        }
     }
 
     public function clear(string $kind, string $subject): void
