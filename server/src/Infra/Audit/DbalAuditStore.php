@@ -70,7 +70,7 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
                 $this->connection->update(self::HEAD_TABLE, [
                     'head_seq' => $sequence,
                     'head_hash' => $previousHash,
-                    'update_time' => gmdate('Y-m-d H:i:s.u'),
+                    'update_time' => $this->withPostgresUtcOffset(gmdate('Y-m-d H:i:s.u')),
                 ], [
                     'chain_key' => $chainKey,
                 ]);
@@ -142,11 +142,9 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
 
     private function insertEvent(AuditEvent $event, int $sequence, string $previousHash, string $entryHash, string $payloadJson): void
     {
-        $eventTime = $event->eventTime->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s.u');
-        if ($this->connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
-            // timestamptz 会按会话 TimeZone 解释无偏移文本；显式 UTC 才不依赖部署时区。
-            $eventTime .= '+00';
-        }
+        $eventTime = $this->withPostgresUtcOffset(
+            $event->eventTime->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s.u'),
+        );
         $this->connection->insert(self::EVENT_TABLE, [
             'id' => (int) $event->id,
             'chain_key' => $event->chainKey(),
@@ -205,6 +203,12 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
         }
 
         return new AuditChainHead($chainKey, (int) $row['head_seq'], $row['head_hash']);
+    }
+
+    private function withPostgresUtcOffset(string $time): string
+    {
+        // timestamptz 会按会话 TimeZone 解释无偏移文本；显式 UTC 才不依赖部署时区。
+        return $this->connection->getDatabasePlatform() instanceof PostgreSQLPlatform ? $time . '+00' : $time;
     }
 
     /**

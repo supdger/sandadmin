@@ -65,6 +65,12 @@ final readonly class DbalCheckpointStore implements AuditCheckpointStoreInterfac
         }
     }
 
+    private function withPostgresUtcOffset(string $time): string
+    {
+        // timestamptz 会按会话 TimeZone 解释无偏移文本；显式 UTC 才不依赖部署时区。
+        return $this->connection->getDatabasePlatform() instanceof PostgreSQLPlatform ? $time . '+00' : $time;
+    }
+
     private function saveOnce(AuditChainCheckpoint $checkpoint): void
     {
         $this->connection->beginTransaction();
@@ -80,7 +86,7 @@ final readonly class DbalCheckpointStore implements AuditCheckpointStoreInterfac
                     'chain_key' => $checkpoint->chainKey,
                     'chain_seq' => $checkpoint->sequence,
                     'chain_hash' => $checkpoint->hash,
-                    'verify_time' => gmdate('Y-m-d H:i:s.u'),
+                    'verify_time' => $this->withPostgresUtcOffset(gmdate('Y-m-d H:i:s.u')),
                 ]);
             } else {
                 if (!is_numeric($row['chain_seq'] ?? null) || !is_string($row['chain_hash'] ?? null)) {
@@ -95,7 +101,7 @@ final readonly class DbalCheckpointStore implements AuditCheckpointStoreInterfac
                     $this->connection->update(self::TABLE, [
                         'chain_seq' => $checkpoint->sequence,
                         'chain_hash' => $checkpoint->hash,
-                        'verify_time' => gmdate('Y-m-d H:i:s.u'),
+                        'verify_time' => $this->withPostgresUtcOffset(gmdate('Y-m-d H:i:s.u')),
                     ], [
                         'chain_key' => $checkpoint->chainKey,
                     ]);
