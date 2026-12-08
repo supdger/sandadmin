@@ -20,6 +20,9 @@ $container = new Webman\Container;
 // 进程级数据库连接账本：config/container.php 在 worker 启动后才装载，
 // 容器实例不跨进程共享；对象只在首次取库时按活动驱动建立本进程连接。
 $container->addDefinitions([
+    Sandadmin\Infra\Resilience\MemoryCircuitBackend::class => static function (): Sandadmin\Infra\Resilience\MemoryCircuitBackend {
+        return new Sandadmin\Infra\Resilience\MemoryCircuitBackend();
+    },
     Sandadmin\Infra\Db\ProcessDatabase::class => static function (): Sandadmin\Infra\Db\ProcessDatabase {
         $database = null;
         $default = config('database.default');

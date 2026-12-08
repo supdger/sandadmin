@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Infra\Security;
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Resilience\CircuitPermit;
 use Sandadmin\Domain\Resilience\CircuitPolicy;
@@ -16,13 +17,14 @@ use Sandadmin\Infra\Resilience\RedisCircuitBackend;
 use Sandadmin\Infra\Security\RedisGuardStore;
 
 /** 真实 Redis 验证：并发原子递增、半开许可并发抢占、超时释放与迟到结果忽略。 */
+#[Group('redis')]
 final class RedisSecurityStoreTest extends TestCase
 {
     public function testConcurrentGuardFailuresNeverLoseIncrements(): void
     {
         $redis = self::redis();
         if (!$redis instanceof \Redis) {
-            self::markTestSkipped('需要 SAND_TEST_REDIS_URL 指向真实 Redis');
+            self::fail('需要 SAND_TEST_REDIS_URL 指向真实 Redis');
         }
         $prefix = 'test:guard:' . bin2hex(random_bytes(6)) . ':';
         $subject = hash('sha256', 'login-guard|account|redis-integration');
@@ -50,11 +52,63 @@ final class RedisSecurityStoreTest extends TestCase
         }
     }
 
+
+    public function testConcurrentSlidingWindowNeverExceedsLimit(): void
+    {
+        $redis = self::redis();
+        if (!$redis instanceof \Redis) {
+            self::fail('需要 SAND_TEST_REDIS_URL 指向真实 Redis');
+        }
+        $prefix = 'test:rate:' . bin2hex(random_bytes(6)) . ':';
+        $subject = 'login|ip|redis-integration';
+        $key = $prefix . hash('sha256', $subject);
+        $template = <<<'PHP'
+require '__AUTOLOAD__';
+$redis = new \Redis();
+$redis->connect('__HOST__', __PORT__);
+$redis->select(__DATABASE__);
+$backend = new \Sandadmin\Infra\Security\RedisRateBackend(
+    static function (string $script, string $key, string $payload) use ($redis): mixed {
+        return $redis->rawCommand('EVAL', $script, 1, $key, $payload);
+    },
+    '__PREFIX__',
+);
+$rule = new \Sandadmin\Domain\Security\RateRule(
+    'login',
+    \Sandadmin\Domain\Security\RateDimension::Ip,
+    \Sandadmin\Domain\Security\RateAlgorithm::SlidingWindow,
+    10,
+    60,
+);
+$allowed = 0;
+for ($index = 0; $index < 5; $index++) {
+    if ($backend->consume('__SUBJECT__', $rule)->allowed) {
+        $allowed++;
+    }
+}
+echo (string) $allowed;
+PHP;
+        $code = str_replace(
+            ['__AUTOLOAD__', '__HOST__', '__PORT__', '__DATABASE__', '__PREFIX__', '__SUBJECT__'],
+            [dirname(__DIR__, 4) . '/vendor/autoload.php', self::host(), (string) self::port(), (string) self::database(), $prefix, $subject],
+            $template,
+        );
+        try {
+            $answers = self::runWorkers($code, 6);
+
+            self::assertSame(10, array_sum(array_map('intval', $answers)), '6 个并发 worker 共 30 次消费最多只能放行 10 次');
+        } finally {
+            $redis->del($key);
+            $redis->del($key . ':seq');
+            $redis->close();
+        }
+    }
+
     public function testConcurrentProbePermitsExpireAndLateResultsAreIgnored(): void
     {
         $redis = self::redis();
         if (!$redis instanceof \Redis) {
-            self::markTestSkipped('需要 SAND_TEST_REDIS_URL 指向真实 Redis');
+            self::fail('需要 SAND_TEST_REDIS_URL 指向真实 Redis');
         }
         $prefix = 'test:circuit:' . bin2hex(random_bytes(6)) . ':';
         $name = 'downstream-' . bin2hex(random_bytes(5));

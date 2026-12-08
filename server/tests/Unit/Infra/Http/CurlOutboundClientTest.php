@@ -31,11 +31,6 @@ final class CurlOutboundClientTest extends TestCase
     /** @var list<int> */
     private array $sleeps = [];
 
-    protected function setUp(): void
-    {
-        MemoryCircuitBackend::resetProcessShared();
-    }
-
     protected function tearDown(): void
     {
         foreach ($this->servers as $server) {
@@ -60,7 +55,7 @@ final class CurlOutboundClientTest extends TestCase
     }
 
     /** @param array<string, mixed> $config */
-    private function client(array $config = [], ?TraceContextResolver $traces = null): CurlOutboundClient
+    private function client(array $config = [], ?TraceContextResolver $traces = null, ?MemoryCircuitBackend $memoryCircuitBackend = null): CurlOutboundClient
     {
         return new CurlOutboundClient(array_merge([
             'connect_timeout_ms' => 1000,
@@ -74,7 +69,7 @@ final class CurlOutboundClientTest extends TestCase
             'allow_private_hosts' => ['127.0.0.1'],
         ], $config), null, $traces, function (int $us): void {
             $this->sleeps[] = $us;
-        }, static fn (int $max): int => 0);
+        }, static fn (int $max): int => 0, $memoryCircuitBackend);
     }
 
     public function testGetReturnsStatusHeadersBody(): void
@@ -410,13 +405,14 @@ final class CurlOutboundClientTest extends TestCase
             'open_ms' => 1000,
             'half_open_permits' => 1,
         ]];
-        $first = $this->client($config);
+        $backend = new MemoryCircuitBackend();
+        $first = $this->client($config, null, $backend);
         $first->request(new OutboundRequest('GET', $this->url($server)));
         $first->request(new OutboundRequest('GET', $this->url($server)));
 
         // 第二个客户端代表下一次请求重新构造的短命出站客户端；
-        // 同一 worker 内必须继承前两次失败并直接快速失败。
-        $second = $this->client($config);
+        // 生产装配共享容器单例，这里显式注入同一份状态等价验证。
+        $second = $this->client($config, null, $backend);
         try {
             $second->request(new OutboundRequest('GET', $this->url($server)));
             self::fail('独立构造的客户端未共享内存熔断历史');

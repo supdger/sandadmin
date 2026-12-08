@@ -22,13 +22,13 @@ final class DatabaseGuardStoreTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
         $connection = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         $subject = hash('sha256', 'login-guard|pair|integration|' . bin2hex(random_bytes(8)));
         try {
             if (!self::throttleTableExists($connection)) {
-                self::markTestSkipped('需要已应用 0001 基线的 PostgreSQL 或 MySQL');
+                self::fail('需要已应用 0001 基线的 PostgreSQL 或 MySQL');
             }
             $store = new DatabaseGuardStore($connection, 3);
             $policy = new GuardPolicy(2, 3, 10, 40, 100, 60);

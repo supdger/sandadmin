@@ -16,8 +16,10 @@ use Sandadmin\Domain\Http\TraceContextResolver;
 use Sandadmin\Domain\Resilience\CircuitBreaker;
 use Sandadmin\Domain\Resilience\CircuitOpenException;
 use Sandadmin\Domain\Resilience\CircuitPolicy;
+use Psr\Container\ContainerInterface;
 use Sandadmin\Infra\Resilience\MemoryCircuitBackend;
 use Sandadmin\Infra\Resilience\RedisCircuitBackend;
+use support\Container;
 
 /**
  * 统一出站 HTTP 客户端（curl 单句柄同步实现）。
@@ -67,6 +69,7 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
      * @param array<string, mixed> $config outbound.php 配置数组，键缺失回落默认值
      * @param null|\Closure(int): void $sleeper 重试退避睡眠替身（微秒入参），测试注入
      * @param null|\Closure(int): int $jitter 抖动替身：入参上限毫秒，返回 [0, 上限]
+     * @param MemoryCircuitBackend|null $memoryCircuitBackend 内存熔断状态，生产缺省走 worker 容器单例
      */
     public function __construct(
         array $config = [],
@@ -74,6 +77,7 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         ?TraceContextResolver $traces = null,
         ?\Closure $sleeper = null,
         ?\Closure $jitter = null,
+        ?MemoryCircuitBackend $memoryCircuitBackend = null,
     ) {
         $this->gate = $gate ?? new OutboundAddressGate(self::stringList($config, 'allow_private_hosts'));
         $this->traces = $traces ?? new RequestTraceResolver();
@@ -95,7 +99,7 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         // 字符串原样作为 CURLOPT_PROXY 值，'' 显式禁用代理
         $proxy = $config['proxy'] ?? null;
         $this->proxy = is_string($proxy) ? $proxy : null;
-        [$this->breaker, $this->circuitPolicy] = self::circuit($config, $this->totalTimeoutMs, $this->maxAttempts, $this->backoffBaseMs, $this->backoffMaxMs);
+        [$this->breaker, $this->circuitPolicy] = self::circuit($config, $this->totalTimeoutMs, $this->maxAttempts, $this->backoffBaseMs, $this->backoffMaxMs, $memoryCircuitBackend);
     }
 
     /**
@@ -176,7 +180,7 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
      * @param array<string, mixed> $config
      * @return array{0: CircuitBreaker|null, 1: CircuitPolicy|null}
      */
-    private static function circuit(array $config, int $totalTimeoutMs, int $maxAttempts, int $backoffBaseMs, int $backoffMaxMs): array
+    private static function circuit(array $config, int $totalTimeoutMs, int $maxAttempts, int $backoffBaseMs, int $backoffMaxMs, ?MemoryCircuitBackend $memoryCircuitBackend): array
     {
         $raw = $config['circuit'] ?? null;
         if (!is_array($raw)) {
@@ -211,11 +215,28 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         );
         $backend = match ($driver) {
             'redis' => new RedisCircuitBackend(),
-            'memory' => MemoryCircuitBackend::processShared(),
+            'memory' => self::memoryBackend($memoryCircuitBackend),
             default => throw new \InvalidArgumentException('出站熔断驱动配置不正确'),
         };
 
         return [new CircuitBreaker($backend), $policy];
+    }
+
+    /** 内存熔断状态由 Webman 容器按 worker 单例持有；CLI/测试可显式注入隔离实例。 */
+    private static function memoryBackend(?MemoryCircuitBackend $injected): MemoryCircuitBackend
+    {
+        if ($injected instanceof MemoryCircuitBackend) {
+            return $injected;
+        }
+        $container = Container::instance();
+        if ($container instanceof ContainerInterface) {
+            $backend = $container->get(MemoryCircuitBackend::class);
+            if ($backend instanceof MemoryCircuitBackend) {
+                return $backend;
+            }
+        }
+
+        return new MemoryCircuitBackend();
     }
 
     private static function circuitName(string $url): string

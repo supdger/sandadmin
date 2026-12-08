@@ -15,19 +15,12 @@ use Sandadmin\Domain\Resilience\CircuitSnapshot;
 use Sandadmin\Domain\Resilience\CircuitState;
 
 /**
- * 单进程熔断后端，供测试、单机开发或单 worker 部署使用。
+ * 单进程熔断后端，供测试、单机开发或单 worker 部署使用；生产装配经容器单例注入。
  * 半开探测许可带唯一编号、代次与到期毫秒，核销在同一段无等待 PHP 执行内完成；
  * 跨 worker 必须使用 Redis 后端。状态带空闲 TTL 与最大条数淘汰。
  */
 final class MemoryCircuitBackend implements CircuitBackend
 {
-    /**
-     * 进程内共享实例不是请求态：同一 worker 里多个短命出站客户端必须看到
-     * 同一份熔断历史，否则每次新建客户端都会把失败窗口清零。跨请求身份、
-     * 输入与事务状态仍禁止进入此静态属性。
-     */
-    private static ?self $shared = null;
-
     /** @var array<string, array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int}> */
     private array $entries = [];
 
@@ -44,18 +37,6 @@ final class MemoryCircuitBackend implements CircuitBackend
         $this->clock = $clock ?? static fn (): int => (int) floor(microtime(true) * 1000);
         $this->maxEntries = max(1, $maxEntries);
         $this->idleMs = max(1, $idleSeconds) * 1000;
-    }
-
-    /** 生产内存驱动使用进程级共享实例；测试要隔离时钟时仍直接 new。 */
-    public static function processShared(): self
-    {
-        return self::$shared ??= new self();
-    }
-
-    /** 只供测试与 worker 启动前清场；运行中调用会丢弃进程内熔断历史。 */
-    public static function resetProcessShared(): void
-    {
-        self::$shared = null;
     }
 
     public function acquire(string $name, CircuitPolicy $policy): CircuitGate

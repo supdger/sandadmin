@@ -216,7 +216,7 @@ jobs:
           fi
 
       - name: PHPUnit integration（PostgreSQL ${{ matrix.postgres_version }}）
-        run: vendor/bin/phpunit --testsuite integration --do-not-cache-result
+        run: vendor/bin/phpunit --testsuite integration --exclude-group redis --do-not-cache-result
 
   # MySQL 数据库集成测试：与 PostgreSQL 档同一链路——服务容器铺库、
   # 统一迁移执行器升级、基线表硬断言后跑同一套 integration。
@@ -282,7 +282,7 @@ jobs:
           PHP
 
       - name: PHPUnit integration（MySQL ${{ matrix.mysql_version }}）
-        run: vendor/bin/phpunit --testsuite integration --do-not-cache-result
+        run: vendor/bin/phpunit --testsuite integration --exclude-group redis --do-not-cache-result
 
   # Redis 真实集成：防爆破 Lua 原子递增与熔断许可并发/超时/迟到结果。
   # 单测只检查脚本形状；这里用服务容器跑真实 Redis，避免并发语义只在替身里成立。
