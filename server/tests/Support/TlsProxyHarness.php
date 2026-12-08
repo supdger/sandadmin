@@ -109,8 +109,8 @@ final class TlsProxyHarness
             throw new \RuntimeException('测试 TLS 证书生成失败');
         }
         $base = self::startTlsServer($scheme, $directory);
-        // 负路径必须把代理解密后的流量送到明文后端：若客户端错误地接受坏证书或明文，
-        // 后端会真的完成登录，测试才能证明拒绝来自客户端 TLS 门禁而不是后端碰巧拒绝。
+        // 坏证书代理在上游重新加密到 TLS 后端，明文端点则转发到明文后端：若客户端
+        // 错误地接受坏证书或明文，登录会真的完成，测试才能证明拒绝来自客户端门禁。
         $plain = [
             'driver' => $scheme === 'pgsql' ? 'pdo_pgsql' : 'pdo_mysql',
             'host' => (string) ($parts['host'] ?? '127.0.0.1'),
@@ -121,7 +121,7 @@ final class TlsProxyHarness
             'connect_timeout' => 2,
         ];
         foreach (['wronghost', 'expired'] as $certificate) {
-            self::startProxy($scheme, $plain['host'], $plain['port'], $directory, $certificate, null, $base['port']);
+            self::startProxy($scheme, $base['host'], $base['port'], $directory, $certificate);
         }
         self::startProxy($scheme . '-plain', $plain['host'], $plain['port'], $directory, 'plain', 'good', $base['port']);
         $fixtures[$scheme] = ['directory' => $directory, 'base' => $base, 'plain' => $plain];
@@ -135,8 +135,8 @@ final class TlsProxyHarness
      */
     private static function proxiedConfig(array $fixture, string $certificate): array
     {
-        $config = $fixture['plain'];
-        $config['host'] = '127.0.0.1';
+        $config = $certificate === 'plain' ? $fixture['plain'] : $fixture['base'];
+        $config['host'] = $config['driver'] === 'pdo_pgsql' ? 'localhost' : '127.0.0.1';
         $config['port'] = self::proxyPort($fixture['base']['port'], $certificate);
         $config['app_env'] = 'test';
         $config['tls'] = [
@@ -151,7 +151,7 @@ final class TlsProxyHarness
     {
         $port = self::proxyPort($listenSeedPort ?? $backendPort, $certificate);
         $command = sprintf(
-            'python3 %s --protocol %s --listen %d --backend-host %s --backend-port %d --cert %s --key %s',
+            'python3 %s --protocol %s --listen %d --backend-host %s --backend-port %d --cert %s --key %s --ca %s',
             escapeshellarg(__DIR__ . '/tls/proxy.py'),
             escapeshellarg($scheme),
             $port,
@@ -159,6 +159,7 @@ final class TlsProxyHarness
             $backendPort,
             escapeshellarg($directory . '/' . ($keyCertificate ?? $certificate) . '.crt'),
             escapeshellarg($directory . '/' . ($keyCertificate ?? $certificate) . '.key'),
+            escapeshellarg($directory . '/good-ca.crt'),
         );
         $process = proc_open('exec ' . $command . ' >/dev/null 2>&1', [], $pipes);
         if (!is_resource($process)) {
@@ -202,18 +203,18 @@ final class TlsProxyHarness
         if (preg_match('/:(\d+)\s*$/', $line, $match) !== 1) {
             throw new \RuntimeException('TLS 测试数据库端口识别失败');
         }
-        $port = (int) $match[1];
-        self::waitServer($name, $isPg);
-
-        return [
+        $base = [
             'driver' => $isPg ? 'pdo_pgsql' : 'pdo_mysql',
             'host' => '127.0.0.1',
-            'port' => $port,
+            'port' => (int) $match[1],
             'database' => 'sand_test',
             'username' => $isPg ? 'postgres' : 'root',
             'password' => 'gate_test_pw',
             'connect_timeout' => 2,
         ];
+        self::waitServer($base, $directory);
+
+        return $base;
     }
 
     /**
@@ -223,6 +224,7 @@ final class TlsProxyHarness
     private static function tlsServerConfig(array $fixture): array
     {
         $config = $fixture['base'];
+        $config['host'] = $config['driver'] === 'pdo_pgsql' ? 'localhost' : '127.0.0.1';
         $config['app_env'] = 'test';
         $config['tls'] = [
             'mode' => 'verify-full',
@@ -232,15 +234,27 @@ final class TlsProxyHarness
         return $config;
     }
 
-    private static function waitServer(string $name, bool $isPg): void
+    /**
+     * @param TlsBase $base
+     */
+    private static function waitServer(array $base, string $directory): void
     {
+        $config = $base;
+        $config['host'] = $config['driver'] === 'pdo_pgsql' ? 'localhost' : '127.0.0.1';
+        $config['app_env'] = 'test';
+        $config['tls'] = [
+            'mode' => 'verify-full',
+            'ca' => $directory . '/good-ca.crt',
+        ];
         for ($attempt = 0; $attempt < 80; ++$attempt) {
-            $probe = $isPg
-                ? 'docker exec ' . escapeshellarg($name) . ' pg_isready -U postgres >/dev/null 2>&1'
-                : 'docker exec ' . escapeshellarg($name) . ' mysqladmin ping -h 127.0.0.1 -uroot -pgate_test_pw >/dev/null 2>&1';
-            exec($probe, result_code: $code);
-            if ($code === 0) {
-                return;
+            try {
+                $pdo = DatabaseStartupCheck::connect($config, DatabaseSession::PURPOSE_RUNTIME);
+                $statement = $pdo->query('SELECT 1');
+                if ($statement !== false) {
+                    return;
+                }
+            } catch (\Throwable) {
+                // 容器初始化会经历临时实例到正式实例的重启，只能以真实握手成功作为就绪信号。
             }
             usleep(500000);
         }

@@ -44,20 +44,24 @@ def wrap_server(raw, context):
     return context.wrap_socket(raw, server_side=True)
 
 
-def handle_pg(client, backend, context):
+def handle_pg(client, backend, context, backend_context, backend_host):
     client.settimeout(10)
     backend.settimeout(10)
     first = read_exact(client, 8)
     if first[4:] != (80877103).to_bytes(4, 'big'):
         backend.sendall(first)
     else:
+        backend.sendall(first)
+        if read_exact(backend, 1) != b'S':
+            raise ConnectionError('postgres backend refused tls')
+        backend = backend_context.wrap_socket(backend, server_hostname=backend_host)
         client.sendall(b'S')
         client = wrap_server(client, context)
     threading.Thread(target=pump, args=(client, backend, 'c2s'), daemon=True).start()
     pump(backend, client, 's2c')
 
 
-def handle_mysql(client, backend, context):
+def handle_mysql(client, backend, context, backend_context, backend_host):
     client.settimeout(10)
     backend.settimeout(10)
     greeting = read_mysql_packet(backend)
@@ -66,6 +70,8 @@ def handle_mysql(client, backend, context):
     payload = response[4:]
     if len(payload) < 32 or len(payload) > 36:
         raise ConnectionError('unexpected mysql ssl request')
+    backend.sendall(response)
+    backend = backend_context.wrap_socket(backend, server_hostname=backend_host)
     client = wrap_server(client, context)
     threading.Thread(target=pump, args=(client, backend, 'c2s'), daemon=True).start()
     pump(backend, client, 's2c')
@@ -104,17 +110,17 @@ def handle_mysql_plain(client, backend):
     pump(backend, client, 's2c')
 
 
-def handle(client, backend_host, backend_port, protocol, context):
+def handle(client, backend_host, backend_port, protocol, context, backend_context):
     backend = socket.create_connection((backend_host, backend_port), timeout=10)
     try:
         if protocol == 'pgsql':
-            handle_pg(client, backend, context)
+            handle_pg(client, backend, context, backend_context, backend_host)
         elif protocol == 'pgsql-plain':
             handle_pg_plain(client, backend)
         elif protocol == 'mysql-plain':
             handle_mysql_plain(client, backend)
         else:
-            handle_mysql(client, backend, context)
+            handle_mysql(client, backend, context, backend_context, backend_host)
     except Exception:
         try:
             client.close()
@@ -130,10 +136,13 @@ def main():
     parser.add_argument('--backend-port', type=int, required=True)
     parser.add_argument('--cert', required=True)
     parser.add_argument('--key', required=True)
+    parser.add_argument('--ca', required=True)
     args = parser.parse_args()
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(args.cert, args.key)
+    backend_context = ssl.create_default_context(cafile=args.ca)
+    backend_context.minimum_version = ssl.TLSVersion.TLSv1_2
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(('127.0.0.1', args.listen))
@@ -142,7 +151,7 @@ def main():
         client, _ = listener.accept()
         threading.Thread(
             target=handle,
-            args=(client, args.backend_host, args.backend_port, args.protocol, context),
+            args=(client, args.backend_host, args.backend_port, args.protocol, context, backend_context),
             daemon=True,
         ).start()
 
