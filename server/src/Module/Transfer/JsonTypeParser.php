@@ -124,8 +124,7 @@ final class JsonTypeParser
 
     private function readNumber(string $text): int|float
     {
-        $rest = substr($text, $this->offset);
-        if (preg_match('/\A-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/', $rest, $matches) !== 1) {
+        if (preg_match('/\G-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/', $text, $matches, 0, $this->offset) !== 1) {
             throw new \JsonException('JSON 数字格式非法');
         }
         $token = $matches[0];
@@ -140,10 +139,13 @@ final class JsonTypeParser
 
     private function readLiteral(string $text, string $literal, mixed $value): mixed
     {
-        if (!str_starts_with(substr($text, $this->offset), $literal)) {
-            throw new \JsonException('JSON 字面量非法');
+        $length = strlen($literal);
+        for ($index = 0; $index < $length; $index++) {
+            if (($text[$this->offset + $index] ?? null) !== $literal[$index]) {
+                throw new \JsonException('JSON 字面量非法');
+            }
         }
-        $this->offset += strlen($literal);
+        $this->offset += $length;
 
         return $value;
     }
