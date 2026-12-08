@@ -106,8 +106,8 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         string $name,
         ConnectionUsage $usage = ConnectionUsage::RuntimeWrite,
     ): ProcessDatabase {
-        if (!$plugin->isInstalled()) {
-            throw new ConnectionAccessException("插件 {$plugin->code()} 已离开内核已安装状态，连接身份已失效");
+        if (!$plugin->isCurrentExecution() || !$plugin->isInstalled()) {
+            throw new ConnectionAccessException("插件 {$plugin->code()} 连接身份不是当前内核执行上下文或已失效");
         }
 
         return $this->database(ConnectionOwnerType::Plugin, $plugin->code(), $name, $usage);

@@ -38,7 +38,9 @@ final class ConnectionRegistryTest extends TestCase
     public function testPluginOwnershipIsIsolatedFromHost(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $plugin = $registry->forPlugin(self::identity(), 'orders');
+        $identity = self::beginPlugin();
+        $plugin = $registry->forPlugin($identity, 'orders');
+        PluginConnectionIdentity::leave($identity);
 
         self::assertSame('plugin_orders', $plugin->getParams()['dbname'] ?? null);
         $this->expectException(ConnectionAccessException::class);
@@ -49,16 +51,33 @@ final class ConnectionRegistryTest extends TestCase
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
 
-        $this->expectException(ConnectionAccessException::class);
-        $registry->forPlugin(self::identity('other-plugin'), 'orders');
+        $identity = self::beginPlugin('other-plugin');
+        try {
+            $registry->forPlugin($identity, 'orders');
+            self::fail('未声明归属的插件连接必须失败');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            PluginConnectionIdentity::leave($identity);
+        }
     }
 
-    public function testUninstalledPluginCannotMintConnectionIdentity(): void
+    public function testUninstalledPluginCannotEnterConnectionExecution(): void
     {
         $plugins = new MemoryPluginRegistry();
 
         $this->expectException(ConnectionAccessException::class);
-        PluginConnectionIdentity::issue($plugins, 'inventory');
+        PluginConnectionIdentity::begin($plugins, 'inventory');
+    }
+
+    public function testConnectionIdentityExpiresWhenPluginExecutionReturns(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $identity = self::beginPlugin();
+        PluginConnectionIdentity::leave($identity);
+
+        $this->expectException(ConnectionAccessException::class);
+        $registry->forPlugin($identity, 'orders');
     }
 
     public function testUnknownConnectionAndMigrationUsageFailExplicitly(): void
@@ -219,11 +238,11 @@ final class ConnectionRegistryTest extends TestCase
         ];
     }
 
-    private static function identity(string $code = 'inventory'): PluginConnectionIdentity
+    private static function beginPlugin(string $code = 'inventory'): PluginConnectionIdentity
     {
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall($code, $code, '1.0.0', str_repeat('a', 64));
 
-        return PluginConnectionIdentity::issue($plugins, $code);
+        return PluginConnectionIdentity::begin($plugins, $code);
     }
 }

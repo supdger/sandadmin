@@ -82,7 +82,11 @@ final class MigrationCommand
             }
             try {
             $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
-            $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
+            $dialect = MigrationDialect::fromConnection($conn);
+            if ($namedProvider instanceof NamedMigrationConnectionProvider) {
+                self::assertNamedTarget($conn, $dialect, $namedProvider->migrationTargetKey($options['connection']));
+            }
+            $dir = self::resolveMigrationsDir($baseDir, $dialect);
             $catalog = MigrationCatalog::load(['host' => $dir]);
             $actor = self::actor($environment);
             $runner = new MigrationRunner(
@@ -356,6 +360,22 @@ final class MigrationCommand
     {
         return strlen($actor) >= 1 && strlen($actor) <= 64
             && preg_match('/\A[A-Za-z0-9][A-Za-z0-9._:\/-]*\z/', $actor) === 1;
+    }
+
+    /** 建连后核对真实会话角色与物理库/schema，防止命名配置指向登记摘要以外的目标。 */
+    private static function assertNamedTarget(
+        \Doctrine\DBAL\Connection $conn,
+        MigrationDialect $dialect,
+        string $targetKey,
+    ): void {
+        $actual = MigrationDownPolicy::probeTarget($conn, $dialect);
+        $parts = parse_url($targetKey);
+        $pathParts = is_array($parts) ? explode('/', trim((string) ($parts['path'] ?? ''), '/')) : [];
+        $expectedDatabase = $pathParts[0] ?? '';
+        $expectedSchema = $dialect === MigrationDialect::Postgres ? ($pathParts[1] ?? '') : $expectedDatabase;
+        if ($expectedDatabase !== $actual['database'] || $expectedSchema !== $actual['schema'] || $actual['role'] === '') {
+            throw new MigrationConsistencyException('命名迁移连接的建连后物理目标与登记摘要不一致');
+        }
     }
 
     /**
