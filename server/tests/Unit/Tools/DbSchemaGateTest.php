@@ -145,6 +145,39 @@ final class DbSchemaGateTest extends TestCase
         self::assertContains('INDEX_NOT_SEPARATE_MIGRATION', $this->reasons());
     }
 
+
+    public function testInvalidReleaseVersionIsRejected(): void
+    {
+        $bad = str_replace('1.2.0；兼容标记', '1.2；兼容标记', $this->validCreateSql('pgsql'));
+        $this->writePair('0008', 'add_gate_probe', $bad, $this->validCreateSql('mysql'));
+        self::assertContains('RELEASE_VERSION_HEADER_MISSING', $this->reasons());
+    }
+
+    public function testForeignKeyFailureCarriesVersionFileLineAndRawSql(): void
+    {
+        $badPg = str_replace('owner_id bigint NOT NULL', 'owner_id integer NOT NULL', $this->validCreateSql('pgsql'));
+        $this->writePair('0008', 'add_gate_probe', $badPg, $this->validCreateSql('mysql'));
+        $issue = null;
+        foreach (dbgateRun($this->dir . '/pg', $this->dir . '/mysql') as $candidate) {
+            if (($candidate['reason'] ?? '') === 'FK_TYPE_MISMATCH') { $issue = $candidate; break; }
+        }
+        self::assertIsArray($issue);
+        self::assertSame('0008', $issue['version'] ?? null);
+        self::assertSame('0008_add_gate_probe.sql', $issue['file'] ?? null);
+        self::assertGreaterThan(0, $issue['line'] ?? 0);
+        $raw = $issue['raw'] ?? null;
+        if (!is_string($raw)) { self::fail('FK issue missing raw SQL'); }
+        self::assertStringContainsString('FOREIGN KEY', $raw);
+    }
+
+    public function testPartitionedForeignKeyIsRejected(): void
+    {
+        $pg = str_replace(');', ') PARTITION BY HASH (id);', $this->validCreateSql('pgsql'));
+        $mysql = str_replace('ENGINE=InnoDB', 'PARTITION BY HASH (id) ENGINE=InnoDB', $this->validCreateSql('mysql'));
+        $this->writePair('0008', 'add_gate_probe', $pg, $mysql);
+        self::assertContains('PARTITIONED_FOREIGN_KEY', $this->reasons());
+    }
+
     public function testForeignKeyTypeMismatchIsRejected(): void
     {
         $badPg = str_replace('owner_id bigint NOT NULL', 'owner_id integer NOT NULL', $this->validCreateSql('pgsql'));

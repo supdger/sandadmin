@@ -272,7 +272,7 @@ function dbgateParseColumn(string $item, array &$table, string $rawSql): void
 }
 
 /** @return array<string,mixed>|null */
-function dbgateParseFk(string $text, string $table): ?array
+function dbgateParseFk(string $text, string $table, string $version = '', string $file = '', int $line = 0): ?array
 {
     $fkText = trim((string) preg_replace('/\s+/', ' ', $text));
     $name = '';
@@ -291,13 +291,14 @@ function dbgateParseFk(string $text, string $table): ?array
         'name' => $name !== '' ? $name : 'fk_' . $table . '_' . implode('_', dbgateNames($fkMatch[1])),
         'table' => $table, 'columns' => dbgateNames($fkMatch[1]), 'ref_table' => dbgateIdent($fkMatch[2]), 'ref_columns' => dbgateNames($fkMatch[3]),
         'on_delete' => $delete, 'on_update' => $update, 'raw' => trim($text),
+        'version' => $version, 'file' => $file, 'line' => $line,
     ];
 }
 
 /** @param array<string,mixed> $table */
-function dbgateParseTableConstraint(string $item, array &$table): void
+function dbgateParseTableConstraint(string $item, array &$table, string $version = '', string $file = '', int $line = 0): void
 {
-    $fk = dbgateParseFk($item, $table['name']);
+    $fk = dbgateParseFk($item, $table['name'], $version, $file, $line);
     if ($fk !== null) { $table['fks'][$fk['name']] = $fk; return; }
     $constraintText = trim((string) preg_replace('/\s+/', ' ', $item));
     if (preg_match('/(?:CONSTRAINT\s+\S+\s+)?PRIMARY\s+KEY\s*\(([^)]*)\)/i', $constraintText, $constraintMatch) === 1) { $table['primary'] = dbgateNames($constraintMatch[1]); return; }
@@ -357,7 +358,7 @@ function dbgateTypeChangeDestructive(array $beforeType, array $afterType): bool
 }
 
 /** @param array<string,mixed> $schema */
-function dbgateCreateTable(array &$schema, string $statement, string $dialect, string $version, string $file): void
+function dbgateCreateTable(array &$schema, string $statement, string $dialect, string $version, string $file, int $line = 0): void
 {
     if (preg_match('/^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*)(?:\.(?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*))?)\s*\(/is', $statement, $match, PREG_OFFSET_CAPTURE) !== 1) {
         throw new InvalidArgumentException('CREATE_TABLE_UNRECOGNIZED');
@@ -384,7 +385,7 @@ function dbgateCreateTable(array &$schema, string $statement, string $dialect, s
     if (preg_match('/\bCOLLATE\s*=?\s*([a-zA-Z0-9_]+)/i', $tail, $cm) === 1) { $collation = strtolower($cm[1]); }
     $record = ['name' => $table, 'dialect' => $dialect, 'columns' => [], 'primary' => [], 'uniques' => [], 'fks' => [], 'partitioned' => preg_match('/\bPARTITION\s+BY\b/i', $tail) === 1, 'created_version' => $version, 'created_file' => $file, 'charset' => $charset, 'collation' => $collation, 'unparsed' => []];
     foreach (dbgateSplitTopLevel($body) as $item) {
-        if (preg_match('/^(CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b/i', $item) === 1) { dbgateParseTableConstraint($item, $record); }
+        if (preg_match('/^(CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b/i', $item) === 1) { dbgateParseTableConstraint($item, $record, $version, $file, $line); }
         elseif (preg_match('/^(?:KEY|INDEX)\b/i', $item) === 1) { continue; }
         elseif (preg_match('/^UNIQUE\s+(?:KEY|INDEX)\s+\S+\s*\(([^)]*)\)/i', $item, $um) === 1) { $record['uniques'][] = dbgateNames($um[1]); }
         else { dbgateParseColumn($item, $record, $statement); }
@@ -397,7 +398,7 @@ function dbgateCreateTable(array &$schema, string $statement, string $dialect, s
 }
 
 /** @param array<string,mixed> $schema */
-function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bool $contractEvidence = false, bool $breakingDeclared = false): void
+function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bool $contractEvidence = false, bool $breakingDeclared = false, string $version = '', string $file = '', int $line = 0): void
 {
     if (preg_match('/^ALTER\s+TABLE\s+((?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*)(?:\.(?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*))?)\s+(.*)$/is', $statement, $match) !== 1) {
         throw new InvalidArgumentException('ALTER_UNRECOGNIZED');
@@ -413,7 +414,7 @@ function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bo
             continue;
         }
         if (preg_match('/^ADD\s+(.+)$/is', $action, $am) === 1) {
-            $fk = dbgateParseFk($am[1], $tableName);
+            $fk = dbgateParseFk($am[1], $tableName, $version, $file, $line);
             if ($fk !== null) { $table['fks'][$fk['name']] = $fk; continue; }
             if (preg_match('/CONSTRAINT\s+(\S+)\s+PRIMARY\s+KEY\s*\(([^)]*)\)/i', $am[1], $pm) === 1 || preg_match('/^PRIMARY\s+KEY\s*\(([^)]*)\)/i', $am[1], $pm) === 1) {
                 $table['primary'] = dbgateNames($pm[2] ?? $pm[1]); continue;
@@ -508,8 +509,8 @@ function dbgateLoadSchema(string $dir, string $dialect): array
         foreach (dbgateSplitStatements($sql) as $item) {
             $statement = trim($item['sql']);
             try {
-                if (preg_match('/^CREATE\s+(?:UNLOGGED\s+)?TABLE\b/i', $statement) === 1) { dbgateCreateTable($schema, $statement, $dialect, $version, basename($path)); }
-                elseif (preg_match('/^ALTER\s+TABLE\b/i', $statement) === 1) { dbgateApplyAlter($schema, $statement, $dialect, $contractEvidence, $breakingDeclared); }
+                if (preg_match('/^CREATE\s+(?:UNLOGGED\s+)?TABLE\b/i', $statement) === 1) { dbgateCreateTable($schema, $statement, $dialect, $version, basename($path), $item['line']); }
+                elseif (preg_match('/^ALTER\s+TABLE\b/i', $statement) === 1) { dbgateApplyAlter($schema, $statement, $dialect, $contractEvidence, $breakingDeclared, $version, basename($path), $item['line']); }
                 elseif (preg_match('/^CREATE\s+(?:UNIQUE\s+)?INDEX\b/i', $statement) === 1) { dbgateApplyIndex($schema, $statement); }
                 elseif (preg_match('/^(COMMENT\s+ON|DROP\s+INDEX\b)/i', $statement) === 1) { }
                 elseif (preg_match('/^DROP\s+TABLE\b/i', $statement) === 1) {
@@ -530,6 +531,17 @@ function dbgateLoadSchema(string $dir, string $dialect): array
     return ['tables' => $schema['tables'], 'issues' => $issues];
 }
 
+/** @param array<string,mixed> $fk @return array<string,mixed> */
+function dbgateFkMeta(array $fk): array
+{
+    $meta = [];
+    foreach (['version', 'file'] as $key) {
+        if (isset($fk[$key]) && is_string($fk[$key]) && $fk[$key] !== '') { $meta[$key] = $fk[$key]; }
+    }
+    if (isset($fk['line']) && is_int($fk['line']) && $fk['line'] > 0) { $meta['line'] = $fk['line']; }
+    return $meta;
+}
+
 /** @param array<string,mixed> $schema */
 function dbgateValidateForeignKeys(array $schema, string $dialect): array
 {
@@ -539,14 +551,14 @@ function dbgateValidateForeignKeys(array $schema, string $dialect): array
             $refName = $fk['ref_table'];
             $ref = $schema['tables'][$refName] ?? null;
             if ($ref === null) {
-                dbgateAdd($issues, 'FK_TARGET_MISSING', compact('dialect', 'tableName', 'fkName') + ['table' => $tableName, 'fk' => $fkName, 'target' => $refName, 'raw' => $fk['raw']]);
+                dbgateAdd($issues, 'FK_TARGET_MISSING', compact('dialect', 'tableName', 'fkName') + ['table' => $tableName, 'fk' => $fkName, 'target' => $refName, 'raw' => $fk['raw']] + dbgateFkMeta($fk));
                 continue;
             }
             if (($table['partitioned'] ?? false) || ($ref['partitioned'] ?? false)) {
-                dbgateAdd($issues, 'PARTITIONED_FOREIGN_KEY', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'raw' => $fk['raw']]);
+                dbgateAdd($issues, 'PARTITIONED_FOREIGN_KEY', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'raw' => $fk['raw']] + dbgateFkMeta($fk));
             }
             if (count($fk['columns']) !== count($fk['ref_columns'])) {
-                dbgateAdd($issues, 'FK_COLUMN_COUNT_MISMATCH', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'raw' => $fk['raw']]);
+                dbgateAdd($issues, 'FK_COLUMN_COUNT_MISMATCH', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'raw' => $fk['raw']] + dbgateFkMeta($fk));
                 continue;
             }
             foreach ($fk['columns'] as $i => $col) {
@@ -554,17 +566,17 @@ function dbgateValidateForeignKeys(array $schema, string $dialect): array
                 $child = $table['columns'][$col] ?? null;
                 $parent = $ref['columns'][$refCol] ?? null;
                 if ($child === null || $parent === null) {
-                    dbgateAdd($issues, 'FK_COLUMN_MISSING', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'column' => $col, 'raw' => $fk['raw']]);
+                    dbgateAdd($issues, 'FK_COLUMN_MISSING', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'column' => $col, 'raw' => $fk['raw']] + dbgateFkMeta($fk));
                     continue;
                 }
                 if ($child['type']['canonical'] !== $parent['type']['canonical']) {
-                    dbgateAdd($issues, 'FK_TYPE_MISMATCH', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'column' => $col, 'child_raw' => $child['raw'], 'parent_raw' => $parent['raw'], 'raw' => $fk['raw']]);
+                    dbgateAdd($issues, 'FK_TYPE_MISMATCH', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'column' => $col, 'child_raw' => $child['raw'], 'parent_raw' => $parent['raw'], 'raw' => $fk['raw']] + dbgateFkMeta($fk));
                 }
                 if ($child['collation'] !== $parent['collation']) {
-                    dbgateAdd($issues, 'FK_COLLATION_MISMATCH', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'column' => $col, 'child_raw' => $child['raw'], 'parent_raw' => $parent['raw'], 'raw' => $fk['raw']]);
+                    dbgateAdd($issues, 'FK_COLLATION_MISMATCH', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'column' => $col, 'child_raw' => $child['raw'], 'parent_raw' => $parent['raw'], 'raw' => $fk['raw']] + dbgateFkMeta($fk));
                 }
                 if ($fk['on_delete'] === 'SET NULL' && !$child['nullable']) {
-                    dbgateAdd($issues, 'FK_SET_NULL_NOT_NULL', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'column' => $col, 'raw' => $fk['raw']]);
+                    dbgateAdd($issues, 'FK_SET_NULL_NOT_NULL', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'column' => $col, 'raw' => $fk['raw']] + dbgateFkMeta($fk));
                 }
             }
             $targetOk = false;
@@ -572,7 +584,7 @@ function dbgateValidateForeignKeys(array $schema, string $dialect): array
             if (($ref['primary'] ?? []) === $wanted) { $targetOk = true; }
             foreach ($ref['uniques'] as $unique) { if ($unique === $wanted) { $targetOk = true; break; } }
             if (!$targetOk) {
-                dbgateAdd($issues, 'FK_TARGET_NOT_UNIQUE', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'target' => $refName, 'raw' => $fk['raw']]);
+                dbgateAdd($issues, 'FK_TARGET_NOT_UNIQUE', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'target' => $refName, 'raw' => $fk['raw']] + dbgateFkMeta($fk));
             }
         }
     }
@@ -588,21 +600,21 @@ function dbgateCompareForeignKeys(array $pg, array $mysql): array
         $myTable = $mysql['tables'][$table];
         foreach ($pgTable['fks'] as $fkName => $pfk) {
             $mfk = $myTable['fks'][$fkName] ?? null;
-            if ($mfk === null) { dbgateAdd($issues, 'CROSS_FK_MISSING', ['table' => $table, 'fk' => $fkName, 'dialect' => 'mysql']); continue; }
+            if ($mfk === null) { dbgateAdd($issues, 'CROSS_FK_MISSING', ['table' => $table, 'fk' => $fkName, 'dialect' => 'mysql', 'raw' => $pfk['raw']] + dbgateFkMeta($pfk)); continue; }
             foreach (['columns', 'ref_table', 'ref_columns', 'on_delete', 'on_update'] as $key) {
-                if ($pfk[$key] !== $mfk[$key]) { dbgateAdd($issues, 'CROSS_FK_ACTION_MISMATCH', ['table' => $table, 'fk' => $fkName, 'field' => $key, 'pg' => json_encode($pfk[$key]), 'mysql' => json_encode($mfk[$key])]); }
+                if ($pfk[$key] !== $mfk[$key]) { dbgateAdd($issues, 'CROSS_FK_ACTION_MISMATCH', ['table' => $table, 'fk' => $fkName, 'field' => $key, 'pg' => json_encode($pfk[$key]), 'mysql' => json_encode($mfk[$key]), 'raw' => $pfk['raw']] + dbgateFkMeta($pfk)); }
             }
             foreach ($pfk['columns'] as $i => $col) {
                 $pcol = $pgTable['columns'][$col] ?? null;
                 $mcol = $myTable['columns'][$col] ?? null;
                 if ($pcol !== null && $mcol !== null && $pcol['logical'] !== $mcol['logical']) {
-                    dbgateAdd($issues, 'CROSS_FK_TYPE_MISMATCH', ['table' => $table, 'fk' => $fkName, 'column' => $col, 'pg_raw' => $pcol['raw'], 'mysql_raw' => $mcol['raw']]);
+                    dbgateAdd($issues, 'CROSS_FK_TYPE_MISMATCH', ['table' => $table, 'fk' => $fkName, 'column' => $col, 'pg_raw' => $pcol['raw'], 'mysql_raw' => $mcol['raw'], 'raw' => $pfk['raw']] + dbgateFkMeta($pfk));
                 }
                 $refCol = $pfk['ref_columns'][$i] ?? null;
                 $pref = $refCol !== null && isset($pg['tables'][$pfk['ref_table']]) ? ($pg['tables'][$pfk['ref_table']]['columns'][$refCol] ?? null) : null;
                 $mref = $refCol !== null && isset($mysql['tables'][$pfk['ref_table']]) ? ($mysql['tables'][$pfk['ref_table']]['columns'][$refCol] ?? null) : null;
                 if ($pref !== null && $mref !== null && $pref['logical'] !== $mref['logical']) {
-                    dbgateAdd($issues, 'CROSS_FK_TYPE_MISMATCH', ['table' => $pfk['ref_table'], 'fk' => $fkName, 'column' => $refCol, 'pg_raw' => $pref['raw'], 'mysql_raw' => $mref['raw']]);
+                    dbgateAdd($issues, 'CROSS_FK_TYPE_MISMATCH', ['table' => $pfk['ref_table'], 'fk' => $fkName, 'column' => $refCol, 'pg_raw' => $pref['raw'], 'mysql_raw' => $mref['raw'], 'raw' => $pfk['raw']] + dbgateFkMeta($pfk));
                 }
             }
         }
@@ -614,6 +626,12 @@ function dbgateCompareForeignKeys(array $pg, array $mysql): array
         if (!isset($pg['tables'][$table])) { dbgateAdd($issues, 'CROSS_TABLE_MISSING', ['table' => $table, 'dialect' => 'pgsql']); }
     }
     return $issues;
+}
+
+
+function dbgateReleaseVersionValid(string $sql): bool
+{
+    return preg_match('/迁移版本（release_version）：\s*(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?=\s*[；;\n]|$)/', $sql) === 1;
 }
 
 /** @return list<string> */
@@ -648,7 +666,7 @@ function dbgateValidateMigrationFiles(string $pgDir, string $mysqlDir): array
             $sql = is_file($path) ? file_get_contents($path) : false;
             if (!is_string($sql)) { dbgateAdd($issues, 'FILE_UNREADABLE', ['dialect' => $dialect, 'file' => $name]); continue; }
             if (!str_ends_with($name, '.down.sql')) {
-                if (preg_match('/迁移版本（release_version）：\s*([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.\-]*)/', $sql) !== 1) {
+                if (!dbgateReleaseVersionValid($sql)) {
                     dbgateAdd($issues, 'RELEASE_VERSION_HEADER_MISSING', ['dialect' => $dialect, 'version' => $version, 'file' => $name]);
                 }
                 if (preg_match('/兼容标记：\s*(compatible|breaking)\b/', $sql) !== 1) {
@@ -664,7 +682,7 @@ function dbgateValidateMigrationFiles(string $pgDir, string $mysqlDir): array
                 if (!is_string($downSql)) {
                     dbgateAdd($issues, 'DOWN_PAIR_MISSING', ['dialect' => $dialect, 'version' => $version, 'file' => $down]);
                 } else {
-                    if (preg_match('/迁移版本（release_version）：\s*([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.\-]*)/', $downSql) !== 1) {
+                    if (!dbgateReleaseVersionValid($downSql)) {
                         dbgateAdd($issues, 'RELEASE_VERSION_HEADER_MISSING', ['dialect' => $dialect, 'version' => $version, 'file' => $down]);
                     }
                     if (preg_match('/兼容标记：\s*(compatible|breaking)\b/', $downSql) !== 1) {
