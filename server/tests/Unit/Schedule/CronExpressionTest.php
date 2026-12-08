@@ -92,4 +92,24 @@ final class CronExpressionTest extends TestCase
         $this->expectException(InvalidScheduleException::class);
         CronExpression::parse('*/0 * * * *');
     }
+
+    public function testSteppedDayWildcardDoesNotTriggerOrRule(): void
+    {
+        // 回归：星号开头的步进段按 vixie cron 语义算未受限通配，
+        // 0 9 */1 * MON 应只在周一运行，而不是每天加周一。
+        $cron = CronExpression::parse('0 9 */1 * MON');
+        $next = $cron->nextAfter(new \DateTimeImmutable('2026-01-01 00:00:00+00:00'));
+
+        // 2026-01-05 是周一
+        self::assertSame('2026-01-05 09:00:00', $next->format('Y-m-d H:i:s'));
+    }
+
+    public function testRestrictedDayFieldsKeepOrRule(): void
+    {
+        $cron = CronExpression::parse('0 9 15 * MON');
+        $next = $cron->nextAfter(new \DateTimeImmutable('2026-01-01 00:00:00+00:00'));
+
+        // 2026-01-05 周一（OR）早于 2026-01-15（15 号）
+        self::assertSame('2026-01-05 09:00:00', $next->format('Y-m-d H:i:s'));
+    }
 }

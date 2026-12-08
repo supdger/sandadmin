@@ -12,7 +12,8 @@ namespace Sandadmin\Schedule;
 /**
  * 标准五段 cron（分 时 日 月 周），秒固定为 0。
  * 支持 *、列表、区间、步进、JAN-DEC 与 SUN-SAT；周 0/7 都是周日。
- * 日和周同时受限时按标准 cron 语义取 OR，否则取 AND。
+ * 日和周同时受限时按标准 cron 语义取 OR，否则取 AND；
+ * 与 vixie cron 一致，星号开头的步进段也算未受限通配。
  */
 final readonly class CronExpression
 {
@@ -71,8 +72,8 @@ final readonly class CronExpression
             self::field($fields[2], 1, 31, '日期'),
             self::field($fields[3], 1, 12, '月份', self::monthNames()),
             self::field($fields[4], 0, 7, '星期', self::weekNames(), true),
-            $fields[2] === '*',
-            $fields[4] === '*',
+            str_starts_with($fields[2], '*'),
+            str_starts_with($fields[4], '*'),
         );
     }
 
