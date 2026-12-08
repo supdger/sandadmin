@@ -18,6 +18,8 @@ final class FakeNodeCommand extends IdNodeCommand
 
     public bool $available = true;
 
+    public int $admissionChecks = 0;
+
     public function __construct()
     {
     }
@@ -41,6 +43,11 @@ final class FakeNodeCommand extends IdNodeCommand
 
     public function release(LeaseWindow $window): void
     {
+    }
+
+    public function assertProductionAdmission(): void
+    {
+        $this->admissionChecks++;
     }
 
     public function recover(string $evidence): void

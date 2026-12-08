@@ -59,6 +59,26 @@ final class HttpIdWindowWitness implements IdWindowWitness
         $this->operationEcho($payload, $operation->operationId, $operation->newUntilMs, $operation->generation);
     }
 
+    public function authorizeRegistration(WitnessRegistration $registration): string
+    {
+        $payload = $this->json('POST', $this->domainPath('/authorize-register'), $registration->payload());
+        $this->controlEcho($payload, $registration->expectedGeneration);
+        $token = $payload['authorization_token'] ?? null;
+        if (!is_string($token) || preg_match('/^[0-9a-f]{64}$/', $token) !== 1) {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '见证端登记授权令牌非法');
+        }
+
+        return $token;
+    }
+
+    public function attestProduction(string $evidence, WitnessRegistration $registration): void
+    {
+        $body = $registration->payload();
+        $body['evidence'] = $evidence;
+        $payload = $this->json('POST', $this->domainPath('/production-attestation'), $body);
+        $this->controlEcho($payload, $registration->expectedGeneration);
+    }
+
     public function register(WitnessRegistration $registration): void
     {
         $payload = $this->json('POST', $this->domainPath('/register'), $registration->payload());

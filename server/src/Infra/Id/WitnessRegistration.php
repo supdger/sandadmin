@@ -19,6 +19,7 @@ final readonly class WitnessRegistration
         public int $rangeStart,
         public int $rangeEnd,
         public string $evidence,
+        public string $authorizationToken = '',
     ) {
     }
 
@@ -33,6 +34,7 @@ final readonly class WitnessRegistration
             'range_start' => (string) $this->rangeStart,
             'range_end' => (string) $this->rangeEnd,
             'evidence' => $this->evidence,
+            'authorization_token' => $this->authorizationToken,
         ];
     }
 }

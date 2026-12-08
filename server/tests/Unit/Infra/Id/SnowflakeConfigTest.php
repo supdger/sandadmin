@@ -107,6 +107,14 @@ final class SnowflakeConfigTest extends TestCase
         IdTestFactory::config(['registry_url' => 'pgsql://registry.invalid/sand_test']);
     }
 
+
+    public function testRegistryRequiresExplicitConnectTimeout(): void
+    {
+        $this->expectException(SnowflakeConfigException::class);
+        $this->expectExceptionMessageMatches('/connect_timeout/');
+        IdTestFactory::config(['registry_url' => 'pgsql://registry.invalid/sand_test?sslmode=verify-full']);
+    }
+
     public function testWitnessUrlRejectsCredentialsAndQuery(): void
     {
         $this->expectException(SnowflakeConfigException::class);
@@ -128,7 +136,7 @@ final class SnowflakeConfigTest extends TestCase
             'SAND_IDGEN_NODE_RANGE' => '0-1023',
             'SAND_IDGEN_NODE_ID' => '0',
             'SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS' => '10',
-            'SAND_IDGEN_REGISTRY_URL' => 'pgsql://registry.invalid/sand_test?sslmode=verify-full',
+            'SAND_IDGEN_REGISTRY_URL' => 'pgsql://registry.invalid/sand_test?sslmode=verify-full&connect_timeout=2',
             'SAND_IDGEN_WITNESS_URL' => 'https://witness.invalid',
             'SAND_IDGEN_WITNESS_CA' => '/tmp/ca.pem',
             'SAND_IDGEN_WITNESS_CERT' => '/tmp/cert.pem',

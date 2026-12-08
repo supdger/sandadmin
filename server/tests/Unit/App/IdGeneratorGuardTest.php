@@ -135,4 +135,38 @@ final class IdGeneratorGuardTest extends TestCase
         $this->expectException(SnowflakeConfigException::class);
         self::startWorker('webman', 0, ['node_id' => '']);
     }
+
+    public function testProductionDefaultsToStoppedWithoutWitnessAdmissionEvidence(): void
+    {
+        $old = getenv('APP_ENV');
+        putenv('APP_ENV=production');
+        try {
+            $this->expectException(SnowflakeConfigException::class);
+            $this->expectExceptionMessageMatches('/可信见证准入证据/');
+            self::startWorker('webman', 0);
+        } finally {
+            if ($old === false) {
+                putenv('APP_ENV');
+            } else {
+                putenv('APP_ENV=' . $old);
+            }
+        }
+    }
+
+    public function testProductionEvidenceReachesAdmissionCheckBeforeMount(): void
+    {
+        $old = getenv('APP_ENV');
+        putenv('APP_ENV=production');
+        try {
+            $command = self::startWorker('webman', 0, ['production_evidence' => IdTestFactory::registrationEvidence()]);
+            self::assertSame(1, $command->admissionChecks);
+            self::assertTrue(SnowflakeRuntime::isReady());
+        } finally {
+            if ($old === false) {
+                putenv('APP_ENV');
+            } else {
+                putenv('APP_ENV=' . $old);
+            }
+        }
+    }
 }

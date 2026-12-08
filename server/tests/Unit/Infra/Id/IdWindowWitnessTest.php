@@ -14,6 +14,7 @@ use Sandadmin\Domain\Http\OutboundResponse;
 use Sandadmin\Infra\Id\HttpIdWindowWitness;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableReason;
+use Sandadmin\Infra\Id\WitnessRegistration;
 use Sandadmin\Infra\Id\WitnessReserve;
 use Sandadmin\Tests\Support\IdTestFactory;
 
@@ -169,6 +170,38 @@ final class IdWindowWitnessTest extends TestCase
             self::assertSame(SnowflakeUnavailableReason::WitnessUnknown, $error->reason);
         }
     }
+
+    public function testAuthorizeRegistrationUsesSeparateWitnessFirstEndpoint(): void
+    {
+        $token = str_repeat('ab', 32);
+        $echo = ['generation' => '1', 'target' => IdTestFactory::target()->toArray(), 'authorization_token' => $token];
+        [$witness, $client] = $this->witness([self::response($echo)]);
+        $registration = new WitnessRegistration('test-domain', 1, IdTestFactory::target(), 'test-deployment', 'fixed', 100, 109, IdTestFactory::registrationEvidence());
+        self::assertSame($token, $witness->authorizeRegistration($registration));
+        self::assertSame('/v1/idgen/domains/test-domain/authorize-register', parse_url((string) $client->requests[0]->url, PHP_URL_PATH));
+        $body = json_decode((string) $client->requests[0]->body, true);
+        self::assertIsArray($body);
+        self::assertSame('test-deployment', $body['deployment_key']);
+    }
+
+    public function testProductionAttestationUsesDedicatedEndpoint(): void
+    {
+        $echo = ['generation' => '1', 'target' => IdTestFactory::target()->toArray()];
+        [$witness, $client] = $this->witness([self::response($echo)]);
+        $registration = new WitnessRegistration('test-domain', 1, IdTestFactory::target(), 'test-deployment', 'fixed', 100, 109, IdTestFactory::registrationEvidence());
+        $witness->attestProduction(IdTestFactory::registrationEvidence(), $registration);
+        self::assertSame('/v1/idgen/domains/test-domain/production-attestation', parse_url((string) $client->requests[0]->url, PHP_URL_PATH));
+    }
+
+    public function testAuthorizeRejectsMalformedToken(): void
+    {
+        $echo = ['generation' => '1', 'target' => IdTestFactory::target()->toArray(), 'authorization_token' => 'bad'];
+        [$witness] = $this->witness([self::response($echo)]);
+        $registration = new WitnessRegistration('test-domain', 1, IdTestFactory::target(), 'test-deployment', 'fixed', 100, 109, IdTestFactory::registrationEvidence());
+        $this->expectException(SnowflakeUnavailableException::class);
+        $witness->authorizeRegistration($registration);
+    }
+
     public function testGenerationIntegerIsRejectedBecauseContractRequiresDecimalString(): void
     {
         $payload = self::domainPayload();

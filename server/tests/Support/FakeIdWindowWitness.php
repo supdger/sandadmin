@@ -39,6 +39,11 @@ final class FakeIdWindowWitness implements IdWindowWitness
 
     private bool $loseSeal = false;
 
+    /** @var array<string, array<string, mixed>> */
+    private array $registrationAuthorizations = [];
+
+    public int $productionAttestations = 0;
+
     public function __construct(private readonly \Sandadmin\Infra\Id\IdNodeTarget $target)
     {
     }
@@ -141,12 +146,39 @@ final class FakeIdWindowWitness implements IdWindowWitness
         }
     }
 
+    public function authorizeRegistration(WitnessRegistration $registration): string
+    {
+        $this->assertRegistrationEvidence($registration);
+        $token = hash('sha256', $registration->evidence . '|' . $registration->deploymentKey . '|' . $registration->rangeStart . '-' . $registration->rangeEnd);
+        $this->registrationAuthorizations[$token] = $registration->payload();
+
+        return $token;
+    }
+
+    public function attestProduction(string $evidence, WitnessRegistration $registration): void
+    {
+        $this->productionAttestations++;
+        if ($evidence === '') {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '生产准入证据为空');
+        }
+    }
+
     public function register(WitnessRegistration $registration): void
+    {
+        $this->assertRegistrationEvidence($registration);
+        $expected = $this->registrationAuthorizations[$registration->authorizationToken] ?? null;
+        if ($expected === null || $expected['deployment_key'] !== $registration->deploymentKey) {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '登记缺少见证端预先授权');
+        }
+        unset($this->registrationAuthorizations[$registration->authorizationToken]);
+        $this->addDeployment($registration->deploymentKey, $registration->allocationMode, $registration->rangeStart, $registration->rangeEnd);
+    }
+
+    private function assertRegistrationEvidence(WitnessRegistration $registration): void
     {
         if ($registration->evidence === '') {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '登记证据为空');
         }
-        $this->addDeployment($registration->deploymentKey, $registration->allocationMode, $registration->rangeStart, $registration->rangeEnd);
     }
 
     public function freeze(string $evidence, int $expectedGeneration): void

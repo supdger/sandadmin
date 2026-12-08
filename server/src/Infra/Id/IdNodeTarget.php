@@ -41,6 +41,12 @@ final readonly class IdNodeTarget
         return $this->key() === $other->key();
     }
 
+    /** 控制证据绑定的物理目标摘要；不含口令，但包含部署批准的直连 host/port。 */
+    public function digest(): string
+    {
+        return 'sha256:' . hash('sha256', $this->key());
+    }
+
     /** @param array<mixed> $value 见证端 target 对象 */
     public static function fromArray(array $value): self
     {

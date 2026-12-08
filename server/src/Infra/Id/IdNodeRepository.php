@@ -23,6 +23,9 @@ class IdNodeRepository implements IdNodeStore
         $this->dialect = IdNodeDialect::fromConnection($conn);
         // 会话时区固定 UTC：写入、比较与读回都不受部署地服务器时区影响。
         $this->conn->executeStatement($this->dialect === IdNodeDialect::Postgres ? "SET TIME ZONE 'UTC'" : "SET time_zone = '+00:00'");
+        if (!$this->tlsVerified()) {
+            throw new IdNodeWriteException('登记库会话未证实处于服务端证书校验后的 TLS 连接', false);
+        }
     }
 
     public function readNode(int $nodeId): ?IdNodeRow
@@ -292,6 +295,24 @@ class IdNodeRepository implements IdNodeStore
             return ($row['read_only'] ?? null) === 0 || ($row['read_only'] ?? null) === '0'
                 ? (($row['super_read_only'] ?? null) === 0 || ($row['super_read_only'] ?? null) === '0')
                 : false;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /** 服务端证书校验由 DSN/driver 完成；这里再确认当前物理会话确实启用 TLS。 */
+    private function tlsVerified(): bool
+    {
+        try {
+            if ($this->dialect === IdNodeDialect::Postgres) {
+                $value = $this->conn->fetchOne('SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()');
+
+                return $value === true || $value === 't' || $value === '1' || $value === 1;
+            }
+            $row = $this->conn->fetchAssociative("SHOW SESSION STATUS LIKE 'Ssl_cipher'");
+            $cipher = is_array($row) ? ($row['Value'] ?? null) : null;
+
+            return is_string($cipher) && $cipher !== '';
         } catch (\Throwable) {
             return false;
         }

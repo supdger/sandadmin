@@ -87,9 +87,11 @@
 ## 6.1 雪花节点租约启用门禁
 
 - `0008_create_id_node` 必须已由统一迁移执行器完成并记账；启动器不建表、不补登记行。
-- 发号登记库必须是 witness 已登记的权威写主，连接使用专用运行角色和可验证 TLS；禁止用 `DB_URL`、从库或代理后的不可识别写主替代。
-- witness 的持久化与备份边界必须独立于业务库；运行、登记、恢复三类 mTLS 身份分离。缺独立 witness、缺旧写主隔离证明或缺经证明从未使用的新号段时，fixed 与 lease 都不得启用。
-- 先用受控 CLI 执行 `register --evidence=<ref>` 完成整段登记，再启用发号 worker。计划切主、还原或克隆前执行 `freeze`；恢复只能走 `recover` 并等待 witness 推进新代次后重启 worker。
+- 发号登记库必须是 witness 已登记的权威写主，连接使用专用运行角色、`connect_timeout=1..3` 和可验证 TLS；启动后还会查询当前物理会话确实处于 TLS。禁止用 `DB_URL`、从库或代理后的不可识别写主替代。
+- witness 的持久化与备份边界必须独立于业务库；运行、登记、恢复三类 mTLS 身份分离。缺独立 witness、缺旧写主隔离证明或缺经证明从未使用的新号段时，fixed 与 lease 都不得启用。生产环境下 `SAND_IDGEN_PRODUCTION_EVIDENCE` 为空即默认停发。
+- 生产准入与号段登记使用同一结构化控制证据：`target=sha256:<物理目标摘要>;domain=<发号域>;deployment=<部署键>;range=<起始-结束>;independent_witness=<独立见证审核引用>;old_primary_isolation=<旧写主隔离引用>;clean_range=<清白号段引用>;approval=<签核引用>`。应用只接受不透明引用，证据真值由部署控制端和 witness 审核；格式正确本身不构成生产证明。
+- 受控 CLI 的 `register` 先让 witness 验证登记授权并返回一次性授权令牌，再在主库一笔事务写入整段永久行，最后由 witness 开放该号段。witness 拒绝授权时不得落本地永久行；主库提交后 witness 开放失败时保持不可发号，人工按冻结/恢复流程处理。
+- 先用受控 CLI 执行 `register --evidence=<structured-control-evidence>` 完成整段登记，再启用发号 worker。计划切主、还原或克隆前执行 `freeze`；恢复只能走 `recover` 并等待 witness 推进新代次后重启 worker。`recover` 证据必须绑定物理目标和发号域，并含 `old_primary_isolation`、`recovery`、`approval`；修复后先复读全部永久行、归属与 witness 水位，全部一致才开放新代次。
 - 释放、崩溃和业务库同身份回档都不允许降低节点上界。发现 `watermark_lost/frozen/primary_unavailable` 时保持停发，不用清理命令绕过。
 
 ## 7. 迁移、升级与回退

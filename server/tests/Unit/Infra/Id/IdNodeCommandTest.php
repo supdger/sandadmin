@@ -168,7 +168,7 @@ final class IdNodeCommandTest extends TestCase
         $witness->freeze('freeze-ref', 1);
         $store->removeNode(100);
         $store->removeNode(101);
-        $command->recover('recover-ref');
+        $command->recover(IdTestFactory::recoveryEvidence());
         self::assertSame('active', $witness->readDomain()->state);
         $restored = $store->row(100);
         self::assertNotNull($restored);
@@ -186,7 +186,7 @@ final class IdNodeCommandTest extends TestCase
         $witness->freeze('freeze-ref', 1);
         $store->forceRow(new IdNodeRow(100, 'test-deployment', 'fixed', null, null, null, null, $first->endMs + 1));
         try {
-            $command->recover('recover-ref');
+            $command->recover(IdTestFactory::recoveryEvidence());
             self::fail('业务库水位高于见证证据时禁止覆盖恢复');
         } catch (\Throwable) {
         }
@@ -242,6 +242,55 @@ final class IdNodeCommandTest extends TestCase
         } catch (SnowflakeUnavailableException $error) {
             self::assertSame(SnowflakeUnavailableReason::RenewFailed, $error->reason);
         }
+    }
+
+
+    public function testProductionAdmissionIsAttestedByWitness(): void
+    {
+        [, $store, $witness] = $this->fixture();
+        $config = IdTestFactory::config(['production_evidence' => IdTestFactory::registrationEvidence()]);
+        $command = new IdNodeCommand($store, $witness, $config, null, static fn (): int => 1001);
+        $command->assertProductionAdmission();
+        self::assertSame(1, $witness->productionAttestations);
+    }
+
+    public function testRegistrationRequiresWitnessAuthorizationBeforePermanentRows(): void
+    {
+        $dbMs = (int) floor(microtime(true) * 1000);
+        $store = new FakeNodeStore($dbMs);
+        $witness = new FakeIdWindowWitness($store->targetIdentity());
+        $command = new IdNodeCommand($store, $witness, IdTestFactory::config(), null, static fn (): int => 1001);
+        $badEvidence = str_replace(IdTestFactory::target()->digest(), 'sha256:' . str_repeat('0', 64), IdTestFactory::registrationEvidence());
+        try {
+            $command->registerRange($badEvidence);
+            self::fail('未绑定物理目标的登记授权必须拒绝');
+        } catch (SnowflakeUnavailableException) {
+            $this->addToAssertionCount(1);
+        }
+        self::assertSame([], $store->listRange(100, 109));
+
+        $command->registerRange(IdTestFactory::registrationEvidence());
+        self::assertCount(10, $store->listRange(100, 109));
+        self::assertSame('active', $witness->readDomain()->state);
+        self::assertSame(100, $witness->readNode(100)->nodeId);
+    }
+
+    public function testRecoveryRequiresIsolationEvidenceBeforeRepair(): void
+    {
+        [$command, $store, $witness] = $this->fixture();
+        $first = $command->acquire(100);
+        $witness->freeze('freeze-ref', 1);
+        $store->removeNode(100);
+        $badEvidence = str_replace('old_primary_isolation=isolation-review-001;', '', IdTestFactory::recoveryEvidence());
+        try {
+            $command->recover($badEvidence);
+            self::fail('缺旧写主隔离证据不得修复或开放新代次');
+        } catch (SnowflakeUnavailableException) {
+            $this->addToAssertionCount(1);
+        }
+        self::assertSame('frozen', $witness->readDomain()->state);
+        self::assertNull($store->row(100));
+        self::assertGreaterThan(0, $first->endMs);
     }
 
     public function testAcquireRejectsWhenMigrationLedgerDoesNotProve0008(): void

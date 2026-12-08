@@ -204,6 +204,28 @@ class IdNodeCommand
         ));
     }
 
+    /** 生产启用准入：witness 必须确认独立部署、旧写主隔离和清白号段三项证据。 */
+    public function assertProductionAdmission(): void
+    {
+        $evidence = $this->config->productionEvidence;
+        if ($evidence === null || $evidence === '') {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Frozen, '生产发号缺少可信见证准入证据，保持停发');
+        }
+        $target = $this->target();
+        IdControlEvidence::assertProductionAdmission($evidence, $target, $this->config);
+        $registration = new WitnessRegistration(
+            $this->config->domainKey,
+            $this->witness->readDomain()->generation,
+            $target,
+            $this->config->deploymentKey,
+            $this->config->allocationMode,
+            $this->config->rangeStart,
+            $this->config->rangeEnd,
+            $evidence,
+        );
+        $this->witness->attestProduction($evidence, $registration);
+    }
+
     /** 只读诊断：输出域状态与配置号段的低敏水位，不返回 owner/token/连接串。
      * @return array<string, mixed>
      */
@@ -242,17 +264,29 @@ class IdNodeCommand
         ];
     }
 
-    /** 登记先在主库形成完整永久行，再把同一归属、目标和代次交给见证端开放。 */
+    /** 登记先由见证端验证授权；通过后主库提交永久行，最后见证端才开放号段。 */
     public function registerRange(string $evidence): void
     {
+        $target = $this->target();
+        IdControlEvidence::assertRegistration($evidence, $target, $this->config);
+        $domain = $this->witness->readDomain();
+        $registration = new WitnessRegistration(
+            $this->config->domainKey,
+            $domain->generation,
+            $target,
+            $this->config->deploymentKey,
+            $this->config->allocationMode,
+            $this->config->rangeStart,
+            $this->config->rangeEnd,
+            $evidence,
+        );
+        $authorization = $this->witness->authorizeRegistration($registration);
         $this->store->registerRange(
             $this->config->rangeStart,
             $this->config->rangeEnd,
             $this->config->deploymentKey,
             $this->config->allocationMode,
         );
-        $target = $this->target();
-        $domain = $this->witness->readDomain();
         $this->witness->register(new WitnessRegistration(
             $this->config->domainKey,
             $domain->generation,
@@ -262,6 +296,7 @@ class IdNodeCommand
             $this->config->rangeStart,
             $this->config->rangeEnd,
             $evidence,
+            $authorization,
         ));
     }
 
@@ -274,6 +309,8 @@ class IdNodeCommand
     /** 恢复只提高见证已证明水位并清理旧占用；全部永久行修复后才允许见证端推进新代次。 */
     public function recover(string $evidence): void
     {
+        $target = $this->target();
+        IdControlEvidence::assertRecovery($evidence, $target, $this->config->domainKey);
         $domain = $this->witness->readDomain();
         if ($domain->state !== 'frozen') {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '只有已冻结发号域允许进入恢复流程');
@@ -298,6 +335,21 @@ class IdNodeCommand
                 }
             }
             $this->store->restoreRange($subset, $deploymentKey, $deployment['allocation_mode']);
+        }
+        // 开放新代次前复读主库与见证端全量归属和水位；任何缺行、错归属或水位不一致都保持冻结。
+        foreach ($domain->deployments as $deploymentKey => $deployment) {
+            for ($nodeId = $deployment['range_start']; $nodeId <= $deployment['range_end']; $nodeId++) {
+                $row = $this->store->readNode($nodeId);
+                $node = $this->witness->readNode($nodeId);
+                $expectedHigh = $node->highWatermark();
+                if (!$row instanceof IdNodeRow
+                    || $row->deploymentKey !== $deploymentKey
+                    || $row->allocationMode !== $deployment['allocation_mode']
+                    || $row->reservedUntilMs !== $expectedHigh
+                    || $row->occupied()) {
+                    throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WatermarkLost, '恢复后全量水位或归属复读不一致，保持冻结');
+                }
+            }
         }
         $this->witness->recover($evidence, $domain->generation, $provenUpperLimits);
     }

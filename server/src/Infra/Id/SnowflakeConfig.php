@@ -38,6 +38,7 @@ final class SnowflakeConfig
         public readonly string $witnessCa,
         public readonly string $witnessCert,
         public readonly string $witnessKey,
+        public readonly ?string $productionEvidence,
     ) {
     }
 
@@ -77,6 +78,7 @@ final class SnowflakeConfig
         $witnessCa = self::pathValue($config['witness_ca'] ?? null, 'witness_ca');
         $witnessCert = self::pathValue($config['witness_cert'] ?? null, 'witness_cert');
         $witnessKey = self::pathValue($config['witness_key'] ?? null, 'witness_key');
+        $productionEvidence = self::optionalEvidenceValue($config['production_evidence'] ?? null);
 
         return new self(
             $mode,
@@ -91,6 +93,7 @@ final class SnowflakeConfig
             $witnessCa,
             $witnessCert,
             $witnessKey,
+            $productionEvidence,
         );
     }
 
@@ -162,6 +165,10 @@ final class SnowflakeConfig
         if (is_array($parts) && isset($parts['query'])) {
             parse_str($parts['query'], $query);
         }
+        $connectTimeout = $query['connect_timeout'] ?? null;
+        if (!is_string($connectTimeout) || preg_match('/^[1-3]$/', $connectTimeout) !== 1) {
+            throw new SnowflakeConfigException('idgen.registry_url 必须显式 connect_timeout=1..3 秒');
+        }
         if ($driver === 'pdo_pgsql') {
             if (($query['sslmode'] ?? null) !== 'verify-full') {
                 throw new SnowflakeConfigException('idgen.registry_url 的 PostgreSQL 连接必须显式 sslmode=verify-full');
@@ -193,6 +200,18 @@ final class SnowflakeConfig
         }
 
         return $url;
+    }
+
+    private static function optionalEvidenceValue(mixed $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (!is_string($value) || strlen($value) > 1024 || preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
+            throw new SnowflakeConfigException('idgen.production_evidence 格式非法');
+        }
+
+        return trim($value);
     }
 
     private static function pathValue(mixed $value, string $key): string

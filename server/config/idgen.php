@@ -24,4 +24,6 @@ return [
     'witness_ca' => env('SAND_IDGEN_WITNESS_CA', ''),
     'witness_cert' => env('SAND_IDGEN_WITNESS_CERT', ''),
     'witness_key' => env('SAND_IDGEN_WITNESS_KEY', ''),
+    // 生产启用准入证据：独立 witness、旧写主隔离、清白号段与签核引用绑定同一物理目标/部署号段。
+    'production_evidence' => env('SAND_IDGEN_PRODUCTION_EVIDENCE', ''),
 ];

@@ -70,6 +70,12 @@ final class IdGeneratorGuard implements Bootstrap
                 $plan->assertWorker($processName, $workerId);
             }
             $command ??= self::command($config);
+            if (self::isProduction()) {
+                if ($config->productionEvidence === null || $config->productionEvidence === '') {
+                    throw new SnowflakeConfigException('生产发号缺少可信见证准入证据，fixed/lease 默认停发');
+                }
+                $command->assertProductionAdmission();
+            }
             $window = $nodeId !== null ? $command->acquire($nodeId) : $command->acquireAvailable();
             if ($window === null) {
                 throw new SnowflakeConfigException('登记号段内没有可领取节点，启动拒绝');
@@ -155,6 +161,14 @@ final class IdGeneratorGuard implements Bootstrap
         $id = $vars['id'] ?? -1;
 
         return [is_string($name) ? $name : '', is_int($id) ? $id : -1];
+    }
+
+    private static function isProduction(): bool
+    {
+        $env = getenv('APP_ENV');
+        $value = $env === false ? ($_ENV['APP_ENV'] ?? '') : $env;
+
+        return is_string($value) && in_array(strtolower($value), ['production', 'prod'], true);
     }
 
     /** @return array<mixed> */

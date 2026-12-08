@@ -26,7 +26,7 @@ final class IdTestFactory
             'node_range' => '100-109',
             'node_id' => '100',
             'max_clock_backwards_ms' => '10',
-            'registry_url' => 'pgsql://registry.invalid/sand_test?sslmode=verify-full',
+            'registry_url' => 'pgsql://registry.invalid/sand_test?sslmode=verify-full&connect_timeout=2',
             'witness_url' => 'https://witness.invalid',
             'witness_ca' => '/tmp/test-ca.pem',
             'witness_cert' => '/tmp/test-cert.pem',
@@ -43,6 +43,32 @@ final class IdTestFactory
     public static function target(): IdNodeTarget
     {
         return new IdNodeTarget('postgres', 'cluster-test', 'sand_test', 'public', '127.0.0.1', 5432);
+    }
+
+    /** 与 test-domain/test-deployment/100-109 和 fake 物理目标绑定的登记/准入证据。 */
+    public static function registrationEvidence(): string
+    {
+        return implode(';', [
+            'target=' . self::target()->digest(),
+            'domain=test-domain',
+            'deployment=test-deployment',
+            'range=100-109',
+            'independent_witness=witness-review-001',
+            'old_primary_isolation=isolation-review-001',
+            'clean_range=clean-range-review-001',
+            'approval=approval-review-001',
+        ]);
+    }
+
+    public static function recoveryEvidence(): string
+    {
+        return implode(';', [
+            'target=' . self::target()->digest(),
+            'domain=test-domain',
+            'old_primary_isolation=isolation-review-001',
+            'recovery=recovery-review-001',
+            'approval=approval-review-001',
+        ]);
     }
 
     public static function window(int $nodeId = 100, int $startMs = 0, int $endMs = 0): LeaseWindow

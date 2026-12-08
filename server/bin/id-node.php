@@ -25,9 +25,9 @@ if (class_exists(\Webman\Config::class)) {
 
 $usage = "用法:\n"
     . "  php bin/id-node.php status\n"
-    . "  php bin/id-node.php register --evidence=<ref>\n"
+    . "  php bin/id-node.php register --evidence=<structured-control-evidence>\n"
     . "  php bin/id-node.php freeze --evidence=<ref>\n"
-    . "  php bin/id-node.php recover --evidence=<ref>\n";
+    . "  php bin/id-node.php recover --evidence=<structured-control-evidence>\n";
 $action = $argv[1] ?? '';
 if (!in_array($action, ['status', 'register', 'freeze', 'recover'], true)) {
     fwrite(STDERR, $usage);
@@ -40,8 +40,8 @@ if ($action !== 'status') {
         exit(2);
     }
     $evidence = substr($argv[2], strlen('--evidence='));
-    if ($evidence === '' || preg_match('/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/', $evidence) !== 1) {
-        fwrite(STDERR, "证据引用格式非法\n");
+    if ($evidence === '' || strlen($evidence) > 1024 || preg_match('/[\x00-\x1F\x7F]/', $evidence) === 1) {
+        fwrite(STDERR, "证据格式非法：register/recover 需使用绑定目标、域与审批引用的 key=value 控制证据\n");
         exit(2);
     }
 } elseif (count($argv) !== 2) {

@@ -25,6 +25,12 @@ interface IdWindowWitness
     /** @throws SnowflakeUnavailableException 条件冲突、冻结或结果不明 */
     public function seal(WitnessSeal $operation): void;
 
+    /** 先验证登记授权，返回一次性授权令牌；此时不得开放号段。 */
+    public function authorizeRegistration(WitnessRegistration $registration): string;
+
+    /** 生产启用前由见证端核验独立部署、旧写主隔离与清白号段证据。 */
+    public function attestProduction(string $evidence, WitnessRegistration $registration): void;
+
     /** @throws SnowflakeUnavailableException 权限不足、证据不符或结果不明 */
     public function register(WitnessRegistration $registration): void;
 
