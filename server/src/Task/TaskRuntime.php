@@ -80,7 +80,10 @@ final readonly class TaskRuntime
         ?PluginRegistry $plugins = null,
     ): self {
         $database = $registry->hostDatabase();
-        $resolvedPlugins = $plugins ?? new DbalPluginRegistry($database->dbal());
+        $resolvedPlugins = $plugins;
+        if ($resolvedPlugins === null && !$registry->hasPluginScope()) {
+            $resolvedPlugins = new DbalPluginRegistry($database->dbal());
+        }
         $registry->resolvePluginScope($resolvedPlugins);
         $config = TaskConfig::fromArray($taskConfig);
         $store = new PdoTaskStore($database->pdo());

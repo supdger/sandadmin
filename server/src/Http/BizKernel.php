@@ -12,6 +12,7 @@ use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Module\Dict\DictService;
@@ -43,6 +44,7 @@ final readonly class BizKernel
         public PrincipalProvider $principal,
         private ?ConnectionRegistry $registry = null,
         private ?PluginRegistry $plugins = null,
+        private ?PluginExecutionCatalog $executionCatalog = null,
     ) {
     }
 
@@ -57,7 +59,7 @@ final readonly class BizKernel
                 return null;
             }
 
-            return self::fromRegistry($registry);
+            return self::fromRegistry($registry, null, PluginExecutionCatalog::fromDefaultFile());
         } catch (\Throwable $error) {
             error_log('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
 
@@ -65,19 +67,26 @@ final readonly class BizKernel
         }
     }
 
-    public static function fromRegistry(ConnectionRegistry $registry, ?PluginRegistry $plugins = null): self
-    {
+    public static function fromRegistry(
+        ConnectionRegistry $registry,
+        ?PluginRegistry $plugins = null,
+        ?PluginExecutionCatalog $executionCatalog = null,
+    ): self {
         $connection = $registry->host();
-        $resolvedPlugins = $plugins ?? new DbalPluginRegistry($connection);
+        $resolvedPlugins = $plugins;
+        if ($resolvedPlugins === null && !$registry->hasPluginScope()) {
+            $resolvedPlugins = new DbalPluginRegistry($connection);
+        }
         $registry->resolvePluginScope($resolvedPlugins);
 
-        return self::fromConnection($connection, $registry, $resolvedPlugins);
+        return self::fromConnection($connection, $registry, $resolvedPlugins, $executionCatalog);
     }
 
     public static function fromConnection(
         Connection $connection,
         ?ConnectionRegistry $registry = null,
         ?PluginRegistry $plugins = null,
+        ?PluginExecutionCatalog $executionCatalog = null,
     ): self {
         $audit = new OrgAudit($connection);
         $deletion = new DeptDeletion(
@@ -99,25 +108,49 @@ final readonly class BizKernel
             self::principal($connection),
             $registry,
             $plugins,
+            $executionCatalog,
         );
     }
 
     /**
-     * HTTP 插件调度入口：由宿主内核直接绑定当前请求与插件主体，签发并在退出时自动吊销连接身份。
-     * 不再向外暴露裸 PluginExecutionScope，防止外部任意自签令牌。
+     * HTTP 插件调度入口：插件主体只按宿主登记的 method+path+handler 路由绑定反查。
      *
+     * @template T
+     * @param callable(PluginConnectionIdentity, ConnectionRegistry): T $work
+     * @return T
+     */
+    public function dispatchPluginHttpRoute(
+        string $method,
+        string $path,
+        string $handlerKey,
+        callable $work,
+        ?string $requestId = null,
+    ): mixed {
+        $catalog = $this->executionCatalog ?? PluginExecutionCatalog::empty();
+        $pluginCode = $catalog->pluginForHttp($method, $path, $handlerKey);
+        if ($pluginCode === null) {
+            throw new ConnectionAccessException('插件 HTTP 路由未在宿主注册主体绑定，禁止进入执行上下文');
+        }
+
+        return $this->dispatchPluginExecution($pluginCode, PluginExecutionEntrypoint::Http, $work, $requestId);
+    }
+
+    /**
      * @template T
      * @param callable(PluginConnectionIdentity, ConnectionRegistry): T $handler
      * @return T
      */
-    public function dispatchPluginHttp(string $pluginCode, callable $handler, ?string $requestId = null): mixed
-    {
+    private function dispatchPluginExecution(
+        string $pluginCode,
+        PluginExecutionEntrypoint $entrypoint,
+        callable $handler,
+        ?string $requestId,
+    ): mixed {
         if (!$this->registry instanceof ConnectionRegistry) {
             throw new ConnectionAccessException('HTTP 调度内核未绑定连接注册表，不能签发插件连接身份');
         }
         $registry = $this->registry;
-        $plugins = $this->plugins ?? new DbalPluginRegistry($this->connection);
-        $scope = $registry->resolvePluginScope($plugins);
+        $scope = $registry->resolvePluginScope($this->plugins);
         $requestScope = new RequestScope();
         $boundRequest = $requestId !== null && $requestId !== '';
         $registry->beginUse();
@@ -128,7 +161,7 @@ final readonly class BizKernel
         try {
             return $scope->dispatch(
                 $pluginCode,
-                PluginExecutionEntrypoint::Http,
+                $entrypoint,
                 static function (PluginConnectionIdentity $identity) use ($handler, $registry): mixed {
                     $closure = $handler instanceof \Closure ? $handler : \Closure::fromCallable($handler);
 

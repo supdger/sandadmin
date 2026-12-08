@@ -13,18 +13,39 @@ namespace Sandadmin\Task;
  * 按字面量映射表分发处理器。处理器定义只来自代码内的静态清单，
  * 不从数据库读取可执行目标。
  */
-final class MappedTaskHandlerFactory implements TaskHandlerFactory
+final class MappedTaskHandlerFactory implements TaskHandlerFactory, PluginTaskBindingProvider
 {
     /**
      * @param array<string, TaskHandler> $handlers
      */
-    public function __construct(private readonly array $handlers)
+    /** @var array<string, string> */
+    private readonly array $pluginBindings;
+
+    /**
+     * @param array<string, TaskHandler> $handlers
+     * @param array<string, string> $pluginBindings 插件任务类型 => 宿主登记插件主体
+     */
+    public function __construct(private readonly array $handlers, array $pluginBindings = [])
     {
         foreach ($handlers as $type => $handler) {
             if (preg_match('/^[a-z][a-z0-9_.]{0,63}$/', (string) $type) !== 1) {
                 throw new InvalidTaskException('任务类型标识不正确');
             }
         }
+        foreach ($pluginBindings as $type => $pluginCode) {
+            if (!isset($handlers[$type]) || !$handlers[$type] instanceof PluginTaskHandler) {
+                throw new InvalidTaskException('插件任务主体绑定必须指向插件任务处理器');
+            }
+            if (preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/', $pluginCode) !== 1) {
+                throw new InvalidTaskException('插件任务主体标识不正确');
+            }
+        }
+        $this->pluginBindings = $pluginBindings;
+    }
+
+    public function pluginCodeForType(string $type): ?string
+    {
+        return $this->pluginBindings[$type] ?? null;
     }
 
     public function forType(string $type): TaskHandler

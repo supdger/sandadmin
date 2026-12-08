@@ -111,13 +111,15 @@ final class PhpEmit
      * 会被 TypePHP 门禁判动态加载，纯数据文件不需要任何豁免。
      * _comment 逐行嵌入与其他产物相同的头行，parseHeader 的正则照样命中。
      * @param list<string> $entries
+     * @param list<array{plugin: string, method: string, path: string, handler: string}> $bindings
      * @param list<string> $sourceLabels
      */
-    public static function emitPluginRoutes(array $entries, array $sourceLabels, string $sourceHash): string
+    public static function emitPluginRoutes(array $entries, array $bindings, array $sourceLabels, string $sourceHash): string
     {
         $manifest = [
             '_comment' => SourceHash::headerLines($sourceLabels, $sourceHash),
             'routes' => $entries,
+            'bindings' => $bindings,
         ];
         $encoded = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($encoded === false) {

@@ -9,5 +9,6 @@
     "routes": [
         "plugin/sandadmin/config/route.php",
         "plugin/sandpackage/config/route.php"
-    ]
+    ],
+    "bindings": []
 }

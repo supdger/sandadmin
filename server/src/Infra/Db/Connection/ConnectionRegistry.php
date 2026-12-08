@@ -117,10 +117,16 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         return $this->database(ConnectionOwnerType::Host, null, $name, $usage);
     }
 
+    /** 宿主插件执行域是否已在本进程注册表完成绑定。 */
+    public function hasPluginScope(): bool
+    {
+        return $this->pluginScope instanceof PluginExecutionScope;
+    }
+
     /**
      * @internal 仅供宿主受信任调度内核（HTTP/任务/文件）绑定并复用本注册表唯一的插件执行域。
      */
-    public function resolvePluginScope(PluginRegistry $plugins): PluginExecutionScope
+    public function resolvePluginScope(?PluginRegistry $plugins = null): PluginExecutionScope
     {
         $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2);
         $caller = $trace[1]['class'] ?? null;
@@ -128,11 +134,14 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             throw new ConnectionAccessException('禁止非宿主受信任调度内核绑定插件执行域');
         }
         if ($this->pluginScope === null) {
+            if (!$plugins instanceof PluginRegistry) {
+                throw new ConnectionAccessException('连接注册表尚未绑定宿主插件账本');
+            }
             $this->pluginScope = PluginExecutionScope::bindForHostScheduler($plugins);
 
             return $this->pluginScope;
         }
-        if (!$this->pluginScope->usesRegistry($plugins)) {
+        if ($plugins instanceof PluginRegistry && !$this->pluginScope->usesRegistry($plugins)) {
             throw new ConnectionAccessException('连接注册表已绑定宿主插件账本，禁止替换');
         }
 

@@ -20,6 +20,7 @@ use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
 use Sandadmin\Infra\Db\Connection\PluginExecutionScope;
 use Sandadmin\Infra\Db\Connection\PluginIdentityState;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
@@ -60,8 +61,10 @@ final class ConnectionRegistryTest extends TestCase
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
         $kernel = self::bizKernel($registry);
-        $plugin = $kernel->dispatchPluginHttp(
-            'inventory',
+        $plugin = $kernel->dispatchPluginHttpRoute(
+            'GET',
+            '/inventory/ping',
+            'inventory\Http\OrderController::ping',
             static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound) {
                 self::assertSame(PluginExecutionEntrypoint::Http, $identity->entrypoint());
 
@@ -80,8 +83,10 @@ final class ConnectionRegistryTest extends TestCase
         $kernel = self::bizKernel($registry, 'other-plugin');
 
         $this->expectException(ConnectionAccessException::class);
-        $kernel->dispatchPluginHttp(
-            'other-plugin',
+        $kernel->dispatchPluginHttpRoute(
+            'GET',
+            '/inventory/ping',
+            'inventory\Http\OrderController::ping',
             static fn (PluginConnectionIdentity $identity, ConnectionRegistry $bound) => $bound->forPlugin($identity, 'orders'),
         );
     }
@@ -89,10 +94,43 @@ final class ConnectionRegistryTest extends TestCase
     public function testUninstalledPluginCannotEnterConnectionExecution(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $kernel = BizKernel::fromRegistry($registry, new MemoryPluginRegistry());
+        $catalog = new PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/inventory/ping',
+            'handler' => 'inventory\\Http\\OrderController::ping',
+            'plugin' => 'inventory',
+        ]]);
+        $kernel = BizKernel::fromRegistry($registry, new MemoryPluginRegistry(), $catalog);
 
         $this->expectException(ConnectionAccessException::class);
-        $kernel->dispatchPluginHttp('inventory', static fn (PluginConnectionIdentity $identity): string => $identity->code());
+        $kernel->dispatchPluginHttpRoute('GET', '/inventory/ping', 'inventory\Http\OrderController::ping', static fn (PluginConnectionIdentity $identity): string => $identity->code());
+    }
+
+    public function testRepeatedDefaultKernelAssemblyReusesBoundPluginRegistry(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $first = BizKernel::fromRegistry($registry);
+        $second = BizKernel::fromRegistry($registry);
+
+        self::assertNotSame($first, $second, '每次装配可生成新服务壳，但必须复用同一进程插件执行域');
+
+        $replacement = new MemoryPluginRegistry();
+        $this->expectException(ConnectionAccessException::class);
+        BizKernel::fromRegistry($registry, $replacement);
+    }
+
+    public function testUnregisteredPluginHttpRouteCannotEnterExecution(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $kernel = self::bizKernel($registry);
+
+        $this->expectException(ConnectionAccessException::class);
+        $kernel->dispatchPluginHttpRoute(
+            'GET',
+            '/inventory/forged',
+            'inventory\\Http\\OrderController::forged',
+            static fn (PluginConnectionIdentity $identity): string => $identity->code(),
+        );
     }
 
     public function testExternalCallerCannotBindScopeOrForgeIdentity(): void
@@ -125,8 +163,10 @@ final class ConnectionRegistryTest extends TestCase
         self::bizKernel($registryB);
 
         $this->expectException(ConnectionAccessException::class);
-        $kernelA->dispatchPluginHttp(
-            'inventory',
+        $kernelA->dispatchPluginHttpRoute(
+            'GET',
+            '/inventory/ping',
+            'inventory\Http\OrderController::ping',
             static fn (PluginConnectionIdentity $identity) => $registryB->forPlugin($identity, 'orders'),
         );
     }
@@ -134,8 +174,10 @@ final class ConnectionRegistryTest extends TestCase
     public function testConnectionIdentityExpiresWhenPluginExecutionReturns(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $leaked = self::bizKernel($registry)->dispatchPluginHttp(
-            'inventory',
+        $leaked = self::bizKernel($registry)->dispatchPluginHttpRoute(
+            'GET',
+            '/inventory/ping',
+            'inventory\Http\OrderController::ping',
             static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => $identity,
         );
 
@@ -146,8 +188,10 @@ final class ConnectionRegistryTest extends TestCase
     public function testClonedConnectionIdentityExpiresWithOriginalExecution(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $copy = self::bizKernel($registry)->dispatchPluginHttp(
-            'inventory',
+        $copy = self::bizKernel($registry)->dispatchPluginHttpRoute(
+            'GET',
+            '/inventory/ping',
+            'inventory\Http\OrderController::ping',
             static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => clone $identity,
         );
 
@@ -402,6 +446,15 @@ final class ConnectionRegistryTest extends TestCase
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall($code, $code, '1.0.0', str_repeat('a', 64));
 
-        return BizKernel::fromRegistry($registry, $plugins);
+        $catalog = new PluginExecutionCatalog(
+            [[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => 'inventory\\Http\\OrderController::ping',
+                'plugin' => $code,
+            ]],
+        );
+
+        return BizKernel::fromRegistry($registry, $plugins, $catalog);
     }
 }

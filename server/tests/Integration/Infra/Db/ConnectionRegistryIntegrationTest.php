@@ -21,6 +21,7 @@ use Sandadmin\Infra\Db\Observation\SqlEvent;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Db\Observation\SqlOutcome;
 use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Task\MappedTaskHandlerFactory;
 use Sandadmin\Task\PluginTaskHandler;
@@ -144,6 +145,16 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         $registry = self::registry($observer, true);
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $executionCatalog = new PluginExecutionCatalog(
+            [[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => 'inventory\\Http\\OrderController::ping',
+                'plugin' => 'inventory',
+            ]],
+            [],
+            ['inventory.files' => 'inventory'],
+        );
 
         $fileRoot = sys_get_temp_dir() . '/sand-conn-file-' . bin2hex(random_bytes(6));
         mkdir($fileRoot, 0o700, true);
@@ -164,9 +175,23 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                 $createdUserId = $actorUserId;
             }
             // 1. HTTP 入口：由 BizKernel 绑定当前请求与插件主体
-            $bizKernel = BizKernel::fromRegistry($registry, $plugins);
-            $leakedHttp = $bizKernel->dispatchPluginHttp(
-                'inventory',
+            $bizKernel = BizKernel::fromRegistry($registry, $plugins, $executionCatalog);
+            try {
+                $bizKernel->dispatchPluginHttpRoute(
+                    'GET',
+                    '/inventory/forged',
+                    'inventory\\Http\\OrderController::forged',
+                    static fn (): null => null,
+                    'req_plugin_http_forge',
+                );
+                self::fail('未在宿主注册的伪造插件 HTTP 主体必须被拒绝');
+            } catch (ConnectionAccessException) {
+                $this->addToAssertionCount(1);
+            }
+            $leakedHttp = $bizKernel->dispatchPluginHttpRoute(
+                'GET',
+                '/inventory/ping',
+                'inventory\\Http\\OrderController::ping',
                 static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound): PluginConnectionIdentity {
                     self::assertSame(PluginExecutionEntrypoint::Http, $identity->entrypoint());
                     self::assertSame('inventory', $identity->code());
@@ -195,11 +220,6 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                     private readonly ConnectionRegistry $registry,
                     private readonly TaskIdentityHolder $holder,
                 ) {
-                }
-
-                public function pluginCode(): string
-                {
-                    return 'inventory';
                 }
 
                 public function handle(TaskRun $task, TaskProgress $progress): ?array
@@ -251,7 +271,10 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                 $registry,
                 [],
                 'worker-plugin-test',
-                new MappedTaskHandlerFactory(['plugin.inventory.sync' => $handler]),
+                new MappedTaskHandlerFactory(
+                    ['plugin.inventory.sync' => $handler],
+                    ['plugin.inventory.sync' => 'inventory'],
+                ),
                 $plugins,
             );
             // 清理前序测试可能残留的 queued 任务，确保本次 tick() 认领到本用例投递的插件任务
@@ -282,9 +305,19 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                 'max_bytes' => StorageConfig::DEFAULT_MAX_BYTES,
                 'allowed_mime_types' => StorageConfig::defaultAllowedMimeTypes(),
                 'allowed_extensions' => StorageConfig::defaultAllowedExtensions(),
-            ], $plugins);
-            $leakedFile = $fileRuntime->dispatchPluginFile(
-                'inventory',
+            ], $plugins, $executionCatalog);
+            try {
+                $fileRuntime->dispatchPluginFileUsage(
+                    'inventory.forged',
+                    static fn (): null => null,
+                    'req_plugin_file_forge',
+                );
+                self::fail('未在宿主注册的伪造插件文件主体必须被拒绝');
+            } catch (ConnectionAccessException) {
+                $this->addToAssertionCount(1);
+            }
+            $leakedFile = $fileRuntime->dispatchPluginFileUsage(
+                'inventory.files',
                 static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound): PluginConnectionIdentity {
                     self::assertSame(PluginExecutionEntrypoint::File, $identity->entrypoint());
                     self::assertSame('inventory', $identity->code());

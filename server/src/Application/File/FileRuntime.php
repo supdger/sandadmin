@@ -15,6 +15,7 @@ use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\File\PdoCleanupQueue;
@@ -39,6 +40,7 @@ final readonly class FileRuntime
         public FileActorProvider $actors,
         private ?ConnectionRegistry $registry = null,
         private ?PluginRegistry $plugins = null,
+        private ?PluginExecutionCatalog $executionCatalog = null,
     ) {
     }
 
@@ -68,10 +70,14 @@ final readonly class FileRuntime
         ConnectionRegistry $registry,
         array $fileConfig,
         ?PluginRegistry $plugins = null,
+        ?PluginExecutionCatalog $executionCatalog = null,
     ): self {
         $config = StorageConfig::fromArray(self::stringKeyed($fileConfig));
         $database = $registry->hostDatabase();
-        $resolvedPlugins = $plugins ?? new DbalPluginRegistry($database->dbal());
+        $resolvedPlugins = $plugins;
+        if ($resolvedPlugins === null && !$registry->hasPluginScope()) {
+            $resolvedPlugins = new DbalPluginRegistry($database->dbal());
+        }
         $registry->resolvePluginScope($resolvedPlugins);
         $pdo = $database->pdo();
         $storage = LocalFileStorage::open($config->root);
@@ -95,24 +101,29 @@ final readonly class FileRuntime
             actors: new UnavailableFileActorProvider(),
             registry: $registry,
             plugins: $resolvedPlugins,
+            executionCatalog: $executionCatalog,
         );
     }
 
     /**
-     * 文件入口插件调度：由宿主文件运行时绑定当前插件主体，签发并在退出时自动吊销连接身份。
+     * 文件入口插件调度：插件主体只按宿主登记的文件用途绑定反查。
      *
      * @template T
      * @param callable(PluginConnectionIdentity, ConnectionRegistry): T $handler
      * @return T
      */
-    public function dispatchPluginFile(string $pluginCode, callable $handler, ?string $requestId = null): mixed
+    public function dispatchPluginFileUsage(string $usageKey, callable $handler, ?string $requestId = null): mixed
     {
         if (!$this->registry instanceof ConnectionRegistry) {
             throw new ConnectionAccessException('文件运行时未绑定连接注册表，不能签发插件连接身份');
         }
+        $catalog = $this->executionCatalog ?? PluginExecutionCatalog::empty();
+        $pluginCode = $catalog->pluginForFileUsage($usageKey);
+        if ($pluginCode === null) {
+            throw new ConnectionAccessException('插件文件用途未在宿主注册主体绑定，禁止进入执行上下文');
+        }
         $registry = $this->registry;
-        $plugins = $this->plugins ?? new DbalPluginRegistry($registry->host());
-        $scope = $registry->resolvePluginScope($plugins);
+        $scope = $registry->resolvePluginScope($this->plugins);
         $requestScope = new RequestScope();
         $boundRequest = $requestId !== null && $requestId !== '';
         $registry->beginUse();

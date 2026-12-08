@@ -17,7 +17,6 @@ use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
 use Sandadmin\Infra\Log\RequestScope;
-use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 
 /**
@@ -84,10 +83,15 @@ final class TaskExecutor
                 if (!$this->registry instanceof ConnectionRegistry) {
                     throw new ConnectionAccessException('插件任务调度缺少宿主连接注册表，不能签发插件连接身份');
                 }
-                $plugins = $this->plugins ?? new DbalPluginRegistry($this->registry->host());
-                $pluginScope = $this->registry->resolvePluginScope($plugins);
+                $pluginCode = $this->handlers instanceof PluginTaskBindingProvider
+                    ? $this->handlers->pluginCodeForType($claimed->type)
+                    : null;
+                if ($pluginCode === null) {
+                    throw new ConnectionAccessException('插件任务类型未在宿主任务定义中绑定插件主体');
+                }
+                $pluginScope = $this->registry->resolvePluginScope($this->plugins);
                 $result = $pluginScope->dispatch(
-                    $handler->pluginCode(),
+                    $pluginCode,
                     PluginExecutionEntrypoint::Task,
                     static fn (PluginConnectionIdentity $plugin): ?array => $handler->handleForPlugin($claimed, $progress, $plugin),
                 );

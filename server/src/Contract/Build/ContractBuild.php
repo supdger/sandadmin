@@ -80,12 +80,19 @@ final class ContractBuild
         $hostOps = [];
         $pluginOps = [];
         $connectionRows = [];
+        $routeBindings = [];
         foreach ($docs as $source => $doc) {
             foreach ($doc['operations'] as $op) {
                 if ($source === 'host') {
                     $hostOps[] = $op;
                 } else {
                     $pluginOps[$source][] = $op;
+                    $routeBindings[] = [
+                        'plugin' => $source,
+                        'method' => strtoupper($op['method']),
+                        'path' => $op['path'],
+                        'handler' => $op['handler'],
+                    ];
                 }
             }
             foreach ($doc['connections'] as $conn) {
@@ -115,7 +122,7 @@ final class ContractBuild
         $artifacts['server/config/route.generated.php'] =
             PhpEmit::emitRoutes($hostOps, $sourceLabels, $sourceHash);
         $artifacts['server/config/plugin-routes.generated.json'] =
-            PhpEmit::emitPluginRoutes($collection['route_entries'], $sourceLabels, $sourceHash);
+            PhpEmit::emitPluginRoutes($collection['route_entries'], $routeBindings, $sourceLabels, $sourceHash);
         $artifacts['server/config/connection-budget.generated.json'] =
             PhpEmit::emitConnectionBudget($connectionRows, $sourceLabels, $sourceHash);
         $artifacts['server/src/Contract/Generated/PermissionRegistry.php'] =

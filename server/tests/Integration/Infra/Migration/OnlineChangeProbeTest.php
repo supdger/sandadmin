@@ -279,20 +279,36 @@ final class OnlineChangeProbeTest extends TestCase
                 }
                 $toastStats = ocCatalogStats($pdo, $dialect, $toastTable);
                 self::assertIsArray($toastStats);
-                $heapStmt = $pdo->query("SELECT pg_relation_size('{$toastTable}'::regclass)");
-                self::assertInstanceOf(\PDOStatement::class, $heapStmt);
-                $heapOnly = (int) $heapStmt->fetchColumn();
+                $sizeStmt = $pdo->query(
+                    "SELECT pg_total_relation_size(c.oid) AS total_bytes,"
+                    . " CASE WHEN c.reltoastrelid <> 0 THEN pg_total_relation_size(c.reltoastrelid) ELSE 0 END AS toast_bytes"
+                    . " FROM pg_class c WHERE c.oid = '{$toastTable}'::regclass",
+                );
+                self::assertInstanceOf(\PDOStatement::class, $sizeStmt);
+                $sizes = $sizeStmt->fetch(\PDO::FETCH_ASSOC);
+                self::assertIsArray($sizes);
+                $totalRaw = $sizes['total_bytes'] ?? null;
+                $toastRaw = $sizes['toast_bytes'] ?? null;
+                if (!is_numeric($totalRaw) || !is_numeric($toastRaw)) {
+                    self::fail('PG 总关系容量或 TOAST 容量不是数值');
+                }
+                $totalBytes = (int) $totalRaw;
+                $toastBytes = (int) $toastRaw;
+                $nonToastBytes = $totalBytes - $toastBytes;
                 $toastTableBytes = (int) ($toastStats['table_bytes'] ?? 0);
                 $toastTotalBytes = $toastTableBytes + (int) ($toastStats['index_bytes'] ?? 0);
-                self::assertGreaterThan($heapOnly, $toastTableBytes, 'PG 普通表容量必须计全 TOAST');
+                self::assertGreaterThan(0, $toastBytes, 'PG 普通表必须真实产生 TOAST 存储');
+                self::assertSame($totalBytes, $toastTotalBytes, '目录统计的主表加索引总字节必须等于 PG 总关系容量');
 
-                // 将临时阈值设为仅主堆大小：只有把 TOAST 计入实测容量才会由 --probe 独立触发 BYTE_LIMIT_EXCEEDED
-                $toastLimit = max(1, $heapOnly);
+                // 阈值只比非 TOAST 字节高 1：排除主键索引单独越阈，只有计入 TOAST 才会触发 BYTE_LIMIT_EXCEEDED
+                $toastLimit = $nonToastBytes + 1;
+                self::assertLessThan($toastLimit, $nonToastBytes, '不计 TOAST 时容量不得越过阈值');
+                self::assertGreaterThan($toastLimit, $totalBytes, '计入 TOAST 后容量必须越过阈值');
                 $toastIssues = $this->checkExistingTable($pdo, $dialect, $toastTable, $toastLimit);
                 self::assertContains(
                     'BYTE_LIMIT_EXCEEDED',
                     $this->probeReasons($toastIssues),
-                    'PG 真实 TOAST 容量越过主堆阈值时，--probe 实测分支必须独立触发 BYTE_LIMIT_EXCEEDED',
+                    'PG 真实 TOAST 容量越过非 TOAST 阈值时，--probe 实测分支必须独立触发 BYTE_LIMIT_EXCEEDED',
                 );
                 self::assertSame([], $this->checkExistingTable($pdo, $dialect, $toastTable, $toastTotalBytes + 65536));
             } else {
