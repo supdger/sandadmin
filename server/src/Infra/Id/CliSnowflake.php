@@ -78,12 +78,12 @@ final class CliSnowflake
     {
         $dialect = SqlDialect::fromPdo($pdo);
         if ($dialect->isPostgresql()) {
-            $key = hexdec(substr(hash('sha256', 'sandadmin-cli-snowflake:' . $node), 0, 15));
-            $statement = $pdo->prepare('SELECT pg_try_advisory_lock(:key)');
+            $namespace = hexdec(substr(hash('sha256', 'sandadmin-cli-snowflake'), 0, 7));
+            $statement = $pdo->prepare('SELECT pg_try_advisory_lock(:namespace, :node)');
             if (!$statement instanceof \PDOStatement) {
                 throw new SnowflakeConfigException('无法申请 CLI 雪花节点锁');
             }
-            $statement->execute(['key' => $key]);
+            $statement->execute(['namespace' => $namespace, 'node' => $node]);
             $locked = $statement->fetchColumn();
 
             return in_array($locked, [true, 't', 1, '1'], true);
