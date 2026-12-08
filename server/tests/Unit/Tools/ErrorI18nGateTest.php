@@ -147,7 +147,7 @@ PHP_FIXTURE
         file_put_contents($base, json_encode(['a.php' => ["'旧文案'" => 1]], JSON_UNESCAPED_UNICODE));
         file_put_contents($candidate, json_encode(['a.php' => ["'旧文案'" => 2, "'新文案'" => 1]], JSON_UNESCAPED_UNICODE));
 
-        $problems = errorI18nBaselineShrinkProblems($candidate, $base);
+        $problems = errorI18nShrink($candidate, $base);
 
         self::assertCount(2, $problems);
         self::assertStringContainsString('基线放宽 a.php', $problems[0]);
@@ -178,7 +178,7 @@ PHP_FIXTURE
             "<?php\nthrow new \\RuntimeException('旧文案');\nthrow new \\RuntimeException('旧文案');\nthrow new \\RuntimeException('新文案');\n",
         );
 
-        $problems = errorI18nScanShrinkProblems($this->dir, $baseRoot);
+        $problems = errorI18nScanShrink($this->dir, $baseRoot);
 
         self::assertCount(2, $problems);
         self::assertStringContainsString('相对目标分支新增硬编码中文接口文案', $problems[0]);

@@ -157,18 +157,18 @@ function isErrorLogCall(array $tokens, int $openIndex): bool
         && ($callee === 'error_log' || str_ends_with($callee, '\\error_log'));
 }
 
-const ERROR_I18N_AUDIT_CALL = 1;
-const ERROR_I18N_ERROR_LOG_CALL = 2;
+const ERROR_I18N_AUDIT = 1;
+const ERROR_I18N_LOG = 2;
 
 /** @param array<int, array{0: int, 1: string, 2: int}|string> $tokens */
 function errorI18nCallMask(array $tokens, int $openIndex): int
 {
     $mask = 0;
     if (isAuditRecordCall($tokens, $openIndex)) {
-        $mask |= ERROR_I18N_AUDIT_CALL;
+        $mask |= ERROR_I18N_AUDIT;
     }
     if (isErrorLogCall($tokens, $openIndex)) {
-        $mask |= ERROR_I18N_ERROR_LOG_CALL;
+        $mask |= ERROR_I18N_LOG;
     }
 
     return $mask;
@@ -209,7 +209,7 @@ function auditOnlyVariables(array $tokens): array
         if (!is_array($token) || $token[0] !== T_VARIABLE) {
             continue;
         }
-        if (inErrorI18nCall($parenStack, ERROR_I18N_AUDIT_CALL)) {
+        if (inErrorI18nCall($parenStack, ERROR_I18N_AUDIT)) {
             $auditVariables[$token[1]] = true;
             continue;
         }
@@ -257,7 +257,7 @@ function errorI18nScan(string $root): array
             if (!is_array($token) || !in_array($token[0], [T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE], true) || preg_match('/[\x{4e00}-\x{9fff}]/u', $token[1]) !== 1) {
                 continue;
             }
-            if ($skippingAuditAssignment || inErrorI18nCall($parenStack, ERROR_I18N_AUDIT_CALL) || inErrorI18nCall($parenStack, ERROR_I18N_ERROR_LOG_CALL)) {
+            if ($skippingAuditAssignment || inErrorI18nCall($parenStack, ERROR_I18N_AUDIT) || inErrorI18nCall($parenStack, ERROR_I18N_LOG)) {
                 continue;
             }
             $found[$rel][$token[1]] = ($found[$rel][$token[1]] ?? 0) + 1;
@@ -367,7 +367,7 @@ function errorI18nBaselineExpansions(array $found, array $baseline, string $labe
  *
  * @return list<string>
  */
-function errorI18nBaselineShrinkProblems(string $candidatePath, string $basePath): array
+function errorI18nShrink(string $candidatePath, string $basePath): array
 {
     return errorI18nBaselineExpansions(
         errorI18nLoadBaseline($candidatePath),
@@ -382,7 +382,7 @@ function errorI18nBaselineShrinkProblems(string $candidatePath, string $basePath
  *
  * @return list<string>
  */
-function errorI18nScanShrinkProblems(string $candidateRoot, string $baseRoot): array
+function errorI18nScanShrink(string $candidateRoot, string $baseRoot): array
 {
     return errorI18nBaselineExpansions(
         errorI18nScan($candidateRoot),
@@ -409,7 +409,7 @@ if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
     $baselinePath = $root . '/' . ERROR_I18N_BASELINE;
 
     if ($shrinkAgainst !== null) {
-        $expansions = errorI18nBaselineShrinkProblems($baselinePath, $shrinkAgainst);
+        $expansions = errorI18nShrink($baselinePath, $shrinkAgainst);
         if ($expansions !== []) {
             foreach ($expansions as $problem) {
                 fwrite(STDERR, 'FAIL ' . $problem . "\n");
@@ -421,7 +421,7 @@ if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
     }
 
     if ($scanShrinkAgainst !== null) {
-        $expansions = errorI18nScanShrinkProblems($root, $scanShrinkAgainst);
+        $expansions = errorI18nScanShrink($root, $scanShrinkAgainst);
         if ($expansions !== []) {
             foreach ($expansions as $problem) {
                 fwrite(STDERR, 'FAIL ' . $problem . "\n");
