@@ -37,9 +37,11 @@ final class ReplicaHeartbeat
     public function observe(ReplicaSample $sample, int $maxLagSeconds): bool
     {
         $clockJump = false;
-        if ($this->lastPrimaryTime !== null) {
-            $delta = $sample->primaryTime - $this->lastPrimaryTime;
-            $clockJump = $delta < -0.25;
+        if ($this->lastPrimaryTime !== null && $this->lastObservedAt !== null) {
+            $timeDelta = $sample->primaryTime - $this->lastPrimaryTime;
+            $monotonicDelta = $sample->monotonicTime - $this->lastObservedAt;
+            // 数据库时间应跟随单调时钟前进；比较增量差，避免把正常 2 秒采样间隔误判成跳变。
+            $clockJump = $timeDelta < 0.0 || abs($timeDelta - $monotonicDelta) > 0.25;
         }
         if ($this->lastObservedAt !== null && $sample->monotonicTime < $this->lastObservedAt) {
             $clockJump = true;

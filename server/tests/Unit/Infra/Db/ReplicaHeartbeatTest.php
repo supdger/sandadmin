@@ -43,6 +43,19 @@ final class ReplicaHeartbeatTest extends TestCase
         self::assertSame('removed', $heartbeat->state());
     }
 
+
+    public function testSequenceRegressionRemovesReplica(): void
+    {
+        $heartbeat = new ReplicaHeartbeat();
+        $now = microtime(true);
+        $first = new ReplicaSample(true, true, true, true, true, 8, 8, $now, $now, $now, $now);
+        $second = new ReplicaSample(true, true, true, true, true, 7, 8, $now + 2, $now + 2, $now + 2, $now + 2);
+
+        self::assertFalse($heartbeat->observe($first, 10));
+        self::assertFalse($heartbeat->observe($second, 10));
+        self::assertSame('removed', $heartbeat->state());
+    }
+
     private static function sample(float $lag): ReplicaSample
     {
         $now = microtime(true);
