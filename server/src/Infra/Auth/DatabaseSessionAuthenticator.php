@@ -61,6 +61,6 @@ final readonly class DatabaseSessionAuthenticator implements Authenticator
         );
         (new PasswordPolicyService($this->connection))->refreshExpiration($userId);
 
-        return new AuthenticatedUser((string) $userId, max(1, OrgSql::int($row['authz_version'] ?? 1)));
+        return new AuthenticatedUser((string) $userId, max(1, OrgSql::int($row['authz_version'] ?? 1)), $sessionId);
     }
 }

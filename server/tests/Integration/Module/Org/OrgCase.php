@@ -60,6 +60,7 @@ abstract class OrgCase extends TestCase
             'DELETE FROM sand_system_setting WHERE ' . $dialect->identifier('key') . ' IN (?, ?, ?)',
             ['security.password_rotation_enabled', 'security.password_expire_days', 'security.password_history_count'],
         );
+        $this->conn->executeStatement('DELETE FROM sand_system_recovery_outbox');
         $this->conn->executeStatement('DELETE FROM sand_system_recovery_ticket');
         $this->conn->executeStatement('DELETE FROM sand_system_password_history');
         $this->conn->executeStatement('DELETE FROM sand_system_lifecycle_request');

@@ -11,11 +11,8 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Auth\DatabaseSessionAuthenticator;
 use Sandadmin\Module\Auth\EmailResetDelivery;
 use Sandadmin\Module\Auth\PasswordRecoveryService;
-use Sandadmin\Module\Auth\QueuedResetDelivery;
 use Sandadmin\Module\Auth\RecoveryDeliveryWorker;
-use Sandadmin\Module\Auth\RecoveryProofWork;
 use Sandadmin\Module\Auth\RecoveryQueueCipher;
-use Sandadmin\Module\Auth\RecoveryWorkScheduler;
 use Sandadmin\Module\Org\PasswordPolicyService;
 
 /** 安全回归：敏感值不落日志，认证/策略服务不留跨请求静态状态。 */
@@ -66,7 +63,7 @@ final class RecoverySecurityTest extends TestCase
 
     public function testServicesHaveNoMutableStaticState(): void
     {
-        foreach ([PasswordRecoveryService::class, PasswordPolicyService::class, DatabaseSessionAuthenticator::class, QueuedResetDelivery::class, RecoveryWorkScheduler::class, RecoveryProofWork::class, RecoveryDeliveryWorker::class, RecoveryQueueCipher::class] as $class) {
+        foreach ([PasswordRecoveryService::class, PasswordPolicyService::class, DatabaseSessionAuthenticator::class, RecoveryDeliveryWorker::class, RecoveryQueueCipher::class] as $class) {
             $reflection = new \ReflectionClass($class);
             self::assertSame([], $reflection->getProperties(\ReflectionProperty::IS_STATIC), $class . ' 不得用静态属性保存请求状态');
         }
@@ -75,15 +72,21 @@ final class RecoverySecurityTest extends TestCase
     public function testNetworkDeliveryLeavesHttpWorkerLoop(): void
     {
         $root = dirname(__DIR__, 4);
-        $queued = file_get_contents($root . '/src/Module/Auth/QueuedResetDelivery.php');
+        $service = file_get_contents($root . '/src/Module/Auth/PasswordRecoveryService.php');
         $worker = file_get_contents($root . '/src/Module/Auth/RecoveryDeliveryWorker.php');
-        self::assertIsString($queued);
+        self::assertIsString($service);
         self::assertIsString($worker);
-        self::assertStringNotContainsString('Timer::add', $queued);
-        self::assertStringContainsString('Client::enqueue', $queued);
-        self::assertStringContainsString('envelope', $queued);
-        self::assertStringNotContainsString('\'target\' => $target', $queued);
-        self::assertStringContainsString('Client::watch', $worker);
+        self::assertStringNotContainsString('Timer::add', $service);
+        self::assertStringNotContainsString('Client::enqueue', $service);
+        self::assertStringContainsString('sand_system_recovery_outbox', $service);
+        self::assertStringContainsString('payload_envelope', $service);
+        self::assertStringContainsString('sand_system_recovery_outbox', $worker);
+        self::assertStringContainsString('Timer::add', $worker);
+        self::assertStringContainsString('recoverStaleSending', $worker);
+        self::assertStringNotContainsString('Client::watch', $worker);
+        $process = file_get_contents($root . '/config/process.php');
+        self::assertIsString($process);
+        self::assertStringContainsString('RecoveryDeliveryWorker::class', $process);
         $channel = file_get_contents($root . '/config/plugin/webman/channel/process.php');
         self::assertIsString($channel);
         self::assertStringContainsString('frame://127.0.0.1:', $channel);

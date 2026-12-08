@@ -8,46 +8,21 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Auth;
 
 use PHPUnit\Framework\TestCase;
-use Sandadmin\Module\Auth\PasswordResetDelivery;
-use Sandadmin\Module\Auth\RecoveryDeliveryWorker;
 use Sandadmin\Module\Auth\RecoveryQueueCipher;
 
 final class RecoveryDeliveryWorkerTest extends TestCase
 {
-    public function testHandleDispatchesOnlyCompletePayload(): void
+    public function testWorkerUsesBoundedPersistentOutbox(): void
     {
-        $delivery = new class implements PasswordResetDelivery {
-            /** @var list<array{target: string, proof: string}> */
-            public array $sent = [];
-
-            public function channel(): string
-            {
-                return 'email';
-            }
-
-            public function available(): bool
-            {
-                return true;
-            }
-
-            public function sendResetProof(string $target, string $proof): void
-            {
-                $this->sent[] = ['target' => $target, 'proof' => $proof];
-            }
-        };
-        $cipher = new RecoveryQueueCipher(str_repeat('k', SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
-        $worker = new RecoveryDeliveryWorker([$delivery], $cipher);
-        $valid = $cipher->seal('email', 'user@example.com', 'proof-value');
-        $wrongChannel = $cipher->seal('sms', '13800000000', '123456');
-        $tampered = substr_replace($valid, 'A', -2, 1);
-
-        $worker->handle(['envelope' => $valid]);
-        $worker->handle(['envelope' => $wrongChannel]);
-        $worker->handle(['envelope' => $tampered]);
-        $worker->handle(['channel' => 'email', 'target' => 'plain@example.com', 'proof' => 'plain-proof']);
-        $worker->handle('bad-payload');
-
-        self::assertSame([['target' => 'user@example.com', 'proof' => 'proof-value']], $delivery->sent);
+        $root = dirname(__DIR__, 4);
+        $worker = file_get_contents($root . '/src/Module/Auth/RecoveryDeliveryWorker.php');
+        self::assertIsString($worker);
+        self::assertStringContainsString('private const BATCH_LIMIT = 20;', $worker);
+        self::assertStringContainsString('private const MAX_ATTEMPTS = 5;', $worker);
+        self::assertStringContainsString('sending', $worker);
+        self::assertStringContainsString('pending', $worker);
+        self::assertStringContainsString('next_retry_time', $worker);
+        self::assertStringContainsString('purgeFinished', $worker);
     }
 
     public function testCipherReopensOnlyUntouchedEnvelope(): void

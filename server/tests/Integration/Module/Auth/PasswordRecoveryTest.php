@@ -15,6 +15,7 @@ use Sandadmin\Module\Auth\AuthException;
 use Sandadmin\Module\Auth\NoopSecondFactor;
 use Sandadmin\Module\Auth\PasswordRecoveryService;
 use Sandadmin\Module\Auth\PasswordResetDelivery;
+use Sandadmin\Module\Auth\RecoveryDeliveryWorker;
 use Sandadmin\Module\Auth\RecoverySecondFactor;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
@@ -50,6 +51,24 @@ final class FakeResetDelivery implements PasswordResetDelivery
     }
 }
 
+final class FailingResetDelivery implements PasswordResetDelivery
+{
+    public function channel(): string
+    {
+        return 'email';
+    }
+
+    public function available(): bool
+    {
+        return true;
+    }
+
+    public function sendResetProof(string $target, string $proof): void
+    {
+        throw new \RuntimeException('delivery down');
+    }
+}
+
 final class FakeSecondFactor implements RecoverySecondFactor
 {
     /** @var list<int> */
@@ -79,6 +98,7 @@ final class PasswordRecoveryTest extends OrgCase
 
         $existing = $service->requestEmailLink('recovera');
         $missing = $service->requestEmailLink('no-such-account');
+        $this->deliverPending($delivery);
 
         self::assertSame($existing, $missing);
         self::assertSame('如果该账号可以使用邮箱找回密码，重置邮件已经发出。请按邮件提示继续。', $existing['message']);
@@ -122,6 +142,7 @@ final class PasswordRecoveryTest extends OrgCase
         self::assertSame((string) $userId, $authenticator->authenticate($oldToken)->id);
 
         $service->requestEmailLink('recoverb');
+        $this->deliverPending($delivery);
         $plain = $delivery->sent[0]['proof'];
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $plain);
         $row = $this->conn->fetchAssociative('SELECT * FROM sand_system_recovery_ticket WHERE user_id = ?', [$userId]);
@@ -152,10 +173,21 @@ final class PasswordRecoveryTest extends OrgCase
             'SELECT COUNT(*) FROM sand_system_session WHERE user_id = ? AND revoked_time IS NULL',
             [$otherId],
         )));
-        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+        self::assertSame(2, OrgSql::int($this->conn->fetchOne(
             'SELECT COUNT(*) FROM sand_system_password_history WHERE user_id = ?',
             [$userId],
         )));
+        $historyHashes = $this->conn->fetchFirstColumn(
+            'SELECT password_hash FROM sand_system_password_history WHERE user_id = ?',
+            [$userId],
+        );
+        $hasLegacyHash = false;
+        foreach ($historyHashes as $historyHash) {
+            if (is_string($historyHash) && password_verify($oldPassword, $historyHash)) {
+                $hasLegacyHash = true;
+            }
+        }
+        self::assertTrue($hasLegacyHash, '升级前未入历史的旧密码摘要必须补入历史');
         $audit = $this->conn->fetchAssociative(
             "SELECT action, action_text, target_id, changes FROM sand_system_audit_log WHERE module = 'auth' AND target_type = 'user' AND target_id = ?",
             [(string) $userId],
@@ -191,6 +223,7 @@ final class PasswordRecoveryTest extends OrgCase
             'email' => 'recover-c@example.com',
         ], ['id' => $userId]);
         $service->requestEmailLink('recoverc');
+        $this->deliverPending($delivery);
         $plain = $delivery->sent[0]['proof'];
         $dialect = SqlDialect::fromConnection($this->conn);
         $this->conn->executeStatement(
@@ -216,8 +249,10 @@ final class PasswordRecoveryTest extends OrgCase
         ], ['id' => $userId]);
 
         $service->requestEmailLink('recoverd');
+        $this->deliverPending($delivery);
         $first = $delivery->sent[0]['proof'];
         $service->requestEmailLink('recoverd');
+        $this->deliverPending($delivery);
         $second = $delivery->sent[1]['proof'];
 
         try {
@@ -247,6 +282,7 @@ final class PasswordRecoveryTest extends OrgCase
             'password_hash' => password_hash($oldPassword, PASSWORD_ARGON2ID),
         ]);
         $service->requestEmailLink('recovere');
+        $this->deliverPending($delivery);
         $plain = $delivery->sent[0]['proof'];
 
         try {
@@ -271,6 +307,7 @@ final class PasswordRecoveryTest extends OrgCase
             'email' => 'recover-f@example.com',
         ], ['id' => $userId]);
         $service->requestEmailLink('recoverf');
+        $this->deliverPending($delivery);
         $plain = $delivery->sent[0]['proof'];
 
         try {
@@ -295,6 +332,7 @@ final class PasswordRecoveryTest extends OrgCase
 
         $existing = $service->requestSmsCode('recovers');
         $missing = $service->requestSmsCode('no-such-account');
+        $this->deliverPending($delivery);
 
         self::assertSame($existing, $missing);
         self::assertSame('如果该账号可以使用短信找回密码，验证码已经发出。请按短信提示继续。', $existing['message']);
@@ -316,6 +354,7 @@ final class PasswordRecoveryTest extends OrgCase
         $userId = $this->addUser($deptId, '13800018109', '找回用户');
         $this->conn->update('sand_system_user', ['username' => 'recoversm'], ['id' => $userId]);
         $service->requestSmsCode('recoversm');
+        $this->deliverPending($delivery);
         $code = $delivery->sent[0]['proof'];
 
         try {
@@ -352,6 +391,7 @@ final class PasswordRecoveryTest extends OrgCase
         $userId = $this->addUser($deptId, '13800018110', '找回用户');
         $this->conn->update('sand_system_user', ['username' => 'recoverlock'], ['id' => $userId]);
         $service->requestSmsCode('recoverlock');
+        $this->deliverPending($delivery);
         $code = $delivery->sent[0]['proof'];
         $wrong = $code === '000000' ? '000001' : '000000';
 
@@ -408,6 +448,169 @@ final class PasswordRecoveryTest extends OrgCase
             "SELECT COUNT(*) FROM sand_system_recovery_ticket WHERE user_id = ? AND revoked_reason = 'replaced'",
             [$userId],
         )));
+        self::assertSame(2, OrgSql::int($this->conn->fetchOne(
+            'SELECT contact_version FROM sand_system_user WHERE id = ?',
+            [$userId],
+        )));
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            "SELECT COUNT(*) FROM sand_system_recovery_outbox o JOIN sand_system_recovery_ticket t ON t.id = o.ticket_id"
+            . ' WHERE t.user_id = ? AND o.state = \'cancelled\'',
+            [$userId],
+        )));
+
+        $service->requestEmailLink('recovercontact');
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_recovery_ticket WHERE user_id = ? AND contact_version = 2 AND revoked_time IS NULL',
+            [$userId],
+        )));
+    }
+
+    public function testRestartedWorkerRetriesStaleSendingOutboxRow(): void
+    {
+        [$service] = $this->recoveryService();
+        $deptId = $this->addDept('找回部门');
+        $userId = $this->addUser($deptId, '13800018112', '找回用户');
+        $this->conn->update('sand_system_user', [
+            'username' => 'recoverretry',
+            'email' => 'recover-retry@example.com',
+        ], ['id' => $userId]);
+        $service->requestEmailLink('recoverretry');
+        $outboxId = OrgSql::int($this->conn->fetchOne(
+            'SELECT o.id FROM sand_system_recovery_outbox o JOIN sand_system_recovery_ticket t ON t.id = o.ticket_id WHERE t.user_id = ?',
+            [$userId],
+        ));
+        self::assertGreaterThan(0, $outboxId);
+        $envelope = $this->conn->fetchOne('SELECT payload_envelope FROM sand_system_recovery_outbox WHERE id = ?', [$outboxId]);
+        self::assertIsString($envelope);
+        self::assertStringNotContainsString('recover-retry@example.com', $envelope);
+
+        (new RecoveryDeliveryWorker([new FailingResetDelivery()], null, $this->conn))->processBatch();
+        $row = $this->conn->fetchAssociative('SELECT state, attempt_count FROM sand_system_recovery_outbox WHERE id = ?', [$outboxId]);
+        self::assertIsArray($row);
+        self::assertSame('pending', $row['state']);
+        self::assertSame(1, OrgSql::int($row['attempt_count']));
+
+        $dialect = SqlDialect::fromConnection($this->conn);
+        $now = $dialect->formatTime(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
+        $stale = $dialect->formatTime((new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->sub(new \DateInterval('PT180S')));
+        $this->conn->update('sand_system_recovery_outbox', [
+            'state' => 'sending',
+            'next_retry_time' => $now,
+            'update_time' => $stale,
+        ], ['id' => $outboxId]);
+        $delivery = new FakeResetDelivery();
+        (new RecoveryDeliveryWorker([$delivery], null, $this->conn))->processBatch();
+
+        self::assertCount(1, $delivery->sent);
+        self::assertSame('recover-retry@example.com', $delivery->sent[0]['target']);
+        self::assertSame('sent', $this->conn->fetchOne('SELECT state FROM sand_system_recovery_outbox WHERE id = ?', [$outboxId]));
+    }
+
+    public function testPurgeTicketsIsBoundedAndLeavesActiveRows(): void
+    {
+        $deptId = $this->addDept('找回部门');
+        $userId = $this->addUser($deptId, '13800018113', '找回用户');
+        $dialect = SqlDialect::fromConnection($this->conn);
+        $expired = $dialect->formatTime((new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->sub(new \DateInterval('P2D')));
+        for ($index = 0; $index < 105; $index++) {
+            $this->conn->insert('sand_system_recovery_ticket', [
+                'id' => SnowflakeRuntime::next(),
+                'user_id' => $userId,
+                'contact_version' => 1,
+                'channel' => 'email',
+                'token_hash' => hash('sha256', 'expired-' . $index . '-' . bin2hex(random_bytes(4))),
+                'expire_time' => $expired,
+            ]);
+        }
+        $activeId = SnowflakeRuntime::next();
+        $this->conn->insert('sand_system_recovery_ticket', [
+            'id' => $activeId,
+            'user_id' => $userId,
+            'contact_version' => 1,
+            'channel' => 'email',
+            'token_hash' => hash('sha256', 'active-' . bin2hex(random_bytes(4))),
+            'expire_time' => $dialect->formatTime((new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->add(new \DateInterval('PT15M'))),
+        ]);
+
+        $service = new PasswordRecoveryService($this->conn, [new FakeResetDelivery()], new NoopSecondFactor());
+        self::assertSame(40, $service->purgeTickets(40));
+        self::assertSame(66, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_recovery_ticket')));
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_recovery_ticket WHERE id = ?', [$activeId])));
+    }
+
+    public function testExistingAndMissingAccountTimingStayClose(): void
+    {
+        [$service] = $this->recoveryService();
+        $deptId = $this->addDept('找回部门');
+        $userId = $this->addUser($deptId, '13800018114', '找回用户');
+        $this->conn->update('sand_system_user', [
+            'username' => 'recovertiming',
+            'email' => 'recover-timing@example.com',
+        ], ['id' => $userId]);
+        $measure = static function (callable $operation): float {
+            $started = hrtime(true);
+            $operation();
+
+            return (hrtime(true) - $started) / 1_000_000;
+        };
+        $service->requestEmailLink('recovertiming');
+        $service->requestEmailLink('no-such-timing-account');
+        $existing = [];
+        $missing = [];
+        for ($index = 0; $index < 4; $index++) {
+            $existing[] = $measure(static function () use ($service): void {
+                $service->requestEmailLink('recovertiming');
+            });
+            $missing[] = $measure(static function () use ($service): void {
+                $service->requestEmailLink('no-such-timing-account');
+            });
+        }
+        $existingMin = min($existing);
+        $missingMin = min($missing);
+        self::assertLessThan(2.0, max($existingMin, $missingMin) / max(0.001, min($existingMin, $missingMin)), sprintf('existing=%sms missing=%sms', $existingMin, $missingMin));
+    }
+
+
+    public function testTwoConnectionsCannotConsumeSameTicket(): void
+    {
+        [$service, $delivery] = $this->recoveryService();
+        $deptId = $this->addDept('找回部门');
+        $userId = $this->addUser($deptId, '13800018115', '找回用户');
+        $this->conn->update('sand_system_user', [
+            'username' => 'recoverrace',
+            'email' => 'recover-race@example.com',
+        ], ['id' => $userId]);
+        $service->requestEmailLink('recoverrace');
+        $this->deliverPending($delivery);
+        $token = $delivery->sent[0]['proof'];
+        $runner = __DIR__ . '/recovery-reset-runner.php';
+        $processes = [];
+        $pipesByProcess = [];
+        foreach (['Aa1RaceOne' . bin2hex(random_bytes(4)), 'Aa1RaceTwo' . bin2hex(random_bytes(4))] as $index => $password) {
+            $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($runner)
+                . ' ' . escapeshellarg($token) . ' ' . escapeshellarg($password);
+            $pipes = [];
+            $process = proc_open($command, [
+                0 => ['pipe', 'r'],
+                1 => ['file', '/tmp/recovery-race-' . $index . '.out', 'w'],
+                2 => ['file', '/tmp/recovery-race-' . $index . '.err', 'w'],
+            ], $pipes);
+            self::assertIsResource($process);
+            $processes[] = $process;
+            $pipesByProcess[] = $pipes;
+        }
+        $codes = [];
+        foreach ($processes as $index => $process) {
+            fclose($pipesByProcess[$index][0]);
+            $codes[] = proc_close($process);
+        }
+        sort($codes);
+        self::assertSame(1, count(array_filter($codes, static fn (int $code): bool => $code === 0)), implode(',', $codes));
+        self::assertSame(1, count(array_filter($codes, static fn (int $code): bool => $code !== 0)), implode(',', $codes));
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_recovery_ticket WHERE user_id = ? AND used_time IS NOT NULL',
+            [$userId],
+        )));
     }
 
     private function addSession(int $userId, string $token): void
@@ -418,6 +621,12 @@ final class PasswordRecoveryTest extends OrgCase
             . ' VALUES (?, ?, \'password\', \'127.0.0.1\', CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(1, 'hour') . ')',
             [$userId, hash('sha256', $token)],
         );
+    }
+
+
+    private function deliverPending(PasswordResetDelivery $delivery): void
+    {
+        (new RecoveryDeliveryWorker([$delivery], null, $this->conn))->processBatch();
     }
 
     /** @return array{PasswordRecoveryService, FakeResetDelivery} */

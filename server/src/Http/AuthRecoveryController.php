@@ -10,10 +10,11 @@ namespace Sandadmin\Http;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Auth\AuthException;
+use Sandadmin\Infra\Crypto\Crypto;
+use Sandadmin\Infra\Crypto\EnvKeyProvider;
+use Sandadmin\Module\Auth\DatabaseRecoverySecondFactor;
 use Sandadmin\Module\Auth\EmailResetDelivery;
-use Sandadmin\Module\Auth\NoopSecondFactor;
 use Sandadmin\Module\Auth\PasswordRecoveryService;
-use Sandadmin\Module\Auth\QueuedResetDelivery;
 use Sandadmin\Module\Auth\WebhookSmsDelivery;
 use Sandadmin\Module\Org\OrgException;
 use support\Request;
@@ -118,10 +119,10 @@ final class AuthRecoveryController
             $service = new PasswordRecoveryService(
                 $kernel->connection,
                 [
-                    new QueuedResetDelivery(EmailResetDelivery::fromConfig()),
-                    new QueuedResetDelivery(WebhookSmsDelivery::fromConfig()),
+                    EmailResetDelivery::fromConfig(),
+                    WebhookSmsDelivery::fromConfig(),
                 ],
-                new NoopSecondFactor(),
+                new DatabaseRecoverySecondFactor($kernel->connection, $this->crypto()),
             );
 
             $outcome = match ($action) {
@@ -153,6 +154,15 @@ final class AuthRecoveryController
     private function deny(string $message, string $requestId): array
     {
         return ApiOutcome::fail(403, ErrorCodeRegistry::RECOVERY_UNAVAILABLE, $message, [], $requestId);
+    }
+
+    private function crypto(): ?Crypto
+    {
+        try {
+            return new Crypto(EnvKeyProvider::fromEnv());
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     private function device(Request $request): ?string
