@@ -705,7 +705,7 @@ final class MigrationRunner
                 }
             }
             if ($file->version === '0008' && $this->tableExists('sand_system_id_node')) {
-                $this->assertNoIdNodeConsumers();
+                $this->assertNodeConsumersAbsent();
                 $count = $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_id_node');
                 if ((is_int($count) || (is_string($count) && ctype_digit($count))) && (int) $count > 0) {
                     throw new MigrationConsistencyException('0008 down 预检失败：节点表存在永久行');
@@ -715,7 +715,7 @@ final class MigrationRunner
     }
 
 
-    private function assertNoIdNodeConsumers(): void
+    private function assertNodeConsumersAbsent(): void
     {
         // 数据库无法可靠反证“某进程以后不会再碰租约表”；隔离测试库内任何
         // 其他同库会话都按消费者未停止处理。这个保守口径能挡住空闲但存活的发号 worker。
