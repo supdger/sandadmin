@@ -13,7 +13,7 @@ declare(strict_types=1);
  */
 require __DIR__ . '/task-cli-autoload.php';
 
-$ids = array_values(array_filter(array_slice($argv, 1), static fn (mixed $value): bool => is_string($value) && $value !== ''));
+$ids = array_values(array_unique(array_filter(array_slice($argv, 1), static fn (mixed $value): bool => is_string($value) && $value !== '')));
 if ($ids === []) {
     fwrite(STDERR, "用法：php bin/task-replay-dead.php <task_id> [task_id...]\n");
     exit(2);
