@@ -115,7 +115,7 @@ jobs:
       - name: PHPStan level max
         run: vendor/bin/phpstan analyse --no-progress
 
-  # 安全回归（#107）：中间件与配置单测 + 生产 debug 直跑用例 +
+  # 安全回归（#107）：中间件、审计留痕与配置单测 + 生产 debug 直跑用例 +
   # 真起 webman 断言安全响应头。SAND_IDGEN_* 是发号器启动自检的必填项，
   # 测试环境给固定值即可，与真实部署号段无关。
   security-regression:
@@ -139,10 +139,10 @@ jobs:
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
 
-      - name: Security middleware & config unit tests
+      - name: Security middleware, audit & config unit tests
         run: >-
           vendor/bin/phpunit --testsuite unit
-          --filter 'SecurityHeadersMiddlewareTest|CsrfMiddlewareTest|CorsMiddlewareTest|SecurityConfigFileTest'
+          --filter 'SecurityHeadersMiddlewareTest|CsrfMiddlewareTest|CorsMiddlewareTest|SecurityConfigFileTest|AuditRecorderTest|AuditEventTest|AuditEventDraftTest|AuditChainVerifierTest|AuditEventBufferTest|AuditFlushWorkerTest|DbalAuditStoreTest|AuditConfigTest'
 
       - name: Production debug guard test
         run: php tests/security/ProductionDebugTest.php

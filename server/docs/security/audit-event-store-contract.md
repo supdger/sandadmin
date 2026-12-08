@@ -1,0 +1,309 @@
+# 防篡改审计事件存储契约与候选迁移草案
+
+状态：契约草案。本文只登记 `Sandadmin\Domain\Audit` / `Sandadmin\Infra\Audit`
+已实现代码对应的存储形状与候选 SQL；**不是可执行迁移，不替代正式迁移评审**。
+正式采纳时必须按当时 `server/database/migrations/` 最大序号重新编号，并补齐同序号
+`.down.sql` 后先在测试库执行「升级 → 回退 → 再升级」。严禁用本文直接对生产建库。
+
+## 1. 范围与边界
+
+本契约服务 1.x 第三步安全审计与可观测留痕，覆盖六类事件。本阶段交付的是统一事件模型、
+记录器、强脱敏、防篡改链、worker 刷盘与候选存储；登录、多组织、MFA/sudo、找回密码和
+数据权限等既有模块的逐点接入受第三步红线约束，必须由各自模块负责人在后续获准改动窗口
+按本契约注入 `AuditRecorder`，本契约不回改这些模块文件。
+
+| event_kind | 含义 | 额外硬要求 |
+|---|---|---|
+| `authentication` | 登录、登出、认证失败、MFA/sudo 校验结果 | 操作人可匿名；请求来源事件必须带 IP |
+| `permission_change` | 角色、权限、授权关系变更 | `changes` 必须非空，逐字段含 `before` 或 `after` |
+| `organization_switch` | 当前组织切换 | `metadata.from_org_id`/`to_org_id` 必须为不同正整数 |
+| `high_risk_operation` | 删除、停用、信任变更、敏感批处理等高危动作 | 资源三元组必填 |
+| `configuration_change` | 安全、登录、审计、系统配置修改 | `changes` 必须非空，逐字段含 `before` 或 `after` |
+| `sensitive_export` | 用户、凭据引用、审计或业务敏感数据导出 | 资源三元组必填，导出内容本体不得入审计 |
+
+事件证据字段固定为：操作人类型/编号/名称、组织 ID、Trace ID、来源 IP、
+资源类型/标识/名称、动作、摘要、结果、错误码、差异快照、排障 metadata、事件时间。
+`org_id` 是审计证据链隔离字段，不表示 1.x 开放多租户业务写模型；它满足
+组织切换审计与未来多租户证据链拆分需要，链键固定为 `org:<org_id>`。
+
+## 2. 不可破坏的安全不变量
+
+1. **先脱敏，后入队**：调用方只能把 `AuditEventDraft` 交给 `AuditRecorder`；
+   `AuditEventFactory` 在对象进入常驻内存 buffer 前执行强脱敏管道。原始 draft
+   只许活在当前调用栈，不许静态保存、跨请求保存或写入日志。
+2. **事件对象二次防绕**：`AuditEvent` 构造时再次跑严格脱敏管道做幂等校验；
+   即使绕过 factory 直接构造，含疑似明文密码、令牌、TOTP 密钥、私钥、Cookie、
+   Authorization、Session 等内容的 `summary`/`changes`/`metadata` 也会被拒绝。
+3. **占位不可逆**：敏感值统一替换为 `[已脱敏]`，不是加密、不是哈希、不可还原。
+   私钥 PEM 块、JWT 形态令牌、Bearer 令牌和 `password/token/secret/cookie/...=value`
+   形态按值内容再过滤；CR/LF 转可见转义，防日志注入。
+4. **快照有界**：canonical payload 最大 128 KiB。超出即拒绝记录，不允许把无界导出
+   内容或大文本塞进审计表拖垮写入链。
+5. **批次原子**：一个 sink 批次在同一数据库事务内追加；任一条失败，整批回滚，
+   事件保留在 buffer 待重试。禁止部分成功后吞错。
+6. **链状态不落进程内存**：链头只在数据库行内推进，worker 内不缓存序号或哈希；
+   多进程并发靠 `sand_system_audit_chain_head` 行锁串行化。进程重启不影响链正确性。
+7. **拒绝静默丢审计**：buffer 满、落库失败、上下文非法都 fail-closed 抛错；
+   周期 flush 失败保留事件并继续扫。`SAND_AUDIT_ENABLED=false` 只关闭 worker 自动装配，
+   不提供「事件写入失败仍继续」的降级语义。
+8. **只增不改**：运行账号对两张表只需要 `INSERT`/`SELECT`。没有 UPDATE/DELETE API；
+   链头行的 `head_seq/head_hash/update_time` 只能由存储实现同事务推进。过期清理如需删除，
+   必须另设独立清理账号与留存期任务，不能走 web 运行账号。
+9. **payload 原文保真**：`payload` 列必须按 canonical JSON 文本原样保存，不能用
+   PG `jsonb` 或 MySQL `json`，避免数据库重排对象键或规范化空白后破坏哈希验证据。
+   `changes`/`metadata` 只是查询副本，可用 JSON 类型。
+
+## 3. canonical payload 与链式哈希
+
+canonical JSON v1 规则：只含 null、布尔、字符串、有限数值和数组；对象键按字符串升序；
+UTF-8 不转义、斜杠不转义；浮点零小数位保留。顶层字段为：
+
+```text
+schema, id, kind, action, summary, actor{type,id,name}, org_id, trace_id, ip,
+resource{type,id,label}, event_time, succeeded, error_code, changes, metadata
+```
+
+`event_time` 用 UTC RFC3339 微秒文本（例：`2026-12-07T12:00:00.000000Z`）。
+第 `n` 条链记录哈希为：
+
+```text
+entry_hash = SHA256(canonical_json({
+  "schema": 1,
+  "chain_seq": n,
+  "previous_hash": 上一条 entry_hash（首条为 64 个 ASCII 0）,
+  "payload": canonical_payload_json_decoded_object
+}))
+```
+
+`AuditChainVerifier` 必须从 genesis 开始重放到链头，检查：序号从 1 连续、
+`previous_hash` 环环相扣、payload 可 canonical 解码、重算哈希相等、链头序号等于
+末条序号、链头哈希等于末条哈希。中间改一行、删一行、尾部截断、换掉链头都会被检出。
+该机制检测“入库后篡改”，不替代数据库账号最小权限、备份和 WORM/外部归档；高风险部署
+可把已验证分段导出到对象存储 WORM，属于后续增强，不在本候选迁移内。
+
+## 4. Workerman/webman 常驻内存刷盘契约
+
+- 每个 worker 进程有独立 `AuditRuntime`：factory → recorder → buffer → flush worker。
+  容器懒装配；空 buffer 周期 flush 不创建数据库连接，未安装/未配置宿主不会因空审计队列拒启。
+- buffer 只保存不可变、已脱敏 `AuditEvent`；默认 `batch_size=100`、
+  `max_buffered=1000`、`flush_seconds=1.0`。达到 batch size 同步刷盘；
+  达到 max buffered 仍写不进时拒绝继续接收，防止内存无限增长。
+- `onWorkerStop`/`onWorkerReload` 先立即 flush；shutdown 扫尾 timer（默认 0.1 秒）
+  不因暂时为空而撤掉，因为在途请求末尾仍可能补记审计。进程随连接排空退出时由事件循环
+  统一回收；若落库持续失败，事件保留到 Workerman stop timeout 强杀。刷盘失败记
+  Workerman 日志，不吞掉。
+- 事件对象不携带 Request、Response、Session、连接、闭包或原始输入对象；
+  metadata 只能是 canonical JSON 可表达的标量/数组，避免跨请求状态泄漏。
+
+## 5. 候选迁移草案：PostgreSQL 15+
+
+序号只是占位。正式采纳时重新编号；每份最多一条结构变更。
+
+### 0008_create_audit_event.sql（PG 候选）
+
+```sql
+-- 候选草案，未经迁移评审不得执行。
+CREATE TABLE IF NOT EXISTS sand_system_audit_event (
+    id            bigint        NOT NULL,
+    chain_key     varchar(64)   NOT NULL,
+    chain_seq     bigint        NOT NULL,
+    event_kind    varchar(32)   NOT NULL,
+    action        varchar(96)   NOT NULL,
+    summary       varchar(255)  NOT NULL,
+    actor_type    varchar(16)   NOT NULL,
+    actor_id      varchar(64)   NULL,
+    actor_name    varchar(64)   NOT NULL,
+    org_id        bigint        NOT NULL,
+    trace_id      varchar(128)  NOT NULL,
+    ip            inet          NULL,
+    resource_type varchar(64)   NOT NULL,
+    resource_id   varchar(128)  NOT NULL,
+    resource_label varchar(128) NOT NULL,
+    succeeded     boolean       NOT NULL,
+    error_code    varchar(64)   NULL,
+    changes       jsonb         NOT NULL,
+    metadata      jsonb         NOT NULL,
+    payload       text          NOT NULL,
+    event_time    timestamptz(6) NOT NULL,
+    previous_hash char(64)      NOT NULL,
+    entry_hash    char(64)      NOT NULL,
+    create_time   timestamptz(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_sand_system_audit_event PRIMARY KEY (id),
+    CONSTRAINT uk_sand_system_audit_event_chain_seq UNIQUE (chain_key, chain_seq),
+    CONSTRAINT ck_sand_system_audit_event_kind
+        CHECK (event_kind IN ('authentication', 'permission_change', 'organization_switch', 'high_risk_operation', 'configuration_change', 'sensitive_export')),
+    CONSTRAINT ck_sand_system_audit_event_actor_type
+        CHECK (actor_type IN ('user', 'machine', 'system', 'anonymous')),
+    CONSTRAINT ck_sand_system_audit_event_actor
+        CHECK ((actor_type IN ('user', 'machine') AND actor_id IS NOT NULL)
+            OR (actor_type IN ('system', 'anonymous') AND actor_id IS NULL)),
+    CONSTRAINT ck_sand_system_audit_event_chain_key CHECK (chain_key ~ '^org:[1-9][0-9]*$'),
+    CONSTRAINT ck_sand_system_audit_event_chain_seq CHECK (chain_seq > 0),
+    CONSTRAINT ck_sand_system_audit_event_org_id CHECK (org_id > 0),
+    CONSTRAINT ck_sand_system_audit_event_action CHECK (action ~ '^[a-z][a-z0-9_]{0,95}$'),
+    CONSTRAINT ck_sand_system_audit_event_error_code
+        CHECK (error_code IS NULL OR error_code ~ '^[A-Z][A-Z0-9_]{0,63}$'),
+    CONSTRAINT ck_sand_system_audit_event_previous_hash CHECK (previous_hash ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT ck_sand_system_audit_event_entry_hash CHECK (entry_hash ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT ck_sand_system_audit_event_payload_size CHECK (octet_length(payload) <= 131072)
+);
+COMMENT ON TABLE sand_system_audit_event IS '防篡改安全审计事件；只增不改；payload 为 canonical JSON 原文';
+CREATE INDEX IF NOT EXISTS ix_sand_system_audit_event_org_time
+    ON sand_system_audit_event (org_id, event_time DESC, id DESC);
+CREATE INDEX IF NOT EXISTS ix_sand_system_audit_event_kind_time
+    ON sand_system_audit_event (event_kind, event_time DESC);
+CREATE INDEX IF NOT EXISTS ix_sand_system_audit_event_actor_time
+    ON sand_system_audit_event (actor_type, actor_id, event_time DESC);
+CREATE INDEX IF NOT EXISTS ix_sand_system_audit_event_trace
+    ON sand_system_audit_event (trace_id);
+CREATE INDEX IF NOT EXISTS ix_sand_system_audit_event_resource
+    ON sand_system_audit_event (resource_type, resource_id, event_time DESC);
+CREATE INDEX IF NOT EXISTS ix_sand_system_audit_event_failed_time
+    ON sand_system_audit_event (event_time DESC) WHERE NOT succeeded;
+```
+
+### 0008_create_audit_event.down.sql（PG 候选）
+
+```sql
+DROP TABLE IF EXISTS sand_system_audit_event;
+```
+
+### 0009_create_audit_chain_head.sql（PG 候选）
+
+```sql
+-- 候选草案，未经迁移评审不得执行。
+CREATE TABLE IF NOT EXISTS sand_system_audit_chain_head (
+    chain_key   varchar(64)    NOT NULL,
+    head_seq    bigint         NOT NULL,
+    head_hash   char(64)       NOT NULL,
+    create_time timestamptz(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time timestamptz(6) NULL,
+    CONSTRAINT pk_sand_system_audit_chain_head PRIMARY KEY (chain_key),
+    CONSTRAINT ck_sand_system_audit_chain_head_key CHECK (chain_key ~ '^org:[1-9][0-9]*$'),
+    CONSTRAINT ck_sand_system_audit_chain_head_seq CHECK (head_seq >= 0),
+    CONSTRAINT ck_sand_system_audit_chain_head_hash CHECK (head_hash ~ '^[0-9a-f]{64}$')
+);
+COMMENT ON TABLE sand_system_audit_chain_head IS '审计哈希链头；仅审计存储同事务推进';
+```
+
+### 0009_create_audit_chain_head.down.sql（PG 候选）
+
+```sql
+DROP TABLE IF EXISTS sand_system_audit_chain_head;
+```
+
+## 6. 候选迁移草案：MySQL 8.4 LTS+
+
+### 0008_create_audit_event.sql（MySQL 候选）
+
+```sql
+-- 候选草案，未经迁移评审不得执行。
+CREATE TABLE IF NOT EXISTS sand_system_audit_event (
+    id            bigint       NOT NULL,
+    chain_key     varchar(64)  NOT NULL,
+    chain_seq     bigint       NOT NULL,
+    event_kind    varchar(32)  NOT NULL,
+    action        varchar(96)  NOT NULL,
+    summary       varchar(255) NOT NULL,
+    actor_type    varchar(16)  NOT NULL,
+    actor_id      varchar(64)  NULL,
+    actor_name    varchar(64)  NOT NULL,
+    org_id        bigint       NOT NULL,
+    trace_id      varchar(128) NOT NULL,
+    ip            varchar(45)  NULL,
+    resource_type varchar(64)  NOT NULL,
+    resource_id   varchar(128) NOT NULL,
+    resource_label varchar(128) NOT NULL,
+    succeeded     boolean      NOT NULL,
+    error_code    varchar(64)  NULL,
+    changes       json         NOT NULL,
+    metadata      json         NOT NULL,
+    payload       mediumtext   NOT NULL,
+    event_time    datetime(6)  NOT NULL,
+    previous_hash char(64)     NOT NULL,
+    entry_hash    char(64)     NOT NULL,
+    create_time   datetime(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    CONSTRAINT pk_sand_system_audit_event PRIMARY KEY (id),
+    CONSTRAINT uk_sand_system_audit_event_chain_seq UNIQUE (chain_key, chain_seq),
+    CONSTRAINT ck_sand_system_audit_event_kind
+        CHECK (event_kind IN ('authentication', 'permission_change', 'organization_switch', 'high_risk_operation', 'configuration_change', 'sensitive_export')),
+    CONSTRAINT ck_sand_system_audit_event_actor_type
+        CHECK (actor_type IN ('user', 'machine', 'system', 'anonymous')),
+    CONSTRAINT ck_sand_system_audit_event_actor
+        CHECK ((actor_type IN ('user', 'machine') AND actor_id IS NOT NULL)
+            OR (actor_type IN ('system', 'anonymous') AND actor_id IS NULL)),
+    CONSTRAINT ck_sand_system_audit_event_chain_key CHECK (chain_key REGEXP '^org:[1-9][0-9]*$'),
+    CONSTRAINT ck_sand_system_audit_event_chain_seq CHECK (chain_seq > 0),
+    CONSTRAINT ck_sand_system_audit_event_org_id CHECK (org_id > 0),
+    CONSTRAINT ck_sand_system_audit_event_action CHECK (action REGEXP '^[a-z][a-z0-9_]{0,95}$'),
+    CONSTRAINT ck_sand_system_audit_event_error_code
+        CHECK (error_code IS NULL OR error_code REGEXP '^[A-Z][A-Z0-9_]{0,63}$'),
+    CONSTRAINT ck_sand_system_audit_event_previous_hash CHECK (previous_hash REGEXP '^[0-9a-f]{64}$'),
+    CONSTRAINT ck_sand_system_audit_event_entry_hash CHECK (entry_hash REGEXP '^[0-9a-f]{64}$'),
+    CONSTRAINT ck_sand_system_audit_event_payload_size CHECK (octet_length(payload) <= 131072),
+    CONSTRAINT ck_sand_system_audit_event_ip CHECK (ip IS NULL OR INET6_ATON(ip) IS NOT NULL),
+    CONSTRAINT ck_sand_system_audit_event_succeeded CHECK (succeeded IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+  COMMENT='防篡改安全审计事件；只增不改；payload 为 canonical JSON 原文';
+CREATE INDEX ix_sand_system_audit_event_org_time
+    ON sand_system_audit_event (org_id, event_time DESC, id DESC);
+CREATE INDEX ix_sand_system_audit_event_kind_time
+    ON sand_system_audit_event (event_kind, event_time DESC);
+CREATE INDEX ix_sand_system_audit_event_actor_time
+    ON sand_system_audit_event (actor_type, actor_id, event_time DESC);
+CREATE INDEX ix_sand_system_audit_event_trace
+    ON sand_system_audit_event (trace_id);
+CREATE INDEX ix_sand_system_audit_event_resource
+    ON sand_system_audit_event (resource_type, resource_id, event_time DESC);
+CREATE INDEX ix_sand_system_audit_event_failed_time
+    ON sand_system_audit_event (event_time DESC);
+```
+
+### 0008_create_audit_event.down.sql（MySQL 候选）
+
+```sql
+DROP TABLE IF EXISTS sand_system_audit_event;
+```
+
+### 0009_create_audit_chain_head.sql（MySQL 候选）
+
+```sql
+-- 候选草案，未经迁移评审不得执行。
+CREATE TABLE IF NOT EXISTS sand_system_audit_chain_head (
+    chain_key   varchar(64) NOT NULL,
+    head_seq    bigint      NOT NULL,
+    head_hash   char(64)    NOT NULL,
+    create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    update_time datetime(6) NULL,
+    CONSTRAINT pk_sand_system_audit_chain_head PRIMARY KEY (chain_key),
+    CONSTRAINT ck_sand_system_audit_chain_head_key CHECK (chain_key REGEXP '^org:[1-9][0-9]*$'),
+    CONSTRAINT ck_sand_system_audit_chain_head_seq CHECK (head_seq >= 0),
+    CONSTRAINT ck_sand_system_audit_chain_head_hash CHECK (head_hash REGEXP '^[0-9a-f]{64}$')
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+  COMMENT='审计哈希链头；仅审计存储同事务推进';
+```
+
+### 0009_create_audit_chain_head.down.sql（MySQL 候选）
+
+```sql
+DROP TABLE IF EXISTS sand_system_audit_chain_head;
+```
+
+## 7. 正式采纳前必须完成的迁移评审项
+
+1. 与当时主线已合并迁移重新核对序号、命名扫描和 `tools/naming_check.py sql`。
+2. 用双库集成库跑升级、回退、再升级；MySQL DDL 隐式提交按执行器半成品库纪律处理。
+3. 核对运行账号授权：事件表与链头表只授予 `INSERT`/`SELECT`；迁移 DDL 只给 CLI 迁移账号。
+4. 核对增长与留存：审计事件属不可预见持续增长表，使用应用层雪花 bigint；
+   列表查询走雪花游标，不做深 OFFSET 与全量 COUNT。保留期限和清理任务需单独设计。
+5. 若要把 `sand_system_audit_log` 旧操作日志并入新事件链，必须另写数据迁移方案；
+   禁止原地改写旧审计行或把旧明文敏感差异复制进新链。
+
+## 8. 设计取舍索引
+
+- D4/D5：雪花 bigint 应用层发号；每批单事务原子落库。
+- D6/S 组：查询索引按组织、类型、操作人、trace、资源与失败事件分列；payload 原文不进 JSON 查询。
+- E1：`org_id` 只是证据链隔离字段，不改变 1.x 单租户业务边界。
+- P6：常驻内存只放不可变已脱敏事件，buffer 有硬上限，停机主动 flush。
+- Q3/M-08：`AuditEventSinkInterface` 是统一审计落盘端口，默认库表实现可替换为 WORM/列式库。
+- O 组：刷盘失败与链校验失败必须进入运行日志/告警；链核验 CLI 与留存清理是后续运维任务。
