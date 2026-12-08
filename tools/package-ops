@@ -28,11 +28,6 @@ declare(strict_types=1);
 
 require __DIR__ . '/../server/vendor/autoload.php';
 
-$serverRoot = dirname(__DIR__) . '/server';
-if (class_exists(\Dotenv\Dotenv::class) && is_file($serverRoot . '/.env')) {
-    \Dotenv\Dotenv::createUnsafeImmutable($serverRoot)->load();
-}
-
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Tools\DsnParser;
@@ -49,6 +44,11 @@ use Sandadmin\Module\Package\PackageTrustAudit;
 use Sandadmin\Module\Package\PackageTrustFile;
 use Sandadmin\Module\Package\PackageTrustKey;
 use Sandadmin\Module\Package\PackageTrustStore;
+
+$serverRoot = dirname(__DIR__) . '/server';
+if (class_exists(\Dotenv\Dotenv::class) && is_file($serverRoot . '/.env')) {
+    \Dotenv\Dotenv::createUnsafeImmutable($serverRoot)->load();
+}
 
 function hasPackageDbEnv(): bool
 {
