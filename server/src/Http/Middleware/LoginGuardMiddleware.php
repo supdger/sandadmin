@@ -52,7 +52,7 @@ final class LoginGuardMiddleware implements MiddlewareInterface
     /** @var \Closure(Request): string */
     private readonly \Closure $ipOf;
 
-    private readonly LoginGuard $guard;
+    private ?LoginGuard $guard;
 
     private readonly RequestContextStore $contexts;
 
@@ -67,7 +67,9 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         ?array $paths = null,
         ?\Closure $ipOf = null,
     ) {
-        $this->guard = $guard ?? self::defaultGuard();
+        // 防爆破存储 lazy 绑定：未命中敏感路径时不触碰数据库/Redis，
+        // 未安装或存储配置缺失也不影响健康探针与普通 API 的安全响应头链。
+        $this->guard = $guard;
         $this->paths = $paths ?? self::configuredPaths();
         $this->ipOf = $ipOf ?? static fn (Request $request): string => ClientIpResolver::clientIp($request);
         $this->contexts = new RequestContextStore();
@@ -82,7 +84,7 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         $account = self::accountOf($request);
         $ip = ClientIpBucket::normalize(($this->ipOf)($request));
         try {
-            $decision = $this->guard->inspect($account, $ip);
+            $decision = $this->guardInstance()->inspect($account, $ip);
         } catch (\Throwable $error) {
             return $this->reject($request, 503, '登录保护服务暂时不可用，请稍后再试', 5);
         }
@@ -99,9 +101,9 @@ final class LoginGuardMiddleware implements MiddlewareInterface
 
         try {
             if ($failure) {
-                $this->guard->recordFailure($account, $ip);
+                $this->guardInstance()->recordFailure($account, $ip);
             } else {
-                $this->guard->recordSuccess($account, $ip);
+                $this->guardInstance()->recordSuccess($account, $ip);
             }
         } catch (\Throwable $error) {
             return $this->reject($request, 503, '登录保护服务暂时不可用，请稍后再试', 5);
@@ -163,6 +165,11 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         }
 
         return $response;
+    }
+
+    private function guardInstance(): LoginGuard
+    {
+        return $this->guard ??= self::defaultGuard();
     }
 
     private static function defaultGuard(): LoginGuard
