@@ -30,10 +30,16 @@ final class SchedulePlanner
             return new SchedulePlan([], $expectedNext);
         }
 
-        if ($expectedNext < $now && $spec->misfire === MisfirePolicy::Skip) {
+        // cron 触发点落在整分，而 SystemClock 带毫秒/微秒：准点轮询几乎总是
+        // 比触发点晚零点几秒。漏触发只按整分判定——落入当前分钟的触发算准点，
+        // 否则 skip 策略会把每一次准点执行都误当漏触发丢弃。
+        $nowMinute = $now->setTime((int) $now->format('H'), (int) $now->format('i'), 0);
+        $missed = $expectedNext < $nowMinute;
+
+        if ($missed && $spec->misfire === MisfirePolicy::Skip) {
             return new SchedulePlan([], $spec->nextAfter($now));
         }
-        if ($expectedNext < $now && $spec->misfire === MisfirePolicy::FireOnce) {
+        if ($missed && $spec->misfire === MisfirePolicy::FireOnce) {
             return new SchedulePlan([$now], $spec->nextAfter($now));
         }
 

@@ -66,4 +66,30 @@ final class SchedulePlannerTest extends TestCase
         self::assertCount(1, $plan->fireTimes);
         self::assertNull($plan->nextRunTime);
     }
+
+    public function testSkipPolicyStillFiresOnTimePollWithFractionalSeconds(): void
+    {
+        // 回归：SystemClock 带小数秒，准点轮询比整分触发点晚零点几秒，
+        // skip 策略不得把它误当漏触发丢弃。
+        $spec = ScheduleSpec::cron('* * * * *', MisfirePolicy::Skip);
+        $expected = new \DateTimeImmutable('2026-01-01 00:03:00.000000+00:00');
+        $now = new \DateTimeImmutable('2026-01-01 00:03:00.412345+00:00');
+
+        $plan = SchedulePlanner::plan($spec, $expected, $now, 10);
+
+        self::assertCount(1, $plan->fireTimes);
+        self::assertSame('2026-01-01 00:03:00', $plan->fireTimes[0]->format('Y-m-d H:i:s'));
+        self::assertSame('2026-01-01 00:04:00', $plan->nextRunTime?->format('Y-m-d H:i:s'));
+    }
+
+    public function testSkipPolicyDropsStrictlyMissedOccurrence(): void
+    {
+        $spec = ScheduleSpec::cron('* * * * *', MisfirePolicy::Skip);
+        $expected = new \DateTimeImmutable('2026-01-01 00:02:00.000000+00:00');
+        $now = new \DateTimeImmutable('2026-01-01 00:03:00.412345+00:00');
+
+        $plan = SchedulePlanner::plan($spec, $expected, $now, 10);
+
+        self::assertSame([], $plan->fireTimes);
+    }
 }
