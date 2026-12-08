@@ -8,6 +8,14 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Db\Connection;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Application\File\BoundedCopier;
+use Sandadmin\Application\File\FileRuntime;
+use Sandadmin\Application\File\FileService;
+use Sandadmin\Application\File\StorageConfig;
+use Sandadmin\Application\File\UploadService;
+use Sandadmin\Application\File\UsageService;
+use Sandadmin\Domain\File\UnavailableFileActorProvider;
+use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionDefinition;
@@ -21,14 +29,21 @@ use Sandadmin\Infra\Db\Connection\PluginExecutionScope;
 use Sandadmin\Infra\Db\Connection\PluginIdentityState;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Infra\File\FinfoMimeSniffer;
+use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
+use Sandadmin\Tests\Support\FakeCleanupQueue;
+use Sandadmin\Tests\Support\FakeFileRepository;
+use Sandadmin\Tests\Support\FakeIdempotencyStore;
 
 /** 命名连接注册表的静态装配语义：不连真实数据库，只核对隔离、复用、归属与显式失败。 */
 final class ConnectionRegistryTest extends TestCase
 {
+    private const INVENTORY_HANDLER = 'inventory\\Http\\OrderController::ping';
+
     private static string $caFile = '';
 
     public static function setUpBeforeClass(): void
@@ -64,7 +79,8 @@ final class ConnectionRegistryTest extends TestCase
         $plugin = $kernel->dispatchPluginHttpRoute(
             'GET',
             '/inventory/ping',
-            'inventory\Http\OrderController::ping',
+            self::INVENTORY_HANDLER,
+            self::INVENTORY_HANDLER,
             static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound) {
                 self::assertSame(PluginExecutionEntrypoint::Http, $identity->entrypoint());
 
@@ -86,7 +102,8 @@ final class ConnectionRegistryTest extends TestCase
         $kernel->dispatchPluginHttpRoute(
             'GET',
             '/inventory/ping',
-            'inventory\Http\OrderController::ping',
+            self::INVENTORY_HANDLER,
+            self::INVENTORY_HANDLER,
             static fn (PluginConnectionIdentity $identity, ConnectionRegistry $bound) => $bound->forPlugin($identity, 'orders'),
         );
     }
@@ -97,13 +114,19 @@ final class ConnectionRegistryTest extends TestCase
         $catalog = new PluginExecutionCatalog([[
             'method' => 'GET',
             'path' => '/inventory/ping',
-            'handler' => 'inventory\\Http\\OrderController::ping',
+            'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
         ]]);
         $kernel = BizKernel::fromRegistry($registry, new MemoryPluginRegistry(), $catalog);
 
         $this->expectException(ConnectionAccessException::class);
-        $kernel->dispatchPluginHttpRoute('GET', '/inventory/ping', 'inventory\Http\OrderController::ping', static fn (PluginConnectionIdentity $identity): string => $identity->code());
+        $kernel->dispatchPluginHttpRoute(
+            'GET',
+            '/inventory/ping',
+            self::INVENTORY_HANDLER,
+            self::INVENTORY_HANDLER,
+            static fn (PluginConnectionIdentity $identity): string => $identity->code(),
+        );
     }
 
     public function testRepeatedDefaultKernelAssemblyReusesBoundPluginRegistry(): void
@@ -129,8 +152,89 @@ final class ConnectionRegistryTest extends TestCase
             'GET',
             '/inventory/forged',
             'inventory\\Http\\OrderController::forged',
+            'inventory\\Http\\OrderController::forged',
             static fn (PluginConnectionIdentity $identity): string => $identity->code(),
         );
+    }
+
+    public function testRegisteredKeyWithMismatchedHttpCallbackIsRejectedBeforeExecution(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $kernel = self::bizKernel($registry);
+        $entered = false;
+
+        try {
+            $kernel->dispatchPluginHttpRoute(
+                'GET',
+                '/inventory/ping',
+                self::INVENTORY_HANDLER,
+                'inventory\\Http\\OrderController::forged',
+                static function () use (&$entered): null {
+                    $entered = true;
+
+                    return null;
+                },
+            );
+            self::fail('合法登记键配对错误回调时必须被拒绝');
+        } catch (ConnectionAccessException) {
+            self::assertFalse($entered, '配错回调不得进入插件执行域');
+        }
+    }
+
+    public function testRegisteredFileUsageWithMismatchedCallbackIsRejectedBeforeExecution(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $plugins = new MemoryPluginRegistry();
+        $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $trustedHandler = static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => $identity;
+        $catalog = new PluginExecutionCatalog(
+            [],
+            [],
+            ['inventory.files' => ['plugin' => 'inventory', 'handler' => $trustedHandler]],
+        );
+        $root = sys_get_temp_dir() . '/sand-file-binding-' . bin2hex(random_bytes(6));
+        mkdir($root, 0o700, true);
+
+        try {
+            $repository = new FakeFileRepository();
+            $storage = LocalFileStorage::open($root);
+            $idempotency = new FakeIdempotencyStore();
+            $config = new StorageConfig(
+                $root,
+                StorageConfig::DEFAULT_MAX_BYTES,
+                StorageConfig::defaultAllowedMimeTypes(),
+                StorageConfig::defaultAllowedExtensions(),
+            );
+            $runtime = new FileRuntime(
+                uploads: new UploadService($storage, $repository, $config, new FinfoMimeSniffer(), new BoundedCopier(), $idempotency),
+                files: new FileService($repository, $storage, new FakeCleanupQueue(), $idempotency),
+                usages: new UsageService($repository),
+                usageAccess: new UnavailableUsageAccess(),
+                actors: new UnavailableFileActorProvider(),
+                registry: $registry,
+                plugins: $plugins,
+                executionCatalog: $catalog,
+            );
+            $identity = $runtime->dispatchPluginFileUsage('inventory.files', $trustedHandler);
+            self::assertSame(PluginExecutionEntrypoint::File, $identity->entrypoint());
+
+            $entered = false;
+            $wrongHandler = static function () use (&$entered): null {
+                $entered = true;
+
+                return null;
+            };
+            try {
+                $runtime->dispatchPluginFileUsage('inventory.files', $wrongHandler);
+                self::fail('合法文件用途键配对错误回调时必须被拒绝');
+            } catch (ConnectionAccessException) {
+                self::assertFalse($entered, '文件配错回调不得进入插件执行域');
+            }
+        } finally {
+            if (is_dir($root)) {
+                @rmdir($root);
+            }
+        }
     }
 
     public function testExternalCallerCannotBindScopeOrForgeIdentity(): void
@@ -166,7 +270,8 @@ final class ConnectionRegistryTest extends TestCase
         $kernelA->dispatchPluginHttpRoute(
             'GET',
             '/inventory/ping',
-            'inventory\Http\OrderController::ping',
+            self::INVENTORY_HANDLER,
+            self::INVENTORY_HANDLER,
             static fn (PluginConnectionIdentity $identity) => $registryB->forPlugin($identity, 'orders'),
         );
     }
@@ -177,7 +282,8 @@ final class ConnectionRegistryTest extends TestCase
         $leaked = self::bizKernel($registry)->dispatchPluginHttpRoute(
             'GET',
             '/inventory/ping',
-            'inventory\Http\OrderController::ping',
+            self::INVENTORY_HANDLER,
+            self::INVENTORY_HANDLER,
             static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => $identity,
         );
 
@@ -191,7 +297,8 @@ final class ConnectionRegistryTest extends TestCase
         $copy = self::bizKernel($registry)->dispatchPluginHttpRoute(
             'GET',
             '/inventory/ping',
-            'inventory\Http\OrderController::ping',
+            self::INVENTORY_HANDLER,
+            self::INVENTORY_HANDLER,
             static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => clone $identity,
         );
 
@@ -450,7 +557,7 @@ final class ConnectionRegistryTest extends TestCase
             [[
                 'method' => 'GET',
                 'path' => '/inventory/ping',
-                'handler' => 'inventory\\Http\\OrderController::ping',
+                'handler' => self::INVENTORY_HANDLER,
                 'plugin' => $code,
             ]],
         );

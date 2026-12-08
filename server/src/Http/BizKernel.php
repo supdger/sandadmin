@@ -113,9 +113,11 @@ final readonly class BizKernel
     }
 
     /**
-     * HTTP 插件调度入口：插件主体只按宿主登记的 method+path+handler 路由绑定反查。
+     * HTTP 插件调度入口：插件主体只按宿主登记的 method+path+handler 路由绑定反查；
+     * 当前路由真实回调必须与登记处理器完全一致，防止合法键被拿来包装换绑回调。
      *
      * @template T
+     * @param mixed $handlerCallback Webman 路由对象持有的原始回调（闭包、数组或静态 callable 形态）
      * @param callable(PluginConnectionIdentity, ConnectionRegistry): T $work
      * @return T
      */
@@ -123,6 +125,7 @@ final readonly class BizKernel
         string $method,
         string $path,
         string $handlerKey,
+        mixed $handlerCallback,
         callable $work,
         ?string $requestId = null,
     ): mixed {
@@ -130,6 +133,9 @@ final readonly class BizKernel
         $pluginCode = $catalog->pluginForHttp($method, $path, $handlerKey);
         if ($pluginCode === null) {
             throw new ConnectionAccessException('插件 HTTP 路由未在宿主注册主体绑定，禁止进入执行上下文');
+        }
+        if (!$catalog->matchesHttpCallback($method, $path, $handlerKey, $handlerCallback)) {
+            throw new ConnectionAccessException('插件 HTTP 路由回调与宿主注册处理器不一致，禁止进入执行上下文');
         }
 
         return $this->dispatchPluginExecution($pluginCode, PluginExecutionEntrypoint::Http, $work, $requestId);

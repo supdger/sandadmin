@@ -28,7 +28,7 @@ final class PluginExecutionMiddlewareTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
     }
 
-    public function testMismatchedHandlerOnRegisteredPathIsRejected(): void
+    public function testMismatchedHandlerOnRegisteredPathIsRejectedBeforeDownstream(): void
     {
         $catalog = new PluginExecutionCatalog([[
             'method' => 'GET',
@@ -38,9 +38,42 @@ final class PluginExecutionMiddlewareTest extends TestCase
         ]]);
         $middleware = new PluginExecutionMiddleware($catalog);
         $request = self::request('/plugin/notes');
+        $downstream = false;
 
-        $this->expectException(ConnectionAccessException::class);
-        $middleware->process($request, static fn (): Response => new Response(200, [], 'ok'));
+        try {
+            $middleware->process($request, static function () use (&$downstream): Response {
+                $downstream = true;
+
+                return new Response(200, [], 'ok');
+            });
+            self::fail('登记路径换成未注册处理器时必须被拒绝');
+        } catch (ConnectionAccessException) {
+            self::assertFalse($downstream, '处理器不匹配时不得执行下游');
+        }
+    }
+
+    public function testClosureOnRegisteredPathIsRejectedBeforeDownstream(): void
+    {
+        $catalog = new PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/plugin/notes',
+            'handler' => 'plugin\\inventory\\app\\controller\\NoteController::index',
+            'plugin' => 'inventory',
+        ]]);
+        $middleware = new PluginExecutionMiddleware($catalog);
+        $request = self::request('/plugin/notes', static fn (): Response => new Response(200, [], 'closure'));
+        $downstream = false;
+
+        try {
+            $middleware->process($request, static function () use (&$downstream): Response {
+                $downstream = true;
+
+                return new Response(200, [], 'ok');
+            });
+            self::fail('登记路径换成闭包时必须被拒绝');
+        } catch (ConnectionAccessException) {
+            self::assertFalse($downstream, '闭包换绑时不得执行下游');
+        }
     }
 
     public function testGeneratedArtifactBindingsLoad(): void
@@ -73,10 +106,10 @@ final class PluginExecutionMiddlewareTest extends TestCase
         return new Response(200, [], 'forged');
     }
 
-    private static function request(string $path): Request
+    private static function request(string $path, ?callable $callback = null): Request
     {
         $request = new Request('GET ' . $path . " HTTP/1.1\r\nHost: example.test\r\n\r\n");
-        $request->route = new Route(['GET'], $path, [self::class, 'forgedHandler']);
+        $request->route = new Route(['GET'], $path, $callback ?? [self::class, 'forgedHandler']);
 
         return $request;
     }

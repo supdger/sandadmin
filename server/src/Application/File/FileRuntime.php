@@ -55,7 +55,12 @@ final readonly class FileRuntime
             return null;
         }
         try {
-            return self::fromRegistry($registry, $fileConfig);
+            return self::fromRegistry(
+                $registry,
+                $fileConfig,
+                null,
+                PluginExecutionCatalog::fromDefaultFile(self::resolvePluginFileUsages($fileConfig)),
+            );
         } catch (\Throwable $exception) {
             error_log('file 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
 
@@ -119,8 +124,12 @@ final readonly class FileRuntime
         }
         $catalog = $this->executionCatalog ?? PluginExecutionCatalog::empty();
         $pluginCode = $catalog->pluginForFileUsage($usageKey);
-        if ($pluginCode === null) {
+        $trustedHandler = $catalog->fileUsageHandler($usageKey);
+        if ($pluginCode === null || $trustedHandler === null) {
             throw new ConnectionAccessException('插件文件用途未在宿主注册主体绑定，禁止进入执行上下文');
+        }
+        if (!$catalog->matchesFileUsageHandler($usageKey, $handler)) {
+            throw new ConnectionAccessException('插件文件用途回调与宿主注册处理器不一致，禁止进入执行上下文');
         }
         $registry = $this->registry;
         $scope = $registry->resolvePluginScope($this->plugins);
@@ -135,8 +144,8 @@ final readonly class FileRuntime
             return $scope->dispatch(
                 $pluginCode,
                 PluginExecutionEntrypoint::File,
-                static function (PluginConnectionIdentity $identity) use ($handler, $registry): mixed {
-                    $closure = $handler instanceof \Closure ? $handler : \Closure::fromCallable($handler);
+                static function (PluginConnectionIdentity $identity) use ($trustedHandler, $registry): mixed {
+                    $closure = $trustedHandler instanceof \Closure ? $trustedHandler : \Closure::fromCallable($trustedHandler);
 
                     return $closure->__invoke($identity, $registry);
                 },
@@ -157,6 +166,22 @@ final readonly class FileRuntime
                 }
             }
         }
+    }
+
+    /**
+     * 宿主文件配置里的插件用途绑定表；键非法或不是数组时不静默降级为空表。
+     *
+     * @param array<array-key, mixed> $fileConfig
+     * @return array<array-key, mixed>
+     */
+    private static function resolvePluginFileUsages(array $fileConfig): array
+    {
+        $bindings = $fileConfig['plugin_file_usages'] ?? [];
+        if (!is_array($bindings)) {
+            throw new ConnectionAccessException('宿主插件文件用途绑定表形状非法');
+        }
+
+        return $bindings;
     }
 
     /**

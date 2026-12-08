@@ -35,18 +35,15 @@ final class PluginExecutionMiddleware implements MiddlewareInterface
     public function process(Request $request, callable $handler): Response
     {
         $route = $request->route;
-        $handlerKey = self::resolveHandlerKey($route->getCallback());
-        if ($handlerKey === null) {
-            return $this->response(($handler)($request));
-        }
         $method = strtoupper($request->method());
         $path = $route->getPath();
-        if ($this->catalog->pluginForHttp($method, $path, $handlerKey) === null) {
-            if ($this->catalog->hasHttpRoute($method, $path)) {
-                throw new ConnectionAccessException('插件 HTTP 路由处理器与宿主注册绑定不一致');
-            }
-
+        if (!$this->catalog->hasHttpRoute($method, $path)) {
             return $this->response(($handler)($request));
+        }
+        $routeCallback = $route->getCallback();
+        $handlerKey = PluginExecutionCatalog::resolveHandlerKey($routeCallback);
+        if ($handlerKey === null || $this->catalog->pluginForHttp($method, $path, $handlerKey) === null) {
+            throw new ConnectionAccessException('插件 HTTP 路由处理器与宿主注册绑定不一致');
         }
         $kernel = BizKernel::fromWebman();
         if (!$kernel instanceof BizKernel) {
@@ -57,25 +54,12 @@ final class PluginExecutionMiddleware implements MiddlewareInterface
             $method,
             $path,
             $handlerKey,
+            $routeCallback,
             static fn (): mixed => ($handler)($request),
             $requestId,
         );
 
         return $this->response($response);
-    }
-
-    private static function resolveHandlerKey(mixed $callback): ?string
-    {
-        if (!is_array($callback)) {
-            return null;
-        }
-        $class = $callback[0] ?? null;
-        $action = $callback[1] ?? null;
-        if (!is_string($class) || !is_string($action) || $class === '' || $action === '') {
-            return null;
-        }
-
-        return $class . '::' . $action;
     }
 
     private function response(mixed $response): Response

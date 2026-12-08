@@ -8,25 +8,25 @@ declare(strict_types=1);
 namespace Sandadmin\Application\Plugin;
 
 /**
- * 宿主登记的插件执行主体绑定表。
+ * 宿主登记的插件执行主体与受信任处理器绑定表。
  * HTTP 绑定来自契约构建产物；任务与文件绑定由宿主装配时显式注入。
- * 调度入口只按绑定表反查插件主体，不接受调用方自报插件名。
+ * 调度入口只按绑定表反查插件主体并核验处理器身份，不接受调用方自报插件名。
  */
 final readonly class PluginExecutionCatalog
 {
-    /** @var array<string, string> */
+    /** @var array<string, array{handler: string, plugin: string}> */
     private array $httpRoutes;
 
     /** @var array<string, string> */
     private array $taskTypes;
 
-    /** @var array<string, string> */
+    /** @var array<string, array{plugin: string, handler: callable}> */
     private array $fileUsages;
 
     /**
      * @param list<array{method: string, path: string, handler: string, plugin: string}> $httpBindings
      * @param array<string, string> $taskBindings 任务类型 => 插件标识
-     * @param array<string, string> $fileUsageBindings 文件用途键 => 插件标识
+     * @param array<array-key, mixed> $fileUsageBindings 文件用途键 => 宿主登记的 plugin+handler 绑定
      */
     public function __construct(array $httpBindings = [], array $taskBindings = [], array $fileUsageBindings = [])
     {
@@ -38,35 +38,27 @@ final readonly class PluginExecutionCatalog
             $plugin = self::pluginCode($binding['plugin'], 'http.' . $index);
             if (!in_array($method, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'], true)
                 || !str_starts_with($path, '/')
-                || preg_match('/^[A-Za-z_][A-Za-z0-9_\\\\]*::[A-Za-z_][A-Za-z0-9_]*$/', $handler) !== 1) {
+                || !self::isHandlerKey($handler)) {
                 throw new \InvalidArgumentException('插件 HTTP 执行绑定形状非法');
             }
-            $key = self::httpKey($method, $path, $handler);
-            if (isset($httpRoutes[$key]) && $httpRoutes[$key] !== $plugin) {
+            $routeKey = self::httpRouteKey($method, $path);
+            if (isset($httpRoutes[$routeKey])) {
                 throw new \InvalidArgumentException('插件 HTTP 执行绑定重复');
             }
-            $httpRoutes[$key] = $plugin;
+            $httpRoutes[$routeKey] = ['handler' => $handler, 'plugin' => $plugin];
         }
 
         $taskTypes = [];
         foreach ($taskBindings as $type => $plugin) {
-            if (preg_match('/^[a-z][a-z0-9_.]{0,63}$/', $type) !== 1) {
+            if (preg_match('/^[a-z][a-z0-9_.]{0,63}$/', (string) $type) !== 1) {
                 throw new \InvalidArgumentException('插件任务类型非法');
             }
-            $taskTypes[$type] = self::pluginCode($plugin, 'task.' . $type);
-        }
-
-        $fileUsages = [];
-        foreach ($fileUsageBindings as $usage => $plugin) {
-            if (preg_match('/^[a-z][a-z0-9._-]{0,127}$/', $usage) !== 1) {
-                throw new \InvalidArgumentException('插件文件用途键非法');
-            }
-            $fileUsages[$usage] = self::pluginCode($plugin, 'file.' . $usage);
+            $taskTypes[(string) $type] = self::pluginCode($plugin, 'task.' . (string) $type);
         }
 
         $this->httpRoutes = $httpRoutes;
         $this->taskTypes = $taskTypes;
-        $this->fileUsages = $fileUsages;
+        $this->fileUsages = self::normalizeFileUsageBindings($fileUsageBindings);
     }
 
     public static function empty(): self
@@ -74,8 +66,13 @@ final readonly class PluginExecutionCatalog
         return new self();
     }
 
-    /** 读取契约构建产物中的 HTTP 路由主体绑定；产物缺 bindings 字段按空表处理。 */
-    public static function fromGeneratedFile(string $file): self
+    /**
+     * 读取契约构建产物中的 HTTP 路由主体绑定；产物缺 bindings 字段按空表处理。
+     *
+     * @param array<string, string> $taskBindings
+     * @param array<array-key, mixed> $fileUsageBindings
+     */
+    public static function fromGeneratedFile(string $file, array $taskBindings = [], array $fileUsageBindings = []): self
     {
         $raw = is_file($file) ? file_get_contents($file) : false;
         $decoded = is_string($raw) ? json_decode($raw, true) : null;
@@ -87,7 +84,7 @@ final readonly class PluginExecutionCatalog
             throw new \RuntimeException('插件路由主体绑定产物的 bindings 不是 list');
         }
         $bindings = [];
-        foreach ($rows as $index => $row) {
+        foreach ($rows as $row) {
             if (!is_array($row)) {
                 throw new \RuntimeException('插件路由主体绑定产物行不是 map');
             }
@@ -99,29 +96,92 @@ final readonly class PluginExecutionCatalog
             ];
         }
 
-        return new self($bindings);
+        return new self($bindings, $taskBindings, $fileUsageBindings);
     }
 
-    public static function fromDefaultFile(): self
+    /**
+     * 宿主 Webman 默认装配使用的执行绑定表：HTTP 来自契约产物，
+     * 文件用途回调只能由宿主配置显式登记，不能由调用方现场自报。
+     *
+     * @param array<array-key, mixed> $fileUsageBindings
+     */
+    public static function fromDefaultFile(array $fileUsageBindings = []): self
     {
-        return self::fromGeneratedFile(dirname(__DIR__, 3) . '/config/plugin-routes.generated.json');
+        return self::fromGeneratedFile(dirname(__DIR__, 3) . '/config/plugin-routes.generated.json', [], $fileUsageBindings);
+    }
+
+    /**
+     * 校验并规范化文件用途绑定。闭包按对象身份绑定；类方法/函数回调
+     * 必须是真实 callable，避免把声明表写成可复制冒用的字符串口令。
+     *
+     * @param array<array-key, mixed> $bindings
+     * @return array<string, array{plugin: string, handler: callable}>
+     */
+    public static function normalizeFileUsageBindings(array $bindings): array
+    {
+        $normalized = [];
+        foreach ($bindings as $usage => $binding) {
+            if (!is_string($usage) || preg_match('/^[a-z][a-z0-9._-]{0,127}$/', $usage) !== 1) {
+                throw new \InvalidArgumentException('插件文件用途键非法');
+            }
+            if (!is_array($binding)) {
+                throw new \InvalidArgumentException('插件文件用途绑定形状非法');
+            }
+            $handler = $binding['handler'] ?? null;
+            if (!is_callable($handler) || (is_object($handler) && !$handler instanceof \Closure)) {
+                throw new \InvalidArgumentException('插件文件用途受信任回调非法');
+            }
+            $normalized[$usage] = [
+                'plugin' => self::pluginCode($binding['plugin'] ?? null, 'file.' . $usage),
+                'handler' => $handler,
+            ];
+        }
+
+        return $normalized;
     }
 
     public function pluginForHttp(string $method, string $path, string $handler): ?string
     {
-        return $this->httpRoutes[self::httpKey(strtoupper($method), $path, $handler)] ?? null;
+        $binding = $this->httpRoutes[self::httpRouteKey(strtoupper($method), $path)] ?? null;
+        if ($binding === null || $binding['handler'] !== $handler) {
+            return null;
+        }
+
+        return $binding['plugin'];
     }
 
     public function hasHttpRoute(string $method, string $path): bool
     {
-        $prefix = strtoupper($method) . ' ' . $path . ' ';
-        foreach (array_keys($this->httpRoutes) as $key) {
-            if (str_starts_with($key, $prefix)) {
-                return true;
-            }
-        }
+        return isset($this->httpRoutes[self::httpRouteKey(strtoupper($method), $path)]);
+    }
 
-        return false;
+    /** 当前路由真实回调必须能解析为与登记项完全相同的类方法处理器。 */
+    public function matchesHttpCallback(string $method, string $path, string $handler, mixed $callback): bool
+    {
+        return self::resolveHandlerKey($callback) === $handler
+            && $this->pluginForHttp($method, $path, $handler) !== null;
+    }
+
+    /** 只识别契约允许的类方法回调；闭包、函数名与畸形数组一律不可识别。 */
+    public static function resolveHandlerKey(mixed $callback): ?string
+    {
+        if (is_string($callback)) {
+            return self::isHandlerKey($callback) ? $callback : null;
+        }
+        if (!is_array($callback)) {
+            return null;
+        }
+        $class = $callback[0] ?? null;
+        $action = $callback[1] ?? null;
+        if (is_object($class)) {
+            $class = $class::class;
+        }
+        if (!is_string($class) || !is_string($action)) {
+            return null;
+        }
+        $handler = $class . '::' . $action;
+
+        return self::isHandlerKey($handler) ? $handler : null;
     }
 
     public function pluginForTask(string $type): ?string
@@ -131,12 +191,66 @@ final readonly class PluginExecutionCatalog
 
     public function pluginForFileUsage(string $usage): ?string
     {
-        return $this->fileUsages[$usage] ?? null;
+        return $this->fileUsages[$usage]['plugin'] ?? null;
     }
 
-    private static function httpKey(string $method, string $path, string $handler): string
+    public function fileUsageHandler(string $usage): ?callable
     {
-        return $method . ' ' . $path . ' ' . $handler;
+        return $this->fileUsages[$usage]['handler'] ?? null;
+    }
+
+    public function matchesFileUsageHandler(string $usage, callable $handler): bool
+    {
+        $trusted = $this->fileUsageHandler($usage);
+
+        return $trusted !== null && self::matchesCallback($trusted, $handler);
+    }
+
+    private static function matchesCallback(callable $trusted, callable $candidate): bool
+    {
+        if ($trusted instanceof \Closure || $candidate instanceof \Closure) {
+            return $trusted === $candidate;
+        }
+        if (is_string($trusted) && is_string($candidate)) {
+            return $trusted === $candidate;
+        }
+        $trustedKey = is_array($trusted) ? self::resolveStaticCallbackKey($trusted) : (is_string($trusted) ? $trusted : null);
+        $candidateKey = is_array($candidate) ? self::resolveStaticCallbackKey($candidate) : (is_string($candidate) ? $candidate : null);
+        if ($trustedKey !== null && $candidateKey !== null) {
+            return $trustedKey === $candidateKey;
+        }
+        if (!is_array($trusted) || !is_array($candidate)) {
+            return false;
+        }
+        $trustedTarget = $trusted[0];
+        $candidateTarget = $candidate[0];
+
+        return is_object($trustedTarget)
+            && is_object($candidateTarget)
+            && $trustedTarget === $candidateTarget
+            && $trusted[1] === $candidate[1];
+    }
+
+    /** @param array<array-key, mixed> $callback */
+    private static function resolveStaticCallbackKey(array $callback): ?string
+    {
+        $target = $callback[0] ?? null;
+        $action = $callback[1] ?? null;
+        if (!is_string($target) || !is_string($action) || $target === '' || $action === '') {
+            return null;
+        }
+
+        return $target . '::' . $action;
+    }
+
+    private static function httpRouteKey(string $method, string $path): string
+    {
+        return $method . ' ' . $path;
+    }
+
+    private static function isHandlerKey(string $handler): bool
+    {
+        return preg_match('/^[A-Za-z_][A-Za-z0-9_\\\\]*::[A-Za-z_][A-Za-z0-9_]*$/', $handler) === 1;
     }
 
     private static function pluginCode(mixed $plugin, string $field): string

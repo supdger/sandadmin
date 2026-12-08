@@ -36,6 +36,8 @@ use Sandadmin\Task\TaskState;
  */
 final class ConnectionRegistryIntegrationTest extends TestCase
 {
+    private const INVENTORY_HANDLER = 'inventory\\Http\\OrderController::ping';
+
     protected function setUp(): void
     {
         $url = getenv('SAND_TEST_DB_URL');
@@ -145,15 +147,27 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         $registry = self::registry($observer, true);
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $fileUsageHandler = static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound): PluginConnectionIdentity {
+            self::assertSame(PluginExecutionEntrypoint::File, $identity->entrypoint());
+            self::assertSame('inventory', $identity->code());
+            $conn = $bound->forPlugin($identity, 'orders');
+            $pdo = $conn->getNativeConnection();
+            self::assertInstanceOf(\PDO::class, $pdo);
+            self::assertStringContainsString('sand_conn_plugin', self::sessionRole($pdo));
+            $conn->executeStatement("INSERT INTO sand_inventory_probe (id, marker) VALUES (3, 'file-ok')");
+            self::assertPluginDenied($conn);
+
+            return $identity;
+        };
         $executionCatalog = new PluginExecutionCatalog(
             [[
                 'method' => 'GET',
                 'path' => '/inventory/ping',
-                'handler' => 'inventory\\Http\\OrderController::ping',
+                'handler' => self::INVENTORY_HANDLER,
                 'plugin' => 'inventory',
             ]],
             [],
-            ['inventory.files' => 'inventory'],
+            ['inventory.files' => ['plugin' => 'inventory', 'handler' => $fileUsageHandler]],
         );
 
         $fileRoot = sys_get_temp_dir() . '/sand-conn-file-' . bin2hex(random_bytes(6));
@@ -181,6 +195,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                     'GET',
                     '/inventory/forged',
                     'inventory\\Http\\OrderController::forged',
+                    'inventory\\Http\\OrderController::forged',
                     static fn (): null => null,
                     'req_plugin_http_forge',
                 );
@@ -188,10 +203,29 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             } catch (ConnectionAccessException) {
                 $this->addToAssertionCount(1);
             }
+            $wrongHttpEntered = false;
+            try {
+                $bizKernel->dispatchPluginHttpRoute(
+                    'GET',
+                    '/inventory/ping',
+                    self::INVENTORY_HANDLER,
+                    'inventory\\Http\\OrderController::forged',
+                    static function () use (&$wrongHttpEntered): null {
+                        $wrongHttpEntered = true;
+
+                        return null;
+                    },
+                    'req_plugin_http_wrong_callback',
+                );
+                self::fail('合法 HTTP 登记键配对错误回调时必须被拒绝');
+            } catch (ConnectionAccessException) {
+                self::assertFalse($wrongHttpEntered, 'HTTP 配错回调不得进入插件执行域');
+            }
             $leakedHttp = $bizKernel->dispatchPluginHttpRoute(
                 'GET',
                 '/inventory/ping',
-                'inventory\\Http\\OrderController::ping',
+                self::INVENTORY_HANDLER,
+                self::INVENTORY_HANDLER,
                 static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound): PluginConnectionIdentity {
                     self::assertSame(PluginExecutionEntrypoint::Http, $identity->entrypoint());
                     self::assertSame('inventory', $identity->code());
@@ -316,20 +350,25 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             } catch (ConnectionAccessException) {
                 $this->addToAssertionCount(1);
             }
+            $wrongFileEntered = false;
+            $wrongFileHandler = static function () use (&$wrongFileEntered): null {
+                $wrongFileEntered = true;
+
+                return null;
+            };
+            try {
+                $fileRuntime->dispatchPluginFileUsage(
+                    'inventory.files',
+                    $wrongFileHandler,
+                    'req_plugin_file_wrong_callback',
+                );
+                self::fail('合法文件用途键配对错误回调时必须被拒绝');
+            } catch (ConnectionAccessException) {
+                self::assertFalse($wrongFileEntered, '文件配错回调不得进入插件执行域');
+            }
             $leakedFile = $fileRuntime->dispatchPluginFileUsage(
                 'inventory.files',
-                static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound): PluginConnectionIdentity {
-                    self::assertSame(PluginExecutionEntrypoint::File, $identity->entrypoint());
-                    self::assertSame('inventory', $identity->code());
-                    $conn = $bound->forPlugin($identity, 'orders');
-                    $pdo = $conn->getNativeConnection();
-                    self::assertInstanceOf(\PDO::class, $pdo);
-                    self::assertStringContainsString('sand_conn_plugin', self::sessionRole($pdo));
-                    $conn->executeStatement("INSERT INTO sand_inventory_probe (id, marker) VALUES (3, 'file-ok')");
-                    self::assertPluginDenied($conn);
-
-                    return $identity;
-                },
+                $fileUsageHandler,
                 'req_plugin_file_1',
             );
             try {
