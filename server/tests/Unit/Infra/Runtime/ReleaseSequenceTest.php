@@ -119,11 +119,12 @@ final class ReleaseSequenceTest extends TestCase
         $internal = $root . '/certs/internal.pem';
         file_put_contents($system, self::certificate('release-system-root'));
         file_put_contents($internal, self::certificate('release-internal-ca'));
-        file_put_contents($root . '/.env', "SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH=\${SAND_TEST_CA_DIR}/system.pem\nSAND_OUTBOUND_INTERNAL_CA_PATHS=\${SAND_TEST_CA_DIR}/internal.pem\n");
+        $internalUrl = 'file://' . $internal;
+        file_put_contents($root . '/.env', "SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH=\${SAND_TEST_CA_DIR}/system.pem\nSAND_OUTBOUND_INTERNAL_CA_PATHS={$internalUrl}\n");
 
         $config = self::outboundConfig($root);
         self::assertSame($system, $config['system_ca_bundle_path']);
-        self::assertSame([$internal], $config['internal_ca_paths']);
+        self::assertSame([$internalUrl], $config['internal_ca_paths']);
         self::assertSame('/process-env-wrong.pem', getenv('SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH'));
 
         self::probeClient(81, $config);

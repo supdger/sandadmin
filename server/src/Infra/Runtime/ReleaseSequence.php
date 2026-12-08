@@ -542,7 +542,10 @@ final class ReleaseSequence
 
     private static function resolvePath(string $path, string $root): string
     {
-        if (str_starts_with($path, '/') || str_starts_with($path, '\\') || preg_match('/^[A-Za-z]:[\\\\\/]/', $path) === 1) {
+        if (preg_match('/^file:\/\//i', $path) === 1
+            || str_starts_with($path, '/')
+            || str_starts_with($path, '\\')
+            || preg_match('/^[A-Za-z]:[\\\\\/]/', $path) === 1) {
             return $path;
         }
 
