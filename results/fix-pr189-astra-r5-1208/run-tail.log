@@ -1,0 +1,43 @@
+已完成并推送。
+
+- 结果文件：[RESULT.md](file:///Users/supdger/agent-work/assistant/fix-pr189-astra-r5-1208/RESULT.md)
+- 分支：`feat/step2-unified-1208`
+- 提交：`7a1f830ba6b09201fbb7e59b14f06d4de3c02e98`
+- 推送：普通快进推送成功，远端已验证指向该提交；未 force、未新建 PR、未合并 PR。
+- 独立验收：通过，允许推送。
+
+关键结果：
+
+1. `PluginExecutionMiddleware` 已改为先按 `(method,path)` 查宿主插件路由登记；已登记路径遇到 Closure、不可识别回调或换绑处理器时，在执行下游前 fail-closed 拒绝。
+2. HTTP 入口核验“合法登记键 + 当前真实路由回调”配对；文件入口核验并执行宿主登记的 trusted handler，且 Webman 默认装配已显式注入 `plugin_file_usages`。
+3. 已补中间件闭包/换绑负例、HTTP 合法键配错回调负例、文件合法键配错回调负例；均证明拒绝且不执行下游/不进入插件执行域。
+4. diff 仅 8 个相关 `server/config`、`server/src`、`server/tests` 文件；未触碰 `pet_retail`、进销存、旧 `sand-package`、封存 `0001-0007` SQL 或迁移 SQL。
+
+验证证据：
+
+- `bash tools/pre-merge.sh --fast`：通过，exit 0
+- PHPUnit unit 全套：`1595 tests, 9910 assertions` 通过
+- 目标单测：`27 tests, 43 assertions` 通过
+- PG15 集成：`ConnectionRegistryIntegrationTest`：`4 tests, 130 assertions` 通过
+- PHPStan level max：无错误
+- `tools/naming_check.py code`：exit 0，无 FAIL/WARN
+- 独立验收另做 14/14 边界探针断言通过
+
+残余说明：未跑 MySQL 8.4 集成矩阵和 `--full`；本次要求的 PG15 与 `--fast` 已真实通过。独立验收记录了 HTTP 管道模式下 `$work` 仍由调用方传入的结构性限制，但本轮需求允许“严格校验传入回调身份与登记项完全一致”，该核验已实现，不作为本轮阻断。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / effort 未单独记录（sessions.db 记录 `swe-2-1-high`，响应记录 `SWE-2.1 High`）
+- 子 Agent：
+  - `dv-implementer-sonnet` = 请求 `dv-implementer-sonnet` → 实际记录 `SWE-2.1 High`
+  - `dv-verifier-swe` = 请求 `dv-verifier-swe` → 实际记录 `SWE-2.1 High`
+  - `dv-implementer` = 请求 `dv-implementer` → 实际记录 `SWE-2.1 High`
+
+## 任务记录
+
+- 已修改：`server/config/file.php`、`server/src/Application/File/FileRuntime.php`、`server/src/Application/Plugin/PluginExecutionCatalog.php`、`server/src/Http/BizKernel.php`、`server/src/Http/Middleware/PluginExecutionMiddleware.php` 及 3 个相关测试文件；另在交接目录写入 `RESULT.md`
+- 已验证：`pre-merge --fast`、PHPStan、命名检查、目标单测、PG15 集成测试、独立验收探针均通过
+- 已提交/已部署：已提交并推送远端；未部署
+- 未完成：无本轮阻断；MySQL 8.4 集成矩阵与 `--full` 未跑
+
+=== RUN COMPLETE ===
