@@ -82,7 +82,9 @@ final class PasswordExpirationMiddleware implements MiddlewareInterface
 
     private function allowed(string $path): bool
     {
-        return in_array($path, self::ALLOWED_PATHS, true);
+        return in_array($path, self::ALLOWED_PATHS, true)
+            || $path === '/api/admin/v1/auth/recovery'
+            || str_starts_with($path, '/api/admin/v1/auth/recovery/');
     }
 
     private function mustChangePassword(int $userId): bool
