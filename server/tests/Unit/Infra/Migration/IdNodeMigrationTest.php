@@ -82,8 +82,8 @@ final class IdNodeMigrationTest extends TestCase
     {
         $sql = self::oneLine(self::read(self::DIR . '/mysql/' . self::UP));
 
-        self::assertStringContainsString('id int NOT NULL AUTO_INCREMENT PRIMARY KEY', $sql);
-        self::assertStringContainsString('node_id smallint NOT NULL', $sql);
+        self::assertStringContainsString('id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY', $sql);
+        self::assertStringContainsString('node_id int NOT NULL', $sql);
         self::assertStringContainsString('lease_token varbinary(32) NULL', $sql);
         self::assertStringContainsString('reserved_until_time datetime(3) NULL', $sql);
         self::assertStringContainsString('CREATE TABLE sand_system_id_node', $sql);

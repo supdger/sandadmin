@@ -117,7 +117,7 @@ final class MigrationLock
         [$classId, $objectId] = self::postgresKeyParts($this->key);
         $count = $this->conn->fetchOne(
             "SELECT COUNT(*) FROM pg_locks"
-            . " WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+            . " WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted"
             . ' AND classid = :classid AND objid = :objid',
             ['classid' => $classId, 'objid' => $objectId],
         );
@@ -207,16 +207,25 @@ final class MigrationLock
         return [$classId, $objectId];
     }
 
-    private function currentSessionId(): string
+    /**
+     * 物理会话标识是连接提供者、锁与执行器共同复核的同一事实；
+     * 虚拟连接重连后该值变化即视为原会话已消亡。
+     */
+    public static function physicalSessionId(Connection $conn, MigrationDialect $dialect): string
     {
-        $value = $this->dialect() === MigrationDialect::Mysql
-            ? $this->conn->fetchOne('SELECT CONNECTION_ID()')
-            : $this->conn->fetchOne('SELECT pg_backend_pid()');
+        $value = $dialect === MigrationDialect::Mysql
+            ? $conn->fetchOne('SELECT CONNECTION_ID()')
+            : $conn->fetchOne('SELECT pg_backend_pid()');
         if (!is_int($value) && !(is_string($value) && ctype_digit($value))) {
             throw new MigrationException('无法确认迁移锁绑定的物理会话标识');
         }
 
         return (string) $value;
+    }
+
+    private function currentSessionId(): string
+    {
+        return self::physicalSessionId($this->conn, $this->dialect());
     }
 
     private function databaseName(): string

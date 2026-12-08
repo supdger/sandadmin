@@ -893,12 +893,12 @@
                     },
                     "up": {
                         "name": "0008_create_id_node.sql",
-                        "sha256": "b6329c15cae829ea9b9a55b5f4e07fc28a97203367770c5a774572bbb8c5e6a4",
+                        "sha256": "bdd7820d6e4e90b32c51fde0bc8f2429d2fb3cd65f79c1ed663ef1d93ee192ba",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "f102c2d9327effffe3a81878562cfb14fa9005f1294f87602ae1a759c660f8c2"
+                                "sha256": "63abf20ad7834b43326aac3ea43061c7589b707f3604de2473b4c44d719d23e5"
                             }
                         ]
                     }
@@ -58459,7 +58459,7 @@
                                     "extra": "auto_increment",
                                     "generation": null,
                                     "nullable": false,
-                                    "type": "int"
+                                    "type": "bigint"
                                 },
                                 "lease_expire_time": {
                                     "collation": null,
@@ -58486,7 +58486,7 @@
                                     "extra": "",
                                     "generation": null,
                                     "nullable": false,
-                                    "type": "smallint"
+                                    "type": "int"
                                 },
                                 "owner_id": {
                                     "collation": "utf8mb4_0900_bin",

@@ -161,6 +161,47 @@ final class MigrationRecoveryTest extends TestCase
         self::assertSame(1, $row['open_slot'] ?? null);
     }
 
+    public function testFinalizeRechecksProtectedSessionImmediatelyBeforeCommit(): void
+    {
+        [, $conn, $runner, $attemptId] = $this->runnerWithSeededAttempt(
+            'sql_done',
+            1,
+            'lock-loss-before-final-commit',
+        );
+
+        try {
+            $runner->reconcile($attemptId, 'finalize', 'unit-finalize-evidence');
+            self::fail('最终提交前锁丢失必须拒绝 finalize');
+        } catch (\Throwable $error) {
+            $cause = $error->getPrevious();
+            self::assertNotNull($cause);
+            self::assertStringContainsString('锁', $cause->getMessage());
+        }
+        self::assertSame(0, $conn->commitCount, '锁复核失败时不得提交结案事务');
+    }
+
+    public function testFinalizeCommitUnknownKeepsOpenIntentAndFailsClosed(): void
+    {
+        [, $conn, $runner, $attemptId] = $this->runnerWithSeededAttempt(
+            'sql_done',
+            1,
+            'final-commit-unknown',
+        );
+
+        try {
+            $runner->reconcile($attemptId, 'finalize', 'unit-finalize-evidence');
+            self::fail('结案提交结果未知必须失败关闭，不得按成功返回');
+        } catch (\Throwable $error) {
+            self::assertStringContainsString('提交结果未知', $error->getMessage());
+        }
+        self::assertSame(1, $conn->commitCount);
+        self::assertFalse($conn->isTransactionActive());
+        $row = $conn->attemptRow($attemptId);
+        self::assertIsArray($row);
+        self::assertSame('sql_done', $row['state'] ?? null);
+        self::assertSame(1, $row['open_slot'] ?? null);
+    }
+
     public function testProbeTargetRejectsPostgresStandby(): void
     {
         $conn = new FakeMigrationConnection();
@@ -172,7 +213,7 @@ final class MigrationRecoveryTest extends TestCase
     }
 
     /** @return array{string, FakeMigrationConnection, MigrationRunner, string} */
-    private function runnerWithSeededAttempt(string $state, int $completedSteps = 0): array
+    private function runnerWithSeededAttempt(string $state, int $completedSteps = 0, string $failureMode = ''): array
     {
         $dir = $this->validMigrationFixture();
         $catalog = MigrationCatalog::load(['host' => $dir]);
@@ -193,7 +234,7 @@ final class MigrationRecoveryTest extends TestCase
             ]],
         ]);
         $attemptId = str_repeat('ab', 16);
-        $conn = new FakeMigrationConnection();
+        $conn = new FakeMigrationConnection(failureMode: $failureMode);
         $conn->seedAttempt([
             'id' => $attemptId,
             'batch_id' => str_repeat('cd', 16),
@@ -303,9 +344,12 @@ final class FakeMigrationConnection extends Connection
     /** @var array<string, array<string, mixed>> */
     private array $attemptRows = [];
     private bool $transactionActive = false;
+    /** @var array<string, array<string, mixed>>|null */
+    private ?array $transactionAttemptRows = null;
     public int $sessionId = 4242;
     public bool $isRecovery = false;
     public bool $lockHeld = true;
+    public int $commitCount = 0;
 
     /** @param array<string, mixed> $params */
     public function __construct(
@@ -380,16 +424,26 @@ final class FakeMigrationConnection extends Connection
     public function beginTransaction(): void
     {
         $this->transactionActive = true;
+        $this->transactionAttemptRows = $this->attemptRows;
     }
 
     public function commit(): void
     {
+        ++$this->commitCount;
+        if ($this->failureMode === 'final-commit-unknown') {
+            throw new \RuntimeException('injected final commit-unknown failure');
+        }
         $this->transactionActive = false;
+        $this->transactionAttemptRows = null;
     }
 
     public function rollBack(): void
     {
+        if ($this->transactionAttemptRows !== null) {
+            $this->attemptRows = $this->transactionAttemptRows;
+        }
         $this->transactionActive = false;
+        $this->transactionAttemptRows = null;
     }
 
     public function isTransactionActive(): bool
@@ -476,6 +530,10 @@ final class FakeMigrationConnection extends Connection
                 if ($this->failureMode === 'lock-loss-after-executing') {
                     $this->lockHeld = false;
                 }
+            }
+            if (($params['to_state'] ?? null) === 'succeeded'
+                && $this->failureMode === 'lock-loss-before-final-commit') {
+                $this->lockHeld = false;
             }
 
             return 1;

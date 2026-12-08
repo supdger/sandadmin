@@ -438,6 +438,7 @@ final class MigrationRunner
                     $evidence,
                     $this->actor,
                 );
+                $this->assertProtectedSession();
                 $this->conn->commit();
             } catch (\Throwable $error) {
                 if ($this->conn->isTransactionActive()) {
@@ -556,6 +557,7 @@ final class MigrationRunner
                 null,
                 null,
             );
+            $this->assertProtectedSession();
             $this->conn->commit();
 
             return $elapsed;
@@ -644,6 +646,7 @@ final class MigrationRunner
                     null,
                     null,
                 );
+                $this->assertProtectedSession();
                 $this->conn->commit();
             } catch (\Throwable $error) {
                 if ($this->conn->isTransactionActive()) {
@@ -879,6 +882,7 @@ final class MigrationRunner
                 $this->actor,
                 $attempt->completedSteps,
             );
+            $this->assertProtectedSession();
             $this->conn->commit();
         } catch (\Throwable $error) {
             if ($this->conn->isTransactionActive()) {
@@ -949,6 +953,7 @@ final class MigrationRunner
                 $evidence,
                 $this->actor,
             );
+            $this->assertProtectedSession();
             $this->conn->commit();
         } catch (\Throwable $error) {
             if ($this->conn->isTransactionActive()) {
@@ -1301,9 +1306,23 @@ final class MigrationRunner
         }
         $this->conn->executeStatement('SET SESSION lock_wait_timeout = 5');
         $this->conn->executeStatement('SET SESSION innodb_lock_wait_timeout = 5');
+        $autocommit = $this->conn->fetchOne('SELECT @@autocommit');
+        if (!self::mysqlSwitchEnabled($autocommit)) {
+            throw new MigrationException('MySQL 迁移会话必须启用 autocommit，确保执行意图独立提交');
+        }
         $mode = $this->conn->fetchOne('SELECT @@sql_mode');
-        if (!is_string($mode) || stripos($mode, 'STRICT_TRANS_TABLES') === false) {
-            throw new MigrationException('MySQL 迁移会话必须使用 STRICT_TRANS_TABLES，禁止静默截断或改写');
+        if (!is_string($mode)) {
+            throw new MigrationException('无法确认 MySQL 迁移会话 sql_mode');
+        }
+        $actualModes = array_filter(array_map(
+            static fn (string $item): string => strtoupper(trim($item)),
+            explode(',', $mode),
+        ));
+        $missingModes = array_values(array_diff(MigrationDialect::MYSQL_REQUIRED_SQL_MODES, $actualModes));
+        if ($missingModes !== []) {
+            throw new MigrationException(
+                'MySQL 迁移会话缺少严格模式开关：' . implode(',', $missingModes)
+            );
         }
         $checks = $this->conn->fetchAssociative('SELECT @@foreign_key_checks AS foreign_key_checks, @@unique_checks AS unique_checks');
         if (!is_array($checks)

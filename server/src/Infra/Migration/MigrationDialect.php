@@ -21,8 +21,23 @@ use Sandadmin\Infra\Migration\Exception\MigrationException;
  */
 enum MigrationDialect: string
 {
+    /** MySQL 8.4 迁移会话必须显式具备的严格模式与约束行为开关。 */
+    public const MYSQL_REQUIRED_SQL_MODES = [
+        'ONLY_FULL_GROUP_BY',
+        'STRICT_TRANS_TABLES',
+        'NO_ZERO_IN_DATE',
+        'NO_ZERO_DATE',
+        'ERROR_FOR_DIVISION_BY_ZERO',
+        'NO_ENGINE_SUBSTITUTION',
+    ];
+
     case Postgres = 'postgres';
     case Mysql = 'mysql';
+
+    public static function mysqlRequiredSqlMode(): string
+    {
+        return implode(',', self::MYSQL_REQUIRED_SQL_MODES);
+    }
 
     /**
      * @throws MigrationException 平台不受支持时
