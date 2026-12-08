@@ -94,7 +94,7 @@ final class OrgContextMiddleware implements MiddlewareInterface
             return $this->reject($request, OrgContextException::unavailable($error));
         }
         if ($this->orgContexts->has()) {
-            throw new \RuntimeException('组织上下文重复绑定');
+            throw new \RuntimeException('organization context is already bound');
         }
 
         $context = new SingleRequestContext($org, $requestId);
@@ -116,7 +116,7 @@ final class OrgContextMiddleware implements MiddlewareInterface
             $this->orgContexts->clear();
         }
         if (!$response instanceof Response) {
-            throw new \RuntimeException('组织上下文中间件下游必须返回 Response');
+            throw new \RuntimeException('organization context middleware downstream must return a Response');
         }
 
         return $response;
@@ -126,7 +126,7 @@ final class OrgContextMiddleware implements MiddlewareInterface
     {
         $response = ($handler)($request);
         if (!$response instanceof Response) {
-            throw new \RuntimeException('组织上下文中间件下游必须返回 Response');
+            throw new \RuntimeException('organization context middleware downstream must return a Response');
         }
 
         return $response;
@@ -139,7 +139,7 @@ final class OrgContextMiddleware implements MiddlewareInterface
         }
         try {
             if ($this->shards->connectionNameOf($org->shardKey()) === '') {
-                throw new \InvalidArgumentException('连接名不能为空');
+                throw new \InvalidArgumentException('connection name must not be empty');
             }
             OrgKeyGuard::assertCachePrefix($org->cachePrefix());
             OrgKeyGuard::assertStoragePrefix($org->storagePrefix());

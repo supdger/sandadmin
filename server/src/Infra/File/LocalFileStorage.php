@@ -137,7 +137,7 @@ final class LocalFileStorage
             try {
                 OrgKeyGuard::requireStorageKey($this->org, $key);
             } catch (OrgKeyException $error) {
-                throw FileException::internal('存储键组织前缀无效', $error);
+                throw FileException::internal('storage key organization prefix is invalid', $error);
             }
             $objectName = substr($key, strlen($this->org->storagePrefix()));
         }

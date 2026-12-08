@@ -34,10 +34,10 @@ final class AuthPublicRoutes
     {
         $method = strtoupper(trim($method));
         if (preg_match('/^[A-Z]+$/', $method) !== 1) {
-            throw new \InvalidArgumentException('HTTP 方法必须是字母');
+            throw new \InvalidArgumentException('HTTP method must contain only letters');
         }
         if (!str_starts_with($path, '/') || strlen($path) > 2048 || preg_match('/[\x00-\x20]/', $path) === 1) {
-            throw new \InvalidArgumentException('公开路由必须是精确路径');
+            throw new \InvalidArgumentException('public route must be an exact path');
         }
 
         return [$method, $path];
