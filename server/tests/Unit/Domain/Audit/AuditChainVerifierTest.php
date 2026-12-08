@@ -15,8 +15,8 @@ use Sandadmin\Domain\Audit\AuditChainVerifier;
 use Sandadmin\Domain\Audit\AuditChainViolationException;
 use Sandadmin\Domain\Audit\AuditCanonicalJson;
 use Sandadmin\Tests\Support\AuditFixture;
-use Sandadmin\Tests\Support\InMemoryAuditChainReader;
-use Sandadmin\Tests\Support\InMemoryAuditCheckpointStore;
+use Sandadmin\Tests\Support\MemoryChainReader;
+use Sandadmin\Tests\Support\MemoryCheckpointStore;
 
 final class AuditChainVerifierTest extends TestCase
 {
@@ -130,8 +130,8 @@ final class AuditChainVerifierTest extends TestCase
     {
         [$records] = self::chain(3);
         $highWaterHead = new AuditChainHead('org:1', 2, $records[1]->entryHash);
-        $reader = new InMemoryAuditChainReader($records, $highWaterHead);
-        $checkpoints = new InMemoryAuditCheckpointStore();
+        $reader = new MemoryChainReader($records, $highWaterHead);
+        $checkpoints = new MemoryCheckpointStore();
 
         $verified = (new AuditChainVerifier())->verify($reader, 'org:1', $checkpoints, 1);
 
@@ -145,28 +145,28 @@ final class AuditChainVerifierTest extends TestCase
     public function testHeadBelowTrustedCheckpointIsRejected(): void
     {
         [$records, $head] = self::chain(3);
-        $checkpoints = new InMemoryAuditCheckpointStore();
+        $checkpoints = new MemoryCheckpointStore();
         $verifier = new AuditChainVerifier();
-        $verifier->verify(new InMemoryAuditChainReader($records, $head), 'org:1', $checkpoints, 2);
+        $verifier->verify(new MemoryChainReader($records, $head), 'org:1', $checkpoints, 2);
 
         $rolledBackHead = new AuditChainHead('org:1', 2, $records[1]->entryHash);
 
         $this->expectException(AuditChainViolationException::class);
         $this->expectExceptionMessage('可信检查点');
-        $verifier->verify(new InMemoryAuditChainReader($records, $rolledBackHead), 'org:1', $checkpoints, 2);
+        $verifier->verify(new MemoryChainReader($records, $rolledBackHead), 'org:1', $checkpoints, 2);
     }
 
     public function testTrustedCheckpointRejectsSameLengthChainReplacement(): void
     {
         [$records, $head] = self::chain(3);
-        $checkpoints = new InMemoryAuditCheckpointStore();
+        $checkpoints = new MemoryCheckpointStore();
         $verifier = new AuditChainVerifier();
-        $verifier->verify(new InMemoryAuditChainReader($records, $head), 'org:1', $checkpoints, 2);
+        $verifier->verify(new MemoryChainReader($records, $head), 'org:1', $checkpoints, 2);
         [$replacementRecords, $replacementHead] = self::chain(3, 100);
 
         $this->expectException(AuditChainViolationException::class);
         $this->expectExceptionMessage('检查点位置');
-        $verifier->verify(new InMemoryAuditChainReader($replacementRecords, $replacementHead), 'org:1', $checkpoints, 2);
+        $verifier->verify(new MemoryChainReader($replacementRecords, $replacementHead), 'org:1', $checkpoints, 2);
     }
 
     /** @return array{0: list<AuditChainRecord>, 1: AuditChainHead} */

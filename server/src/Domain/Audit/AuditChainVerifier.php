@@ -21,7 +21,7 @@ final readonly class AuditChainVerifier
     public function verify(
         AuditChainReaderInterface $reader,
         string $chainKey,
-        AuditChainCheckpointStoreInterface $checkpointStore,
+        AuditCheckpointStoreInterface $checkpointStore,
         int $cursorBatchSize = 500,
     ): AuditChainHead {
         if ($cursorBatchSize < 1 || $cursorBatchSize > 1000) {
@@ -108,7 +108,7 @@ final readonly class AuditChainVerifier
         if (!hash_equals($expectedHash, $record->entryHash)) {
             throw new AuditChainViolationException('审计记录哈希不匹配，存在篡改');
         }
-        $this->assertDisplayCopyMatchesPayload($payload, $record->displayCopy);
+        $this->assertDisplayCopyMatches($payload, $record->displayCopy);
     }
 
     /** @return array<string, mixed> */
@@ -138,7 +138,7 @@ final readonly class AuditChainVerifier
      * @param array<string, mixed> $payload
      * @param array<string, mixed> $displayCopy
      */
-    private function assertDisplayCopyMatchesPayload(array $payload, array $displayCopy): void
+    private function assertDisplayCopyMatches(array $payload, array $displayCopy): void
     {
         $payloadCopy = $payload;
         unset($payloadCopy['schema']);

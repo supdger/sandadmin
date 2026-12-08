@@ -12,13 +12,13 @@ use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Sandadmin\Domain\Audit\AuditChainCheckpoint;
-use Sandadmin\Domain\Audit\AuditChainCheckpointStoreInterface;
+use Sandadmin\Domain\Audit\AuditCheckpointStoreInterface;
 
 /**
  * 可信检查点 DBAL 存储。表与链头账本分离，保存时同事务按行锁重读并只许
  * 单调前进；调用方可以把本对象接到独立连接/独立库或更高权限存储上。
  */
-final readonly class DbalAuditCheckpointStore implements AuditChainCheckpointStoreInterface
+final readonly class DbalCheckpointStore implements AuditCheckpointStoreInterface
 {
     public const TABLE = 'sand_system_audit_checkpoint';
 
@@ -47,7 +47,7 @@ final readonly class DbalAuditCheckpointStore implements AuditChainCheckpointSto
         if ($this->connection->isTransactionActive()) {
             throw new AuditStorageException('审计检查点连接必须独立，拒绝随外层事务提交');
         }
-        $retriedInitialInsertRace = false;
+        $retriedInsertRace = false;
         while (true) {
             try {
                 $this->saveOnce($checkpoint);
@@ -56,8 +56,8 @@ final readonly class DbalAuditCheckpointStore implements AuditChainCheckpointSto
             } catch (AuditStorageException $error) {
                 // 两个校验器同时为首条检查点 INSERT 时，唯一键冲突不是链违规；
                 // 回滚空事务后在行锁下重读，再按单调规则决出结果。
-                if (!$retriedInitialInsertRace && $error->getPrevious() instanceof UniqueConstraintViolationException) {
-                    $retriedInitialInsertRace = true;
+                if (!$retriedInsertRace && $error->getPrevious() instanceof UniqueConstraintViolationException) {
+                    $retriedInsertRace = true;
                     continue;
                 }
                 throw $error;

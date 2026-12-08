@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Domain\Audit;
 
 /** 可信检查点读写端口；实现应使用独立于链头账本的存储或授权边界。 */
-interface AuditChainCheckpointStoreInterface
+interface AuditCheckpointStoreInterface
 {
     public function checkpoint(string $chainKey): ?AuditChainCheckpoint;
 

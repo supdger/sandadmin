@@ -13,7 +13,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Audit\AuditChainCheckpoint;
 use Sandadmin\Domain\Audit\AuditChainVerifier;
 use Sandadmin\Infra\Audit\AuditStorageException;
-use Sandadmin\Infra\Audit\DbalAuditCheckpointStore;
+use Sandadmin\Infra\Audit\DbalCheckpointStore;
 use Sandadmin\Infra\Audit\DbalAuditStore;
 use Sandadmin\Tests\Support\AuditFixture;
 
@@ -84,7 +84,7 @@ final class DbalAuditStoreTest extends TestCase
             AuditFixture::event('100000000000000003'),
         ]);
 
-        (new AuditChainVerifier())->verify($this->store, 'org:1', new DbalAuditCheckpointStore($this->connection));
+        (new AuditChainVerifier())->verify($this->store, 'org:1', new DbalCheckpointStore($this->connection));
         $head = $this->store->chainHead('org:1');
         self::assertSame(3, $head->sequence);
         self::assertSame(3, count($this->store->chainRecords('org:1')));
@@ -97,8 +97,8 @@ final class DbalAuditStoreTest extends TestCase
             AuditFixture::event('100000000000000002', [], 1),
         ]);
 
-        (new AuditChainVerifier())->verify($this->store, 'org:1', new DbalAuditCheckpointStore($this->connection));
-        (new AuditChainVerifier())->verify($this->store, 'org:2', new DbalAuditCheckpointStore($this->connection));
+        (new AuditChainVerifier())->verify($this->store, 'org:1', new DbalCheckpointStore($this->connection));
+        (new AuditChainVerifier())->verify($this->store, 'org:2', new DbalCheckpointStore($this->connection));
         self::assertSame(1, $this->store->chainHead('org:1')->sequence);
         self::assertSame(1, $this->store->chainHead('org:2')->sequence);
     }
@@ -161,7 +161,7 @@ final class DbalAuditStoreTest extends TestCase
 
     public function testCheckpointStoreOnlyMovesForwardAndRejectsSameSequenceConflict(): void
     {
-        $checkpoints = new DbalAuditCheckpointStore($this->connection);
+        $checkpoints = new DbalCheckpointStore($this->connection);
         $hashOne = str_repeat('1', 64);
         $hashTwo = str_repeat('2', 64);
         $checkpoints->saveCheckpoint(new AuditChainCheckpoint('org:1', 1, $hashOne));
@@ -192,6 +192,6 @@ final class DbalAuditStoreTest extends TestCase
         $secondPage = $this->store->chainRecords('org:1', 1, 3, 2);
         self::assertSame([2, 3], array_map(static fn ($record): int => $record->sequence, $secondPage));
 
-        (new AuditChainVerifier())->verify($this->store, 'org:1', new DbalAuditCheckpointStore($this->connection), 1);
+        (new AuditChainVerifier())->verify($this->store, 'org:1', new DbalCheckpointStore($this->connection), 1);
     }
 }

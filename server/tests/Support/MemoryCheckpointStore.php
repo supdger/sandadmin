@@ -8,9 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Support;
 
 use Sandadmin\Domain\Audit\AuditChainCheckpoint;
-use Sandadmin\Domain\Audit\AuditChainCheckpointStoreInterface;
+use Sandadmin\Domain\Audit\AuditCheckpointStoreInterface;
 
-final class InMemoryAuditCheckpointStore implements AuditChainCheckpointStoreInterface
+final class MemoryCheckpointStore implements AuditCheckpointStoreInterface
 {
     private ?AuditChainCheckpoint $checkpoint = null;
 

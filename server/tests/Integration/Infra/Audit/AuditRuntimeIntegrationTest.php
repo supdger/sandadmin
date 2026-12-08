@@ -18,7 +18,7 @@ use Sandadmin\Domain\Audit\AuditEventKind;
 use Sandadmin\Domain\Audit\AuditRecorder;
 use Sandadmin\Domain\Audit\AuditRedactionPipeline;
 use Sandadmin\Infra\Audit\AuditFlushWorker;
-use Sandadmin\Infra\Audit\DbalAuditCheckpointStore;
+use Sandadmin\Infra\Audit\DbalCheckpointStore;
 use Sandadmin\Infra\Audit\DbalAuditStore;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\ProcessDatabase;
@@ -116,7 +116,7 @@ final class AuditRuntimeIntegrationTest extends TestCase
 
         self::assertTrue($worker->isDrained());
         self::assertSame(2, self::eventCount($this->conn));
-        $checkpoints = new DbalAuditCheckpointStore($this->conn);
+        $checkpoints = new DbalCheckpointStore($this->conn);
         $head = (new AuditChainVerifier())->verify($store, 'org:1', $checkpoints, 1);
         self::assertSame(2, $head->sequence);
         self::assertSame(2, $checkpoints->checkpoint('org:1')?->sequence);
@@ -173,7 +173,7 @@ final class AuditRuntimeIntegrationTest extends TestCase
 
         self::assertSame($workerCount * $eventsPerWorker, self::eventCount($this->conn));
         $store = new DbalAuditStore($this->conn);
-        $head = (new AuditChainVerifier())->verify($store, 'org:1', new DbalAuditCheckpointStore($this->conn), 2);
+        $head = (new AuditChainVerifier())->verify($store, 'org:1', new DbalCheckpointStore($this->conn), 2);
         self::assertSame($workerCount * $eventsPerWorker, $head->sequence);
     }
 
@@ -185,13 +185,13 @@ final class AuditRuntimeIntegrationTest extends TestCase
 
         $this->expectException(AuditChainViolationException::class);
         $this->expectExceptionMessage('副本');
-        (new AuditChainVerifier())->verify($store, 'org:1', new DbalAuditCheckpointStore($this->conn));
+        (new AuditChainVerifier())->verify($store, 'org:1', new DbalCheckpointStore($this->conn));
     }
 
     public function testTrustedCheckpointDetectsRollbackOnRealDatabase(): void
     {
         $store = new DbalAuditStore($this->conn);
-        $checkpoints = new DbalAuditCheckpointStore($this->conn);
+        $checkpoints = new DbalCheckpointStore($this->conn);
         $store->appendBatch([
             AuditFixture::event('100000000000000001'),
             AuditFixture::event('100000000000000002'),

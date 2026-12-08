@@ -11,7 +11,7 @@ use Sandadmin\Domain\Audit\AuditChainHead;
 use Sandadmin\Domain\Audit\AuditChainReaderInterface;
 use Sandadmin\Domain\Audit\AuditChainRecord;
 
-final class InMemoryAuditChainReader implements AuditChainReaderInterface
+final class MemoryChainReader implements AuditChainReaderInterface
 {
     /** @param list<AuditChainRecord> $records */
     public function __construct(
