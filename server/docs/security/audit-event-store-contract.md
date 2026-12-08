@@ -49,10 +49,11 @@
    多进程并发靠 `sand_system_audit_chain_head` 行锁串行化。进程重启不影响链正确性。
 7. **拒绝静默丢审计**：buffer 满、落库失败、上下文非法都 fail-closed 抛错；
    周期 flush 失败保留事件并继续扫。`SAND_AUDIT_ENABLED=false` 只关闭 worker 自动装配，
-   不提供「事件写入失败仍继续」的降级语义。
-8. **只增不改**：运行账号对两张表只需要 `INSERT`/`SELECT`。没有 UPDATE/DELETE API；
-   链头行的 `head_seq/head_hash/update_time` 只能由存储实现同事务推进。过期清理如需删除，
-   必须另设独立清理账号与留存期任务，不能走 web 运行账号。
+   生产环境禁止关闭；任何取值都不提供「事件写入失败仍继续」的降级语义。
+8. **事件只增不改**：运行账号对事件表只需要 `INSERT`/`SELECT`，没有 UPDATE/DELETE API；
+   `sand_system_audit_chain_head` 是链状态行不是审计事实本体，仅允许存储实现同事务推进
+   `head_seq/head_hash/update_time`，数据库授权应把 UPDATE 限定在链头表、禁止改事件表。
+   过期清理如需删除，必须另设独立清理账号与留存期任务，不能走 web 运行账号。
 9. **payload 原文保真**：`payload` 列必须按 canonical JSON 文本原样保存，不能用
    PG `jsonb` 或 MySQL `json`，避免数据库重排对象键或规范化空白后破坏哈希验证据。
    `changes`/`metadata` 只是查询副本，可用 JSON 类型。
