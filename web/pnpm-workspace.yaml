@@ -13,6 +13,7 @@ audit:
     # if the editor dependency or any patch_hash changes.
     - GHSA-6jcc-5g8w-32mx
 patchedDependencies:
+  '@douyinfe/semi-ui@2.104.0': patches/@douyinfe__semi-ui@2.104.0.patch
   '@douyinfe/semi-foundation@2.104.0': patches/@douyinfe__semi-foundation@2.104.0.patch
   '@wangeditor/core@1.1.19': patches/@wangeditor__core@1.1.19.patch
   '@wangeditor/editor@5.1.23': patches/@wangeditor__editor@5.1.23.patch
