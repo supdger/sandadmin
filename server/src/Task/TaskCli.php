@@ -37,8 +37,10 @@ final class TaskCli
 
         try {
             $pdo = TaskConnection::pdo($databaseConfig);
+            $mode = getenv('DB_LEGACY_SNOWFLAKE_MODE');
+            // 先完成发号节点占位，再写 leased 激活登记；缺 CLI 号段时不能留下半激活状态。
+            CliSnowflake::mountPdo($pdo, is_string($mode) && trim($mode) === 'leased');
             LegacyIdPolicy::mountPdo($pdo);
-            CliSnowflake::mountPdo($pdo);
 
             return [
                 'runtime' => TaskRuntime::fromPdo(

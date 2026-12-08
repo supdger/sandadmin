@@ -308,6 +308,44 @@ final class LegacyIdWriteTest extends PgFileCase
         self::assertNotFalse($statement->fetchColumn());
     }
 
+    public function testCliMissingNodeRangeFailsBeforeActivationMarker(): void
+    {
+        $dialect = SqlDialect::fromPdo(self::pdo());
+        $delete = self::pdo()->prepare('DELETE FROM sand_system_setting WHERE ' . $dialect->identifier('key') . ' = :key');
+        $delete->execute(['key' => \Sandadmin\Infra\Id\LegacyIdActivation::SETTING_KEY]);
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $database = DatabaseConfig::normalize(['url' => $url]);
+        $environment = getenv();
+        $environment['DB_TYPE'] = $database['driver'] === 'pdo_mysql' ? 'mysql' : 'pgsql';
+        $environment['DB_HOST'] = $database['host'];
+        $environment['DB_PORT'] = (string) $database['port'];
+        $environment['DB_NAME'] = $database['dbname'];
+        $environment['DB_USER'] = $database['user'];
+        $environment['DB_PASSWORD'] = $database['password'];
+        unset($environment['SAND_IDGEN_CLI_NODE_RANGE']);
+        $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';
+        $root = dirname(__DIR__, 5);
+        $command = implode(' ', [
+            escapeshellarg(PHP_BINARY),
+            escapeshellarg($root . '/server/bin/task-dispatch.php'),
+            'noop',
+            (string) self::$userId,
+        ]);
+        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $environment);
+        self::assertIsResource($process);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exit = proc_close($process);
+        self::assertSame(1, $exit);
+        self::assertIsString($stderr);
+        self::assertStringContainsString('SAND_IDGEN_CLI_NODE_RANGE', $stderr);
+        $marker = self::pdo()->prepare('SELECT ' . $dialect->identifier('value') . ' FROM sand_system_setting WHERE ' . $dialect->identifier('key') . ' = :key');
+        $marker->execute(['key' => \Sandadmin\Infra\Id\LegacyIdActivation::SETTING_KEY]);
+        self::assertFalse($marker->fetchColumn(), 'CLI 发号节点缺失时不得先写入半激活登记');
+    }
+
     public function testCliSnowflakeDoesNotReuseLockedNode(): void
     {
         $oldRange = getenv('SAND_IDGEN_CLI_NODE_RANGE');

@@ -21,11 +21,11 @@ final class CliSnowflake
     {
     }
 
-    public static function mountPdo(\PDO $pdo): void
+    public static function mountPdo(\PDO $pdo, bool $required = false): void
     {
         $range = getenv('SAND_IDGEN_CLI_NODE_RANGE');
         if (!is_string($range) || trim($range) === '') {
-            if (LegacyIdPolicy::current()->isLeased()) {
+            if ($required) {
                 throw new SnowflakeConfigException('leased CLI 必须配置独立 SAND_IDGEN_CLI_NODE_RANGE');
             }
 

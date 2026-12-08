@@ -107,8 +107,9 @@ function openPackageDb(bool $memoryHint): Connection
         exit(2);
     }
     try {
+        $mode = getenv('DB_LEGACY_SNOWFLAKE_MODE');
+        CliSnowflake::mountPdo($native, is_string($mode) && trim($mode) === 'leased');
         LegacyIdPolicy::mountPdo($native);
-        CliSnowflake::mountPdo($native);
     } catch (\Throwable $error) {
         fwrite(STDERR, '  ' . $error->getMessage() . "\n");
         exit(1);
