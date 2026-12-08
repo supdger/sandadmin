@@ -51,6 +51,12 @@ final class PdoError
         return $driverCode === 1792;
     }
 
+    /** MySQL 1290 只是候选信号，必须由当前角色探针确认，不能直接当地理拓扑结论。 */
+    public static function isMysqlReadOnlyCandidate(\PDOException $error): bool
+    {
+        return self::driverCode($error) === 1290;
+    }
+
     /** 事务冲突、锁等待或语句超时；保留细目但不自动重放事务。 */
     public static function isConflictOrTimeout(\PDOException $error): bool
     {

@@ -120,7 +120,7 @@ final class RoutedDatabase
         try {
             return Closure::fromCallable($operation)->__invoke($this->primaryConnection());
         } catch (\Throwable $error) {
-            if (DatabaseFailure::isReadOnlyFailure($error)) {
+            if ($this->isDependencyRefusal($error, $this->primaryConnection())) {
                 throw DatabaseFailure::dependencyUnavailable($error);
             }
             if (DatabaseFailure::isConnectionFailure($error)) {
@@ -144,7 +144,7 @@ final class RoutedDatabase
         try {
             return $this->primaryConnection()->transactional(static fn (Connection $connection): mixed => Closure::fromCallable($operation)->__invoke($connection));
         } catch (\Throwable $error) {
-            if (DatabaseFailure::isReadOnlyFailure($error)) {
+            if ($this->isDependencyRefusal($error, $this->primaryConnection())) {
                 throw DatabaseFailure::dependencyUnavailable($error);
             }
             if (DatabaseFailure::isConnectionFailure($error)) {
@@ -205,6 +205,37 @@ final class RoutedDatabase
         }
     }
 
+
+
+    /** MySQL 1290 必须经 read_only/super_read_only 角色探针复核；其他 1290 保持原业务错误。 */
+    private function isDependencyRefusal(\Throwable $error, Connection $connection): bool
+    {
+        if (DatabaseFailure::isReadOnlyFailure($error)) {
+            return true;
+        }
+        if ($this->definition->driver !== 'pdo_mysql') {
+            return false;
+        }
+        $previous = $error;
+        $candidate = false;
+        while ($previous instanceof \Throwable) {
+            if ($previous instanceof \PDOException && PdoError::isMysqlReadOnlyCandidate($previous)) {
+                $candidate = true;
+                break;
+            }
+            $previous = $previous->getPrevious();
+        }
+        if (!$candidate) {
+            return false;
+        }
+        try {
+            $value = $connection->fetchOne('SELECT @@read_only = 1 OR @@super_read_only = 1');
+
+            return $value === true || $value === 1 || $value === '1';
+        } catch (\Throwable) {
+            return false;
+        }
+    }
 
     /** 采样周期 2 秒；同一样本不会因高频读被重复计成多次健康证据。 */
     private function currentSample(): ReplicaSample

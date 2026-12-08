@@ -20,6 +20,10 @@ final class ReplicaHeartbeat
 
     private ?float $lastObservedAt = null;
 
+    private int $lastPrimarySequence = 0;
+
+    private int $lastReplicaSequence = 0;
+
     public function state(): string
     {
         return $this->state;
@@ -40,7 +44,15 @@ final class ReplicaHeartbeat
         if ($this->lastObservedAt !== null && $sample->monotonicTime < $this->lastObservedAt) {
             $clockJump = true;
         }
-        $usable = !$clockJump && $sample->usable($maxLagSeconds);
+        $sequenceRegressed = $this->lastPrimarySequence > 0 && $sample->primarySequence < $this->lastPrimarySequence
+            || $this->lastReplicaSequence > 0 && $sample->replicaSequence < $this->lastReplicaSequence;
+        $usable = !$clockJump && !$sequenceRegressed && $sample->usable($maxLagSeconds);
+        if ($sample->primarySequence > 0) {
+            $this->lastPrimarySequence = max($this->lastPrimarySequence, $sample->primarySequence);
+        }
+        if ($sample->replicaSequence > 0) {
+            $this->lastReplicaSequence = max($this->lastReplicaSequence, $sample->replicaSequence);
+        }
         $this->lastPrimaryTime = $sample->primaryTime > 0.0 ? $sample->primaryTime : $this->lastPrimaryTime;
         $this->lastObservedAt = $sample->monotonicTime;
 
@@ -65,5 +77,7 @@ final class ReplicaHeartbeat
         $this->healthySamples = 0;
         $this->lastPrimaryTime = null;
         $this->lastObservedAt = null;
+        $this->lastPrimarySequence = 0;
+        $this->lastReplicaSequence = 0;
     }
 }
