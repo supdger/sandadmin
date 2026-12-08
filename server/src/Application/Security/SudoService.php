@@ -15,10 +15,16 @@ use Sandadmin\Domain\Security\SudoStore;
 use Sandadmin\Domain\Security\SudoThrottledException;
 use Sandadmin\Domain\Security\SudoVerificationException;
 
-/** sudo 再验证：口令校验 + 已启用双因素时的第二因子核销，窗口绑当前会话。 */
+/**
+ * sudo 再验证：口令校验 + 已启用双因素时的第二因子核销，窗口绑当前会话。
+ *
+ * @phpstan-type VerificationResult array{until: \DateTimeImmutable, scope: string}
+ */
 final class SudoService
 {
     public const WINDOW_SECONDS = 600;
+
+    public const REBIND_WINDOW_SECONDS = 180;
 
     private const ATTEMPT_LIMIT = 20;
 
@@ -31,8 +37,18 @@ final class SudoService
     ) {
     }
 
-    /** 校验通过返回窗口截止时刻；失败原因统一，不把口令或验证码写进日志/异常细节。 */
-    public function verify(int $userId, int $sessionId, string $password, ?string $secondFactorCode): \DateTimeImmutable
+
+    public function isRebindActive(int $userId, int $sessionId): bool
+    {
+        return $this->store->isRebindActive($userId, $sessionId, $this->clock->now());
+    }
+
+    /**
+     * 校验通过返回窗口截止与范围；失败原因统一，不把口令或验证码写进日志/异常细节。
+     *
+     * @phpstan-return VerificationResult
+     */
+    public function verify(int $userId, int $sessionId, string $password, ?string $secondFactorCode): array
     {
         $throttle = $this->store->hitVerificationThrottle($userId, self::ATTEMPT_LIMIT, self::ATTEMPT_WINDOW_SECONDS);
         if (!$throttle->allowed) {
@@ -50,18 +66,30 @@ final class SudoService
             throw MfaException::enrollmentRequired();
         }
 
+        $scope = 'general';
+        $seconds = self::WINDOW_SECONDS;
         if ($this->mfa->hasActiveCredential($userId)) {
-            if ($secondFactorCode === null || trim($secondFactorCode) === '' || !$this->mfa->verifySecondFactor($userId, $secondFactorCode)) {
+            $code = $secondFactorCode === null ? '' : trim($secondFactorCode);
+            if ($code === '') {
+                throw new SudoVerificationException();
+            }
+            if ($this->mfa->verifyTotp($userId, $code)) {
+                $scope = 'general';
+            } elseif ($this->mfa->verifyRecoveryCode($userId, $code)) {
+                // 恢复码只允许进入短时重绑通道；general 门禁不认这个窗口。
+                $scope = 'mfa_rebind';
+                $seconds = self::REBIND_WINDOW_SECONDS;
+            } else {
                 throw new SudoVerificationException();
             }
         }
 
         $now = $this->clock->now();
-        $until = $now->add(new \DateInterval('PT' . self::WINDOW_SECONDS . 'S'));
-        if (!$this->store->grantSudo($userId, $sessionId, $until, $now)) {
+        $until = $now->add(new \DateInterval('PT' . $seconds . 'S'));
+        if (!$this->store->grantSudo($userId, $sessionId, $until, $now, $scope)) {
             throw new UnauthenticatedException('会话已失效，请重新登录');
         }
 
-        return $until;
+        return ['until' => $until, 'scope' => $scope];
     }
 }

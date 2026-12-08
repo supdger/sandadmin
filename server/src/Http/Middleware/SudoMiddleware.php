@@ -66,7 +66,10 @@ final class SudoMiddleware implements MiddlewareInterface
             return $this->reject($requestId, $required->httpStatus(), $required->errorCode(), $required->getMessage());
         }
 
-        $response = $handler($request);
+        if (!$handler instanceof \Closure) {
+            throw new \RuntimeException('sudo 中间件下游必须是 Closure');
+        }
+        $response = $handler->__invoke($request);
         if (!$response instanceof Response) {
             throw new \RuntimeException('sudo 中间件下游必须返回 Response');
         }

@@ -15,6 +15,7 @@ final readonly class MfaCredential
         public string $secretCiphertext,
         public ?\DateTimeImmutable $confirmedTime,
         public ?int $lastTotpCounter,
+        public int $credentialVersion = 1,
     ) {
         if ($this->userId <= 0) {
             throw new \InvalidArgumentException('userId 必须大于 0');
@@ -24,6 +25,9 @@ final readonly class MfaCredential
         }
         if ($this->lastTotpCounter !== null && $this->lastTotpCounter < 0) {
             throw new \InvalidArgumentException('TOTP 时间步不能为负');
+        }
+        if ($this->credentialVersion < 1) {
+            throw new \InvalidArgumentException('凭据版本必须大于 0');
         }
     }
 

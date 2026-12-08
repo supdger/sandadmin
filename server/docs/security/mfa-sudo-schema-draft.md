@@ -1,6 +1,6 @@
-# 双因素与 sudo 候选迁移草案（不执行版）
+# 双因素与 sudo 结构契约（0013 已实施）
 
-本文只是 S-1/N-h 的候选结构契约，供后续正式迁移评审复制为递增迁移文件；本变更不新增可执行迁移、不改 Step 2 迁移执行器、连接、雪花或缓存锁文件，也不要求在本次合并时执行真实建库。
+本文记录 S-1/N-h 的结构契约与设计取舍；可执行双库迁移已落为 `server/database/migrations/0013_add_mfa_sudo_policy.sql` 与 `server/database/migrations/mysql/0013_add_mfa_sudo_policy.sql`（含同名 `.down.sql`）。结构口径以正式迁移文件为准。
 
 ## 结构决策
 

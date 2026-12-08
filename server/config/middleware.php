@@ -17,6 +17,7 @@ declare(strict_types=1);
 
 use Sandadmin\Http\Middleware\CorsMiddleware;
 use Sandadmin\Http\Middleware\CsrfMiddleware;
+use Sandadmin\Http\Middleware\MfaEnrollmentMiddleware;
 use Sandadmin\Http\Middleware\RateLimitMiddleware;
 use Sandadmin\Http\Middleware\RequestContextMiddleware;
 use Sandadmin\Http\Middleware\RuntimeGuardMiddleware;
@@ -36,5 +37,6 @@ return [
         RateLimitMiddleware::class,
         CorsMiddleware::class,
         CsrfMiddleware::class,
+        MfaEnrollmentMiddleware::class,
     ],
 ];

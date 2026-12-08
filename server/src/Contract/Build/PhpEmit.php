@@ -83,11 +83,17 @@ final class PhpEmit
             $lines[] = 'use ' . $class . ';';
         }
         $hasSudoRoute = false;
+        $hasSessionRoute = false;
         foreach ($operations as $op) {
             if ($op['sudo_required']) {
                 $hasSudoRoute = true;
-                break;
             }
+            if (self::requiresSessionAuthentication($op)) {
+                $hasSessionRoute = true;
+            }
+        }
+        if ($hasSessionRoute) {
+            $lines[] = 'use Sandadmin\\Http\\Middleware\\AuthMiddleware;';
         }
         if ($hasSudoRoute) {
             $lines[] = 'use Sandadmin\\Http\\Middleware\\SudoMiddleware;';
@@ -107,8 +113,15 @@ final class PhpEmit
             $basename = self::classBasename($class);
             $verb = strtolower($op['method']);
             $route = "Route::{$verb}('{$op['path']}', [{$basename}::class, '{$method}'])";
+            $middleware = [];
+            if (self::requiresSessionAuthentication($op)) {
+                $middleware[] = 'AuthMiddleware::class';
+            }
             if ($op['sudo_required']) {
-                $route .= '->middleware([SudoMiddleware::class])';
+                $middleware[] = 'SudoMiddleware::class';
+            }
+            if ($middleware !== []) {
+                $route .= '->middleware([' . implode(', ', $middleware) . '])';
             }
             $lines[] = $route . ';';
         }
@@ -474,6 +487,18 @@ final class PhpEmit
         }
 
         return var_export($key, true);
+    }
+
+    /**
+     * MFA/sudo 端点必须拿到数据库会话编号；公开找回端点不在本控制器内。
+     *
+     * @param array<string, mixed> $op
+     */
+    private static function requiresSessionAuthentication(array $op): bool
+    {
+        return ($op['sudo_required'] ?? false) === true
+            || (is_string($op['handler'] ?? null)
+                && str_starts_with((string) $op['handler'], 'Sandadmin\\Http\\SecurityController::'));
     }
 
     private static function classBasename(string $class): string

@@ -108,7 +108,12 @@ final class SecurityController
     /** @return Outcome */
     private function buildEnrollmentOutcome(string $requestId): array
     {
-        return ApiOutcome::ok($this->mfa->startEnrollment($this->loadSecurityUser()), $requestId);
+        $user = $this->loadSecurityUser();
+        if ($this->mfa->hasActiveCredential($user->id) && $this->rebindActive($user->id)) {
+            return ApiOutcome::ok($this->mfa->startRebindEnrollment($user), $requestId);
+        }
+
+        return ApiOutcome::ok($this->mfa->startEnrollment($user), $requestId);
     }
 
     /** @return Outcome */
@@ -158,6 +163,9 @@ final class SecurityController
         if ($target === null) {
             throw MfaException::targetNotFound();
         }
+        if (!$this->mfa->canResetMfa($operator->id, $target->id)) {
+            throw new PermissionDeniedException();
+        }
         $this->mfa->resetMfa(
             (int) $targetUserId,
             $this->auditEvent($operator, 'mfa-reset', '重置了账号' . $target->accountName . '的双因素', $target, $requestId, $request),
@@ -175,14 +183,28 @@ final class SecurityController
         }
         $body = $this->readBody($request);
         $secondFactor = $body['code'] ?? $body['second_factor_code'] ?? null;
-        $until = $this->sudo->verify(
+        $verification = $this->sudo->verify(
             (int) $user->id,
             $user->sessionId,
             $this->readRequiredString($request, 'password', false),
             is_string($secondFactor) ? $secondFactor : null,
         );
 
-        return ApiOutcome::ok(['sudo_until_time' => $until->format(DATE_ATOM)], $requestId);
+        return ApiOutcome::ok([
+            'sudo_until_time' => $verification['until']->format(DATE_ATOM),
+            'sudo_scope' => $verification['scope'],
+        ], $requestId);
+    }
+
+    private function rebindActive(int $userId): bool
+    {
+        $user = $this->contexts->get()?->user;
+
+        return $user !== null
+            && ctype_digit($user->id)
+            && (int) $user->id === $userId
+            && $user->sessionId !== null
+            && $this->sudo->isRebindActive($userId, $user->sessionId);
     }
 
     private function auditEvent(

@@ -43,7 +43,7 @@ final class DbalSudoStore implements SudoStore
             'SELECT 1 FROM sand_system_session'
             . ' WHERE id = :session_id AND user_id = :user_id'
             . ' AND revoked_time IS NULL AND expire_time > :expire_floor'
-            . ' AND sudo_until_time IS NOT NULL AND sudo_until_time > :sudo_floor'
+            . " AND sudo_scope = 'general' AND sudo_until_time IS NOT NULL AND sudo_until_time > :sudo_floor"
             . ' LIMIT 1',
             [
                 'session_id' => $sessionId,
@@ -56,15 +56,16 @@ final class DbalSudoStore implements SudoStore
         return $found !== false;
     }
 
-    public function grantSudo(int $userId, int $sessionId, \DateTimeImmutable $until, \DateTimeImmutable $now): bool
+    public function grantSudo(int $userId, int $sessionId, \DateTimeImmutable $until, \DateTimeImmutable $now, string $scope): bool
     {
         $nowSql = $this->dialect()->formatTime($now);
         $changed = $this->dbal()->executeStatement(
-            'UPDATE sand_system_session SET sudo_until_time = :until'
+            'UPDATE sand_system_session SET sudo_until_time = :until, sudo_scope = :scope'
             . ' WHERE id = :session_id AND user_id = :user_id'
             . ' AND revoked_time IS NULL AND expire_time > :now',
             [
                 'until' => $this->dialect()->formatTime($until),
+                'scope' => $scope,
                 'session_id' => $sessionId,
                 'user_id' => $userId,
                 'now' => $nowSql,
@@ -77,6 +78,26 @@ final class DbalSudoStore implements SudoStore
         // MySQL 对「同一秒内重复写入相同窗口值」可能报告 0 行变更；
         // 这不等于会话失效，需按匹配条件回读确认。
         return $this->sessionValid($userId, $sessionId, $nowSql);
+    }
+
+    public function isRebindActive(int $userId, int $sessionId, \DateTimeImmutable $now): bool
+    {
+        $nowSql = $this->dialect()->formatTime($now);
+        $found = $this->dbal()->fetchOne(
+            'SELECT 1 FROM sand_system_session'
+            . ' WHERE id = :session_id AND user_id = :user_id'
+            . ' AND revoked_time IS NULL AND expire_time > :expire_floor'
+            . " AND sudo_scope = 'mfa_rebind' AND sudo_until_time IS NOT NULL AND sudo_until_time > :sudo_floor"
+            . ' LIMIT 1',
+            [
+                'session_id' => $sessionId,
+                'user_id' => $userId,
+                'expire_floor' => $nowSql,
+                'sudo_floor' => $nowSql,
+            ],
+        );
+
+        return $found !== false;
     }
 
     public function hitVerificationThrottle(int $userId, int $limit, int $windowSeconds): RateLimitDecision

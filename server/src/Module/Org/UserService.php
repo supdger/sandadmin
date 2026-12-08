@@ -778,6 +778,7 @@ final class UserService
             'hash' => hash('sha256', $token),
             'ip' => $address,
             'device' => $device === null ? '' : mb_substr($device, 0, 64),
+            'access_scope' => $this->sessionAccessScope($userId),
         ];
         $idColumn = '';
         $idValue = '';
@@ -788,10 +789,40 @@ final class UserService
             $idValue = ':id, ';
         }
         $this->connection->executeStatement(
-            'INSERT INTO sand_system_session (' . $idColumn . 'user_id, token_hash, auth_method, ip, device_label, expire_time)'
-            . ' VALUES (' . $idValue . ':user, :hash, \'password\', :ip, :device, CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(7, 'day') . ')',
+            'INSERT INTO sand_system_session (' . $idColumn . 'user_id, token_hash, auth_method, ip, device_label, access_scope, expire_time)'
+            . ' VALUES (' . $idValue . ':user, :hash, \'password\', :ip, :device, :access_scope, CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(7, 'day') . ')',
             $params,
         );
+    }
+
+    /** 强制绑定账号未完成 MFA 时，新签会话只给 mfa_enroll 受限范围。 */
+    private function sessionAccessScope(int $userId): string
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT u.is_admin,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_user_role ur'
+            . ' JOIN sand_system_role r ON r.id = ur.role_id'
+            . ' WHERE ur.user_id = u.id AND r.status = 1 AND r.must_enroll_mfa'
+            . ' ) AS role_requires_mfa,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_mfa_credential c'
+            . ' WHERE c.user_id = u.id AND c.confirmed_time IS NOT NULL'
+            . ' ) AS has_mfa'
+            . ' FROM sand_system_user u WHERE u.id = :id AND u.delete_time IS NULL',
+            ['id' => $userId],
+        );
+        if ($row === false) {
+            return 'general';
+        }
+        $required = $this->truthy($row['is_admin'] ?? null) || $this->truthy($row['role_requires_mfa'] ?? null);
+
+        return $required && !$this->truthy($row['has_mfa'] ?? null) ? 'mfa_enroll' : 'general';
+    }
+
+    private function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
     }
 
     private function guardLastAdmin(int $userId, bool $remainsActiveSuper): void

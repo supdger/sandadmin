@@ -12,11 +12,14 @@ interface SudoStore
 {
     public function findPasswordHash(int $userId): ?string;
 
-    /** 会话存在、属于本人、未吊销、未过期且 sudo_until_time 仍在未来才为真。 */
+    /** 会话存在、属于本人、未吊销、未过期且 general sudo 窗口仍在未来才为真。 */
     public function isSudoActive(int $userId, int $sessionId, \DateTimeImmutable $now): bool;
 
     /** 仅在会话属于本人、未吊销且未过期时写窗口，返回是否写入。 */
-    public function grantSudo(int $userId, int $sessionId, \DateTimeImmutable $until, \DateTimeImmutable $now): bool;
+    public function grantSudo(int $userId, int $sessionId, \DateTimeImmutable $until, \DateTimeImmutable $now, string $scope): bool;
+
+    /** 会话存在、属于本人、未吊销、未过期且 mfa_rebind 短窗仍在未来才为真。 */
+    public function isRebindActive(int $userId, int $sessionId, \DateTimeImmutable $now): bool;
 
     /** 账号维度记一次 sudo 验证尝试；实现必须跨 worker、跨实例共享计数。 */
     public function hitVerificationThrottle(int $userId, int $limit, int $windowSeconds): RateLimitDecision;

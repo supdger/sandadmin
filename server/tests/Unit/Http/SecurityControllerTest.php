@@ -73,6 +73,7 @@ final class SecurityControllerTest extends TestCase
     public function testResetUserMfaAllowsHolderAndClearsTargetCredential(): void
     {
         $this->mfaStore->grantPermission(1, PermissionRegistry::USER_RESET_MFA);
+        $this->mfaStore->allowReset(1, 2);
         $secret = $this->mfa->startEnrollment(new SecurityUser(2, 'target', false, false))['secret'];
         $this->mfa->confirmEnrollment(2, Totp::codeAt($secret, (new \DateTimeImmutable('2026-01-01 00:00:00', new \DateTimeZone('UTC')))->getTimestamp()));
         self::assertTrue($this->mfa->hasActiveCredential(2));
@@ -100,6 +101,21 @@ final class SecurityControllerTest extends TestCase
         $body = json_decode((string) $response->rawBody(), true);
 
         self::assertSame(200, $response->getStatusCode());
+        self::assertIsArray($body);
+        self::assertSame(ErrorCodeRegistry::OK, $body['code']);
+    }
+
+    public function testSameControllerRereadsBodyOnEveryRequest(): void
+    {
+        $this->sudoStore->addPasswordHash(1, 'correct-password');
+        $this->sudoStore->addSession(10, 1, new \DateTimeImmutable('2026-01-01 01:00:00', new \DateTimeZone('UTC')));
+
+        $first = $this->controller->verifySudo($this->operatorRequestWithBody('POST /api/admin/v1/auth/sudo', ['password' => 'wrong-password']));
+        self::assertSame(403, $first->getStatusCode());
+        $second = $this->controller->verifySudo($this->operatorRequestWithBody('POST /api/admin/v1/auth/sudo', ['password' => 'correct-password']));
+        $body = json_decode((string) $second->rawBody(), true);
+
+        self::assertSame(200, $second->getStatusCode());
         self::assertIsArray($body);
         self::assertSame(ErrorCodeRegistry::OK, $body['code']);
     }

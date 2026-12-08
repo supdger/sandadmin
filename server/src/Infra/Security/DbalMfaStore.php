@@ -80,10 +80,62 @@ final class DbalMfaStore implements MfaStore
         return $this->booleanValue($row['is_super'] ?? null) || $this->booleanValue($row['has_permission'] ?? null);
     }
 
+    public function canResetMfa(int $operatorId, int $targetUserId): bool
+    {
+        if ($operatorId === $targetUserId) {
+            return false;
+        }
+        $operator = $this->dbal()->fetchAssociative(
+            'SELECT is_super, dept_id FROM sand_system_user WHERE id = :id AND status = 1 AND delete_time IS NULL',
+            ['id' => $operatorId],
+        );
+        $target = $this->dbal()->fetchAssociative(
+            'SELECT is_super, is_admin, dept_id FROM sand_system_user WHERE id = :id AND status = 1 AND delete_time IS NULL',
+            ['id' => $targetUserId],
+        );
+        if (!is_array($operator) || !is_array($target)) {
+            return false;
+        }
+        if ($this->booleanValue($operator['is_super'] ?? null)) {
+            return true;
+        }
+        // 非超级管理员不能卸掉高等级账号的第二道锁，即使他持有重置权限码。
+        if ($this->booleanValue($target['is_super'] ?? null) || $this->booleanValue($target['is_admin'] ?? null)) {
+            return false;
+        }
+        $scopes = $this->dbal()->fetchFirstColumn(
+            'SELECT DISTINCT r.data_scope FROM sand_system_user_role ur'
+            . ' JOIN sand_system_role r ON r.id = ur.role_id'
+            . ' WHERE ur.user_id = :id AND r.status = 1',
+            ['id' => $operatorId],
+        );
+        $operatorDept = is_numeric($operator['dept_id'] ?? null) ? (int) $operator['dept_id'] : null;
+        $targetDept = is_numeric($target['dept_id'] ?? null) ? (int) $target['dept_id'] : null;
+        foreach ($scopes as $scope) {
+            if (!is_string($scope)) {
+                continue;
+            }
+            if ($scope === 'all') {
+                return true;
+            }
+            if ($scope === 'dept' && $operatorDept !== null && $operatorDept === $targetDept) {
+                return true;
+            }
+            if ($scope === 'dept_and_child' && $operatorDept !== null && $this->deptWithin($targetDept, $operatorDept)) {
+                return true;
+            }
+            if ($scope === 'custom' && $targetDept !== null && $this->customScopeContains($operatorId, $targetDept)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function findCredential(int $userId): ?MfaCredential
     {
         $row = $this->dbal()->fetchAssociative(
-            'SELECT user_id, secret_ciphertext, confirmed_time, last_totp_counter'
+            'SELECT user_id, secret_ciphertext, confirmed_time, last_totp_counter, credential_version'
             . ' FROM sand_system_mfa_credential WHERE user_id = :user_id',
             ['user_id' => $userId],
         );
@@ -103,6 +155,7 @@ final class DbalMfaStore implements MfaStore
             $ciphertext,
             $this->timeValue($row['confirmed_time'] ?? null),
             is_numeric($lastCounter) ? (int) $lastCounter : null,
+            is_numeric($row['credential_version'] ?? null) ? (int) $row['credential_version'] : 1,
         );
     }
 
@@ -115,7 +168,7 @@ final class DbalMfaStore implements MfaStore
         if ($existing !== null) {
             $changed = $this->dbal()->executeStatement(
                 'UPDATE sand_system_mfa_credential'
-                . ' SET secret_ciphertext = :secret, confirmed_time = NULL, last_totp_counter = NULL, update_time = :now'
+                . ' SET secret_ciphertext = :secret, confirmed_time = NULL, last_totp_counter = NULL, credential_version = credential_version + 1, update_time = :now'
                 . ' WHERE user_id = :user_id AND confirmed_time IS NULL',
                 [
                     'secret' => $secretCiphertext,
@@ -136,7 +189,23 @@ final class DbalMfaStore implements MfaStore
         );
     }
 
-    public function confirmCredential(int $userId, int $totpCounter, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null): bool
+    public function replaceActiveSecret(int $userId, string $secretCiphertext, int $credentialVersion): bool
+    {
+        return $this->dbal()->executeStatement(
+            'UPDATE sand_system_mfa_credential'
+            . ' SET secret_ciphertext = :secret, confirmed_time = NULL, last_totp_counter = NULL,'
+            . ' credential_version = credential_version + 1, update_time = :now'
+            . ' WHERE user_id = :user_id AND credential_version = :version AND confirmed_time IS NOT NULL',
+            [
+                'secret' => $secretCiphertext,
+                'now' => $this->nowSql(),
+                'user_id' => $userId,
+                'version' => $credentialVersion,
+            ],
+        ) === 1;
+    }
+
+    public function confirmCredential(int $userId, int $totpCounter, int $credentialVersion, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null): bool
     {
         $now = $this->nowSql();
         $connection = $this->dbal();
@@ -145,7 +214,7 @@ final class DbalMfaStore implements MfaStore
             $changed = $connection->executeStatement(
                 'UPDATE sand_system_mfa_credential'
                 . ' SET confirmed_time = :confirmed_time, last_totp_counter = :counter, update_time = :update_time'
-                . ' WHERE user_id = :user_id AND confirmed_time IS NULL'
+                . ' WHERE user_id = :user_id AND credential_version = :version AND confirmed_time IS NULL'
                 . ' AND (last_totp_counter IS NULL OR last_totp_counter < :counter_floor)',
                 [
                     'confirmed_time' => $now,
@@ -153,6 +222,7 @@ final class DbalMfaStore implements MfaStore
                     'update_time' => $now,
                     'user_id' => $userId,
                     'counter_floor' => $totpCounter,
+                    'version' => $credentialVersion,
                 ],
             );
             if ($changed < 1) {
@@ -161,6 +231,16 @@ final class DbalMfaStore implements MfaStore
                 return false;
             }
             $this->replaceDigestsInsideTransaction($connection, $userId, $recoveryDigests, $now);
+            $connection->executeStatement(
+                'UPDATE sand_system_session SET sudo_until_time = NULL, sudo_scope = NULL'
+                . " WHERE user_id = :user_id AND sudo_scope = 'mfa_rebind'",
+                ['user_id' => $userId],
+            );
+            $connection->executeStatement(
+                "UPDATE sand_system_session SET access_scope = 'general'"
+                . " WHERE user_id = :user_id AND access_scope = 'mfa_enroll' AND revoked_time IS NULL",
+                ['user_id' => $userId],
+            );
             if ($auditEvent !== null) {
                 $this->insertAuditEvent($connection, $auditEvent);
             }
@@ -175,18 +255,19 @@ final class DbalMfaStore implements MfaStore
         }
     }
 
-    public function consumeTotpCounter(int $userId, int $totpCounter): bool
+    public function consumeTotpCounter(int $userId, int $totpCounter, int $credentialVersion): bool
     {
         return $this->dbal()->executeStatement(
             'UPDATE sand_system_mfa_credential'
             . ' SET last_totp_counter = :counter, update_time = :update_time'
-            . ' WHERE user_id = :user_id AND confirmed_time IS NOT NULL'
+            . ' WHERE user_id = :user_id AND credential_version = :version AND confirmed_time IS NOT NULL'
             . ' AND (last_totp_counter IS NULL OR last_totp_counter < :counter_floor)',
             [
                 'counter' => $totpCounter,
                 'update_time' => $this->nowSql(),
                 'user_id' => $userId,
                 'counter_floor' => $totpCounter,
+                'version' => $credentialVersion,
             ],
         ) > 0;
     }
@@ -254,6 +335,12 @@ final class DbalMfaStore implements MfaStore
                 'UPDATE sand_system_mfa_recovery_code SET revoked_time = :now'
                 . ' WHERE user_id = :user_id AND used_time IS NULL AND revoked_time IS NULL',
                 ['now' => $now, 'user_id' => $userId],
+            );
+            $connection->executeStatement(
+                'UPDATE sand_system_session SET sudo_until_time = NULL, sudo_scope = NULL,'
+                . " revoked_time = CURRENT_TIMESTAMP, revoked_reason = 'mfa_reset'"
+                . ' WHERE user_id = :user_id AND revoked_time IS NULL',
+                ['user_id' => $userId],
             );
             if ($auditEvent !== null) {
                 $this->insertAuditEvent($connection, $auditEvent);
@@ -326,6 +413,37 @@ final class DbalMfaStore implements MfaStore
         if (!is_string($confirmedTime) || trim($confirmedTime) === '') {
             throw new \RuntimeException('双因素还没有开启');
         }
+    }
+
+    private function deptWithin(?int $deptId, int $ancestorId): bool
+    {
+        $current = $deptId;
+        for ($depth = 0; $current !== null && $depth < 32; $depth++) {
+            if ($current === $ancestorId) {
+                return true;
+            }
+            $parent = $this->dbal()->fetchOne(
+                'SELECT parent_id FROM sand_system_dept WHERE id = :id',
+                ['id' => $current],
+            );
+            $current = is_numeric($parent) ? (int) $parent : null;
+        }
+
+        return false;
+    }
+
+    private function customScopeContains(int $operatorId, int $targetDeptId): bool
+    {
+        $found = $this->dbal()->fetchOne(
+            'SELECT 1 FROM sand_system_user_role ur'
+            . ' JOIN sand_system_role r ON r.id = ur.role_id AND r.status = 1'
+            . ' JOIN sand_system_role_dept rd ON rd.role_id = r.id'
+            . " WHERE ur.user_id = :user AND r.data_scope = 'custom' AND rd.dept_id = :dept"
+            . ' LIMIT 1',
+            ['user' => $operatorId, 'dept' => $targetDeptId],
+        );
+
+        return $found !== false && $found !== null;
     }
 
     private function dbal(): Connection

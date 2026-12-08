@@ -71,6 +71,24 @@ final class MfaService
         ];
     }
 
+    /** @return array{secret: string, otpauth_url: string} 只在短时受限重绑状态中调用 */
+    public function startRebindEnrollment(SecurityUser $user): array
+    {
+        $credential = $this->store->findCredential($user->id);
+        if ($credential === null || !$credential->isActive()) {
+            throw MfaException::notEnabled();
+        }
+        $secret = Totp::generateSecret();
+        if (!$this->store->replaceActiveSecret($user->id, $this->crypto->encrypt($secret), $credential->credentialVersion)) {
+            throw MfaException::invalidCode();
+        }
+
+        return [
+            'secret' => $secret,
+            'otpauth_url' => Totp::otpauthUrl($secret, self::ISSUER, $user->accountName),
+        ];
+    }
+
     /** @return array{enabled: true, recovery_codes: list<string>} 恢复码只在本响应出现一次 */
     public function confirmEnrollment(int $userId, string $code, ?SecurityAuditEvent $auditEvent = null): array
     {
@@ -90,7 +108,7 @@ final class MfaService
             throw MfaException::invalidCode();
         }
         $codes = RecoveryCode::generateBatch();
-        if (!$this->store->confirmCredential($userId, $counter, RecoveryCode::digests($codes), $auditEvent)) {
+        if (!$this->store->confirmCredential($userId, $counter, $credential->credentialVersion, RecoveryCode::digests($codes), $auditEvent)) {
             throw MfaException::invalidCode();
         }
 
@@ -100,6 +118,11 @@ final class MfaService
     public function userCan(int $userId, string $permission): bool
     {
         return $this->store->userCan($userId, $permission);
+    }
+
+    public function canResetMfa(int $operatorId, int $targetUserId): bool
+    {
+        return $this->store->canResetMfa($operatorId, $targetUserId);
     }
 
     public function hasActiveCredential(int $userId): bool
@@ -115,6 +138,17 @@ final class MfaService
         if ($this->verifyTotp($userId, $code)) {
             return true;
         }
+        $digest = RecoveryCode::digest($code);
+        if ($digest === null) {
+            return false;
+        }
+
+        return $this->store->consumeRecoveryCode($userId, $digest);
+    }
+
+    /** 只核销恢复码；调用方决定这张码能不能进入受限重绑状态。 */
+    public function verifyRecoveryCode(int $userId, string $code): bool
+    {
         $digest = RecoveryCode::digest($code);
         if ($digest === null) {
             return false;
@@ -139,7 +173,7 @@ final class MfaService
             return false;
         }
 
-        return $this->store->consumeTotpCounter($userId, $counter);
+        return $this->store->consumeTotpCounter($userId, $counter, $credential->credentialVersion);
     }
 
     /** @return array{recovery_codes: list<string>} 新码只在本响应出现一次；路由 sudo 窗口就是本操作再验证。 */

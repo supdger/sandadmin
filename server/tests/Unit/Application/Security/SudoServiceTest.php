@@ -55,7 +55,8 @@ final class SudoServiceTest extends TestCase
     {
         $until = $this->service->verify(1, 10, 'correct-password', null);
 
-        self::assertSame(self::NOW + 600, $until->getTimestamp());
+        self::assertSame(self::NOW + 600, $until['until']->getTimestamp());
+        self::assertSame('general', $until['scope']);
         self::assertTrue($this->sudoStore->isSudoActive(1, 10, $this->clock->now()));
         self::assertFalse($this->sudoStore->isSudoActive(1, 11, $this->clock->now()));
     }
@@ -97,16 +98,21 @@ final class SudoServiceTest extends TestCase
         }
 
         $until = $this->service->verify(1, 10, 'correct-password', $code);
-        self::assertSame($this->clock->now()->getTimestamp() + 600, $until->getTimestamp());
+        self::assertSame($this->clock->now()->getTimestamp() + 600, $until['until']->getTimestamp());
+        self::assertSame('general', $until['scope']);
         $this->expectException(SudoVerificationException::class);
         $this->service->verify(1, 10, 'correct-password', $code);
     }
 
-    public function testRecoveryCodeWorksForSudoOnlyOnce(): void
+    public function testRecoveryCodeGetsOnlyShortRebindWindowAndWorksOnce(): void
     {
         [, $codes] = $this->enrollWithCodes(1);
 
-        self::assertSame(self::NOW + 600, $this->service->verify(1, 10, 'correct-password', $codes[0])->getTimestamp());
+        $verification = $this->service->verify(1, 10, 'correct-password', $codes[0]);
+        self::assertSame(self::NOW + 180, $verification['until']->getTimestamp());
+        self::assertSame('mfa_rebind', $verification['scope']);
+        self::assertFalse($this->sudoStore->isSudoActive(1, 10, $this->clock->now()));
+        self::assertTrue($this->sudoStore->isRebindActive(1, 10, $this->clock->now()));
         $this->expectException(SudoVerificationException::class);
         $this->service->verify(1, 10, 'correct-password', $codes[0]);
     }

@@ -29,6 +29,9 @@ final class FakeMfaStore implements MfaStore
     /** @var array<int, true> */
     private array $superUsers = [];
 
+    /** @var array<string, true> */
+    private array $resetAllowed = [];
+
     /** @var list<SecurityAuditEvent> */
     public array $auditEvents = [];
 
@@ -55,6 +58,16 @@ final class FakeMfaStore implements MfaStore
         return isset($this->superUsers[$userId]) || in_array($permission, $this->permissions[$userId] ?? [], true);
     }
 
+    public function allowReset(int $operatorId, int $targetUserId): void
+    {
+        $this->resetAllowed[$operatorId . ':' . $targetUserId] = true;
+    }
+
+    public function canResetMfa(int $operatorId, int $targetUserId): bool
+    {
+        return isset($this->resetAllowed[$operatorId . ':' . $targetUserId]);
+    }
+
     public function findUser(int $userId): ?SecurityUser
     {
         return $this->users[$userId] ?? null;
@@ -71,13 +84,24 @@ final class FakeMfaStore implements MfaStore
         if ($existing !== null && $existing->isActive()) {
             throw new \RuntimeException('已启用双因素凭据不允许覆盖');
         }
-        $this->credentials[$userId] = new MfaCredential($userId, $secretCiphertext, null, null);
+        $this->credentials[$userId] = new MfaCredential($userId, $secretCiphertext, null, null, $existing === null ? 1 : $existing->credentialVersion + 1);
     }
 
-    public function confirmCredential(int $userId, int $totpCounter, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null): bool
+    public function replaceActiveSecret(int $userId, string $secretCiphertext, int $credentialVersion): bool
     {
         $existing = $this->credentials[$userId] ?? null;
-        if ($existing === null || $existing->isActive()) {
+        if ($existing === null || !$existing->isActive() || $existing->credentialVersion !== $credentialVersion) {
+            return false;
+        }
+        $this->credentials[$userId] = new MfaCredential($userId, $secretCiphertext, null, null, $credentialVersion + 1);
+
+        return true;
+    }
+
+    public function confirmCredential(int $userId, int $totpCounter, int $credentialVersion, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null): bool
+    {
+        $existing = $this->credentials[$userId] ?? null;
+        if ($existing === null || $existing->isActive() || $existing->credentialVersion !== $credentialVersion) {
             return false;
         }
         if ($existing->lastTotpCounter !== null && $existing->lastTotpCounter >= $totpCounter) {
@@ -88,6 +112,7 @@ final class FakeMfaStore implements MfaStore
             $existing->secretCiphertext,
             new \DateTimeImmutable('now', new \DateTimeZone('UTC')),
             $totpCounter,
+            $existing->credentialVersion,
         );
         $this->replaceRecoveryCodes($userId, $recoveryDigests);
         if ($auditEvent !== null) {
@@ -97,10 +122,10 @@ final class FakeMfaStore implements MfaStore
         return true;
     }
 
-    public function consumeTotpCounter(int $userId, int $totpCounter): bool
+    public function consumeTotpCounter(int $userId, int $totpCounter, int $credentialVersion): bool
     {
         $existing = $this->credentials[$userId] ?? null;
-        if ($existing === null || !$existing->isActive()) {
+        if ($existing === null || !$existing->isActive() || $existing->credentialVersion !== $credentialVersion) {
             return false;
         }
         if ($existing->lastTotpCounter !== null && $existing->lastTotpCounter >= $totpCounter) {
@@ -111,6 +136,7 @@ final class FakeMfaStore implements MfaStore
             $existing->secretCiphertext,
             $existing->confirmedTime,
             $totpCounter,
+            $existing->credentialVersion,
         );
 
         return true;

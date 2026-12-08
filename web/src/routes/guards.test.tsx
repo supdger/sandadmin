@@ -144,7 +144,7 @@ describe('RequireAuth', () => {
     expect(screen.getByText('强制改密页')).toBeInTheDocument();
   });
 
-  it('keeps a development session usable when the legacy principal cannot read mfa status', async () => {
+  it('does not treat an mfa 401 as a legacy session compatibility state', async () => {
     setToken('dev-token');
     mockMe({ mustChangePassword: false });
     server.use(
@@ -155,8 +155,8 @@ describe('RequireAuth', () => {
 
     renderAt('/');
 
-    expect(await screen.findByText('工作台内容')).toBeInTheDocument();
-    expect(localStorage.getItem('sandadmin.token')).toBe('dev-token');
+    expect(await screen.findByText('请稍后再试')).toBeInTheDocument();
+    expect(screen.queryByText('工作台内容')).not.toBeInTheDocument();
   });
 
   it('redirects an account that must enroll mfa to the security tab', async () => {

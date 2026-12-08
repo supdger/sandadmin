@@ -5,7 +5,6 @@ import { Navigate, Outlet, useLocation, useMatches } from 'react-router';
 
 import { getMe } from '@/api/v1/me';
 import { getMfaStatus, MFA_STATUS_QUERY_KEY } from '@/api/v1/security';
-import { isAdminApiError } from '@/lib/adminClient';
 import { ErrorState } from '@/components/ErrorState';
 import { Loading } from '@/components/Loading';
 import { hasPermission } from '@/hooks/useCan';
@@ -56,8 +55,7 @@ export function RequireAuth() {
     return <Navigate to={PATH_FORCE_CHANGE_PASSWORD} replace />;
   }
 
-  const legacySessionMismatch = isAdminApiError(mfa.error) && mfa.error.code === 'UNAUTHENTICATED';
-  if (mfa.isError && !legacySessionMismatch) {
+  if (mfa.isError) {
     return <ErrorState kind="error" error={mfa.error} onRetry={() => void mfa.refetch()} showHome={false} />;
   }
 

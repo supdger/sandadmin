@@ -35,7 +35,7 @@ final class SudoMiddlewareTest extends TestCase
         $this->clock = new FixedSecurityClock((new \DateTimeImmutable('@' . self::NOW))->setTimezone(new \DateTimeZone('UTC')));
         $this->middleware = new SudoMiddleware($this->sudoStore, $this->clock, new RequestContextStore());
         $this->sudoStore->addSession(10, 1, $this->clock->now()->add(new \DateInterval('PT2H')));
-        $this->sudoStore->grantSudo(1, 10, $this->clock->now()->add(new \DateInterval('PT10M')), $this->clock->now());
+        $this->sudoStore->grantSudo(1, 10, $this->clock->now()->add(new \DateInterval('PT10M')), $this->clock->now(), 'general');
     }
 
     protected function tearDown(): void
