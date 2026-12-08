@@ -1,0 +1,33 @@
+我先在交接目录下为 PR #189 的目标分支建独立 worktree，避免碰本地其他分支和未提交状态；随后只核对两个缺口对应的内核与测试文件。
+
+已完成并推送。
+
+- 提交：`65d3c37 fix(step2): 绑定插件主体并收紧 TOAST 阈值验证`
+- 分支：`origin feat/step2-unified-1208`（普通推送，未新建/合并 PR）
+- 结果文件：`/Users/supdger/agent-work/assistant/fix-pr189-astra-r4-1208/RESULT.md`
+
+验证证据：
+
+- `bash tools/pre-merge.sh --fast`：全部门禁通过
+- PHPStan max：无错误
+- PHPUnit unit：1592 tests / 9906 assertions 通过
+- PG 15 隔离库：
+  - `ConnectionRegistryIntegrationTest`：7 tests / 194 assertions 通过
+  - `OnlineChangeProbeTest`：3 tests / 66 assertions 通过
+- 命名检查：相关改动文件通过
+- 未触碰 `pet_retail`、进销存、旧 `sand-package`、封存 `0001-0007` SQL
+
+说明：本轮曾派 `dv-verifier-swe` 做独立验收，但其未及时返回；未把它计为通过证据，以上结论均来自实际门禁与测试输出。
+
+独立验收已返回：**通过，可以提交**。代码已在 `65d3c37` 并推送到 `origin feat/step2-unified-1208`，无需追加提交。
+
+我已更正本地 `RESULT.md`：
+
+- `ConnectionRegistryIntegrationTest` 正确证据为 **4 tests / 128 assertions**
+- `OnlineChangeProbeTest` 为 **3 tests / 66 assertions**
+- 首轮汇报里 “7 tests / 194 assertions” 是两个集成测试合并执行的总数，已修正
+
+验收记录的两个非阻断项也已写入 `RESULT.md`：
+
+1. legacy 插件路由不在契约绑定面内；契约插件 HTTP 路由已进入受控上下文。
+2. 任务入口未绑定 guard 目前无直接单测，但逻辑 fail-closed，HTTP/file 伪造主体已有集成断言。
