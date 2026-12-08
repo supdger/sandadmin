@@ -17,6 +17,8 @@ declare(strict_types=1);
 
 use Sandadmin\Http\Middleware\CorsMiddleware;
 use Sandadmin\Http\Middleware\CsrfMiddleware;
+use Sandadmin\Http\Middleware\LoginGuardMiddleware;
+use Sandadmin\Http\Middleware\QuotaMiddleware;
 use Sandadmin\Http\Middleware\RateLimitMiddleware;
 use Sandadmin\Http\Middleware\RequestContextMiddleware;
 use Sandadmin\Http\Middleware\RuntimeGuardMiddleware;
@@ -34,6 +36,8 @@ return [
         SecurityHeadersMiddleware::class,
         RequestContextMiddleware::class,
         RateLimitMiddleware::class,
+        LoginGuardMiddleware::class,
+        QuotaMiddleware::class,
         CorsMiddleware::class,
         CsrfMiddleware::class,
     ],

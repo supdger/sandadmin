@@ -1,0 +1,137 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Unit\Http\Middleware;
+
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Security\GuardPolicy;
+use Sandadmin\Domain\Security\LoginGuard;
+use Sandadmin\Http\Middleware\LoginGuardMiddleware;
+use Sandadmin\Infra\Security\MemoryGuardStore;
+use Webman\Context;
+use Webman\Http\Request;
+use Webman\Http\Response;
+
+final class LoginGuardMiddlewareTest extends TestCase
+{
+    /** @param array<string, string> $post */
+    private function request(string $method, string $path, array $post = []): Request
+    {
+        $body = http_build_query($post);
+        $buffer = strtoupper($method) . ' ' . $path . " HTTP/1.1\r\nHost: localhost\r\n"
+            . "Content-Type: application/x-www-form-urlencoded\r\n"
+            . 'Content-Length: ' . strlen($body) . "\r\n\r\n" . $body;
+
+        return new class($buffer) extends Request {
+            public function getRemoteIp(): string
+            {
+                return '203.0.113.9';
+            }
+        };
+    }
+
+    protected function tearDown(): void
+    {
+        Context::destroy();
+        parent::tearDown();
+    }
+
+    public function testFailedLoginsCoolDownAndNextRequestIsBlocked(): void
+    {
+        $now = 1000;
+        $clock = static function () use (&$now): int {
+            return $now;
+        };
+        $guard = new LoginGuard(new MemoryGuardStore($clock), new GuardPolicy(3, 4, 10, 40, 100, 60), $clock);
+        $middleware = new LoginGuardMiddleware($guard, null, static fn (Request $request): string => $request->getRemoteIp());
+        $fail = static fn (Request $request): Response => new Response(401, ['Content-Type' => 'application/json'], '{"code":"UNAUTHENTICATED"}');
+
+        for ($index = 0; $index < 3; $index++) {
+            $response = $middleware->process($this->request('POST', '/api/admin/v1/auth/login', ['username' => 'Admin']), $fail);
+            self::assertSame(401, $response->getStatusCode());
+        }
+
+        $called = false;
+        $blocked = $middleware->process(
+            $this->request('POST', '/api/admin/v1/auth/login', ['username' => 'Admin']),
+            static function (Request $request) use (&$called): Response {
+                $called = true;
+
+                return new Response(204);
+            },
+        );
+        self::assertSame(429, $blocked->getStatusCode());
+        self::assertSame('10', $blocked->getHeader('Retry-After'));
+        self::assertFalse($called);
+
+        $now += 10;
+        $open = $middleware->process(
+            $this->request('POST', '/api/admin/v1/auth/login', ['username' => 'Admin']),
+            static fn (Request $request): Response => new Response(204),
+        );
+        self::assertSame(204, $open->getStatusCode());
+    }
+
+    public function testUnmatchedPathDoesNotInspectOrCount(): void
+    {
+        $middleware = new LoginGuardMiddleware(null, null, static fn (Request $request): string => $request->getRemoteIp());
+        $response = $middleware->process(
+            $this->request('POST', '/api/admin/v1/users'),
+            static fn (Request $request): Response => new Response(401),
+        );
+
+        self::assertSame(401, $response->getStatusCode());
+        $login = $middleware->process(
+            $this->request('POST', '/api/admin/v1/auth/login', ['username' => 'admin']),
+            static fn (Request $request): Response => new Response(204),
+        );
+        self::assertSame(204, $login->getStatusCode());
+    }
+
+    public function testBrokenGuardStoreFailsClosed(): void
+    {
+        $guard = new LoginGuard(new BrokenGuardStore(), new GuardPolicy(3, 4, 10, 40, 100, 60));
+        $middleware = new LoginGuardMiddleware($guard, null, static fn (Request $request): string => $request->getRemoteIp());
+        $called = false;
+        $response = $middleware->process(
+            $this->request('POST', '/api/admin/v1/auth/login', ['username' => 'admin']),
+            static function (Request $request) use (&$called): Response {
+                $called = true;
+
+                return new Response(204);
+            },
+        );
+
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame('5', $response->getHeader('Retry-After'));
+        self::assertFalse($called);
+    }
+}
+
+/** 永远不可用的防爆破存储替身。 */
+final class BrokenGuardStore implements \Sandadmin\Domain\Security\GuardStore
+{
+    public function load(string $kind, string $subject): \Sandadmin\Domain\Security\GuardSubject
+    {
+        throw new \RuntimeException('store down');
+    }
+
+    public function save(string $kind, string $subject, \Sandadmin\Domain\Security\GuardSubject $state, int $expiresAt): void
+    {
+        throw new \RuntimeException('store down');
+    }
+
+    public function clear(string $kind, string $subject): void
+    {
+        throw new \RuntimeException('store down');
+    }
+
+    public function prune(): int
+    {
+        return 0;
+    }
+}
