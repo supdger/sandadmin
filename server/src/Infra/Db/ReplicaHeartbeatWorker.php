@@ -123,7 +123,7 @@ final class ReplicaHeartbeatWorker
             $replicaReadOnly = self::truthy($replica->fetchOne($dialect->readOnlyProbeSql()));
             $primaryRow = self::heartbeatRow($primary, $dialect, $table);
             $replicaRow = self::heartbeatRow($replica, $dialect, $table);
-            $replication = self::replicationActive($replica, $dialect, $primary->getParams());
+            $replication = self::replicationActive($primary, $replica, $dialect, $primary->getParams());
             $sameEpoch = $primaryRow['epoch'] === $epoch && $replicaRow['epoch'] === $epoch;
 
             $replicationActive = $replication['active'] === true;
@@ -172,12 +172,31 @@ final class ReplicaHeartbeatWorker
      * @param array<array-key, mixed> $primaryParams
      * @return array{active: bool, same_source: bool}
      */
-    private static function replicationActive(Connection $replica, RoutingDialect $dialect, array $primaryParams): array
+    private static function replicationActive(Connection $primary, Connection $replica, RoutingDialect $dialect, array $primaryParams): array
     {
         if (!$dialect->isMysql()) {
-            $value = $replica->fetchOne('SELECT CASE WHEN pg_is_in_recovery() AND NOT pg_is_wal_replay_paused() THEN 1 ELSE 0 END');
+            $row = $replica->fetchAssociative('SELECT conninfo, status FROM pg_stat_wal_receiver LIMIT 1');
+            if (!is_array($row)) {
+                return ['active' => false, 'same_source' => false];
+            }
+            $active = ($row['status'] ?? null) === 'streaming' && !self::truthy($replica->fetchOne('SELECT pg_is_wal_replay_paused()'));
+            $conninfo = $row['conninfo'] ?? null;
+            $host = null;
+            $port = null;
+            if (is_string($conninfo)) {
+                if (preg_match('/(?:^|\s)host=([^\s]+)/', $conninfo, $matches) === 1) {
+                    $host = trim($matches[1], "\"'");
+                }
+                if (preg_match('/(?:^|\s)port=(\d+)/', $conninfo, $matches) === 1) {
+                    $port = (int) $matches[1];
+                }
+            }
+            $primaryHost = $primaryParams['host'] ?? null;
+            $primaryPort = $primaryParams['port'] ?? null;
+            $sameSource = is_string($host) && is_string($primaryHost) && strcasecmp($host, $primaryHost) === 0
+                && is_int($port) && is_numeric($primaryPort) && $port === (int) $primaryPort;
 
-            return ['active' => self::truthy($value), 'same_source' => true];
+            return ['active' => $active, 'same_source' => $sameSource];
         }
         $rows = $replica->fetchAllAssociative('SHOW REPLICA STATUS');
         if (count($rows) !== 1) {
@@ -192,8 +211,12 @@ final class ReplicaHeartbeatWorker
         $primaryPort = $primaryParams['port'] ?? null;
         $sameSource = is_string($host) && is_string($primaryHost) && strcasecmp($host, $primaryHost) === 0
             && is_numeric($port) && is_numeric($primaryPort) && (int) $port === (int) $primaryPort;
+        $autoPosition = $row['Auto_Position'] ?? null;
+        $primaryGtid = self::truthy($primary->fetchOne("SELECT CASE WHEN @@global.gtid_mode = 'ON' THEN 1 ELSE 0 END"));
+        $ordered = self::truthy($replica->fetchOne('SELECT CASE WHEN @@global.replica_preserve_commit_order = 1 THEN 1 ELSE 0 END'));
+        $active = $io === 'Yes' && $sql === 'Yes' && ($autoPosition === 1 || $autoPosition === '1') && $primaryGtid && $ordered;
 
-        return ['active' => $io === 'Yes' && $sql === 'Yes', 'same_source' => $sameSource];
+        return ['active' => $active, 'same_source' => $sameSource];
     }
 
     private static function truthy(mixed $value): bool
