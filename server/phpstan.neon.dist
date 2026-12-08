@@ -21,3 +21,6 @@ rules:
     # 豁免只在规则内 ALLOWLIST 逐条登记；探针 app/phpstan 不进 paths，
     # 单独 analyse 它必须判红。
     - Sandadmin\PHPStan\ResidentStateRule
+    # 跨组织裸 SQL：org_id 只允许当前组织等值参数条件，禁止 NULL 放行、
+    # 范围/集合/字面量、OR 旁路、UNION 混排与 INSERT SELECT 搬运。
+    - Sandadmin\PHPStan\OrgSqlRule

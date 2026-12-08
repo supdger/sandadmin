@@ -20,6 +20,19 @@ $container = new Webman\Container;
 // 进程级数据库连接账本：config/container.php 在 worker 启动后才装载，
 // 容器实例不跨进程共享；对象只在首次取库时按活动驱动建立本进程连接。
 $container->addDefinitions([
+    // 组织上下文注入口：宿主固定单组织；产品侧多组织发行版在同一接缝换绑
+    // TenantContextProviderInterface，业务与插件不得自造第二套组织上下文。
+    Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class => static function (): Sandadmin\Domain\Tenancy\TenantContextProviderInterface {
+        return new Sandadmin\Domain\Tenancy\SingleOrgContextProvider();
+    },
+    Sandadmin\Http\Middleware\OrgContextMiddleware::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Http\Middleware\OrgContextMiddleware {
+        $provider = $container->get(Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class);
+        if (!$provider instanceof Sandadmin\Domain\Tenancy\TenantContextProviderInterface) {
+            throw new RuntimeException('组织上下文 provider 未实现 TenantContextProviderInterface');
+        }
+
+        return new Sandadmin\Http\Middleware\OrgContextMiddleware($provider);
+    },
     Sandadmin\Infra\Db\ProcessDatabase::class => static function (): Sandadmin\Infra\Db\ProcessDatabase {
         $database = null;
         $default = config('database.default');

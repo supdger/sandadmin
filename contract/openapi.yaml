@@ -16,6 +16,11 @@ x-error-catalog:
   CSRF_REJECTED:       {http_status: 403, summary: 请求未通过来源安全校验, common: true, note: 全局 CsrfMiddleware 对 /api/admin/v1 写操作发出}
   RATE_LIMITED:        {http_status: 429, summary: 请求太频繁，请稍后再试, common: true, note: 全局限流中间件发出并带 Retry-After}
   INTERNAL_ERROR:      {http_status: 500, summary: 系统出了点问题，请稍后再试, common: true}
+  ORG_CONTEXT_REQUIRED: {http_status: 400, summary: 请先选择要操作的组织, common: true, note: 组织上下文中间件未能解析可信组织时发出}
+  ORG_CONTEXT_INVALID: {http_status: 422, summary: 组织标识不正确, common: true, note: 组织号格式、分片或键前缀未通过护栏校验时发出}
+  ORG_CONTEXT_DISABLED: {http_status: 403, summary: 这个组织已停用, common: true}
+  ORG_CONTEXT_FORBIDDEN: {http_status: 403, summary: 你没有权限使用这个组织, common: true}
+  ORG_CONTEXT_UNAVAILABLE: {http_status: 503, summary: 组织服务暂时不可用，请稍后再试, common: true}
   SESSION_EXPIRED:     {http_status: 401, summary: 会话过期或已吊销（B2 链预留）}
   NOT_FOUND:           {http_status: 404, summary: 要找的内容不存在或已被删除}
   IDEMPOTENCY_KEY_REUSED: {http_status: 409, summary: 相同请求标识被用于不同内容}

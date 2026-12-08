@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:cb4806361c2e9d746dba6a7fc008d20890c64dc752ea941596117962e93cbde3
+// 源哈希: sha256:7e5e4306264b144091e0982596b1efcfab2c541d32ca3c9798fcd4c9aae25622
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -55,6 +55,11 @@ export type ErrorCode =
   | 'MENU_NOT_FOUND'
   | 'MENU_URL_INVALID'
   | 'NOT_FOUND'
+  | 'ORG_CONTEXT_DISABLED'
+  | 'ORG_CONTEXT_FORBIDDEN'
+  | 'ORG_CONTEXT_INVALID'
+  | 'ORG_CONTEXT_REQUIRED'
+  | 'ORG_CONTEXT_UNAVAILABLE'
   | 'PERMISSION_DENIED'
   | 'PLUGIN_ALREADY_INSTALLED'
   | 'PLUGIN_BUSY'
