@@ -17,6 +17,8 @@ use Sandadmin\Module\OpenPlatform\WebhookSubscription;
  */
 final class OpenPlatformStore implements ApiKeyStore, WebhookStore
 {
+    private ?SqlDialect $dialect = null;
+
     public function __construct(private readonly Connection $connection)
     {
     }
@@ -32,13 +34,13 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
             'previous_secret_box' => $key->previousSecretBox,
             'scopes_json' => self::json($key->scopes),
             'status' => $key->status,
-            'expire_time' => self::timeString($key->expireTime),
-            'revoke_time' => self::timeString($key->revokeTime),
-            'update_time' => gmdate('Y-m-d H:i:s'),
+            'expire_time' => $this->nullableTime($key->expireTime),
+            'revoke_time' => $this->nullableTime($key->revokeTime),
+            'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
         ];
         $changed = $this->connection->update('sand_open_api_key', $data, ['id' => $key->id]);
         if ($changed === 0) {
-            $this->connection->insert('sand_open_api_key', ['id' => $key->id, 'create_time' => gmdate('Y-m-d H:i:s')] + $data);
+            $this->connection->insert('sand_open_api_key', ['id' => $key->id, 'create_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC')))] + $data);
         }
     }
 
@@ -78,11 +80,11 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
             'secret_box' => $subscription->secretBox,
             'status' => $subscription->status,
             'failure_count' => $subscription->failureCount,
-            'update_time' => gmdate('Y-m-d H:i:s'),
+            'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
         ];
         $changed = $this->connection->update('sand_open_webhook_subscription', $data, ['id' => $subscription->id]);
         if ($changed === 0) {
-            $this->connection->insert('sand_open_webhook_subscription', ['id' => $subscription->id, 'create_time' => gmdate('Y-m-d H:i:s')] + $data);
+            $this->connection->insert('sand_open_webhook_subscription', ['id' => $subscription->id, 'create_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC')))] + $data);
         }
     }
 
@@ -127,14 +129,14 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
             'payload' => $delivery->payload,
             'state' => $delivery->state,
             'attempt_count' => $delivery->attemptCount,
-            'next_time' => $delivery->nextTime->format('Y-m-d H:i:s'),
+            'next_time' => $this->timeValue($delivery->nextTime),
             'response_status' => $delivery->responseStatus,
             'error' => $delivery->error,
-            'update_time' => gmdate('Y-m-d H:i:s'),
+            'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
         ];
         $changed = $this->connection->update('sand_open_webhook_delivery', $data, ['id' => $delivery->id]);
         if ($changed === 0) {
-            $this->connection->insert('sand_open_webhook_delivery', ['id' => $delivery->id, 'create_time' => gmdate('Y-m-d H:i:s')] + $data);
+            $this->connection->insert('sand_open_webhook_delivery', ['id' => $delivery->id, 'create_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC')))] + $data);
         }
     }
 
@@ -159,7 +161,7 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
             ->from('sand_open_webhook_delivery')
             ->where('state = :state')->andWhere('next_time <= :now')
             ->setParameter('state', 'pending')
-            ->setParameter('now', $now->format('Y-m-d H:i:s'))
+            ->setParameter('now', $this->timeValue($now))
             ->addOrderBy('next_time', 'ASC')
             ->setMaxResults(max(1, $limit))
             ->executeQuery()->iterateAssociative();
@@ -229,9 +231,19 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
         return $items;
     }
 
-    private static function timeString(?\DateTimeImmutable $time): ?string
+    private function nullableTime(?\DateTimeImmutable $time): ?string
     {
-        return $time?->format('Y-m-d H:i:s');
+        return $time === null ? null : $this->timeValue($time);
+    }
+
+    private function timeValue(\DateTimeImmutable $time): string
+    {
+        return $this->dialect()->formatTime($time);
+    }
+
+    private function dialect(): SqlDialect
+    {
+        return $this->dialect ??= SqlDialect::fromConnection($this->connection);
     }
 
     private static function date(mixed $value): ?\DateTimeImmutable
