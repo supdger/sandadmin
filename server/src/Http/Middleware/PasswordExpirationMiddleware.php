@@ -13,6 +13,7 @@ use Sandadmin\Http\BizKernel;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Module\Org\PasswordPolicyService;
 use Webman\Http\Request;
 use Webman\Http\Response;
 use Webman\MiddlewareInterface;
@@ -90,6 +91,7 @@ final class PasswordExpirationMiddleware implements MiddlewareInterface
         if ($database === null) {
             return true;
         }
+        (new PasswordPolicyService($database->dbal()))->refreshExpiration($userId);
         $value = $database->dbal()->fetchOne(
             'SELECT must_change_password FROM sand_system_user WHERE id = :id AND delete_time IS NULL AND status = 1',
             ['id' => $userId],
