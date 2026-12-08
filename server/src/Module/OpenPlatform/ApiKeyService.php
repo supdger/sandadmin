@@ -49,6 +49,9 @@ final readonly class ApiKeyService
     /** 轮换后新旧两份密钥同时可用；吊销旧副本由 retirePrevious 显式完成。 */
     public function rotate(ApiKey $key): IssuedApiKey
     {
+        if ($key->previousSecretBox !== null) {
+            throw new \InvalidArgumentException('已有双活密钥，先收口旧副本再轮换');
+        }
         $secret = self::mintSecret();
         $next = new ApiKey(
             id: $key->id,

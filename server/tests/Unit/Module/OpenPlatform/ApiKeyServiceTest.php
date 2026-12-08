@@ -109,6 +109,15 @@ final class ApiKeyServiceTest extends TestCase
         }
     }
 
+
+    public function testSecondRotationRequiresRetireFirst(): void
+    {
+        $issued = $this->service->issue('org-a', ['open:read']);
+        $rotated = $this->service->rotate($issued->key);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->service->rotate($rotated->key);
+    }
+
     public function testScopeAndOrganizationAreEnforced(): void
     {
         [$issued, $verifier] = $this->verifierFixture();
