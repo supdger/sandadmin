@@ -33,8 +33,9 @@ if ($count === 1) {
     return;
 }
 echo json_encode([
+    'model' => 'model-a',
     'choices' => [
-        ['message' => ['role' => 'assistant', 'content' => '回答']],
+        ['message' => ['role' => 'assistant', 'content' => '回答'], 'finish_reason' => 'stop'],
     ],
     'usage' => ['prompt_tokens' => 10, 'completion_tokens' => 5],
 ], JSON_UNESCAPED_SLASHES);

@@ -104,7 +104,8 @@ final readonly class OpenAiCompatibleProvider implements AiProviderInterface
                 'type' => 'json_schema',
                 'json_schema' => [
                     'name' => 'sandadmin_structured_output',
-                    'strict' => true,
+                    // strict 模式要求可选字段也进 required；可选语义由内核 Schema 校验保留。
+                    'strict' => false,
                     'schema' => $invocation->outputSchema,
                 ],
             ];
@@ -115,9 +116,19 @@ final readonly class OpenAiCompatibleProvider implements AiProviderInterface
 
     private function endpoint(AiOperation $operation): string
     {
-        $base = rtrim($this->spec->endpoint, '/');
+        $parts = parse_url(rtrim($this->spec->endpoint, '/'));
+        if (!is_array($parts) || !is_string($parts['scheme'] ?? null) || !is_string($parts['host'] ?? null)) {
+            throw new AiProviderException('供应商端点解析失败', AiProviderException::CONTRACT);
+        }
+        $path = rtrim(is_string($parts['path'] ?? null) ? $parts['path'] : '', '/');
+        if (!str_ends_with($path, '/v1')) {
+            $path .= '/v1';
+        }
+        $path .= $operation === AiOperation::Completion ? '/completions' : '/chat/completions';
+        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+        $query = isset($parts['query']) ? '?' . $parts['query'] : '';
 
-        return $base . ($operation === AiOperation::Completion ? '/v1/completions' : '/v1/chat/completions');
+        return $parts['scheme'] . '://' . $parts['host'] . $port . $path . $query;
     }
 
     private function result(AiInvocation $invocation, string $body): AiResult
@@ -146,12 +157,32 @@ final readonly class OpenAiCompatibleProvider implements AiProviderInterface
         if ($content === null) {
             throw new AiProviderException('供应商响应缺少内容', AiProviderException::CONTRACT);
         }
+        $model = $decoded['model'] ?? null;
+        if (!is_string($model) || $model === '') {
+            throw new AiProviderException('供应商响应缺少模型标识', AiProviderException::CONTRACT);
+        }
+        if ($model !== $this->spec->model) {
+            throw new AiProviderException('供应商响应模型与请求契约不一致', AiProviderException::CONTRACT);
+        }
+        $finishReason = $choice['finish_reason'] ?? null;
+        if (!is_string($finishReason) || $finishReason === '' || strpbrk($finishReason, "\r\n") !== false) {
+            throw new AiProviderException('供应商响应缺少合法 finish_reason', AiProviderException::CONTRACT);
+        }
         $usage = $decoded['usage'] ?? null;
-        if (!is_array($usage) || !is_numeric($usage['prompt_tokens'] ?? null) || !is_numeric($usage['completion_tokens'] ?? null)) {
+        if (!is_array($usage)) {
+            throw new AiProviderException('供应商响应缺少 Token 用量', AiProviderException::CONTRACT);
+        }
+        $promptTokens = self::tokenCount($usage['prompt_tokens'] ?? null);
+        $completionTokens = self::tokenCount($usage['completion_tokens'] ?? null);
+        if ($promptTokens + $completionTokens === 0) {
             throw new AiProviderException('供应商响应缺少 Token 用量', AiProviderException::CONTRACT);
         }
         $structured = null;
         if ($invocation->operation === AiOperation::Structured) {
+            $trimmed = ltrim($content);
+            if ($trimmed === '' || $trimmed[0] !== '{') {
+                throw new AiProviderException('结构化供应商响应内容必须是 JSON 对象', AiProviderException::CONTRACT);
+            }
             $parsed = json_decode($content, true);
             if (!is_array($parsed)) {
                 throw new AiProviderException('结构化供应商响应内容不是 JSON 对象', AiProviderException::CONTRACT);
@@ -168,10 +199,21 @@ final readonly class OpenAiCompatibleProvider implements AiProviderInterface
         return new AiResult(
             $invocation->operation,
             $content,
-            new AiUsage((int) $usage['prompt_tokens'], (int) $usage['completion_tokens'], 0, $this->spec->currency),
+            new AiUsage($promptTokens, $completionTokens, 0, $this->spec->currency),
             $this->spec->name,
             $this->spec->model,
             $structured,
+            [],
+            $finishReason,
         );
+    }
+
+    private static function tokenCount(mixed $value): int
+    {
+        if (!is_int($value) || $value < 0) {
+            throw new AiProviderException('供应商 Token 用量必须是非负整数', AiProviderException::CONTRACT);
+        }
+
+        return $value;
     }
 }
