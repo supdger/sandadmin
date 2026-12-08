@@ -8,7 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Domain\Resilience;
 
 /**
- * 熔断状态后端契约。acquire 与 complete 必须原子更新状态；
+ * 熔断状态后端契约。acquire 与 complete 必须原子更新状态；complete 只接受
+ * acquire 签发的同代、未过期、未核销许可，重复或迟到结果不得改写窗口。
  * 内存实现用于单进程/测试，分布式实现负责跨 worker 与跨实例共享三态。
  */
 interface CircuitBackend
@@ -17,7 +18,7 @@ interface CircuitBackend
     public function acquire(string $name, CircuitPolicy $policy): CircuitGate;
 
     /** @throws \RuntimeException 后端不可用 */
-    public function complete(string $name, CircuitPolicy $policy, bool $success, int $durationMs, bool $probe): CircuitSnapshot;
+    public function complete(string $name, CircuitPolicy $policy, bool $success, int $durationMs, CircuitPermit $permit): CircuitSnapshot;
 
     /** @throws \RuntimeException 后端不可用 */
     public function snapshot(string $name, CircuitPolicy $policy): CircuitSnapshot;

@@ -9,17 +9,19 @@ namespace Sandadmin\Infra\Resilience;
 
 use Sandadmin\Domain\Resilience\CircuitBackend;
 use Sandadmin\Domain\Resilience\CircuitGate;
+use Sandadmin\Domain\Resilience\CircuitPermit;
 use Sandadmin\Domain\Resilience\CircuitPolicy;
 use Sandadmin\Domain\Resilience\CircuitSnapshot;
 use Sandadmin\Domain\Resilience\CircuitState;
 
 /**
  * 单进程熔断后端，供测试、单机开发或单 worker 部署使用。
- * 状态带空闲 TTL 与最大条数淘汰，常驻进程不会因下游名称增长而无限占用内存。
+ * 半开探测许可带唯一编号、代次与到期毫秒，核销在同一段无等待 PHP 执行内完成；
+ * 跨 worker 必须使用 Redis 后端。状态带空闲 TTL 与最大条数淘汰。
  */
 final class MemoryCircuitBackend implements CircuitBackend
 {
-    /** @var array<string, array{state: CircuitState, events: list<int>, opened: int, inflight: int, probes: int, probe_since: int, touched: int}> */
+    /** @var array<string, array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int}> */
     private array $entries = [];
 
     /** @var \Closure(): int */
@@ -48,61 +50,74 @@ final class MemoryCircuitBackend implements CircuitBackend
                 $this->entries[$name] = $entry;
                 $this->evictOverflow();
 
-                return new CircuitGate(false, CircuitState::Open, $wait, false);
+                return new CircuitGate(false, CircuitState::Open, $wait, false, null);
             }
             $entry['state'] = CircuitState::HalfOpen;
-            $entry['inflight'] = 0;
+            $entry['generation']++;
+            $entry['permits'] = [];
             $entry['probes'] = 0;
-            $entry['probe_since'] = 0;
         }
         if ($entry['state'] === CircuitState::HalfOpen) {
-            if ($entry['inflight'] > 0 && $entry['probe_since'] > 0 && $now - $entry['probe_since'] > $policy->openMs) {
-                $entry['inflight'] = 0;
-                $entry['probes'] = 0;
-                $entry['probe_since'] = 0;
-            }
-            if ($entry['inflight'] >= $policy->halfOpenPermits) {
+            $entry['permits'] = self::activePermits($entry['permits'], $now);
+            if (count($entry['permits']) >= $policy->halfOpenPermits) {
+                $entry['touched'] = $now;
                 $this->entries[$name] = $entry;
                 $this->evictOverflow();
 
-                return new CircuitGate(false, CircuitState::HalfOpen, min(1000, $policy->openMs), false);
+                return new CircuitGate(false, CircuitState::HalfOpen, min(1000, $policy->openMs), false, null);
             }
-            $entry['inflight']++;
-            $entry['probe_since'] = $now;
+            $id = self::permitId($entry['permits']);
+            $expires = $now + $policy->permitMs;
+            $entry['permits'][$id] = $expires;
             $entry['touched'] = $now;
             $this->entries[$name] = $entry;
             $this->evictOverflow();
+            $permit = new CircuitPermit($id, $entry['generation'], $expires, true);
 
-            return new CircuitGate(true, CircuitState::HalfOpen, 0, true);
+            return new CircuitGate(true, CircuitState::HalfOpen, 0, true, $permit);
         }
+        // 闭合态不限并发但许可同样落表：complete 必须按唯一编号原子核销，
+        // 同一许可重放不能重复写入滚动窗口。
+        $id = self::permitId($entry['permits']);
+        $expires = $now + $policy->permitMs;
+        $entry['permits'][$id] = $expires;
         $entry['touched'] = $now;
         $this->entries[$name] = $entry;
         $this->evictOverflow();
+        $permit = new CircuitPermit($id, $entry['generation'], $expires, false);
 
-        return new CircuitGate(true, CircuitState::Closed, 0, false);
+        return new CircuitGate(true, CircuitState::Closed, 0, false, $permit);
     }
 
-    public function complete(string $name, CircuitPolicy $policy, bool $success, int $durationMs, bool $probe): CircuitSnapshot
+    public function complete(string $name, CircuitPolicy $policy, bool $success, int $durationMs, CircuitPermit $permit): CircuitSnapshot
     {
         $now = $this->now();
         $entry = $this->entry($name, $now);
+        $entry['permits'] = self::activePermits($entry['permits'], $now);
+        $valid = $permit->generation === $entry['generation']
+            && $permit->expiresAtMs > $now
+            && array_key_exists($permit->id, $entry['permits'])
+            && $entry['permits'][$permit->id] === $permit->expiresAtMs;
         $slow = $durationMs >= $policy->slowMs;
-        if ($probe && $entry['state'] === CircuitState::HalfOpen) {
-            $entry['inflight'] = max(0, $entry['inflight'] - 1);
+        if ($valid) {
+            // 先核销再推进：同一许可即使被复用，也只能影响一次调用结果。
+            unset($entry['permits'][$permit->id]);
+        }
+        if ($valid && $permit->probe && $entry['state'] === CircuitState::HalfOpen) {
             if (!$success || $slow) {
                 $entry = $this->opened($entry, $now);
             } else {
                 $entry['probes']++;
                 if ($entry['probes'] >= $policy->halfOpenPermits) {
                     $entry['state'] = CircuitState::Closed;
+                    $entry['generation']++;
                     $entry['events'] = [];
                     $entry['opened'] = 0;
-                    $entry['inflight'] = 0;
+                    $entry['permits'] = [];
                     $entry['probes'] = 0;
-                    $entry['probe_since'] = 0;
                 }
             }
-        } elseif (!$probe && $entry['state'] === CircuitState::Closed) {
+        } elseif ($valid && !$permit->probe && $entry['state'] === CircuitState::Closed) {
             $event = ($success ? 0 : 1) | ($slow ? 2 : 0);
             $entry['events'][] = $event;
             if (count($entry['events']) > $policy->windowSize) {
@@ -142,33 +157,58 @@ final class MemoryCircuitBackend implements CircuitBackend
         return count($this->entries);
     }
 
-    /** @return array{state: CircuitState, events: list<int>, opened: int, inflight: int, probes: int, probe_since: int, touched: int} */
+    /** @return array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int} */
     private function entry(string $name, int $now): array
     {
         return $this->entries[$name] ?? [
             'state' => CircuitState::Closed,
             'events' => [],
             'opened' => 0,
-            'inflight' => 0,
+            'generation' => 0,
+            'permits' => [],
             'probes' => 0,
-            'probe_since' => 0,
             'touched' => $now,
         ];
     }
 
     /**
-     * @param array{state: CircuitState, events: list<int>, opened: int, inflight: int, probes: int, probe_since: int, touched: int} $entry
-     * @return array{state: CircuitState, events: list<int>, opened: int, inflight: int, probes: int, probe_since: int, touched: int}
+     * @param array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int} $entry
+     * @return array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int}
      */
     private function opened(array $entry, int $now): array
     {
         $entry['state'] = CircuitState::Open;
         $entry['opened'] = $now;
-        $entry['inflight'] = 0;
+        $entry['generation']++;
+        $entry['permits'] = [];
         $entry['probes'] = 0;
-        $entry['probe_since'] = 0;
 
         return $entry;
+    }
+
+    /**
+     * @param array<string, int> $permits
+     * @return array<string, int>
+     */
+    private static function activePermits(array $permits, int $now): array
+    {
+        foreach ($permits as $id => $expires) {
+            if ($expires <= $now) {
+                unset($permits[$id]);
+            }
+        }
+
+        return $permits;
+    }
+
+    /** @param array<string, int> $existing */
+    private static function permitId(array $existing): string
+    {
+        do {
+            $id = bin2hex(random_bytes(16));
+        } while (array_key_exists($id, $existing));
+
+        return $id;
     }
 
     /** @param list<int> $events */
@@ -185,7 +225,7 @@ final class MemoryCircuitBackend implements CircuitBackend
     }
 
     /**
-     * @param array{state: CircuitState, events: list<int>, opened: int, inflight: int, probes: int, probe_since: int, touched: int} $entry
+     * @param array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int} $entry
      */
     private function snapshotAt(array $entry, CircuitPolicy $policy, int $now): CircuitSnapshot
     {
@@ -209,7 +249,9 @@ final class MemoryCircuitBackend implements CircuitBackend
     {
         $removed = 0;
         foreach ($this->entries as $key => $entry) {
-            if ($entry['inflight'] === 0 && $now - $entry['touched'] > $this->idleMs) {
+            $entry['permits'] = self::activePermits($entry['permits'], $now);
+            $this->entries[$key] = $entry;
+            if ($entry['permits'] === [] && $now - $entry['touched'] > $this->idleMs) {
                 unset($this->entries[$key]);
                 $removed++;
             }

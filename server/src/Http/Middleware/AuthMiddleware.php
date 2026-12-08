@@ -11,6 +11,7 @@ use Sandadmin\Domain\Auth\Authenticator;
 use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
+use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Http\RequestContextStore;
 use Webman\Http\Request;
 use Webman\Http\Response;
@@ -35,8 +36,14 @@ final class AuthMiddleware implements MiddlewareInterface
     {
         $requestId = $this->contexts->ensure($request)->requestId;
 
-        $user = $this->authenticator->authenticate($this->credential($request));
-        $this->contexts->set(new RequestContext($user, $requestId));
+        $credential = $this->credential($request);
+        $user = $this->authenticator->authenticate($credential);
+        $this->contexts->set(new RequestContext(
+            $user,
+            $requestId,
+            SingleOrgContext::DEFAULT_ORG_ID,
+            hash('sha256', $credential),
+        ));
 
         $response = $handler($request);
         if (!$response instanceof Response) {

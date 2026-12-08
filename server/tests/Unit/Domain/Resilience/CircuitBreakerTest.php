@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Domain\Resilience;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Resilience\CircuitBreaker;
 use Sandadmin\Domain\Resilience\CircuitOpenException;
+use Sandadmin\Domain\Resilience\CircuitPermit;
 use Sandadmin\Domain\Resilience\CircuitPolicy;
 use Sandadmin\Domain\Resilience\CircuitState;
 use Sandadmin\Infra\Resilience\MemoryCircuitBackend;
@@ -26,8 +27,9 @@ final class CircuitBreakerTest extends TestCase
         $breaker = new CircuitBreaker($backend, $clock);
         $policy = new CircuitPolicy(50, 50, 100, 4, 10, 1000, 1);
         for ($index = 0; $index < 4; $index++) {
-            $backend->acquire('mailer', $policy);
-            $backend->complete('mailer', $policy, false, 10, false);
+            $gate = $backend->acquire('mailer', $policy);
+            self::assertInstanceOf(CircuitPermit::class, $gate->permit);
+            $backend->complete('mailer', $policy, false, 10, $gate->permit);
         }
 
         $called = false;

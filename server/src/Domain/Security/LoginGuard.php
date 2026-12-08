@@ -51,9 +51,14 @@ final class LoginGuard
         $now = $this->now();
         $decision = new GuardDecision(true, GuardPhase::Clear, 0, 0);
         foreach ($this->subjects($account, $ip) as $kind => $subject) {
-            $state = $this->stateAt($kind, $subject, $now);
-            $state = $this->failedState($state, $kind === 'pair', $now);
-            $this->store->save($kind, $subject, $state, $this->expiresAt($now));
+            $state = $this->store->recordFailure(
+                $kind,
+                $subject,
+                $this->policy,
+                $kind === 'pair',
+                $now,
+                $this->expiresAt($now),
+            );
             if ($state->blockedUntil > $now) {
                 $retryAfter = $state->blockedUntil - $now;
                 if (!$decision->allowed || $retryAfter > $decision->retryAfterSeconds) {
@@ -89,45 +94,24 @@ final class LoginGuard
     private function stateAt(string $kind, string $subject, int $now): GuardSubject
     {
         $state = $this->store->load($kind, $subject);
-        $windowExpired = $state->lastFailure > 0 && $now - $state->lastFailure >= $this->policy->windowSeconds;
-        if ($windowExpired && $state->blockedUntil <= $now) {
+        if (GuardStateMachine::expired($state, $this->policy, $now)) {
             return GuardSubject::empty();
         }
-        // 分布式存储在并发合并时可能只先进失败数、尚未带阻断截止；
-        // 读取侧按同一状态机补齐本次冷却/锁定，合并后的阈值不会失守。
-        if ($state->blockedUntil === 0) {
-            [$phase, $blockedUntil] = $this->blockFor($state->failures, $kind === 'pair', $state->lastFailure);
+        // 兼容升级前已经落库、只有计数还没有阻断截止的状态；新写入路径
+        // 由存储原子推进，读取侧只兜底旧数据，不再参与并发写合并。
+        if ($state->blockedUntil === 0 && $state->lastFailure > 0) {
+            [$phase, $blockedUntil] = GuardStateMachine::block(
+                $state->failures,
+                $this->policy,
+                $kind === 'pair',
+                $state->lastFailure,
+            );
             if ($blockedUntil > 0) {
                 return new GuardSubject($state->failures, $state->firstFailure, $state->lastFailure, $blockedUntil, $phase);
             }
         }
 
         return $state;
-    }
-
-    private function failedState(GuardSubject $state, bool $canLock, int $now): GuardSubject
-    {
-        $first = $state->failures === 0 ? $now : $state->firstFailure;
-        $failures = $state->failures + 1;
-        [$phase, $blockedUntil] = $this->blockFor($failures, $canLock, $now);
-
-        return new GuardSubject($failures, $first, $now, $blockedUntil, $phase);
-    }
-
-    /** @return array{GuardPhase, int} */
-    private function blockFor(int $failures, bool $canLock, int $time): array
-    {
-        if ($canLock && $failures >= $this->policy->lockThreshold) {
-            return [GuardPhase::Locked, $time + $this->policy->lockSeconds];
-        }
-        if ($failures >= $this->policy->failureThreshold) {
-            $exponent = min(16, $failures - $this->policy->failureThreshold);
-            $cooldown = min($this->policy->maxCooldownSeconds, $this->policy->baseCooldownSeconds * (2 ** $exponent));
-
-            return [GuardPhase::Cooling, $time + $cooldown];
-        }
-
-        return [GuardPhase::Clear, 0];
     }
 
     private function expiresAt(int $now): int

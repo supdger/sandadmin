@@ -8,8 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Security;
 
 use PHPUnit\Framework\TestCase;
-use Sandadmin\Domain\Security\GuardPhase;
-use Sandadmin\Domain\Security\GuardSubject;
+use Sandadmin\Domain\Security\GuardPolicy;
 use Sandadmin\Infra\Security\MemoryGuardStore;
 
 final class MemoryGuardStoreTest extends TestCase
@@ -20,8 +19,9 @@ final class MemoryGuardStoreTest extends TestCase
         $store = new MemoryGuardStore(static function () use (&$now): int {
             return $now;
         });
-        $store->save('ip', 'a', GuardSubject::empty(), 1010);
-        $store->save('ip', 'b', GuardSubject::empty(), 1030);
+        $policy = new GuardPolicy(5, 10, 10, 40, 100, 60);
+        $store->recordFailure('ip', 'a', $policy, false, 1000, 1010);
+        $store->recordFailure('ip', 'b', $policy, false, 1000, 1030);
 
         $now = 1011;
         self::assertSame(1, $store->prune());
@@ -34,16 +34,16 @@ final class MemoryGuardStoreTest extends TestCase
         $store = new MemoryGuardStore(static function () use (&$now): int {
             return $now;
         }, 2);
-        $stateA = new GuardSubject(1, $now, $now, 0, GuardPhase::Clear);
-        $stateB = new GuardSubject(2, $now, $now, 0, GuardPhase::Clear);
-        $store->save('ip', 'a', $stateA, 2000);
+        $policy = new GuardPolicy(5, 10, 10, 40, 100, 60);
+        $store->recordFailure('ip', 'a', $policy, false, $now, 2000);
         $now++;
-        $store->save('ip', 'b', $stateB, 2000);
+        $store->recordFailure('ip', 'b', $policy, false, $now, 2000);
         $now++;
-        $store->save('ip', 'c', $stateB, 2000);
+        $store->recordFailure('ip', 'c', $policy, false, $now, 2000);
 
         self::assertSame(2, $store->entries());
         self::assertSame(0, $store->load('ip', 'a')->failures);
-        self::assertSame(2, $store->load('ip', 'b')->failures);
+        self::assertSame(1, $store->load('ip', 'b')->failures);
+        self::assertSame(1, $store->load('ip', 'c')->failures);
     }
 }

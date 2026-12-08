@@ -9,16 +9,16 @@ namespace Sandadmin\Infra\Security;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Domain\Security\GuardPhase;
+use Sandadmin\Domain\Security\GuardPolicy;
 use Sandadmin\Domain\Security\GuardStore;
 use Sandadmin\Domain\Security\GuardSubject;
 use Sandadmin\Infra\Db\SqlDialect;
 
 /**
  * 数据库驱动的共享防爆破存储，复用既有 sand_system_auth_throttle，不新增表。
- * 主体传入前已按 login-guard 命名空间哈希；pair 映射到约束允许的 device 种类，
- * 不会因种类复用与固定窗口限流键相撞。upsert 只让失败数、最后失败时间和阻断
- * 截止时间单调前进；同一窗口内并发写各自增加一次失败数，攻击者无法借
- * 竞态压低或重置计数。窗口重置时才整行替换为新状态。
+ * 每次失败是一条数据库原子 upsert：同一窗口内计数直接加一并按新计数推进
+ * 冷却/锁定；并发事务由主键冲突串行化，不经过应用层先读后写。pair 映射到
+ * 约束允许的 device 种类，窗口过期且阻断结束后下一次失败重新开一个窗口。
  */
 final class DatabaseGuardStore implements GuardStore
 {
@@ -54,16 +54,17 @@ final class DatabaseGuardStore implements GuardStore
         );
     }
 
-    public function save(string $kind, string $subject, GuardSubject $state, int $expiresAt): void
-    {
-        if ($state->failures === 0 && $state->blockedUntil === 0) {
-            $this->clear($kind, $subject);
-
-            return;
-        }
+    public function recordFailure(
+        string $kind,
+        string $subject,
+        GuardPolicy $policy,
+        bool $canLock,
+        int $now,
+        int $expiresAt,
+    ): GuardSubject {
         $sql = $this->dialect()->isMysql()
-            ? $this->saveMysqlSql($state)
-            : $this->savePostgresqlSql($state);
+            ? $this->incrementMysqlSql($policy, $canLock, $now)
+            : $this->incrementPostgresqlSql($policy, $canLock, $now);
         $this->connection->executeStatement($sql, [
             'kind' => self::storageKind($kind),
             'hash' => $subject,
@@ -75,6 +76,10 @@ final class DatabaseGuardStore implements GuardStore
             $this->writes = 0;
             $this->prune();
         }
+
+        // MySQL 8.4 的 upsert 没有 RETURNING；写后读本连接结果。若另一并发
+        // 写落在两句之间，读到的是更大的计数，安全方向只会更严格、不会漏放行。
+        return $this->load($kind, $subject);
     }
 
     public function clear(string $kind, string $subject): void
@@ -119,49 +124,65 @@ final class DatabaseGuardStore implements GuardStore
     }
 
     /** 时间与次数全是已验证 int，内联为数字字面量，没有注入面。 */
-    private function savePostgresqlSql(GuardSubject $state): string
+    private function incrementPostgresqlSql(GuardPolicy $policy, bool $canLock, int $now): string
     {
-        $blocked = $state->blockedUntil;
-        $insertBlocked = $blocked > 0 ? 'to_timestamp(' . $blocked . ')' : 'NULL';
+        $reset = 'EXTRACT(EPOCH FROM t.last_failed_time) <= ' . ($now - $policy->windowSeconds)
+            . ' AND COALESCE(EXTRACT(EPOCH FROM t.locked_until_time), 0) <= ' . $now;
+        $count = 'CASE WHEN ' . $reset . ' THEN 1 ELSE t.failed_count + 1 END';
+        $initialBlocked = $this->blockedSql('1', $policy, $canLock, $now, false);
+        $blocked = $this->blockedSql($count, $policy, $canLock, $now, false);
 
         return 'INSERT INTO sand_system_auth_throttle AS t'
             . ' (subject_kind, subject_hash, failed_count, first_failed_time, last_failed_time, locked_until_time)'
-            . ' VALUES (:kind, :hash, ' . $state->failures
-            . ', to_timestamp(' . $state->firstFailure . '), to_timestamp(' . $state->lastFailure . '), ' . $insertBlocked . ')'
+            . ' VALUES (:kind, :hash, 1, to_timestamp(' . $now . '), to_timestamp(' . $now . '), ' . $initialBlocked . ')'
             . ' ON CONFLICT (subject_kind, subject_hash) DO UPDATE SET'
-            . ' failed_count = CASE'
-            . ' WHEN ' . $state->firstFailure . ' > EXTRACT(EPOCH FROM t.last_failed_time) THEN ' . $state->failures
-            . ' ELSE t.failed_count + GREATEST(1, ' . $state->failures . ' - t.failed_count) END,'
-            . ' first_failed_time = CASE'
-            . ' WHEN ' . $state->firstFailure . ' > EXTRACT(EPOCH FROM t.last_failed_time) THEN to_timestamp(' . $state->firstFailure . ')'
-            . ' ELSE LEAST(t.first_failed_time, to_timestamp(' . $state->firstFailure . ')) END,'
-            . ' locked_until_time = CASE'
-            . ' WHEN ' . $state->firstFailure . ' > EXTRACT(EPOCH FROM t.last_failed_time) THEN ' . $insertBlocked
-            . ' WHEN COALESCE(EXTRACT(EPOCH FROM t.locked_until_time), 0) >= ' . $blocked . ' THEN t.locked_until_time'
-            . ' WHEN ' . $blocked . ' > 0 THEN to_timestamp(' . $blocked . ')'
-            . ' ELSE NULL END,'
-            . ' last_failed_time = GREATEST(t.last_failed_time, to_timestamp(' . $state->lastFailure . '))';
+            . ' failed_count = ' . $count . ','
+            . ' first_failed_time = CASE WHEN ' . $reset . ' THEN to_timestamp(' . $now . ') ELSE t.first_failed_time END,'
+            . ' last_failed_time = to_timestamp(' . $now . '),'
+            . ' locked_until_time = ' . $blocked;
     }
 
-    /** MySQL 赋值按顺序读旧列；locked_until 必须排在 last_failed_time 前赋值。 */
-    private function saveMysqlSql(GuardSubject $state): string
+    /**
+     * MySQL 赋值按顺序读已更新列；failed_count 必须先写成新计数，后续
+     * 冷却/锁定表达式直接消费它；last_failed_time 仍保持旧值供窗口重置判断。
+     */
+    private function incrementMysqlSql(GuardPolicy $policy, bool $canLock, int $now): string
     {
-        $blocked = $state->blockedUntil;
-        $insertBlocked = $blocked > 0 ? 'FROM_UNIXTIME(' . $blocked . ')' : 'NULL';
-        $reset = $state->firstFailure . ' > UNIX_TIMESTAMP(last_failed_time)';
+        $reset = 'UNIX_TIMESTAMP(last_failed_time) <= ' . ($now - $policy->windowSeconds)
+            . ' AND COALESCE(UNIX_TIMESTAMP(locked_until_time), 0) <= ' . $now;
+        $next = 'IF(' . $reset . ', 1, failed_count + 1)';
+        $initialBlocked = $this->blockedSql('1', $policy, $canLock, $now, true);
+        $blocked = $this->blockedSql('failed_count', $policy, $canLock, $now, true);
 
         return 'INSERT INTO sand_system_auth_throttle'
             . ' (subject_kind, subject_hash, failed_count, first_failed_time, last_failed_time, locked_until_time)'
-            . ' VALUES (:kind, :hash, ' . $state->failures
-            . ', FROM_UNIXTIME(' . $state->firstFailure . '), FROM_UNIXTIME(' . $state->lastFailure . '), ' . $insertBlocked . ')'
+            . ' VALUES (:kind, :hash, 1, FROM_UNIXTIME(' . $now . '), FROM_UNIXTIME(' . $now . '), ' . $initialBlocked . ')'
             . ' ON DUPLICATE KEY UPDATE'
-            . ' failed_count = IF(' . $reset . ', ' . $state->failures . ', failed_count + GREATEST(1, ' . $state->failures . ' - failed_count)),'
-            . ' first_failed_time = IF(' . $reset . ', FROM_UNIXTIME(' . $state->firstFailure . '),'
-            . ' LEAST(first_failed_time, FROM_UNIXTIME(' . $state->firstFailure . '))),'
-            . ' locked_until_time = IF(' . $reset . ', ' . $insertBlocked . ','
-            . ' IF(COALESCE(UNIX_TIMESTAMP(locked_until_time), 0) >= ' . $blocked . ', locked_until_time,'
-            . ' IF(' . $blocked . ' > 0, FROM_UNIXTIME(' . $blocked . '), NULL))),'
-            . ' last_failed_time = GREATEST(last_failed_time, FROM_UNIXTIME(' . $state->lastFailure . '))';
+            . ' failed_count = ' . $next . ','
+            . ' first_failed_time = IF(' . $reset . ', FROM_UNIXTIME(' . $now . '), first_failed_time),'
+            . ' locked_until_time = ' . $blocked . ','
+            . ' last_failed_time = FROM_UNIXTIME(' . $now . ')';
+    }
+
+    /** @param string $countExpression 已内联整数政策组成的计数表达式 */
+    private function blockedSql(string $countExpression, GuardPolicy $policy, bool $canLock, int $now, bool $mysql): string
+    {
+        $lockedAt = (string) ($now + $policy->lockSeconds);
+        $exponent = 'LEAST(16, GREATEST(0, ' . $countExpression . ' - ' . $policy->failureThreshold . '))';
+        $cooldown = 'LEAST(' . $policy->maxCooldownSeconds . ', ' . $policy->baseCooldownSeconds . ' * POWER(2, ' . $exponent . '))';
+        $can = $canLock ? 1 : 0;
+
+        return 'CASE'
+            . ' WHEN ' . $can . ' = 1 AND ' . $countExpression . ' >= ' . $policy->lockThreshold
+            . ' THEN ' . self::timestampSql($lockedAt, $mysql)
+            . ' WHEN ' . $countExpression . ' >= ' . $policy->failureThreshold
+            . ' THEN ' . self::timestampSql($now . ' + ' . $cooldown, $mysql)
+            . ' ELSE NULL END';
+    }
+
+    private static function timestampSql(string $seconds, bool $mysql): string
+    {
+        return $mysql ? 'FROM_UNIXTIME(' . $seconds . ')' : 'to_timestamp(' . $seconds . ')';
     }
 
     private function phaseFor(string $kind, int $failures, int $blockedUntil): GuardPhase

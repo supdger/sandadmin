@@ -8,10 +8,13 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Http\Middleware;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Auth\AuthenticatedUser;
+use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Security\RateBackend;
 use Sandadmin\Domain\Security\RateOutcome;
 use Sandadmin\Domain\Security\RateRule;
 use Sandadmin\Http\Middleware\QuotaMiddleware;
+use Sandadmin\Http\RequestContextStore;
 use Webman\Context;
 use Webman\Http\Request;
 use Webman\Http\Response;
@@ -62,7 +65,6 @@ final class QuotaMiddlewareTest extends TestCase
                 ],
             ],
             static fn (Request $request): string => $request->getRemoteIp(),
-            static fn (Request $request): string => 'org-7',
         );
     }
 
@@ -74,6 +76,12 @@ final class QuotaMiddlewareTest extends TestCase
 
     public function testFiveDimensionsUseIndependentBucketsAndHeaders(): void
     {
+        (new RequestContextStore())->set(new RequestContext(
+            new AuthenticatedUser('user-7', 1),
+            'req-quota',
+            7,
+            hash('sha256', 'verified-session'),
+        ));
         $response = $this->middleware()->process(
             $this->request('POST', '/api/admin/v1/auth/login', ['username' => " Admin\u{200B} "], ['Authorization' => 'Bearer secret-token']),
             static fn (Request $request): Response => new Response(204),
@@ -89,6 +97,18 @@ final class QuotaMiddlewareTest extends TestCase
             self::assertStringNotContainsString('secret-token', $hit['key']);
             self::assertStringNotContainsString('admin', $hit['key']);
         }
+    }
+
+
+    public function testSpoofedBodyAccountAndBearerDoNotCreateBuckets(): void
+    {
+        $response = $this->middleware()->process(
+            $this->request('POST', '/api/admin/v1/auth/login', ['username' => 'victim'], ['Authorization' => 'Bearer forged-token']),
+            static fn (Request $request): Response => new Response(204),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertSame(['ip', 'route'], array_column($this->backend->hits, 'dimension'));
     }
 
     public function testLimitedRequestReturnsStandardHeadersAndStopsDownstream(): void

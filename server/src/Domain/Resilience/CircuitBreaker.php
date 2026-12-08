@@ -39,6 +39,10 @@ final class CircuitBreaker
         if (!$gate->allowed) {
             throw new CircuitOpenException($name, $gate->retryAfterMs);
         }
+        $permit = $gate->permit;
+        if (!$permit instanceof CircuitPermit) {
+            throw new \RuntimeException('熔断后端放行时未返回许可');
+        }
 
         $started = ($this->clock)();
         try {
@@ -46,7 +50,7 @@ final class CircuitBreaker
         } catch (\Throwable $error) {
             $duration = max(0, ($this->clock)() - $started);
             try {
-                $this->backend->complete($name, $policy, false, $duration, $gate->probe);
+                $this->backend->complete($name, $policy, false, $duration, $permit);
             } catch (\Throwable) {
                 // 业务异常优先；后端故障由下一次 acquire 显式暴露。
             }
@@ -54,7 +58,7 @@ final class CircuitBreaker
         }
 
         $duration = max(0, ($this->clock)() - $started);
-        $this->backend->complete($name, $policy, true, $duration, $gate->probe);
+        $this->backend->complete($name, $policy, true, $duration, $permit);
 
         return $result;
     }

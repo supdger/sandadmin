@@ -10,7 +10,6 @@ namespace Sandadmin\Tests\Unit\Domain\Security;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Security\GuardPhase;
 use Sandadmin\Domain\Security\GuardPolicy;
-use Sandadmin\Domain\Security\GuardSubject;
 use Sandadmin\Domain\Security\LoginGuard;
 use Sandadmin\Infra\Security\MemoryGuardStore;
 
@@ -51,7 +50,7 @@ final class LoginGuardTest extends TestCase
         self::assertTrue($guard->inspect('admin', '203.0.113.1')->allowed);
     }
 
-    public function testMergedCountWithoutDeadlineStillAppliesCooldown(): void
+    public function testAtomicFailuresKeepEveryConcurrentIncrement(): void
     {
         $now = 1001;
         $store = new MemoryGuardStore(static function () use (&$now): int {
@@ -64,14 +63,15 @@ final class LoginGuardTest extends TestCase
                 return $now;
             },
         );
-        $subject = hash('sha256', 'login-guard|pair|admin|203.0.113.1');
-        $store->save('pair', $subject, new GuardSubject(3, 1000, 1000, 0, GuardPhase::Clear), 2000);
 
-        $decision = $guard->inspect('admin', '203.0.113.1');
+        $guard->recordFailure('admin', '203.0.113.1');
+        $guard->recordFailure('admin', '203.0.113.1');
+        $third = $guard->recordFailure('admin', '203.0.113.1');
 
-        self::assertFalse($decision->allowed);
-        self::assertSame(GuardPhase::Cooling, $decision->phase);
-        self::assertSame(9, $decision->retryAfterSeconds);
+        self::assertSame(3, $third->failures);
+        self::assertFalse($third->allowed);
+        self::assertSame(GuardPhase::Cooling, $third->phase);
+        self::assertSame(10, $third->retryAfterSeconds);
     }
 
     public function testBackoffGrowsExponentiallyAndStopsAtCap(): void

@@ -10,7 +10,7 @@ namespace Sandadmin\Tests\Unit\Infra\Security;
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Security\GuardPhase;
-use Sandadmin\Domain\Security\GuardSubject;
+use Sandadmin\Domain\Security\GuardPolicy;
 use Sandadmin\Infra\Security\DatabaseGuardStore;
 
 final class DatabaseGuardStoreTest extends TestCase
@@ -43,7 +43,7 @@ final class DatabaseGuardStoreTest extends TestCase
         self::assertSame(GuardPhase::Locked, $state->phase);
     }
 
-    public function testPostgresqlSaveUsesAtomicMonotonicUpsert(): void
+    public function testPostgresqlFailureUsesAtomicIncrementUpsert(): void
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriver')->willReturn(new \Doctrine\DBAL\Driver\PDO\PgSQL\Driver());
@@ -51,17 +51,21 @@ final class DatabaseGuardStoreTest extends TestCase
         $connection->expects(self::once())
             ->method('executeStatement')
             ->with(
-                self::logicalAnd(
-                    self::stringContains('ON CONFLICT (subject_kind, subject_hash)'),
-                    self::stringContains('GREATEST(1,'),
-                    self::stringContains('LEAST(t.first_failed_time'),
-                ),
+                self::callback(static function (mixed $sql): bool {
+                    return is_string($sql)
+                        && str_contains($sql, 'ON CONFLICT (subject_kind, subject_hash)')
+                        && str_contains($sql, 't.failed_count + 1')
+                        && str_contains($sql, 'POWER(2,')
+                        && !str_contains($sql, 'GREATEST(1,')
+                        && !str_contains($sql, 'LEAST(t.first_failed_time');
+                }),
                 self::identicalTo(['kind' => 'ip', 'hash' => str_repeat('b', 64)]),
             )
             ->willReturn(1);
+        $connection->method('fetchAssociative')->willReturn(false);
         $store = new DatabaseGuardStore($connection, 10);
 
-        $store->save('ip', str_repeat('b', 64), new GuardSubject(3, 100, 120, 130, GuardPhase::Cooling), time() + 60);
+        $store->recordFailure('ip', str_repeat('b', 64), new GuardPolicy(3, 5, 10, 40, 100, 60), false, 120, 180);
     }
 
     public function testPruneUsesConfiguredRetention(): void
@@ -78,7 +82,7 @@ final class DatabaseGuardStoreTest extends TestCase
         self::assertSame(2, $store->prune());
     }
 
-    public function testMysqlSaveKeepsLockMergeAtomicAndOrdered(): void
+    public function testMysqlFailureKeepsAtomicIncrementAssignmentOrder(): void
     {
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriver')->willReturn(new \Doctrine\DBAL\Driver\PDO\MySQL\Driver());
@@ -90,16 +94,27 @@ final class DatabaseGuardStoreTest extends TestCase
                     if (!is_string($sql) || !str_contains($sql, 'ON DUPLICATE KEY UPDATE')) {
                         return false;
                     }
-                    $lock = strpos($sql, 'locked_until_time = IF(');
-                    $last = strpos($sql, 'last_failed_time = GREATEST');
+                    $lock = strpos($sql, 'locked_until_time = CASE');
+                    $first = strpos($sql, 'first_failed_time = IF(');
+                    $last = strpos($sql, 'last_failed_time = FROM_UNIXTIME');
+                    $count = strpos($sql, 'failed_count = IF(');
 
-                    return $lock !== false && $last !== false && $lock < $last;
+                    return $lock !== false
+                        && $first !== false
+                        && $last !== false
+                        && $count !== false
+                        && $count < $first
+                        && $first < $lock
+                        && $lock < $last
+                        && str_contains($sql, 'failed_count + 1')
+                        && !str_contains($sql, 'GREATEST(1,');
                 }),
-                self::anything(),
+                self::identicalTo(['kind' => 'device', 'hash' => str_repeat('c', 64)]),
             )
             ->willReturn(1);
+        $connection->method('fetchAssociative')->willReturn(false);
         $store = new DatabaseGuardStore($connection, 10);
 
-        $store->save('pair', str_repeat('c', 64), new GuardSubject(10, 100, 120, 130, GuardPhase::Locked), time() + 60);
+        $store->recordFailure('pair', str_repeat('c', 64), new GuardPolicy(3, 5, 10, 40, 100, 60), true, 120, 180);
     }
 }

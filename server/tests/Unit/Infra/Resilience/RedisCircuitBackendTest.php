@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Resilience;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Resilience\CircuitPermit;
 use Sandadmin\Domain\Resilience\CircuitPolicy;
 use Sandadmin\Domain\Resilience\CircuitState;
 use Sandadmin\Infra\Resilience\RedisCircuitBackend;
@@ -17,10 +18,20 @@ final class RedisCircuitBackendTest extends TestCase
     public function testAcquireScriptIsAtomicAndKeyIsHashed(): void
     {
         $seen = [];
-        $backend = new RedisCircuitBackend(static function (string $script, string $key, string $payload) use (&$seen): array {
+        $backend = new RedisCircuitBackend(static function (string $script, string $key, string $payload) use (&$seen): string {
             $seen[] = [$script, $key, $payload];
+            $input = json_decode($payload, true);
+            self::assertIsArray($input);
 
-            return [1, 0, 'closed', 0];
+            return (string) json_encode([
+                'allowed' => 1,
+                'retry' => 0,
+                'state' => 'closed',
+                'probe' => 0,
+                'permit' => $input['permit_id'],
+                'generation' => 0,
+                'expires' => 104000,
+            ]);
         }, 'test:circuit:', static fn (): int => 100000);
         $policy = new CircuitPolicy(50, 60, 100, 4, 10, 1000, 2);
 
@@ -28,19 +39,27 @@ final class RedisCircuitBackendTest extends TestCase
 
         self::assertTrue($gate->allowed);
         self::assertSame(CircuitState::Closed, $gate->state);
+        self::assertInstanceOf(CircuitPermit::class, $gate->permit);
         self::assertCount(1, $seen);
         self::assertStringContainsString('HMGET', $seen[0][0]);
         self::assertStringContainsString('PEXPIRE', $seen[0][0]);
         self::assertStringNotContainsString('mailer-prod', $seen[0][1]);
-        self::assertSame([100000, 1000, 2, 3600000], json_decode($seen[0][2], true));
+        $payload = json_decode($seen[0][2], true);
+        self::assertIsArray($payload);
+        self::assertSame(100000, $payload['now']);
+        self::assertSame(1000, $payload['open_ms']);
+        self::assertSame(2, $payload['permit_count']);
+        self::assertSame(3600000, $payload['ttl']);
+        self::assertSame($gate->permit->id, $payload['permit_id']);
     }
 
     public function testCompleteMapsDistributedSnapshot(): void
     {
         $backend = new RedisCircuitBackend(static fn (): array => ['open', 4, 2, 3, 800]);
         $policy = new CircuitPolicy(50, 60, 100, 4, 10, 1000, 2);
+        $permit = new CircuitPermit('permit-1', 0, 200000, false);
 
-        $snapshot = $backend->complete('mailer', $policy, false, 20, false);
+        $snapshot = $backend->complete('mailer', $policy, false, 20, $permit);
 
         self::assertSame(CircuitState::Open, $snapshot->state);
         self::assertSame(4, $snapshot->totalCalls);

@@ -9,108 +9,131 @@ namespace Sandadmin\Infra\Resilience;
 
 use Sandadmin\Domain\Resilience\CircuitBackend;
 use Sandadmin\Domain\Resilience\CircuitGate;
+use Sandadmin\Domain\Resilience\CircuitPermit;
 use Sandadmin\Domain\Resilience\CircuitPolicy;
 use Sandadmin\Domain\Resilience\CircuitSnapshot;
 use Sandadmin\Domain\Resilience\CircuitState;
 
 /**
- * Redis 分布式熔断后端。三态、窗口事件、半开名额都在同一 Lua 脚本内更新，
- * 键带空闲 TTL；键名只保存熔断器名称摘要，事件只保存成败与慢调用位标记。
+ * Redis 分布式熔断后端。许可签发、代次推进、到期清理与唯一核销都在同一
+ * Lua 脚本内完成；半开许可保存在状态哈希内，重复、跨代或迟到 complete 只读
+ * 快照不改窗口。键名只保存熔断器名称摘要，事件只保存成败与慢调用位标记。
  */
 final class RedisCircuitBackend implements CircuitBackend
 {
     private const ACQUIRE_SCRIPT = <<<'LUA'
 local input = cjson.decode(ARGV[1])
 local key = KEYS[1]
-local now = tonumber(input[1])
-local open_ms = tonumber(input[2])
-local permits = tonumber(input[3])
-local ttl = tonumber(input[4])
-local row = redis.call('HMGET', key, 'state', 'opened', 'inflight', 'probe_since')
+local now = tonumber(input.now)
+local open_ms = tonumber(input.open_ms)
+local permit_count = tonumber(input.permit_count)
+local permit_ms = tonumber(input.permit_ms)
+local ttl = tonumber(input.ttl)
+local permit_id = tostring(input.permit_id)
+local row = redis.call('HMGET', key, 'state', 'opened', 'generation', 'permits')
 local state = row[1] or 'closed'
 local opened = tonumber(row[2]) or 0
-local inflight = tonumber(row[3]) or 0
-local probe_since = tonumber(row[4]) or 0
+local generation = tonumber(row[3]) or 0
+local permits = cjson.decode(row[4] or '{}')
+if type(permits) ~= 'table' then permits = {} end
 local allowed = 0
 local probe = 0
 local retry = 0
+local expires = 0
 if state == 'open' then
   retry = opened + open_ms - now
   if retry <= 0 then
     state = 'half_open'
-    inflight = 0
-    probe_since = 0
+    generation = generation + 1
+    permits = {}
     redis.call('HSET', key, 'probes', 0)
   else
-    redis.call('HSET', key, 'state', state, 'opened', opened, 'inflight', inflight, 'touched', now)
+    redis.call('HSET', key, 'touched', now)
     redis.call('PEXPIRE', key, ttl)
-    return {0, retry, state, 0}
+    return cjson.encode({allowed=0, retry=retry, state=state, probe=0, permit='', generation=generation, expires=0})
   end
 end
 if state == 'half_open' then
-  if inflight > 0 and probe_since > 0 and now - probe_since > open_ms then
-    inflight = 0
-    probe_since = 0
-    redis.call('HSET', key, 'probes', 0)
+  local active = 0
+  for id, deadline in pairs(permits) do
+    if tonumber(deadline) <= now then
+      permits[id] = nil
+    else
+      active = active + 1
+    end
   end
-  if inflight >= permits then
-    redis.call('HSET', key, 'touched', now)
+  if active >= permit_count then
+    redis.call('HSET', key, 'permits', cjson.encode(permits), 'touched', now)
     redis.call('PEXPIRE', key, ttl)
-    return {0, math.min(1000, open_ms), state, 0}
+    return cjson.encode({allowed=0, retry=math.min(1000, open_ms), state=state, probe=0, permit='', generation=generation, expires=0})
   end
-  inflight = inflight + 1
-  probe_since = now
+  expires = now + permit_ms
+  permits[permit_id] = expires
   allowed = 1
   probe = 1
 else
+  expires = now + permit_ms
+  permits[permit_id] = expires
   allowed = 1
 end
-redis.call('HSET', key, 'state', state, 'opened', opened, 'inflight', inflight, 'probe_since', probe_since, 'touched', now)
+redis.call('HSET', key, 'state', state, 'opened', opened, 'generation', generation,
+  'permits', cjson.encode(permits), 'touched', now)
 redis.call('PEXPIRE', key, ttl)
-return {allowed, 0, state, probe}
+return cjson.encode({allowed=allowed, retry=0, state=state, probe=probe, permit=permit_id, generation=generation, expires=expires})
 LUA;
 
     private const COMPLETE_SCRIPT = <<<'LUA'
 local input = cjson.decode(ARGV[1])
 local key = KEYS[1]
-local now = tonumber(input[1])
-local success = tonumber(input[2]) == 1
-local slow = tonumber(input[3]) == 1
-local probe = tonumber(input[4]) == 1
-local failure_percent = tonumber(input[5])
-local slow_percent = tonumber(input[6])
-local minimum = tonumber(input[7])
-local window = tonumber(input[8])
-local open_ms = tonumber(input[9])
-local permits = tonumber(input[10])
-local ttl = tonumber(input[11])
-local row = redis.call('HMGET', key, 'state', 'opened', 'inflight', 'probes', 'probe_since', 'events')
+local now = tonumber(input.now)
+local success = tonumber(input.success) == 1
+local slow = tonumber(input.slow) == 1
+local permit_id = tostring(input.permit_id)
+local permit_generation = tonumber(input.generation)
+local permit_expires = tonumber(input.expires)
+local is_probe = tonumber(input.probe) == 1
+local failure_percent = tonumber(input.failure_percent)
+local slow_percent = tonumber(input.slow_percent)
+local minimum = tonumber(input.minimum)
+local window = tonumber(input.window)
+local open_ms = tonumber(input.open_ms)
+local permit_count = tonumber(input.permit_count)
+local ttl = tonumber(input.ttl)
+local row = redis.call('HMGET', key, 'state', 'opened', 'generation', 'probes', 'events', 'permits')
 local state = row[1] or 'closed'
 local opened = tonumber(row[2]) or 0
-local inflight = tonumber(row[3]) or 0
+local generation = tonumber(row[3]) or 0
 local probes = tonumber(row[4]) or 0
-local probe_since = tonumber(row[5]) or 0
-local events = cjson.decode(row[6] or '[]')
-if probe and state == 'half_open' then
-  inflight = math.max(0, inflight - 1)
+local events = cjson.decode(row[5] or '[]')
+if type(events) ~= 'table' then events = {} end
+local permits = cjson.decode(row[6] or '{}')
+if type(permits) ~= 'table' then permits = {} end
+for id, deadline in pairs(permits) do
+  if tonumber(deadline) <= now then permits[id] = nil end
+end
+local valid = permit_generation == generation and permit_expires > now and tonumber(permits[permit_id]) == permit_expires
+if valid then
+  permits[permit_id] = nil
+end
+if valid and is_probe and state == 'half_open' then
   if (not success) or slow then
     state = 'open'
     opened = now
-    inflight = 0
+    generation = generation + 1
     probes = 0
-    probe_since = 0
+    permits = {}
   else
     probes = probes + 1
-    if probes >= permits then
+    if probes >= permit_count then
       state = 'closed'
       opened = 0
-      inflight = 0
+      generation = generation + 1
       probes = 0
-      probe_since = 0
+      permits = {}
       events = {}
     end
   end
-elseif (not probe) and state == 'closed' then
+elseif valid and (not is_probe) and state == 'closed' then
   local event = 0
   if not success then event = event + 1 end
   if slow then event = event + 2 end
@@ -128,13 +151,13 @@ elseif (not probe) and state == 'closed' then
   if total >= minimum and (failed * 100 >= total * failure_percent or slow_count * 100 >= total * slow_percent) then
     state = 'open'
     opened = now
-    inflight = 0
+    generation = generation + 1
     probes = 0
-    probe_since = 0
+    permits = {}
   end
 end
-redis.call('HSET', key, 'state', state, 'opened', opened, 'inflight', inflight,
-  'probes', probes, 'probe_since', probe_since, 'events', cjson.encode(events), 'touched', now)
+redis.call('HSET', key, 'state', state, 'opened', opened, 'generation', generation,
+  'probes', probes, 'permits', cjson.encode(permits), 'events', cjson.encode(events), 'touched', now)
 redis.call('PEXPIRE', key, ttl)
 local total = #events
 local failed = 0
@@ -151,8 +174,8 @@ LUA;
     private const SNAPSHOT_SCRIPT = <<<'LUA'
 local input = cjson.decode(ARGV[1])
 local key = KEYS[1]
-local now = tonumber(input[1])
-local open_ms = tonumber(input[2])
+local now = tonumber(input.now)
+local open_ms = tonumber(input.open_ms)
 local row = redis.call('HMGET', key, 'state', 'opened', 'events')
 local state = row[1] or 'closed'
 local opened = tonumber(row[2]) or 0
@@ -194,30 +217,54 @@ LUA;
 
     public function acquire(string $name, CircuitPolicy $policy): CircuitGate
     {
-        $payload = json_encode([$this->now(), $policy->openMs, $policy->halfOpenPermits, $this->idleMs], JSON_THROW_ON_ERROR);
+        $permitId = bin2hex(random_bytes(16));
+        $payload = json_encode([
+            'now' => $this->now(),
+            'open_ms' => $policy->openMs,
+            'permit_count' => $policy->halfOpenPermits,
+            'permit_ms' => $policy->permitMs,
+            'ttl' => $this->idleMs,
+            'permit_id' => $permitId,
+        ], JSON_THROW_ON_ERROR);
         $reply = $this->runScript(self::ACQUIRE_SCRIPT, $this->key($name), $payload);
-        if (!is_array($reply) || count($reply) < 4 || !is_numeric($reply[0]) || !is_numeric($reply[1])) {
+        $row = is_string($reply) ? json_decode($reply, true) : null;
+        if (!is_array($row) || !is_numeric($row['allowed'] ?? null) || !is_numeric($row['retry'] ?? null)) {
             throw new \RuntimeException('Redis 熔断闸门返回形状不正确');
         }
-        $state = $this->state($reply[2]);
+        $state = $this->state($row['state'] ?? null);
+        $allowed = (int) $row['allowed'] === 1;
+        $probe = is_numeric($row['probe'] ?? null) && (int) $row['probe'] === 1;
+        $permit = null;
+        if ($allowed) {
+            $generation = is_numeric($row['generation'] ?? null) ? (int) $row['generation'] : -1;
+            $expires = is_numeric($row['expires'] ?? null) ? (int) $row['expires'] : -1;
+            $id = is_string($row['permit'] ?? null) ? $row['permit'] : '';
+            if ($generation < 0 || $expires < 0 || $id === '') {
+                throw new \RuntimeException('Redis 熔断许可返回形状不正确');
+            }
+            $permit = new CircuitPermit($id, $generation, $expires, $probe);
+        }
 
-        return new CircuitGate((int) $reply[0] === 1, $state, max(0, (int) $reply[1]), is_numeric($reply[3]) && (int) $reply[3] === 1);
+        return new CircuitGate($allowed, $state, max(0, (int) $row['retry']), $probe, $permit);
     }
 
-    public function complete(string $name, CircuitPolicy $policy, bool $success, int $durationMs, bool $probe): CircuitSnapshot
+    public function complete(string $name, CircuitPolicy $policy, bool $success, int $durationMs, CircuitPermit $permit): CircuitSnapshot
     {
         $payload = json_encode([
-            $this->now(),
-            $success ? 1 : 0,
-            $durationMs >= $policy->slowMs ? 1 : 0,
-            $probe ? 1 : 0,
-            $policy->failurePercent,
-            $policy->slowPercent,
-            $policy->minimumCalls,
-            $policy->windowSize,
-            $policy->openMs,
-            $policy->halfOpenPermits,
-            $this->idleMs,
+            'now' => $this->now(),
+            'success' => $success ? 1 : 0,
+            'slow' => $durationMs >= $policy->slowMs ? 1 : 0,
+            'permit_id' => $permit->id,
+            'generation' => $permit->generation,
+            'expires' => $permit->expiresAtMs,
+            'probe' => $permit->probe ? 1 : 0,
+            'failure_percent' => $policy->failurePercent,
+            'slow_percent' => $policy->slowPercent,
+            'minimum' => $policy->minimumCalls,
+            'window' => $policy->windowSize,
+            'open_ms' => $policy->openMs,
+            'permit_count' => $policy->halfOpenPermits,
+            'ttl' => $this->idleMs,
         ], JSON_THROW_ON_ERROR);
         $reply = $this->runScript(self::COMPLETE_SCRIPT, $this->key($name), $payload);
 
@@ -226,7 +273,7 @@ LUA;
 
     public function snapshot(string $name, CircuitPolicy $policy): CircuitSnapshot
     {
-        $payload = json_encode([$this->now(), $policy->openMs], JSON_THROW_ON_ERROR);
+        $payload = json_encode(['now' => $this->now(), 'open_ms' => $policy->openMs], JSON_THROW_ON_ERROR);
         $reply = $this->runScript(self::SNAPSHOT_SCRIPT, $this->key($name), $payload);
 
         return $this->snapshotReply($reply);

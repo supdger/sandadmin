@@ -7,13 +7,15 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Security;
 
+use Sandadmin\Domain\Security\GuardPolicy;
+use Sandadmin\Domain\Security\GuardStateMachine;
 use Sandadmin\Domain\Security\GuardStore;
 use Sandadmin\Domain\Security\GuardSubject;
 
 /**
  * 单进程防爆破存储，供测试、单机开发或单 worker 部署使用。
- * 每条状态都有到期时间；写入前清到期项，超出最大条数时淘汰最久未触碰项，
- * 常驻进程不会因攻击者构造大量账号或 IP 键而无限增长。
+ * 递增在同一段无等待 PHP 执行内完成，worker 内不会交错；跨 worker 必须改用
+ * db/redis 共享驱动。每条状态都有到期时间，超出最大条数淘汰最久未触碰项。
  */
 final class MemoryGuardStore implements GuardStore
 {
@@ -50,16 +52,27 @@ final class MemoryGuardStore implements GuardStore
         return $entry['state'];
     }
 
-    public function save(string $kind, string $subject, GuardSubject $state, int $expiresAt): void
-    {
-        $now = $this->now();
+    public function recordFailure(
+        string $kind,
+        string $subject,
+        GuardPolicy $policy,
+        bool $canLock,
+        int $now,
+        int $expiresAt,
+    ): GuardSubject {
         $this->pruneAt($now);
-        $this->entries[$this->key($kind, $subject)] = [
+        $key = $this->key($kind, $subject);
+        $entry = $this->entries[$key] ?? null;
+        $current = $entry === null || $entry['expires'] <= $now ? GuardSubject::empty() : $entry['state'];
+        $state = GuardStateMachine::failure($current, $policy, $canLock, $now);
+        $this->entries[$key] = [
             'state' => $state,
             'expires' => max($expiresAt, $now + 1),
             'touched' => $now,
         ];
         $this->evictOverflow();
+
+        return $state;
     }
 
     public function clear(string $kind, string $subject): void

@@ -17,7 +17,8 @@ use Sandadmin\Domain\Security\LoginGuard;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\RequestContextStore;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Http\RequestPayload;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Security\DatabaseGuardStore;
 use Sandadmin\Infra\Security\MemoryGuardStore;
 use Sandadmin\Infra\Security\RedisGuardStore;
@@ -103,7 +104,7 @@ final class LoginGuardMiddleware implements MiddlewareInterface
             if ($sessionPrincipal) {
                 $sessionAccount = ($this->sessionAccountOf)($request);
             }
-            $account = $sessionPrincipal ? $sessionAccount : self::accountOf($request);
+            $account = $sessionPrincipal ? $sessionAccount : self::accountOf(RequestPayload::values($request));
             $decision = $this->guardInstance()->inspect($account, $ip);
         } catch (\Throwable $error) {
             return $this->reject($request, 503, '登录保护服务暂时不可用，请稍后再试', 5);
@@ -119,13 +120,12 @@ final class LoginGuardMiddleware implements MiddlewareInterface
             $user = $this->contexts->get()?->user;
             $account = $user instanceof AuthenticatedUser ? $user->id : $sessionAccount;
         }
-        $failure = $this->isFailure($response);
-        $success = !$failure && $response->getStatusCode() >= 200 && $response->getStatusCode() < 300;
-        if (!$failure && !$success) {
+        $outcome = $this->attemptOutcome($request->path(), $response);
+        if ($outcome === 'ignore') {
             return $response;
         }
 
-        if ($failure) {
+        if ($outcome === 'failure') {
             try {
                 $this->guardInstance()->recordFailure($account, $ip);
             } catch (\Throwable $error) {
@@ -160,31 +160,111 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         return false;
     }
 
-    private function isFailure(Response $response): bool
+    /** @return 'failure'|'success'|'ignore' */
+    private function attemptOutcome(string $path, Response $response): string
     {
         $status = $response->getStatusCode();
-        if ($status === 401 || $status === 403) {
+        $body = json_decode((string) $response->rawBody(), true);
+        $body = is_array($body) ? $body : null;
+        if ($this->isSuccess($path, $status, $body)) {
+            return 'success';
+        }
+        // 401 的状态语义本身就是认证失败；403 可能是普通授权拒绝，
+        // 只有响应码明确属于凭证错误分桶时才计入防爆破。
+        if ($status === 401 || $this->hasCredentialCode($body)) {
+            return 'failure';
+        }
+        if ($status === 422
+            && is_array($body)
+            && ($body['code'] ?? null) === 'VALIDATION_FAILED'
+            && self::hasFailureField($path, $body['fields'] ?? null)) {
+            return 'failure';
+        }
+        // 0.x /core/login 的失败信封是 HTTP 200 + numeric code 400；
+        // 只在该路由识别这套旧形状，普通 2xx 不会被当成失败或成功。
+        if ($path === '/core/login' && is_array($body) && ($body['code'] ?? null) === 400) {
+            return 'failure';
+        }
+
+        return 'ignore';
+    }
+
+    /** @param null|array<array-key, mixed> $body */
+    private function isSuccess(string $path, int $status, ?array $body): bool
+    {
+        if (!in_array($status, [200, 201], true) || !is_array($body)) {
+            return false;
+        }
+        if (($body['code'] ?? null) === ErrorCodeRegistry::OK) {
             return true;
         }
-        if ($status < 400) {
+        if ($path !== '/core/login' || ($body['code'] ?? null) !== 200) {
             return false;
         }
-        $body = json_decode((string) $response->rawBody(), true);
+        $data = $body['data'] ?? null;
+
+        return is_array($data) && (isset($data['access_token']) || isset($data['token']));
+    }
+
+    /** @param null|array<array-key, mixed> $body */
+    private function hasCredentialCode(?array $body): bool
+    {
         if (!is_array($body) || !is_string($body['code'] ?? null)) {
             return false;
-        }
-        if ($status === 422) {
-            $fields = $body['fields'] ?? null;
-            $oldPassword = is_array($fields) ? ($fields['old_password'] ?? null) : null;
-
-            return $body['code'] === 'VALIDATION_FAILED' && is_array($oldPassword) && $oldPassword !== [];
         }
 
         return in_array($body['code'], [
             'UNAUTHENTICATED',
-            'MCP_UNAUTHORIZED',
             'SESSION_EXPIRED',
+            'CREDENTIAL_INVALID',
+            'PASSWORD_INVALID',
+            'CAPTCHA_INVALID',
+            'MFA_INVALID',
+            'RECOVERY_CODE_INVALID',
+            'SUDO_INVALID',
         ], true);
+    }
+
+    private static function hasFailureField(string $path, mixed $fields): bool
+    {
+        if (!is_array($fields)) {
+            return false;
+        }
+        foreach (self::failureFields($path) as $field) {
+            if (array_key_exists($field, $fields) && $fields[$field] !== [] && $fields[$field] !== '') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @return list<string> */
+    private static function failureFields(string $path): array
+    {
+        if (str_contains($path, '/password/change')) {
+            return ['old_password'];
+        }
+        if (str_contains($path, '/captcha/verify')) {
+            return ['captcha', 'challenge', 'code'];
+        }
+        if (str_contains($path, '/recovery/verifications')) {
+            return ['verification_code', 'recovery_code', 'token', 'code'];
+        }
+        if (str_contains($path, '/recovery/password')) {
+            return ['verification_code', 'recovery_code', 'token'];
+        }
+        if (str_contains($path, '/mfa/verify')) {
+            return ['mfa_code', 'totp_code', 'recovery_code', 'code'];
+        }
+        if (str_contains($path, '/sudo/verify')) {
+            return ['sudo_password', 'current_password', 'password'];
+        }
+        if (str_contains($path, '/login')) {
+            return ['password', 'captcha', 'code'];
+        }
+
+        return [];
     }
 
     private function reject(Request $request, int $status, string $message, int $retryAfter): Response
@@ -239,12 +319,12 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         if ($driver !== 'db') {
             throw new \RuntimeException('防爆破驱动配置不正确');
         }
-        $database = function_exists('config') ? config('database.connections.pgsql') : null;
-        if (!is_array($database)) {
-            throw new \RuntimeException('数据库防爆破驱动缺少数据库配置');
+        $database = ProcessDatabase::fromWebman();
+        if (!$database instanceof ProcessDatabase) {
+            throw new \RuntimeException('数据库防爆破驱动缺少活动数据库连接');
         }
         $retention = max(86400, $policy->windowSeconds + 3600);
-        $store = new DatabaseGuardStore(DbalConnection::connection($database), $policy->lockThreshold, $retention);
+        $store = new DatabaseGuardStore($database->dbal(), $policy->lockThreshold, $retention);
 
         return new LoginGuard($store, $policy);
     }
@@ -289,9 +369,10 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         return $path === '/api/auth/password/change' || $path === '/api/admin/v1/auth/password/change';
     }
 
-    private static function accountOf(Request $request): ?string
+    /** @param array<string, mixed> $payload */
+    private static function accountOf(array $payload): ?string
     {
-        $raw = $request->post('username', $request->post('account', ''));
+        $raw = $payload['username'] ?? $payload['account'] ?? '';
         if (!is_string($raw)) {
             return null;
         }

@@ -20,7 +20,6 @@ use Sandadmin\Domain\Security\RateOutcome;
 use Sandadmin\Domain\Security\RateRule;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\RequestContextStore;
-use Sandadmin\Http\RequestHeaders;
 use Sandadmin\Infra\Security\MemoryRateBackend;
 use Sandadmin\Infra\Security\RedisRateBackend;
 use Webman\Http\Request;
@@ -50,11 +49,6 @@ final class QuotaMiddleware implements MiddlewareInterface
     /** @var \Closure(Request): string */
     private readonly \Closure $ipOf;
 
-    /** @var \Closure(Request): ?string */
-    private readonly \Closure $orgOf;
-
-    private readonly RequestHeaders $headers;
-
     private readonly RequestContextStore $contexts;
 
     private readonly JsonErrorResponse $json;
@@ -64,13 +58,11 @@ final class QuotaMiddleware implements MiddlewareInterface
     /**
      * @param null|array<string, mixed> $config
      * @param null|\Closure(Request): string $ipOf
-     * @param null|\Closure(Request): ?string $orgOf
      */
     public function __construct(
         ?RateBackend $backend = null,
         ?array $config = null,
         ?\Closure $ipOf = null,
-        ?\Closure $orgOf = null,
     ) {
         $config = $config ?? self::configValues();
         $this->rules = self::parseRules($config['rules'] ?? []);
@@ -81,10 +73,6 @@ final class QuotaMiddleware implements MiddlewareInterface
         $this->memoryIdle = self::positive($config['memory_idle_seconds'] ?? 3600, 3600);
         $this->backend = $backend;
         $this->ipOf = $ipOf ?? static fn (Request $request): string => ClientIpResolver::clientIp($request);
-        // 全局链在认证前执行，不能伪造所有请求共享的 default 组织桶；
-        // 未注入可信组织解析器时该维度安全地不启用。
-        $this->orgOf = $orgOf ?? static fn (Request $request): ?string => null;
-        $this->headers = new RequestHeaders();
         $this->contexts = new RequestContextStore();
         $this->json = new JsonErrorResponse();
     }
@@ -171,14 +159,18 @@ final class QuotaMiddleware implements MiddlewareInterface
 
     private function subject(RateDimension $dimension, Request $request): ?string
     {
+        $context = $this->contexts->get();
+
         return match ($dimension) {
             RateDimension::Ip => ClientIpBucket::normalize(($this->ipOf)($request)),
-            RateDimension::Account => self::accountOf($request) ?? $this->contexts->get()?->user?->id,
-            RateDimension::ApiKey => self::apiKeyOf($this->headers->optional($request, 'authorization')),
+            // 账号、凭证与组织只允许消费已完成认证核实后的请求上下文；
+            // 请求体用户名和未验签 Bearer 原文都可伪造，不能作为配额主体。
+            RateDimension::Account => $context?->user?->id,
+            RateDimension::ApiKey => $context?->credentialId,
             // 已命中的显式路由使用声明模板；默认路由退回参数归一化，
             // 避免文本或编号对象把同一端点拆成无限个配额桶。
             RateDimension::Route => self::routeTemplate($request),
-            RateDimension::Organization => ($this->orgOf)($request),
+            RateDimension::Organization => $context?->orgId === null ? null : (string) $context->orgId,
         };
     }
 
@@ -393,34 +385,6 @@ final class QuotaMiddleware implements MiddlewareInterface
         }
 
         return false;
-    }
-
-    private static function accountOf(Request $request): ?string
-    {
-        $raw = $request->post('username', $request->post('account', ''));
-        if (!is_string($raw)) {
-            return null;
-        }
-        $account = trim($raw);
-        $account = preg_replace('/[\x{200B}\x{200C}\x{200D}\x{FEFF}]/u', '', $account) ?? $account;
-        if (class_exists(\Normalizer::class)) {
-            $normalized = \Normalizer::normalize($account, \Normalizer::FORM_C);
-            if (is_string($normalized)) {
-                $account = $normalized;
-            }
-        }
-        $account = mb_strtolower($account);
-
-        return $account === '' ? null : $account;
-    }
-
-    private static function apiKeyOf(?string $authorization): ?string
-    {
-        if ($authorization === null || !preg_match('/^Bearer\s+(\S+)$/i', $authorization, $parts)) {
-            return null;
-        }
-
-        return hash('sha256', $parts[1]);
     }
 
     private static function policy(mixed $value): string

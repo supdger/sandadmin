@@ -11,14 +11,14 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Security\GuardPhase;
-use Sandadmin\Domain\Security\GuardSubject;
+use Sandadmin\Domain\Security\GuardPolicy;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Security\DatabaseGuardStore;
 
-/** 数据库防爆破真实库验证：并发合并计数、阻断单调保留、窗口重置与清理。 */
+/** 数据库防爆破真实库验证：原子递增、冷却/锁定推进、窗口重置与清理。 */
 final class DatabaseGuardStoreTest extends TestCase
 {
-    public function testMergedSavesResetAndClear(): void
+    public function testAtomicFailuresResetAndClear(): void
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
@@ -30,27 +30,27 @@ final class DatabaseGuardStoreTest extends TestCase
             if (!self::throttleTableExists($connection)) {
                 self::markTestSkipped('需要已应用 0001 基线的 PostgreSQL 或 MySQL');
             }
-            $store = new DatabaseGuardStore($connection, 4);
-            $now = time();
+            $store = new DatabaseGuardStore($connection, 3);
+            $policy = new GuardPolicy(2, 3, 10, 40, 100, 60);
+            $start = time() - 120;
 
-            $first = new GuardSubject(1, $now, $now, 0, GuardPhase::Clear);
-            $store->save('pair', $subject, $first, $now + 3600);
-            // 模拟两个 worker 同时读到 1 次失败：两次写入都必须各加一次，不能互相覆盖。
-            $store->save('pair', $subject, $first, $now + 3600);
-            $merged = $store->load('pair', $subject);
-            self::assertSame(2, $merged->failures);
-            self::assertSame(0, $merged->blockedUntil);
+            // 两次记账使用同一时间，模拟两个 worker 同时失败；upsert 必须各加一次。
+            $first = $store->recordFailure('pair', $subject, $policy, true, $start, $start + 3600);
+            $second = $store->recordFailure('pair', $subject, $policy, true, $start, $start + 3600);
+            self::assertSame(1, $first->failures);
+            self::assertSame(2, $second->failures);
+            self::assertSame(GuardPhase::Cooling, $second->phase);
+            self::assertSame($start + 10, $second->blockedUntil);
 
-            $blocked = new GuardSubject(2, $now, $now + 1, $now + 30, GuardPhase::Cooling);
-            $store->save('pair', $subject, $blocked, $now + 3600);
-            $blockedLoaded = $store->load('pair', $subject);
-            self::assertSame($now + 30, $blockedLoaded->blockedUntil);
+            $third = $store->recordFailure('pair', $subject, $policy, true, $start + 1, $start + 3600);
+            self::assertSame(3, $third->failures);
+            self::assertSame(GuardPhase::Locked, $third->phase);
+            self::assertSame($start + 101, $third->blockedUntil);
 
-            $reset = new GuardSubject(1, $now + 120, $now + 120, 0, GuardPhase::Clear);
-            $store->save('pair', $subject, $reset, $now + 3600);
-            $resetLoaded = $store->load('pair', $subject);
-            self::assertSame(1, $resetLoaded->failures);
-            self::assertSame(0, $resetLoaded->blockedUntil);
+            $resetAt = $start + 121;
+            $reset = $store->recordFailure('pair', $subject, $policy, true, $resetAt, $resetAt + 3600);
+            self::assertSame(1, $reset->failures);
+            self::assertSame(0, $reset->blockedUntil);
 
             $store->clear('pair', $subject);
             self::assertSame(0, $store->load('pair', $subject)->failures);
