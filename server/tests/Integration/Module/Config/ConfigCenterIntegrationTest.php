@@ -7,22 +7,45 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Module\Config;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Config\CryptoConfigCipher;
+use Sandadmin\Infra\Config\DbalConfigStore;
 use Sandadmin\Infra\Crypto\Crypto;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Module\Config\ConfigCenter;
 use Sandadmin\Module\Config\ConfigHotReload;
 use Sandadmin\Module\Config\ConfigRule;
 use Sandadmin\Module\Config\ConfigType;
 use Sandadmin\Module\Config\MemoryConfigCache;
-use Sandadmin\Module\Config\MemoryConfigStore;
 
 final class ConfigCenterIntegrationTest extends TestCase
 {
+    private Connection $connection;
+
+    protected function setUp(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            self::fail('配置中心集成测试必须提供 SAND_TEST_DB_URL');
+        }
+        $this->connection = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        $this->connection->executeStatement('DELETE FROM sand_system_config_event');
+        $this->connection->executeStatement('DELETE FROM sand_system_config_value');
+    }
+
+    protected function tearDown(): void
+    {
+        if (isset($this->connection)) {
+            $this->connection->close();
+        }
+    }
+
     public function testCenterStoreCacheAndHotReloadWorkTogether(): void
     {
-        $store = new MemoryConfigStore();
+        $store = new DbalConfigStore($this->connection);
         $key = 'v1=' . base64_encode(str_repeat('k', 32));
         $cipher = new CryptoConfigCipher(new Crypto(EnvKeyProvider::fromSpec($key, '')));
         $center = new ConfigCenter([
@@ -38,6 +61,12 @@ final class ConfigCenterIntegrationTest extends TestCase
         self::assertTrue($reload->refresh());
         self::assertSame(20, $cache->read($center, 'rate.limit', 'org-a'));
         self::assertSame('[已脱敏]', $center->display('mail.password', 'org-a'));
+
+        $stored = $this->connection->fetchOne(
+            "SELECT value_text FROM sand_system_config_value WHERE owner_key = 'org-a' AND config_key = 'mail.password'",
+        );
+        self::assertIsString($stored);
+        self::assertStringNotContainsString('secret', $stored);
 
         $reload->clearMemory();
         self::assertCount(0, $cache);

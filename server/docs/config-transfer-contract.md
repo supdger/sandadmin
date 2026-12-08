@@ -1,6 +1,6 @@
 # 配置中心、数据字典与流式导入导出契约
 
-状态：本文件是独立候选迁移草案与运行契约，不进入执行序列，不得直接建库。`sand_system_dict_type` 与 `sand_system_dict_item` 的新增列由候选增量迁移提供；在迁移被评审并执行前，对应 DBAL 适配器遇到缺列必须直接失败，禁止降级成静默缺省。
+状态：本文件是运行契约。结构已经落入正式迁移 `0017_add_config_dictionary_transfer`（PostgreSQL 与 MySQL 双库同名配对，编号按终审要求避开 0008–0016）；`sand_system_dict_type` 与 `sand_system_dict_item` 的新增列由该迁移提供，DBAL 适配器遇到缺列必须直接失败，禁止降级成静默缺省。
 
 ## 范围
 
@@ -34,8 +34,8 @@
 
 - CSV 使用字符流状态机，支持引号内逗号、双引号转义、LF/CRLF/CR、引号内多行；JSON 支持顶层对象数组与 NDJSON。两者都严禁整文件 `file_get_contents`。
 - `ImportRow.line` 是物理起始行号；schema 错误必须带行号与字段名。未知 CSV 列用 `_extra` 字段报错，JSON 未知字段用实际字段名报错。
-- 每批达到 `batchSize` 立即连同组织与 kind 交给批次写入器，最后不足一批也写入；写入方必须按传入组织落库，保证单批整体成功或整体失败，批次内存由写入方在方法返回后释放。
-- 幂等键由 schema 指定且必填的字段组成，键值递归排序稳定序列化后计算 SHA-256，JSON 对象与数组在 canonical 编码中分开（空对象 `{}` 与空数组 `[]` 不冲突）；唯一范围是组织 + kind。重复行只计数不写入。批次写入失败或配额中止时，引擎只释放当前未写批次的认领；已成功写出的批次继续保持幂等。
+- 每批达到 `batchSize` 立即连同组织与 kind 交给批次写入器，最后不足一批也写入；写入方必须按传入组织落库。`DbalImportBatchWriter` 没有外层事务时保证单批整体成功或整体失败；大批量导入传入 `DbalImportTransaction` 时，全量行、幂等认领与批次写入同属一个事务，任何后续批次失败都整体回滚，批次内存由写入方在方法返回后释放。
+- 幂等键由 schema 指定且必填的字段组成，键值递归排序稳定序列化后计算 SHA-256，JSON 对象与数组在 canonical 编码中分开（空对象 `{}` 与空数组 `[]` 不冲突）；唯一范围是组织 + kind。重复行只计数不写入。无外层事务的逐批导入失败或配额中止时，引擎只释放当前未写批次的认领；已成功写出的批次继续保持幂等。使用导入事务时，引擎释放本次全部认领，未提交行与认领先随事务整体回滚。
 - 配额至少包括 `maxBytes`、`maxRows`、`batchSize`、`maxIssues`；字节、行数或错误明细数超限立即中止，不能吞错继续，也不能让错误清单撑爆常驻内存。
 - 解析失败属于导入失败；单行字段校验失败记录 issue 后继续处理后续行。
 
@@ -48,10 +48,10 @@
 - 游标必须单调前进；空结果只输出表头；批次边界不重复、不漏行。
 - `ExportTaskStore` 的读取与列表必须带组织条件；跨组织标识按不存在处理，不返回越权错误细节。列表按 id 倒序并强制 1 到 500 条上限，避免常驻进程一次装入无限任务清单。
 
-## 候选迁移草案（PostgreSQL 15+）
+## 正式迁移 0017（PostgreSQL 15+）
 
 ```sql
--- 候选增量迁移，不在当前执行序列。执行前必须再次评审命名、权限与回滚。
+-- 正式增量迁移 0017。
 ALTER TABLE sand_system_dict_type
     ADD COLUMN kind varchar(8) NOT NULL DEFAULT 'enum';
 ALTER TABLE sand_system_dict_type
@@ -126,7 +126,7 @@ CREATE INDEX ix_sand_system_export_task_org
 COMMENT ON TABLE sand_system_export_task IS '导出任务组织隔离登记；id 使用应用雪花编号';
 ```
 
-PostgreSQL 回滚草案：
+PostgreSQL 回退迁移：
 
 ```sql
 DROP TABLE IF EXISTS sand_system_export_task;
@@ -140,10 +140,10 @@ ALTER TABLE sand_system_dict_type DROP COLUMN IF EXISTS revision;
 ALTER TABLE sand_system_dict_type DROP COLUMN IF EXISTS kind;
 ```
 
-## 候选迁移草案（MySQL 8.4 LTS+）
+## 正式迁移 0017（MySQL 8.4 LTS+）
 
 ```sql
--- 候选增量迁移，不在当前执行序列。执行前必须再次评审命名、权限与回滚。
+-- 正式增量迁移 0017。
 ALTER TABLE sand_system_dict_type
     ADD COLUMN kind varchar(8) NOT NULL DEFAULT 'enum' AFTER name,
     ADD COLUMN revision bigint NOT NULL DEFAULT 1 AFTER kind,
@@ -155,26 +155,26 @@ CREATE INDEX ix_sand_system_dict_item_parent
     ON sand_system_dict_item (type_id, parent_value);
 
 CREATE TABLE sand_system_config_value (
-    id           bigint unsigned NOT NULL AUTO_INCREMENT,
+    id           bigint NOT NULL AUTO_INCREMENT,
     scope        varchar(16) NOT NULL,
     owner_key    varchar(64) NOT NULL,
     config_key   varchar(128) NOT NULL,
     value_text   text NOT NULL,
-    create_time  datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    update_time  datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    delete_time  datetime(0) NULL,
+    create_time  datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time  datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    delete_time  datetime NULL,
     CONSTRAINT pk_sand_system_config_value PRIMARY KEY (id),
     CONSTRAINT uk_sand_system_config_value_scope UNIQUE (scope, owner_key, config_key),
     CONSTRAINT ck_sand_system_config_value_scope CHECK (scope IN ('platform', 'org'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE sand_system_config_event (
-    id           bigint unsigned NOT NULL AUTO_INCREMENT,
+    id           bigint NOT NULL AUTO_INCREMENT,
     scope        varchar(16) NOT NULL,
     owner_key    varchar(64) NOT NULL,
     config_key   varchar(128) NOT NULL,
     action       varchar(16) NOT NULL,
-    create_time  datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    create_time  datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT pk_sand_system_config_event PRIMARY KEY (id),
     CONSTRAINT ck_sand_system_config_event_scope CHECK (scope IN ('platform', 'org')),
     CONSTRAINT ck_sand_system_config_event_action CHECK (action IN ('write', 'remove'))
@@ -183,12 +183,12 @@ CREATE INDEX ix_sand_system_config_event_scope
     ON sand_system_config_event (scope, owner_key, id);
 
 CREATE TABLE sand_system_import_claim (
-    id           bigint unsigned NOT NULL AUTO_INCREMENT,
+    id           bigint NOT NULL AUTO_INCREMENT,
     org_key      varchar(64) NOT NULL,
     kind         varchar(64) NOT NULL,
     claim_hash   char(64) NOT NULL,
     claim_token  char(64) NOT NULL,
-    create_time  datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    create_time  datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT pk_sand_system_import_claim PRIMARY KEY (id),
     CONSTRAINT uk_sand_system_import_claim_scope UNIQUE (org_key, kind, claim_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -196,12 +196,12 @@ CREATE INDEX ix_sand_system_import_claim_org
     ON sand_system_import_claim (org_key, kind, id);
 
 CREATE TABLE sand_system_export_task (
-    id           bigint unsigned NOT NULL,
+    id           bigint NOT NULL,
     org_key      varchar(64) NOT NULL,
     kind         varchar(64) NOT NULL,
     state        varchar(16) NOT NULL,
-    create_time  datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    update_time  datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    create_time  datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time  datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT pk_sand_system_export_task PRIMARY KEY (id),
     CONSTRAINT ck_sand_system_export_task_state CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'cancelled'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -209,7 +209,7 @@ CREATE INDEX ix_sand_system_export_task_org
     ON sand_system_export_task (org_key, id);
 ```
 
-MySQL 回滚草案：
+MySQL 回退迁移：
 
 ```sql
 DROP TABLE IF EXISTS sand_system_export_task;
@@ -233,7 +233,7 @@ ALTER TABLE sand_system_dict_type DROP COLUMN kind;
 | D4 | 单请求内存目标是当前批次加当前记录，不接受整文件缓存。 |
 | D5 | 幂等依赖数据库唯一约束，不依赖进程内锁。 |
 | D6 | 失败优先 fail-closed，配置缺列、密文损坏、组织不一致都中止。 |
-| D7 | 迁移草案不改已发布底座文件。 |
+| D7 | 正式迁移不改已发布底座文件，0017 起号避开 0008–0016。 |
 | H1 | Workerman 优势落在常驻内存配置缓存与秒级版本失效。 |
 | H2 | 长进程对象可清空，`MemoryConfigCache::clear` 清空全部数组。 |
 | H3 | 流式 reader 不保留历史记录，仅保留当前字段、当前对象和一个回退字符。 |
@@ -269,10 +269,10 @@ ALTER TABLE sand_system_dict_type DROP COLUMN kind;
 | O3 | 导出 summary 返回行数与批次数。 |
 | O4 | 配置刷新返回是否有键更新，便于记录。 |
 | O5 | 不在异常中输出 secret 明文。 |
-| M1 | 迁移草案双库成对维护。 |
+| M1 | 正式迁移双库成对维护。 |
 | M2 | MySQL 使用 InnoDB、utf8mb4_bin、严格时间类型，组织与配置键比较大小写敏感。 |
 | M3 | PostgreSQL 使用 timestamptz。 |
-| M4 | 候选回滚与正向草案成对。 |
+| M4 | 回退迁移与正向迁移成对。 |
 | M5 | 不执行真实生产建库或迁移。 |
 | E1 | 空 JSON 是合法空导入；空 CSV 缺少表头，按解析失败拒绝。 |
 | E2 | 空导出仍输出表头。 |
@@ -300,4 +300,5 @@ ALTER TABLE sand_system_dict_type DROP COLUMN kind;
 - 字典树、越界值、环与停用祖先：`server/tests/Unit/Module/Dictionary/DictionaryServiceTest.php`
 - CSV/JSON 行号、批次、幂等、配额：`server/tests/Unit/Module/Transfer/ImportEngineTest.php`
 - 列权限、敏感列、公式注入、游标与组织隔离：`server/tests/Unit/Module/Transfer/ExportEngineTest.php`
-- 候选表结构双库适配器：`server/tests/Integration/Module/Transfer/DbalStoreTest.php`
+- 0017 表结构、并发幂等、组织隔离与约束负例真双库验证：`server/tests/Integration/Module/Transfer/DbalStoreTest.php`
+- 真库流式导入导出、事务回滚、公式注入与敏感列负例：`server/tests/Integration/Module/Transfer/TransferIntegrationTest.php`

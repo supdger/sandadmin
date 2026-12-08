@@ -208,12 +208,13 @@ final class ImportEngineTest extends TestCase
         self::assertSame(2, $result->issues[0]->line);
     }
 
-    public function testMalformedJsonBecomesLineIssue(): void
+    public function testMalformedJsonFailsImport(): void
     {
         [$engine] = self::engine();
         $json = "[{\"external_id\":\"a1\"";
 
-        $result = $engine->run(
+        $this->expectException(TransferException::class);
+        $engine->run(
             self::input($json),
             ImportFormat::Json,
             new ImportQuota(10000, 10, 2),
@@ -221,9 +222,6 @@ final class ImportEngineTest extends TestCase
             'users',
             new RecordingImportWriter(),
         );
-
-        self::assertSame('_row', $result->issues[0]->field);
-        self::assertSame('PARSE_FAILED', $result->issues[0]->code);
     }
 
     public function testRowQuotaRejectsImport(): void
@@ -300,7 +298,8 @@ final class ImportEngineTest extends TestCase
         [$engine] = self::engine();
         $json = "[{\"external_id\":\"a1\",\"name\":\"张三\",\"age\":30,\"active\":true,\"meta\":{}}] trailing";
 
-        $result = $engine->run(
+        $this->expectException(TransferException::class);
+        $engine->run(
             self::input($json),
             ImportFormat::Json,
             new ImportQuota(10000, 10, 1),
@@ -308,9 +307,6 @@ final class ImportEngineTest extends TestCase
             'users',
             new RecordingImportWriter(),
         );
-
-        self::assertSame('_row', $result->issues[0]->field);
-        self::assertSame('PARSE_FAILED', $result->issues[0]->code);
     }
 
     public function testCsvJsonEmptyObjectAndArrayAreDistinctRows(): void

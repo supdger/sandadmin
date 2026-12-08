@@ -29,35 +29,30 @@ use Sandadmin\Module\Dictionary\DictKind;
 use Sandadmin\Module\Transfer\ExportState;
 use Sandadmin\Module\Transfer\ExportTask;
 
-/** 候选表结构的真实双库适配器验证；无 SAND_TEST_DB_URL 时按仓库约定跳过。 */
+/** 0017 迁移结构的真双库适配器验证；测试库必须由统一迁移执行器铺开。 */
 final class DbalStoreTest extends TestCase
 {
-    private static ?Connection $connection = null;
-    private static bool $mysql = false;
-
-    public static function setUpBeforeClass(): void
-    {
-        $url = getenv('SAND_TEST_DB_URL');
-        if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL 测试库');
-        }
-        self::$connection = DriverManager::getConnection(DatabaseUrlParser::parse($url));
-        self::$mysql = str_starts_with(strtolower($url), 'mysql');
-        self::ensureSchema();
-    }
+    private Connection $connection;
 
     protected function setUp(): void
     {
-        $connection = self::connection();
+        $this->connection = self::connect();
         foreach (['sand_system_config_event', 'sand_system_config_value', 'sand_system_import_claim', 'sand_system_export_task'] as $table) {
-            $connection->executeStatement('DELETE FROM ' . $table);
+            $this->connection->executeStatement('DELETE FROM ' . $table);
         }
-        $connection->executeStatement("DELETE FROM sand_system_dict_type WHERE code LIKE 'ct\_%'");
+        $this->connection->executeStatement("DELETE FROM sand_system_dict_type WHERE code LIKE 'ct\_%'");
+    }
+
+    protected function tearDown(): void
+    {
+        if (isset($this->connection)) {
+            $this->connection->close();
+        }
     }
 
     public function testConfigStoreLayersSecretsAndRevisions(): void
     {
-        $store = new DbalConfigStore(self::connection());
+        $store = new DbalConfigStore($this->connection);
         $key = 'v1=' . base64_encode(str_repeat('k', 32));
         $cipher = new CryptoConfigCipher(new Crypto(EnvKeyProvider::fromSpec($key, '')));
         $center = new ConfigCenter([
@@ -86,7 +81,7 @@ final class DbalStoreTest extends TestCase
 
     public function testDictionaryStoreReloadsTreeAndRejectsIllegalValue(): void
     {
-        $store = new DbalDictionaryStore(self::connection());
+        $store = new DbalDictionaryStore($this->connection);
         $service = new DictionaryService($store);
         $service->createType('ct_region', '候选区域', DictKind::Tree);
         $stale = $store->find('ct_region');
@@ -103,7 +98,7 @@ final class DbalStoreTest extends TestCase
         $wideValue = str_repeat('界', 64);
         $service->createEntry('ct_region', new DictEntry($wideValue, '边界', null, true, 2));
 
-        $reloaded = new DictionaryService(new DbalDictionaryStore(self::connection()));
+        $reloaded = new DictionaryService(new DbalDictionaryStore($this->connection));
         $reloaded->assertValue('ct_region', 'qingdao');
         $reloaded->assertValue('ct_region', $wideValue);
         self::assertSame('qingdao', $reloaded->tree('ct_region')[0]->children[0]->value);
@@ -114,7 +109,7 @@ final class DbalStoreTest extends TestCase
 
     public function testDedupeAndTaskStoresKeepOrgIsolation(): void
     {
-        $dedupe = new DbalDedupeStore(self::connection());
+        $dedupe = new DbalDedupeStore($this->connection);
         $hash = hash('sha256', 'same-row');
         self::assertTrue($dedupe->claim('org-a', 'users', $hash));
         self::assertFalse($dedupe->claim('org-a', 'users', $hash));
@@ -122,98 +117,83 @@ final class DbalStoreTest extends TestCase
         self::assertTrue($dedupe->claim('ORG-A', 'users', $hash));
         self::assertTrue($dedupe->claim('org-a', 'roles', $hash));
 
-        $tasks = new DbalTaskStore(self::connection());
+        $tasks = new DbalTaskStore($this->connection);
         $tasks->add(new ExportTask('900000000000000001', 'org-a', 'users', ExportState::Queued));
         self::assertNotNull($tasks->find('org-a', '900000000000000001'));
         self::assertNull($tasks->find('org-b', '900000000000000001'));
         self::assertCount(1, $tasks->listFor('org-a'));
     }
 
-    private static function ensureSchema(): void
+    public function testConcurrentDedupeClaimsHaveExactlyOneWinnerPerKey(): void
     {
-        $connection = self::connection();
-        if (self::$mysql) {
-            self::ensureMysqlDictColumn('sand_system_dict_type', 'kind', "ADD COLUMN kind varchar(8) NOT NULL DEFAULT 'enum'");
-            self::ensureMysqlDictColumn('sand_system_dict_type', 'revision', 'ADD COLUMN revision bigint NOT NULL DEFAULT 1');
-            self::ensureMysqlDictColumn('sand_system_dict_item', 'parent_value', 'ADD COLUMN parent_value varchar(64) NULL');
-            $statements = [
-                'CREATE TABLE IF NOT EXISTS sand_system_config_value ('
-                . 'id bigint unsigned NOT NULL AUTO_INCREMENT, scope varchar(16) NOT NULL, owner_key varchar(64) NOT NULL,'
-                . ' config_key varchar(128) NOT NULL, value_text text NOT NULL,'
-                . ' create_time datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,'
-                . ' update_time datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,'
-                . ' delete_time datetime(0) NULL, PRIMARY KEY (id),'
-                . ' UNIQUE KEY uk_sand_system_config_value_scope (scope, owner_key, config_key)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin',
-                'CREATE TABLE IF NOT EXISTS sand_system_config_event ('
-                . 'id bigint unsigned NOT NULL AUTO_INCREMENT, scope varchar(16) NOT NULL, owner_key varchar(64) NOT NULL,'
-                . ' config_key varchar(128) NOT NULL, action varchar(16) NOT NULL,'
-                . ' create_time datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (id),'
-                . ' KEY ix_sand_system_config_event_scope (scope, owner_key, id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin',
-                'CREATE TABLE IF NOT EXISTS sand_system_import_claim ('
-                . 'id bigint unsigned NOT NULL AUTO_INCREMENT, org_key varchar(64) NOT NULL, kind varchar(64) NOT NULL,'
-                . ' claim_hash char(64) NOT NULL, claim_token char(64) NOT NULL,'
-                . ' create_time datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (id),'
-                . ' UNIQUE KEY uk_sand_system_import_claim_scope (org_key, kind, claim_hash),'
-                . ' KEY ix_sand_system_import_claim_org (org_key, kind, id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin',
-                'CREATE TABLE IF NOT EXISTS sand_system_export_task ('
-                . 'id bigint unsigned NOT NULL, org_key varchar(64) NOT NULL, kind varchar(64) NOT NULL, state varchar(16) NOT NULL,'
-                . ' create_time datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,'
-                . ' update_time datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, PRIMARY KEY (id),'
-                . ' KEY ix_sand_system_export_task_org (org_key, id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin',
-            ];
-        } else {
-            $statements = [
-                "ALTER TABLE sand_system_dict_type ADD COLUMN IF NOT EXISTS kind varchar(8) NOT NULL DEFAULT 'enum'",
-                'ALTER TABLE sand_system_dict_type ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1',
-                'ALTER TABLE sand_system_dict_item ADD COLUMN IF NOT EXISTS parent_value varchar(64) NULL',
-                'CREATE TABLE IF NOT EXISTS sand_system_config_value ('
-                . 'id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, scope varchar(16) NOT NULL, owner_key varchar(64) NOT NULL,'
-                . ' config_key varchar(128) NOT NULL, value_text text NOT NULL,'
-                . ' create_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,'
-                . ' update_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP, delete_time timestamptz(0) NULL,'
-                . ' CONSTRAINT uk_sand_system_config_value_scope UNIQUE (scope, owner_key, config_key))',
-                'CREATE TABLE IF NOT EXISTS sand_system_config_event ('
-                . 'id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, scope varchar(16) NOT NULL, owner_key varchar(64) NOT NULL,'
-                . ' config_key varchar(128) NOT NULL, action varchar(16) NOT NULL,'
-                . ' create_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP)',
-                'CREATE INDEX IF NOT EXISTS ix_sand_system_config_event_scope ON sand_system_config_event (scope, owner_key, id)',
-                'CREATE TABLE IF NOT EXISTS sand_system_import_claim ('
-                . 'id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, org_key varchar(64) NOT NULL, kind varchar(64) NOT NULL,'
-                . ' claim_hash char(64) NOT NULL, claim_token char(64) NOT NULL,'
-                . ' create_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,'
-                . ' CONSTRAINT uk_sand_system_import_claim_scope UNIQUE (org_key, kind, claim_hash))',
-                'CREATE INDEX IF NOT EXISTS ix_sand_system_import_claim_org ON sand_system_import_claim (org_key, kind, id)',
-                'CREATE TABLE IF NOT EXISTS sand_system_export_task ('
-                . 'id bigint PRIMARY KEY, org_key varchar(64) NOT NULL, kind varchar(64) NOT NULL, state varchar(16) NOT NULL,'
-                . ' create_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,'
-                . ' update_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP)',
-                'CREATE INDEX IF NOT EXISTS ix_sand_system_export_task_org ON sand_system_export_task (org_key, id)',
-            ];
+        self::assertTrue(function_exists('pcntl_fork'), '并发幂等测试需要 pcntl');
+        self::assertTrue(function_exists('pcntl_waitpid'), '并发幂等测试需要 pcntl');
+        $rounds = 24;
+        $url = self::databaseUrl();
+        $childFile = tempnam(sys_get_temp_dir(), 'sand-claim-child-');
+        self::assertIsString($childFile);
+        $this->connection->close();
+
+        $pid = pcntl_fork();
+        self::assertGreaterThanOrEqual(0, $pid);
+        if ($pid === 0) {
+            $connection = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+            $count = self::claimRounds($connection, $rounds);
+            $connection->close();
+            file_put_contents($childFile, (string) $count);
+            exit(0);
         }
-        foreach ($statements as $statement) {
-            $connection->executeStatement($statement);
-        }
+
+        $parentConnection = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        $parentCount = self::claimRounds($parentConnection, $rounds);
+        $parentConnection->close();
+        $status = 0;
+        pcntl_waitpid($pid, $status);
+        $childCount = is_file($childFile) ? file_get_contents($childFile) : false;
+        unlink($childFile);
+        $this->connection = self::connect();
+
+        self::assertIsInt($status);
+        self::assertSame(0, pcntl_wexitstatus($status));
+        self::assertIsString($childCount);
+        self::assertSame($rounds, $parentCount + (int) $childCount);
     }
 
-    private static function ensureMysqlDictColumn(string $table, string $column, string $alteration): void
+    public function testExportTaskStateConstraintRejectsIllegalState(): void
     {
-        $connection = self::connection();
-        $found = $connection->fetchOne(
-            'SELECT COUNT(*) FROM information_schema.columns'
-            . ' WHERE table_schema = DATABASE() AND table_name = :table AND column_name = :column',
-            ['table' => $table, 'column' => $column],
+        $this->expectException(\Doctrine\DBAL\Exception::class);
+        $this->connection->executeStatement(
+            "INSERT INTO sand_system_export_task (id, org_key, kind, state) VALUES (900000000000000009, 'org-a', 'users', 'bad-state')",
         );
-        if (!is_numeric($found) || (int) $found === 0) {
-            $connection->executeStatement('ALTER TABLE ' . $table . ' ' . $alteration);
-        }
     }
 
-    private static function connection(): Connection
+    /** @return int 成功认领次数 */
+    private static function claimRounds(Connection $connection, int $rounds): int
     {
-        if (self::$connection === null) {
-            throw new \RuntimeException('数据库连接未初始化');
+        $store = new DbalDedupeStore($connection);
+        $count = 0;
+        for ($index = 0; $index < $rounds; $index++) {
+            $hash = hash('sha256', 'race-row-' . $index);
+            if ($store->claim('org-race', 'users', $hash)) {
+                $count++;
+            }
         }
 
-        return self::$connection;
+        return $count;
+    }
+
+    private static function connect(): Connection
+    {
+        return DriverManager::getConnection(DatabaseUrlParser::parse(self::databaseUrl()));
+    }
+
+    private static function databaseUrl(): string
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            self::fail('DBAL 集成测试必须提供 SAND_TEST_DB_URL');
+        }
+
+        return $url;
     }
 }

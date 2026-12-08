@@ -28,6 +28,7 @@ final class ImportEngine
         string $orgKey,
         string $kind,
         ImportBatchWriter $batch,
+        ?ImportTransactionControl $transaction = null,
     ): ImportResult {
         $this->checkOrg($orgKey);
         if (preg_match('/\A[a-z][a-z0-9_]{0,63}\z/', $kind) !== 1) {
@@ -43,51 +44,48 @@ final class ImportEngine
         $batchCount = 0;
         $batchRows = [];
         $batchHashes = [];
+        $claimedHashes = [];
         $issues = [];
 
+        $transaction?->begin();
         try {
-            try {
-                foreach ($reader->rows($input, $quota) as $row) {
-                    $rowsRead++;
-                    $quota->checkRows($rowsRead);
-                    $checked = $this->schema->validate($row->values, $format === ImportFormat::Csv, $row->line);
-                    foreach ($checked['issues'] as $issue) {
-                        $issues[] = $issue;
-                    }
-                    $quota->checkIssues(count($issues));
-                    if ($checked['issues'] !== []) {
-                        continue;
-                    }
-
-                    $hash = $this->schema->dedupeKey($checked['values'], $row->values, $format === ImportFormat::Csv, $row->source);
-                    if (!$this->dedupe->claim($orgKey, $kind, $hash)) {
-                        $rowsDuplicate++;
-                        continue;
-                    }
-                    $batchRows[] = $checked['values'];
-                    $batchHashes[] = $hash;
-                    $rowsAccepted++;
-                    if (count($batchRows) >= $quota->batchSize) {
-                        $batch->write($batchRows, $orgKey, $kind);
-                        $batchCount++;
-                        $batchRows = [];
-                        $batchHashes = [];
-                    }
+            foreach ($reader->rows($input, $quota) as $row) {
+                $rowsRead++;
+                $quota->checkRows($rowsRead);
+                $checked = $this->schema->validate($row->values, $format === ImportFormat::Csv, $row->line);
+                foreach ($checked['issues'] as $issue) {
+                    $issues[] = $issue;
                 }
-            } catch (TransferException $error) {
-                if ($error->parseLine === null) {
-                    throw $error;
-                }
-                $issues[] = new ImportIssue($error->parseLine, '_row', 'PARSE_FAILED', $error->getMessage());
                 $quota->checkIssues(count($issues));
+                if ($checked['issues'] !== []) {
+                    continue;
+                }
+
+                $hash = $this->schema->dedupeKey($checked['values'], $row->values, $format === ImportFormat::Csv, $row->source);
+                if (!$this->dedupe->claim($orgKey, $kind, $hash)) {
+                    $rowsDuplicate++;
+                    continue;
+                }
+                $batchRows[] = $checked['values'];
+                $batchHashes[] = $hash;
+                $claimedHashes[] = $hash;
+                $rowsAccepted++;
+                if (count($batchRows) >= $quota->batchSize) {
+                    $batch->write($batchRows, $orgKey, $kind);
+                    $batchCount++;
+                    $batchRows = [];
+                    $batchHashes = [];
+                }
             }
 
             if ($batchRows !== []) {
                 $batch->write($batchRows, $orgKey, $kind);
                 $batchCount++;
             }
+            $transaction?->commit();
         } catch (\Throwable $error) {
-            $this->releaseClaims($orgKey, $kind, $batchHashes);
+            $transaction?->rollBack();
+            $this->releaseClaims($orgKey, $kind, $transaction === null ? $batchHashes : $claimedHashes);
             throw $error;
         }
 
