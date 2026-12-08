@@ -16,7 +16,7 @@ final class ProcessManifest
     {
         self::loadEnvironment($serverRoot);
         \support\App::loadAllConfig(['route', 'container']);
-        $processes = config('process', []);
+        $processes = config('process');
         if (!is_array($processes)) {
             throw new \RuntimeException('config/process.php 必须返回数组');
         }

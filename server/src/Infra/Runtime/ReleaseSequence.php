@@ -587,9 +587,13 @@ final class ReleaseSequence
      */
     private function readEnabledProcessNames(string $serverRoot): array
     {
+        $manifest = realpath($serverRoot . '/bin/process-manifest.php');
+        if ($manifest === false) {
+            throw new \RuntimeException('bin/process-manifest.php 不存在或不可读');
+        }
         $result = $this->runCommand(
-            [PHP_BINARY, $serverRoot . '/bin/process-manifest.php'],
-            $serverRoot,
+            [PHP_BINARY, $manifest],
+            null,
         );
         if ($result['exit_code'] !== 0) {
             throw new \RuntimeException('启用进程清单读取失败 exit_code=' . $result['exit_code']);

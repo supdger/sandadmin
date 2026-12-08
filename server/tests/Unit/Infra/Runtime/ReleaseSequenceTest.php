@@ -13,6 +13,52 @@ use Sandadmin\Infra\Runtime\ReleaseSequence;
 
 final class ReleaseSequenceTest extends TestCase
 {
+    private static function copyTree(string $source, string $target): void
+    {
+        mkdir($target, 0700, true);
+        $items = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($source, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST,
+        );
+        foreach ($items as $item) {
+            if (!$item instanceof \SplFileInfo) {
+                continue;
+            }
+            $destination = $target . '/' . substr($item->getPathname(), strlen($source) + 1);
+            if ($item->isDir()) {
+                mkdir($destination, 0700, true);
+            } else {
+                copy($item->getPathname(), $destination);
+            }
+        }
+    }
+
+    /** @return array{exit_code:int,stdout:string,stderr:string} */
+    private static function runPhpScript(string $script): array
+    {
+        $pipes = [];
+        $process = proc_open(
+            [PHP_BINARY, $script],
+            [
+                0 => ['file', '/dev/null', 'r'],
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ],
+            $pipes,
+        );
+        self::assertIsResource($process);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+
+        return [
+            'exit_code' => proc_close($process),
+            'stdout' => is_string($stdout) ? $stdout : '',
+            'stderr' => is_string($stderr) ? $stderr : '',
+        ];
+    }
+
     private static function removeTree(string $dir): void
     {
         if (!is_dir($dir)) {
@@ -119,25 +165,10 @@ final class ReleaseSequenceTest extends TestCase
     public function testProcessManifestCliReadsRealConfig(): void
     {
         $root = dirname(__DIR__, 4);
-        $pipes = [];
-        $process = proc_open(
-            [PHP_BINARY, $root . '/bin/process-manifest.php'],
-            [
-                0 => ['file', '/dev/null', 'r'],
-                1 => ['pipe', 'w'],
-                2 => ['pipe', 'w'],
-            ],
-            $pipes,
-        );
-        self::assertIsResource($process);
-        $stdout = stream_get_contents($pipes[1]);
-        $stderr = stream_get_contents($pipes[2]);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        $exitCode = proc_close($process);
+        $result = self::runPhpScript($root . '/bin/process-manifest.php');
 
-        self::assertSame(0, $exitCode, is_string($stderr) ? $stderr : '');
-        $decoded = json_decode(is_string($stdout) ? $stdout : '', true);
+        self::assertSame(0, $result['exit_code'], $result['stderr']);
+        $decoded = json_decode($result['stdout'], true);
         self::assertIsArray($decoded);
         $processes = $decoded['processes'] ?? null;
         self::assertIsArray($processes);
@@ -145,13 +176,49 @@ final class ReleaseSequenceTest extends TestCase
         self::assertContains('audit_relay', $processes);
     }
 
+    public function testProcessManifestCliRejectsMissingConfigButAllowsDisabledWorkers(): void
+    {
+        $sourceRoot = dirname(__DIR__, 4);
+        $root = sys_get_temp_dir() . '/process_manifest_' . bin2hex(random_bytes(6));
+        mkdir($root . '/bin', 0700, true);
+        copy($sourceRoot . '/bin/process-manifest.php', $root . '/bin/process-manifest.php');
+        file_put_contents($root . '/start.php', "<?php\n");
+        self::assertTrue(symlink($sourceRoot . '/vendor', $root . '/vendor'));
+        self::copyTree($sourceRoot . '/config', $root . '/config');
+        unlink($root . '/config/process.php');
+
+        try {
+            $missing = self::runPhpScript($root . '/bin/process-manifest.php');
+            self::assertSame(1, $missing['exit_code']);
+            self::assertStringContainsString('config/process.php 必须返回数组', $missing['stderr']);
+
+            file_put_contents($root . '/config/process.php', <<<'PHP_FIXTURE'
+<?php
+return [
+    'webman' => [],
+    'monitor' => ['enable' => false],
+    'audit_relay' => [],
+];
+PHP_FIXTURE);
+            $enabled = self::runPhpScript($root . '/bin/process-manifest.php');
+            self::assertSame(0, $enabled['exit_code'], $enabled['stderr']);
+            $decoded = json_decode($enabled['stdout'], true);
+            self::assertSame(['processes' => ['audit_relay', 'webman']], $decoded);
+        } finally {
+            unlink($root . '/vendor');
+            self::removeTree($root);
+        }
+    }
+
     public function testRunningMasterMissingAuditRelayRejectsGracefulReleaseBeforeDrain(): void
     {
         $root = sys_get_temp_dir() . '/release_sequence_' . bin2hex(random_bytes(6));
         mkdir($root . '/config', 0700, true);
         mkdir($root . '/vendor', 0700, true);
+        mkdir($root . '/bin', 0700, true);
         mkdir($root . '/runtime', 0700, true);
         file_put_contents($root . '/start.php', "<?php\n");
+        file_put_contents($root . '/bin/process-manifest.php', "<?php\n");
         file_put_contents($root . '/vendor/autoload.php', "<?php\n");
         file_put_contents($root . '/config/server.php', "<?php\nreturn ['stop_timeout' => 30];\n");
         file_put_contents($root . '/config/process.php', <<<'PHP_FIXTURE'
@@ -197,13 +264,17 @@ PHP_FIXTURE);
         self::removeTree($root);
     }
 
-    public function testDisabledMonitorDoesNotBlockGracefulReleasePreflight(): void
+    public function testDisabledMonitorDoesNotBlockGracefulReleasePreflightWithRelativeServerRoot(): void
     {
-        $root = sys_get_temp_dir() . '/release_sequence_' . bin2hex(random_bytes(6));
+        $workingDirectory = getcwd();
+        self::assertIsString($workingDirectory);
+        $root = $workingDirectory . '/release_sequence_' . bin2hex(random_bytes(6));
         mkdir($root . '/config', 0700, true);
         mkdir($root . '/vendor', 0700, true);
+        mkdir($root . '/bin', 0700, true);
         mkdir($root . '/runtime', 0700, true);
         file_put_contents($root . '/start.php', "<?php\n");
+        file_put_contents($root . '/bin/process-manifest.php', "<?php\n");
         file_put_contents($root . '/vendor/autoload.php', "<?php\n");
         file_put_contents($root . '/config/server.php', "<?php\nreturn ['stop_timeout' => 30];\n");
         $processes = [
@@ -221,8 +292,8 @@ PHP_FIXTURE);
         $startFile = realpath($root . '/start.php');
         self::assertIsString($startFile);
         $runner = static function (array $command, ?string $cwd) use ($masterPid, $startFile, $root, $processes): array {
-            unset($cwd);
             if ($command === [PHP_BINARY, $root . '/bin/process-manifest.php']) {
+                self::assertNull($cwd);
                 return [
                     'exit_code' => 0,
                     'stdout' => (string) json_encode(['processes' => ProcessManifest::filterEnabledNames($processes)]),
@@ -247,7 +318,7 @@ PHP_FIXTURE);
         $flagFile = $root . '/runtime/release/drain.json';
 
         $exitCode = (new ReleaseSequence($runner))->run([
-            '--server-root=' . $root,
+            '--server-root=' . basename($root),
             '--base-url=http://127.0.0.1:19123',
             '--flag-file=' . $flagFile,
             '--lb-wait-seconds=0',
@@ -264,8 +335,10 @@ PHP_FIXTURE);
         $root = sys_get_temp_dir() . '/release_sequence_' . bin2hex(random_bytes(6));
         mkdir($root . '/config', 0700, true);
         mkdir($root . '/vendor', 0700, true);
+        mkdir($root . '/bin', 0700, true);
         mkdir($root . '/runtime', 0700, true);
         file_put_contents($root . '/start.php', "<?php\n");
+        file_put_contents($root . '/bin/process-manifest.php', "<?php\n");
         file_put_contents($root . '/vendor/autoload.php', "<?php\n");
         file_put_contents($root . '/config/server.php', "<?php\nreturn ['stop_timeout' => 30];\n");
         file_put_contents($root . '/config/process.php', <<<'PHP_FIXTURE'
