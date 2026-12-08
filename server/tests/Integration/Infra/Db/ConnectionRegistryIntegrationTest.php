@@ -223,7 +223,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         self::assertIsString($url);
         $control = self::rawPdo($url);
         try {
-            $writePdo->exec("INSERT INTO sand_tool_conn_probe (id, marker) VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM sand_tool_conn_probe), 'write-ok')");
+            $writePdo->exec("INSERT INTO sand_tool_conn_probe (id, marker) VALUES (1, 'write-ok')");
             try {
                 $readPdo->exec("INSERT INTO sand_tool_conn_probe (id, marker) VALUES (2, 'read-must-fail')");
                 self::fail('只读槽账号不得拥有写权限');

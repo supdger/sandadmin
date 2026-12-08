@@ -242,7 +242,9 @@ final class DeptVersionTest extends TestCase
         self::$conn->executeStatement("DELETE FROM sand_system_task_run WHERE created_by IN (SELECT id FROM sand_system_user WHERE phone LIKE '137000099%')");
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '137000099%'");
         self::$conn->executeStatement("DELETE FROM sand_system_role WHERE name LIKE '版测%'");
-        self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name LIKE '版测%' OR name LIKE '版测交错%' OR name LIKE '版测非空%' OR name LIKE '严格%'");
+        $patterns = "name LIKE '版测%' OR name LIKE '版测交错%' OR name LIKE '版测非空%' OR name LIKE '严格%'";
+        self::$conn->executeStatement('DELETE FROM sand_system_dept WHERE parent_id IS NOT NULL AND (' . $patterns . ')');
+        self::$conn->executeStatement('DELETE FROM sand_system_dept WHERE ' . $patterns);
         self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE actor_name = '版本测试员'");
     }
 }

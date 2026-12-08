@@ -6,7 +6,10 @@ mkdir -p "$out"
 for ca in good wrong; do
   openssl genrsa -out "$out/$ca-ca.key" 2048 2>/dev/null
   openssl req -x509 -new -nodes -key "$out/$ca-ca.key" -sha256 -days 2 \
-    -subj "/CN=sand-test-$ca-ca" -out "$out/$ca-ca.crt" 2>/dev/null
+    -subj "/CN=sand-test-$ca-ca" \
+    -addext 'basicConstraints=critical,CA:true' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+    -out "$out/$ca-ca.crt" 2>/dev/null
 done
 cat > "$out/server.cnf" <<'EOF'
 [req]
@@ -15,8 +18,14 @@ req_extensions=req_ext
 [dn]
 [req_ext]
 subjectAltName=DNS:localhost,DNS:pg.test,IP:127.0.0.1
+basicConstraints=critical,CA:false
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
 [ca_ext]
 subjectAltName=DNS:localhost,DNS:pg.test,IP:127.0.0.1
+basicConstraints=critical,CA:false
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
 EOF
 make_server() {
   name="$1"

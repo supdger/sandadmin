@@ -7,22 +7,16 @@ import ssl
 import threading
 
 
-def pump(source, target, label):
-    try:
-        while True:
+
+def tunnel(left, right):
+    while True:
+        readable, _, _ = select.select([left, right], [], [])
+        for source in readable:
+            target = right if source is left else left
             data = source.recv(65536)
             if not data:
-                break
+                return
             target.sendall(data)
-    except OSError:
-        pass
-    finally:
-        for sock in (source, target):
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-
 
 def read_exact(sock, count):
     data = b''
@@ -57,8 +51,7 @@ def handle_pg(client, backend, context, backend_context, backend_host):
         backend = backend_context.wrap_socket(backend, server_hostname=backend_host)
         client.sendall(b'S')
         client = wrap_server(client, context)
-    threading.Thread(target=pump, args=(client, backend, 'c2s'), daemon=True).start()
-    pump(backend, client, 's2c')
+    tunnel(client, backend)
 
 
 def handle_mysql(client, backend, context, backend_context, backend_host):
@@ -73,8 +66,7 @@ def handle_mysql(client, backend, context, backend_context, backend_host):
     backend.sendall(response)
     backend = backend_context.wrap_socket(backend, server_hostname=backend_host)
     client = wrap_server(client, context)
-    threading.Thread(target=pump, args=(client, backend, 'c2s'), daemon=True).start()
-    pump(backend, client, 's2c')
+    tunnel(client, backend)
 
 
 def strip_mysql_tls_capability(packet):
@@ -99,15 +91,13 @@ def handle_pg_plain(client, backend):
         client.sendall(b'N')
     else:
         backend.sendall(first)
-    threading.Thread(target=pump, args=(client, backend, 'c2s'), daemon=True).start()
-    pump(backend, client, 's2c')
+    tunnel(client, backend)
 
 
 def handle_mysql_plain(client, backend):
     greeting = strip_mysql_tls_capability(read_mysql_packet(backend))
     client.sendall(greeting)
-    threading.Thread(target=pump, args=(client, backend, 'c2s'), daemon=True).start()
-    pump(backend, client, 's2c')
+    tunnel(client, backend)
 
 
 def handle(client, backend_host, backend_port, protocol, context, backend_context):
