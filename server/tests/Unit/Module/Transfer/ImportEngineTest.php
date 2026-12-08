@@ -354,6 +354,29 @@ final class ImportEngineTest extends TestCase
         self::assertSame(0, $result->rowsDuplicate);
     }
 
+    public function testNulKeyOutsideDedupeFieldKeepsDuplicateDetection(): void
+    {
+        $schema = new ImportSchema([
+            new ImportField('meta', ImportFieldType::Json),
+            new ImportField('payload', ImportFieldType::Json, false),
+        ], ['meta']);
+        $engine = new ImportEngine($schema, new MemoryDedupeStore());
+        $json = '[{"meta":{},"payload":{"\u0000x":1}},{"meta":{},"payload":{"safe":1}}]';
+
+        $result = $engine->run(
+            self::input($json),
+            ImportFormat::Json,
+            new ImportQuota(10000, 10, 10),
+            'org-a',
+            'users',
+            new RecordingImportWriter(),
+        );
+
+        self::assertSame(1, $result->rowsAccepted);
+        self::assertSame(1, $result->rowsDuplicate);
+        self::assertSame([], $result->issues);
+    }
+
     public function testDedupeKeyNormalizesJsonObjectOrder(): void
     {
         $schema = new ImportSchema([
