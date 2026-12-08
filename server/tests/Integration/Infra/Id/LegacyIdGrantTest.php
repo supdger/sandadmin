@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Infra\Id;
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\LegacyIdActivation;
 use Sandadmin\Infra\Id\LegacyIdTarget;
 use Sandadmin\Infra\Id\LegacyIdWatermark;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
@@ -31,6 +32,7 @@ final class LegacyIdGrantTest extends PgFileCase
         self::pdo()->exec('GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO ' . self::ROLE);
         self::pdo()->exec('GRANT SELECT ON sand_system_file, sand_system_session, sand_system_lifecycle_request, sand_system_audit_log, sand_system_idempotency_key, sand_system_task_run TO ' . self::ROLE);
         self::pdo()->exec('GRANT SELECT ON SEQUENCE sand_system_file_id_seq, sand_system_session_id_seq, sand_system_lifecycle_request_id_seq, sand_system_audit_log_id_seq, sand_system_idempotency_key_id_seq, sand_system_task_run_id_seq TO ' . self::ROLE);
+        self::pdo()->exec('GRANT SELECT, INSERT ON sand_system_setting TO ' . self::ROLE);
         try {
             $url = getenv('SAND_TEST_DB_URL');
             self::assertIsString($url);
@@ -41,6 +43,23 @@ final class LegacyIdGrantTest extends PgFileCase
             self::assertNotEmpty($watermarks);
             foreach ($watermarks as $row) {
                 self::assertTrue($row['sequence_stable']);
+            }
+            $probe->beginTransaction();
+            try {
+                LegacyIdActivation::ensurePdo($probe, [
+                    'version' => 1,
+                    'target' => LegacyIdTarget::digestPdo($probe),
+                    'release' => 'grant-test',
+                    'floor' => '1',
+                    'writers' => 'grant-test',
+                    'drain' => 'grant-test',
+                    'recovery' => 'grant-test',
+                    'approval' => 'grant-test',
+                    'activated_epoch_seconds' => 1,
+                ]);
+                LegacyIdActivation::readPdo($probe);
+            } finally {
+                $probe->rollBack();
             }
         } finally {
             $this->dropRole();

@@ -62,9 +62,10 @@ GRANT SELECT ON sand_system_file, sand_system_session, sand_system_lifecycle_req
 GRANT SELECT ON SEQUENCE sand_system_file_id_seq, sand_system_session_id_seq,
     sand_system_lifecycle_request_id_seq, sand_system_audit_log_id_seq,
     sand_system_idempotency_key_id_seq, sand_system_task_run_id_seq TO <运行角色>;
+GRANT SELECT, INSERT ON sand_system_setting TO <运行角色>;
 ```
 
-运行角色还必须能对 `sand_system_setting` 查询、插入并按主键冲突路径更新首次激活登记。授权缺失时启动失败是预期行为；不要为绕过门禁改用超级用户。
+`sand_system_setting` 只需要查询和插入首次激活登记；冲突路径是 `DO NOTHING`/`INSERT IGNORE`，不需要 UPDATE。授权缺失时启动失败是预期行为；不要为绕过门禁改用超级用户。
 
 ## CLI 与后台进程
 
