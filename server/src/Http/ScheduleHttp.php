@@ -61,51 +61,59 @@ final class ScheduleHttp
 
             return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['status' => ['状态不正确']], $requestId);
         }
-        $found = $this->connection->fetchAssociative('SELECT code, plugin_code, enabled, schedule, last_run_time, last_run_succeeded, next_run_time FROM sand_system_schedule WHERE code = ?', [$code]);
-        if ($found === false) {
-            return ApiOutcome::fail(404, ErrorCodeRegistry::TASK_NOT_FOUND, '要找的内容不存在或已被删除', [], $requestId);
-        }
         $dialect = $this->resolveDialect();
-        if ($override->enabled !== null) {
-            $this->connection->executeStatement(
-                'UPDATE sand_system_schedule SET enabled = :enabled, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                ['enabled' => $dialect->booleanValue($override->enabled), 'code' => $code],
-                ['enabled' => ParameterType::BOOLEAN],
-            );
-        }
-        if (array_key_exists('schedule', $body)) {
-            $params = ['code' => $code];
-            $scheduleSql = 'schedule = NULL';
-            if ($override->schedule !== null) {
-                $encoded = json_encode($override->schedule, JSON_UNESCAPED_UNICODE);
-                $scheduleSql = 'schedule = ' . $dialect->jsonParameter(':schedule');
-                $params['schedule'] = is_string($encoded) ? $encoded : '{}';
-            }
-            $spec = $override->schedule !== null
-                ? ScheduleSpec::fromArray($override->schedule->jsonSerialize())
-                : $this->defaultSpec($code, $found['plugin_code'] ?? null);
-            $currentSpec = $this->resolveSpec($code, $found['plugin_code'] ?? null, $found['schedule'] ?? null);
-            if ($spec instanceof ScheduleSpec
-                && !($currentSpec instanceof ScheduleSpec && $currentSpec->matchesTimeDefinition($spec))) {
-                // 时间定义改变后，旧定义算出的触发点立即作废；schedule 与新
-                // next_run_time 必须在同一条 UPDATE 里落地，避免中间态被 worker 读到。
-                // 重复保存同一个定义则不改 next_run_time，否则 interval 会把当前 pending
-                // occurrence 顺延一个完整周期，本来该执行的一次永远跳过。
-                $nextRunTime = $spec->nextAfter($this->clock->now());
-                $scheduleSql .= ', next_run_time = :next_run_time';
-                $params['next_run_time'] = $nextRunTime === null ? null : $dialect->formatTime($nextRunTime);
-            }
-            $this->connection->executeStatement(
-                'UPDATE sand_system_schedule SET ' . $scheduleSql . ', update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                $params,
-            );
-        }
-        $row = $this->connection->fetchAssociative('SELECT code, plugin_code, enabled, schedule, last_run_time, last_run_succeeded, next_run_time FROM sand_system_schedule WHERE code = ?', [$code]);
-        if ($row === false) {
-            throw OrgException::invalid([]);
-        }
 
-        return ApiOutcome::ok($this->item($row), $requestId);
+        return $this->connection->transactional(function () use ($code, $body, $override, $requestId, $dialect): array {
+            // 比较当前定义和写入 next_run_time 必须住在同一条行锁里。否则两个管理员并发
+            // 保存时，后提交的一方可能沿用另一方刚算出的触发点，把 interval 的相位永久挪错。
+            $found = $this->connection->fetchAssociative(
+                'SELECT code, plugin_code, enabled, schedule, last_run_time, last_run_succeeded, next_run_time FROM sand_system_schedule WHERE code = ? FOR UPDATE',
+                [$code],
+            );
+            if ($found === false) {
+                return ApiOutcome::fail(404, ErrorCodeRegistry::TASK_NOT_FOUND, '要找的内容不存在或已被删除', [], $requestId);
+            }
+            if ($override->enabled !== null) {
+                $this->connection->executeStatement(
+                    'UPDATE sand_system_schedule SET enabled = :enabled, update_time = CURRENT_TIMESTAMP WHERE code = :code',
+                    ['enabled' => $dialect->booleanValue($override->enabled), 'code' => $code],
+                    ['enabled' => ParameterType::BOOLEAN],
+                );
+            }
+            if (array_key_exists('schedule', $body)) {
+                $params = ['code' => $code];
+                $scheduleSql = 'schedule = NULL';
+                if ($override->schedule !== null) {
+                    $encoded = json_encode($override->schedule, JSON_UNESCAPED_UNICODE);
+                    $scheduleSql = 'schedule = ' . $dialect->jsonParameter(':schedule');
+                    $params['schedule'] = is_string($encoded) ? $encoded : '{}';
+                }
+                $spec = $override->schedule !== null
+                    ? ScheduleSpec::fromArray($override->schedule->jsonSerialize())
+                    : $this->defaultSpec($code, $found['plugin_code'] ?? null);
+                $currentSpec = $this->resolveSpec($code, $found['plugin_code'] ?? null, $found['schedule'] ?? null);
+                if ($spec instanceof ScheduleSpec
+                    && !($currentSpec instanceof ScheduleSpec && $currentSpec->matchesTimeDefinition($spec))) {
+                    // 时间定义改变后，旧定义算出的触发点立即作废；schedule 与新
+                    // next_run_time 必须在同一条 UPDATE 里落地，避免中间态被 worker 读到。
+                    // 重复保存同一个定义则不改 next_run_time，否则 interval 会把当前 pending
+                    // occurrence 顺延一个完整周期，本来该执行的一次永远跳过。
+                    $nextRunTime = $spec->nextAfter($this->clock->now());
+                    $scheduleSql .= ', next_run_time = :next_run_time';
+                    $params['next_run_time'] = $nextRunTime === null ? null : $dialect->formatTime($nextRunTime);
+                }
+                $this->connection->executeStatement(
+                    'UPDATE sand_system_schedule SET ' . $scheduleSql . ', update_time = CURRENT_TIMESTAMP WHERE code = :code',
+                    $params,
+                );
+            }
+            $row = $this->connection->fetchAssociative('SELECT code, plugin_code, enabled, schedule, last_run_time, last_run_succeeded, next_run_time FROM sand_system_schedule WHERE code = ?', [$code]);
+            if ($row === false) {
+                throw OrgException::invalid([]);
+            }
+
+            return ApiOutcome::ok($this->item($row), $requestId);
+        });
     }
 
     private function resolveSpec(string $code, mixed $pluginCode, mixed $stored): ?ScheduleSpec

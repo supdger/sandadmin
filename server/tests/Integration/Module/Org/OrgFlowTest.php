@@ -675,6 +675,132 @@ final class OrgFlowTest extends TestCase
         self::assertSame('2026-01-01 12:24', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
     }
 
+    public function testConcurrentScheduleSavesKeepDefinitionAndTriggerTogether(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $encodedTen = json_encode(['freq' => 'interval', 'interval' => 10], JSON_THROW_ON_ERROR);
+        self::$conn->executeStatement(
+            'INSERT INTO sand_system_schedule (code, plugin_code, enabled, schedule, next_run_time) VALUES (:code, NULL, TRUE, '
+            . self::$dialect->jsonParameter(':schedule') . ', :next_run_time)',
+            [
+                'code' => 'host.log-cleanup',
+                'schedule' => $encodedTen,
+                'next_run_time' => self::$dialect->formatTime(new \DateTimeImmutable('2026-01-01 12:10:00+00:00')),
+            ],
+        );
+
+        $blocker = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        $process = null;
+        $pipes = [];
+        $ready = false;
+        $wasRunning = false;
+        $stdout = '';
+        $stderr = '';
+        $exitCode = 1;
+        try {
+            $blocker->beginTransaction();
+            $locked = $blocker->fetchAssociative("SELECT code FROM sand_system_schedule WHERE code = 'host.log-cleanup' FOR UPDATE");
+            self::assertIsArray($locked);
+            $encodedFifteen = json_encode(['freq' => 'interval', 'interval' => 15], JSON_THROW_ON_ERROR);
+            $blocker->executeStatement(
+                'UPDATE sand_system_schedule SET schedule = ' . self::$dialect->jsonParameter(':schedule')
+                . ', next_run_time = :next_run_time WHERE code = :code',
+                [
+                    'schedule' => $encodedFifteen,
+                    'next_run_time' => self::$dialect->formatTime(new \DateTimeImmutable('2026-01-01 12:15:00+00:00')),
+                    'code' => 'host.log-cleanup',
+                ],
+            );
+
+            $directory = sys_get_temp_dir() . '/schedule-save-race-' . bin2hex(random_bytes(6));
+            self::assertTrue(mkdir($directory, 0700, true));
+            $scriptPath = $directory . '/save.php';
+            $readyPath = $directory . '/ready';
+            $serverDir = dirname(__DIR__, 4);
+            $script = <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+require $argv[1] . '/vendor/autoload.php';
+
+$connection = Doctrine\DBAL\DriverManager::getConnection(
+    Sandadmin\Infra\Db\DatabaseUrlParser::parse($argv[3]),
+);
+$clock = new class implements Sandadmin\Task\Clock {
+    public function now(): DateTimeImmutable
+    {
+        return new DateTimeImmutable('2026-01-01 12:09:00+00:00');
+    }
+};
+touch($argv[2]);
+$result = (new Sandadmin\Http\ScheduleHttp($connection, null, $clock))->update(
+    'host.log-cleanup',
+    ['schedule' => ['freq' => 'interval', 'interval' => 10]],
+    'req-sch-race',
+);
+echo json_encode(['status' => $result['status']], JSON_THROW_ON_ERROR);
+exit(($result['status'] ?? 0) === 200 ? 0 : 2);
+PHP;
+            self::assertNotFalse(file_put_contents($scriptPath, $script));
+            $process = proc_open(
+                [PHP_BINARY, $scriptPath, $serverDir, $readyPath, $url],
+                [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes,
+            );
+            self::assertIsResource($process);
+            $deadline = microtime(true) + 5;
+            while (!is_file($readyPath) && microtime(true) < $deadline) {
+                usleep(10000);
+            }
+            $ready = is_file($readyPath);
+            usleep(100000);
+            $status = proc_get_status($process);
+            $wasRunning = $status['running'];
+
+            // 未加锁的旧实现会在这之前读到 10 分钟/12:10 的旧快照，然后在写锁等待后
+            // 把 10 分钟定义覆盖到并发事务写出的 12:15 上。正确实现必须在初次 SELECT 就等待，
+            // 提交后读到 15 分钟/12:15，因此重新按自己的固定时钟计算 10 分钟的 12:19。
+            $blocker->commit();
+
+            $stdout = stream_get_contents($pipes[1]);
+            $stderr = stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $exitCode = proc_close($process);
+            $process = null;
+        } finally {
+            if ($blocker->isTransactionActive()) {
+                $blocker->rollBack();
+            }
+            $blocker->close();
+            if (is_resource($process)) {
+                proc_terminate($process);
+                proc_close($process);
+            }
+        }
+
+        self::assertTrue($ready, '并发保存子进程未启动: exit=' . $exitCode . ' stderr=' . (is_string($stderr) ? $stderr : ''));
+        self::assertTrue($wasRunning, '并发保存子进程应与未提交修改发生重叠');
+        self::assertSame(0, $exitCode, '并发保存子进程失败: ' . (is_string($stderr) ? $stderr : ''));
+        self::assertIsString($stdout);
+        $decoded = json_decode($stdout, true);
+        self::assertIsArray($decoded);
+        self::assertSame(200, $decoded['status'] ?? null);
+
+        $row = self::$conn->fetchAssociative("SELECT schedule, next_run_time FROM sand_system_schedule WHERE code = 'host.log-cleanup'");
+        self::assertIsArray($row);
+        $rawSchedule = $row['schedule'] ?? null;
+        self::assertIsString($rawSchedule);
+        $schedule = json_decode($rawSchedule, true);
+        self::assertIsArray($schedule);
+        self::assertSame(10, $schedule['interval'] ?? null);
+        $next = $row['next_run_time'] ?? null;
+        self::assertIsString($next);
+        self::assertSame('2026-01-01 12:19', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
+    }
+
     public function testScheduleSaveReturnsChineseName(): void
     {
         self::$conn->executeStatement(
