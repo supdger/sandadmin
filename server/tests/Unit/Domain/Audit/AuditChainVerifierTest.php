@@ -95,6 +95,24 @@ final class AuditChainVerifierTest extends TestCase
         (new AuditChainVerifier())->verifyRecords($records, $head);
     }
 
+    public function testIpMaskIsRejectedEvenWhenPayloadAndCopyMatch(): void
+    {
+        [$records] = self::chain(1);
+        $first = $records[0];
+        $payload = json_decode($first->payloadJson, true);
+        if (!is_array($payload)) {
+            self::fail('测试 payload 必须是 JSON 对象');
+        }
+        $payload['ip'] = '127.0.0.1/32';
+        $payloadJson = AuditCanonicalJson::encode($payload);
+        $hash = (new AuditChainHasher())->hashPayload($payloadJson, AuditChainHasher::GENESIS_HASH, 1);
+        $records[0] = new AuditChainRecord(1, AuditChainHasher::GENESIS_HASH, $hash, $payloadJson, self::displayCopy($payloadJson));
+
+        $this->expectException(AuditChainViolationException::class);
+        $this->expectExceptionMessage('副本');
+        (new AuditChainVerifier())->verifyRecords($records, new AuditChainHead('org:1', 1, $hash));
+    }
+
     public function testMiddleTruncationIsDetected(): void
     {
         [$records, $head] = self::chain(3);

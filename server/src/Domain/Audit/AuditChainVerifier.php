@@ -157,11 +157,14 @@ final readonly class AuditChainVerifier
     /** PostgreSQL inet 会把合法 IPv6 压成规范缩写；同一地址按二进制语义比较，掩码文本不接受。 */
     private function sameIp(mixed $payloadIp, mixed $copyIp): bool
     {
-        if ($payloadIp === $copyIp) {
-            return true;
+        if ($payloadIp === null || $copyIp === null) {
+            return $payloadIp === $copyIp;
         }
         if (!is_string($payloadIp) || !is_string($copyIp) || str_contains($payloadIp, '/') || str_contains($copyIp, '/')) {
             return false;
+        }
+        if ($payloadIp === $copyIp) {
+            return true;
         }
         $payloadBytes = inet_pton($payloadIp);
         $copyBytes = inet_pton($copyIp);
