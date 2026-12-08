@@ -13,6 +13,8 @@ audit:
     # if the editor dependency or any patch_hash changes.
     - GHSA-6jcc-5g8w-32mx
 patchedDependencies:
+  # semi-ui 2.104.0 的浮层 100ms 安全网定时器未随卸载取消；补丁只在卸载路径补 clearTimeout。
+  '@douyinfe/semi-ui@2.104.0': patches/@douyinfe__semi-ui@2.104.0.patch
   '@wangeditor/core@1.1.19': patches/@wangeditor__core@1.1.19.patch
   '@wangeditor/editor@5.1.23': patches/@wangeditor__editor@5.1.23.patch
   i18next@20.6.1: patches/i18next@20.6.1.patch
