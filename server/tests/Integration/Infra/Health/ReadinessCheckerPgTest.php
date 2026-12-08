@@ -33,8 +33,8 @@ final class ReadinessCheckerPgTest extends TestCase
         self::assertTrue($status['ok']);
         self::assertSame(8, $status['applied']);
         self::assertSame(0, $status['pending']);
-        self::assertSame('0008', $status['current']);
-        self::assertSame('0008', $status['expected']);
+        self::assertSame('0018', $status['current']);
+        self::assertSame('0018', $status['expected']);
 
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
@@ -68,7 +68,7 @@ final class ReadinessCheckerPgTest extends TestCase
         $migration = $checks['migration'] ?? null;
         self::assertIsArray($migration);
         self::assertSame('ok', $migration['status'] ?? null);
-        self::assertSame('0008', $migration['current'] ?? null);
+        self::assertSame('0018', $migration['current'] ?? null);
     }
 
 

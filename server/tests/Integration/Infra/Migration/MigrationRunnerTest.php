@@ -86,7 +86,7 @@ final class MigrationRunnerTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+            self::fail('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
         }
         $this->conn = DriverManager::getConnection(
             self::dbParams(self::scratchName()),
@@ -118,7 +118,7 @@ final class MigrationRunnerTest extends TestCase
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            ['0008', '0007', '0006', '0005', '0004'],
+            ['0018', '0007', '0006', '0005', '0004'],
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));

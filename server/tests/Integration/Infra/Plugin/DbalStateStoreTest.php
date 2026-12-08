@@ -22,7 +22,7 @@ use Sandadmin\Module\Package\Lifecycle\PluginLifecycleService;
 
 /**
  * 生命周期 DBAL 账本：跨进程锁、五态落库、组织隔离与升级失败恢复。
- * 需要 SAND_TEST_DB_URL 指向已应用 0008 迁移的 PostgreSQL/MySQL 测试库。
+ * 需要 SAND_TEST_DB_URL 指向已应用 0018 迁移的 PostgreSQL/MySQL 测试库。
  */
 final class DbalStateStoreTest extends TestCase
 {
@@ -35,7 +35,7 @@ final class DbalStateStoreTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向已迁移测试库');
+            self::fail('需要 SAND_TEST_DB_URL 指向已迁移测试库');
         }
         $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         $this->store = new DbalStateStore($this->conn);
