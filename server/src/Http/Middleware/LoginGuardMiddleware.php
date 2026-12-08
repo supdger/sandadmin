@@ -11,8 +11,10 @@ use Sandadmin\Application\Error\ErrorBody;
 use Sandadmin\Application\Security\ClientIpBucket;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Domain\Security\GuardPolicy;
 use Sandadmin\Domain\Security\LoginGuard;
+use Sandadmin\Http\BizKernel;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Db\DbalConnection;
@@ -54,6 +56,9 @@ final class LoginGuardMiddleware implements MiddlewareInterface
     /** @var \Closure(Request): string */
     private readonly \Closure $ipOf;
 
+    /** @var \Closure(Request): ?string */
+    private readonly \Closure $sessionAccountOf;
+
     private ?LoginGuard $guard;
 
     private readonly RequestContextStore $contexts;
@@ -63,17 +68,25 @@ final class LoginGuardMiddleware implements MiddlewareInterface
     /**
      * @param null|list<string> $paths
      * @param null|\Closure(Request): string $ipOf
+     * @param null|\Closure(Request): ?string $sessionAccountOf
      */
     public function __construct(
         ?LoginGuard $guard = null,
         ?array $paths = null,
         ?\Closure $ipOf = null,
+        ?\Closure $sessionAccountOf = null,
     ) {
         // 防爆破存储 lazy 绑定：未命中敏感路径时不触碰数据库/Redis，
         // 未安装或存储配置缺失也不影响健康探针与普通 API 的安全响应头链。
         $this->guard = $guard;
         $this->paths = $paths ?? self::configuredPaths();
         $this->ipOf = $ipOf ?? static fn (Request $request): string => ClientIpResolver::clientIp($request);
+        $this->sessionAccountOf = $sessionAccountOf ?? static function (Request $request): ?string {
+            $kernel = BizKernel::fromWebman();
+            $actor = $kernel?->principal->resolve($request);
+
+            return $actor === null ? null : (string) $actor->userId;
+        };
         $this->contexts = new RequestContextStore();
         $this->json = new JsonErrorResponse();
     }
@@ -83,9 +96,14 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         if (!$this->matches($request->path()) || strtoupper($request->method()) === 'OPTIONS') {
             return $this->downstream($request, $handler);
         }
-        $account = self::accountOf($request);
+        $sessionPrincipal = self::usesSessionPrincipal($request->path());
+        $sessionAccount = null;
         $ip = ClientIpBucket::normalize(($this->ipOf)($request));
         try {
+            if ($sessionPrincipal) {
+                $sessionAccount = ($this->sessionAccountOf)($request);
+            }
+            $account = $sessionPrincipal ? $sessionAccount : self::accountOf($request);
             $decision = $this->guardInstance()->inspect($account, $ip);
         } catch (\Throwable $error) {
             return $this->reject($request, 503, '登录保护服务暂时不可用，请稍后再试', 5);
@@ -95,6 +113,12 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         }
 
         $response = $this->downstream($request, $handler);
+        if ($sessionPrincipal) {
+            // 改密接口的对象必须是下游认证出的会话本人；请求体里的 username
+            // 只是客户端输入，不能用来清零或污染其他账号的失败计数。
+            $user = $this->contexts->get()?->user;
+            $account = $user instanceof AuthenticatedUser ? $user->id : $sessionAccount;
+        }
         $failure = $this->isFailure($response);
         $success = !$failure && $response->getStatusCode() >= 200 && $response->getStatusCode() < 300;
         if (!$failure && !$success) {
@@ -140,6 +164,12 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         $body = json_decode((string) $response->rawBody(), true);
         if (!is_array($body) || !is_string($body['code'] ?? null)) {
             return false;
+        }
+        if ($status === 422) {
+            $fields = $body['fields'] ?? null;
+            $oldPassword = is_array($fields) ? ($fields['old_password'] ?? null) : null;
+
+            return $body['code'] === 'VALIDATION_FAILED' && is_array($oldPassword) && $oldPassword !== [];
         }
 
         return in_array($body['code'], [
@@ -243,6 +273,11 @@ final class LoginGuardMiddleware implements MiddlewareInterface
     private static function text(mixed $value, string $fallback): string
     {
         return is_string($value) && $value !== '' ? $value : $fallback;
+    }
+
+    private static function usesSessionPrincipal(string $path): bool
+    {
+        return $path === '/api/auth/password/change' || $path === '/api/admin/v1/auth/password/change';
     }
 
     private static function accountOf(Request $request): ?string

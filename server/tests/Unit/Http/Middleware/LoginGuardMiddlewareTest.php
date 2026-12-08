@@ -8,9 +8,14 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Http\Middleware;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Auth\AuthenticatedUser;
+use Sandadmin\Domain\Auth\RequestContext;
+use Sandadmin\Domain\Security\GuardPhase;
 use Sandadmin\Domain\Security\GuardPolicy;
+use Sandadmin\Domain\Security\GuardSubject;
 use Sandadmin\Domain\Security\LoginGuard;
 use Sandadmin\Http\Middleware\LoginGuardMiddleware;
+use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Security\MemoryGuardStore;
 use Webman\Context;
 use Webman\Http\Request;
@@ -97,6 +102,52 @@ final class LoginGuardMiddlewareTest extends TestCase
         );
         self::assertSame(429, $blocked->getStatusCode());
         self::assertFalse($called);
+    }
+
+    public function testPasswordChangeCountsSessionUserRatherThanSubmittedAccount(): void
+    {
+        $clock = static fn (): int => 1000;
+        $store = new MemoryGuardStore($clock);
+        $guard = new LoginGuard($store, new GuardPolicy(3, 4, 10, 40, 100, 60), $clock);
+        $middleware = new LoginGuardMiddleware(
+            $guard,
+            null,
+            static fn (Request $request): string => $request->getRemoteIp(),
+            static fn (Request $request): string => 'user-7',
+        );
+        $body = json_encode([
+            'code' => 'VALIDATION_FAILED',
+            'message' => '当前密码不对，请再输一遍',
+            'fields' => ['old_password' => ['当前密码不对，请再输一遍']],
+            'request_id' => 'req-password',
+        ], JSON_THROW_ON_ERROR);
+
+        $response = $middleware->process(
+            $this->request('POST', '/api/admin/v1/auth/password/change', ['username' => 'victim']),
+            static function (Request $request) use ($body): Response {
+                (new RequestContextStore())->set(new RequestContext(new AuthenticatedUser('user-7', 1), 'req-password'));
+
+                return new Response(422, ['Content-Type' => 'application/json'], $body);
+            },
+        );
+
+        self::assertSame(422, $response->getStatusCode());
+        $victim = $store->load('account', hash('sha256', 'login-guard|account|victim'));
+        $sessionUser = $store->load('account', hash('sha256', 'login-guard|account|user-7'));
+        self::assertSame(0, $victim->failures);
+        self::assertSame(1, $sessionUser->failures);
+
+        $victimKey = hash('sha256', 'login-guard|account|victim');
+        $store->save('account', $victimKey, new GuardSubject(1, 1000, 1000, 0, GuardPhase::Clear), 2000);
+        $middleware->process(
+            $this->request('POST', '/api/admin/v1/auth/password/change', ['username' => 'victim']),
+            static function (Request $request): Response {
+                (new RequestContextStore())->set(new RequestContext(new AuthenticatedUser('user-7', 1), 'req-password'));
+
+                return new Response(204);
+            },
+        );
+        self::assertSame(1, $store->load('account', $victimKey)->failures);
     }
 
     public function testUnmatchedPathDoesNotInspectOrCount(): void
