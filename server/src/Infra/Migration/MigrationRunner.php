@@ -1314,11 +1314,11 @@ final class MigrationRunner
         if (!is_string($mode)) {
             throw new MigrationException('无法确认 MySQL 迁移会话 sql_mode');
         }
-        $actualModes = array_filter(array_map(
+        $enabledModes = array_filter(array_map(
             static fn (string $item): string => strtoupper(trim($item)),
             explode(',', $mode),
         ));
-        $missingModes = array_values(array_diff(MigrationDialect::MYSQL_REQUIRED_SQL_MODES, $actualModes));
+        $missingModes = array_values(array_diff(MigrationDialect::MYSQL_REQUIRED_SQL_MODES, $enabledModes));
         if ($missingModes !== []) {
             throw new MigrationException(
                 'MySQL 迁移会话缺少严格模式开关：' . implode(',', $missingModes)

@@ -26,7 +26,7 @@ final class MigrationMysqlSessionTest extends TestCase
 {
     public function testValidMysql84SessionPassesPlatformGate(): void
     {
-        self::assertNull($this->invokePlatformGate(new FakeMysqlSessionConnection()));
+        self::assertNull($this->invokePlatformGate(new FakeMysqlConnection()));
     }
 
     /**
@@ -35,7 +35,7 @@ final class MigrationMysqlSessionTest extends TestCase
      */
     public function testMysqlSessionRejectsMissingSafetySwitch(array $override, string $message): void
     {
-        $conn = new FakeMysqlSessionConnection(override: $override);
+        $conn = new FakeMysqlConnection(override: $override);
 
         try {
             $this->invokePlatformGate($conn);
@@ -56,7 +56,7 @@ final class MigrationMysqlSessionTest extends TestCase
         yield '关闭唯一约束检查' => [['uniqueChecks' => 0], 'unique_checks'];
     }
 
-    private function invokePlatformGate(FakeMysqlSessionConnection $conn): mixed
+    private function invokePlatformGate(FakeMysqlConnection $conn): mixed
     {
         $runner = new MigrationRunner(
             $conn,
@@ -72,7 +72,7 @@ final class MigrationMysqlSessionTest extends TestCase
 }
 
 /** 只提供 MySQL 会话门禁查询的最小内存连接；不模拟迁移执行。 */
-final class FakeMysqlSessionConnection extends Connection
+final class FakeMysqlConnection extends Connection
 {
     private readonly int $autocommit;
     private readonly string $sqlMode;
