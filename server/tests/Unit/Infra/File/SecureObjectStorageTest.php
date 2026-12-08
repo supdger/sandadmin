@@ -66,6 +66,27 @@ final class SecureObjectStorageTest extends TestCase
         }
     }
 
+    public function testLocalStorageReadsLegacyFlatKeyButNeverWritesIt(): void
+    {
+        $storage = LocalFileStorage::open($this->root, 1, new TemporaryUrlSigner(str_repeat('s', 32)));
+        $legacy = str_repeat('a', 32);
+        self::assertNotFalse(file_put_contents($this->root . DIRECTORY_SEPARATOR . $legacy, 'legacy-export'));
+
+        self::assertTrue($storage->exists($legacy));
+        $stream = $storage->read($legacy);
+        self::assertSame('legacy-export', stream_get_contents($stream));
+        fclose($stream);
+        self::assertSame($this->root . DIRECTORY_SEPARATOR . $legacy, $storage->localPath($legacy));
+        try {
+            $storage->temporaryUrl($legacy, new \DateTimeImmutable('+60 seconds', new \DateTimeZone('UTC')));
+            self::fail('旧扁平键不能再签临时下载地址');
+        } catch (FileException $error) {
+            self::assertSame(500, $error->status);
+        }
+        $storage->delete($legacy);
+        self::assertFalse($storage->exists($legacy));
+    }
+
     public function testLocalStorageRejectsSymlinkObjectPath(): void
     {
         if (!function_exists('symlink')) {

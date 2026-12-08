@@ -118,9 +118,9 @@ final class LocalFileStorage implements SecureObjectStorage
 
     public function exists(string $key): bool
     {
-        $objectKey = $this->key($key);
+        $relative = $this->readableRelative($key);
         try {
-            return $this->safe->kind($objectKey->value) === 'file';
+            return $this->safe->kind($relative) === 'file';
         } catch (SafeFsException $error) {
             throw FileException::internal('无法读取存储', $error);
         }
@@ -128,12 +128,12 @@ final class LocalFileStorage implements SecureObjectStorage
 
     public function delete(string $key): void
     {
-        $objectKey = $this->key($key);
+        $relative = $this->readableRelative($key);
         try {
-            if ($this->safe->kind($objectKey->value) === null) {
+            if ($this->safe->kind($relative) === null) {
                 return;
             }
-            $this->safe->removeFile($objectKey->value);
+            $this->safe->removeFile($relative);
         } catch (SafeFsException $error) {
             throw FileException::internal('文件删除失败', $error);
         }
@@ -153,12 +153,25 @@ final class LocalFileStorage implements SecureObjectStorage
     /** 本机存储下对象键即根目录内相对路径；仅下载响应使用。 */
     public function localPath(string $key): string
     {
-        $objectKey = $this->key($key);
+        $relative = $this->readableRelative($key);
         try {
-            return $this->safe->resolve($objectKey->value);
+            return $this->safe->resolve($relative);
         } catch (SafeFsException $error) {
             throw FileException::internal('文件存储路径不安全', $error);
         }
+    }
+
+    /**
+     * 只允许升级前已经登记过的扁平随机键继续读/删；新写入与签名下载
+     * 仍必须走带组织前缀的严格对象键，兼容口不接受任何路径字符。
+     */
+    private function readableRelative(string $key): string
+    {
+        if (preg_match('/\A[a-f0-9]{32}\z/', $key) === 1) {
+            return $key;
+        }
+
+        return $this->key($key)->value;
     }
 
     private function key(string $key): ObjectKey
