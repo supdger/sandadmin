@@ -22,6 +22,7 @@ final class RecoveryDeliveryWorker
     private const BATCH_LIMIT = 20;
     private const MAX_ATTEMPTS = 5;
     private const STALE_SENDING_SECONDS = 120;
+    private const CANCEL_LIMIT = 100;
 
     /** @var array<string, PasswordResetDelivery> */
     private array $deliveries = [];
@@ -204,13 +205,29 @@ final class RecoveryDeliveryWorker
     /** 票据已过期、核销、吊销或联系方式失效的行不再投递，立即让出活跃队列容量。 */
     private function cancelUndeliverable(Connection $connection): void
     {
-        $connection->executeStatement(
-            "UPDATE sand_system_recovery_outbox o SET state = 'cancelled', update_time = CURRENT_TIMESTAMP"
-            . " WHERE o.state IN ('pending', 'sending') AND EXISTS ("
-            . ' SELECT 1 FROM sand_system_recovery_ticket t JOIN sand_system_user u ON u.id = t.user_id'
-            . ' WHERE t.id = o.ticket_id AND (t.used_time IS NOT NULL OR t.revoked_time IS NOT NULL'
+        $rows = $connection->fetchFirstColumn(
+            'SELECT o.id FROM sand_system_recovery_outbox o'
+            . ' JOIN sand_system_recovery_ticket t ON t.id = o.ticket_id'
+            . ' JOIN sand_system_user u ON u.id = t.user_id'
+            . " WHERE o.state IN ('pending', 'sending')"
+            . ' AND (t.used_time IS NOT NULL OR t.revoked_time IS NOT NULL'
             . ' OR t.expire_time <= CURRENT_TIMESTAMP OR t.contact_version <> u.contact_version'
-            . ' OR u.status <> 1 OR u.delete_time IS NOT NULL))',
+            . ' OR u.status <> 1 OR u.delete_time IS NOT NULL)'
+            . ' ORDER BY o.id LIMIT ' . self::CANCEL_LIMIT,
+        );
+        $ids = [];
+        foreach ($rows as $rowId) {
+            $value = OrgSql::int($rowId);
+            if ($value > 0) {
+                $ids[] = $value;
+            }
+        }
+        if ($ids === []) {
+            return;
+        }
+        $connection->executeStatement(
+            "UPDATE sand_system_recovery_outbox SET state = 'cancelled', update_time = CURRENT_TIMESTAMP"
+            . " WHERE state IN ('pending', 'sending') AND id IN (" . implode(',', $ids) . ')',
         );
     }
 
