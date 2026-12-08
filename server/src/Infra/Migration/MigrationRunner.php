@@ -1212,8 +1212,9 @@ final class MigrationRunner
         $this->conn->executeStatement('SET SESSION lock_wait_timeout = 5');
         $this->conn->executeStatement('SET SESSION innodb_lock_wait_timeout = 5');
         $mode = $this->conn->fetchOne('SELECT @@sql_mode');
-        if (!is_string($mode) || stripos($mode, 'STRICT_TRANS_TABLES') === false) {
-            throw new MigrationException('MySQL 迁移会话必须使用 STRICT_TRANS_TABLES，禁止静默截断或改写');
+        // STRICT_ALL_TABLES 行为覆盖 STRICT_TRANS_TABLES（含全部 InnoDB 场景），两者任一即满足严格模式
+        if (!is_string($mode) || (stripos($mode, 'STRICT_TRANS_TABLES') === false && stripos($mode, 'STRICT_ALL_TABLES') === false)) {
+            throw new MigrationException('MySQL 迁移会话必须使用 STRICT_TRANS_TABLES 或更严模式，禁止静默截断或改写');
         }
     }
 
