@@ -250,7 +250,7 @@ final class ConnectionRegistry
     private function createRouted(ConnectionDefinition $definition): RoutedDatabase
     {
         $name = $definition->logicalName;
-        $heartbeat = $this->heartbeats[$name] ??= new ReplicaHeartbeat();
+        $heartbeat = $this->heartbeats[$name] ??= new ReplicaHeartbeat($name);
         $primaryFactory = $this->primaryFactories[$name];
         $replicaFactory = $this->replicaFactories[$name] ?? null;
         $stickiness = null;

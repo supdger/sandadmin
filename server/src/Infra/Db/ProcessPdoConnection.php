@@ -10,7 +10,8 @@ namespace Sandadmin\Infra\Db;
 use Doctrine\DBAL\Driver\Connection as ConnectionInterface;
 use Doctrine\DBAL\Driver\PDO\Exception;
 use Doctrine\DBAL\Driver\PDO\Result;
-use Doctrine\DBAL\Driver\PDO\Statement;
+use Doctrine\DBAL\Driver\PDO\Statement as PdoStatement;
+use Doctrine\DBAL\Driver\Statement as StatementInterface;
 
 /**
  * DBAL 驱动连接代理：每次调用经 ProcessDatabase 取当前 PDO。
@@ -22,7 +23,7 @@ final class ProcessPdoConnection implements ConnectionInterface
     {
     }
 
-    public function prepare(string $sql): Statement
+    public function prepare(string $sql): StatementInterface
     {
         try {
             $statement = $this->database->pdo()->prepare($sql);
@@ -30,7 +31,7 @@ final class ProcessPdoConnection implements ConnectionInterface
                 throw new \PDOException('数据库预处理失败');
             }
 
-            return new Statement($statement);
+            return new ProcessPdoStatement(new PdoStatement($statement), $this->database, $this->database->physicalGeneration());
         } catch (\PDOException $error) {
             throw $this->convert($error);
         }

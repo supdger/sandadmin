@@ -133,6 +133,7 @@ final class RoutedDatabase
             }
             if (DatabaseFailure::isConnectionFailure($error)) {
                 $this->metrics->noteWriteUnknown($this->definition->logicalName);
+                error_log(json_encode(['event' => 'db_write_outcome_unknown', 'logical_name' => $this->definition->logicalName], JSON_UNESCAPED_SLASHES) ?: 'db_write_outcome_unknown');
                 throw DatabaseFailure::writeOutcomeUnknown($error);
             }
             throw $error;
@@ -160,6 +161,7 @@ final class RoutedDatabase
             }
             if (DatabaseFailure::isConnectionFailure($error)) {
                 $this->metrics->noteWriteUnknown($this->definition->logicalName);
+                error_log(json_encode(['event' => 'db_write_outcome_unknown', 'logical_name' => $this->definition->logicalName], JSON_UNESCAPED_SLASHES) ?: 'db_write_outcome_unknown');
                 throw DatabaseFailure::writeOutcomeUnknown($error);
             }
             throw $error;

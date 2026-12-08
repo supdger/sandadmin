@@ -14,6 +14,10 @@ final class ReplicaHeartbeat
 
     private string $state = 'unknown';
 
+    public function __construct(private readonly string $logicalName = 'unknown')
+    {
+    }
+
     private int $healthySamples = 0;
 
     private ?float $lastPrimaryTime = null;
@@ -59,18 +63,35 @@ final class ReplicaHeartbeat
         $this->lastObservedAt = $sample->monotonicTime;
 
         if (!$usable) {
+            $before = $this->state;
             $this->state = 'removed';
             $this->healthySamples = 0;
+            if ($before !== 'removed') {
+                $this->noteTransition($before, 'removed');
+            }
 
             return false;
         }
 
         $this->healthySamples++;
         if ($this->state !== 'healthy' && $this->healthySamples >= self::RESTORE_SAMPLES) {
+            $before = $this->state;
             $this->state = 'healthy';
+            $this->noteTransition($before, 'healthy');
         }
 
         return $this->eligible();
+    }
+
+    /** 结构化告警只含逻辑连接名与状态迁移，不含 DSN、主体或样本细节。 */
+    private function noteTransition(string $from, string $to): void
+    {
+        error_log(json_encode([
+            'event' => 'db_replica_transition',
+            'logical_name' => $this->logicalName,
+            'from' => $from,
+            'to' => $to,
+        ], JSON_UNESCAPED_SLASHES) ?: 'db_replica_transition');
     }
 
     public function reset(): void

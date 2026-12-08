@@ -47,6 +47,8 @@ final class ProcessDatabase
 
     private bool $verified = false;
 
+    private int $physicalGeneration = 0;
+
     /** @param array<array-key, mixed> $databaseConfig 活动数据库连接配置形状 */
     public function __construct(array $databaseConfig)
     {
@@ -155,6 +157,11 @@ final class ProcessDatabase
         }
 
         return 2;
+    }
+
+    public function physicalGeneration(): int
+    {
+        return $this->physicalGeneration;
     }
 
     public function isMysql(): bool
@@ -342,10 +349,14 @@ final class ProcessDatabase
             $this->pdo->exec('SET NAMES ' . $this->pdo->quote($this->charset));
         }
         $this->broken = false;
+        $this->physicalGeneration++;
     }
 
     private function discard(): void
     {
+        if ($this->pdo instanceof \PDO) {
+            $this->physicalGeneration++;
+        }
         $this->pdo = null;
         // DBAL 包装经代理跟随当前 PDO，不能因重建物理连接就拆散对象关系；
         // 事务嵌套计数由 assertNoTransaction() 按 DBAL 自己的回滚语义清理。

@@ -194,6 +194,11 @@ final class ReplicaHeartbeatWorker
                 return ['active' => false, 'same_source' => false];
             }
             $active = ($row['status'] ?? null) === 'streaming' && !self::truthy($replica->fetchOne('SELECT pg_is_wal_replay_paused()'));
+            $logicalCount = $replica->fetchOne('SELECT COUNT(*) FROM pg_stat_subscription');
+            $active = $active && is_numeric($logicalCount) && (int) $logicalCount === 0;
+            $primarySystem = $primary->fetchOne('SELECT system_identifier FROM pg_control_system()');
+            $replicaSystem = $replica->fetchOne('SELECT system_identifier FROM pg_control_system()');
+            $sameSystem = is_numeric($primarySystem) && is_numeric($replicaSystem) && (string) $primarySystem === (string) $replicaSystem;
             $conninfo = $row['conninfo'] ?? null;
             $host = null;
             $port = null;
@@ -210,7 +215,7 @@ final class ReplicaHeartbeatWorker
             $sameSource = is_string($host) && is_string($primaryHost) && strcasecmp($host, $primaryHost) === 0
                 && is_int($port) && is_numeric($primaryPort) && $port === (int) $primaryPort;
 
-            return ['active' => $active, 'same_source' => $sameSource];
+            return ['active' => $active, 'same_source' => $sameSource && $sameSystem];
         }
         $rows = $replica->fetchAllAssociative('SHOW REPLICA STATUS');
         if (count($rows) !== 1) {
@@ -228,9 +233,19 @@ final class ReplicaHeartbeatWorker
         $autoPosition = $row['Auto_Position'] ?? null;
         $primaryGtid = self::truthy($primary->fetchOne("SELECT CASE WHEN @@global.gtid_mode = 'ON' THEN 1 ELSE 0 END"));
         $ordered = self::truthy($replica->fetchOne('SELECT CASE WHEN @@global.replica_preserve_commit_order = 1 THEN 1 ELSE 0 END'));
-        $active = $io === 'Yes' && $sql === 'Yes' && ($autoPosition === 1 || $autoPosition === '1') && $primaryGtid && $ordered;
+        $filtersEmpty = true;
+        foreach (['Replicate_Do_DB', 'Replicate_Ignore_DB', 'Replicate_Do_Table', 'Replicate_Ignore_Table', 'Replicate_Wild_Do_Table', 'Replicate_Wild_Ignore_Table', 'Replicate_Rewrite_DB'] as $key) {
+            $value = $row[$key] ?? null;
+            if (is_string($value) && trim($value) !== '') {
+                $filtersEmpty = false;
+            }
+        }
+        $sourceUuid = $row['Source_UUID'] ?? $row['Master_UUID'] ?? null;
+        $primaryUuid = $primary->fetchOne('SELECT @@global.server_uuid');
+        $sameUuid = is_string($sourceUuid) && is_string($primaryUuid) && strcasecmp($sourceUuid, $primaryUuid) === 0;
+        $active = $io === 'Yes' && $sql === 'Yes' && ($autoPosition === 1 || $autoPosition === '1') && $primaryGtid && $ordered && $filtersEmpty;
 
-        return ['active' => $active, 'same_source' => $sameSource];
+        return ['active' => $active, 'same_source' => $sameSource && $sameUuid];
     }
 
     private static function truthy(mixed $value): bool
