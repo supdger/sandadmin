@@ -242,6 +242,15 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame(1, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0001' AND status = 'applied'"
         ));
+
+        $this->resetSchema();
+        $this->installLegacyBaseline();
+        $attemptId = $this->seedInterruptedAdoption($template, false);
+        $runner = $this->runner();
+        $runner->reconcile($attemptId, 'abort', 'integration-prepared-abort');
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE state = 'aborted' AND resolution_ref = 'integration-prepared-abort'"
+        ));
     }
 
     public function testFailedMigrationLeavesFailedRowAndBlocksNextRun(): void
@@ -711,7 +720,7 @@ final class MigrationRunnerTest extends TestCase
     }
 
     /** @param array<string, mixed> $template */
-    private function seedInterruptedAdoption(array $template): string
+    private function seedInterruptedAdoption(array $template, bool $shouldExecute = true): string
     {
         $batchId = $template['batch_id'] ?? null;
         $filename = $template['filename'] ?? null;
@@ -755,7 +764,9 @@ final class MigrationRunnerTest extends TestCase
             self::dialect(),
         );
         $journal->insertPrepared($attempt);
-        $journal->markExecuting($attempt);
+        if ($shouldExecute) {
+            $journal->markExecuting($attempt);
+        }
 
         return $attempt->id;
     }
