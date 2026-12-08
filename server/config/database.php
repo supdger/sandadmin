@@ -92,7 +92,7 @@ if (is_string($replicaUrl) && trim($replicaUrl) !== '') {
 $plugins = [];
 $pluginEnv = array_merge($_SERVER, $_ENV);
 foreach ($pluginEnv as $key => $value) {
-    if (!is_string($key) || !is_string($value) || preg_match('/^DB_PLUGIN_([A-Z0-9_]+)_URL$/', $key, $matches) !== 1) {
+    if (!is_string($key) || !is_string($value) || str_ends_with($key, '_REPLICA_URL') || preg_match('/^DB_PLUGIN_([A-Z0-9_]+)_URL$/', $key, $matches) !== 1) {
         continue;
     }
     $name = strtolower($matches[1]);
@@ -150,6 +150,7 @@ $databaseConfig = [
         'replicas' => $replicas,
         'epoch' => env('DB_TOPOLOGY_EPOCH'),
     ],
+    'deployment_domain' => env('DB_DEPLOYMENT_DOMAIN', 'local'),
     'routing' => [
         'max_lag_seconds' => is_numeric($maxLag) ? (int) $maxLag : 10,
         'sticky_seconds' => is_numeric($sticky) ? (int) $sticky : 15,

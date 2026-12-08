@@ -12,6 +12,7 @@ use Sandadmin\Infra\Db\DatabaseUse;
 use Sandadmin\Infra\Db\ReplicaReader;
 use Sandadmin\Infra\Db\RoutedDatabase;
 use Sandadmin\Infra\Db\SelectQuery;
+use Sandadmin\Infra\Db\VerifiedDatabaseSubject;
 
 /** 插件 SDK 数据库边界：只暴露参数化查询和事务，不泄露原生 PDO/连接。 */
 final readonly class PluginDatabase
@@ -29,7 +30,7 @@ final readonly class PluginDatabase
     public function fetchAll(string $sql, array $params = [], bool $consistent = false): array
     {
         $this->assertPluginSql($sql, true);
-        $use = DatabaseUse::begin($this->database->definition()->epoch);
+        $use = $this->beginUse();
         try {
             $select = static fn (ReplicaReader $reader): array => $reader->fetchAll(new SelectQuery($sql, $params));
             return $consistent ? $this->database->consistent($use, $select) : $this->database->read($use, $select);
@@ -42,7 +43,7 @@ final readonly class PluginDatabase
     public function fetchOne(string $sql, array $params = [], bool $consistent = true): mixed
     {
         $this->assertPluginSql($sql, true);
-        $use = DatabaseUse::begin($this->database->definition()->epoch);
+        $use = $this->beginUse();
         try {
             $select = static fn (ReplicaReader $reader): mixed => $reader->fetchOne(new SelectQuery($sql, $params));
             return $consistent ? $this->database->consistent($use, $select) : $this->database->read($use, $select);
@@ -55,13 +56,31 @@ final readonly class PluginDatabase
     public function execute(string $sql, array $params = []): int
     {
         $this->assertPluginSql($sql, false);
-        $use = DatabaseUse::begin($this->database->definition()->epoch);
+        $use = $this->beginUse();
         try {
-            return $this->database->write($use, static function (Connection $connection) use ($sql, $params): int {
+            $stickiness = $this->database->stickiness();
+            $subject = $use->subject();
+            if (!$stickiness instanceof \Sandadmin\Infra\Db\WriteStickiness || !$subject instanceof VerifiedDatabaseSubject) {
+                return $this->database->write($use, static function (Connection $connection) use ($sql, $params): int {
+                    $affected = $connection->executeStatement($sql, $params);
+
+                    return is_int($affected) ? $affected : 0;
+                });
+            }
+            $token = $stickiness->newToken();
+            $result = $this->database->transactional($use, static function (Connection $connection) use ($sql, $params, $stickiness, $subject, $token): int {
+                $stickiness->markInTransaction($subject, $token);
                 $affected = $connection->executeStatement($sql, $params);
 
                 return is_int($affected) ? $affected : 0;
             });
+            try {
+                $stickiness->confirm($subject, $token);
+            } catch (\Throwable $error) {
+                error_log('插件写后读粘滞确认失败：' . $error::class);
+            }
+
+            return $result;
         } finally {
             $use->close();
         }
@@ -76,15 +95,44 @@ final readonly class PluginDatabase
      */
     public function transactional(callable $operation): mixed
     {
-        $use = DatabaseUse::begin($this->database->definition()->epoch);
+        $use = $this->beginUse();
         try {
-            return $this->database->transactional(
+            $stickiness = $this->database->stickiness();
+            $subject = $use->subject();
+            if (!$stickiness instanceof \Sandadmin\Infra\Db\WriteStickiness || !$subject instanceof VerifiedDatabaseSubject) {
+                return $this->database->transactional(
+                    $use,
+                    fn (Connection $connection): mixed => \Closure::fromCallable($operation)->__invoke(new PluginTransaction($this->identity, $connection)),
+                );
+            }
+            $token = $stickiness->newToken();
+            $identity = $this->identity;
+            $result = $this->database->transactional(
                 $use,
-                fn (Connection $connection): mixed => \Closure::fromCallable($operation)->__invoke(new PluginTransaction($this->identity, $connection)),
+                static function (Connection $connection) use ($operation, $stickiness, $subject, $token, $identity): mixed {
+                    $stickiness->markInTransaction($subject, $token);
+
+                    return \Closure::fromCallable($operation)->__invoke(new PluginTransaction($identity, $connection));
+                },
             );
+            try {
+                $stickiness->confirm($subject, $token);
+            } catch (\Throwable $error) {
+                error_log('插件写后读粘滞确认失败：' . $error::class);
+            }
+
+            return $result;
         } finally {
             $use->close();
         }
+    }
+
+    private function beginUse(): DatabaseUse
+    {
+        $use = DatabaseUse::begin($this->database->definition()->epoch);
+        $use->bindSubject(VerifiedDatabaseSubject::forPlugin($this->identity->plugin));
+
+        return $use;
     }
 
     /** 表边界是 SDK 内部契约；只对同包受限事务口开放。 */

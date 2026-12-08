@@ -76,6 +76,7 @@ final class ConnectionRegistryTest extends TestCase
                 'replicas' => [],
                 'epoch' => null,
             ],
+            'deployment_domain' => 'phpunit',
             'routing' => ['max_lag_seconds' => 10, 'sticky_seconds' => 15],
             'plugins' => [],
         ];

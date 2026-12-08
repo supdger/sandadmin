@@ -90,7 +90,7 @@ return [
     // 跨机采集由部署显式改 listen 并用网络 ACL 限定来源。
     'metrics' => [
         'handler' => Sandadmin\Http\MetricsWorker::class,
-        'listen' => env('SAND_METRICS_LISTEN') ?: 'http://127.0.0.1:9188',
+        'listen' => env('SAND_METRICS_LISTEN') ?: 'http://127.0.0.1:19199',
         'count' => 1,
         'constructor' => [],
     ],

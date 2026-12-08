@@ -10,6 +10,7 @@ namespace Sandadmin\Http;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Db\VerifiedDatabaseSubject;
 use Sandadmin\Module\Dict\DictException;
 use Sandadmin\Module\Org\OrgActor;
@@ -137,6 +138,13 @@ final class DictController
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (DictException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+        } catch (DatabaseFailure $error) {
+            $message = $error->category === 'WRITE_OUTCOME_UNKNOWN'
+                ? '写入结果暂时无法确认，请不要重复提交，稍后用原幂等键查询'
+                : '数据库暂时不可用，请稍后再试';
+            $response = $this->send(ApiOutcome::fail(503, $error->category, $message, [], $requestId));
+
+            return $response->withHeader('Retry-After', '1');
         } catch (Throwable $error) {
             error_log('DictController 异常 ' . $error::class . ': ' . $error->getMessage());
 

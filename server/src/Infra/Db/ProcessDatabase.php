@@ -147,10 +147,10 @@ final class ProcessDatabase
     private static function readConnectTimeout(array $databaseConfig, array $urlOptions): int
     {
         $value = $databaseConfig['connect_timeout'] ?? $urlOptions['connect_timeout'] ?? 2;
-        if (is_int($value) && $value > 0) {
+        if (is_int($value) && $value >= 1 && $value <= 5) {
             return $value;
         }
-        if (is_string($value) && preg_match('/^\d+$/', $value) === 1 && (int) $value > 0) {
+        if (is_string($value) && preg_match('/^\d+$/', $value) === 1 && (int) $value >= 1 && (int) $value <= 5) {
             return (int) $value;
         }
 

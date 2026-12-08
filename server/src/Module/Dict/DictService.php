@@ -191,15 +191,29 @@ final class DictService
             $stickiness = $this->stickiness;
         }
         if (!$stickiness instanceof WriteStickiness || $actor->userId <= 0) {
-            return $write->__invoke();
+            try {
+                return $write->__invoke();
+            } catch (\Throwable $error) {
+                if (\Sandadmin\Infra\Db\DatabaseFailure::isConnectionFailure($error)) {
+                    throw \Sandadmin\Infra\Db\DatabaseFailure::writeOutcomeUnknown($error);
+                }
+                throw $error;
+            }
         }
         $subject = VerifiedDatabaseSubject::forUser($actor->userId);
         $token = $stickiness->newToken();
-        $result = $this->connection->transactional(function () use ($write, $subject, $token, $stickiness): mixed {
-            $stickiness->markInTransaction($subject, $token);
+        try {
+            $result = $this->connection->transactional(function () use ($write, $subject, $token, $stickiness): mixed {
+                $stickiness->markInTransaction($subject, $token);
 
-            return $write->__invoke();
-        });
+                return $write->__invoke();
+            });
+        } catch (\Throwable $error) {
+            if (\Sandadmin\Infra\Db\DatabaseFailure::isConnectionFailure($error)) {
+                throw \Sandadmin\Infra\Db\DatabaseFailure::writeOutcomeUnknown($error);
+            }
+            throw $error;
+        }
         try {
             $stickiness->confirm($subject, $token);
         } catch (\Throwable $error) {

@@ -50,7 +50,7 @@ final class RoutedDatabase
         $this->sampleProvider = $sampleProvider === null
             ? function (): ReplicaSample {
                 if ($this->replicaFactory === null) {
-                    return ReplicaSample::unavailable(microtime(true));
+                    return ReplicaSample::unavailable(self::monotonicTime());
                 }
 
                 return ReplicaHeartbeatWorker::sample($this->primaryConnection(), $this->replicaConnection(), $this->definition);
@@ -82,7 +82,7 @@ final class RoutedDatabase
                 throw $error;
             }
             $this->metrics->noteConnectionFailure($this->definition->logicalName, 'replica', 'connect');
-            $this->heartbeat->observe(ReplicaSample::unavailable(microtime(true)), $this->definition->maxLagSeconds);
+            $this->heartbeat->observe(ReplicaSample::unavailable(self::monotonicTime()), $this->definition->maxLagSeconds);
 
             return $this->readPrimary($use, $select, 'replica_failure', false);
         }
@@ -173,6 +173,12 @@ final class RoutedDatabase
         return $this->definition;
     }
 
+    /** SDK 内部同事务粘滞标记使用；不开放任意写入口。 */
+    public function stickiness(): ?WriteStickiness
+    {
+        return $this->stickiness;
+    }
+
     public function heartbeat(): ReplicaHeartbeat
     {
         return $this->heartbeat;
@@ -188,7 +194,7 @@ final class RoutedDatabase
     public function sampleReplica(): ReplicaSample
     {
         if ($this->replicaFactory === null) {
-            return ReplicaSample::unavailable(microtime(true));
+            return ReplicaSample::unavailable(self::monotonicTime());
         }
 
         return ReplicaHeartbeatWorker::sample($this->primaryConnection(), $this->replicaConnection(), $this->definition);
@@ -251,7 +257,7 @@ final class RoutedDatabase
     /** 采样周期 2 秒；同一样本不会因高频读被重复计成多次健康证据。 */
     private function currentSample(): ReplicaSample
     {
-        $now = microtime(true);
+        $now = self::monotonicTime();
         if ($this->lastSample instanceof ReplicaSample && $now - $this->lastSampleAt < 2.0) {
             return $this->lastSample;
         }
@@ -336,4 +342,10 @@ final class RoutedDatabase
 
         return $connection;
     }
+    /** 样本存活只使用单调时钟，避免系统时间回拨造成资格误判。 */
+    private static function monotonicTime(): float
+    {
+        return hrtime(true) / 1_000_000_000;
+    }
+
 }

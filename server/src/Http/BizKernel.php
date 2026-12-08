@@ -123,7 +123,7 @@ final readonly class BizKernel
         return new WriteStickiness(
             $connection,
             RoutingDialect::fromDriver($definition->driver),
-            'local',
+            $registry->deploymentDomain(),
             'host',
             $definition->stickySeconds,
             'sand_system_db_sticky',

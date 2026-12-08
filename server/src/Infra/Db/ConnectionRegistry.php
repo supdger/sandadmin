@@ -42,7 +42,11 @@ final class ConnectionRegistry
         array $primaryFactories,
         array $replicaFactories = [],
         private readonly DatabaseMetrics $metrics = new DatabaseMetrics(),
+        private readonly string $deploymentDomain = 'local',
     ) {
+        if ($deploymentDomain === '' || strlen($deploymentDomain) > 128) {
+            throw new \InvalidArgumentException('部署域非法');
+        }
         if (!isset($definitions['host'])) {
             throw new \InvalidArgumentException('连接注册表缺少 host 逻辑连接');
         }
@@ -151,7 +155,12 @@ final class ConnectionRegistry
             }
         }
 
-        return new self($definitions, $primaryFactories, $replicaFactories, $metrics ?? DatabaseMetrics::shared());
+        $domain = $databaseConfig['deployment_domain'] ?? null;
+        if (!is_string($domain) || $domain === '') {
+            throw new \InvalidArgumentException('部署域配置缺失');
+        }
+
+        return new self($definitions, $primaryFactories, $replicaFactories, $metrics ?? DatabaseMetrics::shared(), $domain);
     }
 
     public static function fromWebman(): ?self
@@ -222,6 +231,11 @@ final class ConnectionRegistry
         return ($this->routed[$name] ??= $this->createRouted($definition))->sampleReplica();
     }
 
+    public function deploymentDomain(): string
+    {
+        return $this->deploymentDomain;
+    }
+
     public function beginUse(): DatabaseUse
     {
         return DatabaseUse::begin($this->definitions['host']->epoch);
@@ -248,7 +262,7 @@ final class ConnectionRegistry
             $stickiness = new WriteStickiness(
                 $stickyConnection,
                 RoutingDialect::fromDriver($definition->driver),
-                'local',
+                $this->deploymentDomain,
                 $name,
                 $definition->stickySeconds,
                 $definition->tablePrefix . 'db_sticky',

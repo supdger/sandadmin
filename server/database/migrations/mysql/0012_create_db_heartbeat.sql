@@ -5,7 +5,7 @@
 
 CREATE TABLE sand_system_db_heartbeat (
     id             smallint     NOT NULL,
-    epoch_key      char(32)     NOT NULL CHARACTER SET ascii COLLATE ascii_bin COMMENT '授权部署拓扑代次',
+    epoch_key      char(32)     CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '授权部署拓扑代次',
     sequence_no    bigint       NOT NULL COMMENT '单调心跳序号',
     heartbeat_time datetime(3)  NOT NULL COMMENT '写主数据库 UTC 时间',
     create_time    datetime(3)  NOT NULL,

@@ -27,4 +27,14 @@ final readonly class VerifiedDatabaseSubject
 
         return new self('user:' . $userId, $userId);
     }
+
+    /** 插件主体由内核注册表核验后注入，插件自身不能选择或伪造该键。 */
+    public static function forPlugin(string $plugin): self
+    {
+        if (preg_match('/^sand-[a-z0-9][a-z0-9-]{0,62}$/', $plugin) !== 1) {
+            throw new \InvalidArgumentException('插件数据库访问主体非法');
+        }
+
+        return new self('plugin:' . $plugin, 0);
+    }
 }

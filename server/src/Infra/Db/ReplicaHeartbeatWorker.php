@@ -62,10 +62,14 @@ final class ReplicaHeartbeatWorker
                 if (!$definition->hasReplica()) {
                     continue;
                 }
+                $routed = $registry->maintenanceRouting($definition->logicalName);
+                if (!$routed instanceof RoutedDatabase) {
+                    continue;
+                }
                 $stickiness = new WriteStickiness(
-                    DbalConnection::connection($definition->primary),
+                    $routed->primaryForMaintenance(),
                     RoutingDialect::fromDriver($definition->driver),
-                    'local',
+                    $registry->deploymentDomain(),
                     $definition->logicalName,
                     $definition->stickySeconds,
                     $definition->tablePrefix . 'db_sticky',
@@ -96,6 +100,11 @@ final class ReplicaHeartbeatWorker
                 . ' WHERE id = 1 AND epoch_key = :epoch AND update_time <= ' . $now . ' - ' . $dialect->intervalSeconds(2),
                 ['epoch' => $epoch],
             );
+            $connection->executeStatement(
+                'UPDATE ' . $table . ' SET epoch_key = :epoch, sequence_no = 1, heartbeat_time = ' . $now . ', update_time = ' . $now
+                . ' WHERE id = 1 AND epoch_key <> :epoch AND update_time <= ' . $now . ' - ' . $dialect->intervalSeconds(30),
+                ['epoch' => $epoch],
+            );
 
             return;
         }
@@ -106,12 +115,17 @@ final class ReplicaHeartbeatWorker
             . ' WHERE ' . $table . '.epoch_key = EXCLUDED.epoch_key AND ' . $table . '.update_time <= ' . $now . ' - ' . $dialect->intervalSeconds(2),
             ['epoch' => $epoch],
         );
+        $connection->executeStatement(
+            'UPDATE ' . $table . ' SET epoch_key = :epoch, sequence_no = 1, heartbeat_time = ' . $now . ', update_time = ' . $now
+            . ' WHERE id = 1 AND epoch_key <> :epoch AND update_time <= ' . $now . ' - ' . $dialect->intervalSeconds(30),
+            ['epoch' => $epoch],
+        );
     }
 
     /** 采集一次主从联合样本；复制源细目由授权集成夹具复核，失败一律返回不可用样本。 */
     public static function sample(Connection $primary, Connection $replica, ConnectionDefinition $definition): ReplicaSample
     {
-        $monotonic = microtime(true);
+        $monotonic = self::monotonicTime();
         try {
             $dialect = RoutingDialect::fromDriver($definition->driver);
             $table = $definition->tablePrefix . 'db_heartbeat';
@@ -223,4 +237,10 @@ final class ReplicaHeartbeatWorker
     {
         return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
     }
+    /** 样本存活只使用单调时钟，避免系统时间回拨造成资格误判。 */
+    private static function monotonicTime(): float
+    {
+        return hrtime(true) / 1_000_000_000;
+    }
+
 }
