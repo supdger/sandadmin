@@ -52,6 +52,13 @@ final class PluginStateMachineTest extends TestCase
         (new PluginStateMachine())->disable(PluginLifecycleState::Upgrading);
     }
 
+    public function testUninstallFromEnabledRejected(): void
+    {
+        $this->expectException(PluginLifecycleStateException::class);
+
+        (new PluginStateMachine())->uninstall(PluginLifecycleState::Enabled);
+    }
+
     public function testUninstallFromUpgradingRejected(): void
     {
         $this->expectException(PluginLifecycleStateException::class);

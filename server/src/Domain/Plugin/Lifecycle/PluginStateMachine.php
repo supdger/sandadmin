@@ -80,7 +80,7 @@ final class PluginStateMachine
 
     public function uninstall(PluginLifecycleState $state): PluginLifecycleState
     {
-        if (!in_array($state, [PluginLifecycleState::Installed, PluginLifecycleState::Enabled, PluginLifecycleState::Disabled], true)) {
+        if (!in_array($state, [PluginLifecycleState::Installed, PluginLifecycleState::Disabled], true)) {
             $this->reject(PluginLifecycleAction::Uninstall, $state);
         }
 
