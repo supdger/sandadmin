@@ -28,6 +28,7 @@
 - `assertValue` 是唯一合法值入口：值不存在、停用或祖先停用时都拒绝，错误只暴露字典编码与值，不泄露组织信息。
 - `tree` 返回不可变 `DictNode` 树，排序按 `sort` 升序，再按 `value` 字母序。
 - 现有表 `label` 最长 20 字、`value` 最长 64 字符；适配器在写入前按当前表宽 fail-fast。
+- 字典保存使用 `revision` 乐观并发控制；过期快照必须失败并提示重试，不得静默删除并发新增选项。
 
 ## 导入契约
 
@@ -53,6 +54,9 @@
 -- 候选增量迁移，不在当前执行序列。执行前必须再次评审命名、权限与回滚。
 ALTER TABLE sand_system_dict_type
     ADD COLUMN kind varchar(8) NOT NULL DEFAULT 'enum';
+ALTER TABLE sand_system_dict_type
+    ADD COLUMN revision bigint NOT NULL DEFAULT 1;
+COMMENT ON COLUMN sand_system_dict_type.revision IS '乐观并发版本号；每次保存单调递增';
 ALTER TABLE sand_system_dict_type
     ADD CONSTRAINT ck_sand_system_dict_type_kind CHECK (kind IN ('enum', 'tree'));
 COMMENT ON COLUMN sand_system_dict_type.kind IS '值域形态：enum 枚举 / tree 树形';
@@ -132,6 +136,7 @@ DROP TABLE IF EXISTS sand_system_config_value;
 DROP INDEX IF EXISTS ix_sand_system_dict_item_parent;
 ALTER TABLE sand_system_dict_item DROP COLUMN IF EXISTS parent_value;
 ALTER TABLE sand_system_dict_type DROP CONSTRAINT IF EXISTS ck_sand_system_dict_type_kind;
+ALTER TABLE sand_system_dict_type DROP COLUMN IF EXISTS revision;
 ALTER TABLE sand_system_dict_type DROP COLUMN IF EXISTS kind;
 ```
 
@@ -141,6 +146,7 @@ ALTER TABLE sand_system_dict_type DROP COLUMN IF EXISTS kind;
 -- 候选增量迁移，不在当前执行序列。执行前必须再次评审命名、权限与回滚。
 ALTER TABLE sand_system_dict_type
     ADD COLUMN kind varchar(8) NOT NULL DEFAULT 'enum' AFTER name,
+    ADD COLUMN revision bigint NOT NULL DEFAULT 1 AFTER kind,
     ADD CONSTRAINT ck_sand_system_dict_type_kind CHECK (kind IN ('enum', 'tree'));
 
 ALTER TABLE sand_system_dict_item
@@ -213,6 +219,7 @@ DROP TABLE IF EXISTS sand_system_config_value;
 DROP INDEX ix_sand_system_dict_item_parent ON sand_system_dict_item;
 ALTER TABLE sand_system_dict_item DROP COLUMN parent_value;
 ALTER TABLE sand_system_dict_type DROP CONSTRAINT ck_sand_system_dict_type_kind;
+ALTER TABLE sand_system_dict_type DROP COLUMN revision;
 ALTER TABLE sand_system_dict_type DROP COLUMN kind;
 ```
 

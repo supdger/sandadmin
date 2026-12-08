@@ -27,7 +27,7 @@ final class DbalDictionaryStore implements DictionaryStore
     public function find(string $code): ?DictType
     {
         $type = $this->connection->fetchAssociative(
-            'SELECT id, code, name, kind FROM sand_system_dict_type WHERE code = :code',
+            'SELECT id, code, name, kind, revision FROM sand_system_dict_type WHERE code = :code',
             ['code' => $code],
         );
         if ($type === false) {
@@ -56,6 +56,7 @@ final class DbalDictionaryStore implements DictionaryStore
             $this->rowString($type['name'] ?? null),
             DictKind::fromName($this->rowString($type['kind'] ?? 'enum')),
             $entries,
+            $this->rowInt($type['revision'] ?? 1),
         );
     }
 
@@ -63,21 +64,34 @@ final class DbalDictionaryStore implements DictionaryStore
     {
         $this->checkLengths($type);
         $this->connection->transactional(function () use ($type): void {
-            $typeId = $this->findTypeId($type->code);
-            if ($typeId === null) {
+            $current = $this->findTypeRow($type->code);
+            if ($current === null) {
+                if ($type->revision !== 0) {
+                    throw DictionaryException::concurrentEdit($type->code);
+                }
                 $inserted = $this->dialect()->insertAndReturn(
                     $this->connection,
-                    'INSERT INTO sand_system_dict_type (code, name, kind) VALUES (:code, :name, :kind)',
+                    'INSERT INTO sand_system_dict_type (code, name, kind, revision) VALUES (:code, :name, :kind, 1)',
                     ['code' => $type->code, 'name' => $type->name, 'kind' => $type->kind->value],
                     'sand_system_dict_type',
                     ['id'],
                 );
                 $typeId = $this->rowInt($inserted['id'] ?? null);
             } else {
-                $this->connection->executeStatement(
-                    'UPDATE sand_system_dict_type SET name = :name, kind = :kind, update_time = CURRENT_TIMESTAMP WHERE id = :id',
-                    ['name' => $type->name, 'kind' => $type->kind->value, 'id' => $typeId],
+                $typeId = $current['id'];
+                $updated = (int) $this->connection->executeStatement(
+                    'UPDATE sand_system_dict_type SET name = :name, kind = :kind, revision = revision + 1,'
+                    . ' update_time = CURRENT_TIMESTAMP WHERE id = :id AND revision = :revision',
+                    [
+                        'name' => $type->name,
+                        'kind' => $type->kind->value,
+                        'id' => $typeId,
+                        'revision' => $type->revision,
+                    ],
                 );
+                if ($updated !== 1) {
+                    throw DictionaryException::concurrentEdit($type->code);
+                }
             }
             $this->saveEntries($typeId, $type);
         });
@@ -145,11 +159,21 @@ final class DbalDictionaryStore implements DictionaryStore
         }
     }
 
-    private function findTypeId(string $code): ?int
+    /** @return array{id: int, revision: int}|null */
+    private function findTypeRow(string $code): ?array
     {
-        $id = $this->connection->fetchOne('SELECT id FROM sand_system_dict_type WHERE code = :code', ['code' => $code]);
+        $row = $this->connection->fetchAssociative(
+            'SELECT id, revision FROM sand_system_dict_type WHERE code = :code',
+            ['code' => $code],
+        );
+        if ($row === false) {
+            return null;
+        }
 
-        return is_numeric($id) ? (int) $id : null;
+        return [
+            'id' => $this->rowInt($row['id'] ?? null),
+            'revision' => $this->rowInt($row['revision'] ?? null),
+        ];
     }
 
     private function checkLengths(DictType $type): void

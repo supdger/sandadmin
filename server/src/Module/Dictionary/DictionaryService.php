@@ -27,7 +27,7 @@ final class DictionaryService
     public function putType(string $code, string $name, DictKind $kind): DictType
     {
         $type = $this->requireType($code);
-        $type = new DictType($code, $name, $kind, $type->entries());
+        $type = new DictType($code, $name, $kind, $type->entries(), $type->revision);
         $this->store->save($type);
 
         return $type;

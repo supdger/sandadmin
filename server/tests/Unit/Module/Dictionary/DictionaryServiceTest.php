@@ -108,6 +108,24 @@ final class DictionaryServiceTest extends TestCase
         $service->createEntry('notice_level', new DictEntry('normal', '重复'));
     }
 
+    public function testStaleDictionarySnapshotCannotEraseNewEntries(): void
+    {
+        $store = new MemoryDictionaryStore();
+        $service = new DictionaryService($store);
+        $service->createType('notice_level', '通知级别', DictKind::Enum);
+        $stale = $store->find('notice_level');
+        self::assertNotNull($stale);
+        $service->createEntry('notice_level', new DictEntry('normal', '普通'));
+
+        try {
+            $store->save($stale->withEntry(new DictEntry('important', '重要')));
+            self::fail('过期字典快照覆盖了新选项');
+        } catch (DictionaryException) {
+        }
+
+        self::assertSame(['normal'], $service->values('notice_level'));
+    }
+
     public function testTypeCanBeRenamedWithoutLosingEntries(): void
     {
         $service = self::service();

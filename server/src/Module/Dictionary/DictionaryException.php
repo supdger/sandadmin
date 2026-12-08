@@ -40,4 +40,9 @@ final class DictionaryException extends \RuntimeException
     {
         return new self('数据字典树存在循环引用：' . $value, 'parent_value');
     }
+
+    public static function concurrentEdit(string $code): self
+    {
+        return new self('数据字典已被并发修改，请重试：' . $code, 'revision');
+    }
 }

@@ -20,7 +20,18 @@ final class MemoryDictionaryStore implements DictionaryStore
 
     public function save(DictType $type): void
     {
-        $this->types[$type->code] = $type;
+        $current = $this->types[$type->code] ?? null;
+        if ($current === null) {
+            if ($type->revision !== 0) {
+                throw DictionaryException::concurrentEdit($type->code);
+            }
+            $this->types[$type->code] = $type->withRevision(1);
+            return;
+        }
+        if ($current->revision !== $type->revision) {
+            throw DictionaryException::concurrentEdit($type->code);
+        }
+        $this->types[$type->code] = $type->withRevision($current->revision + 1);
     }
 
     public function remove(string $code): void

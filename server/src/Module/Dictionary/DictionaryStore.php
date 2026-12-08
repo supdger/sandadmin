@@ -11,6 +11,7 @@ interface DictionaryStore
 {
     public function find(string $code): ?DictType;
 
+    /** 保存聚合快照；已有分组要求 revision 与读取快照一致，冲突必须 fail-closed。 */
     public function save(DictType $type): void;
 
     public function remove(string $code): void;

@@ -20,7 +20,11 @@ final class DictType
         public readonly string $name,
         public readonly DictKind $kind,
         array $entries = [],
+        public readonly int $revision = 0,
     ) {
+        if ($revision < 0) {
+            throw DictionaryException::invalid('revision', '字典版本号不能为负数');
+        }
         if (preg_match('/\A[a-z][a-z0-9_]{0,63}\z/', $code) !== 1) {
             throw DictionaryException::invalid('code', '分组编码必须是小写蛇形');
         }
@@ -61,7 +65,7 @@ final class DictType
         $entries = $this->entries;
         $entries[$entry->value] = $entry;
 
-        return new self($this->code, $this->name, $this->kind, array_values($entries));
+        return new self($this->code, $this->name, $this->kind, array_values($entries), $this->revision);
     }
 
     public function withoutEntry(string $value): self
@@ -69,7 +73,12 @@ final class DictType
         $entries = $this->entries;
         unset($entries[$value]);
 
-        return new self($this->code, $this->name, $this->kind, array_values($entries));
+        return new self($this->code, $this->name, $this->kind, array_values($entries), $this->revision);
+    }
+
+    public function withRevision(int $revision): self
+    {
+        return new self($this->code, $this->name, $this->kind, $this->entries(), $revision);
     }
 
     private function checkShape(): void
