@@ -65,6 +65,8 @@ rm tools/strip-vendor-extra.php
 rm tools/build-release.sh
 rm tools/package-trust-root-check.php
 rm tools/pre-merge.sh
+rm tools/check-test-integrity.php
+rm tools/test-integrity-baseline.txt
 # 离线包生命周期 CLI 是开发构建专用入口，生产只有查看/启用/停用
 rm tools/package-ops
 rm tools/accept-graceful-drain.php
