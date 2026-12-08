@@ -267,8 +267,12 @@ final class TlsProxyHarness
         static $registered = false;
         if (!$registered) {
             $registered = true;
-            register_shutdown_function(static function (): void {
-                self::cleanup();
+            // fork 出的子进程会继承 shutdown 函数；只有登记进程退出时才允许清理共享代理与容器
+            $ownerPid = getmypid();
+            register_shutdown_function(static function () use ($ownerPid): void {
+                if (getmypid() === $ownerPid) {
+                    self::cleanup();
+                }
             });
         }
     }
