@@ -66,7 +66,7 @@ final class SemverConstraintTest extends TestCase
 
     public function testInvalidConstraintRejected(): void
     {
-        foreach (['', 'abc', '>=', '^x.y.z', '1.2.3-rc1', '>=1.x', '1.*.3', '*.1', '1.x.2'] as $constraint) {
+        foreach (['', 'abc', '>=', '^x.y.z', '1.2.3-rc1', '>=1.x', '1.*.3', '*.1', '1.x.2', '1.2.x.x', 'x.x.x.x'] as $constraint) {
             self::assertFalse(SemverConstraint::isValid($constraint), $constraint);
         }
     }

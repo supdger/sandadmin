@@ -230,6 +230,9 @@ final class SemverConstraint
             return [];
         }
         $segments = explode('.', $lowerName);
+        if (count($segments) > 3) {
+            throw new \InvalidArgumentException('版本约束格式非法：' . $version);
+        }
         $hasWildcard = false;
         foreach ($segments as $segment) {
             if (in_array($segment, ['*', 'x'], true)) {
