@@ -78,7 +78,8 @@ final class LoginGuardMiddlewareTest extends TestCase
 
     public function testUnmatchedPathDoesNotInspectOrCount(): void
     {
-        $middleware = new LoginGuardMiddleware(null, null, static fn (Request $request): string => $request->getRemoteIp());
+        $guard = new LoginGuard(new MemoryGuardStore(), new GuardPolicy(3, 4, 10, 40, 100, 60));
+        $middleware = new LoginGuardMiddleware($guard, null, static fn (Request $request): string => $request->getRemoteIp());
         $response = $middleware->process(
             $this->request('POST', '/api/admin/v1/users'),
             static fn (Request $request): Response => new Response(401),

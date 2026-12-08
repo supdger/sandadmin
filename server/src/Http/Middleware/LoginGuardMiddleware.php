@@ -15,6 +15,8 @@ use Sandadmin\Domain\Security\GuardPolicy;
 use Sandadmin\Domain\Security\LoginGuard;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Security\DatabaseGuardStore;
 use Sandadmin\Infra\Security\MemoryGuardStore;
 use Sandadmin\Infra\Security\RedisGuardStore;
 use Webman\Http\Request;
@@ -175,12 +177,36 @@ final class LoginGuardMiddleware implements MiddlewareInterface
             self::positive($config['lock_seconds'] ?? 900, 900),
             self::positive($config['window_seconds'] ?? 3600, 3600),
         );
-        $driver = is_string($config['driver'] ?? null) ? $config['driver'] : 'memory';
-        $store = $driver === 'redis'
-            ? new RedisGuardStore(null, self::text($config['redis_prefix'] ?? null, 'sand:login-guard:'))
-            : new MemoryGuardStore(null, self::positive($config['memory_max_entries'] ?? 10000, 10000));
+        $driver = is_string($config['driver'] ?? null) ? $config['driver'] : 'db';
+        if ($driver === 'redis') {
+            $store = new RedisGuardStore(null, self::text($config['redis_prefix'] ?? null, 'sand:login-guard:'));
+
+            return new LoginGuard($store, $policy);
+        }
+        if ($driver === 'memory') {
+            self::assertSingleWorker('防爆破');
+            $store = new MemoryGuardStore(null, self::positive($config['memory_max_entries'] ?? 10000, 10000));
+
+            return new LoginGuard($store, $policy);
+        }
+        if ($driver !== 'db') {
+            throw new \RuntimeException('防爆破驱动配置不正确');
+        }
+        $database = function_exists('config') ? config('database.connections.pgsql') : null;
+        if (!is_array($database)) {
+            throw new \RuntimeException('数据库防爆破驱动缺少数据库配置');
+        }
+        $store = new DatabaseGuardStore(DbalConnection::connection($database), $policy->lockThreshold);
 
         return new LoginGuard($store, $policy);
+    }
+
+    private static function assertSingleWorker(string $label): void
+    {
+        $count = function_exists('config') ? config('process.webman.count') : null;
+        if (is_numeric($count) && (int) $count > 1) {
+            throw new \RuntimeException($label . ' memory 驱动只允许单 worker，多 worker 部署必须使用 db 或 redis');
+        }
     }
 
     /** @return list<string> */
