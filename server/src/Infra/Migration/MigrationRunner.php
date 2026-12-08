@@ -89,6 +89,7 @@ final class MigrationRunner
         if ($to !== null && preg_match('/^\d{4}$/', $to) !== 1) {
             throw new MigrationException('目标版本必须是四位数字');
         }
+        $this->assertNoOuterTransaction();
         $this->assertSupportedPlatform();
 
         $this->lock->acquire();
@@ -141,6 +142,7 @@ final class MigrationRunner
         if (preg_match('/^\d{4}$/', $to) !== 1) {
             throw new MigrationException('目标版本必须是四位数字');
         }
+        $this->assertNoOuterTransaction();
         $this->assertSupportedPlatform();
         // 两层门禁都在取锁和任何写入前完成；建连前门由 CLI 先执行一次。
         $this->downPolicy->assertEnvironment();
@@ -318,6 +320,7 @@ final class MigrationRunner
         if (!ManualRecoveryPoint::validReference($evidence)) {
             throw new MigrationException('reconcile 结案动作或证据引用非法');
         }
+        $this->assertNoOuterTransaction();
         $this->assertSupportedPlatform();
 
         $this->lock->acquire();
@@ -367,6 +370,7 @@ final class MigrationRunner
         if (!ManualRecoveryPoint::validReference($recoveryReference) || !ManualRecoveryPoint::validReference($evidence)) {
             throw new MigrationException('基线接管的恢复点或证据引用非法');
         }
+        $this->assertNoOuterTransaction();
         $this->assertSupportedPlatform();
 
         $this->lock->acquire();

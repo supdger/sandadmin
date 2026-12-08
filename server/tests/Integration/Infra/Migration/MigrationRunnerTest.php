@@ -376,6 +376,27 @@ final class MigrationRunnerTest extends TestCase
         self::assertFalse($this->tableExists('sand_system_id_node'));
     }
 
+
+    public function testOuterTransactionIsRejectedBeforeLockOrIntent(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $this->conn()->beginTransaction();
+        try {
+            try {
+                $runner->upgrade();
+                self::fail('已有外层事务必须拒绝迁移');
+            } catch (MigrationConsistencyException $exception) {
+                self::assertStringContainsString('外层事务', $exception->getMessage());
+            }
+        } finally {
+            if ($this->conn()->isTransactionActive()) {
+                $this->conn()->rollBack();
+            }
+        }
+        self::assertFalse($this->tableExists('sand_system_migration_attempt'));
+    }
+
     public function testLockConflictRefusesWithoutQueuing(): void
     {
         $this->resetSchema();
