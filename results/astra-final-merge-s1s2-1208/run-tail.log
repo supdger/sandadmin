@@ -1,0 +1,5 @@
+could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API or locally cloning the repository instead. (https://api.github.com/repos/supdger/sandadmin/pulls/189)
+PullRequest.diff too_large
+[Tue Dec  8 08:53:22 PST 2026] Starting Astra 6.2 final audit for #165, #189, #188
+[Tue Dec  8 08:59:22 PST 2026] ASTRA_EXIT rc=0
+=== RUN COMPLETE ===
