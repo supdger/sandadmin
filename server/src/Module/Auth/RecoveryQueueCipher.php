@@ -14,13 +14,16 @@ final readonly class RecoveryQueueCipher
 
     public function __construct(private readonly string $key)
     {
-        if (strlen($key) !== SODIUM_CRYPTO_SECRETBOX_KEYBYTES) {
+        if (!self::supportsSodium() || strlen($key) !== SODIUM_CRYPTO_SECRETBOX_KEYBYTES) {
             throw new \InvalidArgumentException('找回队列密钥必须是 32 字节');
         }
     }
 
     public static function fromEnvironment(): ?self
     {
+        if (!self::supportsSodium()) {
+            return null;
+        }
         $encoded = function_exists('env') ? env('SAND_RECOVERY_QUEUE_KEY', '') : getenv('SAND_RECOVERY_QUEUE_KEY');
         if (!is_string($encoded) || trim($encoded) === '') {
             return null;
@@ -31,6 +34,11 @@ final readonly class RecoveryQueueCipher
         }
 
         return new self($key);
+    }
+
+    private static function supportsSodium(): bool
+    {
+        return extension_loaded('sodium') && defined('SODIUM_CRYPTO_SECRETBOX_KEYBYTES');
     }
 
     public function seal(string $channel, string $target, string $proof): string
