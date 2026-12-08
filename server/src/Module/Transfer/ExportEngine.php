@@ -1,0 +1,116 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Module\Transfer;
+
+/** 安全流式导出引擎；每批写出后立即丢弃批次，不保留结果集。 */
+final class ExportEngine
+{
+    public function __construct(private readonly ExportCellCodec $codec)
+    {
+    }
+
+    /**
+     * @param list<ExportColumn> $columns
+     */
+    public function run(
+        ExportSource $source,
+        ExportAccess $access,
+        array $columns,
+        StreamOutput $output,
+        ExportRequest $request,
+    ): ExportSummary {
+        if ($source->orgKey() !== $request->orgKey) {
+            throw TransferException::orgMismatch();
+        }
+        $allowed = [];
+        foreach ($columns as $column) {
+            if ($column->permission === null || $access->allows($column->permission)) {
+                $allowed[] = $column;
+            }
+        }
+        if ($allowed === []) {
+            throw TransferException::noColumns();
+        }
+
+        $labels = [];
+        foreach ($allowed as $column) {
+            $labels[] = $column->label;
+        }
+        $this->writeLine($output, $labels);
+
+        $cursor = null;
+        $rowsWritten = 0;
+        $batchCount = 0;
+        do {
+            $batch = $source->batch($cursor, $request->batchSize);
+            if ($batch->rows === [] && $batch->nextCursor !== null) {
+                throw TransferException::badValue('cursor', '空批次不能推进游标');
+            }
+            if ($batch->nextCursor !== null && $batch->nextCursor === $cursor) {
+                throw TransferException::badValue('cursor', '游标没有向前推进');
+            }
+            foreach ($batch->rows as $row) {
+                $cells = [];
+                foreach ($allowed as $column) {
+                    $value = $row[$column->key] ?? null;
+                    $cells[] = $column->isSensitive ? '[已脱敏]' : $this->cell($value);
+                }
+                $this->writeLine($output, $cells);
+                $rowsWritten++;
+            }
+            $batchCount++;
+            $cursor = $batch->nextCursor;
+        } while ($cursor !== null);
+
+        $keys = [];
+        foreach ($allowed as $column) {
+            $keys[] = $column->key;
+        }
+
+        return new ExportSummary($rowsWritten, $batchCount, $keys);
+    }
+
+    /** @param list<string> $cells */
+    private function writeLine(StreamOutput $output, array $cells): void
+    {
+        $parts = [];
+        foreach ($cells as $cell) {
+            $parts[] = $this->codec->encode($cell);
+        }
+        $line = implode(',', $parts) . "\r\n";
+        $written = fwrite($output->resource(), $line);
+        if ($written === false || $written !== strlen($line)) {
+            throw TransferException::invalidStream();
+        }
+    }
+
+    private function cell(mixed $value): string
+    {
+        if ($value === null) {
+            return '';
+        }
+        if (is_bool($value)) {
+            return $value ? 'true' : 'false';
+        }
+        if (is_int($value) || is_float($value)) {
+            if (is_float($value) && !is_finite($value)) {
+                throw TransferException::badValue('cell', '浮点数必须有限');
+            }
+
+            return (string) $value;
+        }
+        if (is_string($value)) {
+            return $value;
+        }
+        if (is_array($value)) {
+            return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        }
+
+        throw TransferException::badValue('cell', '导出值类型不受支持');
+    }
+}
