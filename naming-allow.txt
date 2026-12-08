@@ -4,3 +4,7 @@ $dataScope # 已发布列名 data_scope 的驼峰属性/参数名，契约列名
 HttpIdWindowWitness # Sol Step 2 契约 §3.8 指定类名，HTTP witness 实现必须保持契约命名
 FakeIdWindowWitness # Sol Step 2 契约 §3.8 指定测试 fake 类名，契约命名优先
 __debugInfo # PHP 固定魔术方法名；用于按契约遮蔽 LeaseWindow token/session，不能改名
+job # GitHub Actions 平台术语（合并门禁 job）；词表禁用 job 指「后台任务」，CI job 不在该概念范围
+jobs # GitHub Actions 工作流固定键名（.github/workflows/*.yml 顶层 jobs:），框架规定的名字不可改
+lock_key # Sol 契约列名：step2-remaining-contract 0009 迁移定稿 sand_system_lock.lock_key 与唯一键 uk_sand_system_lock_lock_key，契约权威不可改
+cache_key # Sol 契约列名：step2-remaining-contract 0010 迁移定稿 sand_system_cache.cache_key 与唯一键 uk_sand_system_cache_cache_key，契约权威不可改

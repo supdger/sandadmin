@@ -4,8 +4,8 @@
 -- 节点行永久保留；释放只清本次占用字段，并保留 reserved_until_time 防重上界，禁止物理删除后重用节点号。
 
 CREATE TABLE sand_system_id_node (
-    id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '节点登记主键',
-    node_id int NOT NULL COMMENT '编码进雪花 ID 的节点号，0–8191',
+    id int NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '节点登记主键',
+    node_id smallint NOT NULL COMMENT '编码进雪花 ID 的节点号，0–8191',
     deployment_key varchar(64) NOT NULL COMMENT '发号域内永久部署归属',
     allocation_mode varchar(8) NOT NULL COMMENT '永久分配方式，fixed 或 lease',
     owner_id varchar(32) NULL COMMENT '本次发号进程启动标识',

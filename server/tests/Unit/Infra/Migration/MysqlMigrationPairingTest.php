@@ -30,10 +30,10 @@ final class MysqlMigrationPairingTest extends TestCase
         );
     }
 
-    public function testMysqlDirCovers0001To0008(): void
+    public function testMysqlDirCoversAllReleasedVersions(): void
     {
         $mysqlNames = $this->sqlNames(self::DIR . '/mysql');
-        foreach (['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008'] as $version) {
+        foreach (['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011'] as $version) {
             $found = array_filter(
                 $mysqlNames,
                 static fn (string $name): bool => str_starts_with($name, $version . '_')
@@ -46,7 +46,7 @@ final class MysqlMigrationPairingTest extends TestCase
     public function testMysqlDirLoadsAsCatalog(): void
     {
         $catalog = MigrationCatalog::load(['host' => self::DIR . '/mysql']);
-        self::assertCount(8, $catalog->all());
+        self::assertCount(11, $catalog->all());
     }
 
     public function testMysqlBaselineIntegerColumnsMirrorPostgresWidthAndAutoIncrement(): void
