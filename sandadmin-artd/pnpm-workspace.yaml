@@ -26,6 +26,8 @@ overrides:
   source-map-js: '>=1.2.2 <2'
   'markdown-it@>=14 <15': '>=14.3.3 <15'
   'preact@>=10.27.0 <10.27.3': 10.27.3
+  # vite declares yaml as an optional peer; keep the auto-installed peer on the patched 2.8 line.
+  'yaml@^2.4.2': 2.8.3
   # vue-img-cutter declares vue-i18n but does not import it. Drop the unused
   # 9.14.5 edge (GHSA-83rm-6c8r-g728) instead of shipping that advisory.
   'vue-img-cutter>vue-i18n': '-'
