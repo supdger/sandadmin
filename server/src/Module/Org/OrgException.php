@@ -48,6 +48,11 @@ final class OrgException extends \RuntimeException
         return new self(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作', []);
     }
 
+    public static function sudoRequired(): self
+    {
+        return new self(403, ErrorCodeRegistry::SUDO_REQUIRED, '这是高危操作，请先完成 sudo 再验证', []);
+    }
+
     public static function userNotFound(): self
     {
         return new self(404, ErrorCodeRegistry::USER_NOT_FOUND, '用户不存在', []);

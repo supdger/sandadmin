@@ -17,12 +17,16 @@ use Sandadmin\Module\Org\Exception\DeptNotFoundException;
  */
 final readonly class DeptDeletion
 {
+    private AuthzVersionService $versions;
+
     public function __construct(
         private Connection $connection,
         private DeptRepository $depts,
         private UserRepository $users,
         private RoleRepository $roles,
+        ?AuthzVersionService $versions = null,
     ) {
+        $this->versions = $versions ?? new AuthzVersionService($connection);
     }
 
     /**
@@ -59,8 +63,12 @@ final readonly class DeptDeletion
             if ($check->userCount > 0) {
                 throw new DeptNotEmptyException('里面还有人。先把人调到别的部门，再来删除');
             }
+            $soleRoleIds = array_column($check->affectedRoles, 'id');
+            $customRoleIds = $this->roles->roleIdsUsingDept($deptId);
+            $narrowedRoleIds = array_values(array_diff($customRoleIds, $soleRoleIds));
             $this->depts->delete($deptId);
-            $this->roles->scopeToSelf(array_column($check->affectedRoles, 'id'));
+            $this->versions->bumpRoleHolders($narrowedRoleIds, AuthzVersionService::CAUSE_DATA_SCOPE_CHANGED);
+            $this->roles->scopeToSelf($soleRoleIds);
         });
     }
 

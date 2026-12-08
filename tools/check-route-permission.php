@@ -24,7 +24,6 @@ const ROUTE_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options
 const HOST_DEV_PATHS = [
     '/api/auth/dev-login',
     '/api/admin/v1/auth/dev-login',
-    '/api/admin/mcp',
     '/api/dev/',
 ];
 
@@ -79,6 +78,7 @@ const PUBLIC_GUARD_EVIDENCE = [
     '/UpdateChallenge::/',
     '/->answer\s*\(/',
     '/DevBuild::enabled/',
+    '/DbalTokenVerifier::/',
     '/getRemoteIp\s*\(/',
     '/isLoopback/',
     '/deny\s*\(/',

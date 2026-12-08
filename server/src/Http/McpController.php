@@ -13,26 +13,30 @@ use Sandadmin\Application\Mcp\McpServerFactory;
 use Sandadmin\Application\Mcp\ToolCatalog;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Domain\Mcp\CredentialVerifier;
 use Sandadmin\Domain\Stream\StreamWriterInterface;
 use Sandadmin\Infra\Mcp\Biz\BusinessCatalog;
 use Sandadmin\Infra\Mcp\Biz\KernelBizGateway;
 use Sandadmin\Infra\Mcp\Biz\OrgActorSource;
+use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Mcp\DbalTokenVerifier;
+use Sandadmin\Infra\Mcp\LogAuditSink;
+use Sandadmin\Infra\Mcp\WindowRateLimiter;
+// SAND-DEV-BEGIN
 use Sandadmin\Infra\Mcp\Dev\DevCatalog;
 use Sandadmin\Infra\Mcp\DevTokenVerifier;
-use Sandadmin\Infra\Mcp\LogAuditSink;
 use Sandadmin\Infra\Mcp\McpGate;
-use Sandadmin\Infra\Mcp\WindowRateLimiter;
+// SAND-DEV-END
 use Sandadmin\Infra\Stream\MemoryStreamWriter;
 use support\Request;
 use support\Response;
 use Webman\Route;
 
 /**
- * 开发构建 MCP 端点（POST /api/admin/mcp，无状态 Streamable HTTP）。
- * 挂出前提全部满足才存在：.sand-dev-build 标记、SAND_MCP_DEV_TOKEN、
- * 回环对端、无转发头、Origin 本机白名单；缺一即当端点不存在（404），
- * 不向调用方暴露「这里有 MCP」这一信息。凭据 → 限流 → SDK 协议层 →
- * McpKernel 收口（权限码/三档/幂等/审计）。
+ * MCP 端点（POST /api/admin/mcp，无状态 Streamable HTTP）。
+ * 生产身份是 sand_system_api_token 机器令牌；开发构建另允许本机 dev 令牌，
+ * dev 面仍要求回环对端、无转发头、Origin 本机白名单，缺一即当端点不存在（404）。
+ * 凭据 → 限流 → SDK 协议层 → McpKernel 收口（权限码/三档/幂等/审计）。
  */
 final class McpController
 {
@@ -46,10 +50,16 @@ final class McpController
 
     private readonly RequestContextStore $contexts;
 
-    public function __construct(?StreamWriterInterface $streamWriter = null, ?RequestContextStore $contexts = null)
-    {
+    private readonly ?CredentialVerifier $verifier;
+
+    public function __construct(
+        ?StreamWriterInterface $streamWriter = null,
+        ?RequestContextStore $contexts = null,
+        ?CredentialVerifier $verifier = null,
+    ) {
         $this->streamWriter = $streamWriter ?? new MemoryStreamWriter();
         $this->contexts = $contexts ?? new RequestContextStore();
+        $this->verifier = $verifier;
     }
 
     public function streamWriter(): StreamWriterInterface
@@ -59,16 +69,20 @@ final class McpController
 
     public function handle(Request $request): Response
     {
-        if (!DevTokenVerifier::configured() || !McpGate::remoteAllowed($request)) {
+        $devEnabled = false;
+        // SAND-DEV-BEGIN
+        $devEnabled = DevTokenVerifier::configured();
+        if ($devEnabled && !McpGate::remoteAllowed($request)) {
             return $this->plain(404, 'Not Found');
         }
         $origin = $request->header('origin');
-        if (!McpGate::originAllowed(is_string($origin) ? $origin : null)) {
+        if ($devEnabled && !McpGate::originAllowed(is_string($origin) ? $origin : null)) {
             return $this->json(403, ErrorCodeRegistry::MCP_ORIGIN_REJECTED, 'Origin 不在本机白名单');
         }
+        // SAND-DEV-END
         $authorization = $request->header('authorization');
         $token = $this->bearerToken(is_string($authorization) ? $authorization : null);
-        $identity = $token !== null ? (new DevTokenVerifier())->verify($token) : null;
+        $identity = $token === null ? null : $this->verifyCredential($token, $devEnabled);
         if ($identity === null) {
             return $this->json(401, ErrorCodeRegistry::MCP_UNAUTHORIZED, '凭据无效或未配置')
                 ->withHeader('WWW-Authenticate', 'Bearer realm="mcp"');
@@ -110,9 +124,18 @@ final class McpController
     {
         $gateway = new KernelBizGateway(BizKernel::fromWebman(...), new OrgActorSource());
 
-        return [...$this->devSpecs(), ...BusinessCatalog::specs($gateway)];
+        $business = BusinessCatalog::specs($gateway);
+        $specs = $business;
+        // SAND-DEV-BEGIN
+        if (DevTokenVerifier::configured()) {
+            $specs = [...$this->devSpecs(), ...$business];
+        }
+        // SAND-DEV-END
+
+        return $specs;
     }
 
+    // SAND-DEV-BEGIN
     /** @return list<\Sandadmin\Domain\Mcp\ToolSpec> */
     private function devSpecs(): array
     {
@@ -170,6 +193,7 @@ final class McpController
 
         return is_string($callback) ? $callback : get_debug_type($callback);
     }
+    // SAND-DEV-END
 
     /** config() 返回 mixed；非整数或数值串一律回落默认值，配置写坏也不改语义。 */
     private static function intConfig(string $key, int $default): int
@@ -183,6 +207,31 @@ final class McpController
         }
 
         return $default;
+    }
+
+    private function verifyCredential(string $token, bool $devEnabled): ?\Sandadmin\Domain\Mcp\McpIdentity
+    {
+        // SAND-DEV-BEGIN
+        if ($devEnabled) {
+            $identity = (new DevTokenVerifier())->verify($token);
+            if ($identity !== null) {
+                return $identity;
+            }
+        }
+        // SAND-DEV-END
+        if ($this->verifier !== null) {
+            return $this->verifier->verify($token);
+        }
+        try {
+            $database = ProcessDatabase::fromWebman();
+            if ($database === null) {
+                return null;
+            }
+
+            return DbalTokenVerifier::fromConnection($database->dbal())->verify($token);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     private function bearerToken(?string $header): ?string

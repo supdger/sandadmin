@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:cb4806361c2e9d746dba6a7fc008d20890c64dc752ea941596117962e93cbde3
+// 源哈希: sha256:fd2bc25a1f268cdcd5c35012cb391f8c0cb4252085bdc586c4755f6a85f70530
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -14,6 +14,7 @@ use Sandadmin\Http\DictController;
 use Sandadmin\Http\HealthController;
 use Sandadmin\Http\HostReadController;
 use Sandadmin\Http\LifecycleController;
+use Sandadmin\Http\McpController;
 use Sandadmin\Http\MeController;
 use Sandadmin\Http\MenuController;
 use Sandadmin\Http\NotificationController;
@@ -35,6 +36,7 @@ if (!defined('SAND_CONTRACT_ROUTE_LOAD')) {
 Route::get('/health/live', [HealthController::class, 'live']);
 Route::get('/health/ready', [HealthController::class, 'ready']);
 Route::get('/health/release', [HealthController::class, 'release']);
+Route::post('/api/admin/mcp', [McpController::class, 'handle']);
 Route::post('/api/admin/v1/files', [FileController::class, 'store']);
 Route::get('/api/admin/v1/files', [FileController::class, 'index']);
 Route::get('/api/admin/v1/files/{file_id}', [FileController::class, 'show']);

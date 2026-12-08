@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\ArrayParameterType;
+use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Repository;
 use Sandadmin\Infra\Db\Row;
 
@@ -19,6 +20,14 @@ use Sandadmin\Infra\Db\Row;
  */
 final class RoleRepository extends Repository
 {
+    private readonly AuthzVersionService $versions;
+
+    public function __construct(Connection $connection, ?AuthzVersionService $versions = null)
+    {
+        parent::__construct($connection);
+        $this->versions = $versions ?? new AuthzVersionService($connection);
+    }
+
     protected function table(): string
     {
         return 'sand_system_role';
@@ -97,6 +106,29 @@ final class RoleRepository extends Repository
     }
 
     /**
+     * 指定集包含本部门的全部 custom 角色；部门删除时它们的有效范围都会收窄，
+     * 不只是「指定集因此变空」的角色。
+     *
+     * @return list<int>
+     */
+    public function roleIdsUsingDept(int $deptId): array
+    {
+        $ids = [];
+        foreach ($this->connection->iterateColumn(
+            'SELECT DISTINCT r.id FROM sand_system_role_dept d'
+            . ' JOIN sand_system_role r ON r.id = d.role_id AND r.data_scope = \'custom\''
+            . ' WHERE d.dept_id = :dept ORDER BY r.id',
+            ['dept' => $deptId],
+        ) as $roleId) {
+            if (is_numeric($roleId) && (int) $roleId > 0 && !in_array((int) $roleId, $ids, true)) {
+                $ids[] = (int) $roleId;
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
      * 把给定角色的数据范围改成 self 并自增 authz_version 使权限缓存失效。
      * 空列表不动；返回受影响行数。
      *
@@ -108,12 +140,16 @@ final class RoleRepository extends Repository
             return 0;
         }
 
-        return (int) $this->connection->executeStatement(
-            "UPDATE sand_system_role"
-            . " SET data_scope = 'self', authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP"
-            . ' WHERE id IN (:ids)',
-            ['ids' => $roleIds],
-            ['ids' => ArrayParameterType::INTEGER],
-        );
+        return (int) $this->connection->transactional(function () use ($roleIds): int {
+            $this->versions->bumpRoleHolders($roleIds, AuthzVersionService::CAUSE_DATA_SCOPE_CHANGED);
+
+            return (int) $this->connection->executeStatement(
+                "UPDATE sand_system_role"
+                . " SET data_scope = 'self', authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP"
+                . ' WHERE id IN (:ids)',
+                ['ids' => $roleIds],
+                ['ids' => ArrayParameterType::INTEGER],
+            );
+        });
     }
 }

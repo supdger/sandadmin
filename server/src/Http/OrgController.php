@@ -32,11 +32,7 @@ final class OrgController
 
     public function usersIndex(Request $request): Response
     {
-        return $this->run($request, PermissionRegistry::USER_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
-            unset($actor);
-
-            return ApiOutcome::ok($kernel->users->search($this->query($request)), $requestId);
-        });
+        return $this->run($request, PermissionRegistry::USER_INDEX, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->users->search($this->query($request), $actor), $requestId));
     }
 
     public function usersStore(Request $request): Response
@@ -46,7 +42,7 @@ final class OrgController
 
     public function usersShow(Request $request, string $user_id): Response
     {
-        return $this->run($request, PermissionRegistry::USER_INDEX, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->users->show(OrgInput::pathId($user_id, 'user_id')), $requestId));
+        return $this->run($request, PermissionRegistry::USER_INDEX, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->users->show(OrgInput::pathId($user_id, 'user_id'), $actor), $requestId));
     }
 
     public function usersUpdate(Request $request, string $user_id): Response
@@ -118,13 +114,12 @@ final class OrgController
     public function userOptions(Request $request): Response
     {
         return $this->runAuth($request, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
-            unset($actor);
             $query = $this->query($request);
             $keyword = is_string($query['keyword'] ?? null) ? $query['keyword'] : null;
             $rawDept = $query['dept_id'] ?? null;
             $dept = is_scalar($rawDept) && (string) $rawDept !== '' ? OrgInput::pathId(OrgSql::str($rawDept), 'dept_id') : null;
 
-            return ApiOutcome::ok($kernel->users->options($keyword, $dept), $requestId);
+            return ApiOutcome::ok($kernel->users->options($keyword, $dept, $actor), $requestId);
         });
     }
 
