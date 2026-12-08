@@ -236,7 +236,7 @@ final class RoutedDatabase
         $previous = $error;
         $candidate = false;
         while ($previous instanceof \Throwable) {
-            if ($previous instanceof \PDOException && PdoError::isMysqlReadOnlyCandidate($previous)) {
+            if ($previous instanceof \PDOException && PdoError::isMysqlReadOnly($previous)) {
                 $candidate = true;
                 break;
             }
