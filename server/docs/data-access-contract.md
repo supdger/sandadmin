@@ -4,13 +4,19 @@
 
 ## 既有 STALE_VERSION 资源盘点
 
-| 资源/操作 | 当前客户端协议 | 本批处理 |
-| --- | --- | --- |
-| 用户编辑、启停、删除、重置密码等写操作 | 沿用本资源已声明的 `STALE_VERSION`；实际载体仍是 `base_version`/服务端既有行版本口径 | 不在线路 6 改变 |
-| 角色编辑、启停、权限保存等写操作 | 沿用既有声明 | 不在线路 6 改变 |
-| 岗位编辑、启停 | 沿用既有声明 | 不在线路 6 改变 |
-| 菜单创建、编辑、移动、删除 | 沿用既有声明 | 不在线路 6 改变 |
-| 部门编辑、删除 | 旧客户端曾回传 `base_version`（`update_time` 原值） | 本批新增真实业务列 `version`；兼容窗内仍接受旧 `base_version`，收紧后删除/编辑只认 `version` |
+核对口径：OpenAPI `x-error-codes` 是否声明、请求是否携带并发字段、实际 SQL 写谓词。本期只登记事实，不改变部门以外任何资源的旧协议。
+
+| 资源/操作 | OpenAPI 声明 | 实际并发载体与写条件 | 核对结论 |
+| --- | --- | --- | --- |
+| 用户编辑、启停、删除、重置密码 | 声明 `STALE_VERSION`（`usersUpdate`/`usersStatus` 等） | 无 `version`/`base_version` 请求字段；实际写谓词仅 `WHERE id [AND delete_time IS NULL]`（`UserService.php`） | 名义声明，无并发保护；保留旧协议，未来逐资源处理 |
+| 角色编辑、启停、删除 | 声明 `STALE_VERSION` | 无并发请求字段；写谓词仅 `WHERE id`（`RoleService.php`） | 名义声明，无并发保护 |
+| 角色数据范围保存 | 声明 `STALE_VERSION` | 请求体 `base_version` 对照 `authz_version`，不符抛 409；通过后 `authz_version + 1` 写回 | 有实际版本载体；`authz_version` 是授权代次，不作为角色其他字段的通用编辑版本 |
+| 岗位编辑、启停 | 声明 `STALE_VERSION` | 无并发请求字段；写谓词仅 `WHERE id`（`PostService.php`） | 名义声明，无并发保护 |
+| 菜单编辑、移动、可见性 | 声明 `STALE_VERSION` | 请求体 `base_version` 为整棵菜单树版本，不一致抛 409（`MenuService.php`） | 有实际版本载体，粒度为整树而非单节点 |
+| 字典类型/字典项写操作 | 未声明 `STALE_VERSION` | 无并发请求字段；写谓词仅 `WHERE id`（`DictService.php`） | 无声明亦无保护 |
+| 公告写操作 | 未声明 `STALE_VERSION` | 无并发请求字段 | 无声明亦无保护 |
+| 插件配置写操作 | 未声明 `STALE_VERSION` | 无并发请求字段 | 无声明亦无保护 |
+| 部门编辑、删除 | 声明 `STALE_VERSION`；旧客户端曾回传 `base_version`（`update_time` 原值） | 本批新增真实业务列 `version`；事务内锁行后 `WHERE id AND version` 原子写入 | 本批落地真实乐观锁；兼容窗内仍接受旧 `base_version`，收紧后删除/编辑只认 `version` |
 
 `STALE_VERSION` 的用户文案与 HTTP 409 语义不变；本表只说明并发载体，不扩大任何接口权限。
 

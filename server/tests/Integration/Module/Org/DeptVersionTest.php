@@ -118,6 +118,52 @@ final class DeptVersionTest extends TestCase
         self::assertFalse(self::$conn->fetchOne('SELECT 1 FROM sand_system_dept WHERE id = ?', [$deptId]));
     }
 
+    public function testStrictModeRejectsMissingOrMalformedVersion(): void
+    {
+        $dept = self::$kernel->depts->create(['name' => '严格部门'], $this->actor, 'req-s0', '127.0.0.1', null);
+        $deptId = OrgSql::int($dept['id']);
+        $previous = $_ENV['DB_REQUIRE_DEPT_VERSION'] ?? null;
+        $_ENV['DB_REQUIRE_DEPT_VERSION'] = 'true';
+        try {
+            try {
+                self::$kernel->depts->update($deptId, ['name' => '严格部门改'], $this->actor, 'req-s1', '127.0.0.1', null);
+                self::fail('严格模式缺 version 必须 422');
+            } catch (OrgException $error) {
+                self::assertSame(422, $error->status);
+                self::assertSame('VALIDATION_FAILED', $error->errorCode);
+                self::assertArrayHasKey('version', $error->fields);
+            }
+            try {
+                self::$kernel->depts->remove($deptId, $this->actor, 'req-s2', '127.0.0.1', null);
+                self::fail('严格模式删除缺 version 必须 422');
+            } catch (OrgException $error) {
+                self::assertSame(422, $error->status);
+                self::assertSame('VALIDATION_FAILED', $error->errorCode);
+            }
+            foreach (['0', 'abc', '9223372036854775808', '1.5'] as $bad) {
+                try {
+                    self::$kernel->depts->update($deptId, ['name' => '严格部门改', 'version' => $bad], $this->actor, 'req-s3', '127.0.0.1', null);
+                    self::fail("畸形版本 {$bad} 必须 422");
+                } catch (OrgException $error) {
+                    self::assertSame(422, $error->status);
+                    self::assertSame('VALIDATION_FAILED', $error->errorCode, "version={$bad}");
+                }
+            }
+            self::assertSame('严格部门', self::$conn->fetchOne('SELECT name FROM sand_system_dept WHERE id = ?', [$deptId]));
+            self::assertSame(
+                0,
+                OrgSql::int(self::$conn->fetchOne("SELECT COUNT(*) FROM sand_system_audit_log WHERE request_id IN ('req-s1','req-s2','req-s3')")),
+                '被拒绝的写不得留下审计',
+            );
+        } finally {
+            if ($previous === null) {
+                unset($_ENV['DB_REQUIRE_DEPT_VERSION']);
+            } else {
+                $_ENV['DB_REQUIRE_DEPT_VERSION'] = $previous;
+            }
+        }
+    }
+
     public function testLeaderClearBumpsVersion(): void
     {
         $dept = self::$kernel->depts->create(['name' => '版测负责人'], $this->actor, 'req-v9', '127.0.0.1', null);

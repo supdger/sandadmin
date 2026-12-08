@@ -17,6 +17,7 @@ use Sandadmin\Infra\Db\Query\CursorCodec;
 use Sandadmin\Module\Notification\NotificationException;
 use Sandadmin\Module\Notification\NotificationHttp;
 use Sandadmin\Module\Notification\NotificationRepository;
+use Doctrine\DBAL\DriverManager;
 use Sandadmin\Tests\Support\Disconnected;
 use Sandadmin\Tests\Support\Factory\UserFactory;
 
@@ -96,6 +97,16 @@ final class NotificationHttpTest extends TestCase
         } catch (NotificationException $e) {
             self::assertArrayHasKey('idempotency_key', $e->fields);
         }
+    }
+
+    public function testCursorModeReports503WhenKeyMissing(): void
+    {
+        // 缺密钥的仓储在触碰连接前就抛 RuntimeException；这里用懒连接证明该分支不发起任何真实连接。
+        $connection = DriverManager::getConnection(['driver' => 'pdo_pgsql', 'host' => '127.0.0.1', 'dbname' => 'no_such_db']);
+        $inbox = new NotificationRepository($connection);
+        $result = NotificationHttp::index($inbox, $this->actor(), ['pagination' => 'cursor'], 'req-nokey');
+        self::assertSame(503, $result['status']);
+        self::assertSame(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, $result['body']['code'] ?? null);
     }
 
     public function testCursorAndLegacyContractsCoexist(): void

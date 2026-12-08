@@ -33,6 +33,12 @@ function iso(daysAgo: number, hour = 10, minute = 0): string {
   return date.toISOString();
 }
 
+/** e2e 场景开关：只经浏览器 mock 暴露在 window 上控制，不影响默认行为。 */
+export const notificationControl = {
+  forceEmpty: false,
+  rejectCursor: false,
+};
+
 // /me/profile + avatar upload + password endpoints
 
 interface ProfileState {
@@ -686,9 +692,17 @@ export default [
         return { ...item, read_time: readTime };
       })
       .filter((item) => !unreadOnly || item.read_time === null);
+    if (notificationControl.forceEmpty) {
+      items.length = 0;
+    }
     if (url.searchParams.get('pagination') === 'cursor') {
       const limit = Math.min(Number(url.searchParams.get('limit')) || 20, 100);
       const cursor = url.searchParams.get('cursor');
+      if (cursor && (notificationControl.rejectCursor || cursor !== 'mock-cursor-2')) {
+        return failV1(422, 'VALIDATION_FAILED', '分页游标不正确，请回到第一页重新查看', {
+          cursor: ['分页游标不正确，请回到第一页重新查看'],
+        });
+      }
       const start = cursor === 'mock-cursor-2' ? Math.min(limit, items.length) : 0;
       const pageItems = items.slice(start, start + limit);
       const hasMore = start + limit < items.length;
