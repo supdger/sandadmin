@@ -130,6 +130,43 @@ final class TaskStorePgTest extends PgTaskCase
         self::assertSame(TaskState::Failed, $after?->state);
         self::assertSame('max_attempts_exceeded', $after->errorCode);
         self::assertNotNull($after->finishTime);
+        self::assertNotNull($after->deadLetterTime);
+    }
+
+    public function testDelayedTaskIsNotClaimedBeforeAvailableTime(): void
+    {
+        $store = self::store();
+        $available = new \DateTimeImmutable('2026-11-10 12:01:00+00:00');
+        $store->insert(TaskRunFixture::make(
+            createdBy: self::$userId,
+            availableTime: $available,
+        ));
+        $now = new \DateTimeImmutable('2026-11-10 12:00:00+00:00');
+        $policy = new TaskClaimPolicy(60, 3, [], 4);
+
+        self::assertNull($store->claimNext('w1', $now, $policy));
+        $claimed = $store->claimNext('w1', $now->modify('+61 seconds'), $policy);
+        self::assertNotNull($claimed);
+        self::assertArrayNotHasKey('__queue', $claimed->payload);
+    }
+
+    public function testDeadReplayResetsAttemptAndQueueMetadata(): void
+    {
+        $store = self::store();
+        $task = TaskRunFixture::make(createdBy: self::$userId);
+        $store->insert($task);
+        $now = new \DateTimeImmutable('2026-11-10 12:00:00+00:00');
+        $policy = new TaskClaimPolicy(60, 1, [], 4);
+        self::assertNotNull($store->claimNext('w1', $now, $policy));
+        self::assertNull($store->claimNext('w2', $now->modify('+61 seconds'), $policy));
+
+        self::assertSame(1, $store->searchDead(1, 10)->total);
+        self::assertTrue($store->replayDead($task->publicId, $now));
+        $replayed = $store->findByPublicId($task->publicId);
+        self::assertSame(TaskState::Queued, $replayed?->state);
+        self::assertSame(0, $replayed->attempt);
+        self::assertNull($replayed->deadLetterTime);
+        self::assertSame(0, $store->searchDead(1, 10)->total);
     }
 
     public function testConcurrencyLimitPerType(): void

@@ -67,7 +67,8 @@ final class FakeTaskStore implements TaskStore
     {
         $candidates = [];
         foreach ($this->tasks as $task) {
-            $claimable = $task->state === TaskState::Queued
+            $claimable = ($task->state === TaskState::Queued
+                    && ($task->availableTime === null || $task->availableTime <= $now))
                 || ($task->state === TaskState::Running
                     && $task->leaseExpireTime !== null
                     && $task->leaseExpireTime <= $now);
@@ -86,7 +87,8 @@ final class FakeTaskStore implements TaskStore
 
         $runningCounts = [];
         foreach ($this->tasks as $task) {
-            if ($task->state === TaskState::Running) {
+            if ($task->state === TaskState::Running
+                && ($task->leaseExpireTime === null || $task->leaseExpireTime > $now)) {
                 $runningCounts[$task->type] = ($runningCounts[$task->type] ?? 0) + 1;
             }
         }
@@ -101,7 +103,7 @@ final class FakeTaskStore implements TaskStore
                     progress: $candidate->progress,
                     result: $candidate->result,
                     errorCode: 'max_attempts_exceeded',
-                    errorMessage: '任务多次执行未成功，已停止重试',
+                    errorMessage: '任务多次执行未成功，已进入死信队列',
                     payload: $candidate->payload,
                     createdBy: $candidate->createdBy,
                     idempotencyKey: $candidate->idempotencyKey,
@@ -112,6 +114,8 @@ final class FakeTaskStore implements TaskStore
                     finishTime: $now,
                     createTime: $candidate->createTime,
                     updateTime: $now,
+                    availableTime: null,
+                    deadLetterTime: $now,
                 );
                 $this->tasks[$candidate->publicId] = $failed;
                 continue;
@@ -145,6 +149,8 @@ final class FakeTaskStore implements TaskStore
                 finishTime: $candidate->finishTime,
                 createTime: $candidate->createTime,
                 updateTime: $now,
+                availableTime: $candidate->availableTime,
+                deadLetterTime: $candidate->deadLetterTime,
             );
             $this->tasks[$candidate->publicId] = $claimed;
             $runningCounts[$candidate->type] = $running + 1;
@@ -188,6 +194,8 @@ final class FakeTaskStore implements TaskStore
             finishTime: $task->finishTime,
             createTime: $task->createTime,
             updateTime: $now,
+            availableTime: $task->availableTime,
+            deadLetterTime: $task->deadLetterTime,
         );
     }
 
@@ -213,6 +221,8 @@ final class FakeTaskStore implements TaskStore
             finishTime: $now,
             createTime: $task->createTime,
             updateTime: $now,
+            availableTime: null,
+            deadLetterTime: null,
         );
     }
 
@@ -243,7 +253,128 @@ final class FakeTaskStore implements TaskStore
             finishTime: $now,
             createTime: $task->createTime,
             updateTime: $now,
+            availableTime: null,
+            deadLetterTime: $now,
         );
+    }
+
+    public function markRetry(
+        string $publicId,
+        string $workerId,
+        string $errorCode,
+        string $errorMessage,
+        \DateTimeImmutable $now,
+        \DateTimeImmutable $retryTime,
+    ): void {
+        $task = $this->requireRunning($publicId, $workerId);
+        $this->tasks[$publicId] = new TaskRun(
+            publicId: $task->publicId,
+            type: $task->type,
+            state: TaskState::Queued,
+            stage: '等待重试',
+            progress: $task->progress,
+            result: $task->result,
+            errorCode: $errorCode,
+            errorMessage: $errorMessage,
+            payload: $task->payload,
+            createdBy: $task->createdBy,
+            idempotencyKey: $task->idempotencyKey,
+            attempt: $task->attempt,
+            lockedBy: null,
+            leaseExpireTime: null,
+            startTime: $task->startTime,
+            finishTime: null,
+            createTime: $task->createTime,
+            updateTime: $now,
+            availableTime: $retryTime,
+            deadLetterTime: null,
+        );
+    }
+
+    public function markDead(
+        string $publicId,
+        string $workerId,
+        string $errorCode,
+        string $errorMessage,
+        \DateTimeImmutable $now,
+    ): void {
+        $this->markFailed($publicId, $workerId, $errorCode, $errorMessage, $now);
+    }
+
+    public function releaseLease(string $publicId, string $workerId, \DateTimeImmutable $now): void
+    {
+        $task = $this->requireRunning($publicId, $workerId);
+        $this->tasks[$publicId] = new TaskRun(
+            publicId: $task->publicId,
+            type: $task->type,
+            state: TaskState::Queued,
+            stage: '排队中',
+            progress: $task->progress,
+            result: $task->result,
+            errorCode: $task->errorCode,
+            errorMessage: $task->errorMessage,
+            payload: $task->payload,
+            createdBy: $task->createdBy,
+            idempotencyKey: $task->idempotencyKey,
+            attempt: $task->attempt,
+            lockedBy: null,
+            leaseExpireTime: null,
+            startTime: $task->startTime,
+            finishTime: null,
+            createTime: $task->createTime,
+            updateTime: $now,
+            availableTime: null,
+            deadLetterTime: null,
+        );
+    }
+
+    public function searchDead(int $page, int $pageSize): TaskPage
+    {
+        return $this->search(null, null, TaskState::Failed->value, $page, $pageSize);
+    }
+
+    public function replayDead(string $publicId, \DateTimeImmutable $now): bool
+    {
+        $task = $this->tasks[$publicId] ?? null;
+        if ($task === null || $task->state !== TaskState::Failed) {
+            return false;
+        }
+        $this->tasks[$publicId] = new TaskRun(
+            publicId: $task->publicId,
+            type: $task->type,
+            state: TaskState::Queued,
+            stage: '排队中',
+            progress: 0,
+            result: null,
+            errorCode: null,
+            errorMessage: null,
+            payload: $task->payload,
+            createdBy: $task->createdBy,
+            idempotencyKey: $task->idempotencyKey,
+            attempt: 0,
+            lockedBy: null,
+            leaseExpireTime: null,
+            startTime: null,
+            finishTime: null,
+            createTime: $task->createTime,
+            updateTime: $now,
+            availableTime: null,
+            deadLetterTime: null,
+        );
+
+        return true;
+    }
+
+    public function replayDeadMany(array $publicIds, \DateTimeImmutable $now): int
+    {
+        $count = 0;
+        foreach (array_values(array_unique($publicIds)) as $publicId) {
+            if ($this->replayDead($publicId, $now)) {
+                $count++;
+            }
+        }
+
+        return $count;
     }
 
     public function search(?int $createdBy, ?string $type, ?string $state, int $page, int $pageSize): TaskPage

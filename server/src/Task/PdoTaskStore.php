@@ -49,7 +49,7 @@ final class PdoTaskStore implements TaskStore
             $statement->execute([
                 'public_id' => $task->publicId,
                 'type' => $task->type,
-                'payload' => $this->encodeJson($task->payload),
+                'payload' => $this->encodeJson(TaskPayloadMeta::write($task->payload, $task->availableTime, $task->deadLetterTime)),
                 'state' => $task->state->value,
                 'stage' => $task->stage,
                 'progress' => $task->progress,
@@ -107,11 +107,11 @@ final class PdoTaskStore implements TaskStore
     private function claimInTransaction(string $workerId, \DateTimeImmutable $now, TaskClaimPolicy $policy): ?TaskRun
     {
         $select = $this->prepare(
-            'SELECT public_id, type, state, attempt FROM ' . self::TABLE . '
+            'SELECT public_id, type, state, attempt, payload FROM ' . self::TABLE . '
              WHERE state = \'queued\'
                 OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now)
              ORDER BY create_time, id
-             LIMIT 10
+             LIMIT 100
              ' . $this->dialect->forUpdateSkipLocked()
         );
         $select->execute(['now' => $this->time($now)]);
@@ -122,10 +122,17 @@ final class PdoTaskStore implements TaskStore
 
         $exhausted = [];
         $types = [];
+        $deferred = [];
         foreach ($candidates as $candidate) {
             $publicId = self::readString($candidate['public_id']);
+            $payload = $this->decodeJson($candidate['payload'] ?? null) ?? [];
+            $availableTime = TaskPayloadMeta::availableTime($payload);
+            if (self::readString($candidate['state']) === 'queued' && $availableTime !== null && $availableTime > $now) {
+                $deferred[$publicId] = true;
+                continue;
+            }
             if (self::integer($candidate['attempt']) + 1 > $policy->maxAttempts) {
-                $this->failExhausted($publicId, $now);
+                $this->failExhausted($publicId, $now, $payload);
                 $exhausted[$publicId] = true;
                 continue;
             }
@@ -136,7 +143,7 @@ final class PdoTaskStore implements TaskStore
 
         foreach ($candidates as $candidate) {
             $publicId = self::readString($candidate['public_id']);
-            if (isset($exhausted[$publicId])) {
+            if (isset($exhausted[$publicId]) || isset($deferred[$publicId])) {
                 continue;
             }
             $type = self::readString($candidate['type']);
@@ -215,18 +222,23 @@ final class PdoTaskStore implements TaskStore
         return $counts;
     }
 
-    private function failExhausted(string $publicId, \DateTimeImmutable $now): void
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function failExhausted(string $publicId, \DateTimeImmutable $now, array $payload): void
     {
         $statement = $this->prepare(
             'UPDATE ' . self::TABLE . '
-             SET state = \'failed\', stage = \'执行失败\',
+             SET state = \'failed\', stage = \'进入死信\',
+                 payload = ' . $this->dialect->jsonParameter(':payload') . ',
                  error_code = \'max_attempts_exceeded\',
-                 error_message = \'任务多次执行未成功，已停止重试\',
+                 error_message = \'任务多次执行未成功，已进入死信队列\',
                  finish_time = :now, lease_expire_time = NULL, update_time = :now2
              WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                AND state IN (\'queued\', \'running\')'
         );
         $statement->execute([
+            'payload' => $this->encodeJson(TaskPayloadMeta::write($payload, null, $now)),
             'now' => $this->time($now),
             'now2' => $this->time($now),
             'public_id' => $publicId,
@@ -268,9 +280,11 @@ final class PdoTaskStore implements TaskStore
 
     public function markSucceeded(string $publicId, string $workerId, ?array $result, \DateTimeImmutable $now): void
     {
+        $payload = $this->payloadOf($publicId);
         $statement = $this->prepare(
             'UPDATE ' . self::TABLE . '
              SET state = \'succeeded\', stage = \'已完成\', progress = 100,
+                 payload = ' . $this->dialect->jsonParameter(':payload') . ',
                  result = ' . $this->dialect->jsonParameter(':result') . ',
                  error_code = NULL, error_message = NULL,
                  finish_time = :now, lease_expire_time = NULL, update_time = :now2
@@ -278,6 +292,7 @@ final class PdoTaskStore implements TaskStore
                AND state = \'running\' AND locked_by = :worker'
         );
         $statement->execute([
+            'payload' => $this->encodeJson(TaskPayloadMeta::write($payload, null, null)),
             'result' => $result === null ? null : $this->encodeJson($result),
             'now' => $this->time($now),
             'now2' => $this->time($now),
@@ -296,15 +311,60 @@ final class PdoTaskStore implements TaskStore
         string $errorMessage,
         \DateTimeImmutable $now,
     ): void {
+        // 兼容旧入口：直接判失败的任务同样进入逻辑死信，保证可查、可人工重放。
+        $this->markDead($publicId, $workerId, $errorCode, $errorMessage, $now);
+    }
+
+    public function markRetry(
+        string $publicId,
+        string $workerId,
+        string $errorCode,
+        string $errorMessage,
+        \DateTimeImmutable $now,
+        \DateTimeImmutable $retryTime,
+    ): void {
+        $payload = $this->payloadOf($publicId);
         $statement = $this->prepare(
             'UPDATE ' . self::TABLE . '
-             SET state = \'failed\', stage = \'执行失败\',
+             SET state = \'queued\', stage = \'等待重试\',
+                 payload = ' . $this->dialect->jsonParameter(':payload') . ',
+                 error_code = :error_code, error_message = :error_message,
+                 locked_by = NULL, lease_expire_time = NULL, update_time = :now
+             WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
+               AND state = \'running\' AND locked_by = :worker'
+        );
+        $statement->execute([
+            'payload' => $this->encodeJson(TaskPayloadMeta::write($payload, $retryTime, null)),
+            'error_code' => mb_substr($errorCode, 0, 64),
+            'error_message' => mb_substr($errorMessage, 0, 500),
+            'now' => $this->time($now),
+            'public_id' => $publicId,
+            'worker' => $workerId,
+        ]);
+        if ($statement->rowCount() !== 1) {
+            throw new TaskStorageException('任务执行租约已失效');
+        }
+    }
+
+    public function markDead(
+        string $publicId,
+        string $workerId,
+        string $errorCode,
+        string $errorMessage,
+        \DateTimeImmutable $now,
+    ): void {
+        $payload = $this->payloadOf($publicId);
+        $statement = $this->prepare(
+            'UPDATE ' . self::TABLE . '
+             SET state = \'failed\', stage = \'进入死信\',
+                 payload = ' . $this->dialect->jsonParameter(':payload') . ',
                  error_code = :error_code, error_message = :error_message,
                  finish_time = :now, lease_expire_time = NULL, update_time = :now2
              WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                AND state = \'running\' AND locked_by = :worker'
         );
         $statement->execute([
+            'payload' => $this->encodeJson(TaskPayloadMeta::write($payload, null, $now)),
             'error_code' => mb_substr($errorCode, 0, 64),
             'error_message' => mb_substr($errorMessage, 0, 500),
             'now' => $this->time($now),
@@ -315,6 +375,88 @@ final class PdoTaskStore implements TaskStore
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException('任务执行租约已失效');
         }
+    }
+
+    public function releaseLease(string $publicId, string $workerId, \DateTimeImmutable $now): void
+    {
+        $payload = $this->payloadOf($publicId);
+        $statement = $this->prepare(
+            'UPDATE ' . self::TABLE . '
+             SET state = \'queued\', stage = \'排队中\', locked_by = NULL,
+                 lease_expire_time = NULL, payload = ' . $this->dialect->jsonParameter(':payload') . ',
+                 update_time = :now
+             WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
+               AND state = \'running\' AND locked_by = :worker'
+        );
+        $statement->execute([
+            'payload' => $this->encodeJson(TaskPayloadMeta::write($payload, null, null)),
+            'now' => $this->time($now),
+            'public_id' => $publicId,
+            'worker' => $workerId,
+        ]);
+        if ($statement->rowCount() !== 1) {
+            throw new TaskStorageException('任务执行租约已失效');
+        }
+    }
+
+    public function searchDead(int $page, int $pageSize): TaskPage
+    {
+        return $this->search(null, null, TaskState::Failed->value, $page, $pageSize);
+    }
+
+    public function replayDead(string $publicId, \DateTimeImmutable $now): bool
+    {
+        try {
+            $payload = $this->payloadOf($publicId);
+        } catch (TaskStorageException) {
+            return false;
+        }
+        $statement = $this->prepare(
+            'UPDATE ' . self::TABLE . '
+             SET state = \'queued\', stage = \'排队中\', progress = 0,
+                 payload = ' . $this->dialect->jsonParameter(':payload') . ',
+                 error_code = NULL, error_message = NULL, locked_by = NULL,
+                 lease_expire_time = NULL, attempt = 0, start_time = NULL, finish_time = NULL,
+                 update_time = :now
+             WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
+               AND state = \'failed\''
+        );
+        $statement->execute([
+            'payload' => $this->encodeJson(TaskPayloadMeta::write($payload, null, null)),
+            'now' => $this->time($now),
+            'public_id' => $publicId,
+        ]);
+
+        return $statement->rowCount() === 1;
+    }
+
+    public function replayDeadMany(array $publicIds, \DateTimeImmutable $now): int
+    {
+        $count = 0;
+        foreach (array_values(array_unique($publicIds)) as $publicId) {
+            if ($this->replayDead($publicId, $now)) {
+                $count++;
+            }
+        }
+
+        return $count;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function payloadOf(string $publicId): array
+    {
+        $statement = $this->prepare(
+            'SELECT payload FROM ' . self::TABLE . ' WHERE public_id = ' . $this->dialect->uuidParameter(':public_id')
+        );
+        $statement->execute(['public_id' => $publicId]);
+        $row = $this->row($statement);
+        if ($row === null) {
+            throw new TaskStorageException('任务不存在');
+        }
+
+        return $this->decodeJson($row['payload'] ?? null) ?? [];
     }
 
     public function search(?int $createdBy, ?string $type, ?string $state, int $page, int $pageSize): TaskPage
@@ -465,6 +607,8 @@ final class PdoTaskStore implements TaskStore
             throw new TaskStorageException('任务记录状态不正确', 0, $exception);
         }
 
+        $storedPayload = $this->decodeJson($row['payload'] ?? null) ?? [];
+
         return new TaskRun(
             publicId: self::readString($row['public_id'] ?? null),
             type: self::readString($row['type'] ?? null),
@@ -474,7 +618,7 @@ final class PdoTaskStore implements TaskStore
             result: $this->decodeJson($row['result'] ?? null),
             errorCode: self::nullableText($row['error_code'] ?? null),
             errorMessage: self::nullableText($row['error_message'] ?? null),
-            payload: $this->decodeJson($row['payload'] ?? null) ?? [],
+            payload: TaskPayloadMeta::strip($storedPayload),
             createdBy: self::integer($row['created_by'] ?? null),
             idempotencyKey: self::nullableText($row['idempotency_key'] ?? null),
             attempt: self::integer($row['attempt'] ?? null),
@@ -484,6 +628,8 @@ final class PdoTaskStore implements TaskStore
             finishTime: $this->date($row['finish_time'] ?? null),
             createTime: $this->dateRequired($row['create_time'] ?? null),
             updateTime: $this->dateRequired($row['update_time'] ?? null),
+            availableTime: TaskPayloadMeta::availableTime($storedPayload),
+            deadLetterTime: TaskPayloadMeta::deadLetterTime($storedPayload),
         );
     }
 

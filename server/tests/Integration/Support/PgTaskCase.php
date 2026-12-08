@@ -96,7 +96,7 @@ abstract class PgTaskCase extends TestCase
     /**
      * @param array<string, mixed> $config
      */
-    protected static function executor(array $config = []): TaskExecutor
+    protected static function executor(array $config = [], ?\Sandadmin\Task\Clock $clock = null): TaskExecutor
     {
         $merged = $config + [
             'lease_seconds' => 60,
@@ -105,8 +105,9 @@ abstract class PgTaskCase extends TestCase
             'default_concurrency' => 4,
             'poll_interval' => 1.0,
             'max_batch' => 10,
+            'retry_jitter_basis_points' => 0,
         ];
-        $clock = new SystemClock();
+        $clock ??= new SystemClock();
         $store = self::store();
 
         return new TaskExecutor(

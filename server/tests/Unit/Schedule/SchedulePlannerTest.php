@@ -1,0 +1,69 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+ * SPDX-License-Identifier: MIT
+ */
+
+namespace Sandadmin\Tests\Unit\Schedule;
+
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Schedule\MisfirePolicy;
+use Sandadmin\Schedule\SchedulePlanner;
+use Sandadmin\Schedule\ScheduleSpec;
+
+final class SchedulePlannerTest extends TestCase
+{
+    public function testSkipMisfireDoesNotExecute(): void
+    {
+        $spec = ScheduleSpec::cron('* * * * *', MisfirePolicy::Skip);
+        $expected = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        $now = new \DateTimeImmutable('2026-01-01 00:03:00+00:00');
+
+        $plan = SchedulePlanner::plan($spec, $expected, $now, 10);
+
+        self::assertSame([], $plan->fireTimes);
+        self::assertSame('2026-01-01 00:04:00', $plan->nextRunTime?->format('Y-m-d H:i:s'));
+    }
+
+    public function testFireOnceMisfireExecutesOnlyOnce(): void
+    {
+        $spec = ScheduleSpec::cron('* * * * *', MisfirePolicy::FireOnce);
+        $expected = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        $now = new \DateTimeImmutable('2026-01-01 00:03:00+00:00');
+
+        $plan = SchedulePlanner::plan($spec, $expected, $now, 10);
+
+        self::assertCount(1, $plan->fireTimes);
+        self::assertSame('2026-01-01 00:03:00', $plan->fireTimes[0]->format('Y-m-d H:i:s'));
+        self::assertSame('2026-01-01 00:04:00', $plan->nextRunTime?->format('Y-m-d H:i:s'));
+    }
+
+    public function testRunAllIsBoundedAndKeepsBacklog(): void
+    {
+        $spec = ScheduleSpec::cron('* * * * *', MisfirePolicy::RunAll);
+        $expected = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        $now = new \DateTimeImmutable('2026-01-01 00:05:00+00:00');
+
+        $plan = SchedulePlanner::plan($spec, $expected, $now, 3);
+
+        self::assertCount(3, $plan->fireTimes);
+        self::assertSame('2026-01-01 00:03:00', $plan->nextRunTime?->format('Y-m-d H:i:s'));
+    }
+
+    public function testOnceRunsThenEnds(): void
+    {
+        $spec = ScheduleSpec::once(new \DateTimeImmutable('2026-01-01 00:00:00+00:00'));
+        $plan = SchedulePlanner::plan(
+            $spec,
+            new \DateTimeImmutable('2026-01-01 00:00:00+00:00'),
+            new \DateTimeImmutable('2026-01-01 00:00:00+00:00'),
+            10,
+        );
+
+        self::assertCount(1, $plan->fireTimes);
+        self::assertNull($plan->nextRunTime);
+    }
+}

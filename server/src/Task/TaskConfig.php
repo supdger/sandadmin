@@ -28,7 +28,14 @@ final readonly class TaskConfig
         public array $concurrency,
         public int $defaultConcurrency,
         public int $maxBatch,
+        public int $retryBaseSeconds = 5,
+        public int $retryMaxSeconds = 300,
+        public int $retryJitterBasisPoints = 2000,
+        public int $drainTimeoutSeconds = 30,
     ) {
+        if ($this->retryMaxSeconds < $this->retryBaseSeconds) {
+            throw new InvalidTaskException('重试上限不能低于基础秒数');
+        }
     }
 
     /**
@@ -45,6 +52,10 @@ final readonly class TaskConfig
             concurrency: self::intMap($config, 'concurrency', 0, 1000),
             defaultConcurrency: self::intValue($config, 'default_concurrency', 4, 0, 1000),
             maxBatch: self::intValue($config, 'max_batch', 10, 1, 100),
+            retryBaseSeconds: self::intValue($config, 'retry_base_seconds', 5, 1, 3600),
+            retryMaxSeconds: self::intValue($config, 'retry_max_seconds', 300, 1, 86400),
+            retryJitterBasisPoints: self::intValue($config, 'retry_jitter_basis_points', 2000, 0, 10000),
+            drainTimeoutSeconds: self::intValue($config, 'drain_timeout_seconds', 30, 1, 300),
         );
     }
 
@@ -61,6 +72,15 @@ final readonly class TaskConfig
     public function timeoutFor(string $type): int
     {
         return $this->timeouts[$type] ?? $this->timeoutSeconds;
+    }
+
+    public function retryPolicy(): RetryPolicy
+    {
+        return new RetryPolicy(
+            baseSeconds: $this->retryBaseSeconds,
+            maxSeconds: $this->retryMaxSeconds,
+            jitterBasisPoints: $this->retryJitterBasisPoints,
+        );
     }
 
     /**
