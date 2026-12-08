@@ -220,4 +220,22 @@ final class OnlineChangeGateTest extends TestCase
         self::assertContains('FROZEN_MIGRATION_REPLAY', array_column(ocCheckPlan($fixture . 'frozen-0007-plan.json'), 'reason'));
     }
 
+    public function testInvalidPlanWithProbeNeverReportsTargetVerifiedTrue(): void
+    {
+        $badPlan = sys_get_temp_dir() . '/sand-bad-online-plan-' . bin2hex(random_bytes(4)) . '.json';
+        file_put_contents($badPlan, '{"broken":true}');
+        try {
+            $issues = ocCheckPlan($badPlan, true);
+            ob_start();
+            ocPrint($issues, 'json', true);
+            $out = (string) ob_get_clean();
+            $decoded = json_decode($out, true, 512, JSON_THROW_ON_ERROR);
+            self::assertIsArray($decoded);
+            self::assertFalse($decoded['ok']);
+            self::assertFalse($decoded['offline_ok']);
+            self::assertFalse($decoded['target_verified'], '坏计划提前退出时绝不得输出 target_verified=true');
+        } finally {
+            @unlink($badPlan);
+        }
+    }
 }

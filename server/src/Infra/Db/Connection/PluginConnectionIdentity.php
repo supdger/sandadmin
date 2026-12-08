@@ -10,40 +10,37 @@ namespace Sandadmin\Infra\Db\Connection;
 use Sandadmin\Module\Package\PluginRegistry;
 
 /**
- * 内核在插件执行入口注入的连接身份。对象由内核在插件执行入口签发并注入，leave() 后自动失效；
+ * 内核在插件执行入口注入的连接身份。
+ * 外部调用方无法直接构造或签发，只能由内核 PluginExecutionScope::execute() 在受控边界内签发并自动吊销；
  * 注册表每次取用都复核身份有效且插件仍处于内核 installed 状态。
  */
 final class PluginConnectionIdentity
 {
-    private readonly PluginIdentityState $state;
-
     private function __construct(
         private readonly string $code,
         private readonly PluginRegistry $registry,
+        private readonly PluginIdentityState $state,
     ) {
-        $this->state = new PluginIdentityState();
     }
 
-    /** 内核进入插件执行时签发身份；插件代码只接收该对象，不能自报插件名。 */
-    public static function begin(PluginRegistry $registry, string $code): self
-    {
-        if (preg_match('/^[a-z][a-z0-9\-]{0,63}$/', $code) !== 1) {
-            throw new ConnectionAccessException("插件标识 {$code} 非法");
+    /**
+     * @internal 仅供内核 PluginExecutionScope::execute() 签发；通过调用栈验证禁止外部伪造。
+     */
+    public static function issueFromKernel(
+        string $code,
+        PluginRegistry $registry,
+        PluginIdentityState $state,
+        PluginExecutionScope $scope,
+    ): self {
+        $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2);
+        $callerClass = $trace[1]['class'] ?? null;
+        if ($callerClass !== PluginExecutionScope::class) {
+            throw new ConnectionAccessException('禁止绕过内核 PluginExecutionScope 伪造插件连接身份');
         }
-        if ($registry->installedVersion($code) === null) {
-            throw new ConnectionAccessException("插件 {$code} 未处于内核已安装状态，不能签发连接身份");
-        }
+        // 显式引用 $scope 确保调用方确实持有内核执行域实例
+        unset($scope);
 
-        return new self($code, $registry);
-    }
-
-    /** 内核退出插件执行时吊销身份；重复退出明确失败。 */
-    public static function leave(self $identity): void
-    {
-        if (!$identity->state->isActive()) {
-            throw new ConnectionAccessException('插件连接身份重复退出');
-        }
-        $identity->state->revoke();
+        return new self($code, $registry, $state);
     }
 
     public function isCurrentExecution(): bool

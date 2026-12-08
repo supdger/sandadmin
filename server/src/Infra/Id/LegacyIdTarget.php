@@ -48,10 +48,7 @@ final class LegacyIdTarget
             return self::digestParts('mysql', $row['server_id'] ?? null, $row['database_name'] ?? null, null);
         }
         if ($driver === 'pgsql') {
-            $statement = $pdo->query(
-                'SELECT system_identifier::text AS server_id, current_database() AS database_name, current_schema() AS schema_name,'
-                . ' pg_is_in_recovery() AS in_recovery FROM pg_control_system()'
-            );
+            $statement = $pdo->query('SELECT system_identifier::text AS server_id, current_database() AS database_name, current_schema() AS schema_name, pg_is_in_recovery() AS in_recovery FROM pg_control_system()');
             $row = $statement instanceof \PDOStatement ? $statement->fetch(\PDO::FETCH_ASSOC) : false;
             if (!is_array($row)) {
                 throw new SnowflakeConfigException('无法读取 PostgreSQL 物理目标身份');

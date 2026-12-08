@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Db\Connection;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Db\ProcessDatabase;
 
@@ -78,6 +79,7 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
         }
         $database = new ProcessDatabase(
             $config,
+            DatabaseSession::PURPOSE_MIGRATION,
             $this->observer,
             'migration:' . $name,
         );
@@ -85,6 +87,28 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
         $this->sessions[spl_object_id($connection)] = $database;
 
         return $connection;
+    }
+
+    /** 读取登记项声明的服务端物理身份（PG system_identifier 或 MySQL server_uuid）。 */
+    public function migrationServerId(string $name): ?string
+    {
+        $definition = $this->definitions[$name] ?? null;
+        if (!$definition instanceof ConnectionDefinition) {
+            throw new ConnectionAccessException("未登记的迁移连接：{$name}");
+        }
+        if (is_string($definition->serverId) && trim($definition->serverId) !== '') {
+            return trim($definition->serverId);
+        }
+        $query = parse_url($definition->migrationTargetKey, PHP_URL_QUERY);
+        if (is_string($query) && $query !== '') {
+            parse_str($query, $params);
+            $fromQuery = $params['server_id'] ?? null;
+            if (is_string($fromQuery) && trim($fromQuery) !== '') {
+                return trim($fromQuery);
+            }
+        }
+
+        return null;
     }
 
     /** 关闭本 provider 发出的迁移会话；重复 close 按已关闭处理。 */

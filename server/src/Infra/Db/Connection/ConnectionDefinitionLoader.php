@@ -60,6 +60,7 @@ final class ConnectionDefinitionLoader
             usage: $usage,
             migrationTargetKey: self::requiredString($raw, 'migration_target_key', $index),
             connectionsPerProcess: self::positiveInt($raw, 'connections_per_process', $index),
+            serverId: self::optionalString($raw, 'server_id'),
         );
     }
 

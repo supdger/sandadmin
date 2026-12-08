@@ -90,6 +90,8 @@ final class LegacyIdPolicy
             'tables' => self::env('DB_LEGACY_SNOWFLAKE_TABLES'),
             'task_run_activation' => self::env('DB_LEGACY_SNOWFLAKE_TASK_RUN'),
             'drain_proof_file' => self::env('DB_LEGACY_SNOWFLAKE_DRAIN_FILE'),
+            'signing_pubkey' => self::env('DB_LEGACY_SNOWFLAKE_SIGNING_PUBKEY'),
+            'app_env' => self::env('APP_ENV'),
             'target_digest' => $targetDigest,
             'actual_watermarks' => $actualWatermarks,
             'activation' => $activation,
@@ -343,7 +345,16 @@ final class LegacyIdPolicy
         self::assertReference($parts['recovery'], 'recovery');
         self::assertReference($parts['approval'], 'approval');
         $activated = self::assertActivation($config['activation'] ?? null, $parts, $floor, $release);
-        self::assertDrainProof($parts, $floor, $release, $config['drain_proof_file'] ?? null, $config['actual_watermarks'] ?? null, $activated);
+        self::assertDrainProof(
+            $parts,
+            $floor,
+            $release,
+            $config['drain_proof_file'] ?? null,
+            $config['actual_watermarks'] ?? null,
+            $activated,
+            $config['signing_pubkey'] ?? null,
+            $config['app_env'] ?? null,
+        );
     }
 
     /** @return array<string, mixed> */
@@ -410,8 +421,16 @@ final class LegacyIdPolicy
     /**
      * @param array<string, string> $parts
      */
-    private static function assertDrainProof(array $parts, int $floor, string $release, mixed $fileValue, mixed $actualWatermarks, bool $activated): void
-    {
+    private static function assertDrainProof(
+        array $parts,
+        int $floor,
+        string $release,
+        mixed $fileValue,
+        mixed $actualWatermarks,
+        bool $activated,
+        mixed $signingPubkey = null,
+        mixed $appEnv = null,
+    ): void {
         if (!is_string($fileValue) || trim($fileValue) === '') {
             throw new SnowflakeConfigException('leased 模式缺少 DB_LEGACY_SNOWFLAKE_DRAIN_FILE 旧 writer 排干证明');
         }
@@ -451,9 +470,67 @@ final class LegacyIdPolicy
         }
         self::assertWriterShutdown($proof['writer_shutdown'] ?? null);
         self::assertDrainWatermarks($proof['tables'] ?? null, $floor, $actualWatermarks, $activated);
+        self::assertTrustedSignature($proof, $signingPubkey, $appEnv);
         $digest = 'sha256:' . hash('sha256', $raw);
         if ($parts['drain'] !== $digest) {
             throw new SnowflakeConfigException('切换证据 drain 摘要不是当前排干证明文件');
+        }
+    }
+
+    /**
+     * 核验审批与停机引用的可信签核来源：
+     * - 生产环境必须配置 Ed25519 签核公钥（DB_LEGACY_SNOWFLAKE_SIGNING_PUBKEY）并校验排干证明签名；
+     * - 非生产环境只要配置了公钥或证明携带 signature 字段，同样严格验签，拒绝伪造签核。
+     *
+     * @param array<array-key, mixed> $proof
+     */
+    private static function assertTrustedSignature(array $proof, mixed $signingPubkey, mixed $appEnv): void
+    {
+        $env = is_string($appEnv) ? strtolower(trim($appEnv)) : '';
+        $isProduction = in_array($env, ['prod', 'production'], true);
+        $pubkeyBase64 = is_string($signingPubkey) ? trim($signingPubkey) : '';
+        $signatureBase64 = is_string($proof['signature'] ?? null) ? trim($proof['signature']) : '';
+
+        if ($isProduction && $pubkeyBase64 === '') {
+            throw new SnowflakeConfigException('生产环境 leased 切换必须配置可信签核公钥 DB_LEGACY_SNOWFLAKE_SIGNING_PUBKEY');
+        }
+        if ($pubkeyBase64 === '' && $signatureBase64 === '') {
+            return;
+        }
+        if ($pubkeyBase64 === '' || $signatureBase64 === '') {
+            throw new SnowflakeConfigException('排干证明签核公钥与签名必须同时存在且合法');
+        }
+        $pubkey = base64_decode($pubkeyBase64, true);
+        $signature = base64_decode($signatureBase64, true);
+        if (!is_string($pubkey) || strlen($pubkey) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+            throw new SnowflakeConfigException('可信签核公钥格式非法');
+        }
+        if (!is_string($signature) || strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES) {
+            throw new SnowflakeConfigException('排干证明签核签名格式非法');
+        }
+        $payload = $proof;
+        unset($payload['signature']);
+        self::recursiveKeySort($payload);
+        try {
+            $canonical = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        } catch (\JsonException $error) {
+            throw new SnowflakeConfigException('排干证明载荷无法规范化验签', 0, $error);
+        }
+        if (!sodium_crypto_sign_verify_detached($signature, $canonical, $pubkey)) {
+            throw new SnowflakeConfigException('排干证明（含审批与停机引用）可信签核验签失败');
+        }
+    }
+
+    /** @param array<array-key, mixed> $data */
+    private static function recursiveKeySort(array &$data): void
+    {
+        if (!array_is_list($data)) {
+            ksort($data, SORT_STRING);
+        }
+        foreach ($data as &$value) {
+            if (is_array($value)) {
+                self::recursiveKeySort($value);
+            }
         }
     }
 

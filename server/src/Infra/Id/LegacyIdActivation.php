@@ -21,9 +21,9 @@ final class LegacyIdActivation
     public static function readPdo(\PDO $pdo): ?array
     {
         $dialect = SqlDialect::fromPdo($pdo);
-        $statement = $pdo->prepare(
-            'SELECT ' . $dialect->identifier('value') . ' FROM sand_system_setting WHERE ' . $dialect->identifier('key') . ' = :key'
-        );
+        $statement = $dialect->isMysql()
+            ? $pdo->prepare('SELECT `value` FROM sand_system_setting WHERE `key` = :key')
+            : $pdo->prepare('SELECT "value" FROM sand_system_setting WHERE "key" = :key');
         if (!$statement instanceof \PDOStatement) {
             throw new SnowflakeConfigException('无法读取存量编号激活登记');
         }
@@ -62,11 +62,9 @@ final class LegacyIdActivation
         if (!is_string($encoded)) {
             throw new SnowflakeConfigException('无法序列化存量编号激活登记');
         }
-        $statement = $pdo->prepare(
-            'INSERT INTO sand_system_setting (' . $dialect->identifier('key') . ', ' . $dialect->identifier('value') . ', group_code)'
-            . ' VALUES (:key, ' . $dialect->jsonParameter(':value') . ', :group_code) '
-            . $dialect->upsertNothingClause(['key'])
-        );
+        $statement = $dialect->isMysql()
+            ? $pdo->prepare('INSERT IGNORE INTO sand_system_setting (`key`, `value`, group_code) VALUES (:key, CAST(:value AS JSON), :group_code)')
+            : $pdo->prepare('INSERT INTO sand_system_setting ("key", "value", group_code) VALUES (:key, CAST(:value AS jsonb), :group_code) ON CONFLICT ("key") DO NOTHING');
         if (!$statement instanceof \PDOStatement) {
             throw new SnowflakeConfigException('无法写入存量编号激活登记');
         }

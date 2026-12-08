@@ -11,17 +11,17 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
-use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
+use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationRunner;
 
 /**
- * 缓存与锁迁移循环真库验证：空白库 0008→0011→0008→0011。
- * 结构等价、down 前锁表零行（本测试主循环不写任何锁行）、MySQL 中断口径
- * 遵守核心契约（半成品库拒绝重跑由 MigrationRunnerTest 覆盖）。
- * 需要 SAND_TEST_DB_URL；另建 <库名>_remaining 临时库，不碰共享测试库。
+ * 缓存与锁迁移循环真库验证：预分配隔离空目标 0008→0011→0008→0011。
+ * 严禁自建自删数据库；统一经由 SAND_MIGRATION_TEST_DB_URL 指向预先分配的隔离测试目标，
+ * 并通过统一迁移器 down 门禁验证锁表零行与活跃消费者拒绝。
  *
  * @phpstan-import-type Params from DriverManager
  */
@@ -30,57 +30,29 @@ final class RemainingMigrationTest extends TestCase
     private const MIGRATIONS = __DIR__ . '/../../../../database/migrations';
 
     private static ?string $url = null;
-    private static ?string $scratchDb = null;
-    private static ?Connection $adminConn = null;
     private static ?MigrationDialect $dialect = null;
 
     private ?Connection $conn = null;
 
     public static function setUpBeforeClass(): void
     {
-        $url = getenv('SAND_TEST_DB_URL');
+        $url = getenv('SAND_MIGRATION_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
             return;
         }
         $params = DatabaseUrlParser::parse($url);
-        $dbname = $params['dbname'] ?? '';
-        if ($dbname === '' || preg_match('/^[a-z0-9_]+$/', $dbname) !== 1) {
-            self::fail('SAND_TEST_DB_URL 库名非法');
-        }
         self::$url = $url;
         self::$dialect = ($params['driver'] ?? '') === 'pdo_mysql'
             ? MigrationDialect::Mysql
             : MigrationDialect::Postgres;
-        self::$scratchDb = $dbname . '_remaining';
-        self::$adminConn = DriverManager::getConnection(self::adminParams());
-        $exists = self::$adminConn->fetchOne(self::databaseExistsSql(), ['db' => self::$scratchDb]);
-        if ($exists === 0 || $exists === '0') {
-            self::$adminConn->executeStatement('CREATE DATABASE ' . self::$scratchDb);
-        }
-    }
-
-    public static function tearDownAfterClass(): void
-    {
-        if (self::$adminConn === null || self::$scratchDb === null) {
-            return;
-        }
-        $drop = 'DROP DATABASE IF EXISTS ' . self::$scratchDb;
-        if (self::$dialect === MigrationDialect::Postgres) {
-            $drop .= ' WITH (FORCE)';
-        }
-        self::$adminConn->executeStatement($drop);
-        self::$adminConn->close();
-        self::$adminConn = null;
-        self::$scratchDb = null;
-        self::$dialect = null;
     }
 
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+            self::markTestSkipped('需要 SAND_MIGRATION_TEST_DB_URL 指向预分配隔离 PostgreSQL 或 MySQL 8.4 测试库');
         }
-        $this->conn = DriverManager::getConnection(self::dbParams(self::scratchName()));
+        $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse(self::$url));
         $this->resetSchema();
     }
 
@@ -96,7 +68,6 @@ final class RemainingMigrationTest extends TestCase
     {
         $runner = $this->runner();
 
-        // 空白库升级到 0011：锁表、缓存表、过期索引依次落盘
         $report = $runner->upgrade('0011');
         $versions = array_map(static fn (array $item): string => $item['version'], $report['executed']);
         self::assertContains('0009', $versions);
@@ -106,7 +77,6 @@ final class RemainingMigrationTest extends TestCase
         $this->assertCacheTableShape();
         self::assertTrue($this->indexExists('sand_system_cache', 'ix_sand_system_cache_expire_time'));
 
-        // down 到 0008：只回退 0011/0010/0009 三步，锁表全程零行
         self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_lock'));
         $report = $runner->downgrade('host', '0008');
         self::assertSame(
@@ -115,11 +85,9 @@ final class RemainingMigrationTest extends TestCase
         );
         self::assertFalse($this->tableExists('sand_system_lock'));
         self::assertFalse($this->tableExists('sand_system_cache'));
-        // 0008 及之前的宿主结构不受回退影响，节点表防重上界保留
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
         self::assertTrue($this->tableExists('sand_system_id_node'));
 
-        // 再升级到 0011：结构等价重建，索引列序与首轮一致
         $report = $runner->upgrade('0011');
         $versions = array_map(static fn (array $item): string => $item['version'], $report['executed']);
         self::assertSame(['0009', '0010', '0011'], array_slice($versions, -3));
@@ -128,7 +96,7 @@ final class RemainingMigrationTest extends TestCase
         self::assertTrue($this->indexExists('sand_system_cache', 'ix_sand_system_cache_expire_time'));
     }
 
-    public function testLockRowsAndActiveConsumersBlock0009Rollback(): void
+    public function testLockRowsBlock0009Rollback(): void
     {
         $runner = $this->runner();
         $runner->upgrade('0011');
@@ -147,12 +115,29 @@ final class RemainingMigrationTest extends TestCase
 
         try {
             $runner->downgrade('host', '0008');
-            self::fail('锁表含登记行或活跃消费者时，0009 回退必须失败');
-        } catch (MigrationFailedException $error) {
-            self::assertStringContainsString('0009_create_lock.down.sql', $error->getMessage());
+            self::fail('锁表含登记行时，0009 回退必须被统一门禁拒绝');
+        } catch (MigrationConsistencyException $error) {
+            self::assertStringContainsString('0009 down 预检失败', $error->getMessage());
         }
         self::assertTrue($this->tableExists('sand_system_lock'));
         self::assertSame(1, $this->countRows('SELECT COUNT(*) FROM sand_system_lock'));
+    }
+
+    public function testActiveConsumerSessionBlocks0009Rollback(): void
+    {
+        $runner = $this->runner();
+        $runner->upgrade('0011');
+        $consumer = DriverManager::getConnection(DatabaseUrlParser::parse(self::$url ?? ''));
+        $consumer->fetchOne('SELECT 1');
+        try {
+            $runner->downgrade('host', '0008');
+            self::fail('同库仍有活跃消费者会话时，0009 回退必须被拒绝');
+        } catch (MigrationConsistencyException $error) {
+            self::assertStringContainsString('0009 down 预检失败', $error->getMessage());
+        } finally {
+            $consumer->close();
+        }
+        self::assertTrue($this->tableExists('sand_system_lock'));
     }
 
     private function assertLockTableShape(): void
@@ -173,50 +158,24 @@ final class RemainingMigrationTest extends TestCase
 
     private function runner(): MigrationRunner
     {
+        $target = MigrationDownPolicy::probeTarget($this->conn(), self::dialect());
+        $target['purpose'] = 'isolated_migration_test';
+
         return new MigrationRunner(
             $this->conn(),
             MigrationCatalog::load(['host' => self::migrationsDir()]),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
+            null,
+            MigrationDownPolicy::forTargets([$target]),
         );
     }
 
     private static function migrationsDir(): string
     {
-        if (self::dialect() === MigrationDialect::Mysql) {
-            return self::MIGRATIONS . '/mysql';
-        }
-
-        return self::MIGRATIONS;
-    }
-
-    /** @return Params */
-    private static function adminParams(): array
-    {
-        $params = DatabaseUrlParser::parse(self::$url ?? '');
-        if (($params['driver'] ?? '') === 'pdo_pgsql') {
-            $params['dbname'] = 'postgres';
-        }
-
-        return $params;
-    }
-
-    private static function databaseExistsSql(): string
-    {
-        if (self::dialect() === MigrationDialect::Mysql) {
-            return 'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = :db';
-        }
-
-        return 'SELECT COUNT(*) FROM pg_database WHERE datname = :db';
-    }
-
-    /** @return Params */
-    private static function dbParams(string $dbname): array
-    {
-        $params = DatabaseUrlParser::parse(self::$url ?? '');
-        $params['dbname'] = $dbname;
-
-        return $params;
+        return self::dialect() === MigrationDialect::Mysql
+            ? self::MIGRATIONS . '/mysql'
+            : self::MIGRATIONS;
     }
 
     private static function dialect(): MigrationDialect
@@ -224,13 +183,6 @@ final class RemainingMigrationTest extends TestCase
         self::assertNotNull(self::$dialect);
 
         return self::$dialect;
-    }
-
-    private static function scratchName(): string
-    {
-        self::assertNotNull(self::$scratchDb);
-
-        return self::$scratchDb;
     }
 
     private function conn(): Connection
@@ -243,12 +195,19 @@ final class RemainingMigrationTest extends TestCase
     private function resetSchema(): void
     {
         if (self::dialect() === MigrationDialect::Mysql) {
-            self::assertNotNull(self::$adminConn);
-            $scratch = self::scratchName();
-            self::$adminConn->executeStatement('DROP DATABASE IF EXISTS ' . $scratch);
-            self::$adminConn->executeStatement('CREATE DATABASE ' . $scratch);
-            $this->conn()->close();
-            $this->conn = DriverManager::getConnection(self::dbParams($scratch));
+            $tables = $this->conn()->fetchFirstColumn(
+                'SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = \'BASE TABLE\'',
+            );
+            $this->conn()->executeStatement('SET FOREIGN_KEY_CHECKS = 0');
+            try {
+                foreach ($tables as $table) {
+                    if (is_string($table) && preg_match('/^[a-z0-9_]+$/i', $table) === 1) {
+                        $this->conn()->executeStatement('DROP TABLE IF EXISTS `' . $table . '`');
+                    }
+                }
+            } finally {
+                $this->conn()->executeStatement('SET FOREIGN_KEY_CHECKS = 1');
+            }
 
             return;
         }

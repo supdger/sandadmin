@@ -28,7 +28,7 @@ final class ProcessPdoConnection implements ConnectionInterface
     {
         try {
             $statement = $this->database->pdo()->prepare($sql);
-            if ($statement instanceof ObservingPdoStatement) {
+            if ($statement instanceof ObservingPdoStatement || $statement instanceof SlowPdoStatement) {
                 $statement->suppressObservation();
             }
             if (!$statement instanceof \PDOStatement) {
@@ -45,7 +45,9 @@ final class ProcessPdoConnection implements ConnectionInterface
     {
         try {
             $pdo = $this->database->pdo();
-            $statement = $pdo instanceof ObservingPdo ? $pdo->queryUnobserved($sql) : $pdo->query($sql);
+            $statement = ($pdo instanceof ObservingPdo || $pdo instanceof SlowQueryPdo)
+                ? $pdo->queryUnobserved($sql)
+                : $pdo->query($sql);
             if (!$statement instanceof \PDOStatement) {
                 throw new \PDOException('数据库查询失败');
             }
@@ -74,7 +76,9 @@ final class ProcessPdoConnection implements ConnectionInterface
     {
         try {
             $pdo = $this->database->pdo();
-            $result = $pdo instanceof ObservingPdo ? $pdo->execUnobserved($sql) : $pdo->exec($sql);
+            $result = ($pdo instanceof ObservingPdo || $pdo instanceof SlowQueryPdo)
+                ? $pdo->execUnobserved($sql)
+                : $pdo->exec($sql);
             if ($result === false) {
                 throw new \PDOException('数据库执行失败');
             }

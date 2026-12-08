@@ -23,6 +23,7 @@ final readonly class ConnectionDefinition
         public ConnectionUsage $usage,
         public string $migrationTargetKey,
         public int $connectionsPerProcess,
+        public ?string $serverId = null,
     ) {
         if (preg_match('/^[a-z][a-z0-9_]{0,63}$/', $this->name) !== 1) {
             throw new \InvalidArgumentException("连接名 {$this->name} 不是小写蛇形");

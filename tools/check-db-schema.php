@@ -715,7 +715,9 @@ function dbgateValidateForeignKeys(array $schema, string $dialect): array
                 if ($child['type']['canonical'] !== $parent['type']['canonical']) {
                     dbgateAdd($issues, 'FK_TYPE_MISMATCH', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'column' => $col, 'child_raw' => $child['raw'], 'parent_raw' => $parent['raw'], 'raw' => $fk['raw']] + dbgateFkMeta($fk));
                 }
-                if ($child['collation'] !== $parent['collation']) {
+                $childCharset = $child['charset'] ?? (is_string($child['collation']) && str_contains($child['collation'], '_') ? explode('_', $child['collation'], 2)[0] : null);
+                $parentCharset = $parent['charset'] ?? (is_string($parent['collation']) && str_contains($parent['collation'], '_') ? explode('_', $parent['collation'], 2)[0] : null);
+                if ($childCharset !== $parentCharset || $child['collation'] !== $parent['collation']) {
                     dbgateAdd($issues, 'FK_COLLATION_MISMATCH', ['dialect' => $dialect, 'table' => $tableName, 'fk' => $fkName, 'column' => $col, 'child_raw' => $child['raw'], 'parent_raw' => $parent['raw'], 'raw' => $fk['raw']] + dbgateFkMeta($fk));
                 }
                 if ($fk['on_delete'] === 'SET NULL' && !$child['nullable']) {

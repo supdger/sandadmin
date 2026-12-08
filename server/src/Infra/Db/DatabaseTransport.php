@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Db;
 
 use PDO;
+use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 
 /**
  * @phpstan-import-type NormalizedDatabaseConfig from DatabaseConfig
@@ -154,8 +155,11 @@ final class DatabaseTransport
         return $base;
     }
 
-    public function connect(?DatabaseSessionGeneration $generation = null): PDO
-    {
+    public function connect(
+        ?DatabaseSessionGeneration $generation = null,
+        ?SqlObserverInterface $sqlObserver = null,
+        string $connectionName = 'default',
+    ): PDO {
         return new SlowQueryPdo(
             $this->dsn(),
             $this->config['user'],
@@ -163,6 +167,8 @@ final class DatabaseTransport
             $this->pdoOptions(),
             $this->driver(),
             $generation,
+            $sqlObserver,
+            $connectionName,
         );
     }
 

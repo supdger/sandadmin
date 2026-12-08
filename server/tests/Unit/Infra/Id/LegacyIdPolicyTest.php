@@ -8,11 +8,16 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Id;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Id\IdNodeCommand;
+use Sandadmin\Infra\Id\IdNodeTarget;
+use Sandadmin\Infra\Id\LeasedSnowflake;
+use Sandadmin\Infra\Id\LeaseWindow;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Infra\Id\SnowflakeConfig;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
-use Sandadmin\Task\SystemClock;
+use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 
 final class LegacyIdPolicyTest extends TestCase
 {
@@ -179,10 +184,10 @@ final class LegacyIdPolicyTest extends TestCase
         try {
             $policy->nextFor(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Infra\\File\\PdoFileRepository::insert');
             self::fail('未挂载发号器时不得自动取节点');
-        } catch (SnowflakeConfigException) {
+        } catch (SnowflakeUnavailableException) {
             $this->addToAssertionCount(1);
         }
-        SnowflakeRuntime::mount(new SnowflakeGenerator(1023, new SystemClock(), 10));
+        SnowflakeRuntime::mount($this->leasedGenerator());
         self::assertGreaterThan(1, $policy->nextFor(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Infra\\File\\PdoFileRepository::insert'));
         $highFloor = LegacyIdPolicy::fromArray($this->validLeasedConfig(['floor' => (string) (PHP_INT_MAX - 1)]));
         $this->expectException(\RuntimeException::class);
@@ -205,7 +210,7 @@ final class LegacyIdPolicyTest extends TestCase
         self::assertFalse($policy->useExplicitId(LegacyIdPolicy::TABLE_TASK_RUN, 'Sandadmin\\Infra\\File\\PdoCleanupQueue::enqueue', true));
         self::assertFalse($policy->useExplicitId(LegacyIdPolicy::TABLE_TASK_RUN, 'Sandadmin\\Task\\PdoTaskStore::insert', true));
 
-        SnowflakeRuntime::mount(new SnowflakeGenerator(1023, new SystemClock(), 10));
+        SnowflakeRuntime::mount($this->leasedGenerator());
         $floorPolicy = LegacyIdPolicy::fromArray(['mode' => 'compat', 'floor' => (string) (PHP_INT_MAX - 1)]);
         // floor 只约束 leased 切换表；回滚 compat 后不得阻断既有 MySQL 雪花写点。
         self::assertGreaterThan(1, $floorPolicy->nextFor(LegacyIdPolicy::TABLE_FILE, LegacyIdPolicy::WRITER_USER_EXPORT_FILE, true));
@@ -219,6 +224,109 @@ final class LegacyIdPolicyTest extends TestCase
         LegacyIdPolicy::mount($policy);
         $this->expectException(SnowflakeConfigException::class);
         LegacyIdPolicy::mount(LegacyIdPolicy::fromArray(['mode' => 'compat']));
+    }
+
+    public function testProductionLeasedRequiresTrustedSignatureOnDrainProof(): void
+    {
+        $config = $this->validLeasedConfig(['app_env' => 'production']);
+        $this->assertConfigRejected($config);
+
+        $keypair = sodium_crypto_sign_keypair();
+        $secret = sodium_crypto_sign_secretkey($keypair);
+        $public = base64_encode(sodium_crypto_sign_publickey($keypair));
+
+        $raw = (string) file_get_contents($this->drainFile);
+        $proof = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($proof);
+        $canonicalPayload = $proof;
+        $sort = static function (array &$data) use (&$sort): void {
+            if (!array_is_list($data)) {
+                ksort($data, SORT_STRING);
+            }
+            foreach ($data as &$value) {
+                if (is_array($value)) {
+                    $sort($value);
+                }
+            }
+        };
+        $sort($canonicalPayload);
+        $canonical = json_encode($canonicalPayload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $proof['signature'] = base64_encode(sodium_crypto_sign_detached($canonical, $secret));
+        $signedRaw = json_encode($proof, JSON_THROW_ON_ERROR);
+        file_put_contents($this->drainFile, $signedRaw);
+        $signedDigest = 'sha256:' . hash('sha256', $signedRaw);
+
+        $parts = $this->evidenceParts('1');
+        $parts['drain'] = $signedDigest;
+        $signedEvidence = $this->joinEvidence($parts);
+        $signedConfig = $this->validLeasedConfig([
+            'app_env' => 'production',
+            'signing_pubkey' => $public,
+            'evidence' => $signedEvidence,
+        ]);
+        $policy = LegacyIdPolicy::fromArray($signedConfig);
+        self::assertSame($signedEvidence, $policy->evidenceReference());
+
+        // 篡改公钥或签名必须拒绝
+        $wrongKeypair = sodium_crypto_sign_keypair();
+        $wrongPublic = base64_encode(sodium_crypto_sign_publickey($wrongKeypair));
+        $this->assertConfigRejected(array_merge($signedConfig, ['signing_pubkey' => $wrongPublic]));
+    }
+
+    private function leasedGenerator(): LeasedSnowflake
+    {
+        $wallMs = (int) floor(microtime(true) * 1000);
+        $monoMs = intdiv(hrtime(true), 1_000_000);
+        $endMs = $wallMs + 60_000;
+        $window = new LeaseWindow(
+            1023,
+            str_repeat('a', 32),
+            random_bytes(32),
+            1,
+            $wallMs - 1000,
+            $endMs,
+            $endMs + 5000,
+            $monoMs + 65_000 - SnowflakeConfig::LOCAL_DEADLINE_MARGIN_MS,
+            'test-session',
+            new IdNodeTarget('postgres', 'test-server', 'test', 'public', '127.0.0.1', 5432),
+            $wallMs,
+            $monoMs,
+        );
+
+        return new LeasedSnowflake(
+            new SnowflakeGenerator(1023),
+            $window,
+            new class extends IdNodeCommand {
+                public function __construct()
+                {
+                }
+
+                public function acquire(int $nodeId): LeaseWindow
+                {
+                    throw new \LogicException('测试桩不支持领取');
+                }
+
+                public function acquireAvailable(): ?LeaseWindow
+                {
+                    return null;
+                }
+
+                public function renew(LeaseWindow $window): LeaseWindow
+                {
+                    return $window;
+                }
+
+                public function release(LeaseWindow $window): void
+                {
+                }
+
+                public function recover(string $evidence): void
+                {
+                }
+            },
+            10,
+            getmypid() ?: 1,
+        );
     }
 
     /**

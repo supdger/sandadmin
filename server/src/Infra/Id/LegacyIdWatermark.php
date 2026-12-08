@@ -45,7 +45,8 @@ final class LegacyIdWatermark
             }
         } finally {
             if ($statsExpiry !== null) {
-                if ($pdo->exec('SET SESSION information_schema_stats_expiry = ' . $statsExpiry) === false) {
+                $restore = $pdo->prepare('SET SESSION information_schema_stats_expiry = ?');
+                if (!$restore instanceof \PDOStatement || !$restore->execute([$statsExpiry])) {
                     throw new SnowflakeConfigException('无法恢复 MySQL 元数据缓存策略');
                 }
             }
@@ -56,7 +57,15 @@ final class LegacyIdWatermark
 
     private static function readMaxId(\PDO $pdo, string $table): string
     {
-        $statement = $pdo->query('SELECT MAX(id) FROM ' . $table);
+        $statement = match ($table) {
+            LegacyIdPolicy::TABLE_FILE => $pdo->query('SELECT MAX(id) FROM sand_system_file'),
+            LegacyIdPolicy::TABLE_SESSION => $pdo->query('SELECT MAX(id) FROM sand_system_session'),
+            LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST => $pdo->query('SELECT MAX(id) FROM sand_system_lifecycle_request'),
+            LegacyIdPolicy::TABLE_AUDIT_LOG => $pdo->query('SELECT MAX(id) FROM sand_system_audit_log'),
+            LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY => $pdo->query('SELECT MAX(id) FROM sand_system_idempotency_key'),
+            LegacyIdPolicy::TABLE_TASK_RUN => $pdo->query('SELECT MAX(id) FROM sand_system_task_run'),
+            default => throw new SnowflakeConfigException('未知存量编号表：' . $table),
+        };
         if (!$statement instanceof \PDOStatement) {
             throw new SnowflakeConfigException('无法读取 ' . $table . ' 存量编号上界');
         }
@@ -94,20 +103,24 @@ final class LegacyIdWatermark
         if (!is_string($sequence) || preg_match('/^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?$/', $sequence) !== 1) {
             throw new SnowflakeConfigException('PostgreSQL ' . $table . ' identity 序列缺失或名称非法');
         }
-        $quoted = [];
-        foreach (explode('.', $sequence) as $part) {
-            $quoted[] = '"' . $part . '"';
+        $parts = explode('.', $sequence, 2);
+        $schemaName = count($parts) === 2 ? $parts[0] : 'public';
+        $seqName = count($parts) === 2 ? $parts[1] : $parts[0];
+        $sequenceStatement = $pdo->prepare('SELECT last_value, start_value FROM pg_sequences WHERE schemaname = :schema AND sequencename = :seq');
+        if (!$sequenceStatement instanceof \PDOStatement) {
+            throw new SnowflakeConfigException('无法读取 PostgreSQL ' . $table . ' 序列水位');
         }
-        $sequenceStatement = $pdo->query('SELECT last_value, is_called FROM ' . implode('.', $quoted));
-        $row = $sequenceStatement instanceof \PDOStatement ? $sequenceStatement->fetch(\PDO::FETCH_ASSOC) : false;
+        $sequenceStatement->execute(['schema' => $schemaName, 'seq' => $seqName]);
+        $row = $sequenceStatement->fetch(\PDO::FETCH_ASSOC);
         if (!is_array($row)) {
             throw new SnowflakeConfigException('无法读取 PostgreSQL ' . $table . ' 序列水位');
         }
-        $last = self::parseDecimal($row['last_value'] ?? null, $table . '.next_value', false);
-        $called = $row['is_called'] ?? null;
-        $isCalled = $called === true || $called === 't' || $called === '1' || $called === 1;
+        if ($row['last_value'] === null) {
+            return self::parseDecimal($row['start_value'] ?? null, $table . '.next_value', false);
+        }
+        $last = self::parseDecimal($row['last_value'], $table . '.next_value', false);
 
-        return $isCalled ? self::incrementDecimal($last) : $last;
+        return self::incrementDecimal($last);
     }
 
     private static function parseDecimal(mixed $value, string $field, bool $allowZero): string

@@ -323,7 +323,6 @@ final class MigrationRunnerTest extends TestCase
         }
     }
 
->>>>>>> origin/feat/step2-migrator-consistency-1207
     public function testFailedMigrationLeavesFailedRowAndBlocksNextRun(): void
     {
         $this->resetSchema();

@@ -171,4 +171,51 @@ final class OnlineChangeProbeTest extends TestCase
         self::assertContains('SIZE_ACTUAL_MISMATCH', $this->reasons($this->check(['table_bytes' => 1])));
         self::assertContains('PARTITION_SIZE_MISMATCH', $this->reasons($this->check(['partition_total_bytes' => 12345])));
     }
+
+    public function testCatalogStatsIncludesRealPartitionsAndPostgresToast(): void
+    {
+        [$pdo, $dialect] = $this->fixture();
+        $partTable = 'sand_tool_probe_part';
+        $toastTable = 'sand_tool_probe_toast';
+        try {
+            $pdo->exec('DROP TABLE IF EXISTS ' . $partTable);
+            $pdo->exec('DROP TABLE IF EXISTS ' . $toastTable);
+            if ($dialect === 'pgsql') {
+                $pdo->exec('CREATE TABLE ' . $partTable . ' (id bigint NOT NULL, bucket int NOT NULL, payload text) PARTITION BY RANGE (bucket)');
+                $pdo->exec('CREATE TABLE ' . $partTable . '_p1 PARTITION OF ' . $partTable . ' FOR VALUES FROM (0) TO (100)');
+                $pdo->exec('INSERT INTO ' . $partTable . " VALUES (1, 10, repeat('a', 4096))");
+                $partStats = ocCatalogStats($pdo, $dialect, $partTable);
+                self::assertIsArray($partStats);
+                self::assertGreaterThan(0, (int) ($partStats['partition_total_bytes'] ?? 0));
+
+                // 普通表写入大字段触发真实 TOAST，table_bytes 必须大于仅主堆的 pg_relation_size
+                $pdo->exec('CREATE TABLE ' . $toastTable . ' (id bigint PRIMARY KEY, body text NOT NULL)');
+                $pdo->exec('ALTER TABLE ' . $toastTable . ' ALTER COLUMN body SET STORAGE EXTERNAL');
+                $stmt = $pdo->prepare('INSERT INTO ' . $toastTable . ' (id, body) VALUES (:id, :body)');
+                $blob = str_repeat('x', 32768);
+                for ($i = 1; $i <= 4; $i++) {
+                    $stmt->execute(['id' => $i, 'body' => $blob]);
+                }
+                $toastStats = ocCatalogStats($pdo, $dialect, $toastTable);
+                self::assertIsArray($toastStats);
+                $heapStmt = $pdo->query("SELECT pg_relation_size('{$toastTable}'::regclass)");
+                self::assertInstanceOf(\PDOStatement::class, $heapStmt);
+                $heapOnly = (int) $heapStmt->fetchColumn();
+                self::assertGreaterThan($heapOnly, (int) ($toastStats['table_bytes'] ?? 0), 'PG 普通表容量必须计全 TOAST');
+            } else {
+                $pdo->exec(
+                    'CREATE TABLE ' . $partTable . ' (id bigint NOT NULL, bucket int NOT NULL, payload varchar(255),'
+                    . ' PRIMARY KEY (id, bucket)) ENGINE=InnoDB'
+                    . ' PARTITION BY RANGE (bucket) (PARTITION p0 VALUES LESS THAN (100), PARTITION p1 VALUES LESS THAN MAXVALUE)'
+                );
+                $pdo->exec('INSERT INTO ' . $partTable . " VALUES (1, 10, 'hello')");
+                $partStats = ocCatalogStats($pdo, $dialect, $partTable);
+                self::assertIsArray($partStats);
+                self::assertGreaterThan(0, (int) ($partStats['partition_total_bytes'] ?? 0));
+            }
+        } finally {
+            $pdo->exec('DROP TABLE IF EXISTS ' . $partTable);
+            $pdo->exec('DROP TABLE IF EXISTS ' . $toastTable);
+        }
+    }
 }

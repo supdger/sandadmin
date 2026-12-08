@@ -201,22 +201,37 @@ final class CacheAccessTest extends TestCase
     public function testOnlyPreparedMatchingVersionCanBeRead(): void
     {
         $correct = PreparedCacheKey::create($this->allowEntry(), 'deploy-test', 'core', 'color:list');
+        $staleKey = PreparedCacheKey::create($this->allowEntry(), 'deploy-test', 'core', 'stale:item');
         $rows = [
             bin2hex($correct->key()->digest()) => ['payload' => '{"colors":["red"]}'],
-            bin2hex($correct->activationKey()->digest()) => ['payload' => '{"activated":true}'],
+            bin2hex($staleKey->key()->digest()) => ['payload' => '{"stale":true}'],
+            bin2hex($correct->activationKey()->digest()) => ['payload' => json_encode([
+                'activated' => true,
+                'approved_key_digests' => [bin2hex($correct->key()->digest())],
+            ], JSON_THROW_ON_ERROR)],
         ];
         // 熔断 open 强制走兜底路径
         $circuit = new CacheCircuit(fn (): float => $this->fakeNow);
         $circuit->reportFailure();
         $access = $this->access($rows, $circuit);
 
-        // 版本匹配的白名单键：兜底 hit，载荷原样返回
+        // 版本匹配且在已验批次清单内的白名单键：兜底 hit，载荷原样返回
         $lookup = $access->rememberPrepared($correct, static function (): ?string {
             self::fail('兜底命中时 loader 不得被调用');
         });
         self::assertSame(CacheLookup::HIT, $lookup->status());
         self::assertSame('database', $lookup->layer());
         self::assertSame('{"colors":["red"]}', $lookup->value()?->raw());
+
+        // 同版本缩集后旧残留键 B：数据行仍在库但不在新激活批次 approved_key_digests 内，必须不可读
+        $staleLoads = 0;
+        $staleLookup = $access->rememberPrepared($staleKey, static function () use (&$staleLoads): ?string {
+            $staleLoads++;
+
+            return null;
+        });
+        self::assertSame(CacheLookup::UNAVAILABLE, $staleLookup->status());
+        self::assertSame(0, $staleLoads);
 
         // schema 版本错配：摘要不同 → DB 无此行 → 不可用且不回源
         $wrongSchema = PreparedCacheKey::create($this->allowEntry('v2'), 'deploy-test', 'core', 'color:list');

@@ -18,7 +18,6 @@ use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\PdoFileRepository;
-use Sandadmin\Infra\Id\CliSnowflake;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Id\LegacyIdWatermark;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
@@ -315,7 +314,6 @@ final class LegacyIdWriteTest extends PgFileCase
         $environment['DB_NAME'] = $database['dbname'];
         $environment['DB_USER'] = $database['user'];
         $environment['DB_PASSWORD'] = $database['password'];
-        $environment['SAND_IDGEN_CLI_NODE_RANGE'] = '720-730';
         $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';
         $root = dirname(__DIR__, 5);
         $command = implode(' ', [
@@ -340,11 +338,11 @@ final class LegacyIdWriteTest extends PgFileCase
         self::assertNotFalse($statement->fetchColumn());
     }
 
-    public function testCliMissingNodeRangeFailsBeforeActivationMarker(): void
+    public function testPureOpsCliDoesNotAcquireIdNode(): void
     {
-        $dialect = SqlDialect::fromPdo(self::pdo());
-        $delete = self::pdo()->prepare('DELETE FROM sand_system_setting WHERE ' . $dialect->identifier('key') . ' = :key');
-        $delete->execute(['key' => \Sandadmin\Infra\Id\LegacyIdActivation::SETTING_KEY]);
+        $beforeStmt = self::pdo()->query('SELECT COUNT(*) FROM sand_system_id_node');
+        self::assertInstanceOf(\PDOStatement::class, $beforeStmt);
+        $beforeCount = (int) $beforeStmt->fetchColumn();
         $url = getenv('SAND_TEST_DB_URL');
         self::assertIsString($url);
         $database = DatabaseConfig::normalize(['url' => $url]);
@@ -355,8 +353,6 @@ final class LegacyIdWriteTest extends PgFileCase
         $environment['DB_NAME'] = $database['dbname'];
         $environment['DB_USER'] = $database['user'];
         $environment['DB_PASSWORD'] = $database['password'];
-        unset($environment['SAND_IDGEN_CLI_NODE_RANGE']);
-        $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';
         $root = dirname(__DIR__, 5);
         $command = implode(' ', [
             escapeshellarg(PHP_BINARY),
@@ -366,88 +362,14 @@ final class LegacyIdWriteTest extends PgFileCase
         ]);
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $environment);
         self::assertIsResource($process);
-        $stderr = stream_get_contents($pipes[2]);
         fclose($pipes[1]);
         fclose($pipes[2]);
         $exit = proc_close($process);
-        self::assertSame(1, $exit);
-        self::assertIsString($stderr);
-        self::assertStringContainsString('SAND_IDGEN_CLI_NODE_RANGE', $stderr);
-        $marker = self::pdo()->prepare('SELECT ' . $dialect->identifier('value') . ' FROM sand_system_setting WHERE ' . $dialect->identifier('key') . ' = :key');
-        $marker->execute(['key' => \Sandadmin\Infra\Id\LegacyIdActivation::SETTING_KEY]);
-        self::assertFalse($marker->fetchColumn(), 'CLI 发号节点缺失时不得先写入半激活登记');
-    }
-
-    public function testCliSnowflakeDoesNotReuseLockedNode(): void
-    {
-        $oldRange = getenv('SAND_IDGEN_CLI_NODE_RANGE');
-        $oldBackwards = getenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS');
-        $previousGenerator = null;
-        try {
-            $previousGenerator = SnowflakeRuntime::generator();
-        } catch (\Sandadmin\Infra\Id\SnowflakeConfigException) {
-            $previousGenerator = null;
-        }
-        $url = getenv('SAND_TEST_DB_URL');
-        self::assertIsString($url);
-        $database = DatabaseConfig::normalize(['url' => $url]);
-        $holder = new \PDO(DatabaseConfig::buildPdoDsn($database), $database['user'], $database['password']);
-        $scriptFile = null;
-        try {
-            putenv('SAND_IDGEN_CLI_NODE_RANGE=740-740');
-            putenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS=10');
-            CliSnowflake::mountPdo($holder);
-            $scriptFile = tempnam(sys_get_temp_dir(), 'legacy-cli-lock-');
-            self::assertIsString($scriptFile);
-            $root = dirname(__DIR__, 5);
-            file_put_contents($scriptFile, sprintf(<<<'PHP'
-<?php
-declare(strict_types=1);
-use Sandadmin\Infra\Db\DatabaseConfig;
-use Sandadmin\Infra\Id\CliSnowflake;
-require %s;
-putenv('SAND_IDGEN_CLI_NODE_RANGE=740-740');
-putenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS=10');
-$config = DatabaseConfig::normalize(['url' => %s]);
-$pdo = new PDO(DatabaseConfig::buildPdoDsn($config), $config['user'], $config['password']);
-try {
-    CliSnowflake::mountPdo($pdo);
-    exit(0);
-} catch (Throwable $error) {
-    fwrite(STDERR, $error->getMessage());
-    exit(1);
-}
-PHP, var_export($root . '/server/vendor/autoload.php', true), var_export($url, true)));
-            $process = proc_open(implode(' ', [escapeshellarg(PHP_BINARY), escapeshellarg($scriptFile)]), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-            self::assertIsResource($process);
-            $stderr = stream_get_contents($pipes[2]);
-            fclose($pipes[1]);
-            fclose($pipes[2]);
-            $exit = proc_close($process);
-            self::assertNotSame(0, $exit);
-            self::assertIsString($stderr);
-            self::assertStringContainsString('占满', $stderr);
-        } finally {
-            if (is_string($scriptFile) && is_file($scriptFile)) {
-                unlink($scriptFile);
-            }
-            if ($oldRange === false) {
-                putenv('SAND_IDGEN_CLI_NODE_RANGE');
-            } else {
-                putenv('SAND_IDGEN_CLI_NODE_RANGE=' . $oldRange);
-            }
-            if ($oldBackwards === false) {
-                putenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS');
-            } else {
-                putenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS=' . $oldBackwards);
-            }
-            if ($previousGenerator instanceof SnowflakeGenerator) {
-                SnowflakeRuntime::mount($previousGenerator);
-            } else {
-                SnowflakeRuntime::reset();
-            }
-            $holder = null;
-        }
+        self::assertSame(0, $exit);
+        $afterStmt = self::pdo()->query('SELECT COUNT(*) FROM sand_system_id_node');
+        self::assertInstanceOf(\PDOStatement::class, $afterStmt);
+        $afterCount = (int) $afterStmt->fetchColumn();
+        self::assertSame($beforeCount, $afterCount, '纯运维 CLI 命令不得占用发号节点');
     }
 
     public function testPackageOpsCliBootsPolicyAndWritesAuditId(): void
@@ -464,7 +386,6 @@ PHP, var_export($root . '/server/vendor/autoload.php', true), var_export($url, t
         $environment = getenv();
         $environment['SAND_DB_URL'] = $url;
         $environment['SAND_PACKAGE_OPS_ACTOR'] = 'integration';
-        $environment['SAND_IDGEN_CLI_NODE_RANGE'] = '700-710';
         $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';
         $root = dirname(__DIR__, 5);
         $command = implode(' ', [
@@ -578,15 +499,44 @@ PHP, var_export($root . '/server/vendor/autoload.php', true), var_export($url, t
     public function testDuplicateOrDeniedIdNeverCommits(): void
     {
         $mounted = SnowflakeRuntime::generator();
-        $clock = new class implements Clock {
-            public function now(): \DateTimeImmutable
-            {
-                return new \DateTimeImmutable('2026-01-02T00:00:00+00:00');
-            }
+        $fixedMs = (new \DateTimeImmutable('2026-01-02T00:00:00+00:00'))->getTimestamp() * 1000;
+        $makeFixedGenerator = static function () use ($fixedMs): \Sandadmin\Infra\Id\LeasedSnowflake {
+            $monoMs = 1_000_000;
+            $window = new \Sandadmin\Infra\Id\LeaseWindow(
+                17,
+                str_repeat('c', 32),
+                random_bytes(32),
+                1,
+                $fixedMs - 1000,
+                $fixedMs + 60_000,
+                $fixedMs + 65_000,
+                $monoMs + 60_000,
+                'fixed-session',
+                new \Sandadmin\Infra\Id\IdNodeTarget('postgres', 'fixed', 'test', 'public', '127.0.0.1', 5432),
+                $fixedMs,
+                $monoMs,
+            );
+
+            return new \Sandadmin\Infra\Id\LeasedSnowflake(
+                new SnowflakeGenerator(17),
+                $window,
+                new class extends \Sandadmin\Infra\Id\IdNodeCommand {
+                    public function __construct() {}
+                    public function acquire(int $nodeId): \Sandadmin\Infra\Id\LeaseWindow { throw new \LogicException('stub'); }
+                    public function acquireAvailable(): ?\Sandadmin\Infra\Id\LeaseWindow { return null; }
+                    public function renew(\Sandadmin\Infra\Id\LeaseWindow $window): \Sandadmin\Infra\Id\LeaseWindow { return $window; }
+                    public function release(\Sandadmin\Infra\Id\LeaseWindow $window): void {}
+                    public function recover(string $evidence): void {}
+                },
+                10,
+                getmypid() ?: 1,
+                static fn (): int => $fixedMs,
+                static fn (): int => $monoMs,
+            );
         };
         try {
             SnowflakeRuntime::reset();
-            SnowflakeRuntime::mount(new SnowflakeGenerator(17, $clock, 10));
+            SnowflakeRuntime::mount($makeFixedGenerator());
             $first = SnowflakeRuntime::next();
             $repo = new PdoFileRepository(self::pdo());
             $row = new FileDraft(
@@ -622,7 +572,7 @@ PHP, var_export($root . '/server/vendor/autoload.php', true), var_export($url, t
             ]);
 
             SnowflakeRuntime::reset();
-            SnowflakeRuntime::mount(new SnowflakeGenerator(17, $clock, 10));
+            SnowflakeRuntime::mount($makeFixedGenerator());
             try {
                 $repo->insert($row);
                 self::fail('重复雪花 id 不应提交');

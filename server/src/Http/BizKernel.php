@@ -9,6 +9,7 @@ namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\PluginExecutionScope;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Menu\MenuService;
@@ -22,6 +23,7 @@ use Sandadmin\Module\Org\RoleRepository;
 use Sandadmin\Module\Org\RoleService;
 use Sandadmin\Module\Org\UserRepository;
 use Sandadmin\Module\Org\UserService;
+use Sandadmin\Module\Package\DbalPluginRegistry;
 
 /** 一次请求里用的用户、部门、角色、岗位、选项服务。 */
 final readonly class BizKernel
@@ -78,6 +80,12 @@ final readonly class BizKernel
             new MenuService($connection, $audit, $keys),
             self::principal($connection),
         );
+    }
+
+    /** 内核唯一插件执行边界：基于宿主权威插件账本签发并在退出时自动吊销插件连接身份。 */
+    public function pluginExecutionScope(): PluginExecutionScope
+    {
+        return new PluginExecutionScope(new DbalPluginRegistry($this->connection));
     }
 
     // 哨兵块里的身份实现只存在于开发构建，发布打包时整段剔除。

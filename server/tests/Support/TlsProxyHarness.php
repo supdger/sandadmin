@@ -170,13 +170,49 @@ final class TlsProxyHarness
     }
 
     /**
+     * 随当前测试矩阵选择真实镜像版本（PG15 / PG17 / MySQL 8.4），禁止硬编码单一 PG15。
+     */
+    private static function resolveImage(string $scheme): string
+    {
+        if ($scheme === 'mysql') {
+            $override = getenv('SAND_TLS_MYSQL_IMAGE');
+
+            return is_string($override) && trim($override) !== '' ? trim($override) : 'mysql:8.4';
+        }
+        $override = getenv('SAND_TLS_PG_IMAGE');
+        if (is_string($override) && trim($override) !== '') {
+            return trim($override);
+        }
+        $url = getenv('SAND_TEST_DB_URL');
+        if (is_string($url) && str_starts_with(strtolower($url), 'pgsql://')) {
+            try {
+                $params = \Sandadmin\Infra\Db\DatabaseConfig::normalize(['url' => $url]);
+                $dsn = \Sandadmin\Infra\Db\DatabaseConfig::buildPdoDsn($params);
+                $pdo = new \PDO($dsn, $params['user'], $params['password'], [
+                    \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+                ]);
+                $stmt = $pdo->query('SHOW server_version_num');
+                $verNum = $stmt instanceof \PDOStatement ? (int) $stmt->fetchColumn() : 0;
+                $major = intdiv($verNum, 10000);
+                if ($major >= 15) {
+                    return 'postgres:' . $major;
+                }
+            } catch (\Throwable) {
+                // 探测失败回退默认 PG15
+            }
+        }
+
+        return 'postgres:15';
+    }
+
+    /**
      * @return TlsBase
      */
     private static function startTlsServer(string $scheme, string $directory): array
     {
         $name = 'sand-tls-' . $scheme . '-' . getmypid() . '-' . bin2hex(random_bytes(3));
         $isPg = $scheme === 'pgsql';
-        $image = $isPg ? 'postgres:15' : 'mysql:8.4';
+        $image = self::resolveImage($scheme);
         $containerPort = $isPg ? 5432 : 3306;
         if ($isPg) {
             $boot = 'mkdir -p /tls && cp /certs/good.crt /tls/server.crt && cp /certs/good.key /tls/server.key && cp /certs/good-ca.crt /tls/ca.crt && chown postgres:postgres /tls/server.key && chmod 0600 /tls/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key -c ssl_ca_file=/tls/ca.crt -c ssl_min_protocol_version=TLSv1.2';

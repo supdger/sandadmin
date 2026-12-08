@@ -57,22 +57,26 @@ final class CachePrewarmTest extends TestCase
         }
     }
 
-    /** @return array{domain: string, schema_version: string, release_version: string, dataset_digest: string, max_entries: int, max_bytes: int} */
-    private function allowEntry(): array
+    /**
+     * @param list<array{business_key: string, payload: string|null}> $entries
+     * @return array{domain: string, schema_version: string, release_version: string, dataset_digest: string, max_entries: int, max_bytes: int}
+     */
+    private function allowEntry(array $entries = [['business_key' => 'color:list', 'payload' => '{"colors":["red"]}']]): array
     {
         return [
             'domain' => 'dict',
             'schema_version' => 'v1',
             'release_version' => '1.1.0',
-            'dataset_digest' => 'd1',
+            'dataset_digest' => CachePrewarmDataset::computeDatasetDigest($entries),
             'max_entries' => 10,
             'max_bytes' => 1024 * 1024,
         ];
     }
 
-    private function dataset(): CachePrewarmDataset
+    /** @param list<array{business_key: string, payload: string|null}> $entries */
+    private function dataset(array $entries = [['business_key' => 'color:list', 'payload' => '{"colors":["red"]}']]): CachePrewarmDataset
     {
-        $allow = $this->allowEntry();
+        $allow = $this->allowEntry($entries);
 
         return CachePrewarmDataset::fromAllowlist([$allow], $allow);
     }
@@ -89,13 +93,13 @@ final class CachePrewarmTest extends TestCase
     }
 
     /** @param list<array{business_key: string, payload: string|null}> $entries */
-    private function runPrewarm(array $entries, bool $redisHealthy = true): void
+    private function runPrewarm(array $entries, bool $redisHealthy = true, ?CachePrewarmDataset $dataset = null): void
     {
         self::assertNotNull($this->conn);
         (new CacheMaintenanceWorker())->prewarm(
             $this->conn,
             $this->lock(),
-            $this->dataset(),
+            $dataset ?? $this->dataset($entries),
             'deploy-test',
             'core',
             $entries,
@@ -156,8 +160,9 @@ final class CachePrewarmTest extends TestCase
         self::assertIsArray($meta);
         self::assertTrue($meta['activated']);
         self::assertSame('1.1.0', $meta['release_version']);
-        self::assertSame('d1', $meta['dataset_digest']);
+        self::assertSame($this->allowEntry()['dataset_digest'], $meta['dataset_digest']);
         self::assertSame(1, $meta['key_count']);
+        self::assertSame([bin2hex($prepared->key()->digest())], $meta['approved_key_digests']);
         self::assertIsString($meta['payload_sha256']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $meta['payload_sha256']);
     }
@@ -170,7 +175,11 @@ final class CachePrewarmTest extends TestCase
         self::assertArrayHasKey($activationHex, $this->rows([$prepared->activationKey()->digest()]));
 
         try {
-            $this->runPrewarm([['business_key' => 'color:list', 'payload' => '{"colors":["blue"]}']], false);
+            $this->runPrewarm(
+                [['business_key' => 'color:list', 'payload' => '{"colors":["blue"]}']],
+                false,
+                $this->dataset(),
+            );
             self::fail('Redis 不健康必须拒绝预热重跑');
         } catch (LockUnavailable $error) {
             self::assertSame('redis_unhealthy', $error->reason());
@@ -190,10 +199,14 @@ final class CachePrewarmTest extends TestCase
         $activationHex = bin2hex($prepared->activationKey()->digest());
 
         try {
-            $this->runPrewarm([
-                ['business_key' => 'color:list', 'payload' => '{"colors":["blue"]}'],
-                ['business_key' => 'color:list', 'payload' => '{"colors":["green"]}'],
-            ]);
+            $this->runPrewarm(
+                [
+                    ['business_key' => 'color:list', 'payload' => '{"colors":["blue"]}'],
+                    ['business_key' => 'color:list', 'payload' => '{"colors":["green"]}'],
+                ],
+                true,
+                $this->dataset(),
+            );
             self::fail('重复业务键必须拒绝预热重跑');
         } catch (\InvalidArgumentException) {
             // 预期拒绝
@@ -203,6 +216,18 @@ final class CachePrewarmTest extends TestCase
             $activationHex,
             $this->rows([$prepared->activationKey()->digest()]),
             '入口校验失败的重跑也必须撤掉同版本旧激活记录',
+        );
+    }
+
+    public function testTamperedCandidatePayloadRejectedAgainstSignedDigest(): void
+    {
+        $approvedDataset = $this->dataset([['business_key' => 'color:list', 'payload' => '{"colors":["red"]}']]);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('dataset_digest');
+        $this->runPrewarm(
+            [['business_key' => 'color:list', 'payload' => '{"colors":["tampered"]}']],
+            true,
+            $approvedDataset,
         );
     }
 }

@@ -329,7 +329,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
             return;
         }
         try {
-            $statement = $this->pdo instanceof ObservingPdo
+            $statement = ($this->pdo instanceof ObservingPdo || $this->pdo instanceof SlowQueryPdo)
                 ? $this->pdo->queryUnobserved('SELECT 1')
                 : $this->pdo->query('SELECT 1');
             if ($statement === false) {

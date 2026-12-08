@@ -76,11 +76,7 @@ witness `seal` 推进。任一提交或 seal 结果不明，本 token 立即熔�
 恢复证据必须绑定旧写主隔离、恢复工单与审批引用。计划切主时恢复证据中的物理目标是替换写主；冻结域允许 witness 在核验隔离证据和一次性授权后完成旧目标到新目标的显式迁移，active worker 的目标一致性检查不放松。两者都由部署控制端核验，应用侧只机检
 目标、域与引用形状，不判断字符串本身。
 
-一次性 CLI（`bin/task-dispatch.php`、`tools/package-ops`）不在 webman 固定布局内，
-不能复用上述槽位。需要显式雪花的 CLI 使用 `SAND_IDGEN_CLI_NODE_RANGE` 独立小号段；
-该号段必须与 `SAND_IDGEN_NODE_RANGE` 不重叠。CLI 在业务库连接上按节点抢
-PostgreSQL advisory lock 或 MySQL `GET_LOCK`，连接关闭或进程退出即释放；号段占满即拒启，
-绝不靠复用节点或自建同节点实例碰运气。
+纯运维 CLI（`bin/task-dispatch.php`、`tools/package-ops` 等）不占发号节点，禁止绕过见证和持久窗口直接挂载无租约发号器；仅在持有已确认 `LeasedSnowflake` 租约许可交接的 writer 上启用雪花发号。未挂载合法租约的独立命令调用 `SnowflakeRuntime::next()` 直接拒绝。
 
 ## 时钟回拨
 

@@ -91,6 +91,17 @@ final class DatabaseLease
         return $monotonicNow >= $this->localDeadline;
     }
 
+    /** 到期前提前续租窗口：剩余不足 1/3 TTL 且尚未到期时触发续租。 */
+    public function shouldRenew(float $monotonicNow): bool
+    {
+        if ($this->expired($monotonicNow)) {
+            return false;
+        }
+        $renewLeadSeconds = max(1.0, ($this->ttlMs / 1000.0) / 3.0);
+
+        return $monotonicNow >= ($this->localDeadline - $renewLeadSeconds);
+    }
+
     public function localDeadline(): float
     {
         return $this->localDeadline;

@@ -23,10 +23,14 @@ final class DbSchemaGateTest extends TestCase
         mkdir($this->dir . '/pg', 0o700, true);
         mkdir($this->dir . '/mysql', 0o700, true);
         foreach (glob($root . '/server/database/migrations/*.sql') ?: [] as $file) {
-            copy($file, $this->dir . '/pg/' . basename($file));
+            if (preg_match('/^000[1-7]_/', basename($file)) === 1) {
+                copy($file, $this->dir . '/pg/' . basename($file));
+            }
         }
         foreach (glob($root . '/server/database/migrations/mysql/*.sql') ?: [] as $file) {
-            copy($file, $this->dir . '/mysql/' . basename($file));
+            if (preg_match('/^000[1-7]_/', basename($file)) === 1) {
+                copy($file, $this->dir . '/mysql/' . basename($file));
+            }
         }
     }
 
@@ -172,6 +176,25 @@ final class DbSchemaGateTest extends TestCase
             dirname(__DIR__, 4) . '/server/database/migrations',
             dirname(__DIR__, 4) . '/server/database/migrations/mysql',
         ));
+    }
+
+    public function testMysqlFkDifferentCharsetWithoutExplicitCollationIsRejected(): void
+    {
+        $pgParent = "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\n"
+            . "CREATE TABLE sand_tool_cs_parent (code varchar(20) PRIMARY KEY);\n";
+        $pgChild = "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\n"
+            . "CREATE TABLE sand_tool_cs_child (id bigint PRIMARY KEY, parent_code varchar(20) NOT NULL,"
+            . " CONSTRAINT fk_sand_tool_cs_child_parent FOREIGN KEY (parent_code) REFERENCES sand_tool_cs_parent (code));\n";
+        $myParent = "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\n"
+            . "CREATE TABLE sand_tool_cs_parent (code varchar(20) PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n";
+        $myChild = "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\n"
+            . "CREATE TABLE sand_tool_cs_child (id bigint PRIMARY KEY, parent_code varchar(20) NOT NULL,"
+            . " CONSTRAINT fk_sand_tool_cs_child_parent FOREIGN KEY (parent_code) REFERENCES sand_tool_cs_parent (code))"
+            . " ENGINE=InnoDB DEFAULT CHARSET=latin1;\n";
+
+        $this->writePair('0008', 'create_cs_parent', $pgParent, $myParent);
+        $this->writePair('0009', 'create_cs_child', $pgChild, $myChild);
+        self::assertContains('FK_COLLATION_MISMATCH', $this->reasons());
     }
 
     public function testValid0008PairPasses(): void

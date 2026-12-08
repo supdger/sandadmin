@@ -15,13 +15,32 @@ use Sandadmin\Infra\Db\Connection\ConnectionOwnerType;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use Sandadmin\Infra\Db\Connection\PluginExecutionScope;
+use Sandadmin\Infra\Db\Connection\PluginIdentityState;
+use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
+use Sandadmin\Infra\Migration\MigrationCommand;
+use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
-use Sandadmin\Infra\Migration\MigrationCommand;
 
 /** 命名连接注册表的静态装配语义：不连真实数据库，只核对隔离、复用、归属与显式失败。 */
 final class ConnectionRegistryTest extends TestCase
 {
+    private static string $caFile = '';
+
+    public static function setUpBeforeClass(): void
+    {
+        self::$caFile = sys_get_temp_dir() . '/sand-conn-reg-ca-' . getmypid() . '.pem';
+        file_put_contents(self::$caFile, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        if (self::$caFile !== '' && is_file(self::$caFile)) {
+            @unlink(self::$caFile);
+        }
+    }
+
     public function testNamedRuntimeConnectionsAreIsolatedAndReused(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
@@ -38,9 +57,10 @@ final class ConnectionRegistryTest extends TestCase
     public function testPluginOwnershipIsIsolatedFromHost(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $identity = self::beginPlugin();
-        $plugin = $registry->forPlugin($identity, 'orders');
-        PluginConnectionIdentity::leave($identity);
+        $plugin = self::pluginScope()->execute(
+            'inventory',
+            static fn (PluginConnectionIdentity $identity) => $registry->forPlugin($identity, 'orders'),
+        );
 
         self::assertSame('plugin_orders', $plugin->getParams()['dbname'] ?? null);
         $this->expectException(ConnectionAccessException::class);
@@ -51,44 +71,93 @@ final class ConnectionRegistryTest extends TestCase
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
 
-        $identity = self::beginPlugin('other-plugin');
-        try {
-            $registry->forPlugin($identity, 'orders');
-            self::fail('未声明归属的插件连接必须失败');
-        } catch (ConnectionAccessException) {
-            $this->addToAssertionCount(1);
-        } finally {
-            PluginConnectionIdentity::leave($identity);
-        }
+        $this->expectException(ConnectionAccessException::class);
+        self::pluginScope('other-plugin')->execute(
+            'other-plugin',
+            static fn (PluginConnectionIdentity $identity) => $registry->forPlugin($identity, 'orders'),
+        );
     }
 
     public function testUninstalledPluginCannotEnterConnectionExecution(): void
     {
-        $plugins = new MemoryPluginRegistry();
+        $scope = new PluginExecutionScope(new MemoryPluginRegistry());
 
         $this->expectException(ConnectionAccessException::class);
-        PluginConnectionIdentity::begin($plugins, 'inventory');
+        $scope->execute('inventory', static fn (PluginConnectionIdentity $identity): string => $identity->code());
+    }
+
+    public function testDirectIdentityIssuanceOutsideKernelScopeIsRejected(): void
+    {
+        $plugins = new MemoryPluginRegistry();
+        $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $scope = new PluginExecutionScope($plugins);
+
+        $this->expectException(ConnectionAccessException::class);
+        PluginConnectionIdentity::issueFromKernel('inventory', $plugins, new PluginIdentityState(), $scope);
     }
 
     public function testConnectionIdentityExpiresWhenPluginExecutionReturns(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $identity = self::beginPlugin();
-        PluginConnectionIdentity::leave($identity);
+        $leaked = self::pluginScope()->execute(
+            'inventory',
+            static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => $identity,
+        );
 
         $this->expectException(ConnectionAccessException::class);
-        $registry->forPlugin($identity, 'orders');
+        $registry->forPlugin($leaked, 'orders');
     }
 
     public function testClonedConnectionIdentityExpiresWithOriginalExecution(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $identity = self::beginPlugin();
-        $copy = clone $identity;
-        PluginConnectionIdentity::leave($identity);
+        $copy = self::pluginScope()->execute(
+            'inventory',
+            static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => clone $identity,
+        );
 
         $this->expectException(ConnectionAccessException::class);
         $registry->forPlugin($copy, 'orders');
+    }
+
+    public function testNamedMigrationRejectsSameDatabaseOnDifferentPrimaryServerId(): void
+    {
+        $conn = $this->createMock(\Doctrine\DBAL\Connection::class);
+        $conn->method('fetchAssociative')->willReturn([
+            'database_name' => 'host_write',
+            'role' => 'migrator@%',
+            'server_id' => 'actual-other-primary-uuid',
+            'read_only' => '0',
+            'super_read_only' => '0',
+        ]);
+
+        $this->expectException(MigrationConsistencyException::class);
+        MigrationCommand::assertNamedTarget(
+            $conn,
+            MigrationDialect::Mysql,
+            'mysql://127.0.0.1:3306/host_write',
+            'expected-primary-uuid',
+        );
+    }
+
+    public function testNamedMigrationRejectsMissingRegisteredServerId(): void
+    {
+        $conn = $this->createMock(\Doctrine\DBAL\Connection::class);
+        $conn->method('fetchAssociative')->willReturn([
+            'database_name' => 'host_write',
+            'role' => 'migrator@%',
+            'server_id' => 'actual-primary-uuid',
+            'read_only' => '0',
+            'super_read_only' => '0',
+        ]);
+
+        $this->expectException(MigrationConsistencyException::class);
+        MigrationCommand::assertNamedTarget(
+            $conn,
+            MigrationDialect::Mysql,
+            'mysql://127.0.0.1:3306/host_write',
+            null,
+        );
     }
 
     public function testUnknownConnectionAndMigrationUsageFailExplicitly(): void
@@ -223,6 +292,7 @@ final class ConnectionRegistryTest extends TestCase
             'database' => $database,
             'username' => 'appuser',
             'password' => 'pass',
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
         ];
     }
 
@@ -249,11 +319,11 @@ final class ConnectionRegistryTest extends TestCase
         ];
     }
 
-    private static function beginPlugin(string $code = 'inventory'): PluginConnectionIdentity
+    private static function pluginScope(string $code = 'inventory'): PluginExecutionScope
     {
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall($code, $code, '1.0.0', str_repeat('a', 64));
 
-        return PluginConnectionIdentity::begin($plugins, $code);
+        return new PluginExecutionScope($plugins);
     }
 }

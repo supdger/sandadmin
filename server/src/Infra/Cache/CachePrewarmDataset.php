@@ -28,6 +28,54 @@ final class CachePrewarmDataset
     }
 
     /**
+     * 从受信任的编译期白名单配置文件加载并匹配数据集，禁止调用方自造白名单。
+     *
+     * @param array<string, mixed> $candidate 发布清单请求预热的数据集
+     */
+    public static function fromCompiledConfig(array $candidate): self
+    {
+        if (!is_file(dirname(__DIR__, 3) . '/config/cache-fallback.php')) {
+            throw new \InvalidArgumentException('编译期缓存白名单配置不存在');
+        }
+        $config = require dirname(__DIR__, 3) . '/config/cache-fallback.php';
+        if (!is_array($config) || !isset($config['allowlist']) || !is_array($config['allowlist']) || !array_is_list($config['allowlist'])) {
+            throw new \InvalidArgumentException('编译期缓存白名单配置格式非法');
+        }
+        /** @var list<array<string, mixed>> $allowlist */
+        $allowlist = $config['allowlist'];
+
+        return self::fromAllowlist($allowlist, $candidate);
+    }
+
+    /**
+     * 计算规范化全量预热数据集摘要（按 business_key 字典序排序，绑定每个键与载荷内容）。
+     *
+     * @param list<array<string, mixed>> $entries
+     */
+    public static function computeDatasetDigest(array $entries): string
+    {
+        $pairs = [];
+        foreach ($entries as $entry) {
+            $businessKey = $entry['business_key'] ?? null;
+            $payload = $entry['payload'] ?? null;
+            if (!is_string($businessKey) || $businessKey === '' || (!is_string($payload) && $payload !== null)) {
+                throw new \InvalidArgumentException('预热条目必须是 business_key + string|null payload');
+            }
+            if (array_key_exists($businessKey, $pairs)) {
+                throw new \InvalidArgumentException('预热业务键重复：' . $businessKey);
+            }
+            $pairs[$businessKey] = $payload;
+        }
+        ksort($pairs, SORT_STRING);
+        $chunks = [];
+        foreach ($pairs as $key => $payload) {
+            $chunks[] = $key . "\0" . (is_string($payload) ? 'v:' . hash('sha256', $payload) : 'null') . "\n";
+        }
+
+        return 'sha256:' . hash('sha256', implode('', $chunks));
+    }
+
+    /**
      * @param list<array<string, mixed>> $allowlist 编译期 cache-fallback.php 的 allowlist 段
      * @param array<string, mixed> $candidate 发布清单请求预热的数据集
      */

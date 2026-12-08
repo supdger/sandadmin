@@ -12,6 +12,21 @@ use Sandadmin\Infra\Db\ProcessDatabase;
 
 final class ProcessDatabaseConfigTest extends TestCase
 {
+    private static string $caFile = '';
+
+    public static function setUpBeforeClass(): void
+    {
+        self::$caFile = sys_get_temp_dir() . '/sand-process-db-config-ca-' . getmypid() . '.pem';
+        file_put_contents(self::$caFile, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        if (self::$caFile !== '' && is_file(self::$caFile)) {
+            @unlink(self::$caFile);
+        }
+    }
+
     public function testMysqlDriverSelectedWithoutConnecting(): void
     {
         $connection = (new ProcessDatabase([
@@ -21,6 +36,7 @@ final class ProcessDatabaseConfigTest extends TestCase
             'database' => 'app',
             'username' => 'appuser',
             'password' => 'pass',
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
         ]))->dbal();
         $params = $connection->getParams();
 
@@ -42,6 +58,7 @@ final class ProcessDatabaseConfigTest extends TestCase
             'username' => 'appuser',
             'password' => 'pass',
             'charset' => 'utf8',
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
         ]))->dbal();
 
         self::assertSame('utf8', $connection->getParams()['charset'] ?? null);
@@ -56,6 +73,7 @@ final class ProcessDatabaseConfigTest extends TestCase
             'database' => 'app',
             'username' => 'appuser',
             'password' => 'pass',
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
         ]))->dbal();
 
         self::assertSame('pdo_mysql', $connection->getParams()['driver'] ?? null);
@@ -65,6 +83,7 @@ final class ProcessDatabaseConfigTest extends TestCase
     {
         $connection = (new ProcessDatabase([
             'url' => 'pdo-mysql://appuser:pass@db.example/app?charset=utf8mb4',
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
         ]))->dbal();
         $params = $connection->getParams();
 
@@ -83,6 +102,7 @@ final class ProcessDatabaseConfigTest extends TestCase
             'database' => 'app',
             'username' => 'appuser',
             'password' => 'pass',
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
         ]))->dbal();
         $params = $connection->getParams();
 

@@ -31,7 +31,6 @@ require __DIR__ . '/../server/vendor/autoload.php';
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
-use Sandadmin\Infra\Id\CliSnowflake;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
@@ -106,8 +105,6 @@ function openPackageDb(bool $memoryHint): Connection
         exit(2);
     }
     try {
-        $mode = getenv('DB_LEGACY_SNOWFLAKE_MODE');
-        CliSnowflake::mountPdo($native, is_string($mode) && trim($mode) === 'leased');
         LegacyIdPolicy::mountPdo($native);
     } catch (\Throwable $error) {
         fwrite(STDERR, '  ' . $error->getMessage() . "\n");

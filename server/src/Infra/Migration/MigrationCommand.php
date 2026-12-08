@@ -63,6 +63,7 @@ final class MigrationCommand
             }
 
             $namedProvider = null;
+            $provider = null;
             if (isset($options['connection'])) {
                 $databaseConfig = require dirname(__DIR__, 3) . '/config/database.php';
                 if (!is_array($databaseConfig)) {
@@ -84,7 +85,12 @@ final class MigrationCommand
                 $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
                 $dialect = MigrationDialect::fromConnection($conn);
                 if ($namedProvider instanceof NamedMigrationConnectionProvider) {
-                    self::assertNamedTarget($conn, $dialect, $namedProvider->migrationTargetKey($options['connection']));
+                    self::assertNamedTarget(
+                        $conn,
+                        $dialect,
+                        $namedProvider->migrationTargetKey($options['connection']),
+                        $namedProvider->migrationServerId($options['connection']),
+                    );
                 }
                 $dir = self::resolveMigrationsDir($baseDir, $dialect);
                 $catalog = MigrationCatalog::load(['host' => $dir]);
@@ -141,6 +147,8 @@ final class MigrationCommand
                 try {
                     if ($namedProvider instanceof NamedMigrationConnectionProvider) {
                         $namedProvider->closeConnection($conn);
+                    } elseif ($provider instanceof DbalMigrationConnectionProvider) {
+                        $provider->closeConnection($conn);
                     } else {
                         $conn->close();
                     }
@@ -369,19 +377,30 @@ final class MigrationCommand
             && preg_match('/\A[A-Za-z0-9][A-Za-z0-9._:\/-]*\z/', $actor) === 1;
     }
 
-    /** 建连后核对真实写主角色与物理库/schema，防止命名配置指向登记摘要以外的目标或只读副本。 */
-    private static function assertNamedTarget(
+    /**
+     * 建连后核对真实写主角色、实测服务端物理身份（PG system_identifier / MySQL server_uuid）
+     * 与物理库/schema，防止同名库落到另一台写主或只读副本。
+     */
+    public static function assertNamedTarget(
         \Doctrine\DBAL\Connection $conn,
         MigrationDialect $dialect,
         string $targetKey,
+        ?string $expectedServerId = null,
     ): void {
         $observed = MigrationDownPolicy::probeTarget($conn, $dialect);
         $parts = parse_url($targetKey);
         $pathParts = is_array($parts) ? explode('/', trim((string) ($parts['path'] ?? ''), '/')) : [];
         $expectedDatabase = $pathParts[0] ?? '';
         $expectedSchema = $dialect === MigrationDialect::Postgres ? ($pathParts[1] ?? '') : $expectedDatabase;
-        if ($expectedDatabase !== $observed['database'] || $expectedSchema !== $observed['schema'] || $observed['role'] === '' || $observed['write_primary'] !== true) {
-            throw new MigrationConsistencyException('命名迁移连接的建连后物理目标、写主角色与登记摘要不一致');
+        if ($expectedServerId === null || trim($expectedServerId) === '') {
+            throw new MigrationConsistencyException('命名迁移连接缺少登记的服务端物理身份（server_id），禁止执行');
+        }
+        if ($expectedServerId !== $observed['server_id']
+            || $expectedDatabase !== $observed['database']
+            || $expectedSchema !== $observed['schema']
+            || $observed['role'] === ''
+        ) {
+            throw new MigrationConsistencyException('命名迁移连接的实测服务端物理身份、写主角色、库名或 schema 与登记值不一致');
         }
     }
 

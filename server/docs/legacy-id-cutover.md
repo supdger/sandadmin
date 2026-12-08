@@ -71,7 +71,7 @@ GRANT SELECT, INSERT ON sand_system_setting TO <运行角色>;
 
 `server/bin/task-dispatch.php` 打开任务 PDO 后立即装配同一不可变策略；`tools/package-ops` 打开包数据库连接后也走同一启动门禁。 leased 证据、floor 与 drain 文件因此必须对 Web 进程、任务 CLI 和包运维 CLI 使用同一套环境值；任何入口缺证据或连到不同物理库都会拒绝启动，而不是退回 compat 静默写号。
 
-一次性 CLI 不属于 webman 固定进程布局，不能使用 `SAND_IDGEN_NODE_ID` 的连续槽位。需要显式雪花的 CLI 必须配置与 web 号段不重叠的 `SAND_IDGEN_CLI_NODE_RANGE`；入口在已打开的业务库连接上按节点逐个抢 PostgreSQL advisory lock 或 MySQL `GET_LOCK`，抢到哪个节点就挂载哪个节点，连接关闭或进程退出即释放。号段被并发 CLI 占满时启动拒绝，绝不复用节点冒险发重号。
+纯运维 CLI 不占发号节点，禁止通过会话锁绕过租约与见证挂载独立发号器；需要显式发号的 writer 必须通过统一的 `LeasedSnowflake` 租约许可交接启用。未挂载合法租约的命令调用发号直接拒绝。
 
 ## 受控范围
 

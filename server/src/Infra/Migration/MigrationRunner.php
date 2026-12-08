@@ -665,8 +665,15 @@ final class MigrationRunner
         $checksum = $direction === 'up' ? $file->checksum : $file->downChecksum();
         $sql = $direction === 'up' ? $file->sql() : $file->downSql();
         $status = $direction === 'up' ? 'applied' : 'rolled_back';
+        $protectedTable = $this->protectedDownTable($file, $direction);
         $this->conn->beginTransaction();
         try {
+            if ($protectedTable !== null && $this->tableExists($protectedTable)) {
+                // 排他锁持续到 DROP TABLE 事务提交，堵死预检之后迟到消费者的时间窗。
+                $this->conn->executeStatement('LOCK TABLE ' . $protectedTable . ' IN ACCESS EXCLUSIVE MODE NOWAIT');
+                $this->assertProtectedTableConsumersAbsent($file->version, $protectedTable);
+                $this->assertTableZeroRows($file->version, $protectedTable);
+            }
             $this->execNative($sql);
             $this->ledger->ensureTable();
             $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
@@ -718,27 +725,53 @@ final class MigrationRunner
                 ++$completed;
                 $this->journal->confirmStep($attempt, $completed);
             }
-            foreach (SqlStatementSplitter::split($sql) as $statement) {
-                if ($this->isMysqlDataStatement($statement)) {
-                    $this->conn->beginTransaction();
-                    try {
+            $protectedTable = $this->protectedDownTable($file, $direction);
+            $tableLocked = false;
+            if ($protectedTable !== null && $this->tableExists($protectedTable)) {
+                // MySQL 持有 WRITE 表锁期间复核零会话与零行，并直接执行 DROP TABLE，
+                // 保证隔离持续到删表完成；异常路径在 finally 释放表锁。
+                $this->conn->executeStatement('LOCK TABLES ' . $protectedTable . ' WRITE');
+                $tableLocked = true;
+            }
+            try {
+                if ($tableLocked) {
+                    $this->assertProtectedTableConsumersAbsent($file->version, $protectedTable);
+                    $this->assertTableZeroRows($file->version, $protectedTable);
+                }
+                foreach (SqlStatementSplitter::split($sql) as $statement) {
+                    if ($this->isMysqlDataStatement($statement)) {
+                        $this->conn->beginTransaction();
+                        try {
+                            $this->execNative($statement);
+                            $this->assertMysqlNoWarnings();
+                            ++$completed;
+                            $this->journal->confirmStep($attempt, $completed);
+                            $this->assertProtectedSession();
+                            $this->conn->commit();
+                        } catch (\Throwable $error) {
+                            if ($this->conn->isTransactionActive()) {
+                                $this->conn->rollBack();
+                            }
+                            throw $error;
+                        }
+                    } else {
                         $this->execNative($statement);
                         $this->assertMysqlNoWarnings();
+                        if ($tableLocked) {
+                            $this->conn->executeStatement('UNLOCK TABLES');
+                            $tableLocked = false;
+                        }
                         ++$completed;
                         $this->journal->confirmStep($attempt, $completed);
-                        $this->assertProtectedSession();
-                        $this->conn->commit();
-                    } catch (\Throwable $error) {
-                        if ($this->conn->isTransactionActive()) {
-                            $this->conn->rollBack();
-                        }
-                        throw $error;
                     }
-                } else {
-                    $this->execNative($statement);
-                    $this->assertMysqlNoWarnings();
-                    ++$completed;
-                    $this->journal->confirmStep($attempt, $completed);
+                }
+            } finally {
+                if ($tableLocked) {
+                    try {
+                        $this->conn->executeStatement('UNLOCK TABLES');
+                    } catch (\Throwable) {
+                        // 解锁失败不得掩盖原始异常
+                    }
                 }
             }
             $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
@@ -838,33 +871,87 @@ final class MigrationRunner
                     throw new MigrationConsistencyException('0004 down 预检失败：存在长度大于 8 的 announcement.level');
                 }
             }
-            if ($file->version === '0008' && $this->tableExists('sand_system_id_node')) {
-                $this->assertNodeConsumersAbsent();
-                $count = $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_id_node');
-                if ((is_int($count) || (is_string($count) && ctype_digit($count))) && (int) $count > 0) {
-                    throw new MigrationConsistencyException('0008 down 预检失败：节点表存在永久行');
-                }
+            $protectedTable = $this->protectedDownTable($file, 'down');
+            if ($protectedTable !== null && $this->tableExists($protectedTable)) {
+                $this->assertProtectedTableConsumersAbsent($file->version, $protectedTable);
+                $this->assertTableZeroRows($file->version, $protectedTable);
             }
         }
     }
 
-
-    private function assertNodeConsumersAbsent(): void
+    private function protectedDownTable(MigrationFile $file, string $direction): ?string
     {
-        // 数据库无法可靠反证“某进程以后不会再碰租约表”；隔离测试库内任何
-        // 其他同库会话都按消费者未停止处理。这个保守口径能挡住空闲但存活的发号 worker。
-        $count = $this->dialect() === MigrationDialect::Mysql
-            ? $this->conn->fetchOne(
+        if ($direction !== 'down' || $file->namespace !== 'host') {
+            return null;
+        }
+
+        return match ($file->version) {
+            '0008' => 'sand_system_id_node',
+            '0009' => 'sand_system_lock',
+            default => null,
+        };
+    }
+
+    private function assertTableZeroRows(string $version, string $table): void
+    {
+        $count = $this->conn->fetchOne('SELECT COUNT(*) FROM ' . $table);
+        if (!is_int($count) && !(is_string($count) && ctype_digit($count))) {
+            throw new MigrationConsistencyException("{$version} down 预检失败：无法确认 {$table} 行数为零");
+        }
+        if ((int) $count > 0) {
+            $label = $table === 'sand_system_id_node' ? '节点表存在永久行' : '锁表存在记录行';
+            throw new MigrationConsistencyException("{$version} down 预检失败：{$label}");
+        }
+    }
+
+    private function assertProtectedTableConsumersAbsent(string $version, string $table): void
+    {
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            $this->assertMysqlProcessVisibility($version);
+            $count = $this->conn->fetchOne(
                 'SELECT COUNT(*) FROM information_schema.PROCESSLIST'
                 . ' WHERE ID <> CONNECTION_ID() AND DB = DATABASE()',
-            )
-            : $this->conn->fetchOne(
+            );
+        } else {
+            $count = $this->conn->fetchOne(
                 'SELECT COUNT(*) FROM pg_stat_activity'
                 . ' WHERE pid <> pg_backend_pid() AND datname = current_database()',
             );
-        if ((is_int($count) || (is_string($count) && ctype_digit($count))) && (int) $count > 0) {
-            throw new MigrationConsistencyException('0008 down 预检失败：仍有活动消费者访问节点表');
         }
+        if (!is_int($count) && !(is_string($count) && ctype_digit($count))) {
+            throw new MigrationConsistencyException("{$version} down 预检失败：无法确认消费者会话隔离状态");
+        }
+        if ((int) $count > 0) {
+            throw new MigrationConsistencyException("{$version} down 预检失败：仍有活动消费者访问 {$table}");
+        }
+    }
+
+    /**
+     * MySQL 无 PROCESS 权限时 information_schema.PROCESSLIST 只返回当前账号连接，
+     * 无法看见其他账号消费者；必须 fail-closed 拒绝，不能误判为消费者已停。
+     */
+    private function assertMysqlProcessVisibility(string $version): void
+    {
+        try {
+            $grants = $this->conn->fetchFirstColumn('SHOW GRANTS FOR CURRENT_USER()');
+        } catch (\Throwable $error) {
+            throw new MigrationConsistencyException(
+                "{$version} down 预检失败：无法查询 MySQL 权限，不能确认其他账号消费者已停机",
+                0,
+                $error,
+            );
+        }
+        foreach ($grants as $grant) {
+            if (!is_string($grant)) {
+                continue;
+            }
+            if (preg_match('/^GRANT\s+(?:ALL\s+PRIVILEGES|[^;]*\bPROCESS\b[^;]*)\s+ON\s+\*\.\*\s+TO\b/i', $grant) === 1) {
+                return;
+            }
+        }
+        throw new MigrationConsistencyException(
+            "{$version} down 预检失败：当前 MySQL 账号缺少 PROCESS 权限，无法确认其他账号消费者已停机"
+        );
     }
 
     private function assertLedgerBootstrapAllowed(): void

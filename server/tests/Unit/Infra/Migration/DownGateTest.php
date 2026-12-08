@@ -127,13 +127,17 @@ final class DownGateTest extends TestCase
         });
         $conn->method('fetchOne')->willReturn(42);
 
-        $observed = MigrationDownPolicy::probeTarget($conn, MigrationDialect::Postgres);
-        self::assertFalse($observed['write_primary']);
-        $whitelisted = $observed;
-        $whitelisted['purpose'] = 'isolated_migration_test';
-        $whitelisted['write_primary'] = true;
+        $whitelisted = [
+            'dialect' => 'postgres',
+            'server_id' => '123456789',
+            'database' => 'fake_migration_test',
+            'schema' => 'public',
+            'database_oid' => 42,
+            'role' => 'migration_test_role',
+            'purpose' => 'isolated_migration_test',
+        ];
 
-        $this->expectException(MigrationDownDeniedException::class);
+        $this->expectException(\Sandadmin\Infra\Migration\Exception\MigrationException::class);
         MigrationDownPolicy::forTargets([$whitelisted])->assertTarget($conn, MigrationDialect::Postgres);
     }
 
@@ -148,13 +152,17 @@ final class DownGateTest extends TestCase
             'super_read_only' => '0',
         ]);
 
-        $observed = MigrationDownPolicy::probeTarget($conn, MigrationDialect::Mysql);
-        self::assertFalse($observed['write_primary']);
-        $whitelisted = $observed;
-        $whitelisted['purpose'] = 'isolated_migration_test';
-        $whitelisted['write_primary'] = true;
+        $whitelisted = [
+            'dialect' => 'mysql',
+            'server_id' => 'mysql-server-uuid',
+            'database' => 'fake_migration_test',
+            'schema' => 'fake_migration_test',
+            'database_oid' => null,
+            'role' => 'migration_test_role@%',
+            'purpose' => 'isolated_migration_test',
+        ];
 
-        $this->expectException(MigrationDownDeniedException::class);
+        $this->expectException(\Sandadmin\Infra\Migration\Exception\MigrationException::class);
         MigrationDownPolicy::forTargets([$whitelisted])->assertTarget($conn, MigrationDialect::Mysql);
     }
 

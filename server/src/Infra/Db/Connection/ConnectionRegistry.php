@@ -10,6 +10,7 @@ namespace Sandadmin\Infra\Db\Connection;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\Observation\SqlLogObserver;
+use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use support\Container;
@@ -191,7 +192,7 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             $config = $this->configs->resolve($configKey);
             self::assertDriverMatches($definition, $config, $key);
             ConnectionTargetGuard::assertMatches($definition, $config, $key);
-            $database = new ProcessDatabase($config, $this->observer, $key);
+            $database = new ProcessDatabase($config, DatabaseSession::PURPOSE_RUNTIME, $this->observer, $key);
             $this->databases[$key] = $database;
         }
         return $database;

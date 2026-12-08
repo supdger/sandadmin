@@ -47,8 +47,9 @@ final class FallbackCache
             $this->budget->release();
         }
         $this->circuit->reportSuccess();
-        // 激活哨兵缺失 = 该版本预热未完成或已过期，整批不可读
-        if (!isset($rows[bin2hex($key->activationKey()->digest())])) {
+        // 激活哨兵缺失、结构损坏或当前键不在本次已验批次清单中，均视为不可读（防同版本缩集残留）
+        $activationRow = $rows[bin2hex($key->activationKey()->digest())] ?? null;
+        if ($activationRow === null || !$this->isKeyApprovedByBatch($activationRow['payload'], bin2hex($dataKey->digest()))) {
             return CacheLookup::unavailable();
         }
         $row = $rows[bin2hex($dataKey->digest())] ?? null;
@@ -71,5 +72,30 @@ final class FallbackCache
         } catch (\InvalidArgumentException) {
             return CacheLookup::unavailable();
         }
+    }
+
+    /** 校验激活哨兵中已验批次清单，阻断同版本缩集预热后旧键残留被误读。 */
+    private function isKeyApprovedByBatch(mixed $activationPayload, string $dataDigestHex): bool
+    {
+        if (is_resource($activationPayload)) {
+            $activationPayload = stream_get_contents($activationPayload);
+        }
+        if (!is_string($activationPayload) || $activationPayload === '') {
+            return false;
+        }
+        try {
+            $decoded = json_decode($activationPayload, true, 16, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return false;
+        }
+        if (!is_array($decoded) || ($decoded['activated'] ?? null) !== true) {
+            return false;
+        }
+        $approved = $decoded['approved_key_digests'] ?? null;
+        if (!is_array($approved)) {
+            return false;
+        }
+
+        return in_array($dataDigestHex, $approved, true);
     }
 }

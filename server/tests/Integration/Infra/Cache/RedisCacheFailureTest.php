@@ -205,7 +205,10 @@ final class RedisCacheFailureTest extends TestCase
             [
                 'id' => SnowflakeRuntime::next(),
                 'digest' => $prepared->activationKey()->digest(),
-                'payload' => '{"activated":true}',
+                'payload' => json_encode([
+                    'activated' => true,
+                    'approved_key_digests' => [bin2hex($prepared->key()->digest())],
+                ], JSON_THROW_ON_ERROR),
                 'ttl_seconds' => 1800,
             ],
         ]);

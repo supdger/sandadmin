@@ -350,7 +350,7 @@ function ocCatalogStats(PDO $pdo, string $dialect, string $table): ?array
     if ($dialect === 'pgsql') {
         $statement = $pdo->prepare(
             'SELECT c.reltuples::bigint AS rows,'
-            . ' pg_relation_size(c.oid) AS table_bytes,'
+            . ' pg_table_size(c.oid) AS table_bytes,'
             . ' pg_indexes_size(c.oid) AS index_bytes,'
             . ' COALESCE((WITH RECURSIVE parts AS ('
             . ' SELECT inhrelid FROM pg_inherits WHERE inhparent=c.oid'
@@ -459,14 +459,14 @@ function ocDigestSections(PDO $pdo, array $queries): ?string
     return is_string($json) ? hash('sha256', $json) : null;
 }
 
-/** 全库实际结构摘要：表、列、约束、索引参与摘要，查询不到即不可证明。 */
+/** 全库实际结构摘要：表、列、约束（含 FK 引用目标/动作与 CHECK 定义）、索引参与摘要，查询不到即不可证明。 */
 function ocStructureDigest(PDO $pdo, string $dialect): ?string
 {
     if ($dialect === 'pgsql') {
         return ocDigestSections($pdo, [
             'tables' => 'SELECT table_schema,table_name,table_type FROM information_schema.tables WHERE table_schema=current_schema() ORDER BY 1,2,3',
             'columns' => 'SELECT table_schema,table_name,column_name,ordinal_position,data_type,udt_name,character_maximum_length,numeric_precision,numeric_scale,is_nullable,collation_name FROM information_schema.columns WHERE table_schema=current_schema() ORDER BY 1,2,3',
-            'constraints' => 'SELECT constraint_schema,constraint_name,table_name,constraint_type FROM information_schema.table_constraints WHERE constraint_schema=current_schema() ORDER BY 1,2,3,4',
+            'constraints' => 'SELECT n.nspname AS constraint_schema,c.conname AS constraint_name,r.relname AS table_name,c.contype AS constraint_type,c.convalidated,pg_get_constraintdef(c.oid, true) AS definition FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace JOIN pg_class r ON r.oid=c.conrelid WHERE n.nspname=current_schema() ORDER BY 1,2,3,4',
             'constraint_columns' => 'SELECT constraint_schema,constraint_name,table_name,column_name,ordinal_position FROM information_schema.key_column_usage WHERE constraint_schema=current_schema() ORDER BY 1,2,3,4,5',
             'indexes' => 'SELECT schemaname,tablename,indexname,indexdef FROM pg_indexes WHERE schemaname=current_schema() ORDER BY 1,2,3',
         ]);
@@ -475,8 +475,10 @@ function ocStructureDigest(PDO $pdo, string $dialect): ?string
     return ocDigestSections($pdo, [
         'tables' => 'SELECT TABLE_SCHEMA,TABLE_NAME,TABLE_TYPE,ENGINE,TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() ORDER BY 1,2,3',
         'columns' => 'SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,COLUMN_TYPE,IS_NULLABLE,CHARACTER_SET_NAME,COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY 1,2,3',
-        'constraints' => 'SELECT CONSTRAINT_SCHEMA,CONSTRAINT_NAME,TABLE_NAME,CONSTRAINT_TYPE FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() ORDER BY 1,2,3,4',
-        'constraint_columns' => 'SELECT CONSTRAINT_SCHEMA,CONSTRAINT_NAME,TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION FROM information_schema.KEY_COLUMN_USAGE WHERE CONSTRAINT_SCHEMA=DATABASE() ORDER BY 1,2,3,4,5',
+        'constraints' => 'SELECT CONSTRAINT_SCHEMA,CONSTRAINT_NAME,TABLE_NAME,CONSTRAINT_TYPE,ENFORCED FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() ORDER BY 1,2,3,4',
+        'constraint_columns' => 'SELECT CONSTRAINT_SCHEMA,CONSTRAINT_NAME,TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE CONSTRAINT_SCHEMA=DATABASE() ORDER BY 1,2,3,4,5',
+        'referential_constraints' => 'SELECT CONSTRAINT_SCHEMA,CONSTRAINT_NAME,TABLE_NAME,REFERENCED_TABLE_NAME,UPDATE_RULE,DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() ORDER BY 1,2,3',
+        'check_constraints' => 'SELECT CONSTRAINT_SCHEMA,CONSTRAINT_NAME,CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() ORDER BY 1,2',
         'indexes' => 'SELECT TABLE_SCHEMA,TABLE_NAME,INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME,INDEX_TYPE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY 1,2,3,5,6',
     ]);
 }
@@ -660,14 +662,15 @@ function ocPrint(array $issues, string $format, bool $probe): void
         }
     }
     $offlineOk = $offline === [];
-    $probeOk = $probeIssues === [];
+    $probeExecuted = $probe && $offlineOk;
+    $probeOk = $probeExecuted && $probeIssues === [];
     if ($format === 'json') {
         echo json_encode([
             'ok' => $issues === [],
             'offline_ok' => $offlineOk,
             'probe_requested' => $probe,
-            'probe_ok' => $probe ? $probeOk : null,
-            'target_verified' => $probe && $probeOk,
+            'probe_ok' => $probe ? ($probeExecuted ? $probeOk : false) : null,
+            'target_verified' => $probeExecuted && $probeOk,
             'offline_issues' => $offline,
             'probe_issues' => $probeIssues,
             'issues' => $issues,

@@ -89,6 +89,9 @@ final class CacheMaintenanceWorker
         for ($batch = 0; $batch < self::MAX_BATCHES; $batch++) {
             $clock = hrtime(true) / 1e9;
             if ($lease->expired($clock)) {
+                throw new LockUnavailable('expired', '缓存清理租约已到期，禁止继续写批');
+            }
+            if ($lease->shouldRenew($clock)) {
                 $lease = $lock->renew($lease);
             }
             $conn->beginTransaction();
@@ -187,6 +190,10 @@ final class CacheMaintenanceWorker
             if ($bytes > $dataset->maxBytes()) {
                 throw new LockUnavailable('budget_exceeded', '预热字节数超过白名单上限');
             }
+            $actualDigest = CachePrewarmDataset::computeDatasetDigest($entries);
+            if ($actualDigest !== $dataset->datasetDigest()) {
+                throw new \InvalidArgumentException('预热候选全量载荷摘要与签核 dataset_digest 不一致');
+            }
         } catch (\Throwable $error) {
             // 同版本重跑即使在入口校验失败，也必须尽力撤掉旧激活，不留可读残态
             $this->deleteActivationBestEffort($conn, $lock, $activationDigest);
@@ -204,6 +211,9 @@ final class CacheMaintenanceWorker
             foreach (array_chunk($expectedRows, self::PREWARM_BATCH) as $chunk) {
                 $clock = hrtime(true) / 1e9;
                 if ($lease->expired($clock)) {
+                    throw new LockUnavailable('expired', '预热租约已到期，禁止继续写批');
+                }
+                if ($lease->shouldRenew($clock)) {
                     $lease = $lock->renew($lease);
                 }
                 $conn->beginTransaction();
@@ -235,12 +245,20 @@ final class CacheMaintenanceWorker
                 static fn (array $entry): string => $entry['digest'] . "\n" . (is_string($entry['payload']) ? hash('sha256', $entry['payload'], true) : "\0"),
                 $expectedRows,
             )));
+            $approvedKeyDigests = array_map(
+                static fn (array $entry): string => bin2hex($entry['digest']),
+                $expectedRows,
+            );
+            sort($approvedKeyDigests, SORT_STRING);
+            $batchId = bin2hex(random_bytes(16));
             $activationPayload = json_encode([
                 'activated' => true,
+                'batch_id' => $batchId,
                 'release_version' => $dataset->releaseVersion(),
                 'dataset_digest' => $dataset->datasetDigest(),
                 'key_count' => count($expectedRows),
                 'payload_sha256' => $payloadDigest,
+                'approved_key_digests' => $approvedKeyDigests,
             ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
 
             $conn->beginTransaction();
