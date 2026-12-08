@@ -732,6 +732,19 @@ final class PackageArchiveTest extends TestCase
         self::assertStringContainsString('只能放在 zip 根', implode("\n", $seen['problems']));
     }
 
+    public function testPayloadSandPluginAliasRejected(): void
+    {
+        $file = $this->zip('sand-plugin-payload-alias');
+        PackageKit::fixtureZip($file, 'sand-hello', null, [
+            'plugin/sand-hello/./sand-plugin.json' => $this->sandPluginDocument(),
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertStringContainsString('只能放在 zip 根', implode("\n", $seen['problems']));
+    }
+
     public function testMismatchedSandPluginIdentityRejected(): void
     {
         $file = $this->zip('sand-plugin-mismatch');

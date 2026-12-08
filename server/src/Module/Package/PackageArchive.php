@@ -363,8 +363,14 @@ final class PackageArchive
     /** 强清单权威来源固定为 zip 根；载荷内同路径一律视为混淆来源。 */
     private static function isPayloadManifestEntry(string $name, string $payloadPrefix): bool
     {
-        $prefix = strtolower($payloadPrefix . 'sand-plugin.json');
-        $lowerName = strtolower($name);
+        try {
+            $nameSegments = SafeFs::normalizeSegments($name);
+            $payloadSegments = SafeFs::normalizeSegments($payloadPrefix);
+        } catch (SafeFsException) {
+            return false;
+        }
+        $prefix = strtolower(implode('/', $payloadSegments) . '/sand-plugin.json');
+        $lowerName = strtolower(implode('/', $nameSegments));
 
         return $lowerName === $prefix || str_starts_with($lowerName, $prefix . '/');
     }
