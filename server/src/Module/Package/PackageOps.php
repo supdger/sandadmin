@@ -51,8 +51,6 @@ final class PackageOps
 
     private ?SqlDialect $dialect = null;
 
-    private ?LegacyIdPolicy $idPolicy = null;
-
     /** @return array{status: int, body: array<string, mixed>} */
     public function overview(string $requestId): array
     {
@@ -410,15 +408,6 @@ final class PackageOps
         return $this->dialect;
     }
 
-    private function resolveIdPolicy(): LegacyIdPolicy
-    {
-        if ($this->idPolicy === null) {
-            $this->idPolicy = LegacyIdPolicy::current();
-        }
-
-        return $this->idPolicy;
-    }
-
     /**
      * @return array{status: int, body: array<string, mixed>}
      */
@@ -451,8 +440,9 @@ final class PackageOps
         ];
         $idColumn = '';
         $idValue = '';
-        if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue')) {
-            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue');
+        $idPolicy = LegacyIdPolicy::current();
+        if ($idPolicy->useExplicitId(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue')) {
+            $params['id'] = $idPolicy->nextFor(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue');
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }
@@ -505,8 +495,9 @@ final class PackageOps
         ];
         $idColumn = '';
         $idValue = '';
-        if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Module\\Package\\PackageOps::storePackage', $dialect->isMysql())) {
-            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Module\\Package\\PackageOps::storePackage', $dialect->isMysql());
+        $idPolicy = LegacyIdPolicy::current();
+        if ($idPolicy->useExplicitId(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Module\\Package\\PackageOps::storePackage', $dialect->isMysql())) {
+            $params['id'] = $idPolicy->nextFor(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Module\\Package\\PackageOps::storePackage', $dialect->isMysql());
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }

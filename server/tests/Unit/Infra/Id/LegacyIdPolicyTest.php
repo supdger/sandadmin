@@ -74,6 +74,10 @@ final class LegacyIdPolicyTest extends TestCase
         }
         $this->assertConfigRejected($this->validLeasedConfig(['target_digest' => null]));
         $this->assertConfigRejected($this->validLeasedConfig(['drain_proof_file' => null]));
+        $this->assertConfigRejected($this->validLeasedConfig(['actual_watermarks' => null]));
+        $mismatched = $this->actualWatermarks();
+        $mismatched[LegacyIdPolicy::TABLE_FILE]['max_id'] = '1';
+        $this->assertConfigRejected($this->validLeasedConfig(['actual_watermarks' => $mismatched]));
 
         /** @var array<string, mixed> $proof */
         $proof = json_decode((string) file_get_contents($this->drainFile), true, 512, JSON_THROW_ON_ERROR);
@@ -117,6 +121,32 @@ final class LegacyIdPolicyTest extends TestCase
             'evidence' => $this->joinEvidence($parts),
         ]));
         self::assertTrue($policy->isLeased());
+    }
+
+    public function testRestartAfterLeasedWritesAcceptsActivatedWatermark(): void
+    {
+        $proof = $this->drainProof('100');
+        $raw = json_encode($proof, JSON_UNESCAPED_SLASHES);
+        self::assertIsString($raw);
+        file_put_contents($this->drainProofFile('100'), $raw);
+        $parts = $this->evidenceParts('100');
+        $parts['drain'] = 'sha256:' . hash('sha256', $raw);
+        $actual = $this->actualWatermarks();
+        $actual[LegacyIdPolicy::TABLE_FILE] = ['max_id' => '101', 'next_value' => '102'];
+        $actual[LegacyIdPolicy::TABLE_TASK_RUN] = ['max_id' => '99', 'next_value' => '100'];
+        $policy = LegacyIdPolicy::fromArray($this->validLeasedConfig([
+            'floor' => '100',
+            'evidence' => $this->joinEvidence($parts),
+            'actual_watermarks' => $actual,
+        ]));
+        self::assertTrue($policy->isLeased());
+
+        $actual[LegacyIdPolicy::TABLE_TASK_RUN]['next_value'] = '101';
+        $this->assertConfigRejected($this->validLeasedConfig([
+            'floor' => '100',
+            'evidence' => $this->joinEvidence($parts),
+            'actual_watermarks' => $actual,
+        ]));
     }
 
     public function testNoAutomaticNodeAcquisition(): void
@@ -179,6 +209,7 @@ final class LegacyIdPolicyTest extends TestCase
             'floor' => $floor,
             'target_digest' => self::TARGET,
             'drain_proof_file' => $this->drainProofFile($floor),
+            'actual_watermarks' => $this->actualWatermarks(),
         ];
         foreach ($override as $key => $value) {
             $config[$key] = $value;
@@ -213,6 +244,17 @@ final class LegacyIdPolicyTest extends TestCase
             $out[] = $key . '=' . $value;
         }
         return implode(';', $out);
+    }
+
+    /** @return array<string, array{max_id:string,next_value:string}> */
+    private function actualWatermarks(): array
+    {
+        $rows = [];
+        foreach (LegacyIdPolicy::listWatermarkTables() as $table) {
+            $rows[$table] = ['max_id' => '0', 'next_value' => '1'];
+        }
+
+        return $rows;
     }
 
     private function drainProofFile(string $floor): string

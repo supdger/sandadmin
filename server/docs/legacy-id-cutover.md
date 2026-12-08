@@ -45,6 +45,8 @@ target=sha256:<64hex>;release=<迁移发行版>;floor=<正十进制>;writers=sha
 
 `tables` 必须恰好覆盖本期受控表和延期 `task_run`；每表 `max_id` 与 `next_value` 都不得超过签核 `floor`，`writer_count` 必须与仓内 writer 清单一致。`writer_shutdown.reference` 指向停止或隔离旧 writer 的独立运维记录，`recovery`/`approval` 必须与 evidence 完全相同，防止把不同审批下的碎片拼成一次切换。证明文件本身应由切换 runbook 依据真实观测生成并随签核归档；不要把数据库口令、witness 私钥或审批密钥写入该文件。
 
+启动门禁还会在当前物理库实读每张表的 `max_id` 和数据库下一个默认值：尚未出现越 `floor` 新号的受控表必须和排干观测逐字一致；已经出现越 `floor` 新号说明该表完成首次切换，允许重启继续使用同一签核。`task_run` 本期仍走数据库默认取号，水位允许从排干点继续前进，但任何时候都不得超过 `floor`；超过即拒绝启动，防止延期表悄悄侵入切换边界。
+
 ## 受控范围
 
 本期 `leased` 只覆盖：

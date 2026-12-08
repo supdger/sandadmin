@@ -11,6 +11,7 @@ use PHPUnit\Framework\Assert;
 use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Id\LegacyIdTarget;
+use Sandadmin\Infra\Id\LegacyIdWatermark;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 
 final class LegacyIdFixture
@@ -37,6 +38,12 @@ final class LegacyIdFixture
         $target = LegacyIdTarget::digestPdo($pdo);
         $writers = LegacyIdPolicy::writerInventoryDigest();
         $release = LegacyIdPolicy::releaseVersion();
+        $actualWatermarks = LegacyIdWatermark::readPdo($pdo);
+        $highestFloor = (int) $floor;
+        foreach ($actualWatermarks as $watermark) {
+            $highestFloor = max($highestFloor, (int) $watermark['max_id'], (int) $watermark['next_value']);
+        }
+        $floor = (string) $highestFloor;
         $drainFile = tempnam(sys_get_temp_dir(), 'legacy-drain-it-');
         Assert::assertIsString($drainFile);
         $tables = [];
@@ -48,7 +55,11 @@ final class LegacyIdFixture
             LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY => 2,
             LegacyIdPolicy::TABLE_TASK_RUN => 3,
         ] as $table => $writerCount) {
-            $tables[$table] = ['max_id' => '0', 'next_value' => '1', 'writer_count' => $writerCount];
+            $tables[$table] = [
+                'max_id' => $actualWatermarks[$table]['max_id'],
+                'next_value' => $actualWatermarks[$table]['next_value'],
+                'writer_count' => $writerCount,
+            ];
         }
         file_put_contents($drainFile, json_encode([
             'version' => 2,
@@ -84,7 +95,7 @@ final class LegacyIdFixture
         putenv('DB_LEGACY_SNOWFLAKE_TASK_RUN');
         putenv('DB_LEGACY_SNOWFLAKE_DRAIN_FILE=' . $drainFile);
         LegacyIdPolicy::resetForTests();
-        LegacyIdPolicy::mount(LegacyIdPolicy::fromEnvironment($target));
+        LegacyIdPolicy::mount(LegacyIdPolicy::fromEnvironment($target, $actualWatermarks));
         $backup['__drain_file'] = $drainFile;
 
         return $backup;

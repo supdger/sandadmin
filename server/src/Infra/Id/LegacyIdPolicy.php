@@ -11,7 +11,8 @@ namespace Sandadmin\Infra\Id;
  * 存量自增表切换到应用发号的过渡策略。
  * compat 保留各 writer 在既有方言下的原行为；leased 只对 id-strategy.json
  * 登记的受控表发号。策略进程内只装配一次，证据必须把目标库、发行版、
- * 存量下界、writer 清单与旧 writer 排干记录绑定到同一次签核。
+ * 存量下界、writer 清单与旧 writer 排干记录绑定到同一次签核；启动期再
+ * 实读水位，区分尚未切换、已切换重启和 task_run 延期推进三种状态。
  */
 final class LegacyIdPolicy
 {
@@ -75,8 +76,11 @@ final class LegacyIdPolicy
         $this->writers = $writers;
     }
 
-    /** 生产启动由 LegacyIdGuard 传入物理目标摘要；无上下文时 leased 必失败。 */
-    public static function fromEnvironment(?string $targetDigest = null): self
+    /**
+     * 生产启动由 LegacyIdGuard 传入物理目标摘要；无上下文时 leased 必失败。
+     * @param array<string, array{max_id:string,next_value:string}>|null $actualWatermarks 启动期实读水位
+     */
+    public static function fromEnvironment(?string $targetDigest = null, ?array $actualWatermarks = null): self
     {
         return self::fromArray([
             'mode' => self::env('DB_LEGACY_SNOWFLAKE_MODE'),
@@ -86,6 +90,7 @@ final class LegacyIdPolicy
             'task_run_activation' => self::env('DB_LEGACY_SNOWFLAKE_TASK_RUN'),
             'drain_proof_file' => self::env('DB_LEGACY_SNOWFLAKE_DRAIN_FILE'),
             'target_digest' => $targetDigest,
+            'actual_watermarks' => $actualWatermarks,
         ]);
     }
 
@@ -211,12 +216,20 @@ final class LegacyIdPolicy
         return $this->evidence;
     }
 
+    /** 本期需要核验排干水位的受控表与延期 task_run 全集。
+     * @return list<string>
+     */
+    public static function listWatermarkTables(): array
+    {
+        return array_merge(self::EXPECTED_CONTROLLED_TABLES, [self::TABLE_TASK_RUN]);
+    }
+
     /** 当前仓内受控 writer 清单摘要，供签核证据与排干证明共同绑定。 */
     public static function writerInventoryDigest(): string
     {
         [$controlled, $writers] = self::manifestControlledTables();
         $inventory = [];
-        foreach (array_merge($controlled, [self::TABLE_TASK_RUN]) as $table) {
+        foreach (self::listWatermarkTables() as $table) {
             $entries = $writers[$table];
             sort($entries);
             $inventory[$table] = $entries;
@@ -298,13 +311,13 @@ final class LegacyIdPolicy
         }
         self::assertReference($parts['recovery'], 'recovery');
         self::assertReference($parts['approval'], 'approval');
-        self::assertDrainProof($parts, $floor, $release, $config['drain_proof_file'] ?? null);
+        self::assertDrainProof($parts, $floor, $release, $config['drain_proof_file'] ?? null, $config['actual_watermarks'] ?? null);
     }
 
     /**
      * @param array<string, string> $parts
      */
-    private static function assertDrainProof(array $parts, int $floor, string $release, mixed $fileValue): void
+    private static function assertDrainProof(array $parts, int $floor, string $release, mixed $fileValue, mixed $actualWatermarks): void
     {
         if (!is_string($fileValue) || trim($fileValue) === '') {
             throw new SnowflakeConfigException('leased 模式缺少 DB_LEGACY_SNOWFLAKE_DRAIN_FILE 旧 writer 排干证明');
@@ -344,7 +357,7 @@ final class LegacyIdPolicy
             throw new SnowflakeConfigException('旧 writer 排干证明缺少有效观测/排干时间');
         }
         self::assertWriterShutdown($proof['writer_shutdown'] ?? null);
-        self::assertDrainWatermarks($proof['tables'] ?? null, $floor);
+        self::assertDrainWatermarks($proof['tables'] ?? null, $floor, $actualWatermarks);
         $digest = 'sha256:' . hash('sha256', $raw);
         if ($parts['drain'] !== $digest) {
             throw new SnowflakeConfigException('切换证据 drain 摘要不是当前排干证明文件');
@@ -371,20 +384,21 @@ final class LegacyIdPolicy
         }
     }
 
-    /** 每表水位防止只凭一句“已排干”切换：max/next 均不得超过签核 floor。 */
-    private static function assertDrainWatermarks(mixed $value, int $floor): void
+    /** 每表水位防止只凭一句“已排干”切换；未切换表必须与启动实读一致。 */
+    private static function assertDrainWatermarks(mixed $value, int $floor, mixed $actualValue): void
     {
         if (!is_array($value)) {
             throw new SnowflakeConfigException('旧 writer 排干证明缺少 tables 水位结构');
         }
         [, $writers] = self::manifestControlledTables();
-        $expectedTables = array_merge(self::EXPECTED_CONTROLLED_TABLES, [self::TABLE_TASK_RUN]);
+        $expectedTables = self::listWatermarkTables();
         sort($expectedTables);
         $actualTables = array_keys($value);
         sort($actualTables);
         if ($actualTables !== $expectedTables) {
             throw new SnowflakeConfigException('旧 writer 排干证明 tables 与受控/延期表集合不一致');
         }
+        $actualRows = self::normalizeActualRows($actualValue, $expectedTables);
         foreach ($expectedTables as $table) {
             $row = $value[$table] ?? null;
             if (!is_array($row)) {
@@ -395,11 +409,52 @@ final class LegacyIdPolicy
             if ($maxId > $floor || $nextValue > $floor) {
                 throw new SnowflakeConfigException('旧 writer 排干证明 ' . $table . ' 水位超过签核 floor');
             }
+            $actualRow = $actualRows[$table];
+            $actualMaxId = (int) $actualRow['max_id'];
+            $actualNextValue = (int) $actualRow['next_value'];
+            if ($table === self::TABLE_TASK_RUN) {
+                // task_run 本期仍走数据库默认取号；排干后水位允许继续前进，但不能越过签核 floor。
+                if ($actualMaxId > $floor || $actualNextValue > $floor) {
+                    throw new SnowflakeConfigException('延期 task_run 启动实测水位超过签核 floor');
+                }
+            } elseif ($actualMaxId <= $floor && ($maxId !== $actualRow['max_id'] || $nextValue !== $actualRow['next_value'])) {
+                // 尚未出现越 floor 的本期新号时，表仍处于切换前状态，实测必须和排干观测逐字一致。
+                throw new SnowflakeConfigException('旧 writer 排干证明 ' . $table . ' 水位与启动实测数据库不一致');
+            }
             $writerCount = $row['writer_count'] ?? null;
             if (!is_int($writerCount) || $writerCount !== count($writers[$table] ?? [])) {
                 throw new SnowflakeConfigException('旧 writer 排干证明 ' . $table . ' writer_count 与清单不一致');
             }
         }
+    }
+
+    /**
+     * @param list<string> $expectedTables
+     * @return array<string, array{max_id:string,next_value:string}>
+     */
+    private static function normalizeActualRows(mixed $value, array $expectedTables): array
+    {
+        if (!is_array($value)) {
+            throw new SnowflakeConfigException('leased 模式缺少启动期实读数据库水位');
+        }
+        $actualTables = array_keys($value);
+        sort($actualTables);
+        if ($actualTables !== $expectedTables) {
+            throw new SnowflakeConfigException('启动期实读水位表集合与受控/延期表集合不一致');
+        }
+        $rows = [];
+        foreach ($expectedTables as $table) {
+            $row = $value[$table] ?? null;
+            if (!is_array($row)) {
+                throw new SnowflakeConfigException('启动期实读水位缺少 ' . $table);
+            }
+            $rows[$table] = [
+                'max_id' => self::parseProofDecimal($row['max_id'] ?? null, 'actual.' . $table . '.max_id', true),
+                'next_value' => self::parseProofDecimal($row['next_value'] ?? null, 'actual.' . $table . '.next_value', false),
+            ];
+        }
+
+        return $rows;
     }
 
     private static function parseProofDecimal(mixed $value, string $field, bool $allowZero): string
@@ -447,7 +502,7 @@ final class LegacyIdPolicy
             throw new SnowflakeConfigException('编号策略清单缺少 tables');
         }
         $writers = [];
-        foreach (array_merge($controlled, [self::TABLE_TASK_RUN]) as $table) {
+        foreach (self::listWatermarkTables() as $table) {
             $entry = $tables[$table] ?? null;
             if (!is_array($entry)) {
                 throw new SnowflakeConfigException('编号策略清单缺少受控表 ' . $table);

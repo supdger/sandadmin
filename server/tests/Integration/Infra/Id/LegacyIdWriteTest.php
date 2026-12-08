@@ -17,6 +17,9 @@ use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\PdoFileRepository;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Infra\Id\LegacyIdTarget;
+use Sandadmin\Infra\Id\LegacyIdWatermark;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
@@ -64,6 +67,11 @@ final class LegacyIdWriteTest extends PgFileCase
 
     protected function setUp(): void
     {
+        if (self::$available) {
+            self::pdo()->exec('DELETE FROM sand_system_lifecycle_request');
+            self::pdo()->exec('DELETE FROM sand_system_session');
+            self::pdo()->exec('DELETE FROM sand_system_audit_log');
+        }
         parent::setUp();
         $this->envBackup = LegacyIdFixture::enableLeased(self::pdo());
     }
@@ -195,6 +203,13 @@ final class LegacyIdWriteTest extends PgFileCase
             LegacyIdFixture::assertSnowflakeId($statement->fetchColumn());
         }
 
+        LegacyIdPolicy::resetForTests();
+        $restarted = LegacyIdPolicy::fromEnvironment(
+            LegacyIdTarget::digestPdo(self::pdo()),
+            LegacyIdWatermark::readPdo(self::pdo()),
+        );
+        self::assertTrue($restarted->isLeased(), '已出现越 floor 新号后，重启必须用同一证据通过水位复核');
+
         self::assertGreaterThan(0, self::$userId);
         self::assertLessThan(1_000_000_000_000, self::$userId, '账号目录主键仍是数据库自增，不是雪花');
     }
@@ -240,6 +255,34 @@ final class LegacyIdWriteTest extends PgFileCase
 
     public function testSwitchBackToDatabaseDefaultDoesNotReuseCommittedIds(): void
     {
+        $dialect = SqlDialect::fromPdo(self::pdo());
+        $seed = $dialect->pdoInsertAndReturn(
+            self::pdo(),
+            'INSERT INTO sand_system_file (original_name, kind, media_type, extension, size_bytes, sha256, storage_key, visibility, purpose, usage_tracked, uploader_id)'
+            . ' VALUES (:name, :kind, :media, :ext, :size, :sha, :storage, :visibility, :purpose, :tracked, :uploader)',
+            [
+                'name' => '切换前默认行.pdf',
+                'kind' => 'document',
+                'media' => 'application/pdf',
+                'ext' => 'pdf',
+                'size' => 10,
+                'sha' => hash('sha256', 'default-before-switch'),
+                'storage' => bin2hex(random_bytes(16)),
+                'visibility' => 'private',
+                'purpose' => 'attachment',
+                'tracked' => 0,
+                'uploader' => self::$userId,
+            ],
+            'sand_system_file',
+            ['id'],
+        );
+        $seedValue = $seed['id'] ?? null;
+        if (!is_int($seedValue) && !(is_string($seedValue) && ctype_digit($seedValue))) {
+            throw new \LogicException('切换前默认行缺少 bigint 主键');
+        }
+        $seedId = (int) $seedValue;
+        self::assertGreaterThan(0, $seedId);
+
         $repo = new PdoFileRepository(self::pdo());
         $row = new FileDraft(
             originalName: '切回默认.pdf',
@@ -274,6 +317,13 @@ final class LegacyIdWriteTest extends PgFileCase
         );
         $defaultId = $repo->insert($defaultRow);
         self::assertNotSame($leasedId, $defaultId);
+        self::assertGreaterThan($seedId, $defaultId, '默认序列必须继续推进，不能复用切换前已提交行');
+        if ($dialect->isMysql()) {
+            self::assertGreaterThan($leasedId, $defaultId, 'MySQL auto_increment 必须越过显式大 id');
+        } else {
+            self::assertLessThan($leasedId, $defaultId, 'PostgreSQL identity 不应被显式雪花劫持');
+        }
+        self::assertNotNull($repo->findById($seedId));
         self::assertNotNull($repo->findById($leasedId));
         self::assertNotNull($repo->findById($defaultId));
     }
@@ -349,6 +399,48 @@ final class LegacyIdWriteTest extends PgFileCase
         } finally {
             SnowflakeRuntime::reset();
             SnowflakeRuntime::mount($mounted);
+        }
+    }
+
+
+    public function testCompatModeKeepsDialectSplitForLegacyMysqlWriters(): void
+    {
+        $compatBackup = LegacyIdFixture::backupEnv();
+        foreach (['DB_LEGACY_SNOWFLAKE_FLOOR', 'DB_LEGACY_SNOWFLAKE_EVIDENCE', 'DB_LEGACY_SNOWFLAKE_TABLES', 'DB_LEGACY_SNOWFLAKE_TASK_RUN', 'DB_LEGACY_SNOWFLAKE_DRAIN_FILE'] as $name) {
+            putenv($name);
+        }
+        putenv('DB_LEGACY_SNOWFLAKE_MODE=compat');
+        \Sandadmin\Infra\Id\LegacyIdPolicy::resetForTests();
+        try {
+            $dialect = SqlDialect::fromPdo(self::pdo());
+            $expectSnowflake = $dialect->isMysql();
+            $exportId = UserExportFile::write($this->connection(), "name,phone\n兼容,13900000013\n", self::$userId);
+            if ($expectSnowflake) {
+                LegacyIdFixture::assertSnowflakeId($exportId);
+            } else {
+                self::assertLessThan(1_000_000_000_000, $exportId);
+            }
+
+            $service = new UserService($this->connection(), new OrgAudit($this->connection()), new OrgIdempotency(null));
+            $issueSession = new \ReflectionMethod(UserService::class, 'issueSession');
+            $issueSession->setAccessible(true);
+            $token = bin2hex(random_bytes(32));
+            $issueSession->invoke($service, self::$userId, $token, '127.0.0.1', 'compat-integration');
+            $sessionValue = $this->connection()->fetchOne(
+                'SELECT id FROM sand_system_session WHERE token_hash = ?',
+                [hash('sha256', $token)],
+            );
+            if (!is_int($sessionValue) && !(is_string($sessionValue) && ctype_digit($sessionValue))) {
+                throw new \LogicException('compat 会话缺少 bigint 主键');
+            }
+            $sessionId = (int) $sessionValue;
+            if ($expectSnowflake) {
+                LegacyIdFixture::assertSnowflakeId($sessionId);
+            } else {
+                self::assertLessThan(1_000_000_000_000, $sessionId);
+            }
+        } finally {
+            LegacyIdFixture::restoreEnv($compatBackup);
         }
     }
 
