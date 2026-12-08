@@ -144,6 +144,56 @@ final class MigrationRunnerTest extends TestCase
         }
     }
 
+    public function testReleasedIdNodeRowBlocksDown(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $owner = str_repeat('o', 32);
+        $tokenHex = str_repeat('61', 32);
+        if (self::dialect() === MigrationDialect::Mysql) {
+            $this->conn()->executeStatement(
+                "INSERT INTO sand_system_id_node"
+                . " (node_id, deployment_key, allocation_mode, owner_id, lease_token,"
+                . " lease_expire_time, heartbeat_time, reserved_until_time, create_time, update_time)"
+                . " VALUES (1, 'integration-deployment', 'lease', :owner, UNHEX(:token_hex),"
+                . " '2026-01-01 00:00:02.000', '2026-01-01 00:00:01.000', '2026-01-01 00:00:01.000',"
+                . " '2026-01-01 00:00:00.000', '2026-01-01 00:00:00.000')",
+                ['owner' => $owner, 'token_hex' => $tokenHex],
+            );
+            $this->conn()->executeStatement(
+                "UPDATE sand_system_id_node SET owner_id = NULL, lease_token = NULL,"
+                . " lease_expire_time = NULL, heartbeat_time = NULL WHERE node_id = 1"
+            );
+        } else {
+            $this->conn()->executeStatement(
+                "INSERT INTO sand_system_id_node"
+                . " (node_id, deployment_key, allocation_mode, owner_id, lease_token,"
+                . " lease_expire_time, heartbeat_time, reserved_until_time, create_time, update_time)"
+                . " VALUES (1, 'integration-deployment', 'lease', :owner, decode(:token_hex, 'hex'),"
+                . " '2026-01-01 00:00:02.000+00', '2026-01-01 00:00:01.000+00', '2026-01-01 00:00:01.000+00',"
+                . " '2026-01-01 00:00:00.000+00', '2026-01-01 00:00:00.000+00')",
+                ['owner' => $owner, 'token_hex' => $tokenHex],
+            );
+            $this->conn()->executeStatement(
+                "UPDATE sand_system_id_node SET owner_id = NULL, lease_token = NULL,"
+                . " lease_expire_time = NULL, heartbeat_time = NULL WHERE node_id = 1"
+            );
+        }
+
+        try {
+            $runner->downgrade('host', '0007');
+            self::fail('已释放的节点永久行必须阻断 0008 down');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('0008 down 预检失败', $exception->getMessage());
+        }
+        self::assertTrue($this->tableExists('sand_system_id_node'));
+        self::assertSame(1, $this->countRows('SELECT COUNT(*) FROM sand_system_id_node'));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0008' AND status = 'applied'"
+        ));
+    }
+
     public function testFailedMigrationLeavesFailedRowAndBlocksNextRun(): void
     {
         $this->resetSchema();
