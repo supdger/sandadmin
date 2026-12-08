@@ -8,7 +8,11 @@ M=""; [ -s model.txt ] && M="--model $(cat model.txt)"
 echo "[$(date)] start $name" >> status.log
 T0=$(date +%s)
 trap 'echo "$(date "+%F %T")	$name	${M#--model }	$(( ($(date +%s)-T0)/60 ))min	$(grep -c run_subagent run.log 2>/dev/null)subagent	$(grep -c "agy " run.log 2>/dev/null)agy" >> ~/agent-work/assistant/usage.log; cp ~/agent-work/assistant/usage.log "$W/usage-all.log" 2>/dev/null' EXIT
-$D $M --permission-mode dangerous --respect-workspace-trust false -p --prompt-file task.md >> "$log" 2>&1
+if [ -f run.sh ]; then
+  bash ./run.sh >> "$log" 2>&1
+else
+  $D $M --permission-mode dangerous --respect-workspace-trust false -p --prompt-file task.md >> "$log" 2>&1
+fi
 # 免费模型限速（官方说法：平台算力容量限流，报错写“几秒到几分钟后重置、可重试”）：
 # 同时运行数减 1（最少 2），等到报错写的重置时间再加 30 秒，在同一个会话里接着做（devin -c，不重读任务），每项最多 3 次；只限免费 swe 任务（老板 2026-12-06）
 rl=0
