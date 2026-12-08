@@ -201,4 +201,17 @@ final class LeasedSnowflakeTest extends TestCase
         self::assertFalse($leased->stopped());
     }
 
+
+    public function testFarFutureWindowBudgetReturnsRetryableWithoutFusingLease(): void
+    {
+        $base = SnowflakeGenerator::EPOCH_MS + 5000;
+        [$leased] = $this->leased($base + 7000, $base + 8000, $base, 1000, 10, -1);
+        try {
+            $leased->next();
+            self::fail('尚未开窗且超过单次预算必须本次拒发');
+        } catch (SnowflakeUnavailableException $error) {
+            self::assertSame(SnowflakeUnavailableReason::WaitingClock, $error->reason);
+        }
+        self::assertFalse($leased->stopped());
+    }
 }

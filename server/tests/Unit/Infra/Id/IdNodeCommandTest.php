@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Infra\Id;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Id\IdNodeCommand;
 use Sandadmin\Infra\Id\IdNodeRow;
+use Sandadmin\Infra\Id\IdNodeTarget;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableReason;
 use Sandadmin\Tests\Support\FakeNodeStore;
@@ -337,4 +338,41 @@ final class IdNodeCommandTest extends TestCase
         }
     }
 
+
+    public function testReserveRaceSkipsBusyNodeAndContinuesBoundedScan(): void
+    {
+        [$command, , $witness] = $this->fixture();
+        $witness->competeInReserve();
+        $window = $command->acquireAvailable();
+        self::assertNotNull($window);
+        self::assertSame(101, $window->nodeId);
+        self::assertNotNull($witness->readNode(100)->pending);
+    }
+
+    public function testFrozenRecoveryCanRetargetReplacementPrimaryAfterWitnessAuthorization(): void
+    {
+        $dbMs = (int) floor(microtime(true) * 1000);
+        $oldTarget = new IdNodeTarget('postgres', 'old-primary', 'sand_test', 'public', '127.0.0.1', 5432);
+        $newTarget = IdTestFactory::target();
+        $oldStore = new FakeNodeStore($dbMs, $oldTarget);
+        $oldStore->registerRange(100, 109, 'test-deployment', 'fixed');
+        $witness = new FakeIdWindowWitness($oldTarget);
+        $witness->addDeployment('test-deployment', 'fixed', 100, 109);
+        $config = IdTestFactory::config();
+        $oldCommand = new IdNodeCommand($oldStore, $witness, $config, null, static fn (): int => 1001);
+        $first = $oldCommand->acquire(100);
+        $freezeEvidence = str_replace($newTarget->digest(), $oldTarget->digest(), IdTestFactory::freezeEvidence());
+        $witness->freeze($freezeEvidence, 1);
+
+        $newStore = new FakeNodeStore($dbMs, $newTarget);
+        foreach ($oldStore->listRange(100, 109) as $row) {
+            $newStore->forceRow($row);
+        }
+        $newCommand = new IdNodeCommand($newStore, $witness, $config, null, static fn (): int => 1001);
+        $newCommand->recover(IdTestFactory::recoveryEvidence());
+        self::assertTrue($witness->readDomain()->target->sameAs($newTarget));
+        self::assertSame($first->endMs, $newStore->row(100)?->reservedUntilMs);
+        $next = $newCommand->acquire(100);
+        self::assertGreaterThanOrEqual($first->endMs, $next->startMs);
+    }
 }

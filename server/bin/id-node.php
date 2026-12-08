@@ -12,6 +12,10 @@ declare(strict_types=1);
 
 require __DIR__ . '/task-cli-autoload.php';
 
+if (class_exists(\Dotenv\Dotenv::class) && is_file(dirname(__DIR__) . '/.env')) {
+    \Dotenv\Dotenv::createUnsafeMutable(dirname(__DIR__))->load();
+}
+
 use app\bootstrap\IdGeneratorGuard;
 use Sandadmin\Infra\Id\SnowflakeConfig;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;

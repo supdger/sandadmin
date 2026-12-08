@@ -61,6 +61,11 @@ final class LeasedSnowflake
         while (true) {
             $monoNow = ($this->monoMs)();
             if ($monoNow - $waitStart > SnowflakeConfig::NEXT_WAIT_MS) {
+                $timeoutWallMs = ($this->wallMs)();
+                if (!$this->stopped && $this->alive($timeoutWallMs, $monoNow) && $timeoutWallMs < $this->window->startMs) {
+                    // 健康许可尚未开窗：本次可重试拒发，不能把未来窗口误判成时钟故障。
+                    throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WaitingClock, '窗口尚未开放，本次发号可稍后重试');
+                }
                 $this->fault(SnowflakeUnavailableReason::ClockFault, '单次发号等待超过 100ms 预算');
             }
             $nowMs = ($this->wallMs)();

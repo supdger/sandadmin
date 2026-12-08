@@ -77,7 +77,18 @@ class IdNodeCommand
         $token = random_bytes(32);
         $operationId = bin2hex(random_bytes(16));
         $reserve = new WitnessReserve($domain->generation, $target, $nodeId, $high, $endMs, $operationId);
-        $this->witness->reserve($reserve);
+        try {
+            $this->witness->reserve($reserve);
+        } catch (SnowflakeUnavailableException $error) {
+            if ($error->reason !== SnowflakeUnavailableReason::Conflict) {
+                throw $error;
+            }
+            $after = $this->witness->readNode($nodeId);
+            if ($after->pending instanceof WitnessPending || self::isWatermarkMovedUp($after->confirmedUntilMs, $high) || self::isWatermarkMovedUp($after->reservedUntilMs, $high)) {
+                throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::NodeBusy, '节点已被其他 worker 预留或推进水位', $error);
+            }
+            throw $error;
+        }
 
         $occupy = new IdNodeOccupy(
             $nodeId,
@@ -321,6 +332,9 @@ class IdNodeCommand
         foreach ($domain->deployments as $deployment) {
             for ($nodeId = $deployment['range_start']; $nodeId <= $deployment['range_end']; $nodeId++) {
                 $node = $this->witness->readNode($nodeId);
+                if (!$node->target->sameAs($domain->target)) {
+                    throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '冻结快照内节点目标与发号域目标不一致');
+                }
                 $high = $node->highWatermark();
                 $restoreUpperLimits[$nodeId] = $high;
                 if ($high !== null) {
@@ -328,7 +342,7 @@ class IdNodeCommand
                 }
             }
         }
-        $authorization = $this->witness->authorizeRecovery($evidence, $domain->generation, $provenUpperLimits);
+        $authorization = $this->witness->authorizeRecovery($evidence, $domain->generation, $provenUpperLimits, $target);
         foreach ($domain->deployments as $deploymentKey => $deployment) {
             $subset = [];
             for ($nodeId = $deployment['range_start']; $nodeId <= $deployment['range_end']; $nodeId++) {
@@ -361,7 +375,7 @@ class IdNodeCommand
                 }
             }
         }
-        $this->witness->recover($evidence, $domain->generation, $provenUpperLimits, $authorization);
+        $this->witness->recover($evidence, $domain->generation, $provenUpperLimits, $target, $authorization);
     }
 
     /** @return array{0:WitnessDomain,1:IdNodeRow,2:WitnessNode} */
@@ -441,6 +455,11 @@ class IdNodeCommand
         if ($this->config->allocationMode === 'fixed' && $nodeId !== $this->config->nodeBase && $this->config->nodeBase !== null) {
             // fixed 的实际节点号可含 worker 槽位偏移，不能只等于基值；本方法只承接调用方已解析节点。
         }
+    }
+
+    private static function isWatermarkMovedUp(?int $actual, ?int $expected): bool
+    {
+        return $actual !== null && ($expected === null || $actual > $expected);
     }
 
     private function target(): IdNodeTarget

@@ -42,22 +42,22 @@ final class LeaseWindow
             throw new SnowflakeConfigException('许可窗口必须是非空半开区间');
         }
         $this->secretKey = static fn (): null => null;
-        LeaseWindowSecretStore::put($this->secretKey, $token, $sessionId, $target);
+        LeaseSecretStore::put($this->secretKey, $token, $sessionId, $target);
     }
 
     public function token(): string
     {
-        return LeaseWindowSecretStore::token($this->secretKey);
+        return LeaseSecretStore::token($this->secretKey);
     }
 
     public function sessionId(): string
     {
-        return LeaseWindowSecretStore::sessionId($this->secretKey);
+        return LeaseSecretStore::sessionId($this->secretKey);
     }
 
     public function target(): IdNodeTarget
     {
-        return LeaseWindowSecretStore::target($this->secretKey);
+        return LeaseSecretStore::target($this->secretKey);
     }
 
     public function contains(int $unixMs): bool

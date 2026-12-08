@@ -79,12 +79,13 @@ final class HttpIdWindowWitness implements IdWindowWitness
         $this->controlEcho($payload, $registration->expectedGeneration);
     }
 
-    public function authorizeRecovery(string $evidence, int $expectedGeneration, array $untilByNode): string
+    public function authorizeRecovery(string $evidence, int $expectedGeneration, array $untilByNode, IdNodeTarget $target): string
     {
         $payload = $this->json('POST', $this->domainPath('/authorize-recover'), [
             'evidence' => $evidence,
             'expected_generation' => (string) $expectedGeneration,
             'watermarks' => self::watermarkPayload($untilByNode),
+            'target' => $target->toArray(),
         ]);
         $this->controlEcho($payload, $expectedGeneration);
         $token = $payload['authorization_token'] ?? null;
@@ -110,12 +111,13 @@ final class HttpIdWindowWitness implements IdWindowWitness
         $this->controlEcho($payload, $expectedGeneration);
     }
 
-    public function recover(string $evidence, int $expectedGeneration, array $untilByNode, string $authorizationToken = ''): void
+    public function recover(string $evidence, int $expectedGeneration, array $untilByNode, IdNodeTarget $target, string $authorizationToken = ''): void
     {
         $payload = $this->json('POST', $this->domainPath('/recover'), [
             'evidence' => $evidence,
             'expected_generation' => (string) $expectedGeneration,
             'watermarks' => self::watermarkPayload($untilByNode),
+            'target' => $target->toArray(),
             'authorization_token' => $authorizationToken,
         ]);
         $this->controlEcho($payload, $expectedGeneration);
@@ -198,7 +200,7 @@ final class HttpIdWindowWitness implements IdWindowWitness
         $domainKey = $payload['domain_key'] ?? null;
         $generation = self::decimal($payload['generation'] ?? null, 'generation');
         $state = $payload['state'] ?? null;
-        $target = $this->target($payload['target'] ?? null);
+        $target = $this->target($payload['target'] ?? null, $state !== 'frozen');
         if ($domainKey !== $this->domainKey || !in_array($state, ['active', 'frozen'], true)) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '见证端域响应绑定或状态非法');
         }
@@ -208,17 +210,18 @@ final class HttpIdWindowWitness implements IdWindowWitness
         }
         $deployments = [];
         foreach ($rawDeployments as $key => $item) {
-            if (!is_string($key) || !is_array($item)) {
+            if (!is_array($item)) {
                 throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '见证端部署登记形状非法');
             }
+            $deploymentKey = (string) $key;
             $mode = $item['allocation_mode'] ?? null;
             $start = self::decimal($item['range_start'] ?? null, 'range_start');
             $end = self::decimal($item['range_end'] ?? null, 'range_end');
             if (!in_array($mode, ['fixed', 'lease'], true) || $start < 0 || $end < $start || $end > SnowflakeGenerator::NODE_MAX
-                || preg_match('/^[a-z0-9][a-z0-9-]{0,63}$/', $key) !== 1) {
+                || preg_match('/^[a-z0-9][a-z0-9-]{0,63}$/', $deploymentKey) !== 1) {
                 throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '见证端部署归属或号段非法');
             }
-            $deployments[$key] = ['allocation_mode' => $mode, 'range_start' => $start, 'range_end' => $end];
+            $deployments[$deploymentKey] = ['allocation_mode' => $mode, 'range_start' => $start, 'range_end' => $end];
         }
 
         return new WitnessDomain($domainKey, $generation, $state, $target, $deployments);
@@ -232,7 +235,7 @@ final class HttpIdWindowWitness implements IdWindowWitness
         $state = $payload['state'] ?? null;
         $deploymentKey = $payload['deployment_key'] ?? null;
         $mode = $payload['allocation_mode'] ?? null;
-        $target = $this->target($payload['target'] ?? null);
+        $target = $this->target($payload['target'] ?? null, $state !== 'frozen');
         if ($nodeId !== $expectedNode || !in_array($state, ['active', 'frozen'], true) || !is_string($deploymentKey)
             || preg_match('/^[a-z0-9][a-z0-9-]{0,63}$/', $deploymentKey) !== 1 || !in_array($mode, ['fixed', 'lease'], true)) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '见证端节点响应绑定或归属非法');
@@ -287,7 +290,7 @@ final class HttpIdWindowWitness implements IdWindowWitness
         }
     }
 
-    private function target(mixed $value): IdNodeTarget
+    private function target(mixed $value, bool $mustMatch = true): IdNodeTarget
     {
         if (!is_array($value)) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '见证端目标身份缺失');
@@ -297,7 +300,7 @@ final class HttpIdWindowWitness implements IdWindowWitness
         } catch (\InvalidArgumentException $error) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '见证端目标身份非法', $error);
         }
-        if (!$target->sameAs($this->expectedTarget)) {
+        if ($mustMatch && !$target->sameAs($this->expectedTarget)) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::PrimaryUnavailable, '见证端目标与当前权威写主不符');
         }
 

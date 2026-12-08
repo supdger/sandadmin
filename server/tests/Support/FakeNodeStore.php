@@ -34,10 +34,10 @@ final class FakeNodeStore implements IdNodeStore
 
     private readonly IdNodeTarget $target;
 
-    public function __construct(int $dbMs)
+    public function __construct(int $dbMs, ?IdNodeTarget $target = null)
     {
         $this->dbMs = $dbMs;
-        $this->target = new IdNodeTarget('postgres', 'cluster-test', 'sand_test', 'public', '127.0.0.1', 5432);
+        $this->target = $target ?? new IdNodeTarget('postgres', 'cluster-test', 'sand_test', 'public', '127.0.0.1', 5432);
     }
 
     public function target(): IdNodeTarget

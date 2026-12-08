@@ -12,6 +12,7 @@ use Sandadmin\Domain\Http\OutboundHttpClientInterface;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Domain\Http\OutboundResponse;
 use Sandadmin\Infra\Id\HttpIdWindowWitness;
+use Sandadmin\Infra\Id\IdNodeTarget;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableReason;
 use Sandadmin\Infra\Id\WitnessRegistration;
@@ -207,11 +208,12 @@ final class IdWindowWitnessTest extends TestCase
         $token = str_repeat('cd', 32);
         $echo = ['generation' => '2', 'target' => IdTestFactory::target()->toArray(), 'authorization_token' => $token];
         [$witness, $client] = $this->witness([self::response($echo)]);
-        self::assertSame($token, $witness->authorizeRecovery(IdTestFactory::recoveryEvidence(), 2, [100 => 1767225610000, 101 => 1767225620000]));
+        self::assertSame($token, $witness->authorizeRecovery(IdTestFactory::recoveryEvidence(), 2, [100 => 1767225610000, 101 => 1767225620000], IdTestFactory::target()));
         self::assertSame('/v1/idgen/domains/test-domain/authorize-recover', parse_url((string) $client->requests[0]->url, PHP_URL_PATH));
         $body = json_decode((string) $client->requests[0]->body, true);
         self::assertIsArray($body);
         self::assertSame('2', $body['expected_generation']);
+        self::assertSame(IdTestFactory::target()->toArray(), $body['target']);
         self::assertSame([
             ['node_id' => '100', 'until_ms' => '1767225610000'],
             ['node_id' => '101', 'until_ms' => '1767225620000'],
@@ -223,7 +225,7 @@ final class IdWindowWitnessTest extends TestCase
         $token = str_repeat('ef', 32);
         $echo = ['generation' => '2', 'target' => IdTestFactory::target()->toArray()];
         [$witness, $client] = $this->witness([self::response($echo)]);
-        $witness->recover(IdTestFactory::recoveryEvidence(), 2, [100 => 1767225610000], $token);
+        $witness->recover(IdTestFactory::recoveryEvidence(), 2, [100 => 1767225610000], IdTestFactory::target(), $token);
         $body = json_decode((string) $client->requests[0]->body, true);
         self::assertIsArray($body);
         self::assertSame($token, $body['authorization_token']);
@@ -242,6 +244,31 @@ final class IdWindowWitnessTest extends TestCase
         }
     }
 
+
+    public function testNumericDeploymentKeyIsNormalizedAfterJsonDecode(): void
+    {
+        $payload = self::domainPayload();
+        $payload['deployments'] = ['123' => ['allocation_mode' => 'lease', 'range_start' => '100', 'range_end' => '109']];
+        [$witness] = $this->witness([self::response($payload)]);
+        $deployment = $witness->readDomain()->deployment('123');
+        self::assertNotNull($deployment);
+        self::assertSame('lease', $deployment['allocation_mode']);
+    }
+
+    public function testFrozenDomainMayCarryOldTargetForAuthorizedRecovery(): void
+    {
+        $payload = self::domainPayload(2, 'frozen');
+        $target = $payload['target'];
+        if (!is_array($target)) {
+            self::fail('测试载荷 target 必须是数组');
+        }
+        $target['server_id'] = 'old-primary';
+        $payload['target'] = $target;
+        [$witness] = $this->witness([self::response($payload)]);
+        $domain = $witness->readDomain();
+        self::assertSame('frozen', $domain->state);
+        self::assertFalse($domain->target->sameAs(IdTestFactory::target()));
+    }
 }
 
 /** 测试出站队列：只记录请求并按序返回响应，不实现任何自动重试。 */

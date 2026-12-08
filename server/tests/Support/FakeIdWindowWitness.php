@@ -44,15 +44,17 @@ final class FakeIdWindowWitness implements IdWindowWitness
     /** @var array<string, array<string, mixed>> */
     private array $registrationAuthorizations = [];
 
-    /** @var array<string, array{evidence:string,generation:int,watermarks:array<int,int>}> */
+    /** @var array<string, array{evidence:string,generation:int,watermarks:array<int,int>,target:IdNodeTarget}> */
     private array $recoveryAuthorizations = [];
 
     public int $productionAttestations = 0;
 
     private bool $rejectRecoveryAuthorization = false;
 
+    private bool $competeInReserve = false;
+
     public function __construct(
-        private readonly IdNodeTarget $target,
+        private IdNodeTarget $target,
         private readonly string $domainKey = 'test-domain',
     ) {
     }
@@ -91,6 +93,12 @@ final class FakeIdWindowWitness implements IdWindowWitness
         $this->rejectRecoveryAuthorization = true;
     }
 
+    /** 模拟调用方读完快照后、reserve 到达前另一 worker 已抢先预留。 */
+    public function competeInReserve(): void
+    {
+        $this->competeInReserve = true;
+    }
+
     public function readDomain(): WitnessDomain
     {
         $this->expirePending();
@@ -121,6 +129,18 @@ final class FakeIdWindowWitness implements IdWindowWitness
                 throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '同一操作 ID 绑定不同 reserve 载荷');
             }
             return;
+        }
+        if ($this->competeInReserve) {
+            $this->competeInReserve = false;
+            $state = $this->nodes[$node] ?? null;
+            if ($state !== null && !($state['pending'] instanceof WitnessPending)) {
+                $competingOperation = str_repeat('e', 32);
+                $this->nodes[$node]['reserved'] = $operation->newUntilMs;
+                $this->nodes[$node]['pending'] = new WitnessPending($competingOperation, $operation->newUntilMs, $this->monoMs + 2000);
+                $competingPayload = $operation->payload();
+                $competingPayload['operation_id'] = $competingOperation;
+                $this->reserveLog[$competingOperation] = $competingPayload;
+            }
         }
         $state = $this->nodes[$node] ?? null;
         if ($state === null || $state['pending'] instanceof WitnessPending || $state['confirmed'] !== $operation->expectedUntilMs || $state['reserved'] !== $operation->expectedUntilMs || $operation->newUntilMs <= (int) $operation->expectedUntilMs) {
@@ -227,29 +247,30 @@ final class FakeIdWindowWitness implements IdWindowWitness
         $this->generation++;
     }
 
-    public function authorizeRecovery(string $evidence, int $expectedGeneration, array $untilByNode): string
+    public function authorizeRecovery(string $evidence, int $expectedGeneration, array $untilByNode, IdNodeTarget $target): string
     {
         if ($this->rejectRecoveryAuthorization) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '见证端拒绝恢复授权');
         }
-        $this->assertRecoveryState($evidence, $expectedGeneration);
+        $this->assertRecoveryState($evidence, $expectedGeneration, $target);
         $watermarks = self::canonicalWatermarks($untilByNode);
         $token = hash('sha256', $evidence . '|' . $expectedGeneration . '|' . json_encode($watermarks));
         $this->recoveryAuthorizations[$token] = [
             'evidence' => $evidence,
             'generation' => $expectedGeneration,
             'watermarks' => $watermarks,
+            'target' => $target,
         ];
 
         return $token;
     }
 
-    public function recover(string $evidence, int $expectedGeneration, array $untilByNode, string $authorizationToken = ''): void
+    public function recover(string $evidence, int $expectedGeneration, array $untilByNode, IdNodeTarget $target, string $authorizationToken = ''): void
     {
-        $this->assertRecoveryState($evidence, $expectedGeneration);
+        $this->assertRecoveryState($evidence, $expectedGeneration, $target);
         $watermarks = self::canonicalWatermarks($untilByNode);
         $expected = $this->recoveryAuthorizations[$authorizationToken] ?? null;
-        if ($expected === null || $expected['evidence'] !== $evidence || $expected['generation'] !== $expectedGeneration || $expected['watermarks'] !== $watermarks) {
+        if ($expected === null || $expected['evidence'] !== $evidence || $expected['generation'] !== $expectedGeneration || $expected['watermarks'] !== $watermarks || !$expected['target']->sameAs($target)) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '恢复缺少见证端预先授权');
         }
         unset($this->recoveryAuthorizations[$authorizationToken]);
@@ -260,16 +281,17 @@ final class FakeIdWindowWitness implements IdWindowWitness
                 $this->nodes[$node]['pending'] = null;
             }
         }
+        $this->target = $target;
         $this->state = 'active';
         $this->generation++;
     }
 
-    private function assertRecoveryState(string $evidence, int $expectedGeneration): void
+    private function assertRecoveryState(string $evidence, int $expectedGeneration, IdNodeTarget $target): void
     {
         if ($expectedGeneration !== $this->generation || $this->state !== 'frozen') {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '恢复代次或冻结状态不符');
         }
-        IdControlEvidence::assertRecovery($evidence, $this->target, $this->domainKey);
+        IdControlEvidence::assertRecovery($evidence, $target, $this->domainKey);
     }
 
     /**

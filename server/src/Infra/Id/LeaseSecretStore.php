@@ -11,7 +11,7 @@ namespace Sandadmin\Infra\Id;
  * 发号许可敏感材料的进程内保管处。值只以 WeakMap 挂在许可持有的 opaque key 上，
  * 不作为对象属性出现在 var_dump/print_r/var_export 展开里；许可释放后随 GC 消失。
  */
-final class LeaseWindowSecretStore
+final class LeaseSecretStore
 {
     /** @var \WeakMap<\Closure, array{token:string,sessionId:string,target:IdNodeTarget}>|null */
     private static ?\WeakMap $values = null;

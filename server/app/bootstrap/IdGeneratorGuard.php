@@ -164,7 +164,7 @@ final class IdGeneratorGuard implements Bootstrap
         $env = getenv('APP_ENV');
         $value = $env === false ? ($_ENV['APP_ENV'] ?? '') : $env;
 
-        return is_string($value) && in_array(strtolower($value), ['production', 'prod'], true);
+        return is_string($value) && in_array(strtolower(trim($value)), ['production', 'prod'], true);
     }
 
     /** @return array<mixed> */

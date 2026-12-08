@@ -139,7 +139,7 @@ final class IdGeneratorGuardTest extends TestCase
     public function testProductionDefaultsToStoppedWithoutWitnessAdmissionEvidence(): void
     {
         $old = getenv('APP_ENV');
-        putenv('APP_ENV=production');
+        putenv('APP_ENV= production ');
         try {
             $this->expectException(SnowflakeConfigException::class);
             $this->expectExceptionMessageMatches('/可信见证准入证据/');

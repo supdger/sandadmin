@@ -95,7 +95,7 @@ enum IdNodeDialect: string
         if (!is_string($value)) {
             throw new \InvalidArgumentException('节点令牌数据库值类型非法');
         }
-        if (str_starts_with($value, '\\x')) {
+        if (strlen($value) === 66 && str_starts_with($value, '\\x')) {
             $decoded = hex2bin(substr($value, 2));
             if ($decoded === false) {
                 throw new \InvalidArgumentException('节点令牌十六进制字面值非法');
