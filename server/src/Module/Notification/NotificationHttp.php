@@ -106,10 +106,17 @@ final class NotificationHttp
         }
         $ids = [];
         foreach ($raw as $value) {
-            if (!is_int($value) || $value < 1 || $value > 999999999999999999 || in_array($value, $ids, true)) {
+            if (is_int($value)) {
+                $id = $value;
+            } elseif (is_string($value) && preg_match(self::ID_PATTERN, $value) === 1) {
+                $id = (int) $value;
+            } else {
                 throw NotificationException::invalid(['notification_ids' => ['消息编号清单不正确']]);
             }
-            $ids[] = $value;
+            if ($id < 1 || $id > 999999999999999999 || in_array($id, $ids, true)) {
+                throw NotificationException::invalid(['notification_ids' => ['消息编号清单不正确']]);
+            }
+            $ids[] = $id;
         }
         $count = $inbox->markManyRead($actor->userId, $ids, new \DateTimeImmutable());
 

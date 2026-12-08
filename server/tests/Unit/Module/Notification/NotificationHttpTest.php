@@ -96,7 +96,7 @@ final class NotificationHttpTest extends TestCase
 
     public function testMarkManyReadValidatesIdsBeforeRepository(): void
     {
-        foreach ([[], ['abc'], [0], [1, 1], array_fill(0, 201, 1)] as $bad) {
+        foreach ([[], ['abc'], ['01'], [0], [1, 1], ['1', '1'], array_fill(0, 201, 1)] as $bad) {
             try {
                 NotificationHttp::markManyRead($this->inbox(), $this->actor(), ['notification_ids' => $bad], null, 'req-batch');
                 self::fail('非法编号清单应抛校验异常');
