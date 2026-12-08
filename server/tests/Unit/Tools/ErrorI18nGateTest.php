@@ -161,6 +161,83 @@ PHP_FIXTURE);
         self::assertFalse(isErrorLogCall($tokens, $openIndexes[1]));
     }
 
+    public function testScannerFlagsErrorLogCallWhenAliasImportShadowsIt(): void
+    {
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Fake.php',
+            <<<'PHP_FIXTURE'
+<?php
+use function strval as error_log;
+return error_log('接口错误');
+PHP_FIXTURE
+        );
+
+        $found = errorI18nScan($this->dir);
+
+        self::assertSame(["'接口错误'" => 1], $found['server/src/Application/Error/Fake.php'] ?? []);
+    }
+
+    public function testScannerFlagsErrorLogCallWhenFileDeclaresErrorLog(): void
+    {
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Fake.php',
+            <<<'PHP_FIXTURE'
+<?php
+function error_log(string $message): string
+{
+    return $message;
+}
+return error_log('接口错误');
+PHP_FIXTURE
+        );
+
+        $found = errorI18nScan($this->dir);
+
+        self::assertSame(["'接口错误'" => 1], $found['server/src/Application/Error/Fake.php'] ?? []);
+    }
+
+    public function testScannerFlagsReferenceReturningErrorLogDeclarationDefault(): void
+    {
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Fake.php',
+            <<<'PHP_FIXTURE'
+<?php
+function &error_log($message = '接口错误')
+{
+    return $message;
+}
+PHP_FIXTURE
+        );
+
+        $found = errorI18nScan($this->dir);
+
+        self::assertSame(["'接口错误'" => 1], $found['server/src/Application/Error/Fake.php'] ?? []);
+    }
+
+    public function testScannerStillSkipsFullyQualifiedAndUnshadowedErrorLog(): void
+    {
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Shadowed.php',
+            <<<'PHP_FIXTURE'
+<?php
+use function strval as error_log;
+\error_log('中文日志');
+PHP_FIXTURE
+        );
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Plain.php',
+            <<<'PHP_FIXTURE'
+<?php
+error_log('中文日志');
+PHP_FIXTURE
+        );
+
+        $found = errorI18nScan($this->dir);
+
+        self::assertArrayNotHasKey('server/src/Application/Error/Shadowed.php', $found);
+        self::assertArrayNotHasKey('server/src/Application/Error/Plain.php', $found);
+    }
+
     public function testScannerIgnoresContractBuildHeaderText(): void
     {
         file_put_contents(

@@ -144,8 +144,146 @@ function isAuditRecordCall(array $tokens, int $openIndex): bool
     return str_contains(strtolower($tokens[$subjectIndex][1]), 'audit');
 }
 
+/** @param array{0: int, 1: string, 2: int}|string $token */
+function isErrorI18nAmpersand(array|string $token): bool
+{
+    if ($token === '&') {
+        return true;
+    }
+
+    return is_array($token) && in_array($token[0], [
+        T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG,
+        T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG,
+    ], true);
+}
+
+/**
+ * 判定 use function 语句（从其中的 T_FUNCTION 起）是否把 error_log 这个名字
+ * 绑定到非全局函数：别名导入 `use function x as error_log` 一律算遮蔽；
+ * 无别名时只有导入路径不是全局 error_log 本身才算遮蔽。
+ *
+ * @param list<array{0: int, 1: string, 2: int}|string> $element
+ */
+function useElementShadowsLog(array $element, bool $inGroup): bool
+{
+    $asIndex = null;
+    foreach ($element as $index => $token) {
+        if (is_array($token) && $token[0] === T_AS) {
+            $asIndex = $index;
+            break;
+        }
+    }
+    if ($asIndex !== null) {
+        $alias = $element[$asIndex + 1] ?? null;
+
+        return is_array($alias) && $alias[0] === T_STRING && strtolower($alias[1]) === 'error_log';
+    }
+
+    $name = null;
+    foreach ($element as $token) {
+        if (is_array($token) && in_array($token[0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)) {
+            $name = $token[1];
+        }
+    }
+    if ($name === null) {
+        return false;
+    }
+    $lower = strtolower($name);
+    $segments = explode('\\', $lower);
+    if (end($segments) !== 'error_log') {
+        return false;
+    }
+    // 组导入 `use function Foo\{error_log}` 的前缀非空，导入的一定不是全局函数
+    if ($inGroup) {
+        return true;
+    }
+
+    return $lower !== 'error_log' && $lower !== '\\error_log';
+}
+
 /** @param array<int, array{0: int, 1: string, 2: int}|string> $tokens */
-function isErrorLogCall(array $tokens, int $openIndex): bool
+function useImportShadowsLog(array $tokens, int $functionIndex): bool
+{
+    $count = count($tokens);
+    $element = [];
+    $depth = 0;
+    for ($i = $functionIndex + 1; $i < $count; $i++) {
+        $token = $tokens[$i];
+        if ($token === '{') {
+            $element = [];
+            $depth++;
+            continue;
+        }
+        if ($token === ',' || $token === '}' || $token === ';') {
+            if (useElementShadowsLog($element, $depth > 0)) {
+                return true;
+            }
+            $element = [];
+            if ($token === '}') {
+                $depth--;
+                continue;
+            }
+            if ($token === ';') {
+                return false;
+            }
+            continue;
+        }
+        if (is_array($token) && in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+            continue;
+        }
+        $element[] = $token;
+    }
+
+    return false;
+}
+
+/**
+ * 当前文件是否把非限定的 error_log 这个名字遮蔽成别的函数：
+ * 文件内声明了 function [&]error_log，或 use function 导入绑定了 error_log。
+ * 存在遮蔽时只有显式全局 \error_log(...) 才是日志调用。
+ * 类方法同名声明也按遮蔽计：方向偏保守，宁可多报不漏报接口文案。
+ *
+ * @param array<int, array{0: int, 1: string, 2: int}|string> $tokens
+ */
+function errorI18nLogShadowed(array $tokens): bool
+{
+    $count = count($tokens);
+    for ($i = 0; $i < $count; $i++) {
+        $token = $tokens[$i];
+        if (!is_array($token)) {
+            continue;
+        }
+        if ($token[0] === T_USE) {
+            $afterUse = errorI18nNextSignificant($tokens, $i);
+            if ($afterUse !== null && is_array($tokens[$afterUse]) && $tokens[$afterUse][0] === T_FUNCTION
+                && useImportShadowsLog($tokens, $afterUse)) {
+                return true;
+            }
+            continue;
+        }
+        if ($token[0] !== T_FUNCTION) {
+            continue;
+        }
+        // use function 里的 function 是导入关键字，不是声明
+        $prev = errorI18nPreviousSignificant($tokens, $i);
+        if ($prev !== null && is_array($tokens[$prev]) && $tokens[$prev][0] === T_USE) {
+            continue;
+        }
+        $next = errorI18nNextSignificant($tokens, $i);
+        if ($next !== null && isErrorI18nAmpersand($tokens[$next])) {
+            $next = errorI18nNextSignificant($tokens, $next);
+        }
+        if ($next !== null && is_array($tokens[$next]) && $tokens[$next][0] === T_STRING
+            && strtolower($tokens[$next][1]) === 'error_log') {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/** @param array<int, array{0: int, 1: string, 2: int}|string> $tokens */
+function isErrorLogCall(array $tokens, int $openIndex, bool $errorLogShadowed = false): bool
 {
     $calleeIndex = errorI18nPreviousSignificant($tokens, $openIndex);
     if ($calleeIndex === null || !is_array($tokens[$calleeIndex])) {
@@ -161,7 +299,7 @@ function isErrorLogCall(array $tokens, int $openIndex): bool
         if ($callee !== '\\error_log') {
             return false;
         }
-    } elseif ($calleeType !== T_STRING || $callee !== 'error_log') {
+    } elseif ($calleeType !== T_STRING || $callee !== 'error_log' || $errorLogShadowed) {
         return false;
     }
 
@@ -170,6 +308,12 @@ function isErrorLogCall(array $tokens, int $openIndex): bool
         return true;
     }
     $previous = $tokens[$previousIndex];
+    if (isErrorI18nAmpersand($previous)) {
+        // function &error_log(...) 是引用返回声明；$ref = &error_log(...) 仍是调用
+        $beforeAmpersand = errorI18nPreviousSignificant($tokens, $previousIndex);
+
+        return !($beforeAmpersand !== null && is_array($tokens[$beforeAmpersand]) && $tokens[$beforeAmpersand][0] === T_FUNCTION);
+    }
     if (!is_array($previous)) {
         return true;
     }
@@ -187,13 +331,13 @@ const ERROR_I18N_AUDIT = 1;
 const ERROR_I18N_LOG = 2;
 
 /** @param array<int, array{0: int, 1: string, 2: int}|string> $tokens */
-function errorI18nCallMask(array $tokens, int $openIndex): int
+function errorI18nCallMask(array $tokens, int $openIndex, bool $errorLogShadowed = false): int
 {
     $mask = 0;
     if (isAuditRecordCall($tokens, $openIndex)) {
         $mask |= ERROR_I18N_AUDIT;
     }
-    if (isErrorLogCall($tokens, $openIndex)) {
+    if (isErrorLogCall($tokens, $openIndex, $errorLogShadowed)) {
         $mask |= ERROR_I18N_LOG;
     }
 
@@ -216,7 +360,7 @@ function inErrorI18nCall(array $parenStack, int $mask): bool
  * @param array<int, array{0: int, 1: string, 2: int}|string> $tokens
  * @return array<string, true>
  */
-function auditOnlyVariables(array $tokens): array
+function auditOnlyVariables(array $tokens, bool $errorLogShadowed = false): array
 {
     $parenStack = [];
     $auditVariables = [];
@@ -225,7 +369,7 @@ function auditOnlyVariables(array $tokens): array
     for ($i = 0; $i < $count; $i++) {
         $token = $tokens[$i];
         if ($token === '(') {
-            $parenStack[] = errorI18nCallMask($tokens, $i);
+            $parenStack[] = errorI18nCallMask($tokens, $i, $errorLogShadowed);
             continue;
         }
         if ($token === ')') {
@@ -260,7 +404,8 @@ function errorI18nScan(string $root): array
         $tokens = token_get_all($code);
         $count = count($tokens);
         $parenStack = [];
-        $auditOnlyVariables = auditOnlyVariables($tokens);
+        $errorLogShadowed = errorI18nLogShadowed($tokens);
+        $auditOnlyVariables = auditOnlyVariables($tokens, $errorLogShadowed);
         $skippingAuditAssignment = false;
         for ($i = 0; $i < $count; $i++) {
             $token = $tokens[$i];
@@ -269,7 +414,7 @@ function errorI18nScan(string $root): array
                 continue;
             }
             if ($token === '(') {
-                $parenStack[] = errorI18nCallMask($tokens, $i);
+                $parenStack[] = errorI18nCallMask($tokens, $i, $errorLogShadowed);
                 continue;
             }
             if ($token === ')') {
