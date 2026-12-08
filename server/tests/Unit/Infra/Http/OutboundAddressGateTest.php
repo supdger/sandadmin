@@ -17,7 +17,7 @@ final class OutboundAddressGateTest extends TestCase
     /** @param list<string> $allowedHosts */
     private function gate(array $allowedHosts = [], ?\Closure $resolver = null): OutboundAddressGate
     {
-        return new OutboundAddressGate($allowedHosts, $resolver);
+        return new OutboundAddressGate($allowedHosts, $resolver, [80, 443, 8080]);
     }
 
     /** @param array<int, string> $ips */
@@ -100,11 +100,16 @@ final class OutboundAddressGateTest extends TestCase
             'http://[fd12:3456::1]/',
             'http://[fe80::1]/',
             'http://[febf::1]/',
+            'http://[fec0::1]/',
             'http://[ff02::1]/',
             'http://[::ffff:127.0.0.1]/',
             'http://[::ffff:10.0.0.1]/',
             'http://[::ffff:169.254.169.254]/',
             'http://[2001:db8::1]/',
+            'http://[64:ff9b::169.254.169.254]/',
+            'http://[64:ff9b:1::1]/',
+            'http://[2002:a9fe:a9fe::1]/',
+            'http://[2001:0:0:0:0:0:5601:101]/',
         ], $this->gate());
     }
 
@@ -172,6 +177,31 @@ final class OutboundAddressGateTest extends TestCase
             self::fail('相似域名被 *. 后缀规则放行');
         } catch (OutboundException) {
         }
+    }
+
+
+    public function testPortWhitelist(): void
+    {
+        $strict = new OutboundAddressGate([], $this->resolverReturning(['8.8.8.8']), [443]);
+        self::assertSame(['8.8.8.8'], $strict->resolve('https://public.test/'));
+        foreach (['http://public.test/', 'https://public.test:8443/'] as $url) {
+            try {
+                $strict->resolve($url);
+                self::fail('白名单外端口被放行：' . $url);
+            } catch (OutboundException $error) {
+                self::assertSame('ssrf', $error->kind());
+            }
+        }
+
+        $range = new OutboundAddressGate([], $this->resolverReturning(['8.8.8.8']), ['8443', '10000-10010']);
+        self::assertSame(['8.8.8.8'], $range->resolve('https://public.test:8443/'));
+        self::assertSame(['8.8.8.8'], $range->resolve('http://public.test:10010/'));
+    }
+
+    public function testInvalidPortWhitelistRejected(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new OutboundAddressGate([], null, ['0-80']);
     }
 
     public function testLiteralIpSkipsResolver(): void

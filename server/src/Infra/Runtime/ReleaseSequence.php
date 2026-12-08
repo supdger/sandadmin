@@ -7,6 +7,15 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Runtime;
 
+use Dotenv\Dotenv;
+use Dotenv\Loader\Loader;
+use Dotenv\Parser\Parser;
+use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\Adapter\EnvConstAdapter;
+use Dotenv\Repository\Adapter\PutenvAdapter;
+use Dotenv\Repository\Adapter\ServerConstAdapter;
+use Dotenv\Repository\RepositoryBuilder;
+use Dotenv\Store\StringStore;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 
@@ -313,6 +322,10 @@ final class ReleaseSequence
      */
     private function execute(array $options, array $preflight, int $reloadTimeout, int $drainTtl): int
     {
+        $probeClient = self::probeClient(
+            $preflight['base_port'],
+            self::outboundConfig((string) $options['server_root']),
+        );
         $drain = new ReleaseDrain((string) $options['flag_file']);
         $drainId = bin2hex(random_bytes(16));
         try {
@@ -324,7 +337,7 @@ final class ReleaseSequence
         $this->line(sprintf('PASS drain_activated drain_id=%s expires_epoch_seconds=%d', $drainId, $expiresEpochSeconds));
 
         $probeUrl = self::probeUrl((string) $options['base_url'], (string) $options['probe_path']);
-        $probeElapsed = self::waitProbeStatus($probeUrl, 503, (float) $options['ready_timeout_seconds']);
+        $probeElapsed = self::waitProbeStatus($probeClient, $probeUrl, 503, (float) $options['ready_timeout_seconds']);
         if ($probeElapsed === null) {
             $drain->clear($drainId);
             $this->fail('FAIL drain_probe_503_timeout');
@@ -367,7 +380,7 @@ final class ReleaseSequence
             $this->fail('FAIL drain_clear');
             return self::EXIT_RESTORE;
         }
-        $restoreElapsed = self::waitProbeStatus($probeUrl, 200, (float) $options['ready_timeout_seconds']);
+        $restoreElapsed = self::waitProbeStatus($probeClient, $probeUrl, 200, (float) $options['ready_timeout_seconds']);
         if ($restoreElapsed === null) {
             $this->fail('FAIL drain_probe_200_timeout');
             return self::EXIT_RESTORE;
@@ -438,9 +451,8 @@ final class ReleaseSequence
         return sprintf('%s://%s:%d%s', $parts['scheme'], $host, $parts['port'], $probePath);
     }
 
-    private static function waitProbeStatus(string $url, int $expected, float $timeoutSeconds): ?int
+    private static function waitProbeStatus(CurlOutboundClient $client, string $url, int $expected, float $timeoutSeconds): ?int
     {
-        $client = self::probeClient();
         $started = microtime(true);
         $deadline = $started + $timeoutSeconds;
         do {
@@ -454,19 +466,110 @@ final class ReleaseSequence
     }
 
     /**
-     * 编排脚本只探测本机实例，统一客户端按回环白名单放行；
+     * 编排脚本只探测本机实例，统一客户端按回环白名单与精确监听端口放行；
      * 单次失败返回 null 由外层轮询窗口消化，不能向外网或代理旁路。
+     *
+     * @param array<string, mixed> $outboundConfig
      */
-    private static function probeClient(): CurlOutboundClient
+    private static function probeClient(int $port, array $outboundConfig): CurlOutboundClient
     {
-        return CurlOutboundClient::fromConfig([
-            'connect_timeout_ms' => self::PROBE_CONNECT_TIMEOUT_MS,
-            'read_timeout_ms' => self::PROBE_TOTAL_TIMEOUT_MS,
-            'total_timeout_ms' => self::PROBE_TOTAL_TIMEOUT_MS,
-            'max_attempts' => 1,
-            'allow_private_hosts' => self::PROBE_ALLOWED_HOSTS,
-            'proxy' => '',
-        ]);
+        $config = $outboundConfig;
+        $config['connect_timeout_ms'] = self::PROBE_CONNECT_TIMEOUT_MS;
+        $config['read_timeout_ms'] = self::PROBE_TOTAL_TIMEOUT_MS;
+        $config['total_timeout_ms'] = self::PROBE_TOTAL_TIMEOUT_MS;
+        $config['max_attempts'] = 1;
+        $config['allow_private_hosts'] = self::PROBE_ALLOWED_HOSTS;
+        $config['allowed_ports'] = [$port];
+        $config['proxy'] = '';
+
+        return new CurlOutboundClient($config);
+    }
+
+    // 只解析探测 trust store 直接相关的键，不执行目标 PHP 配置或 worker bootstrap。
+    /** @return array<string, mixed> */
+    private static function outboundConfig(string $serverRoot): array
+    {
+        $fileValues = self::envFileValues($serverRoot);
+        $canonicalRoot = realpath($serverRoot);
+        $baseRoot = is_string($canonicalRoot) ? $canonicalRoot : $serverRoot;
+        $config = [];
+        $systemPath = self::envValue('SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH', $fileValues);
+        if (is_string($systemPath) && trim($systemPath) !== '') {
+            $config['system_ca_bundle_path'] = self::resolvePath(trim($systemPath), $baseRoot);
+        }
+        $internalPaths = self::envValue('SAND_OUTBOUND_INTERNAL_CA_PATHS', $fileValues);
+        if (is_string($internalPaths)) {
+            $paths = array_values(array_filter(array_map(
+                'trim',
+                explode(',', $internalPaths),
+            ), static fn (string $path): bool => $path !== ''));
+            $config['internal_ca_paths'] = array_map(
+                static fn (string $path): string => self::resolvePath($path, $baseRoot),
+                $paths,
+            );
+        }
+
+        return $config;
+    }
+
+    /** @return array<string, string|null> */
+    private static function envFileValues(string $serverRoot): array
+    {
+        $file = rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env';
+        if (!is_file($file)) {
+            return [];
+        }
+        $content = file_get_contents($file);
+        if ($content === false) {
+            throw new \RuntimeException('目标实例 .env 读取失败');
+        }
+        try {
+            $memory = ArrayAdapter::create()->get();
+            $repository = RepositoryBuilder::createWithNoAdapters()
+                ->addReader($memory)
+                ->addReader(ServerConstAdapter::class)
+                ->addReader(EnvConstAdapter::class)
+                ->addReader(PutenvAdapter::class)
+                ->addWriter($memory)
+                ->make();
+            $dotenv = new Dotenv(new StringStore($content), new Parser(), new Loader(), $repository);
+
+            return $dotenv->load();
+        } catch (\Dotenv\Exception\InvalidFileException $error) {
+            throw new \RuntimeException('目标实例 .env 解析失败：' . $error->getMessage(), 0, $error);
+        }
+    }
+
+    private static function resolvePath(string $path, string $root): string
+    {
+        if (preg_match('/^file:\/\//i', $path) === 1
+            || str_starts_with($path, '/')
+            || str_starts_with($path, '\\')
+            || preg_match('/^[A-Za-z]:[\\\\\/]/', $path) === 1) {
+            return $path;
+        }
+
+        return rtrim($root, '/\\') . DIRECTORY_SEPARATOR . $path;
+    }
+
+    // .env 已定义键优先；未定义时按 $_SERVER、$_ENV、putenv 读当前进程环境。
+    /** @param array<string, string|null> $fileValues */
+    private static function envValue(string $key, array $fileValues): ?string
+    {
+        if (array_key_exists($key, $fileValues)) {
+            return $fileValues[$key];
+        }
+        foreach ([$_SERVER, $_ENV] as $source) {
+            if (!array_key_exists($key, $source)) {
+                continue;
+            }
+            $value = $source[$key];
+
+            return is_scalar($value) ? (string) $value : null;
+        }
+        $value = getenv($key);
+
+        return $value === false ? null : $value;
     }
 
     private static function httpStatus(CurlOutboundClient $client, string $url): ?int

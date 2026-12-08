@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Http;
 
+use InvalidArgumentException;
 use Sandadmin\Domain\Http\OutboundException;
 use Sandadmin\Domain\Http\OutboundHttpClientInterface;
 use Sandadmin\Domain\Http\OutboundRequest;
@@ -52,7 +53,7 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
     /** @var list<int> */
     private readonly array $retryStatuses;
 
-    private readonly ?string $proxy;
+    private readonly OutboundTrustStore $trustStore;
 
     /**
      * @param array<string, mixed> $config outbound.php 配置数组，键缺失回落默认值
@@ -66,7 +67,11 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         ?\Closure $sleeper = null,
         ?\Closure $jitter = null,
     ) {
-        $this->gate = $gate ?? new OutboundAddressGate(self::stringList($config, 'allow_private_hosts'));
+        $this->gate = $gate ?? new OutboundAddressGate(
+            self::stringList($config, 'allow_private_hosts'),
+            null,
+            self::portList($config),
+        );
         $this->traces = $traces ?? new RequestTraceResolver();
         $this->sleeper = $sleeper ?? static function (int $microseconds): void {
             usleep($microseconds);
@@ -82,10 +87,21 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         $this->backoffMaxMs = max($this->backoffBaseMs, self::intOption($config, 'backoff_max_ms', 2000));
         $this->maxBodyBytes = max(1, self::intOption($config, 'max_body_bytes', self::DEFAULT_MAX_BODY_BYTES));
         $this->retryStatuses = self::intList($config, 'retry_statuses', [502, 503, 504]);
-        // proxy 语义：缺省/null 不设置 CURLOPT_PROXY（沿用 curl 默认即环境变量代理）；
-        // 字符串原样作为 CURLOPT_PROXY 值，'' 显式禁用代理
-        $proxy = $config['proxy'] ?? null;
-        $this->proxy = is_string($proxy) ? $proxy : null;
+        self::assertProxyDisabled($config);
+        $this->trustStore = new OutboundTrustStore($config);
+    }
+
+
+    /**
+     * 启动期配置校验：只验形状与文件可读性，不发起任何网络请求。
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function assertConfigValid(array $config): void
+    {
+        new OutboundAddressGate([], null, self::portList($config));
+        self::assertProxyDisabled($config);
+        OutboundTrustStore::assertConfigValid($config);
     }
 
     /**
@@ -193,8 +209,12 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         if ($resolve !== null) {
             $options[CURLOPT_RESOLVE] = [$resolve];
         }
-        if ($this->proxy !== null) {
-            $options[CURLOPT_PROXY] = $this->proxy;
+        // 代理侧会自行解析目标主机，CURLOPT_RESOLVE 钉不住；统一入口不支持代理，
+        // 同时显式置空，防止 curl 继承 http_proxy/https_proxy 环境变量绕开 SSRF 闸门。
+        $options[CURLOPT_PROXY] = '';
+        $caBundle = $this->trustStore->path();
+        if ($caBundle !== null) {
+            $options[CURLOPT_CAINFO] = $caBundle;
         }
         if (defined('CURLOPT_PROTOCOLS_STR')) {
             $options[CURLOPT_PROTOCOLS_STR] = 'http,https';
@@ -369,6 +389,45 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         }
 
         return $list;
+    }
+
+
+    /** @param array<string, mixed> $config */
+    private static function assertProxyDisabled(array $config): void
+    {
+        $proxy = $config['proxy'] ?? null;
+        if ($proxy !== null && $proxy !== '' && $proxy !== false) {
+            throw new InvalidArgumentException('统一出站入口不支持代理：代理侧解析会绕开 SSRF 钉住防护');
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     *
+     * @return list<int|string>
+     */
+    private static function portList(array $config): array
+    {
+        $value = $config['allowed_ports'] ?? [80, 443];
+        if (is_string($value)) {
+            $value = explode(',', $value);
+        }
+        if (!is_array($value)) {
+            throw new InvalidArgumentException('outbound.allowed_ports 必须是端口列表');
+        }
+        $ports = [];
+        foreach ($value as $item) {
+            if (is_int($item)) {
+                $ports[] = $item;
+            } elseif (is_string($item) && trim($item) !== '') {
+                $ports[] = trim($item);
+            }
+        }
+        if ($ports === []) {
+            throw new InvalidArgumentException('outbound.allowed_ports 不允许为空');
+        }
+
+        return $ports;
     }
 
     /**
