@@ -96,6 +96,7 @@ final readonly class DeptDeletion
             $this->users->countInDept($deptId),
             $this->depts->countChildren($deptId),
             $this->roles->listSolelyScopedTo($deptId),
+            $dept->version,
         );
     }
 }

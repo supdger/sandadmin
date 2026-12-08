@@ -178,9 +178,13 @@ final class NotificationHttpTest extends TestCase
         self::assertArrayHasKey('next_cursor', $cursorData);
         self::assertArrayHasKey('has_more', $cursorData);
         self::assertArrayNotHasKey('total', $cursorData);
-        self::assertSame('9007199254740993', $cursorData['items'][0]['id'] ?? null);
-        self::assertSame('2026-01-02T03:04:05+00:00', $cursorData['items'][0]['create_time'] ?? null, 'MySQL naive datetime 必须按 UTC 解释，不受进程时区污染');
-        self::assertFalse($cursorData['items'][0]['pinned'] ?? true, 'MySQL 字符串 0 不能归一成 true');
+        $items = $cursorData['items'] ?? null;
+        self::assertIsArray($items);
+        $firstItem = $items[0] ?? null;
+        self::assertIsArray($firstItem);
+        self::assertSame('9007199254740993', $firstItem['id'] ?? null);
+        self::assertSame('2026-01-02T03:04:05+00:00', $firstItem['create_time'] ?? null, 'MySQL naive datetime 必须按 UTC 解释，不受进程时区污染');
+        self::assertFalse($firstItem['pinned'] ?? true, 'MySQL 字符串 0 不能归一成 true');
     }
 
     public function testFailureEnvelope(): void
