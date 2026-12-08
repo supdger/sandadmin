@@ -4,19 +4,24 @@
 
 ## 既有 STALE_VERSION 资源盘点
 
-核对口径：OpenAPI `x-error-codes` 是否声明、请求是否携带并发字段、实际 SQL 写谓词。本期只登记事实，不改变部门以外任何资源的旧协议。
+核对口径：OpenAPI `x-error-codes` 是否声明、请求是否携带并发字段、实际写谓词。并发保护分四档：**A** 原子版本谓词写（`WHERE … AND version`）、**B** 写前读取比对但写谓词不含版本（先查后写有竞态）、**C** 名义声明但无任何并发载体、**D** 未声明亦无保护。本期只登记事实，不改变部门以外任何资源的旧协议。
 
-| 资源/操作 | OpenAPI 声明 | 实际并发载体与写条件 | 核对结论 |
+| 资源/操作 | OpenAPI 声明 | 实际写条件 | 档位 |
 | --- | --- | --- | --- |
-| 用户编辑、启停、删除、重置密码 | 声明 `STALE_VERSION`（`usersUpdate`/`usersStatus` 等） | 无 `version`/`base_version` 请求字段；实际写谓词仅 `WHERE id [AND delete_time IS NULL]`（`UserService.php`） | 名义声明，无并发保护；保留旧协议，未来逐资源处理 |
-| 角色编辑、启停、删除 | 声明 `STALE_VERSION` | 无并发请求字段；写谓词仅 `WHERE id`（`RoleService.php`） | 名义声明，无并发保护 |
-| 角色数据范围保存 | 声明 `STALE_VERSION` | 请求体 `base_version` 对照 `authz_version`，不符抛 409；通过后 `authz_version + 1` 写回 | 有实际版本载体；`authz_version` 是授权代次，不作为角色其他字段的通用编辑版本 |
-| 岗位编辑、启停 | 声明 `STALE_VERSION` | 无并发请求字段；写谓词仅 `WHERE id`（`PostService.php`） | 名义声明，无并发保护 |
-| 菜单编辑、移动、可见性 | 声明 `STALE_VERSION` | 请求体 `base_version` 为整棵菜单树版本，不一致抛 409（`MenuService.php`） | 有实际版本载体，粒度为整树而非单节点 |
-| 字典类型/字典项写操作 | 未声明 `STALE_VERSION` | 无并发请求字段；写谓词仅 `WHERE id`（`DictService.php`） | 无声明亦无保护 |
-| 公告写操作 | 未声明 `STALE_VERSION` | 无并发请求字段 | 无声明亦无保护 |
-| 插件配置写操作 | 未声明 `STALE_VERSION` | 无并发请求字段 | 无声明亦无保护 |
-| 部门编辑、删除 | 声明 `STALE_VERSION`；旧客户端曾回传 `base_version`（`update_time` 原值） | 本批新增真实业务列 `version`；事务内锁行后 `WHERE id AND version` 原子写入 | 本批落地真实乐观锁；兼容窗内仍接受旧 `base_version`，收紧后删除/编辑只认 `version` |
+| 部门编辑、删除 | 声明 | 事务内锁行后 `WHERE id AND version` 原子写（本批新增） | A |
+| 角色数据范围保存 | 声明 | 请求体 `base_version` 对照 `authz_version`，不符抛 409；最终写回 `UPDATE … authz_version + 1 … WHERE id`，写谓词本身不含版本 | B |
+| 菜单编辑、移动、可见性 | 声明 | 请求体 `base_version` 经 `assertVersion()` 对照整树版本，不符抛 409；节点写本身按 `menu_key`，写谓词不含版本 | B |
+| 菜单删除 | 声明（`menusDestroy` 含 `STALE_VERSION`） | 删除请求不带任何版本字段，`removeNode()` 无 `assertVersion()`，删除按 `menu_key` | C |
+| 用户编辑、启停、删除 | 声明 | 无 `version`/`base_version` 请求字段；写谓词仅 `WHERE id [AND delete_time IS NULL]` | C |
+| 角色编辑、启停、删除 | 声明 | 无并发请求字段；写谓词仅 `WHERE id` | C |
+| 岗位编辑、启停、删除 | 声明（含 `postsDestroy`） | 无并发请求字段；写谓词仅 `WHERE id`（`DELETE FROM sand_system_post WHERE id = ?`） | C |
+| 用户重置密码 | **未声明**（`usersResetPassword` 错误码仅 `USER_NOT_FOUND/LAST_ADMIN`） | 写谓词仅 `WHERE id` | D |
+| 字典类型编辑、字典项编辑/新增/启停 | 未声明 | 无并发请求字段；编辑谓词 `WHERE id` | D |
+| 字典项排序 | 未声明 | 写谓词 `WHERE id AND type_id`（同类型内排序范围限定，非并发版本） | D |
+| 公告写操作 | 未声明 | 无并发请求字段 | D |
+| 插件配置写操作 | 未声明 | 无并发请求字段 | D |
+
+说明：B 档的 `base_version` 是先读取再比对的前置检查，写谓词本身不含版本，存在检查后写前被并发推进的竞态窗口；角色 `authz_version` 是授权代次，不作为角色所有业务字段的通用编辑版本。C 档是 OpenAPI 名义声明与实现的差异，登记在此避免误以为已有保护。本期保留以上全部旧协议，未来逐资源处理。
 
 `STALE_VERSION` 的用户文案与 HTTP 409 语义不变；本表只说明并发载体，不扩大任何接口权限。
 

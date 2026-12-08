@@ -84,14 +84,34 @@ for (const size of desktopSizes) {
     await page.getByRole('tab', { name: '全部' }).click();
     await expect(page.getByRole('button', { name: '下一页' })).toBeVisible();
 
-    // 错误：游标被拒（过期/篡改）后展示专属错误态，重试回到第一页恢复。
+    // 错误：游标被拒（过期/篡改）必须是真实 422 且字段落在 cursor；
+    // 重试后的请求不得再携带旧游标，内容须回到第一页。
+    const firstPageText = await page.locator('#root').innerText();
     await setControl(page, 'rejectCursor', true);
+    const errorWait = page.waitForResponse((response) =>
+      response.url().includes('/notifications?') && response.url().includes('cursor='),
+    );
     await page.getByRole('button', { name: '下一页' }).click();
+    const errorResponse = await errorWait;
+    expect(errorResponse.status(), '游标被拒必须返回 422').toBe(422);
+    const errorBody = await errorResponse.json() as { code?: string; fields?: Record<string, unknown> };
+    expect(errorBody.code).toBe('VALIDATION_FAILED');
+    expect(errorBody.fields, '422 字段错误必须落在 cursor').toHaveProperty('cursor');
     await expect(page.getByText('这一页打不开了')).toBeVisible();
     await expect(page.getByText('分页位置已过期或不正确，请回到第一页重新查看')).toBeVisible();
     await setControl(page, 'rejectCursor', false);
+    const retryWait = page.waitForRequest((request) =>
+      request.url().includes('/notifications?') && request.url().includes('pagination=cursor'),
+    );
     await page.getByRole('button', { name: '重试' }).click();
+    const retryRequest = await retryWait;
+    expect(
+      new URL(retryRequest.url()).searchParams.has('cursor'),
+      '重试必须回到第一页，不得携带旧游标',
+    ).toBe(false);
     await expect(page.getByRole('button', { name: '下一页' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '上一页' })).toBeDisabled();
+    expect(await page.locator('#root').innerText(), '重试后内容必须回到第一页').toBe(firstPageText);
 
     // 翻页：桌面宽度下无横向溢出，下一页内容变化且上一页可用。
     const before = await page.locator('#root').innerText();
