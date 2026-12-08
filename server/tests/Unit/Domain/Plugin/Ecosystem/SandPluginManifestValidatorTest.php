@@ -136,6 +136,23 @@ final class SandPluginManifestValidatorTest extends TestCase
         self::assertStringContainsString('越出允许边界', implode("\n", $parsed['problems']));
     }
 
+    public function testRequiresAndHooksArraysRejected(): void
+    {
+        $decoded = json_decode($this->document(), true);
+        self::assertIsArray($decoded);
+        $decoded['requires'] = [];
+        $decoded['hooks'] = [];
+        $encoded = json_encode($decoded, JSON_UNESCAPED_SLASHES);
+        self::assertIsString($encoded);
+
+        $parsed = SandPluginManifestValidator::parse($encoded);
+
+        self::assertNull($parsed['manifest']);
+        $text = implode("\n", $parsed['problems']);
+        self::assertStringContainsString('requires 必须是', $text);
+        self::assertStringContainsString('hooks 必须是对象', $text);
+    }
+
     public function testDependencyDeclarationRejectedWhenInvalid(): void
     {
         $parsed = SandPluginManifestValidator::parse($this->document([

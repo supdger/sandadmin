@@ -67,6 +67,19 @@ final class SandPluginManifestValidator
         if (!is_array($data) || array_is_list($data)) {
             return ['manifest' => null, 'problems' => ['sand-plugin.json 不是合法的 JSON 对象']];
         }
+        // PHP 的关联数组分不清 JSON {} 与 []；requires/hooks 是对象类型，
+        // 单独按对象解码复核，避免把空数组当成合法空对象。
+        $objectData = json_decode($json);
+        $requiresRaw = new \stdClass();
+        $hooksRaw = new \stdClass();
+        if ($objectData instanceof \stdClass) {
+            if (property_exists($objectData, 'requires')) {
+                $requiresRaw = $objectData->requires;
+            }
+            if (property_exists($objectData, 'hooks')) {
+                $hooksRaw = $objectData->hooks;
+            }
+        }
         /** @var list<string> $problems */
         $problems = [];
         foreach (array_keys($data) as $key) {
@@ -101,9 +114,9 @@ final class SandPluginManifestValidator
         }
 
         $permission = self::permissionValues($data['permissions'] ?? null, $app, $problems);
-        $requires = self::requireValues($data['requires'] ?? [], $app, $problems);
+        $requires = self::requireValues($requiresRaw, $app, $problems);
         $compatibility = self::compatibilityValues($data['compatibility'] ?? null, $problems);
-        $hooks = self::hookValues($data['hooks'] ?? [], $problems);
+        $hooks = self::hookValues($hooksRaw, $problems);
 
         if ($problems !== []) {
             return ['manifest' => null, 'problems' => $problems];
@@ -299,13 +312,13 @@ final class SandPluginManifestValidator
      */
     private static function requireValues(mixed $raw, string $app, array &$problems): array
     {
-        if (!is_array($raw) || (array_is_list($raw) && $raw !== [])) {
+        if (!$raw instanceof \stdClass) {
             $problems[] = 'sand-plugin.requires 必须是 {插件标识: 版本约束} 对象';
 
             return [];
         }
         $requires = [];
-        foreach ($raw as $dependency => $constraint) {
+        foreach (get_object_vars($raw) as $dependency => $constraint) {
             if (!is_string($dependency) || !self::validApp($dependency)) {
                 $problems[] = 'sand-plugin.requires 的插件标识非法';
                 continue;
@@ -400,13 +413,13 @@ final class SandPluginManifestValidator
      */
     private static function hookValues(mixed $raw, array &$problems): array
     {
-        if (!is_array($raw) || (array_is_list($raw) && $raw !== [])) {
+        if (!$raw instanceof \stdClass) {
             $problems[] = 'sand-plugin.hooks 必须是对象';
 
             return [];
         }
         $hooks = [];
-        foreach ($raw as $name => $class) {
+        foreach (get_object_vars($raw) as $name => $class) {
             if (!is_string($name) || !in_array($name, self::HOOK_KEYS, true)) {
                 $problems[] = 'sand-plugin.hooks 含未知生命周期钩子：' . (is_string($name) ? $name : gettype($name));
                 continue;

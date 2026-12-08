@@ -757,14 +757,14 @@ final class PackageArchiveTest extends TestCase
                 'scopes' => ['sand_hello:page:read'],
                 'paths' => ['read' => ['server', 'web'], 'write' => ['runtime']],
             ],
-            'requires' => [],
+            'requires' => new \stdClass(),
             'compatibility' => [
                 'kernel' => '>=1.0.0 <2.0.0',
                 'php' => '>=8.4.0 <9.0.0',
                 'extensions' => [],
                 'databases' => ['pgsql', 'mysql'],
             ],
-            'hooks' => [],
+            'hooks' => new \stdClass(),
         ];
         foreach ($overrides as $key => $value) {
             $data[$key] = $value;
