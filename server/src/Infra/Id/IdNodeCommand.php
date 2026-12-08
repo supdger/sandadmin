@@ -343,7 +343,8 @@ class IdNodeCommand
             }
         }
         $authorization = $this->witness->authorizeRecovery($evidence, $domain->generation, $provenUpperLimits, $target);
-        foreach ($domain->deployments as $deploymentKey => $deployment) {
+        foreach ($domain->deployments as $rawDeploymentKey => $deployment) {
+            $deploymentKey = (string) $rawDeploymentKey;
             $subset = [];
             for ($nodeId = $deployment['range_start']; $nodeId <= $deployment['range_end']; $nodeId++) {
                 if (array_key_exists($nodeId, $restoreUpperLimits)) {
@@ -361,7 +362,8 @@ class IdNodeCommand
             }
         }
         // 开放新代次前复读主库与见证端全量归属和水位；任何缺行、错归属或水位不一致都保持冻结。
-        foreach ($domain->deployments as $deploymentKey => $deployment) {
+        foreach ($domain->deployments as $rawDeploymentKey => $deployment) {
+            $deploymentKey = (string) $rawDeploymentKey;
             for ($nodeId = $deployment['range_start']; $nodeId <= $deployment['range_end']; $nodeId++) {
                 $row = $this->store->readNode($nodeId);
                 $node = $this->witness->readNode($nodeId);

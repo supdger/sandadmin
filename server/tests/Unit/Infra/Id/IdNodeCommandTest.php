@@ -375,4 +375,24 @@ final class IdNodeCommandTest extends TestCase
         $next = $newCommand->acquire(100);
         self::assertGreaterThanOrEqual($first->endMs, $next->startMs);
     }
+
+    public function testRecoveryRestoresNumericDeploymentKeys(): void
+    {
+        $dbMs = (int) floor(microtime(true) * 1000);
+        $store = new FakeNodeStore($dbMs);
+        $store->registerRange(100, 102, '123', 'fixed');
+        $witness = new FakeIdWindowWitness($store->targetIdentity());
+        $witness->addDeployment('123', 'fixed', 100, 102);
+        $config = IdTestFactory::config(['deployment_key' => '123', 'node_range' => '100-102']);
+        $command = new IdNodeCommand($store, $witness, $config, null, static fn (): int => 1001);
+        $first = $command->acquire(100);
+        $witness->freeze(IdTestFactory::freezeEvidence(), 1);
+        $store->removeNode(100);
+        $command->recover(IdTestFactory::recoveryEvidence());
+        $restored = $store->row(100);
+        self::assertNotNull($restored);
+        self::assertSame('123', $restored->deploymentKey);
+        self::assertSame($first->endMs, $restored->reservedUntilMs);
+        self::assertSame('active', $witness->readDomain()->state);
+    }
 }

@@ -315,7 +315,7 @@ final class FakeIdWindowWitness implements IdWindowWitness
     {
         foreach ($this->deployments as $key => $deployment) {
             if ($nodeId >= $deployment['range_start'] && $nodeId <= $deployment['range_end']) {
-                return [$key, $deployment['allocation_mode']];
+                return [(string) $key, $deployment['allocation_mode']];
             }
         }
         throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, 'fake 节点无部署归属');
