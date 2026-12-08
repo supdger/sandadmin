@@ -13,26 +13,30 @@ use Sandadmin\Domain\File\SecureObjectStorage;
 
 /**
  * 本机安全磁盘适配器：根内限定 + lstat 拒软链 + 原子写 + 显式权限位。
- * 对象键第一段强制是组织号，适配器实例绑定同一组织号；跨组织键直接拒绝。
- * 存储根在 web 根之外，原始文件名只写元数据，不进入对象键。
+ * 对象键使用 org/<组织号>/ 前缀；绑定组织的适配器拒绝跨组织键，
+ * 多组织适配器要求写入方每次显式传组织号。存储根在 web 根之外，原始文件名只写元数据。
  */
 final class LocalFileStorage implements SecureObjectStorage
 {
     private function __construct(
         private readonly SafeFs $safe,
-        private readonly int $orgId,
+        private readonly ?int $orgId,
         private readonly ?TemporaryUrlSigner $signer,
         private readonly string $downloadPath,
     ) {
     }
 
+    /**
+     * orgId 为空表示多组织适配器：每次写入由调用方显式给组织，
+     * 读取仍按对象键自带组织前缀解析；非空调用方只能碰绑定组织。
+     */
     public static function open(
         string $root,
-        int $orgId = 1,
+        ?int $orgId = 1,
         ?TemporaryUrlSigner $signer = null,
         string $downloadPath = '/api/admin/v1/file-objects/download',
     ): self {
-        if ($root === '' || $orgId < 1) {
+        if ($root === '' || ($orgId !== null && $orgId < 1)) {
             throw FileException::internal('存储配置无效');
         }
         try {
@@ -53,19 +57,23 @@ final class LocalFileStorage implements SecureObjectStorage
      *
      * @param resource $stream
      */
-    public function writeStream(mixed $stream): string
+    public function writeStream(mixed $stream, ?int $orgId = null): string
     {
-        return $this->write($stream);
+        return $this->write($stream, null, $orgId);
     }
 
     /**
      * @param resource $stream
      */
-    public function write(mixed $stream, ?int $maxBytes = null): string
+    public function write(mixed $stream, ?int $maxBytes = null, ?int $orgId = null): string
     {
+        $writeOrgId = $orgId ?? $this->orgId;
+        if ($writeOrgId === null) {
+            throw FileException::internal('多组织存储写入缺少组织号');
+        }
         $key = null;
         for ($attempt = 0; $attempt < 3; $attempt++) {
-            $candidate = ObjectKey::mint($this->orgId);
+            $candidate = ObjectKey::mint($writeOrgId);
             if (!$this->exists($candidate->value)) {
                 $key = $candidate;
                 break;
@@ -107,13 +115,16 @@ final class LocalFileStorage implements SecureObjectStorage
      */
     public function read(string $key): mixed
     {
-        $path = $this->localPath($key);
-        $stream = fopen($path, 'rb');
-        if ($stream === false) {
-            throw FileException::notFound();
-        }
+        $relative = $this->readableRelative($key);
+        try {
+            return $this->safe->openRead($relative);
+        } catch (SafeFsException $error) {
+            if ($error->reason === SafeFsException::READ_FAILED) {
+                throw FileException::notFound();
+            }
 
-        return $stream;
+            throw FileException::internal('文件读取失败', $error);
+        }
     }
 
     public function exists(string $key): bool
@@ -139,6 +150,53 @@ final class LocalFileStorage implements SecureObjectStorage
         }
     }
 
+    /**
+     * 把已授权访问确认过的旧扁平键迁入组织前缀。目标键由旧随机名确定推出；
+     * 并发或上次中断已搬走时返回同一目标键，调用方再条件修正元数据。
+     */
+    public function migrateLegacyKey(string $key, int $orgId): string
+    {
+        if ($this->orgId !== null && $this->orgId !== $orgId) {
+            throw FileException::denied();
+        }
+        if (preg_match('/\A[a-f0-9]{32}\z/', $key) !== 1) {
+            throw FileException::internal('旧扁平存储键无效');
+        }
+        try {
+            $target = ObjectKey::forPath($orgId, [$key])->value;
+            $targetKind = $this->safe->kind($target);
+            $sourceKind = $this->safe->kind($key);
+            if ($targetKind === 'file' && $sourceKind === null) {
+                return $target;
+            }
+            if ($targetKind !== null) {
+                throw FileException::internal('旧文件键迁移目标冲突');
+            }
+            if ($sourceKind !== 'file') {
+                throw FileException::notFound();
+            }
+            $this->safe->makeDir('org/' . $orgId);
+            try {
+                $this->safe->moveWithin($key, $target);
+            } catch (SafeFsException $error) {
+                clearstatcache(true);
+                if ($error->reason === SafeFsException::MOVE_FAILED
+                    && $this->safe->kind($target) === 'file'
+                    && $this->safe->kind($key) === null
+                ) {
+                    return $target;
+                }
+                throw $error;
+            }
+
+            return $target;
+        } catch (FileException $error) {
+            throw $error;
+        } catch (\InvalidArgumentException|SafeFsException $error) {
+            throw FileException::internal('旧文件键迁移失败', $error);
+        }
+    }
+
     public function temporaryUrl(string $key, \DateTimeImmutable $expiresAt): string
     {
         $objectKey = $this->key($key);
@@ -148,17 +206,6 @@ final class LocalFileStorage implements SecureObjectStorage
         $separator = str_contains($this->downloadPath, '?') ? '&' : '?';
 
         return $this->downloadPath . $separator . $this->signer->signQuery($objectKey, $expiresAt);
-    }
-
-    /** 本机存储下对象键即根目录内相对路径；仅下载响应使用。 */
-    public function localPath(string $key): string
-    {
-        $relative = $this->readableRelative($key);
-        try {
-            return $this->safe->resolve($relative);
-        } catch (SafeFsException $error) {
-            throw FileException::internal('文件存储路径不安全', $error);
-        }
     }
 
     /**
@@ -181,7 +228,7 @@ final class LocalFileStorage implements SecureObjectStorage
         } catch (\InvalidArgumentException $error) {
             throw FileException::internal('存储键无效', $error);
         }
-        if (!$objectKey->belongsTo($this->orgId)) {
+        if ($this->orgId !== null && !$objectKey->belongsTo($this->orgId)) {
             throw FileException::denied();
         }
 

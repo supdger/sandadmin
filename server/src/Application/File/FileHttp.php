@@ -78,6 +78,7 @@ final class FileHttp
                 $usage,
                 $actor->userId,
                 $idempotencyKey,
+                $actor->requireOrgId(),
             );
 
             return self::success($record->toApi(), $requestId);
@@ -185,7 +186,7 @@ final class FileHttp
     /**
      * GET /files/{file_id}/download
      *
-     * @return array{status: int, body?: array<string, mixed>, file?: array{path: string, name: string, media_type: string}}
+     * @return array{status: int, body?: array<string, mixed>, file?: array{stream: resource, name: string, media_type: string}}
      */
     public static function download(FileService $files, UsageAccess $access, ?FileActor $actor, string $fileId, string $requestId): array
     {
@@ -200,12 +201,12 @@ final class FileHttp
             // 下载分流：只服务 purpose=attachment，export/package/plugin 按 FILE_NOT_FOUND
             $record = $files->findForManagement($id);
             $files->assertDownloadable($record, $actor, $access);
-            $path = $files->downloadPath($record);
+            $stream = $files->downloadStream($record, $actor->requireOrgId());
 
             return [
                 'status' => 200,
                 'file' => [
-                    'path' => $path,
+                    'stream' => $stream,
                     'name' => $record->originalName,
                     'media_type' => $record->mediaType,
                 ],
@@ -235,7 +236,7 @@ final class FileHttp
             $expiresAt = new \DateTimeImmutable('+300 seconds', new \DateTimeZone('UTC'));
 
             return self::success([
-                'url' => $files->temporaryUrl($record, $expiresAt),
+                'url' => $files->temporaryUrl($record, $expiresAt, $actor->requireOrgId()),
                 'expires_at' => $expiresAt->format('Y-m-d\TH:i:sP'),
             ], $requestId);
         } catch (FileException $error) {

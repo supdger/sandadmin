@@ -61,7 +61,7 @@ final class UploadServiceTest extends TestCase
         self::assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $record->sha256);
         self::assertTrue($storage->exists($record->storageKey));
         // 对象键是随机串，不含原始文件名
-        self::assertMatchesRegularExpression('/\A1\/[a-f0-9]{32}\z/', $record->storageKey);
+        self::assertMatchesRegularExpression('/\Aorg\/1\/[a-f0-9]{32}\z/', $record->storageKey);
     }
 
     public function testUploadPdfClassifiedDocument(): void

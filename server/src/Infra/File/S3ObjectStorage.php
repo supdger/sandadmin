@@ -36,8 +36,11 @@ final class S3ObjectStorage implements SecureObjectStorage
     }
 
     /** @param resource $stream */
-    public function write(mixed $stream, ?int $maxBytes = null): string
+    public function write(mixed $stream, ?int $maxBytes = null, ?int $orgId = null): string
     {
+        if ($orgId !== null && $orgId !== $this->config->orgId) {
+            throw FileException::denied();
+        }
         $key = null;
         for ($attempt = 0; $attempt < 3; $attempt++) {
             $candidate = ObjectKey::mint($this->config->orgId);
@@ -197,9 +200,7 @@ final class S3ObjectStorage implements SecureObjectStorage
                     throw FileException::tooLarge();
                 }
                 hash_update($hash, $chunk);
-                if (fwrite($body, $chunk) === false) {
-                    throw FileException::internal('写入临时文件失败');
-                }
+                $this->writeAll($body, $chunk);
             }
             if (!rewind($body)) {
                 throw FileException::internal('无法读取临时文件');
@@ -210,6 +211,24 @@ final class S3ObjectStorage implements SecureObjectStorage
         }
 
         return [$body, hash_final($hash), $size];
+    }
+
+    /**
+     * fwrite 允许短写；循环到整段写完，保证 Content-Length 与签名哈希一致。
+     *
+     * @param resource $target
+     */
+    private function writeAll(mixed $target, string $bytes): void
+    {
+        $offset = 0;
+        $length = strlen($bytes);
+        while ($offset < $length) {
+            $written = fwrite($target, substr($bytes, $offset));
+            if ($written === false || $written === 0) {
+                throw FileException::internal('写入临时文件失败');
+            }
+            $offset += $written;
+        }
     }
 
     private function key(string $key): ObjectKey

@@ -82,8 +82,6 @@ const PUBLIC_GUARD_EVIDENCE = [
     '/getRemoteIp\s*\(/',
     '/isLoopback/',
     '/deny\s*\(/',
-    // HMAC 临时下载签名是 public 链接的等价门禁：必须命中 verify 调用才算证据。
-    '/\$signer->verify\s*\(/',
 ];
 
 // CLI 主流程：被 require（单测）时不执行，与 check-dev-refs.php 同一守卫口径。
@@ -232,6 +230,11 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         // 固定形态健康探针是 public 证据的窄例外：只认 Probe::respond(
         // 真实调用形态（token 级），注释/字符串/裸词一律不算。
         if (!$hit && $kind === 'public' && (hasLivenessProbeCall($evidence) || hasReleaseProbeCall($evidence) || hasReadyProbeCall($evidence))) {
+            $hit = true;
+        }
+        // HMAC 临时下载签名只给签名下载入口当 public 证据；其他 public 路由
+        // 不能靠碰巧调用 verify() 放行。
+        if (!$hit && $kind === 'public' && hasSignedDownloadEvidence($evidence)) {
             $hit = true;
         }
         if (!$hit) {
@@ -408,6 +411,15 @@ function hasStaticProbeCall(string $evidence, string $probeClass): bool
     return false;
 }
 
+
+/** 签名下载窄证据：必须真走到 FileObjectHttp::download，且该链路验签、解析对象键并回查元数据。 */
+function hasSignedDownloadEvidence(string $evidence): bool
+{
+    return preg_match('/FileObjectHttp::download\s*\(/', $evidence) === 1
+        && preg_match('/->verify\s*\(/', $evidence) === 1
+        && preg_match('/ObjectKey::parse\s*\(/', $evidence) === 1
+        && preg_match('/findByStorageKey\s*\(/', $evidence) === 1;
+}
 
 /**
  * 扫描 src/app 下 PHP 文件建立「类 → 方法体」索引。

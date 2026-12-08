@@ -9,6 +9,7 @@ namespace Sandadmin\Application\File\Chunk;
 
 use Sandadmin\Application\File\BoundedCopier;
 use Sandadmin\Application\File\FileSignatureValidator;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Application\File\OriginalName;
 use Sandadmin\Domain\File\FileDraft;
 use Sandadmin\Domain\File\FileException;
@@ -19,6 +20,7 @@ use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Domain\File\ObjectKey;
 use Sandadmin\Domain\File\SecureObjectStorage;
 use Sandadmin\Domain\File\UploadChunk;
+use Sandadmin\Domain\File\UploadCompletionListener;
 use Sandadmin\Domain\File\UploadSession;
 use Sandadmin\Domain\File\UploadSessionState;
 use Sandadmin\Domain\File\UploadSessionStore;
@@ -39,6 +41,7 @@ final class ChunkUploadService
         private readonly BoundedCopier $copier,
         private readonly FinfoMimeSniffer $sniffer,
         private readonly FileSignatureValidator $signatures,
+        private readonly ?UploadCompletionListener $completionListener = null,
     ) {
     }
 
@@ -73,6 +76,12 @@ final class ChunkUploadService
         if ($extension === '' || !in_array($extension, $this->policy->allowedExtensions, true)) {
             throw FileException::typeNotAllowed();
         }
+        $inflight = $this->sessions->inflightBytes($orgId, $uploaderId, $now);
+        if ($inflight['user'] + $sizeBytes > $this->policy->userInflightBytes
+            || $inflight['org'] + $sizeBytes > $this->policy->orgInflightBytes
+        ) {
+            throw FileException::tooLarge();
+        }
         $session = new UploadSession(
             id: bin2hex(random_bytes(16)),
             orgId: $orgId,
@@ -89,7 +98,12 @@ final class ChunkUploadService
             uploaderId: $uploaderId,
             visibility: $visibility,
         );
-        $this->sessions->insert($session);
+        $this->sessions->insertWithinQuota(
+            $session,
+            $this->policy->userInflightBytes,
+            $this->policy->orgInflightBytes,
+            $now,
+        );
 
         return $session;
     }
@@ -126,10 +140,18 @@ final class ChunkUploadService
                 throw FileException::invalid(['chunk' => ['相同序号的分片内容不一致']]);
             }
             $key = $this->chunkKey($session, $index, $pending->sha256);
-            $this->storage->put($key, $pending->stream(), $expectedBytes);
+            $written = $this->storage->put($key, $pending->stream(), $expectedBytes);
+            if ($written !== $expectedBytes) {
+                try {
+                    $this->storage->delete($key);
+                } catch (\Throwable) {
+                    // 短写对象回收失败时，孤儿分片由清理任务兜底
+                }
+                throw FileException::internal('分片实际落盘长度不符');
+            }
             $next = $session->withChunk(new UploadChunk($index, $pending->size, $pending->sha256));
             try {
-                $this->sessions->save($next);
+                $this->sessions->save($next, UploadSessionState::Open);
             } catch (\Throwable $error) {
                 try {
                     $this->storage->delete($key);
@@ -193,7 +215,15 @@ final class ChunkUploadService
                 throw FileException::invalid(['sha256' => ['合并后的文件 SHA-256 不一致']]);
             }
             $storageKey = $this->completedObjectKey($session);
-            $this->storage->put($storageKey, $merged, $session->sizeBytes);
+            $written = $this->storage->put($storageKey, $merged, $session->sizeBytes);
+            if ($written !== $session->sizeBytes) {
+                try {
+                    $this->storage->delete($storageKey);
+                } catch (\Throwable) {
+                    // 短写对象回收失败时，孤儿对象由清理任务兜底
+                }
+                throw FileException::internal('合并文件实际落盘长度不符');
+            }
             $fileId = $this->reusableFileId($session, $mime, $sha256, $storageKey);
             if ($fileId === null) {
                 try {
@@ -223,8 +253,15 @@ final class ChunkUploadService
                 }
             }
             $completed = $session->withState(UploadSessionState::Completed, $storageKey, $fileId);
-            $this->sessions->save($completed);
+            $this->sessions->save($completed, UploadSessionState::Open);
             $this->deleteChunksQuietly($session);
+            if ($this->completionListener !== null) {
+                try {
+                    $this->completionListener->notifyCompleted($completed);
+                } catch (\Throwable $error) {
+                    error_log('文件上传完成通知失败 ' . $error::class . ': ' . $error->getMessage());
+                }
+            }
 
             return $completed;
         } finally {
@@ -242,22 +279,44 @@ final class ChunkUploadService
             return $this->expire($session);
         }
         $aborted = $session->withState(UploadSessionState::Aborted);
-        $this->sessions->save($aborted);
+        $this->sessions->save($aborted, UploadSessionState::Open);
         $this->deleteChunksQuietly($session);
 
         return $aborted;
     }
 
-    /** 清理过期未完成任务的分片对象，返回转为 expired 的会话数。 */
-    public function sweepExpired(\DateTimeImmutable $now): int
+    /**
+     * 清理过期会话，并回收所有终态会话仍挂账的分片对象。
+     * 分片到账行就是回收清单：对象删除失败时行保留，下一轮调度按同一行重试。
+     */
+    public function sweepExpired(\DateTimeImmutable $now, int $limit = 100): int
     {
-        $count = 0;
-        foreach ($this->sessions->expiredOpen($now) as $session) {
-            $this->expire($session);
-            $count++;
+        $limit = max(1, min(500, $limit));
+        $reclaimed = [];
+        $scanned = 0;
+        foreach ($this->sessions->expiredOpen($now, $limit) as $session) {
+            $scanned++;
+            try {
+                $this->expire($session);
+                $reclaimed[$session->id] = true;
+            } catch (FileException $error) {
+                // 另一个清理/写入执行体已抢先改态时跳过本轮；数据库或存储错误继续抛出，
+                // 由调度器原样留到下一轮，不用单个会话卡死整批。
+                if ($error->errorCode !== ErrorCodeRegistry::VALIDATION_FAILED) {
+                    throw $error;
+                }
+            }
+        }
+        $remaining = $limit - $scanned;
+        if ($remaining > 0) {
+            foreach ($this->sessions->terminalWithChunks($remaining) as $session) {
+                if ($this->collectChunks($session)) {
+                    $reclaimed[$session->id] = true;
+                }
+            }
         }
 
-        return $count;
+        return count($reclaimed);
     }
 
     public function session(int $orgId, string $sessionId, int $uploaderId): UploadSession
@@ -295,7 +354,7 @@ final class ChunkUploadService
             return $session;
         }
         $expired = $session->withState(UploadSessionState::Expired);
-        $this->sessions->save($expired);
+        $this->sessions->save($expired, UploadSessionState::Open);
         $this->deleteChunksQuietly($session);
 
         return $expired;
@@ -318,10 +377,16 @@ final class ChunkUploadService
                 break;
             }
             hash_update($hash, $part);
-            if (fwrite($target, $part) === false) {
-                throw FileException::internal('写入合并文件失败');
+            $offset = 0;
+            $length = strlen($part);
+            while ($offset < $length) {
+                $written = fwrite($target, substr($part, $offset));
+                if ($written === false || $written === 0) {
+                    throw FileException::internal('写入合并文件失败');
+                }
+                $offset += $written;
+                $bytes += $written;
             }
-            $bytes += strlen($part);
         }
 
         return $bytes;
@@ -369,12 +434,22 @@ final class ChunkUploadService
 
     private function deleteChunksQuietly(UploadSession $session): void
     {
-        foreach (array_keys($session->chunks) as $index) {
+        $this->collectChunks($session);
+    }
+
+    /** 删除对象成功才删除到账行；任一片失败就返回 false，让调度按剩余行重试。 */
+    private function collectChunks(UploadSession $session): bool
+    {
+        $complete = true;
+        foreach ($session->chunks as $index => $chunk) {
             try {
-                $this->storage->delete($this->chunkKey($session, $index, $session->chunks[$index]->sha256));
+                $this->storage->delete($this->chunkKey($session, $index, $chunk->sha256));
+                $this->sessions->removeChunk($session->id, $index);
             } catch (\Throwable) {
-                // 状态迁移已经生效；孤儿分片由下一轮过期/孤儿清理兜底
+                $complete = false;
             }
         }
+
+        return $complete;
     }
 }

@@ -57,7 +57,7 @@ final class ChunkUploadHttpTest extends TestCase
         $outcome = ChunkUploadHttp::begin($service, null, [], 'req-1');
         self::assertSame(401, $outcome['status']);
 
-        $outcome = ChunkUploadHttp::begin($service, new FileActor(7, []), [
+        $outcome = ChunkUploadHttp::begin($service, new FileActor(7, [], 1), [
             'original_name' => 'image.png',
             'size_bytes' => 10,
             'chunk_size' => 4,
@@ -73,7 +73,7 @@ final class ChunkUploadHttpTest extends TestCase
     public function testHttpAssemblyCompletesUploadAndHidesOtherUsersSession(): void
     {
         $service = $this->service();
-        $actor = new FileActor(7, []);
+        $actor = new FileActor(7, [], 1);
         $content = self::PNG_HEAD . str_repeat('a', 55);
         $begin = ChunkUploadHttp::begin($service, $actor, [
             'original_name' => 'image.png',
@@ -120,7 +120,7 @@ final class ChunkUploadHttpTest extends TestCase
         self::assertArrayHasKey('file_id', $completedPayload);
         self::assertArrayNotHasKey('storage_key', $completedPayload);
 
-        $other = ChunkUploadHttp::show($service, new FileActor(8, []), $sessionId, 'req-1');
+        $other = ChunkUploadHttp::show($service, new FileActor(8, [], 1), $sessionId, 'req-1');
         self::assertSame(404, $other['status']);
     }
 }

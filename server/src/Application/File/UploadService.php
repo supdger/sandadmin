@@ -52,6 +52,7 @@ final class UploadService
         ?UsageDraft $usage,
         ?int $uploaderId,
         ?string $idempotencyKey = null,
+        ?int $orgId = null,
     ): FileRecord {
         if (!is_resource($stream)) {
             throw FileException::invalid(['file' => ['上传内容不是可读流']]);
@@ -87,7 +88,7 @@ final class UploadService
                 ? $this->requestHash($pending->sha256, $name, $visibility, $usage)
                 : null;
             $this->assertReplayable($idemUser, $idempotencyKey, $requestHash);
-            $storageKey = $this->storage->write($pending->stream(), $this->config->maxBytes);
+            $storageKey = $this->storage->write($pending->stream(), $this->config->maxBytes, $orgId);
             $draft = new FileDraft(
                 originalName: $name,
                 kind: $kind,

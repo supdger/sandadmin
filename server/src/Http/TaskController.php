@@ -170,8 +170,7 @@ final class TaskController
 
     private function respondArtifact(TaskArtifact $artifact, string $requestId): Response
     {
-        if (!is_file($artifact->path) || !is_readable($artifact->path)) {
-            // 解析后文件被清理：按契约返回不可下载错误，任务存在故用 409
+        if (!is_resource($artifact->stream)) {
             $failure = TaskHttp::failure(
                 409,
                 ErrorCodeRegistry::TASK_RUN_NOT_DOWNLOADABLE,
@@ -185,12 +184,31 @@ final class TaskController
         $mediaType = preg_match('~^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$~i', $artifact->mediaType) === 1
             ? $artifact->mediaType
             : 'application/octet-stream';
-        $response = new Response(200, [
-            'Content-Type' => $mediaType,
-            'X-Request-Id' => $requestId,
-        ], '');
+        try {
+            $body = stream_get_contents($artifact->stream);
+        } finally {
+            fclose($artifact->stream);
+        }
+        if (!is_string($body)) {
+            $failure = TaskHttp::failure(
+                409,
+                ErrorCodeRegistry::TASK_RUN_NOT_DOWNLOADABLE,
+                '结果文件已过期或不存在',
+                [],
+                $requestId,
+            );
 
-        return $response->download($artifact->path, $artifact->name);
+            return $this->respond($failure['status'], $failure['body'], $requestId);
+        }
+        $ascii = preg_replace('/[^A-Za-z0-9._-]+/', '_', $artifact->name);
+        $ascii = is_string($ascii) && $ascii !== '' ? substr($ascii, 0, 100) : 'export.bin';
+
+        return new Response(200, [
+            'Content-Type' => $mediaType,
+            'Content-Length' => (string) strlen($body),
+            'Content-Disposition' => 'attachment; filename="' . $ascii . '"; filename*=UTF-8\'\'' . rawurlencode($artifact->name),
+            'X-Request-Id' => $requestId,
+        ], $body);
     }
 
     private function failure(int $status, string $code, string $message, string $requestId): Response

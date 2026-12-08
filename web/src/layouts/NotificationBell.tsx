@@ -20,6 +20,7 @@ import {
   getUnreadCount,
   markAllNotificationsRead,
   markInboxItemRead,
+  notificationLinkTarget,
   type NotificationItem,
 } from '@/api/v1/notifications';
 import { Empty } from '@/components/Empty';
@@ -78,8 +79,9 @@ export function NotificationBell() {
         // Best-effort: the item still navigates even if marking fails.
       }
     }
-    if (item.link) {
-      navigate(item.link);
+    const target = notificationLinkTarget(item.link);
+    if (target !== null) {
+      navigate(target);
     }
   };
 

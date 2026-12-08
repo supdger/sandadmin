@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Domain\File;
 
 /**
- * 对象存储键。第一段强制是正整数组织号，后续段只允许受控字符；
+ * 对象存储键。组织前缀固定为 org/<正整数组织号>，后续段只允许受控字符；
  * 不接受绝对路径、反斜杠、百分号编码、空段与 .. 段。
  */
 final readonly class ObjectKey
@@ -47,7 +47,7 @@ final readonly class ObjectKey
             self::assertSegment($segment);
         }
 
-        return self::parse((string) $orgId . '/' . implode('/', $segments));
+        return self::parse('org/' . $orgId . '/' . implode('/', $segments));
     }
 
     public static function parse(string $value): self
@@ -59,15 +59,19 @@ final readonly class ObjectKey
             throw new \InvalidArgumentException('对象键含非法路径字符');
         }
         $segments = explode('/', $value);
-        if (count($segments) < 2) {
+        if (count($segments) < 3) {
             throw new \InvalidArgumentException('对象键缺少组织前缀');
         }
+        $prefix = array_shift($segments);
         $orgRaw = array_shift($segments);
-        if (preg_match(self::ORG_PATTERN, $orgRaw) !== 1) {
+        if ($prefix !== 'org' || preg_match(self::ORG_PATTERN, $orgRaw) !== 1) {
             throw new \InvalidArgumentException('对象键组织前缀非法');
         }
-        foreach ($segments as $segment) {
+        foreach ($segments as $index => $segment) {
             self::assertSegment($segment);
+            if ($segment === 'org' && isset($segments[$index + 1]) && preg_match(self::ORG_PATTERN, $segments[$index + 1]) === 1) {
+                throw new \InvalidArgumentException('对象键不能嵌套组织前缀');
+            }
         }
         $orgId = (int) $orgRaw;
         self::assertOrg($orgId);

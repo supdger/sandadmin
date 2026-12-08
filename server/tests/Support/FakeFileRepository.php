@@ -105,6 +105,30 @@ final class FakeFileRepository implements FileRepository
         return true;
     }
 
+    public function updateStorageKey(int $id, string $fromKey, string $toKey): bool
+    {
+        $entry = $this->files[$id] ?? null;
+        if ($entry === null || $entry['deleted'] || $entry['draft']->storageKey !== $fromKey) {
+            return false;
+        }
+        $draft = $entry['draft'];
+        $this->files[$id]['draft'] = new FileDraft(
+            originalName: $draft->originalName,
+            kind: $draft->kind,
+            mediaType: $draft->mediaType,
+            extension: $draft->extension,
+            sizeBytes: $draft->sizeBytes,
+            sha256: $draft->sha256,
+            storageKey: $toKey,
+            visibility: $draft->visibility,
+            purpose: $draft->purpose,
+            usageTracked: $draft->usageTracked,
+            uploaderId: $draft->uploaderId,
+        );
+
+        return true;
+    }
+
     public function usagesFor(int $fileId): array
     {
         return $this->usages[$fileId] ?? [];

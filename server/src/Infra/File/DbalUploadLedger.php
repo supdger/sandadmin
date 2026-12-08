@@ -19,7 +19,7 @@ use Sandadmin\Infra\Id\SnowflakeRuntime;
 
 /**
  * sand_system_upload_task / sand_system_upload_chunk 的共享持久化实现。
- * 表结构属于独立候选迁移草案；未应用草案前本适配器不装配。
+ * 会话行先在事务内加行锁复核当前状态，再写入下一状态；晚到的并发请求不能覆盖终态。
  */
 final readonly class DbalUploadLedger implements UploadSessionStore
 {
@@ -36,27 +36,58 @@ final readonly class DbalUploadLedger implements UploadSessionStore
     public function insert(UploadSession $session): void
     {
         try {
-            $this->connection->insert('sand_system_upload_task', [
-                'id' => SnowflakeRuntime::next(),
-                'session_key' => $session->id,
-                'org_id' => $session->orgId,
-                'original_name' => $session->originalName,
-                'extension' => $session->extension,
-                'size_bytes' => $session->sizeBytes,
-                'chunk_size' => $session->chunkSize,
-                'chunk_count' => $session->chunkCount,
-                'sha256' => $session->sha256,
-                'state' => $session->state->value,
-                'uploader_id' => $session->uploaderId,
-                'visibility' => $session->visibility->value,
-                'storage_key' => $session->storageKey,
-                'file_id' => $session->fileId,
-                'create_time' => $this->dialect->formatTime($session->createTime),
-                'update_time' => $this->dialect->formatTime($session->createTime),
-                'expire_time' => $this->dialect->formatTime($session->expireTime),
-            ]);
+            $this->insertRow($this->connection, $session);
         } catch (\Throwable $error) {
+            if ($error instanceof FileException) {
+                throw $error;
+            }
+
             throw FileException::internal('上传会话写入失败', $error);
+        }
+    }
+
+    public function insertWithinQuota(
+        UploadSession $session,
+        int $userInflightBytes,
+        int $orgInflightBytes,
+        \DateTimeImmutable $now,
+    ): void {
+        $mysqlLock = false;
+        try {
+            if ($this->dialect->isMysql()) {
+                $this->acquireMysqlOrgLock($session->orgId);
+                $mysqlLock = true;
+            }
+            $this->connection->transactional(function (Connection $connection) use (
+                $session,
+                $userInflightBytes,
+                $orgInflightBytes,
+                $now,
+            ): void {
+                if ($this->dialect->isPostgresql()) {
+                    $connection->executeStatement(
+                        'SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS text), 0))',
+                        ['sandadmin_upload_org_' . $session->orgId],
+                    );
+                }
+                $inflight = $this->inflightBytesOn($connection, $session->orgId, $session->uploaderId, $now);
+                if ($inflight['user'] + $session->sizeBytes > $userInflightBytes
+                    || $inflight['org'] + $session->sizeBytes > $orgInflightBytes
+                ) {
+                    throw FileException::tooLarge();
+                }
+                $this->insertRow($connection, $session);
+            });
+        } catch (\Throwable $error) {
+            if ($error instanceof FileException) {
+                throw $error;
+            }
+
+            throw FileException::internal('上传会话写入失败', $error);
+        } finally {
+            if ($mysqlLock) {
+                $this->releaseMysqlOrgLock($session->orgId);
+            }
         }
     }
 
@@ -77,10 +108,26 @@ final readonly class DbalUploadLedger implements UploadSessionStore
         return $this->hydrate($row, $this->chunks($sessionId));
     }
 
-    public function save(UploadSession $session): void
+    public function save(UploadSession $session, ?UploadSessionState $expectedCurrent = null): void
     {
         try {
-            $this->connection->transactional(function (Connection $connection) use ($session): void {
+            $this->connection->transactional(function (Connection $connection) use ($session, $expectedCurrent): void {
+                $row = $connection->fetchAssociative(
+                    'SELECT state FROM sand_system_upload_task WHERE session_key = ? FOR UPDATE',
+                    [$session->id],
+                );
+                if (!is_array($row)) {
+                    throw FileException::notFound();
+                }
+                $current = UploadSessionState::tryFrom(is_string($row['state'] ?? null) ? $row['state'] : '');
+                if ($expectedCurrent !== null && $current !== $expectedCurrent) {
+                    throw FileException::invalid(['upload_session' => ['上传会话状态已变化，请刷新后重试']]);
+                }
+                if ($current instanceof UploadSessionState && !$current->acceptsChunks()) {
+                    throw FileException::invalid(['upload_session' => ['上传会话已进入终态，不能改写']]);
+                }
+
+                $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
                 $connection->update('sand_system_upload_task', [
                     'org_id' => $session->orgId,
                     'original_name' => $session->originalName,
@@ -94,7 +141,11 @@ final readonly class DbalUploadLedger implements UploadSessionStore
                     'visibility' => $session->visibility->value,
                     'storage_key' => $session->storageKey,
                     'file_id' => $session->fileId,
-                    'update_time' => $this->dialect->formatTime(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
+                    'update_time' => $this->dialect->formatTime($now),
+                    'complete_time' => $session->state === UploadSessionState::Completed ? $this->dialect->formatTime($now) : null,
+                    'abort_time' => in_array($session->state, [UploadSessionState::Aborted, UploadSessionState::Expired], true)
+                        ? $this->dialect->formatTime($now)
+                        : null,
                     'expire_time' => $this->dialect->formatTime($session->expireTime),
                 ], ['session_key' => $session->id]);
                 foreach ($session->chunks as $chunk) {
@@ -110,14 +161,29 @@ final readonly class DbalUploadLedger implements UploadSessionStore
         }
     }
 
-    /** @return list<UploadSession> */
-    public function expiredOpen(\DateTimeImmutable $now): array
+    /** @return array{user: int, org: int} */
+    public function inflightBytes(int $orgId, int $uploaderId, \DateTimeImmutable $now): array
     {
+        try {
+            return $this->inflightBytesOn($this->connection, $orgId, $uploaderId, $now);
+        } catch (\Throwable $error) {
+            if ($error instanceof FileException) {
+                throw $error;
+            }
+
+            throw FileException::internal('上传在途配额读取失败', $error);
+        }
+    }
+
+    /** @return list<UploadSession> */
+    public function expiredOpen(\DateTimeImmutable $now, int $limit = 100): array
+    {
+        $limit = max(1, min(500, $limit));
         try {
             $rows = $this->connection->fetchAllAssociative(
                 'SELECT ' . self::TASK_COLUMNS . ' FROM sand_system_upload_task'
                 . " WHERE state = 'open' AND expire_time <= ?"
-                . ' ORDER BY expire_time, session_key LIMIT 200',
+                . ' ORDER BY expire_time, session_key LIMIT ' . $limit,
                 [$this->dialect->formatTime($now)],
             );
         } catch (\Throwable $error) {
@@ -130,6 +196,109 @@ final readonly class DbalUploadLedger implements UploadSessionStore
         }
 
         return $sessions;
+    }
+
+    /** @return list<UploadSession> */
+    public function terminalWithChunks(int $limit = 100): array
+    {
+        $limit = max(1, min(500, $limit));
+        try {
+            $rows = $this->connection->fetchAllAssociative(
+                'SELECT ' . self::TASK_COLUMNS . ' FROM sand_system_upload_task'
+                . " WHERE state IN ('completed', 'aborted', 'expired')"
+                . ' AND EXISTS ('
+                . 'SELECT 1 FROM sand_system_upload_chunk'
+                . ' WHERE sand_system_upload_chunk.session_key = sand_system_upload_task.session_key'
+                . ') ORDER BY expire_time, session_key LIMIT ' . $limit,
+            );
+        } catch (\Throwable $error) {
+            throw FileException::internal('待回收上传分片读取失败', $error);
+        }
+        $sessions = [];
+        foreach ($rows as $row) {
+            $sessionKey = is_string($row['session_key'] ?? null) ? $row['session_key'] : '';
+            $sessions[] = $this->hydrate($row, $this->chunks($sessionKey));
+        }
+
+        return $sessions;
+    }
+
+    public function removeChunk(string $sessionId, int $index): void
+    {
+        try {
+            $this->connection->delete('sand_system_upload_chunk', [
+                'session_key' => $sessionId,
+                'chunk_index' => $index,
+            ]);
+        } catch (\Throwable $error) {
+            throw FileException::internal('上传分片到账行删除失败', $error);
+        }
+    }
+
+    private function insertRow(Connection $connection, UploadSession $session): void
+    {
+        $connection->insert('sand_system_upload_task', [
+            'id' => SnowflakeRuntime::next(),
+            'session_key' => $session->id,
+            'org_id' => $session->orgId,
+            'original_name' => $session->originalName,
+            'extension' => $session->extension,
+            'size_bytes' => $session->sizeBytes,
+            'chunk_size' => $session->chunkSize,
+            'chunk_count' => $session->chunkCount,
+            'sha256' => $session->sha256,
+            'state' => $session->state->value,
+            'uploader_id' => $session->uploaderId,
+            'visibility' => $session->visibility->value,
+            'storage_key' => $session->storageKey,
+            'file_id' => $session->fileId,
+            'create_time' => $this->dialect->formatTime($session->createTime),
+            'update_time' => $this->dialect->formatTime($session->createTime),
+            'expire_time' => $this->dialect->formatTime($session->expireTime),
+        ]);
+    }
+
+    /** @return array{user: int, org: int} */
+    private function inflightBytesOn(Connection $connection, int $orgId, int $uploaderId, \DateTimeImmutable $now): array
+    {
+        $user = $connection->fetchOne(
+            "SELECT COALESCE(SUM(size_bytes), 0) FROM sand_system_upload_task
+             WHERE org_id = ? AND uploader_id = ? AND state = 'open' AND expire_time > ?",
+            [$orgId, $uploaderId, $this->dialect->formatTime($now)],
+        );
+        $org = $connection->fetchOne(
+            "SELECT COALESCE(SUM(size_bytes), 0) FROM sand_system_upload_task
+             WHERE org_id = ? AND state = 'open' AND expire_time > ?",
+            [$orgId, $this->dialect->formatTime($now)],
+        );
+
+        return [
+            'user' => is_numeric($user) ? (int) $user : 0,
+            'org' => is_numeric($org) ? (int) $org : 0,
+        ];
+    }
+
+    private function acquireMysqlOrgLock(int $orgId): void
+    {
+        $locked = $this->connection->fetchOne(
+            'SELECT GET_LOCK(?, 5)',
+            ['sandadmin_upload_org_' . $orgId],
+        );
+        if (!is_numeric($locked) || (int) $locked !== 1) {
+            throw FileException::internal('上传配额串行锁获取失败');
+        }
+    }
+
+    private function releaseMysqlOrgLock(int $orgId): void
+    {
+        try {
+            $this->connection->fetchOne(
+                'SELECT RELEASE_LOCK(?)',
+                ['sandadmin_upload_org_' . $orgId],
+            );
+        } catch (\Throwable $error) {
+            error_log('上传配额串行锁释放失败 ' . $error::class . ': ' . $error->getMessage());
+        }
     }
 
     /** @return array<int, UploadChunk> */
@@ -181,8 +350,8 @@ final readonly class DbalUploadLedger implements UploadSessionStore
     {
         $state = UploadSessionState::tryFrom(is_string($row['state'] ?? null) ? $row['state'] : '');
         $visibility = FileVisibility::tryFrom(is_string($row['visibility'] ?? null) ? $row['visibility'] : '');
-        $createTime = is_string($row['create_time'] ?? null) ? new \DateTimeImmutable($row['create_time']) : null;
-        $expireTime = is_string($row['expire_time'] ?? null) ? new \DateTimeImmutable($row['expire_time']) : null;
+        $createTime = is_string($row['create_time'] ?? null) ? new \DateTimeImmutable($row['create_time'], new \DateTimeZone('UTC')) : null;
+        $expireTime = is_string($row['expire_time'] ?? null) ? new \DateTimeImmutable($row['expire_time'], new \DateTimeZone('UTC')) : null;
         if (!$state instanceof UploadSessionState || !$visibility instanceof FileVisibility || !$createTime instanceof \DateTimeImmutable || !$expireTime instanceof \DateTimeImmutable) {
             throw FileException::internal('上传会话账本损坏');
         }

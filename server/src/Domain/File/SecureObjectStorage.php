@@ -14,8 +14,8 @@ namespace Sandadmin\Domain\File;
  */
 interface SecureObjectStorage
 {
-    /** 为当前组织分配随机对象键并流式写入，返回完整键。 */
-    public function write(mixed $stream, ?int $maxBytes = null): string;
+    /** 为指定组织分配随机对象键并流式写入，返回完整键；未显式传组织时使用适配器绑定组织。 */
+    public function write(mixed $stream, ?int $maxBytes = null, ?int $orgId = null): string;
 
     /** 写入调用方指定的组织内对象键；重复写入同一键由调用方状态机保证语义。 */
     public function put(string $key, mixed $stream, ?int $maxBytes = null): int;

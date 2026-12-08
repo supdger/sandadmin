@@ -44,7 +44,7 @@ final class DictServiceTest extends TestCase
         self::$actorId = UserFixture::ensureUser(self::$conn, '13900001007', '测试管理员', '字典集成部');
         // 0005 迁移的引用表：基线较旧的 PG 库可能还没有，缺才建。
         // MySQL 即使表已存在也会先解析 DDL，timestamptz 直接语法错误；
-        // 且 MySQL 迁移只能整套 0001–0007 应用，此处跳过建表兜底。
+        // 且 MySQL 迁移只能整套 0001–0007 与 0014 应用，此处跳过建表兜底。
         $isMysql = (self::$conn->getParams()['driver'] ?? '') === 'pdo_mysql';
         if (!$isMysql) {
             self::$conn->executeStatement(

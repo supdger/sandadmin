@@ -10,10 +10,12 @@ namespace Sandadmin\Application\File;
 use Sandadmin\Application\File\Chunk\ChunkUploadPolicy;
 use Sandadmin\Application\File\Chunk\ChunkUploadService;
 use Sandadmin\Domain\File\FileActorProvider;
+use Sandadmin\Domain\File\FileOrgProvider;
 use Sandadmin\Domain\File\SecureObjectStorage;
-use Sandadmin\Domain\File\UnavailableFileActorProvider;
+use Sandadmin\Domain\File\SingleOrgFileProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Domain\File\UsageAccess;
+use Sandadmin\Infra\File\DbalFileActorProvider;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\File\LocalFileStorage;
@@ -22,12 +24,18 @@ use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\File\PdoFileRepository;
 use Sandadmin\Infra\File\TemporaryUrlSigner;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
+use Sandadmin\Module\Notification\DbalRecipientResolver;
+use Sandadmin\Module\Notification\UploadCompletionNotifier;
+use Sandadmin\Module\Notification\NotificationDeliveryEngine;
+use Sandadmin\Module\Notification\NotificationRepository;
+use Sandadmin\Module\Notification\NotificationTemplateRegistry;
+use Sandadmin\Module\Notification\NotificationTemplateRenderer;
 
 /**
  * 文件子系统的运行时装配：配置、存储、仓储、服务与各接缝实现。
  * 数据库连接由 ProcessDatabase 按进程复用；CLI 场景仍可经 FileConnection
  * 建一次性连接。
- * 鉴权身份与引用方鉴权在底座（#56/#59）合入前使用默认拒绝实现。
+ * 文件身份按真实会话与可信请求组织解析；引用方鉴权接缝未装配前仍默认拒绝。
  */
 final readonly class FileRuntime
 {
@@ -40,6 +48,7 @@ final readonly class FileRuntime
         public UsageService $usages,
         public UsageAccess $usageAccess,
         public FileActorProvider $actors,
+        public FileOrgProvider $orgs,
     ) {
     }
 
@@ -58,7 +67,7 @@ final readonly class FileRuntime
             $pdo = $database->pdo();
             $urlSecret = $fileConfig['url_secret'] ?? '';
             $signer = is_string($urlSecret) && strlen($urlSecret) >= 32 ? new TemporaryUrlSigner($urlSecret) : null;
-            $storage = LocalFileStorage::open($config->root, 1, $signer);
+            $storage = LocalFileStorage::open($config->root, null, $signer);
             $repository = new PdoFileRepository($pdo);
             $cleanup = new PdoCleanupQueue($pdo);
             $idempotency = new PdoIdempotencyStore($pdo);
@@ -66,6 +75,16 @@ final readonly class FileRuntime
 
             $sniffer = new FinfoMimeSniffer();
             $copier = new BoundedCopier();
+            $orgs = new SingleOrgFileProvider();
+            $templates = new NotificationTemplateRegistry();
+            $templates->register(UploadCompletionNotifier::template());
+            $templates->freeze();
+            $completionNotifier = new UploadCompletionNotifier(new NotificationDeliveryEngine(
+                $templates,
+                new NotificationTemplateRenderer(),
+                new DbalRecipientResolver($database->dbal()),
+                new NotificationRepository($database->dbal()),
+            ));
 
             return new self(
                 uploads: new UploadService(
@@ -88,13 +107,15 @@ final readonly class FileRuntime
                     $copier,
                     $sniffer,
                     new FileSignatureValidator(),
+                    $completionNotifier,
                 ),
                 files: $service,
                 objects: $storage,
                 urlSigner: $signer,
                 usages: new UsageService($repository),
                 usageAccess: new UnavailableUsageAccess(),
-                actors: new UnavailableFileActorProvider(),
+                actors: new DbalFileActorProvider($database->dbal(), $orgs),
+                orgs: $orgs,
             );
         } catch (\Throwable $exception) {
             error_log('file 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());

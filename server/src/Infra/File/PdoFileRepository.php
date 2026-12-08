@@ -182,6 +182,26 @@ final class PdoFileRepository implements FileRepository
         return $statement->rowCount() > 0;
     }
 
+    public function updateStorageKey(int $id, string $fromKey, string $toKey): bool
+    {
+        try {
+            $statement = $this->pdo->prepare(
+                'UPDATE sand_system_file'
+                . ' SET storage_key = :to_key, update_time = CURRENT_TIMESTAMP'
+                . ' WHERE id = :id AND storage_key = :from_key AND delete_time IS NULL'
+            );
+            $statement->execute([
+                'id' => $id,
+                'from_key' => $fromKey,
+                'to_key' => $toKey,
+            ]);
+        } catch (\Throwable $error) {
+            throw FileException::internal('文件存储键迁移失败', $error);
+        }
+
+        return $statement->rowCount() > 0;
+    }
+
     public function usagesFor(int $fileId): array
     {
         try {

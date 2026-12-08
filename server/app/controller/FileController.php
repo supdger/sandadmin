@@ -19,9 +19,8 @@ use support\Response;
 use Webman\Http\UploadFile;
 
 /**
- * /api/admin/v1/files 契约端点。鉴权由路由默认中间件收口（B2 合入后）；
- * 身份解析走 FileActorProvider 接缝，底座未合入前默认拒绝（401）。
- * request_id 暂由控制器生成，B2 统一请求上下文合入后改从上下文取。
+ * /api/admin/v1/files 契约端点。文件身份由 FileActorProvider 按真实会话解析；
+ * request_id 暂由控制器生成，统一请求上下文合入后改从上下文取。
  */
 final class FileController
 {
@@ -188,11 +187,16 @@ final class FileController
             if ($runtime === null) {
                 return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
             }
+            $orgId = $runtime->orgs->orgId($request);
+            if ($orgId === null) {
+                return $this->failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作', [], $requestId);
+            }
             $query = $request->get();
             $outcome = FileObjectHttp::download(
                 $runtime->objects,
                 $runtime->urlSigner,
                 $runtime->files,
+                $orgId,
                 is_array($query) ? $query : [],
                 $requestId,
             );
@@ -285,7 +289,8 @@ final class FileController
                 return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
             }
             try {
-                if (fwrite($stream, $request->rawBody()) === false || !rewind($stream)) {
+                $this->writeAll($stream, $request->rawBody());
+                if (!rewind($stream)) {
                     return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
                 }
                 $sha256 = $request->header('x-chunk-sha256');
@@ -391,7 +396,7 @@ final class FileController
     }
 
     /**
-     * @param array{status: int, body?: array<string, mixed>, file?: array{path: string, name: string, media_type: string}} $outcome
+     * @param array{status: int, body?: array<string, mixed>, file?: array{stream: resource, name: string, media_type: string}} $outcome
      */
     private function respondJson(array $outcome, string $requestId): Response
     {
@@ -408,7 +413,7 @@ final class FileController
     }
 
     /**
-     * @param array{status: int, body?: array<string, mixed>, file?: array{path: string, name: string, media_type: string}} $outcome
+     * @param array{status: int, body?: array<string, mixed>, file?: array{stream: resource, name: string, media_type: string}} $outcome
      */
     private function respond(array $outcome, string $requestId): Response
     {
@@ -421,7 +426,7 @@ final class FileController
     }
 
     /**
-     * @param array{path: string, name: string, media_type: string} $file
+     * @param array{stream: resource, name: string, media_type: string} $file
      */
     private function respondFile(array $file, string $requestId): Response
     {
@@ -429,13 +434,38 @@ final class FileController
         $mediaType = preg_match(StorageConfig::MIME_PATTERN, $file['media_type']) === 1
             ? $file['media_type']
             : 'application/octet-stream';
-        $response = new Response(200, [
+        try {
+            $body = stream_get_contents($file['stream']);
+        } finally {
+            fclose($file['stream']);
+        }
+        if (!is_string($body)) {
+            return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+        }
+
+        return new Response(200, [
             'Content-Type' => $mediaType,
             'Content-Disposition' => 'attachment; filename="' . $this->asciiName($name) . '"; filename*=UTF-8\'\'' . rawurlencode($name),
             'X-Request-Id' => $requestId,
-        ], '');
+        ], $body);
+    }
 
-        return $response->withFile($file['path']);
+    /**
+     * fwrite 允许短写；请求体进临时流必须完整，不能让分片少了尾部字节。
+     *
+     * @param resource $stream
+     */
+    private function writeAll(mixed $stream, string $bytes): void
+    {
+        $offset = 0;
+        $length = strlen($bytes);
+        while ($offset < $length) {
+            $written = fwrite($stream, substr($bytes, $offset));
+            if ($written === false || $written === 0) {
+                throw new \RuntimeException('写入分片临时流失败');
+            }
+            $offset += $written;
+        }
     }
 
     private function asciiName(string $name): string

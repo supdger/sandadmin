@@ -47,6 +47,8 @@ final class NotificationTemplateRenderer
             || mb_strlen($link) > 255
             || !str_starts_with($link, '/')
             || str_starts_with($link, '//')
+            || str_contains($link, '\\')
+            || preg_match('/%5c/i', $link) === 1
             || preg_match('/[\x00-\x20<>"\']/', $link) === 1
         ) {
             throw NotificationException::invalid(['link' => ['通知链接不正确']]);

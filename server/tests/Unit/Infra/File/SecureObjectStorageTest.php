@@ -36,7 +36,7 @@ final class SecureObjectStorageTest extends TestCase
 
     public function testObjectKeyRejectsTraversalEncodingAndMissingOrgPrefix(): void
     {
-        foreach (['../x', '1/../x', '1/%2e%2e/x', '1\\x', 'abc', '0/x', '1//x', '1/.hidden/x'] as $bad) {
+        foreach (['../x', 'org/1/../x', 'org/1/%2e%2e/x', 'org/1\\x', 'abc', 'org/0/x', 'org/1//x', 'org/1/.hidden/x', 'org/1/org/2/x', '1/x'] as $bad) {
             try {
                 ObjectKey::parse($bad);
                 self::fail("对象键 {$bad} 应拒绝");
@@ -46,7 +46,7 @@ final class SecureObjectStorageTest extends TestCase
         }
         $key = ObjectKey::mint(7);
         self::assertSame(7, $key->orgId);
-        self::assertMatchesRegularExpression('/\A7\/[a-f0-9]{32}\z/', $key->value);
+        self::assertMatchesRegularExpression('/\Aorg\/7\/[a-f0-9]{32}\z/', $key->value);
     }
 
     public function testLocalStoragePrefixesOrgAndRejectsCrossOrganizationKey(): void
@@ -56,10 +56,10 @@ final class SecureObjectStorageTest extends TestCase
         $key = $storage->write($stream);
         fclose($stream);
 
-        self::assertMatchesRegularExpression('/\A1\/[a-f0-9]{32}\z/', $key);
+        self::assertMatchesRegularExpression('/\Aorg\/1\/[a-f0-9]{32}\z/', $key);
         self::assertTrue($storage->exists($key));
         try {
-            $storage->read('2/' . str_repeat('a', 32));
+            $storage->read('org/2/' . str_repeat('a', 32));
             self::fail('跨组织键应拒绝');
         } catch (FileException $error) {
             self::assertSame(403, $error->status);
@@ -76,7 +76,6 @@ final class SecureObjectStorageTest extends TestCase
         $stream = $storage->read($legacy);
         self::assertSame('legacy-export', stream_get_contents($stream));
         fclose($stream);
-        self::assertSame($this->root . DIRECTORY_SEPARATOR . $legacy, $storage->localPath($legacy));
         try {
             $storage->temporaryUrl($legacy, new \DateTimeImmutable('+60 seconds', new \DateTimeZone('UTC')));
             self::fail('旧扁平键不能再签临时下载地址');
@@ -96,11 +95,15 @@ final class SecureObjectStorageTest extends TestCase
         $stream = FileKit::stream('seed');
         $storage->write($stream);
         fclose($stream);
-        $link = $this->root . DIRECTORY_SEPARATOR . '1' . DIRECTORY_SEPARATOR . 'linked';
+        $link = $this->root . DIRECTORY_SEPARATOR . 'org' . DIRECTORY_SEPARATOR . '1' . DIRECTORY_SEPARATOR . 'linked';
+        if (!is_dir(dirname($link))) {
+            mkdir(dirname($link), 0700, true);
+        }
         self::assertTrue(symlink('/etc/passwd', $link));
 
         try {
-            $storage->localPath('1/linked');
+            $stream = $storage->read('org/1/linked');
+            fclose($stream);
             self::fail('读取符号链接对象路径应拒绝');
         } catch (FileException $error) {
             self::assertSame(500, $error->status);
@@ -108,7 +111,7 @@ final class SecureObjectStorageTest extends TestCase
 
         $stream = FileKit::stream('attack');
         try {
-            $storage->put('1/linked', $stream);
+            $storage->put('org/1/linked', $stream);
             self::fail('符号链接对象路径应拒绝');
         } catch (FileException $error) {
             self::assertSame(500, $error->status);
@@ -134,11 +137,11 @@ final class SecureObjectStorageTest extends TestCase
 
         self::assertSame($key, $signedKey);
         self::assertTrue($signer->verify($signedKey, $expires, $signature, $now));
-        self::assertFalse($signer->verify('1/' . str_repeat('b', 32), $expires, $signature, $now));
+        self::assertFalse($signer->verify('org/1/' . str_repeat('b', 32), $expires, $signature, $now));
         self::assertFalse($signer->verify($signedKey, $expires, $signature, $now->modify('+61 seconds')));
     }
 
-    public function testSignedObjectDownloadAcceptsValidUrlAndRejectsExpiredOrTamperedUrl(): void
+    public function testSignedObjectDownloadRejectsExpiredTamperedDeletedAndCrossOrgUrl(): void
     {
         $signer = new TemporaryUrlSigner(str_repeat('s', 32));
         $storage = LocalFileStorage::open($this->root, 1, $signer, '/download');
@@ -153,23 +156,31 @@ final class SecureObjectStorageTest extends TestCase
         $query = [];
         parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
 
-        $outcome = FileObjectHttp::download($storage, $signer, $files, $query, 'req-1');
+        $outcome = FileObjectHttp::download($storage, $signer, $files, 1, $query, 'req-1');
         self::assertSame(200, $outcome['status']);
         $file = $outcome['file'] ?? null;
         self::assertIsArray($file);
         self::assertSame('note.txt', $file['name']);
-        self::assertSame('signed-text', file_get_contents($file['path']));
+        self::assertSame('signed-text', stream_get_contents($file['stream']));
+        fclose($file['stream']);
 
         $expiredUrl = $files->temporaryUrl($record, $now->modify('-1 seconds'));
         $expiredQuery = [];
         parse_str((string) parse_url($expiredUrl, PHP_URL_QUERY), $expiredQuery);
-        $expired = FileObjectHttp::download($storage, $signer, $files, $expiredQuery, 'req-1');
+        $expired = FileObjectHttp::download($storage, $signer, $files, 1, $expiredQuery, 'req-1');
         self::assertSame(403, $expired['status']);
 
         $tampered = $query;
-        $tampered['key'] = '1/' . str_repeat('b', 32);
-        $rejected = FileObjectHttp::download($storage, $signer, $files, $tampered, 'req-1');
+        $tampered['key'] = 'org/1/' . str_repeat('b', 32);
+        $rejected = FileObjectHttp::download($storage, $signer, $files, 1, $tampered, 'req-1');
         self::assertSame(403, $rejected['status']);
+
+        self::assertTrue($repository->softDelete($record->id));
+        $deleted = FileObjectHttp::download($storage, $signer, $files, 1, $query, 'req-1');
+        self::assertSame(404, $deleted['status']);
+
+        $crossOrg = FileObjectHttp::download($storage, $signer, $files, 2, $query, 'req-1');
+        self::assertSame(403, $crossOrg['status']);
     }
 
     public function testForgedExtensionAndMagicBytesAreRejected(): void
@@ -230,7 +241,7 @@ final class SecureObjectStorageTest extends TestCase
         $key = $storage->write($stream);
         fclose($stream);
 
-        self::assertMatchesRegularExpression('/\A1\/[a-f0-9]{32}\z/', $key);
+        self::assertMatchesRegularExpression('/\Aorg\/1\/[a-f0-9]{32}\z/', $key);
         $put = $transport->requests[1] ?? null;
         self::assertIsArray($put);
         self::assertSame('PUT', $put['method']);
@@ -243,7 +254,7 @@ final class SecureObjectStorageTest extends TestCase
         self::assertStringContainsString('X-Amz-Signature=', $url);
         self::assertStringContainsString('/sand-files/platform/' . $key, $url);
         try {
-            $storage->read('2/' . str_repeat('a', 32));
+            $storage->read('org/2/' . str_repeat('a', 32));
             self::fail('跨组织 S3 键应拒绝');
         } catch (FileException $error) {
             self::assertSame(403, $error->status);

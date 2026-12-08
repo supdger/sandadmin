@@ -13,6 +13,8 @@ use Sandadmin\Application\File\Chunk\ChunkUploadPolicy;
 use Sandadmin\Application\File\Chunk\ChunkUploadService;
 use Sandadmin\Application\File\FileSignatureValidator;
 use Sandadmin\Domain\File\FileException;
+use Sandadmin\Domain\File\UploadCompletionListener;
+use Sandadmin\Domain\File\UploadSession;
 use Sandadmin\Domain\File\UploadSessionState;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Domain\File\FileVisibility;
@@ -46,7 +48,7 @@ final class ChunkUploadServiceTest extends TestCase
         FileKit::removeTree($this->root);
     }
 
-    private function service(): ChunkUploadService
+    private function service(?UploadCompletionListener $completionListener = null): ChunkUploadService
     {
         return new ChunkUploadService(
             $this->storage,
@@ -58,10 +60,13 @@ final class ChunkUploadServiceTest extends TestCase
                 maxChunkBytes: 64,
                 maxChunks: 16,
                 sessionTtlSeconds: 60,
+                userInflightBytes: 800,
+                orgInflightBytes: 1200,
             ),
             new BoundedCopier(),
             new FinfoMimeSniffer(),
             new FileSignatureValidator(),
+            $completionListener,
         );
     }
 
@@ -93,12 +98,12 @@ final class ChunkUploadServiceTest extends TestCase
         self::assertNotNull($metadata);
         self::assertSame($completed->storageKey, $metadata->storageKey);
         self::assertSame(7, $metadata->uploaderId);
-        self::assertMatchesRegularExpression('/\A1\/[a-f0-9]{32}\z/', $completed->storageKey);
+        self::assertMatchesRegularExpression('/\Aorg\/1\/[a-f0-9]{32}\z/', $completed->storageKey);
         $stored = $this->storage->read($completed->storageKey);
         self::assertSame($content, stream_get_contents($stored));
         fclose($stored);
         $zeroPart = substr($content, 0, 32);
-        $zeroKey = '1/uploads/' . $session->id . '/chunks/000000-' . substr(hash('sha256', $zeroPart), 0, 16);
+        $zeroKey = 'org/1/uploads/' . $session->id . '/chunks/000000-' . substr(hash('sha256', $zeroPart), 0, 16);
         self::assertFalse($this->storage->exists($zeroKey));
     }
 
@@ -180,7 +185,7 @@ final class ChunkUploadServiceTest extends TestCase
             fclose($stream);
         }
         $original = substr($content, 32, 32);
-        $chunkKey = '1/uploads/' . $session->id . '/chunks/000001-' . substr(hash('sha256', $original), 0, 16);
+        $chunkKey = 'org/1/uploads/' . $session->id . '/chunks/000001-' . substr(hash('sha256', $original), 0, 16);
         $replacement = FileKit::stream(str_repeat('z', 32));
         $this->storage->put($chunkKey, $replacement, 32);
         fclose($replacement);
@@ -207,9 +212,38 @@ final class ChunkUploadServiceTest extends TestCase
         $later = $now->modify('+61 seconds');
         self::assertSame(1, $service->sweepExpired($later));
         $zeroPart = substr($content, 0, 32);
-        $zeroKey = '1/uploads/' . $session->id . '/chunks/000000-' . substr(hash('sha256', $zeroPart), 0, 16);
+        $zeroKey = 'org/1/uploads/' . $session->id . '/chunks/000000-' . substr(hash('sha256', $zeroPart), 0, 16);
         self::assertFalse($this->storage->exists($zeroKey));
         self::assertSame(UploadSessionState::Expired, $service->session(1, $session->id, 7)->state);
+    }
+
+    public function testChunkCleanupKeepsLedgerRowAndRetriesAfterDeleteFailure(): void
+    {
+        $content = self::content();
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        $service = $this->service();
+        $session = $service->begin(1, 'image.png', strlen($content), 32, hash('sha256', $content), 7, FileVisibility::Private, $now);
+        $part = substr($content, 0, 32);
+        $stream = FileKit::stream($part);
+        $service->writeChunk(1, $session->id, 7, 0, $stream, hash('sha256', $part), $now);
+        fclose($stream);
+
+        $chunkKey = 'org/1/uploads/' . $session->id . '/chunks/000000-' . substr(hash('sha256', $part), 0, 16);
+        $chunkPath = $this->root . '/' . $chunkKey;
+        self::assertFileExists($chunkPath);
+        self::assertTrue(unlink($chunkPath));
+        self::assertTrue(mkdir($chunkPath));
+
+        $later = $now->modify('+61 seconds');
+        self::assertSame(1, $service->sweepExpired($later));
+        self::assertDirectoryExists($chunkPath);
+        self::assertNotSame([], $service->session(1, $session->id, 7)->chunks);
+
+        self::assertTrue(rmdir($chunkPath));
+        self::assertNotFalse(file_put_contents($chunkPath, $part));
+        self::assertSame(1, $service->sweepExpired($later));
+        self::assertFileDoesNotExist($chunkPath);
+        self::assertSame([], $service->session(1, $session->id, 7)->chunks);
     }
 
     public function testBeginRejectsForgedExecutableExtension(): void
@@ -221,4 +255,73 @@ final class ChunkUploadServiceTest extends TestCase
             self::assertSame('FILE_TYPE_NOT_ALLOWED', $error->errorCode);
         }
     }
+
+    public function testInflightQuotaCountsUserAndOrganizationAcrossSessions(): void
+    {
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        $service = $this->service();
+        $hash = hash('sha256', str_repeat('q', 500));
+        $service->begin(1, 'a.png', 500, 32, $hash, 7, FileVisibility::Private, $now);
+
+        try {
+            $service->begin(1, 'b.png', 500, 32, $hash, 7, FileVisibility::Private, $now);
+            self::fail('同一上传人在途总量超限应拒绝');
+        } catch (FileException $error) {
+            self::assertSame('FILE_TOO_LARGE', $error->errorCode);
+        }
+
+        $service->begin(1, 'c.png', 500, 32, $hash, 8, FileVisibility::Private, $now);
+        try {
+            $service->begin(1, 'd.png', 500, 32, $hash, 9, FileVisibility::Private, $now);
+            self::fail('同一组织在途总量超限应拒绝');
+        } catch (FileException $error) {
+            self::assertSame('FILE_TOO_LARGE', $error->errorCode);
+        }
+    }
+
+    public function testConditionalSaveRefusesToOverwriteTerminalState(): void
+    {
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        $service = $this->service();
+        $hash = hash('sha256', 'x');
+        $session = $service->begin(1, 'a.png', 100, 32, $hash, 7, FileVisibility::Private, $now);
+        $service->abort(1, $session->id, 7, $now);
+
+        try {
+            $this->sessions->save($session, UploadSessionState::Open);
+            self::fail('终态会话不能被旧快照覆盖');
+        } catch (FileException $error) {
+            self::assertSame('VALIDATION_FAILED', $error->errorCode);
+        }
+        self::assertSame(UploadSessionState::Aborted, $service->session(1, $session->id, 7)->state);
+    }
+    public function testCompletionInvokesBusinessListener(): void
+    {
+        $listener = new class implements UploadCompletionListener {
+            public ?UploadSession $completed = null;
+
+            public function notifyCompleted(UploadSession $session): void
+            {
+                $this->completed = $session;
+            }
+        };
+        $content = self::content();
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        $service = $this->service($listener);
+        $session = $service->begin(1, 'image.png', strlen($content), 32, hash('sha256', $content), 7, FileVisibility::Private, $now);
+        foreach ([0, 1, 2] as $index) {
+            $part = substr($content, $index * 32, 32);
+            $stream = FileKit::stream($part);
+            $session = $service->writeChunk(1, $session->id, 7, $index, $stream, hash('sha256', $part), $now);
+            fclose($stream);
+        }
+
+        $completed = $service->complete(1, $session->id, 7, $now);
+
+        self::assertNotNull($listener->completed);
+        self::assertSame($completed->id, $listener->completed->id);
+        self::assertSame(7, $listener->completed->uploaderId);
+        self::assertSame(UploadSessionState::Completed, $listener->completed->state);
+    }
+
 }

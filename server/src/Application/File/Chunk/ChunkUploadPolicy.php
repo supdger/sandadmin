@@ -31,12 +31,16 @@ final readonly class ChunkUploadPolicy
         public int $sessionTtlSeconds = 86400,
         array $allowedMimeTypes = [],
         array $allowedExtensions = [],
+        public int $userInflightBytes = 314572800,
+        public int $orgInflightBytes = 1073741824,
     ) {
         if ($this->maxBytes < 1
             || $this->minChunkBytes < 1
             || $this->maxChunkBytes < $this->minChunkBytes
             || $this->maxChunks < 1
             || $this->sessionTtlSeconds < 60
+            || $this->userInflightBytes < 1
+            || $this->orgInflightBytes < 1
         ) {
             throw FileException::internal('分片上传配置无效');
         }

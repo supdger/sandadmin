@@ -9,22 +9,26 @@ namespace Sandadmin\Module\Notification;
 
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Tenancy\SingleOrgContext;
 
 /**
- * 基于宿主用户/角色表的定向解析。1.x 单组织部署只接受组织 1；
- * 其他组织号明确解析为空，不静默跨组织投递。
+ * 基于宿主用户/角色表的定向解析。组织边界由装配方显式注入；
+ * 目标组织与当前可信组织不一致时明确解析为空，不静默跨组织投递。
  */
 final readonly class DbalRecipientResolver implements NotificationRecipientResolver
 {
-    private const SINGLE_ORG_ID = 1;
-
-    public function __construct(private Connection $connection)
-    {
+    public function __construct(
+        private Connection $connection,
+        private int $trustedOrgId = SingleOrgContext::DEFAULT_ORG_ID,
+    ) {
+        if ($this->trustedOrgId < 1) {
+            throw new \InvalidArgumentException('可信组织号必须为正整数');
+        }
     }
 
     public function resolve(NotificationTarget $target): array
     {
-        if ($target->orgId !== null && $target->orgId !== self::SINGLE_ORG_ID) {
+        if ($target->orgId !== null && $target->orgId !== $this->trustedOrgId) {
             return [];
         }
         $ids = [];

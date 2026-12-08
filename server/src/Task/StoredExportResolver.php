@@ -48,10 +48,12 @@ final class StoredExportResolver implements TaskArtifactResolver
             return null;
         }
         $storage = LocalFileStorage::open(UserExportFile::root());
-        if (!$storage->exists($key)) {
+        try {
+            $stream = $storage->read($key);
+        } catch (\Sandadmin\Domain\File\FileException) {
             return null;
         }
 
-        return new TaskArtifact($fileId, $name, $media, OrgSql::int($row['size_bytes'] ?? 0), $storage->localPath($key));
+        return new TaskArtifact($fileId, $name, $media, OrgSql::int($row['size_bytes'] ?? 0), $stream);
     }
 }

@@ -23,12 +23,13 @@ final class FileObjectHttp
 {
     /**
      * @param array<array-key, mixed> $query
-     * @return array{status: int, body?: array<string, mixed>, file?: array{path: string, name: string, media_type: string}}
+     * @return array{status: int, body?: array<string, mixed>, file?: array{stream: resource, name: string, media_type: string}}
      */
     public static function download(
         SecureObjectStorage $storage,
         ?TemporaryUrlSigner $signer,
         FileService $files,
+        int $trustedOrgId,
         array $query,
         string $requestId,
     ): array {
@@ -37,11 +38,12 @@ final class FileObjectHttp
         }
         $fields = [];
         $key = self::stringParam($query, 'key');
+        $objectKey = null;
         if ($key === null) {
             $fields['key'] = ['对象键不正确'];
         } else {
             try {
-                ObjectKey::parse($key);
+                $objectKey = ObjectKey::parse($key);
             } catch (\InvalidArgumentException) {
                 $fields['key'] = ['对象键不正确'];
             }
@@ -63,20 +65,20 @@ final class FileObjectHttp
         if ($fields !== []) {
             return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', $fields, $requestId);
         }
+        if (!$objectKey->belongsTo($trustedOrgId)) {
+            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '下载链接已过期或签名无效', [], $requestId);
+        }
         if (!$signer->verify($key, $expires, $signature, new \DateTimeImmutable('now', new \DateTimeZone('UTC')))) {
             return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '下载链接已过期或签名无效', [], $requestId);
         }
         try {
             $record = $files->findByStorageKey($key);
-            $path = $storage->localPath($key);
-            if (!is_file($path) || !is_readable($path)) {
-                throw FileException::notFound();
-            }
+            $stream = $storage->read($key);
 
             return [
                 'status' => 200,
                 'file' => [
-                    'path' => $path,
+                    'stream' => $stream,
                     'name' => $record->originalName,
                     'media_type' => $record->mediaType,
                 ],

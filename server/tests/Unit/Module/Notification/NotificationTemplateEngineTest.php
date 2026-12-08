@@ -70,6 +70,19 @@ final class NotificationTemplateEngineTest extends TestCase
         self::assertSame('/files/1%3Fx%3D%3Cscript%3E', $rendered['link']);
     }
 
+    public function testRendererRejectsBackslashLinkEscape(): void
+    {
+        [, $renderer] = $this->registry();
+        foreach (['/files\\..\\evil', '/files/%5c..%5cevil'] as $link) {
+            try {
+                $renderer->render(new NotificationTemplate('escape.test', '打开', $link), []);
+                self::fail('反斜杠跳转链接应拒绝');
+            } catch (NotificationException $error) {
+                self::assertArrayHasKey('link', $error->fields);
+            }
+        }
+    }
+
     public function testDeliveryEngineResolvesUnionTargetsAndStoresRenderedBatch(): void
     {
         [$templates, $renderer] = $this->registry();

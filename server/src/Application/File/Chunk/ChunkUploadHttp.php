@@ -12,7 +12,6 @@ use Sandadmin\Domain\File\FileActor;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Domain\File\UploadSession;
-use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Http\ApiOutcome;
 
 /**
@@ -54,7 +53,7 @@ final class ChunkUploadHttp
         }
         try {
             $session = $chunks->begin(
-                SingleOrgContext::DEFAULT_ORG_ID,
+                $actor->requireOrgId(),
                 $originalName,
                 $sizeBytes,
                 $chunkSize,
@@ -81,7 +80,7 @@ final class ChunkUploadHttp
         }
         try {
             return ApiOutcome::ok(self::payload($chunks->session(
-                SingleOrgContext::DEFAULT_ORG_ID,
+                $actor->requireOrgId(),
                 $sessionId,
                 $actor->userId,
             )), $requestId);
@@ -123,7 +122,7 @@ final class ChunkUploadHttp
         }
         try {
             $session = $chunks->writeChunk(
-                SingleOrgContext::DEFAULT_ORG_ID,
+                $actor->requireOrgId(),
                 $sessionId,
                 $actor->userId,
                 (int) $chunkIndex,
@@ -149,7 +148,7 @@ final class ChunkUploadHttp
         }
         try {
             $session = $chunks->complete(
-                SingleOrgContext::DEFAULT_ORG_ID,
+                $actor->requireOrgId(),
                 $sessionId,
                 $actor->userId,
                 new \DateTimeImmutable('now', new \DateTimeZone('UTC')),
@@ -172,7 +171,7 @@ final class ChunkUploadHttp
         }
         try {
             $session = $chunks->abort(
-                SingleOrgContext::DEFAULT_ORG_ID,
+                $actor->requireOrgId(),
                 $sessionId,
                 $actor->userId,
                 new \DateTimeImmutable('now', new \DateTimeZone('UTC')),
