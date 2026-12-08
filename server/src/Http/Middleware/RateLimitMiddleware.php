@@ -132,7 +132,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
             if ($result instanceof Response) {
                 return $result;
             }
-            $account = self::accountOf($request);
+            $account = self::accountOf($request, $group);
             if ($account !== null) {
                 $result = $this->hit(
                     $request,
@@ -277,10 +277,10 @@ final class RateLimitMiddleware implements MiddlewareInterface
      * 账号限流键只做计数归一，不做存在性判断：去首尾空白与零宽字符、
      * Unicode 环境可用时做 NFC，再小写；空值不进账号桶。
      */
-    private static function accountOf(Request $request): ?string
+    private static function accountOf(Request $request, string $group): ?string
     {
         $body = RequestBody::parse($request);
-        $raw = $body['username'] ?? $body['account'] ?? '';
+        $raw = $group === 'recovery' ? ($body['account'] ?? '') : ($body['username'] ?? $body['account'] ?? '');
         if (!is_string($raw)) {
             return null;
         }

@@ -123,6 +123,17 @@ final class RateLimitMiddlewareTest extends TestCase
         self::assertSame('recovery|account:admin', $this->fakeStore->hits[2]['subject']);
     }
 
+    public function testRecoveryIgnoresUsernameWhenChoosingAccountBucket(): void
+    {
+        $response = $this->middleware()->process(
+            $this->request('POST', '/api/admin/v1/auth/recovery/email-links', ['username' => 'attacker', 'account' => 'victim']),
+            $this->pass(),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertSame('recovery|account:victim', $this->fakeStore->hits[2]['subject']);
+    }
+
     public function testRecoveryWriteUsesIndependentSensitiveRule(): void
     {
         $middleware = $this->middleware([
