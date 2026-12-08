@@ -63,6 +63,17 @@ final class MigrationDownPolicy
     }
 
 
+    private static function isPermissionDenied(\Throwable $error): bool
+    {
+        for ($current = $error; $current instanceof \Throwable; $current = $current->getPrevious()) {
+            if ($current->getCode() === '42501' || str_contains($current->getMessage(), 'permission denied')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static function mysqlSwitchOff(mixed $value): bool
     {
         return $value === 0 || $value === '0' || $value === false
@@ -133,6 +144,9 @@ final class MigrationDownPolicy
             try {
                 $system = $conn->fetchAssociative('SELECT system_identifier FROM pg_control_system()');
             } catch (\Throwable $error) {
+                if (!self::isPermissionDenied($error)) {
+                    throw $error;
+                }
                 throw new MigrationException(
                     '无法读取 PostgreSQL system_identifier：加固部署可能已收回 pg_control_system() 的 PUBLIC 执行权限；'
                     . '请按部署文档给迁移角色授予窄权限，例如 GRANT EXECUTE ON FUNCTION pg_control_system() TO <migration_role>',
