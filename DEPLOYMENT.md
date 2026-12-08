@@ -49,6 +49,10 @@
 ## 4. 部署前准备
 
 1. 准备数据库：自行创建空数据库和最小权限账号；安装器、迁移执行器和本文都不创建数据库。PostgreSQL 用 15+，MySQL 用 8.4 LTS+。
+   PostgreSQL 迁移角色不得依赖超级用户。若部署方加固时收回了 `pg_control_system()` 的 PUBLIC 执行权限，数据库属主或超级用户须授予读取实例标识的窄权限（把 `migration_role` 换成实际角色）：
+   ```sql
+   GRANT EXECUTE ON FUNCTION pg_control_system() TO migration_role;
+   ```
 2. 准备 PHP 8.4 与 Composer，安装 `server/` 依赖：
    ```bash
    cd server

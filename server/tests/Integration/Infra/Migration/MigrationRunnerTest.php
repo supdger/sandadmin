@@ -13,12 +13,16 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
+use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
+use Sandadmin\Infra\Migration\MigrationAttempt;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
+use Sandadmin\Infra\Migration\MigrationJournal;
+use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
@@ -128,22 +132,68 @@ final class MigrationRunnerTest extends TestCase
         }
     }
 
+    public function testLatestUpgradeAndDiagnoseRejectLiveSchemaDrift(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $this->conn()->executeStatement('DROP TABLE sand_system_id_node');
+
+        try {
+            $runner->upgrade();
+            self::fail('账本最新但节点表缺失时必须拒绝 upgrade');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('结构核验失败', $exception->getMessage());
+        }
+        $problemText = self::collectProblemText($runner->diagnose());
+        self::assertStringContainsString('sand_system_id_node', $problemText);
+    }
+
+    public function testSqlDoneAbortRequiresRestoredOriginalBoundary(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $attempt = $this->conn()->fetchAssociative(
+            "SELECT id FROM sand_system_migration_attempt WHERE version = '0008' AND direction = 'up'"
+        );
+        self::assertIsArray($attempt);
+        self::assertIsString($attempt['id'] ?? null);
+        $attemptId = $attempt['id'];
+        $this->conn()->executeStatement(
+            "DELETE FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0008'"
+        );
+        $this->conn()->executeStatement(
+            "UPDATE sand_system_migration_attempt SET state = 'sql_done', open_slot = 1 WHERE id = :id",
+            ['id' => $attemptId],
+        );
+
+        try {
+            $runner->reconcile($attemptId, 'abort', 'integration-abort-evidence');
+            self::fail('0008 终态结构仍在时 sql_done 不得直接 abort');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('结构核验失败', $exception->getMessage());
+        }
+        self::assertSame(1, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        self::assertStringContainsString('开放意图原边界', self::collectProblemText($runner->diagnose()));
+
+        $this->conn()->executeStatement('DROP TABLE sand_system_id_node');
+        $runner->reconcile($attemptId, 'abort', 'integration-abort-evidence');
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE state = 'aborted' AND resolution_ref = 'integration-abort-evidence'"
+        ));
+    }
+
 
     public function testLegacyBaselineAdoptionAndContinuation(): void
     {
         $this->resetSchema();
-        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
-        $baseline = $catalog->forNamespace('host')[0];
-        $native = $this->conn()->getNativeConnection();
-        self::assertInstanceOf(\PDO::class, $native);
-        $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
-        if (self::dialect() === MigrationDialect::Postgres) {
-            $native->exec($baseline->sql());
-        } else {
-            foreach (\Sandadmin\Infra\Migration\SqlStatementSplitter::split($baseline->sql()) as $statement) {
-                $native->exec($statement);
-            }
-        }
+        $this->installLegacyBaseline();
 
         $runner = $this->runner();
         $runner->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
@@ -157,6 +207,41 @@ final class MigrationRunnerTest extends TestCase
         $report = $runner->upgrade();
         self::assertCount(7, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
+    }
+
+    public function testInterruptedBaselineAdoptionCanFinalizeOrAbort(): void
+    {
+        $template = $this->createAdoptionTemplate();
+
+        $this->resetSchema();
+        $this->installLegacyBaseline();
+        $attemptId = $this->seedInterruptedAdoption($template);
+        $runner = $this->runner();
+        $runner->reconcile($attemptId, 'finalize', 'integration-adoption-finalize');
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0001' AND status = 'applied'"
+        ));
+
+        $this->resetSchema();
+        $this->installLegacyBaseline();
+        $attemptId = $this->seedInterruptedAdoption($template);
+        if (self::dialect() === MigrationDialect::Mysql) {
+            (new MigrationLedger($this->conn()))->upgradeLegacyShape();
+        }
+        $runner = $this->runner();
+        $runner->reconcile($attemptId, 'abort', 'integration-adoption-abort');
+        $runner->reconcile($attemptId, 'abort', 'integration-adoption-abort');
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE state = 'aborted' AND resolution_ref = 'integration-adoption-abort'"
+        ));
+
+        $runner->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0001' AND status = 'applied'"
+        ));
     }
 
     public function testFailedMigrationLeavesFailedRowAndBlocksNextRun(): void
@@ -461,20 +546,50 @@ final class MigrationRunnerTest extends TestCase
         self::assertFalse($this->tableExists('sand_system_schema_migration'));
     }
 
+    public function testPostgresProbeHonorsNarrowControlGrant(): void
+    {
+        if (self::dialect() !== MigrationDialect::Postgres) {
+            self::markTestSkipped('PostgreSQL pg_control_system 授权矩阵专用');
+        }
+        $role = 'mig_probe_' . bin2hex(random_bytes(4));
+        $password = 'probe_' . bin2hex(random_bytes(8));
+        $this->conn()->executeStatement("CREATE ROLE {$role} LOGIN PASSWORD '{$password}'");
+        $this->conn()->executeStatement("GRANT USAGE, CREATE ON SCHEMA public TO {$role}");
+        $this->conn()->executeStatement('REVOKE EXECUTE ON FUNCTION pg_control_system() FROM PUBLIC');
+        $params = self::dbParams(self::scratchName());
+        $params['user'] = $role;
+        $params['password'] = $password;
+        $probeConn = null;
+        try {
+            $probeConn = DriverManager::getConnection($params);
+            try {
+                MigrationDownPolicy::probeTarget($probeConn, self::dialect());
+                self::fail('未授权角色读取 system_identifier 必须失败');
+            } catch (MigrationException $exception) {
+                self::assertStringContainsString('GRANT EXECUTE ON FUNCTION pg_control_system()', $exception->getMessage());
+            }
+
+            $this->conn()->executeStatement("GRANT EXECUTE ON FUNCTION pg_control_system() TO {$role}");
+            $target = MigrationDownPolicy::probeTarget($probeConn, self::dialect());
+            self::assertSame($role, $target['role']);
+        } finally {
+            if ($probeConn instanceof Connection) {
+                $probeConn->close();
+            }
+            $this->conn()->executeStatement("REVOKE EXECUTE ON FUNCTION pg_control_system() FROM {$role}");
+            $this->conn()->executeStatement("REVOKE USAGE, CREATE ON SCHEMA public FROM {$role}");
+            $this->conn()->executeStatement('GRANT EXECUTE ON FUNCTION pg_control_system() TO PUBLIC');
+            $this->conn()->executeStatement("DROP ROLE {$role}");
+        }
+    }
+
     public function testNonemptyLegacyLedgerBlocksOrdinaryUpgradeBeforeAnyIntent(): void
     {
         $this->resetSchema();
-        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
-        $baseline = $catalog->forNamespace('host')[0];
-        $native = $this->conn()->getNativeConnection();
-        self::assertInstanceOf(\PDO::class, $native);
-        if (self::dialect() === MigrationDialect::Postgres) {
-            $native->exec($baseline->sql());
-        } else {
-            foreach (\Sandadmin\Infra\Migration\SqlStatementSplitter::split($baseline->sql()) as $statement) {
-                $native->exec($statement);
-            }
-        }
+        $this->installLegacyBaseline();
+        $diagnosis = $this->runner()->diagnose();
+        self::assertSame('legacy', $diagnosis['ledger_shape']);
+        self::assertSame([], $diagnosis['rows']);
         $this->conn()->executeStatement(
             "INSERT INTO sand_system_schema_migration (version, checksum, release_version) VALUES ('0001', :checksum, '1.0.0')",
             ['checksum' => str_repeat('0', 64)],
@@ -564,6 +679,87 @@ final class MigrationRunnerTest extends TestCase
         ));
     }
 
+    /** @param array<string, mixed> $diagnosis */
+    private static function collectProblemText(array $diagnosis): string
+    {
+        $problems = $diagnosis['schema_problems'] ?? [];
+        if (!is_array($problems)) {
+            return '';
+        }
+        $text = '';
+        foreach ($problems as $problem) {
+            if (is_string($problem)) {
+                $text .= $problem . "\n";
+            }
+        }
+
+        return $text;
+    }
+
+    /** @return array<string, mixed> */
+    private function createAdoptionTemplate(): array
+    {
+        $this->resetSchema();
+        $this->installLegacyBaseline();
+        $this->runner()->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
+        $row = $this->conn()->fetchAssociative(
+            "SELECT * FROM sand_system_migration_attempt WHERE operation = 'adopt_baseline'"
+        );
+        self::assertIsArray($row);
+
+        return $row;
+    }
+
+    /** @param array<string, mixed> $template */
+    private function seedInterruptedAdoption(array $template): string
+    {
+        $batchId = $template['batch_id'] ?? null;
+        $filename = $template['filename'] ?? null;
+        $checksum = $template['checksum'] ?? null;
+        $upChecksum = $template['up_checksum'] ?? null;
+        $targetHash = $template['target_hash'] ?? null;
+        $manifestHash = $template['manifest_hash'] ?? null;
+        $planHash = $template['plan_hash'] ?? null;
+        $recoveryRef = $template['recovery_ref'] ?? null;
+        $actor = $template['actor'] ?? null;
+        $stepCount = $template['step_count'] ?? null;
+        self::assertIsString($batchId);
+        self::assertIsString($filename);
+        self::assertIsString($checksum);
+        self::assertIsString($upChecksum);
+        self::assertIsString($targetHash);
+        self::assertIsString($manifestHash);
+        self::assertIsString($planHash);
+        self::assertIsString($recoveryRef);
+        self::assertIsString($actor);
+        if (!is_int($stepCount) && !(is_string($stepCount) && ctype_digit($stepCount))) {
+            self::fail('接管模板缺少有效 step_count');
+        }
+        $journal = new MigrationJournal($this->conn());
+        $journal->bootstrap();
+        $attempt = MigrationAttempt::prepared(
+            $batchId,
+            'host',
+            '0001',
+            'up',
+            'adopt_baseline',
+            $filename,
+            $checksum,
+            $upChecksum,
+            $targetHash,
+            $manifestHash,
+            $planHash,
+            $recoveryRef,
+            $actor,
+            (int) $stepCount,
+            self::dialect(),
+        );
+        $journal->insertPrepared($attempt);
+        $journal->markExecuting($attempt);
+
+        return $attempt->id;
+    }
+
     private function runner(): MigrationRunner
     {
         return new MigrationRunner(
@@ -647,6 +843,23 @@ final class MigrationRunnerTest extends TestCase
         }
         $this->conn()->executeStatement('DROP SCHEMA public CASCADE');
         $this->conn()->executeStatement('CREATE SCHEMA public');
+    }
+
+    private function installLegacyBaseline(): void
+    {
+        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $baseline = $catalog->forNamespace('host')[0];
+        $native = $this->conn()->getNativeConnection();
+        self::assertInstanceOf(\PDO::class, $native);
+        $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        if (self::dialect() === MigrationDialect::Postgres) {
+            $native->exec($baseline->sql());
+
+            return;
+        }
+        foreach (\Sandadmin\Infra\Migration\SqlStatementSplitter::split($baseline->sql()) as $statement) {
+            $native->exec($statement);
+        }
     }
 
     private function tableExists(string $table): bool

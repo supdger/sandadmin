@@ -105,6 +105,20 @@ final class MigrationRecoveryTest extends TestCase
     }
 
 
+    public function testSqlDoneAbortClosesWithReceipt(): void
+    {
+        [, $conn, $runner, $attemptId] = $this->runnerWithSeededAttempt('sql_done', 1);
+
+        $runner->reconcile($attemptId, 'abort', 'unit-abort-evidence');
+
+        $row = $conn->attemptRow($attemptId);
+        self::assertIsArray($row);
+        self::assertSame('aborted', $row['state'] ?? null);
+        self::assertSame(1, $row['completed_steps'] ?? null);
+        self::assertSame('unit-abort-evidence', $row['resolution_ref'] ?? null);
+        self::assertSame(0, $conn->businessSqlCount);
+    }
+
     /**
      * 会话换代或写主状态丢失都必须发生在第一条迁移 SQL 前；两个故障都不能靠后续结构碰巧完整来结案。
      *

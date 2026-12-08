@@ -101,6 +101,7 @@ final class MigrationRunner
             $this->assertLedgerBootstrapAllowed();
             $pending = $this->pendingUpgrades($to);
             if ($pending === []) {
+                $this->assertAppliedStructure();
                 return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
             }
             $schema = $this->requireVerifiedSchema();
@@ -278,12 +279,21 @@ final class MigrationRunner
         try {
             $attempt = $attemptId === null ? null : $this->journal->find($attemptId);
             $open = $this->journal->openAttempts();
+            $shape = $this->ledger->shape();
+            $rows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
+                ? $this->ledger->rows()
+                : [];
             $schemaProblems = [];
             $schema = $this->loadSchema();
             if (!$schema instanceof MigrationSchema) {
                 $schemaProblems[] = '结构清单缺失';
             } else {
+                $liveAttempt = $attempt instanceof MigrationAttempt ? $attempt : ($open[0] ?? null);
                 $schemaProblems = $schema->catalogProblems($this->catalog);
+                $schemaProblems = array_merge(
+                    $schemaProblems,
+                    $this->diagnoseLiveStructure($liveAttempt, $rows, $shape),
+                );
             }
             $actions = [];
             if ($attempt instanceof MigrationAttempt && $attempt->isOpen()) {
@@ -297,12 +307,12 @@ final class MigrationRunner
             }
 
             return [
-                'ledger_shape' => $this->ledger->shape(),
+                'ledger_shape' => $shape,
                 'open_attempts' => $open,
                 'attempt' => $attempt,
                 'schema_problems' => $schemaProblems,
                 'available_actions' => $actions,
-                'rows' => $this->ledger->shape() === MigrationLedger::SHAPE_MISSING ? [] : $this->ledger->rows(),
+                'rows' => $rows,
             ];
         } catch (\Throwable $error) {
             $primaryError = $error;
@@ -380,8 +390,11 @@ final class MigrationRunner
         try {
             $this->beginProtectedSession();
             $this->assertNoOpenAttempt();
-            if ($this->ledger->shape() !== MigrationLedger::SHAPE_LEGACY || $this->ledger->rowCount() !== 0) {
-                throw new MigrationConsistencyException('只有空旧形账本且完整 0001 结构可显式接管');
+            $shape = $this->ledger->shape();
+            $isAdoptableShape = $shape === MigrationLedger::SHAPE_LEGACY
+                || in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true);
+            if (!$isAdoptableShape || $this->ledger->rowCount() !== 0) {
+                throw new MigrationConsistencyException('只有空旧形或空新形账本且完整 0001 结构可显式接管');
             }
             $file = $this->catalog->forNamespace('host')[0] ?? null;
             if (!$file instanceof MigrationFile || $file->version !== '0001') {
@@ -416,9 +429,11 @@ final class MigrationRunner
             $this->assertProtectedSession();
             $start = microtime(true);
             if ($this->dialect() === MigrationDialect::Mysql) {
-                // MySQL 单条 ALTER 原子完成账本转换；只有形状核验通过后，
-                // 账本行与意图结案才进入同一个 DML 事务。
-                $this->ledger->upgradeLegacyShape();
+                // MySQL 单条 ALTER 原子完成账本转换；中断后重新接管时形状可能已是新形，
+                // 只有旧形才补 ALTER，随后统一复核形状再进入同一个 DML 结案事务。
+                if ($this->ledger->shape() === MigrationLedger::SHAPE_LEGACY) {
+                    $this->ledger->upgradeLegacyShape();
+                }
                 if (!in_array($this->ledger->shape(), [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
                     throw new MigrationConsistencyException('MySQL 基线接管 ALTER 后账本形状核验失败，保留开放意图');
                 }
@@ -426,7 +441,8 @@ final class MigrationRunner
             $this->assertProtectedSession();
             $this->conn->beginTransaction();
             try {
-                if ($this->dialect() === MigrationDialect::Postgres) {
+                if ($this->dialect() === MigrationDialect::Postgres
+                    && $this->ledger->shape() === MigrationLedger::SHAPE_LEGACY) {
                     $this->ledger->upgradeLegacyShape();
                 }
                 $this->ledger->record($file, 'up', 'applied', $file->name, $file->checksum, $this->actor, $this->elapsedMs($start));
@@ -484,6 +500,106 @@ final class MigrationRunner
         }
 
         return $pending;
+    }
+
+    /**
+     * 账本已是最新也不能替代结构核验：人为改表、补表或漏表都必须 fail-closed。
+     */
+    private function assertAppliedStructure(): void
+    {
+        foreach ($this->resolveAppliedBoundaries($this->ledger->rows()) as $namespace => $version) {
+            $this->assertStructureAt($namespace, $version);
+        }
+    }
+
+    /**
+     * @param list<LedgerRow> $rows
+     * @return array<string, string>
+     */
+    private function resolveAppliedBoundaries(array $rows): array
+    {
+        $namespaces = [];
+        foreach ($this->catalog->all() as $file) {
+            $namespaces[$file->namespace] = true;
+        }
+        $applied = [];
+        foreach (array_keys($namespaces) as $namespace) {
+            $applied[$namespace] = [];
+        }
+        foreach ($rows as $row) {
+            if (isset($applied[$row->namespace]) && $row->status === 'applied') {
+                $applied[$row->namespace][] = $row->version;
+            }
+        }
+        $boundaries = [];
+        foreach ($applied as $namespace => $versions) {
+            sort($versions, SORT_STRING);
+            $boundaries[$namespace] = $versions === [] ? '0000' : $versions[count($versions) - 1];
+        }
+
+        return $boundaries;
+    }
+
+    /**
+     * 诊断必须同时回答「文件清单是否一致」与「活库是否仍在应有边界」。
+     *
+     * @param list<LedgerRow> $rows
+     * @return list<string>
+     */
+    private function diagnoseLiveStructure(?MigrationAttempt $attempt, array $rows, string $shape): array
+    {
+        $checks = [];
+        if ($attempt instanceof MigrationAttempt && $attempt->isOpen()) {
+            $checks['开放意图原边界'] = [$attempt->namespace, $this->resolveOriginalBoundary($attempt)];
+            $checks['开放意图终态'] = [$attempt->namespace, $this->resolveTerminalBoundary($attempt)];
+        } elseif ($shape === MigrationLedger::SHAPE_MISSING) {
+            foreach ($this->resolveAppliedBoundaries([]) as $namespace => $version) {
+                $checks["账本应用边界 {$namespace}"] = [$namespace, $version];
+            }
+        } elseif (in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
+            foreach ($this->resolveAppliedBoundaries($rows) as $namespace => $version) {
+                $checks["账本应用边界 {$namespace}"] = [$namespace, $version];
+            }
+        }
+
+        $problems = [];
+        foreach ($checks as $label => [$namespace, $version]) {
+            foreach ($this->collectStructureProblems($namespace, $version) as $problem) {
+                $problems[] = "{$label} {$namespace}/{$version}：{$problem}";
+            }
+        }
+
+        return array_values(array_unique($problems));
+    }
+
+    /** @return list<string> */
+    private function collectStructureProblems(string $namespace, string $version): array
+    {
+        try {
+            $this->assertStructureAt($namespace, $version);
+
+            return [];
+        } catch (MigrationException $error) {
+            return [$error->getMessage()];
+        }
+    }
+
+    private function resolveOriginalBoundary(MigrationAttempt $attempt): string
+    {
+        if ($attempt->operation === 'adopt_baseline') {
+            return $attempt->version;
+        }
+
+        return $attempt->direction === 'up'
+            ? $this->previousVersion($attempt->version)
+            : $attempt->version;
+    }
+
+    private function resolveTerminalBoundary(MigrationAttempt $attempt): string
+    {
+        return $attempt->direction === 'up'
+            ? $attempt->version
+            : $this->previousVersion($attempt->version);
     }
 
     /**
@@ -863,12 +979,10 @@ final class MigrationRunner
 
     private function abortAttempt(MigrationAttempt $attempt, string $evidence): void
     {
-        if (!in_array($attempt->state, [MigrationAttempt::STATE_PREPARED, MigrationAttempt::STATE_EXECUTING], true)) {
+        if (!in_array($attempt->state, [MigrationAttempt::STATE_PREPARED, MigrationAttempt::STATE_EXECUTING, MigrationAttempt::STATE_SQL_DONE], true)) {
             throw new MigrationConsistencyException("迁移意图状态 {$attempt->state} 不允许 abort");
         }
-        $beforeVersion = $attempt->direction === 'up'
-            ? $this->previousVersion($attempt->version)
-            : $attempt->version;
+        $beforeVersion = $this->resolveOriginalBoundary($attempt);
         $this->assertOriginalLedgerBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $beforeVersion);
         $this->assertProtectedSession();
@@ -898,9 +1012,7 @@ final class MigrationRunner
         if (!in_array($attempt->state, [MigrationAttempt::STATE_EXECUTING, MigrationAttempt::STATE_SQL_DONE], true)) {
             throw new MigrationConsistencyException("迁移意图状态 {$attempt->state} 不允许 finalize");
         }
-        $terminalVersion = $attempt->direction === 'up'
-            ? $attempt->version
-            : $this->previousVersion($attempt->version);
+        $terminalVersion = $this->resolveTerminalBoundary($attempt);
         $this->assertOriginalLedgerBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $terminalVersion);
         if ($attempt->version === '0007' && $attempt->completedSteps < $attempt->stepCount) {
@@ -972,11 +1084,15 @@ final class MigrationRunner
             throw new MigrationConsistencyException('已结案迁移意图只能用同一结案动作重查');
         }
         $terminalVersion = $resolve === 'finalize'
-            ? ($attempt->direction === 'up' ? $attempt->version : $this->previousVersion($attempt->version))
-            : ($attempt->direction === 'up' ? $this->previousVersion($attempt->version) : $attempt->version);
+            ? $this->resolveTerminalBoundary($attempt)
+            : $this->resolveOriginalBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $terminalVersion);
         $row = null;
-        foreach ($this->ledger->rows() as $ledgerRow) {
+        $shape = $this->ledger->shape();
+        $ledgerRows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
+            ? $this->ledger->rows()
+            : [];
+        foreach ($ledgerRows as $ledgerRow) {
             if ($ledgerRow->namespace === $attempt->namespace && $ledgerRow->version === $attempt->version) {
                 $row = $ledgerRow;
                 break;
@@ -1138,6 +1254,22 @@ final class MigrationRunner
 
     private function assertOriginalLedgerBoundary(MigrationAttempt $attempt): void
     {
+        if ($attempt->operation === 'adopt_baseline') {
+            $shape = $this->ledger->shape();
+            if ($shape === MigrationLedger::SHAPE_LEGACY) {
+                if ($this->ledger->rowCount() !== 0) {
+                    throw new MigrationConsistencyException('基线接管的原账本边界不符：旧账本非空');
+                }
+
+                return;
+            }
+            if (!in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
+                || $this->ledger->rowCount() !== 0) {
+                throw new MigrationConsistencyException('基线接管的原账本边界不符：账本缺失、未知或非空');
+            }
+
+            return;
+        }
         $row = null;
         foreach ($this->ledger->rows() as $ledgerRow) {
             if ($ledgerRow->namespace === $attempt->namespace && $ledgerRow->version === $attempt->version) {
@@ -1151,9 +1283,6 @@ final class MigrationRunner
             }
         } elseif (!$row instanceof LedgerRow || $row->status !== 'applied') {
             throw new MigrationConsistencyException('原账本边界不符：down 源版本缺少 applied 行');
-        }
-        if ($attempt->operation === 'adopt_baseline' && $this->ledger->rowCount() !== 0) {
-            throw new MigrationConsistencyException('基线接管的原账本边界不符：旧账本非空');
         }
     }
 

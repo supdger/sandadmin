@@ -130,7 +130,16 @@ final class MigrationDownPolicy
             if (!is_array($identity)) {
                 throw new MigrationException('无法读取 PostgreSQL 会话身份');
             }
-            $system = $conn->fetchAssociative('SELECT system_identifier FROM pg_control_system()');
+            try {
+                $system = $conn->fetchAssociative('SELECT system_identifier FROM pg_control_system()');
+            } catch (\Throwable $error) {
+                throw new MigrationException(
+                    '无法读取 PostgreSQL system_identifier：加固部署可能已收回 pg_control_system() 的 PUBLIC 执行权限；'
+                    . '请按部署文档给迁移角色授予窄权限，例如 GRANT EXECUTE ON FUNCTION pg_control_system() TO <migration_role>',
+                    0,
+                    $error,
+                );
+            }
             $databaseOid = $conn->fetchOne('SELECT oid FROM pg_database WHERE datname = current_database()');
             $serverId = is_array($system) ? ($system['system_identifier'] ?? null) : null;
             $database = $identity['database'] ?? null;
