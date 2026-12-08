@@ -87,6 +87,85 @@ final class DbSchemaGateTest extends TestCase
             SQL;
     }
 
+
+    private function compositeParentSql(string $dialect): string
+    {
+        if ($dialect === 'pgsql') {
+            return <<<'SQL'
+                -- 迁移版本（release_version）：1.2.0；兼容标记：compatible
+                CREATE TABLE sand_tool_gate_parent (
+                    id bigint NOT NULL,
+                    amount numeric(12,2) NOT NULL,
+                    code varchar(36) COLLATE "C" NOT NULL,
+                    group_id integer NOT NULL,
+                    left_code varchar(36) NOT NULL,
+                    right_code varchar(36) NOT NULL,
+                    CONSTRAINT pk_sand_tool_gate_parent PRIMARY KEY (id),
+                    CONSTRAINT uk_sand_tool_gate_parent_amount UNIQUE (amount),
+                    CONSTRAINT uk_sand_tool_gate_parent_code UNIQUE (code),
+                    CONSTRAINT uk_sand_tool_gate_parent_group UNIQUE (group_id),
+                    CONSTRAINT uk_sand_tool_gate_parent_pair UNIQUE (left_code, right_code)
+                );
+                SQL;
+        }
+
+        return <<<'SQL'
+            -- 迁移版本（release_version）：1.2.0；兼容标记：compatible
+            CREATE TABLE sand_tool_gate_parent (
+                id bigint NOT NULL,
+                amount numeric(12,2) NOT NULL,
+                code varchar(36) COLLATE utf8mb4_bin NOT NULL,
+                group_id int unsigned NOT NULL,
+                left_code varchar(36) NOT NULL,
+                right_code varchar(36) NOT NULL,
+                CONSTRAINT pk_sand_tool_gate_parent PRIMARY KEY (id),
+                CONSTRAINT uk_sand_tool_gate_parent_amount UNIQUE (amount),
+                CONSTRAINT uk_sand_tool_gate_parent_code UNIQUE (code),
+                CONSTRAINT uk_sand_tool_gate_parent_group UNIQUE (group_id),
+                CONSTRAINT uk_sand_tool_gate_parent_pair UNIQUE (left_code, right_code)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+            SQL;
+    }
+
+    private function compositeChildSql(string $dialect): string
+    {
+        if ($dialect === 'pgsql') {
+            return <<<'SQL'
+                -- 迁移版本（release_version）：1.2.0；兼容标记：compatible
+                CREATE TABLE sand_tool_gate_child (
+                    id bigint NOT NULL,
+                    parent_amount numeric(10,2) NOT NULL,
+                    parent_code varchar(36) COLLATE "en_US" NOT NULL,
+                    parent_group integer NOT NULL,
+                    parent_left varchar(36) NOT NULL,
+                    parent_right varchar(36) NOT NULL,
+                    CONSTRAINT pk_sand_tool_gate_child PRIMARY KEY (id),
+                    CONSTRAINT fk_sand_tool_gate_child_amount FOREIGN KEY (parent_amount) REFERENCES sand_tool_gate_parent (amount),
+                    CONSTRAINT fk_sand_tool_gate_child_code FOREIGN KEY (parent_code) REFERENCES sand_tool_gate_parent (code),
+                    CONSTRAINT fk_sand_tool_gate_child_group FOREIGN KEY (parent_group) REFERENCES sand_tool_gate_parent (group_id),
+                    CONSTRAINT fk_sand_tool_gate_child_pair FOREIGN KEY (parent_left, parent_right) REFERENCES sand_tool_gate_parent (left_code, right_code)
+                );
+                SQL;
+        }
+
+        return <<<'SQL'
+            -- 迁移版本（release_version）：1.2.0；兼容标记：compatible
+            CREATE TABLE sand_tool_gate_child (
+                id bigint NOT NULL,
+                parent_amount numeric(10,2) NOT NULL,
+                parent_code varchar(36) COLLATE utf8mb4_general_ci NOT NULL,
+                parent_group int NOT NULL,
+                parent_left varchar(36) NOT NULL,
+                parent_right varchar(36) NOT NULL,
+                CONSTRAINT pk_sand_tool_gate_child PRIMARY KEY (id),
+                CONSTRAINT fk_sand_tool_gate_child_amount FOREIGN KEY (parent_amount) REFERENCES sand_tool_gate_parent (amount),
+                CONSTRAINT fk_sand_tool_gate_child_code FOREIGN KEY (parent_code) REFERENCES sand_tool_gate_parent (code),
+                CONSTRAINT fk_sand_tool_gate_child_group FOREIGN KEY (parent_group) REFERENCES sand_tool_gate_parent (group_id),
+                CONSTRAINT fk_sand_tool_gate_child_pair FOREIGN KEY (parent_right, parent_left) REFERENCES sand_tool_gate_parent (left_code, right_code)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+            SQL;
+    }
+
     public function testCurrentRepositoryMigrationsPass(): void
     {
         self::assertSame([], dbgateRun(
@@ -176,6 +255,26 @@ final class DbSchemaGateTest extends TestCase
         $mysql = str_replace('ENGINE=InnoDB', 'PARTITION BY HASH (id) ENGINE=InnoDB', $this->validCreateSql('mysql'));
         $this->writePair('0008', 'add_gate_probe', $pg, $mysql);
         self::assertContains('PARTITIONED_FOREIGN_KEY', $this->reasons());
+    }
+
+
+    public function testForeignKeyWidthSignPrecisionCollationAndCrossColumnOrderAreChecked(): void
+    {
+        $this->writePair('0008', 'add_gate_parent', $this->compositeParentSql('pgsql'), $this->compositeParentSql('mysql'));
+        $this->writePair('0009', 'add_gate_child', $this->compositeChildSql('pgsql'), $this->compositeChildSql('mysql'));
+        $issues = dbgateRun($this->dir . '/pg', $this->dir . '/mysql');
+        $reasons = $this->reasons();
+        self::assertContains('FK_TYPE_MISMATCH', $reasons);
+        self::assertContains('FK_COLLATION_MISMATCH', $reasons);
+        self::assertContains('CROSS_FK_ACTION_MISMATCH', $reasons);
+        $cross = null;
+        foreach ($issues as $issue) {
+            if (($issue['reason'] ?? '') === 'CROSS_FK_ACTION_MISMATCH' && ($issue['field'] ?? '') === 'columns') { $cross = $issue; break; }
+        }
+        self::assertIsArray($cross);
+        self::assertSame('0009', $cross['version'] ?? null);
+        self::assertSame('0009_add_gate_child.sql', $cross['file'] ?? null);
+        self::assertGreaterThan(0, $cross['line'] ?? 0);
     }
 
     public function testForeignKeyTypeMismatchIsRejected(): void
