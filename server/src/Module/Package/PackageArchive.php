@@ -189,6 +189,13 @@ final class PackageArchive
         } else {
             $problems[] = '安装包缺少插件载荷：既无 plugin/' . $manifest->app . '/ 也无 server/ 子树';
         }
+        if ($payload !== null) {
+            foreach ($names as $name) {
+                if (self::isPayloadSandPluginEntry($name, $payload)) {
+                    $problems[] = 'sand-plugin.json 只能放在 zip 根，载荷内同名路径会造成清单来源歧义：' . $name;
+                }
+            }
+        }
         $zip->close();
 
         if ($problems !== []) {
@@ -244,6 +251,9 @@ final class PackageArchive
                 }
                 if (self::entryProblem($name) !== null) {
                     throw new \RuntimeException('安装包含非法条目：' . $name);
+                }
+                if (self::isPayloadSandPluginEntry($name, $payloadPrefix)) {
+                    throw new \RuntimeException('sand-plugin.json 只能放在 zip 根，载荷内同名路径会造成清单来源歧义：' . $name);
                 }
                 $relative = substr($name, strlen($payloadPrefix));
                 if ($relative === '') {
@@ -348,6 +358,15 @@ final class PackageArchive
         }
 
         return $problems;
+    }
+
+    /** 强清单权威来源固定为 zip 根；载荷内同路径一律视为混淆来源。 */
+    private static function isPayloadSandPluginEntry(string $name, string $payloadPrefix): bool
+    {
+        $prefix = strtolower($payloadPrefix . 'sand-plugin.json');
+        $lowerName = strtolower($name);
+
+        return $lowerName === $prefix || str_starts_with($lowerName, $prefix . '/');
     }
 
     /** 条目路径是否踩红线；返回问题描述或 null。名单比较大小写归一。 */
