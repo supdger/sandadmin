@@ -55,7 +55,10 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
             foreach ($events as $event) {
                 $groups[$event->chainKey()][] = $event;
             }
-            foreach ($groups as $chainKey => $group) {
+            $chainKeys = array_keys($groups);
+            sort($chainKeys, SORT_STRING);
+            foreach ($chainKeys as $chainKey) {
+                $group = $groups[$chainKey];
                 $this->ensureHead($chainKey);
                 $head = $this->lockedHead($chainKey);
                 $sequence = $head->sequence;

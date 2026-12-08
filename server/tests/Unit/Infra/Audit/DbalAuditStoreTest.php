@@ -81,6 +81,19 @@ final class DbalAuditStoreTest extends TestCase
         self::assertSame(3, count($this->store->chainRecords('org:1')));
     }
 
+    public function testMixedOrganizationBatchKeepsIndependentChains(): void
+    {
+        $this->store->appendBatch([
+            AuditFixture::event('100000000000000001', [], 2),
+            AuditFixture::event('100000000000000002', [], 1),
+        ]);
+
+        (new AuditChainVerifier())->verify($this->store, 'org:1');
+        (new AuditChainVerifier())->verify($this->store, 'org:2');
+        self::assertSame(1, $this->store->chainHead('org:1')->sequence);
+        self::assertSame(1, $this->store->chainHead('org:2')->sequence);
+    }
+
     public function testInsertedRowsCarryRequiredEvidenceFields(): void
     {
         $this->store->appendBatch([AuditFixture::event('100000000000000001')]);

@@ -41,7 +41,7 @@ final class AuditFixture
     }
 
     /** @param array<string, mixed> $changes */
-    public static function event(string $id = '100000000000000001', array $changes = []): AuditEvent
+    public static function event(string $id = '100000000000000001', array $changes = [], int $orgId = 1): AuditEvent
     {
         $draft = self::draft(AuditEventKind::HighRiskOperation, $changes);
 
@@ -51,7 +51,7 @@ final class AuditFixture
             $draft->action,
             $draft->summary,
             $draft->actor,
-            $draft->orgId,
+            $orgId,
             $draft->traceId,
             $draft->ip,
             $draft->resource,
