@@ -49,6 +49,7 @@ final class EmailResetDelivery implements PasswordResetDelivery
         return $this->text('host') !== ''
             && $this->text('from_address') !== ''
             && filter_var($this->text('from_address'), FILTER_VALIDATE_EMAIL) !== false
+            && in_array($this->text('encryption'), ['tls', 'ssl', 'none'], true)
             && $this->siteOrigin() !== null;
     }
 
@@ -77,9 +78,11 @@ final class EmailResetDelivery implements PasswordResetDelivery
                 $mail->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS;
             } elseif ($encryption === 'ssl') {
                 $mail->SMTPSecure = PHPMailer::ENCRYPTION_SMTPS;
-            } else {
+            } elseif ($encryption === 'none') {
                 $mail->SMTPSecure = '';
                 $mail->SMTPAutoTLS = false;
+            } else {
+                throw new PasswordResetDeliveryException('邮箱加密配置不正确');
             }
             $mail->Timeout = 10;
             $mail->CharSet = 'UTF-8';

@@ -86,4 +86,22 @@ final class RecoverySecurityTest extends TestCase
         self::assertTrue((new EmailResetDelivery($config, 'https://admin.example.com'))->available());
         self::assertFalse((new EmailResetDelivery($config, ''))->available());
     }
+
+    public function testUnknownSmtpEncryptionFailsClosed(): void
+    {
+        $config = [
+            'host' => 'smtp.example.com',
+            'port' => 587,
+            'encryption' => 'plain',
+            'username' => '',
+            'password' => '',
+            'from_address' => 'noreply@example.com',
+            'from_name' => 'SandAdmin',
+        ];
+        $delivery = new EmailResetDelivery($config, 'https://admin.example.com');
+
+        self::assertFalse($delivery->available());
+        $this->expectException(\Sandadmin\Module\Auth\PasswordResetDeliveryException::class);
+        $delivery->sendResetProof('user@example.com', str_repeat('a', 64));
+    }
 }
