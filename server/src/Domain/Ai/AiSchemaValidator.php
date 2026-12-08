@@ -69,6 +69,9 @@ final readonly class AiSchemaValidator
                 if (!is_string($item) && !is_int($item) && !is_float($item) && !is_bool($item) && $item !== null) {
                     throw new \InvalidArgumentException('AI 工具 Schema enum 只支持 JSON 标量');
                 }
+                if (is_float($item) && !is_finite($item)) {
+                    throw new \InvalidArgumentException('AI 工具 Schema enum 数值必须有限');
+                }
             }
         }
         foreach (['minLength', 'maxLength', 'minItems', 'maxItems'] as $key) {
@@ -83,8 +86,8 @@ final readonly class AiSchemaValidator
             throw new \InvalidArgumentException('AI 工具 Schema 数组条数上下限颠倒');
         }
         foreach (['minimum', 'maximum'] as $key) {
-            if (array_key_exists($key, $schema) && !is_int($schema[$key]) && !is_float($schema[$key])) {
-                throw new \InvalidArgumentException('AI 工具 Schema 数值范围必须是数字');
+            if (array_key_exists($key, $schema) && ((!is_int($schema[$key]) && !is_float($schema[$key])) || (is_float($schema[$key]) && !is_finite($schema[$key])))) {
+                throw new \InvalidArgumentException('AI 工具 Schema 数值范围必须是有限数字');
             }
         }
         if (isset($schema['minimum'], $schema['maximum']) && $schema['minimum'] > $schema['maximum']) {
@@ -143,7 +146,7 @@ final readonly class AiSchemaValidator
             $errors[] = $path . ' type must be ' . $type;
             return;
         }
-        if (array_key_exists('enum', $schema) && is_array($schema['enum']) && !in_array($value, $schema['enum'], true)) {
+        if (array_key_exists('enum', $schema) && is_array($schema['enum']) && !self::containsEnumValue($schema['enum'], $value)) {
             $errors[] = $path . ' must be one of enum';
             return;
         }
@@ -162,11 +165,29 @@ final readonly class AiSchemaValidator
             'object' => is_array($value) && ($value === [] || !array_is_list($value)),
             'array' => is_array($value) && array_is_list($value),
             'string' => is_string($value),
-            'integer' => is_int($value),
-            'number' => is_int($value) || is_float($value),
+            'integer' => is_int($value) || (is_float($value) && is_finite($value) && floor($value) === $value),
+            'number' => is_int($value) || (is_float($value) && is_finite($value)),
             'boolean' => is_bool($value),
             default => false,
         };
+    }
+
+    /** @param array<array-key, mixed> $enum */
+    private static function containsEnumValue(array $enum, mixed $value): bool
+    {
+        foreach ($enum as $item) {
+            if ((is_int($item) || is_float($item)) && (is_int($value) || is_float($value))) {
+                if ((float) $item === (float) $value) {
+                    return true;
+                }
+                continue;
+            }
+            if ($item === $value) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

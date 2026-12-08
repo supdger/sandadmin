@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Ai\AiConfirmationIssuer;
 use Sandadmin\Domain\Ai\AiDigest;
 use Sandadmin\Domain\Ai\AiRedactor;
+use Sandadmin\Domain\Ai\AiSchemaValidator;
 use Sandadmin\Domain\Ai\AiToolContext;
 use Sandadmin\Domain\Ai\AiToolOutcome;
 use Sandadmin\Domain\Ai\AiToolRegistry;
@@ -78,6 +79,13 @@ final class ToolSandboxTest extends TestCase
         self::assertSame('AI_TOOL_SCHEMA', $wrong->errorCode);
         self::assertSame('AI_TOOL_SCHEMA', $missing->errorCode);
         self::assertSame([], $handler->calls());
+    }
+
+    public function testSchemaAcceptsJsonIntegerAndNumericEnumEquivalence(): void
+    {
+        self::assertSame([], AiSchemaValidator::validate(['type' => 'integer'], 1.0));
+        self::assertSame([], AiSchemaValidator::validate(['type' => 'integer', 'enum' => [1]], 1.0));
+        self::assertNotSame([], AiSchemaValidator::validate(['type' => 'integer'], 1.5));
     }
 
     public function testInvalidOutputFailsClosed(): void
