@@ -86,6 +86,9 @@ final class NotificationRepository
             . ' FROM sand_system_announcement a' . ($this->resolveDialect()->isMysql() ? ' FORCE INDEX (ix_sand_system_announcement_published)' : '')
             . ' LEFT JOIN sand_system_announcement_read r ON r.announcement_id = a.id AND r.user_id = :uid'
             . " WHERE a.state = 'published' AND a.published_time IS NOT NULL AND a.published_time <= :now"
+            // ck_sand_system_announcement_pinned 已保证 pinned 只有 0/1；该恒真条件只是让
+            // MySQL 能把 (pinned, published_time) 索引用于游标扫描，不筛掉任何行。
+            . ($this->resolveDialect()->isMysql() ? ' AND a.pinned IN (0, 1)' : '')
             . ' AND (a.expire_time IS NULL OR a.expire_time > :now)'
             . $this->scopeSql($deptId, $params);
         if ($unreadOnly) { $sql .= ' AND r.read_time IS NULL'; }
