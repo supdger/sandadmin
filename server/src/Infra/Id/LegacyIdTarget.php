@@ -80,7 +80,7 @@ final class LegacyIdTarget
         $databaseText = $database;
         $schemaText = is_string($schema) ? $schema : '';
         // PostgreSQL 物理复制共用 system_identifier；把写入身份纳入摘要，
-        // 防止证据在只读副本上被误认为同一写目标。晋升 failover 会改变摘要并按运维边界重新签核。
+        // 防止证据在只读副本上被误认为同一写目标。
         $role = '';
         if ($driver === 'postgres') {
             if (!in_array($inRecovery, [true, false, 't', 'f', 1, 0, '1', '0'], true)) {
