@@ -567,7 +567,9 @@ final class MigrationRunner
         }
 
         $problems = [];
-        if ($shape === MigrationLedger::SHAPE_LEGACY && $this->ledger->rowCount() !== 0) {
+        if ($shape === MigrationLedger::SHAPE_UNKNOWN) {
+            $problems[] = '主账本形状未知，无法核验结构边界';
+        } elseif ($shape === MigrationLedger::SHAPE_LEGACY && $this->ledger->rowCount() !== 0) {
             $problems[] = '旧形账本非空，不能作为空基线接管候选';
         }
         foreach ($checks as $label => [$namespace, $version]) {
@@ -1094,6 +1096,9 @@ final class MigrationRunner
             ? $this->resolveTerminalBoundary($attempt)
             : $this->resolveOriginalBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $terminalVersion);
+        if ($resolve === 'abort' && $attempt->operation === 'adopt_baseline') {
+            $this->assertOriginalLedgerBoundary($attempt);
+        }
         $row = null;
         $shape = $this->ledger->shape();
         $ledgerRows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)

@@ -248,9 +248,29 @@ final class MigrationRunnerTest extends TestCase
         $attemptId = $this->seedInterruptedAdoption($template, false);
         $runner = $this->runner();
         $runner->reconcile($attemptId, 'abort', 'integration-prepared-abort');
+        $runner->reconcile($attemptId, 'abort', 'integration-prepared-abort');
         self::assertSame(1, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE state = 'aborted' AND resolution_ref = 'integration-prepared-abort'"
         ));
+
+        $this->conn()->executeStatement(
+            "INSERT INTO sand_system_schema_migration (version, checksum, release_version) VALUES ('0001', :checksum, '1.0.0')",
+            ['checksum' => str_repeat('0', 64)],
+        );
+        try {
+            $runner->reconcile($attemptId, 'abort', 'integration-prepared-abort');
+            self::fail('旧账本变非空后，重复 abort 不得确认原边界');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('原账本边界', $exception->getMessage());
+        }
+        $this->conn()->executeStatement("DELETE FROM sand_system_schema_migration WHERE version = '0001'");
+        $this->conn()->executeStatement('DROP TABLE sand_system_schema_migration');
+        try {
+            $runner->reconcile($attemptId, 'abort', 'integration-prepared-abort');
+            self::fail('账本缺失后，重复 abort 不得确认原边界');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('原账本边界', $exception->getMessage());
+        }
     }
 
     public function testFailedMigrationLeavesFailedRowAndBlocksNextRun(): void
@@ -562,6 +582,10 @@ final class MigrationRunnerTest extends TestCase
         }
         $role = 'mig_probe_' . bin2hex(random_bytes(4));
         $password = 'probe_' . bin2hex(random_bytes(8));
+        $publicProbe = $this->conn()->fetchOne(
+            "SELECT has_function_privilege('public', 'pg_control_system()', 'EXECUTE')"
+        );
+        $hadPublicProbe = in_array($publicProbe, [true, 't', 1, '1'], true);
         $this->conn()->executeStatement("CREATE ROLE {$role} LOGIN PASSWORD '{$password}'");
         $this->conn()->executeStatement("GRANT USAGE, CREATE ON SCHEMA public TO {$role}");
         $this->conn()->executeStatement('REVOKE EXECUTE ON FUNCTION pg_control_system() FROM PUBLIC');
@@ -587,9 +611,30 @@ final class MigrationRunnerTest extends TestCase
             }
             $this->conn()->executeStatement("REVOKE EXECUTE ON FUNCTION pg_control_system() FROM {$role}");
             $this->conn()->executeStatement("REVOKE USAGE, CREATE ON SCHEMA public FROM {$role}");
-            $this->conn()->executeStatement('GRANT EXECUTE ON FUNCTION pg_control_system() TO PUBLIC');
+            if ($hadPublicProbe) {
+                $this->conn()->executeStatement('GRANT EXECUTE ON FUNCTION pg_control_system() TO PUBLIC');
+            } else {
+                $this->conn()->executeStatement('REVOKE EXECUTE ON FUNCTION pg_control_system() FROM PUBLIC');
+            }
             $this->conn()->executeStatement("DROP ROLE {$role}");
         }
+    }
+
+    public function testUnknownLedgerShapeDiagnoseFailsClosed(): void
+    {
+        $this->resetSchema();
+        $this->conn()->executeStatement('CREATE TABLE sand_system_schema_migration (version varchar(128) PRIMARY KEY)');
+
+        ob_start();
+        $exit = MigrationCommand::execute(
+            ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url],
+            dirname(__DIR__, 4),
+        );
+        $output = ob_get_clean();
+
+        self::assertSame(4, $exit);
+        self::assertIsString($output);
+        self::assertStringContainsString('主账本形状未知', $output);
     }
 
     public function testDamagedLegacyBaselineDiagnoseFailsClosed(): void
