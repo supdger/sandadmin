@@ -23,4 +23,46 @@ final class AuditStartPreflightTest extends TestCase
         AuditStartPreflight::assertWebCommand(['start.php', 'stop'], ['batch_size' => 0]);
         $this->addToAssertionCount(1);
     }
+
+    public function testWebmanServiceStartUsesCurrentEntryPreflight(): void
+    {
+        $previous = self::currentArgv();
+        $_SERVER['argv'] = ['webman', 'start'];
+        try {
+            $this->expectException(\InvalidArgumentException::class);
+            AuditStartPreflight::assertCurrentEntry(['batch_size' => 0]);
+        } finally {
+            self::restoreArgv($previous);
+        }
+    }
+
+    public function testNonServiceCommandSkipsCurrentEntryPreflight(): void
+    {
+        $previous = self::currentArgv();
+        $_SERVER['argv'] = ['webman', 'make:controller'];
+        try {
+            AuditStartPreflight::assertCurrentEntry(['batch_size' => 0]);
+            $this->addToAssertionCount(1);
+        } finally {
+            self::restoreArgv($previous);
+        }
+    }
+
+    /** @return array<array-key, mixed>|null */
+    private static function currentArgv(): ?array
+    {
+        $argv = $_SERVER['argv'] ?? null;
+
+        return is_array($argv) ? $argv : null;
+    }
+
+    /** @param array<array-key, mixed>|null $previous */
+    private static function restoreArgv(?array $previous): void
+    {
+        if ($previous === null) {
+            unset($_SERVER['argv']);
+            return;
+        }
+        $_SERVER['argv'] = $previous;
+    }
 }
