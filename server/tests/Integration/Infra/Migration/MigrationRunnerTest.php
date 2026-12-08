@@ -21,7 +21,7 @@ use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
 
 /**
- * 迁移执行器真库验证：空库 → 0001…0007 → 回退到 0003 → 再升级到 0007，
+ * 迁移执行器真库验证：空库 → 0001…0008 → 回退到 0003 → 再升级到 0008，
  * 外加失败记账/半成品库拒绝与会话锁冲突拒绝。
  * 需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
  * MySQL 走 migrations/mysql/ 对等迁移目录。测试另建 <库名>_migrunner 临时库
@@ -108,19 +108,21 @@ final class MigrationRunnerTest extends TestCase
         $runner = $this->runner();
 
         $report = $runner->upgrade();
-        self::assertCount(7, $report['executed']);
+        self::assertCount(8, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
+        self::assertTrue($this->tableExists('sand_system_id_node'));
         self::assertSame('16', $this->varcharLength('sand_system_announcement', 'level'));
         self::assertTrue($this->columnExists('sand_system_schedule', 'suspend_time'));
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            ['0007', '0006', '0005', '0004'],
+            ['0008', '0007', '0006', '0005', '0004'],
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));
+        self::assertFalse($this->tableExists('sand_system_id_node'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'sample_time'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'mem_used_bytes'));
         self::assertFalse($this->columnExists('sand_system_metric_sample', 'cpu_cores'));
@@ -128,17 +130,68 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame('8', $this->varcharLength('sand_system_announcement', 'level'));
 
         $report = $runner->upgrade();
-        self::assertCount(4, $report['executed']);
+        self::assertCount(5, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
+        self::assertTrue($this->tableExists('sand_system_id_node'));
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
-        self::assertCount(7, $status['rows']);
+        self::assertCount(8, $status['rows']);
         foreach ($status['rows'] as $row) {
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
         }
+    }
+
+    public function testReleasedIdNodeRowBlocksDown(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $owner = str_repeat('o', 32);
+        $tokenHex = str_repeat('61', 32);
+        if (self::dialect() === MigrationDialect::Mysql) {
+            $this->conn()->executeStatement(
+                "INSERT INTO sand_system_id_node"
+                . " (node_id, deployment_key, allocation_mode, owner_id, lease_token,"
+                . " lease_expire_time, heartbeat_time, reserved_until_time, create_time, update_time)"
+                . " VALUES (1, 'integration-deployment', 'lease', :owner, UNHEX(:token_hex),"
+                . " '2026-01-01 00:00:02.000', '2026-01-01 00:00:01.000', '2026-01-01 00:00:01.000',"
+                . " '2026-01-01 00:00:00.000', '2026-01-01 00:00:00.000')",
+                ['owner' => $owner, 'token_hex' => $tokenHex],
+            );
+            $this->conn()->executeStatement(
+                "UPDATE sand_system_id_node SET owner_id = NULL, lease_token = NULL,"
+                . " lease_expire_time = NULL, heartbeat_time = NULL WHERE node_id = 1"
+            );
+        } else {
+            $this->conn()->executeStatement(
+                "INSERT INTO sand_system_id_node"
+                . " (node_id, deployment_key, allocation_mode, owner_id, lease_token,"
+                . " lease_expire_time, heartbeat_time, reserved_until_time, create_time, update_time)"
+                . " VALUES (1, 'integration-deployment', 'lease', :owner, decode(:token_hex, 'hex'),"
+                . " '2026-01-01 00:00:02.000+00', '2026-01-01 00:00:01.000+00', '2026-01-01 00:00:01.000+00',"
+                . " '2026-01-01 00:00:00.000+00', '2026-01-01 00:00:00.000+00')",
+                ['owner' => $owner, 'token_hex' => $tokenHex],
+            );
+            $this->conn()->executeStatement(
+                "UPDATE sand_system_id_node SET owner_id = NULL, lease_token = NULL,"
+                . " lease_expire_time = NULL, heartbeat_time = NULL WHERE node_id = 1"
+            );
+        }
+
+        try {
+            $runner->downgrade('host', '0007');
+            self::fail('已释放的节点永久行必须阻断 0008 down');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('0008 down 预检失败', $exception->getMessage());
+        }
+        self::assertTrue($this->tableExists('sand_system_id_node'));
+        self::assertSame(1, $this->countRows('SELECT COUNT(*) FROM sand_system_id_node'));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0008' AND status = 'applied'"
+        ));
     }
 
     public function testFailedMigrationLeavesFailedRowAndBlocksNextRun(): void

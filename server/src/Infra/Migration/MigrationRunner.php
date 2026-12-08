@@ -139,6 +139,7 @@ final class MigrationRunner
             if ($plan === []) {
                 return ['recovery_point' => '', 'executed' => []];
             }
+            $this->assertDownPreflight($plan);
             $reference = $this->recoveryPoint->describe();
 
             $done = [];
@@ -172,6 +173,39 @@ final class MigrationRunner
         ));
 
         return ['rows' => $rows, 'pending' => $pending];
+    }
+
+    /**
+     * 丢数据回退的表级预检必须在第一份 down SQL 前完成；节点表任何永久行都拦截，
+     * 即使占用字段已经释放，reserved_until_time 仍是防重证据，不允许删表重建。
+     *
+     * @param list<string> $plan
+     */
+    private function assertDownPreflight(array $plan): void
+    {
+        foreach ($plan as $version) {
+            if ($version !== '0008' || !$this->tableExists('sand_system_id_node')) {
+                continue;
+            }
+            $count = $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_id_node');
+            if ((is_int($count) || (is_string($count) && ctype_digit($count))) && (int) $count > 0) {
+                throw new MigrationConsistencyException('0008 down 预检失败：节点表存在永久行');
+            }
+        }
+    }
+
+    private function tableExists(string $table): bool
+    {
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            $count = $this->conn->fetchOne(
+                'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = :table',
+                ['table' => $table],
+            );
+
+            return $count === 1 || $count === '1';
+        }
+
+        return is_string($this->conn->fetchOne('SELECT to_regclass(:name)', ['name' => $table]));
     }
 
     /**
