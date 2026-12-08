@@ -295,13 +295,13 @@ final class NotificationRepositoryTest extends TestCase
     private function assertCursorBranchSql(array $queries, int $branchLimit): void
     {
         self::assertCount(2, $queries, '游标每页只下发通知与公告两个限量分支');
-        $sqlList = array_column($queries, 'sql');
-        $joined = implode("\n", $sqlList);
+        $statements = array_column($queries, 'sql');
+        $joined = implode("\n", $statements);
         self::assertStringNotContainsStringIgnoringCase('COUNT(', $joined);
         self::assertStringNotContainsStringIgnoringCase('OFFSET', $joined);
         self::assertSame(1, substr_count($joined, 'FROM sand_system_notification n'));
         self::assertSame(1, substr_count($joined, 'FROM sand_system_announcement a'));
-        foreach ($sqlList as $sql) {
+        foreach ($statements as $sql) {
             self::assertStringContainsString('LIMIT ' . $branchLimit, $sql);
         }
         $this->assertCursorBranchExplain($queries);

@@ -83,7 +83,7 @@ final class NotificationRepository
         $params = ['uid' => $userId, 'now' => $this->resolveDialect()->formatTime($now)];
         $sql = 'SELECT a.id AS numeric_id, 1 AS kind_rank, NULL AS source_code, a.title AS text, a.title, a.id AS announcement_id,'
             . ' NULL AS link, r.read_time, a.published_time AS event_time, a.pinned'
-            . ' FROM sand_system_announcement a'
+            . ' FROM sand_system_announcement a' . ($this->resolveDialect()->isMysql() ? ' FORCE INDEX (ix_sand_system_announcement_published)' : '')
             . ' LEFT JOIN sand_system_announcement_read r ON r.announcement_id = a.id AND r.user_id = :uid'
             . " WHERE a.state = 'published' AND a.published_time IS NOT NULL AND a.published_time <= :now"
             . ' AND (a.expire_time IS NULL OR a.expire_time > :now)'
