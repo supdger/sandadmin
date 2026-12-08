@@ -1,0 +1,23 @@
+我先在当前任务目录拉取 `supdger/sandadmin` 并切到既有分支，随后直接按 4 项终审修复、跑门禁并推回原 PR 分支。
+
+4 项服务端修复已落地并通过首轮定向单测；快档 CI 失败已定位为 Semi 补丁在上一提交被剥离后，`IconPicker` 测试触发卸载后的空 trigger 异步计算。现在恢复最小依赖补丁并用本地同一套门禁验证。
+
+已提交并推送 `2496068ee7021ed077be82122ce68371da00a32a`；本地最终快档 `pre-merge --fast` 通过，完整 PHPUnit 与 PHPStan 也已通过。现在等待 PR #165 的 16 个远端检查。
+
+远端首轮失败已定位为新增门禁符号超过命名规范四词上限（本地首次快档在未提交状态下没有覆盖 diff，这是我补跑提交后快档发现的）。已用第二个提交 `5ea21890075fe344755908a35a20434c7f6e313e` 修正，提交后的本地快档、完整 PHPUnit、PHPStan 全部通过并已推送；现在继续等新 SHA 的 16 个检查。
+
+完成。
+
+- PR #165 已更新到最新 commit：`5ea21890075fe344755908a35a20434c7f6e313e`
+- 4 项 Astra 终审阻断与快档 CI 失败均已修复并推回 `feat/backend-error-i18n-1206`
+- 本地验证通过：
+  - `tools/pre-merge.sh --fast`：全部门禁通过
+  - `cd server && vendor/bin/phpunit`：退出码 0
+  - `cd server && vendor/bin/phpstan analyse --memory-limit=1G`：无错误
+  - `cd web && pnpm test`：536 passed / 2 skipped
+- PR #165 远端 GitHub Actions 已确认 **16/16 SUCCESS**
+- 未合并 PR、未 force push、未使用 `--no-verify`，也未触碰禁止目录和封存 SQL
+
+结果文件已写好：[RESULT.md](file:///Users/supdger/agent-work/assistant/fix-pr165-astra-r2-1208/RESULT.md)
+
+本轮实际主模型：SWE-2.1 High。
