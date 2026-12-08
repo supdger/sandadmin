@@ -12,11 +12,11 @@ use Sandadmin\Module\Transfer\ImportField;
 
 /**
  * 单行导入落库契约。实现方只能用传入连接写本组织的业务表，
- * 事务边界由 DbalImportBatchWriter 与导入引擎统一控制。
+ * 事务边界由 DbalBatchWriter 与导入引擎统一控制。
  *
  * @phpstan-import-type ImportValue from ImportField
  */
-interface DbalImportRowWriter
+interface DbalRowWriter
 {
     /** @param array<string, ImportValue> $row */
     public function write(Connection $connection, array $row, string $orgKey, string $kind): void;

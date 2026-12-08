@@ -14,8 +14,8 @@ use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Transfer\CsvExportCodec;
 use Sandadmin\Infra\Transfer\DbalDedupeStore;
 use Sandadmin\Infra\Transfer\DbalExportSource;
-use Sandadmin\Infra\Transfer\DbalImportBatchWriter;
-use Sandadmin\Infra\Transfer\DbalImportRowWriter;
+use Sandadmin\Infra\Transfer\DbalBatchWriter;
+use Sandadmin\Infra\Transfer\DbalRowWriter;
 use Sandadmin\Infra\Transfer\DbalImportTransaction;
 use Sandadmin\Module\Transfer\ExportAccess;
 use Sandadmin\Module\Transfer\ExportColumn;
@@ -61,7 +61,7 @@ final class TransferIntegrationTest extends TestCase
 
     public function testCsvImportRowsCanFlowIntoDatabaseCursorExport(): void
     {
-        $rowWriter = new TransferTestRowWriter();
+        $rowWriter = new TransferRowWriter();
         $engine = $this->engine($rowWriter);
         $result = $engine->run(
             self::input("external_id,name,secret\na1,=cmd,top-secret\na2,李四,plain\n"),
@@ -69,7 +69,7 @@ final class TransferIntegrationTest extends TestCase
             new ImportQuota(10000, 10, 1),
             'org-a',
             'users',
-            new DbalImportBatchWriter($this->connection, $rowWriter),
+            new DbalBatchWriter($this->connection, $rowWriter),
             new DbalImportTransaction($this->connection),
         );
         self::assertSame(2, $result->rowsAccepted);
@@ -105,7 +105,7 @@ final class TransferIntegrationTest extends TestCase
 
     public function testWholeImportRollsBackRowsAndClaimsAfterLaterBatchFailure(): void
     {
-        $rowWriter = new TransferTestRowWriter('a4');
+        $rowWriter = new TransferRowWriter('a4');
         $engine = $this->engine($rowWriter);
 
         try {
@@ -115,7 +115,7 @@ final class TransferIntegrationTest extends TestCase
                 new ImportQuota(10000, 10, 2),
                 'org-a',
                 'users',
-                new DbalImportBatchWriter($this->connection, $rowWriter),
+                new DbalBatchWriter($this->connection, $rowWriter),
                 new DbalImportTransaction($this->connection),
             );
             self::fail('导入失败没有向上抛出');
@@ -128,7 +128,7 @@ final class TransferIntegrationTest extends TestCase
 
     public function testSingleBatchRollsBackWithoutTouchingCommittedBatch(): void
     {
-        $rowWriter = new TransferTestRowWriter('a4');
+        $rowWriter = new TransferRowWriter('a4');
         $engine = $this->engine($rowWriter);
 
         try {
@@ -138,7 +138,7 @@ final class TransferIntegrationTest extends TestCase
                 new ImportQuota(10000, 10, 2),
                 'org-a',
                 'users',
-                new DbalImportBatchWriter($this->connection, $rowWriter),
+                new DbalBatchWriter($this->connection, $rowWriter),
             );
             self::fail('批次失败没有向上抛出');
         } catch (\RuntimeException) {
@@ -150,7 +150,7 @@ final class TransferIntegrationTest extends TestCase
         self::assertSame(0, $this->claimCount('a4'));
     }
 
-    private function engine(TransferTestRowWriter $rowWriter): ImportEngine
+    private function engine(TransferRowWriter $rowWriter): ImportEngine
     {
         return new ImportEngine($this->schema(), new DbalDedupeStore($this->connection));
     }
@@ -210,9 +210,9 @@ final class TransferIntegrationTest extends TestCase
 }
 
 /** 真实写库的负例行写入器：先落当前行，再按指定外部编号制造数据库侧批次失败。 */
-final class TransferTestRowWriter implements DbalImportRowWriter
+final class TransferRowWriter implements DbalRowWriter
 {
-    public function __construct(private readonly ?string $failAtExternalId = null)
+    public function __construct(private readonly ?string $failExternalId = null)
     {
     }
 
@@ -228,7 +228,7 @@ final class TransferTestRowWriter implements DbalImportRowWriter
             'INSERT INTO sand_test_import_row (org_key, external_id, name, secret) VALUES (:org_key, :external_id, :name, :secret)',
             ['org_key' => $orgKey, 'external_id' => $externalId, 'name' => $name, 'secret' => $secret],
         );
-        if ($externalId === $this->failAtExternalId) {
+        if ($externalId === $this->failExternalId) {
             throw new \RuntimeException('数据库侧批次写入失败');
         }
     }

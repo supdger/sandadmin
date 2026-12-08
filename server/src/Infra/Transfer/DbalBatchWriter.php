@@ -17,11 +17,11 @@ use Sandadmin\Module\Transfer\ImportField;
  *
  * @phpstan-import-type ImportValue from ImportField
  */
-final class DbalImportBatchWriter implements ImportBatchWriter
+final class DbalBatchWriter implements ImportBatchWriter
 {
     public function __construct(
         private readonly Connection $connection,
-        private readonly DbalImportRowWriter $rowWriter,
+        private readonly DbalRowWriter $rowWriter,
     ) {
     }
 
