@@ -64,7 +64,7 @@ final class MigrationCommand
 
             $namedProvider = null;
             if (isset($options['connection'])) {
-                $databaseConfig = require $serverRoot . '/config/database.php';
+                $databaseConfig = require dirname(__DIR__, 3) . '/config/database.php';
                 if (!is_array($databaseConfig)) {
                     throw new \InvalidArgumentException('database 配置不是数组');
                 }
