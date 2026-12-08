@@ -31,7 +31,7 @@ final class RedisSecurityStoreTest extends TestCase
         $code = 'require ' . $autoload . ';'
             . '$redis=new \\Redis();$redis->connect(' . var_export(self::host(), true) . ',' . self::port() . ');$redis->select(' . self::database() . ');'
             . '$store=new \\Sandadmin\\Infra\\Security\\RedisGuardStore(static function(string $command,array $args) use ($redis): mixed {'
-            . 'if ($command===\'EVAL\') { return $redis->eval($args[0],[$args[2],$args[3]],1); }'
+            . 'if ($command===\'EVAL\') { return $redis->rawCommand(\'EVAL\',$args[0],1,$args[2],$args[3]); }'
             . 'if ($command===\'GET\') { return $redis->get($args[0]); }'
             . 'if ($command===\'DEL\') { return $redis->del($args[0]); }'
             . 'throw new \\RuntimeException(\'unexpected command\');'
@@ -78,7 +78,7 @@ final class RedisSecurityStoreTest extends TestCase
             $code = 'require ' . $autoload . ';'
                 . '$redis=new \\Redis();$redis->connect(' . var_export(self::host(), true) . ',' . self::port() . ');$redis->select(' . self::database() . ');'
                 . '$backend=new \\Sandadmin\\Infra\\Resilience\\RedisCircuitBackend(static function(string $script,string $key,string $payload) use ($redis): mixed {'
-                . 'return $redis->eval($script,[$key,$payload],1);'
+                . 'return $redis->rawCommand(\'EVAL\',$script,1,$key,$payload);'
                 . '},' . var_export($prefix, true) . ');'
                 . '$policy=new \\Sandadmin\\Domain\\Resilience\\CircuitPolicy(50,50,100,2,10,250,2,400);'
                 . '$gate=$backend->acquire(' . var_export($name, true) . ',$policy);'
@@ -122,7 +122,7 @@ final class RedisSecurityStoreTest extends TestCase
     {
         return new RedisGuardStore(static function (string $command, array $args) use ($redis): mixed {
             if ($command === 'EVAL') {
-                return $redis->eval($args[0], [$args[2], $args[3]], 1);
+                return $redis->rawCommand('EVAL', $args[0], 1, $args[2], $args[3]);
             }
             if ($command === 'GET') {
                 return $redis->get($args[0]);
@@ -138,7 +138,7 @@ final class RedisSecurityStoreTest extends TestCase
     private static function circuitBackend(\Redis $redis, string $prefix): RedisCircuitBackend
     {
         return new RedisCircuitBackend(static function (string $script, string $key, string $payload) use ($redis): mixed {
-            return $redis->eval($script, [$key, $payload], 1);
+            return $redis->rawCommand('EVAL', $script, 1, $key, $payload);
         }, $prefix);
     }
 
