@@ -166,7 +166,9 @@ jobs:
       matrix:
         postgres_version: ["15", "17"]
     env:
+      APP_ENV: test
       SAND_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
+      SAND_MIGRATION_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5434/sand_migration_test
     services:
       postgres:
         image: postgres:${{ matrix.postgres_version }}
@@ -175,6 +177,30 @@ jobs:
           POSTGRES_DB: sand_test
         ports:
           - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      postgres_schema_ref:
+        image: postgres:${{ matrix.postgres_version }}
+        env:
+          POSTGRES_PASSWORD: gate_test_pw
+          POSTGRES_DB: sand_schema_ref
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      postgres_migration_test:
+        image: postgres:${{ matrix.postgres_version }}
+        env:
+          POSTGRES_PASSWORD: gate_test_pw
+          POSTGRES_DB: sand_migration_test
+        ports:
+          - 5434:5432
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
@@ -205,6 +231,13 @@ jobs:
           php bin/migrate.php up
           --recovery-point="postgres-integration-pg${{ matrix.postgres_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
+      # schema_ref 与 migration_test 都是独立服务容器预先分配的干净空库；
+      # 工作流不再运行 CREATE/DROP DATABASE。现场探针产物必须与随仓清单逐字节一致。
+      - name: 复核 PostgreSQL 结构清单参考证据
+        run: |
+          SAND_TEST_SCHEMA_DB_URL="pgsql://postgres:gate_test_pw@127.0.0.1:5433/sand_schema_ref" php tests/Integration/Infra/Migration/build-reference-schema-contract.php > /tmp/schema-contract.candidate.json
+          cmp -s /tmp/schema-contract.candidate.json database/migrations/schema-contract.json
+
       # integration 用例在缺少 SAND_TEST_DB_URL 时会按仓库约定跳过；这里显式
       # 断言基线表存在，防止“连上空库、全套跳过却显示绿”的假象。
       - name: 断言集成测试库结构就绪
@@ -228,7 +261,9 @@ jobs:
       matrix:
         mysql_version: ["8.4"]
     env:
+      APP_ENV: test
       SAND_TEST_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3306/sand_test
+      SAND_MIGRATION_TEST_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3308/sand_migration_test
     services:
       mysql:
         image: mysql:${{ matrix.mysql_version }}
@@ -237,6 +272,30 @@ jobs:
           MYSQL_DATABASE: sand_test
         ports:
           - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pgate_test_pw"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      mysql_schema_ref:
+        image: mysql:${{ matrix.mysql_version }}
+        env:
+          MYSQL_ROOT_PASSWORD: gate_test_pw
+          MYSQL_DATABASE: sand_schema_ref
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pgate_test_pw"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      mysql_migration_test:
+        image: mysql:${{ matrix.mysql_version }}
+        env:
+          MYSQL_ROOT_PASSWORD: gate_test_pw
+          MYSQL_DATABASE: sand_migration_test
+        ports:
+          - 3308:3306
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pgate_test_pw"
           --health-interval 10s
@@ -266,6 +325,13 @@ jobs:
         run: >-
           php bin/migrate.php up
           --recovery-point="mysql-integration-mysql${{ matrix.mysql_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
+
+      # MySQL 8.4 的 schema_ref 与 migration_test 同样由独立服务容器预先分配；
+      # 工作流不再运行 CREATE/DROP DATABASE。现场探针产物必须与随仓清单逐字节一致。
+      - name: 复核 MySQL 结构清单参考证据
+        run: |
+          SAND_TEST_SCHEMA_DB_URL="mysql://root:gate_test_pw@127.0.0.1:3307/sand_schema_ref" php tests/Integration/Infra/Migration/build-reference-schema-contract.php > /tmp/schema-contract.candidate.json
+          cmp -s /tmp/schema-contract.candidate.json database/migrations/mysql/schema-contract.json
 
       # integration 用例在缺少 SAND_TEST_DB_URL 时会按仓库约定跳过；这里显式
       # 断言基线表存在，防止“连上空库、全套跳过却显示绿”的假象。

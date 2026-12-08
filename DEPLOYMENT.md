@@ -49,6 +49,10 @@
 ## 4. 部署前准备
 
 1. 准备数据库：自行创建空数据库和最小权限账号；安装器、迁移执行器和本文都不创建数据库。PostgreSQL 用 15+，MySQL 用 8.4 LTS+。
+   PostgreSQL 迁移角色不得依赖超级用户。若部署方加固时收回了 `pg_control_system()` 的 PUBLIC 执行权限，数据库属主或超级用户须授予读取实例标识的窄权限（把 `migration_role` 换成实际角色）：
+   ```sql
+   GRANT EXECUTE ON FUNCTION pg_control_system() TO migration_role;
+   ```
 2. 准备 PHP 8.4 与 Composer，安装 `server/` 依赖：
    ```bash
    cd server
@@ -89,8 +93,11 @@
 - 宿主迁移只走 `server/bin/migrate.php` 统一执行器和 `sand_system_schema_migration` 账本；执行入口是 CLI，不开 HTTP。
 - 插件迁移随包声明，由同一执行器按插件命名空间和连接记账；插件不得自带私有迁移执行器或第二本账。
 - 每份增量迁移必须有同名回退脚本；测试库要验证“升级 → 回退 → 再升级”。
-- **生产不执行迁移回退脚本**。生产回退 = 切回上一版签名制品 + 按需恢复备份；回退脚本只用于测试库验证和刚上线且未写入数据窗口的人工确认应急处理。
+- **生产不执行迁移回退脚本**。生产回退 = 切回上一版签名制品 + 按需恢复备份；回退脚本只允许在经门禁确认的隔离测试库验证，任何在线或生产库都不得执行。
 - 迁移前必须拿到恢复点：小库可现场导出，大库登记快照号或 PITR 位点。拿不到恢复点应拒绝迁移。
+- 迁移执行器使用独立提交的持久化意图。任何执行失败、结案结果未知或结构不一致都会保留开放意图并阻断后续迁移；只能先 `diagnose`，再凭恢复点和人工核验证据用 `reconcile --resolve=abort|finalize` 结案，禁止自动重放。
+- PostgreSQL 业务 SQL、终态结构核验、账本行和意图结案在同一事务；MySQL 逐条登记步骤回执，账本行与意图结案在最后同一个 DML 事务。MySQL `0007` 单位换算属于 DML，缺少完整回执时不能仅凭结构补结案。
+- `schema-contract.json` 是随制品分发的审定结构清单，不从目标库学习。候选清单只能由 `server/tests/Integration/Infra/Migration/build-reference-schema-contract.php` 在 APP_ENV=test 的干净参考库重新执行已发布迁移并实际演练 down 后生成；CI 的 PG15/PG17/MySQL8.4 槽位会逐字节复核候选与仓内清单。
 - 破坏性变更按 expand/contract 拆版本：先加、回填、换读、后删；“后删”晚一个版本执行。
 
 ## 8. 插件安装与升级
