@@ -122,7 +122,7 @@ foreach ($pluginEnv as $key => $value) {
 $maxLag = env('DB_REPLICA_MAX_LAG_SECONDS', 10);
 $sticky = env('DB_STICKY_SECONDS', 15);
 
-return [
+$databaseConfig = [
     'default' => $isMysql ? 'mysql' : 'pgsql',
     'connections' => $connections,
     'topology' => [
@@ -136,3 +136,10 @@ return [
     ],
     'plugins' => $plugins,
 ];
+// 拓扑一旦声明副本或插件连接，启动期必须完成形状/代次/预算/重复目标校验；
+// 未声明时保留安装向导的空库形状，不在配置装载期强制连接数据库。
+if ($replicas !== [] || $plugins !== []) {
+    Sandadmin\Infra\Db\ConnectionRegistry::fromConfig($databaseConfig);
+}
+
+return $databaseConfig;
