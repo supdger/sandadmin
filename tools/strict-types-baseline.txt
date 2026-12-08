@@ -16,7 +16,6 @@ server/config/plugin/webman/console/app.php	no-strict-types
 server/config/plugin/webman/event/app.php	no-strict-types
 server/config/plugin/webman/event/bootstrap.php	no-strict-types
 server/config/plugin/webman/event/command.php	no-strict-types
-server/start.php	no-strict-types
 server/support/bootstrap.php	no-strict-types
 server/support/gssencmode.php	no-strict-types
 server/tests/Unit/Infra/Plugin/RegistrySourceConstraintsTest.php	eval-call
