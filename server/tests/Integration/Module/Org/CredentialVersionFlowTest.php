@@ -8,12 +8,14 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Module\Org;
 
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\TableNotFoundException;
 use Sandadmin\Domain\Auth\AuthzVersionValidator;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Domain\Auth\VersionedAuthenticator;
 use Sandadmin\Domain\Exception\SessionExpiredException;
 use Sandadmin\Infra\Auth\DbalAuthzReader;
 use Sandadmin\Infra\Auth\DbalSessionAuthenticator;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Auth\DirectAuthzTrigger;
 use Sandadmin\Http\McpController;
 use Sandadmin\Http\SessionPrincipal;
@@ -116,22 +118,58 @@ final class CredentialVersionFlowTest extends OrgCase
 
     public function testStorageFailureFailsClosedOnBothEntries(): void
     {
-        $sqlite = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        [$empty, $cleanup] = self::emptyDatabaseConnection();
         try {
             try {
-                (new DbalSessionAuthenticator($sqlite))->authenticate(bin2hex(random_bytes(32)));
+                (new DbalSessionAuthenticator($empty))->authenticate(bin2hex(random_bytes(32)));
                 self::fail('会话存储故障不能把凭证当有效');
-            } catch (\Throwable) {
+            } catch (TableNotFoundException) {
             }
 
-            $machineVerifier = DbalTokenVerifier::fromConnection($sqlite);
+            $machineVerifier = DbalTokenVerifier::fromConnection($empty);
             $machineToken = bin2hex(random_bytes(32));
             self::assertNull($machineVerifier->verify($machineToken));
             self::assertSame(401, $this->machineEntry($machineVerifier, $machineToken)->getStatusCode());
-            self::assertNull(SessionPrincipal::fromConnection($sqlite)->resolve($this->sessionRequest(bin2hex(random_bytes(32)))));
+            self::assertNull(SessionPrincipal::fromConnection($empty)->resolve($this->sessionRequest(bin2hex(random_bytes(32)))));
         } finally {
-            $sqlite->close();
+            $cleanup();
         }
+    }
+
+
+    /**
+     * 空库故障注入使用同一数据库服务上的真实临时库，不用 SQLite 内存替身。
+     *
+     * @return array{0: \Doctrine\DBAL\Connection, 1: \Closure(): void}
+     */
+    private static function emptyDatabaseConnection(): array
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $params = DatabaseUrlParser::parse($url);
+        $driver = $params['driver'] ?? '';
+        $adminParams = $params;
+        if ($driver === 'pdo_pgsql') {
+            $adminParams['dbname'] = 'postgres';
+        }
+        $name = 'sand_authz_failure_' . bin2hex(random_bytes(5));
+        $admin = DriverManager::getConnection($adminParams);
+        $admin->executeStatement('CREATE DATABASE ' . $name);
+        $emptyParams = $params;
+        $emptyParams['dbname'] = $name;
+        $empty = DriverManager::getConnection($emptyParams);
+
+        $cleanup = static function () use ($empty, $admin, $name, $driver): void {
+            $empty->close();
+            $drop = 'DROP DATABASE IF EXISTS ' . $name;
+            if ($driver === 'pdo_pgsql') {
+                $drop .= ' WITH (FORCE)';
+            }
+            $admin->executeStatement($drop);
+            $admin->close();
+        };
+
+        return [$empty, $cleanup];
     }
 
     private function machineEntry(DbalTokenVerifier $verifier, string $token): \support\Response

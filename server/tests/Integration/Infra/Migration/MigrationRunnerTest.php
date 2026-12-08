@@ -21,7 +21,7 @@ use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
 
 /**
- * 迁移执行器真库验证：空库 → 0001…0008 → 回退到 0003 → 再升级到 0008，
+ * 迁移执行器真库验证：空库 0001…0007+0012 → 回退到 0003 → 再升级到 0012，
  * 外加失败记账/半成品库拒绝与会话锁冲突拒绝。
  * 需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
  * MySQL 走 migrations/mysql/ 对等迁移目录。测试另建 <库名>_migrunner 临时库
@@ -86,7 +86,7 @@ final class MigrationRunnerTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+            self::fail('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
         }
         $this->conn = DriverManager::getConnection(
             self::dbParams(self::scratchName()),
@@ -119,7 +119,7 @@ final class MigrationRunnerTest extends TestCase
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            ['0008', '0007', '0006', '0005', '0004'],
+            ['0012', '0007', '0006', '0005', '0004'],
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));

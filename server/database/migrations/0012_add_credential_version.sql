@@ -1,4 +1,4 @@
--- sandadmin 1.x 宿主 · 迁移 0008
+-- sandadmin 1.x 宿主 · 迁移 0012
 -- 迁移版本（release_version）：1.1.0；兼容标记：additive
 -- 目标数据库：PostgreSQL 15+；由迁移执行器在一个事务里执行，本文件不写事务语句，失败整体回滚。
 -- 会话与机器令牌各自持久化签发时点的 credential_version；鉴权只认它与权威
