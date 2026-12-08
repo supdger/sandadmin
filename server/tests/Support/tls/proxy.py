@@ -76,7 +76,8 @@ def strip_mysql_tls_capability(packet):
     if len(payload) < 32:
         return packet
     marker = payload.index(b'\x00', 1)
-    lower_pos = marker + 4 + 8 + 1
+    # marker 是 server version 的 null 终止符本身；其后再数 conn-id 4 + auth 8 + filler 1
+    lower_pos = marker + 1 + 4 + 8 + 1
     if lower_pos + 2 > len(payload):
         return packet
     capability = payload[lower_pos] | (payload[lower_pos + 1] << 8)
