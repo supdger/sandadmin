@@ -53,7 +53,7 @@ return [
             explode(',', (string) (env('SAND_CORS_ALLOWED_ORIGINS') ?: '')),
         ), static fn (string $value): bool => $value !== '')),
         'allowed_methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-        'allowed_headers' => ['Content-Type', 'Authorization', 'X-Requested-With', 'Idempotency-Key', 'X-Request-Id'],
+        'allowed_headers' => ['Content-Type', 'Authorization', 'X-Requested-With', 'Idempotency-Key', 'X-Request-Id', 'X-Org-Id'],
         'max_age' => env('SAND_CORS_MAX_AGE'),
     ],
 ];
