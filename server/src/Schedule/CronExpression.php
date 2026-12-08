@@ -130,6 +130,18 @@ final readonly class CronExpression
             && $this->dayMatches($time);
     }
 
+    /** 按展开后的取值集合比较，而不是按 cron 文本比较：0/7、列表与等价步进写法算同一触发定义。 */
+    public function matchesTimeDefinition(self $other): bool
+    {
+        return $this->minutes == $other->minutes
+            && $this->hours == $other->hours
+            && $this->monthDays == $other->monthDays
+            && $this->months == $other->months
+            && $this->weekDays == $other->weekDays
+            && $this->monthDayWildcard === $other->monthDayWildcard
+            && $this->weekDayWildcard === $other->weekDayWildcard;
+    }
+
     private function dayMatches(\DateTimeImmutable $time): bool
     {
         $monthDay = isset($this->monthDays[(int) $time->format('j')]);

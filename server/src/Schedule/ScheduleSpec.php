@@ -111,6 +111,33 @@ final readonly class ScheduleSpec
         throw new InvalidScheduleException('调度时间结构不完整');
     }
 
+    /**
+     * 只比较触发时间定义，不比较 misfire：漏触发策略不改变下一次例行触发点，
+     * 重复保存同一时间定义时不能因此把 pending occurrence 顺延。
+     */
+    public function matchesTimeDefinition(self $other): bool
+    {
+        if ($this->cron instanceof CronExpression || $other->cron instanceof CronExpression) {
+            return $this->cron instanceof CronExpression
+                && $other->cron instanceof CronExpression
+                && $this->cron->matchesTimeDefinition($other->cron);
+        }
+        if ($this->onceAt instanceof \DateTimeImmutable || $other->onceAt instanceof \DateTimeImmutable) {
+            return $this->onceAt instanceof \DateTimeImmutable
+                && $other->onceAt instanceof \DateTimeImmutable
+                && $this->onceAt->getTimestamp() === $other->onceAt->getTimestamp();
+        }
+        if ($this->legacy instanceof ScheduleDefinition && $other->legacy instanceof ScheduleDefinition) {
+            return $this->legacy->freq === $other->legacy->freq
+                && $this->legacy->interval === $other->legacy->interval
+                && $this->legacy->time === $other->legacy->time
+                && $this->legacy->weekday === $other->legacy->weekday
+                && $this->legacy->monthday === $other->legacy->monthday;
+        }
+
+        return false;
+    }
+
     public function isOnce(): bool
     {
         return $this->onceAt instanceof \DateTimeImmutable;

@@ -17,6 +17,7 @@ use Sandadmin\Domain\Plugin\ScheduleOverride;
 use Sandadmin\Domain\Plugin\ScheduleTitle;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgException;
+use Sandadmin\Schedule\InvalidScheduleException;
 use Sandadmin\Schedule\ScheduleCatalog;
 use Sandadmin\Schedule\ScheduleSpec;
 use Sandadmin\Task\Clock;
@@ -83,9 +84,13 @@ final class ScheduleHttp
             $spec = $override->schedule !== null
                 ? ScheduleSpec::fromArray($override->schedule->jsonSerialize())
                 : $this->defaultSpec($code, $found['plugin_code'] ?? null);
-            if ($spec instanceof ScheduleSpec) {
+            $currentSpec = $this->resolveSpec($code, $found['plugin_code'] ?? null, $found['schedule'] ?? null);
+            if ($spec instanceof ScheduleSpec
+                && !($currentSpec instanceof ScheduleSpec && $currentSpec->matchesTimeDefinition($spec))) {
                 // 时间定义改变后，旧定义算出的触发点立即作废；schedule 与新
                 // next_run_time 必须在同一条 UPDATE 里落地，避免中间态被 worker 读到。
+                // 重复保存同一个定义则不改 next_run_time，否则 interval 会把当前 pending
+                // occurrence 顺延一个完整周期，本来该执行的一次永远跳过。
                 $nextRunTime = $spec->nextAfter($this->clock->now());
                 $scheduleSql .= ', next_run_time = :next_run_time';
                 $params['next_run_time'] = $nextRunTime === null ? null : $dialect->formatTime($nextRunTime);
@@ -101,6 +106,28 @@ final class ScheduleHttp
         }
 
         return ApiOutcome::ok($this->item($row), $requestId);
+    }
+
+    private function resolveSpec(string $code, mixed $pluginCode, mixed $stored): ?ScheduleSpec
+    {
+        if ($stored === null) {
+            return $this->defaultSpec($code, $pluginCode);
+        }
+        $data = null;
+        if (is_string($stored) && $stored !== '') {
+            $decoded = json_decode($stored, true);
+            $data = is_array($decoded) ? $decoded : null;
+        } elseif (is_array($stored)) {
+            $data = $stored;
+        }
+        if ($data === null) {
+            return null;
+        }
+        try {
+            return ScheduleSpec::fromArray($data);
+        } catch (InvalidScheduleException) {
+            return null;
+        }
     }
 
     private function defaultSpec(string $code, mixed $pluginCode): ?ScheduleSpec

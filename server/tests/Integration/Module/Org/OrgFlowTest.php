@@ -648,6 +648,33 @@ final class OrgFlowTest extends TestCase
         self::assertSame('2026-01-02 03:10', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
     }
 
+    public function testIdenticalScheduleSavePreservesPendingRun(): void
+    {
+        self::$conn->executeStatement(
+            'INSERT INTO sand_system_schedule (code, plugin_code, enabled, schedule, next_run_time) VALUES (?, NULL, TRUE, NULL, NULL)',
+            ['host.log-cleanup'],
+        );
+        $first = new ScheduleHttp(self::$conn, null, new FixedClock('2026-01-01 12:00:00'));
+        $saved = $first->update('host.log-cleanup', ['schedule' => ['freq' => 'interval', 'interval' => 10]], 'req-sch-first');
+        self::assertSame(200, $saved['status']);
+        $next = self::$conn->fetchOne("SELECT next_run_time FROM sand_system_schedule WHERE code = 'host.log-cleanup'");
+        self::assertIsString($next);
+        self::assertSame('2026-01-01 12:10', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
+
+        $second = new ScheduleHttp(self::$conn, null, new FixedClock('2026-01-01 12:09:00'));
+        $saved = $second->update('host.log-cleanup', ['schedule' => ['freq' => 'interval', 'interval' => 10]], 'req-sch-second');
+        self::assertSame(200, $saved['status']);
+        $next = self::$conn->fetchOne("SELECT next_run_time FROM sand_system_schedule WHERE code = 'host.log-cleanup'");
+        self::assertIsString($next);
+        self::assertSame('2026-01-01 12:10', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
+
+        $changed = $second->update('host.log-cleanup', ['schedule' => ['freq' => 'interval', 'interval' => 15]], 'req-sch-changed');
+        self::assertSame(200, $changed['status']);
+        $next = self::$conn->fetchOne("SELECT next_run_time FROM sand_system_schedule WHERE code = 'host.log-cleanup'");
+        self::assertIsString($next);
+        self::assertSame('2026-01-01 12:24', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
+    }
+
     public function testScheduleSaveReturnsChineseName(): void
     {
         self::$conn->executeStatement(
