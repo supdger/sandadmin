@@ -14,9 +14,10 @@
 #                                         #       + strict types + PHPStan + deptrac
 #                                         #       + 命名自查 + 基线只减不增
 #                                         #       + 前端三道 + PHPUnit unit
-#                                         #       套件（不需要数据库）
+#                                         #       套件（不需要数据库）+ 开发形态启动冒烟
 #   tools/pre-merge.sh --full             # 慢档口径：--fast 全部内容 + PHPUnit 全套
 #                                         #       + 改动行覆盖率门禁（需先配库，见下）
+#                                         #       + 开发/生产两形态启动冒烟
 #   tools/pre-merge.sh --typephp          # 追加 TypePHP 可选编译验证；找不到
 #                                         #       编译器或项目文件时跳过不阻塞
 #                                         #       （ADR-23：工具链稳定前编译
@@ -237,7 +238,17 @@ step "改动行覆盖率门禁（tools/test-gate.json）"
 php tools/check-diff-coverage.php || fail "check-diff-coverage"
 fi
 
-# ---------- 16. TypePHP 可选编译验证（--typephp 才跑） ----------
+# ---------- 16. 真实启动冒烟 ----------
+# #91 的教训是静态检查全绿但 webman start 即崩；这一项真起服务打 HTTP
+# 断言。fast 只跑开发形态，full 追加生产形态（先构建发布包）。
+step "真实启动冒烟（boot-smoke）"
+if [ "$MODE" = full ]; then
+  bash tools/boot-smoke.sh --all --timeout 20 || fail "boot-smoke --all"
+else
+  bash tools/boot-smoke.sh --dev --timeout 15 || fail "boot-smoke --dev"
+fi
+
+# ---------- 17. TypePHP 可选编译验证（--typephp 才跑） ----------
 if [ "$TYPEPHP" = "1" ]; then
   step "TypePHP 可选编译验证"
   # 查找顺序：TYPEPHP_BIN 环境变量 → PATH 里的 typephp → ~/agent-work/grokbot/webman-typephp 下可执行文件
