@@ -12,8 +12,10 @@ use Sandadmin\Domain\Stream\StreamTicker;
 use Sandadmin\Infra\Stream\WorkermanTicker;
 
 /**
- * worker 内审计刷盘器：周期 flush；收到停机信号后立即 flush，并以短周期
- * 补刷在途请求末尾新产生的事件。对象只持有缓冲与 timer 号，不持有请求态。
+ * worker 内审计刷盘器：周期 flush；收到停机信号后在 onWorkerStop 调用栈内
+ * 同步排空。Workerman 的退出检查不会因普通 timer 而等待审计队列，因此缓冲清空
+ * 必须是 beginShutdown() 返回前的退出条件；数据库持续失败时按周期留下明确故障日志
+ * 并继续等，绝不主动返回并假装排空完成。唯一提前结束路径是 Workerman 外部强杀。
  */
 final class AuditFlushWorker
 {
@@ -22,27 +24,35 @@ final class AuditFlushWorker
     /** @var null|\Closure(string): void */
     private readonly ?\Closure $logger;
 
+    /** @var null|\Closure(float): void */
+    private readonly ?\Closure $sleeper;
+
     private ?int $timerId = null;
 
     private bool $stopping = false;
 
     /**
      * @param float $flushSeconds 周期刷盘间隔
-     * @param float $shutdownSweepSeconds 停机排空补刷间隔
+     * @param float $shutdownSweepSeconds 停机排空重试间隔
+     * @param float $shutdownReportSeconds 停机未排空时的重复告警间隔
      * @param null|\Closure(string): void $logger 测试注入；缺省写 Workerman 日志
+     * @param null|\Closure(float): void $sleeper 测试注入；缺省 usleep
      */
     public function __construct(
         private readonly AuditEventBuffer $buffer,
         ?StreamTicker $ticker = null,
         private readonly float $flushSeconds = 1.0,
         private readonly float $shutdownSweepSeconds = 0.1,
+        private readonly float $shutdownReportSeconds = 8.0,
         ?\Closure $logger = null,
+        ?\Closure $sleeper = null,
     ) {
-        if ($flushSeconds <= 0.0 || $shutdownSweepSeconds <= 0.0) {
+        if ($flushSeconds <= 0.0 || $shutdownSweepSeconds <= 0.0 || $shutdownReportSeconds <= 0.0) {
             throw new \InvalidArgumentException('审计刷盘间隔必须是正数秒');
         }
         $this->ticker = $ticker ?? new WorkermanTicker();
         $this->logger = $logger;
+        $this->sleeper = $sleeper;
     }
 
     public function onWorkerStart(object $worker): void
@@ -67,12 +77,18 @@ final class AuditFlushWorker
             $this->ticker->cancel($this->timerId);
             $this->timerId = null;
         }
+
         $this->flushSafely('shutdown');
-        // 停机后仍可能有在途请求末尾补记审计；扫尾 timer 不因为暂时为空而取消，
-        // 进程随连接排空退出时由事件循环统一回收，避免“最后一条请求审计”漏刷。
-        $this->ticker->every($this->shutdownSweepSeconds, function (): void {
-            $this->flushSafely('shutdown-sweep');
-        });
+        $nextReportTime = microtime(true) + $this->shutdownReportSeconds;
+        while ($this->buffer->pendingCount() > 0) {
+            $this->sleep($this->shutdownSweepSeconds);
+            $this->flushSafely('shutdown-drain');
+            if ($this->buffer->pendingCount() > 0 && microtime(true) >= $nextReportTime) {
+                // 继续等待是刻意的：主动返回会让 Workerman 把未持久化事件随进程一起带走。
+                $this->log('audit shutdown drain still pending=' . $this->buffer->pendingCount());
+                $nextReportTime = microtime(true) + $this->shutdownReportSeconds;
+            }
+        }
     }
 
     public function onWorkerStop(object $worker): void
@@ -92,6 +108,11 @@ final class AuditFlushWorker
         return $this->buffer->pendingCount();
     }
 
+    public function isDrained(): bool
+    {
+        return $this->buffer->pendingCount() === 0;
+    }
+
     private function flushSafely(string $reason): void
     {
         try {
@@ -100,9 +121,19 @@ final class AuditFlushWorker
                 $this->log('audit flush written=' . $written . ' reason=' . $reason);
             }
         } catch (\Throwable $error) {
-            // 周期刷盘不能打停 worker；事件仍在缓冲内，下个周期或停机补刷重试。
+            // 周期刷盘不能打停 worker；事件仍在缓冲内，下个周期或停机排空重试。
             $this->log('audit flush failed reason=' . $reason . ' pending=' . $this->buffer->pendingCount() . ' error=' . $error::class);
         }
+    }
+
+    private function sleep(float $seconds): void
+    {
+        $sleeper = $this->sleeper;
+        if ($sleeper !== null) {
+            $sleeper->__invoke($seconds);
+            return;
+        }
+        usleep(max(1, (int) round($seconds * 1_000_000)));
     }
 
     private function log(string $line): void

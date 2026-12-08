@@ -19,9 +19,12 @@ final readonly class AuditEventFactory
 
     public function create(AuditEventDraft $draft): AuditEvent
     {
+        AuditEventPolicy::assertAllowed($draft->kind, $draft->changes, $draft->metadata);
         $changes = self::stringKeyed($this->redactor->redactArray($draft->changes), '差异快照');
         $metadata = self::stringKeyed($this->redactor->redactArray($draft->metadata), '排障字段');
         $summary = $this->redactor->redactText($draft->summary);
+        $actorName = $this->redactor->redactText($draft->actor->name);
+        $resourceLabel = $this->redactor->redactText($draft->resource->label);
         AuditCanonicalJson::assertEncodable($changes);
         AuditCanonicalJson::assertEncodable($metadata);
 
@@ -30,11 +33,11 @@ final readonly class AuditEventFactory
             $draft->kind,
             $draft->action,
             $summary,
-            $draft->actor,
+            new AuditActor($draft->actor->type, $draft->actor->id, $actorName),
             $draft->orgId,
             $draft->traceId,
             $draft->ip,
-            $draft->resource,
+            new AuditResource($draft->resource->type, $draft->resource->id, $resourceLabel),
             $this->clock->now()->setTimezone(new \DateTimeZone('UTC')),
             $changes,
             $metadata,

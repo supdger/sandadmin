@@ -15,6 +15,8 @@ use Sandadmin\Domain\Audit\AuditChainVerifier;
 use Sandadmin\Domain\Audit\AuditChainViolationException;
 use Sandadmin\Domain\Audit\AuditCanonicalJson;
 use Sandadmin\Tests\Support\AuditFixture;
+use Sandadmin\Tests\Support\InMemoryAuditChainReader;
+use Sandadmin\Tests\Support\InMemoryAuditCheckpointStore;
 
 final class AuditChainVerifierTest extends TestCase
 {
@@ -45,11 +47,13 @@ final class AuditChainVerifierTest extends TestCase
     {
         [$records, $head] = self::chain(2);
         $first = $records[0];
+        $tamperedPayload = str_replace('更新了安全设置', '被篡改的摘要', $first->payloadJson);
         $records[0] = new AuditChainRecord(
             $first->sequence,
             $first->previousHash,
             $first->entryHash,
-            str_replace('更新了安全设置', '被篡改的摘要', $first->payloadJson),
+            $tamperedPayload,
+            self::displayCopy($tamperedPayload),
         );
 
         $this->expectException(AuditChainViolationException::class);
@@ -65,9 +69,29 @@ final class AuditChainVerifierTest extends TestCase
             $first->previousHash,
             str_repeat('a', 64),
             $first->payloadJson,
+            $first->displayCopy,
         );
 
         $this->expectException(AuditChainViolationException::class);
+        (new AuditChainVerifier())->verifyRecords($records, $head);
+    }
+
+    public function testTamperedDisplayCopyIsDetectedEvenWhenPayloadHashStillMatches(): void
+    {
+        [$records, $head] = self::chain(1);
+        $first = $records[0];
+        $copy = $first->displayCopy;
+        $copy['summary'] = '展示副本被篡改';
+        $records[0] = new AuditChainRecord(
+            $first->sequence,
+            $first->previousHash,
+            $first->entryHash,
+            $first->payloadJson,
+            $copy,
+        );
+
+        $this->expectException(AuditChainViolationException::class);
+        $this->expectExceptionMessage('副本');
         (new AuditChainVerifier())->verifyRecords($records, $head);
     }
 
@@ -102,20 +126,82 @@ final class AuditChainVerifierTest extends TestCase
         (new AuditChainVerifier())->verifyRecords($records, $foreign);
     }
 
+    public function testCursorVerificationUsesFixedHighWatermarkAndSavesCheckpoint(): void
+    {
+        [$records] = self::chain(3);
+        $highWaterHead = new AuditChainHead('org:1', 2, $records[1]->entryHash);
+        $reader = new InMemoryAuditChainReader($records, $highWaterHead);
+        $checkpoints = new InMemoryAuditCheckpointStore();
+
+        $verified = (new AuditChainVerifier())->verify($reader, 'org:1', $checkpoints, 1);
+
+        self::assertSame(2, $verified->sequence);
+        $checkpoint = $checkpoints->checkpoint('org:1');
+        self::assertNotNull($checkpoint);
+        self::assertSame(2, $checkpoint->sequence);
+        self::assertSame($records[1]->entryHash, $checkpoint->hash);
+    }
+
+    public function testHeadBelowTrustedCheckpointIsRejected(): void
+    {
+        [$records, $head] = self::chain(3);
+        $checkpoints = new InMemoryAuditCheckpointStore();
+        $verifier = new AuditChainVerifier();
+        $verifier->verify(new InMemoryAuditChainReader($records, $head), 'org:1', $checkpoints, 2);
+
+        $rolledBackHead = new AuditChainHead('org:1', 2, $records[1]->entryHash);
+
+        $this->expectException(AuditChainViolationException::class);
+        $this->expectExceptionMessage('可信检查点');
+        $verifier->verify(new InMemoryAuditChainReader($records, $rolledBackHead), 'org:1', $checkpoints, 2);
+    }
+
+    public function testTrustedCheckpointRejectsSameLengthChainReplacement(): void
+    {
+        [$records, $head] = self::chain(3);
+        $checkpoints = new InMemoryAuditCheckpointStore();
+        $verifier = new AuditChainVerifier();
+        $verifier->verify(new InMemoryAuditChainReader($records, $head), 'org:1', $checkpoints, 2);
+        [$replacementRecords, $replacementHead] = self::chain(3, 100);
+
+        $this->expectException(AuditChainViolationException::class);
+        $this->expectExceptionMessage('检查点位置');
+        $verifier->verify(new InMemoryAuditChainReader($replacementRecords, $replacementHead), 'org:1', $checkpoints, 2);
+    }
+
     /** @return array{0: list<AuditChainRecord>, 1: AuditChainHead} */
-    private static function chain(int $count): array
+    private static function chain(int $count, int $idOffset = 0): array
     {
         $hasher = new AuditChainHasher();
         $records = [];
         $previous = AuditChainHasher::GENESIS_HASH;
         for ($index = 1; $index <= $count; $index++) {
-            $event = AuditFixture::event((string) (100000000000000000 + $index));
+            $event = AuditFixture::event((string) (100000000000000000 + $idOffset + $index));
             $payload = AuditCanonicalJson::encode($event->canonicalPayload());
             $hash = $hasher->hashPayload($payload, $previous, $index);
-            $records[] = new AuditChainRecord($index, $previous, $hash, $payload);
+            $records[] = new AuditChainRecord($index, $previous, $hash, $payload, self::displayCopy($payload));
             $previous = $hash;
         }
 
         return [$records, new AuditChainHead('org:1', $count, $previous)];
+    }
+
+    /** @return array<string, mixed> */
+    private static function displayCopy(string $payloadJson): array
+    {
+        $payload = json_decode($payloadJson, true);
+        if (!is_array($payload)) {
+            self::fail('测试 payload 必须是 JSON 对象');
+        }
+        unset($payload['schema']);
+        $copy = [];
+        foreach ($payload as $key => $value) {
+            if (!is_string($key)) {
+                self::fail('测试 payload 键必须是字符串');
+            }
+            $copy[$key] = $value;
+        }
+
+        return $copy;
     }
 }

@@ -17,13 +17,20 @@ use Sandadmin\Domain\Audit\AuditResource;
 final class AuditFixture
 {
     /**
-     * @param array<string, mixed> $changes
+     * @param null|array<string, mixed> $changes null 表示按事件类型给默认合法差异
      * @param array<string, mixed> $metadata
      */
-    public static function draft(AuditEventKind $kind = AuditEventKind::HighRiskOperation, array $changes = [], array $metadata = []): AuditEventDraft
+    public static function draft(AuditEventKind $kind = AuditEventKind::HighRiskOperation, ?array $changes = null, array $metadata = []): AuditEventDraft
     {
         if ($kind === AuditEventKind::OrganizationSwitch && $metadata === []) {
             $metadata = ['from_org_id' => 1, 'to_org_id' => 2];
+        }
+        if ($changes === null) {
+            $changes = in_array($kind, [
+                AuditEventKind::PermissionChange,
+                AuditEventKind::ConfigurationChange,
+                AuditEventKind::HighRiskOperation,
+            ], true) ? ['log_retention' => ['before' => 183, 'after' => 365]] : [];
         }
 
         return new AuditEventDraft(
@@ -35,7 +42,7 @@ final class AuditFixture
             'trace-fixture-1',
             '127.0.0.1',
             new AuditResource('setting', 'security', '安全设置'),
-            $changes === [] ? ['log_retention' => ['before' => 183, 'after' => 365]] : $changes,
+            $changes,
             $metadata,
         );
     }
@@ -43,7 +50,7 @@ final class AuditFixture
     /** @param array<string, mixed> $changes */
     public static function event(string $id = '100000000000000001', array $changes = [], int $orgId = 1): AuditEvent
     {
-        $draft = self::draft(AuditEventKind::HighRiskOperation, $changes);
+        $draft = self::draft(AuditEventKind::HighRiskOperation, $changes === [] ? null : $changes);
 
         return new AuditEvent(
             $id,

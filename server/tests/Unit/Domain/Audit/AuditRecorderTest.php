@@ -9,11 +9,14 @@ namespace Sandadmin\Tests\Unit\Domain\Audit;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Audit\AuditActor;
 use Sandadmin\Domain\Audit\AuditEventBuffer;
+use Sandadmin\Domain\Audit\AuditEventDraft;
 use Sandadmin\Domain\Audit\AuditEventFactory;
 use Sandadmin\Domain\Audit\AuditEventKind;
 use Sandadmin\Domain\Audit\AuditRecorder;
 use Sandadmin\Domain\Audit\AuditRedactionPipeline;
+use Sandadmin\Domain\Audit\AuditResource;
 use Sandadmin\Domain\Audit\SensitiveKeyRedactor;
 use Sandadmin\Tests\Support\AuditFixture;
 use Sandadmin\Tests\Support\FixedAuditClock;
@@ -56,7 +59,7 @@ final class AuditRecorderTest extends TestCase
     {
         $sink = new RecordingAuditSink();
         $recorder = self::recorder($sink, 1);
-        $draft = AuditFixture::draft(AuditEventKind::SensitiveExport, [
+        $draft = AuditFixture::draft(AuditEventKind::ConfigurationChange, [
             'note' => [
                 'before' => "token=abc123456 password=hello world\nCookie: a=1; sessionid=xyz\nsecond",
                 'after' => 'Bearer abcdefgh12345678',
@@ -84,7 +87,7 @@ final class AuditRecorderTest extends TestCase
     {
         $sink = new RecordingAuditSink();
         $recorder = self::recorder($sink, 1);
-        $draft = AuditFixture::draft(AuditEventKind::SensitiveExport, [
+        $draft = AuditFixture::draft(AuditEventKind::ConfigurationChange, [
             'note_one' => ['before' => "Cookie: a=1; sessionid=xyz\nsecond", 'after' => null],
             'note_two' => ['before' => "Authorization: Bearer abcdefgh12345678\nsecond", 'after' => null],
         ]);
@@ -142,6 +145,88 @@ final class AuditRecorderTest extends TestCase
         $recorder->recordAsync(AuditFixture::draft(AuditEventKind::HighRiskOperation));
 
         self::assertSame(0, $sink->count());
+    }
+
+    public function testSecretDiffDropsKeysOutsideBeforeAfter(): void
+    {
+        $redacted = (new SensitiveKeyRedactor())->redactArray([
+            'password' => ['before' => 'old-secret', 'after' => 'new-secret', 'raw' => 'side-channel'],
+        ]);
+
+        self::assertSame([
+            'password' => [
+                'before' => SensitiveKeyRedactor::PLACEHOLDER,
+                'after' => SensitiveKeyRedactor::PLACEHOLDER,
+            ],
+        ], $redacted);
+    }
+
+    public function testDiffRejectsSidecarKeysOutsideBeforeAfter(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        AuditFixture::draft(AuditEventKind::ConfigurationChange, [
+            'enabled' => ['before' => false, 'after' => true, 'raw' => 'side-channel'],
+        ]);
+    }
+
+    public function testEventTypeRejectsChangesAndUnlistedMetadata(): void
+    {
+        try {
+            AuditFixture::draft(AuditEventKind::SensitiveExport, ['note' => ['after' => 'x']]);
+            self::fail('敏感导出不应携带 before/after 差异');
+        } catch (\InvalidArgumentException $exception) {
+            self::assertStringContainsString('不允许携带', $exception->getMessage());
+        }
+
+        $this->expectException(\InvalidArgumentException::class);
+        AuditFixture::draft(AuditEventKind::Authentication, [], ['freeform' => 'not-allowed']);
+    }
+
+    public function testMetadataRejectsNestedArraySideChannel(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        AuditFixture::draft(AuditEventKind::Authentication, [], ['method' => ['password' => 'nested-secret']]);
+    }
+
+    public function testJsonEmbeddedSecretTextIsRedacted(): void
+    {
+        $sink = new RecordingAuditSink();
+        $recorder = self::recorder($sink, 1);
+        $draft = AuditFixture::draft(AuditEventKind::ConfigurationChange, [
+            'note' => ['before' => '{"password":"json-secret","outer":{"token":"abc"}}', 'after' => null],
+            'json_note' => ['before' => '{"password":"escaped\\"secret"}', 'after' => null],
+        ]);
+
+        $event = $recorder->record($draft);
+
+        $json = json_encode($event->changes, JSON_UNESCAPED_UNICODE);
+        self::assertIsString($json);
+        self::assertStringNotContainsString('json-secret', $json);
+        self::assertStringNotContainsString('escaped', $json);
+    }
+
+    public function testActorAndResourceDisplayTextIsRedactedBeforePersisting(): void
+    {
+        $sink = new RecordingAuditSink();
+        $recorder = self::recorder($sink, 1);
+        $base = AuditFixture::draft(AuditEventKind::HighRiskOperation);
+        $draft = new AuditEventDraft(
+            $base->kind,
+            $base->action,
+            $base->summary,
+            AuditActor::user(7, 'Bearer abcdefgh12345678'),
+            $base->orgId,
+            $base->traceId,
+            $base->ip,
+            new AuditResource('setting', 'security', 'token=resource-secret'),
+            $base->changes,
+            $base->metadata,
+        );
+
+        $event = $recorder->record($draft);
+
+        self::assertStringNotContainsString('abcdefgh12345678', $event->actor->name);
+        self::assertStringNotContainsString('resource-secret', $event->resource->label);
     }
 
     private static function recorder(RecordingAuditSink $sink, int $batchSize): AuditRecorder

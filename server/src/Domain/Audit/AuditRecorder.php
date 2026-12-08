@@ -18,8 +18,8 @@ final readonly class AuditRecorder
     }
 
     /**
-     * 安全类业务写默认入口：同步追加到调用方当前数据库事务；返回时审计已随
-     * 同一事务待提交，业务回滚时审计一起回滚，不允许“业务没了审计还在”。
+     * 安全类业务写默认入口：经审计专用独立连接同步持久提交；返回时审计已经
+     * 落盘确认，业务随后提交或回滚都不会把审计证据一起撤掉。
      */
     public function record(AuditEventDraft $draft): AuditEvent
     {

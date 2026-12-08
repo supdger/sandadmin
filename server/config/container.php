@@ -38,7 +38,7 @@ $definitions = [
     },
 ];
 
-// 审计运行时只在 worker 内首次取用时装配；DBAL 连接仍是本进程连接，缓冲不跨进程共享。
+// 审计运行时只在 worker 内首次取用时装配；落库连接是本进程业务连接之外的独立物理连接，缓冲不跨进程共享。
 $definitions[Sandadmin\Infra\Audit\AuditRuntime::class] = static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Audit\AuditRuntime {
     $auditConfig = Sandadmin\Application\Audit\AuditConfig::fromConfig();
     $connectionFactory = static function () use ($container): Doctrine\DBAL\Connection {
@@ -47,15 +47,17 @@ $definitions[Sandadmin\Infra\Audit\AuditRuntime::class] = static function (Psr\C
             throw new RuntimeException('ProcessDatabase 容器实例类型非法');
         }
 
-        return $database->dbal();
+        return $database->independent()->dbal();
     };
 
     return Sandadmin\Infra\Audit\AuditRuntimeFactory::createLazy(
         $connectionFactory,
         $auditConfig->batchSize,
         $auditConfig->maxBuffered,
+        $auditConfig->maxBufferedBytes,
         $auditConfig->flushSeconds,
         $auditConfig->shutdownSweepSeconds,
+        $auditConfig->shutdownReportSeconds,
     );
 };
 

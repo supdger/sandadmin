@@ -14,8 +14,10 @@ final readonly class AuditConfig
         public bool $enabled,
         public int $batchSize,
         public int $maxBuffered,
+        public int $maxBufferedBytes,
         public float $flushSeconds,
         public float $shutdownSweepSeconds,
+        public float $shutdownReportSeconds,
     ) {
     }
 
@@ -28,10 +30,15 @@ final readonly class AuditConfig
         }
         $batchSize = self::intValue($config['batch_size'] ?? 100, 'batch_size', 1, 1000);
         $maxBuffered = self::intValue($config['max_buffered'] ?? 1000, 'max_buffered', $batchSize, 100000);
+        $maxBufferedBytes = self::intValue($config['max_buffered_bytes'] ?? 4194304, 'max_buffered_bytes', 262144, 33554432);
         $flushSeconds = self::floatValue($config['flush_seconds'] ?? 1.0, 'flush_seconds', 0.1, 60.0);
         $shutdownSweepSeconds = self::floatValue($config['shutdown_sweep_seconds'] ?? 0.1, 'shutdown_sweep_seconds', 0.05, 5.0);
+        $shutdownReportSeconds = self::floatValue($config['shutdown_report_seconds'] ?? 8.0, 'shutdown_report_seconds', 0.5, 60.0);
+        if ($shutdownSweepSeconds > $shutdownReportSeconds) {
+            throw new \InvalidArgumentException('audit.shutdown_sweep_seconds 不能大于 shutdown_report_seconds');
+        }
 
-        return new self($enabled, $batchSize, $maxBuffered, $flushSeconds, $shutdownSweepSeconds);
+        return new self($enabled, $batchSize, $maxBuffered, $maxBufferedBytes, $flushSeconds, $shutdownSweepSeconds, $shutdownReportSeconds);
     }
 
     public static function fromConfig(): self

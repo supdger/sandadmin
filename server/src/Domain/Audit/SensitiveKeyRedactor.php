@@ -31,6 +31,14 @@ final class SensitiveKeyRedactor implements AuditRedactionStage
         'authorization',
         'cookie',
         'session',
+        'sessionid',
+        'sessiontoken',
+        'accesstoken',
+        'refreshtoken',
+        'idtoken',
+        'csrftoken',
+        'xsrftoken',
+        'clientsecret',
         'passwordhash',
         'loginticket',
         'smscode',
@@ -90,12 +98,14 @@ final class SensitiveKeyRedactor implements AuditRedactionStage
             return null;
         }
         if (is_array($value) && (array_key_exists('before', $value) || array_key_exists('after', $value))) {
-            $diff = $value;
-            if (array_key_exists('before', $diff) && $diff['before'] !== null) {
-                $diff['before'] = self::PLACEHOLDER;
+            // 敏感字段差异是封闭形状：除 before/after 外的任何附带键都可能
+            // 成为绕过脱敏的侧袋，一律丢弃而不是递归保留。
+            $diff = [];
+            if (array_key_exists('before', $value)) {
+                $diff['before'] = $value['before'] === null ? null : self::PLACEHOLDER;
             }
-            if (array_key_exists('after', $diff) && $diff['after'] !== null) {
-                $diff['after'] = self::PLACEHOLDER;
+            if (array_key_exists('after', $value)) {
+                $diff['after'] = $value['after'] === null ? null : self::PLACEHOLDER;
             }
 
             return $diff;

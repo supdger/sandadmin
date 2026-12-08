@@ -14,8 +14,10 @@ $audit = [
     'enabled' => env('SAND_AUDIT_ENABLED', 'true'),
     'batch_size' => env('SAND_AUDIT_BATCH_SIZE', 100),
     'max_buffered' => env('SAND_AUDIT_MAX_BUFFERED', 1000),
+    'max_buffered_bytes' => env('SAND_AUDIT_MAX_BUFFERED_BYTES', 4194304),
     'flush_seconds' => env('SAND_AUDIT_FLUSH_SECONDS', 1.0),
     'shutdown_sweep_seconds' => env('SAND_AUDIT_SHUTDOWN_SWEEP_SECONDS', 0.1),
+    'shutdown_report_seconds' => env('SAND_AUDIT_SHUTDOWN_REPORT_SECONDS', 8.0),
 ];
 AuditStartPreflight::assertCurrentEntry($audit);
 

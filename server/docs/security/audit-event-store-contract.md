@@ -3,7 +3,8 @@
 状态：契约草案。本文只登记 `Sandadmin\Domain\Audit` / `Sandadmin\Infra\Audit`
 已实现代码对应的存储形状与候选 SQL；**不是可执行迁移，不替代正式迁移评审**。
 正式采纳时必须按当时 `server/database/migrations/` 最大序号重新编号，并补齐同序号
-`.down.sql` 后先在测试库执行「升级 → 回退 → 再升级」。严禁用本文直接对生产建库。
+`.down.sql` 后先在测试库执行「升级 → 回退 → 再升级」。本文示例一律使用 `<下一序号>`
+占位，不抢占 0008-0011 或其他已规划迁移号。严禁用本文直接对生产建库。
 
 ## 1. 范围与边界
 
@@ -26,33 +27,39 @@
 `org_id` 是审计证据链隔离字段，不表示 1.x 开放多租户业务写模型；它满足
 组织切换审计与未来多租户证据链拆分需要，链键固定为 `org:<org_id>`。
 
+字段准入是封闭清单：`changes` 只允许 `permission_change`、`configuration_change`、
+`high_risk_operation` 携带；每个字段只允许 `before`/`after` 两个键，不得附带第三键。
+`metadata` 按事件类型逐项登记，未登记字段拒绝记录，值只允许标量或 null；新增排障字段
+必须先说明审计语义并扩充策略与测试，不能借任意嵌套结构绕过审查。
+
 ## 2. 不可破坏的安全不变量
 
 1. **先脱敏，后落库/入队**：调用方只能把 `AuditEventDraft` 交给 `AuditRecorder`；
    `AuditEventFactory` 在对象进入数据库或常驻内存 buffer 前执行强脱敏管道。原始 draft
    只许活在当前调用栈，不许静态保存、跨请求保存或写入日志。`record()` 是安全类业务写
-   默认入口：同步追加审计；连接已在业务事务内时，存储实现用 SAVEPOINT 参与同一事务，
-   业务回滚则审计一起回滚。`recordAsync()` 是显式异步入口，只允许不绑定业务写原子性、
-   或上游已经持久化的审计流量使用，禁止用它替代安全类业务写的 `record()`。
+   默认入口：经审计专用独立连接同步持久提交；返回时审计已经落盘确认，业务随后
+   提交或回滚都不会撤掉审计证据。`recordAsync()` 是显式异步入口，只允许不绑定业务写
+   原子性、或上游已经持久化的审计流量使用，禁止用它替代安全类业务写的 `record()`。
 2. **事件对象二次防绕**：`AuditEvent` 构造时再次跑严格脱敏管道做幂等校验；
    即使绕过 factory 直接构造，含疑似明文密码、令牌、TOTP 密钥、私钥、Cookie、
-   Authorization、Session 等内容的 `summary`/`changes`/`metadata` 也会被拒绝。
+   Authorization、Session 等内容的 `summary`、操作人名称、资源名称、`changes`/`metadata` 也会被拒绝。
 3. **占位不可逆**：敏感值统一替换为 `[已脱敏]`，不是加密、不是哈希、不可还原。
    私钥 PEM 块、JWT 形态令牌、Bearer 令牌和 `password/token/secret/cookie/...=value`
    形态按值内容再过滤；CR/LF 转可见转义，防日志注入。
 4. **快照有界**：canonical payload 最大 128 KiB。超出即拒绝记录，不允许把无界导出
    内容或大文本塞进审计表拖垮写入链。
-5. **批次原子**：一个 sink 批次在同一数据库事务内追加；任一条失败，整批回滚。
-   调用方事务已存在时用 SAVEPOINT 只回滚审计批，绝不提前提交或回滚业务事务；
-   异步批失败时事件保留在 buffer 待重试。禁止部分成功后吞错。
+5. **批次原子与持久确认**：一个 sink 批次在审计专用独立连接的事务内追加；任一条失败，
+   整批回滚。`appendBatch()` 返回前必须完成持久提交，严禁把外层业务事务或未提交
+   SAVEPOINT 当作确认；外层事务内的连接直接拒绝写入。异步批失败时事件保留在 buffer
+   待重试，只有持久确认返回后才许从内存移除。禁止部分成功后吞错。
 6. **链状态不落进程内存**：链头只在数据库行内推进，worker 内不缓存序号或哈希；
    多进程并发靠 `sand_system_audit_chain_head` 行锁串行化。进程重启不影响链正确性。
 7. **拒绝静默丢审计**：buffer 满、落库失败、上下文非法都 fail-closed 抛错；
    周期 flush 失败保留事件并继续扫。`SAND_AUDIT_ENABLED=false` 只关闭 worker 自动装配，
    生产环境禁止关闭；任何取值都不提供「事件写入失败仍继续」的降级语义。
 8. **事件只增不改**：运行账号对事件表只需要 `INSERT`/`SELECT`，没有 UPDATE/DELETE API；
-   `sand_system_audit_chain_head` 是链状态行不是审计事实本体，仅允许存储实现同事务推进
-   `head_seq/head_hash/update_time`，数据库授权应把 UPDATE 限定在链头表、禁止改事件表。
+   `sand_system_audit_chain_head` 是链状态行不是审计事实本体，仅允许存储实现在审计专用
+   短事务内推进 `head_seq/head_hash/update_time`，数据库授权应把 UPDATE 限定在链头表、禁止改事件表。
    过期清理如需删除，必须另设独立清理账号与留存期任务，不能走 web 运行账号。
 9. **payload 原文保真**：`payload` 列必须按 canonical JSON 文本原样保存，不能用
    PG `jsonb` 或 MySQL `json`，避免数据库重排对象键或规范化空白后破坏哈希验证据。
@@ -80,32 +87,38 @@ entry_hash = SHA256(canonical_json({
 }))
 ```
 
-`AuditChainVerifier` 必须从 genesis 开始重放到链头，检查：序号从 1 连续、
+`AuditChainVerifier` 先读取链头作为固定高水位，再按游标从 genesis 重放到该水位，
+避免校验期间新提交导致“链头比记录多”的并发误报。校验检查：序号从 1 连续、
 `previous_hash` 环环相扣、payload 可 canonical 解码、重算哈希相等、链头序号等于
-末条序号、链头哈希等于末条哈希。中间改一行、删一行、尾部截断、换掉链头都会被检出。
+末条序号、链头哈希等于末条哈希，并逐字段比对查询/展示副本列（kind/action/summary/
+actor/org/trace/ip/resource/succeeded/error_code/changes/metadata/event_time）与 payload
+一致。校验成功后把 `(chain_key, chain_seq, chain_hash)` 写入独立的可信检查点存储；
+之后发现链头低于检查点、检查点位置哈希不一致或整链被替换，都必须判违规。中间改一行、
+删一行、尾部截断、换掉链头、只改展示副本都会被检出。
 该机制检测“入库后篡改”，不替代数据库账号最小权限、备份和 WORM/外部归档；高风险部署
 可把已验证分段导出到对象存储 WORM，属于后续增强，不在本候选迁移内。
 
 ## 4. Workerman/webman 常驻内存刷盘契约
 
 - 每个 worker 进程有独立 `AuditRuntime`：factory → recorder → durable sink / buffer → flush worker。
-  `record()` 经 durable sink 同步写库并参与调用方事务；只有显式 `recordAsync()` 才进内存 buffer。
+  `record()` 经 durable sink 用审计专用独立连接同步写库；只有显式 `recordAsync()` 才进内存 buffer。
   容器懒装配；空 buffer 周期 flush 不创建数据库连接，未安装/未配置宿主不会因空审计队列拒启。
-- buffer 只保存不可变、已脱敏 `AuditEvent`；默认 `batch_size=100`、
-  `max_buffered=1000`、`flush_seconds=1.0`。达到 batch size 同步刷盘；
-  达到 max buffered 仍写不进时拒绝继续接收，防止内存无限增长。
-- `onWorkerStop`/`onWorkerReload` 先立即 flush；shutdown 扫尾 timer（默认 0.1 秒）
-  不因暂时为空而撤掉，因为在途请求末尾仍可能补记审计。进程随连接排空退出时由事件循环
-  统一回收；若落库持续失败，事件保留到 Workerman stop timeout 强杀。刷盘失败记
-  Workerman 日志，不吞掉。
+- buffer 只保存不可变、已脱敏 `AuditEvent`；默认 `batch_size=100`、`max_buffered=1000`、
+  `max_buffered_bytes=4194304`、`flush_seconds=1.0`。达到 batch size 同步刷盘；
+  条数或总字节任一达到上限仍写不进时拒绝继续接收，防止内存无限增长。
+- `onWorkerStop`/`onWorkerReload` 在 `beginShutdown()` 调用栈内同步排空：失败按
+  `shutdown_sweep_seconds`（默认 0.1 秒）重试，直到 buffer 为空才许返回。排空是退出条件，
+  不能靠普通 timer 碰运气；持续失败时每 `shutdown_report_seconds`（默认 8 秒）记一次明确
+  故障日志并继续等，事件不移出内存、不假装已持久化。唯一提前结束路径是 Workerman 外部强杀。
 - 事件对象不携带 Request、Response、Session、连接、闭包或原始输入对象；
-  metadata 只能是 canonical JSON 可表达的标量/数组，避免跨请求状态泄漏。
+  metadata 只允许该事件类型已登记的小写蛇形键，且值只允许 canonical JSON 可表达的标量/null，
+  避免跨请求状态泄漏与无界嵌套旁路。
 
 ## 5. 候选迁移草案：PostgreSQL 15+
 
 序号只是占位。正式采纳时重新编号；每份最多一条结构变更。
 
-### 0008_create_audit_event.sql（PG 候选）
+### <下一序号>_create_audit_event.sql（PG 候选）
 
 ```sql
 -- 候选草案，未经迁移评审不得执行。
@@ -168,13 +181,13 @@ CREATE INDEX IF NOT EXISTS ix_sand_system_audit_event_failed_time
     ON sand_system_audit_event (event_time DESC) WHERE NOT succeeded;
 ```
 
-### 0008_create_audit_event.down.sql（PG 候选）
+### <下一序号>_create_audit_event.down.sql（PG 候选）
 
 ```sql
 DROP TABLE IF EXISTS sand_system_audit_event;
 ```
 
-### 0009_create_audit_chain_head.sql（PG 候选）
+### <下一序号+1>_create_audit_chain_head.sql（PG 候选）
 
 ```sql
 -- 候选草案，未经迁移评审不得执行。
@@ -189,10 +202,33 @@ CREATE TABLE IF NOT EXISTS sand_system_audit_chain_head (
     CONSTRAINT ck_sand_system_audit_chain_head_seq CHECK (head_seq >= 0),
     CONSTRAINT ck_sand_system_audit_chain_head_hash CHECK (head_hash ~ '^[0-9a-f]{64}$')
 );
-COMMENT ON TABLE sand_system_audit_chain_head IS '审计哈希链头；仅审计存储同事务推进';
+COMMENT ON TABLE sand_system_audit_chain_head IS '审计哈希链头；仅审计存储的审计专用事务推进';
 ```
 
-### 0009_create_audit_chain_head.down.sql（PG 候选）
+### <下一序号+2>_create_audit_checkpoint.sql（PG 候选）
+
+```sql
+-- 候选草案，未经迁移评审不得执行。
+CREATE TABLE IF NOT EXISTS sand_system_audit_checkpoint (
+    chain_key   varchar(64)    NOT NULL,
+    chain_seq   bigint         NOT NULL,
+    chain_hash  char(64)       NOT NULL,
+    verify_time timestamptz(6) NOT NULL,
+    CONSTRAINT pk_sand_system_audit_checkpoint PRIMARY KEY (chain_key),
+    CONSTRAINT ck_sand_system_audit_checkpoint_key CHECK (chain_key ~ '^org:[1-9][0-9]*$'),
+    CONSTRAINT ck_sand_system_audit_checkpoint_seq CHECK (chain_seq > 0),
+    CONSTRAINT ck_sand_system_audit_checkpoint_hash CHECK (chain_hash ~ '^[0-9a-f]{64}$')
+);
+COMMENT ON TABLE sand_system_audit_checkpoint IS '审计链可信检查点；只允许校验器单调前进';
+```
+
+### <下一序号+2>_create_audit_checkpoint.down.sql（PG 候选）
+
+```sql
+DROP TABLE IF EXISTS sand_system_audit_checkpoint;
+```
+
+### <下一序号+1>_create_audit_chain_head.down.sql（PG 候选）
 
 ```sql
 DROP TABLE IF EXISTS sand_system_audit_chain_head;
@@ -200,7 +236,7 @@ DROP TABLE IF EXISTS sand_system_audit_chain_head;
 
 ## 6. 候选迁移草案：MySQL 8.4 LTS+
 
-### 0008_create_audit_event.sql（MySQL 候选）
+### <下一序号>_create_audit_event.sql（MySQL 候选）
 
 ```sql
 -- 候选草案，未经迁移评审不得执行。
@@ -265,13 +301,13 @@ CREATE INDEX ix_sand_system_audit_event_failed_time
     ON sand_system_audit_event (event_time DESC);
 ```
 
-### 0008_create_audit_event.down.sql（MySQL 候选）
+### <下一序号>_create_audit_event.down.sql（MySQL 候选）
 
 ```sql
 DROP TABLE IF EXISTS sand_system_audit_event;
 ```
 
-### 0009_create_audit_chain_head.sql（MySQL 候选）
+### <下一序号+1>_create_audit_chain_head.sql（MySQL 候选）
 
 ```sql
 -- 候选草案，未经迁移评审不得执行。
@@ -286,10 +322,33 @@ CREATE TABLE IF NOT EXISTS sand_system_audit_chain_head (
     CONSTRAINT ck_sand_system_audit_chain_head_seq CHECK (head_seq >= 0),
     CONSTRAINT ck_sand_system_audit_chain_head_hash CHECK (head_hash REGEXP '^[0-9a-f]{64}$')
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
-  COMMENT='审计哈希链头；仅审计存储同事务推进';
+  COMMENT='审计哈希链头；仅审计存储的审计专用事务推进';
 ```
 
-### 0009_create_audit_chain_head.down.sql（MySQL 候选）
+### <下一序号+2>_create_audit_checkpoint.sql（MySQL 候选）
+
+```sql
+-- 候选草案，未经迁移评审不得执行。
+CREATE TABLE IF NOT EXISTS sand_system_audit_checkpoint (
+    chain_key   varchar(64) NOT NULL,
+    chain_seq   bigint      NOT NULL,
+    chain_hash  char(64)    NOT NULL,
+    verify_time datetime(6) NOT NULL,
+    CONSTRAINT pk_sand_system_audit_checkpoint PRIMARY KEY (chain_key),
+    CONSTRAINT ck_sand_system_audit_checkpoint_key CHECK (chain_key REGEXP '^org:[1-9][0-9]*$'),
+    CONSTRAINT ck_sand_system_audit_checkpoint_seq CHECK (chain_seq > 0),
+    CONSTRAINT ck_sand_system_audit_checkpoint_hash CHECK (chain_hash REGEXP '^[0-9a-f]{64}$')
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+  COMMENT='审计链可信检查点；只允许校验器单调前进';
+```
+
+### <下一序号+2>_create_audit_checkpoint.down.sql（MySQL 候选）
+
+```sql
+DROP TABLE IF EXISTS sand_system_audit_checkpoint;
+```
+
+### <下一序号+1>_create_audit_chain_head.down.sql（MySQL 候选）
 
 ```sql
 DROP TABLE IF EXISTS sand_system_audit_chain_head;
@@ -299,7 +358,8 @@ DROP TABLE IF EXISTS sand_system_audit_chain_head;
 
 1. 与当时主线已合并迁移重新核对序号、命名扫描和 `tools/naming_check.py sql`。
 2. 用双库集成库跑升级、回退、再升级；MySQL DDL 隐式提交按执行器半成品库纪律处理。
-3. 核对运行账号授权：事件表与链头表只授予 `INSERT`/`SELECT`；迁移 DDL 只给 CLI 迁移账号。
+3. 核对运行账号授权：事件表只授予 `INSERT`/`SELECT`；链头表只授予审计写入账号
+   `INSERT`/`SELECT`/`UPDATE`；检查点表只授予校验账号 `SELECT`/单调推进所需 `INSERT`/`UPDATE`；迁移 DDL 只给 CLI 迁移账号。
 4. 核对增长与留存：审计事件属不可预见持续增长表，使用应用层雪花 bigint；
    列表查询走雪花游标，不做深 OFFSET 与全量 COUNT。保留期限和清理任务需单独设计。
 5. 若要把 `sand_system_audit_log` 旧操作日志并入新事件链，必须另写数据迁移方案；
@@ -307,9 +367,9 @@ DROP TABLE IF EXISTS sand_system_audit_chain_head;
 
 ## 8. 设计取舍索引
 
-- D4/D5：雪花 bigint 应用层发号；每批单事务原子落库。
+- D4/D5：雪花 bigint 应用层发号；每批在审计专用独立连接的事务内原子落盘并持久确认。
 - D6/S 组：查询索引按组织、类型、操作人、trace、资源与失败事件分列；payload 原文不进 JSON 查询。
 - E1：`org_id` 只是证据链隔离字段，不改变 1.x 单租户业务边界。
-- P6：常驻内存只放不可变已脱敏事件，buffer 有硬上限，停机主动 flush。
+- P6：常驻内存只放不可变已脱敏事件，buffer 同时有条数与总字节硬上限，停机在退出前同步排空。
 - Q3/M-08：`AuditEventSinkInterface` 是统一审计落盘端口，默认库表实现可替换为 WORM/列式库。
 - O 组：刷盘失败与链校验失败必须进入运行日志/告警；链核验 CLI 与留存清理是后续运维任务。

@@ -8,8 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Domain\Audit;
 
 /**
- * 链式完整性校验器。records 必须是从创世开始的完整链；校验会检出
- * payload 或哈希被改、链中间缺行、尾部截断未同步链头、链头被换到别的分叉。
+ * 链式完整性校验器。先读取链头作为固定高水位，再按游标重放到该水位；
+ * 校验覆盖 payload、哈希链与查询/展示副本列。可信检查点独立保存，
+ * 用来检出整链替换、链头回退或检查点位置被改写后的伪造续链。
  */
 final readonly class AuditChainVerifier
 {
@@ -17,29 +18,72 @@ final readonly class AuditChainVerifier
     {
     }
 
-    public function verify(AuditChainReaderInterface $reader, string $chainKey): void
-    {
-        $this->verifyRecords($reader->chainRecords($chainKey), $reader->chainHead($chainKey));
+    public function verify(
+        AuditChainReaderInterface $reader,
+        string $chainKey,
+        AuditChainCheckpointStoreInterface $checkpointStore,
+        int $cursorBatchSize = 500,
+    ): AuditChainHead {
+        if ($cursorBatchSize < 1 || $cursorBatchSize > 1000) {
+            throw new \InvalidArgumentException('审计链游标批量必须是 1-1000 的整数');
+        }
+        $head = $reader->chainHead($chainKey);
+        $checkpoint = $checkpointStore->checkpoint($chainKey);
+        if ($checkpoint instanceof AuditChainCheckpoint && $checkpoint->sequence > $head->sequence) {
+            throw new AuditChainViolationException('审计链头低于可信检查点，存在回滚或尾部截断');
+        }
+
+        $expectedSequence = 1;
+        $previousHash = AuditChainHasher::GENESIS_HASH;
+        $checkpointMatched = $checkpoint === null;
+        while ($expectedSequence <= $head->sequence) {
+            $throughSequence = min($head->sequence, $expectedSequence + $cursorBatchSize - 1);
+            $records = $reader->chainRecords($chainKey, $expectedSequence - 1, $throughSequence, $cursorBatchSize);
+            if ($records === []) {
+                throw new AuditChainViolationException('审计链序号不连续，存在截断或缺行');
+            }
+            foreach ($records as $record) {
+                if ($record->sequence > $head->sequence) {
+                    throw new AuditChainViolationException('审计链读取越过固定高水位，快照口径被破坏');
+                }
+                $this->verifyRecord($record, $expectedSequence, $previousHash);
+                if ($checkpoint instanceof AuditChainCheckpoint && $record->sequence === $checkpoint->sequence) {
+                    if (!hash_equals($checkpoint->hash, $record->entryHash)) {
+                        throw new AuditChainViolationException('审计链在可信检查点位置不一致，存在整链替换');
+                    }
+                    $checkpointMatched = true;
+                }
+                $previousHash = $record->entryHash;
+                $expectedSequence++;
+                if ($expectedSequence > $head->sequence) {
+                    break;
+                }
+            }
+        }
+        if ($head->sequence !== $expectedSequence - 1) {
+            throw new AuditChainViolationException('审计链头序号与记录数不一致，存在尾部截断');
+        }
+        if (!hash_equals($head->hash, $previousHash)) {
+            throw new AuditChainViolationException('审计链头哈希与末条记录不一致');
+        }
+        if (!$checkpointMatched) {
+            throw new AuditChainViolationException('审计链缺少可信检查点位置，存在截断或替换');
+        }
+        if ($head->sequence > 0) {
+            $checkpointStore->saveCheckpoint(new AuditChainCheckpoint($chainKey, $head->sequence, $head->hash));
+        }
+
+        return $head;
     }
 
-    /** @param list<AuditChainRecord> $records */
+    /** @param list<AuditChainRecord> $records 小批量或测试用完整记录；生产校验走 verify() 游标路径 */
     public function verifyRecords(array $records, AuditChainHead $head): void
     {
         usort($records, static fn (AuditChainRecord $left, AuditChainRecord $right): int => $left->sequence <=> $right->sequence);
         $expectedSequence = 1;
         $previousHash = AuditChainHasher::GENESIS_HASH;
         foreach ($records as $record) {
-            if ($record->sequence !== $expectedSequence) {
-                throw new AuditChainViolationException('审计链序号不连续，存在截断或缺行');
-            }
-            if ($record->previousHash !== $previousHash) {
-                throw new AuditChainViolationException('审计链前序哈希断裂');
-            }
-            $this->assertCanonicalPayload($record->payloadJson);
-            $expectedHash = $this->hasher->hashPayload($record->payloadJson, $previousHash, $record->sequence);
-            if (!hash_equals($expectedHash, $record->entryHash)) {
-                throw new AuditChainViolationException('审计记录哈希不匹配，存在篡改');
-            }
+            $this->verifyRecord($record, $expectedSequence, $previousHash);
             $previousHash = $record->entryHash;
             $expectedSequence++;
         }
@@ -51,14 +95,55 @@ final readonly class AuditChainVerifier
         }
     }
 
-    private function assertCanonicalPayload(string $payloadJson): void
+    private function verifyRecord(AuditChainRecord $record, int $expectedSequence, string $previousHash): void
+    {
+        if ($record->sequence !== $expectedSequence) {
+            throw new AuditChainViolationException('审计链序号不连续，存在截断或缺行');
+        }
+        if ($record->previousHash !== $previousHash) {
+            throw new AuditChainViolationException('审计链前序哈希断裂');
+        }
+        $payload = $this->assertCanonicalPayload($record->payloadJson);
+        $expectedHash = $this->hasher->hashPayload($record->payloadJson, $previousHash, $record->sequence);
+        if (!hash_equals($expectedHash, $record->entryHash)) {
+            throw new AuditChainViolationException('审计记录哈希不匹配，存在篡改');
+        }
+        $this->assertDisplayCopyMatchesPayload($payload, $record->displayCopy);
+    }
+
+    /** @return array<string, mixed> */
+    private function assertCanonicalPayload(string $payloadJson): array
     {
         $payload = json_decode($payloadJson, true);
         if (!is_array($payload)) {
             throw new AuditChainViolationException('审计 payload 不是 JSON 对象');
         }
-        if (!hash_equals(AuditCanonicalJson::encode($payload), $payloadJson)) {
+        $object = [];
+        foreach ($payload as $key => $value) {
+            if (!is_string($key)) {
+                throw new AuditChainViolationException('审计 payload 不是 JSON 对象');
+            }
+            $object[$key] = $value;
+        }
+        if (!hash_equals(AuditCanonicalJson::encode($object), $payloadJson)) {
             throw new AuditChainViolationException('审计 payload 不是 canonical JSON');
+        }
+
+        return $object;
+    }
+
+    /**
+     * 查询/展示列是 payload 的冗余副本；任一副本被单独改掉都必须检出。
+     *
+     * @param array<string, mixed> $payload
+     * @param array<string, mixed> $displayCopy
+     */
+    private function assertDisplayCopyMatchesPayload(array $payload, array $displayCopy): void
+    {
+        $payloadCopy = $payload;
+        unset($payloadCopy['schema']);
+        if (!hash_equals(AuditCanonicalJson::encode($payloadCopy), AuditCanonicalJson::encode($displayCopy))) {
+            throw new AuditChainViolationException('审计查询副本与 payload 不一致，存在副本列篡改');
         }
     }
 }

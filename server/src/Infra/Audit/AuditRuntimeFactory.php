@@ -21,31 +21,41 @@ final class AuditRuntimeFactory
         Connection $connection,
         int $batchSize = 100,
         int $maxBuffered = 1000,
+        int $maxBufferedBytes = 4194304,
         float $flushSeconds = 1.0,
         float $shutdownSweepSeconds = 0.1,
+        float $shutdownReportSeconds = 8.0,
         ?StreamTicker $ticker = null,
     ): AuditRuntime {
         return self::createLazy(
             static fn (): Connection => $connection,
             $batchSize,
             $maxBuffered,
+            $maxBufferedBytes,
             $flushSeconds,
             $shutdownSweepSeconds,
+            $shutdownReportSeconds,
             $ticker,
         );
     }
 
-    /** @param \Closure(): Connection $connectionFactory */
+    /**
+     * @param \Closure(): Connection $connectionFactory 必须返回审计专用独立连接；
+     *        不得返回请求/业务事务共用的进程连接。DbalAuditStore 会拒绝已带外层
+     *        事务的连接，但正确接线仍是本工厂的安全前置条件。
+     */
     public static function createLazy(
         \Closure $connectionFactory,
         int $batchSize = 100,
         int $maxBuffered = 1000,
+        int $maxBufferedBytes = 4194304,
         float $flushSeconds = 1.0,
         float $shutdownSweepSeconds = 0.1,
+        float $shutdownReportSeconds = 8.0,
         ?StreamTicker $ticker = null,
     ): AuditRuntime {
         $sink = new LazyAuditSink($connectionFactory);
-        $buffer = new AuditEventBuffer($sink, $batchSize, $maxBuffered);
+        $buffer = new AuditEventBuffer($sink, $batchSize, $maxBuffered, $maxBufferedBytes);
         $factory = new AuditEventFactory(
             AuditRedactionPipeline::strict(),
             new SnowflakeAuditIds(),
@@ -55,7 +65,7 @@ final class AuditRuntimeFactory
         return new AuditRuntime(
             new AuditRecorder($factory, $buffer, $sink),
             $buffer,
-            new AuditFlushWorker($buffer, $ticker, $flushSeconds, $shutdownSweepSeconds),
+            new AuditFlushWorker($buffer, $ticker, $flushSeconds, $shutdownSweepSeconds, $shutdownReportSeconds),
         );
     }
 }

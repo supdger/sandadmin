@@ -77,4 +77,36 @@ final class AuditEventBufferTest extends TestCase
         $this->expectException(\Sandadmin\Domain\Audit\AuditBufferFullException::class);
         $buffer->append(AuditFixture::event('100000000000000003'));
     }
+
+    public function testByteLimitFlushesFirstAndAccountsForFreedBytes(): void
+    {
+        $sink = new RecordingAuditSink();
+        $event = AuditFixture::event('100000000000000001');
+        $singleBytes = strlen(\Sandadmin\Domain\Audit\AuditCanonicalJson::encode($event->canonicalPayload())) + 1024;
+        $buffer = new AuditEventBuffer($sink, 100, 100, $singleBytes * 2);
+
+        $buffer->append($event);
+        $buffer->append(AuditFixture::event('100000000000000002'));
+        self::assertSame(2, $buffer->pendingCount());
+        self::assertSame($singleBytes * 2, $buffer->pendingBytes());
+
+        $buffer->append(AuditFixture::event('100000000000000003'));
+
+        self::assertSame(2, $sink->count());
+        self::assertSame(1, $buffer->pendingCount());
+        self::assertSame($singleBytes, $buffer->pendingBytes());
+    }
+
+    public function testByteLimitRejectsOversizedBacklogWithoutDroppingIt(): void
+    {
+        $sink = new RecordingAuditSink();
+        $sink->failNext = 100;
+        $event = AuditFixture::event('100000000000000001');
+        $singleBytes = strlen(\Sandadmin\Domain\Audit\AuditCanonicalJson::encode($event->canonicalPayload())) + 1024;
+        $buffer = new AuditEventBuffer($sink, 100, 100, $singleBytes + 1);
+        $buffer->append($event);
+
+        $this->expectException(\Sandadmin\Domain\Audit\AuditFlushException::class);
+        $buffer->append(AuditFixture::event('100000000000000002'));
+    }
 }

@@ -44,6 +44,7 @@ final readonly class AuditEvent
             throw new \InvalidArgumentException('请求发起的审计事件必须带来源 IP');
         }
         AuditText::requirePresent($this->summary, '审计摘要', 255);
+        AuditEventPolicy::assertAllowed($this->kind, $this->changes, $this->metadata);
         AuditCanonicalJson::assertEncodable($this->changes);
         AuditCanonicalJson::assertEncodable($this->metadata);
         $this->assertRedacted();
@@ -64,6 +65,12 @@ final readonly class AuditEvent
         }
         if ($pipeline->redactText($this->summary) !== $this->summary) {
             throw new \InvalidArgumentException('审计摘要含未脱敏敏感内容或原始换行');
+        }
+        if ($pipeline->redactText($this->actor->name) !== $this->actor->name) {
+            throw new \InvalidArgumentException('审计操作人名称含未脱敏敏感内容或原始换行');
+        }
+        if ($pipeline->redactText($this->resource->label) !== $this->resource->label) {
+            throw new \InvalidArgumentException('审计资源名称含未脱敏敏感内容或原始换行');
         }
     }
 

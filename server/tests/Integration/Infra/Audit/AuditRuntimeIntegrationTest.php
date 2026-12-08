@@ -1,0 +1,237 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Integration\Infra\Audit;
+
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Audit\AuditChainVerifier;
+use Sandadmin\Domain\Audit\AuditChainViolationException;
+use Sandadmin\Domain\Audit\AuditEventBuffer;
+use Sandadmin\Domain\Audit\AuditEventFactory;
+use Sandadmin\Domain\Audit\AuditEventKind;
+use Sandadmin\Domain\Audit\AuditRecorder;
+use Sandadmin\Domain\Audit\AuditRedactionPipeline;
+use Sandadmin\Infra\Audit\AuditFlushWorker;
+use Sandadmin\Infra\Audit\DbalAuditCheckpointStore;
+use Sandadmin\Infra\Audit\DbalAuditStore;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Tests\Integration\Support\AuditSchema;
+use Sandadmin\Tests\Support\AuditFixture;
+use Sandadmin\Tests\Support\FixedAuditClock;
+use Sandadmin\Tests\Support\FixedAuditIds;
+
+/**
+ * 审计链真实双库验证：SAND_TEST_DB_URL 在 CI 分别指向 PostgreSQL 与 MySQL。
+ * 表结构由测试帮手现场创建，不占用 0008-0011 或任何正式迁移号。
+ */
+final class AuditRuntimeIntegrationTest extends TestCase
+{
+    private Connection $conn;
+
+    protected function setUp(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
+        }
+        $this->conn = self::connect();
+        AuditSchema::reset($this->conn);
+    }
+
+    protected function tearDown(): void
+    {
+        if (!isset($this->conn)) {
+            return;
+        }
+        AuditSchema::drop($this->conn);
+        $this->conn->close();
+    }
+
+    public function testIndependentAuditCommitSurvivesBusinessRollback(): void
+    {
+        $businessProcess = new ProcessDatabase(['url' => getenv('SAND_TEST_DB_URL')]);
+        $auditProcess = $businessProcess->independent();
+        $auditConn = $auditProcess->dbal();
+        $businessConn = $businessProcess->dbal();
+        $store = new DbalAuditStore($auditConn);
+        $recorder = self::recorder($store);
+        $businessConn->beginTransaction();
+        $businessConn->insert('sand_system_audit_chain_head', [
+            'chain_key' => 'org:999',
+            'head_seq' => 0,
+            'head_hash' => str_repeat('0', 64),
+        ]);
+
+        $recorder->record(AuditFixture::draft(AuditEventKind::HighRiskOperation));
+        $businessConn->rollBack();
+
+        $rolledBackRows = $auditConn->fetchOne("SELECT COUNT(*) FROM sand_system_audit_chain_head WHERE chain_key = 'org:999'");
+        if (!is_numeric($rolledBackRows)) {
+            throw new \RuntimeException('业务回滚计数形状非法');
+        }
+        self::assertSame(0, (int) $rolledBackRows);
+        self::assertSame(1, self::eventCount($auditConn));
+        $auditConn->close();
+        $businessConn->close();
+    }
+
+    public function testRedactedEventPersistsWithoutPlainSecrets(): void
+    {
+        $store = new DbalAuditStore($this->conn);
+        $recorder = self::recorder($store);
+        $privateKey = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----";
+        $recorder->record(AuditFixture::draft(AuditEventKind::ConfigurationChange, [
+            'password' => ['before' => 'old-secret', 'after' => 'new-secret'],
+            'private_key' => ['before' => $privateKey, 'after' => null],
+            'note' => ['before' => '{"password":"json-secret"}', 'after' => null],
+        ]));
+
+        $row = $this->conn->fetchAssociative('SELECT changes, metadata, payload, summary FROM sand_system_audit_event');
+        self::assertIsArray($row);
+        $joined = implode("\n", array_map(static fn (mixed $value): string => is_string($value) ? $value : '', $row));
+        foreach (['old-secret', 'new-secret', 'json-secret', 'BEGIN PRIVATE KEY'] as $secret) {
+            self::assertStringNotContainsString($secret, $joined);
+        }
+        self::assertStringContainsString('[已脱敏]', $joined);
+    }
+
+    public function testShutdownDrainPersistsBufferedEventsAndCheckpointVerificationPasses(): void
+    {
+        $store = new DbalAuditStore($this->conn);
+        $buffer = new AuditEventBuffer($store, 10, 20);
+        $factory = new AuditEventFactory(AuditRedactionPipeline::strict(), new FixedAuditIds(), new FixedAuditClock());
+        $recorder = new AuditRecorder($factory, $buffer, $store);
+        $worker = new AuditFlushWorker($buffer, null, 60.0, 0.01, 1.0);
+        $recorder->recordAsync(AuditFixture::draft(AuditEventKind::HighRiskOperation));
+        $recorder->recordAsync(AuditFixture::draft(AuditEventKind::HighRiskOperation));
+
+        $worker->beginShutdown();
+
+        self::assertTrue($worker->isDrained());
+        self::assertSame(2, self::eventCount($this->conn));
+        $checkpoints = new DbalAuditCheckpointStore($this->conn);
+        $head = (new AuditChainVerifier())->verify($store, 'org:1', $checkpoints, 1);
+        self::assertSame(2, $head->sequence);
+        self::assertSame(2, $checkpoints->checkpoint('org:1')?->sequence);
+    }
+
+    public function testConcurrentForkedWorkersWriteOneContinuousChain(): void
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('pcntl_waitpid')) {
+            self::markTestSkipped('需要 pcntl 模拟多 worker 并发写链');
+        }
+        $workerCount = 3;
+        $eventsPerWorker = 4;
+        $children = [];
+        // fork 前必须关掉父连接，否则子进程退出时的 SSL 收尾会污染同一个底层连接。
+        $this->conn->close();
+        for ($worker = 1; $worker <= $workerCount; $worker++) {
+            $pid = pcntl_fork();
+            if ($pid === -1) {
+                self::fail('fork worker 失败');
+            }
+            if ($pid === 0) {
+                try {
+                    $conn = self::connect();
+                    $store = new DbalAuditStore($conn);
+                    $events = [];
+                    for ($index = 1; $index <= $eventsPerWorker; $index++) {
+                        $events[] = AuditFixture::event((string) (100000000000000000 + $worker * 100 + $index));
+                    }
+                    $store->appendBatch($events);
+                    $conn->close();
+                    exit(0);
+                } catch (\Throwable $error) {
+                    $detail = $error::class . ' ' . $error->getMessage();
+                    if ($error->getPrevious() instanceof \Throwable) {
+                        $detail .= ' caused by ' . $error->getPrevious()::class . ' ' . $error->getPrevious()->getMessage();
+                    }
+                    fwrite(STDERR, 'audit worker failed: ' . $detail . "\n");
+                    exit(1);
+                }
+            }
+            $children[] = $pid;
+        }
+        foreach ($children as $pid) {
+            $status = 0;
+            $waited = pcntl_waitpid($pid, $status);
+            self::assertSame($pid, $waited);
+            if (!is_int($status)) {
+                throw new \RuntimeException('worker 退出状态形状非法');
+            }
+            self::assertTrue(pcntl_wifexited($status));
+            self::assertSame(0, pcntl_wexitstatus($status));
+        }
+        $this->conn = self::connect();
+
+        self::assertSame($workerCount * $eventsPerWorker, self::eventCount($this->conn));
+        $store = new DbalAuditStore($this->conn);
+        $head = (new AuditChainVerifier())->verify($store, 'org:1', new DbalAuditCheckpointStore($this->conn), 2);
+        self::assertSame($workerCount * $eventsPerWorker, $head->sequence);
+    }
+
+    public function testVerifierDetectsDisplayCopyTamperingOnRealDatabase(): void
+    {
+        $store = new DbalAuditStore($this->conn);
+        $store->appendBatch([AuditFixture::event('100000000000000001')]);
+        $this->conn->update('sand_system_audit_event', ['summary' => '副本被改'], ['chain_seq' => 1]);
+
+        $this->expectException(AuditChainViolationException::class);
+        $this->expectExceptionMessage('副本');
+        (new AuditChainVerifier())->verify($store, 'org:1', new DbalAuditCheckpointStore($this->conn));
+    }
+
+    public function testTrustedCheckpointDetectsRollbackOnRealDatabase(): void
+    {
+        $store = new DbalAuditStore($this->conn);
+        $checkpoints = new DbalAuditCheckpointStore($this->conn);
+        $store->appendBatch([
+            AuditFixture::event('100000000000000001'),
+            AuditFixture::event('100000000000000002'),
+        ]);
+        (new AuditChainVerifier())->verify($store, 'org:1', $checkpoints);
+        $firstHash = $this->conn->fetchOne('SELECT entry_hash FROM sand_system_audit_event WHERE chain_seq = 1');
+        self::assertIsString($firstHash);
+        $this->conn->executeStatement('DELETE FROM sand_system_audit_event WHERE chain_seq = 2');
+        $this->conn->update('sand_system_audit_chain_head', ['head_seq' => 1, 'head_hash' => $firstHash], ['chain_key' => 'org:1']);
+
+        $this->expectException(AuditChainViolationException::class);
+        $this->expectExceptionMessage('可信检查点');
+        (new AuditChainVerifier())->verify($store, 'org:1', $checkpoints);
+    }
+
+    private static function recorder(DbalAuditStore $store): AuditRecorder
+    {
+        $buffer = new AuditEventBuffer($store, 10, 20);
+        $factory = new AuditEventFactory(AuditRedactionPipeline::strict(), new FixedAuditIds(), new FixedAuditClock());
+
+        return new AuditRecorder($factory, $buffer, $store);
+    }
+
+    private static function connect(): Connection
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            throw new \RuntimeException('缺少 SAND_TEST_DB_URL');
+        }
+
+        return DriverManager::getConnection(DatabaseUrlParser::parse($url));
+    }
+
+    private static function eventCount(Connection $connection): int
+    {
+        $count = $connection->fetchOne('SELECT COUNT(*) FROM sand_system_audit_event');
+        if (!is_numeric($count)) {
+            throw new \RuntimeException('审计事件计数形状非法');
+        }
+
+        return (int) $count;
+    }
+}

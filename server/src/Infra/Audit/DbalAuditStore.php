@@ -21,8 +21,10 @@ use Sandadmin\Domain\Audit\AuditEvent;
 use Sandadmin\Domain\Audit\AuditEventSinkInterface;
 
 /**
- * DBAL 审计事件库。每批在单事务内：锁链头 → 逐条接前序哈希 → 追加事件 →
- * 推进链头；多 worker 并发由链头行锁串行化，进程内存绝不保存链状态。
+ * DBAL 审计事件库。每批在独立连接的短事务内：锁链头 → 逐条接前序哈希 →
+ * 追加事件 → 推进链头 → 提交；方法返回即代表已持久提交。审计连接绝不参与
+ * 外层业务事务，避免缓冲误把未提交保存点当成持久确认。多 worker 并发由链头
+ * 行锁串行化，进程内存绝不保存链状态。
  */
 final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditChainReaderInterface
 {
@@ -40,15 +42,10 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
         if ($events === []) {
             return;
         }
-        $ownsTransaction = !$this->connection->isTransactionActive();
-        $savepoint = null;
-        if ($ownsTransaction) {
-            $this->connection->beginTransaction();
-        } else {
-            // 业务事务内直接写审计时，用 SAVEPOINT 保证本批原子，同时绝不提前提交或回滚业务事务。
-            $savepoint = 'sand_audit_' . bin2hex(random_bytes(8));
-            $this->connection->createSavepoint($savepoint);
+        if ($this->connection->isTransactionActive()) {
+            throw new AuditStorageException('审计库连接必须独立于外层业务事务，拒绝把未提交保存点当作持久确认');
         }
+        $this->connection->beginTransaction();
         try {
             /** @var array<string, list<AuditEvent>> $groups */
             $groups = [];
@@ -78,50 +75,49 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
                     'chain_key' => $chainKey,
                 ]);
             }
-            if ($ownsTransaction) {
-                $this->connection->commit();
-            } elseif ($savepoint !== null) {
-                $this->connection->releaseSavepoint($savepoint);
-            }
+            $this->connection->commit();
         } catch (\Throwable $error) {
-            if ($ownsTransaction) {
-                if ($this->connection->isTransactionActive()) {
-                    try {
-                        $this->connection->rollBack();
-                    } catch (\Throwable) {
-                        // 保留原始写失败，不用回滚次生错误覆盖。
-                    }
-                }
-            } elseif ($this->connection->isTransactionActive()) {
+            if ($this->connection->isTransactionActive()) {
                 try {
-                    $this->connection->rollbackSavepoint($savepoint);
+                    $this->connection->rollBack();
                 } catch (\Throwable) {
                     // 保留原始写失败，不用回滚次生错误覆盖。
                 }
             }
-            if ($error instanceof \InvalidArgumentException) {
+            if ($error instanceof \InvalidArgumentException || $error instanceof AuditStorageException) {
                 throw $error;
             }
             throw new AuditStorageException('审计事件批量写入失败', 0, $error);
         }
     }
 
-    public function chainRecords(string $chainKey): array
+    public function chainRecords(string $chainKey, int $afterSequence = 0, ?int $throughSequence = null, int $limit = 500): array
     {
-        $rows = $this->connection->fetchAllAssociative(
-            'SELECT chain_seq, previous_hash, entry_hash, payload FROM ' . self::EVENT_TABLE . ' WHERE chain_key = ? ORDER BY chain_seq ASC',
-            [$chainKey],
-        );
+        if ($afterSequence < 0 || ($throughSequence !== null && $throughSequence < $afterSequence) || $limit < 1 || $limit > 1000) {
+            throw new \InvalidArgumentException('审计链游标参数非法');
+        }
+        $params = [$chainKey, $afterSequence];
+        $sql = 'SELECT id, chain_seq, event_kind, action, summary, actor_type, actor_id, actor_name, org_id, trace_id, ip, '
+            . 'resource_type, resource_id, resource_label, succeeded, error_code, changes, metadata, payload, event_time, previous_hash, entry_hash '
+            . 'FROM ' . self::EVENT_TABLE . ' WHERE chain_key = ? AND chain_seq > ?';
+        if ($throughSequence !== null) {
+            $sql .= ' AND chain_seq <= ?';
+            $params[] = $throughSequence;
+        }
+        $sql .= ' ORDER BY chain_seq ASC LIMIT ' . $limit;
+        $rows = $this->connection->fetchAllAssociative($sql, $params);
         $records = [];
         foreach ($rows as $row) {
-            if (!is_numeric($row['chain_seq'] ?? null) || !is_string($row['previous_hash'] ?? null) || !is_string($row['entry_hash'] ?? null) || !is_string($row['payload'] ?? null)) {
-                throw new AuditStorageException('审计链记录字段形状非法');
-            }
+            $sequence = self::requiredInt($row, 'chain_seq');
+            $previousHash = self::requiredString($row, 'previous_hash');
+            $entryHash = self::requiredString($row, 'entry_hash');
+            $payload = self::requiredString($row, 'payload');
             $records[] = new AuditChainRecord(
-                (int) $row['chain_seq'],
-                $row['previous_hash'],
-                $row['entry_hash'],
-                $row['payload'],
+                $sequence,
+                $previousHash,
+                $entryHash,
+                $payload,
+                self::displayCopy($row),
             );
         }
 
@@ -180,10 +176,14 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
     {
         $platform = $this->connection->getDatabasePlatform();
         $columns = '(chain_key, head_seq, head_hash) VALUES (?, 0, ?)';
+        // MySQL/PG 用同值 upsert 把“初始化”与“抢链头行锁”合成一个原子动作；
+        // 并发 worker 只在同一行上排队，不能形成 INSERT IGNORE 后再加锁的死锁环。
         $sql = match (true) {
             $platform instanceof SQLitePlatform => 'INSERT OR IGNORE INTO ' . self::HEAD_TABLE . ' ' . $columns,
-            $platform instanceof AbstractMySQLPlatform => 'INSERT IGNORE INTO ' . self::HEAD_TABLE . ' ' . $columns,
-            default => 'INSERT INTO ' . self::HEAD_TABLE . ' ' . $columns . ' ON CONFLICT DO NOTHING',
+            $platform instanceof AbstractMySQLPlatform => 'INSERT INTO ' . self::HEAD_TABLE . ' ' . $columns
+                . ' AS new ON DUPLICATE KEY UPDATE chain_key = new.chain_key',
+            default => 'INSERT INTO ' . self::HEAD_TABLE . ' ' . $columns
+                . ' ON CONFLICT (chain_key) DO UPDATE SET chain_key = excluded.chain_key',
         };
         $this->connection->executeStatement($sql, [$chainKey, AuditChainHasher::GENESIS_HASH]);
     }
@@ -201,5 +201,124 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
         }
 
         return new AuditChainHead($chainKey, (int) $row['head_seq'], $row['head_hash']);
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private static function displayCopy(array $row): array
+    {
+        return [
+            'action' => self::requiredString($row, 'action'),
+            'actor' => [
+                'id' => self::nullableString($row, 'actor_id'),
+                'name' => self::requiredString($row, 'actor_name'),
+                'type' => self::requiredString($row, 'actor_type'),
+            ],
+            'changes' => self::jsonValue($row, 'changes'),
+            'error_code' => self::nullableString($row, 'error_code'),
+            'event_time' => self::timeValue($row, 'event_time'),
+            'id' => self::requiredString($row, 'id'),
+            'ip' => self::nullableString($row, 'ip'),
+            'kind' => self::requiredString($row, 'event_kind'),
+            'metadata' => self::jsonValue($row, 'metadata'),
+            'org_id' => self::requiredInt($row, 'org_id'),
+            'resource' => [
+                'id' => self::requiredString($row, 'resource_id'),
+                'label' => self::requiredString($row, 'resource_label'),
+                'type' => self::requiredString($row, 'resource_type'),
+            ],
+            'succeeded' => self::boolValue($row, 'succeeded'),
+            'summary' => self::requiredString($row, 'summary'),
+            'trace_id' => self::requiredString($row, 'trace_id'),
+        ];
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function requiredString(array $row, string $key): string
+    {
+        $value = $row[$key] ?? null;
+        if (is_string($value)) {
+            return $value;
+        }
+        if (is_int($value)) {
+            return (string) $value;
+        }
+        throw new AuditStorageException('审计链记录字段形状非法');
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function nullableString(array $row, string $key): ?string
+    {
+        $value = $row[$key] ?? null;
+        if ($value === null || is_string($value)) {
+            return $value;
+        }
+        if (is_int($value)) {
+            return (string) $value;
+        }
+        throw new AuditStorageException('审计链记录字段形状非法');
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function requiredInt(array $row, string $key): int
+    {
+        $value = $row[$key] ?? null;
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value) && preg_match('/^-?\d+$/', $value) === 1) {
+            return (int) $value;
+        }
+        throw new AuditStorageException('审计链记录字段形状非法');
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function boolValue(array $row, string $key): bool
+    {
+        $value = $row[$key] ?? null;
+        if (is_bool($value)) {
+            return $value;
+        }
+        if ($value === 0 || $value === 1) {
+            return $value === 1;
+        }
+        if ($value === '0' || $value === '1') {
+            return $value === '1';
+        }
+        throw new AuditStorageException('审计链记录布尔字段形状非法');
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<array-key, mixed>
+     */
+    private static function jsonValue(array $row, string $key): array
+    {
+        $value = $row[$key] ?? null;
+        if (is_array($value)) {
+            return $value;
+        }
+        if (is_string($value)) {
+            $decoded = json_decode($value, true);
+            if (is_array($decoded)) {
+                return $decoded;
+            }
+        }
+        throw new AuditStorageException('审计链记录 JSON 副本字段形状非法');
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function timeValue(array $row, string $key): string
+    {
+        $value = self::requiredString($row, $key);
+        try {
+            $time = new \DateTimeImmutable($value, new \DateTimeZone('UTC'));
+        } catch (\Exception $exception) {
+            throw new AuditStorageException('审计链记录时间字段形状非法', 0, $exception);
+        }
+
+        return $time->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\\TH:i:s.u\\Z');
     }
 }

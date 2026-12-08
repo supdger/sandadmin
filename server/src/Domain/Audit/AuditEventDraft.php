@@ -46,20 +46,7 @@ final readonly class AuditEventDraft
                 throw new \InvalidArgumentException('组织切换审计必须提供不同且为正整数的 from_org_id/to_org_id');
             }
         }
-        self::assertDiffShape($this->changes);
-    }
-
-    /** @param array<string, mixed> $changes */
-    private static function assertDiffShape(array $changes): void
-    {
-        foreach ($changes as $field => $diff) {
-            if (trim($field) === '') {
-                throw new \InvalidArgumentException('差异快照字段名不能为空');
-            }
-            if (!is_array($diff) || (!array_key_exists('before', $diff) && !array_key_exists('after', $diff))) {
-                throw new \InvalidArgumentException('差异快照字段 ' . $field . ' 必须包含 before 或 after');
-            }
-        }
+        AuditEventPolicy::assertAllowed($this->kind, $this->changes, $this->metadata);
     }
 
     public static function assertContext(string $action, int $orgId, string $traceId, ?string $ip, ?string $errorCode): void
