@@ -43,11 +43,12 @@ final class CurlProbeTransport implements ProbeTransport
      */
     public function get(string $url, array $headers): array
     {
-        if (!self::isLoopbackUrl($url)) {
+        $parts = self::loopbackParts($url);
+        if ($parts === null) {
             throw new \InvalidArgumentException('探测目标不是本机回环地址，已拒绝发起请求');
         }
         try {
-            $response = $this->outbound($url)->request(new OutboundRequest('GET', $url, $headers));
+            $response = $this->outbound($parts['port'])->request(new OutboundRequest('GET', $url, $headers));
         } catch (OutboundException $error) {
             throw new \RuntimeException('回环请求失败：' . $error->getMessage(), 0, $error);
         }
@@ -55,12 +56,11 @@ final class CurlProbeTransport implements ProbeTransport
         return ['status' => $response->status, 'body' => $response->body];
     }
 
-    private function outbound(string $url): OutboundHttpClientInterface
+    private function outbound(int $port): OutboundHttpClientInterface
     {
         if ($this->client !== null) {
             return $this->client;
         }
-        $port = self::urlPort($url);
 
         return $this->clients[$port] ??= CurlOutboundClient::fromConfig([
             'connect_timeout_ms' => self::CONNECT_TIMEOUT_MS,
@@ -74,32 +74,28 @@ final class CurlProbeTransport implements ProbeTransport
         ]);
     }
 
-    private static function urlPort(string $url): int
+    public static function isLoopbackUrl(string $url): bool
     {
-        $parts = parse_url($url);
-        if (!is_array($parts)) {
-            throw new \InvalidArgumentException('探测目标 URL 非法');
-        }
-        $port = $parts['port'] ?? null;
-        if (is_int($port)) {
-            return $port;
-        }
-
-        return strtolower((string) ($parts['scheme'] ?? '')) === 'https' ? 443 : 80;
+        return self::loopbackParts($url) !== null;
     }
 
-    public static function isLoopbackUrl(string $url): bool
+    /** @return array{scheme:string,host:string,port:int}|null */
+    private static function loopbackParts(string $url): ?array
     {
         $parts = parse_url($url);
         if (!is_array($parts) || !is_string($parts['scheme'] ?? null) || !is_string($parts['host'] ?? null)) {
-            return false;
+            return null;
         }
         $scheme = strtolower($parts['scheme']);
         if ($scheme !== 'http' && $scheme !== 'https') {
-            return false;
+            return null;
+        }
+        $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
+        if ($port < 1 || !self::isLoopbackHost($parts['host'])) {
+            return null;
         }
 
-        return self::isLoopbackHost($parts['host']);
+        return ['scheme' => $scheme, 'host' => $parts['host'], 'port' => $port];
     }
 
     private static function isLoopbackHost(string $host): bool
