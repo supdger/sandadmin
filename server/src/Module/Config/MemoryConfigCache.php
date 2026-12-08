@@ -57,7 +57,20 @@ final class MemoryConfigCache implements \Countable
         if (($this->stamps[$cacheKey] ?? null) === $stamp) {
             return false;
         }
-        $this->values[$cacheKey] = $center->get($key, $orgKey);
+        try {
+            $value = $center->get($key, $orgKey);
+        } catch (ConfigException $error) {
+            if (!$error->isMissingValue) {
+                throw $error;
+            }
+            $changed = array_key_exists($cacheKey, $this->values);
+            unset($this->values[$cacheKey]);
+            $this->stamps[$cacheKey] = $stamp;
+            $this->keys[$cacheKey] = ['key' => $key, 'org_key' => $orgKey];
+
+            return $changed;
+        }
+        $this->values[$cacheKey] = $value;
         $this->stamps[$cacheKey] = $stamp;
         $this->keys[$cacheKey] = ['key' => $key, 'org_key' => $orgKey];
 

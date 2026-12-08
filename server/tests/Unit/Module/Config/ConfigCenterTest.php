@@ -125,6 +125,27 @@ final class ConfigCenterTest extends TestCase
         self::assertCount(0, $cache);
     }
 
+    public function testDeletedRequiredHotValueDoesNotBlockRefresh(): void
+    {
+        [$center] = self::center();
+        $center->put('hot.required', 'before');
+        $center->put('rate.limit', 20);
+        $cache = new MemoryConfigCache();
+        $reload = new ConfigHotReload($center, $cache, 1);
+
+        self::assertSame('before', $cache->read($center, 'hot.required'));
+        self::assertSame(20, $cache->read($center, 'rate.limit'));
+        $center->remove('hot.required');
+        $center->put('rate.limit', 33);
+
+        self::assertTrue($reload->refresh());
+        self::assertCount(1, $cache);
+        self::assertSame(33, $cache->read($center, 'rate.limit'));
+
+        $this->expectException(ConfigException::class);
+        $cache->read($center, 'hot.required');
+    }
+
     public function testSecretFallbackAndColdKeyMemoryRules(): void
     {
         try {
@@ -178,6 +199,7 @@ final class ConfigCenterTest extends TestCase
         $cipher = new CryptoConfigCipher(new Crypto(EnvKeyProvider::fromSpec($key, '')));
         $rules = [
             new ConfigRule('rate.limit', ConfigType::Integer, true, 10, true, true, 1, 100),
+            new ConfigRule('hot.required', ConfigType::Text, true, null, true, true),
             new ConfigRule('mail.password', ConfigType::Secret, false, null, true, false),
             new ConfigRule('feature.flags', ConfigType::Json, true, ['mode' => 'safe']),
             new ConfigRule('kernel.node', ConfigType::Integer, true, 1, false, false),

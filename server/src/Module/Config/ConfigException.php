@@ -9,8 +9,10 @@ namespace Sandadmin\Module\Config;
 
 final class ConfigException extends \RuntimeException
 {
-    private function __construct(string $message)
-    {
+    private function __construct(
+        string $message,
+        public readonly bool $isMissingValue = false,
+    ) {
         parent::__construct($message);
     }
 
@@ -36,7 +38,7 @@ final class ConfigException extends \RuntimeException
 
     public static function missingValue(string $key): self
     {
-        return new self('配置 ' . $key . ' 缺少必填值');
+        return new self('配置 ' . $key . ' 缺少必填值', true);
     }
 
     public static function overrideDenied(string $key): self
