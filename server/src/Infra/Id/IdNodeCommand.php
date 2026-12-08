@@ -336,7 +336,15 @@ class IdNodeCommand
                     $subset[$nodeId] = $restoreUpperLimits[$nodeId];
                 }
             }
-            $this->store->restoreRange($subset, $deploymentKey, $deployment['allocation_mode']);
+            try {
+                $this->store->restoreRange($subset, $deploymentKey, $deployment['allocation_mode']);
+            } catch (IdNodeWriteException $error) {
+                throw new SnowflakeUnavailableException(
+                    $error->uncertain ? SnowflakeUnavailableReason::CommitUnknown : SnowflakeUnavailableReason::WatermarkLost,
+                    $error->getMessage(),
+                    $error,
+                );
+            }
         }
         // 开放新代次前复读主库与见证端全量归属和水位；任何缺行、错归属或水位不一致都保持冻结。
         foreach ($domain->deployments as $deploymentKey => $deployment) {
