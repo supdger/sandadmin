@@ -56,6 +56,43 @@ $container->addDefinitions([
 
         return new Sandadmin\Infra\Db\ProcessDatabase($database);
     },
+    Sandadmin\Infra\Tenancy\OrgConnectionFactory::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Tenancy\OrgConnectionFactory {
+        $connections = config('database.connections');
+        if (!is_array($connections)) {
+            throw new RuntimeException('数据库连接配置缺失');
+        }
+        $default = config('database.default', 'pgsql');
+        if (!is_string($default) || $default === '') {
+            $default = 'pgsql';
+        }
+        $shards = $container->get(Sandadmin\Domain\Tenancy\ShardResolverInterface::class);
+        if (!$shards instanceof Sandadmin\Domain\Tenancy\ShardResolverInterface) {
+            throw new RuntimeException('组织分片解析器未实现 ShardResolverInterface');
+        }
+
+        $database = $container->get(Sandadmin\Infra\Db\ProcessDatabase::class);
+        if (!$database instanceof Sandadmin\Infra\Db\ProcessDatabase) {
+            throw new RuntimeException('默认数据库连接账本未绑定');
+        }
+
+        return new Sandadmin\Infra\Tenancy\OrgConnectionFactory($connections, $default, $shards, null, $database);
+    },
+    Sandadmin\Domain\Auth\Authenticator::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Auth\Authenticator {
+        $database = $container->get(Sandadmin\Infra\Db\ProcessDatabase::class);
+        if (!$database instanceof Sandadmin\Infra\Db\ProcessDatabase) {
+            throw new RuntimeException('认证数据库连接账本未绑定');
+        }
+
+        return new Sandadmin\Infra\Auth\DbalAuthenticator($database->dbal());
+    },
+    Sandadmin\Http\Middleware\AuthMiddleware::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Http\Middleware\AuthMiddleware {
+        $authenticator = $container->get(Sandadmin\Domain\Auth\Authenticator::class);
+        if (!$authenticator instanceof Sandadmin\Domain\Auth\Authenticator) {
+            throw new RuntimeException('认证器未实现 Authenticator');
+        }
+
+        return new Sandadmin\Http\Middleware\AuthMiddleware($authenticator, new Sandadmin\Http\RequestContextStore());
+    },
 ]);
 
 return $container;

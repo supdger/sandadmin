@@ -109,6 +109,43 @@ final class OrgSqlIsolationTest extends TestCase
         self::assertSame([], OrgSqlIsolation::inspect('org_id', self::TABLES));
     }
 
+    public function testRequiresOneCurrentOrgPredicateForEveryJoinAndSubqueryReference(): void
+    {
+        $underFiltered = [
+            'SELECT u.id FROM sand_org_user u JOIN sand_org_user m ON m.id = u.manager_id WHERE u.org_id = ?',
+            'SELECT u.id FROM sand_org_user u WHERE u.org_id = ? AND EXISTS (SELECT 1 FROM sand_org_user m WHERE m.org_id = u.org_id)',
+        ];
+        foreach ($underFiltered as $sql) {
+            $violations = OrgSqlIsolation::inspect($sql, self::TABLES);
+            self::assertContains('JOIN 或子查询里的每处组织表引用都必须各有一条当前组织等值参数条件', $violations, $sql);
+        }
+
+        self::assertSame(
+            [],
+            OrgSqlIsolation::inspect(
+                'SELECT u.id FROM sand_org_user u JOIN sand_org_user m ON m.id = u.manager_id AND m.org_id = ? WHERE u.org_id = ?',
+                self::TABLES,
+            ),
+        );
+        self::assertSame(
+            [],
+            OrgSqlIsolation::inspect(
+                'SELECT u.id FROM sand_org_user u WHERE u.org_id = ? AND EXISTS (SELECT 1 FROM sand_org_user m WHERE m.org_id = ?)',
+                self::TABLES,
+            ),
+        );
+    }
+
+    public function testRejectsMixedOrgParameterStyles(): void
+    {
+        $violations = OrgSqlIsolation::inspect(
+            'SELECT u.id FROM sand_org_user u JOIN sand_org_user m ON m.id = u.manager_id AND m.org_id = :org_id WHERE u.org_id = ?',
+            self::TABLES,
+        );
+
+        self::assertContains('组织隔离 SQL 不允许混用命名与位置组织参数', $violations);
+    }
+
     public function testIgnoresOrdinaryHostSqlWithoutOrgColumns(): void
     {
         self::assertSame([], OrgSqlIsolation::inspect('SELECT id, name FROM sand_system_role WHERE id = ?', self::TABLES));

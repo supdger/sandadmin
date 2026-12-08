@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Http\Middleware;
 
 use Sandadmin\Application\Error\ErrorBody;
+use Sandadmin\Contract\Generated\RouteMetadataRegistry;
+use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Domain\Tenancy\DefaultShardResolver;
 use Sandadmin\Domain\Tenancy\OrgContextException;
 use Sandadmin\Domain\Tenancy\OrgContextInterface;
@@ -40,13 +42,6 @@ final class OrgContextMiddleware implements MiddlewareInterface
     private const V1_PREFIX = '/api/admin/v1/';
 
     private const ORG_HEADER = 'x-org-id';
-
-    /** @var list<string> */
-    private const PUBLIC_PREFIXES = [
-        '/api/admin/v1/auth/login',
-        '/api/admin/v1/auth/captcha',
-        '/api/admin/v1/auth/recovery',
-    ];
 
     private readonly TenantContextProviderInterface $provider;
 
@@ -87,6 +82,9 @@ final class OrgContextMiddleware implements MiddlewareInterface
         }
 
         $userId = $this->requestContexts->get()?->user?->id;
+        if ($userId === null) {
+            throw new UnauthenticatedException();
+        }
         try {
             $org = $this->provider->resolveOrg(new OrgResolutionInput($requestedOrgId, $userId, $requestId));
             $this->assertTrustworthy($org);
@@ -195,13 +193,9 @@ final class OrgContextMiddleware implements MiddlewareInterface
         if ($path !== self::V1_ROOT && !str_starts_with($path, self::V1_PREFIX)) {
             return false;
         }
-        foreach (self::PUBLIC_PREFIXES as $prefix) {
-            if ($path === $prefix || str_starts_with($path, $prefix . '/')) {
-                return false;
-            }
-        }
+        $operation = RouteMetadataRegistry::find($request->method(), $path);
 
-        return true;
+        return $operation === null || $operation['permission_kind'] !== 'public';
     }
 
     private function reject(Request $request, OrgContextException $error): Response

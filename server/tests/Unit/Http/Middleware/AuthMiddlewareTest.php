@@ -81,6 +81,25 @@ final class AuthMiddlewareTest extends TestCase
         self::assertFalse($called);
     }
 
+    public function testPublicRouteMetadataDoesNotRequireCredential(): void
+    {
+        $stack = HttpStack::create(new MapAuthenticator([]));
+        $request = new Request("GET /api/admin/v1/system/update/probe HTTP/1.1\r\nHost: example.test\r\n\r\n");
+
+        $response = $stack->dispatch($request, fn (Request $current): Response => $stack->auth->process($current, static fn (): Response => new Response(204)));
+
+        self::assertSame(204, $response->getStatusCode());
+    }
+
+    public function testUnregisteredV1PathFailsClosedAsProtected(): void
+    {
+        $stack = HttpStack::create(new MapAuthenticator([]));
+        $request = new Request("GET /api/admin/v1/not-in-contract HTTP/1.1\r\nHost: example.test\r\n\r\n");
+
+        $this->expectException(\Sandadmin\Domain\Exception\UnauthenticatedException::class);
+        $stack->dispatch($request, fn (Request $current): Response => $stack->auth->process($current, static fn (): Response => new Response(204)));
+    }
+
     public function testSessionCookieNameMatchesTheContract(): void
     {
         self::assertSame('sandadmin_session', SessionCookie::NAME);

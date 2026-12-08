@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http\Middleware;
 
+use Sandadmin\Contract\Generated\RouteMetadataRegistry;
 use Sandadmin\Domain\Auth\Authenticator;
 use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Auth\SessionCookie;
@@ -33,17 +34,45 @@ final class AuthMiddleware implements MiddlewareInterface
 
     public function process(Request $request, callable $handler): Response
     {
+        if (!self::requiresAuthentication($request)) {
+            return $this->downstream($request, $handler);
+        }
         $requestId = $this->contexts->ensure($request)->requestId;
 
         $user = $this->authenticator->authenticate($this->credential($request));
         $this->contexts->set(new RequestContext($user, $requestId));
 
+        $response = $this->downstream($request, $handler);
+
+        return $response->withHeader('X-Authz-Version', (string) $user->authzVersion);
+    }
+
+    /** 公开面只认契约生成的路由元数据；未登记的 v1 路径按受保护面 fail-closed。 */
+    private static function requiresAuthentication(Request $request): bool
+    {
+        if (strtoupper($request->method()) === 'OPTIONS') {
+            return false;
+        }
+        $path = $request->path();
+        if (str_starts_with($path, '/api/dev/')) {
+            return true;
+        }
+        if ($path !== '/api/admin/v1' && !str_starts_with($path, '/api/admin/v1/')) {
+            return false;
+        }
+        $operation = RouteMetadataRegistry::find($request->method(), $path);
+
+        return $operation === null || $operation['permission_kind'] !== 'public';
+    }
+
+    private function downstream(Request $request, callable $handler): Response
+    {
         $response = $handler($request);
         if (!$response instanceof Response) {
             throw new \RuntimeException('鉴权中间件下游必须返回 Response');
         }
 
-        return $response->withHeader('X-Authz-Version', (string) $user->authzVersion);
+        return $response;
     }
 
     private function credential(Request $request): string

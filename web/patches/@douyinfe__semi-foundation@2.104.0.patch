@@ -1,0 +1,25 @@
+diff --git a/lib/cjs/utils/isElement.js b/lib/cjs/utils/isElement.js
+index b4a7bbd790abea1334d05e11ccbf49adc47de82e..8ad28fa43248b44b6499c5fc385a14a9da3ab61b 100644
+--- a/lib/cjs/utils/isElement.js
++++ b/lib/cjs/utils/isElement.js
+@@ -13,6 +13,6 @@ function isElement(obj) {
+     // Browsers not supporting W3 DOM2 don't have HTMLElement and
+     // an exception is thrown and we end up here. Testing some
+     // properties that all elements have (works on IE7)
+-    return typeof obj === 'object' && obj.nodeType === 1 && typeof obj.style === 'object' && typeof obj.ownerDocument === 'object';
++    return obj !== null && typeof obj === 'object' && obj.nodeType === 1 && typeof obj.style === 'object' && typeof obj.ownerDocument === 'object';
+   }
+ }
+\ No newline at end of file
+diff --git a/lib/es/utils/isElement.js b/lib/es/utils/isElement.js
+index b3d1c44d05d9c44889830953c60ba99a82390c3e..32d6aedbad42053b0b2ed3139ae9b009acc5fd97 100644
+--- a/lib/es/utils/isElement.js
++++ b/lib/es/utils/isElement.js
+@@ -7,6 +7,6 @@ export default function isElement(obj) {
+     // Browsers not supporting W3 DOM2 don't have HTMLElement and
+     // an exception is thrown and we end up here. Testing some
+     // properties that all elements have (works on IE7)
+-    return typeof obj === 'object' && obj.nodeType === 1 && typeof obj.style === 'object' && typeof obj.ownerDocument === 'object';
++    return obj !== null && typeof obj === 'object' && obj.nodeType === 1 && typeof obj.style === 'object' && typeof obj.ownerDocument === 'object';
+   }
+ }

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\PHPStan;
 
 use PhpParser\Node;
+use PhpParser\Node\Expr\BinaryOp\Concat;
 use PhpParser\Node\InterpolatedStringPart;
 use PhpParser\Node\Scalar\InterpolatedString;
 use PhpParser\Node\Scalar\String_;
@@ -45,6 +46,9 @@ final class OrgSqlRule implements Rule
         if (!$this->inScope($scope)) {
             return [];
         }
+        if ($node instanceof Concat) {
+            return $this->checkConcat($node);
+        }
         $sql = null;
         if ($node instanceof String_) {
             $sql = $node->value;
@@ -63,6 +67,49 @@ final class OrgSqlRule implements Rule
         }
 
         return $errors;
+    }
+
+    /** @return list<\PHPStan\Rules\RuleError> */
+    private function checkConcat(Concat $node): array
+    {
+        $text = self::staticText($node);
+        if ($text === null) {
+            return [];
+        }
+        $mentionsOrg = preg_match('/\borg_id\b/i', $text) === 1;
+        $mentionsTable = false;
+        foreach ($this->scopedTables as $table) {
+            if (stripos($text, $table) !== false) {
+                $mentionsTable = true;
+                break;
+            }
+        }
+        if (!$mentionsOrg && !$mentionsTable) {
+            return [];
+        }
+
+        return [
+            RuleErrorBuilder::message('跨组织裸 SQL 门禁：组织隔离 SQL 不允许拆段拼接绕开完整语句校验')
+                ->line($node->getLine())
+                ->build(),
+        ];
+    }
+
+    /** 仅识别纯字面量拼接；含动态段时返回 null，由片段规则与仓储运行时门禁兜底。 */
+    private static function staticText(Node $node): ?string
+    {
+        if ($node instanceof String_) {
+            return $node->value;
+        }
+        if ($node instanceof Concat) {
+            $left = self::staticText($node->left);
+            $right = self::staticText($node->right);
+            if ($left !== null && $right !== null) {
+                return $left . $right;
+            }
+        }
+
+        return null;
     }
 
     /** 插值位置用普通词占位：它永远不等于 ? 或 :org_id，故 org_id 插值必判红。 */

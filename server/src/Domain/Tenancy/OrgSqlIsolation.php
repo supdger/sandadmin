@@ -23,7 +23,8 @@ final class OrgSqlIsolation
     {
         $normalized = self::normalizeSql($sql);
         $mentionsOrg = preg_match('/\borg_id\b/', $normalized) === 1;
-        $referencesScopedTable = self::referencesScopedTable($normalized, $scopedTables);
+        $scopedReferences = self::scopedTableReferenceCount($normalized, $scopedTables);
+        $referencesScopedTable = $scopedReferences > 0;
         if (!$mentionsOrg && !$referencesScopedTable) {
             return [];
         }
@@ -48,6 +49,12 @@ final class OrgSqlIsolation
         if (preg_match('/\bor\b/', $normalized) === 1) {
             $violations[] = '组织隔离条件不允许被 OR 分支旁路';
         }
+        if (self::mixesOrgParameterStyles($normalized)) {
+            $violations[] = '组织隔离 SQL 不允许混用命名与位置组织参数';
+        }
+        if (self::changesOrgColumn($normalized)) {
+            $violations[] = '组织隔离 UPDATE 不允许改写 org_id 归属列';
+        }
 
         if (preg_match('/^\s*insert\b/', $normalized) === 1) {
             if (preg_match('/\binsert\s+into\b[\s\S]*\bselect\b/', $normalized) === 1) {
@@ -59,8 +66,13 @@ final class OrgSqlIsolation
             if (!self::hasInsertOrgValue($normalized)) {
                 $violations[] = '组织隔离 INSERT 必须用参数写入 org_id';
             }
-        } elseif (!self::hasOrgPredicate($normalized)) {
-            $violations[] = '组织隔离读写必须有 org_id = ? 或 org_id = :org_id 参数条件';
+        } else {
+            $safePredicates = self::safeOrgPredicateCount($normalized);
+            if ($safePredicates === 0) {
+                $violations[] = '组织隔离读写必须有 org_id = ? 或 org_id = :org_id 参数条件';
+            } elseif ($referencesScopedTable && $safePredicates < $scopedReferences) {
+                $violations[] = 'JOIN 或子查询里的每处组织表引用都必须各有一条当前组织等值参数条件';
+            }
         }
 
         return array_values(array_unique($violations));
@@ -80,31 +92,45 @@ final class OrgSqlIsolation
     }
 
     /** @param list<string> $scopedTables */
-    private static function referencesScopedTable(string $sql, array $scopedTables): bool
+    private static function scopedTableReferenceCount(string $sql, array $scopedTables): int
     {
+        $count = 0;
         foreach ($scopedTables as $table) {
             $table = strtolower(trim($table));
             if ($table === '' || preg_match('/^[a-z][a-z0-9_]*$/', $table) !== 1) {
                 continue;
             }
             $pattern = '/\b(?:from|join|update|into)\s+(?:only\s+)?(?:["`]?[a-z][a-z0-9_]*["`]?\.)?["`]?'
-                . preg_quote($table, '/') . '["`]?(?:\s|$|[,;()])/';
-            if (preg_match($pattern, $sql) === 1) {
-                return true;
+                . preg_quote($table, '/') . '["`]?(?=\s|$|[,;()])/';
+            $matched = preg_match_all($pattern, $sql);
+            if (is_int($matched)) {
+                $count += $matched;
             }
         }
 
-        return false;
+        return $count;
     }
 
-    private static function hasOrgPredicate(string $sql): bool
+    private static function safeOrgPredicateCount(string $sql): int
     {
-        $wherePosition = strpos($sql, ' where ');
-        if ($wherePosition === false) {
+        $count = preg_match_all(self::SAFE_ORG_PREDICATE, $sql);
+
+        return is_int($count) ? $count : 0;
+    }
+
+    private static function mixesOrgParameterStyles(string $sql): bool
+    {
+        return preg_match('/(?:^|\W)org_id\s*=\s*\?(?=\W|$)/', $sql) === 1
+            && preg_match('/(?:^|\W)org_id\s*=\s*:org_id(?=\W|$)/', $sql) === 1;
+    }
+
+    private static function changesOrgColumn(string $sql): bool
+    {
+        if (preg_match('/^\s*update\b[\s\S]*?\bset\b([\s\S]*?)(?:\bwhere\b|$)/', $sql, $matches) !== 1) {
             return false;
         }
 
-        return preg_match(self::SAFE_ORG_PREDICATE, substr($sql, $wherePosition + 1)) === 1;
+        return preg_match('/(?:^|\W)org_id\s*=/', $matches[1]) === 1;
     }
 
     private static function hasInsertOrgValue(string $sql): bool

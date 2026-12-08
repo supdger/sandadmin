@@ -9,15 +9,24 @@ namespace Sandadmin\Tests\Unit\Domain\Tenancy;
 
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\File\FileException;
+use Sandadmin\Domain\Tenancy\OrgContextException;
 use Sandadmin\Domain\Tenancy\OrgKeyException;
 use Sandadmin\Domain\Tenancy\OrgKeyGuard;
 use Sandadmin\Domain\Tenancy\ScopedOrgContext;
 use Sandadmin\Domain\Tenancy\SingleOrgContext;
+use Sandadmin\Domain\Tenancy\SingleRequestContext;
+use Sandadmin\Http\OrgContextStore;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Tests\Support\FileKit;
+use Webman\Context;
 
 final class OrgKeyGuardTest extends TestCase
 {
+    protected function tearDown(): void
+    {
+        Context::destroy();
+    }
+
     public function testPreparesAndAcceptsCurrentOrgKeys(): void
     {
         $org = new ScopedOrgContext(7);
@@ -116,7 +125,8 @@ final class OrgKeyGuardTest extends TestCase
         $root = FileKit::scratchRoot();
         try {
             $org = new ScopedOrgContext(7);
-            $storage = LocalFileStorage::openScoped($root, $org);
+            $contexts = self::bindOrg($org);
+            $storage = LocalFileStorage::openScoped($root, $org, $contexts);
             $stream = FileKit::stream('tenant-file');
             $key = $storage->writeStream($stream);
             fclose($stream);
@@ -142,7 +152,9 @@ final class OrgKeyGuardTest extends TestCase
     {
         $root = FileKit::scratchRoot();
         try {
-            $storage = LocalFileStorage::openScoped($root, new ScopedOrgContext(7));
+            $org = new ScopedOrgContext(7);
+            $contexts = self::bindOrg($org);
+            $storage = LocalFileStorage::openScoped($root, $org, $contexts);
             $stream = FileKit::stream('tenant-file');
             $key = $storage->writeStream($stream);
             fclose($stream);
@@ -157,5 +169,37 @@ final class OrgKeyGuardTest extends TestCase
         } finally {
             FileKit::removeTree($root);
         }
+    }
+
+    public function testStorageObjectHeldAfterRequestEndIsRejected(): void
+    {
+        $root = FileKit::scratchRoot();
+        try {
+            $org = new ScopedOrgContext(7);
+            $contexts = self::bindOrg($org);
+            $storage = LocalFileStorage::openScoped($root, $org, $contexts);
+            $stream = FileKit::stream('tenant-file');
+            $key = $storage->writeStream($stream);
+            fclose($stream);
+
+            Context::destroy();
+            try {
+                $storage->exists($key);
+                self::fail('请求结束后持有的旧存储对象应拒绝');
+            } catch (OrgContextException $error) {
+                self::assertSame('ORG_CONTEXT_REQUIRED', $error->errorCode());
+            }
+        } finally {
+            FileKit::removeTree($root);
+        }
+    }
+
+    private static function bindOrg(ScopedOrgContext $org): OrgContextStore
+    {
+        Context::reset();
+        $contexts = new OrgContextStore();
+        $contexts->set(new SingleRequestContext($org, 'req-storage-test'));
+
+        return $contexts;
     }
 }

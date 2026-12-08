@@ -15,6 +15,7 @@ declare(strict_types=1);
  * @license   http://www.opensource.org/licenses/mit-license.php MIT License
  */
 
+use Sandadmin\Http\Middleware\AuthMiddleware;
 use Sandadmin\Http\Middleware\CorsMiddleware;
 use Sandadmin\Http\Middleware\CsrfMiddleware;
 use Sandadmin\Http\Middleware\OrgContextMiddleware;
@@ -27,7 +28,8 @@ use Sandadmin\Http\Middleware\SecurityHeadersMiddleware;
 // RuntimeGuard 最外：请求收尾的上下文残留断言与回收计数要包住一切短路响应；
 // SecurityHeaders 仍在其内，保证 403/204 也带安全头；RequestContext 紧随其后，
 // 保证其下游（含限流/CSRF 短路拒绝）都有 request_id；
-// OrgContext 紧随其后：进入任何 v1 业务面前先绑定可信组织并强制收尾清理；
+// Auth 紧随其后：先按契约元数据建立可信认证主体；OrgContext 再在已认证身份上
+// 绑定组织并校验成员资格，公开路由由统一路由元数据跳过这两条链；
 // RateLimit 在 Cors/CSRF 前计数公开认证端点，OPTIONS 预检在其内直接放行；
 // Cors 在 Csrf 之前，OPTIONS 预检独立应答、不进入 CSRF 校验。
 return [
@@ -35,6 +37,7 @@ return [
         RuntimeGuardMiddleware::class,
         SecurityHeadersMiddleware::class,
         RequestContextMiddleware::class,
+        AuthMiddleware::class,
         OrgContextMiddleware::class,
         RateLimitMiddleware::class,
         CorsMiddleware::class,

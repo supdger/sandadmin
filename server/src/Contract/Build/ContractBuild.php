@@ -118,6 +118,8 @@ final class ContractBuild
             PhpEmit::emitPluginRoutes($collection['route_entries'], $sourceLabels, $sourceHash);
         $artifacts['server/config/connection-budget.generated.json'] =
             PhpEmit::emitConnectionBudget($connectionRows, $sourceLabels, $sourceHash);
+        $artifacts['server/src/Contract/Generated/RouteMetadataRegistry.php'] =
+            PhpEmit::emitRouteMetadata($hostOps, $sourceLabels, $sourceHash);
         $artifacts['server/src/Contract/Generated/PermissionRegistry.php'] =
             PhpEmit::emitPermissionRegistry($permissions, $tree, $adminCodes, $sidebar, $sourceLabels, $sourceHash);
         $artifacts['server/src/Contract/Generated/McpToolRegistry.php'] =

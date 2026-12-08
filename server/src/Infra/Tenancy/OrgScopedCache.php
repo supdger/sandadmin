@@ -11,17 +11,19 @@ use Psr\SimpleCache\CacheInterface;
 use Sandadmin\Domain\Tenancy\OrgContextInterface;
 use Sandadmin\Domain\Tenancy\OrgKeyException;
 use Sandadmin\Domain\Tenancy\OrgKeyGuard;
+use Sandadmin\Http\OrgContextStore;
 
 /**
- * PSR-16 组织隔离装饰器：调用方只传业务键，物理键统一补当前组织前缀；
- * 直接传别的组织键会被当作内嵌组织段拒绝。实例只能随请求/任务短期持有，
- * 不得放进进程级单例，否则组织上下文会跨请求串号。
+ * PSR-16 组织隔离装饰器：调用方只传业务键，逻辑键先补当前组织前缀并复核，
+ * 再整体编码成不含 PSR-16 保留字符的物理键；直接传别的组织键会被当作内嵌
+ * 组织段拒绝。每次访问都复核活动请求作用域，请求结束后持有的旧对象拒用。
  */
 final class OrgScopedCache implements CacheInterface
 {
     public function __construct(
         private readonly CacheInterface $inner,
         private readonly OrgContextInterface $org,
+        private readonly ?OrgContextStore $orgContexts = null,
     ) {
     }
 
@@ -46,6 +48,8 @@ final class OrgScopedCache implements CacheInterface
      */
     public function clear(): bool
     {
+        OrgScopeGuard::requireActive($this->org, $this->orgContexts);
+
         throw new OrgKeyException('组织隔离缓存不允许整仓清空');
     }
 
@@ -112,6 +116,9 @@ final class OrgScopedCache implements CacheInterface
 
     private function key(string $businessKey): string
     {
-        return OrgKeyGuard::prepareCacheKey($this->org, $businessKey);
+        OrgScopeGuard::requireActive($this->org, $this->orgContexts);
+        $logicalKey = OrgKeyGuard::prepareCacheKey($this->org, $businessKey);
+
+        return 'sandorg_' . rtrim(strtr(base64_encode($logicalKey), '+/', '-_'), '=');
     }
 }

@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Http\Middleware;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Domain\Auth\RequestContext as AuthRequestContext;
+use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Domain\Tenancy\OrgContextException;
 use Sandadmin\Domain\Tenancy\OrgContextInterface;
 use Sandadmin\Domain\Tenancy\OrgResolutionInput;
@@ -174,6 +175,18 @@ final class OrgContextMiddlewareTest extends TestCase
         self::assertSame('ORG_CONTEXT_REQUIRED', self::body($response)['code'] ?? null);
     }
 
+    public function testProtectedRouteRejectsOrganizationBindingBeforeAuthenticatedPrincipal(): void
+    {
+        Context::reset();
+        try {
+            $middleware = new OrgContextMiddleware($this->mapProvider([7 => new ScopedOrgContext(7)]));
+            $this->expectException(UnauthenticatedException::class);
+            $middleware->process(self::request(['X-Org-Id' => '7']), static fn (): Response => new Response(204));
+        } finally {
+            Context::destroy();
+        }
+    }
+
     public function testProviderReceivesRequestedOrgUserAndTrace(): void
     {
         $provider = new class implements TenantContextProviderInterface {
@@ -307,12 +320,12 @@ final class OrgContextMiddlewareTest extends TestCase
         self::assertSame('ORG_CONTEXT_INVALID', self::body($response)['code'] ?? null);
     }
 
-    public function testPublicAuthenticationPathDoesNotBindOrganization(): void
+    public function testPublicRouteMetadataDoesNotBindOrganization(): void
     {
         $store = new OrgContextStore();
         $response = self::dispatch(
             new OrgContextMiddleware($this->mapProvider([], null), null, $store),
-            self::request([], '/api/admin/v1/auth/login', 'POST'),
+            self::request([], '/api/admin/v1/system/update/probe', 'GET'),
             static function () use ($store): Response {
                 self::assertNull($store->get());
 
@@ -333,37 +346,98 @@ final class OrgContextMiddlewareTest extends TestCase
         self::assertSame(403, $invalid->getStatusCode());
     }
 
-    public function testGlobalMiddlewareConfigWiresOrgContextAfterRequestContext(): void
+    public function testGlobalMiddlewareConfigAuthenticatesBeforeOrganizationBinding(): void
     {
         $config = require dirname(__DIR__, 4) . '/config/middleware.php';
         self::assertIsArray($config);
         $chain = $config[''] ?? [];
         self::assertIsArray($chain);
         $requestIndex = array_search(\Sandadmin\Http\Middleware\RequestContextMiddleware::class, $chain, true);
+        $authIndex = array_search(\Sandadmin\Http\Middleware\AuthMiddleware::class, $chain, true);
         $orgIndex = array_search(OrgContextMiddleware::class, $chain, true);
         $rateLimitIndex = array_search(\Sandadmin\Http\Middleware\RateLimitMiddleware::class, $chain, true);
 
         self::assertIsInt($requestIndex);
+        self::assertIsInt($authIndex);
         self::assertIsInt($orgIndex);
         self::assertIsInt($rateLimitIndex);
-        self::assertLessThan($orgIndex, $requestIndex);
+        self::assertLessThan($authIndex, $requestIndex);
+        self::assertLessThan($orgIndex, $authIndex);
         self::assertLessThan($rateLimitIndex, $orgIndex);
     }
 
     public function testRuntimeGuardSeesNoOrgResidueAfterRequest(): void
     {
-        $stack = HttpStack::create(new MapAuthenticator([]));
+        $stack = HttpStack::create(new MapAuthenticator(['token-seven' => new AuthenticatedUser('user-7', 1)]));
         $store = new OrgContextStore();
         $middleware = new OrgContextMiddleware($this->mapProvider([7 => new ScopedOrgContext(7)]), null, $store);
 
         $response = $stack->dispatch(
-            self::request(['X-Org-Id' => '7']),
-            static fn (Request $request): Response => $middleware->process($request, static fn (): Response => new Response(204)),
+            self::request(['X-Org-Id' => '7', 'Cookie' => 'sandadmin_session=token-seven']),
+            static fn (Request $request): Response => $stack->auth->process(
+                $request,
+                static fn (Request $authenticated): Response => $middleware->process($authenticated, static fn (): Response => new Response(204)),
+            ),
         );
 
         self::assertSame(204, $response->getStatusCode());
         self::assertNull($store->get());
         self::assertSame([], (new ScopedContextStore())->keys());
+    }
+
+    public function testRealHttpPipelineKeepsTwoOrganizationsAndTwoIdentitiesApart(): void
+    {
+        $provider = new class implements TenantContextProviderInterface {
+            public function resolveOrg(OrgResolutionInput $input): OrgContextInterface
+            {
+                $memberships = [
+                    'user-seven' => 7,
+                    'user-eight' => 8,
+                ];
+                $orgId = $input->requestedOrgId;
+                $userId = $input->userId;
+                if (!is_int($orgId) || ($memberships[$userId] ?? null) !== $orgId) {
+                    throw OrgContextException::forbidden();
+                }
+
+                return new ScopedOrgContext($orgId);
+            }
+        };
+        $stack = HttpStack::create(new MapAuthenticator([
+            'token-seven' => new AuthenticatedUser('user-seven', 1),
+            'token-eight' => new AuthenticatedUser('user-eight', 1),
+        ]));
+        $orgStore = new OrgContextStore();
+        $orgMiddleware = new OrgContextMiddleware($provider, null, $orgStore);
+        $seen = [];
+
+        $dispatch = static function (string $token, int $orgId, string $userId) use ($stack, $orgMiddleware, &$seen): Response {
+            return $stack->dispatch(
+                self::request(['X-Org-Id' => (string) $orgId, 'Cookie' => 'sandadmin_session=' . $token], '/api/admin/v1/files/1'),
+                static function (Request $request) use ($stack, $orgMiddleware, &$seen, $orgId, $userId): Response {
+                    return $stack->auth->process(
+                        $request,
+                        static function (Request $authenticated) use ($orgMiddleware, &$seen, $orgId, $userId): Response {
+                            return $orgMiddleware->process($authenticated, static function () use (&$seen, $orgId, $userId): Response {
+                                $requestContext = (new RequestContextStore())->get();
+                                self::assertNotNull($requestContext);
+                                $orgContext = (new OrgContextStore())->requireCurrent();
+                                self::assertSame($userId, $requestContext->user?->id);
+                                self::assertSame($orgId, $orgContext->org()->orgId());
+                                $seen[] = [$userId, $orgId];
+
+                                return new Response(204);
+                            });
+                        },
+                    );
+                },
+            );
+        };
+
+        self::assertSame(204, $dispatch('token-seven', 7, 'user-seven')->getStatusCode());
+        self::assertSame(204, $dispatch('token-eight', 8, 'user-eight')->getStatusCode());
+        self::assertSame([['user-seven', 7], ['user-eight', 8]], $seen);
+        self::assertNull($orgStore->get());
     }
 
     public function testContainerWiresHostProviderIntoOrgContextMiddleware(): void
@@ -496,6 +570,9 @@ final class OrgContextMiddlewareTest extends TestCase
     {
         Context::reset();
         try {
+            // 组织绑定只许发生在可信认证主体之后；直接驱动 OrgContextMiddleware
+            // 的用例也先补同一请求里的认证上下文，公开路径会由元数据跳过组织链。
+            (new RequestContextStore())->set(new AuthRequestContext(new AuthenticatedUser('42', 1), 'req-org-0001'));
             return $middleware->process($request, $handler);
         } finally {
             Context::destroy();
