@@ -87,6 +87,18 @@ final class ConfigCenterTest extends TestCase
         self::assertSame(32, $center->get('rate.limit', 'org-b'));
     }
 
+    public function testPlatformOrgKeyDoesNotCollideWithPlatformScope(): void
+    {
+        [$center] = self::center();
+        $center->put('rate.limit', 21);
+        $center->put('rate.limit', 31, 'platform');
+        $cache = new MemoryConfigCache();
+
+        self::assertSame(21, $cache->read($center, 'rate.limit'));
+        self::assertSame(31, $cache->read($center, 'rate.limit', 'platform'));
+        self::assertCount(2, $cache);
+    }
+
     public function testOverrideCanBeForbidden(): void
     {
         [$center] = self::center();

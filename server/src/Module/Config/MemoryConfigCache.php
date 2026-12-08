@@ -78,6 +78,8 @@ final class MemoryConfigCache implements \Countable
 
     private function cacheKey(string $key, ?string $orgKey): string
     {
-        return ($orgKey ?? 'platform') . "\x1F" . $key;
+        $scope = $orgKey === null ? 'platform' : 'org/' . $orgKey;
+
+        return $scope . "\x1F" . $key;
     }
 }

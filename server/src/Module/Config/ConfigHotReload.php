@@ -27,7 +27,8 @@ final class ConfigHotReload implements ConfigRefresh
         if (!$this->center->isHot($key)) {
             throw ConfigException::invalidValue($key, '只允许热键进入刷新监听');
         }
-        $watchKey = ($orgKey ?? 'platform') . "\x1F" . $key;
+        $scope = $orgKey === null ? 'platform' : 'org/' . $orgKey;
+        $watchKey = $scope . "\x1F" . $key;
         $this->watches[$watchKey] = ['key' => $key, 'org_key' => $orgKey];
     }
 
@@ -41,7 +42,8 @@ final class ConfigHotReload implements ConfigRefresh
         $changed = false;
         $watches = $this->watches;
         foreach ($this->cache->listKeys() as $watch) {
-            $watchKey = ($watch['org_key'] ?? 'platform') . "\x1F" . $watch['key'];
+            $scope = $watch['org_key'] === null ? 'platform' : 'org/' . $watch['org_key'];
+            $watchKey = $scope . "\x1F" . $watch['key'];
             $watches[$watchKey] = $watch;
         }
         foreach ($watches as $watch) {
