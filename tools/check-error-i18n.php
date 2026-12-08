@@ -151,10 +151,36 @@ function isErrorLogCall(array $tokens, int $openIndex): bool
     if ($calleeIndex === null || !is_array($tokens[$calleeIndex])) {
         return false;
     }
+    $calleeType = $tokens[$calleeIndex][0];
     $callee = strtolower($tokens[$calleeIndex][1]);
 
-    return in_array($tokens[$calleeIndex][0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)
-        && ($callee === 'error_log' || str_ends_with($callee, '\\error_log'));
+    if ($calleeType === T_NAME_QUALIFIED) {
+        return false;
+    }
+    if ($calleeType === T_NAME_FULLY_QUALIFIED) {
+        if ($callee !== '\\error_log') {
+            return false;
+        }
+    } elseif ($calleeType !== T_STRING || $callee !== 'error_log') {
+        return false;
+    }
+
+    $previousIndex = errorI18nPreviousSignificant($tokens, $calleeIndex);
+    if ($previousIndex === null) {
+        return true;
+    }
+    $previous = $tokens[$previousIndex];
+    if (!is_array($previous)) {
+        return true;
+    }
+
+    return !in_array($previous[0], [
+        T_OBJECT_OPERATOR,
+        T_NULLSAFE_OBJECT_OPERATOR,
+        T_DOUBLE_COLON,
+        T_FUNCTION,
+        T_NEW,
+    ], true);
 }
 
 const ERROR_I18N_AUDIT = 1;

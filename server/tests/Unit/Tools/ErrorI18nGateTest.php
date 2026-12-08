@@ -115,6 +115,52 @@ PHP_FIXTURE
         self::assertSame(["'接口错误'" => 1], $found['server/src/Application/Error/Fake.php'] ?? []);
     }
 
+    public function testScannerIgnoresOnlyGlobalErrorLogCalls(): void
+    {
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Fake.php',
+            <<<'PHP_FIXTURE'
+<?php
+error_log('全局日志中文');
+\error_log('根命名空间日志中文');
+$service->error_log('对象接口错误');
+$service?->error_log('空安全接口错误');
+Service::error_log('静态接口错误');
+Foo\error_log('命名空间接口错误');
+\Foo\error_log('限定命名空间接口错误');
+PHP_FIXTURE
+        );
+
+        $found = errorI18nScan($this->dir);
+
+        self::assertSame([
+            "'对象接口错误'" => 1,
+            "'空安全接口错误'" => 1,
+            "'静态接口错误'" => 1,
+            "'命名空间接口错误'" => 1,
+            "'限定命名空间接口错误'" => 1,
+        ], $found['server/src/Application/Error/Fake.php'] ?? []);
+    }
+
+    public function testErrorLogCalleeRejectsDeclarationAndInstantiation(): void
+    {
+        $tokens = token_get_all(<<<'PHP_FIXTURE'
+<?php
+function error_log($message) {}
+new error_log('构造参数');
+PHP_FIXTURE);
+        $openIndexes = [];
+        foreach ($tokens as $index => $token) {
+            if ($token === '(') {
+                $openIndexes[] = $index;
+            }
+        }
+
+        self::assertCount(2, $openIndexes);
+        self::assertFalse(isErrorLogCall($tokens, $openIndexes[0]));
+        self::assertFalse(isErrorLogCall($tokens, $openIndexes[1]));
+    }
+
     public function testScannerIgnoresContractBuildHeaderText(): void
     {
         file_put_contents(
