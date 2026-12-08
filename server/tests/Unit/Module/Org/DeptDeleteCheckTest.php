@@ -15,14 +15,13 @@ final class DeptDeleteCheckTest extends TestCase
 {
     public function testSerializeShape(): void
     {
-        $check = new DeptDeleteCheck(2, 1, [['id' => 7, 'name' => '只看技术部']], 3);
+        $check = new DeptDeleteCheck(2, 1, [['id' => 7, 'name' => '只看技术部']]);
 
         self::assertSame(
             [
                 'user_count' => 2,
                 'child_count' => 1,
                 'affected_roles' => [['id' => 7, 'name' => '只看技术部']],
-                'version' => '3',
             ],
             $check->jsonSerialize(),
         );
@@ -30,10 +29,10 @@ final class DeptDeleteCheckTest extends TestCase
 
     public function testSerializeEmptyRoles(): void
     {
-        $check = new DeptDeleteCheck(0, 0, [], 1);
+        $check = new DeptDeleteCheck(0, 0, []);
 
         self::assertSame(
-            ['user_count' => 0, 'child_count' => 0, 'affected_roles' => [], 'version' => '1'],
+            ['user_count' => 0, 'child_count' => 0, 'affected_roles' => []],
             $check->jsonSerialize(),
         );
     }

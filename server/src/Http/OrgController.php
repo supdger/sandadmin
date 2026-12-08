@@ -381,8 +381,12 @@ final class OrgController
         if (preg_match('/^"([1-9][0-9]{0,18})"$/', $raw, $match) !== 1) {
             throw OrgException::invalid(['version' => ['If-Match 版本格式不正确']]);
         }
+        $digits = $match[1];
+        if (strlen($digits) === 19 && strcmp($digits, '9223372036854775807') > 0) {
+            throw OrgException::invalid(['version' => ['If-Match 版本超出允许范围']]);
+        }
 
-        return (int) $match[1];
+        return (int) $digits;
     }
 
     private function idempotencyKey(Request $request): ?string

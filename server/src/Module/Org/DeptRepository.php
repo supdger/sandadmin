@@ -94,6 +94,15 @@ final class DeptRepository extends Repository
         return $this->deleteRow($deptId) > 0;
     }
 
+    /** 带业务版本的硬删除谓词；受影响行不是 1 时由服务层区分过期与不存在。 */
+    public function deleteWithVersion(int $deptId, int $expectedVersion): bool
+    {
+        return $this->connection->executeStatement(
+            'DELETE FROM sand_system_dept WHERE id = :id AND version = :expected_version',
+            ['id' => $deptId, 'expected_version' => $expectedVersion],
+        ) === 1;
+    }
+
     /**
      * 清掉用户担任的部门负责人；返回被置空的部门数。
      * 软删用户时由 UserDeletion 在同一事务调用（FK 只覆盖硬删，软删不会触发 SET NULL）。
@@ -109,6 +118,9 @@ final class DeptRepository extends Repository
             foreach ($rows as $row) {
                 $deptId = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
                 $expectedVersion = is_numeric($row['version'] ?? null) ? (int) $row['version'] : 0;
+                if ($expectedVersion >= PHP_INT_MAX) {
+                    throw new \RuntimeException('部门版本已到上限，不能继续清理负责人');
+                }
                 $affected = $this->connection->executeStatement(
                     'UPDATE sand_system_dept SET leader_id = NULL, version = version + 1, update_time = CURRENT_TIMESTAMP'
                     . ' WHERE id = :dept_id AND version = :expected_version',

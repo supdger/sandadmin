@@ -96,11 +96,15 @@ describe('DeptsPage', () => {
     expect(row).not.toBeNull();
     await userEvent.click(within(row as HTMLElement).getByRole('button', { name: '编辑' }));
     expect(await screen.findByText('上级部门')).toBeInTheDocument();
+    const nameInput = screen.getByLabelText('部门名称');
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, '技术部草稿');
     await userEvent.click(screen.getByRole('button', { name: '保存' }));
 
     expect((await screen.findAllByText('刚被别人改过。你的修改还保留着，请刷新最新内容后再决定怎么改')).length).toBeGreaterThan(0);
     expect(screen.getByText('上级部门')).toBeInTheDocument();
-    expect(captured).toMatchObject({ name: '技术部', version: '1' });
+    expect(screen.getByLabelText('部门名称')).toHaveValue('技术部草稿');
+    expect(captured).toMatchObject({ name: '技术部草稿', version: '1' });
   });
 
   it('hides write controls for view-only accounts', async () => {

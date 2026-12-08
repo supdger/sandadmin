@@ -17,7 +17,7 @@ x-error-catalog:
   RATE_LIMITED:        {http_status: 429, summary: 请求太频繁，请稍后再试, common: true, note: 全局限流中间件发出并带 Retry-After}
   INTERNAL_ERROR:      {http_status: 500, summary: 系统出了点问题，请稍后再试, common: true}
   DEPENDENCY_UNAVAILABLE: {http_status: 503, summary: 依赖服务暂时不可用}
-  WRITE_OUTCOME_UNKNOWN: {http_status: 409, summary: 写入结果不能确认，请先核对后再重试}
+  WRITE_OUTCOME_UNKNOWN: {http_status: 503, summary: 写入结果不能确认，请先核对后再重试}
   SESSION_EXPIRED:     {http_status: 401, summary: 会话过期或已吊销（B2 链预留）}
   NOT_FOUND:           {http_status: 404, summary: 要找的内容不存在或已被删除}
   IDEMPOTENCY_KEY_REUSED: {http_status: 409, summary: 相同请求标识被用于不同内容}
@@ -512,6 +512,17 @@ paths:
         - {name: unread_only, in: query, required: false, schema: {type: boolean}, description: 两种分页形状共用；是否只看未读}
         - {name: page, in: query, required: false, schema: {type: integer, minimum: 1}, description: 旧 offset 形状；OFFSET 超过 1000 返回 422}
         - {name: page_size, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100}, description: 旧 offset 形状；cursor 模式不得携带}
+      x-pagination-shapes:
+        offset:
+          query: [page, page_size, unread_only]
+          data_required: [items, total, page, page_size]
+          deep_offset_limit: 1000
+        cursor:
+          query: [pagination, limit, cursor, unread_only]
+          data_required: [items, next_cursor, has_more]
+          forbidden_query: [page, page_size, sort]
+          cursor_max_length: 1024
+          cursor_ttl_seconds: 900
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/notifications/{notification_id}/read:
     post:
@@ -881,6 +892,26 @@ paths:
       x-error-codes: [DEPT_NOT_FOUND, DEPT_NAME_TAKEN, STALE_VERSION]
       parameters:
         - {name: dept_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version:
+                  type: string
+                  pattern: '^[1-9][0-9]{0,18}$'
+                  x-max-decimal: '9223372036854775807'
+                  description: 当前部门业务版本；严格模式必填。新旧字段同时出现时 version 优先。
+                base_version:
+                  type: string
+                  description: 滚动兼容窗旧字段；version 存在时忽略。
+      x-versioned-resource:
+        version_field: version
+        wire_type: decimal-string
+        minimum: '1'
+        maximum: '9223372036854775807'
       responses: {'200': {description: 契约信封}}
     delete:
       operationId: deptsDestroy
@@ -892,7 +923,7 @@ paths:
       x-error-codes: [DEPT_NOT_FOUND, DEPT_NOT_EMPTY, STALE_VERSION]
       parameters:
         - {name: dept_id, in: path, required: true, schema: {type: string}}
-        - {name: If-Match, in: header, required: true, schema: {type: string, pattern: '^\\"0|[1-9][0-9]{0,18}\\"$'}, description: 当前部门十进制版本，必须带引号}
+        - {name: If-Match, in: header, required: false, schema: {type: string, pattern: '^\x22(?:[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7])\x22$'}, description: 当前部门十进制版本，必须带引号；严格模式必填，兼容窗缺失时按旧请求处理}
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/depts/{dept_id}/delete-check:
     get:

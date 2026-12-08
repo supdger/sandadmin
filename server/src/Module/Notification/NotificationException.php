@@ -30,17 +30,6 @@ final class NotificationException extends \RuntimeException
         return new self(400, ErrorCodeRegistry::VALIDATION_FAILED, $message, $fields);
     }
 
-    /** @param array<string, list<string>> $fields */
-    public static function invalidCursor(array $fields, string $message = '请求内容有误，请按提示修改'): self
-    {
-        return new self(422, ErrorCodeRegistry::VALIDATION_FAILED, $message, $fields);
-    }
-
-    public static function dependencyUnavailable(): self
-    {
-        return new self(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, '游标分页还没配置好，请稍后再试', []);
-    }
-
     public static function notFound(): self
     {
         return new self(404, ErrorCodeRegistry::NOT_FOUND, '这条消息不存在', []);

@@ -50,7 +50,7 @@ final class DeptVersionTest extends TestCase
         $this->actor = new OrgActor(0, '版本测试员', null, true, ['*']);
     }
 
-    public function testCorrectVersionIncrementsAndStaleVersionConflicts(): void
+    public function testConcurrentUpdateAndDeleteUseVersionPredicate(): void
     {
         $dept = self::$kernel->depts->create(['name' => '版测部门'], $this->actor, 'req-v1', '127.0.0.1', null);
         $deptId = OrgSql::int($dept['id']);
@@ -73,6 +73,11 @@ final class DeptVersionTest extends TestCase
             self::assertSame('STALE_VERSION', $error->errorCode);
         }
         self::assertSame('版测部门改', self::$conn->fetchOne('SELECT name FROM sand_system_dept WHERE id = ?', [$deptId]));
+        self::assertSame(
+            0,
+            OrgSql::int(self::$conn->fetchOne("SELECT COUNT(*) FROM sand_system_audit_log WHERE request_id = 'req-v3' AND succeeded = true")),
+            '失败写者不得留下成功审计',
+        );
     }
 
     public function testMalformedVersionIsValidationFailure(): void
@@ -104,11 +109,16 @@ final class DeptVersionTest extends TestCase
         } catch (OrgException $error) {
             self::assertSame('STALE_VERSION', $error->errorCode);
         }
+        self::assertSame(
+            0,
+            OrgSql::int(self::$conn->fetchOne("SELECT COUNT(*) FROM sand_system_audit_log WHERE request_id = 'req-v7' AND succeeded = true")),
+            '失败删除不得留下成功审计',
+        );
         self::$kernel->depts->remove($deptId, $this->actor, 'req-v8', '127.0.0.1', null, 1);
         self::assertFalse(self::$conn->fetchOne('SELECT 1 FROM sand_system_dept WHERE id = ?', [$deptId]));
     }
 
-    public function testClearLeaderAdvancesDeptVersion(): void
+    public function testLeaderClearBumpsVersion(): void
     {
         $dept = self::$kernel->depts->create(['name' => '版测负责人'], $this->actor, 'req-v9', '127.0.0.1', null);
         $role = self::$kernel->roles->create(['name' => '版测角色'], $this->actor, 'req-v10', '127.0.0.1', null);
@@ -126,6 +136,10 @@ final class DeptVersionTest extends TestCase
 
         self::assertSame(1, $cleared);
         self::assertSame(2, OrgSql::int(self::$conn->fetchOne('SELECT version FROM sand_system_dept WHERE id = ?', [$deptId])));
+
+        self::$conn->executeStatement('UPDATE sand_system_dept SET leader_id = ? WHERE id = ?', [OrgSql::int($user['id']), $deptId]);
+        self::$kernel->users->remove(OrgSql::int($user['id']), $this->actor, 'req-v12', '127.0.0.1', null);
+        self::assertSame(3, OrgSql::int(self::$conn->fetchOne('SELECT version FROM sand_system_dept WHERE id = ?', [$deptId])), 'UserService 删除联动也必须推进部门版本');
     }
 
     private static function wipe(): void

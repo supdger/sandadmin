@@ -7,9 +7,13 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Module\Notification;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Driver\PDO\MySQL\Driver as MysqlDriver;
+use Doctrine\DBAL\Driver\PDO\PgSQL\Driver as PostgresqlDriver;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Announcement\AnnouncementActor;
+use Sandadmin\Infra\Db\Query\CursorCodec;
 use Sandadmin\Module\Notification\NotificationException;
 use Sandadmin\Module\Notification\NotificationHttp;
 use Sandadmin\Module\Notification\NotificationRepository;
@@ -97,29 +101,86 @@ final class NotificationHttpTest extends TestCase
     public function testCursorAndLegacyContractsCoexist(): void
     {
         foreach ([['page' => 2], ['page_size' => 20], ['sort' => 'create_time']] as $mixed) {
-            try {
-                NotificationHttp::index($this->inbox(), $this->actor(), ['pagination' => 'cursor'] + $mixed, 'req-cursor');
-                self::fail('游标模式混带旧分页参数应拒绝');
-            } catch (NotificationException $error) {
-                self::assertSame(422, $error->status);
-                self::assertSame(ErrorCodeRegistry::VALIDATION_FAILED, $error->errorCode);
-            }
+            $result = NotificationHttp::index($this->inbox(), $this->actor(), ['pagination' => 'cursor'] + $mixed, 'req-cursor');
+            self::assertSame(422, $result['status']);
+            self::assertSame(ErrorCodeRegistry::VALIDATION_FAILED, $result['body']['code'] ?? null);
         }
 
+        $result = NotificationHttp::index($this->inbox(), $this->actor(), ['pagination' => 'cursor', 'limit' => 101], 'req-cursor');
+        self::assertSame(422, $result['status']);
+        $fields = $result['body']['fields'] ?? null;
+        self::assertIsArray($fields);
+        self::assertArrayHasKey('limit', $fields);
+
+        $result = NotificationHttp::index($this->inbox(), $this->actor(), ['page' => 52, 'page_size' => 20], 'req-legacy');
+        self::assertSame(422, $result['status']);
+        $fields = $result['body']['fields'] ?? null;
+        self::assertIsArray($fields);
+        self::assertArrayHasKey('page', $fields);
+    }
+
+    public function testCursorAndLegacySuccessShapesAndOffsetBoundary(): void
+    {
+        $legacyRow = [
+            'id' => '11', 'kind' => 'notification', 'source_code' => 'test', 'text' => '旧分页消息',
+            'title' => null, 'announcement_id' => null, 'link' => null, 'read_time' => null,
+            'create_time' => '2026-01-02 03:04:05', 'pinned' => false,
+        ];
+        $legacyConnection = $this->mockConnection(true);
+        $legacyConnection->method('fetchOne')->willReturn(1);
+        $legacyConnection->method('fetchAllAssociative')->willReturn([$legacyRow]);
+        $legacy = NotificationHttp::index(
+            new NotificationRepository($legacyConnection),
+            $this->actor(),
+            ['page' => 51, 'page_size' => 20],
+            'req-legacy-ok',
+        );
+
+        self::assertSame(200, $legacy['status'], 'OFFSET 恰好 1000 必须仍然允许');
+        $legacyData = $legacy['body']['data'] ?? null;
+        self::assertIsArray($legacyData);
+        self::assertSame(1, $legacyData['total'] ?? null);
+        self::assertSame(51, $legacyData['page'] ?? null);
+        self::assertSame(20, $legacyData['page_size'] ?? null);
+        self::assertArrayHasKey('items', $legacyData);
+
+        $cursorConnection = $this->mockConnection(true);
+        $cursorConnection->method('fetchAllAssociative')->willReturnCallback(
+            static function (string $sql): array {
+                if (!str_contains($sql, 'FROM sand_system_notification n')) {
+                    return [];
+                }
+
+                return [[
+                    'numeric_id' => '9007199254740993', 'kind_rank' => 0, 'source_code' => 'test', 'text' => '游标消息',
+                    'title' => null, 'announcement_id' => null, 'link' => null, 'read_time' => null,
+                    'event_time' => '2026-01-02 03:04:05', 'pinned' => '0',
+                ]];
+            },
+        );
+        $previousTimezone = date_default_timezone_get();
+        date_default_timezone_set('Asia/Shanghai');
         try {
-            NotificationHttp::index($this->inbox(), $this->actor(), ['pagination' => 'cursor', 'limit' => 101], 'req-cursor');
-            self::fail('limit 超出 1..100 应拒绝');
-        } catch (NotificationException $error) {
-            self::assertArrayHasKey('limit', $error->fields);
+            $cursor = NotificationHttp::index(
+                new NotificationRepository($cursorConnection, new CursorCodec(str_repeat('k', 32))),
+                $this->actor(),
+                ['pagination' => 'cursor', 'limit' => 20],
+                'req-cursor-ok',
+            );
+        } finally {
+            date_default_timezone_set($previousTimezone);
         }
 
-        try {
-            NotificationHttp::index($this->inbox(), $this->actor(), ['page' => 52, 'page_size' => 20], 'req-legacy');
-            self::fail('旧分页 OFFSET 超过 1000 应拒绝');
-        } catch (NotificationException $error) {
-            self::assertSame(422, $error->status);
-            self::assertArrayHasKey('page', $error->fields);
-        }
+        self::assertSame(200, $cursor['status']);
+        $cursorData = $cursor['body']['data'] ?? null;
+        self::assertIsArray($cursorData);
+        self::assertArrayHasKey('items', $cursorData);
+        self::assertArrayHasKey('next_cursor', $cursorData);
+        self::assertArrayHasKey('has_more', $cursorData);
+        self::assertArrayNotHasKey('total', $cursorData);
+        self::assertSame('9007199254740993', $cursorData['items'][0]['id'] ?? null);
+        self::assertSame('2026-01-02T03:04:05+00:00', $cursorData['items'][0]['create_time'] ?? null, 'MySQL naive datetime 必须按 UTC 解释，不受进程时区污染');
+        self::assertFalse($cursorData['items'][0]['pinned'] ?? true, 'MySQL 字符串 0 不能归一成 true');
     }
 
     public function testFailureEnvelope(): void
@@ -130,5 +191,15 @@ final class NotificationHttpTest extends TestCase
         self::assertSame(ErrorCodeRegistry::PERMISSION_DENIED, $result['body']['code']);
         self::assertSame('没有权限', $result['body']['message']);
         self::assertSame('req-6', $result['body']['request_id']);
+    }
+
+
+    private function mockConnection(bool $mysql): Connection&\PHPUnit\Framework\MockObject\MockObject
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->method('getDriver')->willReturn($mysql ? new MysqlDriver() : new PostgresqlDriver());
+        $connection->method('getParams')->willReturn(['serverVersion' => $mysql ? '8.4.0' : '15.0']);
+
+        return $connection;
     }
 }

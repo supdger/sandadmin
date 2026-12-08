@@ -68,21 +68,6 @@ $connection = [
 
 // connections.pgsql 是既有读取方使用的连接键；DB_TYPE=mysql 时它承载同一份
 // mysql 活动连接，connections.mysql 供按驱动寻址的新读取方使用。
-// 消息游标密钥与部门版本开关只在启动时读取，不热更新；已安装配置非法即拒绝启动。
-if ($envFileExists) {
-    $cursorKey = env('DB_CURSOR_HMAC_KEY', '');
-    $cursorKey = is_string($cursorKey) ? trim($cursorKey) : '';
-    $decodedCursorKey = $cursorKey === '' ? false : base64_decode($cursorKey, true);
-    if (!is_string($decodedCursorKey) || strlen($decodedCursorKey) !== 32) {
-        throw new \RuntimeException('环境变量 DB_CURSOR_HMAC_KEY 必须是 base64 编码的 32 字节随机密钥。');
-    }
-    $requireDeptVersion = env('DB_REQUIRE_DEPT_VERSION', 'false');
-    $requireDeptVersion = is_string($requireDeptVersion) ? strtolower(trim($requireDeptVersion)) : 'false';
-    if (!in_array($requireDeptVersion, ['1', '0', 'true', 'false', 'yes', 'no', 'on', 'off'], true)) {
-        throw new \RuntimeException('环境变量 DB_REQUIRE_DEPT_VERSION 只能是 true 或 false。');
-    }
-}
-
 $connections = ['pgsql' => $connection];
 if ($isMysql) {
     $connections['mysql'] = $connection;

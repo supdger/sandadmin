@@ -7,7 +7,15 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Module\Notification;
 
+use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Driver;
+use Doctrine\DBAL\Driver\Connection as DriverConnection;
+use Doctrine\DBAL\Driver\Middleware;
+use Doctrine\DBAL\Driver\Middleware\AbstractConnectionMiddleware;
+use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
+use Doctrine\DBAL\Driver\Result;
+use Doctrine\DBAL\Driver\Statement;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
@@ -28,6 +36,7 @@ final class NotificationRepositoryTest extends TestCase
     private const NOW = '2026-06-01T12:00:00+00:00';
 
     private static Connection $conn;
+    private static SqlRecorder $sqlRecorder;
     private static int $deptId;
     private static int $otherDeptId;
     private static int $userId;
@@ -40,7 +49,10 @@ final class NotificationRepositoryTest extends TestCase
         if (!is_string($url) || $url === '') {
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        self::$sqlRecorder = new SqlRecorder();
+        $configuration = new Configuration();
+        $configuration->setMiddlewares([self::$sqlRecorder]);
+        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url), $configuration);
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '1380000060%'");
         self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name LIKE 'cknotif%'");
         self::$conn->executeStatement(
@@ -242,7 +254,7 @@ final class NotificationRepositoryTest extends TestCase
         self::assertNull($third->nextCursor);
     }
 
-    public function testSeekAcrossSameSecondSameLargeId(): void
+    public function testSeekAcrossTiesWithoutCountOrOffset(): void
     {
         $id = 9007199254740993;
         $time = SqlDialect::fromConnection(self::$conn)->formatTime(new \DateTimeImmutable('2026-01-05T00:00:00+00:00'));
@@ -264,12 +276,50 @@ final class NotificationRepositoryTest extends TestCase
             ],
         );
 
+        self::$sqlRecorder->clear();
         $first = $this->inbox->listInboxCursor(self::$userId, null, false, 1, $this->now());
         self::assertSame('announcement', $first->items[0]['kind'] ?? null, '同时同号时公告秩 1 排在通知秩 0 前');
         self::assertSame((string) $id, $first->items[0]['id'] ?? null);
+        $this->assertCursorBranchSql(self::$sqlRecorder->queries, 2);
+
+        self::$sqlRecorder->clear();
         $second = $this->inbox->listInboxCursor(self::$userId, null, false, 1, $this->now(), $first->nextCursor ?? '');
         self::assertSame('notification', $second->items[0]['kind'] ?? null);
         self::assertSame((string) $id, $second->items[0]['id'] ?? null, '大于 2^53 的编号必须按字符串无损返回');
+        $this->assertCursorBranchSql(self::$sqlRecorder->queries, 2);
+    }
+
+    /** @param list<string> $queries */
+    private function assertCursorBranchSql(array $queries, int $branchLimit): void
+    {
+        self::assertCount(2, $queries, '游标每页只下发通知与公告两个限量分支');
+        $joined = implode("\n", $queries);
+        self::assertStringNotContainsStringIgnoringCase('COUNT(', $joined);
+        self::assertStringNotContainsStringIgnoringCase('OFFSET', $joined);
+        self::assertSame(1, substr_count($joined, 'FROM sand_system_notification n'));
+        self::assertSame(1, substr_count($joined, 'FROM sand_system_announcement a'));
+        foreach ($queries as $sql) {
+            self::assertStringContainsString('LIMIT ' . $branchLimit, $sql);
+        }
+    }
+
+    public function testCursorRechecksWithdrawnAndScopeAcrossPages(): void
+    {
+        $first = NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif翻页头条', 'scope' => 'dept', 'published_time' => '2026-01-05T00:00:00+00:00']);
+        $withdrawn = NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif翻页撤回', 'scope' => 'dept', 'published_time' => '2026-01-04T00:00:00+00:00']);
+        $removed = NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif翻页移出范围', 'scope' => 'dept', 'published_time' => '2026-01-03T00:00:00+00:00']);
+        foreach ([$first, $withdrawn, $removed] as $announcementId) {
+            $this->addDeptLink($announcementId, self::$deptId);
+        }
+        $notice = NotificationFixture::insertNotification(self::$conn, self::$userId, ['text' => 'cknotif翻页兜底', 'create_time' => '2026-01-02T00:00:00+00:00']);
+
+        $page = $this->inbox->listInboxCursor(self::$userId, self::$deptId, false, 1, $this->now());
+        self::assertSame([(string) $first], array_column($page->items, 'id'));
+        self::$conn->update('sand_system_announcement', ['state' => 'withdrawn'], ['id' => $withdrawn]);
+        self::$conn->delete('sand_system_announcement_dept', ['announcement_id' => $removed, 'dept_id' => self::$deptId]);
+
+        $next = $this->inbox->listInboxCursor(self::$userId, self::$deptId, false, 1, $this->now(), $page->nextCursor ?? '');
+        self::assertSame([(string) $notice], array_column($next->items, 'id'), '撤回与范围变化必须在下一页重新按主库可见性过滤');
     }
 
     public function testCursorRejectsReuseAcrossUnreadFilter(): void
@@ -308,5 +358,67 @@ final class NotificationRepositoryTest extends TestCase
             OrgSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_announcement_read WHERE user_id = ?', [self::$userId])),
             '重复调用靠 ON CONFLICT DO NOTHING 不重复记行',
         );
+    }
+}
+
+
+/** 测试专用 SQL 记录器：只记录文本，不改参数与结果。 */
+final class SqlRecorder implements Middleware
+{
+    /** @var list<string> */
+    public array $queries = [];
+
+    public function wrap(Driver $driver): Driver
+    {
+        return new SqlRecordingDriver($driver, $this);
+    }
+
+    public function clear(): void
+    {
+        $this->queries = [];
+    }
+}
+
+/** @phpstan-import-type Params from \Doctrine\DBAL\DriverManager */
+final class SqlRecordingDriver extends AbstractDriverMiddleware
+{
+    public function __construct(Driver $driver, private readonly SqlRecorder $recorder)
+    {
+        parent::__construct($driver);
+    }
+
+    /** @phpstan-param Params $params */
+    public function connect(array $params): DriverConnection
+    {
+        return new SqlRecordingConnection(parent::connect($params), $this->recorder);
+    }
+}
+
+final class SqlRecordingConnection extends AbstractConnectionMiddleware
+{
+    public function __construct(DriverConnection $connection, private readonly SqlRecorder $recorder)
+    {
+        parent::__construct($connection);
+    }
+
+    public function prepare(string $sql): Statement
+    {
+        $this->recorder->queries[] = $sql;
+
+        return parent::prepare($sql);
+    }
+
+    public function query(string $sql): Result
+    {
+        $this->recorder->queries[] = $sql;
+
+        return parent::query($sql);
+    }
+
+    public function exec(string $sql): int|string
+    {
+        $this->recorder->queries[] = $sql;
+
+        return parent::exec($sql);
     }
 }

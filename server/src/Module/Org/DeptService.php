@@ -113,8 +113,9 @@ final class DeptService
     public function update(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
     {
         $before = $this->requireRow($id);
-        $base = $this->readBaseVersion($body);
-        $expectedVersion = $this->readExpectedVersion($body, $base === null);
+        $hasNewVersion = array_key_exists('version', $body) && $body['version'] !== null && $body['version'] !== '';
+        $base = $hasNewVersion ? null : $this->readBaseVersion($body);
+        $expectedVersion = $this->readExpectedVersion($body);
         $draft = $this->draft($body);
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         try {
@@ -122,6 +123,9 @@ final class DeptService
                 $locked = $this->connection->fetchAssociative('SELECT id, name, status, version FROM sand_system_dept WHERE id = :id FOR UPDATE', ['id' => $id]);
                 if ($locked === false) {
                     throw OrgException::deptNotFound();
+                }
+                if (OrgSql::int($locked['version'] ?? null) >= PHP_INT_MAX) {
+                    throw OrgException::invalid(['version' => ['部门版本已到上限，请先由管理员处理数据版本']]);
                 }
                 if ($draft['parent_id'] === $id) {
                     throw OrgException::invalid(['parent_id' => ['不能把部门挪到它自己下面']]);
@@ -191,7 +195,7 @@ final class DeptService
             'user_count' => $check->userCount,
             'child_count' => $check->childCount,
             'affected_roles' => $roles,
-            'version' => (string) $check->version,
+            'version' => (string) $this->deletion->version($id),
         ];
     }
 
@@ -287,12 +291,12 @@ final class DeptService
     }
 
     /**
-     * version 是严格十进制字符串；兼容窗内仍接受旧 base_version，
-     * DB_REQUIRE_DEPT_VERSION=true 时新版字段缺失按 422 拒绝。
+     * version 是严格十进制字符串；新旧字段同时出现时只采用 version。
+     * 兼容窗内没有 version 才接受旧 base_version，DB_REQUIRE_DEPT_VERSION=true 时新版字段缺失按 422 拒绝。
      *
      * @param array<string, mixed> $body
      */
-    private function readExpectedVersion(array $body, bool $mayUseLegacy): ?int
+    private function readExpectedVersion(array $body): ?int
     {
         $strict = $this->requiresDeptVersion();
         if (!array_key_exists('version', $body) || $body['version'] === null || $body['version'] === '') {
@@ -300,9 +304,6 @@ final class DeptService
                 throw OrgException::invalid(['version' => ['请带上刚读到的部门版本']]);
             }
             return null;
-        }
-        if (!$mayUseLegacy) {
-            // 新旧字段同时出现时以 version 为准；base_version 不再参与条件。
         }
         $raw = $body['version'];
         if (!is_string($raw) || preg_match('/^[1-9][0-9]{0,18}$/', $raw) !== 1) {

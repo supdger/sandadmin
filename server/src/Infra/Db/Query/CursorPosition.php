@@ -14,12 +14,15 @@ final readonly class CursorPosition
         public \DateTimeImmutable $eventTime,
         public int $kindRank,
         public string $numericId,
+        public ?\DateTimeImmutable $cutoffTime = null,
     ) {
         if ($kindRank < 0) {
             throw new \InvalidArgumentException('kind_rank 不能为负数');
         }
-        if (preg_match('/^[1-9][0-9]{0,18}$/', $numericId) !== 1) {
-            throw new \InvalidArgumentException('numeric_id 必须是正整数十进制字符串');
+        if (preg_match('/^[1-9][0-9]{0,18}$/', $numericId) !== 1
+            || (strlen($numericId) === 19 && strcmp($numericId, '9223372036854775807') > 0)
+        ) {
+            throw new \InvalidArgumentException('numeric_id 必须是 signed bigint 正整数十进制字符串');
         }
     }
 

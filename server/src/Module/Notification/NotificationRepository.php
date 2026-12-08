@@ -42,9 +42,13 @@ final class NotificationRepository
         }
         $scope = new CursorScope('notifications.index', $userId, $deptId, $unreadOnly, $limit);
         $position = $cursor === '' ? null : $this->cursorCodec->decode($cursor, $scope);
+        $effectiveNow = $now;
+        if ($position instanceof CursorPosition && $position->cutoffTime instanceof \DateTimeImmutable) {
+            $effectiveNow = $position->cutoffTime;
+        }
         $rows = array_merge(
             $this->notificationCursorRows($userId, $unreadOnly, $limit + 1, $position),
-            $this->announcementCursorRows($userId, $deptId, $unreadOnly, $limit + 1, $now, $position),
+            $this->announcementCursorRows($userId, $deptId, $unreadOnly, $limit + 1, $effectiveNow, $position),
         );
         usort($rows, static fn (array $left, array $right): int => self::compareRowsDesc($left, $right));
         $hasMore = count($rows) > $limit;
@@ -52,7 +56,10 @@ final class NotificationRepository
         $nextCursor = null;
         if ($hasMore && $pageRows !== []) {
             $last = $pageRows[array_key_last($pageRows)];
-            $nextCursor = $this->cursorCodec->encode(new CursorPosition($last['event_time'], $last['kind_rank'], $last['numeric_id']), $scope);
+            $nextCursor = $this->cursorCodec->encode(
+                new CursorPosition($last['event_time'], $last['kind_rank'], $last['numeric_id']),
+                $scope->withCutoff($effectiveNow),
+            );
         }
         return new CursorPage(array_map(fn (array $row): array => $this->cursorItem($row), $pageRows), $nextCursor, $hasMore);
     }
@@ -112,7 +119,7 @@ final class NotificationRepository
             if (!is_scalar($event)) {
                 throw new \RuntimeException('消息游标时间形状不正确');
             }
-            $event = new \DateTimeImmutable((string) $event);
+            $event = $this->parseDbTime((string) $event);
         }
         $announcementId = $row['announcement_id'] ?? null;
         $readTime = $row['read_time'] ?? null;
@@ -124,9 +131,9 @@ final class NotificationRepository
             'title' => is_string($row['title'] ?? null) ? $row['title'] : null,
             'announcement_id' => is_scalar($announcementId) ? (string) $announcementId : null,
             'link' => is_string($row['link'] ?? null) ? $row['link'] : null,
-            'read_time' => is_string($readTime) ? (new \DateTimeImmutable($readTime))->format(DATE_ATOM) : null,
+            'read_time' => is_string($readTime) ? $this->parseDbTime($readTime)->format(DATE_ATOM) : null,
             'event_time' => $event,
-            'pinned' => (bool) ($row['pinned'] ?? false),
+            'pinned' => $this->boolValue($row['pinned'] ?? false),
         ];
     }
 
@@ -194,7 +201,7 @@ final class NotificationRepository
             $types['dept'] = ParameterType::INTEGER;
         }
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT * FROM ' . $from
+            'SELECT id, kind, source_code, text, title, announcement_id, link, read_time, create_time, pinned FROM ' . $from
             . ' ORDER BY pinned DESC, create_time DESC, id DESC'
             . ' LIMIT :limit OFFSET :offset',
             $params,
@@ -271,16 +278,10 @@ final class NotificationRepository
             . ' WHERE d.announcement_id = a.id AND d.dept_id = :dept))';
     }
 
-    private function resolveNullText(SqlDialect $dialect): string
-    {
-        // SqlDialect 的文本转换只接受标识符；PostgreSQL 由 UNION 另一侧的文本列推断空值类型。
-        return $dialect->isMysql() ? 'CAST(NULL AS CHAR)' : 'NULL';
-    }
-
     private function inboxSql(string $scope): string
     {
         $dialect = $this->resolveDialect();
-        $nullText = $this->resolveNullText($dialect);
+        $nullText = $dialect->nullTextExpression();
         $notificationId = $dialect->textExpression('n.id');
         $announcementId = $dialect->textExpression('a.id');
         $sourceCode = $dialect->textExpression('n.source_code');
@@ -301,6 +302,20 @@ final class NotificationRepository
             . " WHERE a.state = 'published'"
             . ' AND (a.expire_time IS NULL OR a.expire_time > :now)'
             . $scope;
+    }
+
+    private function parseDbTime(string $value): \DateTimeImmutable
+    {
+        if ($this->resolveDialect()->isMysql()) {
+            return new \DateTimeImmutable($value, new \DateTimeZone('UTC'));
+        }
+
+        return new \DateTimeImmutable($value);
+    }
+
+    private function boolValue(mixed $value): bool
+    {
+        return $value === true || $value === 't' || $value === '1' || $value === 1;
     }
 
     private function resolveDialect(): SqlDialect
@@ -328,8 +343,8 @@ final class NotificationRepository
             'title' => is_string($row['title'] ?? null) ? $row['title'] : null,
             'announcement_id' => is_scalar($announcementId) && (string) $announcementId !== '' ? (string) $announcementId : null,
             'link' => is_string($row['link'] ?? null) ? $row['link'] : null,
-            'read_time' => is_string($readTime) ? (new \DateTimeImmutable($readTime))->format(DATE_ATOM) : null,
-            'create_time' => is_string($createTime) ? (new \DateTimeImmutable($createTime))->format(DATE_ATOM) : '',
+            'read_time' => is_string($readTime) ? $this->parseDbTime($readTime)->format(DATE_ATOM) : null,
+            'create_time' => is_string($createTime) ? $this->parseDbTime($createTime)->format(DATE_ATOM) : '',
         ];
     }
 }

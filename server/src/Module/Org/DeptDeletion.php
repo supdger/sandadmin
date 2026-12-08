@@ -64,9 +64,25 @@ final readonly class DeptDeletion
             if ($expectedVersion !== null && $locked->version !== $expectedVersion) {
                 throw new DeptStaleVersionException('这条刚被别人改过，刷新后再改');
             }
-            $this->depts->delete($deptId);
+            if (!$this->depts->deleteWithVersion($deptId, $locked->version)) {
+                if ($this->depts->find($deptId) === null) {
+                    throw new DeptNotFoundException('部门不存在或已被删除');
+                }
+                throw new DeptStaleVersionException('这条刚被别人改过，刷新后再改');
+            }
             $this->roles->scopeToSelf(array_column($check->affectedRoles, 'id'));
         });
+    }
+
+    /** 删除确认需要回传的当前业务版本；独立读取，最终删除仍由 If-Match 谓词裁决。 */
+    public function version(int $deptId): int
+    {
+        $dept = $this->depts->find($deptId);
+        if ($dept === null) {
+            throw new DeptNotFoundException('部门不存在或已被删除');
+        }
+
+        return $dept->version;
     }
 
     private function buildCheck(int $deptId): DeptDeleteCheck
@@ -80,7 +96,6 @@ final readonly class DeptDeletion
             $this->users->countInDept($deptId),
             $this->depts->countChildren($deptId),
             $this->roles->listSolelyScopedTo($deptId),
-            $dept->version,
         );
     }
 }

@@ -43,6 +43,7 @@ final readonly class CursorCodec
             'v' => self::VERSION,
             'exp' => ($this->clock)() + self::TTL_SECONDS,
             'scope' => $scope->digest(),
+            'cutoff_time' => $scope->cutoffTimeText(),
             'event_time' => $position->eventTimeText(),
             'kind_rank' => $position->kindRank,
             'numeric_id' => $position->numericId,
@@ -78,10 +79,17 @@ final readonly class CursorCodec
         if (!is_array($payload)) {
             throw new \InvalidArgumentException('游标格式不正确');
         }
+        if ($scope->cutoffTime instanceof \DateTimeImmutable
+            && is_string($payload['cutoff_time'] ?? null)
+            && $scope->cutoffTimeText() !== $payload['cutoff_time']
+        ) {
+            throw new \InvalidArgumentException('游标截止不能用于当前查询');
+        }
         if (($payload['v'] ?? null) !== self::VERSION
             || !is_int($payload['exp'] ?? null)
             || $payload['exp'] <= ($this->clock)()
-            || ($payload['scope'] ?? null) !== $scope->digest()
+            || !is_string($payload['cutoff_time'] ?? null)
+            || ($payload['scope'] ?? null) !== $scope->digest((string) $payload['cutoff_time'])
             || !is_string($payload['event_time'] ?? null)
             || !is_int($payload['kind_rank'] ?? null)
             || !is_string($payload['numeric_id'] ?? null)
@@ -90,11 +98,12 @@ final readonly class CursorCodec
         }
         try {
             $eventTime = new \DateTimeImmutable($payload['event_time']);
+            $cutoffTime = new \DateTimeImmutable($payload['cutoff_time']);
         } catch (\Exception $exception) {
             throw new \InvalidArgumentException('游标时间不正确', 0, $exception);
         }
 
-        return new CursorPosition($eventTime, $payload['kind_rank'], $payload['numeric_id']);
+        return new CursorPosition($eventTime, $payload['kind_rank'], $payload['numeric_id'], $cutoffTime);
     }
 
     private static function base64Url(string $raw): string

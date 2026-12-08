@@ -88,6 +88,13 @@ final class SqlDialect
         return $this->platform === SqlPlatform::Postgresql;
     }
 
+
+    /** UNION 中文本列的空值：MySQL 需要显式字符 cast，PostgreSQL 由另一侧文本列推断。 */
+    public function nullTextExpression(): string
+    {
+        return $this->isMysql() ? 'CAST(NULL AS CHAR)' : 'NULL';
+    }
+
     /**
      * 引用单个或点分段标识符；输入只允许字母/数字/下划线，保留字也会被引用。
      */

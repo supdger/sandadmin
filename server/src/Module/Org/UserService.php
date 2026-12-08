@@ -415,6 +415,9 @@ final class UserService
                 [$id],
             );
             foreach ($leaderRows as $leaderRow) {
+                if (OrgSql::int($leaderRow['version'] ?? null) >= PHP_INT_MAX) {
+                    throw OrgException::invalid(['version' => ['部门版本已到上限，请先由管理员处理数据版本']]);
+                }
                 $affected = $this->connection->executeStatement(
                     'UPDATE sand_system_dept SET leader_id = NULL, version = version + 1, update_time = CURRENT_TIMESTAMP'
                     . ' WHERE id = :dept_id AND version = :expected_version',

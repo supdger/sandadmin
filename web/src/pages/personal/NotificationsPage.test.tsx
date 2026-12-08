@@ -155,6 +155,8 @@ describe('NotificationsPage', () => {
     renderPage();
 
     expect(await screen.findByText('第一页消息')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(seen.some((query) => query.includes('cursor=cursor-2'))).toBe(true));
     await userEvent.click(screen.getByRole('tab', { name: '未读' }));
 
     await waitFor(() => {

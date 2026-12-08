@@ -133,9 +133,9 @@ final class DeptDeletionTest extends OrgCase
     public function testDeleteWithCurrentVersionSucceeds(): void
     {
         $deptId = $this->addDept('技术部');
-        $check = $this->deletion->check($deptId);
+        $version = $this->deletion->version($deptId);
 
-        $this->deletion->delete($deptId, $check->version);
+        $this->deletion->delete($deptId, $version);
 
         self::assertNull($this->depts->find($deptId));
     }
