@@ -26,6 +26,10 @@ final class RoutedDatabase
     /** @var Closure(): ReplicaSample */
     private readonly Closure $sampleProvider;
 
+    private ?ReplicaSample $lastSample = null;
+
+    private float $lastSampleAt = 0.0;
+
     /**
      * @param callable(): Connection $primaryFactory
      * @param callable(): Connection|null $replicaFactory
@@ -188,7 +192,10 @@ final class RoutedDatabase
         if (!$subject instanceof VerifiedDatabaseSubject || !$this->stickiness instanceof WriteStickiness) {
             return false;
         }
-        $sample = ($this->sampleProvider)();
+        $sample = $this->currentSample();
+        if (!$sample instanceof ReplicaSample) {
+            return false;
+        }
         $eligible = $this->heartbeat->observe($sample, $this->definition->maxLagSeconds);
         $this->metrics->noteReplica($this->definition->logicalName, $sample->lagSeconds(), $eligible);
         if (!$eligible || $this->selector->select($this->definition, $sample) === null) {
@@ -199,6 +206,25 @@ final class RoutedDatabase
         } catch (\Throwable) {
             return false;
         }
+    }
+
+
+    /** 采样周期 2 秒；同一样本不会因高频读被重复计成多次健康证据。 */
+    private function currentSample(): ReplicaSample
+    {
+        $now = microtime(true);
+        if ($this->lastSample instanceof ReplicaSample && $now - $this->lastSampleAt < 2.0) {
+            return $this->lastSample;
+        }
+        try {
+            $sample = ($this->sampleProvider)();
+        } catch (\Throwable) {
+            $sample = ReplicaSample::unavailable($now);
+        }
+        $this->lastSample = $sample;
+        $this->lastSampleAt = $now;
+
+        return $sample;
     }
 
     /**

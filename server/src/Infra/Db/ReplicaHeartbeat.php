@@ -35,7 +35,7 @@ final class ReplicaHeartbeat
         $clockJump = false;
         if ($this->lastPrimaryTime !== null) {
             $delta = $sample->primaryTime - $this->lastPrimaryTime;
-            $clockJump = $delta < 0.0 || $delta > 0.25;
+            $clockJump = $delta < -0.25;
         }
         if ($this->lastObservedAt !== null && $sample->monotonicTime < $this->lastObservedAt) {
             $clockJump = true;
