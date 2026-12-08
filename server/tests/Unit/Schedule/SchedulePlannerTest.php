@@ -92,4 +92,17 @@ final class SchedulePlannerTest extends TestCase
 
         self::assertSame([], $plan->fireTimes);
     }
+
+    public function testFractionalOnceFiresOnlyOnce(): void
+    {
+        // 回归：once_at 带小数秒时触发时间写库截回整秒，单次任务不得在同一分钟反复执行。
+        $spec = ScheduleSpec::once(new \DateTimeImmutable('2026-01-01 00:00:30.500000+00:00'));
+        $expected = new \DateTimeImmutable('2026-01-01 00:00:30.000000+00:00');
+        $now = new \DateTimeImmutable('2026-01-01 00:00:30.700000+00:00');
+
+        $plan = SchedulePlanner::plan($spec, $expected, $now, 10);
+
+        self::assertCount(1, $plan->fireTimes);
+        self::assertNull($plan->nextRunTime);
+    }
 }

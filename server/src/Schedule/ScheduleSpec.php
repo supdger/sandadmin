@@ -55,7 +55,7 @@ final readonly class ScheduleSpec
                 throw new InvalidScheduleException('单次延时调度时间不正确', 0, $exception);
             }
 
-            return new self(null, $time->setTimezone(new \DateTimeZone('UTC')), null, $misfire);
+            return new self(null, self::wholeSecond($time), null, $misfire);
         }
 
         $legacyInput = $data;
@@ -76,7 +76,23 @@ final readonly class ScheduleSpec
 
     public static function once(\DateTimeImmutable $time, MisfirePolicy $misfire = MisfirePolicy::FireOnce): self
     {
-        return new self(null, $time->setTimezone(new \DateTimeZone('UTC')), null, $misfire);
+        return new self(null, self::wholeSecond($time), null, $misfire);
+    }
+
+    /**
+     * 全链路存储精度都是秒（datetime/timestamptz(0) 与 formatTime），
+     * 入口统一截掉小数秒：否则触发时间写库截回整秒后，原始小数时间戳
+     * 仍算“更晚的一次”，单次任务会在同一分钟被反复执行。
+     */
+    private static function wholeSecond(\DateTimeImmutable $time): \DateTimeImmutable
+    {
+        $utc = $time->setTimezone(new \DateTimeZone('UTC'));
+
+        return $utc->setTime(
+            (int) $utc->format('H'),
+            (int) $utc->format('i'),
+            (int) $utc->format('s'),
+        );
     }
 
     /** 严格晚于 $from 的下一次触发；单次任务过期后返回 null。 */
