@@ -534,4 +534,34 @@ final class DbSchemaGateTest extends TestCase
         ]));
     }
 
+    public function testPgTypeAlterKeepsNullabilityAndConcurrentDropIndexFolds(): void
+    {
+        $create = str_replace(
+            'parent_email varchar(128) NULL',
+            'parent_email varchar(128) NOT NULL',
+            $this->gateFixtureSql(),
+        );
+        $create = str_replace('ON DELETE SET NULL', 'ON DELETE RESTRICT', $create);
+        $alter = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
+            . "ALTER TABLE sand_tool_gate_child ALTER COLUMN parent_email TYPE varchar(256);\n";
+        foreach (['0008_create_gate_parent_child.sql' => $create, '0009_widen_gate_email.sql' => $alter] as $name => $sql) {
+            file_put_contents($this->dir . '/pg/' . $name, $sql);
+        }
+        $loaded = dbgateLoadSchema($this->dir . '/pg', 'pgsql');
+        $child = $loaded['tables']['sand_tool_gate_child'] ?? null;
+        self::assertIsArray($child);
+        $columns = $child['columns'] ?? null;
+        self::assertIsArray($columns);
+        $parentEmail = $columns['parent_email'] ?? null;
+        self::assertIsArray($parentEmail);
+        self::assertFalse($parentEmail['nullable']);
+
+        $dropConcurrent = "-- 迁移版本（release_version）：1.4.0；兼容标记：compatible\n"
+            . "DROP INDEX CONCURRENTLY uk_sand_tool_gate_parent_email CASCADE;\n";
+        self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', [
+            '0008_create_gate_parent_child.sql' => $this->gateFixtureSql(),
+            '0009_drop_gate_unique.sql' => $dropConcurrent,
+        ]));
+    }
+
 }

@@ -535,7 +535,9 @@ function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bo
                 $table['columns'][$col]['type'] = $type;
                 $table['columns'][$col]['logical'] = dbgateLogicalType($type, $dialect);
                 $table['columns'][$col]['raw'] = trim($action);
-                $table['columns'][$col]['nullable'] = preg_match('/\bNOT\s+NULL\b/i', $split[1]) !== 1;
+                if ($dialect === 'mysql') {
+                    $table['columns'][$col]['nullable'] = preg_match('/\bNOT\s+NULL\b/i', $split[1]) !== 1;
+                }
                 $table['columns'][$col]['charset'] = dbgateCharset($split[1]) ?? ($dialect === 'mysql' ? $table['charset'] : null);
                 $table['columns'][$col]['collation'] = dbgateCollation($split[1]) ?? ($dialect === 'mysql' ? $table['collation'] : null);
             }
@@ -595,7 +597,7 @@ function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bo
 /** @param array<string,mixed> $schema */
 function dbgateApplyIndex(array &$schema, string $statement): void
 {
-    if (preg_match('/^CREATE\s+(UNIQUE\s+)?INDEX\s+(\S+)\s+ON\s+((?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*)(?:\.(?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*))?)\s*(?:USING\s+\w+\s*)?\((.*)/is', $statement, $match) !== 1) { return; }
+    if (preg_match('/^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(\S+)\s+ON\s+((?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*)(?:\.(?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*))?)\s*(?:USING\s+\w+\s*)?\((.*)/is', $statement, $match) !== 1) { return; }
     if (($match[1] ?? '') === '') { return; }
     $indexName = dbgateIdent($match[2]);
     $table = dbgateIdent($match[3]);
@@ -622,7 +624,7 @@ function dbgateApplyIndex(array &$schema, string $statement): void
 /** @param array<string,mixed> $schema */
 function dbgateApplyDropIndex(array &$schema, string $statement): void
 {
-    if (preg_match('/^DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(\S+?)(?:\s+ON\s+(\S+))?$/is', $statement, $match) !== 1) { return; }
+    if (preg_match('/^DROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(\S+?)(?:\s+ON\s+(\S+))?(?:\s+(?:CASCADE|RESTRICT))?$/is', $statement, $match) !== 1) { return; }
     $name = dbgateIdent($match[1]);
     $tableName = isset($match[2]) && $match[2] !== '' ? dbgateIdent($match[2]) : null;
     foreach ($schema['tables'] as $table => &$record) {
