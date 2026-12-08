@@ -1,0 +1,87 @@
+我先确认仓库远端、GitHub CLI 登录和前置 PR 状态，然后基于最新 `origin/main` 在工作目录内建独立克隆施工；本任务只会使用免费 `swe-2-1-high`，实施过程不派其他子代理，最后只用本目录 `reviewer` 审查。
+
+前置 PR #167–#175 目前都还没有合入 `main`。我会只读取它们的接口形状来判断接续点，不把其他线路的独占实现复制进本分支；线路 6 缺的底层能力会在本线文件内做最小可替换实现，并在 PR 里明确标注。
+
+当前进展：
+
+- PR 已创建：<https://github.com/supdger/sandadmin/pull/188>
+- 本地 `tools/pre-merge.sh --fast` 已全绿，PHPUnit unit 1333/1333 通过，PHPStan 通过。
+- 首次 CI 集成档失败原因已定位为新增 `0015` 迁移缺少账本要求的 `release_version` 元数据；已补进 PG/MySQL 两个迁移文件，并以普通追加 commit 推送，未 force push。
+- 静态检查、phpunit、phpstan、security-regression、dependency-audit 已过；PG/MySQL 集成档正在用修复后的提交重跑。
+- 本目录 `reviewer` 已启动独立审查，尚未返回结论。
+
+我还不能写最终 `RESULT.md`：必须等集成 CI 与 reviewer 结论收敛后再返工或收尾。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 minute (at 11:01 UTC).
+推送了 `0a9c3963`。趁 CI 跑，更新 PR 说明（当前内容已过时）。
+
+结构清单证据字段已如实标注派生方式。现在等 `0a9c3963` 的 CI。
+
+MySQL 集成档已通过（游标索引修复生效）。只剩快档 pending，reviewer 在后台审查中。
+
+CI 16/16 全绿（HEAD `0a9c3963`）。等 reviewer 结论。
+
+Reviewer 给出 REJECT，5 项返工。我先核对契约原文确认各项是否成立，再逐项修。
+
+开始逐项返工。先看现有测试结构，补严格模式与 503 用例。
+
+逐项返工。先批量读取需要改的文件。
+
+补充两类缺失测试：严格模式 422 与游标 503。
+
+本地测试库未迁移到本分支结构，集成验证继续交给 CI。现在盘点各资源 STALE_VERSION 声明与实际写条件，修文档。
+
+事实盘点完成。重写 `data-access-contract.md` 的登记部分。
+
+扩展 e2e 覆盖契约矩阵。先看部门冲突测试与页面结构以便复用选择器。
+
+查看消息页错误态与分页组件细节，然后一次性写好扩展 e2e。
+
+实现 mock 场景控制与 e2e 矩阵扩展。
+
+趁 e2e 运行，并行检查 lint 与单测。
+
+这个失败是并发的 playwright 开发服务器占用了本机端口造成的污染，与改动无关，等 e2e 结束后复跑确认。
+
+通知类 5 个全部通过；部门冲突 3 个失败是因为公告弹窗遮挡，需要在部门页也先关弹窗。
+
+真实界面矩阵全部通过（8/8）。复跑单元测试确认无污染，然后提交。
+
+全部干净。提交并推送，更新 PR 说明。
+
+推送完成。并行启动 reviewer 复审与 CI 观察。
+
+CI 16/16 全绿（含新增严格模式集成测试）。等 reviewer 复审结论。
+
+第二轮 REJECT 剩两项，都可修。先修 e2e 断言空心化，再修文档登记。
+
+趁 e2e 跑，核对文档事实并重写盘点表。
+
+强化后的桌面矩阵全部通过。跑一遍完整 spec 后提交。
+
+推送 `4359b57c`。更新 PR 验证说明并启动第三轮复审。
+
+CI 16/16 全绿（HEAD `4359b57c`）。等第三轮复审。
+
+Reviewer **PASS**。收尾：写 RESULT.md。
+
+全部完成。中断后的收尾过程：
+
+1. **修复 CI 失败**：MySQL 公告分支索引前导列是 `pinned`、游标排序不含置顶，导致索引无法命中。用 CHECK 约束保证的 `pinned IN (0,1)` 恒真条件 + `FORCE INDEX` 激活既有发布索引，EXPLAIN 实测 `type=range` 命中，MySQL 集成档转绿。
+2. **修正 PR 说明**：原说明与最新提交矛盾（声称未含 schema-contract），已重写并如实披露接续点。
+3. **reviewer 三轮审查**：
+   - 第一轮 REJECT 5 项 → 补严格模式 422 集成测试、503 单测；重写 `data-access-contract.md` 版本盘点；e2e 扩展到 1280×800/1366×768/1440×900 矩阵覆盖空页/错误/翻页/编辑冲突；接缝文件在 PR 披露论证。
+   - 第二轮 REJECT 2 项 → 盘点表按 operation 逐档修正事实（菜单/岗位删除名义声明、用户重置密码未声明、字典排序谓词、B 档竞态窗口）；e2e 错误段加固为真实断言（422+`fields.cursor`、重试不带旧游标、逐字回到第一页）。
+   - 第三轮 **PASS**，附 3 项待整批 Sol 复核点。
+4. **最终状态**：PR #188（ready 未合并，HEAD `4359b57c`），CI 16/16 全绿，本地 unit 1333/1333、Playwright 8/8、phpstan/typecheck/lint 全过。RESULT.md 已写入任务目录。
+
+=== RUN COMPLETE ===
+核验确认：中断发生在收尾之后，所有工作已完成且状态未变——
+
+- **PR #188**（ready 未合并）：https://github.com/supdger/sandadmin/pull/188 ，HEAD `4359b57c` 与远端一致，工作区干净
+- **CI 16/16 全绿**：phpunit、phpstan、security-regression、dependency-audit、PG15/PG17/MySQL 8.4 集成、pre-merge fast
+- **reviewer 第三轮 PASS**（前两轮 REJECT 的 7 项问题均已返工并经逐条核验）
+- **RESULT.md 已写好**：含大白话结论、验证证据与 5 项待整批 Sol 复核点
+
+无遗留事项。
+
+=== RUN COMPLETE ===
