@@ -13,6 +13,7 @@ use Sandadmin\Domain\Auth\RequestContext as AuthRequestContext;
 use Sandadmin\Domain\Tenancy\OrgContextException;
 use Sandadmin\Domain\Tenancy\OrgContextInterface;
 use Sandadmin\Domain\Tenancy\OrgResolutionInput;
+use Sandadmin\Domain\Tenancy\RequestContextInterface;
 use Sandadmin\Domain\Tenancy\ScopedOrgContext;
 use Sandadmin\Domain\Tenancy\ShardResolverInterface;
 use Sandadmin\Domain\Tenancy\TenantContextProviderInterface;
@@ -372,6 +373,48 @@ final class OrgContextMiddlewareTest extends TestCase
         self::assertInstanceOf(\Psr\Container\ContainerInterface::class, $container);
         self::assertInstanceOf(\Sandadmin\Domain\Tenancy\SingleOrgContextProvider::class, $container->get(\Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class));
         self::assertInstanceOf(OrgContextMiddleware::class, $container->get(OrgContextMiddleware::class));
+    }
+
+    public function testContainerRebindingCarriesProviderAndShardResolver(): void
+    {
+        $container = require dirname(__DIR__, 4) . '/config/container.php';
+        self::assertInstanceOf(\Webman\Container::class, $container);
+        $provider = new class implements TenantContextProviderInterface {
+            public function resolveOrg(OrgResolutionInput $input): OrgContextInterface
+            {
+                return new ScopedOrgContext(7, 'org-seven');
+            }
+        };
+        $shards = new class implements ShardResolverInterface {
+            public function shardKeyOf(RequestContextInterface $ctx): string
+            {
+                return $ctx->org()->shardKey();
+            }
+
+            public function connectionNameOf(string $shardKey): string
+            {
+                if ($shardKey !== 'org-seven') {
+                    throw new \InvalidArgumentException('未知分片');
+                }
+
+                return 'org-seven';
+            }
+
+            public function broadcastConnections(): array
+            {
+                return ['org-seven'];
+            }
+        };
+        $container->addDefinitions([
+            \Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class => static fn (): TenantContextProviderInterface => $provider,
+            \Sandadmin\Domain\Tenancy\ShardResolverInterface::class => static fn (): ShardResolverInterface => $shards,
+        ]);
+        $middleware = $container->get(OrgContextMiddleware::class);
+        self::assertInstanceOf(OrgContextMiddleware::class, $middleware);
+
+        $response = self::dispatch($middleware, self::request(['X-Org-Id' => '7']), static fn (): Response => new Response(204));
+
+        self::assertSame(204, $response->getStatusCode());
     }
 
     private static function orgContext(int $orgId, string $cachePrefix, string $storagePrefix): OrgContextInterface
