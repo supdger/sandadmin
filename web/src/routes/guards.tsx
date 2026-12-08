@@ -32,7 +32,7 @@ export function RequireAuth() {
   });
   const mfa = useQuery({
     queryKey: MFA_STATUS_QUERY_KEY,
-    queryFn: () => getMfaStatus({ suppressErrorEvents: true }),
+    queryFn: getMfaStatus,
     enabled: Boolean(token),
     retry: false,
   });

@@ -34,7 +34,8 @@ export interface SudoVerifyResult {
 }
 
 export function getMfaStatus(options?: AdminRequestOptions<MfaStatus>): Promise<MfaStatus> {
-  return adminGet<MfaStatus>('/me/mfa', options);
+  // 状态探测不是登录权威接口：401 由守卫/页面本地处理，避免旧开发身份链误触发全局登出。
+  return adminGet<MfaStatus>('/me/mfa', { ...options, suppressErrorEvents: true });
 }
 
 export function startMfaEnrollment(): Promise<MfaEnrollmentStart> {
