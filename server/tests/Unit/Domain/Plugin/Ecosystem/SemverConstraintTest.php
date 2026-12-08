@@ -50,6 +50,8 @@ final class SemverConstraintTest extends TestCase
         self::assertTrue(SemverConstraint::parse('1.2.x')->satisfies('1.2.8'));
         self::assertFalse(SemverConstraint::parse('1.2.x')->satisfies('1.3.0'));
         self::assertTrue(SemverConstraint::parse('1.x')->satisfies('1.9.0'));
+        self::assertTrue(SemverConstraint::parse('1.x.x')->satisfies('1.9.0'));
+        self::assertFalse(SemverConstraint::parse('1.x.x')->satisfies('2.0.0'));
     }
 
     public function testHyphenAndOrGroupsMatch(): void
