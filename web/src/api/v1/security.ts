@@ -1,4 +1,5 @@
 import { adminDelete, adminGet, adminPost } from '@/lib/adminClient';
+import type { AdminRequestOptions } from '@/lib/adminClient';
 
 export const MFA_STATUS_QUERY_KEY = ['security', 'mfa'] as const;
 
@@ -32,8 +33,8 @@ export interface SudoVerifyResult {
   sudo_until_time: string;
 }
 
-export function getMfaStatus(): Promise<MfaStatus> {
-  return adminGet<MfaStatus>('/me/mfa');
+export function getMfaStatus(options?: AdminRequestOptions<MfaStatus>): Promise<MfaStatus> {
+  return adminGet<MfaStatus>('/me/mfa', options);
 }
 
 export function startMfaEnrollment(): Promise<MfaEnrollmentStart> {

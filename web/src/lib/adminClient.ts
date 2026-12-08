@@ -31,6 +31,8 @@ export interface AdminRequestOptions<T> {
   signal?: AbortSignal;
   /** 内部重放标记；业务调用方不得传入。 */
   sudoRetried?: boolean;
+  /** 内部探测标记；只在调用方自行处理失败时跳过全局错误事件。 */
+  suppressErrorEvents?: boolean;
 }
 
 export interface DownloadedFile {
@@ -282,7 +284,9 @@ async function request<T>(
           httpStatus: status,
           retryAfterMs,
         });
-        dispatchAdminError(error);
+        if (options?.suppressErrorEvents !== true) {
+          dispatchAdminError(error);
+        }
         throw error;
       }
       const error = new AdminApiError({
@@ -309,7 +313,9 @@ async function request<T>(
           });
         }
       }
-      dispatchAdminError(error, { skipSudo: sudoHandled });
+      if (options?.suppressErrorEvents !== true) {
+        dispatchAdminError(error, { skipSudo: sudoHandled });
+      }
       throw error;
     }
 

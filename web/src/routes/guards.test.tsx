@@ -144,6 +144,21 @@ describe('RequireAuth', () => {
     expect(screen.getByText('强制改密页')).toBeInTheDocument();
   });
 
+  it('keeps a development session usable when the legacy principal cannot read mfa status', async () => {
+    setToken('dev-token');
+    mockMe({ mustChangePassword: false });
+    server.use(
+      http.get(`${base}/me/mfa`, () =>
+        HttpResponse.json({ code: 'UNAUTHENTICATED', message: '请先登录', fields: {}, request_id: 't' }, { status: 401 }),
+      ),
+    );
+
+    renderAt('/');
+
+    expect(await screen.findByText('工作台内容')).toBeInTheDocument();
+    expect(localStorage.getItem('sandadmin.token')).toBe('dev-token');
+  });
+
   it('redirects an account that must enroll mfa to the security tab', async () => {
     setToken('t-1');
     mockMe({ mustChangePassword: false });
