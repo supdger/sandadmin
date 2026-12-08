@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Migration;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\AbstractPlatform;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationConnectionProvider;
@@ -45,5 +46,30 @@ final class MigrationCommandTest extends TestCase
 
         self::assertSame(2, $code);
         self::assertSame(0, $connections);
+    }
+
+    public function testConnectionIsClosedWhenCommandFails(): void
+    {
+        $conn = $this->createMock(Connection::class);
+        $conn->method('getDatabasePlatform')->willReturn($this->createStub(AbstractPlatform::class));
+        $conn->expects(self::once())->method('close');
+
+        $code = MigrationCommand::execute(
+            ['migrate.php', 'status', '--dsn=pgsql://u:p@127.0.0.1/test'],
+            dirname(__DIR__, 3),
+            new class ($conn) implements MigrationConnectionProvider {
+                public function __construct(private readonly Connection $conn)
+                {
+                }
+
+                public function connect(string $dsn): Connection
+                {
+                    return $this->conn;
+                }
+            },
+            ['APP_ENV' => 'test'],
+        );
+
+        self::assertSame(1, $code);
     }
 }
