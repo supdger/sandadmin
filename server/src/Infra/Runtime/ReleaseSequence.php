@@ -7,6 +7,15 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Runtime;
 
+use Dotenv\Dotenv;
+use Dotenv\Loader\Loader;
+use Dotenv\Parser\Parser;
+use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\Adapter\EnvConstAdapter;
+use Dotenv\Repository\Adapter\PutenvAdapter;
+use Dotenv\Repository\Adapter\ServerConstAdapter;
+use Dotenv\Repository\RepositoryBuilder;
+use Dotenv\Store\StringStore;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 
@@ -476,34 +485,34 @@ final class ReleaseSequence
         return new CurlOutboundClient($config);
     }
 
-    /**
-     * 读取目标实例自己的 outbound 信任配置。只解析 .env 中与探测 trust store
-     * 直接相关的两个键，不执行目标实例 PHP 配置代码，也不跑 worker bootstrap。
-     *
-     * @return array<string, mixed>
-     */
+    // 只解析探测 trust store 直接相关的键，不执行目标 PHP 配置或 worker bootstrap。
+    /** @return array<string, mixed> */
     private static function outboundConfig(string $serverRoot): array
     {
         $fileValues = self::envFileValues($serverRoot);
+        $canonicalRoot = realpath($serverRoot);
+        $baseRoot = is_string($canonicalRoot) ? $canonicalRoot : $serverRoot;
         $config = [];
         $systemPath = self::envValue('SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH', $fileValues);
         if (is_string($systemPath) && trim($systemPath) !== '') {
-            $config['system_ca_bundle_path'] = trim($systemPath);
+            $config['system_ca_bundle_path'] = self::resolvePath(trim($systemPath), $baseRoot);
         }
         $internalPaths = self::envValue('SAND_OUTBOUND_INTERNAL_CA_PATHS', $fileValues);
         if (is_string($internalPaths)) {
-            $config['internal_ca_paths'] = array_values(array_filter(array_map(
+            $paths = array_values(array_filter(array_map(
                 'trim',
                 explode(',', $internalPaths),
             ), static fn (string $path): bool => $path !== ''));
+            $config['internal_ca_paths'] = array_map(
+                static fn (string $path): string => self::resolvePath($path, $baseRoot),
+                $paths,
+            );
         }
 
         return $config;
     }
 
-    /**
-     * @return array<string, string|null>
-     */
+    /** @return array<string, string|null> */
     private static function envFileValues(string $serverRoot): array
     {
         $file = rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env';
@@ -515,18 +524,33 @@ final class ReleaseSequence
             throw new \RuntimeException('目标实例 .env 读取失败');
         }
         try {
-            return \Dotenv\Dotenv::parse($content);
+            $memory = ArrayAdapter::create()->get();
+            $repository = RepositoryBuilder::createWithNoAdapters()
+                ->addReader($memory)
+                ->addReader(ServerConstAdapter::class)
+                ->addReader(EnvConstAdapter::class)
+                ->addReader(PutenvAdapter::class)
+                ->addWriter($memory)
+                ->make();
+            $dotenv = new Dotenv(new StringStore($content), new Parser(), new Loader(), $repository);
+
+            return $dotenv->load();
         } catch (\Dotenv\Exception\InvalidFileException $error) {
             throw new \RuntimeException('目标实例 .env 解析失败：' . $error->getMessage(), 0, $error);
         }
     }
 
-    /**
-     * start.php 使用 mutable dotenv：.env 中已定义的键优先；未定义时按
-     * $_SERVER、$_ENV、putenv 的顺序读当前进程环境。
-     *
-     * @param array<string, string|null> $fileValues
-     */
+    private static function resolvePath(string $path, string $root): string
+    {
+        if (str_starts_with($path, '/') || str_starts_with($path, '\\') || preg_match('/^[A-Za-z]:[\\\\\/]/', $path) === 1) {
+            return $path;
+        }
+
+        return rtrim($root, '/\\') . DIRECTORY_SEPARATOR . $path;
+    }
+
+    // .env 已定义键优先；未定义时按 $_SERVER、$_ENV、putenv 读当前进程环境。
+    /** @param array<string, string|null> $fileValues */
     private static function envValue(string $key, array $fileValues): ?string
     {
         if (array_key_exists($key, $fileValues)) {

@@ -104,27 +104,28 @@ final class ReleaseSequenceTest extends TestCase
 
     public function testReleaseProbeUsesTargetInstanceOutboundTrustConfig(): void
     {
-        $this->backupEnv('SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH', 'SAND_OUTBOUND_INTERNAL_CA_PATHS');
+        $this->backupEnv('SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH', 'SAND_OUTBOUND_INTERNAL_CA_PATHS', 'SAND_TEST_CA_DIR');
         $root = $this->scratch();
+        mkdir($root . '/certs');
         foreach (['SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH', 'SAND_OUTBOUND_INTERNAL_CA_PATHS'] as $key) {
             putenv($key . '=/process-env-wrong.pem');
             $_ENV[$key] = '/process-env-wrong.pem';
             $_SERVER[$key] = '/process-env-wrong.pem';
         }
-        $system = $root . '/system.pem';
+        putenv('SAND_TEST_CA_DIR=certs');
+        $_ENV['SAND_TEST_CA_DIR'] = 'certs';
+        $_SERVER['SAND_TEST_CA_DIR'] = 'certs';
+        $system = $root . '/certs/system.pem';
+        $internal = $root . '/certs/internal.pem';
         file_put_contents($system, self::certificate('release-system-root'));
-        $missing = $root . '/missing-internal.pem';
-        file_put_contents($root . '/.env', sprintf(
-            "SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH=%s\nSAND_OUTBOUND_INTERNAL_CA_PATHS=%s\n",
-            $system,
-            $missing,
-        ));
+        file_put_contents($internal, self::certificate('release-internal-ca'));
+        file_put_contents($root . '/.env', "SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH=\${SAND_TEST_CA_DIR}/system.pem\nSAND_OUTBOUND_INTERNAL_CA_PATHS=\${SAND_TEST_CA_DIR}/internal.pem\n");
 
         $config = self::outboundConfig($root);
         self::assertSame($system, $config['system_ca_bundle_path']);
-        self::assertSame([$missing], $config['internal_ca_paths']);
+        self::assertSame([$internal], $config['internal_ca_paths']);
+        self::assertSame('/process-env-wrong.pem', getenv('SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH'));
 
-        $this->expectException(\InvalidArgumentException::class);
         self::probeClient(81, $config);
     }
 
