@@ -55,7 +55,8 @@ publish() {
   git -C "$Q" pull -q --rebase --autostash origin assistant-queue; git -C "$Q" push -q origin assistant-queue
   unlock; date > "$A/$n/.published"; hq "$n"
 }
-running() { c=0; for p in "$A"/*/.pid; do [ -e "$p" ] || continue; d=$(dirname "$p"); [ -e "$d/.published" ] && continue; kill -0 "$(cat "$p")" 2>/dev/null && c=$((c+1)); done; echo $c; }
+running_swe() { c=0; for p in "$A"/*/.pid; do [ -e "$p" ] || continue; d=$(dirname "$p"); [ -e "$d/.published" ] && continue; grep -q '^swe-' "$d/model.txt" 2>/dev/null || continue; kill -0 "$(cat "$p")" 2>/dev/null && c=$((c+1)); done; echo $c; }
+running_paid() { c=0; for p in "$A"/*/.pid; do [ -e "$p" ] || continue; d=$(dirname "$p"); [ -e "$d/.published" ] && continue; grep -q '^swe-' "$d/model.txt" 2>/dev/null && continue; kill -0 "$(cat "$p")" 2>/dev/null && c=$((c+1)); done; echo $c; }
 # 补发：跑完但没推结果的
 for d in "$A"/*/; do n=$(basename "$d"); [ -e "$d/.launched" ] || continue; [ -e "$d/.published" ] && continue
   grep -q "done $n\|gave up" "$d/status.log" 2>/dev/null || continue
@@ -66,8 +67,12 @@ started=0
 for t in "$Q"/tasks/*/; do
   [ -e "$t/task.md" ] || continue; n=$(basename "$t")
   [ -e "$A/$n/.launched" ] && continue
-  if [ -s "$A/.rl_until" ] && grep -q '^swe-' "$t/model.txt" 2>/dev/null && [ "$(date +%s)" -lt "$(cat "$A/.rl_until")" ]; then continue; fi
-  [ "$(running)" -ge $MAX ] && break
+  if grep -q '^swe-' "$t/model.txt" 2>/dev/null; then
+    if [ -s "$A/.rl_until" ] && [ "$(date +%s)" -lt "$(cat "$A/.rl_until")" ]; then continue; fi
+    [ "$(running_swe)" -ge $MAX ] && continue
+  else
+    [ "$(running_paid)" -ge 1 ] && continue
+  fi
   [ $started -ge 1 ] && break; started=1
   mkdir -p "$A/$n"; cp -R "$t/." "$A/$n/"
   date > "$A/$n/.launched"
