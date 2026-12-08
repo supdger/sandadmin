@@ -209,6 +209,31 @@ function ocValidateChanges(array $plan, array &$issues): void
     }
 }
 
+
+/** @return list<string> */
+function ocSqlTables(string $sql): array
+{
+    $tables = [];
+    if (preg_match_all('/\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*)(?:\s*\.\s*(?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*))?)/i', $sql, $matches) !== false) {
+        foreach ($matches[1] as $raw) { $tables[] = ocSqlIdent($raw); }
+    }
+    if (preg_match_all('/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?\S+\s+ON\s+((?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*)(?:\s*\.\s*(?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*))?)/i', $sql, $matches) !== false) {
+        foreach ($matches[1] as $raw) { $tables[] = ocSqlIdent($raw); }
+    }
+    if (preg_match_all('/\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*)(?:\s*\.\s*(?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*))?)/i', $sql, $matches) !== false) {
+        foreach ($matches[1] as $raw) { $tables[] = ocSqlIdent($raw); }
+    }
+
+    return array_values(array_unique(array_filter($tables)));
+}
+
+function ocSqlIdent(string $raw): string
+{
+    $ident = strtolower(trim((string) preg_replace('/\s+/', '', $raw)));
+    if (str_contains($ident, '.')) { $ident = substr($ident, (int) strrpos($ident, '.') + 1); }
+    return trim($ident, '`"');
+}
+
 /** @param list<array<string,mixed>> $issues */
 function ocValidateSql(array $plan, string $sql, string $sourcePath, array &$issues): void
 {
@@ -239,6 +264,19 @@ function ocValidateSql(array $plan, string $sql, string $sourcePath, array &$iss
         && preg_match('/\bCREATE\s+(?:UNIQUE\s+)?INDEX\b/i', $sql) !== 1
         && preg_match('/\bCREATE\s+TABLE\b/i', $sql) !== 1) {
         ocAdd($issues, 'ONLINE_CHANGE_UNRECOGNIZED');
+    }
+    $declared = [];
+    foreach ((array) ($plan['changes'] ?? []) as $change) {
+        if (is_array($change) && ocNonEmptyString($change['table'] ?? null)) {
+            $declared[] = strtolower((string) $change['table']);
+        }
+    }
+    $actual = ocSqlTables($sql);
+    foreach (array_diff($actual, array_unique($declared)) as $table) {
+        ocAdd($issues, 'AFFECTED_TABLE_UNVERIFIED', ['table' => $table]);
+    }
+    foreach (array_diff(array_unique($declared), $actual) as $table) {
+        ocAdd($issues, 'PLAN_TABLE_NOT_IN_CANDIDATE', ['table' => $table]);
     }
 }
 

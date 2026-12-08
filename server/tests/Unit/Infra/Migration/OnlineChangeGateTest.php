@@ -136,6 +136,22 @@ final class OnlineChangeGateTest extends TestCase
         self::assertContains('CONCURRENT_INDEX_UNGUARDED', $this->reasons($bareConcurrent));
     }
 
+
+    public function testCandidateTablesMustMatchVerifiedChanges(): void
+    {
+        $sql = 'ALTER TABLE sand_tool_other ADD COLUMN note varchar(128) NULL;';
+        self::assertContains('AFFECTED_TABLE_UNVERIFIED', $this->reasons($this->plan($sql)));
+
+        $sql = 'ALTER TABLE sand_tool_probe ADD COLUMN note varchar(128) NULL;';
+        $plan = $this->plan($sql);
+        if (!is_array($plan['changes'])) { self::fail('fixture changes missing'); }
+        $extra = $plan['changes'][0];
+        if (!is_array($extra)) { self::fail('fixture change missing'); }
+        $extra['table'] = 'sand_tool_unused';
+        $plan['changes'][] = $extra;
+        self::assertContains('PLAN_TABLE_NOT_IN_CANDIDATE', $this->reasons($plan));
+    }
+
     public function testBindingMismatchIsRejected(): void
     {
         $plan = $this->plan(override: [
