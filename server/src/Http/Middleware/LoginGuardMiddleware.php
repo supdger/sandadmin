@@ -34,6 +34,8 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         '/core/login',
         '/api/auth/login',
         '/api/admin/v1/auth/login',
+        '/api/auth/password/change',
+        '/api/admin/v1/auth/password/change',
         '/api/auth/captcha/verify',
         '/api/admin/v1/auth/captcha/verify',
         '/api/auth/recovery/verifications',

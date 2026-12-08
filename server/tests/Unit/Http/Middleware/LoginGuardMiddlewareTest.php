@@ -76,6 +76,29 @@ final class LoginGuardMiddlewareTest extends TestCase
         self::assertSame(204, $open->getStatusCode());
     }
 
+    public function testPasswordChangeFailuresAreThrottled(): void
+    {
+        $clock = static fn (): int => 1000;
+        $guard = new LoginGuard(new MemoryGuardStore($clock), new GuardPolicy(2, 4, 10, 40, 100, 60), $clock);
+        $middleware = new LoginGuardMiddleware($guard, null, static fn (Request $request): string => $request->getRemoteIp());
+        $fail = static fn (Request $request): Response => new Response(401);
+
+        $middleware->process($this->request('POST', '/api/admin/v1/auth/password/change'), $fail);
+        $middleware->process($this->request('POST', '/api/admin/v1/auth/password/change'), $fail);
+
+        $called = false;
+        $blocked = $middleware->process(
+            $this->request('POST', '/api/admin/v1/auth/password/change'),
+            static function (Request $request) use (&$called): Response {
+                $called = true;
+
+                return new Response(204);
+            },
+        );
+        self::assertSame(429, $blocked->getStatusCode());
+        self::assertFalse($called);
+    }
+
     public function testUnmatchedPathDoesNotInspectOrCount(): void
     {
         $guard = new LoginGuard(new MemoryGuardStore(), new GuardPolicy(3, 4, 10, 40, 100, 60));
