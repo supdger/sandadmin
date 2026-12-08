@@ -163,7 +163,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@douyinfe/semi-foundation@2.104.0': 2bac3a655bbf73b30dfd52723067043e29aa933cc21b69fc816aed6d45227bde
+  '@douyinfe/semi-foundation@2.104.0': a725172746eab93d435bd73301b6f7621d4869e41c0ef69e89982737508de6d3
   '@wangeditor/core@1.1.19': 3a51376b922256940be5fdde0be4fee87436e20fa0f47cc336cd01460058b3d3
   '@wangeditor/editor@5.1.23': 9770c74d0f809937063c5db68703b91aefafb3c6606c3ba7b4ca254d735bc2b6
   i18next@20.6.1: 788a55a405cbf644cef2dd1203d6dbe8997dde999c93412f74618b1cc0c8633c
@@ -3359,7 +3359,7 @@ snapshots:
     dependencies:
       bezier-easing: 2.1.0
 
-  '@douyinfe/semi-foundation@2.104.0(patch_hash=2bac3a655bbf73b30dfd52723067043e29aa933cc21b69fc816aed6d45227bde)(supports-color@7.2.0)':
+  '@douyinfe/semi-foundation@2.104.0(patch_hash=a725172746eab93d435bd73301b6f7621d4869e41c0ef69e89982737508de6d3)(supports-color@7.2.0)':
     dependencies:
       '@douyinfe/semi-animation': 2.104.0
       '@douyinfe/semi-json-viewer-core': 2.104.0
@@ -3400,7 +3400,7 @@ snapshots:
       '@dnd-kit/utilities': 3.2.2(react@19.1.10)
       '@douyinfe/semi-animation': 2.104.0
       '@douyinfe/semi-animation-react': 2.104.0
-      '@douyinfe/semi-foundation': 2.104.0(patch_hash=2bac3a655bbf73b30dfd52723067043e29aa933cc21b69fc816aed6d45227bde)(supports-color@7.2.0)
+      '@douyinfe/semi-foundation': 2.104.0(patch_hash=a725172746eab93d435bd73301b6f7621d4869e41c0ef69e89982737508de6d3)(supports-color@7.2.0)
       '@douyinfe/semi-icons': 2.104.0(react@19.1.10)
       '@douyinfe/semi-illustrations': 2.104.0(react@19.1.10)
       '@douyinfe/semi-theme-default': 2.104.0
