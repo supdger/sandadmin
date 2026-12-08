@@ -82,6 +82,39 @@ PHP_FIXTURE
         self::assertSame(["'接口错误'" => 1], $found['server/src/Application/Error/Fake.php'] ?? []);
     }
 
+    public function testScannerIgnoresMultilineErrorLogText(): void
+    {
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Fake.php',
+            <<<'PHP_FIXTURE'
+<?php
+error_log(
+    '运行时初始化失败',
+    3,
+);
+PHP_FIXTURE
+        );
+
+        $found = errorI18nScan($this->dir);
+
+        self::assertArrayNotHasKey('server/src/Application/Error/Fake.php', $found);
+    }
+
+    public function testScannerKeepsApiErrorTextAfterErrorLogOnSameLine(): void
+    {
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Fake.php',
+            <<<'PHP_FIXTURE'
+<?php
+error_log('日志中文'); throw new \RuntimeException('接口错误');
+PHP_FIXTURE
+        );
+
+        $found = errorI18nScan($this->dir);
+
+        self::assertSame(["'接口错误'" => 1], $found['server/src/Application/Error/Fake.php'] ?? []);
+    }
+
     public function testScannerIgnoresContractBuildHeaderText(): void
     {
         file_put_contents(
@@ -103,6 +136,52 @@ PHP_FIXTURE
         );
 
         self::assertCount(2, $problems);
+        self::assertStringContainsString('旧文案', $problems[0]);
+        self::assertStringContainsString('新文案', $problems[1]);
+    }
+
+    public function testTargetBaselineRejectsNewLiteralAndRaisedCount(): void
+    {
+        $base = $this->dir . '/base.json';
+        $candidate = $this->dir . '/candidate.json';
+        file_put_contents($base, json_encode(['a.php' => ["'旧文案'" => 1]], JSON_UNESCAPED_UNICODE));
+        file_put_contents($candidate, json_encode(['a.php' => ["'旧文案'" => 2, "'新文案'" => 1]], JSON_UNESCAPED_UNICODE));
+
+        $problems = errorI18nBaselineShrinkProblems($candidate, $base);
+
+        self::assertCount(2, $problems);
+        self::assertStringContainsString('基线放宽 a.php', $problems[0]);
+        self::assertStringContainsString('旧文案', $problems[0]);
+        self::assertStringContainsString('新文案', $problems[1]);
+    }
+
+    public function testMalformedBaselineFailsClosed(): void
+    {
+        $base = $this->dir . '/broken.json';
+        file_put_contents($base, '{broken');
+
+        $this->expectException(\InvalidArgumentException::class);
+        errorI18nLoadBaseline($base);
+    }
+
+
+    public function testTargetScanRejectsNewLiteralAndRaisedCount(): void
+    {
+        $baseRoot = $this->dir . '/base-tree';
+        mkdir($baseRoot . '/server/src/Application/Error', 0o700, true);
+        file_put_contents(
+            $baseRoot . '/server/src/Application/Error/Fake.php',
+            "<?php\nthrow new \\RuntimeException('旧文案');\n",
+        );
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Fake.php',
+            "<?php\nthrow new \\RuntimeException('旧文案');\nthrow new \\RuntimeException('旧文案');\nthrow new \\RuntimeException('新文案');\n",
+        );
+
+        $problems = errorI18nScanShrinkProblems($this->dir, $baseRoot);
+
+        self::assertCount(2, $problems);
+        self::assertStringContainsString('相对目标分支新增硬编码中文接口文案', $problems[0]);
         self::assertStringContainsString('旧文案', $problems[0]);
         self::assertStringContainsString('新文案', $problems[1]);
     }
@@ -143,6 +222,7 @@ PHP_FIXTURE
         self::assertContains(dirname(__DIR__, 4) . '/server/src/Infra/Db/Query/ListQuery.php', $files);
         self::assertContains(dirname(__DIR__, 4) . '/server/src/Module/Org/OrgInput.php', $files);
         self::assertContains(dirname(__DIR__, 4) . '/server/src/Module/Menu/MenuService.php', $files);
+        self::assertNotContains(dirname(__DIR__, 4) . '/server/src/Task/TaskCli.php', $files);
     }
 
 }

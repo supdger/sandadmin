@@ -83,6 +83,14 @@ const DEV_REF_SKIP = [
     'node_modules',
 ];
 
+/**
+ * 审计元数据：这些文件只记录门禁在源码里的命中位置与证据，
+ * 出现 dev-only 类名不构成新的运行时代码引用；源码本体仍按上面的规则扫描。
+ */
+const DEV_REF_AUDIT_METADATA = [
+    'tools/error-i18n-baseline.json',
+];
+
 /** @return list<string> 命中说明，形如 "<pattern>@<行号>" */
 function findDevRefs(string $content): array
 {
@@ -115,6 +123,7 @@ function scanDevRefs(array $files, array $manifest, callable $read, bool $requir
     foreach ($files as $path) {
         if (matchAnyDevPath($manifest['rm'], $path)
             || matchAnyDevPath(DEV_REF_WHITELIST, $path)
+            || matchAnyDevPath(DEV_REF_AUDIT_METADATA, $path)
             || matchAnyDevPath(DEV_REF_SKIP, $path)) {
             continue;
         }

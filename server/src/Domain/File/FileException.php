@@ -28,9 +28,9 @@ final class FileException extends \RuntimeException
     }
 
     /** @param array<string, list<string>> $fields */
-    public static function invalid(array $fields): self
+    public static function invalid(array $fields, string $message = ''): self
     {
-        return new self(400, ErrorCodeRegistry::VALIDATION_FAILED, '', $fields);
+        return new self(400, ErrorCodeRegistry::VALIDATION_FAILED, $message, $fields);
     }
 
     public static function notFound(): self

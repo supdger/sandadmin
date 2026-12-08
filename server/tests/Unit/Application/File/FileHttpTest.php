@@ -189,6 +189,21 @@ final class FileHttpTest extends TestCase
         self::assertSame('', FileException::notFound()->getMessage());
     }
 
+
+    public function testResponseAssemblyKeepsCustomFileMessage(): void
+    {
+        $method = new \ReflectionMethod(FileHttp::class, 'resolveFileMessage');
+
+        self::assertSame(
+            '自定义文件提示',
+            $method->invoke(null, FileException::invalid(['file' => ['字段提示']], '自定义文件提示')),
+        );
+        self::assertSame(
+            '请求内容有误，请按提示修改',
+            $method->invoke(null, FileException::invalid(['file' => ['字段提示']])),
+        );
+    }
+
     public function testDestroyValidatesAndDeletes(): void
     {
         $outcome = FileHttp::destroy($this->service(), self::admin(), 'x', null, 'req-9');

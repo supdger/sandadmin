@@ -64,6 +64,16 @@ final class ErrorResponderTest extends TestCase
         self::assertSame([], $this->logger->entries);
     }
 
+
+    public function testKeepsCustomAuthenticationMessages(): void
+    {
+        $expired = $this->responder->respond(new SessionExpiredException('自定义会话提示'), 'req-12345678');
+        $missing = $this->responder->respond(new UnauthenticatedException('自定义登录提示'), 'req-87654321');
+
+        self::assertSame('自定义会话提示', $expired->message);
+        self::assertSame('自定义登录提示', $missing->message);
+    }
+
     public function testHidesUnexpectedExceptionDetailsAndLogsThem(): void
     {
         $body = $this->responder->respond(new \RuntimeException('db password is secret'), 'req-12345678');

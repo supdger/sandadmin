@@ -159,7 +159,7 @@
     "server\/src\/Http\/LifecycleController.php": {
         "'系统出了点问题，请稍后再试'": 2
     },
-    "server\/src\/Http\/Mcp\u0043ontroller.php": {
+    "server\/src\/Http\/McpController.php": {
         "'Origin 不在本机白名单'": 1,
         "'凭据无效或未配置'": 1,
         "'调用频率超限，稍后再试'": 1
@@ -611,9 +611,6 @@
         "'任务表不存在，请先应用基线迁移'": 1,
         "'任务关联的用户不存在'": 1,
         "'任务存储写入失败'": 1
-    },
-    "server\/src\/Task\/TaskCli.php": {
-        "'配置加载失败'": 1
     },
     "server\/src\/Task\/TaskConfig.php": {
         "'任务配置不正确: '": 4,
