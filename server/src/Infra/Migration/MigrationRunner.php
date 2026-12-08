@@ -26,6 +26,8 @@ final class MigrationRunner
     private readonly MigrationDownPolicy $downPolicy;
     private ?MigrationDialect $dialect = null;
     private ?MigrationSchema $schema = null;
+    /** @var array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string}|null */
+    private ?array $protectedTarget = null;
 
     public function __construct(
         private readonly Connection $conn,
@@ -92,6 +94,7 @@ final class MigrationRunner
         $this->lock->acquire();
         $primaryError = null;
         try {
+            $this->beginProtectedSession();
             $this->assertNoOpenAttempt();
             $this->assertLedgerConsistent();
             $this->assertLedgerBootstrapAllowed();
@@ -100,7 +103,7 @@ final class MigrationRunner
                 return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
             }
             $schema = $this->requireVerifiedSchema();
-            $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+            $target = $this->protectedTarget();
             $reference = $this->recoveryPoint->describe();
             // 只核验当前批次入口边界；后续版本的前态由前一份迁移结案后的终态自然形成，
             // 不得在 0000 时提前要求 0001/0002 等中间结构已经存在。
@@ -146,6 +149,7 @@ final class MigrationRunner
         $this->lock->acquire();
         $primaryError = null;
         try {
+            $this->beginProtectedSession();
             $this->assertNoOpenAttempt();
             $this->assertLedgerConsistent();
             $files = $this->catalog->forNamespace($namespace);
@@ -185,7 +189,7 @@ final class MigrationRunner
                 return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
             }
             $schema = $this->requireVerifiedSchema();
-            $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+            $target = $this->protectedTarget();
             $reference = $this->recoveryPoint->describe();
             $this->assertDownPreflight($plan);
             $highest = $plan[0]->version;
@@ -319,11 +323,12 @@ final class MigrationRunner
         $this->lock->acquire();
         $primaryError = null;
         try {
+            $this->beginProtectedSession();
             $attempt = $this->journal->find($attemptId);
             if (!$attempt instanceof MigrationAttempt) {
                 throw new MigrationConsistencyException("迁移意图 {$attemptId} 不存在或标识非法");
             }
-            $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+            $target = $this->protectedTarget();
             if (!hash_equals($attempt->targetHash, self::hashCanonical($target))) {
                 throw new MigrationConsistencyException('迁移意图绑定的物理目标与当前连接不一致');
             }
@@ -367,6 +372,7 @@ final class MigrationRunner
         $this->lock->acquire();
         $primaryError = null;
         try {
+            $this->beginProtectedSession();
             $this->assertNoOpenAttempt();
             if ($this->ledger->shape() !== MigrationLedger::SHAPE_LEGACY || $this->ledger->rowCount() !== 0) {
                 throw new MigrationConsistencyException('只有空旧形账本且完整 0001 结构可显式接管');
@@ -376,7 +382,7 @@ final class MigrationRunner
                 throw new MigrationConsistencyException('迁移目录缺少 host/0001 基线文件');
             }
             $schema = $this->requireVerifiedSchema();
-            $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+            $target = $this->protectedTarget();
             $this->assertStructureAt('host', '0001');
             $batchId = bin2hex(random_bytes(16));
             $planHash = $this->planHash('up', [$file], $schema, $target);
@@ -504,8 +510,12 @@ final class MigrationRunner
             $this->dialect(),
         );
         // 意图插入与 executing 转移都必须先独立提交并确认；任一失败时零条业务 SQL。
+        $this->assertNoOuterTransaction();
         $this->journal->insertPrepared($attempt);
+        $this->assertAttemptState($attempt, MigrationAttempt::STATE_PREPARED, 0);
         $this->journal->markExecuting($attempt);
+        $this->assertAttemptState($attempt, MigrationAttempt::STATE_EXECUTING, 0);
+        $this->assertProtectedSession();
 
         return $this->dialect() === MigrationDialect::Postgres
             ? $this->applyPostgres($file, $direction, $attempt)
@@ -526,6 +536,7 @@ final class MigrationRunner
             $this->ledger->ensureTable();
             $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
             $this->assertStructureAt($file->namespace, $terminalVersion);
+            $this->assertProtectedSession();
             $elapsed = $this->elapsedMs($start);
             $this->ledger->record($file, $direction, $status, $filename, $checksum, $this->actor, $elapsed);
             $this->journal->closeInTransaction(
@@ -611,6 +622,7 @@ final class MigrationRunner
             if (!$isBaseline) {
                 $this->assertStructureAt($file->namespace, $terminalVersion);
             }
+            $this->assertProtectedSession();
             $elapsed = $this->elapsedMs($start);
             $this->conn->beginTransaction();
             try {
@@ -689,11 +701,31 @@ final class MigrationRunner
                 }
             }
             if ($file->version === '0008' && $this->tableExists('sand_system_id_node')) {
+                $this->assertNoIdNodeConsumers();
                 $count = $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_id_node');
                 if ((is_int($count) || (is_string($count) && ctype_digit($count))) && (int) $count > 0) {
                     throw new MigrationConsistencyException('0008 down 预检失败：节点表存在永久行');
                 }
             }
+        }
+    }
+
+
+    private function assertNoIdNodeConsumers(): void
+    {
+        // 数据库无法可靠反证“某进程以后不会再碰租约表”；隔离测试库内任何
+        // 其他同库会话都按消费者未停止处理。这个保守口径能挡住空闲但存活的发号 worker。
+        $count = $this->dialect() === MigrationDialect::Mysql
+            ? $this->conn->fetchOne(
+                'SELECT COUNT(*) FROM information_schema.PROCESSLIST'
+                . ' WHERE ID <> CONNECTION_ID() AND DB = DATABASE()',
+            )
+            : $this->conn->fetchOne(
+                'SELECT COUNT(*) FROM pg_stat_activity'
+                . ' WHERE pid <> pg_backend_pid() AND datname = current_database()',
+            );
+        if ((is_int($count) || (is_string($count) && ctype_digit($count))) && (int) $count > 0) {
+            throw new MigrationConsistencyException('0008 down 预检失败：仍有活动消费者访问节点表');
         }
     }
 
@@ -826,6 +858,7 @@ final class MigrationRunner
             : $attempt->version;
         $this->assertOriginalLedgerBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $beforeVersion);
+        $this->assertProtectedSession();
         $this->conn->beginTransaction();
         try {
             $this->journal->closeInTransaction(
@@ -877,6 +910,7 @@ final class MigrationRunner
                 throw new MigrationConsistencyException('MySQL 账本 DDL 后形状核验失败，finalize 拒绝结案');
             }
         }
+        $this->assertProtectedSession();
         $this->conn->beginTransaction();
         try {
             if ($this->dialect() === MigrationDialect::Postgres) {
@@ -974,7 +1008,7 @@ final class MigrationRunner
         if (!hash_equals($schema->manifestHash(), $attempt->manifestHash)) {
             throw new MigrationConsistencyException('迁移意图绑定的 manifest hash 与当前结构清单不一致');
         }
-        $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+        $target = $this->protectedTarget();
         foreach ($this->candidatePlansForAttempt($attempt) as $plan) {
             if (hash_equals($this->planHash($attempt->direction, $plan, $schema, $target), $attempt->planHash)) {
                 return;
@@ -1171,6 +1205,66 @@ final class MigrationRunner
         return $value;
     }
 
+
+    /**
+     * 取锁后立即冻结写目标身份；之后每次发 SQL、记账或结案前都重新核对
+     * 原始物理会话、写主状态和锁持有关系。目标身份返回体不含动态写主字段，
+     * 但 probeTarget 本身会在不是写主或身份不可确认时直接拒绝。
+     */
+    private function beginProtectedSession(): void
+    {
+        $this->assertNoOuterTransaction();
+        $this->lock->assertOwnership();
+        $this->protectedTarget = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+    }
+
+    /** @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string} */
+    private function protectedTarget(): array
+    {
+        if ($this->protectedTarget === null) {
+            throw new MigrationConsistencyException('迁移写目标尚未绑定到受保护物理会话');
+        }
+
+        return $this->protectedTarget;
+    }
+
+    private function assertProtectedSession(): void
+    {
+        if ($this->protectedTarget === null) {
+            throw new MigrationConsistencyException('迁移 SQL 或结案只能在已绑定写目标的受保护会话内执行');
+        }
+        $this->lock->assertOwnership();
+        $actual = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+        if (self::hashCanonical($actual) !== self::hashCanonical($this->protectedTarget)) {
+            throw new MigrationConsistencyException('迁移物理目标在会话中发生变化，拒绝继续执行或结案');
+        }
+    }
+
+    private function assertNoOuterTransaction(): void
+    {
+        if ($this->conn->isTransactionActive()) {
+            throw new MigrationConsistencyException('迁移意图独立提交前已存在外层事务，拒绝继续');
+        }
+        $native = $this->conn->getNativeConnection();
+        if ($native instanceof \PDO && $native->inTransaction()) {
+            throw new MigrationConsistencyException('迁移连接已处于原生事务中，拒绝继续');
+        }
+        if ($native instanceof \PgSql\Connection
+            && pg_transaction_status($native) !== PGSQL_TRANSACTION_IDLE) {
+            throw new MigrationConsistencyException('迁移连接已处于原生事务中，拒绝继续');
+        }
+    }
+
+    private function assertAttemptState(MigrationAttempt $attempt, string $state, int $completedSteps): void
+    {
+        $stored = $this->journal->find($attempt->id);
+        if (!$stored instanceof MigrationAttempt
+            || $stored->state !== $state
+            || $stored->completedSteps !== $completedSteps) {
+            throw new MigrationConsistencyException('迁移意图独立提交后的持久状态不可确认，禁止发送迁移 SQL');
+        }
+    }
+
     private function assertSupportedPlatform(): void
     {
         $dialect = $this->dialect();
@@ -1201,10 +1295,24 @@ final class MigrationRunner
         if (!is_string($mode) || stripos($mode, 'STRICT_TRANS_TABLES') === false) {
             throw new MigrationException('MySQL 迁移会话必须使用 STRICT_TRANS_TABLES，禁止静默截断或改写');
         }
+        $checks = $this->conn->fetchAssociative('SELECT @@foreign_key_checks AS foreign_key_checks, @@unique_checks AS unique_checks');
+        if (!is_array($checks)
+            || !self::mysqlSwitchEnabled($checks['foreign_key_checks'] ?? null)
+            || !self::mysqlSwitchEnabled($checks['unique_checks'] ?? null)) {
+            throw new MigrationException('MySQL 迁移会话必须启用 foreign_key_checks 与 unique_checks');
+        }
+    }
+
+
+    private static function mysqlSwitchEnabled(mixed $value): bool
+    {
+        return $value === 1 || $value === '1' || $value === true
+            || $value === 'ON' || $value === 'on';
     }
 
     private function execNative(string $sql): void
     {
+        $this->assertProtectedSession();
         $native = $this->conn->getNativeConnection();
         if ($native instanceof \PgSql\Connection) {
             if (@pg_query($native, $sql) === false) {

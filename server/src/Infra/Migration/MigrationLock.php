@@ -21,6 +21,7 @@ final class MigrationLock
     private readonly int $key;
     private ?MigrationDialect $dialect = null;
     private bool $held = false;
+    private ?string $sessionId = null;
 
     public function __construct(private readonly Connection $conn)
     {
@@ -79,6 +80,7 @@ final class MigrationLock
         }
         $this->held = true;
         try {
+            $this->sessionId = $this->currentSessionId();
             $this->assertOwnership();
         } catch (\Throwable $error) {
             $this->held = false;
@@ -90,6 +92,9 @@ final class MigrationLock
     {
         if (!$this->held) {
             throw new MigrationException('迁移锁未由当前会话持有');
+        }
+        if ($this->sessionId === null || $this->currentSessionId() !== $this->sessionId) {
+            throw new MigrationException('迁移锁绑定的原始物理会话已换代，拒绝继续使用');
         }
         if ($this->dialect() === MigrationDialect::Mysql) {
             $row = $this->conn->fetchAssociative(
@@ -143,6 +148,7 @@ final class MigrationLock
         }
         if ($released === true || $released === 't' || $released === 1 || $released === '1') {
             $this->held = false;
+            $this->sessionId = null;
             try {
                 $this->conn->close();
             } catch (\Throwable) {
@@ -152,6 +158,7 @@ final class MigrationLock
             return;
         }
         $this->held = false;
+        $this->sessionId = null;
         try {
             $this->conn->close();
         } catch (\Throwable) {
@@ -198,6 +205,18 @@ final class MigrationLock
         }
 
         return [$classId, $objectId];
+    }
+
+    private function currentSessionId(): string
+    {
+        $value = $this->dialect() === MigrationDialect::Mysql
+            ? $this->conn->fetchOne('SELECT CONNECTION_ID()')
+            : $this->conn->fetchOne('SELECT pg_backend_pid()');
+        if (!is_int($value) && !(is_string($value) && ctype_digit($value))) {
+            throw new MigrationException('无法确认迁移锁绑定的物理会话标识');
+        }
+
+        return (string) $value;
     }
 
     private function databaseName(): string

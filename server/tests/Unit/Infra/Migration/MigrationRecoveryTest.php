@@ -17,6 +17,7 @@ use Doctrine\DBAL\Result;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationSchema;
@@ -101,6 +102,73 @@ final class MigrationRecoveryTest extends TestCase
         self::assertStringNotContainsString('super-secret-pw', $sanitized);
         self::assertStringNotContainsString('abc123', $sanitized);
         self::assertStringContainsString('[REDACTED]', $sanitized);
+    }
+
+
+    /**
+     * 会话换代或写主状态丢失都必须发生在第一条迁移 SQL 前；两个故障都不能靠后续结构碰巧完整来结案。
+     *
+     * @dataProvider protectedSessionFailures
+     */
+    public function testSessionOrWritePrimaryLossStopsBeforeMigrationSql(string $failureMode): void
+    {
+        $dir = $this->validMigrationFixture();
+        $conn = new FakeMigrationConnection(failureMode: $failureMode);
+        $runner = new MigrationRunner(
+            $conn,
+            MigrationCatalog::load(['host' => $dir]),
+            new ManualRecoveryPoint('unit-recovery-point'),
+            'phpunit',
+        );
+
+        try {
+            $runner->upgrade();
+            self::fail('物理会话或写主复核失败必须停止迁移');
+        } catch (\Throwable $error) {
+            self::assertTrue(
+                str_contains($error->getMessage(), '物理会话')
+                    || str_contains($error->getMessage(), '物理迁移目标')
+                    || str_contains($error->getMessage(), '锁'),
+                '失败原因必须指向物理会话、写主或持锁复核：' . $error->getMessage(),
+            );
+        }
+        self::assertSame(0, $conn->businessSqlCount);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function protectedSessionFailures(): iterable
+    {
+        yield 'executing 后物理会话换代' => ['session-change-after-executing'];
+        yield 'executing 后写主状态丢失' => ['write-primary-loss-after-executing'];
+        yield 'executing 后迁移锁丢失' => ['lock-loss-after-executing'];
+    }
+
+
+    public function testFinalizeRechecksLockBeforeSettlement(): void
+    {
+        [, $conn, $runner, $attemptId] = $this->runnerWithSeededAttempt('sql_done', 1);
+        $conn->lockHeld = false;
+
+        try {
+            $runner->reconcile($attemptId, 'finalize', 'unit-finalize-evidence');
+            self::fail('结案前锁丢失必须拒绝 finalize');
+        } catch (\Throwable $error) {
+            self::assertStringContainsString('锁', $error->getMessage());
+        }
+        $row = $conn->attemptRow($attemptId);
+        self::assertIsArray($row);
+        self::assertSame('sql_done', $row['state'] ?? null);
+        self::assertSame(1, $row['open_slot'] ?? null);
+    }
+
+    public function testProbeTargetRejectsPostgresStandby(): void
+    {
+        $conn = new FakeMigrationConnection();
+        $conn->isRecovery = true;
+
+        $this->expectException(\Sandadmin\Infra\Migration\Exception\MigrationException::class);
+        $this->expectExceptionMessage('物理迁移目标');
+        MigrationDownPolicy::probeTarget($conn, \Sandadmin\Infra\Migration\MigrationDialect::Postgres);
     }
 
     /** @return array{string, FakeMigrationConnection, MigrationRunner, string} */
@@ -235,6 +303,9 @@ final class FakeMigrationConnection extends Connection
     /** @var array<string, array<string, mixed>> */
     private array $attemptRows = [];
     private bool $transactionActive = false;
+    public int $sessionId = 4242;
+    public bool $isRecovery = false;
+    public bool $lockHeld = true;
 
     /** @param array<string, mixed> $params */
     public function __construct(
@@ -294,6 +365,16 @@ final class FakeMigrationConnection extends Connection
 
     public function close(): void
     {
+    }
+
+    public function getNativeConnection(): \PDO
+    {
+        static $native = null;
+        if (!$native instanceof \PDO) {
+            $native = new \PDO('sqlite::memory:');
+        }
+
+        return $native;
     }
 
     public function beginTransaction(): void
@@ -385,6 +466,17 @@ final class FakeMigrationConnection extends Connection
             $row['resolution_ref'] = $params['resolution_ref'] ?? null;
             $row['resolved_by'] = $params['resolved_by'] ?? null;
             $this->attemptRows[$id] = $row;
+            if (($params['to_state'] ?? null) === 'executing') {
+                if ($this->failureMode === 'session-change-after-executing') {
+                    $this->sessionId = 4243;
+                }
+                if ($this->failureMode === 'write-primary-loss-after-executing') {
+                    $this->isRecovery = true;
+                }
+                if ($this->failureMode === 'lock-loss-after-executing') {
+                    $this->lockHeld = false;
+                }
+            }
 
             return 1;
         }
@@ -406,6 +498,8 @@ final class FakeMigrationConnection extends Connection
                 'schema' => 'public',
                 'session_user' => 'migration_test_role',
                 'current_user' => 'migration_test_role',
+                'in_recovery' => $this->isRecovery,
+                'transaction_read_only' => 'off',
             ];
         }
         if (str_contains($query, 'pg_control_system()')) {
@@ -429,7 +523,10 @@ final class FakeMigrationConnection extends Connection
     public function fetchOne(string $query, array $params = [], array $types = []): mixed
     {
         if (str_contains($query, 'pg_locks')) {
-            return 1;
+            return $this->lockHeld ? 1 : 0;
+        }
+        if (str_contains($query, 'pg_backend_pid()')) {
+            return $this->sessionId;
         }
         if (str_contains($query, 'server_version_num')) {
             return 150000;

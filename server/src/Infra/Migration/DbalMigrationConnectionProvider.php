@@ -18,6 +18,11 @@ final class DbalMigrationConnectionProvider implements MigrationConnectionProvid
 {
     public function connect(string $dsn): Connection
     {
-        return DriverManager::getConnection(DatabaseUrlParser::parse($dsn));
+        $params = DatabaseUrlParser::parse($dsn);
+        $driverOptions = $params['driverOptions'] ?? [];
+        $driverOptions[\PDO::ATTR_PERSISTENT] = false;
+        $params['driverOptions'] = $driverOptions;
+
+        return DriverManager::getConnection($params);
     }
 }

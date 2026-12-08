@@ -62,6 +62,13 @@ final class MigrationDownPolicy
         }
     }
 
+
+    private static function mysqlSwitchOff(mixed $value): bool
+    {
+        return $value === 0 || $value === '0' || $value === false
+            || $value === 'OFF' || $value === 'off';
+    }
+
     public static function normalizeEnvironment(string $value): string
     {
         return strtolower(trim($value));
@@ -116,7 +123,9 @@ final class MigrationDownPolicy
         if ($dialect === MigrationDialect::Postgres) {
             $identity = $conn->fetchAssociative(
                 'SELECT current_database() AS database, current_schema() AS schema,'
-                . ' session_user AS session_user, current_user AS current_user'
+                . ' session_user AS session_user, current_user AS current_user,'
+                . ' pg_is_in_recovery() AS in_recovery,'
+                . " current_setting('transaction_read_only') AS transaction_read_only"
             );
             if (!is_array($identity)) {
                 throw new MigrationException('无法读取 PostgreSQL 会话身份');
@@ -128,11 +137,15 @@ final class MigrationDownPolicy
             $schema = $identity['schema'] ?? null;
             $sessionUser = $identity['session_user'] ?? null;
             $currentUser = $identity['current_user'] ?? null;
+            $inRecovery = $identity['in_recovery'] ?? null;
+            $transactionReadOnly = $identity['transaction_read_only'] ?? null;
             if ((!is_string($serverId) && !is_int($serverId)) || (string) $serverId === ''
                 || !is_string($database) || $database === ''
                 || !is_string($schema) || $schema === ''
                 || !is_string($sessionUser) || $sessionUser === ''
                 || $sessionUser !== $currentUser
+                || !in_array($inRecovery, [false, 'f', 0, '0'], true)
+                || !in_array($transactionReadOnly, ['off', 'false', '0', false], true)
                 || (!is_int($databaseOid) && !(is_string($databaseOid) && ctype_digit($databaseOid)))) {
                 throw new MigrationException('无法确认 PostgreSQL 物理迁移目标');
             }
@@ -148,7 +161,8 @@ final class MigrationDownPolicy
         }
 
         $identity = $conn->fetchAssociative(
-            'SELECT DATABASE() AS database_name, CURRENT_USER() AS role, @@server_uuid AS server_id'
+            'SELECT DATABASE() AS database_name, CURRENT_USER() AS role, @@server_uuid AS server_id,'
+            . ' @@read_only AS read_only, @@super_read_only AS super_read_only'
         );
         if (!is_array($identity)) {
             throw new MigrationException('无法读取 MySQL 会话身份');
@@ -156,9 +170,13 @@ final class MigrationDownPolicy
         $database = $identity['database_name'] ?? null;
         $role = $identity['role'] ?? null;
         $serverId = $identity['server_id'] ?? null;
+        $readOnly = $identity['read_only'] ?? null;
+        $superReadOnly = $identity['super_read_only'] ?? null;
         if (!is_string($database) || $database === ''
             || !is_string($role) || $role === ''
-            || !is_string($serverId) || $serverId === '') {
+            || !is_string($serverId) || $serverId === ''
+            || !self::mysqlSwitchOff($readOnly)
+            || !self::mysqlSwitchOff($superReadOnly)) {
             throw new MigrationException('无法确认 MySQL 物理迁移目标');
         }
 

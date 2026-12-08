@@ -24,7 +24,7 @@ use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
 
 /**
- * 迁移执行器真库验证：空库 → 0001…0007 → 回退到 0003 → 再升级到 0007，
+ * 迁移执行器真库验证：空库 → 0001…0008 → 回退到 0003 → 再升级到 0008，
  * 外加失败记账/半成品库拒绝与会话锁冲突拒绝。
  * 需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的独立空 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
  * MySQL 走 migrations/mysql/ 对等迁移目录。测试另建 <库名>_migrunner 临时库
@@ -92,19 +92,21 @@ final class MigrationRunnerTest extends TestCase
         $runner = $this->runner();
 
         $report = $runner->upgrade();
-        self::assertCount(7, $report['executed']);
+        self::assertCount(8, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
+        self::assertTrue($this->tableExists('sand_system_id_node'));
         self::assertSame('16', $this->varcharLength('sand_system_announcement', 'level'));
         self::assertTrue($this->columnExists('sand_system_schedule', 'suspend_time'));
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            ['0007', '0006', '0005', '0004'],
+            ['0008', '0007', '0006', '0005', '0004'],
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));
+        self::assertFalse($this->tableExists('sand_system_id_node'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'sample_time'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'mem_used_bytes'));
         self::assertFalse($this->columnExists('sand_system_metric_sample', 'cpu_cores'));
@@ -112,13 +114,14 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame('8', $this->varcharLength('sand_system_announcement', 'level'));
 
         $report = $runner->upgrade();
-        self::assertCount(4, $report['executed']);
+        self::assertCount(5, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
+        self::assertTrue($this->tableExists('sand_system_id_node'));
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
-        self::assertCount(7, $status['rows']);
+        self::assertCount(8, $status['rows']);
         foreach ($status['rows'] as $row) {
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
@@ -152,7 +155,7 @@ final class MigrationRunnerTest extends TestCase
         ));
 
         $report = $runner->upgrade();
-        self::assertCount(6, $report['executed']);
+        self::assertCount(7, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
     }
 
@@ -268,6 +271,11 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
         $runner->upgrade();
+        // 该用例构造的是 0007 的 MySQL DML 回执缺口；先把 0008 从 scratch 库证据里移除，
+        // 避免人工删除 0007 账本行时被更高版本的已记账边界先按序列断档拦截。
+        $this->conn()->executeStatement("DELETE FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0008'");
+        $this->conn()->executeStatement("DELETE FROM sand_system_migration_attempt WHERE version = '0008'");
+        $this->conn()->executeStatement('DROP TABLE sand_system_id_node');
 
         $attempt = $this->conn()->fetchAssociative(
             "SELECT id, step_count FROM sand_system_migration_attempt WHERE version = '0007' AND direction = 'up'"
@@ -306,6 +314,66 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame(1, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0007' AND status = 'applied'"
         ));
+    }
+
+
+    public function testIdNodePermanentRowsBlockDownBeforeAnyIntent(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        if (self::dialect() === MigrationDialect::Mysql) {
+            $this->conn()->executeStatement(
+                "INSERT INTO sand_system_id_node"
+                . " (node_id, deployment_key, allocation_mode, create_time, update_time)"
+                . " VALUES (1, 'integration-deployment', 'lease', '2026-01-01 00:00:00.000', '2026-01-01 00:00:00.000')"
+            );
+        } else {
+            $this->conn()->executeStatement(
+                "INSERT INTO sand_system_id_node"
+                . " (node_id, deployment_key, allocation_mode, create_time, update_time)"
+                . " VALUES (1, 'integration-deployment', 'lease', '2026-01-01 00:00:00.000+00', '2026-01-01 00:00:00.000+00')"
+            );
+        }
+
+        try {
+            $runner->downgrade('host', '0007');
+            self::fail('0008 节点永久行必须阻断 down');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('0008 down 预检失败', $exception->getMessage());
+        }
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0008' AND status = 'applied'"
+        ));
+    }
+
+
+    public function testIdNodeDownRejectsIdleConsumerSession(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $consumer = DriverManager::getConnection(self::dbParams(self::scratchName()));
+        $consumer->fetchOne('SELECT 1');
+
+        try {
+            $runner->downgrade('host', '0007');
+            self::fail('空闲但存活的同库消费者会话必须阻断 0008 down');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('消费者', $exception->getMessage());
+        } finally {
+            $consumer->close();
+        }
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+
+        $report = $runner->downgrade('host', '0007');
+        self::assertSame(['0008'], array_map(static fn (array $item): string => $item['version'], $report['executed']));
+        self::assertFalse($this->tableExists('sand_system_id_node'));
     }
 
     public function testLockConflictRefusesWithoutQueuing(): void
@@ -351,7 +419,7 @@ final class MigrationRunnerTest extends TestCase
         $status = $this->runner()->status();
         $after = MigrationSchema::probeObjects($this->conn(), self::dialect());
 
-        self::assertCount(7, $status['pending']);
+        self::assertCount(8, $status['pending']);
         self::assertSame([], $status['open_attempts']);
         self::assertSame($before, $after);
         self::assertFalse($this->tableExists('sand_system_migration_attempt'));
