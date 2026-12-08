@@ -93,6 +93,14 @@ final class LoginGuard
         if ($windowExpired && $state->blockedUntil <= $now) {
             return GuardSubject::empty();
         }
+        // 分布式存储在并发合并时可能只先进失败数、尚未带阻断截止；
+        // 读取侧按同一状态机补齐本次冷却/锁定，合并后的阈值不会失守。
+        if ($state->blockedUntil === 0) {
+            [$phase, $blockedUntil] = $this->blockFor($state->failures, $kind === 'pair', $state->lastFailure);
+            if ($blockedUntil > 0) {
+                return new GuardSubject($state->failures, $state->firstFailure, $state->lastFailure, $blockedUntil, $phase);
+            }
+        }
 
         return $state;
     }
@@ -101,19 +109,25 @@ final class LoginGuard
     {
         $first = $state->failures === 0 ? $now : $state->firstFailure;
         $failures = $state->failures + 1;
-        $phase = GuardPhase::Clear;
-        $blockedUntil = 0;
-        if ($canLock && $failures >= $this->policy->lockThreshold) {
-            $phase = GuardPhase::Locked;
-            $blockedUntil = $now + $this->policy->lockSeconds;
-        } elseif ($failures >= $this->policy->failureThreshold) {
-            $phase = GuardPhase::Cooling;
-            $exponent = min(16, $failures - $this->policy->failureThreshold);
-            $cooldown = min($this->policy->maxCooldownSeconds, $this->policy->baseCooldownSeconds * (2 ** $exponent));
-            $blockedUntil = $now + $cooldown;
-        }
+        [$phase, $blockedUntil] = $this->blockFor($failures, $canLock, $now);
 
         return new GuardSubject($failures, $first, $now, $blockedUntil, $phase);
+    }
+
+    /** @return array{GuardPhase, int} */
+    private function blockFor(int $failures, bool $canLock, int $time): array
+    {
+        if ($canLock && $failures >= $this->policy->lockThreshold) {
+            return [GuardPhase::Locked, $time + $this->policy->lockSeconds];
+        }
+        if ($failures >= $this->policy->failureThreshold) {
+            $exponent = min(16, $failures - $this->policy->failureThreshold);
+            $cooldown = min($this->policy->maxCooldownSeconds, $this->policy->baseCooldownSeconds * (2 ** $exponent));
+
+            return [GuardPhase::Cooling, $time + $cooldown];
+        }
+
+        return [GuardPhase::Clear, 0];
     }
 
     private function expiresAt(int $now): int

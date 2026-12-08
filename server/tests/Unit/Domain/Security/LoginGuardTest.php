@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Domain\Security;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Security\GuardPhase;
 use Sandadmin\Domain\Security\GuardPolicy;
+use Sandadmin\Domain\Security\GuardSubject;
 use Sandadmin\Domain\Security\LoginGuard;
 use Sandadmin\Infra\Security\MemoryGuardStore;
 
@@ -48,6 +49,29 @@ final class LoginGuardTest extends TestCase
         self::assertFalse($guard->inspect('admin', '203.0.113.1')->allowed);
         $now += 80;
         self::assertTrue($guard->inspect('admin', '203.0.113.1')->allowed);
+    }
+
+    public function testMergedCountWithoutDeadlineStillAppliesCooldown(): void
+    {
+        $now = 1001;
+        $store = new MemoryGuardStore(static function () use (&$now): int {
+            return $now;
+        });
+        $guard = new LoginGuard(
+            $store,
+            new GuardPolicy(3, 5, 10, 40, 100, 3600),
+            static function () use (&$now): int {
+                return $now;
+            },
+        );
+        $subject = hash('sha256', 'login-guard|pair|admin|203.0.113.1');
+        $store->save('pair', $subject, new GuardSubject(3, 1000, 1000, 0, GuardPhase::Clear), 2000);
+
+        $decision = $guard->inspect('admin', '203.0.113.1');
+
+        self::assertFalse($decision->allowed);
+        self::assertSame(GuardPhase::Cooling, $decision->phase);
+        self::assertSame(9, $decision->retryAfterSeconds);
     }
 
     public function testBackoffGrowsExponentiallyAndStopsAtCap(): void
