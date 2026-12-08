@@ -47,6 +47,28 @@ final class PluginDependencyResolverTest extends TestCase
         self::assertSame(['sand-hello'], $result->loadOrder);
     }
 
+    public function testUnrelatedLegacyInstalledPluginDoesNotBlockResolution(): void
+    {
+        $result = $this->resolver()->resolve(
+            [$this->manifest('sand-hello', '1.0.0')],
+            ['flow' => '0.9.0'],
+        );
+
+        self::assertTrue($result->ok());
+        self::assertSame(['sand-hello'], $result->loadOrder);
+    }
+
+    public function testInvalidInstalledDependencyVersionRejected(): void
+    {
+        $result = $this->resolver()->resolve(
+            [$this->manifest('sand-hello', '1.0.0', ['sand-iam' => '^1.0.0'])],
+            ['sand-iam' => 'dev-main'],
+        );
+
+        self::assertFalse($result->ok());
+        self::assertStringContainsString('已装版本不是严格语义化版本', implode("\n", $result->problems));
+    }
+
     public function testCircularDependencyRejected(): void
     {
         $result = $this->resolver()->resolve([

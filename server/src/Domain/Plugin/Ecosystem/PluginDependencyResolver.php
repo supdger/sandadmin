@@ -27,18 +27,9 @@ final class PluginDependencyResolver
     public function resolve(array $manifests, array $installedVersions = []): PluginDependencyResolution
     {
         $problems = [];
-        $versions = [];
-        foreach ($installedVersions as $app => $version) {
-            if (!SandPluginManifestValidator::validApp($app)) {
-                $problems[] = '已装插件版本表含非法插件标识：' . $app;
-                continue;
-            }
-            if (!KernelApiVersion::isSemver($version)) {
-                $problems[] = '已装插件 ' . $app . ' 的版本不是严格语义化版本';
-                continue;
-            }
-            $versions[$app] = $version;
-        }
+        // 已装表只按依赖键查阅：旧生态里可能存在非 sand-* 的内置插件标识，
+        // 它们与本插件无关时不能阻断安装；真正被依赖时按目标版本逐条校验。
+        $versions = $installedVersions;
 
         $byApp = [];
         foreach ($manifests as $manifest) {
@@ -65,6 +56,8 @@ final class PluginDependencyResolver
                 if ($version === null) {
                     $problems[] = '插件 ' . $app . ' 的依赖未安装或不在本轮候选：' . $dependency
                         . '（要求 ' . $constraintText . '）';
+                } elseif (!KernelApiVersion::isSemver($version)) {
+                    $problems[] = '插件 ' . $app . ' 的依赖 ' . $dependency . ' 已装版本不是严格语义化版本：' . $version;
                 } elseif (!SemverConstraint::parse($constraintText)->satisfies($version)) {
                     $problems[] = '插件 ' . $app . ' 要求 ' . $dependency . ' ' . $constraintText
                         . '，实际版本 ' . $version;
