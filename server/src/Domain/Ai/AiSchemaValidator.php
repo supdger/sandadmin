@@ -177,7 +177,7 @@ final readonly class AiSchemaValidator
     {
         foreach ($enum as $item) {
             if ((is_int($item) || is_float($item)) && (is_int($value) || is_float($value))) {
-                if ((float) $item === (float) $value) {
+                if (self::numericEquals($item, $value)) {
                     return true;
                 }
                 continue;
@@ -188,6 +188,27 @@ final readonly class AiSchemaValidator
         }
 
         return false;
+    }
+
+    private static function numericEquals(int|float $left, int|float $right): bool
+    {
+        if (is_int($left) && is_int($right)) {
+            return $left === $right;
+        }
+        if (is_float($left) && is_float($right)) {
+            return $left === $right;
+        }
+
+        $integer = is_int($left) ? $left : $right;
+        $float = is_float($left) ? $left : $right;
+        if (!is_finite($float) || floor($float) !== $float) {
+            return false;
+        }
+        if ($float < -9223372036854775808.0 || $float >= 9223372036854775808.0) {
+            return false;
+        }
+
+        return (int) $float === $integer;
     }
 
     /**

@@ -86,6 +86,10 @@ final class ToolSandboxTest extends TestCase
         self::assertSame([], AiSchemaValidator::validate(['type' => 'integer'], 1.0));
         self::assertSame([], AiSchemaValidator::validate(['type' => 'integer', 'enum' => [1]], 1.0));
         self::assertNotSame([], AiSchemaValidator::validate(['type' => 'integer'], 1.5));
+        self::assertNotSame([], AiSchemaValidator::validate(
+            ['type' => 'integer', 'enum' => [9007199254740993]],
+            9007199254740992,
+        ));
     }
 
     public function testInvalidOutputFailsClosed(): void
