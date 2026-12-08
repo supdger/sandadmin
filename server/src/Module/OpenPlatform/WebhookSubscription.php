@@ -17,6 +17,9 @@ final class WebhookSubscription
         public int $status,
         public int $failureCount,
     ) {
+        if (preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/', $orgKey) !== 1) {
+            throw new \InvalidArgumentException('组织标识格式不正确');
+        }
     }
 
     public function matches(string $topic): bool

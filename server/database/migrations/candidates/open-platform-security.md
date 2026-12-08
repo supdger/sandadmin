@@ -14,7 +14,7 @@
 
 ### 开放平台入站验签
 
-请求头：`X-Sand-Key-Id`、`X-Sand-Timestamp`（Unix 秒）、`X-Sand-Nonce`（16–128 字符）、`X-Sand-Signature`（64 位小写 hex）。签名原文为五行拼接：`METHOD`、`含原始 query 的请求目标`、`SHA256(hex, 原始请求体)`、`timestamp`、`nonce`，行间用 `\n`；签名值为 `HMAC-SHA256(hex, 原文, secret)`。时间窗默认 ±300 秒；nonce 按 `key_id + nonce + timestamp` 摘要在共享存储原子占位，过期淘汰；签名校验用常量时间比对。密钥轮换期当前/上一份均可用，收口或吊销立即生效。
+请求头：`X-Sand-Key-Id`、`X-Sand-Timestamp`（Unix 秒）、`X-Sand-Nonce`（16–128 字符）、`X-Sand-Signature`（64 位小写 hex）。签名原文为五行拼接：`METHOD`、`含原始 query 的请求目标`、`SHA256(hex, 原始请求体)`、`timestamp`、`nonce`，行间用 `\n`；签名值为 `HMAC-SHA256(hex, 原文, secret)`。时间窗默认 ±300 秒；nonce 按 `key_id + nonce` 摘要在共享存储原子占位，过期淘汰；签名校验用常量时间比对。密钥轮换期当前/上一份均可用，收口或吊销立即生效。
 
 ### Webhook 出站签名
 

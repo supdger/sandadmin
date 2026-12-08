@@ -37,13 +37,13 @@ final readonly class ApiSignatureVerifier
         if ($key === null || !$key->usable($now)) {
             throw new ApiAuthException('API Key 不存在或已停用', 'key_revoked');
         }
-        if (!$this->signatureMatches($key, $request)) {
+        if (preg_match('/^[0-9a-f]{64}$/', $request->signature) !== 1 || !$this->signatureMatches($key, $request)) {
             throw new ApiAuthException('请求签名不正确', 'signature_invalid');
         }
         if (!$key->allowsScope($requiredScope)) {
             throw new ApiAuthException('API Key 没有这个权限范围', 'scope_denied', 403);
         }
-        $digest = hash('sha256', $key->id . '|' . $request->nonce . '|' . $timestamp);
+        $digest = hash('sha256', $key->id . '|' . $request->nonce);
         if (!$this->replay->reserve($digest, $this->windowSeconds * 2 + 1, $now)) {
             throw new ApiAuthException('重复请求已被拒绝', 'replay_rejected', 409);
         }

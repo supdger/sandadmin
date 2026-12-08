@@ -25,11 +25,14 @@ final class OutboundRequest
 
     public readonly ?bool $retry;
 
+    public readonly ?int $timeoutMs;
+
     /**
      * @param array<array-key, mixed> $headers 构造时校验并收敛为 array<string, string>
      * @param int|null $maxAttempts 覆盖配置的最大尝试次数；null 用配置默认
      * @param bool|null $retry null 按幂等方法默认（GET/HEAD/PUT/DELETE/OPTIONS/TRACE）；
      *                         true 强制允许重试，false 一律不重试
+     * @param int|null $timeoutMs 单次请求总超时；null 用客户端配置默认
      */
     public function __construct(
         string $method,
@@ -38,6 +41,7 @@ final class OutboundRequest
         ?string $body = null,
         ?int $maxAttempts = null,
         ?bool $retry = null,
+        ?int $timeoutMs = null,
     ) {
         $clean = [];
         foreach ($headers as $name => $value) {
@@ -60,12 +64,16 @@ final class OutboundRequest
         if ($maxAttempts !== null && $maxAttempts < 1) {
             throw new \InvalidArgumentException('出站请求 max_attempts 必须为正整数');
         }
+        if ($timeoutMs !== null && $timeoutMs < 1) {
+            throw new \InvalidArgumentException('出站请求 timeout_ms 必须为正整数');
+        }
         $this->method = $normalized;
         $this->url = $url;
         $this->headers = $clean;
         $this->body = $body;
         $this->maxAttempts = $maxAttempts;
         $this->retry = $retry;
+        $this->timeoutMs = $timeoutMs;
     }
 
     /** RFC 语义下的幂等方法；POST/PATCH 默认不重试。 */

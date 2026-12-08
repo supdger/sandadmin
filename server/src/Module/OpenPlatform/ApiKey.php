@@ -24,6 +24,9 @@ final readonly class ApiKey
         if ($id === '' || $orgKey === '' || $prefix === '' || $secretHash === '' || $secretBox === '') {
             throw new \InvalidArgumentException('API Key 快照缺少必填字段');
         }
+        if (preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/', $orgKey) !== 1) {
+            throw new \InvalidArgumentException('组织标识格式不正确');
+        }
     }
 
     public function usable(\DateTimeImmutable $now): bool

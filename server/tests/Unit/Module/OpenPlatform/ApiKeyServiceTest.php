@@ -64,6 +64,22 @@ final class ApiKeyServiceTest extends TestCase
     }
 
 
+    public function testSameNonceIsRejectedAcrossDifferentTimestamps(): void
+    {
+        [$issued, $verifier] = $this->verifierFixture();
+        $nonce = 'nonce-123456789098';
+        $firstTime = (string) $this->now->getTimestamp();
+        $secondTime = (string) ($this->now->getTimestamp() + 1);
+        $verifier->verify($this->signedRequest($issued->key->id, $issued->secret, $nonce, $firstTime), 'open:read');
+
+        try {
+            $verifier->verify($this->signedRequest($issued->key->id, $issued->secret, $nonce, $secondTime), 'open:read');
+            self::fail('同一 nonce 换时间戳后仍必须按重放拒绝');
+        } catch (ApiAuthException $error) {
+            self::assertSame('replay_rejected', $error->reason);
+        }
+    }
+
     public function testReplayCacheCoversInclusiveFutureWindowEdge(): void
     {
         [$issued, $verifier] = $this->verifierFixture();

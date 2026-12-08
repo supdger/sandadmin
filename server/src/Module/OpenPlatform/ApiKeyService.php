@@ -20,8 +20,8 @@ final readonly class ApiKeyService
     /** @param list<string> $scopes */
     public function issue(string $orgKey, array $scopes, ?\DateTimeImmutable $expireTime = null): IssuedApiKey
     {
-        if ($orgKey === '' || strlen($orgKey) > 64 || $scopes === []) {
-            throw new \InvalidArgumentException('组织标识与权限范围不能为空');
+        if (preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/', $orgKey) !== 1 || $scopes === []) {
+            throw new \InvalidArgumentException('组织标识或权限范围不正确');
         }
         foreach ($scopes as $scope) {
             if (strlen($scope) < 1 || strlen($scope) > 128 || preg_match('/\s/', $scope) === 1) {

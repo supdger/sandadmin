@@ -26,7 +26,7 @@ final readonly class WebhookService
      */
     public function subscribe(string $orgKey, string $targetUrl, array $topics): array
     {
-        if ($orgKey === '' || strlen($orgKey) > 64 || $topics === [] || strlen($targetUrl) > 1024) {
+        if (preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/', $orgKey) !== 1 || $topics === [] || strlen($targetUrl) > 1024) {
             throw new \InvalidArgumentException('组织、事件主题或目标地址不正确');
         }
         foreach ($topics as $topic) {
