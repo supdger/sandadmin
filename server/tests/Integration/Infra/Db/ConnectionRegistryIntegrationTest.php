@@ -113,7 +113,16 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         $isMysql = str_starts_with(strtolower($url), 'mysql://');
         $driver = $isMysql ? 'pdo_mysql' : 'pdo_pgsql';
         $scheme = $isMysql ? 'mysql' : 'pgsql';
-        $target = $isMysql ? 'mysql://integration.local:3306/test' : 'pgsql://integration.local:5432/test/public';
+        $parts = parse_url($url);
+        self::assertIsArray($parts);
+        $scheme = $isMysql ? 'mysql' : 'pgsql';
+        $target = sprintf(
+            '%s://%s:%d/%s',
+            $scheme,
+            strtolower((string) ($parts['host'] ?? '')),
+            (int) ($parts['port'] ?? ($isMysql ? 3306 : 5432)),
+            trim((string) ($parts['path'] ?? ''), '/'),
+        );
         $connection = ['url' => $url];
 
         return ConnectionRegistry::fromDatabaseConfig([
