@@ -15,12 +15,13 @@ use Sandadmin\Module\Package\PluginRegistry;
  */
 final class PluginConnectionIdentity
 {
-    private bool $active = true;
+    private readonly PluginConnectionIdentityState $state;
 
     private function __construct(
         private readonly string $code,
         private readonly PluginRegistry $registry,
     ) {
+        $this->state = new PluginConnectionIdentityState();
     }
 
     /** 内核进入插件执行时签发身份；插件代码只接收该对象，不能自报插件名。 */
@@ -39,15 +40,15 @@ final class PluginConnectionIdentity
     /** 内核退出插件执行时吊销身份；重复退出明确失败。 */
     public static function leave(self $identity): void
     {
-        if (!$identity->active) {
+        if (!$identity->state->isActive()) {
             throw new ConnectionAccessException('插件连接身份重复退出');
         }
-        $identity->active = false;
+        $identity->state->revoke();
     }
 
     public function isCurrentExecution(): bool
     {
-        return $this->active;
+        return $this->state->isActive();
     }
 
     public function isInstalled(): bool

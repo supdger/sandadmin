@@ -248,7 +248,7 @@ final class FakeMigrationConnection extends Connection
         }
     }
 
-    /** @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int, role: string} */
+    /** @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int, role: string, write_primary: bool} */
     public static function target(): array
     {
         return [
@@ -258,6 +258,7 @@ final class FakeMigrationConnection extends Connection
             'schema' => 'public',
             'database_oid' => 42,
             'role' => 'migration_test_role',
+            'write_primary' => true,
         ];
     }
 
@@ -406,6 +407,7 @@ final class FakeMigrationConnection extends Connection
                 'schema' => 'public',
                 'session_user' => 'migration_test_role',
                 'current_user' => 'migration_test_role',
+                'in_recovery' => false,
             ];
         }
         if (str_contains($query, 'pg_control_system()')) {

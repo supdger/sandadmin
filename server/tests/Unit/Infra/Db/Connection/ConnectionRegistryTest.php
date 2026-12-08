@@ -80,6 +80,17 @@ final class ConnectionRegistryTest extends TestCase
         $registry->forPlugin($identity, 'orders');
     }
 
+    public function testClonedConnectionIdentityExpiresWithOriginalExecution(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $identity = self::beginPlugin();
+        $copy = clone $identity;
+        PluginConnectionIdentity::leave($identity);
+
+        $this->expectException(ConnectionAccessException::class);
+        $registry->forPlugin($copy, 'orders');
+    }
+
     public function testUnknownConnectionAndMigrationUsageFailExplicitly(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
