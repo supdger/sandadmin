@@ -271,11 +271,11 @@ function ocValidateSql(array $plan, string $sql, string $sourcePath, array &$iss
             $declared[] = strtolower((string) $change['table']);
         }
     }
-    $actual = ocSqlTables($sql);
-    foreach (array_diff($actual, array_unique($declared)) as $table) {
+    $candidateTables = ocSqlTables($sql);
+    foreach (array_diff($candidateTables, array_unique($declared)) as $table) {
         ocAdd($issues, 'AFFECTED_TABLE_UNVERIFIED', ['table' => $table]);
     }
-    foreach (array_diff(array_unique($declared), $actual) as $table) {
+    foreach (array_diff(array_unique($declared), $candidateTables) as $table) {
         ocAdd($issues, 'PLAN_TABLE_NOT_IN_CANDIDATE', ['table' => $table]);
     }
 }
