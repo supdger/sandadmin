@@ -110,7 +110,11 @@ step "双库迁移内容门禁（连续序号、配对、冻结摘要、结构�
 php tools/check-db-schema.php || fail "check-db-schema"
 if [ -n "${SAND_TEST_ONLINE_PLAN:-}" ]; then
   step "大表在线变更预检（SAND_TEST_ONLINE_PLAN 指定的测试计划）"
-  APP_ENV=test php tools/check-db-change.php --plan="$SAND_TEST_ONLINE_PLAN" || fail "check-db-change"
+  ONLINE_PLAN_ARGS=(--plan="$SAND_TEST_ONLINE_PLAN")
+  if [ "$MODE" = full ] && [ -n "${SAND_TEST_DB_URL:-}" ]; then
+    ONLINE_PLAN_ARGS+=(--probe)
+  fi
+  APP_ENV=test php tools/check-db-change.php "${ONLINE_PLAN_ARGS[@]}" || fail "check-db-change"
 fi
 
 # ---------- 10. TypePHP 禁用写法扫描（diff 模式） ----------
