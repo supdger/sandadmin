@@ -118,6 +118,9 @@ final class QuotaMiddleware implements MiddlewareInterface
         try {
             $engine = new RateEngine($this->backendInstance());
             $outcome = $engine->consume($buckets);
+        } catch (\InvalidArgumentException $error) {
+            // 驱动或 worker 拓扑属于部署错误，不能按“存储暂时故障”策略放行。
+            return $this->reject($request, 503, '限流服务配置不可用', 5, null);
         } catch (\Throwable $error) {
             if (!$this->mustClose($request->path(), $matched)) {
                 return $this->downstream($request, $handler);
@@ -263,7 +266,7 @@ final class QuotaMiddleware implements MiddlewareInterface
         $this->backend = match ($this->driver) {
             'memory' => new MemoryRateBackend(null, $this->memoryEntries, $this->memoryIdle),
             'redis' => new RedisRateBackend(),
-            default => throw new \RuntimeException('限流引擎驱动配置不正确'),
+            default => throw new \InvalidArgumentException('限流引擎驱动配置不正确'),
         };
 
         return $this->backend;
@@ -273,7 +276,7 @@ final class QuotaMiddleware implements MiddlewareInterface
     {
         $count = function_exists('config') ? config('process.webman.count') : null;
         if (is_numeric($count) && (int) $count > 1) {
-            throw new \RuntimeException('限流引擎 memory 驱动只允许单 worker，多 worker 部署必须使用 redis');
+            throw new \InvalidArgumentException('限流引擎 memory 驱动只允许单 worker，多 worker 部署必须使用 redis');
         }
     }
 
