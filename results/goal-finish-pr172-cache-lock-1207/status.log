@@ -1,0 +1,10 @@
+[Mon Dec  7 16:21:07 PST 2026] start goal-finish-pr172-cache-lock-1207
+[Mon Dec  7 16:21:12 PST 2026] rate limited #1, max slots now 2, wait 61s then continue same session
+[Mon Dec  7 16:22:17 PST 2026] rate limited #2, max slots now 2, wait 61s then continue same session
+[Mon Dec  7 16:23:22 PST 2026] rate limited #3, max slots now 2, wait 61s then continue same session
+[Mon Dec  7 16:24:27 PST 2026] rate limited #4, max slots now 2, wait 61s then continue same session
+[Mon Dec  7 16:25:33 PST 2026] rate limited #5, max slots now 2, wait 61s then continue same session
+[Mon Dec  7 16:26:38 PST 2026] rate limited #6, max slots now 2, wait 61s then continue same session
+[Mon Dec  7 16:27:43 PST 2026] rate limited #7, max slots now 2, wait 61s then continue same session
+[Mon Dec  7 16:28:49 PST 2026] rate limited #8, max slots now 2, wait 61s then continue same session
+[Mon Dec  7 16:29:54 PST 2026] gave up after 1
