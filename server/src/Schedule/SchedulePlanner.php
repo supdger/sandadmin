@@ -21,11 +21,20 @@ final class SchedulePlanner
         if ($maxCatchup < 1) {
             throw new InvalidScheduleException('补跑上限必须为正整数');
         }
-        if ($expectedNext === null) {
+        if ($expectedNext === null && !$spec->isOnce()) {
+            // 循环调度没有“第一次”，初始化只建立基线、不补跑安装前的触发。
             return new SchedulePlan([], $spec->nextAfter($now));
         }
-        $expectedNext = $expectedNext->setTimezone(new \DateTimeZone('UTC'));
         $now = $now->setTimezone(new \DateTimeZone('UTC'));
+        if ($expectedNext === null) {
+            // 单次任务有且仅有一次触发：初始化不能因为轮询恰好落在触发秒
+            // 之后零点几秒就把它当过期跳过——到期即按准点/漏触发逻辑执行。
+            $expectedNext = $spec->onceTime();
+            if ($expectedNext === null) {
+                throw new InvalidScheduleException('单次调度缺少触发时间');
+            }
+        }
+        $expectedNext = $expectedNext->setTimezone(new \DateTimeZone('UTC'));
         if ($expectedNext > $now) {
             return new SchedulePlan([], $expectedNext);
         }

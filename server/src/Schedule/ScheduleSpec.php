@@ -116,6 +116,12 @@ final readonly class ScheduleSpec
         return $this->onceAt instanceof \DateTimeImmutable;
     }
 
+    /** 单次任务的唯一触发时间；非单次调度返回 null。 */
+    public function onceTime(): ?\DateTimeImmutable
+    {
+        return $this->onceAt;
+    }
+
     /**
      * @param array<array-key, mixed> $data
      * @param list<string> $allowed

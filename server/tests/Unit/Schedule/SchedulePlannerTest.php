@@ -105,4 +105,33 @@ final class SchedulePlannerTest extends TestCase
         self::assertCount(1, $plan->fireTimes);
         self::assertNull($plan->nextRunTime);
     }
+
+    public function testFutureOnceInitializesWithoutFiring(): void
+    {
+        $spec = ScheduleSpec::once(new \DateTimeImmutable('2026-01-01 00:05:00+00:00'));
+        $plan = SchedulePlanner::plan($spec, null, new \DateTimeImmutable('2026-01-01 00:00:00+00:00'), 10);
+
+        self::assertSame([], $plan->fireTimes);
+        self::assertSame('2026-01-01 00:05:00', $plan->nextRunTime?->format('Y-m-d H:i:s'));
+    }
+
+    public function testOnceInitializationInsideTruncationWindowStillFires(): void
+    {
+        // 回归：首轮轮询落在整秒截断窗口内（触发秒的零头部分）时，
+        // 单次任务必须照常执行，不得被当作过期写终态。
+        $spec = ScheduleSpec::once(new \DateTimeImmutable('2026-01-01 00:00:30.500000+00:00'));
+        $plan = SchedulePlanner::plan($spec, null, new \DateTimeImmutable('2026-01-01 00:00:30.200000+00:00'), 10);
+
+        self::assertCount(1, $plan->fireTimes);
+        self::assertNull($plan->nextRunTime);
+    }
+
+    public function testExpiredOnceInitializationFollowsMisfirePolicy(): void
+    {
+        $spec = ScheduleSpec::once(new \DateTimeImmutable('2026-01-01 00:00:00+00:00'), MisfirePolicy::FireOnce);
+        $plan = SchedulePlanner::plan($spec, null, new \DateTimeImmutable('2026-01-02 00:00:00+00:00'), 10);
+
+        self::assertCount(1, $plan->fireTimes);
+        self::assertNull($plan->nextRunTime);
+    }
 }
