@@ -113,6 +113,7 @@ final class MigrationRunner
 
             $batchId = bin2hex(random_bytes(16));
             $planHash = $this->planHash('up', $pending, $schema, $target);
+            $this->assertProtectedSession();
             $this->journal->bootstrap();
             $done = [];
             foreach ($pending as $file) {
@@ -199,6 +200,7 @@ final class MigrationRunner
 
             $batchId = bin2hex(random_bytes(16));
             $planHash = $this->planHash('down', $plan, $schema, $target);
+            $this->assertProtectedSession();
             $this->journal->bootstrap();
             $done = [];
             foreach ($plan as $file) {
@@ -390,6 +392,7 @@ final class MigrationRunner
             $this->assertStructureAt('host', '0001');
             $batchId = bin2hex(random_bytes(16));
             $planHash = $this->planHash('up', [$file], $schema, $target);
+            $this->assertProtectedSession();
             $this->journal->bootstrap();
             $attempt = MigrationAttempt::prepared(
                 $batchId,
@@ -410,6 +413,7 @@ final class MigrationRunner
             );
             $this->journal->insertPrepared($attempt);
             $this->journal->markExecuting($attempt);
+            $this->assertProtectedSession();
             $start = microtime(true);
             if ($this->dialect() === MigrationDialect::Mysql) {
                 // MySQL 单条 ALTER 原子完成账本转换；只有形状核验通过后，
@@ -419,6 +423,7 @@ final class MigrationRunner
                     throw new MigrationConsistencyException('MySQL 基线接管 ALTER 后账本形状核验失败，保留开放意图');
                 }
             }
+            $this->assertProtectedSession();
             $this->conn->beginTransaction();
             try {
                 if ($this->dialect() === MigrationDialect::Postgres) {
@@ -902,6 +907,7 @@ final class MigrationRunner
             throw new MigrationConsistencyException('PostgreSQL 开放意图没有可单独补记账的终态事务证据，禁止 finalize');
         }
         $file = $this->fileForAttempt($attempt);
+        $this->assertProtectedSession();
         if ($this->dialect() === MigrationDialect::Mysql) {
             // MySQL DDL 会隐式提交。finalize 先把单条原子建表/ALTER 做完并复核形状，
             // 最后一个 DML 事务只承担账本行与意图结案，满足两者同事务提交。
