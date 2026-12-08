@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:7e5e4306264b144091e0982596b1efcfab2c541d32ca3c9798fcd4c9aae25622
+// 源哈希: sha256:c5991d1fc4f200a7fd1bc904fbc54ea4423f655b9af643298313d71cca870551
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -25,6 +25,7 @@ export type ApiEnvelope<T = unknown> = ApiSuccess<T> | ApiFailure
 /** 契约登记的错误码（x-error-catalog 全集） */
 export type ErrorCode =
   | 'ANNOUNCEMENT_NOT_FOUND'
+  | 'AUTH_UNAVAILABLE'
   | 'CSRF_REJECTED'
   | 'DATA_SCOPE_INVALID'
   | 'DEPT_NAME_TAKEN'

@@ -21,6 +21,7 @@ use Sandadmin\Http\McpController;
 use Sandadmin\Infra\DevBuild;
 use Sandadmin\Module\DemoNote\SseDemoController;
 // SAND-DEV-END
+use Sandadmin\Http\AuthPublicRoutes;
 use Sandadmin\Http\Middleware\CorsMiddleware;
 use Sandadmin\Http\Middleware\SecurityHeadersMiddleware;
 use Sandadmin\Http\SpaFallback;
@@ -39,6 +40,18 @@ if (DevBuild::enabled()) {
     Route::post('/api/admin/v1/auth/dev-login', [DevLoginController::class, 'devLogin']);
     Route::get('/api/auth/dev-login/available', [DevLoginController::class, 'available']);
     Route::get('/api/admin/v1/auth/dev-login/available', [DevLoginController::class, 'available']);
+
+    // v1 别名不进接口契约；显式登记为免登录，生产剔除后此表为空。
+    $container = \support\Container::instance();
+    $authPublicRoutes = $container instanceof \Psr\Container\ContainerInterface
+        ? $container->get(AuthPublicRoutes::class)
+        : null;
+    if ($authPublicRoutes instanceof AuthPublicRoutes) {
+        $authPublicRoutes->allow('POST', '/api/admin/v1/auth/dev-login');
+        $authPublicRoutes->allow('GET', '/api/admin/v1/auth/dev-login/available');
+        $authPublicRoutes->allow('GET', '/api/dev/stream/sse');
+        $authPublicRoutes->allow('GET', '/api/dev/stream/ping');
+    }
 
     // 开发构建 MCP 端点（无状态 Streamable HTTP）：路由只按构建标记挂出，
     // 令牌、回环、Origin 三道门槛在 McpController 内收口，缺一按 404 处理。

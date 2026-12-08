@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Application\Security\SecurityHeadersConfig;
 use Sandadmin\Domain\Auth\SessionCookie;
+use Sandadmin\Http\AuthPublicRoutes;
 use Sandadmin\Tests\Support\HttpStack;
 use Sandadmin\Http\Middleware\SecurityHeadersMiddleware;
 use Sandadmin\Tests\Support\MapAuthenticator;
@@ -112,12 +113,59 @@ final class AuthMiddlewareTest extends TestCase
             }
         };
         $stack = HttpStack::create($failing);
-        $request = self::request('valid-token');
+        $request = self::request("Cookie: sandadmin_session=valid-token\r\n");
 
         $response = $stack->auth->process($request, static fn (): Response => new Response(204));
 
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame('AUTH_UNAVAILABLE', self::errorCode($response));
+        self::assertSame('5', $response->getHeader('Retry-After'));
+    }
+
+    public function testRegisteredNonContractRouteDoesNotRequireCredential(): void
+    {
+        $publicRoutes = new AuthPublicRoutes();
+        $publicRoutes->allow('POST', '/api/admin/v1/dev-only-public');
+        $stack = HttpStack::create(new MapAuthenticator([]), $publicRoutes);
+        $request = new Request("POST /api/admin/v1/dev-only-public HTTP/1.1\r\nHost: example.test\r\n\r\n");
+
+        $response = $stack->dispatch($request, fn (Request $current): Response => $stack->auth->process($current, static fn (): Response => new Response(204)));
+
+        self::assertSame(204, $response->getStatusCode());
+    }
+
+    public function testRegisteredPublicRouteStillRequiresMatchingMethod(): void
+    {
+        $publicRoutes = new AuthPublicRoutes();
+        $publicRoutes->allow('POST', '/api/admin/v1/dev-only-public');
+        $stack = HttpStack::create(new MapAuthenticator([]), $publicRoutes);
+        $request = new Request("GET /api/admin/v1/dev-only-public HTTP/1.1\r\nHost: example.test\r\n\r\n");
+
+        $response = $stack->dispatch($request, fn (Request $current): Response => $stack->auth->process($current, static fn (): Response => new Response(204)));
+
         self::assertSame(401, $response->getStatusCode());
-        self::assertSame('UNAUTHENTICATED', self::errorCode($response));
+    }
+
+    public function testDevelopmentStreamPathCanBeExplicitlyPublic(): void
+    {
+        $publicRoutes = new AuthPublicRoutes();
+        $publicRoutes->allow('GET', '/api/dev/stream/ping');
+        $stack = HttpStack::create(new MapAuthenticator([]), $publicRoutes);
+        $request = new Request("GET /api/dev/stream/ping HTTP/1.1\r\nHost: example.test\r\n\r\n");
+
+        $response = $stack->dispatch($request, fn (Request $current): Response => $stack->auth->process($current, static fn (): Response => new Response(204)));
+
+        self::assertSame(204, $response->getStatusCode());
+    }
+
+    public function testUnregisteredDevelopmentPathRequiresCredential(): void
+    {
+        $stack = HttpStack::create(new MapAuthenticator([]));
+        $request = new Request("GET /api/dev/bench/auth HTTP/1.1\r\nHost: example.test\r\n\r\n");
+
+        $response = $stack->dispatch($request, fn (Request $current): Response => $stack->auth->process($current, static fn (): Response => new Response(204)));
+
+        self::assertSame(401, $response->getStatusCode());
     }
 
     public function testAuthenticationRejectionStillPassesThroughSecurityHeaders(): void

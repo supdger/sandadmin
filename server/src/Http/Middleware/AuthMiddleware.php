@@ -12,8 +12,10 @@ use Sandadmin\Contract\Generated\RouteMetadataRegistry;
 use Sandadmin\Domain\Auth\Authenticator;
 use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Auth\SessionCookie;
+use Sandadmin\Domain\Exception\AuthUnavailableException;
 use Sandadmin\Domain\Exception\DomainException;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
+use Sandadmin\Http\AuthPublicRoutes;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\RequestContextStore;
 use Webman\Http\Request;
@@ -29,15 +31,19 @@ use Webman\MiddlewareInterface;
  */
 final class AuthMiddleware implements MiddlewareInterface
 {
+    private readonly AuthPublicRoutes $publicRoutes;
+
     public function __construct(
         private readonly Authenticator $authenticator,
         private readonly RequestContextStore $contexts,
+        ?AuthPublicRoutes $publicRoutes = null,
     ) {
+        $this->publicRoutes = $publicRoutes ?? new AuthPublicRoutes();
     }
 
     public function process(Request $request, callable $handler): Response
     {
-        if (!self::requiresAuthentication($request)) {
+        if (!$this->requiresAuthentication($request)) {
             return $this->downstream($request, $handler);
         }
         $requestId = $this->contexts->ensure($request)->requestId;
@@ -46,8 +52,9 @@ final class AuthMiddleware implements MiddlewareInterface
             $user = $this->authenticator->authenticate($this->credential($request));
         } catch (DomainException $error) {
             return $this->reject($request, $error);
-        } catch (\Throwable) {
-            return $this->reject($request, new UnauthenticatedException('认证服务暂不可用'));
+        } catch (\Throwable $error) {
+            return $this->reject($request, new AuthUnavailableException(previous: $error))
+                ->withHeader('Retry-After', '5');
         }
         $this->contexts->set(new RequestContext($user, $requestId));
 
@@ -56,13 +63,16 @@ final class AuthMiddleware implements MiddlewareInterface
         return $response->withHeader('X-Authz-Version', (string) $user->authzVersion);
     }
 
-    /** 公开面只认契约生成的路由元数据；未登记的 v1 路径按受保护面 fail-closed。 */
-    private static function requiresAuthentication(Request $request): bool
+    /** 公开面只认契约元数据或启动期显式登记；其余未登记 v1 路径按受保护面 fail-closed。 */
+    private function requiresAuthentication(Request $request): bool
     {
         if (strtoupper($request->method()) === 'OPTIONS') {
             return false;
         }
         $path = $request->path();
+        if ($this->publicRoutes->has($request->method(), $path)) {
+            return false;
+        }
         if (str_starts_with($path, '/api/dev/')) {
             return true;
         }
@@ -70,8 +80,11 @@ final class AuthMiddleware implements MiddlewareInterface
             return false;
         }
         $operation = RouteMetadataRegistry::find($request->method(), $path);
+        if ($operation !== null) {
+            return $operation['permission_kind'] !== 'public';
+        }
 
-        return $operation === null || $operation['permission_kind'] !== 'public';
+        return true;
     }
 
     private function reject(Request $request, DomainException $error): Response

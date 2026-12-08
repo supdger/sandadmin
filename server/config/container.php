@@ -93,7 +93,12 @@ $container->addDefinitions([
             throw new RuntimeException('认证器未实现 Authenticator');
         }
 
-        return new Sandadmin\Http\Middleware\AuthMiddleware($authenticator, new Sandadmin\Http\RequestContextStore());
+        $publicRoutes = $container->get(Sandadmin\Http\AuthPublicRoutes::class);
+        if (!$publicRoutes instanceof Sandadmin\Http\AuthPublicRoutes) {
+            throw new RuntimeException('公开认证路由登记表未绑定');
+        }
+
+        return new Sandadmin\Http\Middleware\AuthMiddleware($authenticator, new Sandadmin\Http\RequestContextStore(), $publicRoutes);
     },
 ]);
 
