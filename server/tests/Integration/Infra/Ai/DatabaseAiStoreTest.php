@@ -58,6 +58,7 @@ final class DatabaseAiStoreTest extends TestCase
             $config = $orgs->get(1);
             self::assertNotNull($config);
             self::assertSame(100, $config->periodTokenQuota);
+            self::assertSame('USD', $config->costCurrency);
             self::assertNull($orgs->get(99));
 
             $usage->record(new AiUsageRecord(
@@ -119,6 +120,7 @@ final class DatabaseAiStoreTest extends TestCase
                 'reserve_output_tokens' => 100,
                 'period_token_quota' => 100,
                 'cost_quota_micros' => 100,
+                'cost_currency' => 'USD',
                 'create_time' => '2026-11-10 00:00:00',
                 'update_time' => '2026-11-10 00:00:00',
             ]);
@@ -174,6 +176,7 @@ final class DatabaseAiStoreTest extends TestCase
             reserve_output_tokens integer NOT NULL,
             period_token_quota bigint NOT NULL,
             cost_quota_micros bigint NOT NULL,
+            cost_currency char(3) NOT NULL,
             create_time {$time} NOT NULL,
             update_time {$time} NOT NULL,
             delete_time {$time} NULL

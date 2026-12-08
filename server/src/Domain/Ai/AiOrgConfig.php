@@ -17,6 +17,7 @@ final readonly class AiOrgConfig
         public int $reserveOutputTokens,
         public int $periodTokenQuota,
         public int $costQuotaMicros,
+        public string $costCurrency,
     ) {
         if ($orgId < 1) {
             throw new \InvalidArgumentException('组织号必须是正整数');
@@ -26,6 +27,9 @@ final readonly class AiOrgConfig
         }
         if ($periodTokenQuota < 0 || $costQuotaMicros < 0) {
             throw new \InvalidArgumentException('组织 AI 配额不能为负数');
+        }
+        if (preg_match('/^[A-Z]{3}$/', $costCurrency) !== 1) {
+            throw new \InvalidArgumentException('组织 AI 成本币种必须是三位大写代码');
         }
     }
 

@@ -102,6 +102,9 @@ final readonly class AiRuntime
             $context = $this->contexts->fit($prepared->messages, new AiBudget($config->totalContextTokens, $config->reserveOutputTokens));
             $trimmed = $prepared->withMessages($context->messages);
             $estimate = $this->router->estimateCost($trimmed->scene, $context->inputTokens, $trimmed->maxOutputTokens);
+            if ($estimate->currency !== $config->costCurrency) {
+                throw new AiException('AI 路由成本币种与组织配额币种不一致', 'AI_CURRENCY_MISMATCH');
+            }
             $lease = $this->quotas->reserve(
                 $trimmed->orgId,
                 $this->clock->now()->format('Y-m'),
@@ -111,8 +114,8 @@ final readonly class AiRuntime
                 $config->costQuotaMicros,
             );
             $result = $this->router->invoke($trimmed, $this->recorder);
-            $consumed = $this->consumedUsage($result->usage, $estimate);
-            $this->quotas->settle($lease, $consumed->totalTokens(), $consumed->costMicros);
+            $debit = $this->debitAmounts($result->usage, $estimate);
+            $this->quotas->settle($lease, $debit['tokens'], $debit['cost']);
 
             return $result;
         } catch (\Throwable $error) {
@@ -153,17 +156,13 @@ final readonly class AiRuntime
         return $invocation->withMessages(array_merge([new AiMessage(AiRole::System, $rendered->content)], $invocation->messages));
     }
 
-    private function consumedUsage(AiUsage $usage, AiUsage $estimate): AiUsage
+    /** @return array{tokens: int, cost: int} */
+    private function debitAmounts(AiUsage $usage, AiUsage $estimate): array
     {
-        $tokensMissing = $usage->totalTokens() === 0;
-        $costMissing = $usage->costMicros === 0 && $estimate->costMicros > 0;
-
-        return new AiUsage(
-            $tokensMissing ? $estimate->promptTokens : $usage->promptTokens,
-            $tokensMissing ? $estimate->completionTokens : $usage->completionTokens,
-            $costMissing ? $estimate->costMicros : $usage->costMicros,
-            $usage->currency,
-        );
+        return [
+            'tokens' => min($usage->totalTokens(), $estimate->totalTokens()),
+            'cost' => min($usage->costMicros, $estimate->costMicros),
+        ];
     }
 
     private function clearScope(): void

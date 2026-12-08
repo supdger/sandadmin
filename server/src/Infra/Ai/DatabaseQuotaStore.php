@@ -67,6 +67,9 @@ final class DatabaseQuotaStore implements AiQuotaStore
     public function settle(AiQuotaLease $lease, int $consumedTokens, int $consumedCostMicros): void
     {
         $this->assertAmounts($consumedTokens, $consumedCostMicros);
+        if ($consumedTokens > $lease->reservedTokens || $consumedCostMicros > $lease->reservedCostMicros) {
+            throw new AiException('AI 配额结算量超过预留量', 'AI_QUOTA_LEASE');
+        }
         $this->connection->transactional(function () use ($lease, $consumedTokens, $consumedCostMicros): null {
             $now = $this->clock->now();
             $this->lockCounter($lease->orgId, $lease->period, $now);

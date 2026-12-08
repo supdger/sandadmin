@@ -11,10 +11,10 @@
 3. 用确定性 Token 估算器裁剪上下文；系统指令完整保留，普通轮次从新到旧装入，只有最新轮次过大时才截尾。
 4. 用输入估算 Token 与输出预留上限计算最高候选成本，并在共享配额账本中创建 lease。
 5. 按场景候选链调用供应商；候选显式声明哪些失败类型可以回退。
-6. 成功后用供应商返回的实际 Token 结算 lease，失败则释放 lease。
+6. 成功后用供应商返回用量结算 lease，但结算额最高只能等于预留额；失败则释放 lease。
 7. 成功与失败的供应商尝试都写计量记录；请求 scoped 键在 `finally` 中清除。
 
-Token 估算器只用于预算收口，不是任何供应商的计费分词器。计费与配额结算以供应商返回用量为准；供应商漏报时按预留估算兜底，避免零成本穿透。
+Token 估算器只用于预算收口，不是任何供应商的计费分词器。供应商成功结果必须带非零 Token 用量，漏报按响应契约错误处理；配额账本为了守住月度硬上限，最多只结算本次 lease 已预留的 Token 与成本，计量表仍记录供应商返回的原始用量。组织配置声明唯一成本币种，路由估算币种不一致时 fail-closed，避免不同币种混入同一月度成本账本。
 
 ## 2. 供应商适配契约
 
@@ -27,7 +27,7 @@ Token 估算器只用于预算收口，不是任何供应商的计费分词器�
 - 密钥只通过 `credentialRef` 经 `AiCredentials` 读取；密钥不得进入日志、异常、审计、计量记录或模型消息。
 - 网络错误、限流、上游 5xx、响应形状错误分别归为 `TRANSPORT`、`RATE_LIMITED`、`PROVIDER`、`CONTRACT`；异常消息不得携带完整上游响应原文。
 - 结构化输出必须返回数组数据；声明了 `outputSchema` 时，路由层还会再做一次 Schema 校验，不能把安全责任只放在供应商侧。
-- 用量字段缺失时允许返回零值，运行层会按预留估算兜底；币种必须与登记币种一致。
+- 成功结果必须带非零 Token 用量；缺用量即 `CONTRACT`，不允许零成本穿透。币种必须与登记币种一致。
 - 结果中的 `provider` 与 `model` 必须等于登记值，防止代理 silently 换模型。
 
 各类供应商的映射口径：
@@ -131,12 +131,14 @@ CREATE TABLE sand_ai_org_config (
     reserve_output_tokens integer       NOT NULL,
     period_token_quota    bigint        NOT NULL,
     cost_quota_micros     bigint        NOT NULL,
+    cost_currency         char(3)       NOT NULL,
     create_time           timestamptz(0) NOT NULL,
     update_time           timestamptz(0) NOT NULL,
     delete_time           timestamptz(0) NULL,
     CONSTRAINT pk_sand_ai_org_config PRIMARY KEY (org_id),
     CONSTRAINT ck_sand_ai_org_config_budget CHECK (total_context_tokens > 0 AND reserve_output_tokens > 0 AND total_context_tokens > reserve_output_tokens),
-    CONSTRAINT ck_sand_ai_org_config_quota CHECK (period_token_quota >= 0 AND cost_quota_micros >= 0)
+    CONSTRAINT ck_sand_ai_org_config_quota CHECK (period_token_quota >= 0 AND cost_quota_micros >= 0),
+    CONSTRAINT ck_sand_ai_org_config_currency CHECK (cost_currency ~ '^[A-Z]{3}$')
 );
 
 CREATE TABLE sand_ai_quota (
@@ -230,12 +232,14 @@ CREATE TABLE sand_ai_org_config (
     reserve_output_tokens int      NOT NULL,
     period_token_quota    bigint   NOT NULL,
     cost_quota_micros     bigint   NOT NULL,
+    cost_currency         char(3)  NOT NULL,
     create_time           datetime NOT NULL,
     update_time           datetime NOT NULL,
     delete_time           datetime NULL,
     CONSTRAINT pk_sand_ai_org_config PRIMARY KEY (org_id),
     CONSTRAINT ck_sand_ai_org_config_budget CHECK (total_context_tokens > 0 AND reserve_output_tokens > 0 AND total_context_tokens > reserve_output_tokens),
-    CONSTRAINT ck_sand_ai_org_config_quota CHECK (period_token_quota >= 0 AND cost_quota_micros >= 0)
+    CONSTRAINT ck_sand_ai_org_config_quota CHECK (period_token_quota >= 0 AND cost_quota_micros >= 0),
+    CONSTRAINT ck_sand_ai_org_config_currency CHECK (cost_currency REGEXP '^[A-Z]{3}$')
 ) ENGINE=InnoDB;
 
 CREATE TABLE sand_ai_quota (
@@ -269,7 +273,7 @@ CREATE INDEX ix_sand_ai_quota_lease_expire_time ON sand_ai_quota_lease (expire_t
 ## 7. 配额并发不变量
 
 - `sand_ai_quota` 的组织+月行是同一配额桶的串行锁点；reserve/settle/release 都先锁它。
-- 未过期 lease 的合计加已结算用量不得超过组织配额；限额为 0 表示该维度不限量。
+- 未过期 lease 的合计加已结算用量不得超过组织配额；限额为 0 表示该维度不限量；单笔 settle 不得超过该 lease 的预留额。
 - lease 过期后不再挡住新预留，避免进程崩溃把组织永久锁死；正在执行的调用完成时仍可 settle，因为成本已经发生。
 - `sand_ai_confirmation` 用单行 DELETE 的影响行数原子核销，双库语义一致。
 - `sand_ai_usage` 与 `sand_ai_tool_audit` 是持续增长表，主键由应用层雪花发号器写入，接口输出时必须转字符串。

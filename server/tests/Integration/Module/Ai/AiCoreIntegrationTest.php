@@ -66,7 +66,7 @@ final class AiCoreIntegrationTest extends TestCase
             new AiContextEngine(),
             new AiPromptRenderer(),
             new AiTemplateRegistry(),
-            new AiOrgBook([new AiOrgConfig(1, true, 200, 20, 1000, 0)]),
+            new AiOrgBook([new AiOrgConfig(1, true, 200, 20, 1000, 0, 'USD')]),
             $quota,
             $recorder,
             $context,

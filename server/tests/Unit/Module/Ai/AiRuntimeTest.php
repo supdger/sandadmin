@@ -123,10 +123,66 @@ final class AiRuntimeTest extends TestCase
         }
     }
 
+    public function testSettlementCannotExceedReservedEstimate(): void
+    {
+        [$runtime, $provider, $quota] = $this->runtime();
+        $provider->pushResult($this->aiResult(100, 5));
+
+        $result = $runtime->chat(1, 'answer', [new AiMessage(AiRole::User, 'hello')], 20, 'req-ai-overage');
+
+        self::assertSame(105, $result->usage->totalTokens());
+        self::assertSame(105, $result->usage->costMicros);
+        self::assertSame(['tokens' => 26, 'cost' => 26], $quota->usage(1, '2026-11'));
+    }
+
+    public function testRouteCurrencyMustMatchOrgQuotaCurrency(): void
+    {
+        [$runtime, $provider, $quota] = $this->runtime(100, 100, 'EUR');
+
+        try {
+            $runtime->chat(1, 'answer', [new AiMessage(AiRole::User, 'hello')], 20, 'req-ai-currency');
+            self::fail('路由币种与组织配额币种不一致时应失败');
+        } catch (AiException $error) {
+            self::assertSame('AI_CURRENCY_MISMATCH', $error->errorCode());
+        }
+        self::assertSame([], $provider->calls());
+        self::assertSame(['tokens' => 0, 'cost' => 0], $quota->usage(1, '2026-11'));
+    }
+
+    public function testFreeSuccessfulCandidateDoesNotConsumePaidCostEstimate(): void
+    {
+        $free = new FakeProvider(new AiProviderSpec('free', AiProviderKind::Local, 'model-a', 'http://127.0.0.1:11434', 0, 0));
+        $paid = new FakeProvider(new AiProviderSpec('paid', AiProviderKind::OpenAi, 'model-a', 'https://provider.example', 1000000, 1000000));
+        $registry = new AiProviderRegistry();
+        $registry->register($free);
+        $registry->register($paid);
+        $router = new AiRouter($registry, new AiRouteBook(['answer' => [new AiRouteCandidate('free'), new AiRouteCandidate('paid')]]));
+        $templates = new AiTemplateRegistry();
+        $quota = new MemoryQuotaStore();
+        $runtime = new AiRuntime(
+            $router,
+            new AiContextEngine(),
+            new AiPromptRenderer(),
+            $templates,
+            new AiOrgBook([new AiOrgConfig(1, true, 100, 20, 100, 100, 'USD')]),
+            $quota,
+            new MemoryUsageRecorder(),
+            new ArrayContextStore(),
+            new FixedClock(),
+        );
+        $free->pushResult($this->aiResult(10, 5, 'free'));
+
+        $result = $runtime->chat(1, 'answer', [new AiMessage(AiRole::User, 'hello')], 20, 'req-ai-free');
+
+        self::assertSame(0, $result->usage->costMicros);
+        self::assertSame(['tokens' => 15, 'cost' => 0], $quota->usage(1, '2026-11'));
+        self::assertSame([], $paid->calls());
+    }
+
     /**
      * @return array{AiRuntime, FakeProvider, MemoryQuotaStore, ArrayContextStore}
      */
-    private function runtime(int $firstQuota = 100, int $secondQuota = 100): array
+    private function runtime(int $firstQuota = 100, int $secondQuota = 100, string $providerCurrency = 'USD'): array
     {
         $provider = new FakeProvider(new AiProviderSpec(
             'primary',
@@ -135,6 +191,7 @@ final class AiRuntimeTest extends TestCase
             'https://provider.example',
             1000000,
             1000000,
+            $providerCurrency,
         ));
         $registry = new AiProviderRegistry();
         $registry->register($provider);
@@ -144,8 +201,8 @@ final class AiRuntimeTest extends TestCase
         $quota = new MemoryQuotaStore();
         $store = new ArrayContextStore();
         $orgs = new AiOrgBook([
-            new AiOrgConfig(1, true, 100, 20, $firstQuota, 0),
-            new AiOrgConfig(2, true, 100, 20, $secondQuota, 0),
+            new AiOrgConfig(1, true, 100, 20, $firstQuota, 0, 'USD'),
+            new AiOrgConfig(2, true, 100, 20, $secondQuota, 0, 'USD'),
         ]);
         $runtime = new AiRuntime(
             new AiRouter($registry, $routes),
@@ -162,13 +219,13 @@ final class AiRuntimeTest extends TestCase
         return [$runtime, $provider, $quota, $store];
     }
 
-    private function aiResult(int $prompt, int $completion): AiResult
+    private function aiResult(int $prompt, int $completion, string $provider = 'primary'): AiResult
     {
         return new AiResult(
             AiOperation::Chat,
             '回答',
             new AiUsage($prompt, $completion),
-            'primary',
+            $provider,
             'model-a',
         );
     }

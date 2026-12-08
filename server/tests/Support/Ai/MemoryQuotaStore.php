@@ -39,6 +39,9 @@ final class MemoryQuotaStore implements AiQuotaStore
 
     public function settle(AiQuotaLease $lease, int $consumedTokens, int $consumedCostMicros): void
     {
+        if ($consumedTokens > $lease->reservedTokens || $consumedCostMicros > $lease->reservedCostMicros) {
+            throw new AiException('AI 配额结算量超过预留量', 'AI_QUOTA_LEASE');
+        }
         $held = $this->leases[$lease->leaseId] ?? null;
         if (!is_array($held) || $held['org'] !== $lease->orgId || $held['period'] !== $lease->period) {
             throw new AiException('AI 配额预留凭据不存在', 'AI_QUOTA_LEASE');
