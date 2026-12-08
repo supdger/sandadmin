@@ -61,6 +61,27 @@ final class ErrorI18nGateTest extends TestCase
         self::assertSame(["'硬编码提示'" => 1], $found['server/src/Application/Error/Fake.php'] ?? []);
     }
 
+    public function testScannerIgnoresAuditTextButKeepsApiErrorText(): void
+    {
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Fake.php',
+            <<<'PHP_FIXTURE'
+<?php
+$this->audit->record(
+    $actor,
+    '创建了用户',
+);
+$verb = '停用了用户';
+$this->audit->record($actor, 'user', 'update', $verb);
+throw new \RuntimeException('接口错误');
+PHP_FIXTURE
+        );
+
+        $found = errorI18nScan($this->dir);
+
+        self::assertSame(["'接口错误'" => 1], $found['server/src/Application/Error/Fake.php'] ?? []);
+    }
+
     public function testScannerIgnoresContractBuildHeaderText(): void
     {
         file_put_contents(
@@ -71,6 +92,19 @@ final class ErrorI18nGateTest extends TestCase
         $found = errorI18nScan($this->dir);
 
         self::assertArrayNotHasKey('server/src/Contract/Build/Fake.php', $found);
+    }
+
+    public function testBaselineRejectsAddedOrRaisedLiteralCounts(): void
+    {
+        $problems = errorI18nBaselineExpansions(
+            ['a.php' => ["'旧文案'" => 2, "'新文案'" => 1]],
+            ['a.php' => ["'旧文案'" => 1]],
+            '拒绝扩大基线',
+        );
+
+        self::assertCount(2, $problems);
+        self::assertStringContainsString('旧文案', $problems[0]);
+        self::assertStringContainsString('新文案', $problems[1]);
     }
 
     public function testRepositoryGatePassesWithCurrentBaseline(): void

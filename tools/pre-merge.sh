@@ -160,6 +160,16 @@ else
   tools/check-baseline-shrink.sh "$BASE" \
     server/phpstan-baseline.neon tools/strict-types-baseline.txt naming-allow.txt \
     || fail "基线只减不增（BASE=${BASE}）"
+
+  if git cat-file -e "$BASE":tools/error-i18n-baseline.json 2>/dev/null; then
+    ERROR_I18N_BASE=$(mktemp)
+    git show "$BASE":tools/error-i18n-baseline.json > "$ERROR_I18N_BASE" \
+      && php tools/check-error-i18n.php --check-baseline-shrink "$ERROR_I18N_BASE" \
+      || fail "error-i18n 基线只减不增（BASE=${BASE}）"
+    rm -f "$ERROR_I18N_BASE"
+  else
+    echo "BASE 无 error-i18n 基线，按首次登记处理"
+  fi
 fi
 
 # ---------- 14. 前端三道（web/ 存在才跑） ----------

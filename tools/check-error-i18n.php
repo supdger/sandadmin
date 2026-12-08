@@ -40,10 +40,9 @@ function errorI18nSurfaceFiles(string $root): array
         }
     };
 
-    // 只扫描应答面：Application/Http/Module/Task 是接口装配与业务文案；
-    // Domain 的异常、文件与 MCP 回包会跨层传到响应；Infra 只收查询校验、
-    // 文件上传校验和 MCP 工具应答。Contract/Build、迁移、运行时与存储内部
-    // 错误不进入接口错误信封，因而不是本门禁的扫描面。
+    // 只扫描应答面：Application/Http/Module/Task 是接口装配与业务文案；Domain 的异常、
+    // 文件与 MCP 回包会跨层传到响应；Infra 只收查询校验、文件上传校验和 MCP 应答。
+    // Contract/Build、迁移、运行时与存储内部错误不进入接口错误信封，不纳入本门禁。
     $collect($root . '/server/app/controller');
     $collect($root . '/server/src/Application');
     $collect($root . '/server/src/Http');
@@ -78,6 +77,106 @@ function errorI18nSurfaceFiles(string $root): array
     return $files;
 }
 
+/** @param array<int, array{0: int, 1: string, 2: int}|string> $tokens */
+function errorI18nPreviousSignificant(array $tokens, int $index): ?int
+{
+    for ($i = $index - 1; $i >= 0; $i--) {
+        $token = $tokens[$i];
+        if (is_array($token) && in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+            continue;
+        }
+
+        return $i;
+    }
+
+    return null;
+}
+
+/** @param array<int, array{0: int, 1: string, 2: int}|string> $tokens */
+function errorI18nNextSignificant(array $tokens, int $index): ?int
+{
+    $count = count($tokens);
+    for ($i = $index + 1; $i < $count; $i++) {
+        $token = $tokens[$i];
+        if (is_array($token) && in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+            continue;
+        }
+
+        return $i;
+    }
+
+    return null;
+}
+
+/** @param array<int, array{0: int, 1: string, 2: int}|string> $tokens */
+function isErrorI18nAssignment(array $tokens, int $index): bool
+{
+    $next = errorI18nNextSignificant($tokens, $index);
+    if ($next === null) {
+        return false;
+    }
+    $token = $tokens[$next];
+
+    return $token === '=' || (is_array($token) && $token[0] === T_CONCAT_EQUAL);
+}
+
+/** @param array<int, array{0: int, 1: string, 2: int}|string> $tokens */
+function isAuditRecordCall(array $tokens, int $openIndex): bool
+{
+    $methodIndex = errorI18nPreviousSignificant($tokens, $openIndex);
+    if ($methodIndex === null || !is_array($tokens[$methodIndex]) || $tokens[$methodIndex][0] !== T_STRING) {
+        return false;
+    }
+    if (!str_starts_with(strtolower($tokens[$methodIndex][1]), 'record')) {
+        return false;
+    }
+    $operatorIndex = errorI18nPreviousSignificant($tokens, $methodIndex);
+    if ($operatorIndex === null || !is_array($tokens[$operatorIndex]) || $tokens[$operatorIndex][0] !== T_OBJECT_OPERATOR) {
+        return false;
+    }
+    $subjectIndex = errorI18nPreviousSignificant($tokens, $operatorIndex);
+    if ($subjectIndex === null || !is_array($tokens[$subjectIndex])) {
+        return false;
+    }
+
+    return str_contains(strtolower($tokens[$subjectIndex][1]), 'audit');
+}
+
+/**
+ * @param array<int, array{0: int, 1: string, 2: int}|string> $tokens
+ * @return array<string, true>
+ */
+function auditOnlyVariables(array $tokens): array
+{
+    $parenStack = [];
+    $auditVariables = [];
+    $outsideVariables = [];
+    $count = count($tokens);
+    for ($i = 0; $i < $count; $i++) {
+        $token = $tokens[$i];
+        if ($token === '(') {
+            $parenStack[] = isAuditRecordCall($tokens, $i);
+            continue;
+        }
+        if ($token === ')') {
+            array_pop($parenStack);
+            continue;
+        }
+        if (!is_array($token) || $token[0] !== T_VARIABLE) {
+            continue;
+        }
+        if (in_array(true, $parenStack, true)) {
+            $auditVariables[$token[1]] = true;
+            continue;
+        }
+        if (!isErrorI18nAssignment($tokens, $i)) {
+            $outsideVariables[$token[1]] = true;
+        }
+    }
+
+    return array_diff_key($auditVariables, $outsideVariables);
+}
+
 /** @return array<string, array<string, int>> file => raw literal => count */
 function errorI18nScan(string $root): array
 {
@@ -90,12 +189,34 @@ function errorI18nScan(string $root): array
         $rel = substr($file, strlen($root) + 1);
         $tokens = token_get_all($code);
         $count = count($tokens);
+        $parenStack = [];
+        $auditOnlyVariables = auditOnlyVariables($tokens);
+        $skippingAuditAssignment = false;
         for ($i = 0; $i < $count; $i++) {
             $token = $tokens[$i];
+            if ($token === ';') {
+                $skippingAuditAssignment = false;
+                continue;
+            }
+            if ($token === '(') {
+                $parenStack[] = isAuditRecordCall($tokens, $i);
+                continue;
+            }
+            if ($token === ')') {
+                array_pop($parenStack);
+                continue;
+            }
+            if (is_array($token) && $token[0] === T_VARIABLE && isset($auditOnlyVariables[$token[1]]) && isErrorI18nAssignment($tokens, $i)) {
+                $skippingAuditAssignment = true;
+                continue;
+            }
             if (!is_array($token) || !in_array($token[0], [T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE], true) || preg_match('/[\x{4e00}-\x{9fff}]/u', $token[1]) !== 1) {
                 continue;
             }
-            // error_log/审计说明不是接口错误文案；同一物理行出现这些调用时跳过。
+            if ($skippingAuditAssignment || in_array(true, $parenStack, true)) {
+                continue;
+            }
+            // error_log 不是接口错误文案；同一物理行出现这个调用时跳过。
             $lineText = '';
             $lines = explode("\n", $code);
             $lineText = $lines[$token[2] - 1] ?? '';
@@ -159,14 +280,91 @@ function errorI18nCoverageProblems(string $root): array
     return $problems;
 }
 
+/** @return array<string, array<string, int>> */
+function errorI18nLoadBaseline(string $path): array
+{
+    if (!is_file($path)) {
+        return [];
+    }
+    $decoded = json_decode((string) file_get_contents($path), true);
+    if (!is_array($decoded)) {
+        return [];
+    }
+    $baseline = [];
+    foreach ($decoded as $file => $literals) {
+        if (!is_string($file) || !is_array($literals)) {
+            continue;
+        }
+        foreach ($literals as $literal => $count) {
+            if (is_string($literal) && is_int($count)) {
+                $baseline[$file][$literal] = $count;
+            }
+        }
+    }
+
+    return $baseline;
+}
+
+/**
+ * @param array<string, array<string, int>> $found
+ * @param array<string, array<string, int>> $baseline
+ * @return list<string>
+ */
+function errorI18nBaselineExpansions(array $found, array $baseline, string $label): array
+{
+    $problems = [];
+    foreach ($found as $file => $literals) {
+        foreach ($literals as $literal => $count) {
+            $allowed = $baseline[$file][$literal] ?? 0;
+            if ($count > $allowed) {
+                $problems[] = "{$label} {$file}: " . trim($literal, "'\"") . "（{$count}/基线 {$allowed}）";
+            }
+        }
+    }
+
+    return $problems;
+}
+
 if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
     $writeBaseline = in_array('--write-baseline', $_SERVER['argv'], true);
+    $shrinkAgainst = null;
+    foreach ($_SERVER['argv'] as $index => $arg) {
+        if ($arg === '--check-baseline-shrink' && is_string($_SERVER['argv'][$index + 1] ?? null)) {
+            $shrinkAgainst = $_SERVER['argv'][$index + 1];
+        }
+    }
     $root = dirname(__DIR__);
     $problems = errorI18nCoverageProblems($root);
     $found = errorI18nScan($root);
     $baselinePath = $root . '/' . ERROR_I18N_BASELINE;
 
+    if ($shrinkAgainst !== null) {
+        $expansions = errorI18nBaselineExpansions(
+            errorI18nLoadBaseline($baselinePath),
+            errorI18nLoadBaseline($shrinkAgainst),
+            '基线放宽',
+        );
+        if ($expansions !== []) {
+            foreach ($expansions as $problem) {
+                fwrite(STDERR, 'FAIL ' . $problem . "\n");
+            }
+            exit(1);
+        }
+        echo "PASS 硬编码文案基线未放宽\n";
+        exit(0);
+    }
+
     if ($writeBaseline) {
+        $expansions = [];
+        if (is_file($baselinePath)) {
+            $expansions = errorI18nBaselineExpansions($found, errorI18nLoadBaseline($baselinePath), '拒绝扩大基线');
+        }
+        if ($expansions !== []) {
+            foreach (array_merge($problems, $expansions) as $problem) {
+                fwrite(STDERR, 'FAIL ' . $problem . "\n");
+            }
+            exit(1);
+        }
         $json = json_encode($found, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
         if ($json !== false) {
             foreach ([
@@ -186,23 +384,11 @@ if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
         exit($problems === [] ? 0 : 1);
     }
 
-    $baseline = [];
-    if (is_file($baselinePath)) {
-        $decoded = json_decode((string) file_get_contents($baselinePath), true);
-        if (is_array($decoded)) {
-            $baseline = $decoded;
-        }
-    }
-
-    foreach ($found as $file => $literals) {
-        foreach ($literals as $literal => $count) {
-            $allowed = $baseline[$file][$literal] ?? 0;
-            if ($count > $allowed) {
-                $text = trim($literal, "'\"");
-                $problems[] = "新增硬编码中文接口文案 {$file}: {$text}（{$count}/基线 {$allowed}）";
-            }
-        }
-    }
+    $baseline = errorI18nLoadBaseline($baselinePath);
+    $problems = array_merge(
+        $problems,
+        errorI18nBaselineExpansions($found, $baseline, '新增硬编码中文接口文案'),
+    );
     foreach ($baseline as $file => $literals) {
         foreach ($literals as $literal => $count) {
             $current = $found[$file][$literal] ?? 0;
