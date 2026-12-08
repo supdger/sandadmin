@@ -89,7 +89,7 @@ final class LegacyIdPolicyTest extends TestCase
     public function testDrainProofMustBindWatermarksShutdownRecoveryAndApproval(): void
     {
         $baseProof = $this->drainProof('100');
-        foreach (['high-water', 'missing-table', 'bad-shutdown-reference', 'wrong-recovery'] as $case) {
+        foreach (['high-water', 'missing-table', 'bad-shutdown-reference', 'wrong-recovery', 'bad-task-writer-count'] as $case) {
             $proof = $baseProof;
             if ($case === 'high-water') {
                 $proof['tables'][LegacyIdPolicy::TABLE_FILE]['max_id'] = '101';
@@ -97,6 +97,8 @@ final class LegacyIdPolicyTest extends TestCase
                 unset($proof['tables'][LegacyIdPolicy::TABLE_AUDIT_LOG]);
             } elseif ($case === 'bad-shutdown-reference') {
                 $proof['writer_shutdown']['reference'] = 'bad ref';
+            } elseif ($case === 'bad-task-writer-count') {
+                $proof['tables'][LegacyIdPolicy::TABLE_TASK_RUN]['writer_count'] = 2;
             } else {
                 $proof['recovery'] = 'other-recovery-001';
             }
@@ -143,6 +145,16 @@ final class LegacyIdPolicyTest extends TestCase
         // 只靠大 id 猜测已切换会把旧 writer 晚到误判成新代次。
         $this->assertConfigRejected($base);
 
+        // 首次登记前，即使 task_run 延期激活，实读水位也不得越过上签核 floor。
+        $firstActivation = $this->validLeasedConfig([
+            'floor' => '100',
+            'evidence' => $this->joinEvidence($parts),
+        ]);
+        $taskOverFloor = $this->actualWatermarks();
+        $taskOverFloor[LegacyIdPolicy::TABLE_TASK_RUN] = ['max_id' => '100', 'next_value' => '101', 'sequence_stable' => true];
+        $firstActivation['actual_watermarks'] = $taskOverFloor;
+        $this->assertConfigRejected($firstActivation);
+
         $policy = LegacyIdPolicy::fromArray($base + ['activation' => $this->activation('100')]);
         self::assertTrue($policy->isLeased());
 
@@ -151,6 +163,7 @@ final class LegacyIdPolicyTest extends TestCase
         $this->assertConfigRejected($base + ['activation' => $badBinding]);
 
         $sequenceMoved = $actual;
+        // compat 期间的默认写会推进 identity；即使 activation 登记相同，也必须重新排干签核。
         $sequenceMoved[LegacyIdPolicy::TABLE_FILE]['next_value'] = '2';
         $this->assertConfigRejected($this->validLeasedConfig([
             'floor' => '100',

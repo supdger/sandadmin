@@ -503,8 +503,16 @@ final class LegacyIdPolicy
                 throw new SnowflakeConfigException('旧 writer 排干证明 ' . $table . ' 水位超过签核 floor');
             }
             $actualRow = $actualRows[$table];
+            $writerCount = $row['writer_count'] ?? null;
+            if (!is_int($writerCount) || $writerCount !== count($writers[$table] ?? [])) {
+                throw new SnowflakeConfigException('旧 writer 排干证明 ' . $table . ' writer_count 与清单不一致');
+            }
             if ($table === self::TABLE_TASK_RUN) {
-                // task_run 本期未切换：默认取号和既有 MySQL 导出雪花都允许继续前进，不能把延期表误当成已切表。
+                // task_run 本期未切换：激活后默认取号和既有 MySQL 导出雪花都允许继续前进。
+                // 首次登记前仍不得让延期表越过签核 floor，否则 proof 已失去排干边界意义。
+                if (!$activated && ((int) $actualRow['max_id'] > $floor || (int) $actualRow['next_value'] > $floor)) {
+                    throw new SnowflakeConfigException('延期 task_run 实读水位超过签核 floor');
+                }
                 continue;
             }
             if (!$activated && ($maxId !== $actualRow['max_id'] || $nextValue !== $actualRow['next_value'])) {
@@ -514,10 +522,6 @@ final class LegacyIdPolicy
             if ($activated && $actualRow['sequence_stable'] && $nextValue !== $actualRow['next_value']) {
                 // PostgreSQL 显式雪花不推进 identity；激活后默认序列再动说明有绕过门禁的默认写。
                 throw new SnowflakeConfigException('受控表 ' . $table . ' 激活后默认序列发生未授权推进');
-            }
-            $writerCount = $row['writer_count'] ?? null;
-            if (!is_int($writerCount) || $writerCount !== count($writers[$table] ?? [])) {
-                throw new SnowflakeConfigException('旧 writer 排干证明 ' . $table . ' writer_count 与清单不一致');
             }
         }
     }
