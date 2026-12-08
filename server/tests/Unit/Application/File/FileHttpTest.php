@@ -12,6 +12,7 @@ use Sandadmin\Application\File\FileHttp;
 use Sandadmin\Application\File\UploadService;
 use Sandadmin\Domain\File\FileActor;
 use Sandadmin\Domain\File\FileDraft;
+use Sandadmin\Domain\File\FileException;
 use Sandadmin\Domain\File\FileKind;
 use Sandadmin\Domain\File\FilePurpose;
 use Sandadmin\Domain\File\FileVisibility;
@@ -184,6 +185,8 @@ final class FileHttpTest extends TestCase
         $outcome = FileHttp::show($this->service(), self::admin(), '424242', 'req-8');
         self::assertSame(404, $outcome['status']);
         self::assertSame('FILE_NOT_FOUND', $outcome['body']['code']);
+        self::assertSame('文件不存在', $outcome['body']['message']);
+        self::assertSame('', FileException::notFound()->getMessage());
     }
 
     public function testDestroyValidatesAndDeletes(): void

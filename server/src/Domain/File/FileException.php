@@ -7,10 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Domain\File;
 
-use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 
-/** 契约错误：status/code/message/fields 与 api-conventions §2.2/§2.4 一致。 */
+/** 文件业务错误：只携带 status、错误码、字段参数与内部诊断；默认展示文案由响应装配层按错误码解析。 */
 final class FileException extends \RuntimeException
 {
     private const CODE_PATTERN = '/^[A-Z][A-Z0-9_]*$/';
@@ -29,34 +28,34 @@ final class FileException extends \RuntimeException
     }
 
     /** @param array<string, list<string>> $fields */
-    public static function invalid(array $fields, ?string $message = null): self
+    public static function invalid(array $fields): self
     {
-        return new self(400, ErrorCodeRegistry::VALIDATION_FAILED, $message ?? ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), $fields);
+        return new self(400, ErrorCodeRegistry::VALIDATION_FAILED, '', $fields);
     }
 
     public static function notFound(): self
     {
-        return new self(404, ErrorCodeRegistry::FILE_NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::FILE_NOT_FOUND), []);
+        return new self(404, ErrorCodeRegistry::FILE_NOT_FOUND, '', []);
     }
 
     public static function tooLarge(): self
     {
-        return new self(413, ErrorCodeRegistry::FILE_TOO_LARGE, ErrorText::forCode(ErrorCodeRegistry::FILE_TOO_LARGE), []);
+        return new self(413, ErrorCodeRegistry::FILE_TOO_LARGE, '', []);
     }
 
     public static function typeNotAllowed(): self
     {
-        return new self(422, ErrorCodeRegistry::FILE_TYPE_NOT_ALLOWED, ErrorText::forCode(ErrorCodeRegistry::FILE_TYPE_NOT_ALLOWED), []);
+        return new self(422, ErrorCodeRegistry::FILE_TYPE_NOT_ALLOWED, '', []);
     }
 
     public static function denied(): self
     {
-        return new self(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::forCode(ErrorCodeRegistry::PERMISSION_DENIED), []);
+        return new self(403, ErrorCodeRegistry::PERMISSION_DENIED, '', []);
     }
 
     public static function unauthenticated(): self
     {
-        return new self(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), []);
+        return new self(401, ErrorCodeRegistry::UNAUTHENTICATED, '', []);
     }
 
     public static function internal(string $message, ?\Throwable $previous = null): self
@@ -66,7 +65,7 @@ final class FileException extends \RuntimeException
 
     public static function idempotencyReused(): self
     {
-        return new self(409, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, ErrorText::forCode(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED), []);
+        return new self(409, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, '', []);
     }
 
     /** 契约组装层出口前的兜底：错误码必须保持 §2.4 大写蛇形枚举。 */

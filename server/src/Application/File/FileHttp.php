@@ -85,7 +85,7 @@ final class FileHttp
         } catch (IdempotentReplay $replay) {
             return self::success($replay->response, $requestId);
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
         }
     }
 
@@ -118,7 +118,7 @@ final class FileHttp
                 'page_size' => $page->pageSize,
             ], $requestId);
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
         }
     }
 
@@ -142,7 +142,7 @@ final class FileHttp
         try {
             return self::success($files->findForManagement($id)->toApi(), $requestId);
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
         }
     }
 
@@ -179,7 +179,7 @@ final class FileHttp
         } catch (IdempotentReplay $replay) {
             return self::success($replay->response, $requestId);
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
         }
     }
 
@@ -212,7 +212,7 @@ final class FileHttp
                 ],
             ];
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
         }
     }
 
@@ -240,7 +240,7 @@ final class FileHttp
         try {
             return self::success($files->cleanup($actor->userId, $idempotencyKey), $requestId);
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
         }
     }
 
@@ -424,6 +424,16 @@ final class FileHttp
 
             return null;
         }
+    }
+
+    /** 领域异常不带默认文案时，在响应装配层按错误码解析。 */
+    private static function resolveFileMessage(FileException $error): string
+    {
+        if ($error->errorCode === ErrorCodeRegistry::INTERNAL_ERROR || $error->getMessage() === '') {
+            return ErrorText::forCode($error->errorCode);
+        }
+
+        return $error->getMessage();
     }
 
     /**

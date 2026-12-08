@@ -7,13 +7,12 @@ declare(strict_types=1);
 
 namespace Sandadmin\Domain\Exception;
 
-use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 
 final class SessionExpiredException extends DomainException
 {
-    public function __construct(?string $message = null, ?\Throwable $previous = null)
+    public function __construct(?\Throwable $previous = null)
     {
-        parent::__construct($message ?? ErrorText::forCode(ErrorCodeRegistry::SESSION_EXPIRED), ErrorCodeRegistry::SESSION_EXPIRED, [], 401, $previous);
+        parent::__construct(ErrorCodeRegistry::SESSION_EXPIRED, ErrorCodeRegistry::SESSION_EXPIRED, [], 401, $previous);
     }
 }

@@ -39,7 +39,7 @@ final class ErrorResponder
             return new ErrorBody(
                 $error->httpStatus(),
                 $error->errorCode(),
-                $error->getMessage(),
+                self::domainMessage($error),
                 self::fieldMessages($error->fields()),
                 $requestId,
             );
@@ -48,6 +48,16 @@ final class ErrorResponder
         $this->logger->unexpected($error, $requestId);
 
         return new ErrorBody(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
+    }
+
+    /** 领域异常把错误码放在 message 时，默认文案在响应装配层按码解析。 */
+    private static function domainMessage(DomainException $error): string
+    {
+        if ($error->getMessage() === $error->errorCode()) {
+            return ErrorText::forCode($error->errorCode());
+        }
+
+        return $error->getMessage();
     }
 
     /**

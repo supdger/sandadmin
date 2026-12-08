@@ -9,7 +9,8 @@ declare(strict_types=1);
 // 接口错误文案门禁：
 //   php tools/check-error-i18n.php          校验语言包覆盖并扫描硬编码中文
 //   php tools/check-error-i18n.php --write-baseline  重建存量硬编码基线（只许减少后更新）
-// 扫描面是接口装配、错误映射、业务异常与 MCP 应答文件；日志/注释不进 token。
+// 扫描面只含会进入接口或 MCP 应答的装配、输入校验、业务异常与任务可见文案；
+// 契约构建工具、迁移、运行时与存储内部错误不纳入。日志/注释不进 token。
 // 基线按「文件 + 字符串字面量 + 出现次数」比对：新增硬编码立即失败，行号移动不误报。
 
 require_once __DIR__ . '/../server/vendor/autoload.php';
@@ -39,20 +40,23 @@ function errorI18nSurfaceFiles(string $root): array
         }
     };
 
-    $collect($root . '/server/src');
+    // 只扫描应答面：Application/Http/Module/Task 是接口装配与业务文案；
+    // Domain 的异常、文件与 MCP 回包会跨层传到响应；Infra 只收查询校验、
+    // 文件上传校验和 MCP 工具应答。Contract/Build、迁移、运行时与存储内部
+    // 错误不进入接口错误信封，因而不是本门禁的扫描面。
     $collect($root . '/server/app/controller');
-    foreach (glob($root . '/server/src/Module/*/*Exception.php') ?: [] as $file) {
-        $add($file);
-    }
-    foreach (glob($root . '/server/src/Module/*/*Http.php') ?: [] as $file) {
-        $add($file);
-    }
-    foreach (glob($root . '/server/src/Module/*/Exception/*.php') ?: [] as $file) {
-        $add($file);
-    }
-    $add($root . '/server/src/Domain/File/FileException.php');
-    $add($root . '/server/src/Application/File/FileHttp.php');
-    $add($root . '/server/src/Task/TaskHttp.php');
+    $collect($root . '/server/src/Application');
+    $collect($root . '/server/src/Http');
+    $collect($root . '/server/src/Module');
+    $collect($root . '/server/src/Task');
+    $collect($root . '/server/src/Domain/Exception');
+    $collect($root . '/server/src/Domain/File');
+    $collect($root . '/server/src/Domain/Mcp');
+    $collect($root . '/server/src/Infra/Db/Query');
+    $collect($root . '/server/src/Infra/Mcp');
+    $add($root . '/server/src/Infra/File/FinfoMimeSniffer.php');
+    $add($root . '/server/src/Infra/File/LocalFileStorage.php');
+    $add($root . '/server/src/Domain/Stream/StreamLimitException.php');
 
     // 目录/工具目录文案不是接口错误信封；dev 登录是 PR121 收口中的核心登录面，本门禁不混入。
     $files = array_values(array_filter(array_unique($files), static function (string $file): bool {

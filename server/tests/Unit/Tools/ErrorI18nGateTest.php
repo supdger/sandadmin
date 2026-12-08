@@ -19,18 +19,34 @@ final class ErrorI18nGateTest extends TestCase
     {
         $this->dir = sys_get_temp_dir() . '/error_i18n_' . bin2hex(random_bytes(6));
         mkdir($this->dir . '/server/src/Application/Error', 0o700, true);
+        mkdir($this->dir . '/server/src/Contract/Build', 0o700, true);
     }
 
     protected function tearDown(): void
     {
-        foreach (glob($this->dir . '/server/src/Application/Error/*') ?: [] as $file) {
-            unlink($file);
+        $this->removeTree($this->dir);
+    }
+
+    private function removeTree(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
         }
-        rmdir($this->dir . '/server/src/Application/Error');
-        rmdir($this->dir . '/server/src/Application');
-        rmdir($this->dir . '/server/src');
-        rmdir($this->dir . '/server');
-        rmdir($this->dir);
+        $it = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($it as $file) {
+            if (!$file instanceof \SplFileInfo) {
+                continue;
+            }
+            if ($file->isDir()) {
+                rmdir($file->getPathname());
+            } else {
+                unlink($file->getPathname());
+            }
+        }
+        rmdir($dir);
     }
 
     public function testScannerFindsChineseStringLiteralButNotComment(): void
@@ -43,6 +59,18 @@ final class ErrorI18nGateTest extends TestCase
         $found = errorI18nScan($this->dir);
 
         self::assertSame(["'硬编码提示'" => 1], $found['server/src/Application/Error/Fake.php'] ?? []);
+    }
+
+    public function testScannerIgnoresContractBuildHeaderText(): void
+    {
+        file_put_contents(
+            $this->dir . '/server/src/Contract/Build/Fake.php',
+            "<?php\n\$header = '本文件由工具生成，请勿手改；源哈希: sha256:test';\n",
+        );
+
+        $found = errorI18nScan($this->dir);
+
+        self::assertArrayNotHasKey('server/src/Contract/Build/Fake.php', $found);
     }
 
     public function testRepositoryGatePassesWithCurrentBaseline(): void
