@@ -59,7 +59,7 @@ final class ImportEngine
                         continue;
                     }
 
-                    $hash = $this->schema->dedupeKey($checked['values']);
+                    $hash = $this->schema->dedupeKey($checked['values'], $row->values, $format === ImportFormat::Csv, $row->source);
                     if (!$this->dedupe->claim($orgKey, $kind, $hash)) {
                         $rowsDuplicate++;
                         continue;

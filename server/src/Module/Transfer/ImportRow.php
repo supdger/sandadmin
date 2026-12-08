@@ -16,6 +16,7 @@ final class ImportRow
         public readonly int $line,
         public readonly array $values,
         public readonly int $bytes,
+        public readonly ?string $source = null,
     ) {
     }
 }

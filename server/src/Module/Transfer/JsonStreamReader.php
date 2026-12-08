@@ -56,7 +56,7 @@ final class JsonStreamReader implements ImportReader
             }
             $rowLine = $line;
             $raw = $this->readObject($cursor, $line, $quota, $char, $rowLine);
-            yield new ImportRow($rowLine, $this->decodeRow($raw, $rowLine), $cursor->bytes());
+            yield new ImportRow($rowLine, $this->decodeRow($raw, $rowLine), $cursor->bytes(), $raw);
             $expectValue = false;
             $hasElement = true;
         }
@@ -77,7 +77,7 @@ final class JsonStreamReader implements ImportReader
             if ($text === '') {
                 continue;
             }
-            yield new ImportRow($rowLine, $this->decodeRow($text, $rowLine), $cursor->bytes());
+            yield new ImportRow($rowLine, $this->decodeRow($text, $rowLine), $cursor->bytes(), $text);
         }
     }
 

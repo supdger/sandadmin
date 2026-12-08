@@ -313,6 +313,47 @@ final class ImportEngineTest extends TestCase
         self::assertSame('PARSE_FAILED', $result->issues[0]->code);
     }
 
+    public function testCsvJsonEmptyObjectAndArrayAreDistinctRows(): void
+    {
+        $schema = new ImportSchema([
+            new ImportField('meta', ImportFieldType::Json),
+        ], ['meta']);
+        $engine = new ImportEngine($schema, new MemoryDedupeStore());
+
+        $result = $engine->run(
+            self::input("meta\n\"{}\"\n\"[]\"\n"),
+            ImportFormat::Csv,
+            new ImportQuota(10000, 10, 10),
+            'org-a',
+            'users',
+            new RecordingImportWriter(),
+        );
+
+        self::assertSame(2, $result->rowsAccepted);
+        self::assertSame(0, $result->rowsDuplicate);
+    }
+
+    public function testNestedJsonEmptyObjectAndArrayAreDistinctRows(): void
+    {
+        $schema = new ImportSchema([
+            new ImportField('meta', ImportFieldType::Json),
+        ], ['meta']);
+        $engine = new ImportEngine($schema, new MemoryDedupeStore());
+        $json = '[{"meta":{"x":{}}},{"meta":{"x":[]}}]';
+
+        $result = $engine->run(
+            self::input($json),
+            ImportFormat::Json,
+            new ImportQuota(10000, 10, 10),
+            'org-a',
+            'users',
+            new RecordingImportWriter(),
+        );
+
+        self::assertSame(2, $result->rowsAccepted);
+        self::assertSame(0, $result->rowsDuplicate);
+    }
+
     public function testDedupeKeyNormalizesJsonObjectOrder(): void
     {
         $schema = new ImportSchema([

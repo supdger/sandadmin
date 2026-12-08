@@ -76,15 +76,94 @@ final class ImportSchema
         return ['values' => $values, 'issues' => $issues];
     }
 
-    /** @param array<string, ImportValue> $values */
-    public function dedupeKey(array $values): string
+    /**
+     * @param array<string, ImportValue> $values
+     * @param array<string, mixed> $raw
+     */
+    public function dedupeKey(array $values, array $raw = [], bool $fromText = false, ?string $source = null): string
     {
+        $typedRow = $this->decodeJsonRow($source, $fromText);
         $parts = [];
         foreach ($this->keyFields as $name) {
-            $parts[$name] = $this->normalize($values[$name] ?? null);
+            $part = $this->normalize($values[$name] ?? null);
+            if ($this->fields[$name]->type === ImportFieldType::Json) {
+                [$found, $typed] = $this->typedKeyJson($name, $raw, $fromText, $typedRow);
+                if ($found) {
+                    $part = $typed;
+                }
+            }
+            $parts[$name] = $part;
         }
 
         return hash('sha256', json_encode($parts, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+    }
+
+    private function decodeJsonRow(?string $source, bool $fromText): ?\stdClass
+    {
+        if ($fromText || $source === null) {
+            return null;
+        }
+        try {
+            $decoded = json_decode($source, false, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+
+        return $decoded instanceof \stdClass ? $decoded : null;
+    }
+
+    /**
+     * @param array<string, mixed> $raw
+     * @return array{bool, mixed}
+     */
+    private function typedKeyJson(string $name, array $raw, bool $fromText, ?\stdClass $row): array
+    {
+        if ($fromText) {
+            $text = $raw[$name] ?? null;
+            if (!is_string($text)) {
+                return [false, null];
+            }
+            try {
+                $decoded = json_decode($text, false, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                return [false, null];
+            }
+
+            return [true, $this->typedJson($decoded)];
+        }
+        if ($row === null) {
+            return [false, null];
+        }
+        $values = get_object_vars($row);
+        if (!array_key_exists($name, $values)) {
+            return [false, null];
+        }
+
+        return [true, $this->typedJson($values[$name])];
+    }
+
+    private function typedJson(mixed $value): mixed
+    {
+        if ($value instanceof \stdClass) {
+            $properties = get_object_vars($value);
+            ksort($properties);
+            $normalized = [];
+            foreach ($properties as $key => $item) {
+                $normalized[$key] = $this->typedJson($item);
+            }
+
+            return ['object' => $normalized];
+        }
+        if (is_array($value)) {
+            $normalized = [];
+            foreach ($value as $item) {
+                $normalized[] = $this->typedJson($item);
+            }
+
+            return ['list' => $normalized];
+        }
+
+        return $value;
     }
 
     private function normalize(mixed $value): mixed
