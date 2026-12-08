@@ -102,6 +102,19 @@ final class AuditRuntimeIntegrationTest extends TestCase
         self::assertStringContainsString('[已脱敏]', $joined);
     }
 
+    public function testPostgresqlEventTimeIsIndependentOfSessionTimezone(): void
+    {
+        if (($this->conn->getParams()['driver'] ?? '') !== 'pdo_pgsql') {
+            self::markTestSkipped('会话时区语义只适用于 PostgreSQL timestamptz');
+        }
+        $this->conn->executeStatement("SET TIME ZONE 'Asia/Shanghai'");
+        $store = new DbalAuditStore($this->conn);
+        self::recorder($store)->record(AuditFixture::draft(AuditEventKind::HighRiskOperation));
+
+        $head = (new AuditChainVerifier())->verify($store, 'org:1', new DbalCheckpointStore($this->conn));
+        self::assertSame(1, $head->sequence);
+    }
+
     public function testShutdownDrainPersistsBufferedEventsAndCheckpointVerificationPasses(): void
     {
         $store = new DbalAuditStore($this->conn);

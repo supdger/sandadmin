@@ -76,6 +76,8 @@ resource{type,id,label}, event_time, succeeded, error_code, changes, metadata
 ```
 
 `event_time` 用 UTC RFC3339 微秒文本（例：`2026-12-07T12:00:00.000000Z`）。
+写 PostgreSQL `timestamptz` 时必须带 UTC 偏移，不依赖数据库会话 `TimeZone`；MySQL `datetime(6)`
+按 UTC 朴素时间写入并由读取端固定按 UTC 还原。
 第 `n` 条链记录哈希为：
 
 ```text

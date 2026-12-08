@@ -143,6 +143,10 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
     private function insertEvent(AuditEvent $event, int $sequence, string $previousHash, string $entryHash, string $payloadJson): void
     {
         $eventTime = $event->eventTime->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s.u');
+        if ($this->connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+            // timestamptz 会按会话 TimeZone 解释无偏移文本；显式 UTC 才不依赖部署时区。
+            $eventTime .= '+00';
+        }
         $this->connection->insert(self::EVENT_TABLE, [
             'id' => (int) $event->id,
             'chain_key' => $event->chainKey(),
