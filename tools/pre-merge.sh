@@ -10,6 +10,7 @@
 #                                         #       + 输入输出三条禁令扫描
 #                                         #       + 出站 HTTP 原语扫描
 #                                         #       + dev-only 引用门禁
+#                                         #       + 双库迁移内容门禁
 #                                         #       + TypePHP 禁用写法 diff 扫描
 #                                         #       + strict types + PHPStan + deptrac
 #                                         #       + 命名自查 + 基线只减不增
@@ -24,24 +25,18 @@
 #   PRE_MERGE_DB=pgsql tools/pre-merge.sh --full
 #
 # 数据库由环境变量配置（本脚本不启动容器、不建库）：
-#   PRE_MERGE_DB            --full 必填：pgsql | mysql80 | mysql84
+#   PRE_MERGE_DB            --full 必填：pgsql | mysql84（MySQL 最低 8.4 LTS）
 #   PRE_MERGE_DB_HOST       默认 127.0.0.1
-#   PRE_MERGE_DB_PORT       默认按库种：pgsql=5432，mysql80=3306，mysql84=3306
+#   PRE_MERGE_DB_PORT       默认按库种：pgsql=5432，mysql84=3306
 #   PRE_MERGE_DB_NAME       默认 sand_test
-#   PRE_MERGE_DB_USER       默认 postgres（pgsql）/ root（mysql*）
+#   PRE_MERGE_DB_USER       默认 postgres（pgsql）/ root（mysql84）
 #   PRE_MERGE_DB_PASSWORD   默认空
-#   PRE_MERGE_SCHEMA_DIR    可选：指向一目录 .sql，按文件名序应用到目标库
-#                           （pgsql 走 psql，mysql* 走 mysql 客户端），用于
-#                           在专用测试库上铺基线；应用失败即判失败。
 #   PRE_MERGE_BASE          命名 diff 检查的对照 ref，默认 origin/main。
 #
-# 现状提醒：集成测试的 SAND_TEST_DB_URL 只认 pgsql://，mysql* 档位下
-# 数据库用例会如实报错（方言层未落地，CI 同档位标记为已知失败）；
-# pgsql 指向空库同样报错而非跳过——先用 PRE_MERGE_SCHEMA_DIR 铺基线
-# （0001–0003 基线迁移尚未随仓发布，需从基线产物目录取）。
+# 现状提醒：本脚本不直接执行目录 SQL。铺库必须先在外部用统一迁移执行器
+# server/bin/migrate.php 走账本；空库、半成品库或账本不一致会让集成测试如实失败。
 #
-# 依赖：php + composer（server/vendor 已装）、python3、pnpm（web/ 存在时）、
-#       psql 或 mysql 客户端（仅在配了 PRE_MERGE_SCHEMA_DIR 时需要）。
+# 依赖：php + composer（server/vendor 已装）、python3、pnpm（web/ 存在时）。
 
 set -uo pipefail
 
@@ -104,17 +99,29 @@ step "出站 HTTP 原语扫描（唯一豁免 src/Infra/Http/）"
 step "dev-only 引用门禁（tools/dev-only-paths.txt）"
 php tools/check-dev-refs.php || fail "check-dev-refs"
 
-# ---------- 9. TypePHP 禁用写法扫描（diff 模式） ----------
+# ---------- 9. 双库迁移内容门禁 ----------
+step "双库迁移内容门禁（连续序号、配对、冻结摘要、结构单元、外键同型）"
+php tools/check-db-schema.php || fail "check-db-schema"
+if [ -n "${SAND_TEST_ONLINE_PLAN:-}" ]; then
+  step "大表在线变更预检（SAND_TEST_ONLINE_PLAN 指定的测试计划）"
+  ONLINE_PLAN_ARGS=(--plan="$SAND_TEST_ONLINE_PLAN")
+  if [ "$MODE" = full ] && [ -n "${SAND_TEST_DB_URL:-}" ]; then
+    ONLINE_PLAN_ARGS+=(--probe)
+  fi
+  APP_ENV=test php tools/check-db-change.php "${ONLINE_PLAN_ARGS[@]}" || fail "check-db-change"
+fi
+
+# ---------- 10. TypePHP 禁用写法扫描（diff 模式） ----------
 # 存量 --all 全量会报既有可变调用/动态 include（36 条，整改是另一项工作），
 # 门禁先卡增量：只查未提交改动与相对 main 差异里新增的行（typephp.md「改到哪合规到哪」）。
 step "TypePHP 禁用写法扫描（diff 模式）"
 php tools/typephp_check.php || fail "typephp_check"
 
-# ---------- 10. strict types 与禁用写法 ----------
+# ---------- 11. strict types 与禁用写法 ----------
 step "strict types 与禁用写法"
 tools/check-strict-types.sh || fail "check-strict-types"
 
-# ---------- 11. PHPStan level max ----------
+# ---------- 12. PHPStan level max ----------
 step "PHPStan level max"
 if [ ! -x server/vendor/bin/phpstan ]; then
   fail "server/vendor 未安装，先跑 cd server && composer install"
@@ -122,7 +129,7 @@ else
   (cd server && vendor/bin/phpstan analyse --no-progress) || fail "phpstan"
 fi
 
-# ---------- 12. deptrac 依赖方向 ----------
+# ---------- 13. deptrac 依赖方向 ----------
 step "deptrac 依赖方向（内核不依赖插件层）"
 if [ ! -x server/vendor/bin/deptrac ]; then
   fail "deptrac 未安装，先跑 cd server && composer install"
@@ -132,7 +139,7 @@ else
   (cd server && vendor/bin/deptrac analyse --config-file=deptrac.yaml) || fail "deptrac"
 fi
 
-# ---------- 13. 命名自查（diff 口径） ----------
+# ---------- 14. 命名自查（diff 口径） ----------
 step "命名自查（diff：${PRE_MERGE_BASE:-origin/main}...HEAD）"
 BASE=${PRE_MERGE_BASE:-origin/main}
 if ! git rev-parse --verify "$BASE" >/dev/null 2>&1; then
@@ -162,7 +169,7 @@ else
     || fail "基线只减不增（BASE=${BASE}）"
 fi
 
-# ---------- 14. 前端三道（web/ 存在才跑） ----------
+# ---------- 15. 前端三道（web/ 存在才跑） ----------
 if [ -d web ]; then
   step "前端：pnpm install --frozen-lockfile"
   (cd web && pnpm install --frozen-lockfile) || fail "pnpm install"
@@ -174,7 +181,7 @@ if [ -d web ]; then
   (cd web && pnpm test) || fail "vitest"
 fi
 
-# ---------- 15. PHPUnit ----------
+# ---------- 16. PHPUnit ----------
 if [ "$MODE" = fast ]; then
   # 快档只跑 unit 套件：不需要数据库，三库矩阵/集成用例归 --full。
   step "PHPUnit unit 套件（--fast，无需数据库）"
@@ -187,18 +194,17 @@ else
 step "PHPUnit（--full 全套，需配库）"
 if [ -z "${PRE_MERGE_DB:-}" ]; then
   cat >&2 <<'EOF'
-未配置数据库：设 PRE_MERGE_DB=pgsql|mysql80|mysql84 后重跑。
+未配置数据库：设 PRE_MERGE_DB=pgsql|mysql84 后重跑。
 例：PRE_MERGE_DB=pgsql PRE_MERGE_DB_PORT=15432 \
     PRE_MERGE_DB_USER=postgres PRE_MERGE_DB_PASSWORD=<口令> tools/pre-merge.sh
-可选 PRE_MERGE_SCHEMA_DIR 先铺基线再测。
+铺库请先在外部用 server/bin/migrate.php 走统一迁移账本。
 EOF
   fail "PRE_MERGE_DB 未设置"
 else
   case "$PRE_MERGE_DB" in
     pgsql)   DEF_PORT=5432; DEF_USER=postgres; SCHEME=pgsql ;;
-    mysql80) DEF_PORT=3306; DEF_USER=root;     SCHEME=mysql ;;
     mysql84) DEF_PORT=3306; DEF_USER=root;     SCHEME=mysql ;;
-    *) fail "PRE_MERGE_DB 只接受 pgsql|mysql80|mysql84（当前：${PRE_MERGE_DB}）"; SCHEME="" ;;
+    *) fail "PRE_MERGE_DB 只接受 pgsql|mysql84（当前：${PRE_MERGE_DB}）"; SCHEME="" ;;
   esac
   if [ -n "$SCHEME" ]; then
     DB_HOST=${PRE_MERGE_DB_HOST:-127.0.0.1}
@@ -208,24 +214,6 @@ else
     DB_PASS=${PRE_MERGE_DB_PASSWORD:-}
     export SAND_TEST_DB_URL="${SCHEME}://${DB_USER}${DB_PASS:+:${DB_PASS}}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
     echo "SAND_TEST_DB_URL=${SCHEME}://${DB_USER}@${DB_HOST}:${DB_PORT}/${DB_NAME}（口令不回显）"
-
-    if [ -n "${PRE_MERGE_SCHEMA_DIR:-}" ]; then
-      if [ ! -d "$PRE_MERGE_SCHEMA_DIR" ]; then
-        fail "PRE_MERGE_SCHEMA_DIR 不是目录：$PRE_MERGE_SCHEMA_DIR"
-      else
-        if [ "$SCHEME" = pgsql ]; then
-          CLIENT=(env "PGPASSWORD=$DB_PASS" psql -v ON_ERROR_STOP=1
-                  -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME")
-        else
-          CLIENT=(mysql --protocol=tcp -h "$DB_HOST" -P "$DB_PORT"
-                  -u "$DB_USER" ${DB_PASS:+-p"$DB_PASS"} "$DB_NAME")
-        fi
-        for f in "$PRE_MERGE_SCHEMA_DIR"/*.sql; do
-          echo "应用 $f"
-          "${CLIENT[@]}" < "$f" || fail "迁移应用失败：$f"
-        done
-      fi
-    fi
 
     (cd server && vendor/bin/phpunit) || fail "phpunit"
   fi
@@ -237,7 +225,7 @@ step "改动行覆盖率门禁（tools/test-gate.json）"
 php tools/check-diff-coverage.php || fail "check-diff-coverage"
 fi
 
-# ---------- 16. TypePHP 可选编译验证（--typephp 才跑） ----------
+# ---------- 17. TypePHP 可选编译验证（--typephp 才跑） ----------
 if [ "$TYPEPHP" = "1" ]; then
   step "TypePHP 可选编译验证"
   # 查找顺序：TYPEPHP_BIN 环境变量 → PATH 里的 typephp → ~/agent-work/grokbot/webman-typephp 下可执行文件
