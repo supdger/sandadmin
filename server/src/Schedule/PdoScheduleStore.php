@@ -45,12 +45,21 @@ final class PdoScheduleStore implements ScheduleStore
              LEFT JOIN sand_system_plugin p ON p.code = s.plugin_code
              WHERE s.enabled = TRUE
                AND s.suspend_time IS NULL
-               AND ((s.next_run_time IS NULL AND s.last_run_time IS NULL) OR s.next_run_time <= :now)
+               AND (
+                   (s.next_run_time IS NULL AND s.last_run_time IS NULL)
+                   OR s.next_run_time <= :now
+                   OR EXISTS (
+                       SELECT 1 FROM ' . self::RUN_TABLE . ' r
+                       WHERE r.schedule_code = s.code AND r.finish_time IS NULL
+                         AND (r.lease_expire_time IS NULL OR r.lease_expire_time <= :run_now)
+                   )
+               )
                AND (s.plugin_code IS NULL OR p.state = :plugin_state)
              ORDER BY s.next_run_time, s.code
              LIMIT :limit'
         );
         $statement->bindValue(':now', $this->dialect->formatTime($now));
+        $statement->bindValue(':run_now', $this->dialect->formatTime($now));
         $statement->bindValue(':plugin_state', 'installed');
         $statement->bindValue(':limit', $limit, PDO::PARAM_INT);
         $statement->execute();
@@ -96,15 +105,22 @@ final class PdoScheduleStore implements ScheduleStore
             }
             $entry = $this->entry($row);
             $terminal = $entry->nextRunTime === null && self::timeValue($row['last_run_time'] ?? null) !== null;
-            if (!$entry->enabled || $terminal || ($entry->nextRunTime !== null && $entry->nextRunTime > $now)) {
+            if (!$entry->enabled || $terminal) {
                 $this->pdo->rollBack();
 
                 return null;
             }
 
+            // 崩溃接管的优先级高于 next_run_time 门槛：认领时已经先把下一次时间
+            // 推前，如果先看门槛，日级任务会等完整一天才恢复昨天中断的实例。
             $unfinished = $this->unfinishedRun($code);
             if ($unfinished !== null) {
                 return $this->reclaimUnfinished($unfinished, $entry, $now, $leaseSeconds);
+            }
+            if ($entry->nextRunTime !== null && $entry->nextRunTime > $now) {
+                $this->pdo->rollBack();
+
+                return null;
             }
 
             $plan = SchedulePlanner::plan($entry->spec, $entry->nextRunTime, $now, 1);

@@ -11,11 +11,16 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Plugin\ExtensionCatalog;
+use Sandadmin\Domain\Plugin\ExtensionKind;
 use Sandadmin\Domain\Plugin\InvalidExtensionException;
 use Sandadmin\Domain\Plugin\ScheduleOverride;
 use Sandadmin\Domain\Plugin\ScheduleTitle;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgException;
+use Sandadmin\Schedule\ScheduleCatalog;
+use Sandadmin\Schedule\ScheduleSpec;
+use Sandadmin\Task\Clock;
+use Sandadmin\Task\SystemClock;
 
 /**
  * 定时任务覆盖写。时间结构不合法时返回 422 TASK_SCHEDULE_INVALID（J11），
@@ -23,10 +28,14 @@ use Sandadmin\Module\Org\OrgException;
  */
 final class ScheduleHttp
 {
+    private readonly Clock $clock;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly ?ExtensionCatalog $catalog = null,
+        ?Clock $clock = null,
     ) {
+        $this->clock = $clock ?? new SystemClock();
     }
 
     /**
@@ -64,18 +73,27 @@ final class ScheduleHttp
             );
         }
         if (array_key_exists('schedule', $body)) {
-            if ($override->schedule === null) {
-                $this->connection->executeStatement(
-                    'UPDATE sand_system_schedule SET schedule = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                    ['code' => $code],
-                );
-            } else {
+            $params = ['code' => $code];
+            $scheduleSql = 'schedule = NULL';
+            if ($override->schedule !== null) {
                 $encoded = json_encode($override->schedule, JSON_UNESCAPED_UNICODE);
-                $this->connection->executeStatement(
-                    'UPDATE sand_system_schedule SET schedule = ' . $dialect->jsonParameter(':schedule') . ', update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                    ['schedule' => is_string($encoded) ? $encoded : '{}', 'code' => $code],
-                );
+                $scheduleSql = 'schedule = ' . $dialect->jsonParameter(':schedule');
+                $params['schedule'] = is_string($encoded) ? $encoded : '{}';
             }
+            $spec = $override->schedule !== null
+                ? ScheduleSpec::fromArray($override->schedule->jsonSerialize())
+                : $this->defaultSpec($code, $found['plugin_code'] ?? null);
+            if ($spec instanceof ScheduleSpec) {
+                // 时间定义改变后，旧定义算出的触发点立即作废；schedule 与新
+                // next_run_time 必须在同一条 UPDATE 里落地，避免中间态被 worker 读到。
+                $nextRunTime = $spec->nextAfter($this->clock->now());
+                $scheduleSql .= ', next_run_time = :next_run_time';
+                $params['next_run_time'] = $nextRunTime === null ? null : $dialect->formatTime($nextRunTime);
+            }
+            $this->connection->executeStatement(
+                'UPDATE sand_system_schedule SET ' . $scheduleSql . ', update_time = CURRENT_TIMESTAMP WHERE code = :code',
+                $params,
+            );
         }
         $row = $this->connection->fetchAssociative('SELECT code, plugin_code, enabled, schedule, last_run_time, last_run_succeeded, next_run_time FROM sand_system_schedule WHERE code = ?', [$code]);
         if ($row === false) {
@@ -83,6 +101,34 @@ final class ScheduleHttp
         }
 
         return ApiOutcome::ok($this->item($row), $requestId);
+    }
+
+    private function defaultSpec(string $code, mixed $pluginCode): ?ScheduleSpec
+    {
+        if ($pluginCode === null) {
+            return ScheduleCatalog::hostDefinitions()[$code] ?? null;
+        }
+        if (!is_string($pluginCode) || $pluginCode === '' || $this->catalog === null) {
+            return null;
+        }
+        $prefix = $pluginCode . '.';
+        if (!str_starts_with($code, $prefix)) {
+            return null;
+        }
+        $key = substr($code, strlen($prefix));
+        $plugin = $this->catalog->plugin($pluginCode);
+        if ($plugin === null) {
+            return null;
+        }
+        foreach ($plugin->extensions as $draft) {
+            if ($draft->kind === ExtensionKind::CronTask
+                && $draft->key === $key
+                && $draft->schedule !== null) {
+                return ScheduleSpec::fromArray($draft->schedule->jsonSerialize());
+            }
+        }
+
+        return null;
     }
 
     private function resolveDialect(): SqlDialect

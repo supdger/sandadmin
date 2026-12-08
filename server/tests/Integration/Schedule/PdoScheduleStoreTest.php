@@ -180,7 +180,6 @@ final class PdoScheduleStoreTest extends PgScheduleCase
         self::assertSame(0, $engine->tick());
     }
 
-
     public function testBeginClaimCommitsBeforeHandlerAndCrashTakeoverRejectsLateWrite(): void
     {
         $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
@@ -219,6 +218,28 @@ final class PdoScheduleStoreTest extends PgScheduleCase
         self::assertTrue(in_array($succeeded, [true, 1, '1', 't'], true));
     }
 
+
+
+    public function testExpiredUnfinishedDailyRunIsPolledBeforeNextOccurrence(): void
+    {
+        $fire = new \DateTimeImmutable('2026-01-01 03:20:00+00:00');
+        self::insertSchedule('host.daily-recovery', self::time($fire), '{"freq":"cron","cron":"20 3 * * *","misfire":"fire_once"}');
+        $store = self::scheduleStore(new MappedScheduleSource([]));
+
+        $first = $store->beginClaim('host.daily-recovery', $fire, 60);
+        self::assertNotNull($first);
+        $next = self::query("SELECT next_run_time FROM sand_system_schedule WHERE code = 'host.daily-recovery'")->fetchColumn();
+        self::assertIsString($next);
+        self::assertSame('2026-01-02 03:20', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
+
+        $recoverTime = $fire->modify('+61 seconds');
+        $due = $store->dueEntries($recoverTime, 10);
+        self::assertSame(['host.daily-recovery'], array_map(static fn ($entry): string => $entry->code, $due));
+        $second = $store->beginClaim('host.daily-recovery', $recoverTime, 60);
+        self::assertNotNull($second);
+        self::assertSame($first->runId, $second->runId);
+        self::assertSame($first->fireTime->format('Y-m-d H:i:s'), $second->fireTime->format('Y-m-d H:i:s'));
+    }
 
     public function testFireOnceMisfireKeepsFirstInstanceButSkipsIntermediateOccurrences(): void
     {

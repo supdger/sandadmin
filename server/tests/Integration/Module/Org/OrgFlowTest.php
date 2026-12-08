@@ -22,6 +22,7 @@ use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Task\StoredExportResolver;
 use Sandadmin\Task\TaskRun;
 use Sandadmin\Task\TaskState;
+use Sandadmin\Tests\Support\FixedClock;
 
 /**
  * 用户、部门、角色、岗位、选项的写后回读，以及定时任务时间错误码。
@@ -623,6 +624,28 @@ final class OrgFlowTest extends TestCase
         $second = self::$kernel->roles->copy(OrgSql::int($source['id']), $body, $owner, 'req-cp-2', '127.0.0.1', null, 'idem-copy-1');
         $this->assertSame($first['id'], $second['id']);
         $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_role WHERE name = '甲测副本'"));
+    }
+
+
+    public function testScheduleOverrideRecalculatesNextRunAndClearUsesHostDefault(): void
+    {
+        self::$conn->executeStatement(
+            'INSERT INTO sand_system_schedule (code, plugin_code, enabled, schedule, next_run_time) VALUES (?, NULL, TRUE, NULL, ?)',
+            ['host.log-cleanup', self::$dialect->formatTime(new \DateTimeImmutable('2026-01-02 03:20:00+00:00'))],
+        );
+        $http = new ScheduleHttp(self::$conn, null, new FixedClock('2026-01-01 12:00:00'));
+
+        $saved = $http->update('host.log-cleanup', ['schedule' => ['freq' => 'daily', 'time' => '05:00']], 'req-sch-time');
+        self::assertSame(200, $saved['status']);
+        $next = self::$conn->fetchOne("SELECT next_run_time FROM sand_system_schedule WHERE code = 'host.log-cleanup'");
+        self::assertIsString($next);
+        self::assertSame('2026-01-02 05:00', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
+
+        $cleared = $http->update('host.log-cleanup', ['schedule' => null], 'req-sch-clear');
+        self::assertSame(200, $cleared['status']);
+        $next = self::$conn->fetchOne("SELECT next_run_time FROM sand_system_schedule WHERE code = 'host.log-cleanup'");
+        self::assertIsString($next);
+        self::assertSame('2026-01-02 03:10', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
     }
 
     public function testScheduleSaveReturnsChineseName(): void
