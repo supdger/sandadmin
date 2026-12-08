@@ -7,6 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Runtime;
 
+use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Db\DatabaseTransport;
+
 /**
  * 启动期配置 schema 校验（3i §5 / M-25）：全部 config/*.php 的关键键
  * 在 worker 引导时过一遍，不合法直接抛异常拒绝启动，不做运行中热改。
@@ -27,6 +30,7 @@ final class StartupConfigValidator
         self::assertServer($config['server'] ?? null);
         self::assertTask($config['task'] ?? null);
         self::assertProcess($config['process'] ?? null);
+        self::assertDatabase($config['database'] ?? null, $config['think-orm'] ?? null);
     }
 
     /** @param mixed $runtime */
@@ -151,6 +155,100 @@ final class StartupConfigValidator
             if ($handler !== null && !is_string($handler)) {
                 throw new \InvalidArgumentException(sprintf('process.%s.handler 必须是字符串', $entryName));
             }
+        }
+    }
+
+
+    /**
+     * 数据库启动门禁只做 fail-closed 静态验证；真实握手与角色在首个物理会话
+     * 建立后由 DatabaseStartupCheck 复核。未安装的空配置仍允许开发入口打开。
+     *
+     * @param mixed $database
+     * @param mixed $thinkOrm
+     */
+    private static function assertDatabase(mixed $database, mixed $thinkOrm): void
+    {
+        $database = self::asOptionalArray($database, 'database');
+        if ($database !== null) {
+            $connections = self::asOptionalArray($database['connections'] ?? null, 'database.connections');
+            if ($connections !== null) {
+                $default = $database['default'] ?? null;
+                $connection = is_string($default) && $default !== '' ? ($connections[$default] ?? null) : null;
+                if (!is_array($connection)) {
+                    $connection = $connections['pgsql'] ?? null;
+                }
+                if (is_array($connection)) {
+                    self::assertDatabaseConnection($connection);
+                }
+            }
+        }
+
+        $thinkOrm = self::asOptionalArray($thinkOrm, 'think-orm');
+        if ($thinkOrm === null) {
+            return;
+        }
+        $connections = self::asOptionalArray($thinkOrm['connections'] ?? null, 'think-orm.connections') ?? [];
+        $databaseConnections = self::asOptionalArray($database['connections'] ?? null, 'database.connections') ?? [];
+        $default = is_array($database) ? ($database['default'] ?? null) : null;
+        $active = is_string($default) && isset($databaseConnections[$default]) && is_array($databaseConnections[$default])
+            ? $databaseConnections[$default]
+            : ($databaseConnections['pgsql'] ?? []);
+        $appEnvironment = is_array($active) ? strtolower(self::scalarString($active['app_env'] ?? 'dev')) : 'dev';
+        $isProduction = in_array($appEnvironment, ['production', 'prod'], true);
+        foreach ($connections as $name => $rawConnection) {
+            if (!is_array($rawConnection)) {
+                continue;
+            }
+            $label = 'think-orm.connections.' . (string)$name;
+            if (($rawConnection['break_reconnect'] ?? false) !== false) {
+                throw new \InvalidArgumentException($label . '.break_reconnect 必须为 false');
+            }
+            if (!$isProduction) {
+                continue;
+            }
+            $configured = trim(self::scalarString($rawConnection['dsn'] ?? '')) !== ''
+                || trim(self::scalarString($rawConnection['hostname'] ?? '')) !== ''
+                || trim(self::scalarString($rawConnection['database'] ?? '')) !== ''
+                || trim(self::scalarString($rawConnection['username'] ?? '')) !== '';
+            if ($configured) {
+                throw new \InvalidArgumentException($label . ' 是未通过 TLS 验证的旧 ORM 生产适配器，必须保持禁用');
+            }
+        }
+    }
+
+    private static function scalarString(mixed $value): string
+    {
+        if (is_string($value)) {
+            return $value;
+        }
+        if (is_scalar($value)) {
+            return (string)$value;
+        }
+
+        return '';
+    }
+
+    /** @param array<array-key, mixed> $connection */
+    private static function assertDatabaseConnection(array $connection): void
+    {
+        $mode = strtolower(trim(self::scalarString($connection['connection_mode'] ?? 'direct')));
+        if ($mode !== 'direct') {
+            throw new \InvalidArgumentException('database.connections.active.connection_mode 只接受 direct，拒绝代理或事务池模式');
+        }
+        $appEnvironment = strtolower(self::scalarString($connection['app_env'] ?? 'dev'));
+        $isProduction = in_array($appEnvironment, ['production', 'prod'], true);
+        if (!DatabaseConfig::isComplete($connection)) {
+            if ($isProduction) {
+                throw new \InvalidArgumentException('database.connections.active 生产配置不完整');
+            }
+
+            return;
+        }
+
+        try {
+            DatabaseTransport::fromConfig($connection);
+        } catch (\InvalidArgumentException $error) {
+            throw new \InvalidArgumentException('database.connections.active ' . $error->getMessage(), 0, $error);
         }
     }
 

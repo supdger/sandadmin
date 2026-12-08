@@ -19,6 +19,7 @@ use Sandadmin\Domain\File\FileUsage;
 use Sandadmin\Domain\File\FileUsageState;
 use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /**
  * sand_system_file / sand_system_file_usage 的 PDO 实现。
@@ -48,30 +49,39 @@ final class PdoFileRepository implements FileRepository
 
     public function insert(FileDraft $draft): int
     {
+        $policy = LegacyIdPolicy::current();
+        $params = [
+            'original_name' => $draft->originalName,
+            'kind' => $draft->kind->value,
+            'media_type' => $draft->mediaType,
+            'extension' => $draft->extension,
+            'size_bytes' => $draft->sizeBytes,
+            'sha256' => $draft->sha256,
+            'storage_key' => $draft->storageKey,
+            'visibility' => $draft->visibility->value,
+            'purpose' => $draft->purpose->value,
+            // execute 数组恒按字符串绑定；0/1 在两种库的布尔列都是合法输入。
+            'usage_tracked' => (int) $this->dialect->booleanValue($draft->usageTracked),
+            'uploader_id' => $draft->uploaderId,
+        ];
+        $idColumn = '';
+        $idValue = '';
+        if ($policy->useExplicitId(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Infra\\File\\PdoFileRepository::insert')) {
+            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Infra\\File\\PdoFileRepository::insert');
+            $idColumn = 'id, ';
+            $idValue = ':id, ';
+        }
         try {
             $row = $this->dialect->pdoInsertAndReturn(
                 $this->pdo,
                 'INSERT INTO sand_system_file ('
-                . ' original_name, kind, media_type, extension, size_bytes, sha256,'
+                . ' ' . $idColumn . 'original_name, kind, media_type, extension, size_bytes, sha256,'
                 . ' storage_key, visibility, purpose, usage_tracked, uploader_id'
                 . ' ) VALUES ('
-                . ' :original_name, :kind, :media_type, :extension, :size_bytes, :sha256,'
+                . ' ' . $idValue . ':original_name, :kind, :media_type, :extension, :size_bytes, :sha256,'
                 . ' :storage_key, :visibility, :purpose, :usage_tracked, :uploader_id'
                 . ' )',
-                [
-                    'original_name' => $draft->originalName,
-                    'kind' => $draft->kind->value,
-                    'media_type' => $draft->mediaType,
-                    'extension' => $draft->extension,
-                    'size_bytes' => $draft->sizeBytes,
-                    'sha256' => $draft->sha256,
-                    'storage_key' => $draft->storageKey,
-                    'visibility' => $draft->visibility->value,
-                    'purpose' => $draft->purpose->value,
-                    // execute 数组恒按字符串绑定；0/1 在两种库的布尔列都是合法输入。
-                    'usage_tracked' => (int) $this->dialect->booleanValue($draft->usageTracked),
-                    'uploader_id' => $draft->uploaderId,
-                ],
+                $params,
                 'sand_system_file',
                 ['id'],
             );

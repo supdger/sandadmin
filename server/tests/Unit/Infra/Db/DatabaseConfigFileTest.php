@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Db;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
 
 final class DatabaseConfigFileTest extends TestCase
 {
@@ -22,6 +23,19 @@ final class DatabaseConfigFileTest extends TestCase
         'DB_PASSWORD',
         'DB_CHARSET',
         'DB_COLLATION',
+        'DB_READ_HOST',
+        'DB_READ_PORT',
+        'DB_READ_NAME',
+        'DB_READ_USER',
+        'DB_READ_PASSWORD',
+        'DB_MIGRATION_URL',
+        'DB_MIGRATION_HOST',
+        'DB_MIGRATION_PORT',
+        'DB_MIGRATION_NAME',
+        'DB_MIGRATION_USER',
+        'DB_MIGRATION_PASSWORD',
+        'DB_MIGRATION_SERVER_ID',
+        'DB_SCHEMA',
     ];
 
     /** @var array<string, array{server: string|null, env: string|null}> */
@@ -99,6 +113,139 @@ final class DatabaseConfigFileTest extends TestCase
         self::assertSame('pgsql', $pgsql['driver']);
         self::assertSame('utf8', $pgsql['charset']);
         self::assertSame('utf8', $pgsql['collation']);
+    }
+
+    public function testNamedDefinitionsDoNotFallbackToRuntimeAccount(): void
+    {
+        self::writeDatabaseEnv();
+        $config = self::loadDatabaseFile();
+        $definitions = $config['connection_definitions'] ?? null;
+
+        self::assertIsArray($definitions);
+        self::assertCount(2, $definitions, '未配置只读副本时不得凭空登记 runtime_read');
+        self::assertSame([], $config['migration_connections'] ?? null, '未配置迁移账号时必须保持不可用');
+        $usages = [];
+        foreach ($definitions as $definition) {
+            if (is_array($definition) && is_string($definition['usage'] ?? null)) {
+                $usages[] = $definition['usage'];
+            }
+        }
+        sort($usages);
+        self::assertSame(['migration', 'runtime_write'], $usages);
+    }
+
+    public function testReadReplicaRegisteredOnlyWithCompleteShape(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_READ_HOST', 'read.example');
+        self::writeEnv('DB_READ_NAME', 'app_read');
+        self::writeEnv('DB_READ_USER', 'reader');
+        self::writeEnv('DB_READ_PASSWORD', 'readpass');
+        self::writeEnv('DB_READ_PORT', '5433');
+        $config = self::loadDatabaseFile();
+        $connections = $config['connections'] ?? null;
+        self::assertIsArray($connections);
+        $default = $connections['default'] ?? null;
+        self::assertIsArray($default);
+        $read = $default['read'] ?? null;
+        self::assertIsArray($read);
+        self::assertSame('read.example', $read['host'] ?? null);
+        self::assertSame(5433, $read['port'] ?? null);
+
+        $definitions = $config['connection_definitions'] ?? null;
+        self::assertIsArray($definitions);
+        $usages = [];
+        foreach ($definitions as $definition) {
+            if (is_array($definition) && is_string($definition['usage'] ?? null)) {
+                $usages[] = $definition['usage'];
+            }
+        }
+        self::assertContains('runtime_read', $usages);
+    }
+
+    public function testPartialReadReplicaShapeIsRejected(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_READ_HOST', 'read.example');
+
+        $this->expectException(\RuntimeException::class);
+        self::loadDatabaseFile();
+    }
+
+    public function testMigrationUrlBuildsCredentialFreeTargetKey(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_MIGRATION_URL', 'pgsql://migrator:secret-pass@migrate.example:5544/migrate_db');
+        $config = self::loadDatabaseFile();
+        $definitions = $config['connection_definitions'] ?? null;
+        self::assertIsArray($definitions);
+        $target = null;
+        foreach ($definitions as $definition) {
+            if (is_array($definition) && ($definition['usage'] ?? null) === 'migration') {
+                $target = $definition['migration_target_key'] ?? null;
+            }
+        }
+
+        self::assertSame('pgsql://migrate.example:5544/migrate_db/public', $target);
+        self::assertStringNotContainsString('migrator', $target);
+        self::assertStringNotContainsString('secret-pass', $target);
+    }
+
+    public function testMigrationServerIdIsRegistered(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_MIGRATION_URL', 'pgsql://migrator:secret-pass@migrate.example:5544/migrate_db');
+        self::writeEnv('DB_MIGRATION_SERVER_ID', '123456789');
+        $config = self::loadDatabaseFile();
+        $definitions = $config['connection_definitions'] ?? null;
+        self::assertIsArray($definitions);
+        $serverId = null;
+        foreach ($definitions as $definition) {
+            if (is_array($definition) && ($definition['usage'] ?? null) === 'migration') {
+                $serverId = $definition['server_id'] ?? null;
+            }
+        }
+
+        self::assertSame('123456789', $serverId);
+        self::assertSame('123456789', NamedMigrationConnectionProvider::fromDatabaseConfig($config)->migrationServerId('default'));
+    }
+
+    public function testMigrationUrlDialectMismatchIsRejected(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_TYPE', 'mysql');
+        self::writeEnv('DB_MIGRATION_URL', 'pgsql://migrator:secret-pass@migrate.example:5544/migrate_db');
+
+        $this->expectException(\RuntimeException::class);
+        self::loadDatabaseFile();
+    }
+
+    public function testReadPortOnlyShapeIsRejected(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_READ_PORT', '5433');
+
+        $this->expectException(\RuntimeException::class);
+        self::loadDatabaseFile();
+    }
+
+    public function testMigrationUrlAndPartsConflictIsRejected(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_MIGRATION_URL', 'pgsql://migrator:secret-pass@migrate.example:5544/migrate_db');
+        self::writeEnv('DB_MIGRATION_USER', 'migrator');
+
+        $this->expectException(\RuntimeException::class);
+        self::loadDatabaseFile();
+    }
+
+    public function testMigrationPartsMayNotBorrowRuntimeTarget(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_MIGRATION_USER', 'migrator');
+
+        $this->expectException(\RuntimeException::class);
+        self::loadDatabaseFile();
     }
 
     /**

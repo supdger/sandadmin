@@ -5,25 +5,27 @@ declare(strict_types=1);
 // Copyright (c) 2026 青岛沙盒创意网络科技有限公司
 // SPDX-License-Identifier: MIT
 
-// 跨进程唯一性测试的子进程入口：php snowflake-child.php <节点号> <发号个数>，
-// 每行一个号打到 stdout，由父进程合并查重。告警走 STDERR，不依赖框架日志。
-
+// 跨进程唯一性测试的子进程入口：纯编码器按真实毫秒试发，耗尽时等下一秒。
 use Sandadmin\Infra\Id\SnowflakeGenerator;
-use Sandadmin\Task\SystemClock;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
 $nodeId = (int) $argv[1];
 $count = (int) $argv[2];
-$generator = new SnowflakeGenerator(
-    $nodeId,
-    new SystemClock(),
-    10,
-    null,
-    static function (string $message): void {
-        fwrite(STDERR, $message . PHP_EOL);
-    },
-);
-for ($i = 0; $i < $count; $i++) {
-    echo $generator->next(), PHP_EOL;
+$generator = new SnowflakeGenerator($nodeId);
+$issued = 0;
+while ($issued < $count) {
+    $nowMs = (int) floor(microtime(true) * 1000);
+    try {
+        $id = $generator->tryIssue($nowMs);
+    } catch (Throwable) {
+        usleep(1000);
+        continue;
+    }
+    if ($id === null) {
+        usleep(1000);
+        continue;
+    }
+    echo $id, PHP_EOL;
+    $issued++;
 }

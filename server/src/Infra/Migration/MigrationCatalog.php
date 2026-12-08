@@ -9,7 +9,7 @@ namespace Sandadmin\Infra\Migration;
 
 /**
  * 迁移目录清单：命名空间 → 目录的扫描结果。
- * 同一命名空间内版本不重复；目录里每个 .sql 必须是迁移文件或配对的 .down.sql。
+ * 版本必须从 0001 连续；宿主已发布 0001–0003 是唯一固化的无 down 例外。
  */
 final class MigrationCatalog
 {
@@ -44,6 +44,7 @@ final class MigrationCatalog
             }
             ksort($upNames, SORT_STRING);
             $seen = [];
+            $namespaceFiles = [];
             foreach (array_keys($upNames) as $name) {
                 $file = MigrationFile::fromPath($namespace, $dir, $name);
                 if (isset($seen[$file->version])) {
@@ -55,6 +56,7 @@ final class MigrationCatalog
                 if ($file->hasDown()) {
                     unset($downNames[$file->downName]);
                 }
+                $namespaceFiles[] = $file;
                 $catalog->files[] = $file;
             }
             if ($downNames !== []) {
@@ -62,6 +64,7 @@ final class MigrationCatalog
                     '存在没有对应升级文件的回退文件：' . implode(', ', array_keys($downNames))
                 );
             }
+            self::assertVersionRules($namespace, $namespaceFiles);
         }
 
         return $catalog;
@@ -80,5 +83,30 @@ final class MigrationCatalog
             $this->files,
             static fn (MigrationFile $file): bool => $file->namespace === $namespace,
         ));
+    }
+
+    /**
+     * @param list<MigrationFile> $files
+     */
+    private static function assertVersionRules(string $namespace, array $files): void
+    {
+        $expected = 1;
+        foreach ($files as $file) {
+            $actual = (int) $file->version;
+            if ($actual !== $expected) {
+                throw new \InvalidArgumentException(
+                    "命名空间 {$namespace} 的迁移版本必须从 0001 连续，"
+                    . "期望 {$file->version} 位置为 " . str_pad((string) $expected, 4, '0', STR_PAD_LEFT)
+                );
+            }
+            $historicalHostException = $namespace === 'host' && $actual <= 3;
+            if (!$file->hasDown() && !$historicalHostException) {
+                throw new \InvalidArgumentException(
+                    "迁移 {$namespace}/{$file->version} 缺少回退文件；"
+                    . '只有宿主已发布 0001–0003 允许无 down'
+                );
+            }
+            ++$expected;
+        }
     }
 }

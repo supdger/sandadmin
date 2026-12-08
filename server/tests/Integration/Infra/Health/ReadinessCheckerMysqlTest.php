@@ -28,18 +28,22 @@ final class ReadinessCheckerMysqlTest extends TestCase
     {
         $database = self::database();
         $database->beginUse();
-        $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
+        $catalog = ReadinessChecker::loadHostCatalog($database);
+        $files = $catalog->forNamespace('host');
+        $expectedVersion = $files === [] ? null : $files[array_key_last($files)]->version;
+        $status = ReadinessChecker::migrationStatus($database, $catalog);
 
         self::assertTrue($status['ok']);
-        self::assertSame(7, $status['applied']);
+        self::assertSame(count($files), $status['applied']);
         self::assertSame(0, $status['pending']);
-        self::assertSame('0007', $status['current']);
-        self::assertSame('0007', $status['expected']);
+        self::assertSame($expectedVersion, $status['current']);
+        self::assertSame($expectedVersion, $status['expected']);
 
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
             static fn (): array => $status,
             null,
+            static fn (): bool => true,
         );
         self::assertTrue($checker->check()->ready());
     }
@@ -49,10 +53,13 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $database = self::database();
         $database->beginUse();
         $catalog = ReadinessChecker::loadHostCatalog($database);
+        $files = $catalog->forNamespace('host');
+        $expectedVersion = $files === [] ? null : $files[array_key_last($files)]->version;
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
             static fn (): array => ReadinessChecker::migrationStatus($database, $catalog),
             null,
+            static fn (): bool => true,
         );
         $controller = new HealthController(static fn (): string => '服务就绪', null, $checker);
         $response = $controller->ready(new Request("GET /health/ready HTTP/1.1\r\nHost: example.test\r\n\r\n"));
@@ -65,10 +72,11 @@ final class ReadinessCheckerMysqlTest extends TestCase
         self::assertIsArray($checks);
         self::assertSame(['status' => 'ok'], $checks['database'] ?? null);
         self::assertSame(['status' => 'disabled'], $checks['redis'] ?? null);
+        self::assertSame(['status' => 'ok'], $checks['id_generator'] ?? null);
         $migration = $checks['migration'] ?? null;
         self::assertIsArray($migration);
         self::assertSame('ok', $migration['status'] ?? null);
-        self::assertSame('0007', $migration['current'] ?? null);
+        self::assertSame($expectedVersion, $migration['current'] ?? null);
     }
 
     public function testReadOnlyTransactionRejectsMysqlWriteProbe(): void
@@ -99,11 +107,16 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $dbal = $database->dbal();
         $dbal->beginTransaction();
         try {
+            $catalog = ReadinessChecker::loadHostCatalog($database);
+            $files = $catalog->forNamespace('host');
+            $expectedVersion = $files === [] ? null : $files[array_key_last($files)]->version;
+            self::assertIsString($expectedVersion);
             $changed = $dbal->executeStatement(
-                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = '0007'",
+                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = :version",
+                ['version' => $expectedVersion],
             );
             self::assertSame(1, $changed);
-            $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
+            $status = ReadinessChecker::migrationStatus($database, $catalog);
             self::assertFalse($status['ok']);
         } finally {
             $dbal->rollBack();

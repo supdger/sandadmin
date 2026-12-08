@@ -8,8 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
+use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Menu\MenuService;
 use Sandadmin\Module\Org\DeptDeletion;
@@ -22,6 +26,8 @@ use Sandadmin\Module\Org\RoleRepository;
 use Sandadmin\Module\Org\RoleService;
 use Sandadmin\Module\Org\UserRepository;
 use Sandadmin\Module\Org\UserService;
+use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\PluginRegistry;
 
 /** 一次请求里用的用户、部门、角色、岗位、选项服务。 */
 final readonly class BizKernel
@@ -35,6 +41,8 @@ final readonly class BizKernel
         public DictService $dicts,
         public MenuService $menus,
         public PrincipalProvider $principal,
+        private ?ConnectionRegistry $registry = null,
+        private ?PluginRegistry $plugins = null,
     ) {
     }
 
@@ -43,14 +51,13 @@ final readonly class BizKernel
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
-            return null;
-        }
         try {
-            $connection = DbalConnection::connection($database);
+            $registry = ConnectionRegistry::fromWebman();
+            if (!$registry instanceof ConnectionRegistry) {
+                return null;
+            }
 
-            return self::fromConnection($connection);
+            return self::fromRegistry($registry);
         } catch (\Throwable $error) {
             error_log('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
 
@@ -58,8 +65,20 @@ final readonly class BizKernel
         }
     }
 
-    public static function fromConnection(Connection $connection): self
+    public static function fromRegistry(ConnectionRegistry $registry, ?PluginRegistry $plugins = null): self
     {
+        $connection = $registry->host();
+        $resolvedPlugins = $plugins ?? new DbalPluginRegistry($connection);
+        $registry->resolvePluginScope($resolvedPlugins);
+
+        return self::fromConnection($connection, $registry, $resolvedPlugins);
+    }
+
+    public static function fromConnection(
+        Connection $connection,
+        ?ConnectionRegistry $registry = null,
+        ?PluginRegistry $plugins = null,
+    ): self {
         $audit = new OrgAudit($connection);
         $deletion = new DeptDeletion(
             $connection,
@@ -78,7 +97,60 @@ final readonly class BizKernel
             new DictService($connection, $audit, $keys),
             new MenuService($connection, $audit, $keys),
             self::principal($connection),
+            $registry,
+            $plugins,
         );
+    }
+
+    /**
+     * HTTP 插件调度入口：由宿主内核直接绑定当前请求与插件主体，签发并在退出时自动吊销连接身份。
+     * 不再向外暴露裸 PluginExecutionScope，防止外部任意自签令牌。
+     *
+     * @template T
+     * @param callable(PluginConnectionIdentity, ConnectionRegistry): T $handler
+     * @return T
+     */
+    public function dispatchPluginHttp(string $pluginCode, callable $handler, ?string $requestId = null): mixed
+    {
+        if (!$this->registry instanceof ConnectionRegistry) {
+            throw new ConnectionAccessException('HTTP 调度内核未绑定连接注册表，不能签发插件连接身份');
+        }
+        $registry = $this->registry;
+        $plugins = $this->plugins ?? new DbalPluginRegistry($this->connection);
+        $scope = $registry->resolvePluginScope($plugins);
+        $requestScope = new RequestScope();
+        $boundRequest = $requestId !== null && $requestId !== '';
+        $registry->beginUse();
+        if ($boundRequest) {
+            $requestScope->bind($requestId);
+        }
+        $primaryError = null;
+        try {
+            return $scope->dispatch(
+                $pluginCode,
+                PluginExecutionEntrypoint::Http,
+                static function (PluginConnectionIdentity $identity) use ($handler, $registry): mixed {
+                    $closure = $handler instanceof \Closure ? $handler : \Closure::fromCallable($handler);
+
+                    return $closure->__invoke($identity, $registry);
+                },
+            );
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
+        } finally {
+            try {
+                $registry->assertNoTransactions();
+            } catch (\Throwable $cleanupError) {
+                if (!$primaryError instanceof \Throwable) {
+                    throw $cleanupError;
+                }
+            } finally {
+                if ($boundRequest) {
+                    $requestScope->clear();
+                }
+            }
+        }
     }
 
     // 哨兵块里的身份实现只存在于开发构建，发布打包时整段剔除。

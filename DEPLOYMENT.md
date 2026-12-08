@@ -49,6 +49,10 @@
 ## 4. 部署前准备
 
 1. 准备数据库：自行创建空数据库和最小权限账号；安装器、迁移执行器和本文都不创建数据库。PostgreSQL 用 15+，MySQL 用 8.4 LTS+。
+   PostgreSQL 迁移角色不得依赖超级用户。若部署方加固时收回了 `pg_control_system()` 的 PUBLIC 执行权限，数据库属主或超级用户须授予读取实例标识的窄权限（把 `migration_role` 换成实际角色）：
+   ```sql
+   GRANT EXECUTE ON FUNCTION pg_control_system() TO migration_role;
+   ```
 2. 准备 PHP 8.4 与 Composer，安装 `server/` 依赖：
    ```bash
    cd server
@@ -64,11 +68,11 @@
 4. 复制并填写 `server/.env.example` 为 `server/.env`。示例里的占位口令必须替换；真实 `.env` 不进仓库、不进截图、不进日志。
 5. 生产必填并核对：
    - `APP_ENV=production`、`APP_DEBUG=false`；
-   - `DB_*` 指向受支持数据库；
+   - `DB_*` 指向受支持数据库；`DB_CURSOR_HMAC_KEY` 填 base64 编码的 32 字节随机密钥，`DB_REQUIRE_DEPT_VERSION` 先按灰度策略保持 false，旧客户端排干后再切 true；
    - `SAND_SITE_ORIGIN`、CSRF 自定义头、跨域白名单；
    - `SAND_TRUSTED_PROXIES`（只有反向代理/CDN 确实可信才配置）；
    - `SAND_CRYPTO_KEY` 与轮换所需 `SAND_CRYPTO_PREVIOUS_KEYS`；
-   - `SAND_IDGEN_NODE_RANGE`、`SAND_IDGEN_NODE_ID`、`SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS`；
+   - `SAND_IDGEN_ALLOCATION_MODE`、`SAND_IDGEN_DOMAIN_KEY`、`SAND_IDGEN_DEPLOYMENT_KEY`、`SAND_IDGEN_NODE_RANGE`、`SAND_IDGEN_NODE_ID`（lease 必须留空）、`SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS`、`SAND_IDGEN_REGISTRY_URL`、`SAND_IDGEN_WITNESS_URL` 与 witness mTLS 三个文件路径；
    - `SANDADMIN_INSTANCES`（同时接流量的部署副本数，不是 worker 数）。
 
 ## 5. 单实例与多实例
@@ -84,13 +88,26 @@
 - 反向代理负责 HTTPS 终止时，`SAND_TRUSTED_PROXIES` 只填真实代理 IP/CIDR。未配置时只信直连对端 IP，转发头一律忽略。
 - 后台页面与 API 的安全响应头由内核输出；反向代理可以兜底补同一组头，但不得放宽 CSP、HSTS、Origin 与 CSRF 约定。
 
+## 6.1 雪花节点租约启用门禁
+
+- `0008_create_id_node` 必须已由统一迁移执行器完成并记账；启动器不建表、不补登记行。
+- 发号登记库必须是 witness 已登记的权威写主，连接使用专用运行角色、`connect_timeout=1..3` 和可验证 TLS；启动后还会查询当前物理会话确实处于 TLS。禁止用 `DB_URL`、从库或代理后的不可识别写主替代。
+- witness 的持久化与备份边界必须独立于业务库；运行、登记、恢复三类 mTLS 身份分离。缺独立 witness、缺旧写主隔离证明或缺经证明从未使用的新号段时，fixed 与 lease 都不得启用。生产环境下 `SAND_IDGEN_PRODUCTION_EVIDENCE` 为空即默认停发。
+- 生产准入与号段登记使用同一结构化控制证据：`target=sha256:<物理目标摘要>;domain=<发号域>;deployment=<部署键>;range=<起始-结束>;independent_witness=<独立见证审核引用>;old_primary_isolation=<旧写主隔离引用>;clean_range=<清白号段引用>;approval=<签核引用>`。应用只接受不透明引用，证据真值由部署控制端和 witness 审核；格式正确本身不构成生产证明。
+- 受控 CLI 的 `register` 先让 witness 验证登记授权并返回一次性授权令牌，再在主库一笔事务写入整段永久行，最后由 witness 开放该号段。witness 拒绝授权时不得落本地永久行；主库提交后 witness 开放失败时保持不可发号，人工按冻结/恢复流程处理。
+- 先用受控 CLI 执行 `register --evidence=<structured-control-evidence>` 完成整段登记，再启用发号 worker。计划切主、还原或克隆前执行 `freeze`；恢复只能走 `recover` 并等待 witness 推进新代次后重启 worker。`recover` 证据必须绑定物理目标和发号域，并含 `old_primary_isolation`、`recovery`、`approval`；计划切主时该目标就是替换写主，witness 只在冻结域、隔离证据和一次性恢复授权齐全时把域与节点从旧目标迁移到新目标。修复后先复读全部永久行、归属与 witness 水位，全部一致才开放新代次。
+- 释放、崩溃和业务库同身份回档都不允许降低节点上界。发现 `watermark_lost/frozen/primary_unavailable` 时保持停发，不用清理命令绕过。
+
 ## 7. 迁移、升级与回退
 
 - 宿主迁移只走 `server/bin/migrate.php` 统一执行器和 `sand_system_schema_migration` 账本；执行入口是 CLI，不开 HTTP。
 - 插件迁移随包声明，由同一执行器按插件命名空间和连接记账；插件不得自带私有迁移执行器或第二本账。
 - 每份增量迁移必须有同名回退脚本；测试库要验证“升级 → 回退 → 再升级”。
-- **生产不执行迁移回退脚本**。生产回退 = 切回上一版签名制品 + 按需恢复备份；回退脚本只用于测试库验证和刚上线且未写入数据窗口的人工确认应急处理。
+- **生产不执行迁移回退脚本**。生产回退 = 切回上一版签名制品 + 按需恢复备份；回退脚本只允许在经门禁确认的隔离测试库验证，任何在线或生产库都不得执行。
 - 迁移前必须拿到恢复点：小库可现场导出，大库登记快照号或 PITR 位点。拿不到恢复点应拒绝迁移。
+- 迁移执行器使用独立提交的持久化意图。任何执行失败、结案结果未知或结构不一致都会保留开放意图并阻断后续迁移；只能先 `diagnose`，再凭恢复点和人工核验证据用 `reconcile --resolve=abort|finalize` 结案，禁止自动重放。
+- PostgreSQL 业务 SQL、终态结构核验、账本行和意图结案在同一事务；MySQL 逐条登记步骤回执，账本行与意图结案在最后同一个 DML 事务。MySQL `0007` 单位换算属于 DML，缺少完整回执时不能仅凭结构补结案。
+- `schema-contract.json` 是随制品分发的审定结构清单，不从目标库学习。候选清单只能由 `server/tests/Integration/Infra/Migration/build-reference-schema-contract.php` 在 APP_ENV=test 的干净参考库重新执行已发布迁移并实际演练 down 后生成；CI 的 PG15/PG17/MySQL8.4 槽位会逐字节复核候选与仓内清单。
 - 破坏性变更按 expand/contract 拆版本：先加、回填、换读、后删；“后删”晚一个版本执行。
 
 ## 8. 插件安装与升级
@@ -106,7 +123,7 @@
 - [ ] 数据库版本在支持矩阵内，连接 TLS 与账号权限按最小化配置。
 - [ ] `.env` 不含占位口令，未进入仓库、日志或截图。
 - [ ] `APP_ENV=production`、`APP_DEBUG=false`，开发登录和开发发信驱动不存在于生产包。
-- [ ] 发号器节点段不与另一套部署重叠。
+- [ ] 发号器节点段不与另一套部署重叠，登记库、独立 witness、清白号段和恢复演练证据齐全。
 - [ ] 反向代理、可信代理、站点源、CSRF、CORS 与 HTTPS 配置一致。
 - [ ] 迁移在测试库完成“升级 → 回退 → 再升级”，生产备份/恢复点可用。
 - [ ] 插件包验签、digest、SBOM、kernel_api 与数据库声明全部通过。

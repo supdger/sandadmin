@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Sandadmin\Task;
 
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /**
  * sand_system_task_run 的 PDO 实现。表结构只由基线迁移创建，
@@ -33,32 +34,45 @@ final class PdoTaskStore implements TaskStore
 
     public function insert(TaskRun $task): void
     {
+        $policy = LegacyIdPolicy::currentForTaskRun();
+        $params = [
+            'public_id' => $task->publicId,
+            'type' => $task->type,
+            'payload' => $this->encodeJson($task->payload),
+            'state' => $task->state->value,
+            'stage' => $task->stage,
+            'progress' => $task->progress,
+            'created_by' => $task->createdBy,
+            'idempotency_key' => $task->idempotencyKey,
+            'attempt' => $task->attempt,
+            'create_time' => $this->time($task->createTime),
+            'update_time' => $this->time($task->updateTime),
+        ];
+        $idColumn = '';
+        $idValue = '';
+        if ($policy->useExplicitId(
+            LegacyIdPolicy::TABLE_TASK_RUN,
+            'Sandadmin\\Task\\PdoTaskStore::insert',
+            $this->dialect->isMysql(),
+        )) {
+            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_TASK_RUN, 'Sandadmin\\Task\\PdoTaskStore::insert', $this->dialect->isMysql());
+            $idColumn = 'id, ';
+            $idValue = ':id, ';
+        }
         $statement = $this->prepare(
             'INSERT INTO ' . self::TABLE . ' (
-                public_id, type, payload, state, stage, progress,
+                ' . $idColumn . 'public_id, type, payload, state, stage, progress,
                 created_by, idempotency_key, attempt,
                 create_time, update_time
              ) VALUES (
-                ' . $this->dialect->uuidParameter(':public_id') . ', :type, '
+                ' . $idValue . $this->dialect->uuidParameter(':public_id') . ', :type, '
                 . $this->dialect->jsonParameter(':payload') . ', :state, :stage, :progress,
                 :created_by, :idempotency_key, :attempt,
                 :create_time, :update_time
              )'
         );
         try {
-            $statement->execute([
-                'public_id' => $task->publicId,
-                'type' => $task->type,
-                'payload' => $this->encodeJson($task->payload),
-                'state' => $task->state->value,
-                'stage' => $task->stage,
-                'progress' => $task->progress,
-                'created_by' => $task->createdBy,
-                'idempotency_key' => $task->idempotencyKey,
-                'attempt' => $task->attempt,
-                'create_time' => $this->time($task->createTime),
-                'update_time' => $this->time($task->updateTime),
-            ]);
+            $statement->execute($params);
         } catch (\PDOException $exception) {
             $this->throwTranslated($exception);
         }

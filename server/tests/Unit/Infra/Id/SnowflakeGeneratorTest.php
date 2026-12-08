@@ -11,125 +11,88 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Id\ClockBackwardsException;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
-use Sandadmin\Tests\Support\FixedClock;
 
-/** 雪花发号器：单实例唯一性、同毫秒序列溢出、时钟回拨策略与位布局。 */
+/** 纯编码器：位布局、窗口边界、序列耗尽与回拨拒发；本类自身不等待。 */
 final class SnowflakeGeneratorTest extends TestCase
 {
-    private const NODE = 7;
-    private const BACKWARDS_MS = 10;
+    private const BASE = SnowflakeGenerator::EPOCH_MS + 1000;
 
-    /**
-     * 默认注入推进假时钟的 sleep：等待逻辑在真实环境是 usleep，
-     * 测试里直接把 FixedClock 拨到目标时刻，避免空转。
-     *
-     * @param callable(string): void|null $alarm
-     */
-    private function generator(FixedClock $clock, ?callable $alarm = null, int $node = self::NODE): SnowflakeGenerator
-    {
-        return new SnowflakeGenerator(
-            $node,
-            $clock,
-            self::BACKWARDS_MS,
-            static function (int $ms) use ($clock): void {
-                $clock->move($clock->now()->modify("+{$ms} milliseconds"));
-            },
-            $alarm,
-        );
-    }
 
-    private static function millis(\DateTimeImmutable $now): int
+    public function testLayoutPositiveRangeAndSequenceLimit(): void
     {
-        return ((int) $now->format('U')) * 1000 + intdiv((int) $now->format('u'), 1000);
-    }
-
-    public function testNextIdsUniqueInOneProcess(): void
-    {
-        $clock = new FixedClock('2026-06-01 00:00:00');
-        $gen = $this->generator($clock);
-        $ids = [];
-        for ($i = 0; $i < 20000; $i++) {
-            if ($i > 0 && $i % 400 === 0) {
-                $clock->move($clock->now()->modify('+1 millisecond'));
-            }
-            $ids[] = $gen->next();
+        foreach ([0, SnowflakeGenerator::NODE_MAX] as $node) {
+            $generator = new SnowflakeGenerator($node);
+            $id = $generator->tryIssue(SnowflakeGenerator::EPOCH_MS + 1);
+            self::assertNotNull($id);
+            self::assertGreaterThan(0, $id);
+            self::assertSame($node, SnowflakeGenerator::decode($id)['node_id']);
         }
-        self::assertCount(20000, $ids);
-        self::assertSame(20000, count(array_unique($ids)));
-    }
-
-    public function testSequenceOverflowWaitsNextMillisecond(): void
-    {
-        $clock = new FixedClock('2026-06-01 00:00:00');
-        $gen = $this->generator($clock);
-        $startMs = self::millis($clock->now());
-        $ids = [];
-        for ($i = 0; $i < SnowflakeGenerator::SEQUENCE_MAX + 2; $i++) {
-            $ids[] = $gen->next();
-        }
-        for ($i = 0; $i <= SnowflakeGenerator::SEQUENCE_MAX; $i++) {
-            $decoded = SnowflakeGenerator::decode($ids[$i]);
-            self::assertSame($startMs, $decoded['ms']);
-            self::assertSame($i, $decoded['sequence']);
-        }
-        $last = SnowflakeGenerator::decode($ids[SnowflakeGenerator::SEQUENCE_MAX + 1]);
-        self::assertSame($startMs + 1, $last['ms']);
-        self::assertSame(0, $last['sequence']);
-        self::assertSame(SnowflakeGenerator::SEQUENCE_MAX + 2, count(array_unique($ids)));
-    }
-
-    public function testBackwardsBelowThresholdWaitsForCatchUp(): void
-    {
-        $clock = new FixedClock('2026-06-01 00:00:00');
-        $alarms = [];
-        $gen = $this->generator($clock, static function (string $message) use (&$alarms): void {
-            $alarms[] = $message;
-        });
-        $firstMs = self::millis($clock->now());
-        $gen->next();
-        $clock->move($clock->now()->modify('-3 milliseconds'));
-        $decoded = SnowflakeGenerator::decode($gen->next());
-        self::assertSame($firstMs, $decoded['ms']);
-        self::assertSame(1, $decoded['sequence']);
-        self::assertSame([], $alarms);
-    }
-
-    public function testBackwardsAtThresholdRejectsAndAlarms(): void
-    {
-        $clock = new FixedClock('2026-06-01 00:00:00');
-        $alarms = [];
-        $gen = $this->generator($clock, static function (string $message) use (&$alarms): void {
-            $alarms[] = $message;
-        });
-        $gen->next();
-        $clock->move($clock->now()->modify('-10 milliseconds'));
-        try {
-            $gen->next();
-            self::fail('回拨达到阈值应拒绝发号');
-        } catch (ClockBackwardsException $error) {
-            self::assertStringContainsString('回拨', $error->getMessage());
-        }
-        self::assertCount(1, $alarms);
-        self::assertStringContainsString('回拨', $alarms[0]);
+        $generator = new SnowflakeGenerator(0);
+        $zeroCombination = $generator->tryIssue(SnowflakeGenerator::EPOCH_MS);
+        self::assertSame(1, $zeroCombination, '毫秒 B、节点 0、序列 0 的全零组合必须跳过');
+        $limit = new SnowflakeGenerator(1);
+        self::assertNotNull($limit->tryIssue(SnowflakeGenerator::LIMIT_MS - 1));
     }
 
     public function testBitLayoutMatchesFields(): void
     {
-        $clock = new FixedClock('2026-06-01 12:34:56.789000');
-        $gen = $this->generator($clock, null, 513);
-        $id = $gen->next();
+        $generator = new SnowflakeGenerator(513);
+        $id = $generator->tryIssue(self::BASE);
+        self::assertNotNull($id);
         $decoded = SnowflakeGenerator::decode($id);
-        self::assertSame(self::millis($clock->now()), $decoded['ms']);
+        self::assertSame(self::BASE, $decoded['ms']);
         self::assertSame(513, $decoded['node_id']);
         self::assertSame(0, $decoded['sequence']);
         self::assertGreaterThan(0, $id);
         self::assertLessThan(2 ** 63, $id);
-        self::assertSame(1, SnowflakeGenerator::decode($gen->next())['sequence']);
+    }
+
+    public function testSequenceAdvancesOnlyWithinSameMillisecond(): void
+    {
+        $generator = new SnowflakeGenerator(1);
+        $first = $generator->tryIssue(self::BASE);
+        $second = $generator->tryIssue(self::BASE);
+        $third = $generator->tryIssue(self::BASE + 1);
+        self::assertSame(1, SnowflakeGenerator::decode((int) $second)['sequence']);
+        self::assertSame(0, SnowflakeGenerator::decode((int) $third)['sequence']);
+        self::assertNotSame($first, $second);
+    }
+
+    public function testSequenceExhaustionReturnsNull(): void
+    {
+        $generator = new SnowflakeGenerator(1);
+        for ($sequence = 0; $sequence <= SnowflakeGenerator::SEQUENCE_MAX; $sequence++) {
+            self::assertNotNull($generator->tryIssue(self::BASE));
+        }
+        self::assertNull($generator->tryIssue(self::BASE));
+        self::assertNotNull($generator->tryIssue(self::BASE + 1));
+    }
+
+    public function testBackwardsNeverReissuesOldValue(): void
+    {
+        $generator = new SnowflakeGenerator(1);
+        $generator->tryIssue(self::BASE + 10);
+        $this->expectException(ClockBackwardsException::class);
+        $generator->tryIssue(self::BASE + 9);
+    }
+
+    public function testBeforeEpochRejected(): void
+    {
+        $generator = new SnowflakeGenerator(1);
+        $this->expectException(ClockBackwardsException::class);
+        $generator->tryIssue(SnowflakeGenerator::EPOCH_MS - 1);
+    }
+
+    public function testEncodingLimitRejected(): void
+    {
+        $generator = new SnowflakeGenerator(1);
+        $this->expectException(ClockBackwardsException::class);
+        $generator->tryIssue(SnowflakeGenerator::LIMIT_MS);
     }
 
     public function testInvalidNodeRejected(): void
     {
         $this->expectException(SnowflakeConfigException::class);
-        new SnowflakeGenerator(SnowflakeGenerator::NODE_MAX + 1, new FixedClock(), self::BACKWARDS_MS);
+        new SnowflakeGenerator(SnowflakeGenerator::NODE_MAX + 1);
     }
 }

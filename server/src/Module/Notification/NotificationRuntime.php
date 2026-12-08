@@ -8,7 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Notification;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Query\CursorCodec;
 use Sandadmin\Module\Announcement\AnnouncementActorProvider;
 // SAND-DEV-BEGIN
 use Sandadmin\Module\Announcement\DevAnnouncementActorProvider;
@@ -29,20 +30,34 @@ final readonly class NotificationRuntime
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
-            return null;
-        }
         try {
-            $connection = DbalConnection::connection($database);
+            $registry = ConnectionRegistry::fromWebman();
+            if (!$registry instanceof ConnectionRegistry) {
+                return null;
+            }
+            $connection = $registry->host();
 
             return new self(
-                new NotificationRepository($connection),
+                new NotificationRepository($connection, self::cursorCodec()),
                 self::actorProvider($connection),
             );
         } catch (\Throwable $exception) {
             error_log('消息中心初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
 
+            return null;
+        }
+    }
+
+    /** 游标密钥只从环境读取；缺失时不影响旧分页，请求游标模式才明确报错。 */
+    private static function cursorCodec(): ?CursorCodec
+    {
+        $encoded = getenv('DB_CURSOR_HMAC_KEY');
+        if (!is_string($encoded) || trim($encoded) === '') {
+            return null;
+        }
+        try {
+            return CursorCodec::fromBase64(trim($encoded));
+        } catch (\InvalidArgumentException) {
             return null;
         }
     }
