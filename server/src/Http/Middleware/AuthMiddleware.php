@@ -7,11 +7,14 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http\Middleware;
 
+use Sandadmin\Application\Error\ErrorBody;
 use Sandadmin\Contract\Generated\RouteMetadataRegistry;
 use Sandadmin\Domain\Auth\Authenticator;
 use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Auth\SessionCookie;
+use Sandadmin\Domain\Exception\DomainException;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
+use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\RequestContextStore;
 use Webman\Http\Request;
 use Webman\Http\Response;
@@ -39,7 +42,11 @@ final class AuthMiddleware implements MiddlewareInterface
         }
         $requestId = $this->contexts->ensure($request)->requestId;
 
-        $user = $this->authenticator->authenticate($this->credential($request));
+        try {
+            $user = $this->authenticator->authenticate($this->credential($request));
+        } catch (DomainException $error) {
+            return $this->reject($request, $error);
+        }
         $this->contexts->set(new RequestContext($user, $requestId));
 
         $response = $this->downstream($request, $handler);
@@ -63,6 +70,22 @@ final class AuthMiddleware implements MiddlewareInterface
         $operation = RouteMetadataRegistry::find($request->method(), $path);
 
         return $operation === null || $operation['permission_kind'] !== 'public';
+    }
+
+    private function reject(Request $request, DomainException $error): Response
+    {
+        $fields = [];
+        foreach ($error->fields() as $field => $message) {
+            $fields[$field] = [$message];
+        }
+
+        return (new JsonErrorResponse())->fromBody(new ErrorBody(
+            $error->httpStatus(),
+            $error->errorCode(),
+            $error->getMessage(),
+            $fields,
+            $this->contexts->ensure($request)->requestId,
+        ));
     }
 
     private function downstream(Request $request, callable $handler): Response

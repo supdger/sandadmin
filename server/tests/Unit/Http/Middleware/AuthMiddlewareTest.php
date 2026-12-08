@@ -9,8 +9,10 @@ namespace Sandadmin\Tests\Unit\Http\Middleware;
 
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Auth\AuthenticatedUser;
+use Sandadmin\Application\Security\SecurityHeadersConfig;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Tests\Support\HttpStack;
+use Sandadmin\Http\Middleware\SecurityHeadersMiddleware;
 use Sandadmin\Tests\Support\MapAuthenticator;
 use Webman\Http\Request;
 use Webman\Http\Response;
@@ -50,8 +52,10 @@ final class AuthMiddlewareTest extends TestCase
         $stack = HttpStack::create(new MapAuthenticator(['good-token' => new AuthenticatedUser('user-7', 1)]));
         $request = self::request("Authorization: Bearer good-token\r\n");
 
-        $this->expectException(\Sandadmin\Domain\Exception\UnauthenticatedException::class);
-        $stack->dispatch($request, fn (Request $current): Response => $stack->auth->process($current, static fn (Request $request): Response => new Response(204)));
+        $response = $stack->dispatch($request, fn (Request $current): Response => $stack->auth->process($current, static fn (Request $request): Response => new Response(204)));
+
+        self::assertSame(401, $response->getStatusCode());
+        self::assertSame('UNAUTHENTICATED', self::errorCode($response));
     }
 
     public function testMissingAndInvalidCredentialsThrowBeforeTheHandler(): void
@@ -71,12 +75,9 @@ final class AuthMiddlewareTest extends TestCase
             'Cookie: sandadmin_session=%20%20\r\n',
         ];
         foreach ($cases as $headers) {
-            try {
-                $stack->dispatch(self::request($headers), fn (Request $current): Response => $stack->auth->process($current, $handler));
-                self::fail('应当拒绝未认证请求');
-            } catch (\Sandadmin\Domain\Exception\UnauthenticatedException $e) {
-                self::assertSame('请先登录', $e->getMessage());
-            }
+            $response = $stack->dispatch(self::request($headers), fn (Request $current): Response => $stack->auth->process($current, $handler));
+            self::assertSame(401, $response->getStatusCode());
+            self::assertSame('UNAUTHENTICATED', self::errorCode($response));
         }
         self::assertFalse($called);
     }
@@ -96,8 +97,27 @@ final class AuthMiddlewareTest extends TestCase
         $stack = HttpStack::create(new MapAuthenticator([]));
         $request = new Request("GET /api/admin/v1/not-in-contract HTTP/1.1\r\nHost: example.test\r\n\r\n");
 
-        $this->expectException(\Sandadmin\Domain\Exception\UnauthenticatedException::class);
-        $stack->dispatch($request, fn (Request $current): Response => $stack->auth->process($current, static fn (): Response => new Response(204)));
+        $response = $stack->dispatch($request, fn (Request $current): Response => $stack->auth->process($current, static fn (): Response => new Response(204)));
+
+        self::assertSame(401, $response->getStatusCode());
+        self::assertSame('UNAUTHENTICATED', self::errorCode($response));
+    }
+
+    public function testAuthenticationRejectionStillPassesThroughSecurityHeaders(): void
+    {
+        $stack = HttpStack::create(new MapAuthenticator([]));
+        $request = self::request('');
+        $headers = new SecurityHeadersMiddleware(SecurityHeadersConfig::fromArray([]));
+
+        $response = $headers->process(
+            $request,
+            fn (Request $current): Response => $stack->auth->process($current, static fn (): Response => new Response(204)),
+        );
+
+        self::assertSame(401, $response->getStatusCode());
+        self::assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+        self::assertSame('DENY', $response->getHeader('X-Frame-Options'));
+        self::assertSame("default-src 'none'", $response->getHeader('Content-Security-Policy-Report-Only'));
     }
 
     public function testSessionCookieNameMatchesTheContract(): void
@@ -105,6 +125,15 @@ final class AuthMiddlewareTest extends TestCase
         self::assertSame('sandadmin_session', SessionCookie::NAME);
         self::assertSame('/', SessionCookie::PATH);
         self::assertSame('Lax', SessionCookie::SAME_SITE);
+    }
+
+    private static function errorCode(Response $response): string
+    {
+        $body = json_decode($response->rawBody(), true);
+        self::assertIsArray($body);
+        self::assertIsString($body['code'] ?? null);
+
+        return $body['code'];
     }
 
     private static function request(string $headers): Request
