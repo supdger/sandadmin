@@ -178,7 +178,7 @@ final class RedisCacheFailureTest extends TestCase
     }
 
     /** 只写数据行不写激活哨兵：模拟半批预热中断后的残局。 */
-    private function prewarmDataOnly(PreparedCacheKey $prepared, string $payload): void
+    private function seedPrewarmRows(PreparedCacheKey $prepared, string $payload): void
     {
         self::assertNotNull($this->conn);
         $store = new DatabaseCacheStore($this->conn);
@@ -277,7 +277,7 @@ final class RedisCacheFailureTest extends TestCase
         $halfAllow = $this->allowEntry();
         $halfAllow['dataset_digest'] = 'd-half';
         $half = PreparedCacheKey::create($halfAllow, 'deploy-test', 'core', 'color:half');
-        $this->prewarmDataOnly($half, $payload);
+        $this->seedPrewarmRows($half, $payload);
         [$halfAccess] = $this->fixture();
         $lookup = $halfAccess->rememberPrepared($half, $loader);
         self::assertSame(CacheLookup::UNAVAILABLE, $lookup->status());

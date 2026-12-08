@@ -121,7 +121,7 @@ final class CacheMaintenanceWorker
      * 全部相符才写激活记录；任何失败都尽力撤除激活记录，半批预热保持不可读。
      *
      * @param list<array<string, mixed>> $entries 调用方原始输入；本方法先核验 business_key/payload 形状
-     * @param CacheRedisHealthProbe $redisHealthy Redis 健康探针，必须显式返回 true
+     * @param RedisHealthProbe $redisHealthy Redis 健康探针，必须显式返回 true
      */
     public function prewarm(
         Connection $conn,
@@ -130,7 +130,7 @@ final class CacheMaintenanceWorker
         string $deployment,
         string $namespace,
         array $entries,
-        CacheRedisHealthProbe $redisHealthy,
+        RedisHealthProbe $redisHealthy,
         int $ttlSeconds = 1800,
     ): void {
         $allowEntry = $dataset->entry();

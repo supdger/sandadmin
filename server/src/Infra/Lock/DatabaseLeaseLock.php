@@ -342,8 +342,8 @@ final class DatabaseLeaseLock
             $readOnly = $row['read_only'] ?? null;
             $superReadOnly = $row['super_read_only'] ?? null;
             $readOnlyOff = $readOnly === 0 || $readOnly === '0';
-            $superReadOnlyOff = $superReadOnly === 0 || $superReadOnly === '0';
-            if (!$readOnlyOff || !$superReadOnlyOff) {
+            $superWritable = $superReadOnly === 0 || $superReadOnly === '0';
+            if (!$readOnlyOff || !$superWritable) {
                 throw new LockUnavailable('cross_backend', 'MySQL 当前会话不是可写主库');
             }
             $uuid = $row['server_uuid'] ?? null;

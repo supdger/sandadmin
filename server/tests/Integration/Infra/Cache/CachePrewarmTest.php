@@ -12,7 +12,7 @@ use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Cache\CacheMaintenanceWorker;
 use Sandadmin\Infra\Cache\CachePrewarmDataset;
-use Sandadmin\Infra\Cache\CacheRedisHealthProbe;
+use Sandadmin\Infra\Cache\RedisHealthProbe;
 use Sandadmin\Infra\Cache\DatabaseCacheStore;
 use Sandadmin\Infra\Cache\PreparedCacheKey;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
@@ -24,7 +24,7 @@ use Sandadmin\Infra\Lock\LockUnavailable;
  * 预热激活真库验证：签核白名单、Redis 入口健康、整批复读元数据、
  * 同版本失败重跑撤旧激活。需要 SAND_TEST_DB_URL 指向含 0009/0010 的临时库。
  */
-final class CacheMaintenanceWorkerPrewarmTest extends TestCase
+final class CachePrewarmTest extends TestCase
 {
     private static ?string $url = null;
 
@@ -99,7 +99,7 @@ final class CacheMaintenanceWorkerPrewarmTest extends TestCase
             'deploy-test',
             'core',
             $entries,
-            new class($redisHealthy) implements CacheRedisHealthProbe {
+            new class($redisHealthy) implements RedisHealthProbe {
                 public function __construct(private readonly bool $healthy)
                 {
                 }
