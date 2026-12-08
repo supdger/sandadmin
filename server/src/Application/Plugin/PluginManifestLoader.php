@@ -244,8 +244,9 @@ final class PluginManifestLoader
                     return;
                 }
             } catch (\Throwable) {
+                // 日志通道自身不可用时落到 PHP error_log，不能因告警再中断启动。
             }
-            error_log($message);
+            \Sandadmin\Infra\Log\RedactingErrorLog::write($message);
         };
     }
 }

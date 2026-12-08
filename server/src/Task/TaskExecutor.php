@@ -155,6 +155,6 @@ final class TaskExecutor
 
             return;
         }
-        error_log($message);
+        \Sandadmin\Infra\Log\RedactingErrorLog::write($message);
     }
 }

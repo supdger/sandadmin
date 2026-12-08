@@ -73,7 +73,7 @@ final class KernelBizGateway implements BizGateway
         } catch (OrgException | DictException | MenuException $error) {
             return BizReply::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields);
         } catch (\Throwable $error) {
-            error_log('MCP 业务工具异常 ' . $error::class . ': ' . $error->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('MCP 业务工具异常 ' . $error::class . ': ' . $error->getMessage());
 
             return BizReply::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试');
         }

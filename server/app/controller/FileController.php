@@ -190,7 +190,7 @@ final class FileController
         try {
             return FileRuntime::fromWebman();
         } catch (\Throwable $error) {
-            error_log('file 运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('file 运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
 
             return null;
         }
@@ -284,7 +284,7 @@ final class FileController
 
     private function unexpected(\Throwable $error, string $requestId): Response
     {
-        error_log('FileController 异常 ' . $error::class . ': ' . $error->getMessage());
+        \Sandadmin\Infra\Log\RedactingErrorLog::write('FileController 异常 ' . $error::class . ': ' . $error->getMessage());
 
         return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
     }

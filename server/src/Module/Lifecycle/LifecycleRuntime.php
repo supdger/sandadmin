@@ -36,7 +36,7 @@ final readonly class LifecycleRuntime
                 self::actorProvider($connection),
             );
         } catch (\Throwable $exception) {
-            error_log('生命周期运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('生命周期运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
 
             return null;
         }

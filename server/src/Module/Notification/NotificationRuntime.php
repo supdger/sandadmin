@@ -41,7 +41,7 @@ final readonly class NotificationRuntime
                 self::actorProvider($connection),
             );
         } catch (\Throwable $exception) {
-            error_log('消息中心初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('消息中心初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
 
             return null;
         }

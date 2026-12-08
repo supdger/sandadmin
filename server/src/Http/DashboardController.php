@@ -82,7 +82,7 @@ final class DashboardController
         } catch (OrgException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (Throwable $error) {
-            error_log('DashboardController 异常 ' . $error::class . ': ' . $error->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('DashboardController 异常 ' . $error::class . ': ' . $error->getMessage());
 
             return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
         }

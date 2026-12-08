@@ -7,9 +7,11 @@ declare(strict_types=1);
 
 namespace app\bootstrap;
 
+use Sandadmin\Domain\Security\Redactor;
 use Sandadmin\Infra\Auth\WeakPasswordException;
 use Sandadmin\Infra\Auth\WeakPasswordList;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
+use Sandadmin\Infra\Cli\CliOutput;
 use support\Log;
 use Webman\Bootstrap;
 
@@ -30,14 +32,16 @@ final class WeakPasswordGuard implements Bootstrap
         try {
             $list = WeakPasswordList::fromFile($path);
         } catch (WeakPasswordException $error) {
+            $redactor = Redactor::standard();
+            $message = $redactor->redactText($error->getMessage());
             if (self::mustReject(self::appEnv(), self::forbidWeak())) {
-                fwrite(STDERR, '[sandadmin] ' . $error->getMessage() . PHP_EOL);
+                (new CliOutput($redactor))->error('[sandadmin] ' . $message);
                 if (is_object($worker)) {
                     ProductionDebugGuard::haltMaster($worker);
                 }
-                throw $error;
+                throw new WeakPasswordException($message, $error->getCode());
             }
-            Log::channel('default')->warning($error->getMessage() . '，弱密码检查本次放行');
+            Log::channel('default')->warning($message . '，弱密码检查本次放行');
             return;
         }
         WeakPasswordRuntime::mount($list);

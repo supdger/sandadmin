@@ -13,6 +13,7 @@
  */
 
 use Dotenv\Dotenv;
+use Sandadmin\Infra\Cli\CliOutput;
 use support\Log;
 use Webman\Bootstrap;
 use Webman\Config;
@@ -23,6 +24,7 @@ use Workerman\Events\Select;
 use Workerman\Worker;
 
 $worker = $worker ?? null;
+$cliOutput = new CliOutput();
 
 if (empty(Worker::$eventLoopClass)) {
     Worker::$eventLoopClass = Select::class;
@@ -99,8 +101,8 @@ Middleware::load(['__static__' => config('static.middleware', [])]);
 
 foreach (config('bootstrap', []) as $className) {
     if (!class_exists($className)) {
-        $log = "Warning: Class $className setting in config/bootstrap.php not found\r\n";
-        echo $log;
+        $log = "Warning: Class $className setting in config/bootstrap.php not found";
+        $cliOutput->line($log);
         Log::error($log);
         continue;
     }
@@ -115,8 +117,8 @@ foreach (config('plugin', []) as $firm => $projects) {
         }
         foreach ($project['bootstrap'] ?? [] as $className) {
             if (!class_exists($className)) {
-                $log = "Warning: Class $className setting in config/plugin/$firm/$name/bootstrap.php not found\r\n";
-                echo $log;
+                $log = "Warning: Class $className setting in config/plugin/$firm/$name/bootstrap.php not found";
+                $cliOutput->line($log);
                 Log::error($log);
                 continue;
             }
@@ -127,8 +129,8 @@ foreach (config('plugin', []) as $firm => $projects) {
     foreach ($projects['bootstrap'] ?? [] as $className) {
         /** @var string $className */
         if (!class_exists($className)) {
-            $log = "Warning: Class $className setting in plugin/$firm/config/bootstrap.php not found\r\n";
-            echo $log;
+            $log = "Warning: Class $className setting in plugin/$firm/config/bootstrap.php not found";
+            $cliOutput->line($log);
             Log::error($log);
             continue;
         }

@@ -13,15 +13,17 @@ declare(strict_types=1);
 
 require __DIR__ . '/task-cli-autoload.php';
 
+$out = new \Sandadmin\Infra\Cli\CliOutput();
+
 $taskId = $argv[1] ?? '';
 if ($taskId === '') {
-    fwrite(STDERR, "用法：php bin/task-show.php <task_id>\n");
+    $out->error('用法：php bin/task-show.php <task_id>');
     exit(2);
 }
 
 $boot = \Sandadmin\Task\TaskCli::boot(dirname(__DIR__));
 if (isset($boot['error'])) {
-    fwrite(STDERR, '启动失败: ' . $boot['error'] . "\n");
+    $out->error('启动失败: ' . $boot['error']);
     exit(1);
 }
 
@@ -33,5 +35,5 @@ $outcome = \Sandadmin\Task\TaskHttp::show(
 );
 
 http_response_code($outcome['status']);
-echo json_encode($outcome['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+$out->json($outcome['body']);
 exit($outcome['status'] === 200 ? 0 : 1);

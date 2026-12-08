@@ -86,7 +86,7 @@ final class NotificationController
         } catch (NotificationException $error) {
             return $this->failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
         } catch (Throwable $error) {
-            error_log('NotificationController 异常 ' . $error::class . ': ' . $error->getMessage());
+            \Sandadmin\Infra\Log\RedactingErrorLog::write('NotificationController 异常 ' . $error::class . ': ' . $error->getMessage());
 
             return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
         }

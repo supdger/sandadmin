@@ -204,7 +204,7 @@ final class TaskController
 
     private function unexpected(Throwable $exception, string $requestId): Response
     {
-        error_log('TaskController 异常 ' . $exception::class . ': ' . $exception->getMessage());
+        \Sandadmin\Infra\Log\RedactingErrorLog::write('TaskController 异常 ' . $exception::class . ': ' . $exception->getMessage());
 
         return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', $requestId);
     }

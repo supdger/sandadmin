@@ -2,7 +2,8 @@
 # strict types 与禁用写法检查（R-8，快档口径）：
 #   检查 A：server/ 下 tracked PHP 文件头 10 行须有 declare(strict_types=1)
 #           （兼容 shebang 或 <?php 占头行的情况）。
-#   检查 B：禁用魔术方法定义 __get/__set/__call/__callStatic、eval(、extract(、
+#   检查 B：禁用魔术方法定义 __get/__set/__call/__callStatic（方法名完整匹配，
+#           不把 __set_state 误当 __set）、eval(、extract(、
 #           可变变量 $$。双引号字符串里的 "$$" 之类误报不逐条甄别，进基线即可。
 # 范围：git ls-files 'server/*.php'，排除 vendor/ 与 plugin/（composer 产物，
 #       非本仓源码权威）。
@@ -30,7 +31,7 @@ check_file() {
       | grep -qE 'declare[[:space:]]*\([[:space:]]*strict_types[[:space:]]*=[[:space:]]*1'; then
     printf '%s\t%s\n' "$file" 'no-strict-types'
   fi
-  grep -qE '__(get|set|call|callStatic)' "$file" \
+  grep -qE '__(get|set|call|callStatic)([^[:alnum:]_]|$)' "$file" \
     && printf '%s\t%s\n' "$file" 'magic-method'
   # BSD grep 不认 \b，用「行首或非标识符字符」当词边界
   grep -qE '(^|[^[:alnum:]_])eval[[:space:]]*\(' "$file" \

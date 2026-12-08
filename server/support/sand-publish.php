@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Sandadmin\Infra\Cli\CliOutput;
+
 // 本入口不加载 .env：插件 Install::install 可能触库，最早处默认关闭 libpq GSSAPI 协商。
 require_once __DIR__ . '/gssencmode.php';
 
@@ -13,6 +15,7 @@ if (!is_file($autoload)) {
 }
 require $autoload;
 
+$output = new CliOutput();
 $installed = json_decode((string) file_get_contents($root . '/vendor/composer/installed.json'), true);
 $packages = is_array($installed['packages'] ?? null) ? $installed['packages'] : [];
 $published = [];
@@ -34,7 +37,7 @@ foreach ($packages as $package) {
 }
 
 foreach ($failed as $message) {
-    fwrite(STDERR, "[sand:publish] failed: {$message}\n");
+    $output->error("[sand:publish] failed: {$message}");
 }
-fwrite(STDOUT, '[sand:publish] ' . ($published ? 'published ' . implode(', ', array_unique($published)) : 'no webman plugins found') . "\n");
+$output->line('[sand:publish] ' . ($published ? 'published ' . implode(', ', array_unique($published)) : 'no webman plugins found'));
 exit($failed === [] ? 0 : 1);
