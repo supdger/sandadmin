@@ -28,6 +28,9 @@ final class CurlProbeTransport implements ProbeTransport
 
     private ?OutboundHttpClientInterface $client;
 
+    /** @var array<int, OutboundHttpClientInterface> */
+    private array $clients = [];
+
     public function __construct(?OutboundHttpClientInterface $client = null)
     {
         $this->client = $client;
@@ -44,7 +47,7 @@ final class CurlProbeTransport implements ProbeTransport
             throw new \InvalidArgumentException('探测目标不是本机回环地址，已拒绝发起请求');
         }
         try {
-            $response = $this->outbound()->request(new OutboundRequest('GET', $url, $headers));
+            $response = $this->outbound($url)->request(new OutboundRequest('GET', $url, $headers));
         } catch (OutboundException $error) {
             throw new \RuntimeException('回环请求失败：' . $error->getMessage(), 0, $error);
         }
@@ -52,18 +55,37 @@ final class CurlProbeTransport implements ProbeTransport
         return ['status' => $response->status, 'body' => $response->body];
     }
 
-    private function outbound(): OutboundHttpClientInterface
+    private function outbound(string $url): OutboundHttpClientInterface
     {
-        return $this->client ??= CurlOutboundClient::fromConfig([
+        if ($this->client !== null) {
+            return $this->client;
+        }
+        $port = self::urlPort($url);
+
+        return $this->clients[$port] ??= CurlOutboundClient::fromConfig([
             'connect_timeout_ms' => self::CONNECT_TIMEOUT_MS,
             'read_timeout_ms' => self::TOTAL_TIMEOUT_MS,
             'total_timeout_ms' => self::TOTAL_TIMEOUT_MS,
             'max_attempts' => 1,
             'allow_private_hosts' => self::ALLOWED_HOSTS,
-            'allowed_ports' => [80, 443, '1024-65535'],
+            'allowed_ports' => [$port],
             // 禁用代理：回环探测绝不允许被环境变量代理转发到外部
             'proxy' => '',
         ]);
+    }
+
+    private static function urlPort(string $url): int
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts)) {
+            throw new \InvalidArgumentException('探测目标 URL 非法');
+        }
+        $port = $parts['port'] ?? null;
+        if (is_int($port)) {
+            return $port;
+        }
+
+        return strtolower((string) ($parts['scheme'] ?? '')) === 'https' ? 443 : 80;
     }
 
     public static function isLoopbackUrl(string $url): bool

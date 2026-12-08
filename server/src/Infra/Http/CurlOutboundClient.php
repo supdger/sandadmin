@@ -99,7 +99,7 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
      */
     public static function assertConfigValid(array $config): void
     {
-        self::portList($config);
+        new OutboundAddressGate([], null, self::portList($config));
         self::assertProxyDisabled($config);
         OutboundTrustStore::assertConfigValid($config);
     }

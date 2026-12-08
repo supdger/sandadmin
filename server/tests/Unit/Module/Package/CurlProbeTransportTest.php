@@ -40,6 +40,17 @@ final class CurlProbeTransportTest extends TestCase
         self::assertStringContainsString('traceparent: 00-', $requests[0]['head']);
     }
 
+    public function testLowLoopbackPortIsNotSsrfBlocked(): void
+    {
+        try {
+            (new CurlProbeTransport())->get('http://127.0.0.1:81/x', []);
+            $this->addToAssertionCount(1);
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('回环请求失败', $error->getMessage());
+            self::assertStringNotContainsString('出站端口不在白名单', $error->getMessage());
+        }
+    }
+
     public function testNonLoopbackStillRejectedBeforeTransport(): void
     {
         $this->expectException(\InvalidArgumentException::class);

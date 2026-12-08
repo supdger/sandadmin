@@ -73,6 +73,73 @@ final class RuntimeConfigGuardTest extends TestCase
         RuntimeConfigGuard::assertOutboundTls('production', $root, ['allowed_ports' => []]);
     }
 
+    public function testProductionRejectsReversedPortRange(): void
+    {
+        $root = $this->tree('<?php $options = ["verify" => true];');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('范围非法');
+        RuntimeConfigGuard::assertOutboundTls('production', $root, ['allowed_ports' => ['9000-8000']]);
+    }
+
+    public function testProductionRejectsOutOfBoundsPort(): void
+    {
+        $root = $this->tree('<?php $options = ["verify" => true];');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('范围非法');
+        RuntimeConfigGuard::assertOutboundTls('production', $root, ['allowed_ports' => [65536]]);
+    }
+
+    public function testScannerIoFailureIsNormalizedForStartupHalt(): void
+    {
+        $root = $this->tree('<?php $options = ["verify" => true];');
+        chmod($root . '/src', 0000);
+
+        try {
+            RuntimeConfigGuard::assertOutboundTls('production', $root);
+            self::fail('不可读源码目录必须按启动配置失败处理');
+        } catch (InvalidArgumentException $error) {
+            self::assertStringContainsString('出网 TLS 校验自检失败', $error->getMessage());
+        } finally {
+            chmod($root . '/src', 0700);
+        }
+    }
+
+    public function testStartHaltsMasterOnScannerIoFailure(): void
+    {
+        $root = $this->tree('<?php $options = ["verify" => true];');
+        chmod($root . '/src', 0000);
+        $previousEnv = getenv('APP_ENV');
+        putenv('APP_ENV=production');
+        $halted = false;
+
+        try {
+            try {
+                RuntimeConfigGuard::start(
+                    new \stdClass(),
+                    [],
+                    null,
+                    $root,
+                    static function (object $worker) use (&$halted): void {
+                        $halted = true;
+                    },
+                );
+                self::fail('启动期 I/O 失败必须拒绝启动');
+            } catch (InvalidArgumentException $error) {
+                self::assertStringContainsString('出网 TLS 校验自检失败', $error->getMessage());
+            }
+        } finally {
+            chmod($root . '/src', 0700);
+            if ($previousEnv === false) {
+                putenv('APP_ENV');
+            } else {
+                putenv('APP_ENV=' . $previousEnv);
+            }
+        }
+        self::assertTrue($halted);
+    }
+
     public function testDevelopmentDoesNotScanAtStartup(): void
     {
         $root = $this->tree('<?php $options = ["verify" => false];');

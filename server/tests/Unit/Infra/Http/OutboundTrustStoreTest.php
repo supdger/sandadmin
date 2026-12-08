@@ -57,6 +57,27 @@ final class OutboundTrustStoreTest extends TestCase
         self::assertNull($store->path());
     }
 
+    public function testExplicitSystemCaUsedWithoutInternalCaAndNotDeleted(): void
+    {
+        $root = $this->scratch();
+        $system = $root . '/system.pem';
+        file_put_contents($system, self::certificate('system-root'));
+
+        $store = new OutboundTrustStore(['system_ca_bundle_path' => $system]);
+        self::assertSame($system, $store->path());
+        $store->close();
+
+        self::assertFileExists($system);
+    }
+
+    public function testMissingExplicitSystemCaRejectedWithoutInternalCa(): void
+    {
+        $root = $this->scratch();
+
+        $this->expectException(InvalidArgumentException::class);
+        new OutboundTrustStore(['system_ca_bundle_path' => $root . '/missing.pem']);
+    }
+
     public function testMissingInternalCaRejected(): void
     {
         $root = $this->scratch();

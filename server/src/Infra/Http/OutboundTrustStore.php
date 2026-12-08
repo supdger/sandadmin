@@ -18,14 +18,22 @@ final class OutboundTrustStore
 {
     private ?string $bundlePath = null;
 
+    private bool $temporary = false;
+
     /** @param array<string, mixed> $config outbound.php 配置 */
     public function __construct(array $config)
     {
         $internalPaths = self::pathList($config, 'internal_ca_paths');
+        $explicitSystemPath = self::stringOption($config, 'system_ca_bundle_path');
         if ($internalPaths === []) {
+            if ($explicitSystemPath === null) {
+                return;
+            }
+            self::readCertificates($explicitSystemPath, '系统 CA bundle');
+            $this->bundlePath = $explicitSystemPath;
             return;
         }
-        $systemPath = self::stringOption($config, 'system_ca_bundle_path') ?? self::defaultSystemBundle();
+        $systemPath = $explicitSystemPath ?? self::defaultSystemBundle();
         if ($systemPath === null) {
             throw new InvalidArgumentException('配置内部 CA 时必须能通过 system_ca_bundle_path 定位系统 CA bundle');
         }
@@ -43,6 +51,7 @@ final class OutboundTrustStore
             throw new RuntimeException('无法写入出站 CA 临时 bundle');
         }
         $this->bundlePath = $bundle;
+        $this->temporary = true;
     }
 
     public function __destruct()
@@ -50,7 +59,7 @@ final class OutboundTrustStore
         $this->close();
     }
 
-    /** 无内部 CA 时返回 null，curl 继续使用系统默认信任库。 */
+    /** 无显式 bundle 时返回 null，curl 继续使用系统默认信任库。 */
     public function path(): ?string
     {
         return $this->bundlePath;
@@ -58,10 +67,11 @@ final class OutboundTrustStore
 
     public function close(): void
     {
-        if ($this->bundlePath !== null && is_file($this->bundlePath)) {
+        if ($this->temporary && $this->bundlePath !== null && is_file($this->bundlePath)) {
             @unlink($this->bundlePath);
         }
         $this->bundlePath = null;
+        $this->temporary = false;
     }
 
     /** @param array<string, mixed> $config */

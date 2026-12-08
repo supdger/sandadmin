@@ -313,6 +313,10 @@ final class ReleaseSequence
      */
     private function execute(array $options, array $preflight, int $reloadTimeout, int $drainTtl): int
     {
+        $probeClient = self::probeClient(
+            $preflight['base_port'],
+            self::outboundConfig((string) $options['server_root']),
+        );
         $drain = new ReleaseDrain((string) $options['flag_file']);
         $drainId = bin2hex(random_bytes(16));
         try {
@@ -324,7 +328,7 @@ final class ReleaseSequence
         $this->line(sprintf('PASS drain_activated drain_id=%s expires_epoch_seconds=%d', $drainId, $expiresEpochSeconds));
 
         $probeUrl = self::probeUrl((string) $options['base_url'], (string) $options['probe_path']);
-        $probeElapsed = self::waitProbeStatus($probeUrl, 503, (float) $options['ready_timeout_seconds']);
+        $probeElapsed = self::waitProbeStatus($probeClient, $probeUrl, 503, (float) $options['ready_timeout_seconds']);
         if ($probeElapsed === null) {
             $drain->clear($drainId);
             $this->fail('FAIL drain_probe_503_timeout');
@@ -367,7 +371,7 @@ final class ReleaseSequence
             $this->fail('FAIL drain_clear');
             return self::EXIT_RESTORE;
         }
-        $restoreElapsed = self::waitProbeStatus($probeUrl, 200, (float) $options['ready_timeout_seconds']);
+        $restoreElapsed = self::waitProbeStatus($probeClient, $probeUrl, 200, (float) $options['ready_timeout_seconds']);
         if ($restoreElapsed === null) {
             $this->fail('FAIL drain_probe_200_timeout');
             return self::EXIT_RESTORE;
@@ -438,9 +442,8 @@ final class ReleaseSequence
         return sprintf('%s://%s:%d%s', $parts['scheme'], $host, $parts['port'], $probePath);
     }
 
-    private static function waitProbeStatus(string $url, int $expected, float $timeoutSeconds): ?int
+    private static function waitProbeStatus(CurlOutboundClient $client, string $url, int $expected, float $timeoutSeconds): ?int
     {
-        $client = self::probeClient();
         $started = microtime(true);
         $deadline = $started + $timeoutSeconds;
         do {
@@ -454,20 +457,52 @@ final class ReleaseSequence
     }
 
     /**
-     * 编排脚本只探测本机实例，统一客户端按回环白名单放行；
+     * 编排脚本只探测本机实例，统一客户端按回环白名单与精确监听端口放行；
      * 单次失败返回 null 由外层轮询窗口消化，不能向外网或代理旁路。
+     *
+     * @param array<string, mixed> $outboundConfig
      */
-    private static function probeClient(): CurlOutboundClient
+    private static function probeClient(int $port, array $outboundConfig): CurlOutboundClient
     {
-        return CurlOutboundClient::fromConfig([
-            'connect_timeout_ms' => self::PROBE_CONNECT_TIMEOUT_MS,
-            'read_timeout_ms' => self::PROBE_TOTAL_TIMEOUT_MS,
-            'total_timeout_ms' => self::PROBE_TOTAL_TIMEOUT_MS,
-            'max_attempts' => 1,
-            'allow_private_hosts' => self::PROBE_ALLOWED_HOSTS,
-            'allowed_ports' => [80, 443, '1024-65535'],
-            'proxy' => '',
-        ]);
+        $config = $outboundConfig;
+        $config['connect_timeout_ms'] = self::PROBE_CONNECT_TIMEOUT_MS;
+        $config['read_timeout_ms'] = self::PROBE_TOTAL_TIMEOUT_MS;
+        $config['total_timeout_ms'] = self::PROBE_TOTAL_TIMEOUT_MS;
+        $config['max_attempts'] = 1;
+        $config['allow_private_hosts'] = self::PROBE_ALLOWED_HOSTS;
+        $config['allowed_ports'] = [$port];
+        $config['proxy'] = '';
+
+        return new CurlOutboundClient($config);
+    }
+
+    /**
+     * 读取目标实例自己的 outbound 配置。只加载配置层，不跑 worker bootstrap；
+     * release CLI 是单目标短生命周期进程，.env 加载口径与 start.php 保持一致。
+     *
+     * @return array<string, mixed>
+     */
+    private static function outboundConfig(string $serverRoot): array
+    {
+        $file = rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/config/outbound.php';
+        if (!is_file($file)) {
+            return [];
+        }
+        if (is_file(rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env')) {
+            \Dotenv\Dotenv::createUnsafeMutable($serverRoot)->load();
+        }
+        $config = include $file;
+        if (!is_array($config)) {
+            throw new \RuntimeException('目标实例 config/outbound.php 必须返回数组');
+        }
+        $outbound = [];
+        foreach ($config as $key => $value) {
+            if (is_string($key)) {
+                $outbound[$key] = $value;
+            }
+        }
+
+        return $outbound;
     }
 
     private static function httpStatus(CurlOutboundClient $client, string $url): ?int

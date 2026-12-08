@@ -27,8 +27,15 @@ final class RuntimeConfigGuard implements Bootstrap
      * @param array<mixed>|null $config 测试注入；空取五组运行配置
      * @param StreamTicker|null $ticker 测试注入；空走 Workerman\Timer（仅 worker 内可用）
      * @param string|null $sourceRoot 测试注入；空取 server 根
+     * @param null|callable(object): void $halt 测试注入；默认停止主进程避免 worker 重启风暴
      */
-    public static function start(mixed $worker, ?array $config = null, ?StreamTicker $ticker = null, ?string $sourceRoot = null): void
+    public static function start(
+        mixed $worker,
+        ?array $config = null,
+        ?StreamTicker $ticker = null,
+        ?string $sourceRoot = null,
+        ?callable $halt = null,
+    ): void
     {
         try {
             StartupConfigValidator::assertValid($config ?? self::runtimeConfig());
@@ -36,7 +43,7 @@ final class RuntimeConfigGuard implements Bootstrap
         } catch (InvalidArgumentException $error) {
             fwrite(STDERR, '[sandadmin] 启动配置校验失败: ' . $error->getMessage() . PHP_EOL);
             if (is_object($worker)) {
-                ProductionDebugGuard::haltMaster($worker);
+                ($halt ?? ProductionDebugGuard::haltMaster(...))($worker);
             }
             throw $error;
         }
@@ -59,8 +66,14 @@ final class RuntimeConfigGuard implements Bootstrap
         if (!ProductionDebugGuard::isProduction($appEnv)) {
             return;
         }
-        CurlOutboundClient::assertConfigValid($outboundConfig);
-        $report = TlsVerificationScanner::scan($sourceRoot);
+        try {
+            CurlOutboundClient::assertConfigValid($outboundConfig);
+            $report = TlsVerificationScanner::scan($sourceRoot);
+        } catch (InvalidArgumentException $error) {
+            throw $error;
+        } catch (\Throwable $error) {
+            throw new InvalidArgumentException('生产环境出网 TLS 校验自检失败：' . $error->getMessage(), 0, $error);
+        }
         if ($report['files'] === 0) {
             throw new InvalidArgumentException('生产环境出网 TLS 校验自检失败：未找到可扫描的宿主 PHP 源码');
         }
