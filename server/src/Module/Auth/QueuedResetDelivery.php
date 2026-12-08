@@ -28,7 +28,7 @@ final readonly class QueuedResetDelivery implements PasswordResetDelivery
 
     public function available(): bool
     {
-        return $this->inner->available();
+        return $this->inner->available() && RecoveryQueueCipher::fromEnvironment() !== null;
     }
 
     public function sendResetProof(string $target, string $proof): void
@@ -37,12 +37,15 @@ final readonly class QueuedResetDelivery implements PasswordResetDelivery
             $this->inner->sendResetProof($target, $proof);
             return;
         }
+        $cipher = RecoveryQueueCipher::fromEnvironment();
+        if ($cipher === null) {
+            error_log('找回投递排队异常 队列密钥未配置');
+            return;
+        }
         try {
             Client::connect('127.0.0.1', self::resolveChannelPort());
             Client::enqueue(self::QUEUE, [
-                'channel' => $this->inner->channel(),
-                'target' => $target,
-                'proof' => $proof,
+                'envelope' => $cipher->seal($this->inner->channel(), $target, $proof),
             ]);
         } catch (\Throwable $error) {
             error_log('找回投递排队异常 ' . $error::class);

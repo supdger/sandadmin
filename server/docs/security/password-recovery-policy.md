@@ -38,6 +38,8 @@
 
 改密、管理员重置和找回重置都会把新 Argon2id 摘要写入历史表，并按当前保留数量裁剪。历史校验使用 `password_verify`，不比较明文。含口令或令牌的请求正文统一走 `RequestBody` 解析，绕开 Workerman `post()` 的进程内原文缓存。
 
+启用任一找回通道前必须配置 `SAND_RECOVERY_QUEUE_KEY`（base64 编码的 32 字节）。HTTP worker 只把加密信封放进本机内存队列，队列里不出现联系方式、验证码或重置票据明文；缺少或写错密钥时找回通道按未配置隐藏，避免明文降级。
+
 ## 投递配置
 
 邮件通道需要 `SAND_RECOVERY_SMTP_HOST`、`SAND_RECOVERY_EMAIL_FROM` 和 `SAND_SITE_ORIGIN`。生产站点地址必须是 `https://`；回环 `http://localhost` / `http://127.0.0.1` 只供本机开发。SMTP 密码只能来自部署环境变量，不写入仓库、数据库或日志。

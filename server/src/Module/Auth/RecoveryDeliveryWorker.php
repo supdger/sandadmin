@@ -15,9 +15,12 @@ final class RecoveryDeliveryWorker
     /** @var array<string, PasswordResetDelivery> */
     private array $deliveries = [];
 
+    private readonly ?RecoveryQueueCipher $cipher;
+
     /** @param list<PasswordResetDelivery>|null $deliveries */
-    public function __construct(?array $deliveries = null)
+    public function __construct(?array $deliveries = null, ?RecoveryQueueCipher $cipher = null)
     {
+        $this->cipher = $cipher ?? RecoveryQueueCipher::fromEnvironment();
         foreach ($deliveries ?? [EmailResetDelivery::fromConfig(), WebhookSmsDelivery::fromConfig()] as $delivery) {
             if ($delivery->available()) {
                 $this->deliveries[$delivery->channel()] = $delivery;
@@ -31,6 +34,11 @@ final class RecoveryDeliveryWorker
             return;
         }
         Client::connect('127.0.0.1', self::resolveChannelPort());
+        $this->watchQueue();
+    }
+
+    private function watchQueue(): void
+    {
         Client::watch(QueuedResetDelivery::QUEUE, function (mixed $data): void {
             $this->handle($data);
         });
@@ -38,15 +46,20 @@ final class RecoveryDeliveryWorker
 
     public function handle(mixed $data): void
     {
-        if (!is_array($data)) {
+        if (!is_array($data) || $this->cipher === null) {
             return;
         }
-        $channel = $data['channel'] ?? '';
-        $target = $data['target'] ?? '';
-        $proof = $data['proof'] ?? '';
-        if (!is_string($channel) || !is_string($target) || !is_string($proof) || $target === '' || $proof === '') {
+        $envelope = $data['envelope'] ?? '';
+        if (!is_string($envelope)) {
             return;
         }
+        $payload = $this->cipher->open($envelope);
+        if ($payload === null) {
+            return;
+        }
+        $channel = $payload['channel'];
+        $target = $payload['target'];
+        $proof = $payload['proof'];
         $delivery = $this->deliveries[$channel] ?? null;
         if (!$delivery instanceof PasswordResetDelivery || !$delivery->available()) {
             return;
