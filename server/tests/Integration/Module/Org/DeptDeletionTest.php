@@ -70,7 +70,9 @@ final class DeptDeletionTest extends OrgCase
         $this->scopeRoleTo($multiRole, $deptId);
         $this->scopeRoleTo($multiRole, $otherDeptId);
         $holderId = $this->addUser($otherDeptId, '13800000049');
+        $multiHolderId = $this->addUser($otherDeptId, '13800000050');
         $this->conn->insert('sand_system_user_role', ['user_id' => $holderId, 'role_id' => $soleRole]);
+        $this->conn->insert('sand_system_user_role', ['user_id' => $multiHolderId, 'role_id' => $multiRole]);
 
         $this->deletion->delete($deptId);
 
@@ -90,6 +92,9 @@ final class DeptDeletionTest extends OrgCase
         $holder = $this->fetchRow('sand_system_user', $holderId);
         self::assertNotNull($holder);
         self::assertSame(2, OrgSql::int($holder['authz_version'] ?? null));
+        $multiHolder = $this->fetchRow('sand_system_user', $multiHolderId);
+        self::assertNotNull($multiHolder);
+        self::assertSame(2, OrgSql::int($multiHolder['authz_version'] ?? null));
     }
 
     public function testDeleteWithUsersThrowsAndKeepsDept(): void

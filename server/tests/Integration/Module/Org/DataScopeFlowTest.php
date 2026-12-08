@@ -9,7 +9,11 @@ namespace Sandadmin\Tests\Integration\Module\Org;
 
 use Sandadmin\Module\Org\AuthzVersionService;
 use Sandadmin\Module\Org\DataScopeResolver;
+use Sandadmin\Module\Org\DeptDeletion;
+use Sandadmin\Module\Org\DeptService;
 use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Module\Org\OrgAudit;
+use Sandadmin\Module\Org\OrgIdempotency;
 
 /** 双库集成越权回归：真实递归部门 SQL、五类范围和版本递增都必须在 PostgreSQL/MySQL 同形生效。 */
 final class DataScopeFlowTest extends OrgCase
@@ -55,6 +59,32 @@ final class DataScopeFlowTest extends OrgCase
 
         $this->conn->executeStatement('DELETE FROM sand_system_user_role WHERE user_id = ?', [$actorId]);
         self::assertTrue($resolver->resolveForActor($actor)->isDenied());
+    }
+
+    public function testDeptMoveBumpsTreeScopeHoldersOnRealDatabase(): void
+    {
+        $oldRoot = $this->addDept('旧总部');
+        $newRoot = $this->addDept('新总部');
+        $moving = $this->addDept('移动部门', $oldRoot);
+        $oldHolder = $this->addUser($oldRoot, '13710000003', '旧链用户');
+        $newHolder = $this->addUser($newRoot, '13710000004', '新链用户');
+        $role = $this->addRole('看下级', 'dept_and_child');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $oldHolder, 'role_id' => $role]);
+        $this->conn->insert('sand_system_user_role', ['user_id' => $newHolder, 'role_id' => $role]);
+        $versions = new AuthzVersionService($this->conn);
+        $deletion = new DeptDeletion($this->conn, $this->depts, $this->users, $this->roles);
+        $depts = new DeptService($this->conn, $deletion, new OrgAudit($this->conn), new OrgIdempotency(null));
+        $actor = new OrgActor($oldHolder, '旧链用户', $oldRoot, false, []);
+
+        self::assertSame(1, $versions->currentVersion($oldHolder));
+        self::assertSame(1, $versions->currentVersion($newHolder));
+        $depts->update($moving, ['name' => '移动部门', 'parent_id' => $newRoot], $actor, 'req-move-scope', '127.0.0.1', null);
+
+        self::assertSame(2, $versions->currentVersion($oldHolder));
+        self::assertSame(2, $versions->currentVersion($newHolder));
+        $resolver = new DataScopeResolver($this->conn);
+        self::assertFalse($resolver->resolveForActor($actor)->allowsDept($moving));
+        self::assertTrue($resolver->resolveForActor(new OrgActor($newHolder, '新链用户', $newRoot, false, []))->allowsDept($moving));
     }
 
     public function testAuthzVersionIncrementsMonotonicallyOnRealDatabase(): void

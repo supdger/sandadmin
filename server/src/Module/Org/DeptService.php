@@ -16,13 +16,16 @@ use Sandadmin\Module\Org\Exception\DeptNotFoundException;
 final class DeptService
 {
     private ?SqlDialect $dialect = null;
+    private readonly AuthzVersionService $versions;
 
     public function __construct(
         private readonly Connection $connection,
         private readonly DeptDeletion $deletion,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
+        ?AuthzVersionService $versions = null,
     ) {
+        $this->versions = $versions ?? new AuthzVersionService($connection);
     }
 
     private function dialect(): SqlDialect
@@ -121,8 +124,14 @@ final class DeptService
         $this->assertParent($draft['parent_id']);
         $this->assertNotDescendant($id, $draft['parent_id']);
         $this->assertLeader($draft['leader_id']);
+        $beforeParentId = ($before['parent_id'] ?? null) === null ? null : OrgSql::int($before['parent_id']);
+        $parentChanged = $beforeParentId !== $draft['parent_id'];
+        $scopeDeptIds = [];
+        if ($parentChanged) {
+            $scopeDeptIds = array_merge($this->deptAndAncestors($id), $this->deptAndAncestors($draft['parent_id']));
+        }
         try {
-            $this->connection->transactional(function () use ($id, $base, $draft, $actor, $before, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $base, $draft, $actor, $before, $parentChanged, $scopeDeptIds, $requestId, $ip, $device): void {
                 $sql = 'UPDATE sand_system_dept SET parent_id = :parent_id, name = :name, leader_id = :leader_id,'
                     . ' phone = :phone, sort = :sort, status = :status, updated_by = :by, update_time = CURRENT_TIMESTAMP'
                     . ' WHERE id = :id';
@@ -143,6 +152,9 @@ final class DeptService
                 $affected = $this->connection->executeStatement($sql, $params);
                 if ($base !== null && $affected !== 1) {
                     throw OrgException::stale();
+                }
+                if ($parentChanged) {
+                    $this->versions->bumpDeptTreeUsers($scopeDeptIds, AuthzVersionService::CAUSE_DATA_SCOPE_CHANGED);
                 }
                 $this->audit->record(
                     $actor,
@@ -313,10 +325,37 @@ final class DeptService
         }
     }
 
+    /**
+     * 取部门自身及全部祖先。UNION 去重可让异常成环的向上链收敛；
+     * 部门不存在时返回空数组，由上层自然形成零影响面。
+     *
+     * @return list<int>
+     */
+    private function deptAndAncestors(?int $deptId): array
+    {
+        if ($deptId === null || $deptId <= 0) {
+            return [];
+        }
+        $ids = [];
+        foreach ($this->connection->iterateColumn(
+            'WITH RECURSIVE chain AS ('
+            . ' SELECT id, parent_id FROM sand_system_dept WHERE id = :id'
+            . ' UNION SELECT d.id, d.parent_id FROM sand_system_dept d JOIN chain c ON d.id = c.parent_id'
+            . ') SELECT id FROM chain',
+            ['id' => $deptId],
+        ) as $id) {
+            if (is_numeric($id) && (int) $id > 0 && !in_array((int) $id, $ids, true)) {
+                $ids[] = (int) $id;
+            }
+        }
+
+        return $ids;
+    }
+
     /** @return array<string, mixed> */
     private function requireRow(int $id): array
     {
-        $row = $this->connection->fetchAssociative('SELECT id, name, status FROM sand_system_dept WHERE id = ?', [$id]);
+        $row = $this->connection->fetchAssociative('SELECT id, parent_id, name, status FROM sand_system_dept WHERE id = ?', [$id]);
         if ($row === false) {
             throw OrgException::deptNotFound();
         }

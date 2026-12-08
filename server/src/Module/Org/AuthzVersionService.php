@@ -110,6 +110,43 @@ final class AuthzVersionService
         }
     }
 
+    /**
+     * 部门树变化只影响持「本部门及下级」角色、且本人部门落在新旧祖先链上的用户。
+     *
+     * @param list<int> $deptIds
+     */
+    public function bumpDeptTreeUsers(array $deptIds, string $cause): int
+    {
+        $deptIds = $this->positiveIds($deptIds);
+        if ($deptIds === []) {
+            return 0;
+        }
+        $this->assertCause($cause);
+        $ownTransaction = $this->startTransaction();
+        try {
+            $userIds = [];
+            foreach ($this->connection->iterateColumn(
+                'SELECT DISTINCT ur.user_id FROM sand_system_user_role ur'
+                . ' JOIN sand_system_role r ON r.id = ur.role_id AND r.data_scope = \'dept_and_child\''
+                . ' JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL'
+                . ' WHERE u.dept_id IN (:dept_ids)',
+                ['dept_ids' => $deptIds],
+                ['dept_ids' => ArrayParameterType::INTEGER],
+            ) as $userId) {
+                if (is_numeric($userId) && (int) $userId > 0) {
+                    $userIds[] = (int) $userId;
+                }
+            }
+            $changed = $this->bumpUsersAtomic($userIds, $cause);
+            $this->commitTransaction($ownTransaction);
+
+            return $changed;
+        } catch (\Throwable $error) {
+            $this->rollbackTransaction($ownTransaction);
+            throw $error;
+        }
+    }
+
     public function currentVersion(int $userId): ?int
     {
         if ($userId <= 0) {
