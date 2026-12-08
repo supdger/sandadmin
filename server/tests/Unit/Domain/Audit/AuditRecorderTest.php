@@ -80,6 +80,25 @@ final class AuditRecorderTest extends TestCase
         self::assertStringNotContainsString("\n", $json);
     }
 
+    public function testMultilineCredentialHeaderRedactionIsIdempotent(): void
+    {
+        $sink = new RecordingAuditSink();
+        $recorder = self::recorder($sink, 1);
+        $draft = AuditFixture::draft(AuditEventKind::SensitiveExport, [
+            'note_one' => ['before' => "Cookie: a=1; sessionid=xyz\nsecond", 'after' => null],
+            'note_two' => ['before' => "Authorization: Bearer abcdefgh12345678\nsecond", 'after' => null],
+        ]);
+
+        $event = $recorder->record($draft);
+
+        $cookie = $event->changes['note_one'] ?? null;
+        self::assertIsArray($cookie);
+        self::assertSame('Cookie: [已脱敏]\\nsecond', $cookie['before'] ?? null);
+        $authorization = $event->changes['note_two'] ?? null;
+        self::assertIsArray($authorization);
+        self::assertSame('Authorization: [已脱敏]\\nsecond', $authorization['before'] ?? null);
+    }
+
     /** @return list<array{0: AuditEventKind}> */
     public static function kinds(): array
     {

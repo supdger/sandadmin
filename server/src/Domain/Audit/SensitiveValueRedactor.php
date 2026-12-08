@@ -31,9 +31,12 @@ final class SensitiveValueRedactor implements AuditRedactionStage
         // Cookie/Authorization 头常含多个分号分段或空格，整行都是凭据材料，不能只盖第一段。
         $text = preg_replace_callback(
             '/(?i)(\b(?:cookie|authorization)\s*:\s*)([^\r\n]+)/',
-            static fn (array $match): string => str_starts_with($match[2], 'Bearer ' . SensitiveKeyRedactor::PLACEHOLDER)
-                ? $match[0]
-                : $match[1] . SensitiveKeyRedactor::PLACEHOLDER,
+            static function (array $match): string {
+                $alreadyMasked = str_starts_with($match[2], SensitiveKeyRedactor::PLACEHOLDER)
+                    || str_starts_with($match[2], 'Bearer ' . SensitiveKeyRedactor::PLACEHOLDER);
+
+                return $alreadyMasked ? $match[0] : $match[1] . SensitiveKeyRedactor::PLACEHOLDER;
+            },
             $text,
         ) ?? $text;
         $text = preg_replace_callback(
