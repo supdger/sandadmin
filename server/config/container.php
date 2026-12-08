@@ -38,7 +38,7 @@ $definitions = [
     },
 ];
 
-// 审计运行时只在 worker 内首次取用时装配；落库连接是本进程业务连接之外的独立物理连接，缓冲不跨进程共享。
+// 审计运行时只在首次取用时装配；落库连接是本进程业务连接之外的独立物理连接，持久出箱跨进程共享。
 $definitions[Sandadmin\Infra\Audit\AuditRuntime::class] = static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Audit\AuditRuntime {
     $auditConfig = Sandadmin\Application\Audit\AuditConfig::fromConfig();
     $auditDatabase = null;
@@ -67,7 +67,7 @@ $definitions[Sandadmin\Infra\Audit\AuditRuntime::class] = static function (Psr\C
     );
 };
 
-// 业务模块只依赖窄 recorder 端口；worker 生命周期仍由 AuditRuntime 统一 flush。
+// 业务模块只依赖窄 recorder 端口；持久出箱由专用 audit_relay 进程统一投递。
 $definitions[Sandadmin\Domain\Audit\AuditRecorder::class] = static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Audit\AuditRecorder {
     $runtime = $container->get(Sandadmin\Infra\Audit\AuditRuntime::class);
     if (!$runtime instanceof Sandadmin\Infra\Audit\AuditRuntime) {

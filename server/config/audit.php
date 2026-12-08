@@ -7,7 +7,7 @@ declare(strict_types=1);
 
 use Sandadmin\Application\Audit\AuditStartPreflight;
 
-// 安全审计刷盘参数。 enabled 只控制 worker 内异步缓冲装配；审计写入故障始终
+// 安全审计刷盘参数。 enabled 只控制专用 audit_relay 进程装配；审计写入故障始终
 // fail-closed，不提供“丢事件继续跑”的降级开关。web 服务启动入口在 master fork
 // worker 前校验本配置；stop/status、非服务命令与任务 CLI 跳过，避免失去运维手段。
 $audit = [

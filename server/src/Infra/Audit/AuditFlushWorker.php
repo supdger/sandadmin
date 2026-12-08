@@ -80,12 +80,16 @@ final class AuditFlushWorker
 
         $this->flushSafely('shutdown');
         $nextReportTime = microtime(true) + $this->shutdownReportSeconds;
-        while ($this->buffer->pendingCount() > 0) {
+        while (($pending = $this->readPendingCount()) !== 0) {
             $this->sleep($this->shutdownSweepSeconds);
             $this->flushSafely('shutdown-drain');
-            if ($this->buffer->pendingCount() > 0 && microtime(true) >= $nextReportTime) {
+            $pending = $this->readPendingCount();
+            if ($pending === 0) {
+                return;
+            }
+            if (microtime(true) >= $nextReportTime) {
                 // 继续等待是刻意的：主动返回会让 Workerman 把未持久化事件随进程一起带走。
-                $this->log('audit shutdown drain still pending=' . $this->buffer->pendingCount());
+                $this->log('audit shutdown drain still pending=' . self::formatPending($pending));
                 $nextReportTime = microtime(true) + $this->shutdownReportSeconds;
             }
         }
@@ -121,9 +125,24 @@ final class AuditFlushWorker
                 $this->log('audit flush written=' . $written . ' reason=' . $reason);
             }
         } catch (\Throwable $error) {
-            // 周期刷盘不能打停 worker；事件仍在缓冲内，下个周期或停机排空重试。
-            $this->log('audit flush failed reason=' . $reason . ' pending=' . $this->buffer->pendingCount() . ' error=' . $error::class);
+            // 周期刷盘不能打停 worker；事件仍在队列内，下个周期或停机排空重试。
+            // 队列不可用时不能再为写日志访问数据库；未知存量按未排空保守处理。
+            $this->log('audit flush failed reason=' . $reason . ' pending=unknown error=' . $error::class);
         }
+    }
+
+    private function readPendingCount(): ?int
+    {
+        try {
+            return $this->buffer->pendingCount();
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private static function formatPending(?int $pending): string
+    {
+        return $pending === null ? 'unknown' : (string) $pending;
     }
 
     private function sleep(float $seconds): void

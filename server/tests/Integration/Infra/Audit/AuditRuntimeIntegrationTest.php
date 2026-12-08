@@ -10,6 +10,8 @@ namespace Sandadmin\Tests\Integration\Infra\Audit;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Audit\AuditBufferFullException;
+use Sandadmin\Domain\Audit\AuditCanonicalJson;
 use Sandadmin\Domain\Audit\AuditChainVerifier;
 use Sandadmin\Domain\Audit\AuditChainViolationException;
 use Sandadmin\Domain\Audit\AuditEventBuffer;
@@ -232,6 +234,108 @@ final class AuditRuntimeIntegrationTest extends TestCase
         } finally {
             $replayConn->close();
         }
+    }
+
+    public function testOutboxByteCapAdmitsExactBoundaryAndRejectsCrossing(): void
+    {
+        $first = AuditFixture::event('100000000000000101');
+        $second = AuditFixture::event('100000000000000102');
+        $firstBytes = strlen(AuditCanonicalJson::encode($first->canonicalPayload()));
+        $secondBytes = strlen(AuditCanonicalJson::encode($second->canonicalPayload()));
+        self::assertSame($firstBytes, $secondBytes);
+
+        $exactOutbox = new DbalAuditOutbox(
+            fn (): Connection => $this->conn,
+            new DbalAuditStore($this->conn),
+            10,
+            100,
+            $firstBytes + $secondBytes,
+        );
+        $exactOutbox->append($first);
+        $exactOutbox->append($second);
+        self::assertSame(2, $exactOutbox->pendingCount());
+        self::assertSame($firstBytes + $secondBytes, $exactOutbox->pendingBytes());
+
+        AuditSchema::reset($this->conn);
+        $crossingOutbox = new DbalAuditOutbox(
+            fn (): Connection => $this->conn,
+            new DbalAuditStore($this->conn),
+            10,
+            100,
+            $firstBytes + $secondBytes - 1,
+        );
+        $crossingOutbox->append($first);
+        try {
+            $crossingOutbox->append($second);
+            self::fail('越过字节上限的第二条事件必须被拒绝');
+        } catch (AuditBufferFullException) {
+        }
+        self::assertSame(1, $crossingOutbox->pendingCount());
+        self::assertSame($firstBytes, $crossingOutbox->pendingBytes());
+    }
+
+    public function testConcurrentOutboxProducersSerializeByteBudget(): void
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('pcntl_waitpid')) {
+            self::fail('需要 pcntl 模拟多 worker 并发写入出箱');
+        }
+        $sample = AuditFixture::event('100000000000000101');
+        $eventBytes = strlen(AuditCanonicalJson::encode($sample->canonicalPayload()));
+        $capacity = $eventBytes * 2;
+        $workerCount = 3;
+        $children = [];
+        // fork 前必须关掉父连接，避免多个子进程继承并污染同一底层会话。
+        $this->conn->close();
+        for ($worker = 1; $worker <= $workerCount; $worker++) {
+            $pid = pcntl_fork();
+            if ($pid === -1) {
+                self::fail('fork outbox producer 失败');
+            }
+            if ($pid === 0) {
+                try {
+                    $conn = self::connect();
+                    $outbox = new DbalAuditOutbox(
+                        static fn (): Connection => $conn,
+                        new DbalAuditStore($conn),
+                        10,
+                        100,
+                        $capacity,
+                    );
+                    $outbox->append(AuditFixture::event((string) (100000000000000100 + $worker)));
+                    $conn->close();
+                    exit(0);
+                } catch (AuditBufferFullException) {
+                    exit(2);
+                } catch (\Throwable $error) {
+                    fwrite(STDERR, 'outbox producer failed: ' . $error::class . ' ' . $error->getMessage() . "\n");
+                    exit(1);
+                }
+            }
+            $children[] = $pid;
+        }
+        $exitCodes = [];
+        foreach ($children as $pid) {
+            $status = 0;
+            $waited = pcntl_waitpid($pid, $status);
+            self::assertSame($pid, $waited);
+            if (!is_int($status) || !pcntl_wifexited($status)) {
+                throw new \RuntimeException('outbox producer 退出状态形状非法');
+            }
+            $exitCodes[] = pcntl_wexitstatus($status);
+        }
+        $this->conn = self::connect();
+
+        sort($exitCodes);
+        self::assertSame([0, 0, 2], $exitCodes);
+        $outbox = new DbalAuditOutbox(
+            fn (): Connection => $this->conn,
+            new DbalAuditStore($this->conn),
+            10,
+            100,
+            $capacity,
+        );
+        self::assertSame(2, $outbox->pendingCount());
+        self::assertSame($capacity, $outbox->pendingBytes());
     }
 
     public function testConcurrentForkedWorkersWriteOneContinuousChain(): void

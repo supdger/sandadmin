@@ -26,7 +26,7 @@ final readonly class AuditConfig
     {
         $enabled = self::boolValue($config['enabled'] ?? true, 'enabled');
         if ($production && !$enabled) {
-            throw new \InvalidArgumentException('生产环境禁止关闭安全审计 worker 装配');
+            throw new \InvalidArgumentException('生产环境禁止关闭安全审计 relay 装配');
         }
         $batchSize = self::intValue($config['batch_size'] ?? 100, 'batch_size', 1, 1000);
         $maxBuffered = self::intValue($config['max_buffered'] ?? 1000, 'max_buffered', $batchSize, 100000);

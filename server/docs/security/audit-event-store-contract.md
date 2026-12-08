@@ -1,7 +1,7 @@
 # 防篡改审计事件存储契约
 
 状态：存储契约。本文登记 `Sandadmin\Domain\Audit` / `Sandadmin\Infra\Audit`
-已实现代码对应的存储形状；正式可执行迁移为 0013-0016（含审计持久出箱），本节 SQL 是设计原稿，执行口径以 `server/database/migrations/` 文件为准。
+已实现代码对应的存储形状；正式可执行迁移为 0013-0017（含审计持久出箱与容量互斥），本节 SQL 是设计原稿，执行口径以 `server/database/migrations/` 文件为准。
 正式采纳时必须按当时 `server/database/migrations/` 最大序号重新编号，并补齐同序号
 `.down.sql` 后先在测试库执行「升级 → 回退 → 再升级」。本文示例一律使用 `<下一序号>`
 占位，不抢占 0008-0011 或其他已规划迁移号。严禁用本文直接对生产建库。
@@ -9,7 +9,7 @@
 ## 1. 范围与边界
 
 本契约服务 1.x 第三步安全审计与可观测留痕，覆盖六类事件。本阶段交付的是统一事件模型、
-记录器、强脱敏、防篡改链、持久出箱与 worker relay；登录、多组织、MFA/sudo、找回密码和
+记录器、强脱敏、防篡改链、持久出箱与专用 relay 进程；登录、多组织、MFA/sudo、找回密码和
 数据权限等既有模块的逐点接入受第三步红线约束，必须由各自模块负责人在后续获准改动窗口
 按本契约注入 `AuditRecorder`，本契约不回改这些模块文件。
 
@@ -102,27 +102,30 @@ actor/org/trace/ip/resource/succeeded/error_code/changes/metadata/event_time）�
 
 ## 4. Workerman/webman 持久出箱 relay 契约
 
-- 每个 worker 进程有独立 `AuditRuntime`：factory → recorder → durable sink / persistent outbox → flush worker。
+- 每个进程有独立 `AuditRuntime`：factory → recorder → durable sink / persistent outbox → flush worker。
   `record()` 经 durable sink 用审计专用独立连接同步写库；显式 `recordAsync()` 先把已脱敏 canonical payload
-  同步写入 `sand_system_audit_outbox`，返回即代表崩溃可恢复，再由 worker relay 投递进哈希链。
-  容器懒装配；空出箱周期 flush 不创建数据库连接，未安装/未配置宿主不会因空审计队列拒启。
+  同步写入 `sand_system_audit_outbox`，返回即代表崩溃可恢复。HTTP worker 只同步写出箱、不轮询共享队列；
+  全宿主固定一个 `audit_relay` 进程负责周期投递，空闲数据库连接预算明确为 1 条，避免连接数随 web worker 数放大。
+  容器懒装配；未安装/未配置宿主下 relay 明确空转退出，不会因空审计队列拒启或阻塞 HTTP 停机。
   每个真实批次边界先让审计独立连接完成本轮探活/重建准备；连接绝不随业务请求守卫复位，
   也绝不在审计事务中途替换物理连接。若断线发生在批中，当前批仍失败并保留，后续批次按同一边界恢复。
 - 出箱只保存不可变、已脱敏 `AuditEvent` 的 canonical payload；默认 `batch_size=100`、`max_buffered=1000`、
-  `max_buffered_bytes=4194304`、`flush_seconds=1.0`。relay 达到 batch size 同步投递；
-  未投递条数或总字节任一达到上限仍写不进时拒绝继续接收，防止故障期间队列无限增长。
-- `onWorkerStop`/`onWorkerReload` 在 `beginShutdown()` 调用栈内同步排空：失败按
-  `shutdown_sweep_seconds`（默认 0.1 秒）重试，直到出箱无未投递行才许返回。排空是退出条件，
+  `max_buffered_bytes=4194304`、`flush_seconds=1.0`。relay 达到 batch size 同步投递。
+  准入检查把本次 payload 字节计入剩余额度，并在 `sand_system_audit_outbox_mutex` 全局行锁保护的同一个
+  数据库事务内完成计数、字节汇总与插入；未投递条数达到上限，或写入后总字节会超过上限，都拒绝继续接收，
+  防止故障期间队列无限增长，也防并发 producer 共用同一剩余额度。
+- `audit_relay` 的 `onWorkerStop`/`onWorkerReload` 在 `beginShutdown()` 调用栈内同步排空：失败按
+  `shutdown_sweep_seconds`（默认 0.1 秒）重试，直到出箱无未投递行才许返回。排空是 relay 退出条件，
   不能靠普通 timer 碰运气；持续失败时每 `shutdown_report_seconds`（默认 8 秒）记一次明确
-  故障日志并继续等，事件留在数据库出箱、不假装已投递。即使 Workerman 被外部强杀，
-  未投递行仍由下一进程 relay 重放。
+  故障日志并继续等，事件留在数据库出箱、不假装已投递。计数查询本身失败按未知存量保守等待，
+  不许让错误日志二次抛错。即使 relay 被外部强杀，未投递行仍由下一进程重放。
 - 事件对象不携带 Request、Response、Session、连接、闭包或原始输入对象；
   metadata 只允许该事件类型已登记的小写蛇形键，且值只允许 canonical JSON 可表达的标量/null，
   避免跨请求状态泄漏与无界嵌套旁路。
 
 ## 5. 迁移设计原稿：PostgreSQL 15+
 
-正式文件已按 0013-0016 采纳；以下 SQL 保留作字段与约束说明，执行以迁移目录为准。
+正式文件已按 0013-0017 采纳；以下 SQL 保留作字段与约束说明，执行以迁移目录为准。
 
 ### <下一序号>_create_audit_event.sql（PG 候选）
 
@@ -376,6 +379,6 @@ DROP TABLE IF EXISTS sand_system_audit_chain_head;
 - D4/D5：雪花 bigint 应用层发号；每批在审计专用独立连接的事务内原子落盘并持久确认。
 - D6/S 组：查询索引按组织、类型、操作人、trace、资源与失败事件分列；payload 原文不进 JSON 查询。
 - E1：`org_id` 只是证据链隔离字段，不改变 1.x 单租户业务边界。
-- P6：常驻内存不保存审计事件；持久出箱同时有条数与总字节硬上限，停机在退出前同步排空，强杀后由下一进程重放。
+- P6：常驻内存不保存审计事件；持久出箱同时有条数与总字节硬上限，准入在数据库行锁事务内序列化；专用 relay 停机在退出前同步排空，强杀后由下一进程重放。
 - Q3/M-08：`AuditEventSinkInterface` 是统一审计落盘端口，默认库表实现可替换为 WORM/列式库。
 - O 组：刷盘失败与链校验失败必须进入运行日志/告警；链核验 CLI 与留存清理是后续运维任务。

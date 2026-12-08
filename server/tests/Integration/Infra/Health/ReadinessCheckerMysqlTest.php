@@ -21,8 +21,11 @@ final class ReadinessCheckerMysqlTest extends TestCase
     protected function setUp(): void
     {
         $url = getenv('SAND_TEST_DB_URL');
-        if (!is_string($url) || !str_starts_with(strtolower($url), 'mysql://')) {
+        if (!is_string($url) || $url === '') {
             self::fail('需要 SAND_TEST_DB_URL 指向 MySQL');
+        }
+        if (!str_starts_with(strtolower($url), 'mysql://')) {
+            self::markTestSkipped('当前集成库不是 MySQL，按双库矩阵跳过');
         }
     }
 
@@ -33,10 +36,10 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
 
         self::assertTrue($status['ok']);
-        self::assertSame(11, $status['applied']);
+        self::assertSame(12, $status['applied']);
         self::assertSame(0, $status['pending']);
-        self::assertSame('0016', $status['current']);
-        self::assertSame('0016', $status['expected']);
+        self::assertSame('0017', $status['current']);
+        self::assertSame('0017', $status['expected']);
 
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
@@ -70,7 +73,7 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $migration = $checks['migration'] ?? null;
         self::assertIsArray($migration);
         self::assertSame('ok', $migration['status'] ?? null);
-        self::assertSame('0016', $migration['current'] ?? null);
+        self::assertSame('0017', $migration['current'] ?? null);
     }
 
     public function testReadOnlyTransactionRejectsMysqlWriteProbe(): void
@@ -102,7 +105,7 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $dbal->beginTransaction();
         try {
             $changed = $dbal->executeStatement(
-                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = '0016'",
+                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = '0017'",
             );
             self::assertSame(1, $changed);
             $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));

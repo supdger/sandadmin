@@ -216,7 +216,7 @@ jobs:
           fi
 
       - name: PHPUnit integration（PostgreSQL ${{ matrix.postgres_version }}）
-        run: vendor/bin/phpunit --testsuite integration --exclude-group mysql --do-not-cache-result
+        run: vendor/bin/phpunit --testsuite integration --do-not-cache-result
 
   # MySQL 数据库集成测试：与 PostgreSQL 档同一链路——服务容器铺库、
   # 统一迁移执行器升级、基线表硬断言后跑同一套 integration。
@@ -282,4 +282,4 @@ jobs:
           PHP
 
       - name: PHPUnit integration（MySQL ${{ matrix.mysql_version }}）
-        run: vendor/bin/phpunit --testsuite integration --exclude-group postgresql --do-not-cache-result
+        run: vendor/bin/phpunit --testsuite integration --do-not-cache-result

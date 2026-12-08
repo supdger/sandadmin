@@ -8,7 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Audit;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Audit\AuditEvent;
 use Sandadmin\Domain\Audit\AuditEventBuffer;
+use Sandadmin\Domain\Audit\AuditEventQueueInterface;
 use Sandadmin\Infra\Audit\AuditFlushWorker;
 use Sandadmin\Tests\Support\AuditFixture;
 use Sandadmin\Tests\Support\ManualTicker;
@@ -108,5 +110,112 @@ final class AuditFlushWorkerTest extends TestCase
         self::assertSame(1, $buffer->pendingCount());
         self::assertSame(0, $sink->count());
         self::assertContains('audit shutdown drain still pending=1', $logs);
+    }
+
+    public function testFailedFlushLoggingToleratesBrokenPendingCount(): void
+    {
+        $logs = [];
+        $ticker = new ManualTicker();
+        $worker = new AuditFlushWorker(
+            new BrokenAuditQueue(),
+            $ticker,
+            1.0,
+            0.001,
+            1.0,
+            static function (string $line) use (&$logs): void {
+                $logs[] = $line;
+            },
+        );
+        $worker->onWorkerStart(new \stdClass());
+
+        $ticker->advance(1.0);
+
+        self::assertContains('audit flush failed reason=timer pending=unknown error=RuntimeException', $logs);
+    }
+
+    public function testShutdownTreatsUnknownPendingCountAsPendingUntilQueueRecovers(): void
+    {
+        $queue = new RecoveringAuditQueue();
+        $worker = new AuditFlushWorker(
+            $queue,
+            new ManualTicker(),
+            1.0,
+            0.001,
+            1.0,
+            null,
+            static function (float $seconds): void {
+                unset($seconds);
+            },
+        );
+
+        $worker->beginShutdown();
+
+        self::assertSame(2, $queue->countCalls);
+        self::assertSame(2, $queue->flushCalls);
+    }
+}
+
+final class BrokenAuditQueue implements AuditEventQueueInterface
+{
+    public function append(AuditEvent $event): void
+    {
+        unset($event);
+    }
+
+    public function flush(): int
+    {
+        throw new \RuntimeException('审计存储不可用');
+    }
+
+    public function pendingCount(): int
+    {
+        throw new \RuntimeException('审计存储不可用');
+    }
+
+    public function pendingBytes(): int
+    {
+        throw new \RuntimeException('审计存储不可用');
+    }
+
+    public function batchSize(): int
+    {
+        return 1;
+    }
+}
+
+final class RecoveringAuditQueue implements AuditEventQueueInterface
+{
+    public int $countCalls = 0;
+    public int $flushCalls = 0;
+
+    public function append(AuditEvent $event): void
+    {
+        unset($event);
+    }
+
+    public function flush(): int
+    {
+        $this->flushCalls++;
+        throw new \RuntimeException('审计存储暂不可用');
+    }
+
+    public function pendingCount(): int
+    {
+        $this->countCalls++;
+        if ($this->countCalls === 1) {
+            throw new \RuntimeException('审计存储暂不可用');
+        }
+
+        return 0;
+    }
+
+    public function pendingBytes(): int
+    {
+        return 0;
+    }
+
+    public function batchSize(): int
+    {
+        return 1;
     }
 }

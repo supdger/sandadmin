@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Audit;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Sandadmin\Domain\Audit\AuditBufferFullException;
 use Sandadmin\Domain\Audit\AuditCanonicalJson;
 use Sandadmin\Domain\Audit\AuditEvent;
@@ -23,6 +25,8 @@ use Sandadmin\Domain\Audit\AuditFlushException;
 final class DbalAuditOutbox implements AuditEventQueueInterface
 {
     public const TABLE = 'sand_system_audit_outbox';
+    private const MUTEX_TABLE = 'sand_system_audit_outbox_mutex';
+    private const MUTEX_SCOPE = 'global';
 
     /** @var \Closure(): Connection */
     private readonly \Closure $connectionFactory;
@@ -57,16 +61,31 @@ final class DbalAuditOutbox implements AuditEventQueueInterface
         if ($connection->isTransactionActive()) {
             throw new AuditStorageException('审计出箱连接必须独立于外层业务事务');
         }
+        $payloadJson = AuditCanonicalJson::encode($event->canonicalPayload());
+        $eventBytes = strlen($payloadJson);
         try {
-            if (self::pendingCountOn($connection) >= $this->maxBuffered || self::pendingBytesOn($connection) >= $this->maxBufferedBytes) {
+            $connection->beginTransaction();
+            $this->lockBudget($connection);
+            if (
+                self::pendingCountOn($connection) >= $this->maxBuffered
+                || self::pendingBytesOn($connection) + $eventBytes > $this->maxBufferedBytes
+            ) {
                 throw new AuditBufferFullException('审计持久出箱已满，拒绝继续接收未审计操作');
             }
             $connection->insert(self::TABLE, [
                 'id' => (int) $event->id,
-                'payload' => AuditCanonicalJson::encode($event->canonicalPayload()),
+                'payload' => $payloadJson,
                 'attempts' => 0,
             ]);
+            $connection->commit();
         } catch (\Throwable $error) {
+            if ($connection->isTransactionActive()) {
+                try {
+                    $connection->rollBack();
+                } catch (\Throwable) {
+                    // 保留原始写失败，不用回滚次生错误覆盖。
+                }
+            }
             if ($error instanceof AuditStorageException || $error instanceof AuditBufferFullException) {
                 throw $error;
             }
@@ -136,6 +155,18 @@ final class DbalAuditOutbox implements AuditEventQueueInterface
         return $this->batchSize;
     }
 
+    /** 容量检查与插入必须同事务持有一把全局行锁；否则并发 worker 会共用同一剩余额度。 */
+    private function lockBudget(Connection $connection): void
+    {
+        $platform = $connection->getDatabasePlatform();
+        $sql = 'SELECT scope FROM ' . self::MUTEX_TABLE . ' WHERE scope = ?';
+        if ($platform instanceof AbstractMySQLPlatform || $platform instanceof PostgreSQLPlatform) {
+            $sql .= ' FOR UPDATE';
+        }
+        if ($connection->fetchAssociative($sql, [self::MUTEX_SCOPE]) === false) {
+            throw new AuditStorageException('审计出箱容量互斥行缺失，请先执行正式迁移');
+        }
+    }
 
     private static function pendingCountOn(Connection $connection): int
     {
