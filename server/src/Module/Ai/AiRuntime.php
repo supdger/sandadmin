@@ -88,6 +88,7 @@ final readonly class AiRuntime
      */
     private function invoke(AiInvocation $invocation, ?AiTemplateRef $template, array $variables): AiResult
     {
+        $previous = $this->scopeSnapshot();
         $this->store->set(self::ORG_KEY, $invocation->orgId);
         $this->store->set(self::SCENE_KEY, $invocation->scene);
         $this->store->set(self::REQUEST_KEY, $invocation->requestId);
@@ -129,7 +130,7 @@ final readonly class AiRuntime
 
             throw $error;
         } finally {
-            $this->clearScope();
+            $this->restoreScope($previous);
         }
     }
 
@@ -165,10 +166,29 @@ final readonly class AiRuntime
         ];
     }
 
-    private function clearScope(): void
+    /**
+     * @return array<string, array{exists: bool, value: mixed}>
+     */
+    private function scopeSnapshot(): array
     {
-        $this->store->remove(self::ORG_KEY);
-        $this->store->remove(self::SCENE_KEY);
-        $this->store->remove(self::REQUEST_KEY);
+        $snapshot = [];
+        foreach ([self::ORG_KEY, self::SCENE_KEY, self::REQUEST_KEY] as $key) {
+            $snapshot[$key] = ['exists' => $this->store->has($key), 'value' => $this->store->get($key)];
+        }
+
+        return $snapshot;
+    }
+
+    /** @param array<string, array{exists: bool, value: mixed}> $previous */
+    private function restoreScope(array $previous): void
+    {
+        foreach ([self::ORG_KEY, self::SCENE_KEY, self::REQUEST_KEY] as $key) {
+            $before = $previous[$key] ?? ['exists' => false, 'value' => null];
+            if ($before['exists'] === true) {
+                $this->store->set($key, $before['value']);
+            } else {
+                $this->store->remove($key);
+            }
+        }
     }
 }

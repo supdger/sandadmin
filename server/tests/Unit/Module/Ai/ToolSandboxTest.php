@@ -202,6 +202,10 @@ final class ToolSandboxTest extends TestCase
             'apiKey' => 'secret',
             'nested' => ['authorization' => 'Bearer abcdefghi123456'],
             'text' => 'token sk_abcdefghijkl end',
+            'openSecret' => 'sks_abcdefghijklmnop',
+            'phone' => '13800138000',
+            'email' => 'ops@example.com',
+            'idCard' => '11010119900307777X',
         ]);
 
         self::assertSame('hello', $redacted['plain']);
@@ -210,6 +214,10 @@ final class ToolSandboxTest extends TestCase
         self::assertIsArray($nested);
         self::assertSame(AiRedactor::PLACEHOLDER, $nested['authorization'] ?? null);
         self::assertSame('token ' . AiRedactor::PLACEHOLDER . ' end', $redacted['text']);
+        self::assertSame(AiRedactor::PLACEHOLDER, $redacted['openSecret']);
+        self::assertSame(AiRedactor::PLACEHOLDER, $redacted['phone']);
+        self::assertSame(AiRedactor::PLACEHOLDER, $redacted['email']);
+        self::assertSame(AiRedactor::PLACEHOLDER, $redacted['idCard']);
     }
 
     private function context(): AiToolContext

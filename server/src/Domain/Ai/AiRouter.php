@@ -121,6 +121,9 @@ final readonly class AiRouter
         if ($result->usage->totalTokens() === 0) {
             throw new AiProviderException('供应商结果缺少 Token 用量', AiProviderException::CONTRACT);
         }
+        if ($result->usage->completionTokens > $invocation->maxOutputTokens) {
+            throw new AiProviderException('供应商结果超过输出 Token 硬上限', AiProviderException::CONTRACT);
+        }
         if ($invocation->operation === AiOperation::Structured) {
             if ($result->structured === null) {
                 throw new AiProviderException('结构化结果缺少结构化数据', AiProviderException::CONTRACT);

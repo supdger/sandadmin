@@ -41,7 +41,7 @@ final class DatabaseAiStoreTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
+            throw new \RuntimeException('integration 套件必须有 SAND_TEST_DB_URL');
         }
         $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         try {
@@ -104,6 +104,137 @@ final class DatabaseAiStoreTest extends TestCase
                 ['period' => '2026-11'],
             )));
             self::assertSame(0, $this->intValue($conn->fetchOne('SELECT COUNT(*) FROM sand_ai_quota_lease')));
+        } finally {
+            $this->dropTables($conn);
+            $conn->close();
+        }
+    }
+
+    public function testConcurrentQuotaReservationsUseDatabaseLock(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            throw new \RuntimeException('integration 套件必须有 SAND_TEST_DB_URL');
+        }
+        if (!function_exists('pcntl_fork')) {
+            throw new \RuntimeException('并发集成测试必须有 pcntl');
+        }
+        $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        try {
+            $this->createTables($conn);
+            $conn->close();
+            $startFile = sys_get_temp_dir() . '/sand-ai-quota-' . bin2hex(random_bytes(6));
+            $children = [];
+            for ($worker = 0; $worker < 4; $worker++) {
+                $pid = pcntl_fork();
+                if ($pid === -1) {
+                    throw new \RuntimeException('pcntl_fork 失败');
+                }
+                if ($pid === 0) {
+                    try {
+                        $child = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+                        $clock = new FixedClock();
+                        $quota = new DatabaseQuotaStore($child, new SnowflakeGenerator(10 + $worker, $clock, 10), $clock);
+                        while (!is_file($startFile)) {
+                            usleep(1000);
+                        }
+                        $quota->reserve(1, '2026-11', 40, 0, 100, 0);
+                        $child->close();
+                        exit(0);
+                    } catch (AiException $error) {
+                        exit($error->errorCode() === 'AI_QUOTA_EXCEEDED' ? 2 : 1);
+                    } catch (\Throwable) {
+                        exit(1);
+                    }
+                }
+                $children[] = $pid;
+            }
+            file_put_contents($startFile, '1', LOCK_EX);
+            $success = 0;
+            $rejected = 0;
+            foreach ($children as $pid) {
+                $status = 0;
+                pcntl_waitpid($pid, $status);
+                if (!is_int($status)) {
+                    throw new \RuntimeException('并发子进程状态读取失败');
+                }
+                self::assertTrue(pcntl_wifexited($status));
+                $code = pcntl_wexitstatus($status);
+                $success += $code === 0 ? 1 : 0;
+                $rejected += $code === 2 ? 1 : 0;
+            }
+            $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+            if (is_file($startFile)) {
+                unlink($startFile);
+            }
+            self::assertSame(2, $success);
+            self::assertSame(2, $rejected);
+            self::assertSame(2, $this->intValue($conn->fetchOne('SELECT COUNT(*) FROM sand_ai_quota_lease')));
+        } finally {
+            $this->dropTables($conn);
+            $conn->close();
+        }
+    }
+
+    public function testConcurrentConfirmationConsumesOnlyOnce(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            throw new \RuntimeException('integration 套件必须有 SAND_TEST_DB_URL');
+        }
+        if (!function_exists('pcntl_fork')) {
+            throw new \RuntimeException('并发集成测试必须有 pcntl');
+        }
+        $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        try {
+            $this->createTables($conn);
+            $clock = new FixedClock();
+            $nonce = hash('sha256', 'nonce-concurrent-ai');
+            (new DatabaseConfirmationStore($conn, $clock))->put($nonce, $clock->now()->getTimestamp() + 100);
+            $conn->close();
+            $startFile = sys_get_temp_dir() . '/sand-ai-confirm-' . bin2hex(random_bytes(6));
+            $children = [];
+            for ($worker = 0; $worker < 2; $worker++) {
+                $pid = pcntl_fork();
+                if ($pid === -1) {
+                    throw new \RuntimeException('pcntl_fork 失败');
+                }
+                if ($pid === 0) {
+                    try {
+                        $child = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+                        $confirmation = new DatabaseConfirmationStore($child, $clock);
+                        while (!is_file($startFile)) {
+                            usleep(1000);
+                        }
+                        $consumed = $confirmation->consume($nonce, $clock->now()->getTimestamp());
+                        $child->close();
+                        exit($consumed ? 0 : 2);
+                    } catch (\Throwable) {
+                        exit(1);
+                    }
+                }
+                $children[] = $pid;
+            }
+            file_put_contents($startFile, '1', LOCK_EX);
+            $success = 0;
+            $rejected = 0;
+            foreach ($children as $pid) {
+                $status = 0;
+                pcntl_waitpid($pid, $status);
+                if (!is_int($status)) {
+                    throw new \RuntimeException('并发子进程状态读取失败');
+                }
+                self::assertTrue(pcntl_wifexited($status));
+                $code = pcntl_wexitstatus($status);
+                $success += $code === 0 ? 1 : 0;
+                $rejected += $code === 2 ? 1 : 0;
+            }
+            $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+            if (is_file($startFile)) {
+                unlink($startFile);
+            }
+            self::assertSame(1, $success);
+            self::assertSame(1, $rejected);
         } finally {
             $this->dropTables($conn);
             $conn->close();

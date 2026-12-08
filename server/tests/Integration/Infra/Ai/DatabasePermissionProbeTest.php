@@ -19,7 +19,7 @@ final class DatabasePermissionProbeTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
+            throw new \RuntimeException('integration 套件必须有 SAND_TEST_DB_URL');
         }
         $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         $suffix = bin2hex(random_bytes(4));
@@ -44,6 +44,13 @@ final class DatabasePermissionProbeTest extends TestCase
             self::assertTrue($probe->hasPermission(1, $userId, 'ai:tool:run'));
             self::assertFalse($probe->hasPermission(1, $userId, 'ai:tool:write'));
             self::assertFalse($probe->hasPermission(2, $userId, 'ai:tool:run'));
+            $conn->update('sand_system_user', ['status' => 2], ['id' => $userId]);
+            self::assertFalse($probe->inOrg(1, $userId));
+            self::assertFalse($probe->hasPermission(1, $userId, 'ai:tool:run'));
+            $conn->update('sand_system_user', ['status' => 1], ['id' => $userId]);
+            $conn->update('sand_system_role', ['status' => 2], ['id' => $roleId]);
+            self::assertFalse($probe->hasPermission(1, $userId, 'ai:tool:run'));
+            $conn->update('sand_system_role', ['status' => 1], ['id' => $roleId]);
             self::assertTrue($probe->hasPermission(1, $superId, 'ai:tool:write'));
         } finally {
             foreach ([$userId, $superId] as $id) {

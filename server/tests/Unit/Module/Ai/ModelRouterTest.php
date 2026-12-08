@@ -152,6 +152,21 @@ final class ModelRouterTest extends TestCase
         self::assertSame(AiProviderException::CONTRACT, $recorder->records()[0]->failureKind);
     }
 
+    public function testCompletionOverHardLimitIsContractFailure(): void
+    {
+        [$first, $second, $router, $recorder] = $this->chain();
+        $first->pushResult($this->aiResult('primary', 10, 51));
+
+        try {
+            $router->invoke($this->invocation(), $recorder);
+            self::fail('超过输出硬上限的成功结果应按契约错误拒绝');
+        } catch (AiException $error) {
+            self::assertSame('AI_PROVIDER_FAILED', $error->errorCode());
+        }
+        self::assertSame([], $second->calls());
+        self::assertSame(AiProviderException::CONTRACT, $recorder->records()[0]->failureKind);
+    }
+
     public function testEstimateUsesHighestCandidateCost(): void
     {
         [, , $router] = $this->chain();

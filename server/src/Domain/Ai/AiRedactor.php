@@ -61,9 +61,12 @@ final readonly class AiRedactor
     private function redactText(string $text): string
     {
         $text = preg_replace('/Bearer\s+[A-Za-z0-9._~+\/-]{8,}={0,2}/i', 'Bearer ' . self::PLACEHOLDER, $text) ?? $text;
-        $text = preg_replace('/\b(?:sk|xoxb|ghp|pat|ak|rk)[-_][A-Za-z0-9_-]{8,}\b/', self::PLACEHOLDER, $text) ?? $text;
+        $text = preg_replace('/\b(?:sk|sks|whs|xoxb|ghp|pat|ak|rk)[-_][A-Za-z0-9_-]{8,}\b/', self::PLACEHOLDER, $text) ?? $text;
         $text = preg_replace('/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/', self::PLACEHOLDER, $text) ?? $text;
         $text = preg_replace('/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/', self::PLACEHOLDER, $text) ?? $text;
+        $text = preg_replace('/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i', self::PLACEHOLDER, $text) ?? $text;
+        $text = preg_replace('/\b1[3-9]\d{9}\b/', self::PLACEHOLDER, $text) ?? $text;
+        $text = preg_replace('/\b\d{17}[\dXx]\b/', self::PLACEHOLDER, $text) ?? $text;
 
         return $text;
     }

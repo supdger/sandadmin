@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Module\Ai;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Ai\AiContextEngine;
 use Sandadmin\Domain\Ai\AiException;
+use Sandadmin\Domain\Ai\AiInvocation;
 use Sandadmin\Domain\Ai\AiMessage;
 use Sandadmin\Domain\Ai\AiOperation;
 use Sandadmin\Domain\Ai\AiOrgBook;
@@ -30,6 +31,7 @@ use Sandadmin\Domain\Ai\AiTemplateRegistry;
 use Sandadmin\Domain\Ai\AiUsage;
 use Sandadmin\Module\Ai\AiRuntime;
 use Sandadmin\Tests\Support\Ai\ArrayContextStore;
+use Sandadmin\Tests\Support\Ai\CallbackProvider;
 use Sandadmin\Tests\Support\Ai\FakeProvider;
 use Sandadmin\Tests\Support\Ai\MemoryQuotaStore;
 use Sandadmin\Tests\Support\Ai\MemoryUsageRecorder;
@@ -105,6 +107,50 @@ final class AiRuntimeTest extends TestCase
         }
 
         self::assertSame(['tokens' => 0, 'cost' => 0], $quota->usage(1, '2026-11'));
+        self::assertSame([], $store->keys());
+        $runtime->assertClean();
+    }
+
+    public function testNestedInvocationRestoresOuterScope(): void
+    {
+        $store = new ArrayContextStore();
+        $provider = new CallbackProvider(new AiProviderSpec(
+            'primary',
+            AiProviderKind::OpenAi,
+            'model-a',
+            'https://provider.example',
+            1000000,
+            1000000,
+        ), static function (): AiResult {
+            throw new \RuntimeException('嵌套测试回调尚未装配');
+        });
+        $registry = new AiProviderRegistry();
+        $registry->register($provider);
+        $quota = new MemoryQuotaStore();
+        $runtime = new AiRuntime(
+            new AiRouter($registry, new AiRouteBook(['answer' => [new AiRouteCandidate('primary')]])),
+            new AiContextEngine(),
+            new AiPromptRenderer(),
+            new AiTemplateRegistry(),
+            new AiOrgBook([new AiOrgConfig(1, true, 100, 20, 100, 0, 'USD')]),
+            $quota,
+            new MemoryUsageRecorder(),
+            $store,
+            new FixedClock(),
+        );
+        $provider->setCallback(function (AiInvocation $invocation) use ($runtime, $store): AiResult {
+            if ($invocation->requestId === 'outer') {
+                $runtime->chat(1, 'answer', [new AiMessage(AiRole::User, 'inner')], 20, 'inner');
+                self::assertSame(1, $store->get('ai.runtime.org'));
+                self::assertSame('outer', $store->get('ai.runtime.request'));
+            }
+
+            return $this->aiResult(10, 5);
+        });
+
+        $result = $runtime->chat(1, 'answer', [new AiMessage(AiRole::User, 'outer')], 20, 'outer');
+
+        self::assertSame('回答', $result->content);
         self::assertSame([], $store->keys());
         $runtime->assertClean();
     }
