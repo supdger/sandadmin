@@ -35,6 +35,10 @@ final class LoginGuardHttpTest extends TestCase
         $jwtOriginal = is_file($jwtPath) ? file_get_contents($jwtPath) : null;
         try {
             self::writeJwtConfig($server);
+            $runtime = $server . '/runtime';
+            if (!is_dir($runtime) && !mkdir($runtime, 0777, true) && !is_dir($runtime)) {
+                self::fail('webman 测试 runtime 目录创建失败');
+            }
             $userId = UserFixture::ensureUser($connection, '13800019999', '开发账号', '开发部门');
             $oldPassword = 'Aa1!' . bin2hex(random_bytes(6));
             $connection->update('sand_system_user', [
