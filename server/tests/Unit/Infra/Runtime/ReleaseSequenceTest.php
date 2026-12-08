@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Runtime;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Runtime\ProcessManifest;
 use Sandadmin\Infra\Runtime\ReleaseSequence;
 
 final class ReleaseSequenceTest extends TestCase
@@ -101,11 +102,47 @@ final class ReleaseSequenceTest extends TestCase
         self::assertNull(ReleaseSequence::readWorkerProcessName('php server.php webman http://0.0.0.0:19123'));
     }
 
-    public function testConfiguredProcessNamesReadTopLevelKeysWithoutExecutingConfig(): void
+    public function testEnabledProcessManifestMatchesWebmanEnableSemantics(): void
+    {
+        self::assertSame(
+            ['audit_relay', 'null_worker', 'webman'],
+            ProcessManifest::filterEnabledNames([
+                'webman' => [],
+                'monitor' => ['enable' => false],
+                'audit_relay' => ['enable' => true],
+                'null_worker' => ['enable' => null],
+                'zero_worker' => ['enable' => '0'],
+            ]),
+        );
+    }
+
+    public function testProcessManifestCliReadsRealConfig(): void
     {
         $root = dirname(__DIR__, 4);
+        $pipes = [];
+        $process = proc_open(
+            [PHP_BINARY, $root . '/bin/process-manifest.php'],
+            [
+                0 => ['file', '/dev/null', 'r'],
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ],
+            $pipes,
+        );
+        self::assertIsResource($process);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exitCode = proc_close($process);
 
-        self::assertContains('audit_relay', ReleaseSequence::readConfiguredProcessNames($root));
+        self::assertSame(0, $exitCode, is_string($stderr) ? $stderr : '');
+        $decoded = json_decode(is_string($stdout) ? $stdout : '', true);
+        self::assertIsArray($decoded);
+        $processes = $decoded['processes'] ?? null;
+        self::assertIsArray($processes);
+        self::assertContains('webman', $processes);
+        self::assertContains('audit_relay', $processes);
     }
 
     public function testRunningMasterMissingAuditRelayRejectsGracefulReleaseBeforeDrain(): void
@@ -129,8 +166,11 @@ PHP_FIXTURE);
         file_put_contents($root . '/runtime/webman.pid', (string) $masterPid);
         $startFile = realpath($root . '/start.php');
         self::assertIsString($startFile);
-        $runner = static function (array $command, ?string $cwd) use ($masterPid, $startFile): array {
+        $runner = static function (array $command, ?string $cwd) use ($masterPid, $startFile, $root): array {
             unset($cwd);
+            if ($command === [PHP_BINARY, $root . '/bin/process-manifest.php']) {
+                return ['exit_code' => 0, 'stdout' => '{"processes":["webman","audit_relay"]}', 'stderr' => ''];
+            }
             if ($command === ['ps', '-axo', 'pid=,ppid=']) {
                 return ['exit_code' => 0, 'stdout' => '987001 ' . $masterPid . "\n", 'stderr' => ''];
             }
@@ -153,6 +193,68 @@ PHP_FIXTURE);
         ]);
 
         self::assertSame(ReleaseSequence::EXIT_USAGE, $exitCode);
+        self::assertFileDoesNotExist($flagFile);
+        self::removeTree($root);
+    }
+
+    public function testDisabledMonitorDoesNotBlockGracefulReleasePreflight(): void
+    {
+        $root = sys_get_temp_dir() . '/release_sequence_' . bin2hex(random_bytes(6));
+        mkdir($root . '/config', 0700, true);
+        mkdir($root . '/vendor', 0700, true);
+        mkdir($root . '/runtime', 0700, true);
+        file_put_contents($root . '/start.php', "<?php\n");
+        file_put_contents($root . '/vendor/autoload.php', "<?php\n");
+        file_put_contents($root . '/config/server.php', "<?php\nreturn ['stop_timeout' => 30];\n");
+        $processes = [
+            'webman' => [],
+            'monitor' => ['enable' => false],
+            'audit_relay' => [],
+        ];
+        file_put_contents(
+            $root . '/config/process.php',
+            "<?php\nreturn ['webman' => [], 'monitor' => ['enable' => false], 'audit_relay' => []];\n",
+        );
+        $masterPid = getmypid();
+        self::assertIsInt($masterPid);
+        file_put_contents($root . '/runtime/webman.pid', (string) $masterPid);
+        $startFile = realpath($root . '/start.php');
+        self::assertIsString($startFile);
+        $runner = static function (array $command, ?string $cwd) use ($masterPid, $startFile, $root, $processes): array {
+            unset($cwd);
+            if ($command === [PHP_BINARY, $root . '/bin/process-manifest.php']) {
+                return [
+                    'exit_code' => 0,
+                    'stdout' => (string) json_encode(['processes' => ProcessManifest::filterEnabledNames($processes)]),
+                    'stderr' => '',
+                ];
+            }
+            if ($command === ['ps', '-axo', 'pid=,ppid=']) {
+                return ['exit_code' => 0, 'stdout' => '987001 ' . $masterPid . "\n" . '987002 ' . $masterPid . "\n", 'stderr' => ''];
+            }
+            if (($command[0] ?? null) === 'ps' && ($command[4] ?? null) === (string) $masterPid) {
+                return ['exit_code' => 0, 'stdout' => 'WorkerMan: master process  start_file=' . $startFile . "\n", 'stderr' => ''];
+            }
+            if (($command[0] ?? null) === 'ps' && ($command[4] ?? null) === '987001') {
+                return ['exit_code' => 0, 'stdout' => "WorkerMan: worker process  webman http://0.0.0.0:19123\n", 'stderr' => ''];
+            }
+            if (($command[0] ?? null) === 'ps' && ($command[4] ?? null) === '987002') {
+                return ['exit_code' => 0, 'stdout' => "WorkerMan: worker process  audit_relay none\n", 'stderr' => ''];
+            }
+
+            return ['exit_code' => 127, 'stdout' => '', 'stderr' => 'unexpected command'];
+        };
+        $flagFile = $root . '/runtime/release/drain.json';
+
+        $exitCode = (new ReleaseSequence($runner))->run([
+            '--server-root=' . $root,
+            '--base-url=http://127.0.0.1:19123',
+            '--flag-file=' . $flagFile,
+            '--lb-wait-seconds=0',
+            '--dry-run',
+        ]);
+
+        self::assertSame(ReleaseSequence::EXIT_OK, $exitCode);
         self::assertFileDoesNotExist($flagFile);
         self::removeTree($root);
     }
@@ -200,8 +302,11 @@ PHP_FIXTURE);
         self::assertIsResource($server);
 
         $reloaded = false;
-        $runner = static function (array $command, ?string $cwd) use ($masterPid, $startFile, $port, &$reloaded): array {
+        $runner = static function (array $command, ?string $cwd) use ($masterPid, $startFile, $port, $root, &$reloaded): array {
             unset($cwd);
+            if ($command === [PHP_BINARY, $root . '/bin/process-manifest.php']) {
+                return ['exit_code' => 0, 'stdout' => '{"processes":["webman","audit_relay"]}', 'stderr' => ''];
+            }
             if ($command === ['ps', '-axo', 'pid=,ppid=']) {
                 $children = $reloaded
                     ? '987003 ' . $masterPid . "\n"

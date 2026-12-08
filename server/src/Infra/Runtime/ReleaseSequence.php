@@ -228,24 +228,6 @@ final class ReleaseSequence
     }
 
     /**
-     * process.php 顶层进程键按仓库固定缩进解析；不执行配置文件，避免发布工具
-     * 在 master 校验前装配日志、环境或插件目录。
-     *
-     * @return list<string>
-     */
-    public static function readConfiguredProcessNames(string $serverRoot): array
-    {
-        $file = $serverRoot . '/config/process.php';
-        $raw = is_file($file) ? file_get_contents($file) : false;
-        if ($raw === false) {
-            throw new \RuntimeException('config/process.php 不存在或不可读');
-        }
-        preg_match_all('/^    [\'\"]([A-Za-z0-9_]+)[\'\"]\s*=>\s*\[/m', $raw, $matches);
-
-        return array_values(array_unique($matches[1]));
-    }
-
-    /**
      * @param list<int> $before
      * @param list<int> $current
      */
@@ -315,7 +297,7 @@ final class ReleaseSequence
             throw new \RuntimeException('pid 文件指向的 master 不属于当前 start.php');
         }
 
-        $requiredProcesses = self::readConfiguredProcessNames($serverRoot);
+        $requiredProcesses = $this->readEnabledProcessNames($serverRoot);
         $missingProcesses = array_values(array_diff($requiredProcesses, $this->workerProcessNames($masterPid)));
         if ($missingProcesses !== []) {
             throw new \RuntimeException(
@@ -595,6 +577,37 @@ final class ReleaseSequence
         sort($workers);
 
         return $workers;
+    }
+
+    /**
+     * 启用进程必须以 webman 同一份配置装载结果为准；静态抄键会误把 enable=false
+     * 的合法禁用进程当成必需进程。
+     *
+     * @return list<string>
+     */
+    private function readEnabledProcessNames(string $serverRoot): array
+    {
+        $result = $this->runCommand(
+            [PHP_BINARY, $serverRoot . '/bin/process-manifest.php'],
+            $serverRoot,
+        );
+        if ($result['exit_code'] !== 0) {
+            throw new \RuntimeException('启用进程清单读取失败 exit_code=' . $result['exit_code']);
+        }
+        $decoded = json_decode($result['stdout'], true);
+        $processes = is_array($decoded) ? ($decoded['processes'] ?? null) : null;
+        if (!is_array($processes) || !array_is_list($processes)) {
+            throw new \RuntimeException('启用进程清单形状非法');
+        }
+        $names = [];
+        foreach ($processes as $name) {
+            if (!is_string($name) || $name === '') {
+                throw new \RuntimeException('启用进程清单包含非法进程名');
+            }
+            $names[] = $name;
+        }
+
+        return array_values(array_unique($names));
     }
 
     /** @return list<string> */
