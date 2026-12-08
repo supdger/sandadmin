@@ -88,7 +88,6 @@ final class ContractSuccessFixtures
         $account = self::seedUser();
         [$requestStatus] = self::http('POST', '/api/admin/v1/auth/recovery/email-links', ['account' => $account['username']]);
         TestCase::assertSame(200, $requestStatus);
-        self::processRecoveryRequests();
         $token = self::proofFor($account['user_id']);
         [$status, $body] = self::http('POST', '/api/admin/v1/auth/recovery/verifications', ['token' => $token]);
         TestCase::assertSame(200, $status);
@@ -102,7 +101,6 @@ final class ContractSuccessFixtures
         $account = self::seedUser();
         [$requestStatus] = self::http('POST', '/api/admin/v1/auth/recovery/email-links', ['account' => $account['username']]);
         TestCase::assertSame(200, $requestStatus);
-        self::processRecoveryRequests();
         $token = self::proofFor($account['user_id']);
         $newPassword = 'Aa1Contract' . bin2hex(random_bytes(5));
         [$status, $body] = self::http('POST', '/api/admin/v1/auth/recovery/password', [
@@ -144,17 +142,23 @@ final class ContractSuccessFixtures
     private static function processRecoveryRequests(): void
     {
         $connection = self::db();
-        (new RecoveryDeliveryWorker([], new RecoveryQueueCipher(self::QUEUE_KEY), $connection))->processRequests($connection);
+        (new RecoveryDeliveryWorker([], new RecoveryQueueCipher(self::QUEUE_KEY), $connection))->processRequests($connection, 100);
     }
 
     private static function proofFor(int $userId): string
     {
-        $envelope = self::db()->fetchOne(
-            'SELECT o.payload_envelope FROM sand_system_recovery_outbox o'
-            . ' JOIN sand_system_recovery_ticket t ON t.id = o.ticket_id'
-            . ' WHERE t.user_id = ? ORDER BY o.id DESC LIMIT 1',
-            [$userId],
-        );
+        $envelope = null;
+        for ($index = 0; $index < 70 && !is_string($envelope); $index++) {
+            $envelope = self::db()->fetchOne(
+                'SELECT o.payload_envelope FROM sand_system_recovery_outbox o'
+                . ' JOIN sand_system_recovery_ticket t ON t.id = o.ticket_id'
+                . ' WHERE t.user_id = ? ORDER BY o.id DESC LIMIT 1',
+                [$userId],
+            );
+            if (!is_string($envelope)) {
+                self::processRecoveryRequests();
+            }
+        }
         TestCase::assertIsString($envelope);
         $payload = (new RecoveryQueueCipher(self::QUEUE_KEY))->open($envelope);
         TestCase::assertNotNull($payload);
