@@ -101,4 +101,4 @@ GRANT SELECT, INSERT ON sand_system_setting TO <运行角色>;
 3. 由发布签核记录把目标库、发行版、floor、writer 清单和排干证明放在同一审批中，得到 `approval` 引用。
 4. 配置 `DB_LEGACY_SNOWFLAKE_MODE=leased`、floor、evidence 与 drain 文件后启动；启动失败必须回退配置并重新签核，不能跳过校验。
 5. 切回 `compat` 前必须先停新 writer。`floor` 只在 `leased` 下约束受控表，不会阻断 compat 的既有 MySQL 雪花写点。PostgreSQL 序列不因显式雪花自动前移，MySQL 下一个自增值可能随显式大值前进；两者都必须用测试库验证默认取号不撞已提交行，不能把重置序列或改现存 id 当回退手段。
-6. 同一证据回切 leased 只适用于 compat 期间受控表没有发生任何默认写的演习式回退：PostgreSQL 会用 identity 序列逐字复核，序列已推进即拒绝；MySQL `auto_increment` 无法可靠区分 leased 大 id 与 compat 后续默认写，运维上必须把 compat 期间的任何受控表写入都视为旧证据失效。发生写入后必须重新停 writer、生成新排干证明和签核证据，并按 runbook 明确退役旧登记；缺失登记后的首次启动仍按新证明逐字复核，不靠大 id 猜测已切换。
+6. 同一证据回切 leased 只适用于 compat 期间受控表没有发生任何写入的演习式回退：PostgreSQL 会用 identity 序列逐字复核，序列已推进即拒绝；MySQL `auto_increment` 无法可靠区分 leased 大 id 与 compat 后续默认写，运维上必须把 compat 期间的任何受控表写入都视为旧证据失效。发生写入后必须重新停 writer、生成新排干证明和签核证据，并按 runbook 明确退役旧登记；缺失登记后的首次启动仍按新证明逐字复核，不靠大 id 猜测已切换。
