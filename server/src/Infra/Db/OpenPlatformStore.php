@@ -38,10 +38,7 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
             'revoke_time' => $this->nullableTime($key->revokeTime),
             'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
         ];
-        $changed = $this->connection->update('sand_open_api_key', $data, ['id' => $key->id]);
-        if ($changed === 0) {
-            $this->connection->insert('sand_open_api_key', ['id' => $key->id, 'create_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC')))] + $data);
-        }
+        $this->saveRow('sand_open_api_key', $key->id, $data, ['scopes_json']);
     }
 
     public function findKey(string $id): ?ApiKey
@@ -82,10 +79,7 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
             'failure_count' => $subscription->failureCount,
             'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
         ];
-        $changed = $this->connection->update('sand_open_webhook_subscription', $data, ['id' => $subscription->id]);
-        if ($changed === 0) {
-            $this->connection->insert('sand_open_webhook_subscription', ['id' => $subscription->id, 'create_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC')))] + $data);
-        }
+        $this->saveRow('sand_open_webhook_subscription', $subscription->id, $data, ['topics_json']);
     }
 
     public function findSubscription(string $id): ?WebhookSubscription
@@ -134,10 +128,7 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
             'error' => $delivery->error,
             'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
         ];
-        $changed = $this->connection->update('sand_open_webhook_delivery', $data, ['id' => $delivery->id]);
-        if ($changed === 0) {
-            $this->connection->insert('sand_open_webhook_delivery', ['id' => $delivery->id, 'create_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC')))] + $data);
-        }
+        $this->saveRow('sand_open_webhook_delivery', $delivery->id, $data);
     }
 
     public function findDelivery(string $subscriptionId, string $eventId): ?WebhookDelivery
@@ -170,6 +161,36 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
             $items[] = $this->deliveryRow($row);
         }
         return $items;
+    }
+
+    /**
+     * 用数据库自己的冲突更新语义做原子 upsert；MySQL 对内容不变的 UPDATE 返回 0，
+     * 不能把 affected rows 当作“行不存在”。
+     *
+     * @param array<string, string|int|null> $data
+     * @param list<string> $jsonColumns
+     */
+    private function saveRow(string $table, string $id, array $data, array $jsonColumns = []): void
+    {
+        $dialect = $this->dialect();
+        $now = $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
+        $row = ['id' => $id, 'create_time' => $now] + $data;
+        $columns = array_keys($row);
+        $quoted = [];
+        $placeholders = [];
+        foreach ($columns as $column) {
+            $quoted[] = $dialect->identifier($column);
+            $placeholder = ':' . $column;
+            $placeholders[] = in_array($column, $jsonColumns, true) ? $dialect->jsonParameter($placeholder) : $placeholder;
+        }
+        $updates = [];
+        foreach (array_keys($data) as $column) {
+            $updates[$column] = null;
+        }
+        $sql = 'INSERT INTO ' . $dialect->identifier($table)
+            . ' (' . implode(', ', $quoted) . ') VALUES (' . implode(', ', $placeholders) . ') '
+            . $dialect->upsertClause(['id'], $updates);
+        $this->connection->executeStatement($sql, $row);
     }
 
     /** @param array<string, mixed> $row */
