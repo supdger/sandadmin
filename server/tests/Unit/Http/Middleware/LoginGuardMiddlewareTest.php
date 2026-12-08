@@ -169,7 +169,7 @@ final class LoginGuardMiddlewareTest extends TestCase
 
     public function testSuccessfulResponseSurvivesGuardClearFailure(): void
     {
-        $guard = new LoginGuard(new ClearBrokenGuardStore(), new GuardPolicy(3, 4, 10, 40, 100, 60));
+        $guard = new LoginGuard(new FailingClearStore(), new GuardPolicy(3, 4, 10, 40, 100, 60));
         $middleware = new LoginGuardMiddleware($guard, null, static fn (Request $request): string => $request->getRemoteIp());
 
         $response = $middleware->process(
@@ -201,7 +201,7 @@ final class LoginGuardMiddlewareTest extends TestCase
 }
 
 /** 读取正常但成功清理永远失败的防爆破存储替身。 */
-final class ClearBrokenGuardStore implements \Sandadmin\Domain\Security\GuardStore
+final class FailingClearStore implements \Sandadmin\Domain\Security\GuardStore
 {
     public function load(string $kind, string $subject): \Sandadmin\Domain\Security\GuardSubject
     {
