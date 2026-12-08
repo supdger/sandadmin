@@ -37,13 +37,47 @@ final class NotificationHttp
     {
         $actor = self::requireActor($actor);
         $page = self::positiveInt($query['page'] ?? null, 1);
+        $unreadOnly = ($query['unread_only'] ?? null) === true
+            || ($query['unread_only'] ?? null) === 'true'
+            || ($query['unread_only'] ?? null) === '1';
+        $pagination = is_string($query['pagination'] ?? null) ? strtolower((string) $query['pagination']) : null;
+        if ($pagination === 'cursor') {
+            foreach (['page', 'page_size', 'sort'] as $legacyKey) {
+                if (array_key_exists($legacyKey, $query)) {
+                    throw NotificationException::invalidCursor([$legacyKey => ['游标分页不能混用旧分页参数']]);
+                }
+            }
+            $limitRaw = $query['limit'] ?? 20;
+            $limit = filter_var($limitRaw, FILTER_VALIDATE_INT);
+            if (!is_int($limit) || $limit < 1 || $limit > 100) {
+                throw NotificationException::invalidCursor(['limit' => ['limit 必须是 1 到 100 的整数']]);
+            }
+            $cursor = is_string($query['cursor'] ?? null) ? (string) $query['cursor'] : '';
+            try {
+                $page = $inbox->listInboxCursor($actor->userId, $actor->deptId, $unreadOnly, $limit, new \DateTimeImmutable('now', new \DateTimeZone('UTC')), $cursor);
+            } catch (\InvalidArgumentException) {
+                throw NotificationException::invalidCursor(['cursor' => ['分页游标不正确，请回到第一页重新查看']]);
+            } catch (\RuntimeException) {
+                throw NotificationException::dependencyUnavailable();
+            }
+
+            return ApiOutcome::ok([
+                'items' => $page->items,
+                'next_cursor' => $page->nextCursor,
+                'has_more' => $page->hasMore,
+            ], $requestId);
+        }
+        if ($pagination !== null && $pagination !== 'offset') {
+            throw NotificationException::invalidCursor(['pagination' => ['pagination 只能是 cursor 或 offset']]);
+        }
+
         $pageSize = self::positiveInt($query['page_size'] ?? null, 20);
         if ($pageSize > 100) {
             $pageSize = 100;
         }
-        $unreadOnly = ($query['unread_only'] ?? null) === true
-            || ($query['unread_only'] ?? null) === 'true'
-            || ($query['unread_only'] ?? null) === '1';
+        if (($page - 1) * $pageSize > 1000) {
+            throw NotificationException::invalidCursor(['page' => ['页数太深了，请改用游标分页继续查看']]);
+        }
         $pageResult = $inbox->listInbox(
             $actor->userId,
             $actor->deptId,

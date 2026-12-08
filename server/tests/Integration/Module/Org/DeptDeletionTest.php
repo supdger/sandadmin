@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Org;
 use Sandadmin\Module\Org\DeptDeletion;
 use Sandadmin\Module\Org\Exception\DeptNotEmptyException;
 use Sandadmin\Module\Org\Exception\DeptNotFoundException;
+use Sandadmin\Module\Org\Exception\DeptStaleVersionException;
 
 /** 删除部门联动（J7）：预检口径、同事务复检、受影响角色降级。需要 SAND_TEST_DB_URL（见 OrgCase）。 */
 final class DeptDeletionTest extends OrgCase
@@ -47,6 +48,7 @@ final class DeptDeletionTest extends OrgCase
                 'user_count' => 2,
                 'child_count' => 1,
                 'affected_roles' => [['id' => $soleRole, 'name' => '只看技术部']],
+                'version' => '1',
             ],
             $check->jsonSerialize(),
         );
@@ -118,6 +120,24 @@ final class DeptDeletionTest extends OrgCase
         }
 
         self::assertNotNull($this->depts->find($deptId));
+    }
+
+    public function testDeleteWithMismatchedVersionThrowsAndKeepsDept(): void
+    {
+        $deptId = $this->addDept('技术部');
+
+        $this->expectException(DeptStaleVersionException::class);
+        $this->deletion->delete($deptId, 99);
+    }
+
+    public function testDeleteWithCurrentVersionSucceeds(): void
+    {
+        $deptId = $this->addDept('技术部');
+        $check = $this->deletion->check($deptId);
+
+        $this->deletion->delete($deptId, $check->version);
+
+        self::assertNull($this->depts->find($deptId));
     }
 
     public function testDeleteMissingDeptThrows(): void

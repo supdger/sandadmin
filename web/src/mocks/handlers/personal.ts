@@ -685,6 +685,18 @@ export default [
         return { ...item, read_time: readTime };
       })
       .filter((item) => !unreadOnly || item.read_time === null);
+    if (url.searchParams.get('pagination') === 'cursor') {
+      const limit = Math.min(Number(url.searchParams.get('limit')) || 20, 100);
+      const cursor = url.searchParams.get('cursor');
+      const start = cursor === 'mock-cursor-2' ? Math.min(limit, items.length) : 0;
+      const pageItems = items.slice(start, start + limit);
+      const hasMore = start + limit < items.length;
+      return okV1({
+        items: pageItems,
+        next_cursor: hasMore ? 'mock-cursor-2' : null,
+        has_more: hasMore,
+      });
+    }
     const start = (page - 1) * pageSize;
     return okV1({
       items: items.slice(start, start + pageSize),

@@ -82,6 +82,88 @@ describe('NotificationsPage', () => {
     await waitFor(() => expect(readCalls).toBe(1));
   });
 
+  it('uses cursor pagination without page parameters when opening the next page', async () => {
+    setToken('mock-admin-token');
+    const seen: string[] = [];
+    server.use(
+      http.get(`${base}/notifications`, ({ request }) => {
+        const url = new URL(request.url);
+        seen.push(url.search);
+        if (url.searchParams.get('cursor') === 'cursor-2') {
+          return HttpResponse.json({
+            code: 'OK',
+            data: {
+              items: [{
+                id: 'ntf-next', kind: 'notification', source_code: 'test', text: '第二页消息',
+                title: null, announcement_id: null, link: null, read_time: null,
+                create_time: '2026-01-01T00:00:00Z', pinned: false,
+              }],
+              next_cursor: null,
+              has_more: false,
+            },
+            request_id: 't',
+          });
+        }
+        return HttpResponse.json({
+          code: 'OK',
+          data: {
+            items: [{
+              id: 'ntf-first', kind: 'notification', source_code: 'test', text: '第一页消息',
+              title: null, announcement_id: null, link: null, read_time: null,
+              create_time: '2026-01-02T00:00:00Z', pinned: false,
+            }],
+            next_cursor: 'cursor-2',
+            has_more: true,
+          },
+          request_id: 't',
+        });
+      }),
+    );
+    renderPage();
+
+    expect(await screen.findByText('第一页消息')).toBeInTheDocument();
+    expect(seen[0]).toContain('pagination=cursor');
+    expect(seen[0]).not.toContain('page=');
+    await userEvent.click(screen.getByRole('button', { name: '下一页' }));
+
+    expect(await screen.findByText('第二页消息')).toBeInTheDocument();
+    expect(seen.some((query) => query.includes('cursor=cursor-2'))).toBe(true);
+  });
+
+  it('restartsWhenFilterChanges', async () => {
+    setToken('mock-admin-token');
+    const seen: string[] = [];
+    server.use(
+      http.get(`${base}/notifications`, ({ request }) => {
+        const url = new URL(request.url);
+        seen.push(url.search);
+        return HttpResponse.json({
+          code: 'OK',
+          data: {
+            items: [{
+              id: 'ntf-first', kind: 'notification', source_code: 'test', text: '第一页消息',
+              title: null, announcement_id: null, link: null, read_time: null,
+              create_time: '2026-01-02T00:00:00Z', pinned: false,
+            }],
+            next_cursor: 'cursor-2',
+            has_more: true,
+          },
+          request_id: 't',
+        });
+      }),
+    );
+    renderPage();
+
+    expect(await screen.findByText('第一页消息')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: '未读' }));
+
+    await waitFor(() => {
+      const unreadQuery = seen.find((query) => query.includes('unread_only=true'));
+      expect(unreadQuery).toBeTruthy();
+      expect(unreadQuery).not.toContain('cursor=');
+    });
+  });
+
   it('shows the unread empty state on the unread tab after read-all', async () => {
     setToken('mock-admin-token');
     renderPage('/notifications?tab=unread');

@@ -12,6 +12,8 @@ use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Tests\Support\UserFixture;
+use Sandadmin\Infra\Db\Query\CursorCodec;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Notification\NotificationRepository;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Tests\Support\NotificationFixture;
@@ -65,7 +67,7 @@ final class NotificationRepositoryTest extends TestCase
     protected function setUp(): void
     {
         self::wipe();
-        $this->inbox = new NotificationRepository(self::$conn);
+        $this->inbox = new NotificationRepository(self::$conn, new CursorCodec(str_repeat('k', 32)));
     }
 
     private static function wipe(): void
@@ -215,6 +217,83 @@ final class NotificationRepositoryTest extends TestCase
             OrgSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_announcement_read WHERE user_id = ?', [self::$userId])),
             '全员 + 本部门公告各记一条已读，过期公告不记',
         );
+    }
+
+    public function testCursorPagesMergeBothSourcesWithoutDuplicates(): void
+    {
+        $n1 = NotificationFixture::insertNotification(self::$conn, self::$userId, ['text' => 'cknotif一', 'create_time' => '2026-01-05T00:00:00+00:00']);
+        $a1 = NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif一公告', 'published_time' => '2026-01-04T00:00:00+00:00']);
+        $n2 = NotificationFixture::insertNotification(self::$conn, self::$userId, ['text' => 'cknotif二', 'create_time' => '2026-01-03T00:00:00+00:00']);
+        $a2 = NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif二公告', 'published_time' => '2026-01-02T00:00:00+00:00']);
+        $n3 = NotificationFixture::insertNotification(self::$conn, self::$userId, ['text' => 'cknotif三', 'create_time' => '2026-01-01T00:00:00+00:00']);
+
+        $first = $this->inbox->listInboxCursor(self::$userId, null, false, 2, $this->now());
+        self::assertSame([(string) $n1, (string) $a1], array_column($first->items, 'id'));
+        self::assertTrue($first->hasMore);
+        self::assertNotNull($first->nextCursor);
+
+        $second = $this->inbox->listInboxCursor(self::$userId, null, false, 2, $this->now(), $first->nextCursor ?? '');
+        self::assertSame([(string) $n2, (string) $a2], array_column($second->items, 'id'));
+        self::assertTrue($second->hasMore);
+
+        $third = $this->inbox->listInboxCursor(self::$userId, null, false, 2, $this->now(), $second->nextCursor ?? '');
+        self::assertSame([(string) $n3], array_column($third->items, 'id'));
+        self::assertFalse($third->hasMore);
+        self::assertNull($third->nextCursor);
+    }
+
+    public function testSeekAcrossSameSecondSameLargeId(): void
+    {
+        $id = 9007199254740993;
+        $time = SqlDialect::fromConnection(self::$conn)->formatTime(new \DateTimeImmutable('2026-01-05T00:00:00+00:00'));
+        self::$conn->executeStatement(
+            'INSERT INTO sand_system_notification (id, user_id, source_code, text, create_time) VALUES (:id, :uid, :source, :text, :time)',
+            ['id' => $id, 'uid' => self::$userId, 'source' => 'test', 'text' => 'cknotif大编号通知', 'time' => $time],
+        );
+        self::$conn->executeStatement(
+            'INSERT INTO sand_system_announcement (id, title, content, scope, level, pinned, state, published_time, create_time, update_time)'
+            . ' VALUES (:id, :title, :content, :scope, :level, false, :state, :time, :time, :time)',
+            [
+                'id' => $id,
+                'title' => 'cknotif大编号公告',
+                'content' => '<p>tie</p>',
+                'scope' => 'all',
+                'level' => 'normal',
+                'state' => 'published',
+                'time' => $time,
+            ],
+        );
+
+        $first = $this->inbox->listInboxCursor(self::$userId, null, false, 1, $this->now());
+        self::assertSame('announcement', $first->items[0]['kind'] ?? null, '同时同号时公告秩 1 排在通知秩 0 前');
+        self::assertSame((string) $id, $first->items[0]['id'] ?? null);
+        $second = $this->inbox->listInboxCursor(self::$userId, null, false, 1, $this->now(), $first->nextCursor ?? '');
+        self::assertSame('notification', $second->items[0]['kind'] ?? null);
+        self::assertSame((string) $id, $second->items[0]['id'] ?? null, '大于 2^53 的编号必须按字符串无损返回');
+    }
+
+    public function testCursorRejectsReuseAcrossUnreadFilter(): void
+    {
+        NotificationFixture::insertNotification(self::$conn, self::$userId, ['create_time' => '2026-01-05T00:00:00+00:00']);
+        NotificationFixture::insertNotification(self::$conn, self::$userId, ['create_time' => '2026-01-04T00:00:00+00:00']);
+        $first = $this->inbox->listInboxCursor(self::$userId, null, false, 1, $this->now());
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->inbox->listInboxCursor(self::$userId, null, true, 1, $this->now(), $first->nextCursor ?? '');
+    }
+
+    public function testCursorHonorsAnnouncementVisibilityAndUnreadFilter(): void
+    {
+        $visible = NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif部门可见', 'scope' => 'dept', 'published_time' => '2026-01-05T00:00:00+00:00']);
+        $this->addDeptLink($visible, self::$deptId);
+        $read = NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif已读可见', 'published_time' => '2026-01-04T00:00:00+00:00']);
+        $this->addRead($read, self::$userId);
+        NotificationFixture::insertAnnouncement(self::$conn, ['title' => 'cknotif草稿游标', 'state' => 'draft', 'published_time' => null]);
+
+        $page = $this->inbox->listInboxCursor(self::$userId, self::$deptId, true, 10, $this->now());
+
+        self::assertSame([(string) $visible], array_column($page->items, 'id'));
+        self::assertFalse($page->hasMore);
     }
 
     public function testMarkAllReadIsIdempotent(): void

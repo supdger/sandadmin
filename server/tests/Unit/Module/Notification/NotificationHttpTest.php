@@ -94,6 +94,34 @@ final class NotificationHttpTest extends TestCase
         }
     }
 
+    public function testCursorAndLegacyContractsCoexist(): void
+    {
+        foreach ([['page' => 2], ['page_size' => 20], ['sort' => 'create_time']] as $mixed) {
+            try {
+                NotificationHttp::index($this->inbox(), $this->actor(), ['pagination' => 'cursor'] + $mixed, 'req-cursor');
+                self::fail('游标模式混带旧分页参数应拒绝');
+            } catch (NotificationException $error) {
+                self::assertSame(422, $error->status);
+                self::assertSame(ErrorCodeRegistry::VALIDATION_FAILED, $error->errorCode);
+            }
+        }
+
+        try {
+            NotificationHttp::index($this->inbox(), $this->actor(), ['pagination' => 'cursor', 'limit' => 101], 'req-cursor');
+            self::fail('limit 超出 1..100 应拒绝');
+        } catch (NotificationException $error) {
+            self::assertArrayHasKey('limit', $error->fields);
+        }
+
+        try {
+            NotificationHttp::index($this->inbox(), $this->actor(), ['page' => 52, 'page_size' => 20], 'req-legacy');
+            self::fail('旧分页 OFFSET 超过 1000 应拒绝');
+        } catch (NotificationException $error) {
+            self::assertSame(422, $error->status);
+            self::assertArrayHasKey('page', $error->fields);
+        }
+    }
+
     public function testFailureEnvelope(): void
     {
         $result = NotificationHttp::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '没有权限', [], 'req-6');

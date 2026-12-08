@@ -36,6 +36,7 @@ final class DeptFactory
             $status,
             $createTime ?? $fixed,
             $updateTime ?? $fixed,
+            1,
         );
     }
 }
