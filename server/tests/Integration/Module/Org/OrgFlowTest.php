@@ -129,7 +129,7 @@ final class OrgFlowTest extends TestCase
             'dept_id' => $dept['id'],
             'role_ids' => [$role['id']],
         ], $this->actor, 'req-user-2', '127.0.0.1', null);
-        $again = self::$kernel->users->show(OrgSql::int($created['id']));
+        $again = self::$kernel->users->show(OrgSql::int($created['id']), $this->actor);
         $this->assertSame('甲测改名', $renamed['nickname']);
         $this->assertSame('甲测改名', $again['nickname']);
 
@@ -453,7 +453,7 @@ final class OrgFlowTest extends TestCase
         ], $this->actor, 'req-pf-up', '127.0.0.1', null);
         $this->assertSame('甲测资料改', $saved['nickname']);
         $this->assertSame('甲测资料部门', $saved['dept_name']);
-        $again = self::$kernel->users->show(OrgSql::int($user['id']));
+        $again = self::$kernel->users->show(OrgSql::int($user['id']), $this->actor);
         $this->assertSame('enabled', $again['status']);
     }
 

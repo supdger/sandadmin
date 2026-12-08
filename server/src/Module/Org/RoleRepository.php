@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\ArrayParameterType;
+use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Repository;
 use Sandadmin\Infra\Db\Row;
 
@@ -19,6 +20,14 @@ use Sandadmin\Infra\Db\Row;
  */
 final class RoleRepository extends Repository
 {
+    private readonly AuthzVersionService $versions;
+
+    public function __construct(Connection $connection, ?AuthzVersionService $versions = null)
+    {
+        parent::__construct($connection);
+        $this->versions = $versions ?? new AuthzVersionService($connection);
+    }
+
     protected function table(): string
     {
         return 'sand_system_role';
@@ -108,12 +117,16 @@ final class RoleRepository extends Repository
             return 0;
         }
 
-        return (int) $this->connection->executeStatement(
-            "UPDATE sand_system_role"
-            . " SET data_scope = 'self', authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP"
-            . ' WHERE id IN (:ids)',
-            ['ids' => $roleIds],
-            ['ids' => ArrayParameterType::INTEGER],
-        );
+        return (int) $this->connection->transactional(function () use ($roleIds): int {
+            $this->versions->bumpRoleHolders($roleIds, AuthzVersionService::CAUSE_DATA_SCOPE_CHANGED);
+
+            return (int) $this->connection->executeStatement(
+                "UPDATE sand_system_role"
+                . " SET data_scope = 'self', authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP"
+                . ' WHERE id IN (:ids)',
+                ['ids' => $roleIds],
+                ['ids' => ArrayParameterType::INTEGER],
+            );
+        });
     }
 }

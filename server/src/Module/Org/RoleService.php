@@ -22,12 +22,15 @@ final class RoleService
     private const SCOPES = ['all', 'dept_and_child', 'dept', 'self', 'custom'];
 
     private ?SqlDialect $dialect = null;
+    private readonly AuthzVersionService $versions;
 
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
+        ?AuthzVersionService $versions = null,
     ) {
+        $this->versions = $versions ?? new AuthzVersionService($connection);
     }
 
     private function dialect(): SqlDialect
@@ -129,9 +132,10 @@ final class RoleService
         try {
             $this->connection->transactional(function () use ($id, $draft, $actor, $before, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
-                    'UPDATE sand_system_role SET name = :name, remark = :remark, status = :status, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                    'UPDATE sand_system_role SET name = :name, remark = :remark, status = :status, authz_version = authz_version + 1, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                     ['name' => $draft['name'], 'remark' => $draft['remark'], 'status' => $draft['status'], 'by' => $actor->writerId(), 'id' => $id],
                 );
+                $this->versions->bumpRoleHolders([$id], AuthzVersionService::CAUSE_ROLE_CHANGED);
                 $this->audit->record(
                     $actor,
                     'role',
@@ -206,6 +210,7 @@ final class RoleService
                     ['new_id' => $replacementRoleId, 'old_id' => $id],
                 );
             }
+            $this->versions->bumpUsers($userIds, AuthzVersionService::CAUSE_ROLE_CHANGED);
             $this->connection->executeStatement('DELETE FROM sand_system_role WHERE id = ?', [$id]);
             $detail = $replacementName === null ? '删除了角色' . $name : '删除了角色' . $name . '，' . $moved . '个人换成了' . $replacementName;
             $this->audit->record($actor, 'role', 'delete', $detail, 'role', (string) $id, $name, $requestId, $ip, $device);
@@ -269,9 +274,10 @@ final class RoleService
         $name = OrgSql::str($row['name'] ?? null);
         $this->connection->transactional(function () use ($id, $status, $actor, $name, $requestId, $ip, $device): void {
             $this->connection->executeStatement(
-                'UPDATE sand_system_role SET status = :status, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                'UPDATE sand_system_role SET status = :status, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['status' => $status, 'id' => $id],
             );
+            $this->versions->bumpRoleHolders([$id], AuthzVersionService::CAUSE_ROLE_CHANGED);
             $verb = $status === 2 ? '停用了角色' : '启用了角色';
             $this->audit->record($actor, 'role', 'update', $verb . $name, 'role', (string) $id, $name, $requestId, $ip, $device);
         });
@@ -356,10 +362,7 @@ final class RoleService
                 'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['scope' => $scope, 'id' => $id],
             );
-            $affected = OrgSql::int($this->connection->fetchOne(
-                'SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = ?',
-                [$id],
-            ));
+            $affected = $this->versions->bumpRoleHolders([$id], AuthzVersionService::CAUSE_DATA_SCOPE_CHANGED);
             $this->audit->record($actor, 'role', 'update', '保存了角色' . $name . '的权限', 'role', (string) $id, $name, $requestId, $ip, $device);
         });
 

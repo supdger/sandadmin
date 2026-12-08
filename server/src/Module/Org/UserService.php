@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Org;
 
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\PermissionRegistry;
@@ -25,12 +26,18 @@ final class UserService
     private const ADMIN_CODES = PermissionRegistry::ADMIN_CODES;
 
     private ?SqlDialect $dialect = null;
+    private readonly DataScopeResolver $scopes;
+    private readonly AuthzVersionService $versions;
 
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
+        ?DataScopeResolver $scopes = null,
+        ?AuthzVersionService $versions = null,
     ) {
+        $this->scopes = $scopes ?? new DataScopeResolver($connection);
+        $this->versions = $versions ?? new AuthzVersionService($connection);
     }
 
     private function dialect(): SqlDialect
@@ -43,7 +50,7 @@ final class UserService
      *
      * @return array{items: list<array<string, mixed>>, total: int, page: int, page_size: int}
      */
-    public function search(array $query): array
+    public function search(array $query, OrgActor $actor): array
     {
         $page = $this->page($query['page'] ?? null);
         $pageSize = $this->pageSize($query['page_size'] ?? null);
@@ -54,8 +61,10 @@ final class UserService
         $postId = $this->queryId($query['post_id'] ?? null, 'post_id');
         $deptIds = $deptId === null ? [] : $this->deptAndChildren($deptId);
 
-        $where = ['u.delete_time IS NULL'];
-        $params = [];
+        $scope = $this->scopes->resolveForActor($actor)->buildCondition('u.id', 'u.dept_id');
+        $where = ['u.delete_time IS NULL', $scope->sql];
+        $params = $scope->params;
+        $types = $scope->types;
         if ($keyword !== '') {
             $dialect = $this->dialect();
             // username 为 NULL 时 like 结果等同空串不匹配：模式含转义后的字面字符，空串命中不了
@@ -69,7 +78,9 @@ final class UserService
             $params['status'] = $status;
         }
         if ($deptIds !== []) {
-            $where[] = 'u.dept_id IN (' . implode(',', $deptIds) . ')';
+            $where[] = 'u.dept_id IN (:filter_dept_ids)';
+            $params['filter_dept_ids'] = $deptIds;
+            $types['filter_dept_ids'] = ArrayParameterType::INTEGER;
         }
         if ($roleId !== null) {
             $where[] = 'EXISTS (SELECT 1 FROM sand_system_user_role ur WHERE ur.user_id = u.id AND ur.role_id = :role_id)';
@@ -83,6 +94,7 @@ final class UserService
         $total = OrgSql::int($this->connection->fetchOne(
             'SELECT COUNT(*) FROM sand_system_user u WHERE ' . $sqlWhere,
             $params,
+            $types,
         ));
         $params['lim'] = $pageSize;
         $params['off'] = ($page - 1) * $pageSize;
@@ -96,7 +108,7 @@ final class UserService
             . ' WHERE ' . $sqlWhere
             . ' ORDER BY u.create_time DESC, u.id DESC LIMIT :lim OFFSET :off',
             $params,
-            ['lim' => ParameterType::INTEGER, 'off' => ParameterType::INTEGER],
+            array_merge($types, ['lim' => ParameterType::INTEGER, 'off' => ParameterType::INTEGER]),
         );
         $ids = [];
         foreach ($rows as $row) {
@@ -122,6 +134,7 @@ final class UserService
     {
         $draft = $this->draft($body, true);
         $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
+        $this->assertDeptVisible($draft['dept_id'], $actor);
         $flags = $this->flagsForRoles($draft['role_ids']);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $flags, $actor, $requestId, $ip, $device): array {
@@ -140,7 +153,7 @@ final class UserService
                     $device,
                 );
 
-                return $this->show($createdId);
+                return $this->show($createdId, $actor);
             });
         } catch (\Throwable $error) {
             OrgDbMap::map($error);
@@ -155,9 +168,11 @@ final class UserService
     public function update(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
     {
         $before = $this->requireAlive($id);
+        $this->assertVisible($before, $actor);
         $draft = $this->draft($body, false);
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
+        $this->assertDeptVisible($draft['dept_id'], $actor);
         $flags = $this->flagsForRoles($draft['role_ids']);
         $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
         if ($actor->userId === $id && $draft['status'] === 2) {
@@ -185,6 +200,7 @@ final class UserService
                     ],
                 );
                 $this->replaceRoles($id, $draft['role_ids']);
+                $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_USER_ROLES_CHANGED);
                 if ($draft['status'] === 2) {
                     $this->revokeSessions($id, 'user_disabled');
                 }
@@ -206,7 +222,7 @@ final class UserService
             OrgDbMap::map($error);
         }
 
-        return $this->show($id);
+        return $this->show($id, $actor);
     }
 
     /** @return array<string, mixed> */
@@ -297,6 +313,7 @@ final class UserService
                 'UPDATE sand_system_user SET password_hash = :hash, password_changed_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['hash' => $this->hashPassword($newPassword), 'id' => $id],
             );
+            $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_ACCOUNT_CHANGED);
             $this->revokeSessions($id, 'password_changed');
             $this->issueSession($id, $token, $ip, $device);
         });
@@ -372,9 +389,31 @@ final class UserService
     }
 
     /** @return array<string, mixed> */
-    public function show(int $id): array
+    public function show(int $id, OrgActor $actor): array
     {
         $row = $this->requireAlive($id);
+        $this->assertVisible($row, $actor);
+
+        return $this->presentUser($row);
+    }
+
+    /** 当前登录人读取自己不属于数据范围判定；只允许 /me 传入已认证的本人编号。
+     *
+     * @return array<string, mixed>
+     */
+    public function showSelf(int $id): array
+    {
+        return $this->presentUser($this->requireAlive($id));
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     *
+     * @return array<string, mixed>
+     */
+    private function presentUser(array $row): array
+    {
+        $id = OrgSql::int($row['id'] ?? null);
         $roles = $this->rolesForUsers([$id]);
         $pair = $roles[$id] ?? ['ids' => [], 'names' => []];
         $item = $this->listItem($row, $pair['ids'], $pair['names']);
@@ -402,9 +441,11 @@ final class UserService
             throw OrgException::invalid([], '不能删除你自己');
         }
         $row = $this->requireAlive($id);
+        $this->assertVisible($row, $actor);
         $this->guardLastAdmin($id, false);
         $nickname = OrgSql::str($row['nickname'] ?? null);
         $this->connection->transactional(function () use ($id, $actor, $nickname, $requestId, $ip, $device): void {
+            $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_ACCOUNT_CHANGED);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET delete_time = CURRENT_TIMESTAMP, dept_id = NULL, update_time = CURRENT_TIMESTAMP'
                 . ' WHERE id = ? AND delete_time IS NULL',
@@ -425,6 +466,7 @@ final class UserService
             throw OrgException::invalid([], '不能停用你自己');
         }
         $row = $this->requireAlive($id);
+        $this->assertVisible($row, $actor);
         if ($status === 2) {
             $this->guardLastAdmin($id, false);
         }
@@ -434,6 +476,7 @@ final class UserService
                 'UPDATE sand_system_user SET status = :status, update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
                 ['status' => $status, 'by' => $actor->writerId(), 'id' => $id],
             );
+            $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_ACCOUNT_CHANGED);
             if ($status === 2) {
                 $this->revokeSessions($id, 'user_disabled');
             }
@@ -457,6 +500,7 @@ final class UserService
         }
         self::assertNotWeak($password, 'password');
         $row = $this->requireAlive($id);
+        $this->assertVisible($row, $actor);
         $hash = $this->hashPassword($password);
         $nickname = OrgSql::str($row['nickname'] ?? null);
         $this->connection->transactional(function () use ($id, $hash, $actor, $nickname, $requestId, $ip, $device): void {
@@ -466,6 +510,7 @@ final class UserService
                 . ' update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
                 ['hash' => $hash, 'by' => $actor->writerId(), 'id' => $id],
             );
+            $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_ACCOUNT_CHANGED);
             $this->revokeSessions($id, 'password_reset');
             $this->audit->record($actor, 'user', 'reset-password', '重置了用户' . $nickname . '的密码', 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
@@ -478,6 +523,7 @@ final class UserService
             throw OrgException::invalid(['role_ids' => ['请至少选一个角色']]);
         }
         $row = $this->requireAlive($id);
+        $this->assertVisible($row, $actor);
         $this->assertRefs(OrgSql::int($row['dept_id'] ?? null), null, $roleIds);
         $flags = $this->flagsForRoles($roleIds);
         $stillEnabled = OrgSql::int($row['status'] ?? 1) === 1;
@@ -486,7 +532,7 @@ final class UserService
         $this->connection->transactional(function () use ($id, $roleIds, $flags, $actor, $nickname, $requestId, $ip, $device): void {
             $this->replaceRoles($id, $roleIds);
             $this->connection->executeStatement(
-                'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin, authz_version = authz_version + 1,'
+                'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin,'
                 . ' update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 [
                     'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
@@ -494,6 +540,7 @@ final class UserService
                     'id' => $id,
                 ],
             );
+            $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_USER_ROLES_CHANGED);
             $this->audit->record($actor, 'user', 'assign-role', '调整了用户' . $nickname . '的角色', 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
     }
@@ -519,7 +566,7 @@ final class UserService
         if (!is_string($payload)) {
             $payload = '{}';
         }
-        $csv = $this->exportCsv($filters);
+        $csv = $this->exportCsv($filters, $actor);
         $fileId = UserExportFile::write($this->connection, $csv, $by);
         $result = json_encode(['file_id' => $fileId], JSON_UNESCAPED_UNICODE);
         $dialect = $this->dialect();
@@ -549,7 +596,7 @@ final class UserService
     }
 
     /** @param array<string, mixed> $filters */
-    private function exportCsv(array $filters): string
+    private function exportCsv(array $filters, OrgActor $actor): string
     {
         $lines = ["\xEF\xBB\xBF" . '姓名,手机,登录账号,部门,岗位,状态'];
         $items = [];
@@ -558,7 +605,7 @@ final class UserService
             $query = $filters;
             $query['page'] = $page;
             $query['page_size'] = 100;
-            $found = $this->search($query);
+            $found = $this->search($query, $actor);
             $items = $found['items'];
             foreach ($items as $item) {
                 $status = ($item['status'] ?? '') === 'enabled' ? '已启用' : '已停用';
@@ -580,10 +627,12 @@ final class UserService
     /**
      * @return array{items: list<array<string, mixed>>}
      */
-    public function options(?string $keyword, ?int $deptId): array
+    public function options(?string $keyword, ?int $deptId, OrgActor $actor): array
     {
-        $where = ['u.delete_time IS NULL'];
-        $params = [];
+        $scope = $this->scopes->resolveForActor($actor)->buildCondition('u.id', 'u.dept_id', 'option_scope');
+        $where = ['u.delete_time IS NULL', $scope->sql];
+        $params = $scope->params;
+        $types = $scope->types;
         if ($keyword !== null && $keyword !== '') {
             $dialect = $this->dialect();
             $where[] = '(' . $dialect->likeInsensitive('u.nickname', ':kw')
@@ -600,6 +649,7 @@ final class UserService
             . ' FROM sand_system_user u LEFT JOIN sand_system_dept d ON d.id = u.dept_id'
             . ' WHERE ' . implode(' AND ', $where) . ' ORDER BY u.id',
             $params,
+            $types,
         );
         $items = [];
         foreach ($rows as $row) {
@@ -685,7 +735,9 @@ final class UserService
             return;
         }
         $found = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_role WHERE id IN (' . implode(',', $roleIds) . ')',
+            'SELECT COUNT(*) FROM sand_system_role WHERE id IN (:role_ids)',
+            ['role_ids' => $roleIds],
+            ['role_ids' => ArrayParameterType::INTEGER],
         ));
         if ($found !== count(array_unique($roleIds))) {
             throw OrgException::roleNotFound();
@@ -702,13 +754,16 @@ final class UserService
         if ($roleIds === []) {
             return ['is_super' => false, 'is_admin' => false];
         }
-        $in = implode(',', $roleIds);
         $super = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_role WHERE is_super AND id IN (' . $in . ')',
+            'SELECT COUNT(*) FROM sand_system_role WHERE is_super AND id IN (:role_ids)',
+            ['role_ids' => $roleIds],
+            ['role_ids' => ArrayParameterType::INTEGER],
         ));
         $admin = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id IN (' . $in . ')'
-            . ' AND permission_code IN (\'' . implode('\',\'', self::ADMIN_CODES) . '\')',
+            'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id IN (:role_ids)'
+            . ' AND permission_code IN (:permission_codes)',
+            ['role_ids' => $roleIds, 'permission_codes' => self::ADMIN_CODES],
+            ['role_ids' => ArrayParameterType::INTEGER, 'permission_codes' => ArrayParameterType::STRING],
         ));
 
         return ['is_super' => $super > 0, 'is_admin' => $super > 0 || $admin > 0];
@@ -794,6 +849,24 @@ final class UserService
         );
     }
 
+    /** @param array<string, mixed> $row */
+    private function assertVisible(array $row, OrgActor $actor): void
+    {
+        $constraint = $this->scopes->resolveForActor($actor);
+        $userId = OrgSql::int($row['id'] ?? null);
+        $deptId = ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']);
+        if (!$constraint->allowsUser($userId, $deptId)) {
+            throw OrgException::denied();
+        }
+    }
+
+    private function assertDeptVisible(int $deptId, OrgActor $actor): void
+    {
+        if (!$this->scopes->resolveForActor($actor)->allowsDept($deptId)) {
+            throw OrgException::denied();
+        }
+    }
+
     private function guardLastAdmin(int $userId, bool $remainsActiveSuper): void
     {
         if ($remainsActiveSuper) {
@@ -854,7 +927,9 @@ final class UserService
         $rows = $this->connection->fetchAllAssociative(
             'SELECT ur.user_id, r.id AS role_id, r.name FROM sand_system_user_role ur'
             . ' JOIN sand_system_role r ON r.id = ur.role_id'
-            . ' WHERE ur.user_id IN (' . implode(',', $ids) . ') ORDER BY r.id',
+            . ' WHERE ur.user_id IN (:user_ids) ORDER BY r.id',
+            ['user_ids' => $ids],
+            ['user_ids' => ArrayParameterType::INTEGER],
         );
         foreach ($rows as $row) {
             $userId = OrgSql::int($row['user_id'] ?? null);
@@ -956,7 +1031,7 @@ final class UserService
         $rows = $this->connection->fetchFirstColumn(
             'WITH RECURSIVE tree AS ('
             . ' SELECT id FROM sand_system_dept WHERE id = :id'
-            . ' UNION ALL SELECT d.id FROM sand_system_dept d JOIN tree t ON d.parent_id = t.id'
+            . ' UNION SELECT d.id FROM sand_system_dept d JOIN tree t ON d.parent_id = t.id'
             . ') SELECT id FROM tree',
             ['id' => $deptId],
         );

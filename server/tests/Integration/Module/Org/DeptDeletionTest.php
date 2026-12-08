@@ -68,6 +68,8 @@ final class DeptDeletionTest extends OrgCase
         $multiRole = $this->addRole('跨部门角色', 'custom');
         $this->scopeRoleTo($multiRole, $deptId);
         $this->scopeRoleTo($multiRole, $otherDeptId);
+        $holderId = $this->addUser($otherDeptId, '13800000049');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $holderId, 'role_id' => $soleRole]);
 
         $this->deletion->delete($deptId);
 
@@ -83,6 +85,10 @@ final class DeptDeletionTest extends OrgCase
         self::assertNotNull($multi);
         self::assertSame('custom', $multi->dataScope);
         self::assertSame(1, $multi->authzVersion);
+
+        $holder = $this->fetchRow('sand_system_user', $holderId);
+        self::assertNotNull($holder);
+        self::assertSame(2, (int) $holder['authz_version']);
     }
 
     public function testDeleteWithUsersThrowsAndKeepsDept(): void
