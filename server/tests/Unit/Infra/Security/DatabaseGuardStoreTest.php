@@ -64,6 +64,20 @@ final class DatabaseGuardStoreTest extends TestCase
         $store->save('ip', str_repeat('b', 64), new GuardSubject(3, 100, 120, 130, GuardPhase::Cooling), time() + 60);
     }
 
+    public function testPruneUsesConfiguredRetention(): void
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->method('getDriver')->willReturn(new \Doctrine\DBAL\Driver\PDO\MySQL\Driver());
+        $connection->method('getParams')->willReturn(['serverVersion' => '8.4.0']);
+        $connection->expects(self::once())
+            ->method('executeStatement')
+            ->with(self::stringContains('INTERVAL 172800 SECOND'))
+            ->willReturn(2);
+        $store = new DatabaseGuardStore($connection, 10, 172800);
+
+        self::assertSame(2, $store->prune());
+    }
+
     public function testMysqlSaveKeepsLockMergeAtomicAndOrdered(): void
     {
         $connection = $this->createMock(Connection::class);

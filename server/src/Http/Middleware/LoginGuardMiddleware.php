@@ -235,7 +235,8 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         if (!is_array($database)) {
             throw new \RuntimeException('数据库防爆破驱动缺少数据库配置');
         }
-        $store = new DatabaseGuardStore(DbalConnection::connection($database), $policy->lockThreshold);
+        $retention = max(86400, $policy->windowSeconds + 3600);
+        $store = new DatabaseGuardStore(DbalConnection::connection($database), $policy->lockThreshold, $retention);
 
         return new LoginGuard($store, $policy);
     }
