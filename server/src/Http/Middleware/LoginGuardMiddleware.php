@@ -125,14 +125,22 @@ final class LoginGuardMiddleware implements MiddlewareInterface
             return $response;
         }
 
-        try {
-            if ($failure) {
+        if ($failure) {
+            try {
                 $this->guardInstance()->recordFailure($account, $ip);
-            } else {
-                $this->guardInstance()->recordSuccess($account, $ip);
+            } catch (\Throwable $error) {
+                return $this->reject($request, 503, '登录保护服务暂时不可用，请稍后再试', 5);
             }
+
+            return $response;
+        }
+
+        try {
+            $this->guardInstance()->recordSuccess($account, $ip);
         } catch (\Throwable $error) {
-            return $this->reject($request, 503, '登录保护服务暂时不可用，请稍后再试', 5);
+            // 下游已经成功签发新凭证或完成改密，不能把已提交结果改报成失败；
+            // 清理失败只保留原冷却状态，记录后由过期淘汰兜底。
+            error_log('登录保护成功清理失败 ' . $error::class);
         }
 
         return $response;

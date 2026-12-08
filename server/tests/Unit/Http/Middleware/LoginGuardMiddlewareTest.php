@@ -167,6 +167,19 @@ final class LoginGuardMiddlewareTest extends TestCase
         self::assertSame(204, $login->getStatusCode());
     }
 
+    public function testSuccessfulResponseSurvivesGuardClearFailure(): void
+    {
+        $guard = new LoginGuard(new ClearBrokenGuardStore(), new GuardPolicy(3, 4, 10, 40, 100, 60));
+        $middleware = new LoginGuardMiddleware($guard, null, static fn (Request $request): string => $request->getRemoteIp());
+
+        $response = $middleware->process(
+            $this->request('POST', '/api/admin/v1/auth/login', ['username' => 'admin']),
+            static fn (Request $request): Response => new Response(204),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+    }
+
     public function testBrokenGuardStoreFailsClosed(): void
     {
         $guard = new LoginGuard(new BrokenGuardStore(), new GuardPolicy(3, 4, 10, 40, 100, 60));
@@ -184,6 +197,29 @@ final class LoginGuardMiddlewareTest extends TestCase
         self::assertSame(503, $response->getStatusCode());
         self::assertSame('5', $response->getHeader('Retry-After'));
         self::assertFalse($called);
+    }
+}
+
+/** 读取正常但成功清理永远失败的防爆破存储替身。 */
+final class ClearBrokenGuardStore implements \Sandadmin\Domain\Security\GuardStore
+{
+    public function load(string $kind, string $subject): \Sandadmin\Domain\Security\GuardSubject
+    {
+        return \Sandadmin\Domain\Security\GuardSubject::empty();
+    }
+
+    public function save(string $kind, string $subject, \Sandadmin\Domain\Security\GuardSubject $state, int $expiresAt): void
+    {
+    }
+
+    public function clear(string $kind, string $subject): void
+    {
+        throw new \RuntimeException('clear down');
+    }
+
+    public function prune(): int
+    {
+        return 0;
     }
 }
 
