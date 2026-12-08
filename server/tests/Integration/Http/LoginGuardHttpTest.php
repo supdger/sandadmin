@@ -78,6 +78,26 @@ final class LoginGuardHttpTest extends TestCase
             // IP 计数按设计保留 decay；账号与账号+IP 组合必须在成功后删除。
             self::assertSame(1, self::fetchInt($connection, 'SELECT COUNT(*) FROM sand_system_auth_throttle'));
             self::assertSame('ip', self::fetchString($connection, 'SELECT subject_kind FROM sand_system_auth_throttle LIMIT 1'));
+
+            // 本实例故意指向死 Redis 且出站熔断默认走 Redis。离线回环更新探测
+            // 不参与外部下游熔断，仍必须经真实 HTTP 栈拿到 probe.ok=true。
+            $update = self::curl(
+                'POST',
+                'http://127.0.0.1:' . $port . '/api/admin/v1/system/update/check',
+                '{}',
+                [
+                    'Content-Type: application/json',
+                    'Authorization: Bearer dev-token',
+                    'X-Requested-With: XMLHttpRequest',
+                ],
+            );
+            self::assertSame(200, $update['status'], (string) json_encode($update['body']));
+            self::assertSame('OK', $update['body']['code'] ?? null);
+            $data = $update['body']['data'] ?? null;
+            self::assertIsArray($data);
+            $probe = $data['probe'] ?? null;
+            self::assertIsArray($probe);
+            self::assertTrue($probe['ok'] ?? false, (string) json_encode($probe, JSON_UNESCAPED_UNICODE));
         } finally {
             if ($started) {
                 self::shell($server, $this->serverEnvironment($params, $port, $channelPort), 'php start.php stop');
@@ -112,7 +132,8 @@ final class LoginGuardHttpTest extends TestCase
             'DB_PASSWORD' => self::param($params, 'password'),
             'SANDADMIN_SERVER_LISTEN' => 'http://127.0.0.1:' . $port,
             'SANDADMIN_CHANNEL_PORT' => (string) $channelPort,
-            'SANDADMIN_WEB_WORKERS' => '1',
+            // 回环更新探测需要另一个 worker 应答：同步自调用在单 worker 拓扑必然占满唯一进程。
+            'SANDADMIN_WEB_WORKERS' => '2',
             'SANDADMIN_TASK_WORKERS' => '0',
             'SANDADMIN_INSTANCES' => '1',
             'APP_ENV' => 'dev',
@@ -125,8 +146,9 @@ final class LoginGuardHttpTest extends TestCase
             'SAND_GUARD_BASE_COOLDOWN_SECONDS' => '1',
             'SAND_GUARD_MAX_COOLDOWN_SECONDS' => '1',
             'SAND_GUARD_LOCK_SECONDS' => '3',
-            'SAND_QUOTA_DRIVER' => 'memory',
-            'SAND_OUTBOUND_CIRCUIT_ENABLED' => 'false',
+            'SAND_QUOTA_DRIVER' => 'redis',
+            'SAND_OUTBOUND_CIRCUIT_ENABLED' => 'true',
+            'REDIS_PORT' => '9',
             'SAND_IDGEN_NODE_RANGE' => '0-1023',
             'SAND_IDGEN_NODE_ID' => '0',
             'SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS' => '10',

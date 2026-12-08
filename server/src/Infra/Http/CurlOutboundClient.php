@@ -211,7 +211,7 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         );
         $backend = match ($driver) {
             'redis' => new RedisCircuitBackend(),
-            'memory' => new MemoryCircuitBackend(),
+            'memory' => MemoryCircuitBackend::processShared(),
             default => throw new \InvalidArgumentException('出站熔断驱动配置不正确'),
         };
 

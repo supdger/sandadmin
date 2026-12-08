@@ -55,6 +55,10 @@ final class ResidentStateRule implements Rule
         'Sandadmin\\Module\\Package\\MemoryPluginRegistry' => [
             'locks' => '进程级文件锁资源登记',
         ],
+        // 内存熔断驱动语义就是单 worker 进程共享状态；短命客户端必须共用一份
+        'Sandadmin\\Infra\\Resilience\\MemoryCircuitBackend' => [
+            'shared' => '内存熔断驱动的进程级共享状态实例',
+        ],
     ];
 
     public function getNodeType(): string

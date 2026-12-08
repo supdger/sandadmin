@@ -465,6 +465,8 @@ final class ReleaseSequence
             'total_timeout_ms' => self::PROBE_TOTAL_TIMEOUT_MS,
             'max_attempts' => 1,
             'allow_private_hosts' => self::PROBE_ALLOWED_HOSTS,
+            // 本机发布编排探测不是外部下游，不能依赖 Redis 熔断后端。
+            'circuit' => ['enabled' => false],
             'proxy' => '',
         ]);
     }
