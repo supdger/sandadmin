@@ -62,7 +62,7 @@ final class DatabaseTlsTransportTest extends TestCase
 
     public function testPlaintextEndpointIsRejectedWhenVerifyFullIsRequired(): void
     {
-        $config = TlsProxyHarness::directTlsConfig($this->scheme);
+        $config = TlsProxyHarness::plaintextEndpointConfig($this->scheme);
         self::assertDriverFailure($config);
     }
 

@@ -154,6 +154,28 @@ final class ProcessDatabaseMysqlTest extends TestCase
         $statement->execute();
     }
 
+    public function testDbalAndDirectSlowQueriesAreEachRecordedExactlyOnce(): void
+    {
+        $database = self::database();
+        $logFile = tempnam(sys_get_temp_dir(), 'sand-slow-');
+        self::assertIsString($logFile);
+        $previous = ini_set('error_log', $logFile);
+        try {
+            $database->dbal()->prepare('SELECT SLEEP(1.1)')->executeQuery();
+            $database->pdo()->prepare('SELECT SLEEP(1.1)')->execute();
+        } finally {
+            if (is_string($previous)) {
+                ini_set('error_log', $previous);
+            }
+        }
+        $lines = file($logFile, FILE_IGNORE_NEW_LINES) ?: [];
+        unlink($logFile);
+        $dbalEvents = array_filter($lines, static fn (string $line): bool => str_contains($line, '"entry":"dbal_prepared_execute"'));
+        $directEvents = array_filter($lines, static fn (string $line): bool => str_contains($line, '"entry":"pdo_prepared_execute"'));
+        self::assertCount(1, $dbalEvents, 'DBAL 慢查询必须只记录一次');
+        self::assertCount(1, $directEvents, 'PDO 直连慢查询必须只记录一次');
+    }
+
     /** @param array<array-key, mixed> $row */
     private static function rowString(array $row, string $key): string
     {

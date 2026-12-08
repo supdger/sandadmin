@@ -15,7 +15,7 @@ use Sandadmin\Infra\Runtime\DatabaseStartupCheck;
  *
  * @phpstan-type TlsBase array{driver: string, host: string, port: int, database: string, username: string, password: string, connect_timeout: int}
  * @phpstan-type TlsConfig array{driver: string, host: string, port: int, database: string, username: string, password: string, connect_timeout: int, app_env: string, tls: array{mode: string, ca: string}}
- * @phpstan-type TlsFixture array{directory: string, base: TlsBase}
+ * @phpstan-type TlsFixture array{directory: string, base: TlsBase, plain: TlsBase}
  */
 final class TlsProxyHarness
 {
@@ -53,7 +53,7 @@ final class TlsProxyHarness
     }
 
     /** @return TlsConfig */
-    public static function directTlsConfig(string $scheme): array
+    public static function plaintextEndpointConfig(string $scheme): array
     {
         $fixture = self::fixture($scheme);
         return self::proxiedConfig($fixture, 'plain');
@@ -109,11 +109,22 @@ final class TlsProxyHarness
             throw new \RuntimeException('测试 TLS 证书生成失败');
         }
         $base = self::startTlsServer($scheme, $directory);
+        // 负路径必须把代理解密后的流量送到明文后端：若客户端错误地接受坏证书或明文，
+        // 后端会真的完成登录，测试才能证明拒绝来自客户端 TLS 门禁而不是后端碰巧拒绝。
+        $plain = [
+            'driver' => $scheme === 'pgsql' ? 'pdo_pgsql' : 'pdo_mysql',
+            'host' => (string) ($parts['host'] ?? '127.0.0.1'),
+            'port' => (int) ($parts['port'] ?? ($scheme === 'mysql' ? 3306 : 5432)),
+            'database' => trim((string) ($parts['path'] ?? ''), '/'),
+            'username' => rawurldecode((string) ($parts['user'] ?? '')),
+            'password' => rawurldecode((string) ($parts['pass'] ?? '')),
+            'connect_timeout' => 2,
+        ];
         foreach (['wronghost', 'expired'] as $certificate) {
-            self::startProxy($scheme, $base['host'], $base['port'], $directory, $certificate);
+            self::startProxy($scheme, $plain['host'], $plain['port'], $directory, $certificate, null, $base['port']);
         }
-        self::startProxy($scheme . '-plain', $base['host'], $base['port'], $directory, 'plain', 'good');
-        $fixtures[$scheme] = ['directory' => $directory, 'base' => $base];
+        self::startProxy($scheme . '-plain', $plain['host'], $plain['port'], $directory, 'plain', 'good', $base['port']);
+        $fixtures[$scheme] = ['directory' => $directory, 'base' => $base, 'plain' => $plain];
 
         return $fixtures[$scheme];
     }
@@ -124,7 +135,7 @@ final class TlsProxyHarness
      */
     private static function proxiedConfig(array $fixture, string $certificate): array
     {
-        $config = $fixture['base'];
+        $config = $fixture['plain'];
         $config['host'] = '127.0.0.1';
         $config['port'] = self::proxyPort($fixture['base']['port'], $certificate);
         $config['app_env'] = 'test';
@@ -136,9 +147,9 @@ final class TlsProxyHarness
         return $config;
     }
 
-    private static function startProxy(string $scheme, string $backendHost, int $backendPort, string $directory, string $certificate, ?string $keyCertificate = null): void
+    private static function startProxy(string $scheme, string $backendHost, int $backendPort, string $directory, string $certificate, ?string $keyCertificate = null, ?int $listenSeedPort = null): void
     {
-        $port = self::proxyPort($backendPort, $certificate);
+        $port = self::proxyPort($listenSeedPort ?? $backendPort, $certificate);
         $command = sprintf(
             'python3 %s --protocol %s --listen %d --backend-host %s --backend-port %d --cert %s --key %s',
             escapeshellarg(__DIR__ . '/tls/proxy.py'),

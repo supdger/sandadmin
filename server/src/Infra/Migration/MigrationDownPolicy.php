@@ -70,12 +70,12 @@ final class MigrationDownPolicy
     /**
      * 建连后、取锁及任何写入前的目标白名单核对。返回实际目标身份供调用方绑定哈希。
      *
-     * @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string}
+     * @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string, write_primary: bool}
      */
     public function assertTarget(Connection $conn, MigrationDialect $dialect): array
     {
         try {
-            $actual = self::probeTarget($conn, $dialect);
+            $observed = self::probeTarget($conn, $dialect);
         } catch (\Throwable $error) {
             throw new MigrationDownDeniedException($error);
         }
@@ -85,15 +85,17 @@ final class MigrationDownPolicy
             if (($target['purpose'] ?? null) !== 'isolated_migration_test') {
                 continue;
             }
-            if (($target['dialect'] ?? null) !== $actual['dialect']
-                || ($target['server_id'] ?? null) !== $actual['server_id']
-                || ($target['database'] ?? null) !== $actual['database']
-                || ($target['schema'] ?? null) !== $actual['schema']
-                || ($target['role'] ?? null) !== $actual['role']) {
+            if (($target['dialect'] ?? null) !== $observed['dialect']
+                || ($target['server_id'] ?? null) !== $observed['server_id']
+                || ($target['database'] ?? null) !== $observed['database']
+                || ($target['schema'] ?? null) !== $observed['schema']
+                || ($target['role'] ?? null) !== $observed['role']
+                || $observed['write_primary'] !== true
+                || ($target['write_primary'] ?? null) !== true) {
                 continue;
             }
             $expectedOid = $target['database_oid'] ?? null;
-            if ($expectedOid !== $actual['database_oid']) {
+            if ($expectedOid !== $observed['database_oid']) {
                 continue;
             }
             $matches[] = $target;
@@ -102,21 +104,21 @@ final class MigrationDownPolicy
             throw new MigrationDownDeniedException();
         }
 
-        return $actual;
+        return $observed;
     }
 
     /**
      * 读取服务器与目标身份。该探测也是迁移计划 target_hash 的输入，
      * 任何一项无法可靠取得都必须视为不可写目标。
      *
-     * @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string}
+     * @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string, write_primary: bool}
      */
     public static function probeTarget(Connection $conn, MigrationDialect $dialect): array
     {
         if ($dialect === MigrationDialect::Postgres) {
             $identity = $conn->fetchAssociative(
                 'SELECT current_database() AS database, current_schema() AS schema,'
-                . ' session_user AS session_user, current_user AS current_user'
+                . ' session_user AS session_user, current_user AS current_user, pg_is_in_recovery() AS in_recovery'
             );
             if (!is_array($identity)) {
                 throw new MigrationException('无法读取 PostgreSQL 会话身份');
@@ -128,6 +130,10 @@ final class MigrationDownPolicy
             $schema = $identity['schema'] ?? null;
             $sessionUser = $identity['session_user'] ?? null;
             $currentUser = $identity['current_user'] ?? null;
+            $inRecovery = $identity['in_recovery'] ?? null;
+            if (!in_array($inRecovery, [true, false, 't', 'f', '1', '0', 1, 0], true)) {
+                throw new MigrationException('无法确认 PostgreSQL 写主角色');
+            }
             if ((!is_string($serverId) && !is_int($serverId)) || (string) $serverId === ''
                 || !is_string($database) || $database === ''
                 || !is_string($schema) || $schema === ''
@@ -144,11 +150,13 @@ final class MigrationDownPolicy
                 'schema' => $schema,
                 'database_oid' => (int) $databaseOid,
                 'role' => $sessionUser,
+                'write_primary' => in_array($inRecovery, [false, 'f', '0', 0], true),
             ];
         }
 
         $identity = $conn->fetchAssociative(
-            'SELECT DATABASE() AS database_name, CURRENT_USER() AS role, @@server_uuid AS server_id'
+            'SELECT DATABASE() AS database_name, CURRENT_USER() AS role, @@server_uuid AS server_id,'
+            . ' @@global.read_only AS read_only, @@global.super_read_only AS super_read_only'
         );
         if (!is_array($identity)) {
             throw new MigrationException('无法读取 MySQL 会话身份');
@@ -156,6 +164,11 @@ final class MigrationDownPolicy
         $database = $identity['database_name'] ?? null;
         $role = $identity['role'] ?? null;
         $serverId = $identity['server_id'] ?? null;
+        $readOnly = self::booleanFlag($identity['read_only'] ?? null);
+        $superReadOnly = self::booleanFlag($identity['super_read_only'] ?? null);
+        if ($readOnly === null || $superReadOnly === null) {
+            throw new MigrationException('无法确认 MySQL 写主角色');
+        }
         if (!is_string($database) || $database === ''
             || !is_string($role) || $role === ''
             || !is_string($serverId) || $serverId === '') {
@@ -169,7 +182,23 @@ final class MigrationDownPolicy
             'schema' => $database,
             'database_oid' => null,
             'role' => $role,
+            'write_primary' => !$readOnly && !$superReadOnly,
         ];
+    }
+
+    private static function booleanFlag(mixed $value): ?bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_int($value) && in_array($value, [0, 1], true)) {
+            return $value === 1;
+        }
+        if (is_string($value) && in_array($value, ['0', '1'], true)) {
+            return $value === '1';
+        }
+
+        return null;
     }
 
     /** @return list<array<string, mixed>> */

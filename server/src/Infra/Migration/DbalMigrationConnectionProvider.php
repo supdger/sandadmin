@@ -16,13 +16,28 @@ use Sandadmin\Infra\Db\ProcessDatabase;
  */
 final class DbalMigrationConnectionProvider implements MigrationConnectionProvider
 {
+    /** @var array<int, ProcessDatabase> */
+    private array $sessions = [];
+
     public function connect(string $dsn): Connection
     {
         $database = new ProcessDatabase(
             ['url' => $dsn, 'connect_timeout' => 5],
             DatabaseSession::PURPOSE_MIGRATION,
         );
+        $connection = $database->dbal();
+        $this->sessions[spl_object_id($connection)] = $database;
 
-        return $database->dbal();
+        return $connection;
+    }
+
+    /** 关闭本提供者发出的迁移会话；重复 close 按已关闭处理。 */
+    public function closeConnection(Connection $connection): void
+    {
+        $id = spl_object_id($connection);
+        $database = $this->sessions[$id] ?? null;
+        unset($this->sessions[$id]);
+        $database?->close();
+        $connection->close();
     }
 }
