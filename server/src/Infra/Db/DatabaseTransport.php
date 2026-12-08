@@ -172,18 +172,23 @@ final class DatabaseTransport
                 $connectionName,
             );
         } catch (\PDOException $error) {
-            // verify-full 下 mysql 对明文端点的协商失败只剩 2006 gone away，
-            // 必须归类为安全传输握手拒绝并保留底层错误链，避免被误读成普通网络故障。
-            if ($this->driver() === 'pdo_mysql' && $this->usesTls() && self::isMysqlHandshakeFailure($error)) {
-                throw new \RuntimeException('MySQL 安全传输握手失败：端点未完成 TLS 协商，连接未通过验证', 0, $error);
+            // verify-full 下部分驱动只暴露握手期 EOF/断连码，必须归类为安全传输
+            // 握手拒绝并保留底层错误链，避免被误读成普通网络故障。
+            if ($this->usesTls() && self::isHandshakeFailure($this->driver(), $error)) {
+                $driverLabel = $this->driver() === 'pdo_mysql' ? 'MySQL' : 'PostgreSQL';
+                throw new \RuntimeException($driverLabel . ' 安全传输握手失败：端点未完成 TLS 协商，连接未通过验证', 0, $error);
             }
             throw $error;
         }
     }
 
-    private static function isMysqlHandshakeFailure(\PDOException $error): bool
+    private static function isHandshakeFailure(string $driver, \PDOException $error): bool
     {
-        return preg_match('/server has gone away|lost connection|\[2006\]|\[2013\]/i', $error->getMessage()) === 1;
+        if ($driver === 'pdo_mysql') {
+            return preg_match('/server has gone away|lost connection|\[2006\]|\[2013\]/i', $error->getMessage()) === 1;
+        }
+
+        return preg_match('/server closed the connection unexpectedly|ssl connection has been closed unexpectedly/i', $error->getMessage()) === 1;
     }
 
     public function assertSecureIdentity(PDO $pdo): void
