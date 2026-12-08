@@ -1,13 +1,13 @@
 #!/bin/bash
 # 助理任务队列 v2：launchd com.assistant.queue 每 5 分钟调用；任务在 GitHub supdger/sandadmin 分支 assistant-queue 的 tasks/<名>/，结果推回 results/<名>/。最多同时跑 5 项（老板 2026-11-30 定）。脚本自动从 scripts/ 更新。
 A=~/agent-work/assistant; Q=$A/q; MAX=4; cd "$A" || exit 0
-# 按限流规律分时段控制免费并发（老板 2026-12-07 授权调整）：美西白天 09-17 点稳在 2 槽，晚间 18-08 点放宽到 3 槽；限速减 1（最少 1），60 分钟无限速恢复至时段上限
+# 按限流规律贴近满负载控制免费并发（老板 2026-12-07 定）：美西白天 09-17 点上限 3 槽、晚间 18-08 点上限 4 槽；限速减 1（最低 2），30 分钟无限速立刻加 1 回探上限
 H=$(TZ=America/Los_Angeles date +%H | sed 's/^0//')
-CAP=3; [ "$H" -ge 9 ] && [ "$H" -lt 18 ] && CAP=2
+CAP=4; [ "$H" -ge 9 ] && [ "$H" -lt 18 ] && CAP=3
 MAX=$CAP
 F="$A/.maxslots"
 if [ -s "$F" ]; then read SL ST < "$F"; MAX=${SL:-$CAP}
-  if [ "$MAX" -lt "$CAP" ] && [ $(( $(date +%s) - ${ST:-0} )) -ge 3600 ]; then MAX=$((MAX+1)); echo "$MAX $(date +%s)" > "$F"; fi
+  if [ "$MAX" -lt "$CAP" ] && [ $(( $(date +%s) - ${ST:-0} )) -ge 1800 ]; then MAX=$((MAX+1)); echo "$MAX $(date +%s)" > "$F"; fi
   [ "$MAX" -gt "$CAP" ] && MAX=$CAP
 fi
 export LC_ALL=en_US.UTF-8
