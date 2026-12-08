@@ -103,6 +103,23 @@ final class AuthMiddlewareTest extends TestCase
         self::assertSame('UNAUTHENTICATED', self::errorCode($response));
     }
 
+    public function testAuthenticatorStorageFailureIsRejectedInsideTheMiddlewareChain(): void
+    {
+        $failing = new class implements \Sandadmin\Domain\Auth\Authenticator {
+            public function authenticate(string $token): \Sandadmin\Domain\Auth\AuthenticatedUser
+            {
+                throw new \RuntimeException('database down');
+            }
+        };
+        $stack = HttpStack::create($failing);
+        $request = self::request('valid-token');
+
+        $response = $stack->auth->process($request, static fn (): Response => new Response(204));
+
+        self::assertSame(401, $response->getStatusCode());
+        self::assertSame('UNAUTHENTICATED', self::errorCode($response));
+    }
+
     public function testAuthenticationRejectionStillPassesThroughSecurityHeaders(): void
     {
         $stack = HttpStack::create(new MapAuthenticator([]));

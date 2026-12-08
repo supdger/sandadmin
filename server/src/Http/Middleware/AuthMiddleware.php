@@ -46,6 +46,8 @@ final class AuthMiddleware implements MiddlewareInterface
             $user = $this->authenticator->authenticate($this->credential($request));
         } catch (DomainException $error) {
             return $this->reject($request, $error);
+        } catch (\Throwable) {
+            return $this->reject($request, new UnauthenticatedException('认证服务暂不可用'));
         }
         $this->contexts->set(new RequestContext($user, $requestId));
 

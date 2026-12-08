@@ -77,13 +77,15 @@ $container->addDefinitions([
 
         return new Sandadmin\Infra\Tenancy\OrgConnectionFactory($connections, $default, $shards, null, $database);
     },
-    Sandadmin\Domain\Auth\Authenticator::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Auth\Authenticator {
-        $database = $container->get(Sandadmin\Infra\Db\ProcessDatabase::class);
-        if (!$database instanceof Sandadmin\Infra\Db\ProcessDatabase) {
-            throw new RuntimeException('认证数据库连接账本未绑定');
-        }
+    Sandadmin\Domain\Auth\Authenticator::class => static function (): Sandadmin\Domain\Auth\Authenticator {
+        return new Sandadmin\Infra\Auth\LazyAuthenticator(static function (): Sandadmin\Domain\Auth\Authenticator {
+            $database = Sandadmin\Infra\Db\ProcessDatabase::fromWebman();
+            if (!$database instanceof Sandadmin\Infra\Db\ProcessDatabase) {
+                throw new RuntimeException('认证数据库配置不完整');
+            }
 
-        return new Sandadmin\Infra\Auth\DbalAuthenticator($database->dbal());
+            return new Sandadmin\Infra\Auth\DbalAuthenticator($database->dbal());
+        });
     },
     Sandadmin\Http\Middleware\AuthMiddleware::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Http\Middleware\AuthMiddleware {
         $authenticator = $container->get(Sandadmin\Domain\Auth\Authenticator::class);
