@@ -28,8 +28,16 @@ final class SensitiveValueRedactor implements AuditRedactionStage
         $text = preg_replace('/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----/s', SensitiveKeyRedactor::PLACEHOLDER, $text) ?? $text;
         $text = preg_replace('/\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/', SensitiveKeyRedactor::PLACEHOLDER, $text) ?? $text;
         $text = preg_replace('/(?i)\b(bearer\s+)[A-Za-z0-9._~+\/=-]{8,}/', '$1' . SensitiveKeyRedactor::PLACEHOLDER, $text) ?? $text;
+        // Cookie/Authorization 头常含多个分号分段或空格，整行都是凭据材料，不能只盖第一段。
         $text = preg_replace_callback(
-            '/(?i)((?:password|passwd|pwd|token|secret|api[_-]?key|cookie|authorization|totp|otp|private[_-]?key)\s*[:=]\s*)([^\s&;,]+)/',
+            '/(?i)(\b(?:cookie|authorization)\s*:\s*)([^\r\n]+)/',
+            static fn (array $match): string => str_starts_with($match[2], 'Bearer ' . SensitiveKeyRedactor::PLACEHOLDER)
+                ? $match[0]
+                : $match[1] . SensitiveKeyRedactor::PLACEHOLDER,
+            $text,
+        ) ?? $text;
+        $text = preg_replace_callback(
+            '/(?i)((?:password|passwd|pwd|token|secret|api[_-]?key|cookie|authorization|session|totp|otp|private[_ -]?key)\s*[:=]\s*)([^\r\n&;,]+)/',
             static fn (array $match): string => str_starts_with($match[2], SensitiveKeyRedactor::PLACEHOLDER)
                 ? $match[0]
                 : $match[1] . SensitiveKeyRedactor::PLACEHOLDER,

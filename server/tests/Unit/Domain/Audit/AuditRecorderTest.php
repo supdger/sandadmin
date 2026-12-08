@@ -58,7 +58,7 @@ final class AuditRecorderTest extends TestCase
         $recorder = self::recorder($sink, 1);
         $draft = AuditFixture::draft(AuditEventKind::SensitiveExport, [
             'note' => [
-                'before' => "token=abc123456 cookie: sessionid=xyz\nsecond",
+                'before' => "token=abc123456 password=hello world\nCookie: a=1; sessionid=xyz\nsecond",
                 'after' => 'Bearer abcdefgh12345678',
             ],
             'pem_text' => [
@@ -72,6 +72,9 @@ final class AuditRecorderTest extends TestCase
         self::assertIsString($json);
         self::assertStringNotContainsString('abc123456', $json);
         self::assertStringNotContainsString('sessionid=xyz', $json);
+        self::assertStringNotContainsString('hello world', $json);
+        self::assertStringNotContainsString('world', $json);
+        self::assertStringNotContainsString('a=1', $json);
         self::assertStringNotContainsString('abcdefgh12345678', $json);
         self::assertStringNotContainsString('BEGIN PRIVATE KEY', $json);
         self::assertStringNotContainsString("\n", $json);
