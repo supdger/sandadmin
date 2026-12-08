@@ -127,7 +127,14 @@ beforeAll(() => {
   server.listen({ onUnhandledRequest: 'error' });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // jsdom 无布局，Semi 浮层靠 100ms 补时定时器完成首次定位；若仍有浮层开着，
+  // 先让补时链路在挂载状态下耗尽，再 cleanup，避免卸载后访问空触发节点。
+  if (document.querySelector('.semi-portal-inner') !== null) {
+    await new Promise((resolve) => {
+      window.setTimeout(resolve, 150);
+    });
+  }
   cleanup();
   server.resetHandlers();
 });
