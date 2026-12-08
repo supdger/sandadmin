@@ -592,6 +592,24 @@ final class MigrationRunnerTest extends TestCase
         }
     }
 
+    public function testDamagedLegacyBaselineDiagnoseFailsClosed(): void
+    {
+        $this->resetSchema();
+        $this->installLegacyBaseline();
+        $this->conn()->executeStatement('DROP TABLE sand_system_login_log');
+
+        ob_start();
+        $exit = MigrationCommand::execute(
+            ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url],
+            dirname(__DIR__, 4),
+        );
+        $output = ob_get_clean();
+
+        self::assertSame(4, $exit);
+        self::assertIsString($output);
+        self::assertStringContainsString('sand_system_login_log', $output);
+    }
+
     public function testNonemptyLegacyLedgerBlocksOrdinaryUpgradeBeforeAnyIntent(): void
     {
         $this->resetSchema();
@@ -603,6 +621,7 @@ final class MigrationRunnerTest extends TestCase
             "INSERT INTO sand_system_schema_migration (version, checksum, release_version) VALUES ('0001', :checksum, '1.0.0')",
             ['checksum' => str_repeat('0', 64)],
         );
+        self::assertStringContainsString('旧形账本非空', self::collectProblemText($this->runner()->diagnose()));
 
         try {
             $this->runner()->upgrade();

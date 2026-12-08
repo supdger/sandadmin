@@ -556,6 +556,10 @@ final class MigrationRunner
             foreach ($this->resolveAppliedBoundaries([]) as $namespace => $version) {
                 $checks["账本应用边界 {$namespace}"] = [$namespace, $version];
             }
+        } elseif ($shape === MigrationLedger::SHAPE_LEGACY) {
+            if ($this->catalog->forNamespace('host') !== []) {
+                $checks['旧账本接管边界 host'] = ['host', '0001'];
+            }
         } elseif (in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
             foreach ($this->resolveAppliedBoundaries($rows) as $namespace => $version) {
                 $checks["账本应用边界 {$namespace}"] = [$namespace, $version];
@@ -563,6 +567,9 @@ final class MigrationRunner
         }
 
         $problems = [];
+        if ($shape === MigrationLedger::SHAPE_LEGACY && $this->ledger->rowCount() !== 0) {
+            $problems[] = '旧形账本非空，不能作为空基线接管候选';
+        }
         foreach ($checks as $label => [$namespace, $version]) {
             foreach ($this->collectStructureProblems($namespace, $version) as $problem) {
                 $problems[] = "{$label} {$namespace}/{$version}：{$problem}";
