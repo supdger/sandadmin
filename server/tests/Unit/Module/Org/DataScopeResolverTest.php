@@ -44,7 +44,7 @@ final class DataScopeResolverTest extends TestCase
         self::assertTrue($constraint->allowsUser(999, 999));
     }
 
-    public function testDepartmentScopeDoesNotIncludeChild(): void
+    public function testDeptScopeDoesNotIncludeChild(): void
     {
         [$actorId, , $childDeptId] = $this->seedActor('dept');
 
@@ -54,7 +54,7 @@ final class DataScopeResolverTest extends TestCase
         self::assertFalse($constraint->allowsDept($childDeptId));
     }
 
-    public function testDepartmentAndChildScopeIncludesDescendants(): void
+    public function testDeptAndChildScopeIncludesDescendants(): void
     {
         [$actorId, , $childDeptId, $grandDeptId] = $this->seedActor('dept_and_child');
 
@@ -65,7 +65,7 @@ final class DataScopeResolverTest extends TestCase
         self::assertTrue($constraint->allowsDept($grandDeptId));
     }
 
-    public function testCustomScopeUsesOnlyConfiguredDepartments(): void
+    public function testCustomScopeUsesOnlyConfiguredDepts(): void
     {
         [$actorId] = $this->seedActor('custom', [30]);
 
@@ -110,7 +110,7 @@ final class DataScopeResolverTest extends TestCase
 
     public function testUserWithoutRolesFailsClosedAndSuperSeesAll(): void
     {
-        $this->seedDepartments();
+        $this->seedDepts();
         $userId = $this->addUser(10);
 
         self::assertTrue($this->resolver->resolveForActor($this->actor($userId))->isDenied());
@@ -124,7 +124,7 @@ final class DataScopeResolverTest extends TestCase
      */
     private function seedActor(?string $scope, array $customDeptIds = []): array
     {
-        [$root, $child, $grand] = $this->seedDepartments();
+        [$root, $child, $grand] = $this->seedDepts();
         $userId = $this->addUser($root);
         $roleId = $this->addRole($scope);
         $this->connection->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
@@ -136,7 +136,7 @@ final class DataScopeResolverTest extends TestCase
     }
 
     /** @return array{0: int, 1: int, 2: int} */
-    private function seedDepartments(): array
+    private function seedDepts(): array
     {
         $count = $this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_dept');
         if (is_numeric($count) && (int) $count !== 0) {

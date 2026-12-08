@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Domain\Auth;
 
 /** 旧版本被拦截后触发权限快照重算；实现必须幂等，失败不得让旧会话复活。 */
-interface AuthzVersionRefreshTrigger
+interface AuthzRefreshTrigger
 {
     public function refresh(string $userId): void;
 }

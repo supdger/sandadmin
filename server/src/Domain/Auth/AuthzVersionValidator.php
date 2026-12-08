@@ -18,7 +18,7 @@ final readonly class AuthzVersionValidator
 {
     public function __construct(
         private AuthzVersionReader $reader,
-        private AuthzVersionRefreshTrigger $refreshTrigger,
+        private AuthzRefreshTrigger $refreshTrigger,
     ) {
     }
 

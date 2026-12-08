@@ -33,7 +33,7 @@ final class DataScopeConstraintTest extends TestCase
         self::assertSame(['data_scope_self' => 7], $sql->params);
     }
 
-    public function testDepartmentTreeAndCustomScopesMergeAsUnion(): void
+    public function testDeptTreeAndCustomScopesMergeAsUnion(): void
     {
         $constraint = DataScopeConstraint::restrict(null, 10, [10, 11, 12], [20, 21]);
 
@@ -73,7 +73,7 @@ final class DataScopeConstraintTest extends TestCase
     {
         $constraint = DataScopeConstraint::restrict(null, 10, [10, 10, 11], [20, 20]);
 
-        self::assertSame([10, 11], $constraint->ownDeptTreeIds);
+        self::assertSame([10, 11], $constraint->deptTreeIds);
         self::assertSame([20], $constraint->customDeptIds);
         $this->expectException(\InvalidArgumentException::class);
         DataScopeConstraint::restrict(null, 0, [], []);

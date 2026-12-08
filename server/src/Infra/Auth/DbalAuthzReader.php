@@ -11,7 +11,7 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Domain\Auth\AuthzVersionReader;
 
 /** 从 sand_system_user 读取权威权限版本；软删、停用或非数字主体一律视为不存在。 */
-final class DbalAuthzVersionReader implements AuthzVersionReader
+final class DbalAuthzReader implements AuthzVersionReader
 {
     public function __construct(private readonly Connection $connection)
     {

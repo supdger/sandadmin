@@ -20,14 +20,14 @@ final readonly class DataScopeConstraint
     private const PREFIX_PATTERN = '/^[A-Za-z_][A-Za-z0-9_]*$/';
 
     /**
-     * @param list<int> $ownDeptTreeIds
+     * @param list<int> $deptTreeIds
      * @param list<int> $customDeptIds
      */
     private function __construct(
         public bool $unrestricted,
         public ?int $selfUserId,
         public ?int $ownDeptId,
-        public array $ownDeptTreeIds,
+        public array $deptTreeIds,
         public array $customDeptIds,
     ) {
     }
@@ -43,16 +43,16 @@ final readonly class DataScopeConstraint
     }
 
     /**
-     * @param list<int> $ownDeptTreeIds
+     * @param list<int> $deptTreeIds
      * @param list<int> $customDeptIds
      */
-    public static function restrict(?int $selfUserId, ?int $ownDeptId, array $ownDeptTreeIds, array $customDeptIds): self
+    public static function restrict(?int $selfUserId, ?int $ownDeptId, array $deptTreeIds, array $customDeptIds): self
     {
         return new self(
             false,
             self::positiveOrNull($selfUserId, '用户编号'),
             self::positiveOrNull($ownDeptId, '本部门编号'),
-            self::positiveIds($ownDeptTreeIds, '下级部门编号'),
+            self::positiveIds($deptTreeIds, '下级部门编号'),
             self::positiveIds($customDeptIds, '自定义部门编号'),
         );
     }
@@ -62,7 +62,7 @@ final readonly class DataScopeConstraint
         return !$this->unrestricted
             && $this->selfUserId === null
             && $this->ownDeptId === null
-            && $this->ownDeptTreeIds === []
+            && $this->deptTreeIds === []
             && $this->customDeptIds === [];
     }
 
@@ -90,7 +90,7 @@ final readonly class DataScopeConstraint
             return true;
         }
 
-        return in_array($deptId, $this->ownDeptTreeIds, true)
+        return in_array($deptId, $this->deptTreeIds, true)
             || in_array($deptId, $this->customDeptIds, true);
     }
 
@@ -125,10 +125,10 @@ final readonly class DataScopeConstraint
             $parts[] = $deptColumn . ' = :' . $key;
             $params[$key] = $this->ownDeptId;
         }
-        if ($this->ownDeptTreeIds !== []) {
+        if ($this->deptTreeIds !== []) {
             $key = $parameterPrefix . '_tree';
             $parts[] = $deptColumn . ' IN (:' . $key . ')';
-            $params[$key] = $this->ownDeptTreeIds;
+            $params[$key] = $this->deptTreeIds;
             $types[$key] = ArrayParameterType::INTEGER;
         }
         if ($this->customDeptIds !== []) {

@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Org;
 use Sandadmin\Module\Org\DeptDeletion;
 use Sandadmin\Module\Org\Exception\DeptNotEmptyException;
 use Sandadmin\Module\Org\Exception\DeptNotFoundException;
+use Sandadmin\Module\Org\OrgSql;
 
 /** 删除部门联动（J7）：预检口径、同事务复检、受影响角色降级。需要 SAND_TEST_DB_URL（见 OrgCase）。 */
 final class DeptDeletionTest extends OrgCase
@@ -88,7 +89,7 @@ final class DeptDeletionTest extends OrgCase
 
         $holder = $this->fetchRow('sand_system_user', $holderId);
         self::assertNotNull($holder);
-        self::assertSame(2, (int) $holder['authz_version']);
+        self::assertSame(2, OrgSql::int($holder['authz_version'] ?? null));
     }
 
     public function testDeleteWithUsersThrowsAndKeepsDept(): void

@@ -11,7 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Domain\Auth\Authenticator;
 use Sandadmin\Domain\Auth\AuthzVersionReader;
-use Sandadmin\Domain\Auth\AuthzVersionRefreshTrigger;
+use Sandadmin\Domain\Auth\AuthzRefreshTrigger;
 use Sandadmin\Domain\Auth\AuthzVersionValidator;
 use Sandadmin\Domain\Auth\VersionedAuthenticator;
 use Sandadmin\Domain\Exception\SessionExpiredException;
@@ -78,9 +78,9 @@ final class AuthzVersionValidatorTest extends TestCase
     }
 
     /** @param array<int, int> $versions */
-    private static function reader(array $versions): MapAuthzVersionReader
+    private static function reader(array $versions): MapAuthzReader
     {
-        return new MapAuthzVersionReader($versions);
+        return new MapAuthzReader($versions);
     }
 
     private static function trigger(): RecordingRefreshTrigger
@@ -89,7 +89,7 @@ final class AuthzVersionValidatorTest extends TestCase
     }
 }
 
-final class MapAuthzVersionReader implements AuthzVersionReader
+final class MapAuthzReader implements AuthzVersionReader
 {
     /** @param array<int, int> $versions */
     public function __construct(private readonly array $versions)
@@ -102,7 +102,7 @@ final class MapAuthzVersionReader implements AuthzVersionReader
     }
 }
 
-final class RecordingRefreshTrigger implements AuthzVersionRefreshTrigger
+final class RecordingRefreshTrigger implements AuthzRefreshTrigger
 {
     /** @var list<string> */
     public array $ids = [];
