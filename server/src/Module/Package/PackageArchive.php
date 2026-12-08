@@ -191,7 +191,7 @@ final class PackageArchive
         }
         if ($payload !== null) {
             foreach ($names as $name) {
-                if (self::isPayloadSandPluginEntry($name, $payload)) {
+                if (self::isPayloadManifestEntry($name, $payload)) {
                     $problems[] = 'sand-plugin.json 只能放在 zip 根，载荷内同名路径会造成清单来源歧义：' . $name;
                 }
             }
@@ -252,7 +252,7 @@ final class PackageArchive
                 if (self::entryProblem($name) !== null) {
                     throw new \RuntimeException('安装包含非法条目：' . $name);
                 }
-                if (self::isPayloadSandPluginEntry($name, $payloadPrefix)) {
+                if (self::isPayloadManifestEntry($name, $payloadPrefix)) {
                     throw new \RuntimeException('sand-plugin.json 只能放在 zip 根，载荷内同名路径会造成清单来源歧义：' . $name);
                 }
                 $relative = substr($name, strlen($payloadPrefix));
@@ -361,7 +361,7 @@ final class PackageArchive
     }
 
     /** 强清单权威来源固定为 zip 根；载荷内同路径一律视为混淆来源。 */
-    private static function isPayloadSandPluginEntry(string $name, string $payloadPrefix): bool
+    private static function isPayloadManifestEntry(string $name, string $payloadPrefix): bool
     {
         $prefix = strtolower($payloadPrefix . 'sand-plugin.json');
         $lowerName = strtolower($name);
