@@ -26,8 +26,6 @@ final class UserService
 
     private ?SqlDialect $dialect = null;
 
-    private ?LegacyIdPolicy $idPolicy = null;
-
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
@@ -38,11 +36,6 @@ final class UserService
     private function dialect(): SqlDialect
     {
         return $this->dialect ??= SqlDialect::fromConnection($this->connection);
-    }
-
-    private function resolveIdPolicy(): LegacyIdPolicy
-    {
-        return $this->idPolicy ??= LegacyIdPolicy::current();
     }
 
     /**
@@ -528,19 +521,20 @@ final class UserService
         }
         $csv = $this->exportCsv($filters);
         $fileId = UserExportFile::write($this->connection, $csv, $by);
-        $result = json_encode(['file_id' => $fileId], JSON_UNESCAPED_UNICODE);
+        $result = json_encode(['file_id' => (string) $fileId], JSON_UNESCAPED_UNICODE);
         $dialect = $this->dialect();
         // public_id 由库默认值生成；uuid 在 PG 经驱动读出即为文本，与回读列同形
         $params = ['payload' => $payload, 'result' => is_string($result) ? $result : '{}', 'by' => $by];
         $idColumn = '';
         $idValue = '';
-        if ($this->resolveIdPolicy()->useExplicitId(
+        $idPolicy = LegacyIdPolicy::current();
+        if ($idPolicy->useExplicitId(
             LegacyIdPolicy::TABLE_TASK_RUN,
             LegacyIdPolicy::WRITER_USER_EXPORT_TASK,
             $dialect->isMysql(),
         )) {
             // 兼容期保留 UserService 在 MySQL 的既有雪花写点；其他任务 writer 仍走默认取号。
-            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_TASK_RUN, LegacyIdPolicy::WRITER_USER_EXPORT_TASK, $dialect->isMysql());
+            $params['id'] = $idPolicy->nextFor(LegacyIdPolicy::TABLE_TASK_RUN, LegacyIdPolicy::WRITER_USER_EXPORT_TASK, $dialect->isMysql());
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }
@@ -792,8 +786,9 @@ final class UserService
         ];
         $idColumn = '';
         $idValue = '';
-        if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_SESSION, 'Sandadmin\\Module\\Org\\UserService::issueSession', $dialect->isMysql())) {
-            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_SESSION, 'Sandadmin\\Module\\Org\\UserService::issueSession', $dialect->isMysql());
+        $idPolicy = LegacyIdPolicy::current();
+        if ($idPolicy->useExplicitId(LegacyIdPolicy::TABLE_SESSION, 'Sandadmin\\Module\\Org\\UserService::issueSession', $dialect->isMysql())) {
+            $params['id'] = $idPolicy->nextFor(LegacyIdPolicy::TABLE_SESSION, 'Sandadmin\\Module\\Org\\UserService::issueSession', $dialect->isMysql());
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }

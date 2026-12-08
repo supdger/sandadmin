@@ -154,7 +154,7 @@ final class TaskHttpTest extends TestCase
         self::assertSame($task->publicId, $shape['id']);
         self::assertSame('failed', $shape['state']);
         self::assertSame(['code' => 'handler_failed', 'message' => '任务执行失败'], $shape['error']);
-        self::assertSame(['file_id' => 12], $shape['result']);
+        self::assertSame(['file_id' => '12'], $shape['result']);
         self::assertIsString($shape['create_time']);
         self::assertStringContainsString('2026-11-10', (string) $shape['create_time']);
         self::assertNotNull($shape['start_time']);

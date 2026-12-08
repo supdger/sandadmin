@@ -9,9 +9,6 @@ namespace app\bootstrap;
 
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
-use Sandadmin\Infra\Id\LegacyIdTarget;
-use Sandadmin\Infra\Id\LegacyIdWatermark;
-use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Webman\Bootstrap;
 
 /**
@@ -23,18 +20,11 @@ final class LegacyIdGuard implements Bootstrap
     public static function start(mixed $worker, ?ProcessDatabase $database = null): void
     {
         try {
-            $targetDigest = null;
-            $actualWatermarks = null;
             $mode = getenv('DB_LEGACY_SNOWFLAKE_MODE');
             if (is_string($mode) && trim($mode) === 'leased') {
                 $database ??= ProcessDatabase::fromWebman();
-                if ($database === null) {
-                    throw new SnowflakeConfigException('leased 模式缺少可探测的数据库物理目标');
-                }
-                $targetDigest = LegacyIdTarget::digest($database->dbal());
-                $actualWatermarks = LegacyIdWatermark::readPdo($database->pdo());
             }
-            LegacyIdPolicy::mount(LegacyIdPolicy::fromEnvironment($targetDigest, $actualWatermarks));
+            LegacyIdPolicy::mountPdo($database?->pdo());
         } catch (\Throwable $error) {
             fwrite(STDERR, '[sandadmin] 存量编号策略启动拒绝：' . $error->getMessage() . PHP_EOL);
             if (is_object($worker)) {

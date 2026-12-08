@@ -13,19 +13,42 @@ namespace Sandadmin\Infra\Id;
  */
 final class LegacyIdWatermark
 {
-    /** @return array<string, array{max_id:string,next_value:string}> */
+    /** @return array<string, array{max_id:string,next_value:string,sequence_stable:bool}> */
     public static function readPdo(\PDO $pdo): array
     {
         $driver = $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
         if ($driver !== 'pgsql' && $driver !== 'mysql') {
             throw new SnowflakeConfigException('存量编号水位只支持 PostgreSQL 或 MySQL');
         }
-        $result = [];
-        foreach (LegacyIdPolicy::listWatermarkTables() as $table) {
-            $result[$table] = [
-                'max_id' => self::readMaxId($pdo, $table),
-                'next_value' => $driver === 'mysql' ? self::readMysqlNextValue($pdo, $table) : self::readPostgresNextValue($pdo, $table),
-            ];
+        $statsExpiry = null;
+        if ($driver === 'mysql') {
+            // information_schema.TABLES 的 AUTO_INCREMENT 有统计缓存；只把本次探测会话切成实时读，结束后恢复原值。
+            $current = $pdo->query('SELECT @@SESSION.information_schema_stats_expiry');
+            $value = $current instanceof \PDOStatement ? $current->fetchColumn() : false;
+            if (!is_numeric($value)) {
+                throw new SnowflakeConfigException('无法读取 MySQL 元数据缓存策略');
+            }
+            $statsExpiry = (int) $value;
+            if ($pdo->exec('SET SESSION information_schema_stats_expiry = 0') === false) {
+                throw new SnowflakeConfigException('无法关闭 MySQL 元数据缓存');
+            }
+        }
+        try {
+            $result = [];
+            foreach (LegacyIdPolicy::listWatermarkTables() as $table) {
+                $result[$table] = [
+                    'max_id' => self::readMaxId($pdo, $table),
+                    'next_value' => $driver === 'mysql' ? self::readMysqlNextValue($pdo, $table) : self::readPostgresNextValue($pdo, $table),
+                    // PostgreSQL identity 序列不会被显式雪花推进；MySQL auto_increment 会被显式大 id 推进。
+                    'sequence_stable' => $driver === 'pgsql',
+                ];
+            }
+        } finally {
+            if ($statsExpiry !== null) {
+                if ($pdo->exec('SET SESSION information_schema_stats_expiry = ' . $statsExpiry) === false) {
+                    throw new SnowflakeConfigException('无法恢复 MySQL 元数据缓存策略');
+                }
+            }
         }
 
         return $result;

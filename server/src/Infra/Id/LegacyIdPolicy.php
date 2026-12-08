@@ -78,9 +78,10 @@ final class LegacyIdPolicy
 
     /**
      * 生产启动由 LegacyIdGuard 传入物理目标摘要；无上下文时 leased 必失败。
-     * @param array<string, array{max_id:string,next_value:string}>|null $actualWatermarks 启动期实读水位
+     * @param array<string, array{max_id:string,next_value:string,sequence_stable:bool}>|null $actualWatermarks 启动期实读水位
+     * @param array<string, mixed>|null $activation 目标库内已核验的首次激活登记
      */
-    public static function fromEnvironment(?string $targetDigest = null, ?array $actualWatermarks = null): self
+    public static function fromEnvironment(?string $targetDigest = null, ?array $actualWatermarks = null, ?array $activation = null): self
     {
         return self::fromArray([
             'mode' => self::env('DB_LEGACY_SNOWFLAKE_MODE'),
@@ -91,7 +92,37 @@ final class LegacyIdPolicy
             'drain_proof_file' => self::env('DB_LEGACY_SNOWFLAKE_DRAIN_FILE'),
             'target_digest' => $targetDigest,
             'actual_watermarks' => $actualWatermarks,
+            'activation' => $activation,
         ]);
+    }
+
+    /**
+     * 按当前进程数据库连接装配策略。leased 首次启动先要求实读水位与排干证明一致，
+     * 再把签核绑定写入目标库激活登记；后续重启必须读到同一登记，不能靠大 id 猜测已切换。
+     */
+    public static function mountPdo(?\PDO $pdo): void
+    {
+        $targetDigest = null;
+        $actualWatermarks = null;
+        $activation = null;
+        $mode = getenv('DB_LEGACY_SNOWFLAKE_MODE');
+        $leased = is_string($mode) && trim($mode) === self::MODE_LEASED;
+        if ($leased) {
+            if (!$pdo instanceof \PDO) {
+                throw new SnowflakeConfigException('leased 模式缺少可探测的数据库物理目标');
+            }
+            $targetDigest = LegacyIdTarget::digestPdo($pdo);
+            $actualWatermarks = LegacyIdWatermark::readPdo($pdo);
+            $activation = LegacyIdActivation::readPdo($pdo);
+        }
+        $policy = self::fromEnvironment($targetDigest, $actualWatermarks, $activation);
+        if ($leased && $activation === null) {
+            // 到这里说明首次启动的水位核对已经通过；登记只许插入不许覆盖，随后复读防并发抢写。
+            LegacyIdActivation::ensurePdo($pdo, self::buildActivationBinding($policy));
+            $activation = LegacyIdActivation::readPdo($pdo);
+            $policy = self::fromEnvironment($targetDigest, $actualWatermarks, $activation);
+        }
+        self::mount($policy);
     }
 
     /** 装配进程内唯一不可变策略；重复装配不同实例说明启动路径或测试隔离出错。 */
@@ -198,7 +229,7 @@ final class LegacyIdPolicy
         }
 
         $id = SnowflakeRuntime::next();
-        if ($isControlled && $this->floor !== null && $id <= $this->floor) {
+        if ($this->mode === self::MODE_LEASED && $isControlled && $this->floor !== null && $id <= $this->floor) {
             throw new \RuntimeException('新发号未越过已签核的存量编号下界，拒绝写入');
         }
 
@@ -311,13 +342,75 @@ final class LegacyIdPolicy
         }
         self::assertReference($parts['recovery'], 'recovery');
         self::assertReference($parts['approval'], 'approval');
-        self::assertDrainProof($parts, $floor, $release, $config['drain_proof_file'] ?? null, $config['actual_watermarks'] ?? null);
+        $activated = self::assertActivation($config['activation'] ?? null, $parts, $floor, $release);
+        self::assertDrainProof($parts, $floor, $release, $config['drain_proof_file'] ?? null, $config['actual_watermarks'] ?? null, $activated);
+    }
+
+    /** @return array<string, mixed> */
+    private static function buildActivationBinding(self $policy): array
+    {
+        $evidence = $policy->evidenceReference();
+        $floor = $policy->floor;
+        if ($evidence === null || $floor === null) {
+            throw new SnowflakeConfigException('compat 模式禁止写入存量编号激活登记');
+        }
+        $parts = self::evidenceParts($evidence);
+
+        return [
+            'version' => 1,
+            'target' => $parts['target'],
+            'release' => $parts['release'],
+            'floor' => (string) $floor,
+            'writers' => $parts['writers'],
+            'drain' => $parts['drain'],
+            'recovery' => $parts['recovery'],
+            'approval' => $parts['approval'],
+            'activated_epoch_seconds' => time(),
+        ];
+    }
+
+    /**
+     * 已有激活登记必须和本次签核逐字段一致；返回是否可按已激活重启处理。
+     *
+     * @param array<string, string> $parts
+     */
+    private static function assertActivation(mixed $value, array $parts, int $floor, string $release): bool
+    {
+        if ($value === null) {
+            return false;
+        }
+        if (!is_array($value)) {
+            throw new SnowflakeConfigException('存量编号激活登记结构不正确');
+        }
+        if (($value['version'] ?? null) !== 1) {
+            throw new SnowflakeConfigException('存量编号激活登记版本不受支持');
+        }
+        $activatedAt = $value['activated_epoch_seconds'] ?? null;
+        if (!is_int($activatedAt) || $activatedAt < 1) {
+            throw new SnowflakeConfigException('存量编号激活登记缺少有效激活时间');
+        }
+        $expected = [
+            'target' => $parts['target'],
+            'release' => $release,
+            'floor' => (string) $floor,
+            'writers' => $parts['writers'],
+            'drain' => $parts['drain'],
+            'recovery' => $parts['recovery'],
+            'approval' => $parts['approval'],
+        ];
+        foreach ($expected as $field => $wanted) {
+            if (($value[$field] ?? null) !== $wanted) {
+                throw new SnowflakeConfigException('存量编号激活登记未绑定当前 ' . $field);
+            }
+        }
+
+        return true;
     }
 
     /**
      * @param array<string, string> $parts
      */
-    private static function assertDrainProof(array $parts, int $floor, string $release, mixed $fileValue, mixed $actualWatermarks): void
+    private static function assertDrainProof(array $parts, int $floor, string $release, mixed $fileValue, mixed $actualWatermarks, bool $activated): void
     {
         if (!is_string($fileValue) || trim($fileValue) === '') {
             throw new SnowflakeConfigException('leased 模式缺少 DB_LEGACY_SNOWFLAKE_DRAIN_FILE 旧 writer 排干证明');
@@ -357,7 +450,7 @@ final class LegacyIdPolicy
             throw new SnowflakeConfigException('旧 writer 排干证明缺少有效观测/排干时间');
         }
         self::assertWriterShutdown($proof['writer_shutdown'] ?? null);
-        self::assertDrainWatermarks($proof['tables'] ?? null, $floor, $actualWatermarks);
+        self::assertDrainWatermarks($proof['tables'] ?? null, $floor, $actualWatermarks, $activated);
         $digest = 'sha256:' . hash('sha256', $raw);
         if ($parts['drain'] !== $digest) {
             throw new SnowflakeConfigException('切换证据 drain 摘要不是当前排干证明文件');
@@ -385,7 +478,7 @@ final class LegacyIdPolicy
     }
 
     /** 每表水位防止只凭一句“已排干”切换；未切换表必须与启动实读一致。 */
-    private static function assertDrainWatermarks(mixed $value, int $floor, mixed $actualValue): void
+    private static function assertDrainWatermarks(mixed $value, int $floor, mixed $actualValue, bool $activated): void
     {
         if (!is_array($value)) {
             throw new SnowflakeConfigException('旧 writer 排干证明缺少 tables 水位结构');
@@ -410,16 +503,17 @@ final class LegacyIdPolicy
                 throw new SnowflakeConfigException('旧 writer 排干证明 ' . $table . ' 水位超过签核 floor');
             }
             $actualRow = $actualRows[$table];
-            $actualMaxId = (int) $actualRow['max_id'];
-            $actualNextValue = (int) $actualRow['next_value'];
             if ($table === self::TABLE_TASK_RUN) {
-                // task_run 本期仍走数据库默认取号；排干后水位允许继续前进，但不能越过签核 floor。
-                if ($actualMaxId > $floor || $actualNextValue > $floor) {
-                    throw new SnowflakeConfigException('延期 task_run 启动实测水位超过签核 floor');
-                }
-            } elseif ($actualMaxId <= $floor && ($maxId !== $actualRow['max_id'] || $nextValue !== $actualRow['next_value'])) {
-                // 尚未出现越 floor 的本期新号时，表仍处于切换前状态，实测必须和排干观测逐字一致。
+                // task_run 本期未切换：默认取号和既有 MySQL 导出雪花都允许继续前进，不能把延期表误当成已切表。
+                continue;
+            }
+            if (!$activated && ($maxId !== $actualRow['max_id'] || $nextValue !== $actualRow['next_value'])) {
+                // 没有目标库激活登记时，任何水位漂移都按旧 writer 晚到处理；不能用大 id 猜测已切换。
                 throw new SnowflakeConfigException('旧 writer 排干证明 ' . $table . ' 水位与启动实测数据库不一致');
+            }
+            if ($activated && $actualRow['sequence_stable'] && $nextValue !== $actualRow['next_value']) {
+                // PostgreSQL 显式雪花不推进 identity；激活后默认序列再动说明有绕过门禁的默认写。
+                throw new SnowflakeConfigException('受控表 ' . $table . ' 激活后默认序列发生未授权推进');
             }
             $writerCount = $row['writer_count'] ?? null;
             if (!is_int($writerCount) || $writerCount !== count($writers[$table] ?? [])) {
@@ -430,7 +524,7 @@ final class LegacyIdPolicy
 
     /**
      * @param list<string> $expectedTables
-     * @return array<string, array{max_id:string,next_value:string}>
+     * @return array<string, array{max_id:string,next_value:string,sequence_stable:bool}>
      */
     private static function normalizeActualRows(mixed $value, array $expectedTables): array
     {
@@ -448,9 +542,14 @@ final class LegacyIdPolicy
             if (!is_array($row)) {
                 throw new SnowflakeConfigException('启动期实读水位缺少 ' . $table);
             }
+            $sequenceStable = $row['sequence_stable'] ?? null;
+            if (!is_bool($sequenceStable)) {
+                throw new SnowflakeConfigException('启动期实读水位缺少 ' . $table . ' 序列推进语义');
+            }
             $rows[$table] = [
                 'max_id' => self::parseProofDecimal($row['max_id'] ?? null, 'actual.' . $table . '.max_id', true),
                 'next_value' => self::parseProofDecimal($row['next_value'] ?? null, 'actual.' . $table . '.next_value', false),
+                'sequence_stable' => $sequenceStable,
             ];
         }
 

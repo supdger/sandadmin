@@ -10,6 +10,8 @@ declare(strict_types=1);
 namespace Sandadmin\Task;
 
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Id\CliSnowflake;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /**
  * CLI 入口装配：加载 .env 与 config/task.php，构造 TaskRuntime。
@@ -34,9 +36,13 @@ final class TaskCli
         }
 
         try {
+            $pdo = TaskConnection::pdo($databaseConfig);
+            LegacyIdPolicy::mountPdo($pdo);
+            CliSnowflake::mountPdo($pdo);
+
             return [
                 'runtime' => TaskRuntime::fromPdo(
-                    TaskConnection::pdo($databaseConfig),
+                    $pdo,
                     $taskConfig,
                     self::workerId(),
                 ),

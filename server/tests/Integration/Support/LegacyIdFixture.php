@@ -9,6 +9,8 @@ namespace Sandadmin\Tests\Integration\Support;
 
 use PHPUnit\Framework\Assert;
 use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\LegacyIdActivation;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Id\LegacyIdTarget;
 use Sandadmin\Infra\Id\LegacyIdWatermark;
@@ -35,6 +37,10 @@ final class LegacyIdFixture
             $config = DatabaseConfig::normalize(['url' => $url]);
             $pdo = new \PDO(DatabaseConfig::buildPdoDsn($config), $config['user'], $config['password']);
         }
+        $dialect = SqlDialect::fromPdo($pdo);
+        $clear = $pdo->prepare('DELETE FROM sand_system_setting WHERE ' . $dialect->identifier('key') . ' = :key');
+        Assert::assertInstanceOf(\PDOStatement::class, $clear);
+        $clear->execute(['key' => LegacyIdActivation::SETTING_KEY]);
         $target = LegacyIdTarget::digestPdo($pdo);
         $writers = LegacyIdPolicy::writerInventoryDigest();
         $release = LegacyIdPolicy::releaseVersion();
@@ -95,7 +101,7 @@ final class LegacyIdFixture
         putenv('DB_LEGACY_SNOWFLAKE_TASK_RUN');
         putenv('DB_LEGACY_SNOWFLAKE_DRAIN_FILE=' . $drainFile);
         LegacyIdPolicy::resetForTests();
-        LegacyIdPolicy::mount(LegacyIdPolicy::fromEnvironment($target, $actualWatermarks));
+        LegacyIdPolicy::mountPdo($pdo);
         $backup['__drain_file'] = $drainFile;
 
         return $backup;

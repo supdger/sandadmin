@@ -123,7 +123,7 @@ final class LegacyIdPolicyTest extends TestCase
         self::assertTrue($policy->isLeased());
     }
 
-    public function testRestartAfterLeasedWritesAcceptsActivatedWatermark(): void
+    public function testRestartRequiresDurableActivationAndStableSequence(): void
     {
         $proof = $this->drainProof('100');
         $raw = json_encode($proof, JSON_UNESCAPED_SLASHES);
@@ -132,20 +132,31 @@ final class LegacyIdPolicyTest extends TestCase
         $parts = $this->evidenceParts('100');
         $parts['drain'] = 'sha256:' . hash('sha256', $raw);
         $actual = $this->actualWatermarks();
-        $actual[LegacyIdPolicy::TABLE_FILE] = ['max_id' => '101', 'next_value' => '102'];
-        $actual[LegacyIdPolicy::TABLE_TASK_RUN] = ['max_id' => '99', 'next_value' => '100'];
-        $policy = LegacyIdPolicy::fromArray($this->validLeasedConfig([
+        // PostgreSQL 显式雪花只推高 max_id，不推进 identity 序列。
+        $actual[LegacyIdPolicy::TABLE_FILE] = ['max_id' => '101', 'next_value' => '1', 'sequence_stable' => true];
+        $actual[LegacyIdPolicy::TABLE_TASK_RUN] = ['max_id' => '199', 'next_value' => '200', 'sequence_stable' => true];
+        $base = $this->validLeasedConfig([
             'floor' => '100',
             'evidence' => $this->joinEvidence($parts),
             'actual_watermarks' => $actual,
-        ]));
+        ]);
+        // 只靠大 id 猜测已切换会把旧 writer 晚到误判成新代次。
+        $this->assertConfigRejected($base);
+
+        $policy = LegacyIdPolicy::fromArray($base + ['activation' => $this->activation('100')]);
         self::assertTrue($policy->isLeased());
 
-        $actual[LegacyIdPolicy::TABLE_TASK_RUN]['next_value'] = '101';
+        $badBinding = $this->activation('100');
+        $badBinding['target'] = 'sha256:' . str_repeat('2', 64);
+        $this->assertConfigRejected($base + ['activation' => $badBinding]);
+
+        $sequenceMoved = $actual;
+        $sequenceMoved[LegacyIdPolicy::TABLE_FILE]['next_value'] = '2';
         $this->assertConfigRejected($this->validLeasedConfig([
             'floor' => '100',
             'evidence' => $this->joinEvidence($parts),
-            'actual_watermarks' => $actual,
+            'actual_watermarks' => $sequenceMoved,
+            'activation' => $this->activation('100'),
         ]));
     }
 
@@ -180,6 +191,11 @@ final class LegacyIdPolicyTest extends TestCase
         self::assertFalse($policy->useExplicitId(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Infra\\File\\PdoFileRepository::insert', true));
         self::assertFalse($policy->useExplicitId(LegacyIdPolicy::TABLE_TASK_RUN, 'Sandadmin\\Infra\\File\\PdoCleanupQueue::enqueue', true));
         self::assertFalse($policy->useExplicitId(LegacyIdPolicy::TABLE_TASK_RUN, 'Sandadmin\\Task\\PdoTaskStore::insert', true));
+
+        SnowflakeRuntime::mount(new SnowflakeGenerator(1023, new SystemClock(), 10));
+        $floorPolicy = LegacyIdPolicy::fromArray(['mode' => 'compat', 'floor' => (string) (PHP_INT_MAX - 1)]);
+        // floor 只约束 leased 切换表；回滚 compat 后不得阻断既有 MySQL 雪花写点。
+        self::assertGreaterThan(1, $floorPolicy->nextFor(LegacyIdPolicy::TABLE_FILE, LegacyIdPolicy::WRITER_USER_EXPORT_FILE, true));
     }
 
     public function testMountedPolicyIsImmutableWithinProcess(): void
@@ -246,15 +262,33 @@ final class LegacyIdPolicyTest extends TestCase
         return implode(';', $out);
     }
 
-    /** @return array<string, array{max_id:string,next_value:string}> */
+    /** @return array<string, array{max_id:string,next_value:string,sequence_stable:bool}> */
     private function actualWatermarks(): array
     {
         $rows = [];
         foreach (LegacyIdPolicy::listWatermarkTables() as $table) {
-            $rows[$table] = ['max_id' => '0', 'next_value' => '1'];
+            $rows[$table] = ['max_id' => '0', 'next_value' => '1', 'sequence_stable' => true];
         }
 
         return $rows;
+    }
+
+    /** @return array<string, mixed> */
+    private function activation(string $floor): array
+    {
+        $parts = $this->evidenceParts($floor);
+
+        return [
+            'version' => 1,
+            'target' => $parts['target'],
+            'release' => $parts['release'],
+            'floor' => $floor,
+            'writers' => $parts['writers'],
+            'drain' => $parts['drain'],
+            'recovery' => $parts['recovery'],
+            'approval' => $parts['approval'],
+            'activated_epoch_seconds' => 1_780_000_002,
+        ];
     }
 
     private function drainProofFile(string $floor): string

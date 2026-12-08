@@ -14,11 +14,12 @@ use Sandadmin\Domain\File\FileDraft;
 use Sandadmin\Domain\File\FileKind;
 use Sandadmin\Domain\File\FilePurpose;
 use Sandadmin\Domain\File\FileVisibility;
+use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\PdoFileRepository;
+use Sandadmin\Infra\Id\CliSnowflake;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
-use Sandadmin\Infra\Id\LegacyIdTarget;
 use Sandadmin\Infra\Id\LegacyIdWatermark;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
@@ -204,11 +205,8 @@ final class LegacyIdWriteTest extends PgFileCase
         }
 
         LegacyIdPolicy::resetForTests();
-        $restarted = LegacyIdPolicy::fromEnvironment(
-            LegacyIdTarget::digestPdo(self::pdo()),
-            LegacyIdWatermark::readPdo(self::pdo()),
-        );
-        self::assertTrue($restarted->isLeased(), '已出现越 floor 新号后，重启必须用同一证据通过水位复核');
+        LegacyIdPolicy::mountPdo(self::pdo());
+        self::assertTrue(LegacyIdPolicy::current()->isLeased(), '已出现越 floor 新号后，重启必须用同一耐久激活登记通过水位复核');
 
         self::assertGreaterThan(0, self::$userId);
         self::assertLessThan(1_000_000_000_000, self::$userId, '账号目录主键仍是数据库自增，不是雪花');
@@ -252,6 +250,185 @@ final class LegacyIdWriteTest extends PgFileCase
         self::assertCount(1, $repo->usagesFor($legacyId));
     }
 
+
+    public function testWatermarkProbeReportsDialectAndRestoresMysqlCache(): void
+    {
+        $dialect = SqlDialect::fromPdo(self::pdo());
+        $expiryBefore = null;
+        if ($dialect->isMysql()) {
+            $statement = self::pdo()->query('SELECT @@SESSION.information_schema_stats_expiry');
+            self::assertInstanceOf(\PDOStatement::class, $statement);
+            $expiryBefore = $statement->fetchColumn();
+        }
+        $watermarks = LegacyIdWatermark::readPdo(self::pdo());
+        foreach ($watermarks as $row) {
+            self::assertSame($dialect->isPostgresql(), $row['sequence_stable']);
+        }
+        if ($dialect->isMysql()) {
+            $statement = self::pdo()->query('SELECT @@SESSION.information_schema_stats_expiry');
+            self::assertInstanceOf(\PDOStatement::class, $statement);
+            self::assertSame($expiryBefore, $statement->fetchColumn(), '水位探测不得永久改写 MySQL 会话元数据缓存策略');
+        }
+    }
+
+    public function testTaskDispatchCliBootsLeasedPolicy(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $database = DatabaseConfig::normalize(['url' => $url]);
+        $environment = getenv();
+        $environment['DB_TYPE'] = $database['driver'] === 'pdo_mysql' ? 'mysql' : 'pgsql';
+        $environment['DB_HOST'] = $database['host'];
+        $environment['DB_PORT'] = (string) $database['port'];
+        $environment['DB_NAME'] = $database['dbname'];
+        $environment['DB_USER'] = $database['user'];
+        $environment['DB_PASSWORD'] = $database['password'];
+        $environment['SAND_IDGEN_CLI_NODE_RANGE'] = '720-730';
+        $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';
+        $root = dirname(__DIR__, 5);
+        $command = implode(' ', [
+            escapeshellarg(PHP_BINARY),
+            escapeshellarg($root . '/server/bin/task-dispatch.php'),
+            'noop',
+            (string) self::$userId,
+        ]);
+        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $environment);
+        self::assertIsResource($process);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exit = proc_close($process);
+        self::assertSame(0, $exit, 'task-dispatch leased CLI 启动失败：' . (is_string($stderr) ? $stderr : ''));
+        self::assertIsString($stdout);
+        $publicId = trim($stdout);
+        self::assertNotSame('', $publicId);
+        $statement = self::pdo()->prepare('SELECT id FROM sand_system_task_run WHERE public_id = :public_id');
+        $statement->execute(['public_id' => $publicId]);
+        self::assertNotFalse($statement->fetchColumn());
+    }
+
+    public function testCliSnowflakeDoesNotReuseLockedNode(): void
+    {
+        $oldRange = getenv('SAND_IDGEN_CLI_NODE_RANGE');
+        $oldBackwards = getenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS');
+        $previousGenerator = null;
+        try {
+            $previousGenerator = SnowflakeRuntime::generator();
+        } catch (\Sandadmin\Infra\Id\SnowflakeConfigException) {
+            $previousGenerator = null;
+        }
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $database = DatabaseConfig::normalize(['url' => $url]);
+        $holder = new \PDO(DatabaseConfig::buildPdoDsn($database), $database['user'], $database['password']);
+        $scriptFile = null;
+        try {
+            putenv('SAND_IDGEN_CLI_NODE_RANGE=740-740');
+            putenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS=10');
+            CliSnowflake::mountPdo($holder);
+            $scriptFile = tempnam(sys_get_temp_dir(), 'legacy-cli-lock-');
+            self::assertIsString($scriptFile);
+            $root = dirname(__DIR__, 5);
+            file_put_contents($scriptFile, sprintf(<<<'PHP'
+<?php
+declare(strict_types=1);
+use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Id\CliSnowflake;
+require %s;
+putenv('SAND_IDGEN_CLI_NODE_RANGE=740-740');
+putenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS=10');
+$config = DatabaseConfig::normalize(['url' => %s]);
+$pdo = new PDO(DatabaseConfig::buildPdoDsn($config), $config['user'], $config['password']);
+try {
+    CliSnowflake::mountPdo($pdo);
+    exit(0);
+} catch (Throwable $error) {
+    fwrite(STDERR, $error->getMessage());
+    exit(1);
+}
+PHP, var_export($root . '/server/vendor/autoload.php', true), var_export($url, true)));
+            $process = proc_open(implode(' ', [escapeshellarg(PHP_BINARY), escapeshellarg($scriptFile)]), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            self::assertIsResource($process);
+            $stderr = stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $exit = proc_close($process);
+            self::assertNotSame(0, $exit);
+            self::assertIsString($stderr);
+            self::assertStringContainsString('占满', $stderr);
+        } finally {
+            if (is_string($scriptFile) && is_file($scriptFile)) {
+                unlink($scriptFile);
+            }
+            if ($oldRange === false) {
+                putenv('SAND_IDGEN_CLI_NODE_RANGE');
+            } else {
+                putenv('SAND_IDGEN_CLI_NODE_RANGE=' . $oldRange);
+            }
+            if ($oldBackwards === false) {
+                putenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS');
+            } else {
+                putenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS=' . $oldBackwards);
+            }
+            if ($previousGenerator instanceof SnowflakeGenerator) {
+                SnowflakeRuntime::mount($previousGenerator);
+            } else {
+                SnowflakeRuntime::reset();
+            }
+            $holder = null;
+        }
+    }
+
+    public function testPackageOpsCliBootsPolicyAndWritesAuditId(): void
+    {
+        $kid = 'integration-cli-' . bin2hex(random_bytes(4));
+        $keypair = sodium_crypto_sign_keypair();
+        $publicFile = tempnam(sys_get_temp_dir(), 'legacy-pub-');
+        self::assertIsString($publicFile);
+        file_put_contents($publicFile, base64_encode(sodium_crypto_sign_publickey($keypair)));
+        $trustDir = sys_get_temp_dir() . '/legacy-trust-' . bin2hex(random_bytes(4));
+        self::assertTrue(mkdir($trustDir, 0700));
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $environment = getenv();
+        $environment['SAND_DB_URL'] = $url;
+        $environment['SAND_PACKAGE_OPS_ACTOR'] = 'integration';
+        $environment['SAND_IDGEN_CLI_NODE_RANGE'] = '700-710';
+        $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';
+        $root = dirname(__DIR__, 5);
+        $command = implode(' ', [
+            escapeshellarg(PHP_BINARY),
+            escapeshellarg($root . '/tools/package-ops'),
+            'trust-add',
+            escapeshellarg($kid),
+            escapeshellarg($publicFile),
+            '--trust-dir',
+            escapeshellarg($trustDir),
+        ]);
+        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $environment);
+        self::assertIsResource($process);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exit = proc_close($process);
+        foreach ([$publicFile, $trustDir . '/whitelist.json', $trustDir . '/.whitelist.lock'] as $file) {
+            if (is_file($file)) {
+                unlink($file);
+            }
+        }
+        rmdir($trustDir);
+        self::assertSame(0, $exit, 'package-ops leased CLI 启动失败：' . (is_string($stderr) ? $stderr : ''));
+        self::assertIsString($stdout);
+        self::assertStringContainsString($kid, $stdout);
+
+        $statement = self::pdo()->prepare(
+            "SELECT id FROM sand_system_audit_log WHERE action = 'package_trust_add' AND target_id = :kid"
+        );
+        $statement->execute(['kid' => $kid]);
+        LegacyIdFixture::assertSnowflakeId($statement->fetchColumn());
+    }
 
     public function testSwitchBackToDatabaseDefaultDoesNotReuseCommittedIds(): void
     {
