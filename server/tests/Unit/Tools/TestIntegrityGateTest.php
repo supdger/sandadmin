@@ -89,6 +89,15 @@ final class TestIntegrityGateTest extends TestCase
         self::assertSame('Sandadmin\\Infra\\TwoRuntime::$cache', $growth[0]['key']);
     }
 
+    public function testOneLineResidentAllowlistEntryIsParsed(): void
+    {
+        $source = "private const ALLOWLIST = [\n    'Sandadmin\\\\Infra\\\\OneRuntime' => ['list' => '理由'],\n];\n";
+        self::assertSame(
+            ['Sandadmin\\Infra\\OneRuntime::$list'],
+            testIntegrityParseResidentAllowlist($source),
+        );
+    }
+
     public function testTypephpAllowAdditionIsBlocked(): void
     {
         $base = "server/src/One.php:8 # 到期 2027-01-01\n";
