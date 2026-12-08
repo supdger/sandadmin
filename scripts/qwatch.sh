@@ -3,7 +3,7 @@
 A=~/agent-work/assistant; Q=$A/q; MAX=4; cd "$A" || exit 0
 # 按限流规律贴近满负载控制免费并发（老板 2026-12-07 定）：美西白天 09-17 点上限 3 槽、晚间 18-08 点上限 4 槽；限速减 1（最低 2），30 分钟无限速立刻加 1 回探上限
 H=$(TZ=America/Los_Angeles date +%H | sed 's/^0//')
-CAP=4; [ "$H" -ge 9 ] && [ "$H" -lt 18 ] && CAP=3
+CAP=3; [ "$H" -ge 9 ] && [ "$H" -lt 18 ] && CAP=2
 MAX=$CAP
 F="$A/.maxslots"
 if [ -s "$F" ]; then read SL ST < "$F"; MAX=${SL:-$CAP}
