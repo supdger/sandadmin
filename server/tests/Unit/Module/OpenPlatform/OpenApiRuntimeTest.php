@@ -36,13 +36,15 @@ final class OpenApiRuntimeTest extends TestCase
         $calls = [];
         $cache = new RedisReplayCache(static function (string $command, array $args) use (&$calls): mixed {
             $calls[] = [$command, $args];
-            return count($calls) === 1 ? 'OK' : null;
+            return count($calls) === 1 ? true : null;
         });
         $now = new \DateTimeImmutable('@1000');
         self::assertTrue($cache->reserve('digest', 3, $now));
         self::assertFalse($cache->reserve('digest', 3, $now));
         self::assertSame('SET', $calls[0][0]);
         self::assertSame(['sand:open-replay:digest', '1', 'PX', '3000', 'NX'], $calls[0][1]);
+        $literal = new RedisReplayCache(static fn (string $command, array $args): mixed => 'OK');
+        self::assertTrue($literal->reserve('digest', 3, $now));
     }
 
     public function testMiddlewareInjectsAndClearsIdentity(): void
