@@ -1,0 +1,32 @@
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 55 minutes (at 20:01 UTC).
+我先按当前工作区的落盘状态定位断点，只核对已有产物和未完成差异，不重复翻旧日志；确认剩余项后继续施工并验收。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 59 minutes (at 21:01 UTC).
+当前目录没有任何已展开的工程产物，只剩任务包装文件；为避免误做，我只读取断点恢复所必需的任务契约和代理约束，随后直接执行。
+
+断点确认：之前尚未进入仓库施工，只完成了任务契约定位。我现在读取 Sol 定稿契约中的线路 1 和仓库入口，随后建立分支、实现、跑门禁、开 PR，并只调用本目录免费 `reviewer` 做独立审查。
+
+发现同名的前一段工作区 `goal-step2-line1-tls-conn-1207` 可能保存了中断前施工状态；我先核对其分支与差异。如果那就是断点，我会接管该状态，不从头返工。
+
+断点差异已核对：前一轮只完成约一半的连接安全接管，现有单测已暴露 URL 冲突口径、ThinkORM 端口别名和会话初始化三处未收口。我接下来直接修这些根因，并补齐迁移 CLI、安全启动校验、生命周期和合同要求的测试。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 21 minutes (at 22:01 UTC).
+实现层已贯通，当前先修 PHPStan 指出的真实类型问题（主要是混合值收窄和 PDO 查询返回值），再补合同测试；这些是静态门禁的硬阻断。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 49 minutes (at 23:01 UTC).
+断点仍在 `sandadmin` 工作树：核心实现已落地，PHPStan 只剩 4 个类型问题。我先清掉这些硬门禁，再补测试和跑全套本地门禁。
+
+单元测试与 PHPStan 已绿。现在跑仓库规定的 `pre-merge --fast` 总门禁，按它的完整反馈逐项收口。
+
+本地总门禁已全绿（含 1352 个单元测试、PHPStan、TypePHP、命名/依赖/前端检查）。接下来只按显式文件清单提交，推分支并开 ready PR，然后等 CI。
+
+CI 失败根因已确认：集成 job 只提供 `SAND_TEST_DB_URL`，但未声明 `APP_ENV=test`，迁移 CLI 按合同拒绝把测试连接串当作非 test 环境目标。修法是让这两个测试 job 显式声明 test 环境，而不是放宽 CLI。
+
+集成测试已经转绿；剩下是 CI 的 pre-merge 快档失败（本地曾通过）。我现在只取该 job 的失败段定位环境差异，修好后再推一次。
+
+CI 快档失败不是功能问题，而是命名门禁：4 个新名字超过仓规词数。我会按仓规重命名/删除多余兼容方法，先跑命名 diff 与相关单测，再推送。
+
+CI 与本地最终快档都已全绿。第一个 reviewer 审查超时未返回；为不把交付卡死，我会按同一独立性要求再派一个 reviewer，限定基于当前 HEAD 做合同阻断项审查，先返回有效结论者作为验收依据。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 3 minutes (at Dec 8 00:01 UTC).
+断点清楚：实现、推送、本地快档与 CI 都已全绿，现在只等独立 reviewer 结论；若 FAIL 就按阻断项返工，PASS 后写 RESULT.md 收尾。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 hour 49 minutes (at 02:01 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 hour 48 minutes (at 02:01 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 hour 47 minutes (at 02:01 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 hour 46 minutes (at 02:01 UTC).
