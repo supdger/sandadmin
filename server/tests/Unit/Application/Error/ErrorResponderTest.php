@@ -31,14 +31,14 @@ final class ErrorResponderTest extends TestCase
     public function testMapsInvalidQueryFieldErrorsToValidationFailed(): void
     {
         $body = $this->responder->respond(
-            new InvalidQueryException('page 必须 ≥ 1', ['page' => '不能小于 1', 'sort' => '只能是登记过的字段']),
+            new InvalidQueryException('page 必须 ≥ 1', ['page' => 'min:1', 'sort' => 'not_allowed']),
             'req-12345678',
         );
 
         self::assertSame(422, $body->status);
         self::assertSame('VALIDATION_FAILED', $body->code);
-        self::assertSame('page 必须 ≥ 1', $body->message);
-        self::assertSame(['page' => ['不能小于 1'], 'sort' => ['只能是登记过的字段']], $body->fields);
+        self::assertSame('请求内容有误，请按提示修改', $body->message);
+        self::assertSame(['page' => ['不能小于 1'], 'sort' => ['这个查询字段不支持']], $body->fields);
         self::assertSame('req-12345678', $body->requestId);
         self::assertSame([], $this->logger->entries);
     }
@@ -62,6 +62,16 @@ final class ErrorResponderTest extends TestCase
         self::assertSame('SESSION_EXPIRED', $body->code);
         self::assertSame('登录已过期，请重新登录', $body->message);
         self::assertSame([], $this->logger->entries);
+    }
+
+
+    public function testKeepsCustomAuthenticationMessages(): void
+    {
+        $expired = $this->responder->respond(new SessionExpiredException('自定义会话提示'), 'req-12345678');
+        $missing = $this->responder->respond(new UnauthenticatedException('自定义登录提示'), 'req-87654321');
+
+        self::assertSame('自定义会话提示', $expired->message);
+        self::assertSame('自定义登录提示', $missing->message);
     }
 
     public function testHidesUnexpectedExceptionDetailsAndLogsThem(): void
