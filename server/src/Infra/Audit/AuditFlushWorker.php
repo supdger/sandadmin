@@ -7,7 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Audit;
 
-use Sandadmin\Domain\Audit\AuditEventBuffer;
+use Sandadmin\Domain\Audit\AuditEventQueueInterface;
 use Sandadmin\Domain\Stream\StreamTicker;
 use Sandadmin\Infra\Stream\WorkermanTicker;
 
@@ -39,7 +39,7 @@ final class AuditFlushWorker
      * @param null|\Closure(float): void $sleeper 测试注入；缺省 usleep
      */
     public function __construct(
-        private readonly AuditEventBuffer $buffer,
+        private readonly AuditEventQueueInterface $buffer,
         ?StreamTicker $ticker = null,
         private readonly float $flushSeconds = 1.0,
         private readonly float $shutdownSweepSeconds = 0.1,

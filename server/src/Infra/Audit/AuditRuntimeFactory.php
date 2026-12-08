@@ -8,7 +8,6 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Audit;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Domain\Audit\AuditEventBuffer;
 use Sandadmin\Domain\Audit\AuditEventFactory;
 use Sandadmin\Domain\Audit\AuditRecorder;
 use Sandadmin\Domain\Audit\AuditRedactionPipeline;
@@ -55,7 +54,7 @@ final class AuditRuntimeFactory
         ?StreamTicker $ticker = null,
     ): AuditRuntime {
         $sink = new LazyAuditSink($connectionFactory);
-        $buffer = new AuditEventBuffer($sink, $batchSize, $maxBuffered, $maxBufferedBytes);
+        $buffer = new DbalAuditOutbox($connectionFactory, $sink, $batchSize, $maxBuffered, $maxBufferedBytes);
         $factory = new AuditEventFactory(
             AuditRedactionPipeline::strict(),
             new SnowflakeAuditIds(),

@@ -13,7 +13,7 @@ namespace Sandadmin\Domain\Audit;
  * 本批已持久提交，只有返回后内存记录才许移除；刷盘失败时事件保留，
  * 条数与总字节任一上限打满即背压拒绝，绝不静默丢弃。
  */
-final class AuditEventBuffer
+final class AuditEventBuffer implements AuditEventQueueInterface
 {
     private const EVENT_OVERHEAD_BYTES = 1024;
 

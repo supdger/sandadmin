@@ -7,7 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Audit;
 
-use Sandadmin\Domain\Audit\AuditEventBuffer;
+use Sandadmin\Domain\Audit\AuditEventQueueInterface;
 use Sandadmin\Domain\Audit\AuditRecorder;
 
 /** worker 级审计运行时三件套；每进程一份，禁止跨进程共享缓冲。 */
@@ -15,7 +15,7 @@ final readonly class AuditRuntime
 {
     public function __construct(
         public AuditRecorder $recorder,
-        public AuditEventBuffer $buffer,
+        public AuditEventQueueInterface $buffer,
         public AuditFlushWorker $flusher,
     ) {
     }

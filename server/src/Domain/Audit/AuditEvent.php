@@ -74,6 +74,127 @@ final readonly class AuditEvent
         }
     }
 
+
+    /**
+     * 从持久出箱保存的 canonical payload 还原事件。字段形状在此重验，
+     * 构造器仍会再跑完整审计约束与脱敏防线。
+     *
+     * @param array<string, mixed> $payload
+     */
+    public static function fromCanonicalPayload(array $payload): self
+    {
+        if (($payload['schema'] ?? null) !== 1) {
+            throw new \InvalidArgumentException('审计出箱 payload schema 不正确');
+        }
+        $kindValue = self::stringField($payload, 'kind');
+        $kind = AuditEventKind::tryFrom($kindValue);
+        if (!$kind instanceof AuditEventKind) {
+            throw new \InvalidArgumentException('审计出箱事件类型不正确');
+        }
+        $actorPayload = self::arrayField($payload, 'actor');
+        $actorTypeValue = self::stringField($actorPayload, 'type');
+        $actorType = AuditActorType::tryFrom($actorTypeValue);
+        if (!$actorType instanceof AuditActorType) {
+            throw new \InvalidArgumentException('审计出箱操作人类型不正确');
+        }
+        $resourcePayload = self::arrayField($payload, 'resource');
+        $timeText = self::stringField($payload, 'event_time');
+        $eventTime = \DateTimeImmutable::createFromFormat('Y-m-d\\TH:i:s.u\\Z', $timeText, new \DateTimeZone('UTC'));
+        if (!$eventTime instanceof \DateTimeImmutable) {
+            throw new \InvalidArgumentException('审计出箱事件时间不正确');
+        }
+
+        return new self(
+            self::stringField($payload, 'id'),
+            $kind,
+            self::stringField($payload, 'action'),
+            self::stringField($payload, 'summary'),
+            new AuditActor(
+                $actorType,
+                self::nullableStringField($actorPayload, 'id'),
+                self::stringField($actorPayload, 'name'),
+            ),
+            self::intField($payload, 'org_id'),
+            self::stringField($payload, 'trace_id'),
+            self::nullableStringField($payload, 'ip'),
+            new AuditResource(
+                self::stringField($resourcePayload, 'type'),
+                self::stringField($resourcePayload, 'id'),
+                self::stringField($resourcePayload, 'label'),
+            ),
+            $eventTime,
+            self::arrayField($payload, 'changes'),
+            self::arrayField($payload, 'metadata'),
+            self::boolField($payload, 'succeeded'),
+            self::nullableStringField($payload, 'error_code'),
+        );
+    }
+
+    /** @param array<string, mixed> $payload */
+    private static function stringField(array $payload, string $key): string
+    {
+        $value = $payload[$key] ?? null;
+        if (!is_string($value)) {
+            throw new \InvalidArgumentException('审计出箱字段形状不正确');
+        }
+
+        return $value;
+    }
+
+    /** @param array<string, mixed> $payload */
+    private static function nullableStringField(array $payload, string $key): ?string
+    {
+        $value = $payload[$key] ?? null;
+        if ($value !== null && !is_string($value)) {
+            throw new \InvalidArgumentException('审计出箱字段形状不正确');
+        }
+
+        return $value;
+    }
+
+    /** @param array<string, mixed> $payload */
+    private static function intField(array $payload, string $key): int
+    {
+        $value = $payload[$key] ?? null;
+        if (!is_int($value)) {
+            throw new \InvalidArgumentException('审计出箱字段形状不正确');
+        }
+
+        return $value;
+    }
+
+    /** @param array<string, mixed> $payload */
+    private static function boolField(array $payload, string $key): bool
+    {
+        $value = $payload[$key] ?? null;
+        if (!is_bool($value)) {
+            throw new \InvalidArgumentException('审计出箱字段形状不正确');
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    private static function arrayField(array $payload, string $key): array
+    {
+        $value = $payload[$key] ?? null;
+        if (!is_array($value)) {
+            throw new \InvalidArgumentException('审计出箱字段形状不正确');
+        }
+        $result = [];
+        foreach ($value as $itemKey => $item) {
+            if (!is_string($itemKey)) {
+                throw new \InvalidArgumentException('审计出箱对象键形状不正确');
+            }
+            $result[$itemKey] = $item;
+        }
+
+        return $result;
+    }
+
     /** 1.x 单组织部署链仍按组织隔离，将来多租户启用后不用改链键形状。 */
     public function chainKey(): string
     {

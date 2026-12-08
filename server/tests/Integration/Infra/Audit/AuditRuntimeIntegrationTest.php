@@ -14,11 +14,15 @@ use Sandadmin\Domain\Audit\AuditChainVerifier;
 use Sandadmin\Domain\Audit\AuditChainViolationException;
 use Sandadmin\Domain\Audit\AuditEventBuffer;
 use Sandadmin\Domain\Audit\AuditEventFactory;
+use Sandadmin\Domain\Audit\AuditEvent;
 use Sandadmin\Domain\Audit\AuditEventKind;
+use Sandadmin\Domain\Audit\AuditEventSinkInterface;
+use Sandadmin\Domain\Audit\AuditFlushException;
 use Sandadmin\Domain\Audit\AuditRecorder;
 use Sandadmin\Domain\Audit\AuditRedactionPipeline;
 use Sandadmin\Infra\Audit\AuditFlushWorker;
 use Sandadmin\Infra\Audit\DbalCheckpointStore;
+use Sandadmin\Infra\Audit\DbalAuditOutbox;
 use Sandadmin\Infra\Audit\DbalAuditStore;
 use Sandadmin\Infra\Audit\LazyAuditSink;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
@@ -30,7 +34,7 @@ use Sandadmin\Tests\Support\FixedAuditIds;
 
 /**
  * 审计链真实双库验证：SAND_TEST_DB_URL 在 CI 分别指向 PostgreSQL 与 MySQL。
- * 表结构由测试帮手现场创建，不占用 0008-0011 或任何正式迁移号。
+ * 表结构只认正式迁移；测试帮手只清场，不另建替身 schema。
  */
 final class AuditRuntimeIntegrationTest extends TestCase
 {
@@ -40,7 +44,7 @@ final class AuditRuntimeIntegrationTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
         $this->conn = self::connect();
         AuditSchema::reset($this->conn);
@@ -51,7 +55,6 @@ final class AuditRuntimeIntegrationTest extends TestCase
         if (!isset($this->conn)) {
             return;
         }
-        AuditSchema::drop($this->conn);
         $this->conn->close();
     }
 
@@ -124,15 +127,22 @@ final class AuditRuntimeIntegrationTest extends TestCase
         self::assertStringContainsString('[已脱敏]', $joined);
     }
 
-    public function testPostgresqlEventTimeIsIndependentOfSessionTimezone(): void
+    public function testEventTimeIsIndependentOfSessionTimezone(): void
     {
-        if (($this->conn->getParams()['driver'] ?? '') !== 'pdo_pgsql') {
-            self::markTestSkipped('会话时区语义只适用于 PostgreSQL timestamptz');
+        $driver = $this->conn->getParams()['driver'] ?? '';
+        if ($driver === 'pdo_pgsql') {
+            $this->conn->executeStatement("SET TIME ZONE 'Asia/Shanghai'");
+        } elseif ($driver === 'pdo_mysql') {
+            $this->conn->executeStatement("SET time_zone = '+08:00'");
+        } else {
+            self::fail('审计集成测试只支持 PostgreSQL/MySQL');
         }
-        $this->conn->executeStatement("SET TIME ZONE 'Asia/Shanghai'");
         $store = new DbalAuditStore($this->conn);
         self::recorder($store)->record(AuditFixture::draft(AuditEventKind::HighRiskOperation));
 
+        $records = $store->chainRecords('org:1');
+        self::assertCount(1, $records);
+        self::assertSame('2026-12-07T12:00:00.000000Z', $records[0]->displayCopy['event_time'] ?? null);
         $head = (new AuditChainVerifier())->verify($store, 'org:1', new DbalCheckpointStore($this->conn));
         self::assertSame(1, $head->sequence);
     }
@@ -157,7 +167,7 @@ final class AuditRuntimeIntegrationTest extends TestCase
     public function testShutdownDrainPersistsBufferedEventsAndCheckpointVerificationPasses(): void
     {
         $store = new DbalAuditStore($this->conn);
-        $buffer = new AuditEventBuffer($store, 10, 20);
+        $buffer = new DbalAuditOutbox(fn (): Connection => $this->conn, $store, 10, 20, 1024 * 1024);
         $factory = new AuditEventFactory(AuditRedactionPipeline::strict(), new FixedAuditIds(), new FixedAuditClock());
         $recorder = new AuditRecorder($factory, $buffer, $store);
         $worker = new AuditFlushWorker($buffer, null, 60.0, 0.01, 1.0);
@@ -174,10 +184,60 @@ final class AuditRuntimeIntegrationTest extends TestCase
         self::assertSame(2, $checkpoints->checkpoint('org:1')?->sequence);
     }
 
+
+    public function testPersistentOutboxRetriesFailedDeliveryThroughIndependentConnection(): void
+    {
+        $factory = new AuditEventFactory(AuditRedactionPipeline::strict(), new FixedAuditIds(), new FixedAuditClock());
+        $event = $factory->create(AuditFixture::draft(AuditEventKind::HighRiskOperation));
+        $outbox = new DbalAuditOutbox(
+            fn (): Connection => $this->conn,
+            new DbalAuditStore($this->conn),
+            10,
+            100,
+            1024 * 1024,
+        );
+        $outbox->append($event);
+        self::assertSame(1, $outbox->pendingCount());
+
+        // 换一条独立数据库连接 replay，证明已受理事件不靠 worker 内存存活。
+        $replayConn = self::connect();
+        $replayStore = new DbalAuditStore($replayConn);
+        $replayOutbox = new DbalAuditOutbox(
+            static fn (): Connection => $replayConn,
+            new FailingAuditSink($replayStore),
+            10,
+            100,
+            1024 * 1024,
+        );
+        try {
+            try {
+                $replayOutbox->flush();
+                self::fail('首次投递故障必须保留出箱事件');
+            } catch (AuditFlushException) {
+            }
+            self::assertSame(1, $replayOutbox->pendingCount());
+            $failure = $replayConn->fetchAssociative('SELECT attempts, last_error FROM sand_system_audit_outbox WHERE id = ?', [(int) $event->id]);
+            self::assertIsArray($failure);
+            if (!is_numeric($failure['attempts'])) {
+                throw new \RuntimeException('出箱重试计数形状非法');
+            }
+            self::assertSame(1, (int) $failure['attempts']);
+            self::assertIsString($failure['last_error']);
+
+            self::assertSame(1, $replayOutbox->flush());
+            self::assertSame(0, $replayOutbox->pendingCount());
+            self::assertSame(1, self::eventCount($replayConn));
+            $head = (new AuditChainVerifier())->verify($replayStore, 'org:1', new DbalCheckpointStore($replayConn));
+            self::assertSame(1, $head->sequence);
+        } finally {
+            $replayConn->close();
+        }
+    }
+
     public function testConcurrentForkedWorkersWriteOneContinuousChain(): void
     {
         if (!function_exists('pcntl_fork') || !function_exists('pcntl_waitpid')) {
-            self::markTestSkipped('需要 pcntl 模拟多 worker 并发写链');
+            self::fail('需要 pcntl 模拟多 worker 并发写链');
         }
         $workerCount = 3;
         $eventsPerWorker = 4;
@@ -319,3 +379,24 @@ final class AuditRuntimeIntegrationTest extends TestCase
         return (int) $count;
     }
 }
+
+/** 首轮注入故障、后续委托真实数据库审计库的故障注入器。 */
+final class FailingAuditSink implements AuditEventSinkInterface
+{
+    private bool $failed = false;
+
+    public function __construct(private readonly AuditEventSinkInterface $inner)
+    {
+    }
+
+    /** @param list<AuditEvent> $events */
+    public function appendBatch(array $events): void
+    {
+        if (!$this->failed) {
+            $this->failed = true;
+            throw new \Sandadmin\Infra\Audit\AuditStorageException('注入的首轮审计投递故障');
+        }
+        $this->inner->appendBatch($events);
+    }
+}
+

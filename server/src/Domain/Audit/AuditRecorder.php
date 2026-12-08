@@ -12,7 +12,7 @@ final readonly class AuditRecorder
 {
     public function __construct(
         private AuditEventFactory $factory,
-        private AuditEventBuffer $buffer,
+        private AuditEventQueueInterface $buffer,
         private AuditEventSinkInterface $durableSink,
     ) {
     }
