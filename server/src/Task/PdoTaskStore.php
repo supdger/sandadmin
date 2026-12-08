@@ -106,15 +106,22 @@ final class PdoTaskStore implements TaskStore
 
     private function claimInTransaction(string $workerId, \DateTimeImmutable $now, TaskClaimPolicy $policy): ?TaskRun
     {
+        // 延迟任务的可见时间藏在 payload.__queue（候选列落地前的兼容口径），
+        // 必须在 SQL 层过滤：否则 LIMIT 窗口被未到点的延迟任务占满时，
+        // 已经到点的任务会被无限期挡在窗口外。时间串是 UTC 定长格式，字典序即时间序。
+        $availableSql = $this->availableTimeSql();
         $select = $this->prepare(
             'SELECT public_id, type, state, attempt, payload FROM ' . self::TABLE . '
-             WHERE state = \'queued\'
+             WHERE (state = \'queued\' AND (' . $availableSql . ' IS NULL OR ' . $availableSql . ' <= :available))
                 OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now)
              ORDER BY create_time, id
              LIMIT 100
              ' . $this->dialect->forUpdateSkipLocked()
         );
-        $select->execute(['now' => $this->time($now)]);
+        $select->execute([
+            'now' => $this->time($now),
+            'available' => $now->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\\TH:i:s\\Z'),
+        ]);
         $candidates = $this->rows($select);
         if ($candidates === []) {
             return null;
@@ -497,6 +504,16 @@ final class PdoTaskStore implements TaskStore
         }
 
         return new TaskPage($items, $total, $page, $pageSize);
+    }
+
+    /** payload.__queue.available_time 的双库 JSON 提取表达式。 */
+    private function availableTimeSql(): string
+    {
+        if ($this->dialect->isPostgresql()) {
+            return "payload #>> '{__queue,available_time}'";
+        }
+
+        return 'JSON_UNQUOTE(JSON_EXTRACT(payload, \'$.\\"__queue\\".available_time\'))';
     }
 
     private function prepare(string $sql): \PDOStatement

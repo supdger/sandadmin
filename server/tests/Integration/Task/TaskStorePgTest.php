@@ -150,6 +150,33 @@ final class TaskStorePgTest extends PgTaskCase
         self::assertArrayNotHasKey('__queue', $claimed->payload);
     }
 
+    public function testDeferredTasksDoNotStarveReadyTasks(): void
+    {
+        // 回归：超过 100 个未到点延迟任务排在前面时，到点任务仍必须被认领。
+        $store = self::store();
+        $future = new \DateTimeImmutable('2026-11-10 13:00:00+00:00');
+        for ($index = 0; $index < 105; $index++) {
+            $store->insert(TaskRunFixture::make(
+                createdBy: self::$userId,
+                availableTime: $future,
+                createTime: new \DateTimeImmutable('2026-11-10 10:00:00+00:00'),
+            ));
+        }
+        $ready = TaskRunFixture::make(
+            createdBy: self::$userId,
+            type: 'ready.type',
+            createTime: new \DateTimeImmutable('2026-11-10 10:30:00+00:00'),
+        );
+        $store->insert($ready);
+        $now = new \DateTimeImmutable('2026-11-10 12:00:00+00:00');
+        $policy = new TaskClaimPolicy(60, 3, [], 4);
+
+        $claimed = $store->claimNext('w1', $now, $policy);
+
+        self::assertNotNull($claimed);
+        self::assertSame('ready.type', $claimed->type);
+    }
+
     public function testDeadReplayResetsAttemptAndQueueMetadata(): void
     {
         $store = self::store();
