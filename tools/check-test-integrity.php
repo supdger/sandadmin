@@ -187,22 +187,142 @@ function testIntegrityUnregistered(array $current, array $baseline): array
     return $missing;
 }
 
-/** @return list<string> */
+/** 解码 PHP 字符串字面量；未知双引号转义按 PHP 口径保留反斜杠。 */
+function testIntegrityDecodePhpString(string $literal): string
+{
+    if (strlen($literal) < 2) {
+        return '';
+    }
+    $quote = $literal[0];
+    $inner = substr($literal, 1, -1);
+    if ($quote === "'") {
+        return strtr($inner, ['\\\\' => '\\', '\\\'' => '\'']);
+    }
+    return preg_replace_callback(
+        '/\\\\(?:\\\\|"|\$|n|r|t|v|e|f|x[0-9A-Fa-f]{1,2}|[0-7]{1,3})/',
+        static function (array $match): string {
+            $escape = substr($match[0], 1);
+            return match (true) {
+                $escape === '\\' => '\\',
+                $escape === '"' => '"',
+                $escape === '$' => '$',
+                $escape === 'n' => "\n",
+                $escape === 'r' => "\r",
+                $escape === 't' => "\t",
+                $escape === 'v' => "\v",
+                $escape === 'e' => "\e",
+                $escape === 'f' => "\f",
+                str_starts_with($escape, 'x') => chr(hexdec(substr($escape, 1))),
+                preg_match('/^[0-7]/', $escape) === 1 => chr(octdec($escape)),
+                default => $match[0],
+            };
+        },
+        $inner,
+    ) ?? '';
+}
+
+/**
+ * 用 token 流递归解析 ResidentStateRule::ALLOWLIST。只接受字符串键和字符串/
+ * 子数组值；遇到拼接、常量、heredoc 等无法静态确定的键时抛错，由门禁
+ * fail-closed，而不是按空白名单放行。
+ *
+ * @return array<string,mixed>
+ */
+function testIntegrityParseArrayLiteral(array $tokens, int &$index): array
+{
+    $close = ']';
+    $token = $tokens[$index] ?? null;
+    if ($token === '[') {
+        $index++;
+    } elseif (is_array($token) && $token[0] === T_ARRAY && ($tokens[$index + 1] ?? null) === '(') {
+        $close = ')';
+        $index += 2;
+    } else {
+        throw new RuntimeException('ALLOWLIST 元素必须是数组字面量');
+    }
+
+    $result = [];
+    while (true) {
+        if (($tokens[$index] ?? null) === $close) {
+            $index++;
+            return $result;
+        }
+
+        $keyToken = $tokens[$index] ?? null;
+        if (!is_array($keyToken) || $keyToken[0] !== T_CONSTANT_ENCAPSED_STRING) {
+            throw new RuntimeException('ALLOWLIST 键必须是字符串字面量');
+        }
+        $key = testIntegrityDecodePhpString($keyToken[1]);
+        $index++;
+
+        $arrow = $tokens[$index] ?? null;
+        if (!is_array($arrow) || $arrow[0] !== T_DOUBLE_ARROW) {
+            throw new RuntimeException('ALLOWLIST 字符串键后必须紧跟 =>');
+        }
+        $index++;
+
+        $valueToken = $tokens[$index] ?? null;
+        if ($valueToken === '[' || (is_array($valueToken) && $valueToken[0] === T_ARRAY)) {
+            $value = testIntegrityParseArrayLiteral($tokens, $index);
+        } elseif (is_array($valueToken) && $valueToken[0] === T_CONSTANT_ENCAPSED_STRING) {
+            $value = testIntegrityDecodePhpString($valueToken[1]);
+            $index++;
+        } else {
+            throw new RuntimeException('ALLOWLIST 值必须是字符串或数组字面量');
+        }
+        $result[$key] = $value;
+
+        $separator = $tokens[$index] ?? null;
+        if ($separator === ',') {
+            $index++;
+            continue;
+        }
+        if ($separator === $close) {
+            $index++;
+            return $result;
+        }
+        throw new RuntimeException('ALLOWLIST 数组元素分隔符不符合常量数组结构');
+    }
+}
+
+/**
+ * @return list<string>
+ */
 function testIntegrityParseResidentAllowlist(string $source): array
 {
-    $matches = [];
-    if (preg_match('/private\s+const\s+ALLOWLIST\s*=\s*\[(.*?)\]\s*;/s', $source, $matches) !== 1) {
-        return [];
+    $tokens = [];
+    foreach (token_get_all($source) as $token) {
+        if (is_array($token) && in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+            continue;
+        }
+        $tokens[] = $token;
     }
+
+    $allowlist = null;
+    $size = count($tokens);
+    for ($i = 0; $i < $size; $i++) {
+        $token = $tokens[$i];
+        if (!is_array($token) || $token[0] !== T_STRING || $token[1] !== 'ALLOWLIST') {
+            continue;
+        }
+        if (($tokens[$i + 1] ?? null) !== '=') {
+            continue;
+        }
+        $index = $i + 2;
+        $allowlist = testIntegrityParseArrayLiteral($tokens, $index);
+        break;
+    }
+    if (!is_array($allowlist)) {
+        throw new RuntimeException('找不到 ResidentStateRule::ALLOWLIST 数组');
+    }
+
     $entries = [];
-    $classMatches = [];
-    preg_match_all("/'((?:\\\\.|[^'])*)'\s*=>\s*\[(.*?)\]\s*,?/s", $matches[1], $classMatches, PREG_SET_ORDER);
-    foreach ($classMatches as $classMatch) {
-        $class = strtr($classMatch[1], ['\\\\' => '\\', '\\\'' => '\'']);
-        $propertyMatches = [];
-        preg_match_all("/'((?:\\\\.|[^'])*)'\s*=>/", $classMatch[2], $propertyMatches, PREG_SET_ORDER);
-        foreach ($propertyMatches as $propertyMatch) {
-            $entries[] = $class . '::$' . strtr($propertyMatch[1], ['\\\\' => '\\', '\\\'' => '\'']);
+    foreach ($allowlist as $class => $properties) {
+        if (!is_array($properties)) {
+            throw new RuntimeException('ResidentStateRule::ALLOWLIST 类条目必须是属性数组');
+        }
+        foreach ($properties as $property => $reason) {
+            $entries[] = $class . '::$' . $property;
         }
     }
     sort($entries, SORT_STRING);

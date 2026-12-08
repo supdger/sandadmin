@@ -91,7 +91,7 @@ final class TestIntegrityGateTest extends TestCase
 
     public function testOneLineResidentAllowlistEntryIsParsed(): void
     {
-        $source = "private const ALLOWLIST = [\n    'Sandadmin\\\\Infra\\\\OneRuntime' => ['list' => '理由'],\n];\n";
+        $source = "<?php\nprivate const ALLOWLIST = [\n    'Sandadmin\\\\Infra\\\\OneRuntime' => ['list' => '理由'],\n];\n";
         self::assertSame(
             ['Sandadmin\\Infra\\OneRuntime::$list'],
             testIntegrityParseResidentAllowlist($source),
@@ -101,12 +101,35 @@ final class TestIntegrityGateTest extends TestCase
     public function testCompactResidentAllowlistWithoutTrailingCommaIsParsed(): void
     {
         $source = <<<'PHP'
+            <?php
             private const ALLOWLIST = ['Sandadmin\\Infra\\OneRuntime' => ['list' => '理由']];
             PHP;
         self::assertSame(
             ['Sandadmin\\Infra\\OneRuntime::$list'],
             testIntegrityParseResidentAllowlist($source),
         );
+    }
+
+    public function testDoubleQuotedLongArrayResidentAllowlistIsParsed(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            private const ALLOWLIST = array("Sandadmin\\Infra\\OneRuntime" => array("list" => "理由"));
+            PHP;
+        self::assertSame(
+            ['Sandadmin\\Infra\\OneRuntime::$list'],
+            testIntegrityParseResidentAllowlist($source),
+        );
+    }
+
+    public function testConcatenatedResidentAllowlistKeyFailsClosed(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            private const ALLOWLIST = ['Sandadmin\\Infra\\' . 'OneRuntime' => ['list' => '理由']];
+            PHP;
+        $this->expectException(\RuntimeException::class);
+        testIntegrityParseResidentAllowlist($source);
     }
 
     public function testTypephpAllowAdditionIsBlocked(): void
@@ -157,6 +180,6 @@ final class TestIntegrityGateTest extends TestCase
             }
             $body .= "        ],\n";
         }
-        return "private const ALLOWLIST = [\n" . $body . "    ];\n";
+        return "<?php\nprivate const ALLOWLIST = [\n" . $body . "    ];\n";
     }
 }
