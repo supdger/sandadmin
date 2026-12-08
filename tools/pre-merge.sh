@@ -160,6 +160,24 @@ else
   tools/check-baseline-shrink.sh "$BASE" \
     server/phpstan-baseline.neon tools/strict-types-baseline.txt naming-allow.txt \
     || fail "基线只减不增（BASE=${BASE}）"
+
+  if git cat-file -e "$BASE":tools/error-i18n-baseline.json 2>/dev/null; then
+    ERROR_I18N_BASE=$(mktemp)
+    git show "$BASE":tools/error-i18n-baseline.json > "$ERROR_I18N_BASE" \
+      && php tools/check-error-i18n.php --check-baseline-shrink "$ERROR_I18N_BASE" \
+      || fail "error-i18n 基线只减不增（BASE=${BASE}）"
+    rm -f "$ERROR_I18N_BASE"
+  else
+    step "error-i18n 首次登记：对照 ${BASE} 源码扫描只减不增"
+    ERROR_I18N_BASE_TREE=$(mktemp -d)
+    if git archive "$BASE" server | tar -x -C "$ERROR_I18N_BASE_TREE"; then
+      php tools/check-error-i18n.php --check-scan-shrink "$ERROR_I18N_BASE_TREE" \
+        || fail "error-i18n 相对目标分支源码只减不增（BASE=${BASE}）"
+    else
+      fail "无法展开 BASE=${BASE} 的 server 源码用于 error-i18n 对照"
+    fi
+    rm -rf "$ERROR_I18N_BASE_TREE"
+  fi
 fi
 
 # ---------- 14. 前端三道（web/ 存在才跑） ----------

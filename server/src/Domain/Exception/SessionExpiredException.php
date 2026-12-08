@@ -11,8 +11,14 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 
 final class SessionExpiredException extends DomainException
 {
-    public function __construct(string $message = '登录已过期，请重新登录', ?\Throwable $previous = null)
+    public function __construct(string $message = '', ?\Throwable $previous = null)
     {
-        parent::__construct($message, ErrorCodeRegistry::SESSION_EXPIRED, [], 401, $previous);
+        parent::__construct(
+            $message === '' ? ErrorCodeRegistry::SESSION_EXPIRED : $message,
+            ErrorCodeRegistry::SESSION_EXPIRED,
+            [],
+            401,
+            $previous,
+        );
     }
 }

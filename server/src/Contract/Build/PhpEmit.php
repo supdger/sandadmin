@@ -11,7 +11,7 @@ use Sandadmin\Contract\SourceHash;
 
 /**
  * PHP 侧产物发射：路由表、插件路由清单、三张注册表、插件自身路由表、
- * 测试骨架。所有产物头部统一带 <contract-generated> 标记与源哈希，
+ * 测试骨架与错误文案语言包。所有产物头部统一带 <contract-generated> 标记与源哈希，
  * --check 逐字节比对，人改产物会被门禁打回。
  *
  * @phpstan-import-type Operation from ContractDoc
@@ -287,6 +287,13 @@ final class PhpEmit
         $lines[] = '    /** @var list<string> 契约声明的全部错误码 */';
         $lines[] = '    public const ALL = ' . self::inlineList(array_keys($catalog)) . ';';
         $lines[] = '';
+        $messageKeys = [];
+        foreach ($catalog as $code => $entry) {
+            $messageKeys[$code] = self::errorMessageKey($code);
+        }
+        $lines[] = '    /** @var array<string, string> code => zh_CN/error.php 里的文案 key */';
+        $lines[] = '    public const MESSAGE_KEYS = ' . self::exportValue($messageKeys, 1) . ';';
+        $lines[] = '';
         $common = [];
         foreach ($catalog as $code => $entry) {
             if ($entry['common']) {
@@ -305,7 +312,36 @@ final class PhpEmit
         $lines[] = '    {';
         $lines[] = '        return in_array($code, self::ALL, true);';
         $lines[] = '    }';
+        $lines[] = '';
+        $lines[] = '    public static function messageKey(string $code): string';
+        $lines[] = '    {';
+        $lines[] = '        return self::MESSAGE_KEYS[$code] ?? strtolower($code);';
+        $lines[] = '    }';
         $lines[] = '}';
+        $lines[] = '';
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * 错误码默认文案的 zh_CN 语言包。key 与 ErrorCodeRegistry::MESSAGE_KEYS
+     * 对齐；文案取契约 summary，避免接口契约和语言包两处手抄同一句。
+     * @param array<string, ErrorEntry> $catalog
+     * @param list<string> $sourceLabels
+     */
+    public static function emitErrorTranslations(array $catalog, array $sourceLabels, string $sourceHash): string
+    {
+        $lines = ['<?php', '', 'declare(strict_types=1);', ''];
+        foreach (SourceHash::headerLines($sourceLabels, $sourceHash) as $line) {
+            $lines[] = '// ' . $line;
+        }
+        $lines[] = '';
+        $lines[] = '// 错误码默认文案（domain=error）。key 是错误码小写蛇形。';
+        $lines[] = 'return [';
+        foreach ($catalog as $code => $entry) {
+            $lines[] = '    ' . var_export(self::errorMessageKey($code), true) . ' => ' . var_export($entry['summary'], true) . ',';
+        }
+        $lines[] = '];';
         $lines[] = '';
 
         return implode("\n", $lines);
@@ -460,6 +496,11 @@ final class PhpEmit
         }
 
         return var_export($key, true);
+    }
+
+    private static function errorMessageKey(string $code): string
+    {
+        return strtolower($code);
     }
 
     private static function classBasename(string $class): string
