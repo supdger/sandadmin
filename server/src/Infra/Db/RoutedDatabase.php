@@ -44,7 +44,13 @@ final class RoutedDatabase
         $this->primaryFactory = Closure::fromCallable($primaryFactory);
         $this->replicaFactory = $replicaFactory === null ? null : Closure::fromCallable($replicaFactory);
         $this->sampleProvider = $sampleProvider === null
-            ? static fn (): ReplicaSample => ReplicaSample::unavailable(microtime(true))
+            ? function (): ReplicaSample {
+                if ($this->replicaFactory === null) {
+                    return ReplicaSample::unavailable(microtime(true));
+                }
+
+                return ReplicaHeartbeatWorker::sample($this->primaryConnection(), $this->replicaConnection(), $this->definition);
+            }
             : Closure::fromCallable($sampleProvider);
     }
 
@@ -155,6 +161,22 @@ final class RoutedDatabase
     public function heartbeat(): ReplicaHeartbeat
     {
         return $this->heartbeat;
+    }
+
+    /** 心跳推进只能写本逻辑连接的写主；该入口不开放给业务 SQL。 */
+    public function primaryForMaintenance(): Connection
+    {
+        return $this->primaryConnection();
+    }
+
+    /** 心跳进程复用同一路由器内懒建的一主一从连接账本采样。 */
+    public function sampleReplica(): ReplicaSample
+    {
+        if ($this->replicaFactory === null) {
+            return ReplicaSample::unavailable(microtime(true));
+        }
+
+        return ReplicaHeartbeatWorker::sample($this->primaryConnection(), $this->replicaConnection(), $this->definition);
     }
 
     private function canUseReplica(DatabaseUse $use): bool

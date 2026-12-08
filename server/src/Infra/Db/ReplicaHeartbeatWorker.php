@@ -37,13 +37,13 @@ final class ReplicaHeartbeatWorker
                 if (!$definition->hasReplica() || $definition->epoch === null) {
                     continue;
                 }
-                $primary = DbalConnection::connection($definition->primary);
-                self::advanceHeartbeat($primary, RoutingDialect::fromDriver($definition->driver), $definition->tablePrefix . 'db_heartbeat', $definition->epoch);
-                $routed = $definition->logicalName === 'host' ? $registry->host() : null;
-                if ($routed instanceof RoutedDatabase && is_array($definition->replica)) {
-                    $replica = DbalConnection::connection($definition->replica);
-                    $sample = self::sample($primary, $replica, $definition);
-                    $routed->heartbeat()->observe($sample, $definition->maxLagSeconds);
+                $sample = $registry->sampleReplica($definition->logicalName);
+                if ($sample instanceof ReplicaSample) {
+                    $routed = $registry->maintenanceRouting($definition->logicalName);
+                    if ($routed instanceof RoutedDatabase) {
+                        self::advanceHeartbeat($routed->primaryForMaintenance(), RoutingDialect::fromDriver($definition->driver), $definition->tablePrefix . 'db_heartbeat', $definition->epoch);
+                        $routed->heartbeat()->observe($sample, $definition->maxLagSeconds);
+                    }
                 }
             }
         } catch (\Throwable $error) {

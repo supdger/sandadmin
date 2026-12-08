@@ -124,9 +124,8 @@ final class ConnectionRegistry
         $replicaFactories = [];
         $replicaConfig = $replicas[0] ?? null;
         if ($replicaNormalized !== null && is_array($replicaConfig)) {
-            $replicaFactories['host'] = static function () use ($replicaConfig): Connection {
-                return DbalConnection::connection($replicaConfig);
-            };
+            $replicaDatabase = new ProcessDatabase($replicaConfig);
+            $replicaFactories['host'] = static fn (): Connection => $replicaDatabase->dbal();
         }
 
         $plugins = $databaseConfig['plugins'] ?? [];
@@ -143,14 +142,12 @@ final class ConnectionRegistry
             if (!is_array($primaryConfig)) {
                 throw new \InvalidArgumentException('插件连接缺少写主配置');
             }
-            $primaryFactories[$name] = static function () use ($primaryConfig): Connection {
-                return DbalConnection::connection($primaryConfig);
-            };
+            $primaryDatabase = new ProcessDatabase($primaryConfig);
+            $primaryFactories[$name] = static fn (): Connection => $primaryDatabase->dbal();
             $replicaConfig = $spec['replica'] ?? null;
             if (is_array($replicaConfig)) {
-                $replicaFactories[$name] = static function () use ($replicaConfig): Connection {
-                    return DbalConnection::connection($replicaConfig);
-                };
+                $replicaDatabase = new ProcessDatabase($replicaConfig);
+                $replicaFactories[$name] = static fn (): Connection => $replicaDatabase->dbal();
             }
         }
 
@@ -200,6 +197,29 @@ final class ConnectionRegistry
         }
 
         return new PluginDatabase($owner, $this->routed[$name] ??= $this->createRouted($definition));
+    }
+
+
+    /** 心跳进程内部使用；不作为业务连接入口。 */
+    public function maintenanceRouting(string $name): ?RoutedDatabase
+    {
+        $definition = $this->definitions[$name] ?? null;
+        if (!$definition instanceof ConnectionDefinition) {
+            return null;
+        }
+
+        return $this->routed[$name] ??= $this->createRouted($definition);
+    }
+
+    /** 用该逻辑连接自己的主/从账本采样，不复用宿主连接单例。 */
+    public function sampleReplica(string $name): ?ReplicaSample
+    {
+        $definition = $this->definitions[$name] ?? null;
+        if (!$definition instanceof ConnectionDefinition || !$definition->hasReplica()) {
+            return null;
+        }
+
+        return ($this->routed[$name] ??= $this->createRouted($definition))->sampleReplica();
     }
 
     public function beginUse(): DatabaseUse
