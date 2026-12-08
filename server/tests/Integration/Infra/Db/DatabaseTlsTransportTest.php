@@ -31,11 +31,6 @@ final class DatabaseTlsTransportTest extends TestCase
         $this->scheme = $scheme;
     }
 
-    protected function tearDown(): void
-    {
-        TlsProxyHarness::cleanup();
-    }
-
     public function testVerifyFullTlsCompletesRealDriverHandshakeAndQuery(): void
     {
         $fixture = TlsProxyHarness::good($this->scheme);

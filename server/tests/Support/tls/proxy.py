@@ -86,6 +86,16 @@ def strip_mysql_tls_capability(packet):
     return packet[:4] + bytes(payload)
 
 
+def handle_pg_plain(client, backend):
+    first = read_exact(client, 8)
+    if first[4:] == (80877103).to_bytes(4, 'big'):
+        client.sendall(b'N')
+    else:
+        backend.sendall(first)
+    threading.Thread(target=pump, args=(client, backend, 'c2s'), daemon=True).start()
+    pump(backend, client, 's2c')
+
+
 def handle_mysql_plain(client, backend):
     greeting = strip_mysql_tls_capability(read_mysql_packet(backend))
     client.sendall(greeting)
@@ -98,6 +108,8 @@ def handle(client, backend_host, backend_port, protocol, context):
     try:
         if protocol == 'pgsql':
             handle_pg(client, backend, context)
+        elif protocol == 'pgsql-plain':
+            handle_pg_plain(client, backend)
         elif protocol == 'mysql-plain':
             handle_mysql_plain(client, backend)
         else:
@@ -111,7 +123,7 @@ def handle(client, backend_host, backend_port, protocol, context):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--protocol', choices=['pgsql', 'mysql', 'mysql-plain'], required=True)
+    parser.add_argument('--protocol', choices=['pgsql', 'pgsql-plain', 'mysql', 'mysql-plain'], required=True)
     parser.add_argument('--listen', type=int, required=True)
     parser.add_argument('--backend-host', required=True)
     parser.add_argument('--backend-port', type=int, required=True)

@@ -56,17 +56,7 @@ final class TlsProxyHarness
     public static function directTlsConfig(string $scheme): array
     {
         $fixture = self::fixture($scheme);
-        if ($scheme === 'mysql') {
-            $config = self::proxiedConfig($fixture, 'plain');
-            $config['tls']['ca'] = $fixture['directory'] . '/good-ca.crt';
-
-            return $config;
-        }
-        $config = $fixture['base'];
-        $config['app_env'] = 'test';
-        $config['tls'] = ['mode' => 'verify-full', 'ca' => $fixture['directory'] . '/good-ca.crt'];
-
-        return $config;
+        return self::proxiedConfig($fixture, 'plain');
     }
 
     /** @param array<string, mixed> $config */
@@ -108,6 +98,7 @@ final class TlsProxyHarness
         if (!is_array($parts) || ($parts['scheme'] ?? null) !== $scheme) {
             throw new \RuntimeException('SAND_TEST_DB_URL 方言不符');
         }
+        self::registerCleanup();
         $directory = sys_get_temp_dir() . '/sand-tls-' . $scheme . '-' . getmypid();
         self::removeDirectory($directory);
         mkdir($directory, 0700, true);
@@ -121,9 +112,7 @@ final class TlsProxyHarness
         foreach (['wronghost', 'expired'] as $certificate) {
             self::startProxy($scheme, $base['host'], $base['port'], $directory, $certificate);
         }
-        if ($scheme === 'mysql') {
-            self::startProxy('mysql-plain', $base['host'], $base['port'], $directory, 'plain', 'good');
-        }
+        self::startProxy($scheme . '-plain', $base['host'], $base['port'], $directory, 'plain', 'good');
         $fixtures[$scheme] = ['directory' => $directory, 'base' => $base];
 
         return $fixtures[$scheme];
@@ -271,6 +260,17 @@ final class TlsProxyHarness
         };
 
         return 24000 + ($backendPort % 1000) + $offset;
+    }
+
+    private static function registerCleanup(): void
+    {
+        static $registered = false;
+        if (!$registered) {
+            $registered = true;
+            register_shutdown_function(static function (): void {
+                self::cleanup();
+            });
+        }
     }
 
     private static function removeDirectory(string $directory): void
