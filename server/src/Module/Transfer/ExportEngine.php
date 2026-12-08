@@ -83,9 +83,14 @@ final class ExportEngine
             $parts[] = $this->codec->encode($cell);
         }
         $line = implode(',', $parts) . "\r\n";
-        $written = fwrite($output->resource(), $line);
-        if ($written === false || $written !== strlen($line)) {
-            throw TransferException::invalidStream();
+        $length = strlen($line);
+        $offset = 0;
+        while ($offset < $length) {
+            $written = fwrite($output->resource(), substr($line, $offset));
+            if ($written === false || $written === 0) {
+                throw TransferException::invalidStream();
+            }
+            $offset += $written;
         }
     }
 
