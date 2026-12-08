@@ -18,34 +18,69 @@
 `SnowflakeRuntime::generator()` 或注入取同一个实例。序列只在单实例内
 连续，**禁止各处自建实例**——同一毫秒都会从 0 重排发出重复号。
 
-## 节点号与号段
+## 节点租约、号段与独立见证
 
-配置 `config/idgen.php`，三项均必填、缺失或非法时启动自检拒绝启动：
+配置 `config/idgen.php`，全部必填、缺失或非法时启动自检拒绝启动。`fixed`
+与 `lease` 精确互斥，没有本地、从库或缺省回退：
 
 | 配置键 | 环境变量 | 说明 |
 | --- | --- | --- |
-| `idgen.node_range` | `SAND_IDGEN_NODE_RANGE` | 本部署分到的号段，闭区间，格式 `"起始-结束"`，宽度至少容纳本机全部发号进程 |
-| `idgen.node_id` | `SAND_IDGEN_NODE_ID` | 本机节点基值，必须落在号段内 |
-| `idgen.max_clock_backwards_ms` | `SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS` | 回拨拒发阈值（毫秒，正整数） |
+| `allocation_mode` | `SAND_IDGEN_ALLOCATION_MODE` | `fixed` 固定槽位或 `lease` 动态领取，二选一 |
+| `domain_key` / `deployment_key` | `SAND_IDGEN_DOMAIN_KEY` / `SAND_IDGEN_DEPLOYMENT_KEY` | 发号域与本部署永久归属，格式 `[a-z0-9][a-z0-9-]{0,63}` |
+| `node_range` | `SAND_IDGEN_NODE_RANGE` | 已登记闭区间 `"起始-结束"`，节点 0–8191 |
+| `node_id` | `SAND_IDGEN_NODE_ID` | fixed 的本机基值；lease 必须留空，填 `0` 也拒绝 |
+| `max_clock_backwards_ms` | `SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS` | 回拨阈值 1–100ms，推荐显式配置 10 |
+| `registry_url` | `SAND_IDGEN_REGISTRY_URL` | 已完成 `0008` 的权威写主 DBAL DSN；PG 必须 `sslmode=verify-full`，MySQL 必须启用 CA 与服务器证书校验 |
+| `witness_url` | `SAND_IDGEN_WITNESS_URL` | 独立见证端 HTTPS 根 URL，禁止 URL 内凭据、query、fragment |
+| `witness_ca/cert/key` | `SAND_IDGEN_WITNESS_CA` / `SAND_IDGEN_WITNESS_CERT` / `SAND_IDGEN_WITNESS_KEY` | 运行身份 mTLS 文件绝对路径；真实路径与内容不进日志 |
 
-号段存在的意义是防拿错配置：基值不在号段内即拒启。**`node_id` 是本机
-节点基值，不是最终节点号**：各发号进程实际节点号为「基值 + 进程槽位
-偏移 + worker 序号」，槽位由 `SnowflakeNodePlan` 按 webman 启动顺序
-连续分配——`config('process')` 各进程在前，`config('plugin')` 的
-`plugin.{firm}[.{name}].{process}` 进程在后，`enable=false` 不占槽。
-web、task_worker、monitor、log_retention 与插件自定义进程各占一段，
-互不冲突。启动自检校验「基值 + 进程总数 − 1」仍在号段内，越界拒启；
-进程不在布局内（拿不到槽位）同样拒启。
+号段仍用于防拿错配置。fixed 沿用 `SnowflakeNodePlan` 的「基值 + 进程槽位
+偏移 + worker 序号」；lease 不进入固定槽位布局，worker 启动时在登记范围内
+按节点号升序最多扫描一遍。两种模式都只读取已登记行，worker 不创建表、不补行。
+
+`sand_system_id_node` 每节点永久一行，记录 owner、32 字节随机 token、数据库
+租约到期点和已提交窗口上界。token 只留在进程内存，不进雪花 ID、日志或调试输出。
+独立 witness 记录域代次、物理主库目标、节点 confirmed/reserved 水位与 pending；
+它不随业务库备份回档。每次占用严格按 witness `reserve` → 主库条件写提交 →
+witness `seal` 推进。任一提交或 seal 结果不明，本 token 立即熔断，pending 保留
+给运维核验，绝不自动撤销或降低水位。
+
+首次窗口为 `[S,U)`：`S=max(B,D,H)`，`U=min(L,S+10000)`，其中 `B` 是
+2026-01-01 纪元毫秒、`D` 是主库 UTC 样本、`H` 是已确认历史排他上界。续租沿用
+原 token，三方确认前继续使用旧上界；释放或崩溃只清占用，不清低 `reserved_until`。
+后继占用只能从保存上界之后开始。主库同身份回档会造成业务库水位低于见证水位，
+领取或续租按失水位/冻结拒绝；恢复只能由受控 CLI 依据 witness 证据补齐永久行。
+
+## 发号与停发
+
+业务仍调用 `SnowflakeRuntime::next()`。热路径只比较本进程许可、应用 UTC 墙钟和
+单调钟，不做网络或数据库 I/O；每次读时钟、每次最多 1ms 的等待后、编码返回前都
+重查许可。小于阈值的小回拨只在单次 `next()` 的 100ms 预算内等待；达到阈值、
+本地租约截止、写主/会话变化、witness 冻结或水位丢失都会熔断停发。窗口暂时耗尽
+只让本次 `next()` 固定拒发，等待续租确认后可重试；被熔断后的旧 token 永不复活，
+修正时钟或网络后也必须由新进程重新领取。每次 reserve/seal 的 `operation_id`
+就是本次窗口预留的审计令牌：witness 必须按节点、代次和物理目标持久记录并原样
+回显，回包丢失或结果未知时本地许可绝不激活。
+
+每个 worker fork 后由 `IdGeneratorGuard` 装配专用主库连接与 witness 客户端，
+启动成功只登记一个 3 秒续租定时器和一个正常退出回调。正常退出先本地 `stop()`
+再按 owner/token 条件释放；强杀不释放，等数据库到期点收回。`/health/ready`
+额外以 `checks.id_generator.status=ok/fail` 聚合当前 worker 的本地许可状态，
+不输出恢复点、凭据、token 或异常细节。
+
+受控运维入口是 `server/bin/id-node.php`：`status` 只读；`register/freeze/recover`
+必须各带一个 `--evidence=<ref>`，没有 `--force`。号段登记先由 witness 独立验证
+授权并返回一次性授权令牌，再在主库一笔事务内按升序写完整永久行，最后由 witness
+用同一授权令牌完成登记并开放号段；窗口上界始终按 witness reserve → 主库条件写提交
+→ witness seal → 本地许可的顺序推进。冻结证据必须同时绑定独立见证复核、冻结工单与审批引用；
+恢复证据必须绑定旧写主隔离、恢复工单与审批引用。计划切主时恢复证据中的物理目标是替换写主；冻结域允许 witness 在核验隔离证据和一次性授权后完成旧目标到新目标的显式迁移，active worker 的目标一致性检查不放松。两者都由部署控制端核验，应用侧只机检
+目标、域与引用形状，不判断字符串本身。
 
 ## 时钟回拨
 
-回拨量小于 `max_clock_backwards_ms`：阻塞等待时钟追上后继续发号；
-达到阈值：拒绝发号（`ClockBackwardsException`）并向 default 日志通道告警。
-
-阈值已定 **10ms**（v4 J-3，2026-11-19 技术总监定）：NTP 校时与虚拟机
-时钟抖动通常在毫秒级，10ms 内等待即可追上；更大的回拨视为时钟异常，
-宁可拒发也不发出可能重复的号。配置保持必填，部署按推荐值 10 显式配置
-`SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS`。
+回拨量小于 `max_clock_backwards_ms`：在单次调用预算内等待时钟追上；
+达到阈值：停发并抛出带固定原因的 `SnowflakeUnavailableException`。阈值推荐
+显式配置 **10ms**。等待超过 100ms、读到纪元前或编码极限同样停发。
 
 ## 两类主键
 
@@ -64,12 +99,11 @@ web、task_worker、monitor、log_retention 与插件自定义进程各占一段
 写入示例：
 
 ```php
-$data['id'] = $data['id'] ?? $idGen->next();  // $idGen 为共享的 SnowflakeGenerator
+$data['id'] = $data['id'] ?? $idGen->next();  // $idGen 为当前 worker 唯一的 LeasedSnowflake
 $row['id'] = (string) $row['id'];             // 输出接口字段时转字符串
 ```
 
 ## 本任务不含
 
-- 节点租约表 `sand_system_id_node` 与心跳续期；
 - 外键同型的静态检查工具；
-- PostgreSQL / MySQL 两库实测。
+- 真实生产 witness、旧写主隔离证明、清白新号段与双库故障演练证据；这些仍是生产启用前置条件。

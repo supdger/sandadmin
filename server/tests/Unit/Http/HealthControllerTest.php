@@ -81,6 +81,7 @@ final class HealthControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): array => ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
             null,
+            static fn (): bool => true,
         );
         $controller = new HealthController(static fn (): string => 'ready-message', null, $checker);
         $response = $controller->ready(self::request());
@@ -95,6 +96,7 @@ final class HealthControllerTest extends TestCase
                     'database' => ['status' => 'ok'],
                     'redis' => ['status' => 'disabled'],
                     'migration' => ['status' => 'ok', 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+                    'id_generator' => ['status' => 'ok'],
                 ],
             ],
             json_decode($response->rawBody(), true),

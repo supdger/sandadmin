@@ -7,7 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Health;
 
-/** 就绪检查报告：只暴露机器可消费的依赖状态与迁移版本，不夹带异常文本或连接信息。 */
+/** 就绪检查报告：只暴露低基数依赖状态与迁移版本，不夹带异常文本、恢复点或连接信息。 */
 final readonly class ReadinessReport
 {
     public function __construct(
@@ -18,20 +18,21 @@ final readonly class ReadinessReport
         public int $pendingMigrations,
         public ?string $currentMigration,
         public ?string $expectedMigration,
+        public bool $idGenerator = false,
     ) {
     }
 
     public static function unavailable(): self
     {
-        return new self(false, false, false, 0, 0, null, null);
+        return new self(false, false, false, 0, 0, null, null, false);
     }
 
     public function ready(): bool
     {
-        return $this->database && $this->migrations && $this->redis !== false;
+        return $this->database && $this->migrations && $this->redis !== false && $this->idGenerator;
     }
 
-    /** @return array{database: array{status: string}, redis: array{status: string}, migration: array{status: string, applied: int, pending: int, current: ?string, expected: ?string}} */
+    /** @return array<string, array<string, mixed>> */
     public function checks(): array
     {
         return [
@@ -44,6 +45,7 @@ final readonly class ReadinessReport
                 'current' => $this->currentMigration,
                 'expected' => $this->expectedMigration,
             ],
+            'id_generator' => ['status' => $this->idGenerator ? 'ok' : 'fail'],
         ];
     }
 }

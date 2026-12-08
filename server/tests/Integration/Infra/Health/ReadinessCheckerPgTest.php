@@ -40,6 +40,7 @@ final class ReadinessCheckerPgTest extends TestCase
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
             static fn (): array => $status,
             null,
+            static fn (): bool => true,
         );
         self::assertTrue($checker->check()->ready());
     }
@@ -53,6 +54,7 @@ final class ReadinessCheckerPgTest extends TestCase
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
             static fn (): array => ReadinessChecker::migrationStatus($database, $catalog),
             null,
+            static fn (): bool => true,
         );
         $controller = new HealthController(static fn (): string => '服务就绪', null, $checker);
         $response = $controller->ready(new Request("GET /health/ready HTTP/1.1\r\nHost: example.test\r\n\r\n"));
@@ -65,6 +67,7 @@ final class ReadinessCheckerPgTest extends TestCase
         self::assertIsArray($checks);
         self::assertSame(['status' => 'ok'], $checks['database'] ?? null);
         self::assertSame(['status' => 'disabled'], $checks['redis'] ?? null);
+        self::assertSame(['status' => 'ok'], $checks['id_generator'] ?? null);
         $migration = $checks['migration'] ?? null;
         self::assertIsArray($migration);
         self::assertSame('ok', $migration['status'] ?? null);

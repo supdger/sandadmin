@@ -61,6 +61,18 @@ final class SnowflakeNodePlan
         return $base + $slot['offset'] + $workerId;
     }
 
+    /** lease 模式不取固定节点号，但仍要求调用者是布局内的合法发号 worker。 */
+    public function assertWorker(string $processName, int $workerId): void
+    {
+        $slot = $this->slots[$processName] ?? null;
+        if ($slot === null) {
+            throw new SnowflakeConfigException(sprintf('进程 %s 不在发号布局内，禁止动态领取节点', $processName === '' ? '(未识别的进程)' : $processName));
+        }
+        if ($workerId < 0 || $workerId >= $slot['count']) {
+            throw new SnowflakeConfigException(sprintf('进程 %s 的 worker 序号 %d 越界（共 %d 个槽位）', $processName, $workerId, $slot['count']));
+        }
+    }
+
     /**
      * @param array<mixed> $processConfig
      * @param array<mixed> $pluginConfig
