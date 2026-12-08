@@ -37,14 +37,20 @@ final readonly class AuditConfig
     public static function fromConfig(): self
     {
         $raw = function_exists('config') ? config('audit') : null;
+
+        return self::fromArray(is_array($raw) ? $raw : [], self::isProductionEnvironment());
+    }
+
+    /** 主进程加载配置时也要用同一口径，避免非法安全配置到 worker 内才炸。 */
+    public static function isProductionEnvironment(): bool
+    {
         $env = getenv('APP_ENV');
         $appEnv = $env === false ? ($_ENV['APP_ENV'] ?? '') : $env;
         if (!is_string($appEnv)) {
-            $appEnv = '';
+            return false;
         }
-        $production = in_array(strtolower($appEnv), ['production', 'prod'], true);
 
-        return self::fromArray(is_array($raw) ? $raw : [], $production);
+        return in_array(strtolower($appEnv), ['production', 'prod'], true);
     }
 
     private static function boolValue(mixed $value, string $key): bool
