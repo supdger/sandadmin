@@ -29,6 +29,17 @@ final class MigrationMysqlSessionTest extends TestCase
         self::assertNull($this->invokePlatformGate(new FakeMysqlConnection()));
     }
 
+    public function testStrictAllAccepted(): void
+    {
+        $sqlMode = str_replace(
+            'STRICT_TRANS_TABLES',
+            'STRICT_ALL_TABLES',
+            MigrationDialect::mysqlRequiredSqlMode(),
+        );
+
+        self::assertNull($this->invokePlatformGate(new FakeMysqlConnection(override: ['sqlMode' => $sqlMode])));
+    }
+
     /**
      * @dataProvider invalidSessions
      * @param array<string, mixed> $override

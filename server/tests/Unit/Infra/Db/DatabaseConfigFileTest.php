@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Db;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
 
 final class DatabaseConfigFileTest extends TestCase
 {
@@ -33,6 +34,7 @@ final class DatabaseConfigFileTest extends TestCase
         'DB_MIGRATION_NAME',
         'DB_MIGRATION_USER',
         'DB_MIGRATION_PASSWORD',
+        'DB_MIGRATION_SERVER_ID',
         'DB_SCHEMA',
     ];
 
@@ -187,6 +189,25 @@ final class DatabaseConfigFileTest extends TestCase
         self::assertSame('pgsql://migrate.example:5544/migrate_db/public', $target);
         self::assertStringNotContainsString('migrator', $target);
         self::assertStringNotContainsString('secret-pass', $target);
+    }
+
+    public function testMigrationServerIdIsRegistered(): void
+    {
+        self::writeDatabaseEnv();
+        self::writeEnv('DB_MIGRATION_URL', 'pgsql://migrator:secret-pass@migrate.example:5544/migrate_db');
+        self::writeEnv('DB_MIGRATION_SERVER_ID', '123456789');
+        $config = self::loadDatabaseFile();
+        $definitions = $config['connection_definitions'] ?? null;
+        self::assertIsArray($definitions);
+        $serverId = null;
+        foreach ($definitions as $definition) {
+            if (is_array($definition) && ($definition['usage'] ?? null) === 'migration') {
+                $serverId = $definition['server_id'] ?? null;
+            }
+        }
+
+        self::assertSame('123456789', $serverId);
+        self::assertSame('123456789', NamedMigrationConnectionProvider::fromDatabaseConfig($config)->migrationServerId('default'));
     }
 
     public function testMigrationUrlDialectMismatchIsRejected(): void

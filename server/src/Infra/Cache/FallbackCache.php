@@ -49,7 +49,7 @@ final class FallbackCache
         $this->circuit->reportSuccess();
         // 激活哨兵缺失、结构损坏或当前键不在本次已验批次清单中，均视为不可读（防同版本缩集残留）
         $activationRow = $rows[bin2hex($key->activationKey()->digest())] ?? null;
-        if ($activationRow === null || !$this->isKeyApprovedByBatch($activationRow['payload'], bin2hex($dataKey->digest()))) {
+        if ($activationRow === null || !$this->isKeyBatchApproved($activationRow['payload'], bin2hex($dataKey->digest()))) {
             return CacheLookup::unavailable();
         }
         $row = $rows[bin2hex($dataKey->digest())] ?? null;
@@ -75,7 +75,7 @@ final class FallbackCache
     }
 
     /** 校验激活哨兵中已验批次清单，阻断同版本缩集预热后旧键残留被误读。 */
-    private function isKeyApprovedByBatch(mixed $activationPayload, string $dataDigestHex): bool
+    private function isKeyBatchApproved(mixed $activationPayload, string $dataDigestHex): bool
     {
         if (is_resource($activationPayload)) {
             $activationPayload = stream_get_contents($activationPayload);

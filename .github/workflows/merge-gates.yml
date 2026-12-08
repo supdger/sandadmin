@@ -224,6 +224,35 @@ jobs:
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
 
+      # 服务端物理身份登记值不能写死：每次从本次 CI 临时库实测，再经正式
+      # DB_MIGRATION_SERVER_ID 配置进入连接注册表，由迁移命令做同一套 fail-closed 比对。
+      - name: 登记 PostgreSQL 测试库服务端物理身份
+        run: |
+          php <<'PHP'
+          <?php
+          $pdo = new PDO('pgsql:host=127.0.0.1;port=5432;dbname=sand_test', 'postgres', 'gate_test_pw');
+          $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+          $serverId = $pdo->query('SELECT system_identifier FROM pg_control_system()')->fetchColumn();
+          if ((!is_string($serverId) && !is_int($serverId)) || trim((string) $serverId) === '') {
+              fwrite(STDERR, "PostgreSQL server_id 读取失败\n");
+              exit(1);
+          }
+          $serverId = trim((string) $serverId);
+          if (preg_match('/\A[A-Za-z0-9-]+\z/', $serverId) !== 1) {
+              fwrite(STDERR, "PostgreSQL server_id 含非法字符\n");
+              exit(1);
+          }
+          $githubEnv = getenv('GITHUB_ENV');
+          if (!is_string($githubEnv) || $githubEnv === '') {
+              fwrite(STDERR, "GITHUB_ENV 缺失\n");
+              exit(1);
+          }
+          if (file_put_contents($githubEnv, 'DB_MIGRATION_SERVER_ID=' . $serverId . "\n", FILE_APPEND) === false) {
+              fwrite(STDERR, "DB_MIGRATION_SERVER_ID 写入 GITHUB_ENV 失败\n");
+              exit(1);
+          }
+          PHP
+
       # 测试库每次由服务容器新建；铺库只走统一迁移执行器，避免把 .down.sql
       # 当升级脚本执行，也让迁移账本接受同一条路径检查。
       - name: 应用仓内迁移到 PostgreSQL 测试库
@@ -320,6 +349,35 @@ jobs:
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
+
+      # 服务端物理身份登记值不能写死：每次从本次 CI 临时库实测，再经正式
+      # DB_MIGRATION_SERVER_ID 配置进入连接注册表，由迁移命令做同一套 fail-closed 比对。
+      - name: 登记 MySQL 测试库服务端物理身份
+        run: |
+          php <<'PHP'
+          <?php
+          $pdo = new PDO('mysql:host=127.0.0.1;port=3306;dbname=sand_test', 'root', 'gate_test_pw');
+          $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+          $serverId = $pdo->query('SELECT @@server_uuid')->fetchColumn();
+          if (!is_string($serverId) || trim($serverId) === '') {
+              fwrite(STDERR, "MySQL server_id 读取失败\n");
+              exit(1);
+          }
+          $serverId = trim($serverId);
+          if (preg_match('/\A[A-Za-z0-9-]+\z/', $serverId) !== 1) {
+              fwrite(STDERR, "MySQL server_id 含非法字符\n");
+              exit(1);
+          }
+          $githubEnv = getenv('GITHUB_ENV');
+          if (!is_string($githubEnv) || $githubEnv === '') {
+              fwrite(STDERR, "GITHUB_ENV 缺失\n");
+              exit(1);
+          }
+          if (file_put_contents($githubEnv, 'DB_MIGRATION_SERVER_ID=' . $serverId . "\n", FILE_APPEND) === false) {
+              fwrite(STDERR, "DB_MIGRATION_SERVER_ID 写入 GITHUB_ENV 失败\n");
+              exit(1);
+          }
+          PHP
 
       # 测试库每次由服务容器新建；铺库只走统一迁移执行器，避免把 .down.sql
       # 当升级脚本执行，也让迁移账本接受同一条路径检查。

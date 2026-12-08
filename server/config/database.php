@@ -147,6 +147,8 @@ $migrationUser = env('DB_MIGRATION_USER');
 $migrationUser = is_string($migrationUser) ? trim($migrationUser) : '';
 $migrationPassword = env('DB_MIGRATION_PASSWORD');
 $migrationPassword = is_string($migrationPassword) ? $migrationPassword : '';
+$migrationServerId = env('DB_MIGRATION_SERVER_ID');
+$migrationServerId = is_string($migrationServerId) ? trim($migrationServerId) : '';
 $migrationConnection = null;
 $migrationPartsProvided = $migrationHost !== '' || $migrationDatabase !== '' || $migrationUser !== '' || $migrationPassword !== ''
     || (is_string(env('DB_MIGRATION_PORT')) && trim((string) env('DB_MIGRATION_PORT')) !== '');
@@ -236,6 +238,7 @@ $connectionDefinitions = [
         'migration_config_key' => 'database.migration_connections.default',
         'migration_target_key' => $migrationTargetKey,
         'connections_per_process' => 1,
+        'server_id' => $migrationServerId !== '' ? $migrationServerId : null,
     ],
 ];
 if (is_array($readConnection)) {

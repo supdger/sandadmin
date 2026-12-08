@@ -671,7 +671,7 @@ final class MigrationRunner
             if ($protectedTable !== null && $this->tableExists($protectedTable)) {
                 // 排他锁持续到 DROP TABLE 事务提交，堵死预检之后迟到消费者的时间窗。
                 $this->conn->executeStatement('LOCK TABLE ' . $protectedTable . ' IN ACCESS EXCLUSIVE MODE NOWAIT');
-                $this->assertProtectedTableConsumersAbsent($file->version, $protectedTable);
+                $this->assertTableConsumersAbsent($file->version, $protectedTable);
                 $this->assertTableZeroRows($file->version, $protectedTable);
             }
             $this->execNative($sql);
@@ -735,7 +735,7 @@ final class MigrationRunner
             }
             try {
                 if ($tableLocked) {
-                    $this->assertProtectedTableConsumersAbsent($file->version, $protectedTable);
+                    $this->assertTableConsumersAbsent($file->version, $protectedTable);
                     $this->assertTableZeroRows($file->version, $protectedTable);
                 }
                 foreach (SqlStatementSplitter::split($sql) as $statement) {
@@ -852,7 +852,23 @@ final class MigrationRunner
     private function assertMysqlNoWarnings(): void
     {
         // SHOW WARNINGS 是当前会话警告清单；任何警告都停止后续步骤
-        $rows = $this->conn->fetchAllAssociative('SHOW WARNINGS');
+        $native = $this->conn->getNativeConnection();
+        if (!$native instanceof \PDO) {
+            throw new MigrationException('MySQL 迁移警告复核要求 PDO 原生连接');
+        }
+        $directQuery = $native->getAttribute(\PDO::MYSQL_ATTR_DIRECT_QUERY);
+        $restoreDirectQuery = is_bool($directQuery) ? $directQuery : false;
+        $native->setAttribute(\PDO::MYSQL_ATTR_DIRECT_QUERY, true);
+        $statement = false;
+        try {
+            $statement = $native->query('SHOW WARNINGS');
+        } finally {
+            $native->setAttribute(\PDO::MYSQL_ATTR_DIRECT_QUERY, $restoreDirectQuery);
+        }
+        if (!$statement instanceof \PDOStatement) {
+            throw new MigrationException('无法读取 MySQL 迁移会话警告清单');
+        }
+        $rows = $statement->fetchAll(\PDO::FETCH_ASSOC);
         if ($rows !== []) {
             throw new MigrationFailedException('MySQL 迁移语句产生非预期警告，停止后续步骤');
         }
@@ -873,7 +889,7 @@ final class MigrationRunner
             }
             $protectedTable = $this->protectedDownTable($file, 'down');
             if ($protectedTable !== null && $this->tableExists($protectedTable)) {
-                $this->assertProtectedTableConsumersAbsent($file->version, $protectedTable);
+                $this->assertTableConsumersAbsent($file->version, $protectedTable);
                 $this->assertTableZeroRows($file->version, $protectedTable);
             }
         }
@@ -904,7 +920,7 @@ final class MigrationRunner
         }
     }
 
-    private function assertProtectedTableConsumersAbsent(string $version, string $table): void
+    private function assertTableConsumersAbsent(string $version, string $table): void
     {
         if ($this->dialect() === MigrationDialect::Mysql) {
             $this->assertMysqlProcessVisibility($version);
@@ -1547,6 +1563,9 @@ final class MigrationRunner
             static fn (string $item): string => strtoupper(trim($item)),
             explode(',', $mode),
         ));
+        if (in_array('STRICT_ALL_TABLES', $enabledModes, true)) {
+            $enabledModes[] = 'STRICT_TRANS_TABLES';
+        }
         $missingModes = array_values(array_diff(MigrationDialect::MYSQL_REQUIRED_SQL_MODES, $enabledModes));
         if ($missingModes !== []) {
             throw new MigrationException(

@@ -112,7 +112,7 @@ PHP;
 
         $owners = [str_repeat('a', 32), str_repeat('b', 32)];
         $procs = [];
-        $pipesList = [];
+        $workerPipes = [];
         try {
             foreach ($owners as $owner) {
                 $cmd = [PHP_BINARY, $scriptFile, $url, $owner, $barrier, (string) $startMs, (string) $endMs, (string) $expireMs];
@@ -121,16 +121,16 @@ PHP;
                 self::assertIsResource($proc);
                 fclose($pipes[0]);
                 $procs[] = $proc;
-                $pipesList[] = $pipes;
+                $workerPipes[] = $pipes;
             }
             usleep(100_000);
             file_put_contents($barrier, 'go');
 
             $outcomes = [];
             foreach ($procs as $index => $proc) {
-                $stdout = stream_get_contents($pipesList[$index][1]);
-                fclose($pipesList[$index][1]);
-                fclose($pipesList[$index][2]);
+                $stdout = stream_get_contents($workerPipes[$index][1]);
+                fclose($workerPipes[$index][1]);
+                fclose($workerPipes[$index][2]);
                 proc_close($proc);
                 $decoded = json_decode(trim((string) $stdout), true);
                 self::assertIsArray($decoded, '并发 worker 输出非法：' . (string) $stdout);
