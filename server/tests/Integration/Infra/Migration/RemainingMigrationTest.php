@@ -258,8 +258,8 @@ final class RemainingMigrationTest extends TestCase
         }
     }
 
-    /** @param (\Closure(string, string): void)|null $afterProtectedTableLock */
-    private function runner(?\Closure $afterProtectedTableLock = null): MigrationRunner
+    /** @param (\Closure(string, string): void)|null $onTableLocked */
+    private function runner(?\Closure $onTableLocked = null): MigrationRunner
     {
         $target = MigrationDownPolicy::probeTarget($this->conn(), self::dialect());
         $target['purpose'] = 'isolated_migration_test';
@@ -271,7 +271,7 @@ final class RemainingMigrationTest extends TestCase
             'phpunit',
             null,
             MigrationDownPolicy::forTargets([$target]),
-            $afterProtectedTableLock,
+            $onTableLocked,
         );
     }
 

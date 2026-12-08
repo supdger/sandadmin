@@ -175,7 +175,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                     self::assertInstanceOf(\PDO::class, $pdo);
                     self::assertStringContainsString('sand_conn_plugin', self::sessionRole($pdo));
                     $conn->executeStatement("INSERT INTO sand_inventory_probe (id, marker) VALUES (1, 'http-ok')");
-                    self::assertPluginCannotWriteHostTable($conn);
+                    self::assertPluginDenied($conn);
 
                     return $identity;
                 },
@@ -189,11 +189,11 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             }
 
             // 2. 任务入口：由 TaskRuntime / TaskExecutor 真实认领并按插件主体签发身份
-            $capturedTaskIdentity = new CapturedPluginIdentityHolder();
+            $capturedTaskIdentity = new TaskIdentityHolder();
             $handler = new class($registry, $capturedTaskIdentity) implements PluginTaskHandler {
                 public function __construct(
                     private readonly ConnectionRegistry $registry,
-                    private readonly CapturedPluginIdentityHolder $holder,
+                    private readonly TaskIdentityHolder $holder,
                 ) {
                 }
 
@@ -219,7 +219,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                         throw new \RuntimeException('任务入口插件连接角色不匹配');
                     }
                     $conn->executeStatement("INSERT INTO sand_inventory_probe (id, marker) VALUES (2, 'task-ok')");
-                    self::assertPluginDeniedOnHostTable($conn);
+                    self::assertHostWriteDenied($conn);
 
                     return ['marker' => 'task-ok'];
                 }
@@ -235,7 +235,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                     return $stmt instanceof \PDOStatement ? (string) $stmt->fetchColumn() : '';
                 }
 
-                private static function assertPluginDeniedOnHostTable(\Doctrine\DBAL\Connection $conn): void
+                private static function assertHostWriteDenied(\Doctrine\DBAL\Connection $conn): void
                 {
                     try {
                         $conn->executeStatement("INSERT INTO sand_tool_conn_probe (id, marker) VALUES (20, 'plugin-must-fail')");
@@ -293,7 +293,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                     self::assertInstanceOf(\PDO::class, $pdo);
                     self::assertStringContainsString('sand_conn_plugin', self::sessionRole($pdo));
                     $conn->executeStatement("INSERT INTO sand_inventory_probe (id, marker) VALUES (3, 'file-ok')");
-                    self::assertPluginCannotWriteHostTable($conn);
+                    self::assertPluginDenied($conn);
 
                     return $identity;
                 },
@@ -348,7 +348,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         }
     }
 
-    private static function assertPluginCannotWriteHostTable(\Doctrine\DBAL\Connection $conn): void
+    private static function assertPluginDenied(\Doctrine\DBAL\Connection $conn): void
     {
         try {
             $conn->executeStatement("INSERT INTO sand_tool_conn_probe (id, marker) VALUES (10, 'plugin-must-fail')");
@@ -557,7 +557,7 @@ final class IntegrationSqlObserver implements SqlObserverInterface
 }
 
 /** @internal 集成测试插件任务身份持有器。 */
-final class CapturedPluginIdentityHolder
+final class TaskIdentityHolder
 {
     public ?PluginConnectionIdentity $identity = null;
 }
