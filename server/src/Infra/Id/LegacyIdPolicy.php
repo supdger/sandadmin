@@ -327,20 +327,91 @@ final class LegacyIdPolicy
             'release' => $release,
             'floor' => (string) $floor,
             'writers' => self::writerInventoryDigest(),
+            'recovery' => $parts['recovery'],
+            'approval' => $parts['approval'],
         ];
         foreach ($expected as $field => $value) {
             if (($proof[$field] ?? null) !== $value) {
                 throw new SnowflakeConfigException('旧 writer 排干证明未绑定当前 ' . $field);
             }
         }
-        $drainedAt = $proof['drained_epoch_seconds'] ?? null;
-        if (!is_int($drainedAt) || $drainedAt < 1) {
-            throw new SnowflakeConfigException('旧 writer 排干证明缺少有效排干时间');
+        if (($proof['version'] ?? null) !== 2) {
+            throw new SnowflakeConfigException('旧 writer 排干证明必须使用 version=2 的水位结构');
         }
+        $observedAt = $proof['observed_epoch_seconds'] ?? null;
+        $drainedAt = $proof['drained_epoch_seconds'] ?? null;
+        if (!is_int($observedAt) || $observedAt < 1 || !is_int($drainedAt) || $drainedAt < $observedAt) {
+            throw new SnowflakeConfigException('旧 writer 排干证明缺少有效观测/排干时间');
+        }
+        self::assertWriterShutdown($proof['writer_shutdown'] ?? null);
+        self::assertDrainWatermarks($proof['tables'] ?? null, $floor);
         $digest = 'sha256:' . hash('sha256', $raw);
         if ($parts['drain'] !== $digest) {
             throw new SnowflakeConfigException('切换证据 drain 摘要不是当前排干证明文件');
         }
+    }
+
+    /** writer_shutdown 必须把“哪些 writer 已停”绑定到同一份仓内清单与独立停止记录。 */
+    private static function assertWriterShutdown(mixed $value): void
+    {
+        if (!is_array($value)) {
+            throw new SnowflakeConfigException('旧 writer 排干证明缺少 writer_shutdown 结构');
+        }
+        $reference = $value['reference'] ?? null;
+        if (!is_string($reference)) {
+            throw new SnowflakeConfigException('旧 writer 排干证明缺少 writer_shutdown.reference');
+        }
+        self::assertReference($reference, 'writer_shutdown.reference');
+        if (($value['writers'] ?? null) !== self::writerInventoryDigest()) {
+            throw new SnowflakeConfigException('writer_shutdown 未绑定当前 writer 清单');
+        }
+        $stoppedAt = $value['stopped_epoch_seconds'] ?? null;
+        if (!is_int($stoppedAt) || $stoppedAt < 1) {
+            throw new SnowflakeConfigException('writer_shutdown 缺少有效停止时间');
+        }
+    }
+
+    /** 每表水位防止只凭一句“已排干”切换：max/next 均不得超过签核 floor。 */
+    private static function assertDrainWatermarks(mixed $value, int $floor): void
+    {
+        if (!is_array($value)) {
+            throw new SnowflakeConfigException('旧 writer 排干证明缺少 tables 水位结构');
+        }
+        [, $writers] = self::manifestControlledTables();
+        $expectedTables = array_merge(self::EXPECTED_CONTROLLED_TABLES, [self::TABLE_TASK_RUN]);
+        sort($expectedTables);
+        $actualTables = array_keys($value);
+        sort($actualTables);
+        if ($actualTables !== $expectedTables) {
+            throw new SnowflakeConfigException('旧 writer 排干证明 tables 与受控/延期表集合不一致');
+        }
+        foreach ($expectedTables as $table) {
+            $row = $value[$table] ?? null;
+            if (!is_array($row)) {
+                throw new SnowflakeConfigException('旧 writer 排干证明缺少 ' . $table . ' 水位');
+            }
+            $maxId = self::parseProofDecimal($row['max_id'] ?? null, $table . '.max_id', true);
+            $nextValue = self::parseProofDecimal($row['next_value'] ?? null, $table . '.next_value', false);
+            if ($maxId > $floor || $nextValue > $floor) {
+                throw new SnowflakeConfigException('旧 writer 排干证明 ' . $table . ' 水位超过签核 floor');
+            }
+            $writerCount = $row['writer_count'] ?? null;
+            if (!is_int($writerCount) || $writerCount !== count($writers[$table] ?? [])) {
+                throw new SnowflakeConfigException('旧 writer 排干证明 ' . $table . ' writer_count 与清单不一致');
+            }
+        }
+    }
+
+    private static function parseProofDecimal(mixed $value, string $field, bool $allowZero): string
+    {
+        if (!is_string($value) || preg_match($allowZero ? '/^(0|[1-9][0-9]*)$/' : '/^[1-9][0-9]*$/', $value) !== 1) {
+            throw new SnowflakeConfigException('旧 writer 排干证明 ' . $field . ' 必须是十进制字符串');
+        }
+        if (strlen($value) > 18) {
+            throw new SnowflakeConfigException('旧 writer 排干证明 ' . $field . ' 超出 bigint 安全范围');
+        }
+
+        return $value;
     }
 
     /** @return array{0: list<string>, 1: array<string, list<string>>} */

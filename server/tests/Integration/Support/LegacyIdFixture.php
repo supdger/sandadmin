@@ -39,12 +39,33 @@ final class LegacyIdFixture
         $release = LegacyIdPolicy::releaseVersion();
         $drainFile = tempnam(sys_get_temp_dir(), 'legacy-drain-it-');
         Assert::assertIsString($drainFile);
+        $tables = [];
+        foreach ([
+            LegacyIdPolicy::TABLE_FILE => 3,
+            LegacyIdPolicy::TABLE_SESSION => 1,
+            LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST => 1,
+            LegacyIdPolicy::TABLE_AUDIT_LOG => 3,
+            LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY => 2,
+            LegacyIdPolicy::TABLE_TASK_RUN => 3,
+        ] as $table => $writerCount) {
+            $tables[$table] = ['max_id' => '0', 'next_value' => '1', 'writer_count' => $writerCount];
+        }
         file_put_contents($drainFile, json_encode([
+            'version' => 2,
             'target' => $target,
             'release' => $release,
             'floor' => $floor,
             'writers' => $writers,
-            'drained_epoch_seconds' => 1_780_000_000,
+            'recovery' => 'integration-recovery-001',
+            'approval' => 'integration-approval-001',
+            'observed_epoch_seconds' => 1_780_000_000,
+            'drained_epoch_seconds' => 1_780_000_001,
+            'writer_shutdown' => [
+                'reference' => 'integration-writer-shutdown-001',
+                'writers' => $writers,
+                'stopped_epoch_seconds' => 1_780_000_001,
+            ],
+            'tables' => $tables,
         ], JSON_UNESCAPED_SLASHES));
         $drain = 'sha256:' . hash('sha256', (string) file_get_contents($drainFile));
         $evidence = implode(';', [

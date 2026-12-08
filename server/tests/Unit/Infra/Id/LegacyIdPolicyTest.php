@@ -82,6 +82,43 @@ final class LegacyIdPolicyTest extends TestCase
         $this->assertConfigRejected($this->validLeasedConfig(['evidence' => $this->validEvidence()]));
     }
 
+    public function testDrainProofMustBindWatermarksShutdownRecoveryAndApproval(): void
+    {
+        $baseProof = $this->drainProof('100');
+        foreach (['high-water', 'missing-table', 'bad-shutdown-reference', 'wrong-recovery'] as $case) {
+            $proof = $baseProof;
+            if ($case === 'high-water') {
+                $proof['tables'][LegacyIdPolicy::TABLE_FILE]['max_id'] = '101';
+            } elseif ($case === 'missing-table') {
+                unset($proof['tables'][LegacyIdPolicy::TABLE_AUDIT_LOG]);
+            } elseif ($case === 'bad-shutdown-reference') {
+                $proof['writer_shutdown']['reference'] = 'bad ref';
+            } else {
+                $proof['recovery'] = 'other-recovery-001';
+            }
+            $raw = json_encode($proof, JSON_UNESCAPED_SLASHES);
+            self::assertIsString($raw);
+            file_put_contents($this->drainProofFile('100'), $raw);
+            $parts = $this->evidenceParts('100');
+            $parts['drain'] = 'sha256:' . hash('sha256', $raw);
+            $this->assertConfigRejected($this->validLeasedConfig([
+                'floor' => '100',
+                'evidence' => $this->joinEvidence($parts),
+            ]));
+        }
+
+        $raw = json_encode($baseProof, JSON_UNESCAPED_SLASHES);
+        self::assertIsString($raw);
+        file_put_contents($this->drainProofFile('100'), $raw);
+        $parts = $this->evidenceParts('100');
+        $parts['drain'] = 'sha256:' . hash('sha256', $raw);
+        $policy = LegacyIdPolicy::fromArray($this->validLeasedConfig([
+            'floor' => '100',
+            'evidence' => $this->joinEvidence($parts),
+        ]));
+        self::assertTrue($policy->isLeased());
+    }
+
     public function testNoAutomaticNodeAcquisition(): void
     {
         $policy = LegacyIdPolicy::fromArray($this->validLeasedConfig());
@@ -185,26 +222,48 @@ final class LegacyIdPolicyTest extends TestCase
         }
         $this->drainFloor = $floor;
         if ($this->drainFile !== '') {
-            file_put_contents($this->drainFile, json_encode([
-                'target' => self::TARGET,
-                'release' => LegacyIdPolicy::releaseVersion(),
-                'floor' => $floor,
-                'writers' => LegacyIdPolicy::writerInventoryDigest(),
-                'drained_epoch_seconds' => 1_780_000_000,
-            ], JSON_UNESCAPED_SLASHES));
+            file_put_contents($this->drainFile, json_encode($this->drainProof($floor), JSON_UNESCAPED_SLASHES));
             return $this->drainFile;
         }
         $file = tempnam(sys_get_temp_dir(), 'legacy-drain-');
         self::assertIsString($file);
         $this->drainFile = $file;
-        file_put_contents($file, json_encode([
+        file_put_contents($file, json_encode($this->drainProof($floor), JSON_UNESCAPED_SLASHES));
+        return $file;
+    }
+
+    /** @return array{version:int,target:string,release:string,floor:string,writers:string,recovery:string,approval:string,observed_epoch_seconds:int,drained_epoch_seconds:int,writer_shutdown:array{reference:string,writers:string,stopped_epoch_seconds:int},tables:array<string,array{max_id:string,next_value:string,writer_count:int}>} */
+    private function drainProof(string $floor): array
+    {
+        $tables = [];
+        foreach ([
+            LegacyIdPolicy::TABLE_FILE => 3,
+            LegacyIdPolicy::TABLE_SESSION => 1,
+            LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST => 1,
+            LegacyIdPolicy::TABLE_AUDIT_LOG => 3,
+            LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY => 2,
+            LegacyIdPolicy::TABLE_TASK_RUN => 3,
+        ] as $table => $writerCount) {
+            $tables[$table] = ['max_id' => '0', 'next_value' => '1', 'writer_count' => $writerCount];
+        }
+
+        return [
+            'version' => 2,
             'target' => self::TARGET,
             'release' => LegacyIdPolicy::releaseVersion(),
             'floor' => $floor,
             'writers' => LegacyIdPolicy::writerInventoryDigest(),
-            'drained_epoch_seconds' => 1_780_000_000,
-        ], JSON_UNESCAPED_SLASHES));
-        return $file;
+            'recovery' => 'recovery-ref-001',
+            'approval' => 'approval-ref-001',
+            'observed_epoch_seconds' => 1_780_000_000,
+            'drained_epoch_seconds' => 1_780_000_001,
+            'writer_shutdown' => [
+                'reference' => 'writer-shutdown-001',
+                'writers' => LegacyIdPolicy::writerInventoryDigest(),
+                'stopped_epoch_seconds' => 1_780_000_001,
+            ],
+            'tables' => $tables,
+        ];
     }
 
     /** @param array<string, mixed> $config */

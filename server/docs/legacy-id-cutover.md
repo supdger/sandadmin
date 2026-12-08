@@ -19,19 +19,31 @@ target=sha256:<64hex>;release=<迁移发行版>;floor=<正十进制>;writers=sha
 - `drain`：`DB_LEGACY_SNOWFLAKE_DRAIN_FILE` 指向的旧 writer 排干证明文件字节摘要。
 - `recovery` / `approval`：恢复凭据和签核记录引用；只保存引用，不保存密钥材料。
 
-排干证明是 JSON，至少包含：
+排干证明必须使用 version 2 JSON。它不只是“已停止”的陈述，还把同一审批中的恢复、签核、writer 停止记录和每张表的水位绑定到同一文件：
 
 ```json
 {
+  "version": 2,
   "target": "sha256:<同 evidence.target>",
   "release": "<同 evidence.release>",
   "floor": "<同 evidence.floor>",
   "writers": "sha256:<同 evidence.writers>",
-  "drained_epoch_seconds": 1780000000
+  "recovery": "<同 evidence.recovery>",
+  "approval": "<同 evidence.approval>",
+  "observed_epoch_seconds": 1780000000,
+  "drained_epoch_seconds": 1780000001,
+  "writer_shutdown": {
+    "reference": "writer-shutdown-001",
+    "writers": "sha256:<同 evidence.writers>",
+    "stopped_epoch_seconds": 1780000001
+  },
+  "tables": {
+    "sand_system_file": {"max_id": "42", "next_value": "43", "writer_count": 3}
+  }
 }
 ```
 
-它用于证明切换前旧 writer 已停止并被排除在写路径之外。证明文件本身应由切换 runbook 生成并随签核归档；不要把数据库口令、 witness 私钥或审批密钥写入该文件。
+`tables` 必须恰好覆盖本期受控表和延期 `task_run`；每表 `max_id` 与 `next_value` 都不得超过签核 `floor`，`writer_count` 必须与仓内 writer 清单一致。`writer_shutdown.reference` 指向停止或隔离旧 writer 的独立运维记录，`recovery`/`approval` 必须与 evidence 完全相同，防止把不同审批下的碎片拼成一次切换。证明文件本身应由切换 runbook 依据真实观测生成并随签核归档；不要把数据库口令、witness 私钥或审批密钥写入该文件。
 
 ## 受控范围
 
