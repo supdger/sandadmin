@@ -19,7 +19,7 @@ use Sandadmin\Infra\Id\WitnessSeal;
  * 文件持久化见证端夹具：每次调用都在 flock 内从独立文件重载状态并原子落盘，
  * 进程内对象销毁或业务库回档都不会带走见证水位。只用于集成测试。
  */
-final class FileIdWindowWitness implements IdWindowWitness
+final class FileWindowWitness implements IdWindowWitness
 {
     public function __construct(
         private readonly string $path,

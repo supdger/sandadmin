@@ -22,7 +22,7 @@ use Sandadmin\Infra\Id\SnowflakeUnavailableReason;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Id\IdWindowWitness;
-use Sandadmin\Tests\Support\FileIdWindowWitness;
+use Sandadmin\Tests\Support\FileWindowWitness;
 use Sandadmin\Tests\Support\IdTestFactory;
 
 /**
@@ -275,7 +275,7 @@ PHP;
     {
         $witnessPath = sys_get_temp_dir() . '/sand-idnode-witness-' . bin2hex(random_bytes(6)) . '.state';
         $this->witnessFiles[] = $witnessPath;
-        $witness = new FileIdWindowWitness($witnessPath, $this->target);
+        $witness = new FileWindowWitness($witnessPath, $this->target);
         $config = IdTestFactory::config(['allocation_mode' => 'lease', 'node_id' => '', 'node_range' => '100-102']);
         $firstStore = $this->repository;
         $secondStore = new IdNodeRepository(self::database()->dbal());
