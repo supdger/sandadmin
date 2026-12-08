@@ -193,9 +193,6 @@ final class RoutedDatabase
             return false;
         }
         $sample = $this->currentSample();
-        if (!$sample instanceof ReplicaSample) {
-            return false;
-        }
         $eligible = $this->heartbeat->observe($sample, $this->definition->maxLagSeconds);
         $this->metrics->noteReplica($this->definition->logicalName, $sample->lagSeconds(), $eligible);
         if (!$eligible || $this->selector->select($this->definition, $sample) === null) {
