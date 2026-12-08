@@ -69,15 +69,15 @@ final class SandPluginManifestValidator
         }
         // PHP 的关联数组分不清 JSON {} 与 []；requires/hooks 是对象类型，
         // 单独按对象解码复核，避免把空数组当成合法空对象。
-        $objectData = json_decode($json);
+        $decodedDocument = json_decode($json);
         $requiresRaw = new \stdClass();
         $hooksRaw = new \stdClass();
-        if ($objectData instanceof \stdClass) {
-            if (property_exists($objectData, 'requires')) {
-                $requiresRaw = $objectData->requires;
+        if ($decodedDocument instanceof \stdClass) {
+            if (property_exists($decodedDocument, 'requires')) {
+                $requiresRaw = $decodedDocument->requires;
             }
-            if (property_exists($objectData, 'hooks')) {
-                $hooksRaw = $objectData->hooks;
+            if (property_exists($decodedDocument, 'hooks')) {
+                $hooksRaw = $decodedDocument->hooks;
             }
         }
         /** @var list<string> $problems */
