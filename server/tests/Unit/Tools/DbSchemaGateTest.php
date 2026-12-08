@@ -408,7 +408,7 @@ final class DbSchemaGateTest extends TestCase
         )));
     }
 
-    private function pgUniqueParentChildSql(): string
+    private function gateFixtureSql(): string
     {
         return <<<'SQL'
             -- 迁移版本（release_version）：1.2.0；兼容标记：compatible
@@ -429,7 +429,7 @@ final class DbSchemaGateTest extends TestCase
 
     public function testDroppedUniqueAndPrimaryKeysCannotRemainFkTargets(): void
     {
-        $create = $this->pgUniqueParentChildSql();
+        $create = $this->gateFixtureSql();
         self::assertNotContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', ['0008_create_gate_parent_child.sql' => $create]));
 
         $dropUnique = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
@@ -454,7 +454,7 @@ final class DbSchemaGateTest extends TestCase
 
     public function testDropColumnFoldsUniqueAndFkReferencesAway(): void
     {
-        $create = $this->pgUniqueParentChildSql();
+        $create = $this->gateFixtureSql();
         $dropColumn = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_parent DROP COLUMN email;\n";
         self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', [
@@ -465,7 +465,7 @@ final class DbSchemaGateTest extends TestCase
 
     public function testNullabilityAndCollationAlterAreFolded(): void
     {
-        $create = $this->pgUniqueParentChildSql();
+        $create = $this->gateFixtureSql();
         $notNull = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_child ALTER COLUMN parent_email SET NOT NULL;\n";
         self::assertContains('FK_SET_NULL_NOT_NULL', $this->fkReasons('pgsql', [
@@ -525,7 +525,7 @@ final class DbSchemaGateTest extends TestCase
 
     public function testUnparsedAlterActionStillFailsImmediately(): void
     {
-        $create = $this->pgUniqueParentChildSql();
+        $create = $this->gateFixtureSql();
         $unknown = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_parent DETACH PARTITION p0;\n";
         self::assertContains('ALTER_ACTION_UNRECOGNIZED', $this->fkReasons('pgsql', [

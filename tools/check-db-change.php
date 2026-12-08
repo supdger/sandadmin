@@ -530,23 +530,23 @@ function ocVerifyAgainstDatabase(array $plan, bool $probe): array
         }
 
         // 物理身份必须来自服务端自身；连接串主机名只用于找到服务端，不能冒充身份。
-        $actualIdentity = ocServerIdentity($pdo, $dialect);
-        if ($actualIdentity === null) {
+        $serverIdentity = ocServerIdentity($pdo, $dialect);
+        if ($serverIdentity === null) {
             ocAdd($issues, 'TARGET_UNVERIFIED', ['detail' => '服务端物理身份无法证明']);
         } else {
             foreach (['database.identity', 'target.identity'] as $field) {
                 $expectedIdentity = (string) ocField($plan, $field);
-                if (!hash_equals($expectedIdentity, $actualIdentity)) {
-                    ocAdd($issues, 'TARGET_IDENTITY_MISMATCH', ['field' => $field, 'expected' => ocField($plan, $field), 'actual' => $actualIdentity]);
+                if (!hash_equals($expectedIdentity, $serverIdentity)) {
+                    ocAdd($issues, 'TARGET_IDENTITY_MISMATCH', ['field' => $field, 'expected' => ocField($plan, $field), 'actual' => $serverIdentity]);
                 }
             }
         }
 
-        $actualDigest = ocStructureDigest($pdo, $dialect);
-        if ($actualDigest === null) {
+        $structureDigest = ocStructureDigest($pdo, $dialect);
+        if ($structureDigest === null) {
             ocAdd($issues, 'STRUCTURE_UNPROVABLE', ['detail' => '实际结构摘要查询失败']);
-        } elseif (!hash_equals(strtolower((string) ocField($plan, 'database.structure_sha256')), $actualDigest)) {
-            ocAdd($issues, 'STRUCTURE_DIGEST_MISMATCH', ['expected' => ocField($plan, 'database.structure_sha256'), 'actual' => $actualDigest]);
+        } elseif (!hash_equals(strtolower((string) ocField($plan, 'database.structure_sha256')), $structureDigest)) {
+            ocAdd($issues, 'STRUCTURE_DIGEST_MISMATCH', ['expected' => ocField($plan, 'database.structure_sha256'), 'actual' => $structureDigest]);
         }
 
         foreach ((array) $plan['changes'] as $change) {
