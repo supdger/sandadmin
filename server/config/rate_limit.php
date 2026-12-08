@@ -36,18 +36,10 @@ return [
         'failure_policy' => env('SAND_QUOTA_FAILURE_POLICY') ?: 'open',
         'memory_max_entries' => (int) (env('SAND_QUOTA_MEMORY_MAX_ENTRIES') ?: 10000),
         'memory_idle_seconds' => (int) (env('SAND_QUOTA_MEMORY_IDLE_SECONDS') ?: 3600),
-        'excluded_paths' => [],
+        // 认证公开面由上方共享计数与下方防爆破链保护；通用配额不重复覆盖，
+        // 避免无 Redis 的最小数据库部署因可选配额后端不可用而阻断登录或改密。
+        'excluded_paths' => ['/api/admin/v1/auth/*', '/api/auth/*', '/core/*'],
         'rules' => [
-            [
-                'name' => 'login-account-hour',
-                'dimension' => 'account',
-                'algorithm' => 'token_bucket',
-                'limit' => 20,
-                'window_seconds' => 3600,
-                'paths' => ['/core/login', '/api/auth/login', '/api/admin/v1/auth/login'],
-                'methods' => ['POST'],
-                'failure_policy' => 'closed',
-            ],
             [
                 'name' => 'api-ip-minute',
                 'dimension' => 'ip',
@@ -65,14 +57,6 @@ return [
                 'paths' => ['/api/admin/v1/*'],
             ],
             [
-                'name' => 'org-minute',
-                'dimension' => 'organization',
-                'algorithm' => 'token_bucket',
-                'limit' => 1200,
-                'window_seconds' => 60,
-                'paths' => ['/api/admin/v1/*'],
-            ],
-            [
                 'name' => 'route-minute',
                 'dimension' => 'route',
                 'algorithm' => 'sliding_window',
@@ -83,10 +67,10 @@ return [
         ],
     ],
 
-    // 登录/敏感验证防爆破。redis 是多实例部署的正确驱动；memory 仅供单进程或测试，
-    // 两种实现都带过期淘汰，不会因攻击构造大量账号或 IP 键而无限增长。
+    // 登录/敏感验证防爆破。db 是默认共享驱动并复用现有认证计数表；redis 适合
+    // 高频多实例部署；memory 仅供单 worker 或测试。三种实现都有过期清理边界。
     'guard' => [
-        'driver' => env('SAND_GUARD_DRIVER') ?: 'redis',
+        'driver' => env('SAND_GUARD_DRIVER') ?: 'db',
         'redis_prefix' => env('SAND_GUARD_REDIS_PREFIX') ?: 'sand:login-guard:',
         'memory_max_entries' => (int) (env('SAND_GUARD_MEMORY_MAX_ENTRIES') ?: 10000),
         'failure_threshold' => (int) (env('SAND_GUARD_FAILURE_THRESHOLD') ?: 5),
