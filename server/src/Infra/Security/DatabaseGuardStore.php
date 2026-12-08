@@ -17,7 +17,8 @@ use Sandadmin\Infra\Db\SqlDialect;
  * 数据库驱动的共享防爆破存储，复用既有 sand_system_auth_throttle，不新增表。
  * 主体传入前已按 login-guard 命名空间哈希；pair 映射到约束允许的 device 种类，
  * 不会因种类复用与固定窗口限流键相撞。upsert 只让失败数、最后失败时间和阻断
- * 截止时间单调前进；同一窗口内并发丢失的增量只会偏严，不会被攻击者重置。
+ * 截止时间单调前进；同一窗口内并发写各自增加一次失败数，攻击者无法借
+ * 竞态压低或重置计数。窗口重置时才整行替换为新状态。
  */
 final class DatabaseGuardStore implements GuardStore
 {
@@ -121,7 +122,7 @@ final class DatabaseGuardStore implements GuardStore
             . ' ON CONFLICT (subject_kind, subject_hash) DO UPDATE SET'
             . ' failed_count = CASE'
             . ' WHEN ' . $state->firstFailure . ' > EXTRACT(EPOCH FROM t.last_failed_time) THEN ' . $state->failures
-            . ' ELSE GREATEST(t.failed_count, ' . $state->failures . ') END,'
+            . ' ELSE t.failed_count + GREATEST(1, ' . $state->failures . ' - t.failed_count) END,'
             . ' first_failed_time = CASE'
             . ' WHEN ' . $state->firstFailure . ' > EXTRACT(EPOCH FROM t.last_failed_time) THEN to_timestamp(' . $state->firstFailure . ')'
             . ' ELSE LEAST(t.first_failed_time, to_timestamp(' . $state->firstFailure . ')) END,'
@@ -145,7 +146,7 @@ final class DatabaseGuardStore implements GuardStore
             . ' VALUES (:kind, :hash, ' . $state->failures
             . ', FROM_UNIXTIME(' . $state->firstFailure . '), FROM_UNIXTIME(' . $state->lastFailure . '), ' . $insertBlocked . ')'
             . ' ON DUPLICATE KEY UPDATE'
-            . ' failed_count = IF(' . $reset . ', ' . $state->failures . ', GREATEST(failed_count, ' . $state->failures . ')),'
+            . ' failed_count = IF(' . $reset . ', ' . $state->failures . ', failed_count + GREATEST(1, ' . $state->failures . ' - failed_count)),'
             . ' first_failed_time = IF(' . $reset . ', FROM_UNIXTIME(' . $state->firstFailure . '),'
             . ' LEAST(first_failed_time, FROM_UNIXTIME(' . $state->firstFailure . '))),'
             . ' locked_until_time = IF(' . $reset . ', ' . $insertBlocked . ','

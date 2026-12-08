@@ -53,7 +53,7 @@ final class DatabaseGuardStoreTest extends TestCase
             ->with(
                 self::logicalAnd(
                     self::stringContains('ON CONFLICT (subject_kind, subject_hash)'),
-                    self::stringContains('GREATEST(t.failed_count'),
+                    self::stringContains('GREATEST(1,'),
                     self::stringContains('LEAST(t.first_failed_time'),
                 ),
                 self::identicalTo(['kind' => 'ip', 'hash' => str_repeat('b', 64)]),
