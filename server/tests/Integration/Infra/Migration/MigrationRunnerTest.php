@@ -108,19 +108,21 @@ final class MigrationRunnerTest extends TestCase
         $runner = $this->runner();
 
         $report = $runner->upgrade();
-        self::assertCount(7, $report['executed']);
+        self::assertCount(8, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
         self::assertSame('16', $this->varcharLength('sand_system_announcement', 'level'));
         self::assertTrue($this->columnExists('sand_system_schedule', 'suspend_time'));
+        self::assertTrue($this->tableExists('sand_system_plugin_lifecycle'));
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            ['0007', '0006', '0005', '0004'],
+            ['0008', '0007', '0006', '0005', '0004'],
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));
+        self::assertFalse($this->tableExists('sand_system_plugin_lifecycle'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'sample_time'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'mem_used_bytes'));
         self::assertFalse($this->columnExists('sand_system_metric_sample', 'cpu_cores'));
@@ -128,13 +130,14 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame('8', $this->varcharLength('sand_system_announcement', 'level'));
 
         $report = $runner->upgrade();
-        self::assertCount(4, $report['executed']);
+        self::assertCount(5, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
+        self::assertTrue($this->tableExists('sand_system_plugin_lifecycle'));
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
-        self::assertCount(7, $status['rows']);
+        self::assertCount(8, $status['rows']);
         foreach ($status['rows'] as $row) {
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
