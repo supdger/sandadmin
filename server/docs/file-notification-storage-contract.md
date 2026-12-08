@@ -88,29 +88,29 @@ CREATE TABLE sand_system_upload_chunk (
 
 ```sql
 CREATE TABLE sand_system_upload_task (
-    id            bigint unsigned NOT NULL,
+    id            bigint        NOT NULL,
     session_key   char(32)      NOT NULL,
-    org_id        bigint unsigned NOT NULL,
+    org_id        bigint        NOT NULL,
     original_name varchar(255)  NOT NULL,
     extension     varchar(16)   NOT NULL,
-    size_bytes    bigint unsigned NOT NULL,
+    size_bytes    bigint        NOT NULL,
     chunk_size    int unsigned  NOT NULL,
     chunk_count   int unsigned  NOT NULL,
     sha256        char(64)      NOT NULL,
     state         varchar(16)   NOT NULL,
-    uploader_id   bigint unsigned NOT NULL,
+    uploader_id   bigint        NOT NULL,
     visibility    varchar(16)   NOT NULL,
     storage_key   varchar(240)  NULL,
-    file_id       bigint unsigned NULL,
-    create_time   timestamp     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    update_time   timestamp     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    expire_time   timestamp     NOT NULL,
+    file_id       bigint        NULL,
+    create_time   datetime      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time   datetime      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    expire_time   datetime      NOT NULL,
     CONSTRAINT pk_sand_system_upload_task PRIMARY KEY (id),
     CONSTRAINT uk_sand_system_upload_task_session_key UNIQUE (session_key),
     CONSTRAINT ck_sand_system_upload_task_size CHECK (size_bytes > 0),
     CONSTRAINT ck_sand_system_upload_task_chunk CHECK (chunk_size > 0 AND chunk_count > 0),
     CONSTRAINT ck_sand_system_upload_task_state CHECK (state IN ('open', 'completed', 'aborted', 'expired')),
-    CONSTRAINT ck_sand_system_upload_task_sha256 CHECK (sha256 REGEXP '^[0-9a-f]{64}$'),
+    CONSTRAINT ck_sand_system_upload_task_sha256 CHECK (REGEXP_LIKE(sha256, '^[0-9a-f]{64}$')),
     CONSTRAINT ck_sand_system_upload_task_visibility CHECK (visibility IN ('private', 'public')),
     CONSTRAINT fk_sand_system_upload_task_uploader
         FOREIGN KEY (uploader_id) REFERENCES sand_system_user (id) ON DELETE RESTRICT,
@@ -127,17 +127,18 @@ CREATE TABLE sand_system_upload_chunk (
     chunk_index  int unsigned  NOT NULL,
     size_bytes   int unsigned  NOT NULL,
     sha256       char(64)      NOT NULL,
-    create_time  timestamp     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    update_time  timestamp     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    create_time  datetime      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time  datetime      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT pk_sand_system_upload_chunk PRIMARY KEY (session_key, chunk_index),
     CONSTRAINT fk_sand_system_upload_chunk_task
         FOREIGN KEY (session_key) REFERENCES sand_system_upload_task (session_key) ON DELETE CASCADE,
+    CONSTRAINT ck_sand_system_upload_chunk_index CHECK (chunk_index >= 0),
     CONSTRAINT ck_sand_system_upload_chunk_size CHECK (size_bytes > 0),
-    CONSTRAINT ck_sand_system_upload_chunk_sha256 CHECK (sha256 REGEXP '^[0-9a-f]{64}$')
+    CONSTRAINT ck_sand_system_upload_chunk_sha256 CHECK (REGEXP_LIKE(sha256, '^[0-9a-f]{64}$'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
-正式迁移时还必须补同名 `.down.sql`、做测试库「升级 → 回退 → 再升级」验证；生产不执行回退脚本。MySQL `timestamp` 的时区语义由会话时区决定，正式草案评审时要与现有迁移执行器统一 UTC 写入口径。
+正式迁移时还必须补同名 `.down.sql`、做测试库「升级 → 回退 → 再升级」验证；生产不执行回退脚本。MySQL 使用 `datetime` 与写入层统一 UTC 口径，编号列与底座外键同为有符号 `bigint`，避免 2038 年范围与外键类型不一致。
 
 既有 `sand_system_file.storage_key` 若仍是早期 32 位十六进制扁平键，正式迁移必须同事务把键改成 `1/<旧键>`，并用停机/对象搬运脚本把根下对象移入对应组织目录后再切新版本；本契约不为了兼容旧键放松组织前缀校验。
 
