@@ -413,6 +413,11 @@ final class PdoTaskStore implements TaskStore
 
     public function replayDead(string $publicId, \DateTimeImmutable $now): bool
     {
+        // 先按格式挡掉非法编号：PostgreSQL 的 uuid 转换遇到畸形值会抛错，
+        // 批量重放因此中断时后面的合法编号永远轮不到。
+        if (preg_match('/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/', $publicId) !== 1) {
+            return false;
+        }
         try {
             $payload = $this->payloadOf($publicId);
         } catch (TaskStorageException) {

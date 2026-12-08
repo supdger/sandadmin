@@ -196,6 +196,24 @@ final class TaskStorePgTest extends PgTaskCase
         self::assertSame(0, $store->searchDead(1, 10)->total);
     }
 
+    public function testMalformedIdDoesNotAbortBatchReplay(): void
+    {
+        // 回归：批量重放里混入畸形编号时，后面的合法编号仍必须重放成功。
+        $store = self::store();
+        $task = TaskRunFixture::make(createdBy: self::$userId);
+        $store->insert($task);
+        $now = new \DateTimeImmutable('2026-11-10 12:00:00+00:00');
+        $policy = new TaskClaimPolicy(60, 1, [], 4);
+        self::assertNotNull($store->claimNext('w1', $now, $policy));
+        self::assertNull($store->claimNext('w2', $now->modify('+61 seconds'), $policy));
+        self::assertSame(1, $store->searchDead(1, 10)->total);
+
+        $count = $store->replayDeadMany(['not-a-uuid', $task->publicId, $task->publicId], $now);
+
+        self::assertSame(1, $count);
+        self::assertSame(TaskState::Queued, $store->findByPublicId($task->publicId)?->state);
+    }
+
     public function testConcurrencyLimitPerType(): void
     {
         $store = self::store();
