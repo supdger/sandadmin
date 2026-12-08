@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Module\Auth\RecoveryDeliveryWorker;
 use Sandadmin\Module\Auth\RecoveryQueueCipher;
 use Sandadmin\Module\Org\OrgSql;
 
@@ -87,6 +88,7 @@ final class ContractSuccessFixtures
         $account = self::seedUser();
         [$requestStatus] = self::http('POST', '/api/admin/v1/auth/recovery/email-links', ['account' => $account['username']]);
         TestCase::assertSame(200, $requestStatus);
+        self::processRecoveryRequests();
         $token = self::proofFor($account['user_id']);
         [$status, $body] = self::http('POST', '/api/admin/v1/auth/recovery/verifications', ['token' => $token]);
         TestCase::assertSame(200, $status);
@@ -100,6 +102,7 @@ final class ContractSuccessFixtures
         $account = self::seedUser();
         [$requestStatus] = self::http('POST', '/api/admin/v1/auth/recovery/email-links', ['account' => $account['username']]);
         TestCase::assertSame(200, $requestStatus);
+        self::processRecoveryRequests();
         $token = self::proofFor($account['user_id']);
         $newPassword = 'Aa1Contract' . bin2hex(random_bytes(5));
         [$status, $body] = self::http('POST', '/api/admin/v1/auth/recovery/password', [
@@ -107,7 +110,7 @@ final class ContractSuccessFixtures
             'new_password' => $newPassword,
             'second_factor' => [],
         ]);
-        TestCase::assertSame(200, $status);
+        TestCase::assertSame(200, $status, (string) json_encode($body, JSON_UNESCAPED_UNICODE));
         $data = self::data($body);
         TestCase::assertSame(true, $data['reset'] ?? null);
         $hash = self::db()->fetchOne('SELECT password_hash FROM sand_system_user WHERE id = ?', [$account['user_id']]);
@@ -136,6 +139,12 @@ final class ContractSuccessFixtures
         ]);
 
         return ['username' => $username, 'user_id' => OrgSql::int($db->lastInsertId())];
+    }
+
+    private static function processRecoveryRequests(): void
+    {
+        $connection = self::db();
+        (new RecoveryDeliveryWorker([], new RecoveryQueueCipher(self::QUEUE_KEY), $connection))->processRequests($connection);
     }
 
     private static function proofFor(int $userId): string
