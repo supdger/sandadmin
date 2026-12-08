@@ -14,11 +14,11 @@
 
 ### 开放平台入站验签
 
-请求头：`X-Sand-Key-Id`、`X-Sand-Timestamp`（Unix 秒）、`X-Sand-Nonce`（16–128 字符）、`X-Sand-Signature`（64 位小写 hex）。签名原文为五行拼接：`METHOD`、`含原始 query 的请求目标`、`SHA256(hex, 原始请求体)`、`timestamp`、`nonce`，行间用 `\n`；签名值为 `HMAC-SHA256(hex, 原文, secret)`。时间窗默认 ±300 秒；nonce 按 `key_id + timestamp` 摘要在共享存储原子占位，过期淘汰；签名校验用常量时间比对。密钥轮换期当前/上一份均可用，收口或吊销立即生效。
+请求头：`X-Sand-Key-Id`、`X-Sand-Timestamp`（Unix 秒）、`X-Sand-Nonce`（16–128 字符）、`X-Sand-Signature`（64 位小写 hex）。签名原文为五行拼接：`METHOD`、`含原始 query 的请求目标`、`SHA256(hex, 原始请求体)`、`timestamp`、`nonce`，行间用 `\n`；签名值为 `HMAC-SHA256(hex, 原文, secret)`。时间窗默认 ±300 秒；nonce 按 `key_id + nonce + timestamp` 摘要在共享存储原子占位，过期淘汰；签名校验用常量时间比对。密钥轮换期当前/上一份均可用，收口或吊销立即生效。
 
 ### Webhook 出站签名
 
-投递请求头：`X-Sand-Event`、`X-Sand-Event-Id`、`X-Sand-Delivery-Id`、`X-Sand-Timestamp`、`X-Sand-Signature`。签名原文是 `timestamp + '.' + 原始 JSON body`，签名头格式 `sha256=<hex>`。接收方应校验时间窗后用常量时间比对。目标地址只许 http/https，回环、私网、链路本地、组播、保留与文档网段一律拒绝；订阅时校验，每次投递前复审，传输层钉住 DNS 结果防 rebinding。失败按指数退避加抖动重试，最终失败计数连续达到阈值后订阅自动停用。
+投递请求头：`X-Sand-Event`、`X-Sand-Event-Id`、`X-Sand-Delivery-Id`、`X-Sand-Timestamp`、`X-Sand-Signature`。签名原文是 `timestamp + '.' + 原始 JSON body`，签名头格式 `sha256=<hex>`。接收方应校验时间窗后用常量时间比对。目标地址只许 http/https，回环、私网、链路本地、组播、保留与文档网段一律拒绝；订阅时校验，每次投递前复审，传输层钉住 DNS 结果防 rebinding。同一订阅下同一 event_id 由唯一约束保证只入队一次；失败按指数退避加抖动重试，最终失败计数连续达到阈值后订阅自动停用。
 
 ## PostgreSQL 15+ 草案
 
