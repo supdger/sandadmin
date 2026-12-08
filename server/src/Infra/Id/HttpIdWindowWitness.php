@@ -79,6 +79,22 @@ final class HttpIdWindowWitness implements IdWindowWitness
         $this->controlEcho($payload, $registration->expectedGeneration);
     }
 
+    public function authorizeRecovery(string $evidence, int $expectedGeneration, array $untilByNode): string
+    {
+        $payload = $this->json('POST', $this->domainPath('/authorize-recover'), [
+            'evidence' => $evidence,
+            'expected_generation' => (string) $expectedGeneration,
+            'watermarks' => self::watermarkPayload($untilByNode),
+        ]);
+        $this->controlEcho($payload, $expectedGeneration);
+        $token = $payload['authorization_token'] ?? null;
+        if (!is_string($token) || preg_match('/^[0-9a-f]{64}$/', $token) !== 1) {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '见证端恢复授权令牌非法');
+        }
+
+        return $token;
+    }
+
     public function register(WitnessRegistration $registration): void
     {
         $payload = $this->json('POST', $this->domainPath('/register'), $registration->payload());
@@ -94,18 +110,29 @@ final class HttpIdWindowWitness implements IdWindowWitness
         $this->controlEcho($payload, $expectedGeneration);
     }
 
-    public function recover(string $evidence, int $expectedGeneration, array $untilByNode): void
+    public function recover(string $evidence, int $expectedGeneration, array $untilByNode, string $authorizationToken = ''): void
+    {
+        $payload = $this->json('POST', $this->domainPath('/recover'), [
+            'evidence' => $evidence,
+            'expected_generation' => (string) $expectedGeneration,
+            'watermarks' => self::watermarkPayload($untilByNode),
+            'authorization_token' => $authorizationToken,
+        ]);
+        $this->controlEcho($payload, $expectedGeneration);
+    }
+
+    /**
+     * @param array<int, int> $untilByNode
+     * @return list<array{node_id:string,until_ms:string}>
+     */
+    private static function watermarkPayload(array $untilByNode): array
     {
         $watermarks = [];
         foreach ($untilByNode as $nodeId => $untilMs) {
             $watermarks[] = ['node_id' => (string) $nodeId, 'until_ms' => (string) $untilMs];
         }
-        $payload = $this->json('POST', $this->domainPath('/recover'), [
-            'evidence' => $evidence,
-            'expected_generation' => (string) $expectedGeneration,
-            'watermarks' => $watermarks,
-        ]);
-        $this->controlEcho($payload, $expectedGeneration);
+
+        return $watermarks;
     }
 
     private function domainPath(string $suffix): string

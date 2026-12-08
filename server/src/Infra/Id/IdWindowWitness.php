@@ -31,6 +31,13 @@ interface IdWindowWitness
     /** 生产启用前由见证端核验独立部署、旧写主隔离与清白号段证据。 */
     public function attestProduction(string $evidence, WitnessRegistration $registration): void;
 
+    /**
+     * 恢复修复主库前先由见证端核验隔离证据、冻结代次与水位集合，返回一次性授权令牌。
+     *
+     * @param array<int, int> $untilByNode 已证明的每节点排他上界，取 max(confirmed,reserved)
+     */
+    public function authorizeRecovery(string $evidence, int $expectedGeneration, array $untilByNode): string;
+
     /** @throws SnowflakeUnavailableException 权限不足、证据不符或结果不明 */
     public function register(WitnessRegistration $registration): void;
 
@@ -42,5 +49,5 @@ interface IdWindowWitness
      *
      * @throws SnowflakeUnavailableException 权限不足、证据不符或结果不明
      */
-    public function recover(string $evidence, int $expectedGeneration, array $untilByNode): void;
+    public function recover(string $evidence, int $expectedGeneration, array $untilByNode, string $authorizationToken = ''): void;
 }

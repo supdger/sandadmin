@@ -8,16 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Id;
 
 /**
- * 一次已三方确认的排他发号许可。令牌只留在进程内存写条件里：
- * 禁止序列化带出进程，调试输出固定遮蔽，日志也不得打印本对象原文。
+ * 一次已三方确认的排他发号许可。token、物理会话与直连目标保存在进程内
+ * WeakMap 保管处，不作为对象属性进入 var_dump/print_r/var_export；空闭包是敏感材料的进程内 opaque key，同时阻断序列化，不捕获任何敏感值。
  */
 final class LeaseWindow
 {
-    /**
-     * 令牌藏在闭包捕获值里，var_export/调试展开不会输出原文。
-     * @var \Closure(): string
-     */
-    private readonly \Closure $tokenReader;
+    private readonly \Closure $secretKey;
 
     public function __construct(
         public readonly int $nodeId,
@@ -28,8 +24,8 @@ final class LeaseWindow
         public readonly int $endMs,
         public readonly int $dbExpireMs,
         public readonly int $deadlineMonoMs,
-        public readonly string $sessionId,
-        public readonly IdNodeTarget $target,
+        string $sessionId,
+        IdNodeTarget $target,
         public readonly int $wallAnchorMs,
         public readonly int $monoAnchorMs,
     ) {
@@ -45,35 +41,23 @@ final class LeaseWindow
         if ($startMs >= $endMs) {
             throw new SnowflakeConfigException('许可窗口必须是非空半开区间');
         }
-        $this->tokenReader = static fn (): string => $token;
-    }
-
-    /** @return array<never> */
-    public function __serialize(): array
-    {
-        throw new \LogicException('发号许可令牌禁止序列化');
-    }
-
-    /** @return array<string, mixed> */
-    public function __debugInfo(): array
-    {
-        return [
-            'nodeId' => $this->nodeId,
-            'ownerId' => $this->ownerId,
-            'token' => '[redacted]',
-            'generation' => $this->generation,
-            'startMs' => $this->startMs,
-            'endMs' => $this->endMs,
-            'dbExpireMs' => $this->dbExpireMs,
-            'deadlineMonoMs' => $this->deadlineMonoMs,
-            'sessionId' => '[redacted]',
-            'target' => $this->target->safeArray(),
-        ];
+        $this->secretKey = static fn (): null => null;
+        LeaseWindowSecretStore::put($this->secretKey, $token, $sessionId, $target);
     }
 
     public function token(): string
     {
-        return ($this->tokenReader)();
+        return LeaseWindowSecretStore::token($this->secretKey);
+    }
+
+    public function sessionId(): string
+    {
+        return LeaseWindowSecretStore::sessionId($this->secretKey);
+    }
+
+    public function target(): IdNodeTarget
+    {
+        return LeaseWindowSecretStore::target($this->secretKey);
     }
 
     public function contains(int $unixMs): bool
@@ -100,11 +84,9 @@ final class LeaseWindow
             $dbExpireMs,
             $deadlineMonoMs,
             $sessionId,
-            $this->target,
+            $this->target(),
             $wallAnchorMs,
             $monoAnchorMs,
         );
     }
-
-
 }

@@ -128,7 +128,7 @@ final class IdNodeCommandTest extends TestCase
     public function testFrozenDomainRejectsAcquire(): void
     {
         [$command, , $witness] = $this->fixture();
-        $witness->freeze('freeze-ref', 1);
+        $witness->freeze(IdTestFactory::freezeEvidence(), 1);
         try {
             $command->acquire(100);
             self::fail('冻结域必须拒发');
@@ -165,7 +165,7 @@ final class IdNodeCommandTest extends TestCase
     {
         [$command, $store, $witness] = $this->fixture();
         $first = $command->acquire(100);
-        $witness->freeze('freeze-ref', 1);
+        $witness->freeze(IdTestFactory::freezeEvidence(), 1);
         $store->removeNode(100);
         $store->removeNode(101);
         $command->recover(IdTestFactory::recoveryEvidence());
@@ -183,7 +183,7 @@ final class IdNodeCommandTest extends TestCase
     {
         [$command, $store, $witness] = $this->fixture();
         $first = $command->acquire(100);
-        $witness->freeze('freeze-ref', 1);
+        $witness->freeze(IdTestFactory::freezeEvidence(), 1);
         $store->forceRow(new IdNodeRow(100, 'test-deployment', 'fixed', null, null, null, null, $first->endMs + 1));
         try {
             $command->recover(IdTestFactory::recoveryEvidence());
@@ -294,7 +294,7 @@ final class IdNodeCommandTest extends TestCase
     {
         [$command, $store, $witness] = $this->fixture();
         $first = $command->acquire(100);
-        $witness->freeze('freeze-ref', 1);
+        $witness->freeze(IdTestFactory::freezeEvidence(), 1);
         $store->removeNode(100);
         $badEvidence = str_replace('old_primary_isolation=isolation-review-001;', '', IdTestFactory::recoveryEvidence());
         try {
@@ -306,6 +306,23 @@ final class IdNodeCommandTest extends TestCase
         self::assertSame('frozen', $witness->readDomain()->state);
         self::assertNull($store->row(100));
         self::assertGreaterThan(0, $first->endMs);
+    }
+
+    public function testRecoveryWitnessRefusalLeavesPermanentRowsUntouched(): void
+    {
+        [$command, $store, $witness] = $this->fixture();
+        $command->acquire(100);
+        $witness->freeze(IdTestFactory::freezeEvidence(), 1);
+        $store->removeNode(100);
+        $witness->rejectRecoveryAuthorization();
+        try {
+            $command->recover(IdTestFactory::recoveryEvidence());
+            self::fail('见证端拒绝恢复授权时不得修复主库永久行');
+        } catch (SnowflakeUnavailableException) {
+            $this->addToAssertionCount(1);
+        }
+        self::assertNull($store->row(100));
+        self::assertSame('frozen', $witness->readDomain()->state);
     }
 
     public function testAcquireRejectsWhenMigrationLedgerDoesNotProve0008(): void

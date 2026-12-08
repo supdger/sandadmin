@@ -23,9 +23,6 @@ class IdNodeRepository implements IdNodeStore
         $this->dialect = IdNodeDialect::fromConnection($conn);
         // 会话时区固定 UTC：写入、比较与读回都不受部署地服务器时区影响。
         $this->conn->executeStatement($this->dialect === IdNodeDialect::Postgres ? "SET TIME ZONE 'UTC'" : "SET time_zone = '+00:00'");
-        if (!$this->tlsVerified()) {
-            throw new IdNodeWriteException('登记库会话未证实处于服务端证书校验后的 TLS 连接', false);
-        }
     }
 
     public function readNode(int $nodeId): ?IdNodeRow
@@ -73,6 +70,7 @@ class IdNodeRepository implements IdNodeStore
 
     public function release(IdNodeOccupy $occupy): IdNodeWrite
     {
+        $this->assertWritePrimary();
         $this->conn->beginTransaction();
         try {
             $row = $this->lockRow($occupy->nodeId);
@@ -106,6 +104,7 @@ class IdNodeRepository implements IdNodeStore
 
     public function registerRange(int $start, int $end, string $deploymentKey, string $allocationMode): void
     {
+        $this->assertWritePrimary();
         if ($start < 0 || $end < $start || $end > SnowflakeGenerator::NODE_MAX) {
             throw new IdNodeWriteException('登记号段越界', false);
         }
@@ -170,6 +169,7 @@ class IdNodeRepository implements IdNodeStore
 
     public function restoreRange(array $untilByNode, string $deploymentKey, string $allocationMode): void
     {
+        $this->assertWritePrimary();
         $this->conn->beginTransaction();
         try {
             $sample = $this->sampleClock();
@@ -300,8 +300,44 @@ class IdNodeRepository implements IdNodeStore
         }
     }
 
+    /**
+     * 给当前物理会话设置数据库侧执行与锁等待上限，并读回核对。
+     * MySQL 的 max_execution_time 只覆盖 SELECT；写入等待由 lock/innodb lock 超时补足。
+     */
+    public function enforceSessionTimeouts(int $timeoutMs): bool
+    {
+        if ($timeoutMs < 100 || $timeoutMs > 10_000) {
+            throw new IdNodeWriteException('登记库超时预算必须在 100..10000 毫秒内', false);
+        }
+        $timeoutSeconds = max(1, (int) ceil($timeoutMs / 1000));
+        try {
+            if ($this->dialect === IdNodeDialect::Postgres) {
+                $this->conn->executeStatement('SET statement_timeout = ' . $timeoutMs);
+                $this->conn->executeStatement('SET lock_timeout = ' . $timeoutMs);
+                $statement = $this->conn->fetchOne("SELECT setting FROM pg_settings WHERE name = 'statement_timeout'");
+                $lock = $this->conn->fetchOne("SELECT setting FROM pg_settings WHERE name = 'lock_timeout'");
+
+                return is_numeric($statement) && (int) $statement === $timeoutMs
+                    && is_numeric($lock) && (int) $lock === $timeoutMs;
+            }
+            $this->conn->executeStatement('SET SESSION max_execution_time = ' . $timeoutMs);
+            $this->conn->executeStatement('SET SESSION lock_wait_timeout = ' . $timeoutSeconds);
+            $this->conn->executeStatement('SET SESSION innodb_lock_wait_timeout = ' . $timeoutSeconds);
+            $row = $this->conn->fetchAssociative('SELECT @@SESSION.max_execution_time AS statement_ms, @@SESSION.lock_wait_timeout AS lock_seconds, @@SESSION.innodb_lock_wait_timeout AS innodb_seconds');
+            if (!is_array($row)) {
+                return false;
+            }
+
+            return is_numeric($row['statement_ms'] ?? null) && (int) $row['statement_ms'] === $timeoutMs
+                && is_numeric($row['lock_seconds'] ?? null) && (int) $row['lock_seconds'] === $timeoutSeconds
+                && is_numeric($row['innodb_seconds'] ?? null) && (int) $row['innodb_seconds'] === $timeoutSeconds;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     /** 服务端证书校验由 DSN/driver 完成；这里再确认当前物理会话确实启用 TLS。 */
-    private function tlsVerified(): bool
+    public function tlsVerified(): bool
     {
         try {
             if ($this->dialect === IdNodeDialect::Postgres) {
@@ -336,6 +372,13 @@ class IdNodeRepository implements IdNodeStore
         }
     }
 
+    private function assertWritePrimary(): void
+    {
+        if (!$this->isWritePrimary()) {
+            throw new IdNodeWriteException('当前连接无法证实为权威写主', false);
+        }
+    }
+
     private function writeOccupy(IdNodeOccupy $occupy, bool $renew): IdNodeWrite
     {
         $this->conn->beginTransaction();
@@ -350,9 +393,7 @@ class IdNodeRepository implements IdNodeStore
             if (!$sample->envelopeValid()) {
                 throw new IdNodeWriteException('主库时钟样本不满足发号预算', false);
             }
-            if (!$this->isWritePrimary()) {
-                throw new IdNodeWriteException('当前连接无法证实为权威写主', false);
-            }
+            $this->assertWritePrimary();
             $expireMs = $sample->dbMs + SnowflakeConfig::LEASE_TTL_MS;
             [$sql, $params, $types] = $renew
                 ? $this->renewSql($occupy, $row, $sample, $expireMs)

@@ -202,6 +202,33 @@ final class IdWindowWitnessTest extends TestCase
         $witness->authorizeRegistration($registration);
     }
 
+    public function testAuthorizeRecoveryUsesWitnessFirstEndpointAndSendsWatermarks(): void
+    {
+        $token = str_repeat('cd', 32);
+        $echo = ['generation' => '2', 'target' => IdTestFactory::target()->toArray(), 'authorization_token' => $token];
+        [$witness, $client] = $this->witness([self::response($echo)]);
+        self::assertSame($token, $witness->authorizeRecovery(IdTestFactory::recoveryEvidence(), 2, [100 => 1767225610000, 101 => 1767225620000]));
+        self::assertSame('/v1/idgen/domains/test-domain/authorize-recover', parse_url((string) $client->requests[0]->url, PHP_URL_PATH));
+        $body = json_decode((string) $client->requests[0]->body, true);
+        self::assertIsArray($body);
+        self::assertSame('2', $body['expected_generation']);
+        self::assertSame([
+            ['node_id' => '100', 'until_ms' => '1767225610000'],
+            ['node_id' => '101', 'until_ms' => '1767225620000'],
+        ], $body['watermarks']);
+    }
+
+    public function testRecoverSendsOneTimeAuthorizationToken(): void
+    {
+        $token = str_repeat('ef', 32);
+        $echo = ['generation' => '2', 'target' => IdTestFactory::target()->toArray()];
+        [$witness, $client] = $this->witness([self::response($echo)]);
+        $witness->recover(IdTestFactory::recoveryEvidence(), 2, [100 => 1767225610000], $token);
+        $body = json_decode((string) $client->requests[0]->body, true);
+        self::assertIsArray($body);
+        self::assertSame($token, $body['authorization_token']);
+    }
+
     public function testGenerationIntegerIsRejectedBecauseContractRequiresDecimalString(): void
     {
         $payload = self::domainPayload();

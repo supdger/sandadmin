@@ -174,14 +174,15 @@ final class LeasedSnowflakeTest extends TestCase
         try {
             serialize($window);
             self::fail('许可令牌禁止序列化');
-        } catch (\LogicException) {
+        } catch (\Exception $error) {
+            self::assertStringContainsString("Serialization of 'Closure' is not allowed", $error->getMessage());
         }
         ob_start();
         var_dump($window);
         $debug = (string) ob_get_clean();
         self::assertStringNotContainsString($token, $debug);
         self::assertStringNotContainsString('session-secret', $debug);
-        self::assertStringContainsString('[redacted]', $debug);
+        self::assertStringNotContainsString('127.0.0.1', $debug);
         $exported = var_export($window, true);
         self::assertStringNotContainsString($token, $exported);
         self::assertStringNotContainsString('session-secret', print_r($window, true));

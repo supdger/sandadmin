@@ -134,7 +134,7 @@ class IdNodeCommand
         if (!$this->store->isWritePrimary()) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::PrimaryUnavailable, '主库会话或写主身份变化');
         }
-        if ($this->store->sessionIdentity() !== $window->sessionId) {
+        if ($this->store->sessionIdentity() !== $window->sessionId()) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::PrimaryUnavailable, '主库物理会话已替换，本 token 作废');
         }
 
@@ -167,7 +167,7 @@ class IdNodeCommand
         }
         $this->assertSampleProgression($sample, $write->sample);
         $this->assertWriteIdentity($write, $target);
-        if ($write->sessionId !== $window->sessionId) {
+        if ($write->sessionId !== $window->sessionId()) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::PrimaryUnavailable, '续租写入发生在替换后的物理会话，本 token 作废');
         }
         if ($extended) {
@@ -328,6 +328,7 @@ class IdNodeCommand
                 }
             }
         }
+        $authorization = $this->witness->authorizeRecovery($evidence, $domain->generation, $provenUpperLimits);
         foreach ($domain->deployments as $deploymentKey => $deployment) {
             $subset = [];
             for ($nodeId = $deployment['range_start']; $nodeId <= $deployment['range_end']; $nodeId++) {
@@ -352,7 +353,7 @@ class IdNodeCommand
                 }
             }
         }
-        $this->witness->recover($evidence, $domain->generation, $provenUpperLimits);
+        $this->witness->recover($evidence, $domain->generation, $provenUpperLimits, $authorization);
     }
 
     /** @return array{0:WitnessDomain,1:IdNodeRow,2:WitnessNode} */
@@ -360,6 +361,9 @@ class IdNodeCommand
     {
         $domain = $this->witness->readDomain();
         $target = $this->target();
+        if ($domain->domainKey !== $this->config->domainKey) {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '见证端发号域与配置不一致');
+        }
         if (!$domain->target->sameAs($target)) {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::PrimaryUnavailable, '见证端登记目标与当前主库不符');
         }

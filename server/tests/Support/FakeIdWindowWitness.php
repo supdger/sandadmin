@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Support;
 
+use Sandadmin\Infra\Id\IdControlEvidence;
+use Sandadmin\Infra\Id\IdNodeTarget;
 use Sandadmin\Infra\Id\IdWindowWitness;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableReason;
@@ -42,10 +44,17 @@ final class FakeIdWindowWitness implements IdWindowWitness
     /** @var array<string, array<string, mixed>> */
     private array $registrationAuthorizations = [];
 
+    /** @var array<string, array{evidence:string,generation:int,watermarks:array<int,int>}> */
+    private array $recoveryAuthorizations = [];
+
     public int $productionAttestations = 0;
 
-    public function __construct(private readonly \Sandadmin\Infra\Id\IdNodeTarget $target)
-    {
+    private bool $rejectRecoveryAuthorization = false;
+
+    public function __construct(
+        private readonly IdNodeTarget $target,
+        private readonly string $domainKey = 'test-domain',
+    ) {
     }
 
     public function addDeployment(string $key, string $mode, int $start, int $end): void
@@ -77,11 +86,16 @@ final class FakeIdWindowWitness implements IdWindowWitness
         $this->loseSeal = true;
     }
 
+    public function rejectRecoveryAuthorization(): void
+    {
+        $this->rejectRecoveryAuthorization = true;
+    }
+
     public function readDomain(): WitnessDomain
     {
         $this->expirePending();
 
-        return new WitnessDomain('main', $this->generation, $this->state, $this->target, $this->deployments);
+        return new WitnessDomain($this->domainKey, $this->generation, $this->state, $this->target, $this->deployments);
     }
 
     public function readNode(int $nodeId): WitnessNode
@@ -158,9 +172,8 @@ final class FakeIdWindowWitness implements IdWindowWitness
     public function attestProduction(string $evidence, WitnessRegistration $registration): void
     {
         $this->productionAttestations++;
-        if ($evidence === '') {
-            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '生产准入证据为空');
-        }
+        $this->assertRegistrationBinding($registration);
+        IdControlEvidence::assertProductionAdmission($evidence, $this->target, self::configFor($registration));
     }
 
     public function register(WitnessRegistration $registration): void
@@ -176,26 +189,71 @@ final class FakeIdWindowWitness implements IdWindowWitness
 
     private function assertRegistrationEvidence(WitnessRegistration $registration): void
     {
-        if ($registration->evidence === '') {
-            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '登记证据为空');
+        $this->assertRegistrationBinding($registration);
+        IdControlEvidence::assertRegistration($registration->evidence, $this->target, self::configFor($registration));
+    }
+
+    private function assertRegistrationBinding(WitnessRegistration $registration): void
+    {
+        if ($registration->domainKey !== $this->domainKey || !$registration->target->sameAs($this->target)) {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '登记域或物理目标与见证端不符');
         }
+    }
+
+    private static function configFor(WitnessRegistration $registration): \Sandadmin\Infra\Id\SnowflakeConfig
+    {
+        return \Sandadmin\Infra\Id\SnowflakeConfig::fromArray([
+            'allocation_mode' => $registration->allocationMode,
+            'domain_key' => $registration->domainKey,
+            'deployment_key' => $registration->deploymentKey,
+            'node_range' => (string) $registration->rangeStart . '-' . (string) $registration->rangeEnd,
+            'node_id' => $registration->allocationMode === 'fixed' ? (string) $registration->rangeStart : '',
+            'max_clock_backwards_ms' => '10',
+            'registry_url' => 'pgsql://registry.invalid/sand_test?sslmode=verify-full&connect_timeout=2',
+            'witness_url' => 'https://witness.invalid',
+            'witness_ca' => '/tmp/test-ca.pem',
+            'witness_cert' => '/tmp/test-cert.pem',
+            'witness_key' => '/tmp/test-key.pem',
+        ]);
     }
 
     public function freeze(string $evidence, int $expectedGeneration): void
     {
-        if ($evidence === '' || $expectedGeneration !== $this->generation) {
-            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '冻结证据或代次不符');
+        if ($expectedGeneration !== $this->generation) {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '冻结代次不符');
         }
+        IdControlEvidence::assertFreeze($evidence, $this->target, $this->domainKey);
         $this->state = 'frozen';
         $this->generation++;
     }
 
-    public function recover(string $evidence, int $expectedGeneration, array $untilByNode): void
+    public function authorizeRecovery(string $evidence, int $expectedGeneration, array $untilByNode): string
     {
-        if ($evidence === '' || $expectedGeneration !== $this->generation || $this->state !== 'frozen') {
-            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '恢复证据、代次或冻结状态不符');
+        if ($this->rejectRecoveryAuthorization) {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '见证端拒绝恢复授权');
         }
-        foreach ($untilByNode as $node => $until) {
+        $this->assertRecoveryState($evidence, $expectedGeneration);
+        $watermarks = self::canonicalWatermarks($untilByNode);
+        $token = hash('sha256', $evidence . '|' . $expectedGeneration . '|' . json_encode($watermarks));
+        $this->recoveryAuthorizations[$token] = [
+            'evidence' => $evidence,
+            'generation' => $expectedGeneration,
+            'watermarks' => $watermarks,
+        ];
+
+        return $token;
+    }
+
+    public function recover(string $evidence, int $expectedGeneration, array $untilByNode, string $authorizationToken = ''): void
+    {
+        $this->assertRecoveryState($evidence, $expectedGeneration);
+        $watermarks = self::canonicalWatermarks($untilByNode);
+        $expected = $this->recoveryAuthorizations[$authorizationToken] ?? null;
+        if ($expected === null || $expected['evidence'] !== $evidence || $expected['generation'] !== $expectedGeneration || $expected['watermarks'] !== $watermarks) {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '恢复缺少见证端预先授权');
+        }
+        unset($this->recoveryAuthorizations[$authorizationToken]);
+        foreach ($watermarks as $node => $until) {
             if (isset($this->nodes[$node])) {
                 $this->nodes[$node]['confirmed'] = max($this->nodes[$node]['confirmed'] ?? 0, $until);
                 $this->nodes[$node]['reserved'] = max($this->nodes[$node]['reserved'] ?? 0, $until);
@@ -204,6 +262,30 @@ final class FakeIdWindowWitness implements IdWindowWitness
         }
         $this->state = 'active';
         $this->generation++;
+    }
+
+    private function assertRecoveryState(string $evidence, int $expectedGeneration): void
+    {
+        if ($expectedGeneration !== $this->generation || $this->state !== 'frozen') {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '恢复代次或冻结状态不符');
+        }
+        IdControlEvidence::assertRecovery($evidence, $this->target, $this->domainKey);
+    }
+
+    /**
+     * @param array<int, int> $untilByNode
+     * @return array<int, int>
+     */
+    private static function canonicalWatermarks(array $untilByNode): array
+    {
+        foreach ($untilByNode as $node => $until) {
+            if ($node < 0 || $until < 0) {
+                throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, '恢复水位形状非法');
+            }
+        }
+        ksort($untilByNode);
+
+        return $untilByNode;
     }
 
     /** @return array{0:string,1:string} */
@@ -217,7 +299,7 @@ final class FakeIdWindowWitness implements IdWindowWitness
         throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Conflict, 'fake 节点无部署归属');
     }
 
-    private function assertActive(int $generation, \Sandadmin\Infra\Id\IdNodeTarget $target): void
+    private function assertActive(int $generation, IdNodeTarget $target): void
     {
         if ($this->state !== 'active') {
             throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::Frozen, 'fake 发号域冻结');

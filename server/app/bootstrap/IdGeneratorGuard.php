@@ -7,11 +7,10 @@ declare(strict_types=1);
 
 namespace app\bootstrap;
 
-use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Id\HttpIdWindowWitness;
 use Sandadmin\Infra\Id\IdWorkerHooks;
 use Sandadmin\Infra\Id\IdNodeCommand;
-use Sandadmin\Infra\Id\IdNodeRepository;
+use Sandadmin\Infra\Id\IdNodeStoreFactory;
 use Sandadmin\Infra\Id\LeasedSnowflake;
 use Sandadmin\Infra\Id\SnowflakeConfig;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
@@ -126,9 +125,8 @@ final class IdGeneratorGuard implements Bootstrap
     /** 装配 worker/受控 CLI 共用的一次性专用租约协调器；返回前不发起网络或数据库写。 */
     public static function command(SnowflakeConfig $config): IdNodeCommand
     {
-        $database = new ProcessDatabase(['url' => $config->registryUrl]);
-        $repository = new IdNodeRepository($database->dbal());
-        $target = $repository->targetIdentity();
+        $store = IdNodeStoreFactory::create($config);
+        $target = $store->targetIdentity();
         $host = parse_url($config->witnessUrl, PHP_URL_HOST);
         $allowPrivate = is_string($host) && $host !== '' ? [$host] : [];
         $client = CurlOutboundClient::fromConfig([
@@ -144,7 +142,7 @@ final class IdGeneratorGuard implements Bootstrap
         ]);
         $witness = new HttpIdWindowWitness($client, $config->witnessUrl, $config->domainKey, $target);
 
-        return new IdNodeCommand($repository, $witness, $config);
+        return new IdNodeCommand($store, $witness, $config);
     }
 
     /**
