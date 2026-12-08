@@ -601,6 +601,7 @@ final class MigrationRunner
                         $this->assertMysqlNoWarnings();
                         ++$completed;
                         $this->journal->confirmStep($attempt, $completed);
+                        $this->assertProtectedSession();
                         $this->conn->commit();
                     } catch (\Throwable $error) {
                         if ($this->conn->isTransactionActive()) {
