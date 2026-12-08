@@ -10,7 +10,7 @@ declare(strict_types=1);
 namespace Sandadmin\Schedule;
 
 /** 显式编码 → 调度定义映射；不扫描目录、不做运行期反射注册。 */
-final readonly class MappedScheduleDefinitionSource implements ScheduleDefinitionSource
+final readonly class MappedScheduleSource implements ScheduleDefinitionSource
 {
     /** @param array<string, ScheduleSpec> $definitions */
     public function __construct(private array $definitions)

@@ -1,4 +1,6 @@
 <?php
+
+declare(strict_types=1);
 /**
  * Copyright (c) 2026 青岛沙盒创意网络科技有限公司
  * SPDX-License-Identifier: MIT
@@ -9,8 +11,6 @@
  *
  * 用法：php bin/task-dead-list.php [page] [page_size]
  */
-declare(strict_types=1);
-
 require __DIR__ . '/task-cli-autoload.php';
 
 $page = max(1, (int) ($argv[1] ?? 1));

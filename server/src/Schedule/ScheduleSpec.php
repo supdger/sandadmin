@@ -58,10 +58,10 @@ final readonly class ScheduleSpec
             return new self(null, $time->setTimezone(new \DateTimeZone('UTC')), null, $misfire);
         }
 
-        $legacyData = $data;
-        unset($legacyData['misfire']);
+        $legacyInput = $data;
+        unset($legacyInput['misfire']);
         try {
-            $legacy = ScheduleDefinition::fromArray($legacyData);
+            $legacy = ScheduleDefinition::fromArray($legacyInput);
         } catch (InvalidExtensionException $exception) {
             throw new InvalidScheduleException('调度时间结构不正确: ' . $exception->getMessage(), 0, $exception);
         }

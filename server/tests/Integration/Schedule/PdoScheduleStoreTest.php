@@ -10,7 +10,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Schedule;
 
 use PHPUnit\Framework\Attributes\Group;
-use Sandadmin\Schedule\MappedScheduleDefinitionSource;
+use Sandadmin\Schedule\MappedScheduleSource;
 use Sandadmin\Schedule\MappedScheduleHandlerFactory;
 use Sandadmin\Schedule\ScheduleConfig;
 use Sandadmin\Schedule\ScheduleContext;
@@ -31,7 +31,7 @@ final class PdoScheduleStoreTest extends PgScheduleCase
     {
         $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
         self::insertSchedule('host.tick', self::time($now));
-        $store = self::scheduleStore(new MappedScheduleDefinitionSource([
+        $store = self::scheduleStore(new MappedScheduleSource([
             'host.tick' => ScheduleSpec::cron('* * * * *'),
         ]));
         $handler = new class implements ScheduleHandler {
@@ -68,7 +68,7 @@ final class PdoScheduleStoreTest extends PgScheduleCase
     {
         $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
         self::insertSchedule('host.abort', self::time($now));
-        $store = self::scheduleStore(new MappedScheduleDefinitionSource([
+        $store = self::scheduleStore(new MappedScheduleSource([
             'host.abort' => ScheduleSpec::cron('* * * * *'),
         ]));
 
@@ -89,7 +89,7 @@ final class PdoScheduleStoreTest extends PgScheduleCase
     {
         $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
         self::insertSchedule('host.override', self::time($now), '{"freq":"cron","cron":"5 * * * *","misfire":"fire_once"}');
-        $store = self::scheduleStore(new MappedScheduleDefinitionSource([]));
+        $store = self::scheduleStore(new MappedScheduleSource([]));
         $handler = new class implements ScheduleHandler {
             public function handle(ScheduleContext $context): void
             {

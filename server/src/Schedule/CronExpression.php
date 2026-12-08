@@ -161,7 +161,7 @@ final readonly class CronExpression
      * @param array<string, int> $names
      * @return array<int, true>
      */
-    private static function field(string $input, int $min, int $max, string $label, array $names = [], bool $foldSevenToZero = false): array
+    private static function field(string $input, int $min, int $max, string $label, array $names = [], bool $foldSunday = false): array
     {
         if ($input === '') {
             throw new InvalidScheduleException($label . '段不能为空');
@@ -171,8 +171,8 @@ final readonly class CronExpression
             if ($piece === '') {
                 throw new InvalidScheduleException($label . '段含空列表项');
             }
-            foreach (self::piece($piece, $min, $max, $label, $names, $foldSevenToZero) as $value) {
-                if ($foldSevenToZero && $value === 7) {
+            foreach (self::piece($piece, $min, $max, $label, $names, $foldSunday) as $value) {
+                if ($foldSunday && $value === 7) {
                     $value = 0;
                 }
                 $out[$value] = true;
@@ -189,7 +189,7 @@ final readonly class CronExpression
      * @param array<string, int> $names
      * @return list<int>
      */
-    private static function piece(string $piece, int $min, int $max, string $label, array $names, bool $foldSevenToZero): array
+    private static function piece(string $piece, int $min, int $max, string $label, array $names, bool $foldSunday): array
     {
         $parts = explode('/', $piece);
         if (count($parts) > 2) {
@@ -214,7 +214,7 @@ final readonly class CronExpression
             }
             $start = self::value($bounds[0], $label, $names);
             $end = self::value($bounds[1], $label, $names);
-            if ($foldSevenToZero && $end === 7) {
+            if ($foldSunday && $end === 7) {
                 $end = 7;
             }
             if ($start < $min || $start > $max || $end < $min || $end > $max || $start > $end) {

@@ -30,7 +30,7 @@ final readonly class TaskConfig
         public int $maxBatch,
         public int $retryBaseSeconds = 5,
         public int $retryMaxSeconds = 300,
-        public int $retryJitterBasisPoints = 2000,
+        public int $jitterBasisPoints = 2000,
         public int $drainTimeoutSeconds = 30,
     ) {
         if ($this->retryMaxSeconds < $this->retryBaseSeconds) {
@@ -54,7 +54,7 @@ final readonly class TaskConfig
             maxBatch: self::intValue($config, 'max_batch', 10, 1, 100),
             retryBaseSeconds: self::intValue($config, 'retry_base_seconds', 5, 1, 3600),
             retryMaxSeconds: self::intValue($config, 'retry_max_seconds', 300, 1, 86400),
-            retryJitterBasisPoints: self::intValue($config, 'retry_jitter_basis_points', 2000, 0, 10000),
+            jitterBasisPoints: self::intValue($config, 'retry_jitter_basis_points', 2000, 0, 10000),
             drainTimeoutSeconds: self::intValue($config, 'drain_timeout_seconds', 30, 1, 300),
         );
     }
@@ -79,7 +79,7 @@ final readonly class TaskConfig
         return new RetryPolicy(
             baseSeconds: $this->retryBaseSeconds,
             maxSeconds: $this->retryMaxSeconds,
-            jitterBasisPoints: $this->retryJitterBasisPoints,
+            jitterBasisPoints: $this->jitterBasisPoints,
         );
     }
 

@@ -29,7 +29,7 @@ final class PdoScheduleStore implements ScheduleStore
 
     public function __construct(
         private readonly PDO $pdo,
-        private readonly ScheduleDefinitionSource $definitions = new MappedScheduleDefinitionSource([]),
+        private readonly ScheduleDefinitionSource $definitions = new MappedScheduleSource([]),
     ) {
         $this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $this->dialect = SqlDialect::fromPdo($pdo);
