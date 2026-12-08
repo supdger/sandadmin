@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Support\OpenPlatform;
 
 /** integration 用真实本地 HTTP 收件服务；只绑定回环地址，测试结束必须 stop。 */
-final class OpenPlatformHttpServer
+final class OpenPlatformServer
 {
     /** @var resource|null */
     private $process = null;

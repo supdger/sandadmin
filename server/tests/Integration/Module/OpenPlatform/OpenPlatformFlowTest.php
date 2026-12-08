@@ -22,8 +22,8 @@ use Sandadmin\Module\OpenPlatform\ApiSignatureVerifier;
 use Sandadmin\Module\OpenPlatform\SignedApiRequest;
 use Sandadmin\Module\OpenPlatform\WebhookDeliveryEngine;
 use Sandadmin\Module\OpenPlatform\WebhookService;
-use Sandadmin\Tests\Integration\Support\OpenPlatformTestSchema;
-use Sandadmin\Tests\Support\OpenPlatform\OpenPlatformHttpServer;
+use Sandadmin\Tests\Integration\Support\OpenPlatformSchema;
+use Sandadmin\Tests\Support\OpenPlatform\OpenPlatformServer;
 use Sandadmin\Tests\Support\TestKeyProvider;
 
 /** 开放平台真实集成：双库仓储、共享 Redis nonce、本地 HTTP 收件与签名校验都不用内存替身。 */
@@ -38,7 +38,7 @@ final class OpenPlatformFlowTest extends TestCase
     protected function setUp(): void
     {
         $this->conn = self::connect();
-        OpenPlatformTestSchema::recreate($this->conn);
+        OpenPlatformSchema::recreate($this->conn);
         $this->nextId = 910001;
         $this->redisPrefix = 'sand:test-open-replay:' . bin2hex(random_bytes(8)) . ':';
     }
@@ -46,7 +46,7 @@ final class OpenPlatformFlowTest extends TestCase
     protected function tearDown(): void
     {
         if (isset($this->conn) && $this->conn->isConnected()) {
-            OpenPlatformTestSchema::drop($this->conn);
+            OpenPlatformSchema::drop($this->conn);
             $this->conn->close();
         }
     }
@@ -74,7 +74,7 @@ final class OpenPlatformFlowTest extends TestCase
             self::assertSame('ssrf', $error->kind());
         }
 
-        $server = OpenPlatformHttpServer::start('pending');
+        $server = OpenPlatformServer::start('pending');
         try {
             $gate = new OutboundAddressGate(['127.0.0.1']);
             $webhooks = new WebhookService($store, $keys, $gate, $idGen);

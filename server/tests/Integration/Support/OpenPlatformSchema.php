@@ -11,7 +11,7 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\SqlDialect;
 
 /** 开放平台集成测试临时表：按候选契约建真实表，只服务 integration，不替代正式迁移。 */
-final class OpenPlatformTestSchema
+final class OpenPlatformSchema
 {
     public static function recreate(Connection $connection): void
     {
