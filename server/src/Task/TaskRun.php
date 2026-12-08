@@ -38,6 +38,9 @@ final readonly class TaskRun
         public ?\DateTimeImmutable $finishTime,
         public \DateTimeImmutable $createTime,
         public \DateTimeImmutable $updateTime,
+        public ?\DateTimeImmutable $availableTime = null,
+        public ?\DateTimeImmutable $deadLetterTime = null,
+        public ?string $leaseToken = null,
     ) {
     }
 }

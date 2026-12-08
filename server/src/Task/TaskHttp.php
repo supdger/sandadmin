@@ -146,6 +146,8 @@ final class TaskHttp
             'create_time' => $task->createTime->format(\DateTimeInterface::ATOM),
             'start_time' => $task->startTime?->format(\DateTimeInterface::ATOM),
             'finish_time' => $task->finishTime?->format(\DateTimeInterface::ATOM),
+            'available_time' => $task->availableTime?->format(\DateTimeInterface::ATOM),
+            'dead_letter_time' => $task->deadLetterTime?->format(\DateTimeInterface::ATOM),
         ];
     }
 

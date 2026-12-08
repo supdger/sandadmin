@@ -1254,7 +1254,7 @@ paths:
       summary: 覆盖写定时任务配置
       tags: [system]
       x-handler: 'Sandadmin\Http\HostReadController::scheduledTaskUpdate'
-      x-permission: authenticated
+      x-permission: super
       x-error-codes: [TASK_NOT_FOUND, TASK_SCHEDULE_INVALID]
       parameters:
         - {name: code, in: path, required: true, schema: {type: string}}

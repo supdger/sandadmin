@@ -192,7 +192,7 @@
 | GET | /api/admin/v1/system/update/status | HostReadController::updateStatus | 登录即可 |
 | POST | /api/admin/v1/system/update/check | HostReadController::updateCheck | 登录即可 |
 | POST | /api/admin/v1/system/update/start | PackageController::startUpdate | 超管 |
-| PUT | /api/admin/v1/scheduled-tasks/{code} | HostReadController::scheduledTaskUpdate | 登录即可（无专门权限码） |
+| PUT | /api/admin/v1/scheduled-tasks/{code} | HostReadController::scheduledTaskUpdate | 超管 |
 
 ### 2.12 开发构建专用（5 条，只在 `dev 构建标记文件` 标记存在时挂出）
 

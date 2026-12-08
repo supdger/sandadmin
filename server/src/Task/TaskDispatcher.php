@@ -54,9 +54,26 @@ final class TaskDispatcher
      *        缺省时取 RequestScope 当前绑定；非空时写入
      *        payload.__context.request_id 供执行侧日志串联
      */
-    public function dispatch(string $type, array $payload, int $createdBy, ?string $idempotencyKey = null, ?string $requestId = null): TaskRun
+    public function dispatch(string $type, array $payload, int $createdBy, ?string $idempotencyKey = null, ?string $requestId = null, ?\DateTimeImmutable $availableTime = null): TaskRun
     {
-        $requestId ??= $this->scopeRequestId();
+        return $this->dispatchEnvelope(new TaskEnvelope(
+            type: $type,
+            payload: $payload,
+            createdBy: $createdBy,
+            idempotencyKey: $idempotencyKey,
+            availableTime: $availableTime,
+            requestId: $requestId,
+        ));
+    }
+
+    /** 按任务信封入队；availableTime 为空表示立即可执行。 */
+    public function dispatchEnvelope(TaskEnvelope $envelope): TaskRun
+    {
+        $type = $envelope->type;
+        $payload = $envelope->payload;
+        $createdBy = $envelope->createdBy;
+        $idempotencyKey = $envelope->idempotencyKey;
+        $requestId = $envelope->requestId ?? $this->scopeRequestId();
         if (preg_match('/^[a-z][a-z0-9_.]{0,63}$/', $type) !== 1) {
             throw new InvalidTaskException('任务类型标识不正确');
         }
@@ -64,9 +81,9 @@ final class TaskDispatcher
             throw new InvalidTaskException('任务发起人不正确');
         }
         $this->assertNoSecrets($payload, 'payload');
-        // __context 是保留键、归 dispatcher 独占：调用方自带的一律丢弃，
-        // 否则 requestId 为空时调用方伪造的 request_id 会绕过格式校验落库。
-        unset($payload[self::CONTEXT_KEY]);
+        // __context/__queue 是保留键、归 dispatcher/store 独占：调用方自带的
+        // 一律丢弃，否则伪造追踪或延迟元数据会绕过校验落库。
+        unset($payload[self::CONTEXT_KEY], $payload[TaskPayloadMeta::KEY]);
         if ($requestId !== null) {
             if (preg_match(RequestIds::PATTERN, $requestId) !== 1) {
                 throw new InvalidTaskException('request_id 不正确');
@@ -103,6 +120,8 @@ final class TaskDispatcher
             finishTime: null,
             createTime: $now,
             updateTime: $now,
+            availableTime: $envelope->availableTime,
+            deadLetterTime: null,
         );
         try {
             $this->store->insert($task);
