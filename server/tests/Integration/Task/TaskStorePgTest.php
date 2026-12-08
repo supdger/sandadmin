@@ -353,7 +353,11 @@ require $argv[1] . '/vendor/autoload.php';
 
 $start = $argv[2];
 $worker = $argv[3];
-$url = $argv[4];
+$url = stream_get_contents(STDIN);
+if (!is_string($url) || $url === '') {
+    fwrite(STDERR, 'missing database url on stdin');
+    exit(3);
+}
 $deadline = microtime(true) + 5;
 while (!is_file($start) && microtime(true) < $deadline) {
     usleep(1000);
@@ -383,11 +387,15 @@ PHP;
         foreach (['worker-a', 'worker-b'] as $worker) {
             $pipe = [];
             $process = proc_open(
-                [PHP_BINARY, $scriptPath, $serverDir, $startPath, $worker, $url],
-                [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                [PHP_BINARY, $scriptPath, $serverDir, $startPath, $worker],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
                 $pipe,
             );
             self::assertIsResource($process);
+            // 测试库 URL 含密码时不能暴露在进程命令行；stdin 只在父子进程之间传递。
+            $written = fwrite($pipe[0], $url);
+            fclose($pipe[0]);
+            self::assertSame(strlen($url), $written);
             $processes[$worker] = $process;
             $pipes[$worker] = $pipe;
         }

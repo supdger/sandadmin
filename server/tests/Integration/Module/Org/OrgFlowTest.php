@@ -725,8 +725,13 @@ declare(strict_types=1);
 
 require $argv[1] . '/vendor/autoload.php';
 
+$url = stream_get_contents(STDIN);
+if (!is_string($url) || $url === '') {
+    fwrite(STDERR, 'missing database url on stdin');
+    exit(3);
+}
 $connection = Doctrine\DBAL\DriverManager::getConnection(
-    Sandadmin\Infra\Db\DatabaseUrlParser::parse($argv[3]),
+    Sandadmin\Infra\Db\DatabaseUrlParser::parse($url),
 );
 $clock = new class implements Sandadmin\Task\Clock {
     public function now(): DateTimeImmutable
@@ -745,11 +750,16 @@ exit(($result['status'] ?? 0) === 200 ? 0 : 2);
 PHP;
             self::assertNotFalse(file_put_contents($scriptPath, $script));
             $process = proc_open(
-                [PHP_BINARY, $scriptPath, $serverDir, $readyPath, $url],
-                [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                [PHP_BINARY, $scriptPath, $serverDir, $readyPath],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
                 $pipes,
             );
             self::assertIsResource($process);
+            // 数据库 URL 可能带密码，不能放进本机所有用户可读的进程命令行；
+            // stdin 只存在于父子进程之间。
+            $written = fwrite($pipes[0], $url);
+            fclose($pipes[0]);
+            self::assertSame(strlen($url), $written);
             $deadline = microtime(true) + 5;
             while (!is_file($readyPath) && microtime(true) < $deadline) {
                 usleep(10000);
