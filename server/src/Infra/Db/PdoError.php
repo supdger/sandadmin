@@ -43,7 +43,7 @@ final class PdoError
             $driverCode = (int) $driverCode;
         }
 
-        return is_int($driverCode) && in_array($driverCode, [2002, 2003, 2006, 2013, 2055], true);
+        return is_int($driverCode) && in_array($driverCode, [1927, 2002, 2003, 2006, 2013, 2055, 4031], true);
     }
 
     private static function sqlState(\PDOException $error): string

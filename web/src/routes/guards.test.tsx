@@ -127,7 +127,7 @@ describe('RequireAuth', () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/force-change-password');
     });
-    expect(screen.getByText('强制改密页')).toBeInTheDocument();
+    expect(await screen.findByText('强制改密页')).toBeInTheDocument();
   });
 
   it('renders the protected outlet for a normal signed-in user', async () => {

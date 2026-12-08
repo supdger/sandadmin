@@ -37,6 +37,9 @@ final class ProcessDatabase
     /** @var array<string, mixed> */
     private readonly array $urlOptions;
 
+    /** @var array<array-key, mixed> */
+    private readonly array $databaseConfig;
+
     private readonly int $connectTimeout;
 
     private ?\PDO $pdo = null;
@@ -55,6 +58,7 @@ final class ProcessDatabase
         } catch (\InvalidArgumentException $exception) {
             throw new \RuntimeException($exception->getMessage(), 0, $exception);
         }
+        $this->databaseConfig = $databaseConfig;
         $this->driver = $normalized['driver'];
         $this->host = $normalized['host'];
         $this->port = $normalized['port'];
@@ -206,6 +210,12 @@ final class ProcessDatabase
         }
 
         return $this->dbal;
+    }
+
+    /** 审计等安全写入用独立物理连接，绝不复用请求事务所在连接。 */
+    public function independent(): self
+    {
+        return new self($this->databaseConfig);
     }
 
     /** 执行单元收尾断言；发现残留事务先尽力回滚，再让当前请求/任务失败。 */
