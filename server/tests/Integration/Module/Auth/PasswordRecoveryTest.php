@@ -16,6 +16,7 @@ use Sandadmin\Module\Auth\NoopSecondFactor;
 use Sandadmin\Module\Auth\PasswordRecoveryService;
 use Sandadmin\Module\Auth\PasswordResetDelivery;
 use Sandadmin\Module\Auth\RecoverySecondFactor;
+use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
@@ -378,6 +379,35 @@ final class PasswordRecoveryTest extends OrgCase
         } catch (AuthException $error) {
             self::assertSame('RECOVERY_TOKEN_INVALID', $error->errorCode);
         }
+    }
+
+    public function testContactChangeRevokesUnusedTicket(): void
+    {
+        [$service] = $this->recoveryService();
+        $deptId = $this->addDept('找回部门');
+        $userId = $this->addUser($deptId, '13800018111', '找回用户');
+        $this->conn->update('sand_system_user', [
+            'username' => 'recovercontact',
+            'email' => 'recover-contact@example.com',
+        ], ['id' => $userId]);
+        $service->requestEmailLink('recovercontact');
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_recovery_ticket WHERE user_id = ? AND revoked_time IS NULL',
+            [$userId],
+        )));
+        $users = new UserService($this->conn, new OrgAudit($this->conn), new OrgIdempotency(null));
+        $actor = new OrgActor($userId, '找回用户', null, false, []);
+
+        $users->updateProfile($userId, [
+            'nickname' => '找回用户',
+            'phone' => '13800018111',
+            'email' => 'changed-contact@example.com',
+        ], $actor, 'test-request', null, null);
+
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            "SELECT COUNT(*) FROM sand_system_recovery_ticket WHERE user_id = ? AND revoked_reason = 'replaced'",
+            [$userId],
+        )));
     }
 
     private function addSession(int $userId, string $token): void

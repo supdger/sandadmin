@@ -163,8 +163,11 @@ final class UserService
         if ($actor->userId === $id && $draft['status'] === 2) {
             throw OrgException::invalid([], '不能停用你自己');
         }
+        $contactChanged = ($before['username'] ?? null) !== $draft['username']
+            || ($before['phone'] ?? null) !== $draft['phone']
+            || ($before['email'] ?? null) !== $draft['email'];
         try {
-            $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $contactChanged, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
                     'UPDATE sand_system_user SET username = :username, phone = :phone, nickname = :nickname,'
                     . ' email = :email, dept_id = :dept_id, post_id = :post_id, status = :status,'
@@ -185,6 +188,9 @@ final class UserService
                     ],
                 );
                 $this->replaceRoles($id, $draft['role_ids']);
+                if ($contactChanged) {
+                    $this->revokeRecoveryTickets($id);
+                }
                 if ($draft['status'] === 2) {
                     $this->revokeSessions($id, 'user_disabled');
                 }
@@ -326,8 +332,9 @@ final class UserService
                 throw OrgException::invalid(['avatar_file_id' => ['头像文件不存在']]);
             }
         }
+        $contactChanged = ($before['phone'] ?? null) !== $phone || ($before['email'] ?? null) !== $email;
         try {
-            $this->connection->transactional(function () use ($id, $nickname, $phone, $email, $avatarId, $actor, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $nickname, $phone, $email, $avatarId, $actor, $contactChanged, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
                     'UPDATE sand_system_user SET nickname = :nickname, phone = :phone, email = :email,'
                     . ' avatar_file_id = :avatar, updated_by = :by, update_time = CURRENT_TIMESTAMP'
@@ -341,6 +348,9 @@ final class UserService
                         'id' => $id,
                     ],
                 );
+                if ($contactChanged) {
+                    $this->revokeRecoveryTickets($id);
+                }
                 $this->audit->record($actor, 'user', 'update', '保存了个人资料' . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
             });
         } catch (\Throwable $error) {
@@ -748,6 +758,15 @@ final class UserService
         foreach (array_unique($roleIds) as $roleId) {
             $this->connection->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
         }
+    }
+
+    private function revokeRecoveryTickets(int $userId): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE sand_system_recovery_ticket SET revoked_time = CURRENT_TIMESTAMP, revoked_reason = \'replaced\''
+            . ' WHERE user_id = :id AND used_time IS NULL AND revoked_time IS NULL',
+            ['id' => $userId],
+        );
     }
 
     private function revokeSessions(int $userId, string $reason): void
