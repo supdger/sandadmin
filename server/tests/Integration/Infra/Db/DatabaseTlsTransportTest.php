@@ -48,8 +48,7 @@ final class DatabaseTlsTransportTest extends TestCase
     public function testWrongCertificateHostIsRejectedBeforeSessionUse(): void
     {
         $config = TlsProxyHarness::configForCertificate($this->scheme, 'wronghost');
-        $this->expectException(\Throwable::class);
-        TlsProxyHarness::connect($config);
+        self::assertDriverFailure($config);
     }
 
     public function testWrongCertificateAuthorityIsRejectedBeforeSessionUse(): void
@@ -57,21 +56,31 @@ final class DatabaseTlsTransportTest extends TestCase
         $fixture = TlsProxyHarness::good($this->scheme);
         $config = $fixture['config'];
         $config['tls']['ca'] = $fixture['certificates']['wrong_ca'];
-        $this->expectException(\Throwable::class);
-        TlsProxyHarness::connect($config);
+        self::assertDriverFailure($config);
     }
 
     public function testExpiredCertificateIsRejectedBeforeSessionUse(): void
     {
         $config = TlsProxyHarness::configForCertificate($this->scheme, 'expired');
-        $this->expectException(\Throwable::class);
-        TlsProxyHarness::connect($config);
+        self::assertDriverFailure($config);
     }
 
     public function testPlaintextEndpointIsRejectedWhenVerifyFullIsRequired(): void
     {
         $config = TlsProxyHarness::directTlsConfig($this->scheme);
-        $this->expectException(\Throwable::class);
-        TlsProxyHarness::connect($config);
+        self::assertDriverFailure($config);
+    }
+
+    /** @param array<string, mixed> $config */
+    private static function assertDriverFailure(array $config): void
+    {
+        try {
+            TlsProxyHarness::connect($config);
+        } catch (\PDOException|\RuntimeException $error) {
+            self::assertNotSame('', $error->getMessage());
+
+            return;
+        }
+        self::fail('TLS 身份不符或明文端点必须拒绝连接');
     }
 }
