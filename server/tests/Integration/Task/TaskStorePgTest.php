@@ -11,6 +11,7 @@ namespace Sandadmin\Tests\Integration\Task;
 
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Task\MappedTaskHandlerFactory;
+use Sandadmin\Task\PdoTaskStore;
 use Sandadmin\Task\SystemClock;
 use Sandadmin\Task\TaskClaimPolicy;
 use Sandadmin\Task\TaskConfig;
@@ -432,7 +433,10 @@ PHP;
         $policy = new TaskClaimPolicy(60, 3, [], 4);
         $first = $store->claimNext('worker-old', $now, $policy);
         self::assertNotNull($first);
-        $second = $store->claimNext('worker-new', $now->modify('+61 seconds'), $policy);
+        $secondPdo = self::freshConnection();
+        self::assertInstanceOf(\PDO::class, $secondPdo);
+        $secondStore = new PdoTaskStore($secondPdo);
+        $second = $secondStore->claimNext('worker-new', $now->modify('+61 seconds'), $policy);
         self::assertNotNull($second);
 
         try {
@@ -441,7 +445,7 @@ PHP;
         } catch (TaskStorageException) {
         }
 
-        $store->reportProgress($task->publicId, self::leaseToken($second), '导出中', 50, $now->modify('+62 seconds'), 60);
+        $secondStore->reportProgress($task->publicId, self::leaseToken($second), '导出中', 50, $now->modify('+62 seconds'), 60);
         self::assertSame(50, $store->findByPublicId($task->publicId)?->progress);
     }
 

@@ -12,6 +12,7 @@ namespace Sandadmin\Tests\Integration\Schedule;
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Schedule\MappedScheduleSource;
 use Sandadmin\Schedule\PdoScheduleStore;
+use Sandadmin\Schedule\RedisScheduleLock;
 use Sandadmin\Schedule\MappedScheduleHandlerFactory;
 use Sandadmin\Schedule\ScheduleConfig;
 use Sandadmin\Schedule\ScheduleContext;
@@ -19,7 +20,6 @@ use Sandadmin\Schedule\ScheduleEngine;
 use Sandadmin\Schedule\ScheduleHandler;
 use Sandadmin\Schedule\ScheduleSpec;
 use Sandadmin\Tests\Integration\Support\PgScheduleCase;
-use Sandadmin\Tests\Support\ArrayScheduleLock;
 use Sandadmin\Tests\Support\FixedClock;
 
 /**
@@ -47,7 +47,7 @@ final class PdoScheduleStoreTest extends PgScheduleCase
         $engine = new ScheduleEngine(
             $store,
             new MappedScheduleHandlerFactory(['host.tick' => $handler]),
-            new ArrayScheduleLock(),
+            self::redisLock(),
             $clock,
             new ScheduleConfig(),
             'integration-worker',
@@ -100,7 +100,7 @@ final class PdoScheduleStoreTest extends PgScheduleCase
         $engine = new ScheduleEngine(
             $store,
             new MappedScheduleHandlerFactory(['host.override' => $handler]),
-            new ArrayScheduleLock(),
+            self::redisLock(),
             new FixedClock('2026-01-01 00:00:00'),
             new ScheduleConfig(),
             'integration-worker',
@@ -131,7 +131,7 @@ final class PdoScheduleStoreTest extends PgScheduleCase
         $engine = new ScheduleEngine(
             $store,
             new MappedScheduleHandlerFactory(['host.once' => $handler]),
-            new ArrayScheduleLock(),
+            self::redisLock(),
             new FixedClock('2026-01-01 00:00:10'),
             new ScheduleConfig(),
             'integration-worker',
@@ -166,7 +166,7 @@ final class PdoScheduleStoreTest extends PgScheduleCase
         $engine = new ScheduleEngine(
             $store,
             new MappedScheduleHandlerFactory(['host.expired' => $handler]),
-            new ArrayScheduleLock(),
+            self::redisLock(),
             new FixedClock('2026-01-02 00:00:00'),
             new ScheduleConfig(),
             'integration-worker',
@@ -294,6 +294,34 @@ final class PdoScheduleStoreTest extends PgScheduleCase
         foreach ($entries as $entry) {
             self::assertNotSame('host.broken', $entry->code);
         }
+    }
+
+
+    private static function redisLock(): RedisScheduleLock
+    {
+        $url = getenv('SAND_TEST_REDIS_URL');
+        if (!is_string($url) || $url === '') {
+            self::fail('需要 SAND_TEST_REDIS_URL 指向真实 Redis');
+        }
+        $host = parse_url($url, PHP_URL_HOST);
+        $port = parse_url($url, PHP_URL_PORT);
+        $path = parse_url($url, PHP_URL_PATH);
+        $redis = new \Redis();
+        if (!$redis->connect(is_string($host) && $host !== '' ? $host : '127.0.0.1', is_int($port) ? $port : 6379, 1.0)) {
+            self::fail('无法连接 SAND_TEST_REDIS_URL 指向的真实 Redis');
+        }
+        $database = is_string($path) && trim($path, '/') !== '' ? (int) trim($path, '/') : 0;
+        if ($database > 0) {
+            $redis->select($database);
+        }
+        $prefix = 'test:schedule-lock:' . bin2hex(random_bytes(6)) . ':';
+
+        return new RedisScheduleLock(
+            static function (string $script, int $keys, string $key, string $token, string $ttlMs) use ($redis): mixed {
+                return $redis->rawCommand('EVAL', $script, $keys, $key, $token, $ttlMs);
+            },
+            $prefix,
+        );
     }
 
     private static function query(string $sql): \PDOStatement

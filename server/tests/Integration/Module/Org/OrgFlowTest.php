@@ -39,7 +39,7 @@ final class OrgFlowTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
         self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$dialect = SqlDialect::fromConnection(self::$conn);
