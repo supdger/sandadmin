@@ -1,0 +1,10 @@
+[Mon Dec  7 10:33:32 PST 2026] start goal-fix-pr168-migrator-1207b
+[Mon Dec  7 10:53:59 PST 2026] rate limited #1, max slots now 2, wait 102s then continue same session
+[Mon Dec  7 10:58:41 PST 2026] rate limited #2, max slots now 2, wait 120s then continue same session
+[Mon Dec  7 11:00:45 PST 2026] rate limited #3, max slots now 2, wait 3540s then continue same session
+[Mon Dec  7 12:00:21 PST 2026] rate limited #4, max slots now 2, wait 3600s then continue same session
+[Mon Dec  7 13:38:50 PST 2026] rate limited #5, max slots now 2, wait 1260s then continue same session
+[Mon Dec  7 14:09:51 PST 2026] rate limited #6, max slots now 2, wait 3000s then continue same session
+[Mon Dec  7 15:56:30 PST 2026] rate limited #7, max slots now 2, wait 240s then continue same session
+[Mon Dec  7 16:15:14 PST 2026] rate limited #8, max slots now 2, wait 61s then continue same session
+[Mon Dec  7 16:16:21 PST 2026] gave up after 1
