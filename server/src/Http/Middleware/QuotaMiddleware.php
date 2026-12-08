@@ -50,7 +50,7 @@ final class QuotaMiddleware implements MiddlewareInterface
     /** @var \Closure(Request): string */
     private readonly \Closure $ipOf;
 
-    /** @var \Closure(Request): string */
+    /** @var \Closure(Request): ?string */
     private readonly \Closure $orgOf;
 
     private readonly RequestHeaders $headers;
@@ -64,7 +64,7 @@ final class QuotaMiddleware implements MiddlewareInterface
     /**
      * @param null|array<string, mixed> $config
      * @param null|\Closure(Request): string $ipOf
-     * @param null|\Closure(Request): string $orgOf
+     * @param null|\Closure(Request): ?string $orgOf
      */
     public function __construct(
         ?RateBackend $backend = null,
@@ -81,7 +81,9 @@ final class QuotaMiddleware implements MiddlewareInterface
         $this->memoryIdle = self::positive($config['memory_idle_seconds'] ?? 3600, 3600);
         $this->backend = $backend;
         $this->ipOf = $ipOf ?? static fn (Request $request): string => ClientIpResolver::clientIp($request);
-        $this->orgOf = $orgOf ?? static fn (Request $request): string => 'default';
+        // 全局链在认证前执行，不能伪造所有请求共享的 default 组织桶；
+        // 未注入可信组织解析器时该维度安全地不启用。
+        $this->orgOf = $orgOf ?? static fn (Request $request): ?string => null;
         $this->headers = new RequestHeaders();
         $this->contexts = new RequestContextStore();
         $this->json = new JsonErrorResponse();
@@ -102,7 +104,7 @@ final class QuotaMiddleware implements MiddlewareInterface
 
         $buckets = [];
         foreach ($matched as $row) {
-            $subject = $this->subject($row['rule']->dimension, $request, $row['paths'][0]);
+            $subject = $this->subject($row['rule']->dimension, $request);
             if ($subject === null) {
                 continue;
             }
@@ -164,15 +166,30 @@ final class QuotaMiddleware implements MiddlewareInterface
         return $matched;
     }
 
-    private function subject(RateDimension $dimension, Request $request, string $route): ?string
+    private function subject(RateDimension $dimension, Request $request): ?string
     {
         return match ($dimension) {
             RateDimension::Ip => ClientIpBucket::normalize(($this->ipOf)($request)),
             RateDimension::Account => self::accountOf($request) ?? $this->contexts->get()?->user?->id,
             RateDimension::ApiKey => self::apiKeyOf($this->headers->optional($request, 'authorization')),
-            RateDimension::Route => $route,
+            // 全局中间件执行时还没有可靠的路由模板；数字/UUID 段归为参数，
+            // 既分开不同端点，也避免攻击者轮换对象编号制造无限桶。
+            RateDimension::Route => self::normalizeRoute($request->path()),
             RateDimension::Organization => ($this->orgOf)($request),
         };
+    }
+
+    private static function normalizeRoute(string $path): string
+    {
+        $parts = explode('/', $path);
+        foreach ($parts as $index => $part) {
+            if (preg_match('/^\d+$/', $part) === 1
+                || preg_match('/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/', $part) === 1) {
+                $parts[$index] = '{id}';
+            }
+        }
+
+        return implode('/', $parts);
     }
 
     /** @param list<array{rule: RateRule, paths: list<string>, methods: list<string>, policy: string}> $matched */
@@ -240,6 +257,9 @@ final class QuotaMiddleware implements MiddlewareInterface
         if ($this->backend instanceof RateBackend) {
             return $this->backend;
         }
+        if ($this->driver === 'memory') {
+            self::assertSingleWorker();
+        }
         $this->backend = match ($this->driver) {
             'memory' => new MemoryRateBackend(null, $this->memoryEntries, $this->memoryIdle),
             'redis' => new RedisRateBackend(),
@@ -247,6 +267,14 @@ final class QuotaMiddleware implements MiddlewareInterface
         };
 
         return $this->backend;
+    }
+
+    private static function assertSingleWorker(): void
+    {
+        $count = function_exists('config') ? config('process.webman.count') : null;
+        if (is_numeric($count) && (int) $count > 1) {
+            throw new \RuntimeException('限流引擎 memory 驱动只允许单 worker，多 worker 部署必须使用 redis');
+        }
     }
 
     /**

@@ -62,6 +62,7 @@ final class QuotaMiddlewareTest extends TestCase
                 ],
             ],
             static fn (Request $request): string => $request->getRemoteIp(),
+            static fn (Request $request): string => 'org-7',
         );
     }
 
@@ -134,6 +135,30 @@ final class QuotaMiddlewareTest extends TestCase
 
         self::assertSame(503, $response->getStatusCode());
         self::assertSame('5', $response->getHeader('Retry-After'));
+    }
+
+    public function testRouteDimensionSeparatesConcreteEndpoints(): void
+    {
+        $middleware = $this->middleware([
+            'rules' => [
+                ['name' => 'route', 'dimension' => 'route', 'algorithm' => 'sliding_window', 'limit' => 2, 'window_seconds' => 60, 'paths' => ['/api/admin/v1/*'], 'failure_policy' => 'open'],
+            ],
+        ]);
+        $middleware->process($this->request('GET', '/api/admin/v1/users'), static fn (Request $request): Response => new Response(204));
+        $middleware->process($this->request('GET', '/api/admin/v1/files'), static fn (Request $request): Response => new Response(204));
+
+        self::assertCount(2, $this->backend->hits);
+        self::assertNotSame($this->backend->hits[0]['key'], $this->backend->hits[1]['key']);
+
+        $middleware = $this->middleware([
+            'rules' => [
+                ['name' => 'route', 'dimension' => 'route', 'algorithm' => 'sliding_window', 'limit' => 2, 'window_seconds' => 60, 'paths' => ['/api/admin/v1/*'], 'failure_policy' => 'open'],
+            ],
+        ]);
+        $middleware->process($this->request('GET', '/api/admin/v1/users/1'), static fn (Request $request): Response => new Response(204));
+        $middleware->process($this->request('GET', '/api/admin/v1/users/2'), static fn (Request $request): Response => new Response(204));
+        self::assertCount(2, $this->backend->hits);
+        self::assertSame($this->backend->hits[0]['key'], $this->backend->hits[1]['key']);
     }
 
     public function testUnmatchedPathBypassesBackend(): void
