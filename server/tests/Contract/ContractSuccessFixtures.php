@@ -203,10 +203,10 @@ final class ContractSuccessFixtures
     {
         TestCase::assertSame('OK', $body['code'] ?? null, (string) json_encode($body, JSON_UNESCAPED_UNICODE));
         TestCase::assertArrayHasKey('request_id', $body);
-        $decodedData = $body['data'] ?? null;
-        TestCase::assertIsArray($decodedData);
+        $decoded = $body['data'] ?? null;
+        TestCase::assertIsArray($decoded);
         $data = [];
-        foreach ($decodedData as $key => $value) {
+        foreach ($decoded as $key => $value) {
             if (is_string($key)) {
                 $data[$key] = $value;
             }

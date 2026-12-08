@@ -19,7 +19,7 @@ use Sandadmin\Module\Org\OrgSql;
  * 结构就绪后，已绑定账号必须核销真实 TOTP 或恢复码，强制绑定但未绑定的账号
  * 不能自助绕过，只能走管理员代人重置这一受控人工恢复通道。
  */
-final readonly class DatabaseRecoverySecondFactor implements RecoverySecondFactor
+final readonly class DatabaseRecoveryFactor implements RecoverySecondFactor
 {
     public function __construct(
         private Connection $connection,

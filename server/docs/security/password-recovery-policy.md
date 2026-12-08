@@ -21,7 +21,7 @@
 3. `POST verifications` 只校验不核销。邮件流程用 `token` 校验；短信流程用 `account+code` 校验，首次验过后服务端把验证码原子换成高熵票据并把明文返回给当前请求；票据只存摘要，验证码不能重复换票，响应丢失时只能重新申请短信。验证码错试 5 次后该次找回票据作废。
 4. `POST password` 校验并原子核销高熵票据，更新密码，记录历史摘要，吊销该账号全部旧会话并写入不含敏感值的审计行；响应不签发新会话，用户必须重新登录。
 
-`second_factor` 请求对象和 `Sandadmin\Module\Auth\RecoverySecondFactor` 是双因素校验关口。`DatabaseRecoverySecondFactor` 在 MFA 结构就绪后校验已绑定账号的真实 TOTP 或一次性恢复码；强制绑定但尚未绑定的账号不能自助绕过，只能走管理员代人重置这一受控人工恢复通道。MFA 结构未安装的过渡环境保持找回可用。
+`second_factor` 请求对象和 `Sandadmin\Module\Auth\RecoverySecondFactor` 是双因素校验关口。`DatabaseRecoveryFactor` 在 MFA 结构就绪后校验已绑定账号的真实 TOTP 或一次性恢复码；强制绑定但尚未绑定的账号不能自助绕过，只能走管理员代人重置这一受控人工恢复通道。MFA 结构未安装的过渡环境保持找回可用。
 
 邮件链接把令牌放在 URL fragment（`#token=...`），浏览器不会把 fragment 发给后端或写入服务端访问日志；前端落地页读取后立即清理地址栏。短信流程不走 URL，票据只保存在当前页面内存。令牌、密码、验证码不得进入日志、分析工具或无关响应体。
 

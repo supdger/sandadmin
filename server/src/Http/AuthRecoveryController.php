@@ -12,7 +12,7 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Auth\AuthException;
 use Sandadmin\Infra\Crypto\Crypto;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
-use Sandadmin\Module\Auth\DatabaseRecoverySecondFactor;
+use Sandadmin\Module\Auth\DatabaseRecoveryFactor;
 use Sandadmin\Module\Auth\EmailResetDelivery;
 use Sandadmin\Module\Auth\PasswordRecoveryService;
 use Sandadmin\Module\Auth\WebhookSmsDelivery;
@@ -122,7 +122,7 @@ final class AuthRecoveryController
                     EmailResetDelivery::fromConfig(),
                     WebhookSmsDelivery::fromConfig(),
                 ],
-                new DatabaseRecoverySecondFactor($kernel->connection, $this->crypto()),
+                new DatabaseRecoveryFactor($kernel->connection, $this->crypto()),
             );
 
             $outcome = match ($action) {
