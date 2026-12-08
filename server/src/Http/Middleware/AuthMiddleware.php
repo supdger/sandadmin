@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Http\Middleware;
 
 use Sandadmin\Application\Error\ErrorBody;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\RouteMetadataRegistry;
 use Sandadmin\Domain\Auth\Authenticator;
 use Sandadmin\Domain\Auth\RequestContext;
@@ -97,7 +98,7 @@ final class AuthMiddleware implements MiddlewareInterface
         return (new JsonErrorResponse())->fromBody(new ErrorBody(
             $error->httpStatus(),
             $error->errorCode(),
-            $error->getMessage(),
+            $error->getMessage() === $error->errorCode() ? ErrorText::forCode($error->errorCode()) : $error->getMessage(),
             $fields,
             $this->contexts->ensure($request)->requestId,
         ));

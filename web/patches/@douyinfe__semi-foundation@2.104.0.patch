@@ -1,53 +1,27 @@
-diff --git a/lib/cjs/tooltip/foundation.js b/lib/cjs/tooltip/foundation.js
-index abbb95ae1d3c96b83125008e2059100f9a041a08..165ab1b988348eb0c8e41d4d1f32b6ca701266c3 100644
---- a/lib/cjs/tooltip/foundation.js
-+++ b/lib/cjs/tooltip/foundation.js
-@@ -140,6 +140,9 @@ class Tooltip extends _foundation.default {
-      * - adjust the current style according to the current position, the boundingClient of trigger and motion.handle Style
-      */
-     this.calcPosition = function (triggerRect, wrapperRect, containerRect) {
-+      if (typeof document === 'undefined' || typeof window === 'undefined') {
-+        return {};
-+      }
-       let shouldUpdatePos = arguments.length > 3 && arguments[3] !== undefined ? arguments[3] : true;
-       triggerRect = ((0, _isEmpty2.default)(triggerRect) ? _this._adapter.getTriggerBounding() : triggerRect) || Object.assign({}, defaultRect);
-       containerRect = ((0, _isEmpty2.default)(containerRect) ? _this._adapter.getPopupContainerRect() : containerRect) || Object.assign({}, defaultRect);
 diff --git a/lib/cjs/utils/isElement.js b/lib/cjs/utils/isElement.js
-index b4a7bbd790abea1334d05e11ccbf49adc47de82e..8ad28fa43248b44b6499c5fc385a14a9da3ab61b 100644
+index b4a7bbd790abea1334d05e11ccbf49adc47de82e..d3ab9dba7d64520006800e248d74bb15c05bd42a 100644
 --- a/lib/cjs/utils/isElement.js
 +++ b/lib/cjs/utils/isElement.js
-@@ -13,6 +13,6 @@ function isElement(obj) {
-     // Browsers not supporting W3 DOM2 don't have HTMLElement and
-     // an exception is thrown and we end up here. Testing some
-     // properties that all elements have (works on IE7)
--    return typeof obj === 'object' && obj.nodeType === 1 && typeof obj.style === 'object' && typeof obj.ownerDocument === 'object';
-+    return obj !== null && typeof obj === 'object' && obj.nodeType === 1 && typeof obj.style === 'object' && typeof obj.ownerDocument === 'object';
-   }
- }
-\ No newline at end of file
-diff --git a/lib/es/tooltip/foundation.js b/lib/es/tooltip/foundation.js
-index 92aadfe54ab13a54cfb53338565031aaeb374fd1..dfc91e7c3b1b3ba917d4ba12856163c14f2b7bb8 100644
---- a/lib/es/tooltip/foundation.js
-+++ b/lib/es/tooltip/foundation.js
-@@ -133,6 +133,9 @@ export default class Tooltip extends BaseFoundation {
-      * - adjust the current style according to the current position, the boundingClient of trigger and motion.handle Style
-      */
-     this.calcPosition = function (triggerRect, wrapperRect, containerRect) {
-+      if (typeof document === 'undefined' || typeof window === 'undefined') {
-+        return {};
-+      }
-       let shouldUpdatePos = arguments.length > 3 && arguments[3] !== undefined ? arguments[3] : true;
-       triggerRect = (_isEmpty(triggerRect) ? _this._adapter.getTriggerBounding() : triggerRect) || Object.assign({}, defaultRect);
-       containerRect = (_isEmpty(containerRect) ? _this._adapter.getPopupContainerRect() : containerRect) || Object.assign({}, defaultRect);
+@@ -6,6 +6,9 @@ Object.defineProperty(exports, "__esModule", {
+ exports.default = isElement;
+ /* istanbul ignore next */
+ function isElement(obj) {
++  if (obj === null || typeof obj !== 'object') {
++    return false;
++  }
+   try {
+     // Using W3 DOM2 (works for FF, Opera and Chrome)
+     return obj instanceof HTMLElement;
 diff --git a/lib/es/utils/isElement.js b/lib/es/utils/isElement.js
-index b3d1c44d05d9c44889830953c60ba99a82390c3e..32d6aedbad42053b0b2ed3139ae9b009acc5fd97 100644
+index b3d1c44d05d9c44889830953c60ba99a82390c3e..ef825465e1ceaf43cbcfc597987d94a2d18ccbc0 100644
 --- a/lib/es/utils/isElement.js
 +++ b/lib/es/utils/isElement.js
-@@ -7,6 +7,6 @@ export default function isElement(obj) {
-     // Browsers not supporting W3 DOM2 don't have HTMLElement and
-     // an exception is thrown and we end up here. Testing some
-     // properties that all elements have (works on IE7)
--    return typeof obj === 'object' && obj.nodeType === 1 && typeof obj.style === 'object' && typeof obj.ownerDocument === 'object';
-+    return obj !== null && typeof obj === 'object' && obj.nodeType === 1 && typeof obj.style === 'object' && typeof obj.ownerDocument === 'object';
-   }
- }
+@@ -1,5 +1,8 @@
+ /* istanbul ignore next */
+ export default function isElement(obj) {
++  if (obj === null || typeof obj !== 'object') {
++    return false;
++  }
+   try {
+     // Using W3 DOM2 (works for FF, Opera and Chrome)
+     return obj instanceof HTMLElement;

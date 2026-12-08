@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Notification;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Module\Announcement\AnnouncementActor;
 
@@ -107,14 +108,14 @@ final class NotificationHttp
     private static function checkKey(?string $key): void
     {
         if ($key !== null && preg_match(self::IDEMPOTENCY_PATTERN, $key) !== 1) {
-            throw NotificationException::invalid(['idempotency_key' => ['幂等键不正确']]);
+            throw NotificationException::invalid(['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]]);
         }
     }
 
     private static function id(string $raw): int
     {
         if (preg_match(self::ID_PATTERN, $raw) !== 1) {
-            throw NotificationException::invalid(['notification_id' => ['消息编号不正确']]);
+            throw NotificationException::invalid(['notification_id' => [ErrorText::detail('notification_id_invalid')]]);
         }
 
         return (int) $raw;

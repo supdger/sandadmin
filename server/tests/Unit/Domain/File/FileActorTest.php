@@ -49,4 +49,21 @@ final class FileActorTest extends TestCase
         self::assertSame(403, FileException::denied()->status);
         self::assertSame('PERMISSION_DENIED', FileException::denied()->errorCode);
     }
+
+
+    public function testInvalidKeepsCustomMessageParameter(): void
+    {
+        $method = new \ReflectionMethod(FileException::class, 'invalid');
+        $parameters = $method->getParameters();
+
+        self::assertCount(2, $parameters);
+        self::assertSame('message', $parameters[1]->getName());
+        self::assertInstanceOf(\ReflectionNamedType::class, $parameters[1]->getType());
+        self::assertSame('string', $parameters[1]->getType()->getName());
+        self::assertTrue($parameters[1]->isDefaultValueAvailable());
+
+        $custom = FileException::invalid(['file' => ['字段提示']], '自定义文件提示');
+        self::assertSame('自定义文件提示', $custom->getMessage());
+        self::assertSame('', FileException::invalid(['file' => ['字段提示']])->getMessage());
+    }
 }

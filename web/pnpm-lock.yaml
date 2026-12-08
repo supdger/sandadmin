@@ -163,7 +163,8 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@douyinfe/semi-foundation@2.104.0': a725172746eab93d435bd73301b6f7621d4869e41c0ef69e89982737508de6d3
+  '@douyinfe/semi-foundation@2.104.0': 658d732ccd9630ca04c9ac9642833236dcf9601ccca174ff2d8ed26211f34e06
+  '@douyinfe/semi-ui@2.104.0': b59b8a8dc00e954a981cadf065516f1442eb27b5bd7c7d2907485ffaf4af6183
   '@wangeditor/core@1.1.19': 3a51376b922256940be5fdde0be4fee87436e20fa0f47cc336cd01460058b3d3
   '@wangeditor/editor@5.1.23': 9770c74d0f809937063c5db68703b91aefafb3c6606c3ba7b4ca254d735bc2b6
   i18next@20.6.1: 788a55a405cbf644cef2dd1203d6dbe8997dde999c93412f74618b1cc0c8633c
@@ -180,7 +181,7 @@ importers:
         version: 2.104.0(react@19.1.10)
       '@douyinfe/semi-ui':
         specifier: 2.104.0
-        version: 2.104.0(@floating-ui/dom@1.8.0)(@tiptap/suggestion@3.32.2(@floating-ui/dom@1.8.0)(@tiptap/core@3.32.2(@tiptap/pm@3.32.2))(@tiptap/pm@3.32.2))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.1.10(react@19.1.10))(react@19.1.10)(supports-color@7.2.0)
+        version: 2.104.0(patch_hash=b59b8a8dc00e954a981cadf065516f1442eb27b5bd7c7d2907485ffaf4af6183)(@floating-ui/dom@1.8.0)(@tiptap/suggestion@3.32.2(@floating-ui/dom@1.8.0)(@tiptap/core@3.32.2(@tiptap/pm@3.32.2))(@tiptap/pm@3.32.2))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.1.10(react@19.1.10))(react@19.1.10)(supports-color@7.2.0)
       '@douyinfe/semi-vite-plugin':
         specifier: 2.104.0
         version: 2.104.0(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0)(sass@1.107.1))
@@ -3359,7 +3360,7 @@ snapshots:
     dependencies:
       bezier-easing: 2.1.0
 
-  '@douyinfe/semi-foundation@2.104.0(patch_hash=a725172746eab93d435bd73301b6f7621d4869e41c0ef69e89982737508de6d3)(supports-color@7.2.0)':
+  '@douyinfe/semi-foundation@2.104.0(patch_hash=658d732ccd9630ca04c9ac9642833236dcf9601ccca174ff2d8ed26211f34e06)(supports-color@7.2.0)':
     dependencies:
       '@douyinfe/semi-animation': 2.104.0
       '@douyinfe/semi-json-viewer-core': 2.104.0
@@ -3393,14 +3394,14 @@ snapshots:
 
   '@douyinfe/semi-theme-default@2.104.0': {}
 
-  '@douyinfe/semi-ui@2.104.0(@floating-ui/dom@1.8.0)(@tiptap/suggestion@3.32.2(@floating-ui/dom@1.8.0)(@tiptap/core@3.32.2(@tiptap/pm@3.32.2))(@tiptap/pm@3.32.2))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.1.10(react@19.1.10))(react@19.1.10)(supports-color@7.2.0)':
+  '@douyinfe/semi-ui@2.104.0(patch_hash=b59b8a8dc00e954a981cadf065516f1442eb27b5bd7c7d2907485ffaf4af6183)(@floating-ui/dom@1.8.0)(@tiptap/suggestion@3.32.2(@floating-ui/dom@1.8.0)(@tiptap/core@3.32.2(@tiptap/pm@3.32.2))(@tiptap/pm@3.32.2))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.1.10(react@19.1.10))(react@19.1.10)(supports-color@7.2.0)':
     dependencies:
       '@dnd-kit/core': 6.3.1(react-dom@19.1.10(react@19.1.10))(react@19.1.10)
       '@dnd-kit/sortable': 7.0.2(@dnd-kit/core@6.3.1(react-dom@19.1.10(react@19.1.10))(react@19.1.10))(react@19.1.10)
       '@dnd-kit/utilities': 3.2.2(react@19.1.10)
       '@douyinfe/semi-animation': 2.104.0
       '@douyinfe/semi-animation-react': 2.104.0
-      '@douyinfe/semi-foundation': 2.104.0(patch_hash=a725172746eab93d435bd73301b6f7621d4869e41c0ef69e89982737508de6d3)(supports-color@7.2.0)
+      '@douyinfe/semi-foundation': 2.104.0(patch_hash=658d732ccd9630ca04c9ac9642833236dcf9601ccca174ff2d8ed26211f34e06)(supports-color@7.2.0)
       '@douyinfe/semi-icons': 2.104.0(react@19.1.10)
       '@douyinfe/semi-illustrations': 2.104.0(react@19.1.10)
       '@douyinfe/semi-theme-default': 2.104.0
