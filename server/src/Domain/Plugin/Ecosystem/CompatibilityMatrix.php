@@ -15,22 +15,33 @@ use Sandadmin\Contract\KernelApi\KernelApiVersion;
  */
 final readonly class CompatibilityMatrix
 {
+    public string $kernelVersion;
+    public string $phpVersion;
+    /** @var list<string> */
+    public array $extensions;
+    public string $database;
+
     /** @param list<string> $extensions */
     public function __construct(
-        public string $kernelVersion,
-        public string $phpVersion,
-        public array $extensions,
-        public string $database,
+        string $kernelVersion,
+        string $phpVersion,
+        array $extensions,
+        string $database,
     ) {
         if (!KernelApiVersion::isSemver($kernelVersion)) {
             throw new \InvalidArgumentException('宿主 kernel_api 版本非法：' . $kernelVersion);
         }
+        $phpVersion = self::normalizePhpVersion($phpVersion);
         if (!KernelApiVersion::isSemver($phpVersion)) {
             throw new \InvalidArgumentException('PHP 版本必须是 x.y.z 形态：' . $phpVersion);
         }
         if (!in_array($database, ['pgsql', 'mysql'], true)) {
             throw new \InvalidArgumentException('目标数据库必须是 pgsql 或 mysql：' . $database);
         }
+        $this->kernelVersion = $kernelVersion;
+        $this->phpVersion = $phpVersion;
+        $this->extensions = $extensions;
+        $this->database = $database;
     }
 
     /** @param list<string>|null $extensions */
@@ -43,6 +54,16 @@ final readonly class CompatibilityMatrix
         }
 
         return new self(KernelApiVersion::CURRENT, PHP_VERSION, $normalized, $database);
+    }
+
+    /** 发行版常在 x.y.z 后追加 -/+ 打包后缀；它不是 PHP 语义化预释放号。 */
+    private static function normalizePhpVersion(string $version): string
+    {
+        if (preg_match('/^(\\d+\\.\\d+\\.\\d+)(?:[+-].*)?$/', $version, $match) === 1) {
+            return $match[1];
+        }
+
+        return $version;
     }
 
     /** @return list<string> */
