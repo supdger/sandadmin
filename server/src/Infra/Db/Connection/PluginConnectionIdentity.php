@@ -15,13 +15,13 @@ use Sandadmin\Module\Package\PluginRegistry;
  */
 final class PluginConnectionIdentity
 {
-    private readonly PluginConnectionIdentityState $state;
+    private readonly PluginIdentityState $state;
 
     private function __construct(
         private readonly string $code,
         private readonly PluginRegistry $registry,
     ) {
-        $this->state = new PluginConnectionIdentityState();
+        $this->state = new PluginIdentityState();
     }
 
     /** 内核进入插件执行时签发身份；插件代码只接收该对象，不能自报插件名。 */

@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Db\Connection;
 
 /** 插件连接身份共享状态：身份对象被复制时仍共用同一吊销点。 */
-final class PluginConnectionIdentityState
+final class PluginIdentityState
 {
     private bool $active = true;
 
