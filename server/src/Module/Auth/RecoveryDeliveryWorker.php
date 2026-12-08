@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Auth;
 
 use Channel\Client;
+use Workerman\Timer;
 
 /** 找回投递专用进程：SMTP/短信网关的阻塞网络 I/O 不进入 HTTP worker。 */
 final class RecoveryDeliveryWorker
@@ -35,6 +36,10 @@ final class RecoveryDeliveryWorker
         }
         Client::connect('127.0.0.1', self::resolveChannelPort());
         $this->watchQueue();
+        // Channel 客户端重连时只恢复事件订阅，不恢复队列 watcher；周期重挂保证恢复消费。
+        Timer::add(1.0, function (): void {
+            $this->watchQueue();
+        });
     }
 
     private function watchQueue(): void
