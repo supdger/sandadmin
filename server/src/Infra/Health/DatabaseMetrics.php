@@ -136,13 +136,14 @@ final class DatabaseMetrics
             flock($handle, LOCK_EX);
             $json = stream_get_contents($handle);
             $decoded = is_string($json) && $json !== '' ? json_decode($json, true) : null;
-            $state = ['routes' => [], 'failures' => [], 'writesUnknown' => [], 'slowQueries' => [], 'replicas' => []];
-            if (is_array($decoded)) {
-                $state = self::sanitizeState($decoded);
-            }
-            $mutated = $mutator->__invoke($state);
-            $state = self::sanitizeState(is_array($mutated) ? $mutated : []);
-            $json = json_encode($state, JSON_UNESCAPED_SLASHES);
+            $slots = is_array($decoded) ? self::sanitizeSlots($decoded['slots'] ?? null) : [];
+            $slots = self::activeSlots($slots);
+            $slotKey = 'worker_' . (getmypid() ?: 0);
+            $current = $slots[$slotKey]['series'] ?? ['routes' => [], 'failures' => [], 'writesUnknown' => [], 'slowQueries' => [], 'replicas' => []];
+            $mutated = $mutator->__invoke($current);
+            $series = self::sanitizeState(is_array($mutated) ? $mutated : []);
+            $slots[$slotKey] = ['seen_time' => time(), 'series' => $series];
+            $json = json_encode(['slots' => $slots], JSON_UNESCAPED_SLASHES);
             if (is_string($json)) {
                 ftruncate($handle, 0);
                 rewind($handle);
@@ -170,7 +171,56 @@ final class DatabaseMetrics
         if (!is_array($decoded)) {
             return $empty;
         }
-        return self::sanitizeState($decoded);
+        $slots = self::activeSlots(self::sanitizeSlots($decoded['slots'] ?? null));
+        $merged = $empty;
+        foreach ($slots as $slot) {
+            foreach (['routes', 'failures', 'writesUnknown', 'slowQueries'] as $group) {
+                foreach ($slot['series'][$group] as $key => $count) {
+                    $merged[$group][$key] = ($merged[$group][$key] ?? 0) + $count;
+                }
+            }
+            foreach ($slot['series']['replicas'] as $key => $value) {
+                $merged['replicas'][$key] = $value;
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
+     * @return array<string, array{seen_time: int, series: array{routes: array<string, int>, failures: array<string, int>, writesUnknown: array<string, int>, slowQueries: array<string, int>, replicas: array<string, float|int>}}>
+     */
+    private static function sanitizeSlots(mixed $candidate): array
+    {
+        if (!is_array($candidate)) {
+            return [];
+        }
+        $slots = [];
+        foreach ($candidate as $key => $value) {
+            if (!is_string($key) || !is_array($value)) {
+                continue;
+            }
+            $seenTime = $value['seen_time'] ?? null;
+            $series = $value['series'] ?? null;
+            if (is_int($seenTime) && is_array($series)) {
+                $slots[$key] = ['seen_time' => $seenTime, 'series' => self::sanitizeState($series)];
+            }
+        }
+
+        return $slots;
+    }
+
+    /**
+     * 30 秒未再写入的 worker 槽视为过期；渲染时拒收旧槽，避免死 worker 虚报当前状态。
+     *
+     * @param array<string, array{seen_time: int, series: MetricsState}> $slots
+     * @return array<string, array{seen_time: int, series: MetricsState}>
+     */
+    private static function activeSlots(array $slots): array
+    {
+        $cutoff = time() - 30;
+
+        return array_filter($slots, static fn (array $slot): bool => $slot['seen_time'] >= $cutoff);
     }
 
     /**
