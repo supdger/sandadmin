@@ -69,58 +69,71 @@ final class MigrationCommand
             }
             $provider = $connectionProvider ?? new DbalMigrationConnectionProvider();
             $conn = $provider->connect($dsn);
-            $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
-            $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
-            $catalog = MigrationCatalog::load(['host' => $dir]);
-            $actor = self::actor($environment);
-            $runner = new MigrationRunner(
-                $conn,
-                $catalog,
-                new ManualRecoveryPoint($options['recovery-point'] ?? ''),
-                $actor,
-                null,
-                $policy,
-            );
+            try {
+                $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
+                $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
+                $catalog = MigrationCatalog::load(['host' => $dir]);
+                $actor = self::actor($environment);
+                $runner = new MigrationRunner(
+                    $conn,
+                    $catalog,
+                    new ManualRecoveryPoint($options['recovery-point'] ?? ''),
+                    $actor,
+                    null,
+                    $policy,
+                );
 
-            if ($command === 'status') {
-                return self::status($runner);
-            }
-            if ($command === 'diagnose') {
-                return self::diagnose($runner, $options['attempt'] ?? null);
-            }
-            if ($command === 'reconcile') {
-                if (isset($options['adopt-legacy-baseline'])) {
-                    $runner->adoptLegacyBaseline($options['recovery-point'] ?? '', $options['evidence'] ?? '');
-                    echo "基线接管结案完成\n";
+                if ($command === 'status') {
+                    return self::status($runner);
+                }
+                if ($command === 'diagnose') {
+                    return self::diagnose($runner, $options['attempt'] ?? null);
+                }
+                if ($command === 'reconcile') {
+                    if (isset($options['adopt-legacy-baseline'])) {
+                        $runner->adoptLegacyBaseline($options['recovery-point'] ?? '', $options['evidence'] ?? '');
+                        echo "基线接管结案完成\n";
+
+                        return 0;
+                    }
+                    $resolve = ($options['resolve'] ?? '') === 'abort' ? 'abort' : 'finalize';
+                    $attemptId = $options['attempt'] ?? '';
+                    $attempt = (new MigrationJournal($conn))->find($attemptId);
+                    if ($attempt instanceof MigrationAttempt && $attempt->direction === 'down') {
+                        // reconcile 只有连上后才能只读识别方向；一旦识别为 down，写路径必须改用
+                        // SAND_TEST_DB_URL 目标并满足同一环境门禁，显式 --dsn 直接拒绝。
+                        $policy->assertEnvironment(self::downEnvironment($environment));
+                        if (isset($options['dsn']) || self::envValue($environment, 'SAND_TEST_DB_URL') === null) {
+                            throw new MigrationDownDeniedException();
+                        }
+                    }
+                    $runner->reconcile($attemptId, $resolve, $options['evidence'] ?? '');
+                    echo "迁移意图结案完成\n";
 
                     return 0;
                 }
-                $resolve = ($options['resolve'] ?? '') === 'abort' ? 'abort' : 'finalize';
-                $attemptId = $options['attempt'] ?? '';
-                $attempt = (new MigrationJournal($conn))->find($attemptId);
-                if ($attempt instanceof MigrationAttempt && $attempt->direction === 'down') {
-                    // reconcile 只有连上后才能只读识别方向；一旦识别为 down，写路径必须改用
-                    // SAND_TEST_DB_URL 目标并满足同一环境门禁，显式 --dsn 直接拒绝。
-                    $policy->assertEnvironment(self::downEnvironment($environment));
-                    if (isset($options['dsn']) || self::envValue($environment, 'SAND_TEST_DB_URL') === null) {
-                        throw new MigrationDownDeniedException();
-                    }
+                if ($command === 'up') {
+                    $report = $runner->upgrade($options['to'] ?? null);
+                    self::printReport('升级', $report);
+
+                    return 0;
                 }
-                $runner->reconcile($attemptId, $resolve, $options['evidence'] ?? '');
-                echo "迁移意图结案完成\n";
+                $report = $runner->downgrade($options['namespace'] ?? 'host', $options['to'] ?? '');
+                self::printReport('回退', $report);
 
                 return 0;
+            } finally {
+                try {
+                    if ($provider instanceof DbalMigrationConnectionProvider) {
+                        $provider->closeConnection($conn);
+                    } else {
+                        $conn->close();
+                    }
+                } catch (\Throwable $closeError) {
+                    // CLI 进程随即退出；收尾关闭失败不得覆盖迁移本身的诊断退出码。
+                    error_log('迁移会话关闭失败：' . $closeError::class);
+                }
             }
-            if ($command === 'up') {
-                $report = $runner->upgrade($options['to'] ?? null);
-                self::printReport('升级', $report);
-
-                return 0;
-            }
-            $report = $runner->downgrade($options['namespace'] ?? 'host', $options['to'] ?? '');
-            self::printReport('回退', $report);
-
-            return 0;
         } catch (\InvalidArgumentException $error) {
             fwrite(STDERR, self::sanitize($error->getMessage()) . "\n");
 

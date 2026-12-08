@@ -10,7 +10,9 @@ namespace Sandadmin\Tests\Unit\Infra\Migration;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Migration\Exception\MigrationDownDeniedException;
 use Sandadmin\Infra\Migration\MigrationConnectionProvider;
+use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
 
 /**
@@ -102,6 +104,58 @@ final class DownGateTest extends TestCase
 
         self::assertSame(6, $code);
         self::assertSame(0, $connections);
+    }
+
+    public function testPostgresStandbyIsNotWhitelistedAsDownTarget(): void
+    {
+        $conn = $this->createMock(Connection::class);
+        $conn->method('fetchAssociative')->willReturnCallback(static function (string $query): array|false {
+            if (str_contains($query, 'current_database()')) {
+                return [
+                    'database' => 'fake_migration_test',
+                    'schema' => 'public',
+                    'session_user' => 'migration_test_role',
+                    'current_user' => 'migration_test_role',
+                    'in_recovery' => true,
+                ];
+            }
+            if (str_contains($query, 'pg_control_system()')) {
+                return ['system_identifier' => '123456789'];
+            }
+
+            return false;
+        });
+        $conn->method('fetchOne')->willReturn(42);
+
+        $observed = MigrationDownPolicy::probeTarget($conn, MigrationDialect::Postgres);
+        self::assertFalse($observed['write_primary']);
+        $whitelisted = $observed;
+        $whitelisted['purpose'] = 'isolated_migration_test';
+        $whitelisted['write_primary'] = true;
+
+        $this->expectException(MigrationDownDeniedException::class);
+        MigrationDownPolicy::forTargets([$whitelisted])->assertTarget($conn, MigrationDialect::Postgres);
+    }
+
+    public function testMysqlReadOnlyTargetIsNotWhitelistedAsDownTarget(): void
+    {
+        $conn = $this->createMock(Connection::class);
+        $conn->method('fetchAssociative')->willReturn([
+            'database_name' => 'fake_migration_test',
+            'role' => 'migration_test_role@%',
+            'server_id' => 'mysql-server-uuid',
+            'read_only' => '1',
+            'super_read_only' => '0',
+        ]);
+
+        $observed = MigrationDownPolicy::probeTarget($conn, MigrationDialect::Mysql);
+        self::assertFalse($observed['write_primary']);
+        $whitelisted = $observed;
+        $whitelisted['purpose'] = 'isolated_migration_test';
+        $whitelisted['write_primary'] = true;
+
+        $this->expectException(MigrationDownDeniedException::class);
+        MigrationDownPolicy::forTargets([$whitelisted])->assertTarget($conn, MigrationDialect::Mysql);
     }
 
     /** @dataProvider invalidArguments */

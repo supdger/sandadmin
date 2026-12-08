@@ -9,7 +9,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
-use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Runtime\DatabaseStartupCheck;
 
 /**
  * CLI 场景的临时连接入口：从数据库配置数组构造 PDO。
@@ -25,23 +25,9 @@ final class TaskConnection
     public static function pdo(array $databaseConfig): \PDO
     {
         try {
-            $normalized = DatabaseConfig::normalize($databaseConfig);
-        } catch (\InvalidArgumentException $exception) {
+            return DatabaseStartupCheck::connect($databaseConfig);
+        } catch (\InvalidArgumentException|\RuntimeException $exception) {
             throw new TaskStorageException($exception->getMessage(), 0, $exception);
         }
-        $options = [
-            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
-        ];
-        if ($normalized['driver'] === 'pdo_mysql') {
-            $options[\PDO::ATTR_EMULATE_PREPARES] = false;
-        }
-
-        return new \PDO(
-            DatabaseConfig::buildPdoDsn($normalized),
-            $normalized['user'],
-            $normalized['password'],
-            $options,
-        );
     }
 }
