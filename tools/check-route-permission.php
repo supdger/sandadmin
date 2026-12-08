@@ -82,6 +82,8 @@ const PUBLIC_GUARD_EVIDENCE = [
     '/getRemoteIp\s*\(/',
     '/isLoopback/',
     '/deny\s*\(/',
+    // HMAC 临时下载签名是 public 链接的等价门禁：必须命中 verify 调用才算证据。
+    '/\$signer->verify\s*\(/',
 ];
 
 // CLI 主流程：被 require（单测）时不执行，与 check-dev-refs.php 同一守卫口径。
