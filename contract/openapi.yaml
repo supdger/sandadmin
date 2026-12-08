@@ -294,6 +294,62 @@ paths:
       x-handler: 'app\controller\FileController::index'
       x-permission: system:file:index
       responses: {'200': {description: 契约信封}}
+  /api/admin/v1/file-upload-sessions:
+    post:
+      operationId: fileUploadSessionsStore
+      summary: 初始化分片上传会话
+      description: 登记原始文件名、总字节数、分片大小与整文件 SHA-256；返回上传会话与待传序号。请求体为 JSON。
+      tags: [files]
+      x-handler: 'app\controller\FileController::storeUploadSession'
+      x-permission: authenticated
+      x-error-codes: [FILE_TOO_LARGE, FILE_TYPE_NOT_ALLOWED]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/file-upload-sessions/{upload_session_id}:
+    get:
+      operationId: fileUploadSessionsShow
+      summary: 查询分片上传进度
+      tags: [files]
+      x-handler: 'app\controller\FileController::showUploadSession'
+      x-permission: authenticated
+      x-error-codes: [FILE_NOT_FOUND]
+      parameters:
+        - {name: upload_session_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    delete:
+      operationId: fileUploadSessionsAbort
+      summary: 中止分片上传会话
+      tags: [files]
+      x-handler: 'app\controller\FileController::abortUploadSession'
+      x-permission: authenticated
+      x-error-codes: [FILE_NOT_FOUND]
+      parameters:
+        - {name: upload_session_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/file-upload-sessions/{upload_session_id}/chunks/{chunk_index}:
+    put:
+      operationId: fileUploadSessionsWriteChunk
+      summary: 写入一个分片
+      description: 请求体为该分片原始二进制；可带 X-Chunk-SHA256 请求头做单片校验。同序号同内容重复写入幂等，不同内容拒绝。
+      tags: [files]
+      x-handler: 'app\controller\FileController::writeUploadChunk'
+      x-permission: authenticated
+      x-error-codes: [FILE_NOT_FOUND, FILE_TOO_LARGE]
+      parameters:
+        - {name: upload_session_id, in: path, required: true, schema: {type: string}}
+        - {name: chunk_index, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/file-upload-sessions/{upload_session_id}/complete:
+    post:
+      operationId: fileUploadSessionsComplete
+      summary: 合并并完成分片上传
+      description: 按序号合并全部已传分片，校验尺寸、文件头/MIME/扩展名与整文件 SHA-256；成功后登记文件元数据。
+      tags: [files]
+      x-handler: 'app\controller\FileController::completeUploadSession'
+      x-permission: authenticated
+      x-error-codes: [FILE_NOT_FOUND, FILE_TYPE_NOT_ALLOWED]
+      parameters:
+        - {name: upload_session_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
   /api/admin/v1/files/{file_id}:
     get:
       operationId: filesShow
@@ -315,6 +371,28 @@ paths:
       parameters:
         - {name: file_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
+  /api/admin/v1/files/{file_id}/temporary-url:
+    post:
+      operationId: filesTemporaryUrl
+      summary: 生成临时下载地址
+      description: 登录即可；私有文件仅上传人或持 system:file:index 者可生成。地址带过期时间与防篡改签名，固定 300 秒有效。
+      tags: [files]
+      x-handler: 'app\controller\FileController::temporaryUrl'
+      x-permission: authenticated
+      x-error-codes: [FILE_NOT_FOUND]
+      parameters:
+        - {name: file_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/file-objects/download:
+    get:
+      operationId: fileObjectsDownload
+      summary: 按签名临时地址下载对象
+      description: 免登录限时能力链接；服务端常数时间校验 key/expires/signature，过期或篡改一律拒绝，并回查文件元数据删除状态。
+      tags: [files]
+      x-handler: 'app\controller\FileController::downloadObject'
+      x-permission: public
+      x-error-codes: [FILE_NOT_FOUND, PERMISSION_DENIED]
+      responses: {'200': {description: 文件二进制流；失败仍为 JSON 信封}}
   /api/admin/v1/files/{file_id}/download:
     get:
       operationId: filesDownload
@@ -488,6 +566,14 @@ paths:
       summary: 全部标记已读
       tags: [notifications]
       x-handler: 'Sandadmin\Http\NotificationController::markAllRead'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/notifications/read:
+    post:
+      operationId: notificationsMarkManyRead
+      summary: 批量标记指定消息已读
+      tags: [notifications]
+      x-handler: 'Sandadmin\Http\NotificationController::markManyRead'
       x-permission: authenticated
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/notifications:

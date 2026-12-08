@@ -17,6 +17,7 @@ use Sandadmin\Domain\File\FileRecord;
 use Sandadmin\Domain\File\FileRepository;
 use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Domain\File\UsageAccess;
+use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Domain\Idempotency\IdempotencyConflict;
 use Sandadmin\Domain\Idempotency\IdempotencyStore;
 use Sandadmin\Infra\File\LocalFileStorage;
@@ -110,15 +111,60 @@ final class FileService
         throw FileException::denied();
     }
 
-    /** 下载响应用的本机路径；对象缺失按 FILE_NOT_FOUND 处理。 */
-    public function downloadPath(FileRecord $file): string
+    /** 为已授权附件生成带过期时间的临时下载 URL；对象缺失按 FILE_NOT_FOUND。 */
+    public function temporaryUrl(FileRecord $file, \DateTimeImmutable $expiresAt, ?int $verifiedOrgId = null): string
     {
-        $path = $this->storage->localPath($file->storageKey);
-        if (!is_file($path) || !is_readable($path)) {
+        $file = $this->migratedRecord($file, $verifiedOrgId);
+        if (!$this->storage->exists($file->storageKey)) {
             throw FileException::notFound();
         }
 
-        return $path;
+        return $this->storage->temporaryUrl($file->storageKey, $expiresAt);
+    }
+
+    /** 按唯一存储键读取附件元数据，供已签名对象下载回查原始文件名与删除状态。 */
+    public function findByStorageKey(string $storageKey): FileRecord
+    {
+        $record = $this->files->findByStorageKey($storageKey);
+        if ($record === null || $record->purpose !== FilePurpose::Attachment) {
+            throw FileException::notFound();
+        }
+
+        return $record;
+    }
+
+    /**
+     * 下载响应用的已核验只读流；句柄先安全打开，响应过程不再按路径重开。
+     *
+     * @return resource
+     */
+    public function downloadStream(FileRecord $file, ?int $verifiedOrgId = null): mixed
+    {
+        return $this->storage->read($this->migratedRecord($file, $verifiedOrgId)->storageKey);
+    }
+
+    /**
+     * 旧扁平键只在调用方完成下载授权并给出可信组织后迁移；它们产生于
+     * 单组织时代，只有默认组织能确认归属。未授权或直接存储读取仍走只读兼容。
+     */
+    private function migratedRecord(FileRecord $file, ?int $verifiedOrgId): FileRecord
+    {
+        if ($verifiedOrgId === null || preg_match('/\A[a-f0-9]{32}\z/', $file->storageKey) !== 1) {
+            return $file;
+        }
+        if ($verifiedOrgId !== SingleOrgContext::DEFAULT_ORG_ID) {
+            throw FileException::denied();
+        }
+        $targetKey = $this->storage->migrateLegacyKey($file->storageKey, $verifiedOrgId);
+        if ($this->files->updateStorageKey($file->id, $file->storageKey, $targetKey)) {
+            return $file->withStorageKey($targetKey);
+        }
+        $current = $this->files->findById($file->id);
+        if ($current instanceof FileRecord && $current->storageKey === $targetKey) {
+            return $current;
+        }
+
+        throw FileException::internal('文件存储键迁移冲突');
     }
 
     /**

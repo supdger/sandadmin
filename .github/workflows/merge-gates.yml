@@ -209,9 +209,9 @@ jobs:
       # 断言基线表存在，防止“连上空库、全套跳过却显示绿”的假象。
       - name: 断言集成测试库结构就绪
         run: |
-          ready="$(PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=sand_test" -tAc "SELECT to_regclass('sand_system_user')")"
-          if [ "$ready" != "sand_system_user" ]; then
-            echo "PostgreSQL 基线表 sand_system_user 未就绪，integration 不能按跳过口径放行" >&2
+          ready="$(PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=sand_test" -tAc "SELECT count(*) FROM (VALUES (to_regclass('sand_system_user')), (to_regclass('sand_system_upload_task')), (to_regclass('sand_system_upload_chunk'))) AS ready(name) WHERE name IS NOT NULL")"
+          if [ "$ready" != "3" ]; then
+            echo "PostgreSQL 基线/上传表未就绪，integration 不能按跳过口径放行" >&2
             exit 1
           fi
 
@@ -274,9 +274,16 @@ jobs:
           php <<'PHP'
           <?php
           $pdo = new PDO('mysql:host=127.0.0.1;port=3306;dbname=sand_test', 'root', 'gate_test_pw');
-          $ready = (bool) $pdo->query('SHOW TABLES LIKE \'sand_system_user\'')->fetchColumn();
-          if (!$ready) {
-              fwrite(STDERR, "MySQL 基线表 sand_system_user 未就绪，integration 不能按跳过口径放行\n");
+          $ready = 0;
+          foreach (['sand_system_user', 'sand_system_upload_task', 'sand_system_upload_chunk'] as $table) {
+              $statement = $pdo->prepare('SHOW TABLES LIKE ?');
+              $statement->execute([$table]);
+              if ((bool) $statement->fetchColumn()) {
+                  $ready++;
+              }
+          }
+          if ($ready !== 3) {
+              fwrite(STDERR, "MySQL 基线/上传表未就绪，integration 不能按跳过口径放行\n");
               exit(1);
           }
           PHP

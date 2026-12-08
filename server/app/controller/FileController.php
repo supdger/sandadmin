@@ -7,7 +7,9 @@ declare(strict_types=1);
 
 namespace app\controller;
 
+use Sandadmin\Application\File\Chunk\ChunkUploadHttp;
 use Sandadmin\Application\File\FileHttp;
+use Sandadmin\Application\File\FileObjectHttp;
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
@@ -17,9 +19,8 @@ use support\Response;
 use Webman\Http\UploadFile;
 
 /**
- * /api/admin/v1/files 契约端点。鉴权由路由默认中间件收口（B2 合入后）；
- * 身份解析走 FileActorProvider 接缝，底座未合入前默认拒绝（401）。
- * request_id 暂由控制器生成，B2 统一请求上下文合入后改从上下文取。
+ * /api/admin/v1/files 契约端点。文件身份由 FileActorProvider 按真实会话解析；
+ * request_id 暂由控制器生成，统一请求上下文合入后改从上下文取。
  */
 final class FileController
 {
@@ -154,6 +155,62 @@ final class FileController
         }
     }
 
+    public function temporaryUrl(Request $request, string $file_id): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+
+            return $this->respondJson(
+                FileHttp::temporaryUrl(
+                    $runtime->files,
+                    $runtime->usageAccess,
+                    $runtime->actors->actor($request),
+                    $file_id,
+                    $requestId,
+                ),
+                $requestId,
+            );
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    public function downloadObject(Request $request): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+            $orgId = $runtime->orgs->orgId($request);
+            if ($orgId === null) {
+                return $this->failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作', [], $requestId);
+            }
+            $query = $request->get();
+            $outcome = FileObjectHttp::download(
+                $runtime->objects,
+                $runtime->urlSigner,
+                $runtime->files,
+                $orgId,
+                is_array($query) ? $query : [],
+                $requestId,
+            );
+            $file = $outcome['file'] ?? null;
+            if (is_array($file)) {
+                return $this->respondFile($file, $requestId);
+            }
+
+            return $this->respondJson($outcome, $requestId);
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
     public function cleanup(Request $request): Response
     {
         $requestId = $this->requestId($request);
@@ -176,6 +233,134 @@ final class FileController
         } catch (\Throwable $error) {
             return $this->unexpected($error, $requestId);
         }
+    }
+
+    public function storeUploadSession(Request $request): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+
+            return $this->respondJson(
+                ChunkUploadHttp::begin(
+                    $runtime->chunks,
+                    $runtime->actors->actor($request),
+                    $this->jsonBody($request),
+                    $requestId,
+                ),
+                $requestId,
+            );
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    public function showUploadSession(Request $request, string $upload_session_id): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+
+            return $this->respondJson(
+                ChunkUploadHttp::show($runtime->chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
+                $requestId,
+            );
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    public function writeUploadChunk(Request $request, string $upload_session_id, string $chunk_index): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+            $stream = fopen('php://temp/maxmemory:1048576', 'wb+');
+            if ($stream === false) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+            try {
+                $this->writeAll($stream, $request->rawBody());
+                if (!rewind($stream)) {
+                    return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                }
+                $sha256 = $request->header('x-chunk-sha256');
+
+                return $this->respondJson(
+                    ChunkUploadHttp::writeChunk(
+                        $runtime->chunks,
+                        $runtime->actors->actor($request),
+                        $upload_session_id,
+                        $chunk_index,
+                        $stream,
+                        is_string($sha256) && $sha256 !== '' ? strtolower(trim($sha256)) : null,
+                        $requestId,
+                    ),
+                    $requestId,
+                );
+            } finally {
+                fclose($stream);
+            }
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    public function completeUploadSession(Request $request, string $upload_session_id): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+
+            return $this->respondJson(
+                ChunkUploadHttp::complete($runtime->chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
+                $requestId,
+            );
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    public function abortUploadSession(Request $request, string $upload_session_id): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+
+            return $this->respondJson(
+                ChunkUploadHttp::abort($runtime->chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
+                $requestId,
+            );
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    /** @return array<array-key, mixed> */
+    private function jsonBody(Request $request): array
+    {
+        $raw = $request->rawBody();
+        if (trim($raw) === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+
+        return is_array($decoded) ? $decoded : [];
     }
 
     private function idempotencyKey(Request $request): ?string
@@ -211,7 +396,7 @@ final class FileController
     }
 
     /**
-     * @param array{status: int, body?: array<string, mixed>, file?: array{path: string, name: string, media_type: string}} $outcome
+     * @param array{status: int, body?: array<string, mixed>, file?: array{stream: resource, name: string, media_type: string}} $outcome
      */
     private function respondJson(array $outcome, string $requestId): Response
     {
@@ -228,7 +413,7 @@ final class FileController
     }
 
     /**
-     * @param array{status: int, body?: array<string, mixed>, file?: array{path: string, name: string, media_type: string}} $outcome
+     * @param array{status: int, body?: array<string, mixed>, file?: array{stream: resource, name: string, media_type: string}} $outcome
      */
     private function respond(array $outcome, string $requestId): Response
     {
@@ -241,7 +426,7 @@ final class FileController
     }
 
     /**
-     * @param array{path: string, name: string, media_type: string} $file
+     * @param array{stream: resource, name: string, media_type: string} $file
      */
     private function respondFile(array $file, string $requestId): Response
     {
@@ -249,13 +434,38 @@ final class FileController
         $mediaType = preg_match(StorageConfig::MIME_PATTERN, $file['media_type']) === 1
             ? $file['media_type']
             : 'application/octet-stream';
-        $response = new Response(200, [
+        try {
+            $body = stream_get_contents($file['stream']);
+        } finally {
+            fclose($file['stream']);
+        }
+        if (!is_string($body)) {
+            return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+        }
+
+        return new Response(200, [
             'Content-Type' => $mediaType,
             'Content-Disposition' => 'attachment; filename="' . $this->asciiName($name) . '"; filename*=UTF-8\'\'' . rawurlencode($name),
             'X-Request-Id' => $requestId,
-        ], '');
+        ], $body);
+    }
 
-        return $response->withFile($file['path']);
+    /**
+     * fwrite 允许短写；请求体进临时流必须完整，不能让分片少了尾部字节。
+     *
+     * @param resource $stream
+     */
+    private function writeAll(mixed $stream, string $bytes): void
+    {
+        $offset = 0;
+        $length = strlen($bytes);
+        while ($offset < $length) {
+            $written = fwrite($stream, substr($bytes, $offset));
+            if ($written === false || $written === 0) {
+                throw new \RuntimeException('写入分片临时流失败');
+            }
+            $offset += $written;
+        }
     }
 
     private function asciiName(string $name): string

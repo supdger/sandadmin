@@ -1,0 +1,27 @@
+diff --git a/lib/cjs/utils/isElement.js b/lib/cjs/utils/isElement.js
+index b4a7bbd..ca582e0 100644
+--- a/lib/cjs/utils/isElement.js
++++ b/lib/cjs/utils/isElement.js
+@@ -6,6 +6,9 @@ Object.defineProperty(exports, "__esModule", {
+ exports.default = isElement;
+ /* istanbul ignore next */
+ function isElement(obj) {
++  if (obj === null || (typeof obj !== 'object' && typeof obj !== 'function')) {
++    return false;
++  }
+   try {
+     // Using W3 DOM2 (works for FF, Opera and Chrome)
+     return obj instanceof HTMLElement;
+diff --git a/lib/es/utils/isElement.js b/lib/es/utils/isElement.js
+index b3d1c44..4d993a5 100644
+--- a/lib/es/utils/isElement.js
++++ b/lib/es/utils/isElement.js
+@@ -1,5 +1,8 @@
+ /* istanbul ignore next */
+ export default function isElement(obj) {
++  if (obj === null || (typeof obj !== 'object' && typeof obj !== 'function')) {
++    return false;
++  }
+   try {
+     // Using W3 DOM2 (works for FF, Opera and Chrome)
+     return obj instanceof HTMLElement;

@@ -679,7 +679,8 @@ final class OrgFlowTest extends TestCase
             );
             $artifact = (new StoredExportResolver(self::$conn))->resolve($task);
             $this->assertNotNull($artifact);
-            $bytes = file_get_contents($artifact->path);
+            $bytes = stream_get_contents($artifact->stream);
+            fclose($artifact->stream);
             $this->assertIsString($bytes);
             $this->assertStringContainsString('甲测导出人', $bytes);
             $this->assertStringNotContainsString('temp-pass-1', $bytes);

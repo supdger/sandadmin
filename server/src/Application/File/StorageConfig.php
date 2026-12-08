@@ -83,6 +83,8 @@ final readonly class StorageConfig
             'image/webp',
             'application/pdf',
             'text/plain',
+            'text/csv',
+            'text/markdown',
             'application/zip',
             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'application/vnd.openxmlformats-officedocument.wordprocessingml.document',

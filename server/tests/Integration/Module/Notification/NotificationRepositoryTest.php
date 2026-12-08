@@ -10,9 +10,12 @@ namespace Sandadmin\Tests\Integration\Module\Notification;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Tests\Support\UserFixture;
+use Sandadmin\Module\Notification\DbalRecipientResolver;
 use Sandadmin\Module\Notification\NotificationRepository;
+use Sandadmin\Module\Notification\NotificationTarget;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Tests\Support\NotificationFixture;
 
@@ -79,6 +82,7 @@ final class NotificationRepositoryTest extends TestCase
             ['cknotif%'],
         );
         self::$conn->executeStatement("DELETE FROM sand_system_announcement WHERE title LIKE 'cknotif%'");
+        self::$conn->executeStatement("DELETE FROM sand_system_role WHERE code LIKE 'cknotif_role_%'");
         self::$conn->executeStatement(
             'DELETE FROM sand_system_notification WHERE user_id IN (?, ?)',
             [self::$userId, self::$otherUserId],
@@ -172,6 +176,65 @@ final class NotificationRepositoryTest extends TestCase
             (new \DateTimeImmutable($readTime))->getTimestamp(),
             '已读时间不被覆盖',
         );
+    }
+
+    public function testInsertManyWritesRenderedBatch(): void
+    {
+        $count = $this->inbox->insertMany(
+            [self::$userId, self::$otherUserId, self::$userId],
+            'system.notice',
+            '文件 &lt;b&gt;报表&lt;/b&gt; 已就绪',
+            '/files/1',
+        );
+
+        self::assertSame(2, $count);
+        self::assertSame(
+            1,
+            OrgSql::int(self::$conn->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_notification WHERE user_id = ? AND source_code = ? AND link = ?',
+                [self::$userId, 'system.notice', '/files/1'],
+            )),
+        );
+    }
+
+    public function testMarkManyReadScopesToOwnerAndCountsOnlyNewRows(): void
+    {
+        $first = NotificationFixture::insertNotification(self::$conn, self::$userId);
+        $second = NotificationFixture::insertNotification(self::$conn, self::$userId);
+        $already = NotificationFixture::insertNotification(self::$conn, self::$userId, ['read_time' => '2026-01-02T04:00:00+00:00']);
+        $foreign = NotificationFixture::insertNotification(self::$conn, self::$otherUserId);
+
+        self::assertSame(2, $this->inbox->markManyRead(self::$userId, [$first, $second, $already, $foreign], $this->now()));
+        self::assertNotNull(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$first]));
+        self::assertNotNull(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$second]));
+        self::assertNull(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$foreign]));
+    }
+
+    public function testRecipientResolverTargetsOrganizationRolesAndUsers(): void
+    {
+        $dialect = SqlDialect::fromConnection(self::$conn);
+        $code = 'cknotif_role_target';
+        $row = $dialect->insertAndReturn(
+            self::$conn,
+            'INSERT INTO sand_system_role (name, code, data_scope, status) VALUES (:name, :code, :data_scope, 1)',
+            ['name' => 'cknotif目标角色', 'code' => $code, 'data_scope' => 'self'],
+            'sand_system_role',
+            ['id'],
+        );
+        $roleId = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
+        self::assertGreaterThan(0, $roleId);
+        self::$conn->insert('sand_system_user_role', ['user_id' => self::$userId, 'role_id' => $roleId]);
+
+        $resolver = new DbalRecipientResolver(self::$conn);
+        self::assertSame([self::$userId], $resolver->resolve(NotificationTarget::roles($code)));
+        self::assertSame(
+            [self::$userId, self::$otherUserId],
+            $resolver->resolve(NotificationTarget::users(self::$userId, self::$otherUserId, 99999999)),
+        );
+        $organization = $resolver->resolve(NotificationTarget::organization(1));
+        self::assertContains(self::$userId, $organization);
+        self::assertContains(self::$otherUserId, $organization);
+        self::assertSame([], $resolver->resolve(NotificationTarget::organization(2)));
     }
 
     public function testMarkOneReadFalseForMissingOrForeign(): void
