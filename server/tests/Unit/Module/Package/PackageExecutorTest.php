@@ -159,6 +159,25 @@ final class PackageExecutorTest extends TestCase
         self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
     }
 
+    public function testUpgradeRejectsSandPluginDowngrade(): void
+    {
+        $installZip = $this->zip('sand-high', ['version' => '0.2.0'], [
+            'sand-plugin.json' => $this->sandPluginDocument(['version' => '0.2.0']),
+        ]);
+        $installed = $this->executor()->install($installZip, null, allowUnsigned: true);
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        $downgradeZip = $this->zip('sand-low', null, [
+            'sand-plugin.json' => $this->sandPluginDocument(),
+        ]);
+
+        $result = $this->executor()->upgrade($downgradeZip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('必须高于当前版本', implode("\n", $result['problems']));
+        self::assertSame('0.2.0', $this->registry->installedVersion('sand-hello'));
+    }
+
     public function testInstallRejectsUnsupportedDatabase(): void
     {
         $zip = $this->zip('db', ['databases' => ['mysql']]);
