@@ -1,0 +1,28 @@
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 15 minutes (at 22:01 UTC).
+继续。分支和依赖已就绪；我现在直接落地门禁实现，先完成 `check-db-schema.php` 与配套单测，再接 PHPStan 规则、在线预检和 pre-merge 改造。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 49 minutes (at 23:01 UTC).
+静态门禁现在对现有 0001–0007 基线零告警。接下来补在线变更预检工具和静态规则。
+
+核心工具已成型且 PHPStan 已能通过。我现在补齐容易被审查打回的细节：down 方向、破坏性类型收窄、contract 证据头和 pre-merge 接入。
+
+实现主体和文档规格已落地。现在进入本地验收：先跑完整 unit/contract/phpstan，再按 fast 门禁暴露的问题逐项修。
+
+本地 fast 门禁已全绿（1351 个 unit 测试通过）。刚又做了两处审查前修正并提交；现在做最终快速核对后推分支开 PR。
+
+PR 已开：#174。接下来等 GitHub Actions；若 CI 红先修，绿后立即交给本目录 reviewer 独立审查，不合并。
+
+CI 只剩 fast 门禁在跑；本地最终版 fast 已全绿。我趁等待补上审查最可能卡的两点：失败定位字段（版本/文件/行号）和非法版本号机检，避免 reviewer 因“能判错但不可定位”打回。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 3 minutes (at Dec 8 00:01 UTC).
+继续。刚补完失败定位与版本号机检，目标测试和 PHPStan 已恢复通过；现在提交推送这版，等最终 CI 后直接进入 reviewer 审查。
+
+我发现契约必测清单里“宽度/符号/长度精度/排序规则/双库列序”还只有实现、缺少独立夹具断言。为避免 reviewer 按清单打回，先补一组复合外键变异测试，再一次性等最终 CI。
+
+最后自查发现一个实质性漏洞：计划里声明的受影响表此前没有和候选 SQL 实际触摸的表交叉绑定，可能“拿小表证据放大表 SQL”。我先补上这个绑定和回归测试；这比等 reviewer 打回更省一轮。
+
+再补一个小的诊断准确性修正（非法 semver 与完全缺头分开报错），随后不再主动改实现，专心等 CI 和 reviewer。
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 hour 49 minutes (at 02:01 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 hour 48 minutes (at 02:01 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 hour 47 minutes (at 02:01 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 hour 46 minutes (at 02:01 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 hour 45 minutes (at 02:01 UTC).
+Error: Agent error: Reached free model rate limit. Please switch to a different model. Your limit will reset in 1 hour 43 minutes (at 02:01 UTC).
