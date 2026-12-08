@@ -72,7 +72,9 @@ final class RoutedDatabase
 
         try {
             $connection = $this->replicaConnection();
-            $use->noteConnection($this->definition->logicalName . ':replica');
+            if ($use->noteConnection($this->definition->logicalName . ':replica')) {
+                $this->deferConnectionCleanup($use, $connection, 'replica');
+            }
             $this->metrics->noteReadRoute($this->definition->logicalName, 'replica', 'eligible', 'select');
             return Closure::fromCallable($select)->__invoke(new ReplicaReader($connection, $this->definition->logicalName, 'replica', $this->metrics));
         } catch (\Throwable $error) {
@@ -101,10 +103,13 @@ final class RoutedDatabase
     public function forAuthz(DatabaseUse $use): Connection
     {
         $use->assertOpen();
-        $use->noteConnection($this->definition->logicalName . ':primary');
+        $connection = $this->primaryConnection();
+        if ($use->noteConnection($this->definition->logicalName . ':primary')) {
+            $this->deferConnectionCleanup($use, $connection, 'primary');
+        }
         $this->metrics->noteReadRoute($this->definition->logicalName, 'primary', 'authz', 'authz');
 
-        return $this->primaryConnection();
+        return $connection;
     }
 
     /**
@@ -116,9 +121,12 @@ final class RoutedDatabase
     public function write(DatabaseUse $use, callable $operation): mixed
     {
         $use->pin();
-        $use->noteConnection($this->definition->logicalName . ':primary');
+        $connection = $this->primaryConnection();
+        if ($use->noteConnection($this->definition->logicalName . ':primary')) {
+            $this->deferConnectionCleanup($use, $connection, 'primary');
+        }
         try {
-            return Closure::fromCallable($operation)->__invoke($this->primaryConnection());
+            return Closure::fromCallable($operation)->__invoke($connection);
         } catch (\Throwable $error) {
             if ($this->isDependencyRefusal($error, $this->primaryConnection())) {
                 throw DatabaseFailure::dependencyUnavailable($error);
@@ -140,9 +148,12 @@ final class RoutedDatabase
     public function transactional(DatabaseUse $use, callable $operation): mixed
     {
         $use->enterTransaction();
-        $use->noteConnection($this->definition->logicalName . ':primary');
+        $connection = $this->primaryConnection();
+        if ($use->noteConnection($this->definition->logicalName . ':primary')) {
+            $this->deferConnectionCleanup($use, $connection, 'primary');
+        }
         try {
-            return $this->primaryConnection()->transactional(static fn (Connection $connection): mixed => Closure::fromCallable($operation)->__invoke($connection));
+            return $connection->transactional(static fn (Connection $connection): mixed => Closure::fromCallable($operation)->__invoke($connection));
         } catch (\Throwable $error) {
             if ($this->isDependencyRefusal($error, $this->primaryConnection())) {
                 throw DatabaseFailure::dependencyUnavailable($error);
@@ -262,17 +273,48 @@ final class RoutedDatabase
      */
     private function readPrimary(DatabaseUse $use, callable $select, string $reason, bool $retry): mixed
     {
-        $use->noteConnection($this->definition->logicalName . ':primary');
+        $connection = $this->primaryConnection();
+        if ($use->noteConnection($this->definition->logicalName . ':primary')) {
+            $this->deferConnectionCleanup($use, $connection, 'primary');
+        }
         $this->metrics->noteReadRoute($this->definition->logicalName, 'primary', $reason, 'select');
         try {
-            return Closure::fromCallable($select)->__invoke(new ReplicaReader($this->primaryConnection(), $this->definition->logicalName, 'primary', $this->metrics));
+            return Closure::fromCallable($select)->__invoke(new ReplicaReader($connection, $this->definition->logicalName, 'primary', $this->metrics));
         } catch (\Throwable $error) {
             if (!$retry || !DatabaseFailure::isConnectionFailure($error)) {
                 throw $error;
             }
             $this->metrics->noteConnectionFailure($this->definition->logicalName, 'primary', 'connect');
-            return Closure::fromCallable($select)->__invoke(new ReplicaReader($this->primaryConnection(), $this->definition->logicalName, 'primary', $this->metrics));
+            return Closure::fromCallable($select)->__invoke(new ReplicaReader($connection, $this->definition->logicalName, 'primary', $this->metrics));
         }
+    }
+
+    /** 执行单元收尾时清掉该次实际使用连接的残留事务；失败按清理失败抛出。 */
+    private function deferConnectionCleanup(DatabaseUse $use, Connection $connection, string $role): void
+    {
+        $logicalName = $this->definition->logicalName;
+        $use->defer(static function () use ($connection, $logicalName, $role): void {
+            if (!$connection->isTransactionActive()) {
+                return;
+            }
+            $levels = max(1, $connection->getTransactionNestingLevel());
+            for ($index = 0; $index < $levels && $connection->isTransactionActive(); $index++) {
+                try {
+                    $connection->rollBack();
+                } catch (\Throwable) {
+                    break;
+                }
+            }
+            if ($connection->isTransactionActive()) {
+                try {
+                    $connection->close();
+                } catch (\Throwable) {
+                    // 关闭失败仍以下方清理失败为准，不吞掉事务残留事实。
+                }
+            }
+
+            throw new Exception\TransactionResidueException($logicalName . ':' . $role . ' 执行单元结束存在未提交事务，已回滚并拒绝复用结果');
+        });
     }
 
     private function primaryConnection(): Connection

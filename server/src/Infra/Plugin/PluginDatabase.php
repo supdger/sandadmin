@@ -67,31 +67,44 @@ final readonly class PluginDatabase
         }
     }
 
-    /** @param callable(Connection): mixed $operation */
+    /**
+     * 事务回调只接收受限事务口；原生 DBAL/PDO 连接不进入插件代码。
+     *
+     * @template T
+     * @param callable(PluginTransaction): T $operation
+     * @return T
+     */
     public function transactional(callable $operation): mixed
     {
         $use = DatabaseUse::begin($this->database->definition()->epoch);
         try {
-            return $this->database->transactional($use, $operation);
+            return $this->database->transactional(
+                $use,
+                fn (Connection $connection): mixed => \Closure::fromCallable($operation)->__invoke(new PluginTransaction($this->identity, $connection)),
+            );
         } finally {
             $use->close();
         }
     }
 
-    private function assertPluginSql(string $sql, bool $read): void
+    /** 表边界是 SDK 内部契约；只对同包受限事务口开放。 */
+    public static function assertSql(string $sql, bool $read, string $tablePrefix): void
     {
         // 先抹掉字符串字面量与注释，避免用注释/常量伪装表名，也避免正常文案误伤。
         $scrubbed = preg_replace("/'([^']|'')*'/", "''", $sql) ?? $sql;
         $scrubbed = preg_replace('~/\*.*?\*/~s', ' ', $scrubbed) ?? $scrubbed;
         $scrubbed = preg_replace('~--[^\r\n]*~', ' ', $scrubbed) ?? $scrubbed;
         $normalized = strtolower($scrubbed);
+        if (str_contains($normalized, ';')) {
+            throw new \InvalidArgumentException('插件 SQL 不允许多语句');
+        }
         if (preg_match('/(?:^|[^a-z0-9_])sand_system_[a-z0-9_]+/i', $normalized) === 1) {
             throw new \InvalidArgumentException('插件不得直写或直读宿主 sand_system 表');
         }
         if (preg_match_all('/\b(?:from|join|into|update)\s+([a-z][a-z0-9_.]*)/i', $normalized, $matches) < 1) {
             throw new \InvalidArgumentException('插件 SQL 必须显式访问本插件前缀的表');
         }
-        $prefix = strtolower($this->identity->tablePrefix);
+        $prefix = strtolower($tablePrefix);
         foreach ($matches[1] as $table) {
             $parts = explode('.', $table);
             $tableName = end($parts);
@@ -102,5 +115,10 @@ final readonly class PluginDatabase
         if (!$read && preg_match('/^\s*(insert|update|delete|replace)\b/i', $scrubbed) !== 1) {
             throw new \InvalidArgumentException('插件写入口只接受参数化 DML');
         }
+    }
+
+    private function assertPluginSql(string $sql, bool $read): void
+    {
+        self::assertSql($sql, $read, $this->identity->tablePrefix);
     }
 }

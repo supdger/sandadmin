@@ -25,10 +25,15 @@ final class JsonErrorResponse
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES,
         );
 
-        return new Response($body->status, [
+        $headers = [
             'Content-Type' => 'application/json; charset=utf-8',
             'X-Request-Id' => $body->requestId,
-        ], $encoded);
+        ];
+        if ($body->status === 503 && in_array($body->code, ['DEPENDENCY_UNAVAILABLE', 'WRITE_OUTCOME_UNKNOWN'], true)) {
+            $headers['Retry-After'] = '1';
+        }
+
+        return new Response($body->status, $headers, $encoded);
     }
 
     public function stamp(Response $response, string $requestId): Response

@@ -71,6 +71,28 @@ final class RoutedDatabaseTest extends TestCase
         }
     }
 
+    public function testUseCloseRollsBackTransactionResidue(): void
+    {
+        $primary = self::sqlite();
+        $primary->executeStatement('CREATE TABLE items (id integer primary key)');
+        $routed = self::routed($primary, null);
+        $use = DatabaseUse::begin(null);
+
+        $routed->write($use, static function (Connection $connection): bool {
+            $connection->beginTransaction();
+
+            return true;
+        });
+        self::assertTrue($primary->isTransactionActive());
+        try {
+            $use->close();
+            self::fail('残留事务未按清理失败抛出');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('清理失败', $error->getMessage());
+        }
+        self::assertFalse($primary->isTransactionActive());
+    }
+
     private static function routed(Connection $primary, ?Connection $replica): RoutedDatabase
     {
         $definition = new ConnectionDefinition(

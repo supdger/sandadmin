@@ -278,6 +278,12 @@ final class ConnectionRegistry
         if (!is_string($owner) || !is_string($targetKey) || !is_array($primary)) {
             throw new \InvalidArgumentException('插件连接 owner、target_key 或写主缺失');
         }
+        if (preg_match('/^sand-[a-z0-9][a-z0-9-]{0,62}$/', $owner) !== 1) {
+            throw new \InvalidArgumentException('插件连接 owner 必须是 sand- 开头的小写插件名');
+        }
+        if (preg_match('/^[a-z][a-z0-9_.:-]{0,127}$/', $targetKey) !== 1) {
+            throw new \InvalidArgumentException('插件连接 target_key 非法');
+        }
         $outbox = $spec['outbox'] ?? 'none';
         $auditSink = $spec['audit_sink'] ?? 'none';
         if ($outbox !== 'none' || $auditSink !== 'none') {

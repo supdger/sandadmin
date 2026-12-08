@@ -19,7 +19,7 @@ final readonly class SelectQuery
         if (preg_match('/^select\b/i', $normalized) !== 1) {
             throw new \InvalidArgumentException('副本读取只接受普通 SELECT');
         }
-        if (str_contains($normalized, ';') || preg_match('/\b(for\s+update|for\s+share|lock\s+in\s+share\s+mode|with|insert|update|delete|replace|merge|call|execute)\b/i', $normalized) === 1) {
+        if (str_contains($normalized, ';') || preg_match('/\b(for\s+(?:no\s+key\s+)?(?:update|share)|lock\s+in\s+share\s+mode|into|with|insert|update|delete|replace|merge|call|execute)\b/i', $normalized) === 1) {
             throw new \InvalidArgumentException('副本读取只接受无锁单条 SELECT');
         }
     }

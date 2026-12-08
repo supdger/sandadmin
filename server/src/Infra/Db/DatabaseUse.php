@@ -76,10 +76,16 @@ final class DatabaseUse
         return $this->transactional;
     }
 
-    public function noteConnection(string $logicalName): void
+    /** 返回本次是否是该执行单元第一次使用此逻辑角色。 */
+    public function noteConnection(string $logicalName): bool
     {
         $this->assertOpen();
+        if (isset($this->usedConnections[$logicalName])) {
+            return false;
+        }
         $this->usedConnections[$logicalName] = true;
+
+        return true;
     }
 
     /** @return list<string> */

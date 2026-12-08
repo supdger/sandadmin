@@ -35,6 +35,15 @@ final readonly class ConnectionDefinition
         if ($logicalName === '' || preg_match('/^[a-z][a-z0-9_]{0,63}$/', $logicalName) !== 1) {
             throw new \InvalidArgumentException('逻辑连接名非法');
         }
+        if ($owner === '' || strlen($owner) > 64 || preg_match('/^[a-z][a-z0-9-]{0,63}$/', $owner) !== 1) {
+            throw new \InvalidArgumentException('连接所有者名非法');
+        }
+        if ($targetKey === '' || strlen($targetKey) > 128 || preg_match('/^[a-z][a-z0-9_.:-]{0,127}$/', $targetKey) !== 1) {
+            throw new \InvalidArgumentException('连接目标键非法');
+        }
+        if ($migrationNamespace === '' || strlen($migrationNamespace) > 128) {
+            throw new \InvalidArgumentException('连接迁移命名空间非法');
+        }
         if (!in_array($driver, ['pdo_mysql', 'pdo_pgsql'], true)) {
             throw new \InvalidArgumentException('数据库驱动非法');
         }
