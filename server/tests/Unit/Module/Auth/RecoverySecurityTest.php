@@ -80,7 +80,14 @@ final class RecoverySecurityTest extends TestCase
         self::assertStringNotContainsString('Client::enqueue', $service);
         self::assertStringContainsString('sand_system_recovery_outbox', $service);
         self::assertStringContainsString('payload_envelope', $service);
+        self::assertStringContainsString('queueProofRequest', $service);
+        $requestStart = strpos($service, 'private function requestProof');
+        $requestEnd = strpos($service, 'private function queueProofRequest');
+        self::assertIsInt($requestStart);
+        self::assertIsInt($requestEnd);
+        self::assertStringNotContainsString('findUser($account);', substr($service, $requestStart, $requestEnd - $requestStart));
         self::assertStringContainsString('sand_system_recovery_outbox', $worker);
+        self::assertStringContainsString('ticket_id IS NULL', $worker);
         self::assertStringContainsString('Timer::add', $worker);
         self::assertStringContainsString('recoverStaleSending', $worker);
         self::assertStringNotContainsString('Client::watch', $worker);

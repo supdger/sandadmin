@@ -39,4 +39,12 @@ final class RecoveryDeliveryWorkerTest extends TestCase
         self::assertNull($cipher->open(substr_replace($envelope, 'A', -2, 1)));
         self::assertNull($cipher->open('plain-text'));
     }
+
+    public function testCipherCarriesIntakeRequestWithoutProof(): void
+    {
+        $cipher = new RecoveryQueueCipher(str_repeat('r', SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+        $envelope = $cipher->seal('email', 'account-name', '');
+
+        self::assertSame(['channel' => 'email', 'target' => 'account-name', 'proof' => ''], $cipher->open($envelope));
+    }
 }

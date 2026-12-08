@@ -423,7 +423,7 @@ final class PasswordRecoveryTest extends OrgCase
 
     public function testContactChangeRevokesUnusedTicket(): void
     {
-        [$service] = $this->recoveryService();
+        [$service, $delivery] = $this->recoveryService();
         $deptId = $this->addDept('找回部门');
         $userId = $this->addUser($deptId, '13800018111', '找回用户');
         $this->conn->update('sand_system_user', [
@@ -431,6 +431,7 @@ final class PasswordRecoveryTest extends OrgCase
             'email' => 'recover-contact@example.com',
         ], ['id' => $userId]);
         $service->requestEmailLink('recovercontact');
+        $this->processRequestsOnly();
         self::assertSame(1, OrgSql::int($this->conn->fetchOne(
             'SELECT COUNT(*) FROM sand_system_recovery_ticket WHERE user_id = ? AND revoked_time IS NULL',
             [$userId],
@@ -459,6 +460,7 @@ final class PasswordRecoveryTest extends OrgCase
         )));
 
         $service->requestEmailLink('recovercontact');
+        $this->deliverPending($delivery);
         self::assertSame(1, OrgSql::int($this->conn->fetchOne(
             'SELECT COUNT(*) FROM sand_system_recovery_ticket WHERE user_id = ? AND contact_version = 2 AND revoked_time IS NULL',
             [$userId],
@@ -475,6 +477,7 @@ final class PasswordRecoveryTest extends OrgCase
             'email' => 'recover-retry@example.com',
         ], ['id' => $userId]);
         $service->requestEmailLink('recoverretry');
+        $this->processRequestsOnly();
         $outboxId = OrgSql::int($this->conn->fetchOne(
             'SELECT o.id FROM sand_system_recovery_outbox o JOIN sand_system_recovery_ticket t ON t.id = o.ticket_id WHERE t.user_id = ?',
             [$userId],
@@ -516,6 +519,7 @@ final class PasswordRecoveryTest extends OrgCase
             'email' => 'recover-expired-outbox@example.com',
         ], ['id' => $userId]);
         $service->requestEmailLink('recoverexpiredoutbox');
+        $this->processRequestsOnly();
         $dialect = SqlDialect::fromConnection($this->conn);
         $expired = $dialect->formatTime((new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->sub(new \DateInterval('PT1S')));
         $this->conn->update('sand_system_recovery_ticket', ['expire_time' => $expired], ['user_id' => $userId]);
@@ -648,6 +652,11 @@ final class PasswordRecoveryTest extends OrgCase
         );
     }
 
+
+    private function processRequestsOnly(): void
+    {
+        (new RecoveryDeliveryWorker([], null, $this->conn))->processRequests($this->conn);
+    }
 
     private function deliverPending(PasswordResetDelivery $delivery): void
     {

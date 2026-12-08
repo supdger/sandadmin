@@ -77,7 +77,7 @@ final readonly class RecoveryQueueCipher
         $channel = $data['channel'] ?? null;
         $target = $data['target'] ?? null;
         $proof = $data['proof'] ?? null;
-        if (!is_string($channel) || !is_string($target) || !is_string($proof) || $target === '' || $proof === '') {
+        if (!is_string($channel) || !is_string($target) || !is_string($proof) || $target === '') {
             return null;
         }
 

@@ -58,10 +58,10 @@ CREATE INDEX ix_sand_system_recovery_ticket_expire_time
     ON sand_system_recovery_ticket (expire_time);
 
 -- 持久出箱。payload_envelope 是 sodium secretbox 加密信封，联系方式与票据明文不落库；
--- 一张票据至多一条出箱记录，应用层另按活跃总量与批次上限约束队列。
+-- ticket_id 为空表示待解析的加密申请；一张票据至多一条投递记录，应用层另按活跃总量与批次上限约束队列。
 CREATE TABLE sand_system_recovery_outbox (
     id               bigint       NOT NULL,
-    ticket_id        bigint       NOT NULL,
+    ticket_id        bigint       NULL,
     channel          varchar(8)   NOT NULL,
     payload_envelope varchar(2048) NOT NULL,
     state            varchar(12)  NOT NULL DEFAULT 'pending',

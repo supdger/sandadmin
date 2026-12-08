@@ -72,6 +72,7 @@ final class RecoveryDeliveryWorker
         $limit = max(1, min(100, $limit));
         $this->recoverStaleSending($connection);
         $this->cancelUndeliverable($connection);
+        $requests = $this->processRequests($connection, $limit);
         $rows = $connection->fetchAllAssociative(
             'SELECT o.id, o.channel, o.payload_envelope FROM sand_system_recovery_outbox o'
             . ' JOIN sand_system_recovery_ticket t ON t.id = o.ticket_id'
@@ -101,7 +102,8 @@ final class RecoveryDeliveryWorker
             $payload = $this->cipher->open($envelope);
             $channel = OrgSql::str($row['channel'] ?? null);
             $delivery = $payload === null ? null : ($this->deliveries[$payload['channel']] ?? null);
-            if ($payload === null || $payload['channel'] !== $channel || !$delivery instanceof PasswordResetDelivery || !$delivery->available()) {
+            if ($payload === null || $payload['channel'] !== $channel || $payload['proof'] === ''
+                || !$delivery instanceof PasswordResetDelivery || !$delivery->available()) {
                 $this->markFailed($connection, $outboxId);
                 continue;
             }
@@ -112,6 +114,59 @@ final class RecoveryDeliveryWorker
                     . ' update_time = CURRENT_TIMESTAMP WHERE id = :id AND state = \'sending\'',
                     ['id' => $outboxId],
                 );
+            } catch (\Throwable) {
+                $this->markRetry($connection, $outboxId);
+            }
+        }
+
+        return $processed + $requests;
+    }
+
+    /** 先把加密申请解析成票据与投递行；账号是否存在只在 worker 内分支，不外露到请求时序。 */
+    public function processRequests(Connection $connection, int $limit = self::BATCH_LIMIT): int
+    {
+        if ($this->cipher === null) {
+            return 0;
+        }
+        $limit = max(1, min(100, $limit));
+        $rows = $connection->fetchAllAssociative(
+            "SELECT id, channel, payload_envelope FROM sand_system_recovery_outbox"
+            . " WHERE state = 'pending' AND ticket_id IS NULL AND next_retry_time <= CURRENT_TIMESTAMP"
+            . ' ORDER BY id LIMIT ' . $limit,
+        );
+        $processed = 0;
+        foreach ($rows as $row) {
+            $outboxId = OrgSql::int($row['id'] ?? null);
+            if ($outboxId <= 0) {
+                continue;
+            }
+            $claimed = $connection->executeStatement(
+                "UPDATE sand_system_recovery_outbox SET state = 'sending',"
+                . " attempt_count = attempt_count + 1, update_time = CURRENT_TIMESTAMP"
+                . " WHERE id = :id AND state = 'pending' AND ticket_id IS NULL",
+                ['id' => $outboxId],
+            );
+            if ($claimed !== 1) {
+                continue;
+            }
+            $processed++;
+            $envelope = OrgSql::str($row['payload_envelope'] ?? null);
+            $payload = $this->cipher->open($envelope);
+            $channel = OrgSql::str($row['channel'] ?? null);
+            $account = $payload === null ? '' : $payload['target'];
+            if ($payload === null || $payload['channel'] !== $channel || $payload['proof'] !== '' || strlen($account) > 128) {
+                $this->markCancelled($connection, $outboxId);
+                continue;
+            }
+            try {
+                $service = new PasswordRecoveryService(
+                    $connection,
+                    array_values($this->deliveries),
+                    new NoopSecondFactor(),
+                    $this->cipher,
+                );
+                $service->processProof($account, $channel);
+                $this->markCancelled($connection, $outboxId);
             } catch (\Throwable) {
                 $this->markRetry($connection, $outboxId);
             }
@@ -191,6 +246,15 @@ final class RecoveryDeliveryWorker
             'UPDATE sand_system_recovery_outbox SET state = \'pending\', next_retry_time = :retry_at,'
             . ' update_time = CURRENT_TIMESTAMP WHERE id = :id AND state = \'sending\'',
             ['retry_at' => $retryAt, 'id' => $outboxId],
+        );
+    }
+
+    private function markCancelled(Connection $connection, int $outboxId): void
+    {
+        $connection->executeStatement(
+            "UPDATE sand_system_recovery_outbox SET state = 'cancelled', update_time = CURRENT_TIMESTAMP"
+            . " WHERE id = :id AND state IN ('pending', 'sending')",
+            ['id' => $outboxId],
         );
     }
 

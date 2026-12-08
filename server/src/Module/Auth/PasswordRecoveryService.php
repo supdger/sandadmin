@@ -278,7 +278,7 @@ final class PasswordRecoveryService
         if ($delivery === null || !$delivery->available() || $this->cipher === null) {
             throw AuthException::recoveryUnavailable();
         }
-        $this->processProof($account, $channel, $delivery);
+        $this->queueProofRequest($account, $channel);
 
         return [
             'sent' => true,
@@ -287,16 +287,39 @@ final class PasswordRecoveryService
         ];
     }
 
+    /** HTTP 请求路径只做与账号无关的固定写入；账号查询和票据生成全部留给投递进程。 */
+    private function queueProofRequest(string $account, string $channel): void
+    {
+        if ($this->cipher === null) {
+            return;
+        }
+        $active = OrgSql::int($this->connection->fetchOne(
+            "SELECT COUNT(*) FROM sand_system_recovery_outbox WHERE state IN ('pending', 'sending')",
+        ));
+        if ($active >= self::MAX_ACTIVE_OUTBOX) {
+            return;
+        }
+        $dialect = SqlDialect::fromConnection($this->connection);
+        $this->connection->executeStatement(
+            'INSERT INTO sand_system_recovery_outbox (id, ticket_id, channel, payload_envelope, next_retry_time)'
+            . ' VALUES (:id, NULL, :channel, :envelope, CURRENT_TIMESTAMP - ' . $dialect->intervalExpression(1, 'second') . ')',
+            [
+                'id' => SnowflakeRuntime::next(),
+                'channel' => $channel,
+                'envelope' => $this->cipher->seal($channel, $account, ''),
+            ],
+        );
+    }
+
     /**
-     * 存在、不存在、未绑定联系方式和出箱已满都走同一固定响应，并以同等散列成本压低时序差。
-     * 票据与加密出箱在同一事务写入；投递动作只由恢复投递进程读取出箱后执行。
-     * @internal 只供找回入口同步调用，不是页面/插件接口。
+     * 找回申请先以加密信封进入持久出箱，本方法只在专用投递进程里解析账号。
+     * 存在、不存在、未绑定联系方式和出箱已满都不向调用方分支；票据与投递信封在同一事务写入。
+     * @internal 只供恢复投递进程调用，不是页面/插件接口。
      */
     public function processProof(string $account, string $channel, ?PasswordResetDelivery $delivery = null): void
     {
         $user = $this->findUser($account);
         if ($user === null) {
-            $this->payUniformCost();
             return;
         }
         $target = $channel === 'email'
@@ -306,15 +329,12 @@ final class PasswordRecoveryService
             ? filter_var($target, FILTER_VALIDATE_EMAIL) !== false
             : preg_match('/^1[0-9]{10}$/', $target) === 1;
         if (!$usable) {
-            $this->payUniformCost();
             return;
         }
         if ($channel === 'email') {
             $ticket = ResetToken::generate();
             $proof = $ticket->plainText;
             $code = null;
-            // 邮箱分支没有短信验证码摘要，补齐同等散列成本，避免账号有无暴露时间差。
-            password_hash($proof, PASSWORD_ARGON2ID);
         } else {
             $ticket = null;
             $proof = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
@@ -328,12 +348,6 @@ final class PasswordRecoveryService
             $ticket,
             $code,
         );
-    }
-
-
-    private function payUniformCost(): void
-    {
-        password_hash(bin2hex(random_bytes(8)), PASSWORD_ARGON2ID);
     }
 
     private function storeTicket(int $userId, int $contactVersion, string $channel, string $target, ?ResetToken $ticket, ?string $code): bool
