@@ -506,6 +506,31 @@ final class PasswordRecoveryTest extends OrgCase
         self::assertSame('sent', $this->conn->fetchOne('SELECT state FROM sand_system_recovery_outbox WHERE id = ?', [$outboxId]));
     }
 
+    public function testWorkerCancelsExpiredOutboxRow(): void
+    {
+        [$service] = $this->recoveryService();
+        $deptId = $this->addDept('找回部门');
+        $userId = $this->addUser($deptId, '13800018116', '找回用户');
+        $this->conn->update('sand_system_user', [
+            'username' => 'recoverexpiredoutbox',
+            'email' => 'recover-expired-outbox@example.com',
+        ], ['id' => $userId]);
+        $service->requestEmailLink('recoverexpiredoutbox');
+        $dialect = SqlDialect::fromConnection($this->conn);
+        $expired = $dialect->formatTime((new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->sub(new \DateInterval('PT1S')));
+        $this->conn->update('sand_system_recovery_ticket', ['expire_time' => $expired], ['user_id' => $userId]);
+
+        (new RecoveryDeliveryWorker([new FakeResetDelivery()], null, $this->conn))->processBatch();
+
+        self::assertSame('cancelled', $this->conn->fetchOne(
+            'SELECT o.state FROM sand_system_recovery_outbox o JOIN sand_system_recovery_ticket t ON t.id = o.ticket_id WHERE t.user_id = ?',
+            [$userId],
+        ));
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne(
+            "SELECT COUNT(*) FROM sand_system_recovery_outbox WHERE state IN ('pending', 'sending')",
+        )));
+    }
+
     public function testPurgeTicketsIsBoundedAndLeavesActiveRows(): void
     {
         $deptId = $this->addDept('找回部门');

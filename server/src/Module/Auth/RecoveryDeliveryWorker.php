@@ -71,6 +71,7 @@ final class RecoveryDeliveryWorker
         }
         $limit = max(1, min(100, $limit));
         $this->recoverStaleSending($connection);
+        $this->cancelUndeliverable($connection);
         $rows = $connection->fetchAllAssociative(
             'SELECT o.id, o.channel, o.payload_envelope FROM sand_system_recovery_outbox o'
             . ' JOIN sand_system_recovery_ticket t ON t.id = o.ticket_id'
@@ -143,6 +144,19 @@ final class RecoveryDeliveryWorker
         );
 
         return $removed + $this->deleteIds($connection, 'sand_system_recovery_ticket', $ticketIds);
+    }
+
+    /** 票据已过期、核销、吊销或联系方式失效的行不再投递，立即让出活跃队列容量。 */
+    private function cancelUndeliverable(Connection $connection): void
+    {
+        $connection->executeStatement(
+            "UPDATE sand_system_recovery_outbox o SET state = 'cancelled', update_time = CURRENT_TIMESTAMP"
+            . " WHERE o.state IN ('pending', 'sending') AND EXISTS ("
+            . ' SELECT 1 FROM sand_system_recovery_ticket t JOIN sand_system_user u ON u.id = t.user_id'
+            . ' WHERE t.id = o.ticket_id AND (t.used_time IS NOT NULL OR t.revoked_time IS NOT NULL'
+            . ' OR t.expire_time <= CURRENT_TIMESTAMP OR t.contact_version <> u.contact_version'
+            . ' OR u.status <> 1 OR u.delete_time IS NOT NULL))',
+        );
     }
 
     /** 进程重启不能丢 sending 行：超过租约未完成的行回到 pending，由下一轮重新投递。 */
