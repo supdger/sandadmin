@@ -41,13 +41,19 @@ $definitions = [
 // 审计运行时只在 worker 内首次取用时装配；落库连接是本进程业务连接之外的独立物理连接，缓冲不跨进程共享。
 $definitions[Sandadmin\Infra\Audit\AuditRuntime::class] = static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Audit\AuditRuntime {
     $auditConfig = Sandadmin\Application\Audit\AuditConfig::fromConfig();
-    $connectionFactory = static function () use ($container): Doctrine\DBAL\Connection {
-        $database = $container->get(Sandadmin\Infra\Db\ProcessDatabase::class);
-        if (!$database instanceof Sandadmin\Infra\Db\ProcessDatabase) {
-            throw new RuntimeException('ProcessDatabase 容器实例类型非法');
+    $auditDatabase = null;
+    $connectionFactory = static function () use ($container, &$auditDatabase): Doctrine\DBAL\Connection {
+        if (!$auditDatabase instanceof Sandadmin\Infra\Db\ProcessDatabase) {
+            $database = $container->get(Sandadmin\Infra\Db\ProcessDatabase::class);
+            if (!$database instanceof Sandadmin\Infra\Db\ProcessDatabase) {
+                throw new RuntimeException('ProcessDatabase 容器实例类型非法');
+            }
+            $auditDatabase = $database->independent();
         }
+        // 每个审计批次是一个独立执行单元；只在批次边界重验/重建，绝不中途切换物理连接。
+        $auditDatabase->beginUse();
 
-        return $database->independent()->dbal();
+        return $auditDatabase->dbal();
     };
 
     return Sandadmin\Infra\Audit\AuditRuntimeFactory::createLazy(

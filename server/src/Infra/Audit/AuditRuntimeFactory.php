@@ -41,8 +41,8 @@ final class AuditRuntimeFactory
 
     /**
      * @param \Closure(): Connection $connectionFactory 必须返回审计专用独立连接；
-     *        不得返回请求/业务事务共用的进程连接。DbalAuditStore 会拒绝已带外层
-     *        事务的连接，但正确接线仍是本工厂的安全前置条件。
+     *        不得返回请求/业务事务共用的进程连接。工厂在每个批次边界重新求值，
+     *        持有 ProcessDatabase 的实现应在那里 beginUse() 后再返回连接。
      */
     public static function createLazy(
         \Closure $connectionFactory,

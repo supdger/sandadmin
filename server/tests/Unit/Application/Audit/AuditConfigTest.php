@@ -55,6 +55,12 @@ final class AuditConfigTest extends TestCase
         AuditConfig::fromArray(['enabled' => 'sometimes']);
     }
 
+    public function testRejectsMalformedFloatIntervalInsteadOfTruncatingIt(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        AuditConfig::fromArray(['shutdown_report_seconds' => '1m']);
+    }
+
     public function testProductionCannotDisableAuditRuntime(): void
     {
         $this->expectException(\InvalidArgumentException::class);

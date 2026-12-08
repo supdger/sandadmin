@@ -45,8 +45,8 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
         if ($this->connection->isTransactionActive()) {
             throw new AuditStorageException('审计库连接必须独立于外层业务事务，拒绝把未提交保存点当作持久确认');
         }
-        $this->connection->beginTransaction();
         try {
+            $this->connection->beginTransaction();
             /** @var array<string, list<AuditEvent>> $groups */
             $groups = [];
             foreach ($events as $event) {
@@ -83,6 +83,11 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
                 } catch (\Throwable) {
                     // 保留原始写失败，不用回滚次生错误覆盖。
                 }
+            }
+            if ($this->connection->isTransactionActive()) {
+                // 正常一级事务回滚总会清空 DBAL 计数；异常残留时拆掉包装，
+                // 下一批在批次边界重建驱动连接，不能把坏事务状态带进重试。
+                $this->connection->close();
             }
             if ($error instanceof \InvalidArgumentException || $error instanceof AuditStorageException) {
                 throw $error;

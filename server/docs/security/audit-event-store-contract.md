@@ -105,6 +105,8 @@ actor/org/trace/ip/resource/succeeded/error_code/changes/metadata/event_time）�
 - 每个 worker 进程有独立 `AuditRuntime`：factory → recorder → durable sink / buffer → flush worker。
   `record()` 经 durable sink 用审计专用独立连接同步写库；只有显式 `recordAsync()` 才进内存 buffer。
   容器懒装配；空 buffer 周期 flush 不创建数据库连接，未安装/未配置宿主不会因空审计队列拒启。
+  每个真实批次边界先让审计独立连接完成本轮探活/重建准备；连接绝不随业务请求守卫复位，
+  也绝不在审计事务中途替换物理连接。若断线发生在批中，当前批仍失败并保留，后续批次按同一边界恢复。
 - buffer 只保存不可变、已脱敏 `AuditEvent`；默认 `batch_size=100`、`max_buffered=1000`、
   `max_buffered_bytes=4194304`、`flush_seconds=1.0`。达到 batch size 同步刷盘；
   条数或总字节任一达到上限仍写不进时拒绝继续接收，防止内存无限增长。

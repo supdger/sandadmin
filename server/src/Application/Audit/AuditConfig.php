@@ -91,7 +91,7 @@ final readonly class AuditConfig
 
     private static function floatValue(mixed $value, string $key, float $min, float $max): float
     {
-        if (is_int($value) || is_string($value)) {
+        if (is_int($value) || (is_string($value) && is_numeric($value))) {
             $value = (float) $value;
         }
         if (!is_float($value) || !is_finite($value) || $value < $min || $value > $max) {

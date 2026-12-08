@@ -142,8 +142,30 @@ final readonly class AuditChainVerifier
     {
         $payloadCopy = $payload;
         unset($payloadCopy['schema']);
+        if (!array_key_exists('ip', $payloadCopy) || !array_key_exists('ip', $displayCopy)) {
+            throw new AuditChainViolationException('审计查询副本与 payload 不一致，存在副本列篡改');
+        }
+        if (!$this->sameIp($payloadCopy['ip'], $displayCopy['ip'])) {
+            throw new AuditChainViolationException('审计查询副本与 payload 不一致，存在副本列篡改');
+        }
+        unset($payloadCopy['ip'], $displayCopy['ip']);
         if (!hash_equals(AuditCanonicalJson::encode($payloadCopy), AuditCanonicalJson::encode($displayCopy))) {
             throw new AuditChainViolationException('审计查询副本与 payload 不一致，存在副本列篡改');
         }
+    }
+
+    /** PostgreSQL inet 会把合法 IPv6 压成规范缩写；同一地址按二进制语义比较，掩码文本不接受。 */
+    private function sameIp(mixed $payloadIp, mixed $copyIp): bool
+    {
+        if ($payloadIp === $copyIp) {
+            return true;
+        }
+        if (!is_string($payloadIp) || !is_string($copyIp) || str_contains($payloadIp, '/') || str_contains($copyIp, '/')) {
+            return false;
+        }
+        $payloadBytes = inet_pton($payloadIp);
+        $copyBytes = inet_pton($copyIp);
+
+        return is_string($payloadBytes) && is_string($copyBytes) && hash_equals($payloadBytes, $copyBytes);
     }
 }

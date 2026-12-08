@@ -20,6 +20,7 @@ use Sandadmin\Domain\Audit\AuditRedactionPipeline;
 use Sandadmin\Infra\Audit\AuditFlushWorker;
 use Sandadmin\Infra\Audit\DbalCheckpointStore;
 use Sandadmin\Infra\Audit\DbalAuditStore;
+use Sandadmin\Infra\Audit\LazyAuditSink;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Tests\Integration\Support\AuditSchema;
@@ -82,6 +83,27 @@ final class AuditRuntimeIntegrationTest extends TestCase
         $businessConn->close();
     }
 
+    public function testAuditConnectionReconnectsAfterServerDropsSession(): void
+    {
+        $auditProcess = (new ProcessDatabase(['url' => getenv('SAND_TEST_DB_URL')]))->independent();
+        $connectionFactory = static function () use ($auditProcess): Connection {
+            $auditProcess->beginUse();
+
+            return $auditProcess->dbal();
+        };
+        $sink = new LazyAuditSink($connectionFactory);
+        $buffer = new AuditEventBuffer($sink, 10, 20);
+        $factory = new AuditEventFactory(AuditRedactionPipeline::strict(), new FixedAuditIds(), new FixedAuditClock());
+        $recorder = new AuditRecorder($factory, $buffer, $sink);
+        $recorder->record(AuditFixture::draft(AuditEventKind::HighRiskOperation));
+
+        self::dropAuditSession($this->conn, $auditProcess->dbal());
+        $recorder->record(AuditFixture::draft(AuditEventKind::HighRiskOperation));
+
+        self::assertSame(2, self::eventCount($auditProcess->dbal()));
+        $auditProcess->dbal()->close();
+    }
+
     public function testRedactedEventPersistsWithoutPlainSecrets(): void
     {
         $store = new DbalAuditStore($this->conn);
@@ -110,6 +132,23 @@ final class AuditRuntimeIntegrationTest extends TestCase
         $this->conn->executeStatement("SET TIME ZONE 'Asia/Shanghai'");
         $store = new DbalAuditStore($this->conn);
         self::recorder($store)->record(AuditFixture::draft(AuditEventKind::HighRiskOperation));
+
+        $head = (new AuditChainVerifier())->verify($store, 'org:1', new DbalCheckpointStore($this->conn));
+        self::assertSame(1, $head->sequence);
+    }
+
+    public function testExpandedIpv6KeepsPayloadBytesAndPassesVerification(): void
+    {
+        $store = new DbalAuditStore($this->conn);
+        self::recorder($store)->record(AuditFixture::draft(
+            AuditEventKind::HighRiskOperation,
+            null,
+            [],
+            '2001:db8:0:0:0:0:0:1',
+        ));
+        $payload = $this->conn->fetchOne('SELECT payload FROM sand_system_audit_event');
+        self::assertIsString($payload);
+        self::assertStringContainsString('2001:db8:0:0:0:0:0:1', $payload);
 
         $head = (new AuditChainVerifier())->verify($store, 'org:1', new DbalCheckpointStore($this->conn));
         self::assertSame(1, $head->sequence);
@@ -218,6 +257,38 @@ final class AuditRuntimeIntegrationTest extends TestCase
         $this->expectException(AuditChainViolationException::class);
         $this->expectExceptionMessage('可信检查点');
         (new AuditChainVerifier())->verify($store, 'org:1', $checkpoints);
+    }
+
+    private static function dropAuditSession(Connection $admin, Connection $audit): void
+    {
+        $driver = $admin->getParams()['driver'] ?? '';
+        if ($driver === 'pdo_pgsql') {
+            $pidValue = $audit->fetchOne('SELECT pg_backend_pid()');
+            if (!is_numeric($pidValue)) {
+                throw new \RuntimeException('PostgreSQL 审计连接进程号形状非法');
+            }
+            $pid = (int) $pidValue;
+            $terminated = $admin->fetchOne('SELECT pg_terminate_backend(?)', [$pid]);
+            if (!in_array($terminated, [true, 1, '1', 't'], true)) {
+                throw new \RuntimeException('PostgreSQL 审计会话终止失败');
+            }
+            $deadline = microtime(true) + 2.0;
+            while (microtime(true) < $deadline) {
+                $remaining = $admin->fetchOne('SELECT COUNT(*) FROM pg_stat_activity WHERE pid = ?', [$pid]);
+                if (is_numeric($remaining) && (int) $remaining === 0) {
+                    return;
+                }
+                usleep(50000);
+            }
+            throw new \RuntimeException('PostgreSQL 审计会话未在超时内退出');
+        }
+        if ($driver === 'pdo_mysql') {
+            $audit->executeStatement('SET SESSION wait_timeout = 1');
+            usleep(2300000);
+
+            return;
+        }
+        throw new \InvalidArgumentException('审计集成测试只支持 PostgreSQL/MySQL');
     }
 
     private static function recorder(DbalAuditStore $store): AuditRecorder

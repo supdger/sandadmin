@@ -19,8 +19,9 @@ final class AuditFixture
     /**
      * @param null|array<string, mixed> $changes null 表示按事件类型给默认合法差异
      * @param array<string, mixed> $metadata
+     * @param null|string $ip 来源地址；null 只适合 system actor 场景
      */
-    public static function draft(AuditEventKind $kind = AuditEventKind::HighRiskOperation, ?array $changes = null, array $metadata = []): AuditEventDraft
+    public static function draft(AuditEventKind $kind = AuditEventKind::HighRiskOperation, ?array $changes = null, array $metadata = [], ?string $ip = '127.0.0.1'): AuditEventDraft
     {
         if ($kind === AuditEventKind::OrganizationSwitch && $metadata === []) {
             $metadata = ['from_org_id' => 1, 'to_org_id' => 2];
@@ -40,7 +41,7 @@ final class AuditFixture
             AuditActor::user(7, '操作人甲'),
             1,
             'trace-fixture-1',
-            '127.0.0.1',
+            $ip,
             new AuditResource('setting', 'security', '安全设置'),
             $changes,
             $metadata,
