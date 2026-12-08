@@ -79,7 +79,7 @@ final class DbalDictionaryStore implements DictionaryStore
                 $typeId = $this->rowInt($inserted['id'] ?? null);
             } else {
                 $typeId = $current['id'];
-                $updated = (int) $this->connection->executeStatement(
+                $affectedRows = (int) $this->connection->executeStatement(
                     'UPDATE sand_system_dict_type SET name = :name, kind = :kind, revision = revision + 1,'
                     . ' update_time = CURRENT_TIMESTAMP WHERE id = :id AND revision = :revision',
                     [
@@ -89,7 +89,7 @@ final class DbalDictionaryStore implements DictionaryStore
                         'revision' => $type->revision,
                     ],
                 );
-                if ($updated !== 1) {
+                if ($affectedRows !== 1) {
                     throw DictionaryException::concurrentEdit($type->code);
                 }
             }
