@@ -1,0 +1,216 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Integration\Infra\Ai;
+
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Ai\AiException;
+use Sandadmin\Domain\Ai\AiOperation;
+use Sandadmin\Domain\Ai\AiToolEvent;
+use Sandadmin\Domain\Ai\AiToolTier;
+use Sandadmin\Domain\Ai\AiUsage;
+use Sandadmin\Domain\Ai\AiUsageRecord;
+use Sandadmin\Infra\Ai\DatabaseConfirmationStore;
+use Sandadmin\Infra\Ai\DatabaseOrgStore;
+use Sandadmin\Infra\Ai\DatabaseQuotaStore;
+use Sandadmin\Infra\Ai\DatabaseToolAudit;
+use Sandadmin\Infra\Ai\DatabaseUsageRecorder;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Id\SnowflakeGenerator;
+use Sandadmin\Tests\Support\FixedClock;
+
+/** 候选表的真实库验证；测试自行建临时表并在收尾删除，不执行仓库迁移。 */
+final class DatabaseAiStoreTest extends TestCase
+{
+    private const TABLES = [
+        'sand_ai_usage',
+        'sand_ai_tool_audit',
+        'sand_ai_confirmation',
+        'sand_ai_org_config',
+        'sand_ai_quota',
+        'sand_ai_quota_lease',
+    ];
+
+    public function testStoresWorkOnRealDatabase(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
+        }
+        $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        try {
+            $this->createTables($conn);
+            $clock = new FixedClock();
+            $ids = new SnowflakeGenerator(1, $clock, 10);
+            $usage = new DatabaseUsageRecorder($conn, $ids, $clock);
+            $audit = new DatabaseToolAudit($conn, $ids, $clock);
+            $confirmations = new DatabaseConfirmationStore($conn, $clock);
+            $quota = new DatabaseQuotaStore($conn, $ids, $clock);
+            $orgs = new DatabaseOrgStore($conn);
+            $this->seedOrgs($conn);
+
+            $config = $orgs->get(1);
+            self::assertNotNull($config);
+            self::assertSame(100, $config->periodTokenQuota);
+            self::assertNull($orgs->get(99));
+
+            $usage->record(new AiUsageRecord(
+                1,
+                'answer',
+                AiOperation::Chat,
+                'primary',
+                'model-a',
+                new AiUsage(10, 5, 15),
+                12,
+                true,
+                null,
+                'req-db-ai',
+            ));
+            self::assertSame(15, $this->intValue($conn->fetchOne('SELECT cost_micros FROM sand_ai_usage')));
+
+            $audit->record(new AiToolEvent(1, 7, 'req-db-tool', 'danger', AiToolTier::HighRisk, 'rejected', 'AI_CONFIRMATION_REQUIRED', str_repeat('a', 64), str_repeat('b', 64), 3));
+            self::assertSame(str_repeat('a', 64), $conn->fetchOne('SELECT input_digest FROM sand_ai_tool_audit'));
+
+            $now = $clock->now()->getTimestamp();
+            $nonce = hash('sha256', 'nonce-db-ai');
+            $confirmations->put($nonce, $now + 100);
+            self::assertTrue($confirmations->consume($nonce, $now));
+            self::assertFalse($confirmations->consume($nonce, $now));
+
+            $lease = $quota->reserve(1, '2026-11', 60, 60, 100, 100);
+            try {
+                $quota->reserve(1, '2026-11', 41, 0, 100, 100);
+                self::fail('预留合计超过配额时应失败');
+            } catch (AiException $error) {
+                self::assertSame('AI_QUOTA_EXCEEDED', $error->errorCode());
+            }
+            $quota->settle($lease, 35, 30);
+            $second = $quota->reserve(1, '2026-11', 65, 70, 100, 100);
+            $quota->release($second);
+            $third = $quota->reserve(1, '2026-11', 65, 70, 100, 100);
+            $quota->release($third);
+            $other = $quota->reserve(2, '2026-11', 100, 100, 100, 100);
+            $quota->release($other);
+
+            self::assertSame(35, $this->intValue($conn->fetchOne(
+                'SELECT used_tokens FROM sand_ai_quota WHERE org_id = 1 AND period_month = :period',
+                ['period' => '2026-11'],
+            )));
+            self::assertSame(0, $this->intValue($conn->fetchOne('SELECT COUNT(*) FROM sand_ai_quota_lease')));
+        } finally {
+            $this->dropTables($conn);
+            $conn->close();
+        }
+    }
+
+    private function seedOrgs(Connection $conn): void
+    {
+        foreach ([1, 2] as $org) {
+            $conn->insert('sand_ai_org_config', [
+                'org_id' => $org,
+                'enabled' => 1,
+                'total_context_tokens' => 1000,
+                'reserve_output_tokens' => 100,
+                'period_token_quota' => 100,
+                'cost_quota_micros' => 100,
+                'create_time' => '2026-11-10 00:00:00',
+                'update_time' => '2026-11-10 00:00:00',
+            ]);
+        }
+    }
+
+    private function createTables(Connection $conn): void
+    {
+        $this->dropTables($conn);
+        $driver = (string) ($conn->getParams()['driver'] ?? '');
+        $time = $driver === 'pdo_mysql' ? 'datetime' : 'timestamptz';
+        $bool = $driver === 'pdo_mysql' ? 'tinyint(1)' : 'boolean';
+        $conn->executeStatement("CREATE TABLE sand_ai_usage (
+            id bigint PRIMARY KEY,
+            org_id bigint NOT NULL,
+            scene varchar(64) NOT NULL,
+            operation varchar(16) NOT NULL,
+            provider varchar(64) NOT NULL,
+            model varchar(128) NOT NULL,
+            prompt_tokens bigint NOT NULL,
+            completion_tokens bigint NOT NULL,
+            cost_micros bigint NOT NULL,
+            currency char(3) NOT NULL,
+            latency_ms integer NOT NULL,
+            succeeded {$bool} NOT NULL,
+            failure_kind varchar(32) NULL,
+            request_id varchar(128) NOT NULL,
+            create_time {$time} NOT NULL
+        )");
+        $conn->executeStatement("CREATE TABLE sand_ai_tool_audit (
+            id bigint PRIMARY KEY,
+            org_id bigint NOT NULL,
+            actor_id bigint NOT NULL,
+            request_id varchar(128) NOT NULL,
+            tool varchar(64) NOT NULL,
+            tier varchar(16) NOT NULL,
+            state varchar(16) NOT NULL,
+            error_code varchar(64) NULL,
+            input_digest char(64) NOT NULL,
+            output_digest char(64) NOT NULL,
+            latency_ms integer NOT NULL,
+            create_time {$time} NOT NULL
+        )");
+        $conn->executeStatement("CREATE TABLE sand_ai_confirmation (
+            nonce_hash char(64) PRIMARY KEY,
+            expire_time {$time} NOT NULL,
+            create_time {$time} NOT NULL
+        )");
+        $conn->executeStatement("CREATE TABLE sand_ai_org_config (
+            org_id bigint PRIMARY KEY,
+            enabled {$bool} NOT NULL,
+            total_context_tokens integer NOT NULL,
+            reserve_output_tokens integer NOT NULL,
+            period_token_quota bigint NOT NULL,
+            cost_quota_micros bigint NOT NULL,
+            create_time {$time} NOT NULL,
+            update_time {$time} NOT NULL,
+            delete_time {$time} NULL
+        )");
+        $conn->executeStatement("CREATE TABLE sand_ai_quota (
+            org_id bigint NOT NULL,
+            period_month varchar(7) NOT NULL,
+            used_tokens bigint NOT NULL,
+            used_cost_micros bigint NOT NULL,
+            create_time {$time} NOT NULL,
+            update_time {$time} NOT NULL,
+            PRIMARY KEY (org_id, period_month)
+        )");
+        $conn->executeStatement("CREATE TABLE sand_ai_quota_lease (
+            lease_id varchar(32) PRIMARY KEY,
+            org_id bigint NOT NULL,
+            period_month varchar(7) NOT NULL,
+            reserved_tokens bigint NOT NULL,
+            reserved_cost_micros bigint NOT NULL,
+            expire_time {$time} NOT NULL,
+            create_time {$time} NOT NULL
+        )");
+    }
+
+    private function dropTables(Connection $conn): void
+    {
+        foreach (self::TABLES as $table) {
+            $conn->executeStatement('DROP TABLE IF EXISTS ' . $table);
+        }
+    }
+
+    private function intValue(mixed $value): int
+    {
+        if (!is_numeric($value)) {
+            throw new \RuntimeException('数据库计数不是数字');
+        }
+
+        return (int) $value;
+    }
+}
