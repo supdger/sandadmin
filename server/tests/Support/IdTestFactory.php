@@ -60,6 +60,17 @@ final class IdTestFactory
         ]);
     }
 
+    public static function freezeEvidence(): string
+    {
+        return implode(';', [
+            'target=' . self::target()->digest(),
+            'domain=test-domain',
+            'independent_witness=witness-freeze-review-001',
+            'freeze=freeze-review-001',
+            'approval=approval-freeze-review-001',
+        ]);
+    }
+
     public static function recoveryEvidence(): string
     {
         return implode(';', [

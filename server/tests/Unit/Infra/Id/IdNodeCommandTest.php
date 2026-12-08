@@ -275,6 +275,21 @@ final class IdNodeCommandTest extends TestCase
         self::assertSame(100, $witness->readNode(100)->nodeId);
     }
 
+    public function testFreezeRequiresBoundApprovalEvidenceBeforeFreezing(): void
+    {
+        [$command, , $witness] = $this->fixture();
+        $badEvidence = str_replace(IdTestFactory::target()->digest(), 'sha256:' . str_repeat('0', 64), IdTestFactory::registrationEvidence());
+        try {
+            $command->freeze($badEvidence);
+            self::fail('未绑定当前物理目标的冻结证据必须拒绝');
+        } catch (SnowflakeUnavailableException) {
+            $this->addToAssertionCount(1);
+        }
+        self::assertSame('active', $witness->readDomain()->state);
+        $command->freeze(IdTestFactory::freezeEvidence());
+        self::assertSame('frozen', $witness->readDomain()->state);
+    }
+
     public function testRecoveryRequiresIsolationEvidenceBeforeRepair(): void
     {
         [$command, $store, $witness] = $this->fixture();

@@ -328,6 +328,20 @@ final class ProcessDatabase
             $options[\Pdo\Pgsql::ATTR_DISABLE_PREPARES] = true;
         } else {
             $options[\PDO::ATTR_TIMEOUT] = $this->connectTimeout;
+            $sslCa = $this->urlOptions['ssl_ca'] ?? $this->urlOptions['sslca'] ?? $this->urlOptions['ssl_root_cert'] ?? null;
+            if (is_string($sslCa) && $sslCa !== '') {
+                $options[\Pdo\Mysql::ATTR_SSL_CA] = $sslCa;
+            }
+            foreach (['ssl_cert' => \Pdo\Mysql::ATTR_SSL_CERT, 'ssl_key' => \Pdo\Mysql::ATTR_SSL_KEY] as $key => $constant) {
+                $path = $this->urlOptions[$key] ?? null;
+                if (is_string($path) && $path !== '') {
+                    $options[$constant] = $path;
+                }
+            }
+            $verify = $this->urlOptions['ssl_verify_server_cert'] ?? null;
+            if (is_string($verify) && in_array(strtolower($verify), ['1', 'true', 'yes', 'on'], true)) {
+                $options[\Pdo\Mysql::ATTR_SSL_VERIFY_SERVER_CERT] = true;
+            }
         }
         $this->pdo = new \PDO(
             $dsn,

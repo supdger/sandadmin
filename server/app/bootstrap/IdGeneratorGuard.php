@@ -7,8 +7,7 @@ declare(strict_types=1);
 
 namespace app\bootstrap;
 
-use Doctrine\DBAL\DriverManager;
-use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Id\HttpIdWindowWitness;
 use Sandadmin\Infra\Id\IdWorkerHooks;
 use Sandadmin\Infra\Id\IdNodeCommand;
@@ -127,9 +126,8 @@ final class IdGeneratorGuard implements Bootstrap
     /** 装配 worker/受控 CLI 共用的一次性专用租约协调器；返回前不发起网络或数据库写。 */
     public static function command(SnowflakeConfig $config): IdNodeCommand
     {
-        $params = DatabaseUrlParser::parse($config->registryUrl);
-        $connection = DriverManager::getConnection($params);
-        $repository = new IdNodeRepository($connection);
+        $database = new ProcessDatabase(['url' => $config->registryUrl]);
+        $repository = new IdNodeRepository($database->dbal());
         $target = $repository->targetIdentity();
         $host = parse_url($config->witnessUrl, PHP_URL_HOST);
         $allowPrivate = is_string($host) && $host !== '' ? [$host] : [];

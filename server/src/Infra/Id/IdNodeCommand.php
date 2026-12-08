@@ -302,6 +302,7 @@ class IdNodeCommand
 
     public function freeze(string $evidence): void
     {
+        IdControlEvidence::assertFreeze($evidence, $this->target(), $this->config->domainKey);
         $domain = $this->witness->readDomain();
         $this->witness->freeze($evidence, $domain->generation);
     }

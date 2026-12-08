@@ -89,7 +89,7 @@ final class IdControlEvidence
 
     public static function assertFreeze(string $evidence, IdNodeTarget $target, string $domainKey): void
     {
-        self::boundFields($evidence, $target, $domainKey, ['approval']);
+        self::boundFields($evidence, $target, $domainKey, ['independent_witness', 'freeze', 'approval']);
     }
 
     private static function reference(string $value, string $field): void
