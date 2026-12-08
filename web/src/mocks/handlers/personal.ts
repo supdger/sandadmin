@@ -216,6 +216,7 @@ const NOTIFICATION_SEEDS: NotificationSeed[] = [
   { kind: 'notification', source_code: 'system', text: '存储空间使用率达到 70%，请关注', title: null, announcement_id: null, link: null, create_time: iso(20, 8, 30) },
   { kind: 'notification', source_code: 'system', text: '年度信息安全考试即将开始', title: null, announcement_id: null, link: null, create_time: iso(25, 15, 55) },
   { kind: 'notification', source_code: 'system', text: '「周报模板」已更新到最新版本', title: null, announcement_id: null, link: null, create_time: iso(30, 10, 25) },
+  { kind: 'notification', source_code: 'system', text: '上季度的权限复核记录已归档', title: null, announcement_id: null, link: null, create_time: iso(35, 10, 25) },
 ];
 
 interface InboxItem extends NotificationSeed {

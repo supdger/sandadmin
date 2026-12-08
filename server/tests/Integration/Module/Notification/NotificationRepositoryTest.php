@@ -13,10 +13,12 @@ use Doctrine\DBAL\Driver;
 use Doctrine\DBAL\Driver\Connection as DriverConnection;
 use Doctrine\DBAL\Driver\Middleware;
 use Doctrine\DBAL\Driver\Middleware\AbstractConnectionMiddleware;
+use Doctrine\DBAL\Driver\Middleware\AbstractStatementMiddleware;
 use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
 use Doctrine\DBAL\Driver\Result;
 use Doctrine\DBAL\Driver\Statement;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\ParameterType;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Tests\Support\UserFixture;
@@ -289,17 +291,57 @@ final class NotificationRepositoryTest extends TestCase
         $this->assertCursorBranchSql(self::$sqlRecorder->queries, 2);
     }
 
-    /** @param list<string> $queries */
+    /** @param list<array{sql: string, params: array<int|string, mixed>}> $queries */
     private function assertCursorBranchSql(array $queries, int $branchLimit): void
     {
         self::assertCount(2, $queries, '游标每页只下发通知与公告两个限量分支');
-        $joined = implode("\n", $queries);
+        $sqlList = array_column($queries, 'sql');
+        $joined = implode("\n", $sqlList);
         self::assertStringNotContainsStringIgnoringCase('COUNT(', $joined);
         self::assertStringNotContainsStringIgnoringCase('OFFSET', $joined);
         self::assertSame(1, substr_count($joined, 'FROM sand_system_notification n'));
         self::assertSame(1, substr_count($joined, 'FROM sand_system_announcement a'));
-        foreach ($queries as $sql) {
+        foreach ($sqlList as $sql) {
             self::assertStringContainsString('LIMIT ' . $branchLimit, $sql);
+        }
+        $this->assertCursorBranchExplain($queries);
+    }
+
+    /** @param list<array{sql: string, params: array<int|string, mixed>}> $queries */
+    private function assertCursorBranchExplain(array $queries): void
+    {
+        $native = self::$conn->getNativeConnection();
+        self::assertInstanceOf(\PDO::class, $native);
+        $isPg = str_starts_with((string) getenv('SAND_TEST_DB_URL'), 'pgsql://')
+            || str_starts_with((string) getenv('SAND_TEST_DB_URL'), 'postgres://')
+            || str_starts_with((string) getenv('SAND_TEST_DB_URL'), 'postgresql://');
+        if ($isPg) {
+            $native->exec('SET enable_seqscan = off');
+        }
+        try {
+            foreach ($queries as $query) {
+                $statement = $native->prepare('EXPLAIN ' . $query['sql']);
+                foreach ($query['params'] as $name => $value) {
+                    $parameter = is_int($name) ? $name : ':' . $name;
+                    $statement->bindValue(
+                        $parameter,
+                        $value,
+                        is_int($value) ? \PDO::PARAM_INT : (is_bool($value) ? \PDO::PARAM_BOOL : \PDO::PARAM_STR),
+                    );
+                }
+                $statement->execute();
+                $plan = json_encode($statement->fetchAll(\PDO::FETCH_ASSOC), JSON_UNESCAPED_UNICODE);
+                self::assertIsString($plan);
+                if (str_contains($query['sql'], 'FROM sand_system_notification n')) {
+                    self::assertStringContainsString('ix_sand_system_notification_user_time', $plan, '通知分支 EXPLAIN 必须走用户时间索引');
+                } else {
+                    self::assertStringContainsString('ix_sand_system_announcement_published', $plan, '公告分支 EXPLAIN 必须走发布时间索引');
+                }
+            }
+        } finally {
+            if ($isPg) {
+                $native->exec('SET enable_seqscan = on');
+            }
         }
     }
 
@@ -362,10 +404,10 @@ final class NotificationRepositoryTest extends TestCase
 }
 
 
-/** 测试专用 SQL 记录器：只记录文本，不改参数与结果。 */
+/** 测试专用 SQL 记录器：只记录文本与绑定值，不改参数与结果。 */
 final class SqlRecorder implements Middleware
 {
-    /** @var list<string> */
+    /** @var list<array{sql: string, params: array<int|string, mixed>}> */
     public array $queries = [];
 
     public function wrap(Driver $driver): Driver
@@ -403,22 +445,47 @@ final class SqlRecordingConnection extends AbstractConnectionMiddleware
 
     public function prepare(string $sql): Statement
     {
-        $this->recorder->queries[] = $sql;
-
-        return parent::prepare($sql);
+        return new SqlRecordingStatement(parent::prepare($sql), $this->recorder, $sql);
     }
 
     public function query(string $sql): Result
     {
-        $this->recorder->queries[] = $sql;
+        $this->recorder->queries[] = ['sql' => $sql, 'params' => []];
 
         return parent::query($sql);
     }
 
     public function exec(string $sql): int|string
     {
-        $this->recorder->queries[] = $sql;
+        $this->recorder->queries[] = ['sql' => $sql, 'params' => []];
 
         return parent::exec($sql);
+    }
+}
+
+final class SqlRecordingStatement extends AbstractStatementMiddleware
+{
+    /** @var array<int|string, mixed> */
+    private array $params = [];
+
+    public function __construct(
+        Statement $statement,
+        private readonly SqlRecorder $recorder,
+        private readonly string $sql,
+    ) {
+        parent::__construct($statement);
+    }
+
+    public function bindValue(int|string $param, mixed $value, ParameterType $type): void
+    {
+        $this->params[$param] = $value;
+        parent::bindValue($param, $value, $type);
+    }
+
+    public function execute(): Result
+    {
+        $this->recorder->queries[] = ['sql' => $this->sql, 'params' => $this->params];
+
+        return parent::execute();
     }
 }
