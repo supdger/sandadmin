@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifestValidator;
 use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Infra\File\SafeFsException;
 
@@ -128,6 +129,45 @@ final class PackageArchive
             $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
         }
 
+        // sand-plugin.json 是 1.x 强清单；老包只有 manifest.json 时保持既有行为。
+        // 只要新清单出现在包里，就必须过强 Schema，且与过渡清单的关键身份一致。
+        $sandPluginStat = $zip->statName('sand-plugin.json');
+        if (is_array($sandPluginStat)) {
+            $rawSandPlugin = self::readEntryBounded($zip, 'sand-plugin.json', self::MANIFEST_MAX_BYTES);
+            if ($rawSandPlugin === null) {
+                $problems[] = 'sand-plugin.json 超过大小上限或无法读取';
+            } else {
+                $sandParsed = SandPluginManifestValidator::parse($rawSandPlugin);
+                if ($sandParsed['manifest'] === null) {
+                    foreach ($sandParsed['problems'] as $problem) {
+                        $problems[] = $problem;
+                    }
+                } else {
+                    $sandManifest = $sandParsed['manifest'];
+                    if ($sandManifest->app !== $manifest->app) {
+                        $problems[] = 'sand-plugin.json 与 manifest.json 的插件标识不一致';
+                    }
+                    if ($sandManifest->version !== $manifest->version) {
+                        $problems[] = 'sand-plugin.json 与 manifest.json 的版本不一致';
+                    }
+                    $sandDatabases = $sandManifest->databases;
+                    $legacyDatabases = $manifest->databases;
+                    sort($sandDatabases);
+                    sort($legacyDatabases);
+                    if ($sandDatabases !== $legacyDatabases) {
+                        $problems[] = 'sand-plugin.json 与 manifest.json 的数据库声明不一致';
+                    }
+                    $sandRequires = array_keys($sandManifest->requires);
+                    $legacyRequires = array_keys($manifest->requires);
+                    sort($sandRequires);
+                    sort($legacyRequires);
+                    if ($sandRequires !== $legacyRequires) {
+                        $problems[] = 'sand-plugin.json 与 manifest.json 的依赖插件集合不一致';
+                    }
+                }
+            }
+        }
+
         $hasPluginTree = false;
         $hasServerTree = false;
         foreach ($names as $name) {
@@ -242,6 +282,25 @@ final class PackageArchive
                 throw new \RuntimeException(
                     'zip 条目声明尺寸 ' . $manifestStat['size'] . ' 与实际解压 ' . $manifestBytes . ' 字节不符：manifest.json',
                 );
+            }
+            $sandPluginStat = $zip->statName('sand-plugin.json');
+            if (is_array($sandPluginStat)) {
+                $rawSandPlugin = self::readEntryBounded($zip, 'sand-plugin.json', self::MANIFEST_MAX_BYTES);
+                if ($rawSandPlugin === null) {
+                    throw new \RuntimeException('sand-plugin.json 超过大小上限或无法读取');
+                }
+                $sandPluginBytes = strlen($rawSandPlugin);
+                if ($totalBytes + $sandPluginBytes > $maxTotalBytes) {
+                    throw new \RuntimeException('解压总大小超过上限 ' . $maxTotalBytes . ' 字节（强清单计入同一预算）');
+                }
+                $safe->writeBytes('sand-plugin.json', $rawSandPlugin, 0644, $maxTotalBytes - $totalBytes);
+                $totalBytes += $sandPluginBytes;
+                self::assertAmplificationWithin($totalBytes, $zipFileBytes, $maxRatio);
+                if ($sandPluginStat['size'] !== $sandPluginBytes) {
+                    throw new \RuntimeException(
+                        'zip 条目声明尺寸 ' . $sandPluginStat['size'] . ' 与实际解压 ' . $sandPluginBytes . ' 字节不符：sand-plugin.json',
+                    );
+                }
             }
         } catch (\Throwable $error) {
             // 失败回收：目标目录是本次解包独占的暂存根，整体清掉不留半成品

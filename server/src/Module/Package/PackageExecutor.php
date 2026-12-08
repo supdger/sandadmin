@@ -20,7 +20,7 @@ use Sandadmin\Infra\File\SafeFs;
  * 显式 allowUnsigned）为 false。buildManifest 是构建清单路径，缺失或
  * 非 development 都按编译制品拒绝。
  */
-final class PackageExecutor
+final class PackageExecutor implements PluginPackageExecutor
 {
     private const DATA_POLICIES = ['keep', 'export-delete', 'delete'];
 
