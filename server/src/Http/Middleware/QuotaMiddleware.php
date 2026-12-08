@@ -175,11 +175,24 @@ final class QuotaMiddleware implements MiddlewareInterface
             RateDimension::Ip => ClientIpBucket::normalize(($this->ipOf)($request)),
             RateDimension::Account => self::accountOf($request) ?? $this->contexts->get()?->user?->id,
             RateDimension::ApiKey => self::apiKeyOf($this->headers->optional($request, 'authorization')),
-            // 全局中间件执行时还没有可靠的路由模板；数字/UUID 段归为参数，
-            // 既分开不同端点，也避免攻击者轮换对象编号制造无限桶。
-            RateDimension::Route => self::normalizeRoute($request->path()),
+            // 已命中的显式路由使用声明模板；默认路由退回参数归一化，
+            // 避免文本或编号对象把同一端点拆成无限个配额桶。
+            RateDimension::Route => self::routeTemplate($request),
             RateDimension::Organization => ($this->orgOf)($request),
         };
+    }
+
+    private static function routeTemplate(Request $request): string
+    {
+        // Webman 实际会在默认路由/兜底响应时保留 null，但 vendor PHPDoc 漏掉 null；
+        // 经对象属性表读取以反映真实可空契约。
+        $properties = get_object_vars($request);
+        $route = $properties['route'] ?? null;
+        if ($route instanceof \Webman\Route\Route) {
+            return $route->getPath();
+        }
+
+        return self::normalizeRoute($request->path());
     }
 
     private static function normalizeRoute(string $path): string

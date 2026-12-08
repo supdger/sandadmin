@@ -161,6 +161,26 @@ final class QuotaMiddlewareTest extends TestCase
         self::assertSame($this->backend->hits[0]['key'], $this->backend->hits[1]['key']);
     }
 
+    public function testDeclaredRouteTemplateSharesTextParameters(): void
+    {
+        $middleware = $this->middleware([
+            'rules' => [
+                ['name' => 'route', 'dimension' => 'route', 'algorithm' => 'sliding_window', 'limit' => 2, 'window_seconds' => 60, 'paths' => ['/api/admin/v1/*'], 'failure_policy' => 'open'],
+            ],
+        ]);
+        $first = $this->request('PUT', '/api/admin/v1/menus/system');
+        $second = $this->request('PUT', '/api/admin/v1/menus/user');
+        $route = new \Webman\Route\Route(['PUT'], '/api/admin/v1/menus/{menu}', static fn (): null => null);
+        $first->route = $route;
+        $second->route = $route;
+
+        $middleware->process($first, static fn (Request $request): Response => new Response(204));
+        $middleware->process($second, static fn (Request $request): Response => new Response(204));
+
+        self::assertCount(2, $this->backend->hits);
+        self::assertSame($this->backend->hits[0]['key'], $this->backend->hits[1]['key']);
+    }
+
     public function testInvalidDriverDoesNotFailOpen(): void
     {
         $middleware = new QuotaMiddleware(null, [
