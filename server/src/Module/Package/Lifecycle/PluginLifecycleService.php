@@ -60,14 +60,6 @@ final class PluginLifecycleService
         PluginLifecycleOperation $operation,
     ): void {
         $this->assertVersion($targetVersion, '升级目标版本');
-        $this->assertScope($orgKey, $app);
-        $current = $this->store->find($orgKey, $app);
-        if ($current !== null && $current->version !== null
-            && KernelApiVersion::compare($targetVersion, $current->version) <= 0) {
-            throw new PluginLifecycleException('插件升级目标版本必须高于当前版本', [
-                '插件 ' . $app . ' 当前版本 ' . $current->version . '，目标版本 ' . $targetVersion,
-            ]);
-        }
         $this->execute($orgKey, $app, PluginLifecycleAction::Upgrade, $targetVersion, $operation);
     }
 
@@ -123,6 +115,17 @@ final class PluginLifecycleService
     ): void {
         $stored = $this->store->find($orgKey, $app);
         $original = $stored ?? PluginLifecycleRecord::uninstalled($orgKey, $app);
+        if ($action === PluginLifecycleAction::Upgrade) {
+            if ($targetVersion === null) {
+                throw new \LogicException('升级动作缺少目标版本');
+            }
+            if ($original->version !== null
+                && KernelApiVersion::compare($targetVersion, $original->version) <= 0) {
+                throw new PluginLifecycleException('插件升级目标版本必须高于当前版本', [
+                    '插件 ' . $app . ' 当前版本 ' . $original->version . '，目标版本 ' . $targetVersion,
+                ]);
+            }
+        }
         $nextState = $this->nextState($action, $original->state);
         $settledState = $action === PluginLifecycleAction::Upgrade ? $original->state : $nextState;
 
