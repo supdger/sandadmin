@@ -161,6 +161,30 @@ final class QuotaMiddlewareTest extends TestCase
         self::assertSame($this->backend->hits[0]['key'], $this->backend->hits[1]['key']);
     }
 
+    public function testInvalidDriverDoesNotFailOpen(): void
+    {
+        $middleware = new QuotaMiddleware(null, [
+            'driver' => 'bad-driver',
+            'failure_policy' => 'open',
+            'rules' => [
+                ['name' => 'ip', 'dimension' => 'ip', 'algorithm' => 'sliding_window', 'limit' => 2, 'window_seconds' => 60, 'paths' => ['/api/admin/v1/*'], 'failure_policy' => 'open'],
+            ],
+        ], static fn (Request $request): string => $request->getRemoteIp());
+        $called = false;
+
+        $response = $middleware->process(
+            $this->request('GET', '/api/admin/v1/users'),
+            static function (Request $request) use (&$called): Response {
+                $called = true;
+
+                return new Response(204);
+            },
+        );
+
+        self::assertSame(503, $response->getStatusCode());
+        self::assertFalse($called);
+    }
+
     public function testUnmatchedPathBypassesBackend(): void
     {
         $response = $this->middleware()->process(
