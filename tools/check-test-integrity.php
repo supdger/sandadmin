@@ -191,12 +191,12 @@ function testIntegrityUnregistered(array $current, array $baseline): array
 function testIntegrityParseResidentAllowlist(string $source): array
 {
     $matches = [];
-    if (preg_match('/private\s+const\s+ALLOWLIST\s*=\s*\[(.*?)\n\s*\];/s', $source, $matches) !== 1) {
+    if (preg_match('/private\s+const\s+ALLOWLIST\s*=\s*\[(.*?)\]\s*;/s', $source, $matches) !== 1) {
         return [];
     }
     $entries = [];
     $classMatches = [];
-    preg_match_all("/'((?:\\\\.|[^'])*)'\s*=>\s*\[(.*?)\]\s*,/s", $matches[1], $classMatches, PREG_SET_ORDER);
+    preg_match_all("/'((?:\\\\.|[^'])*)'\s*=>\s*\[(.*?)\]\s*,?/s", $matches[1], $classMatches, PREG_SET_ORDER);
     foreach ($classMatches as $classMatch) {
         $class = strtr($classMatch[1], ['\\\\' => '\\', '\\\'' => '\'']);
         $propertyMatches = [];

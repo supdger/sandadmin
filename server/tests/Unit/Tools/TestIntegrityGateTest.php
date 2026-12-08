@@ -98,6 +98,17 @@ final class TestIntegrityGateTest extends TestCase
         );
     }
 
+    public function testCompactResidentAllowlistWithoutTrailingCommaIsParsed(): void
+    {
+        $source = <<<'PHP'
+            private const ALLOWLIST = ['Sandadmin\\Infra\\OneRuntime' => ['list' => '理由']];
+            PHP;
+        self::assertSame(
+            ['Sandadmin\\Infra\\OneRuntime::$list'],
+            testIntegrityParseResidentAllowlist($source),
+        );
+    }
+
     public function testTypephpAllowAdditionIsBlocked(): void
     {
         $base = "server/src/One.php:8 # 到期 2027-01-01\n";
