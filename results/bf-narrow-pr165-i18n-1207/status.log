@@ -1,0 +1,10 @@
+[Tue Dec  8 00:41:41 PST 2026] start bf-narrow-pr165-i18n-1207
+[Tue Dec  8 00:42:03 PST 2026] rate limited #1, max slots now 2, wait 1126s (jitter 46s) then continue same session
+[Tue Dec  8 01:00:53 PST 2026] rate limited #2, max slots now 2, wait 1109s (jitter 29s) then continue same session
+[Tue Dec  8 01:19:29 PST 2026] rate limited #3, max slots now 2, wait 1116s (jitter 36s) then continue same session
+[Tue Dec  8 01:38:09 PST 2026] rate limited #4, max slots now 2, wait 1125s (jitter 45s) then continue same session
+[Tue Dec  8 01:57:01 PST 2026] rate limited #5, max slots now 2, wait 1141s (jitter 61s) then continue same session
+[Tue Dec  8 02:16:06 PST 2026] rate limited #6, max slots now 2, wait 1119s (jitter 39s) then continue same session
+[Tue Dec  8 02:34:50 PST 2026] rate limited #7, max slots now 2, wait 1133s (jitter 53s) then continue same session
+[Tue Dec  8 02:53:49 PST 2026] rate limited #8, max slots now 2, wait 1080s (jitter 0s) then continue same session
+[Tue Dec  8 03:11:54 PST 2026] gave up after 1
