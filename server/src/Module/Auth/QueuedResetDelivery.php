@@ -7,14 +7,16 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Auth;
 
-use Workerman\Timer;
+use Channel\Client;
 
 /**
- * 非阻塞投递包装：投递耗时移出请求路径，存在与不存在账号的申请都立即得到同一响应。
- * 一次性定时器执行完即释放；凭据不进队列表、日志或常驻静态属性。
+ * 队列化投递包装：投递耗时移出 HTTP worker，存在与不存在账号的申请都立即得到同一响应。
+ * 凭据只经本机内存队列交给专用投递进程，不进队列表、日志或常驻静态属性。
  */
 final readonly class QueuedResetDelivery implements PasswordResetDelivery
 {
+    public const QUEUE = 'sandadmin_recovery_delivery';
+
     public function __construct(private readonly PasswordResetDelivery $inner)
     {
     }
@@ -31,16 +33,32 @@ final readonly class QueuedResetDelivery implements PasswordResetDelivery
 
     public function sendResetProof(string $target, string $proof): void
     {
-        try {
-            Timer::add(0.05, function () use ($target, $proof): void {
-                try {
-                    $this->inner->sendResetProof($target, $proof);
-                } catch (\Throwable $error) {
-                    error_log('找回投递异常 ' . $error::class);
-                }
-            }, [], false);
-        } catch (\RuntimeException) {
+        if (!self::runsInsideWorker()) {
             $this->inner->sendResetProof($target, $proof);
+            return;
         }
+        try {
+            Client::connect('127.0.0.1', self::resolveChannelPort());
+            Client::enqueue(self::QUEUE, [
+                'channel' => $this->inner->channel(),
+                'target' => $target,
+                'proof' => $proof,
+            ]);
+        } catch (\Throwable $error) {
+            error_log('找回投递排队异常 ' . $error::class);
+        }
+    }
+
+    private static function runsInsideWorker(): bool
+    {
+        return in_array(PHP_SAPI, ['cli', 'micro'], true) && class_exists(\Workerman\Worker::class, false);
+    }
+
+    private static function resolveChannelPort(): int
+    {
+        $value = function_exists('env') ? env('SANDADMIN_CHANNEL_PORT', 2206) : getenv('SANDADMIN_CHANNEL_PORT');
+        $port = is_numeric($value) ? (int) $value : 2206;
+
+        return max(1, $port);
     }
 }

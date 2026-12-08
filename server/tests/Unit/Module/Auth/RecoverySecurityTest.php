@@ -12,6 +12,7 @@ use Sandadmin\Infra\Auth\DatabaseSessionAuthenticator;
 use Sandadmin\Module\Auth\EmailResetDelivery;
 use Sandadmin\Module\Auth\PasswordRecoveryService;
 use Sandadmin\Module\Auth\QueuedResetDelivery;
+use Sandadmin\Module\Auth\RecoveryDeliveryWorker;
 use Sandadmin\Module\Auth\RecoveryProofWork;
 use Sandadmin\Module\Auth\RecoveryWorkScheduler;
 use Sandadmin\Module\Org\PasswordPolicyService;
@@ -64,10 +65,26 @@ final class RecoverySecurityTest extends TestCase
 
     public function testServicesHaveNoMutableStaticState(): void
     {
-        foreach ([PasswordRecoveryService::class, PasswordPolicyService::class, DatabaseSessionAuthenticator::class, QueuedResetDelivery::class, RecoveryWorkScheduler::class, RecoveryProofWork::class] as $class) {
+        foreach ([PasswordRecoveryService::class, PasswordPolicyService::class, DatabaseSessionAuthenticator::class, QueuedResetDelivery::class, RecoveryWorkScheduler::class, RecoveryProofWork::class, RecoveryDeliveryWorker::class] as $class) {
             $reflection = new \ReflectionClass($class);
             self::assertSame([], $reflection->getProperties(\ReflectionProperty::IS_STATIC), $class . ' 不得用静态属性保存请求状态');
         }
+    }
+
+    public function testNetworkDeliveryLeavesHttpWorkerLoop(): void
+    {
+        $root = dirname(__DIR__, 4);
+        $queued = file_get_contents($root . '/src/Module/Auth/QueuedResetDelivery.php');
+        $worker = file_get_contents($root . '/src/Module/Auth/RecoveryDeliveryWorker.php');
+        self::assertIsString($queued);
+        self::assertIsString($worker);
+        self::assertStringNotContainsString('Timer::add', $queued);
+        self::assertStringContainsString('Client::enqueue', $queued);
+        self::assertStringContainsString('Client::watch', $worker);
+        $channel = file_get_contents($root . '/config/plugin/webman/channel/process.php');
+        self::assertIsString($channel);
+        self::assertStringContainsString('frame://127.0.0.1:', $channel);
+        self::assertStringNotContainsString('frame://0.0.0.0:', $channel);
     }
 
     public function testDeliveryRequiresSafeConfiguredOrigin(): void

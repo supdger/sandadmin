@@ -72,6 +72,12 @@ return [
         'count' => max(1, (int) env('SANDADMIN_TASK_WORKERS', 1)),
         'constructor' => [],
     ],
+    // Custom process: 找回密码邮件/短信专用投递进程，阻塞网络 I/O 不进 HTTP worker。
+    'recovery_delivery' => [
+        'handler' => Sandadmin\Module\Auth\RecoveryDeliveryWorker::class,
+        'count' => max(1, (int) env('SANDADMIN_RECOVERY_DELIVERY_WORKERS', 1)),
+        'constructor' => [],
+    ],
     // Custom process: 按 config/log.php 各通道 retention 每日清理过期日志
     // 文件（T-4/N9）；库表日志清理落地后复用同一 LogRetentionPolicy。
     'log_retention' => [
