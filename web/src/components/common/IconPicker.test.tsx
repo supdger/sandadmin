@@ -7,12 +7,20 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { IconPicker } from './IconPicker';
 
+
+async function flushPopoverPositioning(): Promise<void> {
+  // Semi Popover 在 jsdom 无布局时会走最长 100ms 的定位兜底定时器；
+  // 等它结束再卸载，避开依赖库卸载后读空 trigger 的竞态。
+  await new Promise((resolve) => setTimeout(resolve, 130));
+}
+
 describe('IconPicker', () => {
   it('未选时显示占位，点开后列出图标候选', async () => {
     render(<IconPicker />);
     await userEvent.click(screen.getByRole('button', { name: '选择图标' }));
     const listbox = await screen.findByRole('listbox');
     expect(listbox.querySelectorAll('[role="option"]').length).toBeGreaterThan(10);
+    await flushPopoverPositioning();
   });
 
   it('搜索过滤后点选回调图标名并收起', async () => {
@@ -26,6 +34,7 @@ describe('IconPicker', () => {
     await waitFor(() => {
       expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
     });
+    await flushPopoverPositioning();
   });
 
   it('无匹配时显示空态', async () => {
@@ -33,6 +42,7 @@ describe('IconPicker', () => {
     await userEvent.click(screen.getByRole('button', { name: '选择图标' }));
     await userEvent.type(await screen.findByPlaceholderText('搜索图标'), 'zzz-none');
     expect(await screen.findByText('没有匹配的图标')).toBeInTheDocument();
+    await flushPopoverPositioning();
   });
 
   it('已选可清除为 null', async () => {

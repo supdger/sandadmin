@@ -161,6 +161,26 @@ final class RateLimitMiddlewareTest extends TestCase
         self::assertSame(204, $response->getStatusCode());
         self::assertSame([], $this->fakeStore->hits);
     }
+
+    public function testSudoVerificationPathIsThrottled(): void
+    {
+        $response = $this->middleware()->process(
+            $this->request('POST', '/api/admin/v1/auth/sudo', ['password' => 'not-counted-as-account']),
+            $this->pass(),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertCount(2, $this->fakeStore->hits);
+        self::assertSame('second_factor|ip:203.0.113.9', $this->fakeStore->hits[1]['subject']);
+    }
+
+    public function testMfaStatusReadIsNotInSecondFactorThrottle(): void
+    {
+        $response = $this->middleware()->process($this->request('GET', '/api/admin/v1/me/mfa'), $this->pass());
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertSame([], $this->fakeStore->hits);
+    }
 }
 
 /** 测试替身：记录共享计数入参，按开关模拟超限或存储故障。 */

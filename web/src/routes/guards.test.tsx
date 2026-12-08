@@ -39,6 +39,20 @@ function renderAt(entry: string, extraRoutes: RouteObject[] = []) {
 
 function mockMe(user: { mustChangePassword: boolean; permissions?: string[] }) {
   server.use(
+    http.get(`${base}/me/mfa`, () =>
+      HttpResponse.json({ code: 'OK',
+        data: {
+          enabled: true,
+          required: false,
+          required_reason: null,
+          pending_enrollment: false,
+          recovery_codes_left: 10,
+          must_enroll_mfa: false,
+          available_methods: ['totp', 'recovery_code'],
+        },
+        request_id: 't',
+      }),
+    ),
     http.get(`${base}/me`, () =>
       HttpResponse.json({ code: 'OK',
         data: {
@@ -128,6 +142,50 @@ describe('RequireAuth', () => {
       expect(router.state.location.pathname).toBe('/force-change-password');
     });
     expect(screen.getByText('强制改密页')).toBeInTheDocument();
+  });
+
+  it('does not treat an mfa 401 as a legacy session compatibility state', async () => {
+    setToken('dev-token');
+    mockMe({ mustChangePassword: false });
+    server.use(
+      http.get(`${base}/me/mfa`, () =>
+        HttpResponse.json({ code: 'UNAUTHENTICATED', message: '请先登录', fields: {}, request_id: 't' }, { status: 401 }),
+      ),
+    );
+
+    renderAt('/');
+
+    expect(await screen.findByText('请稍后再试')).toBeInTheDocument();
+    expect(screen.queryByText('工作台内容')).not.toBeInTheDocument();
+  });
+
+  it('redirects an account that must enroll mfa to the security tab', async () => {
+    setToken('t-1');
+    mockMe({ mustChangePassword: false });
+    server.use(
+      http.get(`${base}/me/mfa`, () =>
+        HttpResponse.json({ code: 'OK',
+          data: {
+            enabled: false,
+            required: true,
+            required_reason: 'admin',
+            pending_enrollment: false,
+            recovery_codes_left: 0,
+            must_enroll_mfa: true,
+            available_methods: [],
+          },
+          request_id: 't',
+        }),
+      ),
+    );
+
+    const router = renderAt('/', [{ path: '/profile', element: <div>安全设置页</div> }]);
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/profile');
+    });
+    expect(router.state.location.search).toBe('?tab=security');
+    expect(await screen.findByText('安全设置页')).toBeInTheDocument();
   });
 
   it('renders the protected outlet for a normal signed-in user', async () => {

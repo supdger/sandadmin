@@ -3,6 +3,7 @@ import { cleanup } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll } from 'vitest';
 
 import { server } from '@/mocks/server';
+import { __securityMock } from '@/mocks/handlers/security';
 
 // Node's built-in `localStorage` global is inert without a backing file and
 // blocks jsdom's from being injected into the test environment. Install a
@@ -130,6 +131,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   server.resetHandlers();
+  __securityMock.reset();
 });
 
 afterAll(() => {

@@ -22,11 +22,11 @@ use Webman\Http\Response;
 use Webman\MiddlewareInterface;
 
 /**
- * 登录与公开认证端点的共享计数限流。第一批覆盖现有 /core 登录、验证码、
- * 及预留 /api/auth 登录/验证码/找回路径；健康探针按契约不查库、不查 Redis，
+ * 登录、公开认证与口令/第二因子直验端点的共享计数限流。覆盖现有 /core 登录、验证码、
+ * 预留 /api/auth 登录/验证码/找回路径，以及 sudo/MFA 直接验证路径；健康探针按契约不查库、不查 Redis，
  * 故不在本批计数面内。每条命中请求先计全局公开桶，安全端点
  * 再计自己的敏感桶；账号失败软阈值/验证码票据属后续登录链，本批只按既定公开阈值限速。
- * 本批覆盖端点全是安全敏感公开面，存储不可用时 fail-closed。
+ * 本批覆盖端点全是安全敏感面，存储不可用时 fail-closed。
  */
 final class RateLimitMiddleware implements MiddlewareInterface
 {
@@ -44,6 +44,15 @@ final class RateLimitMiddleware implements MiddlewareInterface
         '/api/auth/captcha/verify',
         '/api/admin/v1/auth/captcha',
         '/api/admin/v1/auth/captcha/verify',
+    ];
+
+    /** @var list<string> 口令/第二因子直接验证面，键是「方法 + 空格 + 路径」 */
+    private const SECOND_FACTOR_PATHS = [
+        'POST /api/admin/v1/auth/sudo',
+        'POST /api/admin/v1/me/mfa/enrollments',
+        'POST /api/admin/v1/me/mfa/enrollments/confirm',
+        'POST /api/admin/v1/me/mfa/recovery-codes',
+        'DELETE /api/admin/v1/me/mfa',
     ];
 
     /** worker 级共享计数存储；只在首次命中时 lazy 绑定，不保存请求状态。 */
@@ -77,7 +86,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
 
     public function process(Request $request, callable $handler): Response
     {
-        $group = self::groupOf($request->path());
+        $group = self::groupOf(strtoupper($request->method()), $request->path());
         if ($group === null || strtoupper($request->method()) === 'OPTIONS') {
             return $this->downstream($request, $handler);
         }
@@ -117,7 +126,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
             }
         }
 
-        if ($group === 'login' || $group === 'recovery') {
+        if ($group === 'login' || $group === 'recovery' || $group === 'second_factor') {
             $rule = $this->loginRule();
             $result = $this->hit(
                 $request,
@@ -210,8 +219,11 @@ final class RateLimitMiddleware implements MiddlewareInterface
         return $response;
     }
 
-    private static function groupOf(string $path): ?string
+    private static function groupOf(string $method, string $path): ?string
     {
+        if (in_array($method . ' ' . $path, self::SECOND_FACTOR_PATHS, true)) {
+            return 'second_factor';
+        }
         if (in_array($path, self::LOGIN_PATHS, true)) {
             return 'login';
         }

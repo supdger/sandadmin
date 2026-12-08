@@ -66,8 +66,8 @@ flowchart LR
 | 会话令牌与摘要 | 内核 | 高 | 高 | 高 | 浏览器 Cookie + sand_system_session（只存摘要） | 会话被接管 | 会话伪造/吊销状态被改 | 全员掉线 |
 | authz_version 与吊销状态 | 内核 | 低 | 极高 | 高 | sand_system_user/session | 无 | 旧会话复活、权限变更不生效 | 误判会话失效 |
 | 机器令牌摘要与 scope | 内核 | 高 | 极高 | 中 | sand_system_api_token（表未建） | 机器身份被盗用 | scope 被放大 | 自动化停摆 |
-| sudo 窗口（sudo_until_time） | 内核 | 中 | 极高 | 中 | 会话行（未实现） | 窗口被盗用 | 高危操作绕过二次验证 | 高危操作不可用 |
-| TOTP 密钥与恢复码摘要 | 内核 | 极高 | 高 | 中 | 未实现（设计：只存摘要） | 双因素被绕过/复制 | 恢复码被替换 | 用户被锁死 |
+| sudo 窗口（sudo_until_time） | 内核 | 中 | 极高 | 中 | 会话行（候选迁移草案；读写实现已进本分支） | 窗口被盗用 | 高危操作绕过二次验证 | 高危操作不可用 |
+| TOTP 密钥与恢复码摘要 | 内核 | 极高 | 高 | 中 | 候选迁移草案：密钥存 AES-256-GCM 密文、恢复码只存 SHA-256 摘要 | 双因素被绕过/复制 | 恢复码被替换 | 用户被锁死 |
 | 登录/审计日志 | 内核 | 中 | 高 | 中 | sand_system_audit_log/login_log | 攻击面情报泄露 | 抵赖与痕迹清除 | 无法取证 |
 
 ## 五、安全不变量清单
@@ -84,6 +84,8 @@ flowchart LR
 | AUTH-INV-8 | 旧 JWT/Bearer 一律 401；不存在第三条免登录/内部令牌路；dev-login 链编译期剔除 | 遗留/旁路通道进生产 | 启动断言 + 构建门禁 | 规范 `security-auth.md` 3.1 节；哨兵剔除 `server/src/Http/BizKernel.php:83-94`；`tools/check-no-dev-login.php` | 部分：dev 面剔除机制在 main，机器令牌未实现 |
 | AUTH-INV-9 | 授权不越级：目标权限集 ⊆ 操作人权限集，保存前必查 | 低权限自助提权 | 测试（设计） | 规范 `security-auth.md` 第三节；main 未见统一强制（未找到证据） | 设计已定但未落地 |
 | AUTH-INV-10 | 审计与日志不落口令/Cookie/票据/验证码答案/密钥材料；actor 取 RequestContext | 日志成泄露源、审计不可信 | 测试 + 静态检查 | 规范 `security-auth.md` 第五节；脱敏器与 SensitiveString（#121，**PR 未合并**） | 部分：规范在，统一脱敏未落地 |
+| AUTH-INV-11 | TOTP 密钥只存字段级密文，验证码时间步单调推进；恢复码只存摘要且单次原子核销 | 第二因子被复制或重放 | 单元/安全回归测试 | `server/src/Domain/Security/Totp.php`、`server/src/Application/Security/MfaService.php`、`server/tests/Unit/Application/Security/MfaServiceTest.php` | 本分支已落地；正式迁移仍未入库 |
+| AUTH-INV-12 | sudo 窗口绑当前会话与用户，只读 `sudo_until_time`；过期、吊销、未认证均拒绝，进程内不保存窗口状态 | 高危操作绕过再验证或跨请求串权 | 单元/安全回归测试 | `server/src/Http/Middleware/SudoMiddleware.php`、`server/src/Application/Security/SudoService.php`、`server/tests/Unit/Http/Middleware/SudoMiddlewareTest.php` | 本分支已落地；生产认证链仍未接上 |
 
 ## 六、STRIDE 逐项分析
 
@@ -172,8 +174,8 @@ flowchart LR
 | 受影响资产/边界 | 审计与登录日志 |
 | #109 编号 | X2、X5 |
 | 3k 高危编号 | 无直接对应（S7 为中危） |
-| 现有防护 | 设计：sudo 再验证清单+窗口 10 分钟绑会话（`security-auth.md:28`）；审计 actor 一律取 RequestContext（同文件 `:9`）；两张安全日志表只 INSERT+SELECT（同文件 `:55`）；安全日志留存 ≥183 天（X5/#122，**PR 未合并**） |
-| 缺口 | 现状缺口：sudo 机制、登录日志、TOTP 全部未实现；`sand_system_audit_log` 写面与库账号分离的落实未找到证据；安全日志留存在 #122 未合并。规模化后新增缺口：无额外 |
+| 现有防护 | 设计：sudo 再验证清单+窗口 10 分钟绑会话（`security-auth.md:28`）；本分支已将 `x-sudo` 高危路由接入 `SudoMiddleware` 并补测试；成功的 MFA 绑定、关闭、恢复码轮换与代人重置和业务变更同事务写安全审计；审计 actor 一律取 RequestContext（同文件 `:9`）；两张安全日志表只 INSERT+SELECT（同文件 `:55`）；安全日志留存 ≥183 天（X5/#122，**PR 未合并**） |
+| 缺口 | 现状缺口：登录日志未实现，sudo/TOTP 依赖的生产认证链与正式迁移未落地，sudo 成败与登录安全事件审计仍未成链；`sand_system_audit_log` 写面与库账号分离的落实未找到证据；安全日志留存在 #122 未合并。规模化后新增缺口：无额外 |
 | 归属 | 1.0（sudo/审计随 HR4 与 X2 落地） |
 | 验证/门禁 | 高危动作无 sudo 拒绝用例；审计行 actor 与 RequestContext 一致的契约测试；审计表无删改入口检查 |
 
@@ -234,8 +236,8 @@ flowchart LR
 | 受影响资产/边界 | RBAC 全量、超管身份 |
 | #109 编号 | X1 |
 | 3k 高危编号 | S1（HR4-a/M-06）、S2（HR4-b/M-07） |
-| 现有防护 | 设计：授权不越级保存前必查、is_super 只有超管能授予且走 sudo（`security-auth.md:26`）；禁字面特判（同文件 `:8`）；高危清单+SUDO_REQUIRED 契约（同文件 `:28`） |
-| 缺口 | 现状缺口：sudo/窗口/高危清单全部未实现；越级检查的统一强制未找到证据（`UserService` 内有 ADMIN_CODES 常量，但是否覆盖全部写面需逐处复核）；启动断言「id===1 旁路不存在」未实现证据（规范 `security-auth.md:65`）。规模化后新增缺口：无额外 |
+| 现有防护 | 设计：授权不越级保存前必查、is_super 只有超管能授予且走 sudo（`security-auth.md:26`）；禁字面特判（同文件 `:8`）；高危清单+SUDO_REQUIRED 契约（同文件 `:28`）；本分支已为清单路由生成 `SudoMiddleware` 挂载并补未认证/缺窗口/过期窗口测试 |
+| 缺口 | 现状缺口：sudo 依赖的生产认证链与正式迁移未落地，越级检查的统一强制未找到证据（`UserService` 内有 ADMIN_CODES 常量，但是否覆盖全部写面需逐处复核）；启动断言「id===1 旁路不存在」未实现证据（规范 `security-auth.md:65`）。规模化后新增缺口：无额外 |
 | 归属 | 1.0（HR4-a/b + sudo 实装） |
 | 验证/门禁 | 越级分配 403+审计用例；无 sudo 调高危接口返回 SUDO_REQUIRED 用例 |
 
@@ -355,12 +357,13 @@ SandAdmin 是常驻进程 PHP，中间件错配的成本比 Go 更高（无编�
 现状缺口（首期即存在，均为高危）：
 
 1. 生产认证链未进主仓：Authenticator 只有接口、PrincipalProvider
-   fail-closed、登录链/锁定/2FA/sudo/机器令牌未实现（3k S1）；
+   fail-closed、登录链/锁定/机器令牌未实现；本分支的 2FA/sudo
+   实现因此仍是待接入能力，不能算作生产可用闭环（3k S1）；
 2. 授权与数据范围无统一强制（3k S2）；
 3. 登录与公开端点无限流，限流器只有进程内 dev 实现（3k R5）；
 4. 统一脱敏与 SensitiveString 未合并（#121）、安全日志留存在
    #122——两条均**PR 未合并，不计入 main 已落地**；
-5. sudo/TOTP/找回密码整条链未实现。
+5. 找回密码整条链未实现；sudo/TOTP 的正式迁移与生产认证链接入未完成。
 
 规模化后新增缺口：
 

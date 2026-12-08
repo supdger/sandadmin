@@ -12,6 +12,8 @@ use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Infra\Auth\DatabaseSessionAuthenticator;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Webman\Http\Request;
 use Webman\Http\Response;
 use Webman\MiddlewareInterface;
@@ -25,10 +27,23 @@ use Webman\MiddlewareInterface;
  */
 final class AuthMiddleware implements MiddlewareInterface
 {
+    private readonly Authenticator $authenticator;
+
+    private readonly RequestContextStore $contexts;
+
     public function __construct(
-        private readonly Authenticator $authenticator,
-        private readonly RequestContextStore $contexts,
+        ?Authenticator $authenticator = null,
+        ?RequestContextStore $contexts = null,
     ) {
+        if ($authenticator === null) {
+            $database = ProcessDatabase::fromWebman();
+            if ($database === null) {
+                throw new \RuntimeException('数据库配置未完成，无法执行会话认证');
+            }
+            $authenticator = new DatabaseSessionAuthenticator($database->dbal());
+        }
+        $this->authenticator = $authenticator;
+        $this->contexts = $contexts ?? new RequestContextStore();
     }
 
     public function process(Request $request, callable $handler): Response

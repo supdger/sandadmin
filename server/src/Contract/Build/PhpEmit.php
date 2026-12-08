@@ -82,6 +82,22 @@ final class PhpEmit
         foreach ($classes as $class) {
             $lines[] = 'use ' . $class . ';';
         }
+        $hasSudoRoute = false;
+        $hasSessionRoute = false;
+        foreach ($operations as $op) {
+            if ($op['sudo_required']) {
+                $hasSudoRoute = true;
+            }
+            if (self::requiresSessionAuthentication($op)) {
+                $hasSessionRoute = true;
+            }
+        }
+        if ($hasSessionRoute) {
+            $lines[] = 'use Sandadmin\\Http\\Middleware\\AuthMiddleware;';
+        }
+        if ($hasSudoRoute) {
+            $lines[] = 'use Sandadmin\\Http\\Middleware\\SudoMiddleware;';
+        }
         $lines[] = 'use Webman\Route;';
         $lines[] = '';
         $lines[] = '// Config::loadFromDir 会按 *.php 误包本表（只排除基名 route.php）：';
@@ -96,7 +112,18 @@ final class PhpEmit
             [$class, $method] = explode('::', $op['handler'], 2);
             $basename = self::classBasename($class);
             $verb = strtolower($op['method']);
-            $lines[] = "Route::{$verb}('{$op['path']}', [{$basename}::class, '{$method}']);";
+            $route = "Route::{$verb}('{$op['path']}', [{$basename}::class, '{$method}'])";
+            $middleware = [];
+            if (self::requiresSessionAuthentication($op)) {
+                $middleware[] = 'AuthMiddleware::class';
+            }
+            if ($op['sudo_required']) {
+                $middleware[] = 'SudoMiddleware::class';
+            }
+            if ($middleware !== []) {
+                $route .= '->middleware([' . implode(', ', $middleware) . '])';
+            }
+            $lines[] = $route . ';';
         }
         $lines[] = '';
 
@@ -460,6 +487,18 @@ final class PhpEmit
         }
 
         return var_export($key, true);
+    }
+
+    /**
+     * MFA/sudo 端点必须拿到数据库会话编号；公开找回端点不在本控制器内。
+     *
+     * @param array<string, mixed> $op
+     */
+    private static function requiresSessionAuthentication(array $op): bool
+    {
+        return ($op['sudo_required'] ?? false) === true
+            || (is_string($op['handler'] ?? null)
+                && str_starts_with((string) $op['handler'], 'Sandadmin\\Http\\SecurityController::'));
     }
 
     private static function classBasename(string $class): string
