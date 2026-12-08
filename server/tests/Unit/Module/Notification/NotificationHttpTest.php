@@ -137,12 +137,12 @@ final class NotificationHttpTest extends TestCase
         );
 
         self::assertSame(200, $legacy['status'], 'OFFSET 恰好 1000 必须仍然允许');
-        $legacyData = $legacy['body']['data'] ?? null;
-        self::assertIsArray($legacyData);
-        self::assertSame(1, $legacyData['total'] ?? null);
-        self::assertSame(51, $legacyData['page'] ?? null);
-        self::assertSame(20, $legacyData['page_size'] ?? null);
-        self::assertArrayHasKey('items', $legacyData);
+        $legacyPayload = $legacy['body']['data'] ?? null;
+        self::assertIsArray($legacyPayload);
+        self::assertSame(1, $legacyPayload['total'] ?? null);
+        self::assertSame(51, $legacyPayload['page'] ?? null);
+        self::assertSame(20, $legacyPayload['page_size'] ?? null);
+        self::assertArrayHasKey('items', $legacyPayload);
 
         $cursorConnection = $this->mockConnection(true);
         $cursorConnection->method('fetchAllAssociative')->willReturnCallback(
