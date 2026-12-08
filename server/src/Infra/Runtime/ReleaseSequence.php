@@ -477,32 +477,72 @@ final class ReleaseSequence
     }
 
     /**
-     * 读取目标实例自己的 outbound 配置。只加载配置层，不跑 worker bootstrap；
-     * release CLI 是单目标短生命周期进程，.env 加载口径与 start.php 保持一致。
+     * 读取目标实例自己的 outbound 信任配置。只解析 .env 中与探测 trust store
+     * 直接相关的两个键，不执行目标实例 PHP 配置代码，也不跑 worker bootstrap。
      *
      * @return array<string, mixed>
      */
     private static function outboundConfig(string $serverRoot): array
     {
-        $file = rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/config/outbound.php';
+        $fileValues = self::envFileValues($serverRoot);
+        $config = [];
+        $systemPath = self::envValue('SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH', $fileValues);
+        if (is_string($systemPath) && trim($systemPath) !== '') {
+            $config['system_ca_bundle_path'] = trim($systemPath);
+        }
+        $internalPaths = self::envValue('SAND_OUTBOUND_INTERNAL_CA_PATHS', $fileValues);
+        if (is_string($internalPaths)) {
+            $config['internal_ca_paths'] = array_values(array_filter(array_map(
+                'trim',
+                explode(',', $internalPaths),
+            ), static fn (string $path): bool => $path !== ''));
+        }
+
+        return $config;
+    }
+
+    /**
+     * @return array<string, string|null>
+     */
+    private static function envFileValues(string $serverRoot): array
+    {
+        $file = rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env';
         if (!is_file($file)) {
             return [];
         }
-        if (is_file(rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env')) {
-            \Dotenv\Dotenv::createUnsafeMutable($serverRoot)->load();
+        $content = file_get_contents($file);
+        if ($content === false) {
+            throw new \RuntimeException('目标实例 .env 读取失败');
         }
-        $config = include $file;
-        if (!is_array($config)) {
-            throw new \RuntimeException('目标实例 config/outbound.php 必须返回数组');
+        try {
+            return \Dotenv\Dotenv::parse($content);
+        } catch (\Dotenv\Exception\InvalidFileException $error) {
+            throw new \RuntimeException('目标实例 .env 解析失败：' . $error->getMessage(), 0, $error);
         }
-        $outbound = [];
-        foreach ($config as $key => $value) {
-            if (is_string($key)) {
-                $outbound[$key] = $value;
-            }
-        }
+    }
 
-        return $outbound;
+    /**
+     * start.php 使用 mutable dotenv：.env 中已定义的键优先；未定义时按
+     * $_SERVER、$_ENV、putenv 的顺序读当前进程环境。
+     *
+     * @param array<string, string|null> $fileValues
+     */
+    private static function envValue(string $key, array $fileValues): ?string
+    {
+        if (array_key_exists($key, $fileValues)) {
+            return $fileValues[$key];
+        }
+        foreach ([$_SERVER, $_ENV] as $source) {
+            if (!array_key_exists($key, $source)) {
+                continue;
+            }
+            $value = $source[$key];
+
+            return is_scalar($value) ? (string) $value : null;
+        }
+        $value = getenv($key);
+
+        return $value === false ? null : $value;
     }
 
     private static function httpStatus(CurlOutboundClient $client, string $url): ?int

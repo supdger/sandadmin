@@ -106,8 +106,11 @@ final class ReleaseSequenceTest extends TestCase
     {
         $this->backupEnv('SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH', 'SAND_OUTBOUND_INTERNAL_CA_PATHS');
         $root = $this->scratch();
-        mkdir($root . '/config', 0777, true);
-        copy(dirname(__DIR__, 4) . '/config/outbound.php', $root . '/config/outbound.php');
+        foreach (['SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH', 'SAND_OUTBOUND_INTERNAL_CA_PATHS'] as $key) {
+            putenv($key . '=/process-env-wrong.pem');
+            $_ENV[$key] = '/process-env-wrong.pem';
+            $_SERVER[$key] = '/process-env-wrong.pem';
+        }
         $system = $root . '/system.pem';
         file_put_contents($system, self::certificate('release-system-root'));
         $missing = $root . '/missing-internal.pem';
