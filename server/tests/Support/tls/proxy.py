@@ -143,17 +143,32 @@ def main():
     context.load_cert_chain(args.cert, args.key)
     backend_context = ssl.create_default_context(cafile=args.ca)
     backend_context.minimum_version = ssl.TLSVersion.TLSv1_2
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(('127.0.0.1', args.listen))
-    listener.listen(32)
+    # localhost 在双栈主机上同时解析到 ::1 与 127.0.0.1；只监听 IPv4 会让
+    # libpq 先撞 ::1 的 connection refused，把环境噪声混进 TLS 负例的错误文本。
+    listeners = []
+    for family, address in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
+        listener = socket.socket(family, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6:
+            listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        try:
+            listener.bind((address, args.listen))
+        except OSError:
+            listener.close()
+            if family == socket.AF_INET:
+                raise
+            continue
+        listener.listen(32)
+        listeners.append(listener)
     while True:
-        client, _ = listener.accept()
-        threading.Thread(
-            target=handle,
-            args=(client, args.backend_host, args.backend_port, args.protocol, context, backend_context),
-            daemon=True,
-        ).start()
+        readable, _, _ = select.select(listeners, [], [])
+        for listener in readable:
+            client, _ = listener.accept()
+            threading.Thread(
+                target=handle,
+                args=(client, args.backend_host, args.backend_port, args.protocol, context, backend_context),
+                daemon=True,
+            ).start()
 
 
 if __name__ == '__main__':

@@ -203,7 +203,7 @@ final class MigrationRunnerTest extends TestCase
     {
         $this->resetSchema();
         $runner = $this->runner();
-        $runner->upgrade();
+        $runner->upgrade('0008');
         $attempt = $this->conn()->fetchAssociative(
             "SELECT id FROM sand_system_migration_attempt WHERE version = '0008' AND direction = 'up'"
         );
@@ -255,7 +255,7 @@ final class MigrationRunnerTest extends TestCase
         ));
 
         $report = $runner->upgrade();
-        self::assertCount(7, $report['executed']);
+        self::assertCount(10, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
     }
 
@@ -434,12 +434,7 @@ final class MigrationRunnerTest extends TestCase
         }
         $this->resetSchema();
         $runner = $this->runner();
-        $runner->upgrade();
-        // 该用例构造的是 0007 的 MySQL DML 回执缺口；先把 0008 从 scratch 库证据里移除，
-        // 避免人工删除 0007 账本行时被更高版本的已记账边界先按序列断档拦截。
-        $this->conn()->executeStatement("DELETE FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0008'");
-        $this->conn()->executeStatement("DELETE FROM sand_system_migration_attempt WHERE version = '0008'");
-        $this->conn()->executeStatement('DROP TABLE sand_system_id_node');
+        $runner->upgrade('0007');
 
         $attempt = $this->conn()->fetchAssociative(
             "SELECT id, step_count FROM sand_system_migration_attempt WHERE version = '0007' AND direction = 'up'"
@@ -534,6 +529,12 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
         $runner->upgrade();
+        // 先正常回退 0011–0009 让 0008 成为最新 applied，再把 0008 down 单独暴露给消费者阻断场景
+        $rollback = $runner->downgrade('host', '0008');
+        self::assertSame(
+            ['0011', '0010', '0009'],
+            array_map(static fn (array $item): string => $item['version'], $rollback['executed']),
+        );
         $consumer = DriverManager::getConnection(self::dbParams(self::scratchName()));
         $consumer->fetchOne('SELECT 1');
 
@@ -618,7 +619,7 @@ final class MigrationRunnerTest extends TestCase
         $status = $this->runner()->status();
         $after = MigrationSchema::probeObjects($this->conn(), self::dialect());
 
-        self::assertCount(8, $status['pending']);
+        self::assertCount(11, $status['pending']);
         self::assertSame([], $status['open_attempts']);
         self::assertSame($before, $after);
         self::assertFalse($this->tableExists('sand_system_migration_attempt'));

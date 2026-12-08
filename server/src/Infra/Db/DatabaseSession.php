@@ -29,7 +29,7 @@ final class DatabaseSession
         }
         $dialect = SqlDialect::fromPdo($pdo);
         foreach ($dialect->sessionStatements($purpose) as $statement) {
-            $pdo->exec($statement);
+            DatabaseControl::exec($pdo, $statement);
         }
         self::assertInitialized($pdo, $dialect, $purpose);
     }
@@ -46,7 +46,7 @@ final class DatabaseSession
             if ($purpose === self::PURPOSE_RUNTIME) {
                 $select .= ", current_setting('idle_in_transaction_session_timeout')::interval = interval '10 seconds' AS idle_timeout_ok";
             }
-            $statement = $pdo->query($select);
+            $statement = DatabaseControl::query($pdo, $select);
             $row = $statement instanceof \PDOStatement ? $statement->fetch(PDO::FETCH_ASSOC) : false;
             $idleOk = $purpose === self::PURPOSE_MIGRATION
                 || (is_array($row) && in_array($row['idle_timeout_ok'] ?? false, [true, 't', '1', 1], true));
@@ -64,7 +64,8 @@ final class DatabaseSession
             return;
         }
 
-        $statement = $pdo->query(
+        $statement = DatabaseControl::query(
+            $pdo,
             'SELECT @@session.time_zone AS time_zone, @@session.sql_mode AS sql_mode, '
             . '@@session.transaction_isolation AS transaction_isolation, @@session.max_execution_time AS max_execution_time, '
             . '@@session.innodb_lock_wait_timeout AS innodb_lock_wait_timeout, @@session.lock_wait_timeout AS lock_wait_timeout, '

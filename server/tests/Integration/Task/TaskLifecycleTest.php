@@ -15,6 +15,7 @@ use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Task\TaskState;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgTaskCase;
+use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 
 /**
  * 投递 → 认领 → 执行 → 回写 的端到端验证（真实数据库，pgsql 与 mysql 双库通用）。
@@ -61,7 +62,7 @@ final class TaskLifecycleTest extends PgTaskCase
     public function testLegacyNumberingCompatibility(): void
     {
         $backup = LegacyIdFixture::enableLeased();
-        $mounted = SnowflakeRuntime::generator();
+        self::assertTrue(SnowflakeRuntime::isReady());
         SnowflakeRuntime::reset();
         try {
             // 未挂载发号器也能投递，证明 PdoTaskStore 没有越过 task_run 激活门禁。
@@ -75,7 +76,7 @@ final class TaskLifecycleTest extends PgTaskCase
             self::assertSame($task->publicId, $again->publicId);
         } finally {
             SnowflakeRuntime::reset();
-            SnowflakeRuntime::mount($mounted);
+            SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
             LegacyIdFixture::restoreEnv($backup);
         }
     }

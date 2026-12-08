@@ -136,7 +136,8 @@ final class TlsProxyHarness
     private static function proxiedConfig(array $fixture, string $certificate): array
     {
         $config = $certificate === 'plain' ? $fixture['plain'] : $fixture['base'];
-        $config['host'] = $config['driver'] === 'pdo_pgsql' ? 'localhost' : '127.0.0.1';
+        // 统一走 127.0.0.1：证书 SAN 只含 IPv4 回环，localhost 会先试 ::1 引入无关拒绝噪声。
+        $config['host'] = '127.0.0.1';
         $config['port'] = self::proxyPort($fixture['base']['port'], $certificate);
         $config['app_env'] = 'test';
         $config['tls'] = [
@@ -260,7 +261,7 @@ final class TlsProxyHarness
     private static function tlsServerConfig(array $fixture): array
     {
         $config = $fixture['base'];
-        $config['host'] = $config['driver'] === 'pdo_pgsql' ? 'localhost' : '127.0.0.1';
+        $config['host'] = '127.0.0.1';
         $config['app_env'] = 'test';
         $config['tls'] = [
             'mode' => 'verify-full',
@@ -276,7 +277,7 @@ final class TlsProxyHarness
     private static function waitServer(array $base, string $directory): void
     {
         $config = $base;
-        $config['host'] = $config['driver'] === 'pdo_pgsql' ? 'localhost' : '127.0.0.1';
+        $config['host'] = '127.0.0.1';
         $config['app_env'] = 'test';
         $config['tls'] = [
             'mode' => 'verify-full',

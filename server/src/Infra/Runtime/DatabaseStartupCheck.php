@@ -29,8 +29,8 @@ final class DatabaseStartupCheck
         $transport = DatabaseTransport::fromConfig($databaseConfig);
         try {
             $pdo = $transport->connect($generation, $sqlObserver, $connectionName);
-        } catch (\PDOException) {
-            throw new \RuntimeException('数据库连接建立失败');
+        } catch (\PDOException $error) {
+            throw new \RuntimeException('数据库连接建立失败', 0, $error);
         }
         self::assertEstablished($pdo, $transport);
         DatabaseSession::initialize($pdo, $purpose);

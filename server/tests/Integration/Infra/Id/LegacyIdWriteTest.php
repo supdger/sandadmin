@@ -36,6 +36,7 @@ use Sandadmin\Module\Package\PackageTrustAudit;
 use Sandadmin\Task\Clock;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
+use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 
 /** 验证 leased 模式下的显式雪花写点与存量自增行兼容。 */
 #[Group('integration')]
@@ -362,17 +363,19 @@ final class LegacyIdWriteTest extends PgFileCase
         ]);
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $environment);
         self::assertIsResource($process);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
         fclose($pipes[1]);
         fclose($pipes[2]);
         $exit = proc_close($process);
-        self::assertSame(0, $exit);
+        self::assertSame(0, $exit, '纯运维 CLI 启动失败：' . (is_string($stderr) ? $stderr : '') . (is_string($stdout) ? $stdout : ''));
         $afterStmt = self::pdo()->query('SELECT COUNT(*) FROM sand_system_id_node');
         self::assertInstanceOf(\PDOStatement::class, $afterStmt);
         $afterCount = (int) $afterStmt->fetchColumn();
         self::assertSame($beforeCount, $afterCount, '纯运维 CLI 命令不得占用发号节点');
     }
 
-    public function testPackageOpsCliBootsPolicyAndWritesAuditId(): void
+    public function testPackageOpsCliRejectsUnleasedAudit(): void
     {
         $kid = 'integration-cli-' . bin2hex(random_bytes(4));
         $keypair = sodium_crypto_sign_keypair();
@@ -404,21 +407,23 @@ final class LegacyIdWriteTest extends PgFileCase
         fclose($pipes[1]);
         fclose($pipes[2]);
         $exit = proc_close($process);
+        $whitelistExists = is_file($trustDir . '/whitelist.json');
         foreach ([$publicFile, $trustDir . '/whitelist.json', $trustDir . '/.whitelist.lock'] as $file) {
             if (is_file($file)) {
                 unlink($file);
             }
         }
         rmdir($trustDir);
-        self::assertSame(0, $exit, 'package-ops leased CLI 启动失败：' . (is_string($stderr) ? $stderr : ''));
-        self::assertIsString($stdout);
-        self::assertStringContainsString($kid, $stdout);
+        self::assertSame(1, $exit, '无租约交接的 package-ops 必须 fail-closed：' . (is_string($stderr) ? $stderr : '') . (is_string($stdout) ? $stdout : ''));
+        self::assertIsString($stderr);
+        self::assertStringContainsString('审计写入失败', $stderr);
+        self::assertFalse($whitelistExists, '审计写入失败时公钥不得激活进白名单');
 
         $statement = self::pdo()->prepare(
-            "SELECT id FROM sand_system_audit_log WHERE action = 'package_trust_add' AND target_id = :kid"
+            "SELECT COUNT(*) FROM sand_system_audit_log WHERE action = 'package_trust_add' AND target_id = :kid"
         );
         $statement->execute(['kid' => $kid]);
-        LegacyIdFixture::assertSnowflakeId($statement->fetchColumn());
+        self::assertSame(0, (int) $statement->fetchColumn(), '无租约交接时不得写入伪装成功的审计行');
     }
 
     public function testSwitchBackToDatabaseDefaultDoesNotReuseCommittedIds(): void
@@ -498,7 +503,6 @@ final class LegacyIdWriteTest extends PgFileCase
 
     public function testDuplicateOrDeniedIdNeverCommits(): void
     {
-        $mounted = SnowflakeRuntime::generator();
         $fixedMs = (new \DateTimeImmutable('2026-01-02T00:00:00+00:00'))->getTimestamp() * 1000;
         $makeFixedGenerator = static function () use ($fixedMs): \Sandadmin\Infra\Id\LeasedSnowflake {
             $monoMs = 1_000_000;
@@ -595,7 +599,7 @@ final class LegacyIdWriteTest extends PgFileCase
             self::assertSame(0, (int) $count->fetchColumn());
         } finally {
             SnowflakeRuntime::reset();
-            SnowflakeRuntime::mount($mounted);
+            SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
         }
     }
 

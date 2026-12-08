@@ -45,8 +45,14 @@ final class LegacyIdWatermark
             }
         } finally {
             if ($statsExpiry !== null) {
+                // 原生预处理下 execute 数组会把整数绑成字符串，MySQL 8.4 拒绝字符串类型的
+                // information_schema_stats_expiry（错误 1232），必须显式 PARAM_INT 绑定。
                 $restore = $pdo->prepare('SET SESSION information_schema_stats_expiry = ?');
-                if (!$restore instanceof \PDOStatement || !$restore->execute([$statsExpiry])) {
+                if (!$restore instanceof \PDOStatement) {
+                    throw new SnowflakeConfigException('无法恢复 MySQL 元数据缓存策略');
+                }
+                $restore->bindValue(1, $statsExpiry, \PDO::PARAM_INT);
+                if (!$restore->execute()) {
                     throw new SnowflakeConfigException('无法恢复 MySQL 元数据缓存策略');
                 }
             }

@@ -160,16 +160,30 @@ final class DatabaseTransport
         ?SqlObserverInterface $sqlObserver = null,
         string $connectionName = 'default',
     ): PDO {
-        return new SlowQueryPdo(
-            $this->dsn(),
-            $this->config['user'],
-            $this->config['password'],
-            $this->pdoOptions(),
-            $this->driver(),
-            $generation,
-            $sqlObserver,
-            $connectionName,
-        );
+        try {
+            return new SlowQueryPdo(
+                $this->dsn(),
+                $this->config['user'],
+                $this->config['password'],
+                $this->pdoOptions(),
+                $this->driver(),
+                $generation,
+                $sqlObserver,
+                $connectionName,
+            );
+        } catch (\PDOException $error) {
+            // verify-full 下 mysql 对明文端点的协商失败只剩 2006 gone away，
+            // 必须归类为安全传输握手拒绝并保留底层错误链，避免被误读成普通网络故障。
+            if ($this->driver() === 'pdo_mysql' && $this->usesTls() && self::isMysqlHandshakeFailure($error)) {
+                throw new \RuntimeException('MySQL 安全传输握手失败：端点未完成 TLS 协商，连接未通过验证', 0, $error);
+            }
+            throw $error;
+        }
+    }
+
+    private static function isMysqlHandshakeFailure(\PDOException $error): bool
+    {
+        return preg_match('/server has gone away|lost connection|\[2006\]|\[2013\]/i', $error->getMessage()) === 1;
     }
 
     public function assertSecureIdentity(PDO $pdo): void
@@ -178,7 +192,7 @@ final class DatabaseTransport
             return;
         }
         if ($this->driver() === 'pdo_pgsql') {
-            $statement = $pdo->query('SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()');
+            $statement = DatabaseControl::query($pdo, 'SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()');
             if ($statement === false) {
                 throw new \RuntimeException('PostgreSQL TLS 会话状态查询失败');
             }
@@ -190,7 +204,7 @@ final class DatabaseTransport
             return;
         }
 
-        $cipherStatement = $pdo->query("SHOW STATUS LIKE 'Ssl_cipher'");
+        $cipherStatement = DatabaseControl::query($pdo, "SHOW STATUS LIKE 'Ssl_cipher'");
         if ($cipherStatement === false) {
             throw new \RuntimeException('MySQL TLS 会话状态查询失败');
         }
@@ -199,7 +213,7 @@ final class DatabaseTransport
         if (!is_string($cipherValue) || trim($cipherValue) === '') {
             throw new \RuntimeException('MySQL TLS 会话状态未通过验证');
         }
-        $requiredStatement = $pdo->query("SHOW VARIABLES LIKE 'require_secure_transport'");
+        $requiredStatement = DatabaseControl::query($pdo, "SHOW VARIABLES LIKE 'require_secure_transport'");
         if ($requiredStatement === false) {
             throw new \RuntimeException('MySQL 安全传输要求查询失败');
         }
@@ -213,7 +227,7 @@ final class DatabaseTransport
     public function assertPrimaryRole(PDO $pdo): void
     {
         if ($this->driver() === 'pdo_pgsql') {
-            $statement = $pdo->query('SELECT pg_is_in_recovery()');
+            $statement = DatabaseControl::query($pdo, 'SELECT pg_is_in_recovery()');
             if ($statement === false) {
                 throw new \RuntimeException('PostgreSQL 主库角色查询失败');
             }
@@ -225,7 +239,7 @@ final class DatabaseTransport
             return;
         }
 
-        $statement = $pdo->query('SELECT @@global.read_only AS read_only, @@global.super_read_only AS super_read_only');
+        $statement = DatabaseControl::query($pdo, 'SELECT @@global.read_only AS read_only, @@global.super_read_only AS super_read_only');
         if ($statement === false) {
             throw new \RuntimeException('MySQL 主库角色查询失败');
         }

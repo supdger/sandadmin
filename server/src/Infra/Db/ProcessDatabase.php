@@ -11,7 +11,6 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Db\Observation\ObservingDriver;
-use Sandadmin\Infra\Db\Observation\ObservingPdo;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Infra\Runtime\DatabaseStartupCheck;
@@ -329,9 +328,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
             return;
         }
         try {
-            $statement = ($this->pdo instanceof ObservingPdo || $this->pdo instanceof SlowQueryPdo)
-                ? $this->pdo->queryUnobserved('SELECT 1')
-                : $this->pdo->query('SELECT 1');
+            $statement = DatabaseControl::query($this->pdo, 'SELECT 1');
             if ($statement === false) {
                 throw new \PDOException('数据库探活失败');
             }

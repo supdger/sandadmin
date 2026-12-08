@@ -11,7 +11,6 @@ use Doctrine\DBAL\Driver\Connection as ConnectionInterface;
 use Doctrine\DBAL\Driver\PDO\Exception;
 use Doctrine\DBAL\Driver\PDO\Result;
 use Doctrine\DBAL\Driver\Statement as StatementInterface;
-use Sandadmin\Infra\Db\Observation\ObservingPdo;
 use Sandadmin\Infra\Db\Observation\ObservingPdoStatement;
 
 /**
@@ -44,10 +43,7 @@ final class ProcessPdoConnection implements ConnectionInterface
     public function query(string $sql): Result
     {
         try {
-            $pdo = $this->database->pdo();
-            $statement = ($pdo instanceof ObservingPdo || $pdo instanceof SlowQueryPdo)
-                ? $pdo->queryUnobserved($sql)
-                : $pdo->query($sql);
+            $statement = DatabaseControl::query($this->database->pdo(), $sql);
             if (!$statement instanceof \PDOStatement) {
                 throw new \PDOException('数据库查询失败');
             }
@@ -75,10 +71,7 @@ final class ProcessPdoConnection implements ConnectionInterface
     public function exec(string $sql): int
     {
         try {
-            $pdo = $this->database->pdo();
-            $result = ($pdo instanceof ObservingPdo || $pdo instanceof SlowQueryPdo)
-                ? $pdo->execUnobserved($sql)
-                : $pdo->exec($sql);
+            $result = DatabaseControl::exec($this->database->pdo(), $sql);
             if ($result === false) {
                 throw new \PDOException('数据库执行失败');
             }

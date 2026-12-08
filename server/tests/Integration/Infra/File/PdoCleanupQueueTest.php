@@ -13,6 +13,7 @@ use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
+use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 
 /**
  * PdoCleanupQueue 对 sand_system_task_run 的投递与幂等验证。
@@ -85,7 +86,7 @@ final class PdoCleanupQueueTest extends PgFileCase
     public function testLegacyNumberingCompatibility(): void
     {
         $backup = LegacyIdFixture::enableLeased();
-        $mounted = SnowflakeRuntime::generator();
+        self::assertTrue(SnowflakeRuntime::isReady());
         SnowflakeRuntime::reset();
         try {
             // 未挂载发号器也能投递，证明清理队列没有越过 task_run 激活门禁。
@@ -101,7 +102,7 @@ final class PdoCleanupQueueTest extends PgFileCase
             self::assertSame($accepted['task_id'], $again['task_id']);
         } finally {
             SnowflakeRuntime::reset();
-            SnowflakeRuntime::mount($mounted);
+            SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
             LegacyIdFixture::restoreEnv($backup);
         }
     }
