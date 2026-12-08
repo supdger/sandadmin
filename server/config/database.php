@@ -103,6 +103,20 @@ foreach ($pluginEnv as $key => $value) {
         return is_string($value) && $value !== '' ? $value : null;
     };
     $replicaValue = $readPluginValue->__invoke('REPLICA_URL');
+    $primaryTls = [];
+    foreach (['MODE' => 'tls_mode', 'CA' => 'tls_ca', 'CERT' => 'tls_cert', 'KEY' => 'tls_key'] as $suffix => $key) {
+        $value = $readPluginValue->__invoke('TLS_' . $suffix);
+        if (is_string($value) && $value !== '') {
+            $primaryTls[$key] = $value;
+        }
+    }
+    $replicaTls = [];
+    foreach (['MODE' => 'tls_mode', 'CA' => 'tls_ca', 'CERT' => 'tls_cert', 'KEY' => 'tls_key'] as $suffix => $key) {
+        $value = $readPluginValue->__invoke('REPLICA_TLS_' . $suffix);
+        if (is_string($value) && $value !== '') {
+            $replicaTls[$key] = $value;
+        }
+    }
     $plugin = [
         'owner' => $readPluginValue->__invoke('OWNER') ?? 'sand-' . strtolower((string) preg_replace('/_+/', '-', $name)),
         'target_key' => $readPluginValue->__invoke('TARGET_KEY') ?? $name,
@@ -111,16 +125,22 @@ foreach ($pluginEnv as $key => $value) {
         'audit_sink' => 'none',
         'epoch' => $readPluginValue->__invoke('EPOCH') ?? env('DB_TOPOLOGY_EPOCH'),
         'table_prefix' => $readPluginValue->__invoke('TABLE_PREFIX') ?? 'sand_' . $name . '_',
-        'primary' => ['url' => $value],
+        'primary' => array_merge(['url' => $value], $primaryTls),
     ];
     if (is_string($replicaValue) && $replicaValue !== '') {
-        $plugin['replica'] = ['url' => $replicaValue];
+        $plugin['replica'] = array_merge(['url' => $replicaValue], $replicaTls);
     }
     $plugins[$name] = $plugin;
 }
 
 $maxLag = env('DB_REPLICA_MAX_LAG_SECONDS', 10);
 $sticky = env('DB_STICKY_SECONDS', 15);
+if (!is_numeric($maxLag) || (int) $maxLag != $maxLag) {
+    throw new \RuntimeException('DB_REPLICA_MAX_LAG_SECONDS 必须是整数秒数');
+}
+if (!is_numeric($sticky) || (int) $sticky != $sticky) {
+    throw new \RuntimeException('DB_STICKY_SECONDS 必须是整数秒数');
+}
 
 $databaseConfig = [
     'default' => $isMysql ? 'mysql' : 'pgsql',
