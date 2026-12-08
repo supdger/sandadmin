@@ -12,7 +12,6 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\Middleware\RuntimeGuardMiddleware;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Db\DatabaseConfig;
-use Sandadmin\Infra\Db\DbalConnection;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
@@ -49,9 +48,9 @@ final class ProcessDatabaseMysqlTest extends TestCase
         self::assertSame(self::connectionId($pdo), self::connectionId($database->pdo()));
     }
 
-    public function testDbalConnectionEntryUsesMysqlPlatform(): void
+    public function testProcessDatabaseDbalUsesMysqlPlatform(): void
     {
-        $dbal = DbalConnection::connection(self::config());
+        $dbal = (new ProcessDatabase(self::config()))->dbal();
 
         self::assertInstanceOf(AbstractMySQLPlatform::class, $dbal->getDatabasePlatform());
         self::assertSame(1, self::one($dbal->fetchOne('SELECT 1')));

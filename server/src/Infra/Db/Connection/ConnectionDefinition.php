@@ -8,9 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Db\Connection;
 
 /**
- * 命名连接登记项（B2 草案）：只保存身份、用途、配置引用、物理目标摘要与连接预算。
- * migrationTargetKey 是不含用户名、密码和密钥材料的目标摘要（驱动、主机、端口、库名、PG schema）。
- * 多个别名落到同一实际目标时必须共享账本与迁移锁；本对象不保存任何可连接凭据。
+ * 命名连接登记项：只保存身份、用途、配置引用、无凭据物理目标摘要与连接预算。
+ * migrationTargetKey 用于识别迁移账本和锁落点，不保存用户名、密码或令牌。
  */
 final readonly class ConnectionDefinition
 {
@@ -50,6 +49,9 @@ final readonly class ConnectionDefinition
                 throw new \InvalidArgumentException("连接 {$this->name} 的{$label}不能为空串");
             }
         }
+        if (self::containsSecretText($this->migrationTargetKey)) {
+            throw new \InvalidArgumentException("连接 {$this->name} 的迁移目标摘要不得包含凭据");
+        }
         if ($this->connectionsPerProcess < 1) {
             throw new \InvalidArgumentException("连接 {$this->name} 的每进程连接预算必须是正整数");
         }
@@ -72,5 +74,12 @@ final readonly class ConnectionDefinition
         if (!is_string($value) || trim($value) === '') {
             throw new \InvalidArgumentException("连接 {$name} 缺少{$label}");
         }
+    }
+
+    private static function containsSecretText(string $targetKey): bool
+    {
+        return str_contains($targetKey, 'password=')
+            || str_contains($targetKey, 'passwd=')
+            || preg_match('~^[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@~i', $targetKey) === 1;
     }
 }

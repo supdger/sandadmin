@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Announcement;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 
 /** 公告模块 Webman 装配：连接、仓储、服务、幂等存储一次构建。 */
@@ -25,12 +25,12 @@ final readonly class AnnouncementRuntime
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
-            return null;
-        }
         try {
-            $connection = DbalConnection::connection($database);
+            $registry = ConnectionRegistry::fromWebman();
+            if (!$registry instanceof ConnectionRegistry) {
+                return null;
+            }
+            $connection = $registry->host();
             $repository = new AnnouncementRepository($connection);
             $idempotency = null;
             try {

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Migration;
 
+use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
@@ -61,17 +62,31 @@ final class MigrationCommand
                 }
             }
 
-            $dsn = self::dsn($options, $command, $environment);
-            if ($dsn === null) {
-                fwrite(STDERR, "缺少连接参数：传 --dsn 或设 SAND_TEST_DB_URL / DB_URL / DB_* 环境变量\n");
+            $namedProvider = null;
+            if (isset($options['connection'])) {
+                $databaseConfig = require dirname(__DIR__, 3) . '/config/database.php';
+                if (!is_array($databaseConfig)) {
+                    throw new \InvalidArgumentException('database 配置不是数组');
+                }
+                $namedProvider = NamedMigrationConnectionProvider::fromDatabaseConfig($databaseConfig);
+                $conn = $namedProvider->forMigration($options['connection']);
+            } else {
+                $dsn = self::dsn($options, $command, $environment);
+                if ($dsn === null) {
+                    fwrite(STDERR, "缺少连接参数：传 --dsn 或设 SAND_TEST_DB_URL / DB_URL / DB_* 环境变量\n");
 
-                return 2;
+                    return 2;
+                }
+                $provider = $connectionProvider ?? new DbalMigrationConnectionProvider();
+                $conn = $provider->connect($dsn);
             }
-            $provider = $connectionProvider ?? new DbalMigrationConnectionProvider();
-            $conn = $provider->connect($dsn);
             try {
                 $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
-                $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
+                $dialect = MigrationDialect::fromConnection($conn);
+                if ($namedProvider instanceof NamedMigrationConnectionProvider) {
+                    self::assertNamedTarget($conn, $dialect, $namedProvider->migrationTargetKey($options['connection']));
+                }
+                $dir = self::resolveMigrationsDir($baseDir, $dialect);
                 $catalog = MigrationCatalog::load(['host' => $dir]);
                 $actor = self::actor($environment);
                 $runner = new MigrationRunner(
@@ -124,8 +139,8 @@ final class MigrationCommand
                 return 0;
             } finally {
                 try {
-                    if ($provider instanceof DbalMigrationConnectionProvider) {
-                        $provider->closeConnection($conn);
+                    if ($namedProvider instanceof NamedMigrationConnectionProvider) {
+                        $namedProvider->closeConnection($conn);
                     } else {
                         $conn->close();
                     }
@@ -168,12 +183,12 @@ final class MigrationCommand
     private static function parseOptions(array $args, string $command): array
     {
         $allowed = [
-            'up' => ['dsn', 'migrations', 'recovery-point', 'to'],
-            'down' => ['dsn', 'migrations', 'recovery-point', 'to', 'namespace'],
-            'status' => ['dsn', 'migrations'],
-            'diagnose' => ['dsn', 'migrations', 'attempt'],
+            'up' => ['dsn', 'migrations', 'recovery-point', 'to', 'connection'],
+            'down' => ['dsn', 'migrations', 'recovery-point', 'to', 'namespace', 'connection'],
+            'status' => ['dsn', 'migrations', 'connection'],
+            'diagnose' => ['dsn', 'migrations', 'attempt', 'connection'],
             'reconcile' => [
-                'dsn', 'migrations', 'attempt', 'resolve', 'evidence',
+                'dsn', 'migrations', 'attempt', 'resolve', 'evidence', 'connection',
                 'adopt-legacy-baseline', 'recovery-point',
             ],
         ][$command];
@@ -232,6 +247,12 @@ final class MigrationCommand
         }
         if ($command === 'down' && (!isset($options['recovery-point']) || !isset($options['to']))) {
             throw new \InvalidArgumentException('down 必须带 --recovery-point 与 --to');
+        }
+        if (isset($options['connection'], $options['dsn'])) {
+            throw new \InvalidArgumentException('dsn 与 connection 只能二选一');
+        }
+        if (isset($options['connection']) && preg_match('/^[a-z][a-z0-9_]{0,63}$/', $options['connection']) !== 1) {
+            throw new \InvalidArgumentException('connection 必须是已登记的小写蛇形连接名');
         }
         if ($command === 'reconcile') {
             $adopt = isset($options['adopt-legacy-baseline']);
@@ -346,6 +367,22 @@ final class MigrationCommand
     {
         return strlen($actor) >= 1 && strlen($actor) <= 64
             && preg_match('/\A[A-Za-z0-9][A-Za-z0-9._:\/-]*\z/', $actor) === 1;
+    }
+
+    /** 建连后核对真实写主角色与物理库/schema，防止命名配置指向登记摘要以外的目标或只读副本。 */
+    private static function assertNamedTarget(
+        \Doctrine\DBAL\Connection $conn,
+        MigrationDialect $dialect,
+        string $targetKey,
+    ): void {
+        $observed = MigrationDownPolicy::probeTarget($conn, $dialect);
+        $parts = parse_url($targetKey);
+        $pathParts = is_array($parts) ? explode('/', trim((string) ($parts['path'] ?? ''), '/')) : [];
+        $expectedDatabase = $pathParts[0] ?? '';
+        $expectedSchema = $dialect === MigrationDialect::Postgres ? ($pathParts[1] ?? '') : $expectedDatabase;
+        if ($expectedDatabase !== $observed['database'] || $expectedSchema !== $observed['schema'] || $observed['role'] === '' || $observed['write_primary'] !== true) {
+            throw new MigrationConsistencyException('命名迁移连接的建连后物理目标、写主角色与登记摘要不一致');
+        }
     }
 
     /**

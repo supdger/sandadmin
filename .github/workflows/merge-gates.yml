@@ -228,7 +228,9 @@ jobs:
       # 当升级脚本执行，也让迁移账本接受同一条路径检查。
       - name: 应用仓内迁移到 PostgreSQL 测试库
         run: >-
+          DB_TYPE=pgsql DB_MIGRATION_URL="$SAND_TEST_DB_URL"
           php bin/migrate.php up
+          --connection=default
           --recovery-point="postgres-integration-pg${{ matrix.postgres_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
       # schema_ref 与 migration_test 都是独立服务容器预先分配的干净空库；
@@ -323,7 +325,9 @@ jobs:
       # 当升级脚本执行，也让迁移账本接受同一条路径检查。
       - name: 应用仓内迁移到 MySQL 测试库
         run: >-
+          DB_TYPE=mysql DB_MIGRATION_URL="$SAND_TEST_DB_URL"
           php bin/migrate.php up
+          --connection=default
           --recovery-point="mysql-integration-mysql${{ matrix.mysql_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
       # MySQL 8.4 的 schema_ref 与 migration_test 同样由独立服务容器预先分配；

@@ -14,7 +14,7 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Security\RateLimitStore;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\RequestContextStore;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Security\DatabaseLimitStore;
 use Sandadmin\Infra\Security\RedisLimitStore;
 use Webman\Http\Request;
@@ -324,11 +324,11 @@ final class RateLimitMiddleware implements MiddlewareInterface
         if ($driver !== 'db') {
             throw new \RuntimeException('限流驱动配置不正确');
         }
-        $database = function_exists('config') ? config('database.connections.pgsql') : null;
-        if (!is_array($database)) {
-            throw new \RuntimeException('数据库限流驱动缺少数据库配置');
+        $registry = ConnectionRegistry::fromWebman();
+        if (!$registry instanceof ConnectionRegistry) {
+            throw new \RuntimeException('数据库限流驱动缺少命名连接注册表');
         }
 
-        return new DatabaseLimitStore(DbalConnection::connection($database));
+        return new DatabaseLimitStore($registry->host());
     }
 }

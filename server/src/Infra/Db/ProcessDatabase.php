@@ -8,7 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Db;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
+use Sandadmin\Infra\Db\Observation\ObservingDriver;
+use Sandadmin\Infra\Db\Observation\ObservingPdo;
+use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
+use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Infra\Runtime\DatabaseStartupCheck;
 use support\Container;
 
@@ -18,7 +23,7 @@ use support\Container;
  * 建好连接再被 fork 继承。每个请求/任务周期开始调用 beginUse()，第一次取
  * 连接时探活；断线当前操作仍失败，下一次取连接时重建，不假装失败中的事务可继续。
  */
-final class ProcessDatabase implements DatabaseSessionGeneration
+final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSessionGeneration
 {
     /** @var 'pdo_mysql'|'pdo_pgsql' */
     private readonly string $driver;
@@ -50,9 +55,17 @@ final class ProcessDatabase implements DatabaseSessionGeneration
 
     private bool $verified = false;
 
-    /** @param array<array-key, mixed> $databaseConfig 活动数据库连接配置形状 */
-    public function __construct(array $databaseConfig, string $purpose = DatabaseSession::PURPOSE_RUNTIME)
-    {
+    /**
+     * @param array<array-key, mixed> $databaseConfig 活动数据库连接配置形状
+     * @param string $purpose 连接用途：runtime 或 migration
+     * @param string $connectionName 观测日志里的有界逻辑连接键，不是 DSN 或凭据
+     */
+    public function __construct(
+        array $databaseConfig,
+        string $purpose = DatabaseSession::PURPOSE_RUNTIME,
+        private readonly ?SqlObserverInterface $sqlObserver = null,
+        private readonly string $connectionName = 'default',
+    ) {
         try {
             $normalized = DatabaseConfig::normalize($databaseConfig);
         } catch (\InvalidArgumentException $exception) {
@@ -218,6 +231,9 @@ final class ProcessDatabase implements DatabaseSessionGeneration
                 'pdo_mysql' => new ProcessMysqlDriver($this),
                 'pdo_pgsql' => new ProcessPgsqlDriver($this),
             };
+            if ($this->sqlObserver instanceof SqlObserverInterface) {
+                $driver = new ObservingDriver($driver, $this->sqlObserver, $this->connectionName, new RequestScope());
+            }
             $this->dbal = new Connection([
                 'driver' => $this->driver,
                 'host' => $this->host,
@@ -230,6 +246,12 @@ final class ProcessDatabase implements DatabaseSessionGeneration
         }
 
         return $this->dbal;
+    }
+
+    /** 注册表统一收尾口径；单连接旧接缝仍调用 assertNoTransaction。 */
+    public function assertNoTransactions(): void
+    {
+        $this->assertNoTransaction();
     }
 
     /** 执行单元收尾断言；发现残留事务先尽力回滚，再让当前请求/任务失败。 */
@@ -307,7 +329,9 @@ final class ProcessDatabase implements DatabaseSessionGeneration
             return;
         }
         try {
-            $statement = $this->pdo->query('SELECT 1');
+            $statement = $this->pdo instanceof ObservingPdo
+                ? $this->pdo->queryUnobserved('SELECT 1')
+                : $this->pdo->query('SELECT 1');
             if ($statement === false) {
                 throw new \PDOException('数据库探活失败');
             }
@@ -324,7 +348,13 @@ final class ProcessDatabase implements DatabaseSessionGeneration
     private function connect(): void
     {
         $this->discard();
-        $this->pdo = DatabaseStartupCheck::connect($this->databaseConfig, $this->purpose, $this);
+        $this->pdo = DatabaseStartupCheck::connect(
+            $this->databaseConfig,
+            $this->purpose,
+            $this,
+            $this->sqlObserver,
+            $this->connectionName,
+        );
         $this->generation++;
         $this->broken = false;
     }

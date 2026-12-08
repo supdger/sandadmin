@@ -20,21 +20,32 @@ $container = new Webman\Container;
 // 进程级数据库连接账本：config/container.php 在 worker 启动后才装载，
 // 容器实例不跨进程共享；对象只在首次取库时按活动驱动建立本进程连接。
 $container->addDefinitions([
-    Sandadmin\Infra\Db\ProcessDatabase::class => static function (): Sandadmin\Infra\Db\ProcessDatabase {
-        $database = null;
-        $default = config('database.default');
-        if (is_string($default) && $default !== '') {
-            $candidate = config('database.connections.' . $default);
-            $database = is_array($candidate) ? $candidate : null;
-        }
-        if (!is_array($database)) {
-            $database = config('database.connections.pgsql');
-        }
-        if (!is_array($database)) {
+    Sandadmin\Infra\Db\Connection\ConnectionRegistry::class => static function (): Sandadmin\Infra\Db\Connection\ConnectionRegistry {
+        $databaseConfig = config('database');
+        if (!is_array($databaseConfig)) {
             throw new RuntimeException('数据库配置缺失');
         }
 
-        return new Sandadmin\Infra\Db\ProcessDatabase($database);
+        return Sandadmin\Infra\Db\Connection\ConnectionRegistry::fromDatabaseConfig(
+            $databaseConfig,
+            Sandadmin\Infra\Db\Observation\SqlLogObserver::fromWebman(),
+        );
+    },
+    Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface {
+        $registry = $container->get(Sandadmin\Infra\Db\Connection\ConnectionRegistry::class);
+        if (!$registry instanceof Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface) {
+            throw new RuntimeException('连接生命周期容器实例类型非法');
+        }
+
+        return $registry;
+    },
+    Sandadmin\Infra\Db\ProcessDatabase::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Db\ProcessDatabase {
+        $registry = $container->get(Sandadmin\Infra\Db\Connection\ConnectionRegistry::class);
+        if (!$registry instanceof Sandadmin\Infra\Db\Connection\ConnectionRegistry) {
+            throw new RuntimeException('命名连接注册表容器实例类型非法');
+        }
+
+        return $registry->hostDatabase();
     },
 ]);
 

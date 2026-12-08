@@ -41,6 +41,7 @@ $normalizedType = str_replace('-', '_', strtolower($dbType));
 $isMysql = in_array($normalizedType, ['mysql', 'mysqli', 'pdo_mysql'], true);
 $isPgsql = in_array($normalizedType, ['pgsql', 'postgres', 'postgresql', 'pdo_pgsql'], true);
 $driver = $isMysql ? 'mysql' : ($isPgsql ? 'pgsql' : $dbType);
+$pdoDriver = $isMysql ? 'pdo_mysql' : 'pdo_pgsql';
 $charset = $isMysql ? 'utf8mb4' : 'utf8';
 $collation = $isMysql ? 'utf8mb4_unicode_ci' : 'utf8';
 $dbCharset = env('DB_CHARSET');
@@ -102,14 +103,161 @@ $connection = [
     ],
 ];
 
-// connections.pgsql 是既有读取方使用的连接键；DB_TYPE=mysql 时它承载同一份
-// mysql 活动连接，connections.mysql 供按驱动寻址的新读取方使用。
+// 只读副本只有显式登记才存在；任一 DB_READ_* 形状残缺即拒绝启动，禁止静默回主库。
+$readHost = env('DB_READ_HOST');
+$readHost = is_string($readHost) ? trim($readHost) : '';
+$readPort = env('DB_READ_PORT');
+if (is_string($readPort) && trim($readPort) !== '' && preg_match('/^\d+$/', trim($readPort)) !== 1) {
+    throw new \RuntimeException('DB_READ_PORT 必须是正整数端口，残缺或非法的只读副本配置不得静默回落。');
+}
+$readPort = is_string($readPort) && preg_match('/^\d+$/', trim($readPort)) === 1 ? (int) trim($readPort) : (int) $envValues['DB_PORT'];
+$readDatabase = env('DB_READ_NAME');
+$readDatabase = is_string($readDatabase) ? trim($readDatabase) : '';
+$readUser = env('DB_READ_USER');
+$readUser = is_string($readUser) ? trim($readUser) : '';
+$readPassword = env('DB_READ_PASSWORD');
+$readPassword = is_string($readPassword) ? $readPassword : '';
+$readConnection = null;
+if ($readHost !== '' || $readDatabase !== '' || $readUser !== '' || $readPassword !== '' || (is_string(env('DB_READ_PORT')) && trim((string) env('DB_READ_PORT')) !== '')) {
+    if ($readHost === '' || $readDatabase === '' || $readUser === '') {
+        throw new \RuntimeException('DB_READ_HOST、DB_READ_NAME、DB_READ_USER 必须同时配置；未登记只读副本时不得静默回落主库。');
+    }
+    $readConnection = $connection;
+    $readConnection['host'] = $readHost;
+    $readConnection['port'] = $readPort;
+    $readConnection['database'] = $readDatabase;
+    $readConnection['username'] = $readUser;
+    $readConnection['password'] = $readPassword;
+}
+
+// 迁移连接引用独立配置。没有 DB_MIGRATION_URL/DB_MIGRATION_USER 时只登记定义、
+// 不生成可用凭据；CLI --connection 此时明确失败，不会偷用运行账号获取 DDL 权限。
+$migrationUrl = env('DB_MIGRATION_URL');
+$migrationUrl = is_string($migrationUrl) ? trim($migrationUrl) : '';
+$migrationHost = env('DB_MIGRATION_HOST');
+$migrationHost = is_string($migrationHost) ? trim($migrationHost) : '';
+$migrationPort = env('DB_MIGRATION_PORT');
+if (is_string($migrationPort) && trim($migrationPort) !== '' && preg_match('/^\d+$/', trim($migrationPort)) !== 1) {
+    throw new \RuntimeException('DB_MIGRATION_PORT 必须是正整数端口，残缺或非法的迁移配置不得静默回落。');
+}
+$migrationPort = is_string($migrationPort) && preg_match('/^\d+$/', trim($migrationPort)) === 1 ? (int) trim($migrationPort) : (int) $envValues['DB_PORT'];
+$migrationDatabase = env('DB_MIGRATION_NAME');
+$migrationDatabase = is_string($migrationDatabase) ? trim($migrationDatabase) : '';
+$migrationUser = env('DB_MIGRATION_USER');
+$migrationUser = is_string($migrationUser) ? trim($migrationUser) : '';
+$migrationPassword = env('DB_MIGRATION_PASSWORD');
+$migrationPassword = is_string($migrationPassword) ? $migrationPassword : '';
+$migrationConnection = null;
+$migrationPartsProvided = $migrationHost !== '' || $migrationDatabase !== '' || $migrationUser !== '' || $migrationPassword !== ''
+    || (is_string(env('DB_MIGRATION_PORT')) && trim((string) env('DB_MIGRATION_PORT')) !== '');
+if ($migrationUrl !== '' && $migrationPartsProvided) {
+    throw new \RuntimeException('DB_MIGRATION_URL 与 DB_MIGRATION_HOST/PORT/NAME/USER/PASSWORD 分项只能二选一，禁止混用。');
+}
+if ($migrationUrl !== '') {
+    $migrationConnection = [
+        'url' => $migrationUrl,
+        'connect_timeout' => (int) env('DB_CONNECT_TIMEOUT', 2),
+    ];
+} elseif ($migrationUser !== '') {
+    $migrationConnection = $connection;
+    if ($migrationHost === '' || $migrationDatabase === '') {
+        throw new \RuntimeException('DB_MIGRATION_HOST、DB_MIGRATION_NAME、DB_MIGRATION_USER 必须同时配置，禁止借用运行连接目标。');
+    }
+    $migrationConnection['host'] = $migrationHost;
+    $migrationConnection['port'] = $migrationPort;
+    $migrationConnection['database'] = $migrationDatabase;
+    $migrationConnection['username'] = $migrationUser;
+    $migrationConnection['password'] = $migrationPassword;
+} elseif ($migrationPartsProvided) {
+    throw new \RuntimeException('DB_MIGRATION_HOST/DB_MIGRATION_NAME/DB_MIGRATION_PASSWORD 必须与 DB_MIGRATION_USER 一起配置，禁止回退运行账号。');
+}
+
+$schema = env('DB_SCHEMA', 'public');
+if (!is_string($schema) || preg_match('/^[A-Za-z0-9_]+$/', $schema) !== 1) {
+    throw new \RuntimeException('DB_SCHEMA 只能包含字母、数字、下划线，非法值不得静默回退 public。');
+}
+$targetScheme = $isMysql ? 'mysql' : 'pgsql';
+$runtimeTargetKey = $targetScheme . '://' . $connection['host'] . ':' . $connection['port'] . '/' . $connection['database']
+    . ($isMysql ? '' : '/' . $schema);
+$readTargetKey = is_array($readConnection)
+    ? $targetScheme . '://' . $readConnection['host'] . ':' . $readConnection['port'] . '/' . $readConnection['database']
+        . ($isMysql ? '' : '/' . $schema)
+    : '';
+$migrationTargetKey = $runtimeTargetKey;
+if (is_array($migrationConnection) && !isset($migrationConnection['url'])) {
+    $migrationTargetKey = $targetScheme . '://' . $migrationConnection['host'] . ':' . $migrationConnection['port']
+        . '/' . $migrationConnection['database'] . ($isMysql ? '' : '/' . $schema);
+}
+if (is_array($migrationConnection) && isset($migrationConnection['url']) && is_string($migrationConnection['url'])) {
+    $urlParts = parse_url($migrationConnection['url']);
+    $urlScheme = is_array($urlParts) && is_string($urlParts['scheme'] ?? null) ? strtolower($urlParts['scheme']) : '';
+    $urlDialect = str_contains($urlScheme, 'mysql') ? 'mysql' : (str_contains($urlScheme, 'pgsql') || str_contains($urlScheme, 'postgres') ? 'pgsql' : '');
+    $urlHost = is_array($urlParts) && is_string($urlParts['host'] ?? null) ? $urlParts['host'] : '';
+    $urlDatabase = is_array($urlParts) && is_string($urlParts['path'] ?? null) ? trim($urlParts['path'], '/') : '';
+    $urlPort = is_array($urlParts) && is_int($urlParts['port'] ?? null) ? $urlParts['port'] : ($urlDialect === 'mysql' ? 3306 : 5432);
+    if ($urlDialect === '' || $urlDialect !== $targetScheme || $urlHost === '' || $urlDatabase === '') {
+        throw new \RuntimeException('DB_MIGRATION_URL 必须与 DB_TYPE 使用同一数据库方言，并能生成无凭据目标摘要');
+    }
+    $migrationTargetKey = $targetScheme . '://' . $urlHost . ':' . $urlPort . '/' . $urlDatabase . ($isMysql ? '' : '/' . $schema);
+}
+
 $connections = ['pgsql' => $connection];
 if ($isMysql) {
     $connections['mysql'] = $connection;
 }
+$connections['default'] = ['write' => $connection];
+if (is_array($readConnection)) {
+    $connections['default']['read'] = $readConnection;
+}
+$migrationConnections = [];
+if (is_array($migrationConnection)) {
+    $migrationConnections['default'] = $migrationConnection;
+}
+
+$connectionDefinitions = [
+    [
+        'name' => 'default',
+        'owner' => 'host',
+        'owner_plugin' => null,
+        'driver' => $pdoDriver,
+        'usage' => 'runtime_write',
+        'runtime_config_key' => 'database.connections.default.write',
+        'migration_config_key' => null,
+        'migration_target_key' => $runtimeTargetKey,
+        'connections_per_process' => 1,
+    ],
+    [
+        'name' => 'default',
+        'owner' => 'host',
+        'owner_plugin' => null,
+        'driver' => $pdoDriver,
+        'usage' => 'migration',
+        'runtime_config_key' => null,
+        'migration_config_key' => 'database.migration_connections.default',
+        'migration_target_key' => $migrationTargetKey,
+        'connections_per_process' => 1,
+    ],
+];
+if (is_array($readConnection)) {
+    $connectionDefinitions[] = [
+        'name' => 'default',
+        'owner' => 'host',
+        'owner_plugin' => null,
+        'driver' => $pdoDriver,
+        'usage' => 'runtime_read',
+        'runtime_config_key' => 'database.connections.default.read',
+        'migration_config_key' => null,
+        'migration_target_key' => $readTargetKey,
+        'connections_per_process' => 1,
+    ];
+}
 
 return [
+    // connections.pgsql 是既有读取方使用的连接键；DB_TYPE=mysql 时它承载同一份
+    // mysql 活动连接。命名注册表使用下方显式 connection_definitions，不靠该兼容键猜名。
     'default' => $isMysql ? 'mysql' : 'pgsql',
     'connections' => $connections,
+    'migration_connections' => $migrationConnections,
+    'connection_definitions' => $connectionDefinitions,
+    'slow_query_ms' => (int) env('DB_SLOW_QUERY_MS', 1000),
 ];

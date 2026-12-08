@@ -9,11 +9,7 @@ namespace Sandadmin\Infra\Db\Connection;
 
 use Doctrine\DBAL\Connection;
 
-/**
- * CLI 迁移专用连接入口（B2 草案）：只有迁移 CLI 的装配可以持有本接口。
- * 迁移连接使用独立凭据与生命周期，不复用 HTTP/任务执行单元的物理会话；
- * 名称必须显式来自 --connection，未知或未声明迁移目标的名称直接失败。
- */
+/** CLI 迁移专用连接入口：迁移会话不复用 HTTP/任务执行单元的物理连接。 */
 interface MigrationConnectionProviderInterface
 {
     public function forMigration(string $name): Connection;
