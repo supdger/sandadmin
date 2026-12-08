@@ -1,0 +1,42 @@
+diff --git a/lib/cjs/tooltip/index.js b/lib/cjs/tooltip/index.js
+index f42ce839c404137512412f9a83f633da4bd85e6e..d43a3088aadbe279b8680873c144b98c119759e1 100644
+--- a/lib/cjs/tooltip/index.js
++++ b/lib/cjs/tooltip/index.js
+@@ -61,6 +61,7 @@ class Tooltip extends _baseComponent.default {
+       var _a;
+       clearTimeout(this.popupResizeTimer);
+       clearTimeout(this.popupSizeStabilizeTimer);
++      clearTimeout(this.popupSizeSafetyTimer);
+       (_a = this.popupResizeObserver) === null || _a === void 0 ? void 0 : _a.disconnect();
+       this.popupResizeObserver = null;
+     };
+@@ -411,7 +412,7 @@ class Tooltip extends _baseComponent.default {
+               scheduleStableEmit();
+             }
+             // Safety net: bail out after 100ms even if RO never fires
+-            setTimeout(() => {
++            this.popupSizeSafetyTimer = setTimeout(() => {
+               if (!emitted) {
+                 emitOnce();
+               }
+diff --git a/lib/es/tooltip/index.js b/lib/es/tooltip/index.js
+index cdff19511fbb7219e0a5e41a5816440f71990cbc..e2761f14a720b293b23c6da88a87c51b68e88c8c 100644
+--- a/lib/es/tooltip/index.js
++++ b/lib/es/tooltip/index.js
+@@ -52,6 +52,7 @@ export default class Tooltip extends BaseComponent {
+       var _a;
+       clearTimeout(this.popupResizeTimer);
+       clearTimeout(this.popupSizeStabilizeTimer);
++      clearTimeout(this.popupSizeSafetyTimer);
+       (_a = this.popupResizeObserver) === null || _a === void 0 ? void 0 : _a.disconnect();
+       this.popupResizeObserver = null;
+     };
+@@ -402,7 +403,7 @@ export default class Tooltip extends BaseComponent {
+               scheduleStableEmit();
+             }
+             // Safety net: bail out after 100ms even if RO never fires
+-            setTimeout(() => {
++            this.popupSizeSafetyTimer = setTimeout(() => {
+               if (!emitted) {
+                 emitOnce();
+               }
