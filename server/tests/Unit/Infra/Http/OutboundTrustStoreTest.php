@@ -70,6 +70,26 @@ final class OutboundTrustStoreTest extends TestCase
         self::assertFileExists($system);
     }
 
+    public function testSystemCaFileUrlUsesNativePathForCurl(): void
+    {
+        $root = $this->scratch();
+        $system = $root . '/system.pem';
+        file_put_contents($system, self::certificate('system-root'));
+
+        foreach (['file://' . $system, 'file://localhost' . $system] as $location) {
+            $store = new OutboundTrustStore(['system_ca_bundle_path' => $location]);
+            self::assertSame($system, $store->path());
+            $store->close();
+        }
+    }
+
+    public function testUnsupportedSystemCaFileUrlRejected(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('系统 CA bundle file URL 只支持本机绝对路径');
+        new OutboundTrustStore(['system_ca_bundle_path' => 'file://example.com/etc/ssl/cert.pem']);
+    }
+
     public function testMissingExplicitSystemCaRejectedWithoutInternalCa(): void
     {
         $root = $this->scratch();

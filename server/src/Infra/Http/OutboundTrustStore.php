@@ -23,8 +23,14 @@ final class OutboundTrustStore
     /** @param array<string, mixed> $config outbound.php 配置 */
     public function __construct(array $config)
     {
-        $internalPaths = self::pathList($config, 'internal_ca_paths');
+        $internalPaths = array_map(
+            static fn (string $path): string => self::normalizeFileUrl($path, '内部 CA'),
+            self::pathList($config, 'internal_ca_paths'),
+        );
         $explicitSystemPath = self::stringOption($config, 'system_ca_bundle_path');
+        if ($explicitSystemPath !== null) {
+            $explicitSystemPath = self::normalizeFileUrl($explicitSystemPath, '系统 CA bundle');
+        }
         if ($internalPaths === []) {
             if ($explicitSystemPath === null) {
                 return;
@@ -79,6 +85,22 @@ final class OutboundTrustStore
     {
         $store = new self($config);
         $store->close();
+    }
+
+    private static function normalizeFileUrl(string $path, string $label): string
+    {
+        if (preg_match('/^file:\/\//i', $path) !== 1) {
+            return $path;
+        }
+        if (preg_match('/^file:\/\/(?:localhost)?(\/.+)$/i', $path, $matches) !== 1) {
+            throw new InvalidArgumentException($label . ' file URL 只支持本机绝对路径：' . $path);
+        }
+        $native = $matches[1];
+        if (DIRECTORY_SEPARATOR === '\\' && preg_match('#^/[A-Za-z]:[/\\\\]#', $native) === 1) {
+            $native = substr($native, 1);
+        }
+
+        return $native;
     }
 
     /** @return list<string> */
