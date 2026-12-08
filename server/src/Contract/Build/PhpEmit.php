@@ -82,6 +82,16 @@ final class PhpEmit
         foreach ($classes as $class) {
             $lines[] = 'use ' . $class . ';';
         }
+        $hasSudoRoute = false;
+        foreach ($operations as $op) {
+            if ($op['sudo_required']) {
+                $hasSudoRoute = true;
+                break;
+            }
+        }
+        if ($hasSudoRoute) {
+            $lines[] = 'use Sandadmin\\Http\\Middleware\\SudoMiddleware;';
+        }
         $lines[] = 'use Webman\Route;';
         $lines[] = '';
         $lines[] = '// Config::loadFromDir 会按 *.php 误包本表（只排除基名 route.php）：';
@@ -96,7 +106,11 @@ final class PhpEmit
             [$class, $method] = explode('::', $op['handler'], 2);
             $basename = self::classBasename($class);
             $verb = strtolower($op['method']);
-            $lines[] = "Route::{$verb}('{$op['path']}', [{$basename}::class, '{$method}']);";
+            $route = "Route::{$verb}('{$op['path']}', [{$basename}::class, '{$method}'])";
+            if ($op['sudo_required']) {
+                $route .= '->middleware([SudoMiddleware::class])';
+            }
+            $lines[] = $route . ';';
         }
         $lines[] = '';
 

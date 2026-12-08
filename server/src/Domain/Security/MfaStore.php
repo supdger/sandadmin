@@ -1,0 +1,46 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Domain\Security;
+
+/**
+ * 双因素持久化端口。所有核销方法都必须用数据库原子条件更新实现，
+ * 先读后写在并发下不算兑现本接口。
+ */
+interface MfaStore
+{
+    public function findUser(int $userId): ?SecurityUser;
+
+    /** 当前平台后台账号是否持有权限码；is_super 视为持有全部权限。 */
+    public function userCan(int $userId, string $permission): bool;
+
+    public function findCredential(int $userId): ?MfaCredential;
+
+    /** 保存待确认密钥；已有待确认凭据时替换，已启用凭据不得被覆盖。 */
+    public function savePendingSecret(int $userId, string $secretCiphertext): void;
+
+    /**
+     * 仅在仍未确认且时间步未用过时确认，并同事务写入首批恢复码摘要。
+     *
+     * @param list<string> $recoveryDigests
+     */
+    public function confirmCredential(int $userId, int $totpCounter, array $recoveryDigests): bool;
+
+    /** 仅在凭据已启用且时间步未用过时推进水位，返回是否抢到这次核销。 */
+    public function consumeTotpCounter(int $userId, int $totpCounter): bool;
+
+    /** @param list<string> $digests 新摘要清单；旧未用摘要同事务作废 */
+    public function replaceRecoveryCodes(int $userId, array $digests): void;
+
+    /** 原子把一张未用未作废恢复码标记为已用。 */
+    public function consumeRecoveryCode(int $userId, string $digest): bool;
+
+    public function countActiveRecoveryCodes(int $userId): int;
+
+    /** 解绑/代人重置：删除当前凭据并作废全部未用恢复码。 */
+    public function resetMfa(int $userId): void;
+}

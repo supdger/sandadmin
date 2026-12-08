@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:cb4806361c2e9d746dba6a7fc008d20890c64dc752ea941596117962e93cbde3
+// 源哈希: sha256:a79ea63062fb1c06f80abec6817c9c0ab83015ff00aa13438fdb134a47af1e5a
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -54,6 +54,11 @@ export type ErrorCode =
   | 'MENU_LOCKED'
   | 'MENU_NOT_FOUND'
   | 'MENU_URL_INVALID'
+  | 'MFA_ALREADY_ENABLED'
+  | 'MFA_CODE_INVALID'
+  | 'MFA_ENROLLMENT_REQUIRED'
+  | 'MFA_NOT_ENABLED'
+  | 'MFA_REQUIRED'
   | 'NOT_FOUND'
   | 'PERMISSION_DENIED'
   | 'PLUGIN_ALREADY_INSTALLED'
@@ -76,6 +81,8 @@ export type ErrorCode =
   | 'STREAM_DURATION_LIMIT'
   | 'STREAM_IDLE_TIMEOUT'
   | 'STREAM_LIMIT_REACHED'
+  | 'SUDO_REQUIRED'
+  | 'SUDO_VERIFICATION_FAILED'
   | 'SYSTEM_ROLE_READONLY'
   | 'SYSTEM_UPDATE_OPERATION_FORBIDDEN'
   | 'TASK_NOT_FOUND'
@@ -137,6 +144,7 @@ export type PermissionCode =
   | 'system:user:delete'
   | 'system:user:export'
   | 'system:user:index'
+  | 'system:user:reset-mfa'
   | 'system:user:reset-password'
   | 'system:user:update';
 
@@ -157,6 +165,7 @@ export interface ContractOperation {
   permissionKind: PermissionKind
   permissionCodes: readonly PermissionCode[]
   errorCodes: readonly ErrorCode[]
+  sudoRequired: boolean
   tags: readonly string[]
 }
 
@@ -169,6 +178,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'public',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['system'],
   },
   {
@@ -178,6 +188,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'public',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['system'],
   },
   {
@@ -187,6 +198,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'public',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['system'],
   },
   {
@@ -196,6 +208,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['FILE_TOO_LARGE', 'FILE_TYPE_NOT_ALLOWED', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['files'],
   },
   {
@@ -205,6 +218,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:file:index'],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['files'],
   },
   {
@@ -214,6 +228,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:file:index'],
     errorCodes: ['FILE_NOT_FOUND'],
+    sudoRequired: false,
     tags: ['files'],
   },
   {
@@ -223,6 +238,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:file:delete'],
     errorCodes: ['FILE_NOT_FOUND', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['files'],
   },
   {
@@ -232,6 +248,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['FILE_NOT_FOUND'],
+    sudoRequired: false,
     tags: ['files'],
   },
   {
@@ -241,6 +258,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:file:cleanup'],
     errorCodes: ['IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['files'],
   },
   {
@@ -250,6 +268,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['tasks'],
   },
   {
@@ -259,6 +278,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['TASK_RUN_NOT_FOUND'],
+    sudoRequired: false,
     tags: ['tasks'],
   },
   {
@@ -268,6 +288,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['TASK_RUN_NOT_FOUND', 'TASK_RUN_NOT_DOWNLOADABLE'],
+    sudoRequired: false,
     tags: ['tasks'],
   },
   {
@@ -277,6 +298,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['announcements'],
   },
   {
@@ -286,6 +308,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:announcement:index'],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['announcements'],
   },
   {
@@ -295,6 +318,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:announcement:create'],
     errorCodes: ['IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['announcements'],
   },
   {
@@ -304,6 +328,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:announcement:index'],
     errorCodes: ['ANNOUNCEMENT_NOT_FOUND'],
+    sudoRequired: false,
     tags: ['announcements'],
   },
   {
@@ -313,6 +338,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:announcement:update'],
     errorCodes: ['ANNOUNCEMENT_NOT_FOUND', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['announcements'],
   },
   {
@@ -322,6 +348,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:announcement:delete'],
     errorCodes: ['ANNOUNCEMENT_NOT_FOUND', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['announcements'],
   },
   {
@@ -331,6 +358,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:announcement:publish'],
     errorCodes: ['ANNOUNCEMENT_NOT_FOUND', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['announcements'],
   },
   {
@@ -340,6 +368,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:announcement:revoke'],
     errorCodes: ['ANNOUNCEMENT_NOT_FOUND', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['announcements'],
   },
   {
@@ -349,6 +378,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['ANNOUNCEMENT_NOT_FOUND', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['announcements'],
   },
   {
@@ -358,6 +388,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:announcement:index'],
     errorCodes: ['ANNOUNCEMENT_NOT_FOUND'],
+    sudoRequired: false,
     tags: ['announcements'],
   },
   {
@@ -367,6 +398,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['notifications'],
   },
   {
@@ -376,6 +408,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['notifications'],
   },
   {
@@ -385,6 +418,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['notifications'],
   },
   {
@@ -394,6 +428,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
     tags: ['notifications'],
   },
   {
@@ -403,7 +438,68 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['LIFECYCLE_REQUEST_NOT_FOUND'],
+    sudoRequired: false,
     tags: ['lifecycle'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/me/mfa',
+    operationId: 'mfaStatus',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['me', 'security'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/me/mfa',
+    operationId: 'mfaDestroy',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['MFA_NOT_ENABLED', 'MFA_REQUIRED'],
+    sudoRequired: true,
+    tags: ['me', 'security'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/me/mfa/enrollments',
+    operationId: 'mfaEnrollmentStart',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['MFA_ALREADY_ENABLED'],
+    sudoRequired: false,
+    tags: ['me', 'security'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/me/mfa/enrollments/confirm',
+    operationId: 'mfaEnrollmentConfirm',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['MFA_NOT_ENABLED', 'MFA_ALREADY_ENABLED', 'MFA_CODE_INVALID'],
+    sudoRequired: false,
+    tags: ['me', 'security'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/me/mfa/recovery-codes',
+    operationId: 'mfaRecoveryCodesReplace',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['MFA_NOT_ENABLED'],
+    sudoRequired: true,
+    tags: ['me', 'security'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/sudo',
+    operationId: 'authSudoVerify',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['SUDO_VERIFICATION_FAILED', 'MFA_ENROLLMENT_REQUIRED'],
+    sudoRequired: false,
+    tags: ['me', 'security'],
   },
   {
     method: 'GET',
@@ -412,6 +508,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['me'],
   },
   {
@@ -421,6 +518,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['me'],
   },
   {
@@ -430,6 +528,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['USER_NOT_FOUND'],
+    sudoRequired: false,
     tags: ['me'],
   },
   {
@@ -439,6 +538,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['me'],
   },
   {
@@ -448,6 +548,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['USER_NOT_FOUND'],
+    sudoRequired: true,
     tags: ['me'],
   },
   {
@@ -457,6 +558,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['me'],
   },
   {
@@ -466,6 +568,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:menu:index'],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['menus'],
   },
   {
@@ -475,6 +578,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:menu:create'],
     errorCodes: ['MENU_NOT_FOUND', 'MENU_DEPTH_EXCEEDED', 'MENU_LOCKED'],
+    sudoRequired: false,
     tags: ['menus'],
   },
   {
@@ -484,6 +588,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:menu:create'],
     errorCodes: ['MENU_NOT_FOUND', 'MENU_DEPTH_EXCEEDED', 'MENU_URL_INVALID', 'MENU_LOCKED'],
+    sudoRequired: false,
     tags: ['menus'],
   },
   {
@@ -493,6 +598,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:menu:reset'],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['menus'],
   },
   {
@@ -502,6 +608,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:menu:update'],
     errorCodes: ['MENU_NOT_FOUND', 'MENU_LOCKED', 'MENU_URL_INVALID', 'STALE_VERSION'],
+    sudoRequired: false,
     tags: ['menus'],
   },
   {
@@ -511,6 +618,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:menu:delete'],
     errorCodes: ['MENU_NOT_FOUND', 'MENU_LOCKED', 'STALE_VERSION'],
+    sudoRequired: false,
     tags: ['menus'],
   },
   {
@@ -520,6 +628,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:menu:update'],
     errorCodes: ['MENU_NOT_FOUND', 'MENU_LOCKED', 'MENU_DEPTH_EXCEEDED', 'STALE_VERSION'],
+    sudoRequired: false,
     tags: ['menus'],
   },
   {
@@ -529,6 +638,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:menu:update'],
     errorCodes: ['MENU_NOT_FOUND', 'MENU_LOCKED', 'STALE_VERSION'],
+    sudoRequired: false,
     tags: ['menus'],
   },
   {
@@ -538,6 +648,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['dashboard'],
   },
   {
@@ -547,6 +658,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['dashboard'],
   },
   {
@@ -556,6 +668,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['dashboard'],
   },
   {
@@ -565,6 +678,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['dashboard'],
   },
   {
@@ -574,6 +688,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['dashboard'],
   },
   {
@@ -583,6 +698,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['dashboard'],
   },
   {
@@ -592,6 +708,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['dashboard'],
   },
   {
@@ -601,6 +718,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['dashboard'],
   },
   {
@@ -610,6 +728,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:user:index'],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -619,6 +738,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:user:create'],
     errorCodes: ['USERNAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -628,6 +748,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:user:export'],
     errorCodes: [],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -637,6 +758,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:user:index'],
     errorCodes: ['USER_NOT_FOUND', 'NOT_FOUND'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -646,6 +768,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:user:update'],
     errorCodes: ['USER_NOT_FOUND', 'USERNAME_TAKEN', 'STALE_VERSION'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -655,6 +778,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:user:delete'],
     errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN', 'STALE_VERSION'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -664,6 +788,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:user:update'],
     errorCodes: ['USER_NOT_FOUND', 'USER_DISABLE_BLOCKED', 'LAST_ADMIN', 'STALE_VERSION'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -673,6 +798,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'any_of',
     permissionCodes: ['system:user:update', 'system:user:delete'],
     errorCodes: ['USER_NOT_FOUND'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -682,7 +808,18 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:user:reset-password'],
     errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN'],
+    sudoRequired: true,
     tags: ['org'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/users/{user_id}/mfa',
+    operationId: 'usersResetMfa',
+    permissionKind: 'single',
+    permissionCodes: ['system:user:reset-mfa'],
+    errorCodes: ['USER_NOT_FOUND', 'SUDO_REQUIRED'],
+    sudoRequired: true,
+    tags: ['org', 'security'],
   },
   {
     method: 'PUT',
@@ -691,6 +828,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:user:assign-role'],
     errorCodes: ['USER_NOT_FOUND', 'NOT_FOUND'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -700,6 +838,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -709,6 +848,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -718,6 +858,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dept:index'],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -727,6 +868,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dept:create'],
     errorCodes: ['DEPT_NAME_TAKEN', 'DEPT_NOT_FOUND', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -736,6 +878,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dept:update'],
     errorCodes: ['DEPT_NOT_FOUND', 'DEPT_NAME_TAKEN', 'STALE_VERSION'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -745,6 +888,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dept:delete'],
     errorCodes: ['DEPT_NOT_FOUND', 'DEPT_NOT_EMPTY', 'STALE_VERSION'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -754,6 +898,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dept:delete'],
     errorCodes: ['DEPT_NOT_FOUND'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -763,6 +908,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:index'],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -772,6 +918,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:create'],
     errorCodes: ['ROLE_NAME_TAKEN', 'DEPT_REQUIRED', 'DATA_SCOPE_INVALID', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -781,6 +928,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:index'],
     errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -790,6 +938,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:update'],
     errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION', 'DEPT_REQUIRED', 'DATA_SCOPE_INVALID'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -799,6 +948,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:delete'],
     errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -808,6 +958,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:create'],
     errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -817,6 +968,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:update'],
     errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -826,6 +978,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:index'],
     errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -835,6 +988,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:permission:update'],
     errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'SELF_LOCKOUT', 'STALE_VERSION'],
+    sudoRequired: true,
     tags: ['org'],
   },
   {
@@ -844,6 +998,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:index'],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -853,6 +1008,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:post:index'],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -862,6 +1018,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:post:create'],
     errorCodes: ['POST_NAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -871,6 +1028,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:post:update'],
     errorCodes: ['POST_NOT_FOUND', 'POST_NAME_TAKEN', 'STALE_VERSION'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -880,6 +1038,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:post:delete'],
     errorCodes: ['POST_NOT_FOUND', 'STALE_VERSION'],
+    sudoRequired: false,
     tags: ['org'],
   },
   {
@@ -889,6 +1048,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dict:index'],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['dicts'],
   },
   {
@@ -898,6 +1058,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dict:create'],
     errorCodes: ['DICT_TYPE_TAKEN', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['dicts'],
   },
   {
@@ -907,6 +1068,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dict:index'],
     errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
     tags: ['dicts'],
   },
   {
@@ -916,6 +1078,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dict:update'],
     errorCodes: ['NOT_FOUND', 'DICT_TYPE_TAKEN'],
+    sudoRequired: false,
     tags: ['dicts'],
   },
   {
@@ -925,6 +1088,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dict:delete'],
     errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
     tags: ['dicts'],
   },
   {
@@ -934,6 +1098,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dict:create'],
     errorCodes: ['NOT_FOUND', 'DICT_ITEM_TAKEN', 'IDEMPOTENCY_KEY_REUSED'],
+    sudoRequired: false,
     tags: ['dicts'],
   },
   {
@@ -943,6 +1108,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dict:update'],
     errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
     tags: ['dicts'],
   },
   {
@@ -952,6 +1118,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dict:update'],
     errorCodes: ['NOT_FOUND', 'DICT_ITEM_TAKEN'],
+    sudoRequired: false,
     tags: ['dicts'],
   },
   {
@@ -961,6 +1128,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dict:delete'],
     errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
     tags: ['dicts'],
   },
   {
@@ -970,6 +1138,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:dict:update'],
     errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
     tags: ['dicts'],
   },
   {
@@ -979,6 +1148,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['plugins'],
   },
   {
@@ -988,6 +1158,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['plugins'],
   },
   {
@@ -997,6 +1168,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['plugins'],
   },
   {
@@ -1006,6 +1178,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'super',
     permissionCodes: [],
     errorCodes: ['PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE', 'PLUGIN_OPERATION_FORBIDDEN'],
+    sudoRequired: true,
     tags: ['plugins'],
   },
   {
@@ -1015,6 +1188,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'super',
     permissionCodes: [],
     errorCodes: ['PLUGIN_PACKAGE_INVALID', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'PLUGIN_ALREADY_INSTALLED'],
+    sudoRequired: true,
     tags: ['plugins'],
   },
   {
@@ -1024,6 +1198,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['PLUGIN_NOT_FOUND'],
+    sudoRequired: false,
     tags: ['plugins'],
   },
   {
@@ -1033,6 +1208,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'super',
     permissionCodes: [],
     errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_ALREADY_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN'],
+    sudoRequired: true,
     tags: ['plugins'],
   },
   {
@@ -1042,6 +1218,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'super',
     permissionCodes: [],
     errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN'],
+    sudoRequired: true,
     tags: ['plugins'],
   },
   {
@@ -1051,6 +1228,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'super',
     permissionCodes: [],
     errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN'],
+    sudoRequired: true,
     tags: ['plugins'],
   },
   {
@@ -1060,6 +1238,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['system'],
   },
   {
@@ -1069,6 +1248,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['UPDATE_NOT_AVAILABLE'],
+    sudoRequired: false,
     tags: ['system'],
   },
   {
@@ -1078,6 +1258,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'public',
     permissionCodes: [],
     errorCodes: [],
+    sudoRequired: false,
     tags: ['system'],
   },
   {
@@ -1087,6 +1268,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'super',
     permissionCodes: [],
     errorCodes: ['SYSTEM_UPDATE_OPERATION_FORBIDDEN', 'PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE'],
+    sudoRequired: true,
     tags: ['system'],
   },
   {
@@ -1096,6 +1278,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['TASK_NOT_FOUND', 'TASK_SCHEDULE_INVALID'],
+    sudoRequired: false,
     tags: ['system'],
   },
 ]

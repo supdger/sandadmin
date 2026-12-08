@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:cb4806361c2e9d746dba6a7fc008d20890c64dc752ea941596117962e93cbde3
+// 源哈希: sha256:a79ea63062fb1c06f80abec6817c9c0ab83015ff00aa13438fdb134a47af1e5a
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -19,9 +19,11 @@ use Sandadmin\Http\MenuController;
 use Sandadmin\Http\NotificationController;
 use Sandadmin\Http\OrgController;
 use Sandadmin\Http\PackageController;
+use Sandadmin\Http\SecurityController;
 use Sandadmin\Http\TaskController;
 use Sandadmin\Http\UpdateProbeController;
 use app\controller\FileController;
+use Sandadmin\Http\Middleware\SudoMiddleware;
 use Webman\Route;
 
 // Config::loadFromDir 会按 *.php 误包本表（只排除基名 route.php）：
@@ -59,11 +61,17 @@ Route::post('/api/admin/v1/notifications/read-all', [NotificationController::cla
 Route::get('/api/admin/v1/notifications', [NotificationController::class, 'index']);
 Route::post('/api/admin/v1/notifications/{notification_id}/read', [NotificationController::class, 'markRead']);
 Route::get('/api/admin/v1/lifecycle-requests/{request_id}', [LifecycleController::class, 'show']);
+Route::get('/api/admin/v1/me/mfa', [SecurityController::class, 'mfaStatus']);
+Route::delete('/api/admin/v1/me/mfa', [SecurityController::class, 'destroyMfa'])->middleware([SudoMiddleware::class]);
+Route::post('/api/admin/v1/me/mfa/enrollments', [SecurityController::class, 'startMfaEnrollment']);
+Route::post('/api/admin/v1/me/mfa/enrollments/confirm', [SecurityController::class, 'confirmMfaEnrollment']);
+Route::post('/api/admin/v1/me/mfa/recovery-codes', [SecurityController::class, 'replaceRecoveryCodes'])->middleware([SudoMiddleware::class]);
+Route::post('/api/admin/v1/auth/sudo', [SecurityController::class, 'verifySudo']);
 Route::get('/api/admin/v1/auth/password-policy', [MeController::class, 'passwordPolicy']);
 Route::post('/api/admin/v1/auth/password/change', [MeController::class, 'changePassword']);
 Route::get('/api/admin/v1/me', [MeController::class, 'me']);
 Route::get('/api/admin/v1/me/profile', [MeController::class, 'profile']);
-Route::put('/api/admin/v1/me/profile', [MeController::class, 'updateProfile']);
+Route::put('/api/admin/v1/me/profile', [MeController::class, 'updateProfile'])->middleware([SudoMiddleware::class]);
 Route::get('/api/admin/v1/me/menus', [MeController::class, 'menus']);
 Route::get('/api/admin/v1/menus/tree', [MenuController::class, 'tree']);
 Route::post('/api/admin/v1/menus/groups', [MenuController::class, 'storeGroup']);
@@ -82,15 +90,16 @@ Route::get('/api/admin/v1/dashboard/activities', [DashboardController::class, 'a
 Route::get('/api/admin/v1/dashboard/notices', [DashboardController::class, 'notices']);
 Route::get('/api/admin/v1/dashboard/shortcuts', [DashboardController::class, 'shortcuts']);
 Route::get('/api/admin/v1/users', [OrgController::class, 'usersIndex']);
-Route::post('/api/admin/v1/users', [OrgController::class, 'usersStore']);
-Route::post('/api/admin/v1/users/export', [OrgController::class, 'usersExport']);
+Route::post('/api/admin/v1/users', [OrgController::class, 'usersStore'])->middleware([SudoMiddleware::class]);
+Route::post('/api/admin/v1/users/export', [OrgController::class, 'usersExport'])->middleware([SudoMiddleware::class]);
 Route::get('/api/admin/v1/users/{user_id}', [OrgController::class, 'usersShow']);
-Route::put('/api/admin/v1/users/{user_id}', [OrgController::class, 'usersUpdate']);
-Route::delete('/api/admin/v1/users/{user_id}', [OrgController::class, 'usersDestroy']);
-Route::put('/api/admin/v1/users/{user_id}/status', [OrgController::class, 'usersStatus']);
+Route::put('/api/admin/v1/users/{user_id}', [OrgController::class, 'usersUpdate'])->middleware([SudoMiddleware::class]);
+Route::delete('/api/admin/v1/users/{user_id}', [OrgController::class, 'usersDestroy'])->middleware([SudoMiddleware::class]);
+Route::put('/api/admin/v1/users/{user_id}/status', [OrgController::class, 'usersStatus'])->middleware([SudoMiddleware::class]);
 Route::get('/api/admin/v1/users/{user_id}/disable-check', [OrgController::class, 'usersDisableCheck']);
-Route::post('/api/admin/v1/users/{user_id}/reset-password', [OrgController::class, 'usersResetPassword']);
-Route::put('/api/admin/v1/users/{user_id}/roles', [OrgController::class, 'usersRoles']);
+Route::post('/api/admin/v1/users/{user_id}/reset-password', [OrgController::class, 'usersResetPassword'])->middleware([SudoMiddleware::class]);
+Route::delete('/api/admin/v1/users/{user_id}/mfa', [SecurityController::class, 'resetUserMfa'])->middleware([SudoMiddleware::class]);
+Route::put('/api/admin/v1/users/{user_id}/roles', [OrgController::class, 'usersRoles'])->middleware([SudoMiddleware::class]);
 Route::get('/api/admin/v1/org/user-options', [OrgController::class, 'userOptions']);
 Route::get('/api/admin/v1/org/dept-options', [OrgController::class, 'deptOptions']);
 Route::get('/api/admin/v1/depts/tree', [OrgController::class, 'deptsTree']);
@@ -99,14 +108,14 @@ Route::put('/api/admin/v1/depts/{dept_id}', [OrgController::class, 'deptsUpdate'
 Route::delete('/api/admin/v1/depts/{dept_id}', [OrgController::class, 'deptsDestroy']);
 Route::get('/api/admin/v1/depts/{dept_id}/delete-check', [OrgController::class, 'deptsDeleteCheck']);
 Route::get('/api/admin/v1/roles', [OrgController::class, 'rolesIndex']);
-Route::post('/api/admin/v1/roles', [OrgController::class, 'rolesStore']);
+Route::post('/api/admin/v1/roles', [OrgController::class, 'rolesStore'])->middleware([SudoMiddleware::class]);
 Route::get('/api/admin/v1/roles/{role_id}', [OrgController::class, 'rolesShow']);
-Route::put('/api/admin/v1/roles/{role_id}', [OrgController::class, 'rolesUpdate']);
-Route::delete('/api/admin/v1/roles/{role_id}', [OrgController::class, 'rolesDestroy']);
-Route::post('/api/admin/v1/roles/{role_id}/copy', [OrgController::class, 'rolesCopy']);
-Route::put('/api/admin/v1/roles/{role_id}/status', [OrgController::class, 'rolesStatus']);
+Route::put('/api/admin/v1/roles/{role_id}', [OrgController::class, 'rolesUpdate'])->middleware([SudoMiddleware::class]);
+Route::delete('/api/admin/v1/roles/{role_id}', [OrgController::class, 'rolesDestroy'])->middleware([SudoMiddleware::class]);
+Route::post('/api/admin/v1/roles/{role_id}/copy', [OrgController::class, 'rolesCopy'])->middleware([SudoMiddleware::class]);
+Route::put('/api/admin/v1/roles/{role_id}/status', [OrgController::class, 'rolesStatus'])->middleware([SudoMiddleware::class]);
 Route::get('/api/admin/v1/roles/{role_id}/permissions', [OrgController::class, 'rolesPermissions']);
-Route::put('/api/admin/v1/roles/{role_id}/permissions', [OrgController::class, 'rolesSavePermissions']);
+Route::put('/api/admin/v1/roles/{role_id}/permissions', [OrgController::class, 'rolesSavePermissions'])->middleware([SudoMiddleware::class]);
 Route::get('/api/admin/v1/permission-tree', [OrgController::class, 'permissionTree']);
 Route::get('/api/admin/v1/posts', [OrgController::class, 'postsIndex']);
 Route::post('/api/admin/v1/posts', [OrgController::class, 'postsStore']);
@@ -125,14 +134,14 @@ Route::put('/api/admin/v1/dicts/items/{item_id}/status', [DictController::class,
 Route::get('/api/admin/v1/plugins/overview', [HostReadController::class, 'pluginsOverview']);
 Route::get('/api/admin/v1/plugins/market', [HostReadController::class, 'pluginsMarket']);
 Route::get('/api/admin/v1/plugins/installed', [HostReadController::class, 'pluginsInstalled']);
-Route::post('/api/admin/v1/plugins/upgrade-all', [PackageController::class, 'upgradeAll']);
-Route::post('/api/admin/v1/plugins/upload', [PackageController::class, 'upload']);
+Route::post('/api/admin/v1/plugins/upgrade-all', [PackageController::class, 'upgradeAll'])->middleware([SudoMiddleware::class]);
+Route::post('/api/admin/v1/plugins/upload', [PackageController::class, 'upload'])->middleware([SudoMiddleware::class]);
 Route::get('/api/admin/v1/plugins/{plugin_code}', [PackageController::class, 'show']);
-Route::post('/api/admin/v1/plugins/{plugin_code}/install', [PackageController::class, 'install']);
-Route::post('/api/admin/v1/plugins/{plugin_code}/upgrade', [PackageController::class, 'upgrade']);
-Route::post('/api/admin/v1/plugins/{plugin_code}/uninstall', [PackageController::class, 'uninstall']);
+Route::post('/api/admin/v1/plugins/{plugin_code}/install', [PackageController::class, 'install'])->middleware([SudoMiddleware::class]);
+Route::post('/api/admin/v1/plugins/{plugin_code}/upgrade', [PackageController::class, 'upgrade'])->middleware([SudoMiddleware::class]);
+Route::post('/api/admin/v1/plugins/{plugin_code}/uninstall', [PackageController::class, 'uninstall'])->middleware([SudoMiddleware::class]);
 Route::get('/api/admin/v1/system/update/status', [HostReadController::class, 'updateStatus']);
 Route::post('/api/admin/v1/system/update/check', [HostReadController::class, 'updateCheck']);
 Route::get('/api/admin/v1/system/update/probe', [UpdateProbeController::class, 'probe']);
-Route::post('/api/admin/v1/system/update/start', [PackageController::class, 'startUpdate']);
+Route::post('/api/admin/v1/system/update/start', [PackageController::class, 'startUpdate'])->middleware([SudoMiddleware::class]);
 Route::put('/api/admin/v1/scheduled-tasks/{code}', [HostReadController::class, 'scheduledTaskUpdate']);

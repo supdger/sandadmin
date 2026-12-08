@@ -1,0 +1,277 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Http;
+
+use Sandadmin\Application\Security\MfaService;
+use Sandadmin\Application\Security\SudoService;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Domain\Exception\DomainException;
+use Sandadmin\Domain\Exception\InvalidRequestException;
+use Sandadmin\Domain\Exception\PermissionDeniedException;
+use Sandadmin\Domain\Exception\UnauthenticatedException;
+use Sandadmin\Domain\Security\MfaException;
+use Sandadmin\Domain\Security\SecurityUser;
+use Sandadmin\Infra\Crypto\Crypto;
+use Sandadmin\Infra\Crypto\EnvKeyProvider;
+use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Security\DbalMfaStore;
+use Sandadmin\Infra\Security\DbalSudoStore;
+use Sandadmin\Infra\Security\SystemSecurityClock;
+use support\Request;
+use support\Response;
+
+/**
+ * 平台后台账号的双因素与 sudo 再验证入口；不接 SandIAM 产品用户身份。
+ *
+ * @phpstan-type Outcome array{status: int, body: array<string, mixed>}
+ */
+final class SecurityController
+{
+    private readonly MfaService $mfa;
+
+    private readonly SudoService $sudo;
+
+    private readonly RequestContextStore $contexts;
+
+    public function __construct(
+        ?MfaService $mfa = null,
+        ?SudoService $sudo = null,
+        ?RequestContextStore $contexts = null,
+    ) {
+        if ($mfa === null || $sudo === null) {
+            $database = ProcessDatabase::fromWebman();
+            if ($database === null) {
+                throw new \RuntimeException('数据库配置未完成，无法装配安全服务');
+            }
+            $clock = new SystemSecurityClock();
+            $mfaStore = new DbalMfaStore($database);
+            $crypto = new Crypto(EnvKeyProvider::fromEnv());
+            $mfa ??= new MfaService($mfaStore, $crypto, $clock);
+            $sudo ??= new SudoService(new DbalSudoStore($database), $mfa, $clock);
+        }
+        $this->mfa = $mfa;
+        $this->sudo = $sudo;
+        $this->contexts = $contexts ?? new RequestContextStore();
+    }
+
+    public function mfaStatus(Request $request): Response
+    {
+        return $this->run($request, SecurityOperation::MfaStatus);
+    }
+
+    public function startMfaEnrollment(Request $request): Response
+    {
+        return $this->run($request, SecurityOperation::StartMfaEnrollment);
+    }
+
+    public function confirmMfaEnrollment(Request $request): Response
+    {
+        return $this->run($request, SecurityOperation::ConfirmMfaEnrollment);
+    }
+
+    public function replaceRecoveryCodes(Request $request): Response
+    {
+        return $this->run($request, SecurityOperation::ReplaceRecoveryCodes);
+    }
+
+    public function destroyMfa(Request $request): Response
+    {
+        return $this->run($request, SecurityOperation::DestroyMfa);
+    }
+
+    /** 代人重置只重置目标账号；路由契约另带管理权限与 sudo 要求。 */
+    public function resetUserMfa(Request $request, string $user_id): Response
+    {
+        return $this->run($request, SecurityOperation::ResetUserMfa, $user_id);
+    }
+
+    public function verifySudo(Request $request): Response
+    {
+        return $this->run($request, SecurityOperation::VerifySudo);
+    }
+
+    /** @return Outcome */
+    private function buildMfaStatusOutcome(string $requestId): array
+    {
+        return ApiOutcome::ok($this->mfa->status($this->loadSecurityUser()), $requestId);
+    }
+
+    /** @return Outcome */
+    private function buildEnrollmentOutcome(string $requestId): array
+    {
+        return ApiOutcome::ok($this->mfa->startEnrollment($this->loadSecurityUser()), $requestId);
+    }
+
+    /** @return Outcome */
+    private function buildConfirmOutcome(Request $request, string $requestId): array
+    {
+        $user = $this->loadSecurityUser();
+
+        return ApiOutcome::ok($this->mfa->confirmEnrollment($user->id, $this->readRequiredString($request, 'code')), $requestId);
+    }
+
+    /** @return Outcome */
+    private function buildRecoveryOutcome(Request $request, string $requestId): array
+    {
+        $user = $this->loadSecurityUser();
+
+        return ApiOutcome::ok($this->mfa->regenerateRecoveryCodes($user->id), $requestId);
+    }
+
+    /** @return Outcome */
+    private function buildDestroyOutcome(Request $request, string $requestId): array
+    {
+        $user = $this->loadSecurityUser();
+        $this->mfa->disable($user);
+
+        return ApiOutcome::ok(new \stdClass(), $requestId);
+    }
+
+    /** @return Outcome */
+    private function buildResetOutcome(string $targetUserId, string $requestId): array
+    {
+        $operator = $this->loadSecurityUser();
+        $this->requirePermission($operator->id, PermissionRegistry::USER_RESET_MFA);
+        if (!ctype_digit($targetUserId) || (int) $targetUserId <= 0) {
+            throw new InvalidRequestException('请求内容有误，请按提示修改', ['user_id' => '用户编号不正确']);
+        }
+        if ($this->mfa->findUser((int) $targetUserId) === null) {
+            throw MfaException::targetNotFound();
+        }
+        $this->mfa->resetMfa((int) $targetUserId);
+
+        return ApiOutcome::ok(new \stdClass(), $requestId);
+    }
+
+    /** @return Outcome */
+    private function buildSudoOutcome(Request $request, string $requestId): array
+    {
+        $user = $this->contexts->get()?->user;
+        if ($user === null || !ctype_digit($user->id) || $user->sessionId === null) {
+            throw UnauthenticatedException::unauthenticated();
+        }
+        $body = $this->readBody($request);
+        $secondFactor = $body['code'] ?? $body['second_factor_code'] ?? null;
+        $until = $this->sudo->verify(
+            (int) $user->id,
+            $user->sessionId,
+            $this->readRequiredString($request, 'password', false),
+            is_string($secondFactor) ? $secondFactor : null,
+        );
+
+        return ApiOutcome::ok(['sudo_until_time' => $until->format(DATE_ATOM)], $requestId);
+    }
+
+    private function requirePermission(int $userId, string $permission): void
+    {
+        if (!$this->mfa->userCan($userId, $permission)) {
+            throw new PermissionDeniedException();
+        }
+    }
+
+    private function loadSecurityUser(): SecurityUser
+    {
+        $user = $this->contexts->get()?->user;
+        if ($user === null || !ctype_digit($user->id)) {
+            throw UnauthenticatedException::unauthenticated();
+        }
+        $securityUser = $this->mfa->findUser((int) $user->id);
+        if ($securityUser === null) {
+            throw new UnauthenticatedException('账号状态已变化，请重新登录');
+        }
+
+        return $securityUser;
+    }
+
+    private function readRequiredString(Request $request, string $name, bool $trim = true): string
+    {
+        $value = $this->readBody($request)[$name] ?? null;
+        if (!is_string($value) || trim($value) === '') {
+            throw new InvalidRequestException('请求内容有误，请按提示修改', [$name => '请填写' . $name]);
+        }
+
+        return $trim ? trim($value) : $value;
+    }
+
+    private function run(Request $request, SecurityOperation $operation, string $targetUserId = ''): Response
+    {
+        $requestId = $this->contexts->ensure($request)->requestId;
+        try {
+            $outcome = match ($operation) {
+                SecurityOperation::MfaStatus => $this->buildMfaStatusOutcome($requestId),
+                SecurityOperation::StartMfaEnrollment => $this->buildEnrollmentOutcome($requestId),
+                SecurityOperation::ConfirmMfaEnrollment => $this->buildConfirmOutcome($request, $requestId),
+                SecurityOperation::ReplaceRecoveryCodes => $this->buildRecoveryOutcome($request, $requestId),
+                SecurityOperation::DestroyMfa => $this->buildDestroyOutcome($request, $requestId),
+                SecurityOperation::ResetUserMfa => $this->buildResetOutcome($targetUserId, $requestId),
+                SecurityOperation::VerifySudo => $this->buildSudoOutcome($request, $requestId),
+            };
+        } catch (DomainException $error) {
+            $outcome = ApiOutcome::fail($error->httpStatus(), $error->errorCode(), $error->getMessage(), self::mapFieldMessages($error->fields()), $requestId);
+        } catch (\Throwable $error) {
+            error_log('SecurityController 异常 ' . $error::class . ' request_id=' . $requestId);
+            $outcome = ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+        }
+
+        return new Response(
+            $outcome['status'],
+            ['Content-Type' => 'application/json; charset=utf-8', 'X-Request-Id' => $requestId],
+            (string) json_encode($outcome['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        );
+    }
+
+    /**
+     * DomainException 内字段错误是单条文案；契约信封要求文案列表。
+     *
+     * @param array<string, string> $fields
+     * @return array<string, list<string>>
+     */
+    private static function mapFieldMessages(array $fields): array
+    {
+        $messages = [];
+        foreach ($fields as $field => $message) {
+            $messages[$field] = [$message];
+        }
+
+        return $messages;
+    }
+
+    /** @return array<string, mixed> */
+    private function readBody(Request $request): array
+    {
+        $posted = $request->post();
+        if (is_array($posted) && $posted !== []) {
+            return $this->keepStringKeys($posted);
+        }
+        $raw = $request->rawBody();
+        if ($raw === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+
+        return is_array($decoded) ? $this->keepStringKeys($decoded) : [];
+    }
+
+    /**
+     * @param array<mixed> $raw
+     *
+     * @return array<string, mixed>
+     */
+    private function keepStringKeys(array $raw): array
+    {
+        $result = [];
+        foreach ($raw as $key => $value) {
+            if (is_string($key)) {
+                $result[$key] = $value;
+            }
+        }
+
+        return $result;
+    }
+}

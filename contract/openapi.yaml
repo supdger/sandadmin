@@ -9,6 +9,7 @@ info:
 
 # ── 错误码总表：code → {http_status, summary}
 # common: true 的五个通用码接口不用逐个声明；业务码才写进 x-error-codes。
+# x-sudo: true 表示高危写操作；构建产物会把该路由挂到 sudo 再验证中间件。
 x-error-catalog:
   VALIDATION_FAILED:   {http_status: 422, summary: 请求内容有误，请按提示修改, common: true, note: 装配层部分路径按 400 返回，取值语义不变}
   UNAUTHENTICATED:     {http_status: 401, summary: 请先登录, common: true}
@@ -17,6 +18,13 @@ x-error-catalog:
   RATE_LIMITED:        {http_status: 429, summary: 请求太频繁，请稍后再试, common: true, note: 全局限流中间件发出并带 Retry-After}
   INTERNAL_ERROR:      {http_status: 500, summary: 系统出了点问题，请稍后再试, common: true}
   SESSION_EXPIRED:     {http_status: 401, summary: 会话过期或已吊销（B2 链预留）}
+  MFA_REQUIRED:        {http_status: 403, summary: 当前账号按安全策略必须开启双因素}
+  MFA_ALREADY_ENABLED: {http_status: 409, summary: 双因素已经开启，请先重置后再绑定}
+  MFA_NOT_ENABLED:     {http_status: 409, summary: 双因素还没有开启}
+  MFA_CODE_INVALID:    {http_status: 422, summary: 验证码不正确或已经过期}
+  MFA_ENROLLMENT_REQUIRED: {http_status: 403, summary: 请先完成双因素绑定}
+  SUDO_REQUIRED:       {http_status: 403, summary: 需要再次验证后才能继续, common: true, note: x-sudo 路由前置中间件发出}
+  SUDO_VERIFICATION_FAILED: {http_status: 403, summary: 再验证没有通过，请重新输入}
   NOT_FOUND:           {http_status: 404, summary: 要找的内容不存在或已被删除}
   IDEMPOTENCY_KEY_REUSED: {http_status: 409, summary: 相同请求标识被用于不同内容}
   FILE_NOT_FOUND:      {http_status: 404, summary: 文件不存在}
@@ -101,6 +109,7 @@ x-permission-tree:
       - {action: delete, label: 删除}
       - {action: export, label: 导出}
       - {action: reset-password, label: 重置密码}
+      - {action: reset-mfa, label: 重置双因素}
       - {action: assign-role, label: 分配角色}
   - group_key: org
     group_title: 组织与用户
@@ -180,6 +189,7 @@ x-admin-permissions:
   - system:user:create
   - system:user:update
   - system:user:reset-password
+  - system:user:reset-mfa
   - system:user:assign-role
   - system:role:permission:update
 
@@ -525,6 +535,65 @@ paths:
       responses: {'200': {description: 契约信封}}
 
   # ── 当前登录人 ──
+  /api/admin/v1/me/mfa:
+    get:
+      operationId: mfaStatus
+      summary: 当前双因素状态
+      tags: [me, security]
+      x-handler: 'Sandadmin\Http\SecurityController::mfaStatus'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+    delete:
+      operationId: mfaDestroy
+      summary: 关闭自己的双因素
+      description: 普通账号可选关闭；管理员或受角色约束账号按策略拒绝。本操作由路由 sudo 窗口完成再验证。
+      tags: [me, security]
+      x-handler: 'Sandadmin\Http\SecurityController::destroyMfa'
+      x-permission: authenticated
+      x-sudo: true
+      x-error-codes: [MFA_NOT_ENABLED, MFA_REQUIRED]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/me/mfa/enrollments:
+    post:
+      operationId: mfaEnrollmentStart
+      summary: 开始绑定双因素
+      description: 明文 TOTP 密钥与 otpauth 地址只在本响应出现一次，服务端只存加密密文。
+      tags: [me, security]
+      x-handler: 'Sandadmin\Http\SecurityController::startMfaEnrollment'
+      x-permission: authenticated
+      x-error-codes: [MFA_ALREADY_ENABLED]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/me/mfa/enrollments/confirm:
+    post:
+      operationId: mfaEnrollmentConfirm
+      summary: 确认双因素绑定
+      description: 首个验证码原子核销，成功后返回一批恢复码；恢复码只在本响应出现一次。
+      tags: [me, security]
+      x-handler: 'Sandadmin\Http\SecurityController::confirmMfaEnrollment'
+      x-permission: authenticated
+      x-error-codes: [MFA_NOT_ENABLED, MFA_ALREADY_ENABLED, MFA_CODE_INVALID]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/me/mfa/recovery-codes:
+    post:
+      operationId: mfaRecoveryCodesReplace
+      summary: 重置恢复码
+      description: 本操作由路由 sudo 窗口完成再验证；旧未用恢复码同事务作废。
+      tags: [me, security]
+      x-handler: 'Sandadmin\Http\SecurityController::replaceRecoveryCodes'
+      x-permission: authenticated
+      x-sudo: true
+      x-error-codes: [MFA_NOT_ENABLED]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/sudo:
+    post:
+      operationId: authSudoVerify
+      summary: sudo 再验证
+      description: 校验当前口令；已启用双因素时还必须核销一个 TOTP 或恢复码。通过后当前会话获得 10 分钟 sudo 窗口。
+      tags: [me, security]
+      x-handler: 'Sandadmin\Http\SecurityController::verifySudo'
+      x-permission: authenticated
+      x-error-codes: [SUDO_VERIFICATION_FAILED, MFA_ENROLLMENT_REQUIRED]
+      responses: {'200': {description: 契约信封}}
   /api/admin/v1/auth/password-policy:
     get:
       operationId: authPasswordPolicy
@@ -564,6 +633,7 @@ paths:
       tags: [me]
       x-handler: 'Sandadmin\Http\MeController::updateProfile'
       x-permission: authenticated
+      x-sudo: true
       x-error-codes: [USER_NOT_FOUND]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/me/menus:
@@ -735,6 +805,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersStore'
       x-permission: system:user:create
+      x-sudo: true
       x-error-codes: [USERNAME_TAKEN, IDEMPOTENCY_KEY_REUSED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/users/export:
@@ -744,6 +815,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersExport'
       x-permission: system:user:export
+      x-sudo: true
       responses: {'200': {description: 契约信封（TaskAccepted）}}
   /api/admin/v1/users/{user_id}:
     get:
@@ -762,6 +834,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersUpdate'
       x-permission: system:user:update
+      x-sudo: true
       x-error-codes: [USER_NOT_FOUND, USERNAME_TAKEN, STALE_VERSION]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
@@ -772,6 +845,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersDestroy'
       x-permission: system:user:delete
+      x-sudo: true
       x-error-codes: [USER_NOT_FOUND, LAST_ADMIN, STALE_VERSION]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
@@ -783,6 +857,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersStatus'
       x-permission: system:user:update
+      x-sudo: true
       x-error-codes: [USER_NOT_FOUND, USER_DISABLE_BLOCKED, LAST_ADMIN, STALE_VERSION]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
@@ -807,7 +882,21 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersResetPassword'
       x-permission: system:user:reset-password
+      x-sudo: true
       x-error-codes: [USER_NOT_FOUND, LAST_ADMIN]
+      parameters:
+        - {name: user_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/users/{user_id}/mfa:
+    delete:
+      operationId: usersResetMfa
+      summary: 代人重置双因素
+      description: 删除目标账号当前 TOTP 凭据并作废未用恢复码；调用路由要求持权且处于有效 sudo 窗口。
+      tags: [org, security]
+      x-handler: 'Sandadmin\Http\SecurityController::resetUserMfa'
+      x-permission: system:user:reset-mfa
+      x-sudo: true
+      x-error-codes: [USER_NOT_FOUND, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -818,6 +907,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersRoles'
       x-permission: system:user:assign-role
+      x-sudo: true
       x-error-codes: [USER_NOT_FOUND, NOT_FOUND]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
@@ -901,6 +991,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesStore'
       x-permission: system:role:create
+      x-sudo: true
       x-error-codes: [ROLE_NAME_TAKEN, DEPT_REQUIRED, DATA_SCOPE_INVALID, IDEMPOTENCY_KEY_REUSED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/roles/{role_id}:
@@ -920,6 +1011,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesUpdate'
       x-permission: system:role:update
+      x-sudo: true
       x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, SYSTEM_ROLE_READONLY, STALE_VERSION, DEPT_REQUIRED, DATA_SCOPE_INVALID]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
@@ -930,6 +1022,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesDestroy'
       x-permission: system:role:delete
+      x-sudo: true
       x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
@@ -941,6 +1034,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesCopy'
       x-permission: system:role:create
+      x-sudo: true
       x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, IDEMPOTENCY_KEY_REUSED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
@@ -952,6 +1046,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesStatus'
       x-permission: system:role:update
+      x-sudo: true
       x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
@@ -973,6 +1068,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesSavePermissions'
       x-permission: system:role:permission:update
+      x-sudo: true
       x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, SELF_LOCKOUT, STALE_VERSION]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
@@ -1156,6 +1252,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upgradeAll'
       x-permission: super
+      x-sudo: true
       x-error-codes: [PLUGIN_BUSY, UPDATE_NOT_AVAILABLE, PLUGIN_OPERATION_FORBIDDEN]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/plugins/upload:
@@ -1165,6 +1262,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upload'
       x-permission: super
+      x-sudo: true
       x-error-codes: [PLUGIN_PACKAGE_INVALID, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, PLUGIN_ALREADY_INSTALLED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/plugins/{plugin_code}:
@@ -1185,6 +1283,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::install'
       x-permission: super
+      x-sudo: true
       x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_ALREADY_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
@@ -1196,6 +1295,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upgrade'
       x-permission: super
+      x-sudo: true
       x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
@@ -1207,6 +1307,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::uninstall'
       x-permission: super
+      x-sudo: true
       x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
@@ -1246,6 +1347,7 @@ paths:
       tags: [system]
       x-handler: 'Sandadmin\Http\PackageController::startUpdate'
       x-permission: super
+      x-sudo: true
       x-error-codes: [SYSTEM_UPDATE_OPERATION_FORBIDDEN, PLUGIN_BUSY, UPDATE_NOT_AVAILABLE]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/scheduled-tasks/{code}:

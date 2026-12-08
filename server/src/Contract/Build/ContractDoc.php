@@ -24,6 +24,7 @@ use Symfony\Component\Yaml\Yaml;
  *   permission_kind: string,
  *   permission_codes: list<string>,
  *   error_codes: list<string>,
+ *   sudo_required: bool,
  *   mcp: ?McpSpec,
  *   parameters: list<ParameterSpec>,
  *   source: string,
@@ -398,6 +399,18 @@ final class ContractDoc
             }
         }
 
+        $sudoRequired = false;
+        if (array_key_exists('x-sudo', $op)) {
+            if (is_bool($op['x-sudo'])) {
+                $sudoRequired = $op['x-sudo'];
+            } else {
+                $problems[] = "{$source}: {$label} 的 x-sudo 必须是布尔值";
+            }
+        }
+        if ($sudoRequired && in_array($kind, ['public', 'invalid'], true)) {
+            $problems[] = "{$source}: {$label} 标了 x-sudo 就不能是 public/非法权限";
+        }
+
         $mcp = null;
         if (isset($op['x-mcp'])) {
             $mcp = self::parseOpMcp($op['x-mcp'], $kind, $codes, $operationId, $path, $source, $label, $problems);
@@ -431,6 +444,7 @@ final class ContractDoc
             'permission_kind' => $kind,
             'permission_codes' => $codes,
             'error_codes' => $errorCodes,
+            'sudo_required' => $sudoRequired,
             'mcp' => $mcp,
             'parameters' => $parameters,
             'source' => $source,

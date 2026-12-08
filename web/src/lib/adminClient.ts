@@ -4,6 +4,7 @@ import { env } from '@/config/env';
 import i18n from '@/i18n/i18n';
 import { getToken } from './authToken';
 import { eventBus } from './eventBus';
+import { hasSudoApprovalHandler, requestSudoApproval } from './sudoFlow';
 
 /**
  * 1.x admin 契约（`/api/admin/v1`）客户端。全局联动走 eventBus：
@@ -28,6 +29,8 @@ export interface AdminRequestOptions<T> {
   /** 可选：对 `data` 应用的 zod schema；不匹配视为系统错误。 */
   schema?: ZodType<T>;
   signal?: AbortSignal;
+  /** 内部重放标记；业务调用方不得传入。 */
+  sudoRetried?: boolean;
 }
 
 export interface DownloadedFile {
@@ -187,11 +190,11 @@ const SESSION_EXPIRED_CODES = new Set(['UNAUTHENTICATED', 'SESSION_EXPIRED']);
  * 把该全局动作的错误发到事件总线；业务错误照常抛给调用方。
  * 503+Retry-After 不在此列——它是要重试的临时故障，不当登出。
  */
-function dispatchAdminError(error: AdminApiError): void {
+function dispatchAdminError(error: AdminApiError, options?: { skipSudo?: boolean }): void {
   if (error.httpStatus === 401 || SESSION_EXPIRED_CODES.has(error.code)) {
     eventBus.emit('session:expired', { message: error.message });
   }
-  if (error.code === 'SUDO_REQUIRED') {
+  if (error.code === 'SUDO_REQUIRED' && options?.skipSudo !== true) {
     eventBus.emit('sudo:required', { error });
   }
 }
@@ -216,6 +219,7 @@ async function request<T>(
   options?: AdminRequestOptions<T>,
 ): Promise<T> {
   const url = buildUrl(path, options?.query);
+  const idempotencyKey = method === 'GET' ? null : options?.idempotencyKey ?? crypto.randomUUID();
   eventBus.emit('request:begin', { url, method });
   try {
     const headers: Record<string, string> = { Accept: 'application/json' };
@@ -223,8 +227,8 @@ async function request<T>(
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
-    if (method !== 'GET') {
-      headers['Idempotency-Key'] = options?.idempotencyKey ?? crypto.randomUUID();
+    if (idempotencyKey !== null) {
+      headers['Idempotency-Key'] = idempotencyKey;
     }
     const token = getToken();
     if (token) {
@@ -292,7 +296,20 @@ async function request<T>(
         system: false,
         retryAfterMs,
       });
-      dispatchAdminError(error);
+      const sudoHandled = error.code === 'SUDO_REQUIRED'
+        && options?.sudoRetried !== true
+        && hasSudoApprovalHandler();
+      if (sudoHandled) {
+        const approved = await requestSudoApproval(error);
+        if (approved) {
+          return await request(method, path, body, {
+            ...options,
+            idempotencyKey: idempotencyKey ?? undefined,
+            sudoRetried: true,
+          });
+        }
+      }
+      dispatchAdminError(error, { skipSudo: sudoHandled });
       throw error;
     }
 
@@ -379,7 +396,16 @@ async function requestDownload(
         system: status >= 500,
         retryAfterMs,
       });
-      dispatchAdminError(error);
+      const sudoHandled = error.code === 'SUDO_REQUIRED'
+        && options?.sudoRetried !== true
+        && hasSudoApprovalHandler();
+      if (sudoHandled) {
+        const approved = await requestSudoApproval(error);
+        if (approved) {
+          return await requestDownload(path, { ...options, sudoRetried: true });
+        }
+      }
+      dispatchAdminError(error, { skipSudo: sudoHandled });
       throw error;
     }
 
@@ -435,11 +461,12 @@ export async function adminUpload<T>(
   options?: AdminRequestOptions<T>,
 ): Promise<T> {
   const url = buildUrl(path, options?.query);
+  const idempotencyKey = options?.idempotencyKey ?? crypto.randomUUID();
   eventBus.emit('request:begin', { url, method: 'POST' });
   try {
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      'Idempotency-Key': options?.idempotencyKey ?? crypto.randomUUID(),
+      'Idempotency-Key': idempotencyKey,
     };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
     const token = getToken();
@@ -498,7 +525,20 @@ export async function adminUpload<T>(
         system: false,
         retryAfterMs,
       });
-      dispatchAdminError(error);
+      const sudoHandled = error.code === 'SUDO_REQUIRED'
+        && options?.sudoRetried !== true
+        && hasSudoApprovalHandler();
+      if (sudoHandled) {
+        const approved = await requestSudoApproval(error);
+        if (approved) {
+          return await adminUpload(path, form, {
+            ...options,
+            idempotencyKey,
+            sudoRetried: true,
+          });
+        }
+      }
+      dispatchAdminError(error, { skipSudo: sudoHandled });
       throw error;
     }
 

@@ -1,0 +1,160 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Support\Security;
+
+use Sandadmin\Domain\Security\MfaCredential;
+use Sandadmin\Domain\Security\MfaStore;
+use Sandadmin\Domain\Security\SecurityUser;
+
+final class FakeMfaStore implements MfaStore
+{
+    /** @var array<int, SecurityUser> */
+    private array $users = [];
+
+    /** @var array<int, MfaCredential> */
+    private array $credentials = [];
+
+    /** @var array<int, array<string, array{used: bool, revoked: bool}>> */
+    private array $recoveryCodes = [];
+
+    /** @var array<int, list<string>> */
+    private array $permissions = [];
+
+    /** @var array<int, true> */
+    private array $superUsers = [];
+
+    public function addUser(SecurityUser $user): void
+    {
+        $this->users[$user->id] = $user;
+    }
+
+    public function grantPermission(int $userId, string $permission): void
+    {
+        $this->permissions[$userId] ??= [];
+        if (!in_array($permission, $this->permissions[$userId], true)) {
+            $this->permissions[$userId][] = $permission;
+        }
+    }
+
+    public function makeSuper(int $userId): void
+    {
+        $this->superUsers[$userId] = true;
+    }
+
+    public function userCan(int $userId, string $permission): bool
+    {
+        return isset($this->superUsers[$userId]) || in_array($permission, $this->permissions[$userId] ?? [], true);
+    }
+
+    public function findUser(int $userId): ?SecurityUser
+    {
+        return $this->users[$userId] ?? null;
+    }
+
+    public function findCredential(int $userId): ?MfaCredential
+    {
+        return $this->credentials[$userId] ?? null;
+    }
+
+    public function savePendingSecret(int $userId, string $secretCiphertext): void
+    {
+        $existing = $this->credentials[$userId] ?? null;
+        if ($existing !== null && $existing->isActive()) {
+            throw new \RuntimeException('已启用双因素凭据不允许覆盖');
+        }
+        $this->credentials[$userId] = new MfaCredential($userId, $secretCiphertext, null, null);
+    }
+
+    public function confirmCredential(int $userId, int $totpCounter, array $recoveryDigests): bool
+    {
+        $existing = $this->credentials[$userId] ?? null;
+        if ($existing === null || $existing->isActive()) {
+            return false;
+        }
+        if ($existing->lastTotpCounter !== null && $existing->lastTotpCounter >= $totpCounter) {
+            return false;
+        }
+        $this->credentials[$userId] = new MfaCredential(
+            $userId,
+            $existing->secretCiphertext,
+            new \DateTimeImmutable('now', new \DateTimeZone('UTC')),
+            $totpCounter,
+        );
+        $this->replaceRecoveryCodes($userId, $recoveryDigests);
+
+        return true;
+    }
+
+    public function consumeTotpCounter(int $userId, int $totpCounter): bool
+    {
+        $existing = $this->credentials[$userId] ?? null;
+        if ($existing === null || !$existing->isActive()) {
+            return false;
+        }
+        if ($existing->lastTotpCounter !== null && $existing->lastTotpCounter >= $totpCounter) {
+            return false;
+        }
+        $this->credentials[$userId] = new MfaCredential(
+            $userId,
+            $existing->secretCiphertext,
+            $existing->confirmedTime,
+            $totpCounter,
+        );
+
+        return true;
+    }
+
+    public function replaceRecoveryCodes(int $userId, array $digests): void
+    {
+        $states = $this->recoveryCodes[$userId] ?? [];
+        foreach ($states as $digest => $state) {
+            if (!$state['used'] && !$state['revoked']) {
+                $states[$digest]['revoked'] = true;
+            }
+        }
+        foreach ($digests as $digest) {
+            $states[$digest] = ['used' => false, 'revoked' => false];
+        }
+        $this->recoveryCodes[$userId] = $states;
+    }
+
+    public function consumeRecoveryCode(int $userId, string $digest): bool
+    {
+        $state = $this->recoveryCodes[$userId][$digest] ?? null;
+        if ($state === null || $state['used'] || $state['revoked']) {
+            return false;
+        }
+        $this->recoveryCodes[$userId][$digest]['used'] = true;
+
+        return true;
+    }
+
+    public function countActiveRecoveryCodes(int $userId): int
+    {
+        $count = 0;
+        foreach ($this->recoveryCodes[$userId] ?? [] as $state) {
+            if (!$state['used'] && !$state['revoked']) {
+                $count++;
+            }
+        }
+
+        return $count;
+    }
+
+    public function resetMfa(int $userId): void
+    {
+        unset($this->credentials[$userId]);
+        $states = $this->recoveryCodes[$userId] ?? [];
+        foreach ($states as $digest => $state) {
+            if (!$state['used'] && !$state['revoked']) {
+                $states[$digest]['revoked'] = true;
+            }
+        }
+        $this->recoveryCodes[$userId] = $states;
+    }
+}

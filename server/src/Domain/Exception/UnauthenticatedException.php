@@ -11,6 +11,11 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 
 final class UnauthenticatedException extends DomainException
 {
+    public static function unauthenticated(): self
+    {
+        return new self();
+    }
+
     public function __construct(string $message = '请先登录', ?\Throwable $previous = null)
     {
         parent::__construct($message, ErrorCodeRegistry::UNAUTHENTICATED, [], 401, $previous);
