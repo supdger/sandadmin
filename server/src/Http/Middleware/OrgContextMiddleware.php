@@ -45,7 +45,6 @@ final class OrgContextMiddleware implements MiddlewareInterface
     private const PUBLIC_PREFIXES = [
         '/api/admin/v1/auth/login',
         '/api/admin/v1/auth/captcha',
-        '/api/admin/v1/auth/dev-login',
         '/api/admin/v1/auth/recovery',
     ];
 
