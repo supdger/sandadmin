@@ -44,7 +44,7 @@ final class PdoCleanupQueue implements CleanupQueue
         }
         $taskId = Uuid::uuid4()->toString();
         $now = $this->time(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
-        $policy = LegacyIdPolicy::fromEnvironment();
+        $policy = LegacyIdPolicy::current();
         $params = [
             'public_id' => $taskId,
             'type' => self::TASK_TYPE,
@@ -61,7 +61,7 @@ final class PdoCleanupQueue implements CleanupQueue
             'Sandadmin\\Infra\\File\\PdoCleanupQueue::enqueue',
             $this->dialect->isMysql(),
         )) {
-            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_TASK_RUN);
+            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_TASK_RUN, 'Sandadmin\\Infra\\File\\PdoCleanupQueue::enqueue', $this->dialect->isMysql());
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }

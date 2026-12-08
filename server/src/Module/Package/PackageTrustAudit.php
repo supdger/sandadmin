@@ -77,13 +77,13 @@ final class PackageTrustAudit
             'request_id' => 'package-trust-' . bin2hex(random_bytes(8)),
         ];
         if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_AUDIT_LOG, 'Sandadmin\\Module\\Package\\PackageTrustAudit::recordAdd')) {
-            $row['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_AUDIT_LOG);
+            $row['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_AUDIT_LOG, 'Sandadmin\\Module\\Package\\PackageTrustAudit::recordAdd');
         }
         $this->connection->insert('sand_system_audit_log', $row);
     }
 
     private function resolveIdPolicy(): LegacyIdPolicy
     {
-        return $this->idPolicy ??= LegacyIdPolicy::fromEnvironment();
+        return $this->idPolicy ??= LegacyIdPolicy::current();
     }
 }

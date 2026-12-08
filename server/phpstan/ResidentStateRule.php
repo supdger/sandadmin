@@ -42,6 +42,10 @@ final class ResidentStateRule implements Rule
         'Sandadmin\\Infra\\Id\\SnowflakeRuntime' => [
             'generator' => '启动期挂载一次的发号器实例',
         ],
+        // 存量编号策略：启动期依据物理目标证据装配一次，writer 只读查询（I-2）
+        'Sandadmin\\Infra\\Id\\LegacyIdPolicy' => [
+            'current' => '启动期装配一次的不可变存量编号策略',
+        ],
         // 流式监督器：每进程一份的活动会话注册表，口径按进程计（J-5）
         'Sandadmin\\Application\\Stream\\StreamRuntime' => [
             'supervisors' => '进程级流式监督器注册表',

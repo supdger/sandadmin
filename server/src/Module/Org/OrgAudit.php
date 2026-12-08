@@ -56,7 +56,7 @@ final class OrgAudit
             'request_id' => mb_substr($requestId, 0, 64),
         ];
         if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_AUDIT_LOG, 'Sandadmin\\Module\\Org\\OrgAudit::record')) {
-            $row['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_AUDIT_LOG);
+            $row['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_AUDIT_LOG, 'Sandadmin\\Module\\Org\\OrgAudit::record');
         }
         $this->connection->insert('sand_system_audit_log', $row, [
             'succeeded' => Types::BOOLEAN,
@@ -65,7 +65,7 @@ final class OrgAudit
 
     private function resolveIdPolicy(): LegacyIdPolicy
     {
-        return $this->idPolicy ??= LegacyIdPolicy::fromEnvironment();
+        return $this->idPolicy ??= LegacyIdPolicy::current();
     }
 
     private static function ip(?string $ip): ?string

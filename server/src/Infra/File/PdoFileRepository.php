@@ -49,7 +49,7 @@ final class PdoFileRepository implements FileRepository
 
     public function insert(FileDraft $draft): int
     {
-        $policy = LegacyIdPolicy::fromEnvironment();
+        $policy = LegacyIdPolicy::current();
         $params = [
             'original_name' => $draft->originalName,
             'kind' => $draft->kind->value,
@@ -67,7 +67,7 @@ final class PdoFileRepository implements FileRepository
         $idColumn = '';
         $idValue = '';
         if ($policy->useExplicitId(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Infra\\File\\PdoFileRepository::insert')) {
-            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_FILE);
+            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Infra\\File\\PdoFileRepository::insert');
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }

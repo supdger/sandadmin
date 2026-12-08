@@ -60,7 +60,7 @@ final class AnnouncementAuditWriter
             'request_id' => $requestId,
         ];
         if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_AUDIT_LOG, 'Sandadmin\\Module\\Announcement\\AnnouncementAuditWriter::record')) {
-            $row['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_AUDIT_LOG);
+            $row['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_AUDIT_LOG, 'Sandadmin\\Module\\Announcement\\AnnouncementAuditWriter::record');
         }
         $this->connection->insert('sand_system_audit_log', $row, [
             'succeeded' => Types::BOOLEAN,
@@ -69,6 +69,6 @@ final class AnnouncementAuditWriter
 
     private function resolveIdPolicy(): LegacyIdPolicy
     {
-        return $this->idPolicy ??= LegacyIdPolicy::fromEnvironment();
+        return $this->idPolicy ??= LegacyIdPolicy::current();
     }
 }

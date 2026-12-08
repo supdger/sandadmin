@@ -85,7 +85,7 @@ final class ConnectionIdempotencyStore implements IdempotencyStore
             $idColumn = '';
             $idValue = '';
             if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY, 'Sandadmin\\Infra\\Idempotency\\ConnectionIdempotencyStore::record')) {
-                $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY);
+                $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY, 'Sandadmin\\Infra\\Idempotency\\ConnectionIdempotencyStore::record');
                 $idColumn = 'id, ';
                 $idValue = ':id, ';
             }
@@ -107,7 +107,7 @@ final class ConnectionIdempotencyStore implements IdempotencyStore
 
     private function resolveIdPolicy(): LegacyIdPolicy
     {
-        return $this->idPolicy ??= LegacyIdPolicy::fromEnvironment();
+        return $this->idPolicy ??= LegacyIdPolicy::current();
     }
 
     private function dialect(): SqlDialect

@@ -42,7 +42,7 @@ final class UserService
 
     private function resolveIdPolicy(): LegacyIdPolicy
     {
-        return $this->idPolicy ??= LegacyIdPolicy::fromEnvironment();
+        return $this->idPolicy ??= LegacyIdPolicy::current();
     }
 
     /**
@@ -540,7 +540,7 @@ final class UserService
             $dialect->isMysql(),
         )) {
             // 兼容期保留 UserService 在 MySQL 的既有雪花写点；其他任务 writer 仍走默认取号。
-            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_TASK_RUN);
+            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_TASK_RUN, LegacyIdPolicy::WRITER_USER_EXPORT_TASK, $dialect->isMysql());
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }
@@ -792,8 +792,8 @@ final class UserService
         ];
         $idColumn = '';
         $idValue = '';
-        if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_SESSION, 'Sandadmin\\Module\\Org\\UserService::issueSession')) {
-            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_SESSION);
+        if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_SESSION, 'Sandadmin\\Module\\Org\\UserService::issueSession', $dialect->isMysql())) {
+            $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_SESSION, 'Sandadmin\\Module\\Org\\UserService::issueSession', $dialect->isMysql());
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }

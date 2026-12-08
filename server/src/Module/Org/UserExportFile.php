@@ -60,11 +60,11 @@ final class UserExportFile
             'purpose' => 'export',
             'uploader_id' => $uploaderId,
         ];
-        $policy = LegacyIdPolicy::fromEnvironment();
+        $policy = LegacyIdPolicy::current();
         $idColumn = '';
         $idValue = '';
-        if ($policy->useExplicitId(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Module\\Org\\UserExportFile::write')) {
-            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_FILE);
+        if ($policy->useExplicitId(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Module\\Org\\UserExportFile::write', $dialect->isMysql())) {
+            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_FILE, 'Sandadmin\\Module\\Org\\UserExportFile::write', $dialect->isMysql());
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }

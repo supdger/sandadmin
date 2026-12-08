@@ -8,6 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Support;
 
 use PHPUnit\Framework\Assert;
+use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Infra\Id\LegacyIdTarget;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 
 final class LegacyIdFixture
@@ -18,17 +21,50 @@ final class LegacyIdFixture
         'DB_LEGACY_SNOWFLAKE_EVIDENCE',
         'DB_LEGACY_SNOWFLAKE_TABLES',
         'DB_LEGACY_SNOWFLAKE_TASK_RUN',
+        'DB_LEGACY_SNOWFLAKE_DRAIN_FILE',
     ];
 
     /** @return array<string, string|false> */
-    public static function enableLeased(): array
+    public static function enableLeased(?\PDO $pdo = null, string $floor = '1'): array
     {
         $backup = self::backupEnv();
+        if (!$pdo instanceof \PDO) {
+            $url = getenv('SAND_TEST_DB_URL');
+            Assert::assertIsString($url, '集成编号验收必须提供 SAND_TEST_DB_URL 或显式 PDO');
+            $config = DatabaseConfig::normalize(['url' => $url]);
+            $pdo = new \PDO(DatabaseConfig::buildPdoDsn($config), $config['user'], $config['password']);
+        }
+        $target = LegacyIdTarget::digestPdo($pdo);
+        $writers = LegacyIdPolicy::writerInventoryDigest();
+        $release = LegacyIdPolicy::releaseVersion();
+        $drainFile = tempnam(sys_get_temp_dir(), 'legacy-drain-it-');
+        Assert::assertIsString($drainFile);
+        file_put_contents($drainFile, json_encode([
+            'target' => $target,
+            'release' => $release,
+            'floor' => $floor,
+            'writers' => $writers,
+            'drained_epoch_seconds' => 1_780_000_000,
+        ], JSON_UNESCAPED_SLASHES));
+        $drain = 'sha256:' . hash('sha256', (string) file_get_contents($drainFile));
+        $evidence = implode(';', [
+            'target=' . $target,
+            'release=' . $release,
+            'floor=' . $floor,
+            'writers=' . $writers,
+            'drain=' . $drain,
+            'recovery=integration-recovery-001',
+            'approval=integration-approval-001',
+        ]);
         putenv('DB_LEGACY_SNOWFLAKE_MODE=leased');
-        putenv('DB_LEGACY_SNOWFLAKE_FLOOR=1');
-        putenv('DB_LEGACY_SNOWFLAKE_EVIDENCE=target=integration-db;recovery=integration-recovery;approval=integration-approval');
+        putenv('DB_LEGACY_SNOWFLAKE_FLOOR=' . $floor);
+        putenv('DB_LEGACY_SNOWFLAKE_EVIDENCE=' . $evidence);
         putenv('DB_LEGACY_SNOWFLAKE_TABLES');
         putenv('DB_LEGACY_SNOWFLAKE_TASK_RUN');
+        putenv('DB_LEGACY_SNOWFLAKE_DRAIN_FILE=' . $drainFile);
+        LegacyIdPolicy::resetForTests();
+        LegacyIdPolicy::mount(LegacyIdPolicy::fromEnvironment($target));
+        $backup['__drain_file'] = $drainFile;
 
         return $backup;
     }
@@ -44,6 +80,11 @@ final class LegacyIdFixture
                 putenv($name . '=' . $value);
             }
         }
+        $drainFile = $backup['__drain_file'] ?? false;
+        if (is_string($drainFile) && is_file($drainFile)) {
+            unlink($drainFile);
+        }
+        LegacyIdPolicy::resetForTests();
     }
 
     public static function assertSnowflakeId(mixed $value): int
@@ -59,7 +100,7 @@ final class LegacyIdFixture
     }
 
     /** @return array<string, string|false> */
-    private static function backupEnv(): array
+    public static function backupEnv(): array
     {
         $backup = [];
         foreach (self::ENV_NAMES as $name) {

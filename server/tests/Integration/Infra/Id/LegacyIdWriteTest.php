@@ -65,7 +65,7 @@ final class LegacyIdWriteTest extends PgFileCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->envBackup = LegacyIdFixture::enableLeased();
+        $this->envBackup = LegacyIdFixture::enableLeased(self::pdo());
     }
 
     protected function tearDown(): void
@@ -237,6 +237,47 @@ final class LegacyIdWriteTest extends PgFileCase
         self::assertCount(1, $repo->usagesFor($legacyId));
     }
 
+
+    public function testSwitchBackToDatabaseDefaultDoesNotReuseCommittedIds(): void
+    {
+        $repo = new PdoFileRepository(self::pdo());
+        $row = new FileDraft(
+            originalName: '切回默认.pdf',
+            kind: FileKind::Document,
+            mediaType: 'application/pdf',
+            extension: 'pdf',
+            sizeBytes: 128,
+            sha256: hash('sha256', 'switch-back'),
+            storageKey: bin2hex(random_bytes(16)),
+            visibility: FileVisibility::Private,
+            purpose: FilePurpose::Attachment,
+            usageTracked: false,
+            uploaderId: self::$userId,
+        );
+        $leasedId = $repo->insert($row);
+        LegacyIdFixture::assertSnowflakeId($leasedId);
+
+        LegacyIdFixture::restoreEnv($this->envBackup);
+        $this->envBackup = LegacyIdFixture::backupEnv();
+        $defaultRow = new FileDraft(
+            originalName: '切回默认后.pdf',
+            kind: $row->kind,
+            mediaType: $row->mediaType,
+            extension: $row->extension,
+            sizeBytes: $row->sizeBytes,
+            sha256: hash('sha256', 'switch-back-default'),
+            storageKey: bin2hex(random_bytes(16)),
+            visibility: $row->visibility,
+            purpose: $row->purpose,
+            usageTracked: false,
+            uploaderId: self::$userId,
+        );
+        $defaultId = $repo->insert($defaultRow);
+        self::assertNotSame($leasedId, $defaultId);
+        self::assertNotNull($repo->findById($leasedId));
+        self::assertNotNull($repo->findById($defaultId));
+    }
+
     public function testDuplicateOrDeniedIdNeverCommits(): void
     {
         $mounted = SnowflakeRuntime::generator();
@@ -295,14 +336,14 @@ final class LegacyIdWriteTest extends PgFileCase
             $count->execute(['name' => '冲突占用.pdf']);
             self::assertSame(0, (int) $count->fetchColumn());
 
-            putenv('DB_LEGACY_SNOWFLAKE_FLOOR=' . PHP_INT_MAX);
+            LegacyIdFixture::restoreEnv($this->envBackup);
+            $this->envBackup = LegacyIdFixture::enableLeased(self::pdo(), (string) (PHP_INT_MAX - 1));
             try {
                 $repo->insert($row);
                 self::fail('未越过下界的发号不应提交');
             } catch (\Throwable) {
                 $this->addToAssertionCount(1);
             }
-            putenv('DB_LEGACY_SNOWFLAKE_FLOOR=1');
             $count->execute(['name' => '冲突占用.pdf']);
             self::assertSame(0, (int) $count->fetchColumn());
         } finally {

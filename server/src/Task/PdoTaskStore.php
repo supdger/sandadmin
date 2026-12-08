@@ -34,7 +34,7 @@ final class PdoTaskStore implements TaskStore
 
     public function insert(TaskRun $task): void
     {
-        $policy = LegacyIdPolicy::fromEnvironment();
+        $policy = LegacyIdPolicy::current();
         $params = [
             'public_id' => $task->publicId,
             'type' => $task->type,
@@ -55,7 +55,7 @@ final class PdoTaskStore implements TaskStore
             'Sandadmin\\Task\\PdoTaskStore::insert',
             $this->dialect->isMysql(),
         )) {
-            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_TASK_RUN);
+            $params['id'] = $policy->nextFor(LegacyIdPolicy::TABLE_TASK_RUN, 'Sandadmin\\Task\\PdoTaskStore::insert', $this->dialect->isMysql());
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }

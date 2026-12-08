@@ -37,6 +37,7 @@ final class PackageOpsDialectTest extends TestCase
             'DB_LEGACY_SNOWFLAKE_EVIDENCE',
             'DB_LEGACY_SNOWFLAKE_TABLES',
             'DB_LEGACY_SNOWFLAKE_TASK_RUN',
+            'DB_LEGACY_SNOWFLAKE_DRAIN_FILE',
         ] as $name) {
             $this->envBackup[$name] = getenv($name);
         }
@@ -46,6 +47,8 @@ final class PackageOpsDialectTest extends TestCase
         putenv('DB_LEGACY_SNOWFLAKE_EVIDENCE');
         putenv('DB_LEGACY_SNOWFLAKE_TABLES');
         putenv('DB_LEGACY_SNOWFLAKE_TASK_RUN');
+        putenv('DB_LEGACY_SNOWFLAKE_DRAIN_FILE');
+        \Sandadmin\Infra\Id\LegacyIdPolicy::resetForTests();
     }
 
     protected function tearDown(): void
@@ -251,9 +254,6 @@ final class PackageOpsDialectTest extends TestCase
 
     public function testStorePackageMysqlUsesSnowflakeId(): void
     {
-        putenv('DB_LEGACY_SNOWFLAKE_MODE=leased');
-        putenv('DB_LEGACY_SNOWFLAKE_FLOOR=1');
-        putenv('DB_LEGACY_SNOWFLAKE_EVIDENCE=target=unit-db;recovery=unit-recovery;approval=unit-approval');
         SnowflakeRuntime::mount(new SnowflakeGenerator(1, new SystemClock(), 10));
         $connection = $this->mockConnection(true);
         $insert = null;
