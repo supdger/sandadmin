@@ -122,6 +122,18 @@ final class TestIntegrityGateTest extends TestCase
         );
     }
 
+    public function testUnicodeEscapedBackslashInResidentAllowlistIsDecoded(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            private const ALLOWLIST = ["Sandadmin\u{5c}Infra\u{5c}OneRuntime" => ['list' => '理由']];
+            PHP;
+        self::assertSame(
+            ['Sandadmin\\Infra\\OneRuntime::$list'],
+            testIntegrityParseResidentAllowlist($source),
+        );
+    }
+
     public function testConcatenatedResidentAllowlistKeyFailsClosed(): void
     {
         $source = <<<'PHP'

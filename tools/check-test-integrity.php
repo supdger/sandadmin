@@ -199,7 +199,7 @@ function testIntegrityDecodePhpString(string $literal): string
         return strtr($inner, ['\\\\' => '\\', '\\\'' => '\'']);
     }
     return preg_replace_callback(
-        '/\\\\(?:\\\\|"|\$|n|r|t|v|e|f|x[0-9A-Fa-f]{1,2}|[0-7]{1,3})/',
+        '/\\\\(?:\\\\|"|\$|n|r|t|v|e|f|x[0-9A-Fa-f]{1,2}|u\\{[0-9A-Fa-f]+\\}|[0-7]{1,3})/',
         static function (array $match): string {
             $escape = substr($match[0], 1);
             return match (true) {
@@ -213,6 +213,7 @@ function testIntegrityDecodePhpString(string $literal): string
                 $escape === 'e' => "\e",
                 $escape === 'f' => "\f",
                 str_starts_with($escape, 'x') => chr(hexdec(substr($escape, 1))),
+                str_starts_with($escape, 'u{') => html_entity_decode('&#x' . substr($escape, 2, -1) . ';', ENT_QUOTES, 'UTF-8'),
                 preg_match('/^[0-7]/', $escape) === 1 => chr(octdec($escape)),
                 default => $match[0],
             };
