@@ -31,6 +31,15 @@ final class PromptContextTest extends TestCase
         self::assertSame(1, $rendered->version);
     }
 
+    public function testRenderKeepsFalseAsJsonBooleanText(): void
+    {
+        $template = new AiTemplate('answer', 1, '开关 {{enabled}}');
+
+        $rendered = (new AiPromptRenderer())->render($template, ['enabled' => false]);
+
+        self::assertSame('开关 false', $rendered->content);
+    }
+
     public function testLatestTemplateIsHighestVersion(): void
     {
         $registry = new AiTemplateRegistry();

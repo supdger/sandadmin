@@ -44,6 +44,9 @@ final readonly class AiPromptRenderer
 
     private function cleanValue(string $name, string|int|float|bool $value): string
     {
+        if (is_bool($value)) {
+            return $value ? 'true' : 'false';
+        }
         $text = is_string($value) ? $value : (string) $value;
         if ($text === '' || mb_strlen($text) > self::VARIABLE_MAX_LENGTH) {
             throw new AiException('提示词变量长度非法：' . $name, 'AI_TEMPLATE_VALUE');
