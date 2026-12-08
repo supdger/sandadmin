@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Auth;
 use Sandadmin\Infra\Auth\DatabaseSessionAuthenticator;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
@@ -116,13 +117,67 @@ final class PasswordRotationTest extends OrgCase
         self::assertNull($row['must_change_reason']);
         self::assertSame('normal', $row['password_policy_tier']);
         $hashes = $this->conn->fetchFirstColumn(
-            'SELECT password_hash FROM sand_system_password_history WHERE user_id = ?',
+            'SELECT password_hash FROM sand_system_password_history WHERE user_id = ? ORDER BY create_time DESC, id DESC',
             [$userId],
         );
-        self::assertCount(1, $hashes);
+        self::assertCount(2, $hashes);
         $firstHash = $hashes[0] ?? null;
+        $secondHash = $hashes[1] ?? null;
         self::assertIsString($firstHash);
+        self::assertIsString($secondHash);
         self::assertTrue(password_verify($newPassword, $firstHash));
+        self::assertTrue(password_verify($oldPassword, $secondHash));
+    }
+
+    public function testPreUpgradePasswordIsRejectedAfterFirstChange(): void
+    {
+        $this->putSetting('security.password_history_count', 2);
+        $deptId = $this->addDept('轮换部门');
+        $userId = $this->addUser($deptId, '13800018205', '轮换用户');
+        $firstPassword = 'Aa1first' . bin2hex(random_bytes(5));
+        $secondPassword = 'Aa1second' . bin2hex(random_bytes(5));
+        $this->conn->update('sand_system_user', [
+            'username' => 'rotated',
+            'password_hash' => password_hash($firstPassword, PASSWORD_ARGON2ID),
+        ], ['id' => $userId]);
+        $service = new UserService($this->conn, new OrgAudit($this->conn), new OrgIdempotency(null));
+
+        $service->changePassword($userId, $firstPassword, $secondPassword);
+        try {
+            $service->changePassword($userId, $secondPassword, $firstPassword);
+            self::fail('升级前正在使用的密码也必须进入防复用历史');
+        } catch (OrgException $error) {
+            self::assertSame(422, $error->status);
+            self::assertArrayHasKey('new_password', $error->fields);
+        }
+    }
+
+    public function testAdminResetRejectsHistoricalPassword(): void
+    {
+        $this->putSetting('security.password_history_count', 3);
+        $deptId = $this->addDept('轮换部门');
+        $userId = $this->addUser($deptId, '13800018206', '轮换用户');
+        $currentPassword = 'Aa1cur' . bin2hex(random_bytes(5));
+        $historicalPassword = 'Aa1his' . bin2hex(random_bytes(5));
+        $this->conn->update('sand_system_user', [
+            'username' => 'rotatee',
+            'password_hash' => password_hash($currentPassword, PASSWORD_ARGON2ID),
+        ], ['id' => $userId]);
+        $this->conn->insert('sand_system_password_history', [
+            'id' => SnowflakeRuntime::next(),
+            'user_id' => $userId,
+            'password_hash' => password_hash($historicalPassword, PASSWORD_ARGON2ID),
+        ]);
+        $service = new UserService($this->conn, new OrgAudit($this->conn), new OrgIdempotency(null));
+        $actor = new OrgActor(0, '管理员', null, true, []);
+
+        try {
+            $service->resetPassword($userId, $historicalPassword, $actor, 'test-request', null, null);
+            self::fail('管理员重置也不能复用历史密码');
+        } catch (OrgException $error) {
+            self::assertSame(422, $error->status);
+            self::assertArrayHasKey('password', $error->fields);
+        }
     }
 
     public function testSelfChangeRejectsHistoricalPassword(): void

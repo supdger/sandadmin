@@ -257,8 +257,8 @@ final class UserService
             'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL',
             ['id' => $id],
         );
-        $hash = is_string($stored) ? $stored : '';
-        if ($hash === '' || !password_verify($oldPassword, $hash)) {
+        $currentHash = is_string($stored) ? $stored : '';
+        if ($currentHash === '' || !password_verify($oldPassword, $currentHash)) {
             throw OrgException::invalid(
                 ['old_password' => ['当前密码不对，请再输一遍']],
                 '当前密码不对，请再输一遍',
@@ -267,7 +267,7 @@ final class UserService
         (new PasswordPolicyService($this->connection))->assertNewPassword($id, $newPassword);
         $admin = $this->holdsAdminTier($id);
         $token = bin2hex(random_bytes(32));
-        $this->connection->transactional(function () use ($id, $newPassword, $token, $ip, $device, $admin): void {
+        $this->connection->transactional(function () use ($id, $newPassword, $token, $ip, $device, $admin, $currentHash): void {
             $hash = $this->hashPassword($newPassword);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = :tier,'
@@ -275,7 +275,7 @@ final class UserService
                 . ' authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['hash' => $hash, 'tier' => $admin ? 'admin' : 'normal', 'id' => $id],
             );
-            (new PasswordPolicyService($this->connection))->recordPassword($id, $hash);
+            (new PasswordPolicyService($this->connection))->recordPassword($id, $hash, $currentHash);
             $this->revokeSessions($id, 'password_changed');
             $this->issueSession($id, $token, $ip, $device);
         });
@@ -436,16 +436,23 @@ final class UserService
         }
         self::assertNotWeak($password, 'password');
         $row = $this->requireAlive($id);
+        $policy = new PasswordPolicyService($this->connection);
+        $policy->assertNotReused($id, $password, 'password');
+        $stored = $this->connection->fetchOne(
+            'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL',
+            ['id' => $id],
+        );
+        $currentHash = is_string($stored) ? $stored : null;
         $hash = $this->hashPassword($password);
         $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $hash, $actor, $nickname, $requestId, $ip, $device): void {
+        $this->connection->transactional(function () use ($id, $hash, $currentHash, $actor, $nickname, $requestId, $ip, $device): void {
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = \'temp\','
                 . ' must_change_password = true, must_change_reason = \'temp\', password_changed_time = CURRENT_TIMESTAMP,'
                 . ' authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
                 ['hash' => $hash, 'by' => $actor->writerId(), 'id' => $id],
             );
-            (new PasswordPolicyService($this->connection))->recordPassword($id, $hash);
+            (new PasswordPolicyService($this->connection))->recordPassword($id, $hash, $currentHash);
             $this->revokeSessions($id, 'password_reset');
             $this->audit->record($actor, 'user', 'reset-password', '重置了用户' . $nickname . '的密码', 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });

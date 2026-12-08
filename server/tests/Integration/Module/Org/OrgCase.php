@@ -90,7 +90,7 @@ abstract class OrgCase extends TestCase
         $this->conn->insert('sand_system_user', [
             'phone' => $phone,
             'nickname' => $nickname,
-            'password_hash' => 'argon2id$test',
+            'password_hash' => '$argon2id$v=19$m=65536,t=4,p=1$Z3BMNlJCL3l5cThTU1VSZQ$Ei/ZnPWGw93UuP71us8kdsAHT41Z6jkRRhmoA1gcw8k',
             'dept_id' => $deptId,
             'status' => $status,
         ]);

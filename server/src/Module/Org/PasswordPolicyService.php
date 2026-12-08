@@ -71,6 +71,58 @@ final class PasswordPolicyService
             throw OrgException::invalid([$field => ['密码不能和账号一样，请换一个']], '密码不能和账号一样，请换一个');
         }
         self::assertNotWeak($newPassword, $field);
+        $this->assertNotReusedRow($userId, $row, $newPassword, $field);
+    }
+
+    /** 只复用当前口令与历史摘要校验，不叠加长度等正式新口令规则。 */
+    public function assertNotReused(int $userId, string $newPassword, string $field = 'new_password'): void
+    {
+        $this->assertNotReusedRow($userId, $this->userRow($userId), $newPassword, $field);
+    }
+
+    /** 记录新摘要；升级前已有口令在首次更换时一并补记，再按当前保留数量裁剪。 */
+    public function recordPassword(int $userId, string $passwordHash, ?string $previousHash = null): void
+    {
+        $keep = $this->rotationSettings()['history_count'];
+        if ($keep <= 0) {
+            $this->connection->executeStatement('DELETE FROM sand_system_password_history WHERE user_id = ?', [$userId]);
+            return;
+        }
+        if ($previousHash !== null && str_starts_with($previousHash, '$argon2id$')) {
+            $recorded = OrgSql::int($this->connection->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_password_history WHERE user_id = :user AND password_hash = :hash',
+                ['user' => $userId, 'hash' => $previousHash],
+            ));
+            if ($recorded === 0) {
+                $this->insertHash($userId, $previousHash);
+            }
+        }
+        $this->insertHash($userId, $passwordHash);
+        $ids = $this->connection->fetchFirstColumn(
+            'SELECT id FROM sand_system_password_history WHERE user_id = :id'
+            . ' ORDER BY create_time DESC, id DESC LIMIT ' . $keep,
+            ['id' => $userId],
+        );
+        $kept = [];
+        foreach ($ids as $id) {
+            $value = OrgSql::int($id);
+            if ($value > 0) {
+                $kept[] = $value;
+            }
+        }
+        if ($kept === []) {
+            $this->connection->executeStatement('DELETE FROM sand_system_password_history WHERE user_id = ?', [$userId]);
+            return;
+        }
+        $this->connection->executeStatement(
+            'DELETE FROM sand_system_password_history WHERE user_id = :user AND id NOT IN (' . implode(',', $kept) . ')',
+            ['user' => $userId],
+        );
+    }
+
+    /** @param array<string, mixed> $row */
+    private function assertNotReusedRow(int $userId, array $row, string $newPassword, string $field): void
+    {
         $currentHash = is_string($row['password_hash'] ?? null) ? $row['password_hash'] : '';
         if ($currentHash !== '' && password_verify($newPassword, $currentHash)) {
             throw OrgException::invalid([$field => ['新密码不能和当前密码一样']], '新密码不能和当前密码一样');
@@ -94,14 +146,8 @@ final class PasswordPolicyService
         }
     }
 
-    /** 记录新摘要并按当前保留数量裁剪；必须在改密同一事务里调用。 */
-    public function recordPassword(int $userId, string $passwordHash): void
+    private function insertHash(int $userId, string $passwordHash): void
     {
-        $keep = $this->rotationSettings()['history_count'];
-        if ($keep <= 0) {
-            $this->connection->executeStatement('DELETE FROM sand_system_password_history WHERE user_id = ?', [$userId]);
-            return;
-        }
         $this->connection->executeStatement(
             'INSERT INTO sand_system_password_history (id, user_id, password_hash)'
             . ' VALUES (:id, :user, :hash)',
@@ -110,26 +156,6 @@ final class PasswordPolicyService
                 'user' => $userId,
                 'hash' => $passwordHash,
             ],
-        );
-        $ids = $this->connection->fetchFirstColumn(
-            'SELECT id FROM sand_system_password_history WHERE user_id = :id'
-            . ' ORDER BY create_time DESC, id DESC LIMIT ' . $keep,
-            ['id' => $userId],
-        );
-        $kept = [];
-        foreach ($ids as $id) {
-            $value = OrgSql::int($id);
-            if ($value > 0) {
-                $kept[] = $value;
-            }
-        }
-        if ($kept === []) {
-            $this->connection->executeStatement('DELETE FROM sand_system_password_history WHERE user_id = ?', [$userId]);
-            return;
-        }
-        $this->connection->executeStatement(
-            'DELETE FROM sand_system_password_history WHERE user_id = :user AND id NOT IN (' . implode(',', $kept) . ')',
-            ['user' => $userId],
         );
     }
 

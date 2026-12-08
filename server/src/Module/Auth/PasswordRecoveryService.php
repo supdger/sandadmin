@@ -172,6 +172,8 @@ final class PasswordRecoveryService
         $hash = password_hash($newPassword, PASSWORD_ARGON2ID);
         $this->connection->transactional(function () use ($resetId, $userId, $hash, $policy, $requestId, $ip, $device): void {
             $this->connection->fetchOne('SELECT id FROM sand_system_user WHERE id = :id FOR UPDATE', ['id' => $userId]);
+            $storedHash = $this->connection->fetchOne('SELECT password_hash FROM sand_system_user WHERE id = ?', [$userId]);
+            $previousHash = is_string($storedHash) ? $storedHash : null;
             $used = $this->connection->executeStatement(
                 'UPDATE sand_system_recovery_ticket SET used_time = CURRENT_TIMESTAMP'
                 . ' WHERE id = :id AND used_time IS NULL AND revoked_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
