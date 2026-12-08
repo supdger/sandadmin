@@ -80,14 +80,26 @@ final readonly class PluginDatabase
 
     private function assertPluginSql(string $sql, bool $read): void
     {
-        $normalized = strtolower($sql);
-        if (str_contains($normalized, 'sand_system_')) {
+        // 先抹掉字符串字面量与注释，避免用注释/常量伪装表名，也避免正常文案误伤。
+        $scrubbed = preg_replace("/'([^']|'')*'/", "''", $sql) ?? $sql;
+        $scrubbed = preg_replace('~/\*.*?\*/~s', ' ', $scrubbed) ?? $scrubbed;
+        $scrubbed = preg_replace('~--[^\r\n]*~', ' ', $scrubbed) ?? $scrubbed;
+        $normalized = strtolower($scrubbed);
+        if (preg_match('/(?:^|[^a-z0-9_])sand_system_[a-z0-9_]+/i', $normalized) === 1) {
             throw new \InvalidArgumentException('插件不得直写或直读宿主 sand_system 表');
         }
-        if (!str_contains($normalized, strtolower($this->identity->tablePrefix))) {
-            throw new \InvalidArgumentException('插件 SQL 只能访问本插件前缀的表');
+        if (preg_match_all('/\b(?:from|join|into|update)\s+([a-z][a-z0-9_.]*)/i', $normalized, $matches) < 1) {
+            throw new \InvalidArgumentException('插件 SQL 必须显式访问本插件前缀的表');
         }
-        if (!$read && preg_match('/^\s*(insert|update|delete|replace)\b/i', $sql) !== 1) {
+        $prefix = strtolower($this->identity->tablePrefix);
+        foreach ($matches[1] as $table) {
+            $parts = explode('.', $table);
+            $tableName = end($parts);
+            if (!str_starts_with($tableName, $prefix)) {
+                throw new \InvalidArgumentException('插件 SQL 只能访问本插件前缀的表');
+            }
+        }
+        if (!$read && preg_match('/^\s*(insert|update|delete|replace)\b/i', $scrubbed) !== 1) {
             throw new \InvalidArgumentException('插件写入口只接受参数化 DML');
         }
     }
