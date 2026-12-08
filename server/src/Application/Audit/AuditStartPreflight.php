@@ -65,6 +65,9 @@ final class AuditStartPreflight
         if (!$isStartFile) {
             return null;
         }
+        if (count($argv) === 1) {
+            return 'start';
+        }
         foreach ($argv as $index => $value) {
             if ($index === 0 || !is_string($value)) {
                 continue;

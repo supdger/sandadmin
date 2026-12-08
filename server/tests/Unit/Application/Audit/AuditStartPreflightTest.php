@@ -36,6 +36,18 @@ final class AuditStartPreflightTest extends TestCase
         }
     }
 
+    public function testStartFileWithoutArgumentsUsesCurrentEntryPreflight(): void
+    {
+        $previous = self::currentArgv();
+        $_SERVER['argv'] = ['start.php'];
+        try {
+            $this->expectException(\InvalidArgumentException::class);
+            AuditStartPreflight::assertCurrentEntry(['batch_size' => 0]);
+        } finally {
+            self::restoreArgv($previous);
+        }
+    }
+
     public function testDaemonFlagBeforeStartStillUsesCurrentEntryPreflight(): void
     {
         $previous = self::currentArgv();
