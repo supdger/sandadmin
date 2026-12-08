@@ -44,7 +44,7 @@ final readonly class ApiSignatureVerifier
             throw new ApiAuthException('API Key 没有这个权限范围', 'scope_denied', 403);
         }
         $digest = hash('sha256', $key->id . '|' . $request->nonce . '|' . $timestamp);
-        if (!$this->replay->reserve($digest, $this->windowSeconds * 2, $now)) {
+        if (!$this->replay->reserve($digest, $this->windowSeconds * 2 + 1, $now)) {
             throw new ApiAuthException('重复请求已被拒绝', 'replay_rejected', 409);
         }
         return new ApiIdentity($key->id, $key->orgKey, $key->scopes);

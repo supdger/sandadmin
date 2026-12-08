@@ -63,6 +63,20 @@ final class ApiKeyServiceTest extends TestCase
         $verifier->verify($this->signedRequest($issued->key->id, $issued->secret, $nonce, $time), 'open:read');
     }
 
+
+    public function testReplayCacheCoversInclusiveFutureWindowEdge(): void
+    {
+        [$issued, $verifier] = $this->verifierFixture();
+        $time = (string) ($this->now->getTimestamp() + 300);
+        $nonce = 'nonce-123456789099';
+        $request = $this->signedRequest($issued->key->id, $issued->secret, $nonce, $time);
+        $verifier->verify($request, 'open:read');
+        $this->now = $this->now->modify('+600 seconds');
+        $this->expectException(ApiAuthException::class);
+        $this->expectExceptionMessage('重复请求已被拒绝');
+        $verifier->verify($request, 'open:read');
+    }
+
     public function testVerifierRejectsExpiredTimestamp(): void
     {
         [$issued, $verifier] = $this->verifierFixture();
