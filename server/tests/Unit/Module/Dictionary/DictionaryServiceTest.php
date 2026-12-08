@@ -88,6 +88,16 @@ final class DictionaryServiceTest extends TestCase
         $service->assertValue('region', 'qingdao');
     }
 
+    public function testNumericTextValuesSortAsText(): void
+    {
+        $service = self::service();
+        $service->createType('numeric_level', '数字级别', DictKind::Enum);
+        $service->createEntry('numeric_level', new DictEntry('2', '二'));
+        $service->createEntry('numeric_level', new DictEntry('10', '十'));
+
+        self::assertSame(['10', '2'], $service->values('numeric_level'));
+    }
+
     public function testDuplicateValueRejected(): void
     {
         $service = self::service();

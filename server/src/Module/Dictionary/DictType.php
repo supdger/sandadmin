@@ -41,7 +41,11 @@ final class DictType
     {
         $entries = array_values($this->entries);
         usort($entries, static function (DictEntry $left, DictEntry $right): int {
-            return [$left->sort, $left->value] <=> [$right->sort, $right->value];
+            if ($left->sort !== $right->sort) {
+                return $left->sort <=> $right->sort;
+            }
+
+            return strcmp($left->value, $right->value);
         });
 
         return $entries;
