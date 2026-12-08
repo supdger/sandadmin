@@ -73,8 +73,11 @@ CSV/表格文本下载额外遵守统一单元格编码规约，不在各业务�
 
 ## 3. 请求通用约定
 
-- **分页**：列表接口查询参数 `page`（≥1，默认 1）与 `page_size`（1–100，
-  默认 20）；响应 `data` 为 `{items, total, page, page_size}`。
+- **分页**：默认列表接口查询参数 `page`（≥1，默认 1）与 `page_size`（1–100，
+  默认 20）；响应 `data` 为 `{items, total, page, page_size}`。增长表新列表可声明
+  `pagination=cursor`：请求用 `limit`（1–100，默认 20）与上一页 `next_cursor`，
+  响应 `data` 为 `{items, next_cursor, has_more}`，末页 `next_cursor=null`；
+  不得混带 `page/page_size/sort`，游标伪造、过期或跨范围复用返回 422。
 - **幂等**：非 GET 写操作支持 `Idempotency-Key` 请求头
   （`^[A-Za-z0-9._~-]{1,128}$`）；同键同请求的留存窗口至少 72 小时，
   当前默认 96 小时；窗口内重放首次结果，同键不同体返回 409
@@ -85,7 +88,8 @@ CSV/表格文本下载额外遵守统一单元格编码规约，不在各业务�
 - **请求标识**：`X-Request-Id` 头可传入（合法字符集
   `^[A-Za-z0-9._~-]{1,128}$`），否则服务端生成 `req_` 前缀随机值。
 - **并发控制**：编辑类写接口用 `version` 字段乐观锁，冲突返回 409
-  `STALE_VERSION`。
+  `STALE_VERSION`。部门的业务版本是十进制字符串；删除用 `If-Match: "<version>"`，
+  格式错误或严格模式缺版本返回 422。
 - **参数命名**：路径/查询/JSON 字段一律小写蛇形，与数据列同名。
 - **查询参数登记口径（现状）**：`tools/contract-build` 会把 operation
   `parameters` 解析进契约结构，但后续生成器目前不把 query 参数生成进

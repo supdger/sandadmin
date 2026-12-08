@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Notification;
 
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Module\Announcement\AnnouncementActor;
 
@@ -37,13 +38,47 @@ final class NotificationHttp
     {
         $actor = self::requireActor($actor);
         $page = self::positiveInt($query['page'] ?? null, 1);
+        $unreadOnly = ($query['unread_only'] ?? null) === true
+            || ($query['unread_only'] ?? null) === 'true'
+            || ($query['unread_only'] ?? null) === '1';
+        $pagination = is_string($query['pagination'] ?? null) ? strtolower((string) $query['pagination']) : null;
+        if ($pagination === 'cursor') {
+            foreach (['page', 'page_size', 'sort'] as $legacyKey) {
+                if (array_key_exists($legacyKey, $query)) {
+                    return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', [$legacyKey => ['游标分页不能混用旧分页参数']], $requestId);
+                }
+            }
+            $limitRaw = $query['limit'] ?? 20;
+            $limit = filter_var($limitRaw, FILTER_VALIDATE_INT);
+            if (!is_int($limit) || $limit < 1 || $limit > 100) {
+                return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['limit' => ['limit 必须是 1 到 100 的整数']], $requestId);
+            }
+            $cursor = is_string($query['cursor'] ?? null) ? (string) $query['cursor'] : '';
+            try {
+                $page = $inbox->listInboxCursor($actor->userId, $actor->deptId, $unreadOnly, $limit, new \DateTimeImmutable('now', new \DateTimeZone('UTC')), $cursor);
+            } catch (\InvalidArgumentException) {
+                return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['cursor' => ['分页游标不正确，请回到第一页重新查看']], $requestId);
+            } catch (\RuntimeException) {
+                return self::failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, '游标分页还没配置好，请稍后再试', [], $requestId);
+            }
+
+            return ApiOutcome::ok([
+                'items' => $page->items,
+                'next_cursor' => $page->nextCursor,
+                'has_more' => $page->hasMore,
+            ], $requestId);
+        }
+        if ($pagination !== null && $pagination !== 'offset') {
+            return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['pagination' => ['pagination 只能是 cursor 或 offset']], $requestId);
+        }
+
         $pageSize = self::positiveInt($query['page_size'] ?? null, 20);
         if ($pageSize > 100) {
             $pageSize = 100;
         }
-        $unreadOnly = ($query['unread_only'] ?? null) === true
-            || ($query['unread_only'] ?? null) === 'true'
-            || ($query['unread_only'] ?? null) === '1';
+        if (($page - 1) * $pageSize > 1000) {
+            return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['page' => ['页数太深了，请改用游标分页继续查看']], $requestId);
+        }
         $pageResult = $inbox->listInbox(
             $actor->userId,
             $actor->deptId,

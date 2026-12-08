@@ -226,6 +226,7 @@ export default {
       undo: '撤销',
       undoDone: '已撤销',
       moveFailed: '调整没有成功，请稍后再试',
+      staleKeepDraft: '刚被别人改过。你的修改还保留着，请刷新最新内容后再决定怎么改',
       selfDescendant: '不能把部门挪到它自己的下级部门里',
       create: '创建',
     },

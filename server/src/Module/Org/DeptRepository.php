@@ -25,7 +25,7 @@ final class DeptRepository extends Repository
     /** @return list<string> */
     protected function columns(): array
     {
-        return ['id', 'parent_id', 'name', 'leader_id', 'phone', 'sort', 'status', 'create_time', 'update_time'];
+        return ['id', 'parent_id', 'name', 'leader_id', 'phone', 'sort', 'status', 'create_time', 'update_time', 'version'];
     }
 
     /** @return array<string, string> */
@@ -39,6 +39,8 @@ final class DeptRepository extends Repository
             'sort' => 'sort',
             'status' => 'status',
             'create_time' => 'create_time',
+            'update_time' => 'update_time',
+            'version' => 'version',
         ];
     }
 
@@ -54,6 +56,7 @@ final class DeptRepository extends Repository
             $row->int('status'),
             $row->dateTime('create_time'),
             $row->dateTime('update_time'),
+            $row->int('version'),
         );
     }
 
@@ -91,13 +94,49 @@ final class DeptRepository extends Repository
         return $this->deleteRow($deptId) > 0;
     }
 
+    /** 带业务版本的硬删除谓词；受影响行不是 1 时由服务层区分过期与不存在。 */
+    public function deleteWithVersion(int $deptId, int $expectedVersion): bool
+    {
+        return $this->connection->executeStatement(
+            'DELETE FROM sand_system_dept WHERE id = :id AND version = :expected_version',
+            ['id' => $deptId, 'expected_version' => $expectedVersion],
+        ) === 1;
+    }
+
     /**
      * 清掉用户担任的部门负责人；返回被置空的部门数。
      * 软删用户时由 UserDeletion 在同一事务调用（FK 只覆盖硬删，软删不会触发 SET NULL）。
      */
     public function clearLeader(int $userId): int
     {
-        return (int) $this->connection->update($this->table(), ['leader_id' => null], ['leader_id' => $userId]);
+        return $this->connection->transactional(function () use ($userId): int {
+            $rows = $this->connection->fetchAllAssociative(
+                'SELECT id, version FROM sand_system_dept WHERE leader_id = :id FOR UPDATE',
+                ['id' => $userId],
+            );
+            $count = 0;
+            foreach ($rows as $row) {
+                $deptId = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
+                $expectedVersion = is_numeric($row['version'] ?? null) ? (int) $row['version'] : 0;
+                if ($expectedVersion >= PHP_INT_MAX) {
+                    throw new \RuntimeException('部门版本已到上限，不能继续清理负责人');
+                }
+                $affected = $this->connection->executeStatement(
+                    'UPDATE sand_system_dept SET leader_id = NULL, version = version + 1, update_time = CURRENT_TIMESTAMP'
+                    . ' WHERE id = :dept_id AND version = :expected_version',
+                    [
+                        'dept_id' => $deptId,
+                        'expected_version' => $expectedVersion,
+                    ],
+                );
+                if ($affected !== 1) {
+                    throw new \RuntimeException('部门负责人清理发生版本冲突');
+                }
+                $count++;
+            }
+
+            return $count;
+        });
     }
 
     /**

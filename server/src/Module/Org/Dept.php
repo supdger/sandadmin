@@ -23,12 +23,13 @@ final readonly class Dept implements \JsonSerializable
         public int $status,
         public \DateTimeImmutable $createTime,
         public \DateTimeImmutable $updateTime,
+        public int $version,
     ) {
     }
 
     /**
      * @return array{id: int, parent_id: ?int, name: string, leader_id: ?int, phone: ?string,
-     *     sort: int, status: int, create_time: string, update_time: string}
+     *     sort: int, status: int, create_time: string, update_time: string, version: string}
      */
     public function jsonSerialize(): array
     {
@@ -42,6 +43,7 @@ final readonly class Dept implements \JsonSerializable
             'status' => $this->status,
             'create_time' => $this->createTime->format(DATE_ATOM),
             'update_time' => $this->updateTime->format(DATE_ATOM),
+            'version' => (string) $this->version,
         ];
     }
 }
