@@ -24,6 +24,11 @@ final class MemoryDedupeStore implements ImportDedupeStore
         return true;
     }
 
+    public function release(string $orgKey, string $kind, string $hash): void
+    {
+        unset($this->keys[$orgKey . "\x1F" . $kind . "\x1F" . $hash]);
+    }
+
     public function clear(): void
     {
         $this->keys = [];

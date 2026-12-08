@@ -42,48 +42,64 @@ final class ImportEngine
         $rowsDuplicate = 0;
         $batchCount = 0;
         $batchRows = [];
+        $batchHashes = [];
         $issues = [];
 
         try {
-            foreach ($reader->rows($input, $quota) as $row) {
-                $rowsRead++;
-                $quota->checkRows($rowsRead);
-                $checked = $this->schema->validate($row->values, $format === ImportFormat::Csv, $row->line);
-                foreach ($checked['issues'] as $issue) {
-                    $issues[] = $issue;
+            try {
+                foreach ($reader->rows($input, $quota) as $row) {
+                    $rowsRead++;
+                    $quota->checkRows($rowsRead);
+                    $checked = $this->schema->validate($row->values, $format === ImportFormat::Csv, $row->line);
+                    foreach ($checked['issues'] as $issue) {
+                        $issues[] = $issue;
+                    }
+                    $quota->checkIssues(count($issues));
+                    if ($checked['issues'] !== []) {
+                        continue;
+                    }
+
+                    $hash = $this->schema->dedupeKey($checked['values']);
+                    if (!$this->dedupe->claim($orgKey, $kind, $hash)) {
+                        $rowsDuplicate++;
+                        continue;
+                    }
+                    $batchRows[] = $checked['values'];
+                    $batchHashes[] = $hash;
+                    $rowsAccepted++;
+                    if (count($batchRows) >= $quota->batchSize) {
+                        $batch->write($batchRows, $orgKey, $kind);
+                        $batchCount++;
+                        $batchRows = [];
+                        $batchHashes = [];
+                    }
                 }
+            } catch (TransferException $error) {
+                if ($error->parseLine === null) {
+                    throw $error;
+                }
+                $issues[] = new ImportIssue($error->parseLine, '_row', 'PARSE_FAILED', $error->getMessage());
                 $quota->checkIssues(count($issues));
-                if ($checked['issues'] !== []) {
-                    continue;
-                }
-
-                $hash = $this->schema->dedupeKey($checked['values']);
-                if (!$this->dedupe->claim($orgKey, $kind, $hash)) {
-                    $rowsDuplicate++;
-                    continue;
-                }
-                $batchRows[] = $checked['values'];
-                $rowsAccepted++;
-                if (count($batchRows) >= $quota->batchSize) {
-                    $batch->write($batchRows, $orgKey, $kind);
-                    $batchCount++;
-                    $batchRows = [];
-                }
             }
-        } catch (TransferException $error) {
-            if ($error->parseLine === null) {
-                throw $error;
-            }
-            $issues[] = new ImportIssue($error->parseLine, '_row', 'PARSE_FAILED', $error->getMessage());
-            $quota->checkIssues(count($issues));
-        }
 
-        if ($batchRows !== []) {
-            $batch->write($batchRows, $orgKey, $kind);
-            $batchCount++;
+            if ($batchRows !== []) {
+                $batch->write($batchRows, $orgKey, $kind);
+                $batchCount++;
+            }
+        } catch (\Throwable $error) {
+            $this->releaseClaims($orgKey, $kind, $batchHashes);
+            throw $error;
         }
 
         return new ImportResult($rowsRead, $rowsAccepted, $rowsDuplicate, $batchCount, $issues);
+    }
+
+    /** @param list<string> $hashes */
+    private function releaseClaims(string $orgKey, string $kind, array $hashes): void
+    {
+        foreach ($hashes as $hash) {
+            $this->dedupe->release($orgKey, $kind, $hash);
+        }
     }
 
     private function checkOrg(string $orgKey): void

@@ -42,6 +42,15 @@ final class DbalDedupeStore implements ImportDedupeStore
         return $found !== false && $found !== null;
     }
 
+    public function release(string $orgKey, string $kind, string $hash): void
+    {
+        $this->connection->executeStatement(
+            'DELETE FROM sand_system_import_claim'
+            . ' WHERE org_key = :org_key AND kind = :kind AND claim_hash = :claim_hash',
+            ['org_key' => $orgKey, 'kind' => $kind, 'claim_hash' => $hash],
+        );
+    }
+
     private function dialect(): SqlDialect
     {
         return $this->dialect ??= SqlDialect::fromConnection($this->connection);

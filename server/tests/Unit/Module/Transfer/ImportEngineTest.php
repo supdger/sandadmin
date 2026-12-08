@@ -110,6 +110,43 @@ final class ImportEngineTest extends TestCase
         self::assertSame(1, $result->rowsDuplicate);
     }
 
+    public function testFailedBatchWriteReleasesClaimsForRetry(): void
+    {
+        [$engine] = self::engine();
+        $csv = "external_id,name,age,active,meta\na1,张三,30,true,\"{}\"\n";
+        $writer = new RecordingImportWriter();
+        $writer->failures = 1;
+
+        try {
+            $engine->run(self::input($csv), ImportFormat::Csv, new ImportQuota(10000, 10, 2), 'org-a', 'users', $writer);
+            self::fail('批次写入失败被吞掉');
+        } catch (\RuntimeException) {
+        }
+
+        $result = $engine->run(self::input($csv), ImportFormat::Csv, new ImportQuota(10000, 10, 2), 'org-a', 'users', $writer);
+        self::assertSame(1, $result->rowsAccepted);
+        self::assertSame(0, $result->rowsDuplicate);
+        self::assertCount(1, $writer->batches);
+    }
+
+    public function testQuotaAbortReleasesUnwrittenClaimsForRetry(): void
+    {
+        [$engine] = self::engine();
+        $csv = "external_id,name,age,active,meta\n"
+            . "a1,张三,30,true,\"{}\"\n"
+            . "a2,李四,31,true,\"{}\"\n";
+
+        try {
+            $engine->run(self::input($csv), ImportFormat::Csv, new ImportQuota(10000, 1, 10), 'org-a', 'users', new RecordingImportWriter());
+            self::fail('行数配额没有中止导入');
+        } catch (TransferException) {
+        }
+
+        $result = $engine->run(self::input($csv), ImportFormat::Csv, new ImportQuota(10000, 10, 10), 'org-a', 'users', new RecordingImportWriter());
+        self::assertSame(2, $result->rowsAccepted);
+        self::assertSame(0, $result->rowsDuplicate);
+    }
+
     public function testSameKeyInDifferentOrgIsNotDuplicate(): void
     {
         [$engine] = self::engine();

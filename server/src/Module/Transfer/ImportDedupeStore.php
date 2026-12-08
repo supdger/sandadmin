@@ -11,4 +11,7 @@ interface ImportDedupeStore
 {
     /** 原子认领幂等键；首次返回 true，重复返回 false。 */
     public function claim(string $orgKey, string $kind, string $hash): bool;
+
+    /** 释放尚未写入成功的幂等认领；已写批次不得调用。 */
+    public function release(string $orgKey, string $kind, string $hash): void;
 }
