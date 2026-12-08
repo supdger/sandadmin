@@ -18,7 +18,7 @@ use support\Container;
  * 建好连接再被 fork 继承。每个请求/任务周期开始调用 beginUse()，第一次取
  * 连接时探活；断线当前操作仍失败，下一次取连接时重建，不假装失败中的事务可继续。
  */
-final class ProcessDatabase
+final class ProcessDatabase implements DatabaseSessionGeneration
 {
     /** @var 'pdo_mysql'|'pdo_pgsql' */
     private readonly string $driver;
@@ -324,7 +324,7 @@ final class ProcessDatabase
     private function connect(): void
     {
         $this->discard();
-        $this->pdo = DatabaseStartupCheck::connect($this->databaseConfig, $this->purpose);
+        $this->pdo = DatabaseStartupCheck::connect($this->databaseConfig, $this->purpose, $this);
         $this->generation++;
         $this->broken = false;
     }

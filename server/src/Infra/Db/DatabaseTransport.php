@@ -154,7 +154,7 @@ final class DatabaseTransport
         return $base;
     }
 
-    public function connect(): PDO
+    public function connect(?DatabaseSessionGeneration $generation = null): PDO
     {
         return new SlowQueryPdo(
             $this->dsn(),
@@ -162,6 +162,7 @@ final class DatabaseTransport
             $this->config['password'],
             $this->pdoOptions(),
             $this->driver(),
+            $generation,
         );
     }
 

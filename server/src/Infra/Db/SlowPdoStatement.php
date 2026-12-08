@@ -15,9 +15,13 @@ final class SlowPdoStatement extends PDOStatement
 {
     private string $entry = 'pdo_prepared_execute';
 
+    private readonly ?int $preparedGeneration;
+
     protected function __construct(
         private readonly string $driverName,
+        private readonly ?DatabaseSessionGeneration $generationSource = null,
     ) {
+        $this->preparedGeneration = $generationSource?->generation();
     }
 
     public function useEntry(string $entry): void
@@ -28,6 +32,7 @@ final class SlowPdoStatement extends PDOStatement
     /** @param array<string, scalar|null>|null $params */
     public function execute(?array $params = null): bool
     {
+        $this->assertCurrentGeneration();
         $started = hrtime(true);
         try {
             $result = parent::execute($params);
@@ -38,6 +43,16 @@ final class SlowPdoStatement extends PDOStatement
             $this->note($started, 'error');
 
             throw $exception;
+        }
+    }
+
+    private function assertCurrentGeneration(): void
+    {
+        if ($this->generationSource !== null
+            && $this->preparedGeneration !== null
+            && $this->preparedGeneration !== $this->generationSource->generation()
+        ) {
+            throw new PDOException('数据库物理会话已更替，预编译语句已作废');
         }
     }
 

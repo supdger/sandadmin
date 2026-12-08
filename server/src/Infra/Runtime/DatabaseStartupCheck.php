@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Runtime;
 
 use PDO;
 use Sandadmin\Infra\Db\DatabaseSession;
+use Sandadmin\Infra\Db\DatabaseSessionGeneration;
 use Sandadmin\Infra\Db\DatabaseTransport;
 use Sandadmin\Infra\Db\SqlDialect;
 
@@ -17,11 +18,11 @@ final class DatabaseStartupCheck
     /**
      * @param array<array-key, mixed> $databaseConfig
      */
-    public static function connect(array $databaseConfig, string $purpose = DatabaseSession::PURPOSE_RUNTIME): PDO
+    public static function connect(array $databaseConfig, string $purpose = DatabaseSession::PURPOSE_RUNTIME, ?DatabaseSessionGeneration $generation = null): PDO
     {
         $transport = DatabaseTransport::fromConfig($databaseConfig);
         try {
-            $pdo = $transport->connect();
+            $pdo = $transport->connect($generation);
         } catch (\PDOException) {
             throw new \RuntimeException('数据库连接建立失败');
         }

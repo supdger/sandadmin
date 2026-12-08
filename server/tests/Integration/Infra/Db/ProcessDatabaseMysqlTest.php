@@ -75,6 +75,12 @@ final class ProcessDatabaseMysqlTest extends TestCase
         self::assertNotSame($oldId, self::connectionId($rebuiltPdo));
         self::assertSame(1, self::one($database->dbal()->fetchOne('SELECT 1')));
         self::assertSame($oldDbal, $database->dbal(), 'DBAL 代理包装应跨物理重连保持稳定');
+        $settings = $rebuiltPdo->query('SELECT @@session.time_zone AS time_zone, @@session.max_execution_time AS max_execution_time');
+        self::assertNotFalse($settings);
+        $session = $settings->fetch(\PDO::FETCH_ASSOC);
+        self::assertIsArray($session);
+        self::assertSame('+00:00', self::rowString($session, 'time_zone'), '重连后必须重新核验会话时区');
+        self::assertSame(5000, self::rowInt($session, 'max_execution_time'), '重连后必须重新核验执行时限');
     }
 
     public function testRuntimeGuardRejectsRequestThatLeavesTransactionOpen(): void
@@ -135,6 +141,17 @@ final class ProcessDatabaseMysqlTest extends TestCase
 
         $this->expectException(\Doctrine\DBAL\Driver\Exception::class);
         $driverStatement->execute();
+    }
+
+    public function testClosingPhysicalSessionStalesDirectPdoPreparedStatements(): void
+    {
+        $database = self::database();
+        $statement = $database->pdo()->prepare('SELECT 1');
+        self::assertNotFalse($statement);
+        $database->close();
+
+        $this->expectException(\PDOException::class);
+        $statement->execute();
     }
 
     /** @param array<array-key, mixed> $row */

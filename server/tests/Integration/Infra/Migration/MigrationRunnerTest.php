@@ -16,14 +16,17 @@ use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationDownPolicy;
+use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
 
 /**
  * 迁移执行器真库验证：空库 → 0001…0007 → 回退到 0003 → 再升级到 0007，
  * 外加失败记账/半成品库拒绝与会话锁冲突拒绝。
- * 需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
+ * 需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的独立空 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
  * MySQL 走 migrations/mysql/ 对等迁移目录。测试另建 <库名>_migrunner 临时库
  * 跑破坏性场景，不碰共享测试库既有结构（其他集成测试约定基线已应用）。
  *
@@ -35,50 +38,31 @@ final class MigrationRunnerTest extends TestCase
 
     private static ?string $url = null;
     private static ?string $scratchDb = null;
-    private static ?Connection $adminConn = null;
     private static ?MigrationDialect $dialect = null;
 
     private ?Connection $conn = null;
 
     public static function setUpBeforeClass(): void
     {
-        $url = getenv('SAND_TEST_DB_URL');
+        $url = getenv('SAND_MIGRATION_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
             return;
         }
         $params = DatabaseUrlParser::parse($url);
         $dbname = $params['dbname'] ?? '';
         if ($dbname === '' || preg_match('/^[a-z0-9_]+$/', $dbname) !== 1) {
-            self::fail('SAND_TEST_DB_URL 库名非法');
+            self::fail('SAND_MIGRATION_TEST_DB_URL 库名非法');
         }
         self::$url = $url;
         self::$dialect = ($params['driver'] ?? '') === 'pdo_mysql'
             ? MigrationDialect::Mysql
             : MigrationDialect::Postgres;
-        self::$scratchDb = $dbname . '_migrunner';
-        self::$adminConn = DriverManager::getConnection(self::adminParams());
-        $exists = self::$adminConn->fetchOne(self::databaseExistsSql(), ['db' => self::$scratchDb]);
-        if ($exists === 0 || $exists === '0') {
-            self::$adminConn->executeStatement(
-                'CREATE DATABASE ' . self::$scratchDb
-            );
-        }
+        self::$scratchDb = $dbname;
     }
 
     public static function tearDownAfterClass(): void
     {
-        if (self::$adminConn === null || self::$scratchDb === null) {
-            return;
-        }
-        // PG 用 FORCE 踢掉残留会话；MySQL DROP DATABASE 没有 FORCE 变体，
-        // 测试连接都已随 tearDown 关闭，普通 DROP 即可
-        $drop = 'DROP DATABASE IF EXISTS ' . self::$scratchDb;
-        if (self::$dialect === MigrationDialect::Postgres) {
-            $drop .= ' WITH (FORCE)';
-        }
-        self::$adminConn->executeStatement($drop);
-        self::$adminConn->close();
-        self::$adminConn = null;
+        self::$url = null;
         self::$scratchDb = null;
         self::$dialect = null;
     }
@@ -86,7 +70,7 @@ final class MigrationRunnerTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+            self::markTestSkipped('需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的空 PostgreSQL 或 MySQL 8.4 临时库');
         }
         $this->conn = DriverManager::getConnection(
             self::dbParams(self::scratchName()),
@@ -141,6 +125,37 @@ final class MigrationRunnerTest extends TestCase
         }
     }
 
+
+    public function testLegacyBaselineAdoptionAndContinuation(): void
+    {
+        $this->resetSchema();
+        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $baseline = $catalog->forNamespace('host')[0];
+        $native = $this->conn()->getNativeConnection();
+        self::assertInstanceOf(\PDO::class, $native);
+        $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        if (self::dialect() === MigrationDialect::Postgres) {
+            $native->exec($baseline->sql());
+        } else {
+            foreach (\Sandadmin\Infra\Migration\SqlStatementSplitter::split($baseline->sql()) as $statement) {
+                $native->exec($statement);
+            }
+        }
+
+        $runner = $this->runner();
+        $runner->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0001' AND status = 'applied'"
+        ));
+
+        $report = $runner->upgrade();
+        self::assertCount(6, $report['executed']);
+        self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
+    }
+
     public function testFailedMigrationLeavesFailedRowAndBlocksNextRun(): void
     {
         $this->resetSchema();
@@ -151,11 +166,48 @@ final class MigrationRunnerTest extends TestCase
             "-- 迁移版本（release_version）：9.9.9；兼容标记：breaking\n"
             . "CREATE TABLE broken syntax error;\n",
         );
+        file_put_contents(
+            $dir . '/0001_broken_table.down.sql',
+            "-- bad 命名空间测试占位 down；up 语法错误时不会执行\n",
+        );
+        $upBytes = (string) file_get_contents($dir . '/0001_broken_table.sql');
+        $downBytes = (string) file_get_contents($dir . '/0001_broken_table.down.sql');
+        file_put_contents($dir . '/schema-contract.json', MigrationSchema::encodeCanonical([
+            'format_version' => 1,
+            'dialect' => self::dialect()->value,
+            'namespaces' => [
+                'bad' => [
+                    'managed_objects' => [self::dialect() === MigrationDialect::Mysql ? 'table:mysql.broken' : 'table:public.broken'],
+                    'down_terminal' => ['0001' => '0000'],
+                    'files' => [
+                        '0001' => [
+                            'up' => [
+                                'name' => '0001_broken_table.sql',
+                                'sha256' => hash('sha256', $upBytes),
+                                'steps' => MigrationSchema::stepsForSql($upBytes, '0001', 'up', self::dialect()),
+                            ],
+                            'down' => [
+                                'name' => '0001_broken_table.down.sql',
+                                'sha256' => hash('sha256', $downBytes),
+                                'steps' => [],
+                            ],
+                        ],
+                    ],
+                    'historical_variants' => [],
+                    'versions' => [
+                        '0000' => ['complete' => true, 'evidence' => 'test-empty-boundary', 'objects' => []],
+                        '0001' => ['complete' => true, 'evidence' => 'test-broken-never-reaches-terminal', 'objects' => []],
+                    ],
+                ],
+            ],
+        ]));
         $runner = new MigrationRunner(
             $this->conn(),
             MigrationCatalog::load(['bad' => $dir]),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
+            null,
+            self::downPolicy(),
         );
 
         try {
@@ -164,18 +216,96 @@ final class MigrationRunnerTest extends TestCase
         } catch (MigrationFailedException $exception) {
             // DDL 事务能力两边不同，失败文案必须按各自方言如实表述：
             // PG 整体回滚；MySQL 逐语句隐式提交、明示半成品风险
-            if (self::dialect() === MigrationDialect::Mysql) {
-                self::assertStringContainsString('DDL 逐语句隐式提交', $exception->getMessage());
-            } else {
-                self::assertStringContainsString('已整体回滚并记 failed', $exception->getMessage());
-            }
+            $expectedMessage = self::dialect() === MigrationDialect::Mysql ? '开放迁移意图已保留' : '开放意图已保留';
+            self::assertStringContainsString($expectedMessage, $exception->getMessage());
         }
         self::assertSame(1, $this->countRows(
-            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE status = 'failed'"
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        $expectedErrorCode = self::dialect() === MigrationDialect::Mysql
+            ? 'SQL_OR_CONFIRMATION_UNKNOWN'
+            : 'SQL_OR_TERMINAL_COMMIT_UNKNOWN';
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE error_code = '{$expectedErrorCode}'"
         ));
 
-        $this->expectException(MigrationConsistencyException::class);
+        $replayed = false;
+        try {
+            $runner->upgrade();
+        } catch (MigrationConsistencyException) {
+            $replayed = true;
+        }
+        self::assertTrue($replayed, '开放意图未结案时普通 upgrade 必须零重放并拒绝');
+        self::assertSame(4, MigrationCommand::execute(
+            ['migrate.php', 'status', '--dsn=' . (string) self::$url],
+            dirname(__DIR__, 4),
+        ));
+        self::assertSame(4, MigrationCommand::execute(
+            ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url],
+            dirname(__DIR__, 4),
+        ));
+
+        $attemptId = $this->conn()->fetchOne(
+            'SELECT id FROM sand_system_migration_attempt WHERE open_slot = 1'
+        );
+        self::assertIsString($attemptId);
+        $runner->reconcile($attemptId, 'abort', 'integration-abort-evidence');
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        $expectedCompletedSteps = self::dialect() === MigrationDialect::Mysql ? 1 : 0;
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_migration_attempt WHERE state = 'aborted' AND completed_steps = {$expectedCompletedSteps}"
+        ));
+    }
+
+
+    public function testMysqlSqlDoneFinalizeRequiresCompleteDmlReceipt(): void
+    {
+        if (self::dialect() !== MigrationDialect::Mysql) {
+            self::markTestSkipped('MySQL DML 回执结案矩阵专用');
+        }
+        $this->resetSchema();
+        $runner = $this->runner();
         $runner->upgrade();
+
+        $attempt = $this->conn()->fetchAssociative(
+            "SELECT id, step_count FROM sand_system_migration_attempt WHERE version = '0007' AND direction = 'up'"
+        );
+        self::assertIsArray($attempt);
+        self::assertIsString($attempt['id'] ?? null);
+        self::assertTrue(is_int($attempt['step_count'] ?? null) || is_string($attempt['step_count'] ?? null));
+        $attemptId = $attempt['id'];
+        $stepCount = (int) $attempt['step_count'];
+        $this->conn()->executeStatement(
+            "DELETE FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0007'"
+        );
+        $this->conn()->executeStatement(
+            "UPDATE sand_system_migration_attempt SET state = 'executing', open_slot = 1, completed_steps = :steps WHERE id = :id",
+            ['steps' => $stepCount - 1, 'id' => $attemptId],
+        );
+
+        try {
+            $runner->reconcile($attemptId, 'finalize', 'integration-finalize-evidence');
+            self::fail('0007 缺最后一条 DML 回执时 finalize 必须拒绝');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('0007 缺少 DML 回执', $exception->getMessage());
+        }
+        self::assertSame(1, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+
+        $this->conn()->executeStatement(
+            'UPDATE sand_system_migration_attempt SET completed_steps = :steps WHERE id = :id',
+            ['steps' => $stepCount, 'id' => $attemptId],
+        );
+        $runner->reconcile($attemptId, 'finalize', 'integration-finalize-evidence');
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0007' AND status = 'applied'"
+        ));
     }
 
     public function testLockConflictRefusesWithoutQueuing(): void
@@ -213,6 +343,124 @@ final class MigrationRunnerTest extends TestCase
         $runner->downgrade('host', '0001');
     }
 
+
+    public function testReadOnlyStatusDoesNotCreateControlObjects(): void
+    {
+        $this->resetSchema();
+        $before = MigrationSchema::probeObjects($this->conn(), self::dialect());
+        $status = $this->runner()->status();
+        $after = MigrationSchema::probeObjects($this->conn(), self::dialect());
+
+        self::assertCount(7, $status['pending']);
+        self::assertSame([], $status['open_attempts']);
+        self::assertSame($before, $after);
+        self::assertFalse($this->tableExists('sand_system_migration_attempt'));
+        self::assertFalse($this->tableExists('sand_system_schema_migration'));
+    }
+
+    public function testNonemptyLegacyLedgerBlocksOrdinaryUpgradeBeforeAnyIntent(): void
+    {
+        $this->resetSchema();
+        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $baseline = $catalog->forNamespace('host')[0];
+        $native = $this->conn()->getNativeConnection();
+        self::assertInstanceOf(\PDO::class, $native);
+        if (self::dialect() === MigrationDialect::Postgres) {
+            $native->exec($baseline->sql());
+        } else {
+            foreach (\Sandadmin\Infra\Migration\SqlStatementSplitter::split($baseline->sql()) as $statement) {
+                $native->exec($statement);
+            }
+        }
+        $this->conn()->executeStatement(
+            "INSERT INTO sand_system_schema_migration (version, checksum, release_version) VALUES ('0001', :checksum, '1.0.0')",
+            ['checksum' => str_repeat('0', 64)],
+        );
+
+        try {
+            $this->runner()->upgrade();
+            self::fail('非空旧账本必须阻断普通 upgrade');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('旧形账本', $exception->getMessage());
+        }
+        self::assertFalse($this->tableExists('sand_system_migration_attempt'));
+    }
+
+    public function testPartialBaselineShapeBlocksBeforeAnyIntent(): void
+    {
+        $this->resetSchema();
+        $this->conn()->executeStatement('CREATE TABLE sand_system_orphan_partial (id int)');
+
+        try {
+            $this->runner()->upgrade();
+            self::fail('0000 边界出现未登记 sand_system_* 半成品对象时必须阻断');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('0000 边界存在未登记的宿主对象', $exception->getMessage());
+        }
+        self::assertFalse($this->tableExists('sand_system_migration_attempt'));
+    }
+
+    public function testDownDataPreflightBlocksWholeBatchBeforeAnyIntent(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $this->conn()->executeStatement(
+            "INSERT INTO sand_system_announcement (title, content, scope, level, pinned, state, published_time)"
+            . " VALUES ('down-preflight', 'x', 'all', 'important', false, 'draft', NULL)"
+        );
+
+        try {
+            $runner->downgrade('host', '0003');
+            self::fail('0004 down 数据预检失败必须阻断整批');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('0004 down 预检失败', $exception->getMessage());
+        }
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0007' AND status = 'applied'"
+        ));
+    }
+
+    public function testTamperedDownChecksumBlocksBeforeAnyIntent(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $source = self::migrationsDir();
+        $copy = sys_get_temp_dir() . '/sand_migration_tampered_' . bin2hex(random_bytes(6));
+        mkdir($copy, 0700, true);
+        foreach (scandir($source) ?: [] as $name) {
+            if (is_file($source . '/' . $name)) {
+                copy($source . '/' . $name, $copy . '/' . $name);
+            }
+        }
+        foreach (glob($copy . '/*.down.sql') ?: [] as $downFile) {
+            file_put_contents($downFile, (string) file_get_contents($downFile) . "\n-- tampered\n");
+            break;
+        }
+        $tamperedRunner = new MigrationRunner(
+            $this->conn(),
+            MigrationCatalog::load(['host' => $copy]),
+            new ManualRecoveryPoint('integration-test'),
+            'phpunit',
+            null,
+            $this->downPolicy(),
+        );
+
+        try {
+            $tamperedRunner->downgrade('host', '0003');
+            self::fail('down 文件摘要被篡改时必须阻断');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('结构清单核验失败', $exception->getMessage());
+        }
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
+    }
+
     private function runner(): MigrationRunner
     {
         return new MigrationRunner(
@@ -220,7 +468,17 @@ final class MigrationRunnerTest extends TestCase
             MigrationCatalog::load(['host' => self::migrationsDir()]),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
+            null,
+            $this->downPolicy(),
         );
+    }
+
+    private function downPolicy(): MigrationDownPolicy
+    {
+        $target = MigrationDownPolicy::probeTarget($this->conn(), self::dialect());
+        $target['purpose'] = 'isolated_migration_test';
+
+        return MigrationDownPolicy::forTargets([$target]);
     }
 
     /**
@@ -233,35 +491,6 @@ final class MigrationRunnerTest extends TestCase
         }
 
         return self::MIGRATIONS;
-    }
-
-    /**
-     * 管理连接要建/删 scratch 库，不能连在 scratch 自己身上：
-     * PG 走永远存在的 postgres 库；MySQL 没有对应内置业务库，沿用 URL 本身的库。
-     *
-     * @return Params
-     */
-    private static function adminParams(): array
-    {
-        $params = DatabaseUrlParser::parse(self::$url ?? '');
-        if (($params['driver'] ?? '') === 'pdo_pgsql') {
-            $params['dbname'] = 'postgres';
-        }
-
-        return $params;
-    }
-
-    /**
-     * 库存在性检查：PG 数 pg_database，MySQL 数 information_schema.schemata。
-     * 仅在 setUpBeforeClass 里、方言判定之后调用。
-     */
-    private static function databaseExistsSql(): string
-    {
-        if (self::dialect() === MigrationDialect::Mysql) {
-            return 'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = :db';
-        }
-
-        return 'SELECT COUNT(*) FROM pg_database WHERE datname = :db';
     }
 
     /**
@@ -299,15 +528,17 @@ final class MigrationRunnerTest extends TestCase
     private function resetSchema(): void
     {
         if (self::dialect() === MigrationDialect::Mysql) {
-            // scratch 库整体是一次性用品，整库重建比逐表删除更能清掉视图等遗留对象；
-            // 管理连接不在 scratch 上，DROP/CREATE 不涉及自删会话默认库
-            self::assertNotNull(self::$adminConn);
-            $scratch = self::scratchName();
-            self::$adminConn->executeStatement('DROP DATABASE IF EXISTS ' . $scratch);
-            self::$adminConn->executeStatement('CREATE DATABASE ' . $scratch);
-            // 原 scratch 连接的默认库已随 DROP 消失，重建连接让会话落回新的空库
-            $this->conn()->close();
-            $this->conn = DriverManager::getConnection(self::dbParams($scratch));
+            // 已获授权的独立空库只清理本夹具数据库内对象，不 CREATE/DROP DATABASE。
+            $tables = $this->conn()->fetchFirstColumn(
+                'SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()'
+            );
+            $this->conn()->executeStatement('SET FOREIGN_KEY_CHECKS = 0');
+            foreach ($tables as $table) {
+                if (is_string($table) && preg_match('/^[A-Za-z0-9_]+$/', $table) === 1) {
+                    $this->conn()->executeStatement('DROP TABLE IF EXISTS `' . $table . '`');
+                }
+            }
+            $this->conn()->executeStatement('SET FOREIGN_KEY_CHECKS = 1');
 
             return;
         }

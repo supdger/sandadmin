@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Protocol-aware TLS wrapper used only by isolated integration tests."""
+import argparse
+import select
+import socket
+import ssl
+import threading
+
+
+def pump(source, target, label):
+    try:
+        while True:
+            data = source.recv(65536)
+            if not data:
+                break
+            target.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for sock in (source, target):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def read_exact(sock, count):
+    data = b''
+    while len(data) < count:
+        part = sock.recv(count - len(data))
+        if not part:
+            raise ConnectionError('eof')
+        data += part
+    return data
+
+
+def read_mysql_packet(sock):
+    header = read_exact(sock, 4)
+    size = header[0] | (header[1] << 8) | (header[2] << 16)
+    return header + read_exact(sock, size)
+
+
+def wrap_server(raw, context):
+    return context.wrap_socket(raw, server_side=True)
+
+
+def handle_pg(client, backend, context):
+    client.settimeout(10)
+    backend.settimeout(10)
+    first = read_exact(client, 8)
+    if first[4:] != (80877103).to_bytes(4, 'big'):
+        backend.sendall(first)
+    else:
+        client.sendall(b'S')
+        client = wrap_server(client, context)
+    threading.Thread(target=pump, args=(client, backend, 'c2s'), daemon=True).start()
+    pump(backend, client, 's2c')
+
+
+def handle_mysql(client, backend, context):
+    client.settimeout(10)
+    backend.settimeout(10)
+    greeting = read_mysql_packet(backend)
+    client.sendall(greeting)
+    response = read_mysql_packet(client)
+    payload = response[4:]
+    if len(payload) < 32 or len(payload) > 36:
+        raise ConnectionError('unexpected mysql ssl request')
+    client = wrap_server(client, context)
+    threading.Thread(target=pump, args=(client, backend, 'c2s'), daemon=True).start()
+    pump(backend, client, 's2c')
+
+
+def strip_mysql_tls_capability(packet):
+    payload = bytearray(packet[4:])
+    if len(payload) < 32:
+        return packet
+    marker = payload.index(b'\x00', 1)
+    lower_pos = marker + 4 + 8 + 1
+    if lower_pos + 2 > len(payload):
+        return packet
+    capability = payload[lower_pos] | (payload[lower_pos + 1] << 8)
+    capability &= ~0x0800
+    payload[lower_pos] = capability & 0xff
+    payload[lower_pos + 1] = capability >> 8
+    return packet[:4] + bytes(payload)
+
+
+def handle_mysql_plain(client, backend):
+    greeting = strip_mysql_tls_capability(read_mysql_packet(backend))
+    client.sendall(greeting)
+    threading.Thread(target=pump, args=(client, backend, 'c2s'), daemon=True).start()
+    pump(backend, client, 's2c')
+
+
+def handle(client, backend_host, backend_port, protocol, context):
+    backend = socket.create_connection((backend_host, backend_port), timeout=10)
+    try:
+        if protocol == 'pgsql':
+            handle_pg(client, backend, context)
+        elif protocol == 'mysql-plain':
+            handle_mysql_plain(client, backend)
+        else:
+            handle_mysql(client, backend, context)
+    except Exception:
+        try:
+            client.close()
+        finally:
+            backend.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--protocol', choices=['pgsql', 'mysql', 'mysql-plain'], required=True)
+    parser.add_argument('--listen', type=int, required=True)
+    parser.add_argument('--backend-host', required=True)
+    parser.add_argument('--backend-port', type=int, required=True)
+    parser.add_argument('--cert', required=True)
+    parser.add_argument('--key', required=True)
+    args = parser.parse_args()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(args.cert, args.key)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(('127.0.0.1', args.listen))
+    listener.listen(32)
+    while True:
+        client, _ = listener.accept()
+        threading.Thread(
+            target=handle,
+            args=(client, args.backend_host, args.backend_port, args.protocol, context),
+            daemon=True,
+        ).start()
+
+
+if __name__ == '__main__':
+    main()

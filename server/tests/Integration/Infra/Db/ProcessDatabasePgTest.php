@@ -70,6 +70,12 @@ final class ProcessDatabasePgTest extends TestCase
         self::assertNotSame($oldPid, self::backendPid($rebuiltPdo));
         self::assertSame(1, self::one($database->dbal()->fetchOne('SELECT 1')));
         self::assertSame($oldDbal, $database->dbal(), 'DBAL 代理包装应跨物理重连保持稳定');
+        $settings = $rebuiltPdo->query("SELECT current_setting('TimeZone') AS time_zone, current_setting('statement_timeout')::interval = interval '5 seconds' AS statement_timeout_ok");
+        self::assertNotFalse($settings);
+        $session = $settings->fetch(\PDO::FETCH_ASSOC);
+        self::assertIsArray($session);
+        self::assertContains($session['time_zone'] ?? null, ['UTC', 'Etc/UTC'], '重连后必须重新核验会话时区');
+        self::assertContains($session['statement_timeout_ok'] ?? null, [true, 't', '1', 1], '重连后必须重新核验 statement_timeout');
     }
 
     public function testTransactionResidueIsRolledBackAndReported(): void
@@ -244,6 +250,39 @@ final class ProcessDatabasePgTest extends TestCase
 
         $this->expectException(\Doctrine\DBAL\Driver\Exception::class);
         $driverStatement->execute();
+    }
+
+    public function testClosingPhysicalSessionStalesDirectPdoPreparedStatements(): void
+    {
+        $database = self::database();
+        $statement = $database->pdo()->prepare('SELECT 1');
+        self::assertNotFalse($statement);
+        $database->close();
+
+        $this->expectException(\PDOException::class);
+        $statement->execute();
+    }
+
+    public function testDbalAndDirectSlowQueriesAreEachRecordedExactlyOnce(): void
+    {
+        $database = self::database();
+        $logFile = tempnam(sys_get_temp_dir(), 'sand-slow-');
+        self::assertIsString($logFile);
+        $previous = ini_set('error_log', $logFile);
+        try {
+            $database->dbal()->prepare('SELECT pg_sleep(1.1)')->executeQuery();
+            $database->pdo()->prepare('SELECT pg_sleep(1.1)')->execute();
+        } finally {
+            if (is_string($previous)) {
+                ini_set('error_log', $previous);
+            }
+        }
+        $lines = file($logFile, FILE_IGNORE_NEW_LINES) ?: [];
+        unlink($logFile);
+        $dbalEvents = array_filter($lines, static fn (string $line): bool => str_contains($line, '"entry":"dbal_prepared_execute"'));
+        $directEvents = array_filter($lines, static fn (string $line): bool => str_contains($line, '"entry":"pdo_prepared_execute"'));
+        self::assertCount(1, $dbalEvents, 'DBAL 慢查询必须只记录一次');
+        self::assertCount(1, $directEvents, 'PDO 直连慢查询必须只记录一次');
     }
 
     /** @param array<array-key, mixed> $row */

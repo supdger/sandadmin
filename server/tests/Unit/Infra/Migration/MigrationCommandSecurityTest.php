@@ -90,7 +90,7 @@ final class MigrationCommandSecurityTest extends TestCase
     {
         $method = new \ReflectionMethod(MigrationCommand::class, 'dsn');
 
-        return $method->invoke(null, $options);
+        return $method->invoke(null, $options, 'up', null);
     }
 
     /** @return array<string, string|false> */
