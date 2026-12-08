@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Security;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Security\RateLimitDecision;
 use Sandadmin\Domain\Security\SudoStore;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Db\SqlDialect;
@@ -76,6 +77,11 @@ final class DbalSudoStore implements SudoStore
         // MySQL 对「同一秒内重复写入相同窗口值」可能报告 0 行变更；
         // 这不等于会话失效，需按匹配条件回读确认。
         return $this->sessionValid($userId, $sessionId, $nowSql);
+    }
+
+    public function hitVerificationThrottle(int $userId, int $limit, int $windowSeconds): RateLimitDecision
+    {
+        return (new DatabaseLimitStore($this->dbal()))->hit('account', 'sudo|user:' . $userId, $limit, $windowSeconds);
     }
 
     private function sessionValid(int $userId, int $sessionId, string $nowSql): bool

@@ -17,6 +17,7 @@ use Sandadmin\Domain\Exception\PermissionDeniedException;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Domain\Security\MfaException;
 use Sandadmin\Domain\Security\SecurityUser;
+use Sandadmin\Domain\Security\SudoThrottledException;
 use Sandadmin\Infra\Crypto\Crypto;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\ProcessDatabase;
@@ -202,6 +203,7 @@ final class SecurityController
     private function run(Request $request, SecurityOperation $operation, string $targetUserId = ''): Response
     {
         $requestId = $this->contexts->ensure($request)->requestId;
+        $retryAfter = null;
         try {
             $outcome = match ($operation) {
                 SecurityOperation::MfaStatus => $this->buildMfaStatusOutcome($requestId),
@@ -214,14 +216,22 @@ final class SecurityController
             };
         } catch (DomainException $error) {
             $outcome = ApiOutcome::fail($error->httpStatus(), $error->errorCode(), $error->getMessage(), self::mapFieldMessages($error->fields()), $requestId);
+            if ($error instanceof SudoThrottledException) {
+                $retryAfter = $error->retryAfterSeconds;
+            }
         } catch (\Throwable $error) {
             error_log('SecurityController 异常 ' . $error::class . ' request_id=' . $requestId);
             $outcome = ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
         }
 
+        $headers = ['Content-Type' => 'application/json; charset=utf-8', 'X-Request-Id' => $requestId];
+        if ($retryAfter !== null) {
+            $headers['Retry-After'] = (string) max(1, $retryAfter);
+        }
+
         return new Response(
             $outcome['status'],
-            ['Content-Type' => 'application/json; charset=utf-8', 'X-Request-Id' => $requestId],
+            $headers,
             (string) json_encode($outcome['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
         );
     }

@@ -100,6 +100,21 @@ final class SecurityControllerTest extends TestCase
         self::assertSame(ErrorCodeRegistry::OK, $body['code']);
     }
 
+    public function testSudoThrottleReturns429WithRetryAfter(): void
+    {
+        $this->sudoStore->addPasswordHash(1, 'correct-password');
+        $this->sudoStore->addSession(10, 1, new \DateTimeImmutable('2026-01-01 01:00:00', new \DateTimeZone('UTC')));
+        $this->sudoStore->throttleLimited = true;
+
+        $response = $this->controller->verifySudo($this->operatorRequestWithBody('POST /api/admin/v1/auth/sudo', ['password' => 'correct-password']));
+        $body = json_decode((string) $response->rawBody(), true);
+
+        self::assertSame(429, $response->getStatusCode());
+        self::assertSame('17', $response->getHeader('Retry-After'));
+        self::assertIsArray($body);
+        self::assertSame(ErrorCodeRegistry::RATE_LIMITED, $body['code']);
+    }
+
     private function requestAsOperator(): Request
     {
         Context::destroy();

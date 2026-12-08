@@ -14,6 +14,7 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Domain\Security\MfaException;
 use Sandadmin\Domain\Security\SecurityUser;
+use Sandadmin\Domain\Security\SudoThrottledException;
 use Sandadmin\Domain\Security\SudoVerificationException;
 use Sandadmin\Domain\Security\Totp;
 use Sandadmin\Infra\Crypto\Crypto;
@@ -108,6 +109,21 @@ final class SudoServiceTest extends TestCase
         self::assertSame(self::NOW + 600, $this->service->verify(1, 10, 'correct-password', $codes[0])->getTimestamp());
         $this->expectException(SudoVerificationException::class);
         $this->service->verify(1, 10, 'correct-password', $codes[0]);
+    }
+
+    public function testAccountThrottleStopsDistributedVerificationAttempts(): void
+    {
+        $this->sudoStore->throttleLimited = true;
+
+        try {
+            $this->service->verify(1, 10, 'correct-password', null);
+            self::fail('账号维度超限时不应继续校验口令');
+        } catch (SudoThrottledException $error) {
+            self::assertSame(ErrorCodeRegistry::RATE_LIMITED, $error->errorCode());
+            self::assertSame(17, $error->retryAfterSeconds);
+        }
+        self::assertSame(1, $this->sudoStore->throttleHits);
+        self::assertNull($this->sudoStore->sudoUntil(10));
     }
 
     public function testRevokedOrExpiredSessionCannotReceiveWindow(): void

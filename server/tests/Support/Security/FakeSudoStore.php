@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Support\Security;
 
+use Sandadmin\Domain\Security\RateLimitDecision;
 use Sandadmin\Domain\Security\SudoStore;
 
 final class FakeSudoStore implements SudoStore
@@ -58,6 +59,17 @@ final class FakeSudoStore implements SudoStore
         $this->sessions[$sessionId]['sudo_until'] = $until;
 
         return true;
+    }
+
+    public bool $throttleLimited = false;
+
+    public int $throttleHits = 0;
+
+    public function hitVerificationThrottle(int $userId, int $limit, int $windowSeconds): RateLimitDecision
+    {
+        $this->throttleHits++;
+
+        return new RateLimitDecision(!$this->throttleLimited, $this->throttleLimited ? 17 : 0);
     }
 
     /** 测试读取用：确认窗口确实写到指定会话。 */
