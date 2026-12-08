@@ -34,6 +34,8 @@ final class RemainingMigrationTest extends TestCase
 
     private ?Connection $conn = null;
 
+    private string|false $appEnvBackup = false;
+
     public static function setUpBeforeClass(): void
     {
         $url = getenv('SAND_MIGRATION_TEST_DB_URL');
@@ -52,12 +54,15 @@ final class RemainingMigrationTest extends TestCase
         if (self::$url === null) {
             self::markTestSkipped('需要 SAND_MIGRATION_TEST_DB_URL 指向预分配隔离 PostgreSQL 或 MySQL 8.4 测试库');
         }
+        $this->appEnvBackup = getenv('APP_ENV');
+        putenv('APP_ENV=test');
         $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse(self::$url));
         $this->resetSchema();
     }
 
     protected function tearDown(): void
     {
+        putenv($this->appEnvBackup === false ? 'APP_ENV' : 'APP_ENV=' . $this->appEnvBackup);
         if ($this->conn instanceof Connection) {
             $this->conn->close();
             $this->conn = null;
@@ -138,6 +143,83 @@ final class RemainingMigrationTest extends TestCase
             $consumer->close();
         }
         self::assertTrue($this->tableExists('sand_system_lock'));
+    }
+
+
+    public function testIndependentAccountConsumerBlocks0009Rollback(): void
+    {
+        $runner = $this->runner();
+        $runner->upgrade('0011');
+        $consumer = DriverManager::getConnection(DatabaseUrlParser::parse($this->independentAccountUrl()));
+        $consumer->fetchOne('SELECT 1');
+        try {
+            $runner->downgrade('host', '0008');
+            self::fail('其他账号仍有活跃消费者会话时，0009 回退必须被拒绝');
+        } catch (MigrationConsistencyException $error) {
+            self::assertStringContainsString('0009 down 预检失败', $error->getMessage());
+        } finally {
+            $consumer->close();
+        }
+        self::assertTrue($this->tableExists('sand_system_lock'));
+    }
+
+    public function testRollbackWindowTableLockIsolatesLateConsumer(): void
+    {
+        $runner = $this->runner();
+        $runner->upgrade('0011');
+        $consumer = DriverManager::getConnection(DatabaseUrlParser::parse($this->independentAccountUrl()));
+        try {
+            if (self::dialect() === MigrationDialect::Mysql) {
+                $this->conn()->executeStatement('LOCK TABLES sand_system_lock WRITE');
+                $consumer->executeStatement('SET SESSION lock_wait_timeout = 1');
+            } else {
+                $this->conn()->beginTransaction();
+                $this->conn()->executeStatement('LOCK TABLE sand_system_lock IN ACCESS EXCLUSIVE MODE');
+                $consumer->executeStatement('SET statement_timeout = 200');
+            }
+            try {
+                $consumer->fetchOne('SELECT COUNT(*) FROM sand_system_lock');
+                self::fail('回退窗口持有排他表锁时，预检后新连入消费者不得读到受保护表');
+            } catch (\Throwable) {
+                $this->addToAssertionCount(1);
+            }
+        } finally {
+            try {
+                if (self::dialect() === MigrationDialect::Mysql) {
+                    $this->conn()->executeStatement('UNLOCK TABLES');
+                } elseif ($this->conn()->isTransactionActive()) {
+                    $this->conn()->rollBack();
+                }
+            } finally {
+                $consumer->close();
+            }
+        }
+    }
+
+    private function independentAccountUrl(): string
+    {
+        self::assertIsString(self::$url);
+        $parts = parse_url(self::$url);
+        self::assertIsArray($parts);
+        $host = (string) ($parts['host'] ?? '127.0.0.1');
+        $database = trim((string) ($parts['path'] ?? ''), '/');
+        self::assertMatchesRegularExpression('/\A[A-Za-z0-9_]+\z/', $database);
+        if (self::dialect() === MigrationDialect::Mysql) {
+            $port = (int) ($parts['port'] ?? 3306);
+            $this->conn()->executeStatement("CREATE USER IF NOT EXISTS 'sand_mig_consumer'@'%' IDENTIFIED BY 'sand_mig_consumer_pw'");
+            $this->conn()->executeStatement("GRANT SELECT ON `" . $database . "`.* TO 'sand_mig_consumer'@'%'");
+
+            return 'mysql://sand_mig_consumer:' . rawurlencode('sand_mig_consumer_pw') . '@' . $host . ':' . $port . '/' . $database;
+        }
+        $port = (int) ($parts['port'] ?? 5432);
+        $this->conn()->executeStatement("DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sand_mig_consumer') THEN CREATE ROLE sand_mig_consumer LOGIN PASSWORD 'sand_mig_consumer_pw'; END IF; END \$\$");
+        $this->conn()->executeStatement('GRANT CONNECT ON DATABASE "' . $database . '" TO sand_mig_consumer');
+        $this->conn()->executeStatement('GRANT USAGE ON SCHEMA public TO sand_mig_consumer');
+        if ($this->tableExists('sand_system_lock')) {
+            $this->conn()->executeStatement('GRANT SELECT ON sand_system_lock TO sand_mig_consumer');
+        }
+
+        return 'pgsql://sand_mig_consumer:' . rawurlencode('sand_mig_consumer_pw') . '@' . $host . ':' . $port . '/' . $database;
     }
 
     private function assertLockTableShape(): void

@@ -24,16 +24,17 @@ make_server() {
   ca="$3"
   openssl genrsa -out "$out/$name.key" 2048 2>/dev/null
   sed "s/subjectAltName=.*/subjectAltName=$san/" "$out/server.cnf" > "$out/$name.cnf"
-  openssl req -new -key "$out/$name.key" -subj "/CN=$name" -out "$out/$name.csr" -config "$out/$name.cnf" 2>/dev/null
+  cn="${4:-$name}"
+  openssl req -new -key "$out/$name.key" -subj "/CN=$cn" -out "$out/$name.csr" -config "$out/$name.cnf" 2>/dev/null
   openssl x509 -req -in "$out/$name.csr" -CA "$out/$ca-ca.crt" -CAkey "$out/$ca-ca.key" \
     -CAcreateserial -days 2 -sha256 -out "$out/$name.crt" -extensions ca_ext -extfile "$out/$name.cnf" 2>/dev/null
 }
-make_server good 'DNS:localhost,IP:127.0.0.1' good
+make_server good 'IP:127.0.0.1' good 127.0.0.1
 make_server wronghost 'DNS:db.invalid,IP:10.255.255.1' good
 # 用 openssl ca 才能指定已过期 enddate；这是测试材料，不参与真实签发体系。
 openssl genrsa -out "$out/expired.key" 2048 2>/dev/null
-sed "s/subjectAltName=.*/subjectAltName=DNS:localhost,IP:127.0.0.1/" "$out/server.cnf" > "$out/expired.cnf"
-openssl req -new -key "$out/expired.key" -subj "/CN=localhost" -out "$out/expired.csr" -config "$out/expired.cnf" 2>/dev/null
+sed "s/subjectAltName=.*/subjectAltName=IP:127.0.0.1/" "$out/server.cnf" > "$out/expired.cnf"
+openssl req -new -key "$out/expired.key" -subj "/CN=127.0.0.1" -out "$out/expired.csr" -config "$out/expired.cnf" 2>/dev/null
 mkdir -p "$out/ca-db"
 printf '1000\n' > "$out/ca-db/serial"
 : > "$out/ca-db/index.txt"

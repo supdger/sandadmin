@@ -34,7 +34,7 @@ final class PdoTaskStore implements TaskStore
 
     public function insert(TaskRun $task): void
     {
-        $policy = LegacyIdPolicy::current();
+        $policy = LegacyIdPolicy::currentForTaskRun();
         $params = [
             'public_id' => $task->publicId,
             'type' => $task->type,

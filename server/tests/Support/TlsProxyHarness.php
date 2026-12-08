@@ -120,7 +120,7 @@ final class TlsProxyHarness
             'password' => rawurldecode((string) ($parts['pass'] ?? '')),
             'connect_timeout' => 2,
         ];
-        foreach (['wronghost', 'expired'] as $certificate) {
+        foreach (['good', 'wronghost', 'expired'] as $certificate) {
             self::startProxy($scheme, $base['host'], $base['port'], $directory, $certificate);
         }
         self::startProxy($scheme . '-plain', $plain['host'], $plain['port'], $directory, 'plain', 'good', $base['port']);
@@ -185,25 +185,30 @@ final class TlsProxyHarness
             return trim($override);
         }
         $url = getenv('SAND_TEST_DB_URL');
-        if (is_string($url) && str_starts_with(strtolower($url), 'pgsql://')) {
-            try {
-                $params = \Sandadmin\Infra\Db\DatabaseConfig::normalize(['url' => $url]);
-                $dsn = \Sandadmin\Infra\Db\DatabaseConfig::buildPdoDsn($params);
-                $pdo = new \PDO($dsn, $params['user'], $params['password'], [
-                    \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-                ]);
-                $stmt = $pdo->query('SHOW server_version_num');
-                $verNum = $stmt instanceof \PDOStatement ? (int) $stmt->fetchColumn() : 0;
-                $major = intdiv($verNum, 10000);
-                if ($major >= 15) {
-                    return 'postgres:' . $major;
-                }
-            } catch (\Throwable) {
-                // 探测失败回退默认 PG15
-            }
+        if (!is_string($url) || !str_starts_with(strtolower($url), 'pgsql://')) {
+            throw new \RuntimeException('TLS PG 版本探测缺少有效 SAND_TEST_DB_URL');
+        }
+        try {
+            $params = \Sandadmin\Infra\Db\DatabaseConfig::normalize(['url' => $url]);
+            $dsn = \Sandadmin\Infra\Db\DatabaseConfig::buildPdoDsn($params);
+            $pdo = new \PDO($dsn, $params['user'], $params['password'], [
+                \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+            ]);
+            $stmt = $pdo->query('SHOW server_version_num');
+            $verNum = $stmt instanceof \PDOStatement ? (int) $stmt->fetchColumn() : 0;
+        } catch (\Throwable $error) {
+            throw new \RuntimeException('TLS PG 主版本无法确认，禁止静默降级镜像', 0, $error);
+        }
+        $major = intdiv($verNum, 10000);
+        if ($major < 15) {
+            throw new \RuntimeException('TLS PG 主版本低于支持下限 15');
+        }
+        $expected = getenv('SAND_TLS_EXPECTED_PG_MAJOR');
+        if (is_string($expected) && trim($expected) !== '' && (int) trim($expected) !== $major) {
+            throw new \RuntimeException('TLS PG 主版本与当前作业不符：期望 ' . trim($expected) . '，实际 ' . $major);
         }
 
-        return 'postgres:15';
+        return 'postgres:' . $major;
     }
 
     /**
@@ -260,15 +265,7 @@ final class TlsProxyHarness
      */
     private static function tlsServerConfig(array $fixture): array
     {
-        $config = $fixture['base'];
-        $config['host'] = '127.0.0.1';
-        $config['app_env'] = 'test';
-        $config['tls'] = [
-            'mode' => 'verify-full',
-            'ca' => $fixture['directory'] . '/good-ca.crt',
-        ];
-
-        return $config;
+        return self::proxiedConfig($fixture, 'good');
     }
 
     /**

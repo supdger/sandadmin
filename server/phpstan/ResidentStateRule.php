@@ -42,14 +42,7 @@ final class ResidentStateRule implements Rule
         'Sandadmin\\Infra\\Id\\SnowflakeRuntime' => [
             'generator' => '启动期挂载一次的发号器实例',
         ],
-        // 许可敏感材料：WeakMap 以许可持有的 opaque key 为键，许可释放即随 GC 消失，不承载请求态
-        'Sandadmin\\Infra\\Id\\LeaseSecretStore' => [
-            'values' => '进程内 WeakMap 许可敏感材料保管处',
-        ],
-        // 存量编号策略：启动期依据物理目标证据装配一次，writer 只读查询（I-2）
-        'Sandadmin\\Infra\\Id\\LegacyIdPolicy' => [
-            'current' => '启动期装配一次的不可变存量编号策略',
-        ],
+        // 许可敏感材料与存量编号策略走对象/许可生命周期托管，不属于静态豁免。
         // 流式监督器：每进程一份的活动会话注册表，口径按进程计（J-5）
         'Sandadmin\\Application\\Stream\\StreamRuntime' => [
             'supervisors' => '进程级流式监督器注册表',

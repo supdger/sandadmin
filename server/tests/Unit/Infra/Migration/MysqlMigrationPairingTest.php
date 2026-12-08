@@ -46,7 +46,7 @@ final class MysqlMigrationPairingTest extends TestCase
     public function testMysqlDirLoadsAsCatalog(): void
     {
         $catalog = MigrationCatalog::load(['host' => self::DIR . '/mysql']);
-        self::assertCount(11, $catalog->all());
+        self::assertCount(12, $catalog->all());
     }
 
     public function testMysqlBaselineIntegerColumnsMirrorPostgresWidthAndAutoIncrement(): void

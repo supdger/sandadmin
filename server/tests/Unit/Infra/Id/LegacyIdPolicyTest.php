@@ -18,6 +18,7 @@ use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
+use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 
 final class LegacyIdPolicyTest extends TestCase
 {
@@ -27,10 +28,16 @@ final class LegacyIdPolicyTest extends TestCase
 
     private string $drainFloor = '';
 
+    protected function setUp(): void
+    {
+        SnowflakeRuntime::reset();
+    }
+
     protected function tearDown(): void
     {
         LegacyIdPolicy::resetForTests();
         SnowflakeRuntime::reset();
+        SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
         if ($this->drainFile !== '' && is_file($this->drainFile)) {
             unlink($this->drainFile);
         }
@@ -219,6 +226,7 @@ final class LegacyIdPolicyTest extends TestCase
     public function testMountedPolicyIsImmutableWithinProcess(): void
     {
         $policy = LegacyIdPolicy::fromArray(['mode' => 'compat']);
+        SnowflakeRuntime::mount($this->leasedGenerator());
         LegacyIdPolicy::mount($policy);
         self::assertSame($policy, LegacyIdPolicy::current());
         LegacyIdPolicy::mount($policy);

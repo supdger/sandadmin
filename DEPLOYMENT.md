@@ -68,7 +68,7 @@
 4. 复制并填写 `server/.env.example` 为 `server/.env`。示例里的占位口令必须替换；真实 `.env` 不进仓库、不进截图、不进日志。
 5. 生产必填并核对：
    - `APP_ENV=production`、`APP_DEBUG=false`；
-   - `DB_*` 指向受支持数据库；
+   - `DB_*` 指向受支持数据库；`DB_CURSOR_HMAC_KEY` 填 base64 编码的 32 字节随机密钥，`DB_REQUIRE_DEPT_VERSION` 先按灰度策略保持 false，旧客户端排干后再切 true；
    - `SAND_SITE_ORIGIN`、CSRF 自定义头、跨域白名单；
    - `SAND_TRUSTED_PROXIES`（只有反向代理/CDN 确实可信才配置）；
    - `SAND_CRYPTO_KEY` 与轮换所需 `SAND_CRYPTO_PREVIOUS_KEYS`；

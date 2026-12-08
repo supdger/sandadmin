@@ -15,8 +15,12 @@ use Sandadmin\Module\Package\PluginRegistry;
  */
 final class PluginExecutionScope
 {
+    /** @var \SplObjectStorage<PluginExecutionGrant, true> */
+    private readonly \SplObjectStorage $activeGrants;
+
     public function __construct(private readonly PluginRegistry $registry)
     {
+        $this->activeGrants = new \SplObjectStorage();
     }
 
     /**
@@ -35,12 +39,22 @@ final class PluginExecutionScope
             throw new ConnectionAccessException("插件 {$pluginCode} 未处于内核已安装状态，不能签发连接身份");
         }
         $state = new PluginIdentityState();
-        $identity = PluginConnectionIdentity::issueFromKernel($pluginCode, $this->registry, $state, $this);
-        $closure = $callback instanceof \Closure ? $callback : \Closure::fromCallable($callback);
+        $grant = new PluginExecutionGrant();
+        $this->activeGrants->attach($grant, true);
         try {
+            $identity = PluginConnectionIdentity::issueFromKernel($pluginCode, $this->registry, $state, $this, $grant);
+            $closure = $callback instanceof \Closure ? $callback : \Closure::fromCallable($callback);
+
             return $closure->__invoke($identity);
         } finally {
             $state->revoke();
+            $this->activeGrants->detach($grant);
         }
+    }
+
+    /** 只认本执行域当前登记的对象实例；插件拿不到令牌，外部新建同名类实例也不能通过。 */
+    public function isActiveGrant(PluginExecutionGrant $grant): bool
+    {
+        return $this->activeGrants->contains($grant);
     }
 }

@@ -53,8 +53,6 @@ final class LegacyIdPolicy
         ],
     ];
 
-    private static ?self $current = null;
-
     /** @var list<string> */
     private readonly array $controlledTables;
 
@@ -124,39 +122,52 @@ final class LegacyIdPolicy
             $activation = LegacyIdActivation::readPdo($pdo);
             $policy = self::fromEnvironment($targetDigest, $actualWatermarks, $activation);
         }
-        self::mount($policy);
+        // compat 不携带目标证据，可在无发号器的只读 CLI 按环境重建； leased 只有在
+        // 发号许可生命周期已经存在时才托管。无许可 CLI 只做启动校验，controlled writer 随后仍 fail-closed。
+        if (SnowflakeRuntime::hasGenerator()) {
+            self::mount($policy);
+        }
     }
 
-    /** 装配进程内唯一不可变策略；重复装配不同实例说明启动路径或测试隔离出错。 */
+    /** 装配进程内唯一不可变策略；宿主是发号许可实例，策略随许可生命周期一起销毁。 */
     public static function mount(self $policy): void
     {
-        if (self::$current !== null && self::$current !== $policy) {
-            throw new SnowflakeConfigException('存量编号策略已装配，运行期禁止热替换');
-        }
-        self::$current = $policy;
+        SnowflakeRuntime::mountLegacyIdPolicy($policy);
     }
 
-    /** writer 统一取启动装配结果。裸 CLI 只允许落到 compat；leased 必须先由启动门禁装配。 */
+    /** writer 统一取启动装配结果。裸 CLI 只允许落到 compat；leased 必须先由启动门禁装入许可生命周期。 */
     public static function current(): self
     {
-        $current = self::$current;
-        if ($current === null) {
-            $current = self::fromEnvironment();
-            self::mount($current);
+        $current = SnowflakeRuntime::legacyIdPolicy();
+        if ($current instanceof self) {
+            return $current;
+        }
+        $mode = getenv('DB_LEGACY_SNOWFLAKE_MODE');
+        if (is_string($mode) && trim($mode) === self::MODE_LEASED) {
+            throw new SnowflakeConfigException('leased 模式缺少发号许可托管的存量编号策略');
         }
 
-        return $current;
+        return self::fromEnvironment();
+    }
+
+    /**
+     * task_run 仍处于延期激活集合：该表的 writer 判定在 compat 与 leased 下完全一致，
+     * 因此无许可 CLI 可用 compat 清单判定；需要显式取号的 writer 仍会在 nextFor 处因无许可失败。
+     */
+    public static function currentForTaskRun(): self
+    {
+        $current = SnowflakeRuntime::legacyIdPolicy();
+        if ($current instanceof self) {
+            return $current;
+        }
+
+        return self::fromArray(['mode' => self::MODE_COMPAT]);
     }
 
     /** 测试隔离专用；生产运行期不得调用。 */
     public static function resetForTests(): void
     {
-        $env = getenv('APP_ENV');
-        $value = $env === false ? ($_ENV['APP_ENV'] ?? '') : $env;
-        if (is_string($value) && in_array(strtolower($value), ['production', 'prod'], true)) {
-            throw new SnowflakeConfigException('生产环境禁止重置已装配的存量编号策略');
-        }
-        self::$current = null;
+        SnowflakeRuntime::clearLegacyPolicy();
     }
 
     /**

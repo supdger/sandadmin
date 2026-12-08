@@ -111,6 +111,26 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
         return null;
     }
 
+    /** 读取迁移配置里的预期登录账号；只返回用户名，不暴露密码或完整连接串。 */
+    public function migrationRole(string $name): ?string
+    {
+        $definition = $this->definitions[$name] ?? null;
+        if (!$definition instanceof ConnectionDefinition) {
+            throw new ConnectionAccessException("未登记的迁移连接：{$name}");
+        }
+        $configKey = $definition->migrationConfigKey;
+        if (!is_string($configKey) || $configKey === '') {
+            return null;
+        }
+        try {
+            $user = DatabaseConfig::normalize($this->configs->resolve($configKey))['user'];
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $user !== '' ? $user : null;
+    }
+
     /** 关闭本 provider 发出的迁移会话；重复 close 按已关闭处理。 */
     public function closeConnection(Connection $connection): void
     {

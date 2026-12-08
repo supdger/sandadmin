@@ -24,21 +24,18 @@ final class PluginConnectionIdentity
     }
 
     /**
-     * @internal 仅供内核 PluginExecutionScope::execute() 签发；通过调用栈验证禁止外部伪造。
+     * @internal 仅供内核 PluginExecutionScope::execute() 签发；必须出示当前执行域登记的能力令牌。
      */
     public static function issueFromKernel(
         string $code,
         PluginRegistry $registry,
         PluginIdentityState $state,
         PluginExecutionScope $scope,
+        PluginExecutionGrant $grant,
     ): self {
-        $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2);
-        $callerClass = $trace[1]['class'] ?? null;
-        if ($callerClass !== PluginExecutionScope::class) {
+        if (!$scope->isActiveGrant($grant)) {
             throw new ConnectionAccessException('禁止绕过内核 PluginExecutionScope 伪造插件连接身份');
         }
-        // 显式引用 $scope 确保调用方确实持有内核执行域实例
-        unset($scope);
 
         return new self($code, $registry, $state);
     }

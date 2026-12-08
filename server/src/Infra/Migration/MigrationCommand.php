@@ -90,6 +90,7 @@ final class MigrationCommand
                         $dialect,
                         $namedProvider->migrationTargetKey($options['connection']),
                         $namedProvider->migrationServerId($options['connection']),
+                        $namedProvider->migrationRole($options['connection']),
                     );
                 }
                 $dir = self::resolveMigrationsDir($baseDir, $dialect);
@@ -386,6 +387,7 @@ final class MigrationCommand
         MigrationDialect $dialect,
         string $targetKey,
         ?string $expectedServerId = null,
+        ?string $expectedRole = null,
     ): void {
         $observed = MigrationDownPolicy::probeTarget($conn, $dialect);
         $parts = parse_url($targetKey);
@@ -395,13 +397,29 @@ final class MigrationCommand
         if ($expectedServerId === null || trim($expectedServerId) === '') {
             throw new MigrationConsistencyException('命名迁移连接缺少登记的服务端物理身份（server_id），禁止执行');
         }
+        if ($expectedRole === null || trim($expectedRole) === '') {
+            throw new MigrationConsistencyException('命名迁移连接缺少预期迁移账号，禁止执行');
+        }
         if ($expectedServerId !== $observed['server_id']
             || $expectedDatabase !== $observed['database']
             || $expectedSchema !== $observed['schema']
-            || $observed['role'] === ''
+            || !self::roleMatches($dialect, $observed['role'], trim($expectedRole))
         ) {
-            throw new MigrationConsistencyException('命名迁移连接的实测服务端物理身份、写主角色、库名或 schema 与登记值不一致');
+            throw new MigrationConsistencyException('命名迁移连接的实测服务端物理身份、迁移账号、写主角色、库名或 schema 与登记值不一致');
         }
+    }
+
+    private static function roleMatches(MigrationDialect $dialect, string $observedRole, string $expectedRole): bool
+    {
+        if ($dialect === MigrationDialect::Postgres) {
+            return hash_equals($expectedRole, $observedRole);
+        }
+        if (hash_equals($expectedRole, $observedRole)) {
+            return true;
+        }
+        $at = strrpos($observedRole, '@');
+
+        return $at !== false && $at > 0 && hash_equals($expectedRole, substr($observedRole, 0, $at));
     }
 
     /**

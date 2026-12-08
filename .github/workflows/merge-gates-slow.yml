@@ -29,12 +29,14 @@ jobs:
           - db: postgres-15
             family: pgsql
             image: postgres:15
+            pg_major: "15"
             db_port: 5432
             health_cmd: "pg_isready -U postgres"
             test_db_url: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
           - db: postgres-17
             family: pgsql
             image: postgres:17
+            pg_major: "17"
             db_port: 5432
             health_cmd: "pg_isready -U postgres"
             test_db_url: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
@@ -42,10 +44,23 @@ jobs:
           - db: mysql-8.4
             family: mysql
             image: mysql:8.4
+            pg_major: ""
             db_port: 3306
             health_cmd: "mysqladmin ping -h 127.0.0.1 -uroot -pgate_test_pw"
             test_db_url: mysql://root:gate_test_pw@127.0.0.1:3306/sand_test
+    env:
+      SAND_TLS_EXPECTED_PG_MAJOR: ${{ matrix.pg_major }}
+      SAND_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
       db:
         image: ${{ matrix.image }}
         env:
@@ -73,10 +88,48 @@ jobs:
           php-version: "8.4"
           coverage: none
           tools: composer:v2
-          extensions: pdo_pgsql, pdo_mysql
+          extensions: pdo_pgsql, pdo_mysql, redis
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
+
+      # 服务端物理身份登记值不能写死：每次从本次 CI 临时库实测，再经正式
+      # DB_MIGRATION_SERVER_ID 配置进入连接注册表，由迁移命令做同一套 fail-closed 比对。
+      - name: 登记测试库服务端物理身份
+        run: |
+          php <<'PHP'
+          <?php
+          $family = getenv('DB_FAMILY');
+          $port = (int) getenv('DB_PORT');
+          if ($family === 'pgsql') {
+              $pdo = new PDO('pgsql:host=127.0.0.1;port=' . $port . ';dbname=sand_test', 'postgres', 'gate_test_pw');
+              $serverId = $pdo->query('SELECT system_identifier FROM pg_control_system()')->fetchColumn();
+          } else {
+              $pdo = new PDO('mysql:host=127.0.0.1;port=' . $port . ';dbname=sand_test', 'root', 'gate_test_pw');
+              $serverId = $pdo->query('SELECT @@server_uuid')->fetchColumn();
+          }
+          if ((!is_string($serverId) && !is_int($serverId)) || trim((string) $serverId) === '') {
+              fwrite(STDERR, "server_id 读取失败\n");
+              exit(1);
+          }
+          $serverId = trim((string) $serverId);
+          if (preg_match('/\A[A-Za-z0-9-]+\z/', $serverId) !== 1) {
+              fwrite(STDERR, "server_id 含非法字符\n");
+              exit(1);
+          }
+          $githubEnv = getenv('GITHUB_ENV');
+          if (!is_string($githubEnv) || $githubEnv === '') {
+              fwrite(STDERR, "GITHUB_ENV 缺失\n");
+              exit(1);
+          }
+          if (file_put_contents($githubEnv, 'DB_MIGRATION_SERVER_ID=' . $serverId . "\n", FILE_APPEND) === false) {
+              fwrite(STDERR, "DB_MIGRATION_SERVER_ID 写入 GITHUB_ENV 失败\n");
+              exit(1);
+          }
+          PHP
+        env:
+          DB_FAMILY: ${{ matrix.family }}
+          DB_PORT: ${{ matrix.db_port }}
 
       # 铺测试库必须走统一迁移执行器：它按方言选择迁移目录、只收集升级文件，
       # 迁移执行与账本记录走同一路径；直接 glob 会把 .down.sql 当升级脚本执行。

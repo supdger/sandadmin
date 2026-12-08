@@ -79,7 +79,7 @@ final class CachePrewarmDataset
      * @param list<array<string, mixed>> $allowlist 编译期 cache-fallback.php 的 allowlist 段
      * @param array<string, mixed> $candidate 发布清单请求预热的数据集
      */
-    public static function fromAllowlist(array $allowlist, array $candidate): self
+    private static function fromAllowlist(array $allowlist, array $candidate): self
     {
         self::assertShape($candidate);
         foreach ($allowlist as $approved) {

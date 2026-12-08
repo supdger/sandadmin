@@ -33,6 +33,12 @@ function iso(daysAgo: number, hour = 10, minute = 0): string {
   return date.toISOString();
 }
 
+/** e2e 场景开关：只经浏览器 mock 暴露在 window 上控制，不影响默认行为。 */
+export const notificationControl = {
+  forceEmpty: false,
+  rejectCursor: false,
+};
+
 // /me/profile + avatar upload + password endpoints
 
 interface ProfileState {
@@ -216,6 +222,7 @@ const NOTIFICATION_SEEDS: NotificationSeed[] = [
   { kind: 'notification', source_code: 'system', text: '存储空间使用率达到 70%，请关注', title: null, announcement_id: null, link: null, create_time: iso(20, 8, 30) },
   { kind: 'notification', source_code: 'system', text: '年度信息安全考试即将开始', title: null, announcement_id: null, link: null, create_time: iso(25, 15, 55) },
   { kind: 'notification', source_code: 'system', text: '「周报模板」已更新到最新版本', title: null, announcement_id: null, link: null, create_time: iso(30, 10, 25) },
+  { kind: 'notification', source_code: 'system', text: '上季度的权限复核记录已归档', title: null, announcement_id: null, link: null, create_time: iso(35, 10, 25) },
 ];
 
 interface InboxItem extends NotificationSeed {
@@ -685,6 +692,26 @@ export default [
         return { ...item, read_time: readTime };
       })
       .filter((item) => !unreadOnly || item.read_time === null);
+    if (notificationControl.forceEmpty) {
+      items.length = 0;
+    }
+    if (url.searchParams.get('pagination') === 'cursor') {
+      const limit = Math.min(Number(url.searchParams.get('limit')) || 20, 100);
+      const cursor = url.searchParams.get('cursor');
+      if (cursor && (notificationControl.rejectCursor || cursor !== 'mock-cursor-2')) {
+        return failV1(422, 'VALIDATION_FAILED', '分页游标不正确，请回到第一页重新查看', {
+          cursor: ['分页游标不正确，请回到第一页重新查看'],
+        });
+      }
+      const start = cursor === 'mock-cursor-2' ? Math.min(limit, items.length) : 0;
+      const pageItems = items.slice(start, start + limit);
+      const hasMore = start + limit < items.length;
+      return okV1({
+        items: pageItems,
+        next_cursor: hasMore ? 'mock-cursor-2' : null,
+        has_more: hasMore,
+      });
+    }
     const start = (page - 1) * pageSize;
     return okV1({
       items: items.slice(start, start + pageSize),

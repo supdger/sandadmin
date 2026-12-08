@@ -28,6 +28,8 @@ final class LeasedSnowflake
 
     private bool $renewing = false;
 
+    private ?LegacyIdPolicy $legacyIdPolicy = null;
+
     /**
      * @param callable(): int|null $wallMs UTC 墙钟毫秒
      * @param callable(): int|null $monoMs 单调钟毫秒
@@ -161,6 +163,31 @@ final class LeasedSnowflake
     public function window(): LeaseWindow
     {
         return $this->window;
+    }
+
+    /** 存量编号策略跟随发号许可生命周期；同实例可重复登记，不同实例禁止热替换。 */
+    public function mountLegacyIdPolicy(LegacyIdPolicy $policy): void
+    {
+        if ($this->legacyIdPolicy !== null && $this->legacyIdPolicy !== $policy) {
+            throw new SnowflakeConfigException('存量编号策略已装配，运行期禁止热替换');
+        }
+        $this->legacyIdPolicy = $policy;
+    }
+
+    public function legacyIdPolicy(): ?LegacyIdPolicy
+    {
+        return $this->legacyIdPolicy;
+    }
+
+    /** 测试隔离专用；生产运行期不得调用。 */
+    public function clearLegacyPolicy(): void
+    {
+        $env = getenv('APP_ENV');
+        $value = $env === false ? ($_ENV['APP_ENV'] ?? '') : $env;
+        if (is_string($value) && in_array(strtolower($value), ['production', 'prod'], true)) {
+            throw new SnowflakeConfigException('生产环境禁止重置已装配的存量编号策略');
+        }
+        $this->legacyIdPolicy = null;
     }
 
     public function stopped(): bool

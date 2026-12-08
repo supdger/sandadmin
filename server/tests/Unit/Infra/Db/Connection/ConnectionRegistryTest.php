@@ -93,7 +93,7 @@ final class ConnectionRegistryTest extends TestCase
         $scope = new PluginExecutionScope($plugins);
 
         $this->expectException(ConnectionAccessException::class);
-        PluginConnectionIdentity::issueFromKernel('inventory', $plugins, new PluginIdentityState(), $scope);
+        PluginConnectionIdentity::issueFromKernel('inventory', $plugins, new PluginIdentityState(), $scope, new \Sandadmin\Infra\Db\Connection\PluginExecutionGrant());
     }
 
     public function testConnectionIdentityExpiresWhenPluginExecutionReturns(): void
@@ -158,6 +158,49 @@ final class ConnectionRegistryTest extends TestCase
             'mysql://127.0.0.1:3306/host_write',
             null,
         );
+    }
+
+
+    public function testNamedMigrationRejectsMismatchedObservedRole(): void
+    {
+        $conn = $this->createMock(\Doctrine\DBAL\Connection::class);
+        $conn->method('fetchAssociative')->willReturn([
+            'database_name' => 'host_write',
+            'role' => 'intruder@%',
+            'server_id' => 'expected-primary-uuid',
+            'read_only' => '0',
+            'super_read_only' => '0',
+        ]);
+
+        $this->expectException(MigrationConsistencyException::class);
+        MigrationCommand::assertNamedTarget(
+            $conn,
+            MigrationDialect::Mysql,
+            'mysql://127.0.0.1:3306/host_write',
+            'expected-primary-uuid',
+            'migrator',
+        );
+    }
+
+    public function testNamedMigrationAcceptsObservedMysqlAccountName(): void
+    {
+        $conn = $this->createMock(\Doctrine\DBAL\Connection::class);
+        $conn->method('fetchAssociative')->willReturn([
+            'database_name' => 'host_write',
+            'role' => 'migrator@%',
+            'server_id' => 'expected-primary-uuid',
+            'read_only' => '0',
+            'super_read_only' => '0',
+        ]);
+
+        MigrationCommand::assertNamedTarget(
+            $conn,
+            MigrationDialect::Mysql,
+            'mysql://127.0.0.1:3306/host_write',
+            'expected-primary-uuid',
+            'migrator',
+        );
+        $this->addToAssertionCount(1);
     }
 
     public function testUnknownConnectionAndMigrationUsageFailExplicitly(): void

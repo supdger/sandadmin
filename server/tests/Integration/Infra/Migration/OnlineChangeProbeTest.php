@@ -170,6 +170,13 @@ final class OnlineChangeProbeTest extends TestCase
         self::assertContains('STRUCTURE_DIGEST_MISMATCH', $this->reasons($this->check(digestOverride: str_repeat('0', 64))));
         self::assertContains('SIZE_ACTUAL_MISMATCH', $this->reasons($this->check(['table_bytes' => 1])));
         self::assertContains('PARTITION_SIZE_MISMATCH', $this->reasons($this->check(['partition_total_bytes' => 12345])));
+        self::assertContains('ROW_LIMIT_EXCEEDED', $this->reasons($this->check(['row_estimate' => OC_ROW_LIMIT + 1])));
+        self::assertContains('BYTE_LIMIT_EXCEEDED', $this->reasons($this->check(['table_bytes' => OC_BYTE_LIMIT + 1, 'index_bytes' => 0])));
+        self::assertContains(
+            'BYTE_LIMIT_EXCEEDED',
+            $this->reasons($this->check(['partitioned' => true, 'partition_total_bytes' => OC_BYTE_LIMIT + 1])),
+            '分区真实容量越过阈值时门禁必须明确拒绝',
+        );
     }
 
     public function testCatalogStatsIncludesRealPartitionsAndPostgresToast(): void

@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Module\Org\Exception\DeptNotEmptyException;
+use Sandadmin\Module\Org\Exception\DeptStaleVersionException;
 use Sandadmin\Module\Org\Exception\DeptNotFoundException;
 
 /**
@@ -43,11 +44,15 @@ final readonly class DeptDeletion
      * 删除部门。部门不存在抛 DeptNotFoundException；仍有未删除用户或下级
      * 部门抛 DeptNotEmptyException，整事务回滚。
      */
-    public function delete(int $deptId): void
+    public function delete(int $deptId, ?int $expectedVersion = null): void
     {
-        $this->connection->transactional(function () use ($deptId): void {
-            if ($this->depts->lockForUpdate($deptId) === null) {
+        $this->connection->transactional(function () use ($deptId, $expectedVersion): void {
+            $locked = $this->depts->lockForUpdate($deptId);
+            if ($locked === null) {
                 throw new DeptNotFoundException('部门不存在或已被删除');
+            }
+            if ($expectedVersion !== null && $locked->version !== $expectedVersion) {
+                throw new DeptStaleVersionException('这条刚被别人改过，刷新后再改');
             }
             $check = $this->buildCheck($deptId);
             if ($check->childCount > 0 && $check->userCount > 0) {
@@ -59,17 +64,39 @@ final readonly class DeptDeletion
             if ($check->userCount > 0) {
                 throw new DeptNotEmptyException('里面还有人。先把人调到别的部门，再来删除');
             }
-            $this->depts->delete($deptId);
+            if (!$this->depts->deleteWithVersion($deptId, $locked->version)) {
+                if ($this->depts->find($deptId) === null) {
+                    throw new DeptNotFoundException('部门不存在或已被删除');
+                }
+                throw new DeptStaleVersionException('这条刚被别人改过，刷新后再改');
+            }
             $this->roles->scopeToSelf(array_column($check->affectedRoles, 'id'));
         });
     }
 
+    /** 删除确认需要回传的当前业务版本；独立读取，最终删除仍由 If-Match 谓词裁决。 */
+    public function version(int $deptId): int
+    {
+        $dept = $this->depts->find($deptId);
+        if ($dept === null) {
+            throw new DeptNotFoundException('部门不存在或已被删除');
+        }
+
+        return $dept->version;
+    }
+
     private function buildCheck(int $deptId): DeptDeleteCheck
     {
+        $dept = $this->depts->find($deptId);
+        if ($dept === null) {
+            throw new DeptNotFoundException('部门不存在或已被删除');
+        }
+
         return new DeptDeleteCheck(
             $this->users->countInDept($deptId),
             $this->depts->countChildren($deptId),
             $this->roles->listSolelyScopedTo($deptId),
+            $dept->version,
         );
     }
 }

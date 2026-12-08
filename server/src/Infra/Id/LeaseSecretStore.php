@@ -8,52 +8,73 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Id;
 
 /**
- * 发号许可敏感材料的进程内保管处。值只以 WeakMap 挂在许可持有的 opaque key 上，
- * 不作为对象属性出现在 var_dump/print_r/var_export 展开里；许可释放后随 GC 消失。
+ * 发号许可敏感材料的非静态保管处。材料写入 php://memory 流：var_dump/print_r
+ * 只暴露 opaque resource，不展开 token、会话或直连目标；保管处随许可对象生命周期销毁。
+ *
+ * @phpstan-type LeaseSecret array{token:string,sessionId:string,target:IdNodeTarget}
  */
 final class LeaseSecretStore
 {
-    /** @var \WeakMap<\Closure, array{token:string,sessionId:string,target:IdNodeTarget}>|null */
-    private static ?\WeakMap $values = null;
+    /** @var resource 内存流是故意不透明载体；不能把敏感材料改回数组或字符串属性。 */
+    private readonly mixed $values;
 
-    public static function put(\Closure $key, string $token, string $sessionId, IdNodeTarget $target): void
+    public function __construct(string $token, string $sessionId, IdNodeTarget $target)
     {
-        self::values()[$key] = ['token' => $token, 'sessionId' => $sessionId, 'target' => $target];
+        $stream = fopen('php://memory', 'rb+');
+        if (!is_resource($stream)) {
+            throw new \RuntimeException('发号许可敏感材料保管处创建失败');
+        }
+        fwrite($stream, json_encode([
+            'token' => base64_encode($token),
+            'sessionId' => base64_encode($sessionId),
+            'target' => $target->toArray(),
+        ], JSON_THROW_ON_ERROR));
+        $this->values = $stream;
     }
 
-    public static function token(\Closure $key): string
+    public function token(): string
     {
-        return self::value($key)['token'];
+        return $this->value()['token'];
     }
 
-    public static function sessionId(\Closure $key): string
+    public function sessionId(): string
     {
-        return self::value($key)['sessionId'];
+        return $this->value()['sessionId'];
     }
 
-    public static function target(\Closure $key): IdNodeTarget
+    public function target(): IdNodeTarget
     {
-        return self::value($key)['target'];
+        return $this->value()['target'];
     }
 
     /** @return array{token:string,sessionId:string,target:IdNodeTarget} */
-    private static function value(\Closure $key): array
+    private function value(): array
     {
-        $value = self::values()[$key] ?? null;
-        if (!is_array($value)) {
-            throw new \LogicException('发号许可敏感材料不在本进程内存');
+        if (!is_resource($this->values)) {
+            throw new \LogicException('发号许可敏感材料保管处已失效');
+        }
+        rewind($this->values);
+        $raw = stream_get_contents($this->values);
+        if (!is_string($raw) || $raw === '') {
+            throw new \LogicException('发号许可敏感材料保管处为空');
+        }
+        $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($decoded)) {
+            throw new \LogicException('发号许可敏感材料保管处形状非法');
+        }
+        $token = $decoded['token'] ?? null;
+        $sessionId = $decoded['sessionId'] ?? null;
+        $target = $decoded['target'] ?? null;
+        if (!is_string($token) || !is_string($sessionId) || !is_array($target)) {
+            throw new \LogicException('发号许可敏感材料保管处形状非法');
         }
 
-        return $value;
-    }
-
-    /** @return \WeakMap<\Closure, array{token:string,sessionId:string,target:IdNodeTarget}> */
-    private static function values(): \WeakMap
-    {
-        if (!self::$values instanceof \WeakMap) {
-            self::$values = new \WeakMap();
+        $rawToken = base64_decode($token, true);
+        $rawSessionId = base64_decode($sessionId, true);
+        if (!is_string($rawToken) || !is_string($rawSessionId)) {
+            throw new \LogicException('发号许可敏感材料保管处编码非法');
         }
 
-        return self::$values;
+        return ['token' => $rawToken, 'sessionId' => $rawSessionId, 'target' => IdNodeTarget::fromArray($target)];
     }
 }

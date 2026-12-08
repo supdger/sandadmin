@@ -11,6 +11,7 @@ use app\bootstrap\IdGeneratorGuard;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 use Sandadmin\Tests\Support\FakeWorkerHooks;
 use Sandadmin\Tests\Support\FakeNodeCommand;
 use Sandadmin\Tests\Support\IdTestFactory;
@@ -33,6 +34,7 @@ final class IdGeneratorGuardTest extends TestCase
     protected function tearDown(): void
     {
         SnowflakeRuntime::reset();
+        SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
     }
 
     /** @param array<string,mixed> $override */

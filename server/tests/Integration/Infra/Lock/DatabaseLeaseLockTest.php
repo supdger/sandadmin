@@ -218,6 +218,35 @@ final class DatabaseLeaseLockTest extends TestCase
         $lockA->release($leaseA);
     }
 
+
+    public function testLostGrantCommitResponseNeverAuthorizesWrite(): void
+    {
+        self::assertNotNull($this->connA);
+        self::assertNotNull($this->connB);
+        self::assertIsString(self::$url);
+        $params = DatabaseUrlParser::parse(self::$url);
+        $probe = DriverManager::getConnection($params);
+        $commitLost = new CommitLosingConnection($params, $probe->getDriver());
+        $ownerA = str_repeat('a', 32);
+        $lockA = new DatabaseLeaseLock($commitLost, $this->registry(), $ownerA);
+        $resource = LockResource::create('host.cache.cleanup', LockResource::BACKEND_DATABASE);
+        $commitLost->loseNextCommit();
+
+        try {
+            $lockA->acquire($resource);
+            self::fail('锁授予提交回包丢失时必须按结果不明拒绝');
+        } catch (LockUnavailable $unavailable) {
+            self::assertSame('commit_unknown', $unavailable->reason());
+        }
+
+        // 极端情形是服务端其实已提交、客户端没收到回包：调用方仍拿不到许可，
+        // 不得写一行；另一会话也只能看到已占用，而不是可安全重放。
+        self::assertSame(0, $this->cacheRowCount());
+        $lockB = $this->lock($this->connB, str_repeat('b', 32));
+        self::assertNull($lockB->acquire($resource), '提交实际成功但回包丢失时，后来者只能看到真实占用');
+        $this->connA->executeStatement("DELETE FROM sand_system_lock WHERE lock_key = 'host.cache.cleanup'");
+    }
+
     public function testGuardRequiresActiveTransaction(): void
     {
         self::assertNotNull($this->connA);
@@ -313,4 +342,28 @@ final class DatabaseLeaseLockTest extends TestCase
         }
     }
 
+}
+
+
+/** 测试专用连接：真实提交后模拟客户端没有收到提交回包。 */
+final class CommitLosingConnection extends Connection
+{
+    private bool $loseCommit = false;
+
+    public function loseNextCommit(): void
+    {
+        $this->loseCommit = true;
+    }
+
+    public function commit(): void
+    {
+        if (!$this->loseCommit) {
+            parent::commit();
+
+            return;
+        }
+        $this->loseCommit = false;
+        parent::commit();
+        throw new \RuntimeException('测试注入：锁授予提交回包丢失');
+    }
 }

@@ -197,6 +197,25 @@ final class DbSchemaGateTest extends TestCase
         self::assertContains('FK_COLLATION_MISMATCH', $this->reasons());
     }
 
+    public function testMysqlFkDifferentCharsetWithDefaultCharacterSetSpellingIsRejected(): void
+    {
+        $pgParent = "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\n"
+            . "CREATE TABLE sand_tool_cs_parent (code varchar(20) PRIMARY KEY);\n";
+        $pgChild = "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\n"
+            . "CREATE TABLE sand_tool_cs_child (id bigint PRIMARY KEY, parent_code varchar(20) NOT NULL,"
+            . " CONSTRAINT fk_sand_tool_cs_child_parent FOREIGN KEY (parent_code) REFERENCES sand_tool_cs_parent (code));\n";
+        $myParent = "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\n"
+            . "CREATE TABLE sand_tool_cs_parent (code varchar(20) PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4;\n";
+        $myChild = "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\n"
+            . "CREATE TABLE sand_tool_cs_child (id bigint PRIMARY KEY, parent_code varchar(20) NOT NULL,"
+            . " CONSTRAINT fk_sand_tool_cs_child_parent FOREIGN KEY (parent_code) REFERENCES sand_tool_cs_parent (code))"
+            . " ENGINE=InnoDB DEFAULT CHARACTER SET latin1;\n";
+
+        $this->writePair('0008', 'create_cs_parent', $pgParent, $myParent);
+        $this->writePair('0009', 'create_cs_child', $pgChild, $myChild);
+        self::assertContains('FK_COLLATION_MISMATCH', $this->reasons());
+    }
+
     public function testValid0008PairPasses(): void
     {
         $this->writePair('0008', 'add_gate_probe', $this->validCreateSql('pgsql'), $this->validCreateSql('mysql'));

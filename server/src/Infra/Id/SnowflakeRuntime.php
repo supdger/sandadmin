@@ -74,6 +74,27 @@ final class SnowflakeRuntime
         return is_int($pid) && $generator->ownerPid === $pid && $generator->isReady();
     }
 
+    public static function hasGenerator(): bool
+    {
+        return self::$generator instanceof LeasedSnowflake;
+    }
+
+    /** 存量编号策略由发号许可实例非静态持有，随许可生命周期一起消灭。 */
+    public static function mountLegacyIdPolicy(LegacyIdPolicy $policy): void
+    {
+        self::generator()->mountLegacyIdPolicy($policy);
+    }
+
+    public static function legacyIdPolicy(): ?LegacyIdPolicy
+    {
+        return self::$generator?->legacyIdPolicy();
+    }
+
+    public static function clearLegacyPolicy(): void
+    {
+        self::$generator?->clearLegacyPolicy();
+    }
+
     /** 正常退出先本地停发；条件释放由启动装配的退出回调继续执行。 */
     public static function stop(): void
     {

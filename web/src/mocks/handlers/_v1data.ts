@@ -36,6 +36,7 @@ export const mockDepts: Dept[] = [
     sort: 0,
     status: 'enabled',
     user_count: 26,
+    version: '1',
     update_time: T0,
     children: [
       {
@@ -50,7 +51,8 @@ export const mockDepts: Dept[] = [
         sort: 1,
         status: 'enabled',
         user_count: 11,
-        update_time: T0,
+        version: '1',
+    update_time: T0,
         children: [
           {
             id: 'dept-backend',
@@ -64,7 +66,8 @@ export const mockDepts: Dept[] = [
             sort: 1,
             status: 'enabled',
             user_count: 6,
-            update_time: T0,
+            version: '1',
+    update_time: T0,
             children: [],
           },
           {
@@ -79,7 +82,8 @@ export const mockDepts: Dept[] = [
             sort: 2,
             status: 'enabled',
             user_count: 5,
-            update_time: T0,
+            version: '1',
+    update_time: T0,
             children: [],
           },
         ],
@@ -96,7 +100,8 @@ export const mockDepts: Dept[] = [
         sort: 2,
         status: 'enabled',
         user_count: 8,
-        update_time: T0,
+        version: '1',
+    update_time: T0,
         children: [],
       },
       {
@@ -111,7 +116,8 @@ export const mockDepts: Dept[] = [
         sort: 3,
         status: 'disabled',
         user_count: 1,
-        update_time: T0,
+        version: '1',
+    update_time: T0,
         children: [],
       },
       {
@@ -126,7 +132,8 @@ export const mockDepts: Dept[] = [
         sort: 4,
         status: 'enabled',
         user_count: 2,
-        update_time: T0,
+        version: '1',
+    update_time: T0,
         children: [],
       },
     ],
@@ -143,12 +150,18 @@ export const mockPosts: Post[] = [
 ];
 
 export const mockRoles: Role[] = [
-  { id: 'role-super', name: '超级管理员', remark: '内置角色，不可修改', is_system: true, is_super: true, status: 'enabled', data_scope: 'all', user_count: 1, update_time: T0 },
-  { id: 'role-admin', name: '系统管理员', remark: '日常运维权限', is_system: true, is_super: false, status: 'enabled', data_scope: 'all', user_count: 2, update_time: T0 },
-  { id: 'role-tech-lead', name: '技术负责人', remark: null, is_system: false, is_super: false, status: 'enabled', data_scope: 'dept_and_child', user_count: 3, update_time: T0 },
-  { id: 'role-ops', name: '运营专员', remark: null, is_system: false, is_super: false, status: 'enabled', data_scope: 'dept', user_count: 4, update_time: T0 },
-  { id: 'role-viewer', name: '只读访客', remark: '仅查看', is_system: false, is_super: false, status: 'disabled', data_scope: 'self', user_count: 0, update_time: T0 },
-  { id: 'role-brand', name: '品牌推广', remark: '只看指定部门的数据', is_system: false, is_super: false, status: 'enabled', data_scope: 'custom', user_count: 1, update_time: T0 },
+  { id: 'role-super', name: '超级管理员', remark: '内置角色，不可修改', is_system: true, is_super: true, status: 'enabled', data_scope: 'all', user_count: 1,
+    update_time: T0 },
+  { id: 'role-admin', name: '系统管理员', remark: '日常运维权限', is_system: true, is_super: false, status: 'enabled', data_scope: 'all', user_count: 2,
+    update_time: T0 },
+  { id: 'role-tech-lead', name: '技术负责人', remark: null, is_system: false, is_super: false, status: 'enabled', data_scope: 'dept_and_child', user_count: 3,
+    update_time: T0 },
+  { id: 'role-ops', name: '运营专员', remark: null, is_system: false, is_super: false, status: 'enabled', data_scope: 'dept', user_count: 4,
+    update_time: T0 },
+  { id: 'role-viewer', name: '只读访客', remark: '仅查看', is_system: false, is_super: false, status: 'disabled', data_scope: 'self', user_count: 0,
+    update_time: T0 },
+  { id: 'role-brand', name: '品牌推广', remark: '只看指定部门的数据', is_system: false, is_super: false, status: 'enabled', data_scope: 'custom', user_count: 1,
+    update_time: T0 },
 ];
 
 function makeUser(i: number, overrides: Partial<User> = {}): User {

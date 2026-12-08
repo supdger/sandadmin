@@ -453,7 +453,7 @@ function dbgateCreateTable(array &$schema, string $statement, string $dialect, s
     $body = substr($statement, $open + 1, $end - $open - 1);
     $tail = substr($statement, $end + 1);
     $charset = null; $collation = null;
-    if (preg_match('/(?:DEFAULT\s+)?CHARSET\s*=?\s*([a-zA-Z0-9_]+)/i', $tail, $cm) === 1) { $charset = strtolower($cm[1]); }
+    $charset = dbgateCharset($tail);
     if (preg_match('/\bCOLLATE\s*=?\s*([a-zA-Z0-9_]+)/i', $tail, $cm) === 1) { $collation = strtolower($cm[1]); }
     $record = ['name' => $table, 'dialect' => $dialect, 'columns' => [], 'primary' => [], 'primary_name' => '', 'uniques' => [], 'unique_names' => [], 'fks' => [], 'partitioned' => preg_match('/\bPARTITION\s+BY\b/i', $tail) === 1, 'created_version' => $version, 'created_file' => $file, 'charset' => $charset, 'collation' => $collation, 'unparsed' => []];
     foreach (dbgateSplitTopLevel($body) as $item) {

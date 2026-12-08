@@ -44,6 +44,7 @@ final class LegacyIdGuardTest extends TestCase
         LegacyIdGuard::start(null);
         $mounted = LegacyIdPolicy::current();
         self::assertFalse($mounted->isLeased());
-        self::assertSame($mounted, LegacyIdPolicy::current());
+        self::assertFalse(LegacyIdPolicy::current()->isLeased());
+        self::assertSame($mounted->evidenceReference(), LegacyIdPolicy::current()->evidenceReference());
     }
 }

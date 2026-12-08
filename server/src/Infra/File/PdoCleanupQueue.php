@@ -44,7 +44,7 @@ final class PdoCleanupQueue implements CleanupQueue
         }
         $taskId = Uuid::uuid4()->toString();
         $now = $this->time(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
-        $policy = LegacyIdPolicy::current();
+        $policy = LegacyIdPolicy::currentForTaskRun();
         $params = [
             'public_id' => $taskId,
             'type' => self::TASK_TYPE,

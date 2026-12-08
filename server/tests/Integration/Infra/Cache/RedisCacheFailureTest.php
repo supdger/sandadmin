@@ -14,6 +14,10 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Cache\CacheAccess;
 use Sandadmin\Infra\Cache\CacheBudget;
 use Sandadmin\Infra\Cache\CacheCircuit;
+use Sandadmin\Infra\Lock\DatabaseLeaseLock;
+use Sandadmin\Infra\Cache\RedisHealthProbe;
+use Sandadmin\Infra\Cache\CachePrewarmDataset;
+use Sandadmin\Infra\Cache\CacheMaintenanceWorker;
 use Sandadmin\Infra\Cache\CacheLookup;
 use Sandadmin\Infra\Cache\DatabaseCacheStore;
 use Sandadmin\Infra\Cache\FallbackCache;
@@ -25,10 +29,9 @@ use Sandadmin\Infra\Lock\LockRegistry;
 use Sandadmin\Infra\Lock\RedisLeaseLock;
 
 /**
- * Redis 故障窗口的缓存行为：命令面可注入的失败模拟缓存实例停起
- * （CI 没有可控停的 Redis 实例，真实停机演练归部署验收）。
- * 断言身份/会话存储不被缓存路径触达、DB miss 零源表穿透、限额与恢复回填。
- * 需要 SAND_TEST_DB_URL 提供真实兜底库；Redis 侧全程是命令面夹具。
+ * Redis 故障窗口的缓存行为：健康期与恢复期使用真实 Redis 实例，故障窗口切到
+ * 真实不可达端口产生连接错误。断言身份/会话存储不被缓存路径触达、DB miss 零源表穿透、
+ * 限额与恢复回填。需要 SAND_TEST_DB_URL 与 SAND_TEST_REDIS_URL。
  */
 final class RedisCacheFailureTest extends TestCase
 {
@@ -36,10 +39,10 @@ final class RedisCacheFailureTest extends TestCase
 
     private ?Connection $conn = null;
 
-    /** @var array<string, string> */
-    private array $redisValues = [];
+    /** @var array<int, \Redis> */
+    private array $redisConnections = [];
 
-    /** 故障注入开关：true 时所有 Redis 命令抛连接错误 */
+    /** 故障注入开关：true 时命令改为连接真实不可达端口 */
     private bool $redisDown = false;
 
     private float $fakeNow = 1000.0;
@@ -60,9 +63,13 @@ final class RedisCacheFailureTest extends TestCase
         }
         $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse(self::$url));
         $this->conn->executeStatement('DELETE FROM sand_system_cache');
-        $this->redisValues = [];
         $this->redisDown = false;
         $this->fakeNow = 1000.0;
+        if (!is_string(getenv('SAND_TEST_REDIS_URL')) || getenv('SAND_TEST_REDIS_URL') === '') {
+            self::markTestSkipped('需要 SAND_TEST_REDIS_URL 指向隔离 Redis');
+        }
+        $this->redis(0)->flushDB();
+        $this->redis(1)->flushDB();
     }
 
     protected function tearDown(): void
@@ -74,49 +81,55 @@ final class RedisCacheFailureTest extends TestCase
     }
 
     /** @return \Closure(string, list<string>): mixed */
-    private function redisCommand(): \Closure
+    private function redisCommand(int $database): \Closure
     {
-        return \Closure::fromCallable([$this, 'fakeRedisCommand']);
-    }
-
-    /** @param list<string> $args */
-    private function fakeRedisCommand(string $command, array $args): mixed
-    {
-        if ($this->redisDown) {
-            throw new \RuntimeException('redis connection refused');
-        }
-        $name = strtoupper($command);
-        if ($name === 'GET') {
-            return $this->redisValues[$args[0]] ?? null;
-        }
-        if ($name === 'DEL') {
-            unset($this->redisValues[$args[0]]);
-
-            return 1;
-        }
-        if ($name === 'SET') {
-            if (in_array('NX', $args, true) && isset($this->redisValues[$args[0]])) {
+        return function (string $command, array $args) use ($database): mixed {
+            $reply = $this->redis($database)->rawCommand($command, ...$args);
+            if ($reply === false) {
                 return null;
             }
-            $this->redisValues[$args[0]] = (string) $args[1];
-
-            return 'OK';
-        }
-        if ($name === 'EVAL') {
-            $key = $args[2] ?? '';
-            $token = $args[3] ?? '';
-            if (($this->redisValues[$key] ?? null) === $token) {
-                if (!str_contains((string) $args[0], 'PEXPIRE')) {
-                    unset($this->redisValues[$key]);
-                }
-
-                return 1;
+            if ($reply === true && strtoupper($command) === 'SET') {
+                return 'OK';
             }
 
-            return 0;
-        }
+            return $reply;
+        };
+    }
 
-        return null;
+    private function redis(int $database): \Redis
+    {
+        if ($this->redisDown) {
+            // 故障窗口不是命令面假错：每次真实连接一个无监听端口，由网络层拒绝。
+            $down = new \Redis();
+            $down->connect($this->redisHost(), 63979, 0.1);
+            throw new \RuntimeException('redis connection refused');
+        }
+        if (isset($this->redisConnections[$database])) {
+            return $this->redisConnections[$database];
+        }
+        $parts = parse_url((string) getenv('SAND_TEST_REDIS_URL'));
+        self::assertIsArray($parts);
+        $redis = new \Redis();
+        $host = (string) ($parts['host'] ?? '127.0.0.1');
+        $port = (int) ($parts['port'] ?? 6379);
+        self::assertTrue($redis->connect($host, $port, 1.0), '测试 Redis 必须真实可连接');
+        $password = $parts['pass'] ?? null;
+        if (is_string($password) && $password !== '') {
+            $user = $parts['user'] ?? null;
+            self::assertTrue($redis->auth(is_string($user) && $user !== '' ? [$user, $password] : $password));
+        }
+        self::assertTrue($redis->select($database));
+        $this->redisConnections[$database] = $redis;
+
+        return $redis;
+    }
+
+    private function redisHost(): string
+    {
+        $parts = parse_url((string) getenv('SAND_TEST_REDIS_URL'));
+        self::assertIsArray($parts);
+
+        return (string) ($parts['host'] ?? '127.0.0.1');
     }
 
     /** @return array{domain: string, schema_version: string, dataset_digest: string, release_version: string, max_entries: int, max_bytes: int} */
@@ -125,7 +138,7 @@ final class RedisCacheFailureTest extends TestCase
         return [
             'domain' => 'dict',
             'schema_version' => 'v1',
-            'dataset_digest' => 'd1',
+            'dataset_digest' => CachePrewarmDataset::computeDatasetDigest([['business_key' => 'color:list', 'payload' => '{"colors":["red"]}']]),
             'release_version' => '1.1.0',
             'max_entries' => 100,
             'max_bytes' => 1024 * 1024,
@@ -141,9 +154,9 @@ final class RedisCacheFailureTest extends TestCase
         $clock = function (): float {
             return $this->fakeNow;
         };
-        $redis = new RedisCacheStore($this->redisCommand());
+        $redis = new RedisCacheStore($this->redisCommand(0));
         $registry = LockRegistry::fromArray(['cache.rebuild:*' => ['backend' => 'redis']]);
-        $rebuild = new RedisLeaseLock($registry, str_repeat('a', 32), $this->redisCommand(), $clock);
+        $rebuild = new RedisLeaseLock($registry, str_repeat('a', 32), $this->redisCommand(1), $clock);
         $circuit = new CacheCircuit($clock);
         $fallback = new FallbackCache(
             new DatabaseCacheStore($this->conn),
@@ -190,28 +203,53 @@ final class RedisCacheFailureTest extends TestCase
         ]]);
     }
 
-    /** 经 DatabaseCacheStore 预热整批并写激活哨兵（与维护进程同路径）。 */
+    /** 经维护进程真实预热缩集并写激活哨兵，不再手工拼可读残态。 */
     private function prewarmRows(PreparedCacheKey $prepared, string $payload): void
     {
         self::assertNotNull($this->conn);
-        $store = new DatabaseCacheStore($this->conn);
-        $store->storeRows([
-            [
-                'id' => SnowflakeRuntime::next(),
-                'digest' => $prepared->key()->digest(),
-                'payload' => $payload,
-                'ttl_seconds' => 1800,
-            ],
-            [
-                'id' => SnowflakeRuntime::next(),
-                'digest' => $prepared->activationKey()->digest(),
-                'payload' => json_encode([
-                    'activated' => true,
-                    'approved_key_digests' => [bin2hex($prepared->key()->digest())],
-                ], JSON_THROW_ON_ERROR),
-                'ttl_seconds' => 1800,
-            ],
-        ]);
+        $allow = $this->allowEntry();
+        $entries = [['business_key' => 'color:list', 'payload' => $payload]];
+        $allow['dataset_digest'] = CachePrewarmDataset::computeDatasetDigest($entries);
+        $dataset = self::trustedDataset([$allow], $allow);
+        $probeStore = new RedisCacheStore($this->redisCommand(0));
+        (new CacheMaintenanceWorker())->prewarm(
+            $this->conn,
+            new DatabaseLeaseLock(
+                $this->conn,
+                LockRegistry::fromArray(['host.cache.prewarm' => ['backend' => 'database']]),
+                str_repeat('p', 32),
+            ),
+            $dataset,
+            'deploy-test',
+            'core',
+            $entries,
+            new class($probeStore) implements RedisHealthProbe {
+                public function __construct(private readonly RedisCacheStore $store)
+                {
+                }
+
+                public function isHealthy(): bool
+                {
+                    return $this->store->probe();
+                }
+            },
+            1800,
+        );
+    }
+
+    /**
+     * 测试显式进入私有受信匹配路径，模拟编译配置加载后的白名单。
+     *
+     * @param list<array<string, mixed>> $allowlist
+     * @param array<string, mixed> $candidate
+     */
+    private static function trustedDataset(array $allowlist, array $candidate): CachePrewarmDataset
+    {
+        $method = new \ReflectionMethod(CachePrewarmDataset::class, 'fromAllowlist');
+        $dataset = $method->invoke(null, $allowlist, $candidate);
+        self::assertInstanceOf(CachePrewarmDataset::class, $dataset);
+
+        return $dataset;
     }
 
     public function testStopRecoveryAndHotKeyContention(): void
@@ -239,12 +277,12 @@ final class RedisCacheFailureTest extends TestCase
         // 热点争用：他人持重建锁时，争用者等 50ms 复查仍 miss 按 503 结束，不触源
         $hot = PreparedCacheKey::create($this->allowEntry(), 'deploy-test', 'core', 'color:hot');
         $hotLockKey = 'sand:lock:' . hash('sha256', 'cache.rebuild:' . bin2hex($hot->key()->digest()));
-        $this->redisValues[$hotLockKey] = str_repeat('b', 32) . random_bytes(32);
+        $this->redis(1)->set($hotLockKey, str_repeat('b', 32) . random_bytes(32));
         $loadsBefore = $loads->count;
         $lookup = $access->rememberPrepared($hot, $loader);
         self::assertSame(CacheLookup::UNAVAILABLE, $lookup->status());
         self::assertSame($loadsBefore, $loads->count, '争用失败不得触源');
-        unset($this->redisValues[$hotLockKey]);
+        $this->redis(1)->del($hotLockKey);
         // 锁空出后同键重建只放一次回源
         $lookup = $access->rememberPrepared($hot, $loader);
         self::assertSame(CacheLookup::HIT, $lookup->status());
@@ -253,13 +291,13 @@ final class RedisCacheFailureTest extends TestCase
 
         // 停缓存实例：键空间隔离断言——锁键在 sand:lock: 前缀、缓存键在
         // sand:cache: 前缀，身份/会话存储键（redis_session_ 等）从不被本路径触达
-        $cacheKeys = array_keys($this->redisValues);
+        $cacheKeys = $this->redis(0)->keys('sand:cache:*');
         foreach ($cacheKeys as $key) {
             self::assertStringStartsWith('sand:cache:', $key);
             self::assertStringNotContainsString('session', $key);
         }
-        // 清空 Redis 侧缓存模拟实例停起前的键丢失
-        $this->redisValues = [];
+        // 清空 Redis 侧缓存模拟实例停起后的键丢失
+        $this->redis(0)->flushDB();
         $this->redisDown = true;
 
         // 故障窗口：白名单键走 DB 兜底命中，loader 零调用（源表零穿透）

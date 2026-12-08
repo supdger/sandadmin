@@ -18,6 +18,7 @@ use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\LeasedSnowflake;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Tests\Support\FakeNodeCommand;
+use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 use Sandadmin\Tests\Support\IdTestFactory;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Package\PackageOps;
@@ -52,6 +53,7 @@ final class PackageOpsDialectTest extends TestCase
         putenv('DB_LEGACY_SNOWFLAKE_TASK_RUN');
         putenv('DB_LEGACY_SNOWFLAKE_DRAIN_FILE');
         \Sandadmin\Infra\Id\LegacyIdPolicy::resetForTests();
+        SnowflakeRuntime::reset();
     }
 
     protected function tearDown(): void
@@ -64,6 +66,7 @@ final class PackageOpsDialectTest extends TestCase
             }
         }
         SnowflakeRuntime::reset();
+        SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
     }
 
     public function testInstallPostgresqlUsesDialectInsert(): void

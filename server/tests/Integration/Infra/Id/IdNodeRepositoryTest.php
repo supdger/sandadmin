@@ -21,12 +21,13 @@ use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableReason;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
-use Sandadmin\Tests\Support\FakeIdWindowWitness;
+use Sandadmin\Infra\Id\IdWindowWitness;
+use Sandadmin\Tests\Support\FileIdWindowWitness;
 use Sandadmin\Tests\Support\IdTestFactory;
 
 /**
  * 节点登记真实双库行为：严格使用正式迁移建立的 0008 表与真实账本，
- * 覆盖独立会话并发领取、业务库回档拒发、过期旧 worker 晚到、见证拒绝、恢复与登记连接 TLS 拒绝。
+ * 覆盖独立会话并发领取、独立文件见证下业务库回档拒发、过期旧 worker 晚到、见证拒绝、恢复与登记连接 TLS 拒绝。
  */
 final class IdNodeRepositoryTest extends TestCase
 {
@@ -37,6 +38,9 @@ final class IdNodeRepositoryTest extends TestCase
     private IdNodeTarget $target;
 
     private IdNodeDialect $dialect;
+
+    /** @var list<string> */
+    private array $witnessFiles = [];
 
     protected function setUp(): void
     {
@@ -57,6 +61,11 @@ final class IdNodeRepositoryTest extends TestCase
         if (isset($this->conn)) {
             $this->conn->executeStatement('DELETE FROM sand_system_id_node WHERE node_id BETWEEN 100 AND 102');
         }
+        foreach ($this->witnessFiles as $path) {
+            @unlink($path);
+            @unlink($path . '.lock');
+        }
+        $this->witnessFiles = [];
     }
 
     public function testCompetingWorkersCannotAcquireSameNodeConcurrently(): void
@@ -261,10 +270,12 @@ PHP;
         self::assertSame('frozen', $witness->readDomain()->state);
     }
 
-    /** @return array{0:IdNodeCommand,1:IdNodeCommand,2:FakeIdWindowWitness} */
+    /** @return array{0:IdNodeCommand,1:IdNodeCommand,2:IdWindowWitness} 见证端每次调用从独立文件重载，不依赖本进程内存。 */
     private function commands(): array
     {
-        $witness = new FakeIdWindowWitness($this->target);
+        $witnessPath = sys_get_temp_dir() . '/sand-idnode-witness-' . bin2hex(random_bytes(6)) . '.state';
+        $this->witnessFiles[] = $witnessPath;
+        $witness = new FileIdWindowWitness($witnessPath, $this->target);
         $config = IdTestFactory::config(['allocation_mode' => 'lease', 'node_id' => '', 'node_range' => '100-102']);
         $firstStore = $this->repository;
         $secondStore = new IdNodeRepository(self::database()->dbal());
