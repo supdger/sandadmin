@@ -123,8 +123,13 @@ final class OnlineChangeGateTest extends TestCase
         $unknownPlan = $this->plan(override: ['change' => ['row_estimate' => null, 'statistics_source' => 'missing']]);
         self::assertContains('SIZE_UNKNOWN', $this->reasons($unknownPlan));
 
-        $targetPlan = $this->plan(override: ['change' => ['target_verified' => false]]);
-        self::assertContains('TARGET_UNVERIFIED', $this->reasons($targetPlan));
+        // 目标核验自陈字段不再参与离线判定；真实 TARGET_UNVERIFIED 只能由 --probe 产生
+        $targetPlan = $this->plan(override: ['change' => [
+            'privileges_verified' => false,
+            'target_verified' => false,
+            'object_matches_baseline' => false,
+        ]]);
+        self::assertSame([], $this->reasons($targetPlan));
 
         $mixedPlan = $this->plan("ALTER TABLE sand_tool_probe ADD COLUMN note varchar(128) NULL;\nUPDATE sand_tool_probe SET note='x';");
         self::assertContains('BACKFILL_IN_ONLINE_DDL', $this->reasons($mixedPlan));

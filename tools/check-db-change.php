@@ -25,6 +25,17 @@ function ocAdd(array &$issues, string $reason, array $parts = []): void
     $issues[] = ocIssue($reason, $parts);
 }
 
+/** @param list<array<string,mixed>> $issues @return list<array<string,mixed>> */
+function ocWithScope(array $issues, string $scope): array
+{
+    foreach ($issues as &$issue) {
+        $issue['scope'] ??= $scope;
+    }
+    unset($issue);
+
+    return $issues;
+}
+
 /** @return array<string,mixed> */
 function ocLoadJson(string $path): array
 {
@@ -197,15 +208,8 @@ function ocValidateChanges(array $plan, array &$issues): void
         if ($partitioned && $partitionBytes !== null && $partitionBytes > OC_BYTE_LIMIT) {
             ocAdd($issues, 'BYTE_LIMIT_EXCEEDED', ['table' => $table, 'bytes' => $partitionBytes, 'limit' => OC_BYTE_LIMIT, 'scope' => 'partitions']);
         }
-        if (($change['privileges_verified'] ?? false) !== true) {
-            ocAdd($issues, 'PRIVILEGES_UNVERIFIED', ['table' => $table]);
-        }
-        if (($change['target_verified'] ?? false) !== true) {
-            ocAdd($issues, 'TARGET_UNVERIFIED', ['table' => $table]);
-        }
-        if (($change['object_matches_baseline'] ?? false) !== true) {
-            ocAdd($issues, 'OBJECT_DIFFERS_FROM_BASELINE', ['table' => $table]);
-        }
+        // privileges_verified/target_verified/object_matches_baseline 只是计划自陈，
+        // 离线格式校验不把它们当真实目标证据；真实通过状态只能由 --probe 只读核验产生。
     }
 }
 
@@ -348,7 +352,10 @@ function ocCatalogStats(PDO $pdo, string $dialect, string $table): ?array
             'SELECT c.reltuples::bigint AS rows,'
             . ' pg_relation_size(c.oid) AS table_bytes,'
             . ' pg_indexes_size(c.oid) AS index_bytes,'
-            . ' COALESCE((SELECT sum(pg_total_relation_size(p.oid)) FROM pg_inherits i JOIN pg_class p ON p.oid=i.inhrelid WHERE i.inhparent=c.oid),0) AS partition_total_bytes'
+            . ' COALESCE((WITH RECURSIVE parts AS ('
+            . ' SELECT inhrelid FROM pg_inherits WHERE inhparent=c.oid'
+            . ' UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN parts p ON i.inhparent=p.inhrelid'
+            . ' ) SELECT sum(pg_total_relation_size(p.oid)) FROM parts x JOIN pg_class p ON p.oid=x.inhrelid),0) AS partition_total_bytes'
             . ' FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace'
             . ' WHERE c.relname=:table AND n.nspname=current_schema()'
         );
@@ -366,7 +373,7 @@ function ocCatalogStats(PDO $pdo, string $dialect, string $table): ?array
         ];
     }
     $statement = $pdo->prepare(
-        'SELECT TABLE_ROWS AS rows, DATA_LENGTH AS table_bytes, INDEX_LENGTH AS index_bytes'
+        'SELECT TABLE_ROWS AS row_count, DATA_LENGTH AS table_bytes, INDEX_LENGTH AS index_bytes'
         . ' FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:table'
     );
     $statement->execute(['table' => $table]);
@@ -374,13 +381,104 @@ function ocCatalogStats(PDO $pdo, string $dialect, string $table): ?array
     if (!is_array($row)) {
         return null;
     }
+    $partition = $pdo->prepare(
+        'SELECT COUNT(*) AS partition_count, COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) AS partition_total_bytes'
+        . ' FROM information_schema.PARTITIONS'
+        . ' WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:table AND PARTITION_NAME IS NOT NULL'
+    );
+    $partition->execute(['table' => $table]);
+    $partitionRow = $partition->fetch(PDO::FETCH_ASSOC);
+    if (!is_array($partitionRow)) {
+        return null;
+    }
 
     return [
-        'rows' => ocNumeric($row['rows'] ?? null),
+        'rows' => ocNumeric($row['row_count'] ?? null),
         'table_bytes' => ocNumeric($row['table_bytes'] ?? null),
         'index_bytes' => ocNumeric($row['index_bytes'] ?? null),
-        'partition_total_bytes' => 0,
+        'partition_total_bytes' => ocNumeric($partitionRow['partition_total_bytes'] ?? null),
     ];
+}
+
+/** 服务端物理身份：不是连接串主机名；任一字段拿不到即返回 null。 */
+function ocServerIdentity(PDO $pdo, string $dialect): ?string
+{
+    if ($dialect === 'pgsql') {
+        $statement = $pdo->query(
+            'SELECT system_identifier::text AS system_identifier,'
+            . ' (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS database_oid'
+            . ' FROM pg_control_system()'
+        );
+        $row = $statement instanceof PDOStatement ? $statement->fetch(PDO::FETCH_ASSOC) : false;
+        if (!is_array($row) || !ocNonEmptyString($row['system_identifier'] ?? null) || !ocNonEmptyString($row['database_oid'] ?? null)) {
+            return null;
+        }
+
+        return 'pgsql:' . (string) $row['system_identifier'] . ':' . $row['database_oid'];
+    }
+    $statement = $pdo->query('SELECT @@server_uuid AS server_uuid, DATABASE() AS dbname');
+    $row = $statement instanceof PDOStatement ? $statement->fetch(PDO::FETCH_ASSOC) : false;
+    if (!is_array($row) || !ocNonEmptyString($row['server_uuid'] ?? null) || !ocNonEmptyString($row['dbname'] ?? null)) {
+        return null;
+    }
+
+    return 'mysql:' . (string) $row['server_uuid'] . ':' . $row['dbname'];
+}
+
+/** @param list<array<string,mixed>> $rows @return list<array<string,mixed>> */
+function ocCanonicalRows(array $rows): array
+{
+    return array_map(static function (array $row): array {
+        ksort($row);
+        foreach ($row as $key => $value) {
+            if (is_bool($value)) {
+                $row[$key] = $value ? 'true' : 'false';
+            } elseif ($value !== null && !is_scalar($value)) {
+                $row[$key] = json_encode($value, JSON_UNESCAPED_SLASHES);
+            }
+        }
+
+        return $row;
+    }, $rows);
+}
+
+/** @param list<string> $queries */
+function ocDigestSections(PDO $pdo, array $queries): ?string
+{
+    $sections = [];
+    foreach ($queries as $name => $sql) {
+        $statement = $pdo->query($sql);
+        if (!$statement instanceof PDOStatement) {
+            return null;
+        }
+        $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+        $sections[$name] = ocCanonicalRows($rows);
+    }
+    $json = json_encode($sections, JSON_UNESCAPED_SLASHES);
+
+    return is_string($json) ? hash('sha256', $json) : null;
+}
+
+/** 全库实际结构摘要：表、列、约束、索引参与摘要，查询不到即不可证明。 */
+function ocStructureDigest(PDO $pdo, string $dialect): ?string
+{
+    if ($dialect === 'pgsql') {
+        return ocDigestSections($pdo, [
+            'tables' => 'SELECT table_schema,table_name,table_type FROM information_schema.tables WHERE table_schema=current_schema() ORDER BY 1,2,3',
+            'columns' => 'SELECT table_schema,table_name,column_name,ordinal_position,data_type,udt_name,character_maximum_length,numeric_precision,numeric_scale,is_nullable,collation_name FROM information_schema.columns WHERE table_schema=current_schema() ORDER BY 1,2,3',
+            'constraints' => 'SELECT constraint_schema,constraint_name,table_name,constraint_type FROM information_schema.table_constraints WHERE constraint_schema=current_schema() ORDER BY 1,2,3,4',
+            'constraint_columns' => 'SELECT constraint_schema,constraint_name,table_name,column_name,ordinal_position FROM information_schema.key_column_usage WHERE constraint_schema=current_schema() ORDER BY 1,2,3,4,5',
+            'indexes' => 'SELECT schemaname,tablename,indexname,indexdef FROM pg_indexes WHERE schemaname=current_schema() ORDER BY 1,2,3',
+        ]);
+    }
+
+    return ocDigestSections($pdo, [
+        'tables' => 'SELECT TABLE_SCHEMA,TABLE_NAME,TABLE_TYPE,ENGINE,TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() ORDER BY 1,2,3',
+        'columns' => 'SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,COLUMN_TYPE,IS_NULLABLE,CHARACTER_SET_NAME,COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY 1,2,3',
+        'constraints' => 'SELECT CONSTRAINT_SCHEMA,CONSTRAINT_NAME,TABLE_NAME,CONSTRAINT_TYPE FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() ORDER BY 1,2,3,4',
+        'constraint_columns' => 'SELECT CONSTRAINT_SCHEMA,CONSTRAINT_NAME,TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION FROM information_schema.KEY_COLUMN_USAGE WHERE CONSTRAINT_SCHEMA=DATABASE() ORDER BY 1,2,3,4,5',
+        'indexes' => 'SELECT TABLE_SCHEMA,TABLE_NAME,INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME,INDEX_TYPE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY 1,2,3,5,6',
+    ]);
 }
 
 /**
@@ -398,29 +496,23 @@ function ocVerifyAgainstDatabase(array $plan, bool $probe): array
     }
     $url = getenv('SAND_TEST_DB_URL');
     if (!is_string($url) || trim($url) === '') {
-        ocAdd($issues, 'PROBE_UNCONFIGURED');
+        ocAdd($issues, 'PROBE_UNCONFIGURED', ['scope' => 'probe']);
 
         return $issues;
     }
     $parts = parse_url($url);
     if (!is_array($parts) || !isset($parts['scheme'], $parts['host'], $parts['path'])) {
-        ocAdd($issues, 'PROBE_URL_INVALID');
+        ocAdd($issues, 'PROBE_URL_INVALID', ['scope' => 'probe']);
 
         return $issues;
     }
     $dialect = $parts['scheme'] === 'pgsql' ? 'pgsql' : ($parts['scheme'] === 'mysql' ? 'mysql' : '');
     if ($dialect === '' || $dialect !== ocField($plan, 'database.dialect')) {
-        ocAdd($issues, 'DIALECT_MISMATCH');
+        ocAdd($issues, 'DIALECT_MISMATCH', ['scope' => 'probe']);
 
         return $issues;
     }
     $db = trim((string) $parts['path'], '/');
-    $identity = strtolower((string) $parts['host'] . ':' . (string) ($parts['port'] ?? '') . '/' . $db);
-    if (!hash_equals(strtolower((string) ocField($plan, 'database.identity')), $identity)) {
-        ocAdd($issues, 'TARGET_IDENTITY_MISMATCH', ['database' => ocField($plan, 'database.identity'), 'target' => $identity]);
-
-        return $issues;
-    }
     try {
         $dsn = $dialect === 'pgsql'
             ? 'pgsql:host=' . $parts['host'] . ';port=' . ($parts['port'] ?? 5432) . ';dbname=' . $db
@@ -436,6 +528,27 @@ function ocVerifyAgainstDatabase(array $plan, bool $probe): array
         } else {
             $pdo->exec('SET SESSION MAX_EXECUTION_TIME = ' . (OC_PROBE_TIMEOUT_SECONDS * 1000));
         }
+
+        // 物理身份必须来自服务端自身；连接串主机名只用于找到服务端，不能冒充身份。
+        $actualIdentity = ocServerIdentity($pdo, $dialect);
+        if ($actualIdentity === null) {
+            ocAdd($issues, 'TARGET_UNVERIFIED', ['detail' => '服务端物理身份无法证明']);
+        } else {
+            foreach (['database.identity', 'target.identity'] as $field) {
+                $expectedIdentity = (string) ocField($plan, $field);
+                if (!hash_equals($expectedIdentity, $actualIdentity)) {
+                    ocAdd($issues, 'TARGET_IDENTITY_MISMATCH', ['field' => $field, 'expected' => ocField($plan, $field), 'actual' => $actualIdentity]);
+                }
+            }
+        }
+
+        $actualDigest = ocStructureDigest($pdo, $dialect);
+        if ($actualDigest === null) {
+            ocAdd($issues, 'STRUCTURE_UNPROVABLE', ['detail' => '实际结构摘要查询失败']);
+        } elseif (!hash_equals(strtolower((string) ocField($plan, 'database.structure_sha256')), $actualDigest)) {
+            ocAdd($issues, 'STRUCTURE_DIGEST_MISMATCH', ['expected' => ocField($plan, 'database.structure_sha256'), 'actual' => $actualDigest]);
+        }
+
         foreach ((array) $plan['changes'] as $change) {
             if (!is_array($change) || !ocNonEmptyString($change['table'] ?? null)) {
                 continue;
@@ -443,19 +556,47 @@ function ocVerifyAgainstDatabase(array $plan, bool $probe): array
             $table = strtolower((string) $change['table']);
             $stats = ocCatalogStats($pdo, $dialect, $table);
             if ($stats === null) {
-                ocAdd($issues, 'OBJECT_DIFFERS_FROM_BASELINE', ['table' => $table, 'detail' => '目标对象不存在或不可见']);
+                if (($change['operation'] ?? null) === 'create_table' && ($change['prestate_confirmed'] ?? false) === true) {
+                    $stats = ['rows' => 0, 'table_bytes' => 0, 'index_bytes' => 0, 'partition_total_bytes' => 0];
+                } else {
+                    ocAdd($issues, 'OBJECT_DIFFERS_FROM_BASELINE', ['table' => $table, 'detail' => '目标对象存在性或可见性无法证明']);
+                    continue;
+                }
+            }
+            if ($stats['rows'] === null) {
+                try {
+                    $stats['rows'] = ocProbeRows($pdo, $table);
+                } catch (Throwable) {
+                    ocAdd($issues, 'SIZE_UNKNOWN', ['table' => $table, 'detail' => '目录与有界探针都无法证明行数']);
+                    continue;
+                }
+            }
+            if ($stats['table_bytes'] === null || $stats['index_bytes'] === null) {
+                ocAdd($issues, 'SIZE_UNKNOWN', ['table' => $table, 'detail' => '目录无法证明总字节数']);
                 continue;
             }
-            if ($stats['rows'] === null || $stats['table_bytes'] === null || $stats['index_bytes'] === null) {
-                try {
-                    $rows = ocProbeRows($pdo, $table);
-                    if ($rows >= OC_ROW_PROBE_LIMIT) {
-                        ocAdd($issues, 'ROW_LIMIT_EXCEEDED', ['table' => $table, 'rows' => '>' . OC_ROW_LIMIT, 'limit' => OC_ROW_LIMIT]);
-                    }
-                } catch (Throwable) {
-                    ocAdd($issues, 'SIZE_UNKNOWN', ['table' => $table]);
-                }
+            if ($stats['partition_total_bytes'] === null) {
+                ocAdd($issues, 'PARTITION_SIZE_UNKNOWN', ['table' => $table, 'detail' => '真实分区容量汇总无法证明']);
                 continue;
+            }
+            $expectedTableBytes = ocNumeric($change['table_bytes'] ?? null);
+            $expectedIndexBytes = ocNumeric($change['index_bytes'] ?? null);
+            if ($expectedTableBytes !== $stats['table_bytes'] || $expectedIndexBytes !== $stats['index_bytes']) {
+                ocAdd($issues, 'SIZE_ACTUAL_MISMATCH', [
+                    'table' => $table,
+                    'expected_table_bytes' => $expectedTableBytes,
+                    'actual_table_bytes' => $stats['table_bytes'],
+                    'expected_index_bytes' => $expectedIndexBytes,
+                    'actual_index_bytes' => $stats['index_bytes'],
+                ]);
+            }
+            $expectedPartitionBytes = ocNumeric($change['partition_total_bytes'] ?? null) ?? 0;
+            if ($expectedPartitionBytes !== $stats['partition_total_bytes']) {
+                ocAdd($issues, 'PARTITION_SIZE_MISMATCH', [
+                    'table' => $table,
+                    'expected' => $expectedPartitionBytes,
+                    'actual' => $stats['partition_total_bytes'],
+                ]);
             }
             $bytes = (int) $stats['table_bytes'] + (int) $stats['index_bytes'];
             if ((int) $stats['rows'] > OC_ROW_LIMIT) {
@@ -464,10 +605,18 @@ function ocVerifyAgainstDatabase(array $plan, bool $probe): array
             if ($bytes > OC_BYTE_LIMIT) {
                 ocAdd($issues, 'BYTE_LIMIT_EXCEEDED', ['table' => $table, 'bytes' => $bytes, 'limit' => OC_BYTE_LIMIT]);
             }
+            if ($stats['partition_total_bytes'] > OC_BYTE_LIMIT) {
+                ocAdd($issues, 'BYTE_LIMIT_EXCEEDED', ['table' => $table, 'bytes' => $stats['partition_total_bytes'], 'limit' => OC_BYTE_LIMIT, 'scope' => 'partitions']);
+            }
         }
     } catch (Throwable) {
         ocAdd($issues, 'PRIVILEGES_UNVERIFIED', ['detail' => '只读目录连接、会话超时或目录查询失败']);
     }
+
+    foreach ($issues as &$issue) {
+        $issue['scope'] = 'probe';
+    }
+    unset($issue);
 
     return $issues;
 }
@@ -479,11 +628,11 @@ function ocCheckPlan(string $planPath, bool $probe = false): array
     try {
         $plan = ocLoadJson($planPath);
     } catch (RuntimeException $error) {
-        return [ocIssue($error->getMessage(), ['plan' => $planPath])];
+        return [ocIssue($error->getMessage(), ['plan' => $planPath, 'scope' => 'offline'])];
     }
     ocValidatePlanShape($plan, $issues);
     if ($issues !== []) {
-        return $issues;
+        return ocWithScope($issues, 'offline');
     }
     ocValidateBinding($plan, $issues);
     ocValidateChanges($plan, $issues);
@@ -495,14 +644,34 @@ function ocCheckPlan(string $planPath, bool $probe = false): array
         ocAdd($issues, $error->getMessage());
     }
 
-    return array_merge($issues, ocVerifyAgainstDatabase($plan, $probe));
+    return array_merge(ocWithScope($issues, 'offline'), ocVerifyAgainstDatabase($plan, $probe));
 }
 
 /** @param list<array<string,mixed>> $issues */
-function ocPrint(array $issues, string $format): void
+function ocPrint(array $issues, string $format, bool $probe): void
 {
+    $offline = [];
+    $probeIssues = [];
+    foreach ($issues as $issue) {
+        if (($issue['scope'] ?? 'offline') === 'probe') {
+            $probeIssues[] = $issue;
+        } else {
+            $offline[] = $issue;
+        }
+    }
+    $offlineOk = $offline === [];
+    $probeOk = $probeIssues === [];
     if ($format === 'json') {
-        echo json_encode(['ok' => $issues === [], 'issues' => $issues], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT), "\n";
+        echo json_encode([
+            'ok' => $issues === [],
+            'offline_ok' => $offlineOk,
+            'probe_requested' => $probe,
+            'probe_ok' => $probe ? $probeOk : null,
+            'target_verified' => $probe && $probeOk,
+            'offline_issues' => $offline,
+            'probe_issues' => $probeIssues,
+            'issues' => $issues,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT), "\n";
 
         return;
     }
@@ -515,7 +684,10 @@ function ocPrint(array $issues, string $format): void
         }
         echo $line, "\n";
     }
-    echo 'check-db-change: ', ($issues === [] ? 'PASS' : 'FAIL'), ' issues=', count($issues), "\n";
+    echo 'check-db-change: ', ($issues === [] ? 'PASS' : 'FAIL'),
+        ' offline=', ($offlineOk ? 'pass' : 'fail'),
+        ' probe=', ($probe ? ($probeOk ? 'pass' : 'fail') : 'not-requested'),
+        ' issues=', count($issues), "\n";
 }
 
 function ocMain(array $argv): int
@@ -547,7 +719,7 @@ function ocMain(array $argv): int
         return 2;
     }
     $issues = ocCheckPlan($plan, $probe);
-    ocPrint($issues, $format);
+    ocPrint($issues, $format, $probe);
 
     return $issues === [] ? 0 : 1;
 }

@@ -385,4 +385,153 @@ final class DbSchemaGateTest extends TestCase
         self::assertContains('CROSS_FK_ACTION_MISMATCH', $this->reasons());
     }
 
+    /**
+     * @param array<string,string> $files
+     * @return list<string>
+     */
+    private function fkReasons(string $dialect, array $files): array
+    {
+        $dir = $this->dir . '/' . ($dialect === 'mysql' ? 'mysql' : 'pg');
+        foreach ($files as $name => $sql) {
+            file_put_contents($dir . '/' . $name, $sql);
+        }
+        $loaded = dbgateLoadSchema($dir, $dialect);
+        /** @var list<array<string,mixed>> $issues */
+        $issues = array_merge(
+            $loaded['issues'],
+            dbgateValidateForeignKeys(['tables' => $loaded['tables']], $dialect),
+        );
+
+        return array_values(array_unique(array_map(
+            static fn(array $issue): string => is_string($issue['reason'] ?? null) ? $issue['reason'] : '',
+            $issues,
+        )));
+    }
+
+    private function pgUniqueParentChildSql(): string
+    {
+        return <<<'SQL'
+            -- 迁移版本（release_version）：1.2.0；兼容标记：compatible
+            CREATE TABLE sand_tool_gate_parent (
+                id bigint NOT NULL,
+                email varchar(128) NOT NULL,
+                CONSTRAINT pk_sand_tool_gate_parent PRIMARY KEY (id),
+                CONSTRAINT uk_sand_tool_gate_parent_email UNIQUE (email)
+            );
+            CREATE TABLE sand_tool_gate_child (
+                id bigint NOT NULL,
+                parent_email varchar(128) NULL,
+                CONSTRAINT pk_sand_tool_gate_child PRIMARY KEY (id),
+                CONSTRAINT fk_sand_tool_gate_child_email FOREIGN KEY (parent_email) REFERENCES sand_tool_gate_parent (email) ON DELETE SET NULL
+            );
+            SQL;
+    }
+
+    public function testDroppedUniqueAndPrimaryKeysCannotRemainFkTargets(): void
+    {
+        $create = $this->pgUniqueParentChildSql();
+        self::assertNotContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', ['0008_create_gate_parent_child.sql' => $create]));
+
+        $dropUnique = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
+            . "ALTER TABLE sand_tool_gate_parent DROP CONSTRAINT uk_sand_tool_gate_parent_email;\n";
+        self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', [
+            '0008_create_gate_parent_child.sql' => $create,
+            '0009_drop_gate_unique.sql' => $dropUnique,
+        ]));
+
+        $dropPrimary = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
+            . "ALTER TABLE sand_tool_gate_parent DROP CONSTRAINT pk_sand_tool_gate_parent;\n";
+        $pkCreate = str_replace(
+            'CONSTRAINT fk_sand_tool_gate_child_email FOREIGN KEY (parent_email) REFERENCES sand_tool_gate_parent (email) ON DELETE SET NULL',
+            'CONSTRAINT fk_sand_tool_gate_child_parent FOREIGN KEY (parent_email) REFERENCES sand_tool_gate_parent (id) ON DELETE RESTRICT',
+            $create,
+        );
+        self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', [
+            '0008_create_gate_parent_child.sql' => $pkCreate,
+            '0009_drop_gate_primary.sql' => $dropPrimary,
+        ]));
+    }
+
+    public function testDropColumnFoldsUniqueAndFkReferencesAway(): void
+    {
+        $create = $this->pgUniqueParentChildSql();
+        $dropColumn = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
+            . "ALTER TABLE sand_tool_gate_parent DROP COLUMN email;\n";
+        self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', [
+            '0008_create_gate_parent_child.sql' => $create,
+            '0009_drop_gate_email.sql' => $dropColumn,
+        ]));
+    }
+
+    public function testNullabilityAndCollationAlterAreFolded(): void
+    {
+        $create = $this->pgUniqueParentChildSql();
+        $notNull = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
+            . "ALTER TABLE sand_tool_gate_child ALTER COLUMN parent_email SET NOT NULL;\n";
+        self::assertContains('FK_SET_NULL_NOT_NULL', $this->fkReasons('pgsql', [
+            '0008_create_gate_parent_child.sql' => $create,
+            '0009_gate_email_not_null.sql' => $notNull,
+        ]));
+
+        $collationCreate = str_replace(
+            'email varchar(128) NOT NULL',
+            'email varchar(128) COLLATE "C" NOT NULL',
+            $create,
+        );
+        $collationCreate = str_replace(
+            'parent_email varchar(128) NULL',
+            'parent_email varchar(128) COLLATE "C" NULL',
+            $collationCreate,
+        );
+        $collationAlter = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
+            . "ALTER TABLE sand_tool_gate_child ALTER COLUMN parent_email TYPE varchar(128) COLLATE \"en_US\";\n";
+        self::assertContains('FK_COLLATION_MISMATCH', $this->fkReasons('pgsql', [
+            '0008_create_gate_parent_child.sql' => $collationCreate,
+            '0009_gate_email_collation.sql' => $collationAlter,
+        ]));
+    }
+
+    public function testMysqlDropIndexAndCharsetAlterAreFolded(): void
+    {
+        $create = <<<'SQL'
+            -- 迁移版本（release_version）：1.2.0；兼容标记：compatible
+            CREATE TABLE sand_tool_gate_parent (
+                id bigint NOT NULL,
+                email varchar(128) COLLATE utf8mb4_bin NOT NULL,
+                CONSTRAINT pk_sand_tool_gate_parent PRIMARY KEY (id),
+                CONSTRAINT uk_sand_tool_gate_parent_email UNIQUE (email)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+            CREATE TABLE sand_tool_gate_child (
+                id bigint NOT NULL,
+                parent_email varchar(128) COLLATE utf8mb4_bin NULL,
+                CONSTRAINT pk_sand_tool_gate_child PRIMARY KEY (id),
+                CONSTRAINT fk_sand_tool_gate_child_email FOREIGN KEY (parent_email) REFERENCES sand_tool_gate_parent (email) ON DELETE SET NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+            SQL;
+        $dropIndex = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
+            . "ALTER TABLE sand_tool_gate_parent DROP INDEX uk_sand_tool_gate_parent_email;\n";
+        self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('mysql', [
+            '0008_create_gate_parent_child.sql' => $create,
+            '0009_drop_gate_unique.sql' => $dropIndex,
+        ]));
+
+        $charset = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
+            . "ALTER TABLE sand_tool_gate_child CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;\n";
+        self::assertContains('FK_COLLATION_MISMATCH', $this->fkReasons('mysql', [
+            '0008_create_gate_parent_child.sql' => $create,
+            '0009_gate_child_charset.sql' => $charset,
+        ]));
+    }
+
+    public function testUnparsedAlterActionStillFailsImmediately(): void
+    {
+        $create = $this->pgUniqueParentChildSql();
+        $unknown = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
+            . "ALTER TABLE sand_tool_gate_parent DETACH PARTITION p0;\n";
+        self::assertContains('ALTER_ACTION_UNRECOGNIZED', $this->fkReasons('pgsql', [
+            '0008_create_gate_parent_child.sql' => $create,
+            '0009_unknown_gate_alter.sql' => $unknown,
+        ]));
+    }
+
 }

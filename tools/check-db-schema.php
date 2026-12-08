@@ -165,6 +165,67 @@ function dbgateNames(string $inside): array
     return array_values(array_map('dbgateIdent', dbgateSplitTopLevel($inside)));
 }
 
+/** @param array<string,mixed> $table @param list<string> $columns */
+function dbgateAddUnique(array &$table, array $columns, string $name = ''): void
+{
+    if ($columns === []) { return; }
+    $exists = false;
+    foreach ($table['uniques'] as $unique) {
+        if ($unique === $columns) { $exists = true; break; }
+    }
+    if (!$exists) { $table['uniques'][] = $columns; }
+    if ($name !== '') { $table['unique_names'][dbgateIdent($name)] = $columns; }
+}
+
+/** @param array<string,mixed> $table */
+function dbgateDropUnique(array &$table, string $name): bool
+{
+    $key = dbgateIdent($name);
+    $columns = $table['unique_names'][$key] ?? null;
+    if (!is_array($columns)) { return false; }
+    unset($table['unique_names'][$key]);
+    $table['uniques'] = array_values(array_filter(
+        $table['uniques'],
+        static fn(array $unique): bool => $unique !== $columns,
+    ));
+    foreach ($table['unique_names'] as $otherName => $otherColumns) {
+        if ($otherColumns === $columns) { unset($table['unique_names'][$otherName]); }
+    }
+    return true;
+}
+
+/** 列消失后，含该列的主键/唯一键/外键都不能继续充当结构事实。 @param array<string,mixed> $table */
+function dbgateDropColumnRefs(array &$table, string $column): void
+{
+    unset($table['columns'][$column]);
+    $table['primary'] = array_values(array_filter(
+        $table['primary'],
+        static fn(string $item): bool => $item !== $column,
+    ));
+    $table['uniques'] = array_values(array_filter(
+        $table['uniques'],
+        static fn(array $unique): bool => !in_array($column, $unique, true),
+    ));
+    foreach ($table['unique_names'] as $name => $columns) {
+        if (in_array($column, $columns, true)) { unset($table['unique_names'][$name]); }
+    }
+    foreach ($table['fks'] as $name => $fk) {
+        if (in_array($column, $fk['columns'], true)) { unset($table['fks'][$name]); }
+    }
+}
+
+function dbgateCollation(string $text): ?string
+{
+    if (preg_match('/\bCOLLATE\s*=?\s*(?:"([^"]+)"|`([^`]+)`|([a-zA-Z0-9_]+))/i', $text, $cm) !== 1) { return null; }
+    return strtolower($cm[1] !== '' ? $cm[1] : ($cm[2] !== '' ? $cm[2] : $cm[3]));
+}
+
+function dbgateCharset(string $text): ?string
+{
+    if (preg_match('/(?:CHARACTER\s+SET|CHARSET)\s*=?\s*([a-zA-Z0-9_]+)/i', $text, $cm) !== 1) { return null; }
+    return strtolower($cm[1]);
+}
+
 /** @return array{family:string,width:string,length:?int,precision:?int,scale:?int,unsigned:bool,canonical:string,logical:string} */
 function dbgateType(string $typeRaw): array
 {
@@ -259,16 +320,19 @@ function dbgateParseColumn(string $item, array &$table, string $rawSql): void
     [$typeRaw, $tail] = $split;
     $type = dbgateType($typeRaw);
     $nullable = preg_match('/\bNOT\s+NULL\b/i', $tail) !== 1;
-    $collation = null;
-    if (preg_match('/\bCOLLATE\s+(?:"([^"]+)"|`([^`]+)`|([a-zA-Z0-9_]+))/i', $tail, $cm) === 1) {
-        $collation = strtolower($cm[1] !== '' ? $cm[1] : ($cm[2] !== '' ? $cm[2] : $cm[3]));
-    }
+    $collation = dbgateCollation($tail);
     $table['columns'][$name] = [
         'name' => $name, 'type' => $type, 'nullable' => $nullable, 'raw' => trim($item),
-        'collation' => $collation, 'logical' => dbgateLogicalType($type, $table['dialect']),
+        'charset' => dbgateCharset($tail), 'collation' => $collation,
+        'logical' => dbgateLogicalType($type, $table['dialect']),
     ];
-    if (preg_match('/\bPRIMARY\s+KEY\b/i', $tail) === 1) { $table['primary'] = [$name]; }
-    if (preg_match('/\bUNIQUE\b/i', $tail) === 1 && preg_match('/\bPRIMARY\s+KEY\b/i', $tail) !== 1) { $table['uniques'][] = [$name]; }
+    if (preg_match('/\bPRIMARY\s+KEY\b/i', $tail) === 1) {
+        $table['primary'] = [$name];
+        $table['primary_name'] = 'pk_' . $table['name'];
+    }
+    if (preg_match('/\bUNIQUE\b/i', $tail) === 1 && preg_match('/\bPRIMARY\s+KEY\b/i', $tail) !== 1) {
+        dbgateAddUnique($table, [$name], $table['name'] . '_' . $name . '_key');
+    }
 }
 
 /** @return array<string,mixed>|null */
@@ -301,8 +365,16 @@ function dbgateParseTableConstraint(string $item, array &$table, string $version
     $fk = dbgateParseFk($item, $table['name'], $version, $file, $line);
     if ($fk !== null) { $table['fks'][$fk['name']] = $fk; return; }
     $constraintText = trim((string) preg_replace('/\s+/', ' ', $item));
-    if (preg_match('/(?:CONSTRAINT\s+\S+\s+)?PRIMARY\s+KEY\s*\(([^)]*)\)/i', $constraintText, $constraintMatch) === 1) { $table['primary'] = dbgateNames($constraintMatch[1]); return; }
-    if (preg_match('/(?:CONSTRAINT\s+\S+\s+)?UNIQUE(?:\s+NULLS\s+NOT\s+DISTINCT)?\s*(?:KEY\s+\S+\s*)?\(([^)]*)\)/i', $constraintText, $constraintMatch) === 1) { $table['uniques'][] = dbgateNames($constraintMatch[1]); }
+    if (preg_match('/(?:CONSTRAINT\s+(\S+)\s+)?PRIMARY\s+KEY\s*\(([^)]*)\)/i', $constraintText, $constraintMatch) === 1) {
+        $table['primary'] = dbgateNames($constraintMatch[2]);
+        $table['primary_name'] = isset($constraintMatch[1]) && $constraintMatch[1] !== '' ? dbgateIdent($constraintMatch[1]) : 'pk_' . $table['name'];
+        return;
+    }
+    if (preg_match('/(?:CONSTRAINT\s+(\S+)\s+)?UNIQUE(?:\s+NULLS\s+NOT\s+DISTINCT)?\s*(?:(?:KEY|INDEX)\s+(\S+)\s*)?\(([^)]*)\)/i', $constraintText, $constraintMatch) === 1) {
+        $columns = dbgateNames($constraintMatch[3]);
+        $name = isset($constraintMatch[1]) && $constraintMatch[1] !== '' ? $constraintMatch[1] : ($constraintMatch[2] ?? '');
+        dbgateAddUnique($table, $columns, is_string($name) ? $name : '');
+    }
 }
 
 /** contract 阶段破坏性变更的机器可读证据头；五个字段缺一即按普通迁移拒绝。 */
@@ -383,14 +455,15 @@ function dbgateCreateTable(array &$schema, string $statement, string $dialect, s
     $charset = null; $collation = null;
     if (preg_match('/(?:DEFAULT\s+)?CHARSET\s*=?\s*([a-zA-Z0-9_]+)/i', $tail, $cm) === 1) { $charset = strtolower($cm[1]); }
     if (preg_match('/\bCOLLATE\s*=?\s*([a-zA-Z0-9_]+)/i', $tail, $cm) === 1) { $collation = strtolower($cm[1]); }
-    $record = ['name' => $table, 'dialect' => $dialect, 'columns' => [], 'primary' => [], 'uniques' => [], 'fks' => [], 'partitioned' => preg_match('/\bPARTITION\s+BY\b/i', $tail) === 1, 'created_version' => $version, 'created_file' => $file, 'charset' => $charset, 'collation' => $collation, 'unparsed' => []];
+    $record = ['name' => $table, 'dialect' => $dialect, 'columns' => [], 'primary' => [], 'primary_name' => '', 'uniques' => [], 'unique_names' => [], 'fks' => [], 'partitioned' => preg_match('/\bPARTITION\s+BY\b/i', $tail) === 1, 'created_version' => $version, 'created_file' => $file, 'charset' => $charset, 'collation' => $collation, 'unparsed' => []];
     foreach (dbgateSplitTopLevel($body) as $item) {
         if (preg_match('/^(CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b/i', $item) === 1) { dbgateParseTableConstraint($item, $record, $version, $file, $line); }
         elseif (preg_match('/^(?:KEY|INDEX)\b/i', $item) === 1) { continue; }
-        elseif (preg_match('/^UNIQUE\s+(?:KEY|INDEX)\s+\S+\s*\(([^)]*)\)/i', $item, $um) === 1) { $record['uniques'][] = dbgateNames($um[1]); }
+        elseif (preg_match('/^UNIQUE\s+(?:KEY|INDEX)\s+(\S+)\s*\(([^)]*)\)/i', $item, $um) === 1) { dbgateAddUnique($record, dbgateNames($um[2]), $um[1]); }
         else { dbgateParseColumn($item, $record, $statement); }
     }
     foreach ($record['columns'] as &$column) {
+        if ($column['charset'] === null) { $column['charset'] = $charset; }
         if ($column['collation'] === null) { $column['collation'] = $collation; }
     }
     unset($column);
@@ -416,14 +489,22 @@ function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bo
         if (preg_match('/^ADD\s+(.+)$/is', $action, $am) === 1) {
             $fk = dbgateParseFk($am[1], $tableName, $version, $file, $line);
             if ($fk !== null) { $table['fks'][$fk['name']] = $fk; continue; }
-            if (preg_match('/CONSTRAINT\s+(\S+)\s+PRIMARY\s+KEY\s*\(([^)]*)\)/i', $am[1], $pm) === 1 || preg_match('/^PRIMARY\s+KEY\s*\(([^)]*)\)/i', $am[1], $pm) === 1) {
-                $table['primary'] = dbgateNames($pm[2] ?? $pm[1]); continue;
+            if (preg_match('/(?:CONSTRAINT\s+(\S+)\s+)?PRIMARY\s+KEY\s*\(([^)]*)\)/i', $am[1], $pm) === 1) {
+                $table['primary'] = dbgateNames($pm[2]);
+                $table['primary_name'] = isset($pm[1]) && $pm[1] !== '' ? dbgateIdent($pm[1]) : 'pk_' . $tableName;
+                continue;
             }
-            if (preg_match('/UNIQUE(?:\s+NULLS\s+NOT\s+DISTINCT)?\s*\(([^)]*)\)/i', $am[1], $um) === 1) { $table['uniques'][] = dbgateNames($um[1]); continue; }
+            if (preg_match('/(?:CONSTRAINT\s+(\S+)\s+)?UNIQUE(?:\s+NULLS\s+NOT\s+DISTINCT)?\s*(?:(?:KEY|INDEX)\s+(\S+)\s*)?\(([^)]*)\)/i', $am[1], $um) === 1) {
+                $columns = dbgateNames($um[3]);
+                $name = isset($um[1]) && $um[1] !== '' ? $um[1] : ($um[2] ?? '');
+                dbgateAddUnique($table, $columns, is_string($name) ? $name : '');
+                continue;
+            }
             if (preg_match('/\bCHECK\b/i', $am[1]) === 1) { continue; }
         }
         if (preg_match('/^DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?(\S+)/i', $action, $dm) === 1) {
-            $col = dbgateIdent($dm[1]); unset($table['columns'][$col]); continue;
+            dbgateDropColumnRefs($table, dbgateIdent($dm[1]));
+            continue;
         }
         if (preg_match('/^RENAME\s+COLUMN\s+(\S+)\s+TO\s+(\S+)/i', $action, $rm) === 1) {
             $oldColumn = dbgateIdent($rm[1]); $renamedColumn = dbgateIdent($rm[2]);
@@ -431,6 +512,8 @@ function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bo
             foreach (['primary'] as $key) { $table[$key] = array_map(static fn($c) => $c === $oldColumn ? $renamedColumn : $c, $table[$key]); }
             foreach ($table['uniques'] as &$unique) { $unique = array_map(static fn($c) => $c === $oldColumn ? $renamedColumn : $c, $unique); }
             unset($unique);
+            foreach ($table['unique_names'] as &$uniqueColumns) { $uniqueColumns = array_map(static fn($c) => $c === $oldColumn ? $renamedColumn : $c, $uniqueColumns); }
+            unset($uniqueColumns);
             foreach ($table['fks'] as &$fk) { $fk['columns'] = array_map(static fn($c) => $c === $oldColumn ? $renamedColumn : $c, $fk['columns']); }
             unset($fk);
             continue;
@@ -453,15 +536,58 @@ function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bo
                 $table['columns'][$col]['logical'] = dbgateLogicalType($type, $dialect);
                 $table['columns'][$col]['raw'] = trim($action);
                 $table['columns'][$col]['nullable'] = preg_match('/\bNOT\s+NULL\b/i', $split[1]) !== 1;
+                $table['columns'][$col]['charset'] = dbgateCharset($split[1]) ?? ($dialect === 'mysql' ? $table['charset'] : null);
+                $table['columns'][$col]['collation'] = dbgateCollation($split[1]) ?? ($dialect === 'mysql' ? $table['collation'] : null);
             }
             continue;
         }
-        if (preg_match('/^DROP\s+(?:CONSTRAINT|CHECK)\s+(\S+)/i', $action, $dm) === 1) {
-            $name = dbgateIdent($dm[1]); unset($table['fks'][$name]); continue;
+        if (preg_match('/^DROP\s+PRIMARY\s+KEY\b/i', $action) === 1) {
+            $table['primary'] = [];
+            $table['primary_name'] = '';
+            continue;
         }
-        if (preg_match('/^DROP\s+(?:PRIMARY\s+KEY|INDEX\s+\S+)/i', $action) === 1) { continue; }
-        // 其余 CHECK/默认/注释动作不影响 FK 对照，视为已识别。
-        if (preg_match('/^(?:ALTER\s+COLUMN\s+\S+\s+(?:SET|DROP)\s+(?:DEFAULT|NOT\s+NULL)|DROP\s+DEFAULT)/i', $action) === 1) { continue; }
+        if (preg_match('/^DROP\s+(?:INDEX|KEY)\s+(\S+)/i', $action, $dm) === 1) {
+            dbgateDropUnique($table, $dm[1]);
+            continue;
+        }
+        if (preg_match('/^DROP\s+(?:CONSTRAINT|CHECK)\s+(\S+)/i', $action, $dm) === 1) {
+            $name = dbgateIdent($dm[1]);
+            if (isset($table['fks'][$name])) { unset($table['fks'][$name]); continue; }
+            if (($table['primary_name'] ?? '') === $name) {
+                $table['primary'] = [];
+                $table['primary_name'] = '';
+                continue;
+            }
+            dbgateDropUnique($table, $name);
+            continue;
+        }
+        if (preg_match('/^ALTER\s+COLUMN\s+(\S+)\s+(SET|DROP)\s+NOT\s+NULL\b/i', $action, $nm) === 1) {
+            $column = dbgateIdent($nm[1]);
+            if (isset($table['columns'][$column])) { $table['columns'][$column]['nullable'] = strtoupper($nm[2]) === 'DROP'; }
+            continue;
+        }
+        if (preg_match('/^CONVERT\s+TO\s+(?:CHARACTER\s+SET|CHARSET)\s+([a-zA-Z0-9_]+)(?:\s+COLLATE\s+([a-zA-Z0-9_]+))?/i', $action, $cm) === 1) {
+            $table['charset'] = strtolower($cm[1]);
+            $collation = isset($cm[2]) && $cm[2] !== '' ? strtolower($cm[2]) : null;
+            if ($collation !== null) { $table['collation'] = $collation; }
+            foreach ($table['columns'] as &$column) {
+                if (($column['type']['family'] ?? '') !== 'string') { continue; }
+                $column['charset'] = $table['charset'];
+                if ($collation !== null) { $column['collation'] = $collation; }
+            }
+            unset($column);
+            continue;
+        }
+        if (preg_match('/^(?:DEFAULT\s+)?(?:CHARACTER\s+SET|CHARSET)\s*=?\s*([a-zA-Z0-9_]+)$/i', $action, $cm) === 1) {
+            $table['charset'] = strtolower($cm[1]);
+            continue;
+        }
+        if (preg_match('/^COLLATE\s*=?\s*([a-zA-Z0-9_]+)$/i', $action, $cm) === 1) {
+            $table['collation'] = strtolower($cm[1]);
+            continue;
+        }
+        // 默认值和注释动作不影响 FK 对照，视为已识别。
+        if (preg_match('/^(?:ALTER\s+COLUMN\s+\S+\s+(?:SET|DROP)\s+DEFAULT|DROP\s+DEFAULT)/i', $action) === 1) { continue; }
         throw new InvalidArgumentException('ALTER_ACTION_UNRECOGNIZED:' . $action);
     }
 }
@@ -469,11 +595,12 @@ function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bo
 /** @param array<string,mixed> $schema */
 function dbgateApplyIndex(array &$schema, string $statement): void
 {
-    if (preg_match('/^CREATE\s+(UNIQUE\s+)?INDEX\s+\S+\s+ON\s+((?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*)(?:\.(?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*))?)\s*(?:USING\s+\w+\s*)?\((.*)/is', $statement, $match) !== 1) { return; }
+    if (preg_match('/^CREATE\s+(UNIQUE\s+)?INDEX\s+(\S+)\s+ON\s+((?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*)(?:\.(?:`[^`]+`|"[^"]+"|[a-zA-Z_][\w]*))?)\s*(?:USING\s+\w+\s*)?\((.*)/is', $statement, $match) !== 1) { return; }
     if (($match[1] ?? '') === '') { return; }
-    $table = dbgateIdent($match[2]);
+    $indexName = dbgateIdent($match[2]);
+    $table = dbgateIdent($match[3]);
     if (!isset($schema['tables'][$table])) { return; }
-    $open = strpos($statement, '(', (int) strpos($statement, $match[2]));
+    $open = strpos($statement, '(', (int) strpos($statement, $match[3]));
     if ($open === false) { return; }
     $depth = 0; $end = null;
     for ($i = $open, $len = strlen($statement); $i < $len; $i++) {
@@ -489,7 +616,20 @@ function dbgateApplyIndex(array &$schema, string $statement): void
         $plain[] = dbgateIdent($part);
     }
     // 带 WHERE 的部分唯一索引不能保证全表唯一，不能作为外键目标证明。
-    if ($plain !== [] && preg_match('/\bWHERE\b/i', substr($statement, $end + 1)) !== 1) { $schema['tables'][$table]['uniques'][] = $plain; }
+    if ($plain !== [] && preg_match('/\bWHERE\b/i', substr($statement, $end + 1)) !== 1) { dbgateAddUnique($schema['tables'][$table], $plain, $indexName); }
+}
+
+/** @param array<string,mixed> $schema */
+function dbgateApplyDropIndex(array &$schema, string $statement): void
+{
+    if (preg_match('/^DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(\S+?)(?:\s+ON\s+(\S+))?$/is', $statement, $match) !== 1) { return; }
+    $name = dbgateIdent($match[1]);
+    $tableName = isset($match[2]) && $match[2] !== '' ? dbgateIdent($match[2]) : null;
+    foreach ($schema['tables'] as $table => &$record) {
+        if ($tableName !== null && $table !== $tableName) { continue; }
+        dbgateDropUnique($record, $name);
+    }
+    unset($record);
 }
 
 /** @return array{tables:array<string,mixed>,issues:list<array<string,mixed>>} */
@@ -512,7 +652,8 @@ function dbgateLoadSchema(string $dir, string $dialect): array
                 if (preg_match('/^CREATE\s+(?:UNLOGGED\s+)?TABLE\b/i', $statement) === 1) { dbgateCreateTable($schema, $statement, $dialect, $version, basename($path), $item['line']); }
                 elseif (preg_match('/^ALTER\s+TABLE\b/i', $statement) === 1) { dbgateApplyAlter($schema, $statement, $dialect, $contractEvidence, $breakingDeclared, $version, basename($path), $item['line']); }
                 elseif (preg_match('/^CREATE\s+(?:UNIQUE\s+)?INDEX\b/i', $statement) === 1) { dbgateApplyIndex($schema, $statement); }
-                elseif (preg_match('/^(COMMENT\s+ON|DROP\s+INDEX\b)/i', $statement) === 1) { }
+                elseif (preg_match('/^DROP\s+INDEX\b/i', $statement) === 1) { dbgateApplyDropIndex($schema, $statement); }
+                elseif (preg_match('/^COMMENT\s+ON/i', $statement) === 1) { }
                 elseif (preg_match('/^DROP\s+TABLE\b/i', $statement) === 1) {
                     if (preg_match('/^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(\S+)/i', $statement, $dm) === 1) { unset($schema['tables'][dbgateIdent($dm[1])]); }
                 }
