@@ -51,6 +51,17 @@ final class FakeFileRepository implements FileRepository
         return $this->record($id, $entry['draft']);
     }
 
+    public function findByStorageKey(string $storageKey): ?FileRecord
+    {
+        foreach ($this->files as $id => $entry) {
+            if (!$entry['deleted'] && $entry['draft']->storageKey === $storageKey) {
+                return $this->record($id, $entry['draft']);
+            }
+        }
+
+        return null;
+    }
+
     public function search(FileQuery $query): FilePage
     {
         $items = [];

@@ -110,6 +110,27 @@ final class FileService
         throw FileException::denied();
     }
 
+    /** 为已授权附件生成带过期时间的临时下载 URL；对象缺失按 FILE_NOT_FOUND。 */
+    public function temporaryUrl(FileRecord $file, \DateTimeImmutable $expiresAt): string
+    {
+        if (!$this->storage->exists($file->storageKey)) {
+            throw FileException::notFound();
+        }
+
+        return $this->storage->temporaryUrl($file->storageKey, $expiresAt);
+    }
+
+    /** 按唯一存储键读取附件元数据，供已签名对象下载回查原始文件名与删除状态。 */
+    public function findByStorageKey(string $storageKey): FileRecord
+    {
+        $record = $this->files->findByStorageKey($storageKey);
+        if ($record === null || $record->purpose !== FilePurpose::Attachment) {
+            throw FileException::notFound();
+        }
+
+        return $record;
+    }
+
     /** 下载响应用的本机路径；对象缺失按 FILE_NOT_FOUND 处理。 */
     public function downloadPath(FileRecord $file): string
     {

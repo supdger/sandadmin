@@ -21,10 +21,14 @@ final readonly class NotificationRuntime
     public function __construct(
         public NotificationRepository $inbox,
         public AnnouncementActorProvider $actors,
+        public NotificationDeliveryEngine $delivery,
     ) {
     }
 
-    public static function fromWebman(): ?self
+    /**
+     * @param list<NotificationTemplate> $additionalTemplates 业务模块装配期追加的受信任模板
+     */
+    public static function fromWebman(array $additionalTemplates = []): ?self
     {
         if (!function_exists('config')) {
             return null;
@@ -36,9 +40,25 @@ final readonly class NotificationRuntime
         try {
             $connection = DbalConnection::connection($database);
 
+            $inbox = new NotificationRepository($connection);
+            $templates = new NotificationTemplateRegistry();
+            // 通用站内信模板是唯一内置入口；业务模板由业务模块在装配期显式传入，
+            // 冻结后只读，webman 常驻进程内不累积请求态。
+            $templates->register(new NotificationTemplate('system.notice', '{{ message }}'));
+            foreach ($additionalTemplates as $template) {
+                $templates->register($template);
+            }
+            $templates->freeze();
+
             return new self(
-                new NotificationRepository($connection),
+                $inbox,
                 self::actorProvider($connection),
+                new NotificationDeliveryEngine(
+                    $templates,
+                    new NotificationTemplateRenderer(),
+                    new DbalRecipientResolver($connection),
+                    $inbox,
+                ),
             );
         } catch (\Throwable $exception) {
             error_log('消息中心初始化失败 ' . $exception::class . ': ' . $exception->getMessage());

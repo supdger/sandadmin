@@ -59,6 +59,17 @@ final class NotificationController
         ));
     }
 
+    public function markManyRead(Request $request): Response
+    {
+        return $this->handle($request, fn (NotificationRuntime $runtime, Request $request, string $requestId): array => NotificationHttp::markManyRead(
+            $runtime->inbox,
+            $runtime->actors->actor($request),
+            $this->jsonBody($request),
+            $this->idempotencyKey($request),
+            $requestId,
+        ));
+    }
+
     public function markAllRead(Request $request): Response
     {
         return $this->handle($request, fn (NotificationRuntime $runtime, Request $request, string $requestId): array => NotificationHttp::markAllRead(
@@ -90,6 +101,18 @@ final class NotificationController
 
             return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
         }
+    }
+
+    /** @return array<array-key, mixed> */
+    private function jsonBody(Request $request): array
+    {
+        $raw = $request->rawBody();
+        if (trim($raw) === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+
+        return is_array($decoded) ? $decoded : [];
     }
 
     private function idempotencyKey(Request $request): ?string

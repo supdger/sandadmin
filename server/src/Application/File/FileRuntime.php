@@ -7,15 +7,20 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\File;
 
+use Sandadmin\Application\File\Chunk\ChunkUploadPolicy;
+use Sandadmin\Application\File\Chunk\ChunkUploadService;
 use Sandadmin\Domain\File\FileActorProvider;
+use Sandadmin\Domain\File\SecureObjectStorage;
 use Sandadmin\Domain\File\UnavailableFileActorProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Domain\File\UsageAccess;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\File\LocalFileStorage;
+use Sandadmin\Infra\File\DbalUploadLedger;
 use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\File\PdoFileRepository;
+use Sandadmin\Infra\File\TemporaryUrlSigner;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 
 /**
@@ -28,7 +33,10 @@ final readonly class FileRuntime
 {
     public function __construct(
         public UploadService $uploads,
+        public ChunkUploadService $chunks,
         public FileService $files,
+        public SecureObjectStorage $objects,
+        public ?TemporaryUrlSigner $urlSigner,
         public UsageService $usages,
         public UsageAccess $usageAccess,
         public FileActorProvider $actors,
@@ -48,22 +56,42 @@ final readonly class FileRuntime
         try {
             $config = StorageConfig::fromArray(self::stringKeyed($fileConfig));
             $pdo = $database->pdo();
-            $storage = LocalFileStorage::open($config->root);
+            $urlSecret = $fileConfig['url_secret'] ?? '';
+            $signer = is_string($urlSecret) && strlen($urlSecret) >= 32 ? new TemporaryUrlSigner($urlSecret) : null;
+            $storage = LocalFileStorage::open($config->root, 1, $signer);
             $repository = new PdoFileRepository($pdo);
             $cleanup = new PdoCleanupQueue($pdo);
             $idempotency = new PdoIdempotencyStore($pdo);
             $service = new FileService($repository, $storage, $cleanup, $idempotency);
+
+            $sniffer = new FinfoMimeSniffer();
+            $copier = new BoundedCopier();
 
             return new self(
                 uploads: new UploadService(
                     $storage,
                     $repository,
                     $config,
-                    new FinfoMimeSniffer(),
-                    new BoundedCopier(),
+                    $sniffer,
+                    $copier,
                     $idempotency,
                 ),
+                chunks: new ChunkUploadService(
+                    $storage,
+                    new DbalUploadLedger($database->dbal()),
+                    $repository,
+                    new ChunkUploadPolicy(
+                        maxBytes: $config->maxBytes,
+                        allowedMimeTypes: $config->allowedMimeTypes,
+                        allowedExtensions: $config->allowedExtensions,
+                    ),
+                    $copier,
+                    $sniffer,
+                    new FileSignatureValidator(),
+                ),
                 files: $service,
+                objects: $storage,
+                urlSigner: $signer,
                 usages: new UsageService($repository),
                 usageAccess: new UnavailableUsageAccess(),
                 actors: new UnavailableFileActorProvider(),

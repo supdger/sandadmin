@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:cb4806361c2e9d746dba6a7fc008d20890c64dc752ea941596117962e93cbde3
+// 源哈希: sha256:5b776847be0b380e97508d1a4c5217444d0ba4e8893f70a71af6b0218ad4f06e
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -25,6 +25,7 @@ final class NotificationsContractTest extends TestCase
         return [
             ['notificationsUnreadCount', 'GET', '/api/admin/v1/notifications/unread-count'],
             ['notificationsMarkAllRead', 'POST', '/api/admin/v1/notifications/read-all'],
+            ['notificationsMarkManyRead', 'POST', '/api/admin/v1/notifications/read'],
             ['notificationsIndex', 'GET', '/api/admin/v1/notifications'],
             ['notificationsMarkRead', 'POST', '/api/admin/v1/notifications/{notification_id}/read'],
         ];

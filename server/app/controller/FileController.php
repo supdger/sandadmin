@@ -7,7 +7,9 @@ declare(strict_types=1);
 
 namespace app\controller;
 
+use Sandadmin\Application\File\Chunk\ChunkUploadHttp;
 use Sandadmin\Application\File\FileHttp;
+use Sandadmin\Application\File\FileObjectHttp;
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
@@ -154,6 +156,57 @@ final class FileController
         }
     }
 
+    public function temporaryUrl(Request $request, string $file_id): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+
+            return $this->respondJson(
+                FileHttp::temporaryUrl(
+                    $runtime->files,
+                    $runtime->usageAccess,
+                    $runtime->actors->actor($request),
+                    $file_id,
+                    $requestId,
+                ),
+                $requestId,
+            );
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    public function downloadObject(Request $request): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+            $query = $request->get();
+            $outcome = FileObjectHttp::download(
+                $runtime->objects,
+                $runtime->urlSigner,
+                $runtime->files,
+                is_array($query) ? $query : [],
+                $requestId,
+            );
+            $file = $outcome['file'] ?? null;
+            if (is_array($file)) {
+                return $this->respondFile($file, $requestId);
+            }
+
+            return $this->respondJson($outcome, $requestId);
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
     public function cleanup(Request $request): Response
     {
         $requestId = $this->requestId($request);
@@ -176,6 +229,133 @@ final class FileController
         } catch (\Throwable $error) {
             return $this->unexpected($error, $requestId);
         }
+    }
+
+    public function storeUploadSession(Request $request): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+
+            return $this->respondJson(
+                ChunkUploadHttp::begin(
+                    $runtime->chunks,
+                    $runtime->actors->actor($request),
+                    $this->jsonBody($request),
+                    $requestId,
+                ),
+                $requestId,
+            );
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    public function showUploadSession(Request $request, string $upload_session_id): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+
+            return $this->respondJson(
+                ChunkUploadHttp::show($runtime->chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
+                $requestId,
+            );
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    public function writeUploadChunk(Request $request, string $upload_session_id, string $chunk_index): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+            $stream = fopen('php://temp/maxmemory:1048576', 'wb+');
+            if ($stream === false) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+            try {
+                if (fwrite($stream, $request->rawBody()) === false || !rewind($stream)) {
+                    return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                }
+                $sha256 = $request->header('x-chunk-sha256');
+
+                return $this->respondJson(
+                    ChunkUploadHttp::writeChunk(
+                        $runtime->chunks,
+                        $runtime->actors->actor($request),
+                        $upload_session_id,
+                        $chunk_index,
+                        $stream,
+                        is_string($sha256) && $sha256 !== '' ? strtolower(trim($sha256)) : null,
+                        $requestId,
+                    ),
+                    $requestId,
+                );
+            } finally {
+                fclose($stream);
+            }
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    public function completeUploadSession(Request $request, string $upload_session_id): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+
+            return $this->respondJson(
+                ChunkUploadHttp::complete($runtime->chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
+                $requestId,
+            );
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    public function abortUploadSession(Request $request, string $upload_session_id): Response
+    {
+        $requestId = $this->requestId($request);
+        try {
+            $runtime = $this->runtime();
+            if ($runtime === null) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            }
+
+            return $this->respondJson(
+                ChunkUploadHttp::abort($runtime->chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
+                $requestId,
+            );
+        } catch (\Throwable $error) {
+            return $this->unexpected($error, $requestId);
+        }
+    }
+
+    /** @return array<array-key, mixed> */
+    private function jsonBody(Request $request): array
+    {
+        $raw = $request->rawBody();
+        if (trim($raw) === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+
+        return is_array($decoded) ? $decoded : [];
     }
 
     private function idempotencyKey(Request $request): ?string

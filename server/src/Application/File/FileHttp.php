@@ -216,6 +216,34 @@ final class FileHttp
     }
 
     /**
+     * POST /files/{file_id}/temporary-url：生成 5 分钟有效的签名下载地址。
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public static function temporaryUrl(FileService $files, UsageAccess $access, ?FileActor $actor, string $fileId, string $requestId): array
+    {
+        if ($actor === null) {
+            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', [], $requestId);
+        }
+        $id = self::fileId($fileId);
+        if ($id === null) {
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['file_id' => ['文件编号不正确']], $requestId);
+        }
+        try {
+            $record = $files->findForManagement($id);
+            $files->assertDownloadable($record, $actor, $access);
+            $expiresAt = new \DateTimeImmutable('+300 seconds', new \DateTimeZone('UTC'));
+
+            return self::success([
+                'url' => $files->temporaryUrl($record, $expiresAt),
+                'expires_at' => $expiresAt->format('Y-m-d\TH:i:sP'),
+            ], $requestId);
+        } catch (FileException $error) {
+            return self::failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+        }
+    }
+
+    /**
      * POST /files/cleanup → TaskAccepted{task_id,state:queued}
      *
      * @return array{status: int, body: array<string, mixed>}

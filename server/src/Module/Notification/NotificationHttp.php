@@ -86,6 +86,37 @@ final class NotificationHttp
     }
 
     /**
+     * 指定多条本人通知批量已读；空数组、越界编号、重复编号在入库前收敛。
+     *
+     * @param array<array-key, mixed> $body
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public static function markManyRead(
+        NotificationRepository $inbox,
+        ?AnnouncementActor $actor,
+        array $body,
+        ?string $idempotencyKey,
+        string $requestId,
+    ): array {
+        $actor = self::requireActor($actor);
+        self::checkKey($idempotencyKey);
+        $raw = $body['notification_ids'] ?? null;
+        if (!is_array($raw) || $raw === [] || count($raw) > 200) {
+            throw NotificationException::invalid(['notification_ids' => ['消息编号清单不正确']]);
+        }
+        $ids = [];
+        foreach ($raw as $value) {
+            if (!is_int($value) || $value < 1 || $value > 999999999999999999 || in_array($value, $ids, true)) {
+                throw NotificationException::invalid(['notification_ids' => ['消息编号清单不正确']]);
+            }
+            $ids[] = $value;
+        }
+        $count = $inbox->markManyRead($actor->userId, $ids, new \DateTimeImmutable());
+
+        return ApiOutcome::ok(['marked' => $count], $requestId);
+    }
+
+    /**
      * @param array<string, list<string>> $fields
      *
      * @return array{status: int, body: array<string, mixed>}

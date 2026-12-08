@@ -105,6 +105,25 @@ final class PdoFileRepository implements FileRepository
         return $this->hydrate($row);
     }
 
+    public function findByStorageKey(string $storageKey): ?FileRecord
+    {
+        try {
+            $statement = $this->pdo->prepare(
+                'SELECT ' . self::FILE_COLUMNS . self::FILE_FROM
+                . ' WHERE f.storage_key = :storage_key AND f.delete_time IS NULL'
+            );
+            $statement->execute(['storage_key' => $storageKey]);
+            $row = $statement->fetch();
+        } catch (\Throwable $error) {
+            throw FileException::internal('文件元数据读取失败', $error);
+        }
+        if (!is_array($row)) {
+            return null;
+        }
+
+        return $this->hydrate($row);
+    }
+
     public function search(FileQuery $query): FilePage
     {
         [$where, $params] = $this->where($query);

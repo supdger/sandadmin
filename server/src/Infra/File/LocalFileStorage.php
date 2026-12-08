@@ -8,26 +8,31 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\File;
 
 use Sandadmin\Domain\File\FileException;
+use Sandadmin\Domain\File\ObjectKey;
+use Sandadmin\Domain\File\SecureObjectStorage;
 
 /**
- * 1.0 只接本机磁盘，一切写/删/判存都经 SafeFs 收口（M-03）：
- * 根内限定 + lstat 拒软链 + 原子写 + 显式权限位。
- * 对象键是随机生成的 storage_key，原始文件名只写 sand_system_file 元数据；
- * 存储根在 web 根之外（config/file.php 默认 runtime/files）。
+ * 本机安全磁盘适配器：根内限定 + lstat 拒软链 + 原子写 + 显式权限位。
+ * 对象键第一段强制是组织号，适配器实例绑定同一组织号；跨组织键直接拒绝。
+ * 存储根在 web 根之外，原始文件名只写元数据，不进入对象键。
  */
-final class LocalFileStorage
+final class LocalFileStorage implements SecureObjectStorage
 {
-    public const KEY_PATTERN = '/\A[a-f0-9]{32}\z/';
-
     private function __construct(
         private readonly SafeFs $safe,
-        private readonly string $root,
+        private readonly int $orgId,
+        private readonly ?TemporaryUrlSigner $signer,
+        private readonly string $downloadPath,
     ) {
     }
 
-    public static function open(string $root): self
-    {
-        if ($root === '') {
+    public static function open(
+        string $root,
+        int $orgId = 1,
+        ?TemporaryUrlSigner $signer = null,
+        string $downloadPath = '/api/admin/v1/file-objects/download',
+    ): self {
+        if ($root === '' || $orgId < 1) {
             throw FileException::internal('存储配置无效');
         }
         try {
@@ -40,17 +45,46 @@ final class LocalFileStorage
             throw FileException::internal('存储目录不可用');
         }
 
-        return new self($safe, $resolved);
+        return new self($safe, $orgId, $signer, $downloadPath);
     }
 
     /**
-     * 流式写入并返回随机对象键；键冲突时重试。
-     * 写盘经 SafeFs 原子写：同目录临时文件 + rename 落位，权限位显式 0640。
+     * 兼容既有上传入口：流式写入并返回随机对象键字符串。
      *
      * @param resource $stream
      */
     public function writeStream(mixed $stream): string
     {
+        return $this->write($stream);
+    }
+
+    /**
+     * @param resource $stream
+     */
+    public function write(mixed $stream, ?int $maxBytes = null): string
+    {
+        $key = null;
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $candidate = ObjectKey::mint($this->orgId);
+            if (!$this->exists($candidate->value)) {
+                $key = $candidate;
+                break;
+            }
+        }
+        if (!$key instanceof ObjectKey) {
+            throw FileException::internal('无法分配文件存储键');
+        }
+        $this->put($key->value, $stream, $maxBytes);
+
+        return $key->value;
+    }
+
+    /**
+     * @param resource $stream
+     */
+    public function put(string $key, mixed $stream, ?int $maxBytes = null): int
+    {
+        $objectKey = $this->key($key);
         if (!is_resource($stream)) {
             throw FileException::invalid(['file' => ['上传内容不是可读流']]);
         }
@@ -58,20 +92,35 @@ final class LocalFileStorage
             throw FileException::internal('无法读取上传内容');
         }
         try {
-            $key = $this->allocateKey();
-            $this->safe->writeStream($key, $stream, 0640);
+            return $this->safe->writeStream($objectKey->value, $stream, 0640, $maxBytes);
         } catch (SafeFsException $error) {
+            if ($error->reason === SafeFsException::SIZE_EXCEEDED) {
+                throw FileException::tooLarge();
+            }
+
             throw FileException::internal('文件写入失败', $error);
         }
+    }
 
-        return $key;
+    /**
+     * @return resource
+     */
+    public function read(string $key): mixed
+    {
+        $path = $this->localPath($key);
+        $stream = fopen($path, 'rb');
+        if ($stream === false) {
+            throw FileException::notFound();
+        }
+
+        return $stream;
     }
 
     public function exists(string $key): bool
     {
-        self::assertKey($key);
+        $objectKey = $this->key($key);
         try {
-            return $this->safe->kind($key) === 'file';
+            return $this->safe->kind($objectKey->value) === 'file';
         } catch (SafeFsException $error) {
             throw FileException::internal('无法读取存储', $error);
         }
@@ -79,41 +128,50 @@ final class LocalFileStorage
 
     public function delete(string $key): void
     {
-        self::assertKey($key);
+        $objectKey = $this->key($key);
         try {
-            if ($this->safe->kind($key) === null) {
+            if ($this->safe->kind($objectKey->value) === null) {
                 return;
             }
-            $this->safe->removeFile($key);
+            $this->safe->removeFile($objectKey->value);
         } catch (SafeFsException $error) {
             throw FileException::internal('文件删除失败', $error);
         }
     }
 
+    public function temporaryUrl(string $key, \DateTimeImmutable $expiresAt): string
+    {
+        $objectKey = $this->key($key);
+        if ($this->signer === null) {
+            throw FileException::internal('临时下载签名配置缺失');
+        }
+        $separator = str_contains($this->downloadPath, '?') ? '&' : '?';
+
+        return $this->downloadPath . $separator . $this->signer->signQuery($objectKey, $expiresAt);
+    }
+
     /** 本机存储下对象键即根目录内相对路径；仅下载响应使用。 */
     public function localPath(string $key): string
     {
-        self::assertKey($key);
-
-        return $this->root . DIRECTORY_SEPARATOR . $key;
-    }
-
-    private static function assertKey(string $key): void
-    {
-        if (preg_match(self::KEY_PATTERN, $key) !== 1) {
-            throw FileException::internal('存储键无效');
+        $objectKey = $this->key($key);
+        try {
+            return $this->safe->resolve($objectKey->value);
+        } catch (SafeFsException $error) {
+            throw FileException::internal('文件存储路径不安全', $error);
         }
     }
 
-    private function allocateKey(): string
+    private function key(string $key): ObjectKey
     {
-        for ($attempt = 0; $attempt < 3; $attempt++) {
-            $key = bin2hex(random_bytes(16));
-            if ($this->safe->kind($key) === null) {
-                return $key;
-            }
+        try {
+            $objectKey = ObjectKey::parse($key);
+        } catch (\InvalidArgumentException $error) {
+            throw FileException::internal('存储键无效', $error);
+        }
+        if (!$objectKey->belongsTo($this->orgId)) {
+            throw FileException::denied();
         }
 
-        throw FileException::internal('无法分配文件存储键');
+        return $objectKey;
     }
 }

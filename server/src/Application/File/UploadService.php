@@ -19,7 +19,7 @@ use Sandadmin\Domain\File\UsageDraft;
 use Sandadmin\Domain\Idempotency\IdempotencyConflict;
 use Sandadmin\Domain\Idempotency\IdempotencyStore;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
-use Sandadmin\Infra\File\LocalFileStorage;
+use Sandadmin\Domain\File\SecureObjectStorage;
 
 /**
  * POST /files 的上传主流程：限长复制 → 内容嗅探 → 扩展名+MIME 双白名单 →
@@ -31,12 +31,13 @@ final class UploadService
     private const ROUTE = 'POST /api/admin/v1/files';
 
     public function __construct(
-        private readonly LocalFileStorage $storage,
+        private readonly SecureObjectStorage $storage,
         private readonly FileRepository $files,
         private readonly StorageConfig $config,
         private readonly FinfoMimeSniffer $sniffer,
         private readonly BoundedCopier $copier,
         private readonly ?IdempotencyStore $idempotency = null,
+        private readonly ?FileSignatureValidator $signatures = null,
     ) {
     }
 
@@ -72,6 +73,13 @@ final class UploadService
             if ($extension !== '' && !in_array($extension, $this->config->allowedExtensions, true)) {
                 throw FileException::typeNotAllowed();
             }
+            ($this->signatures ?? new FileSignatureValidator())->validate(
+                $pending->stream(),
+                $extension,
+                $mime,
+                $this->config->allowedMimeTypes,
+                $this->config->allowedExtensions,
+            );
             $kind = FileKind::fromMediaType($mime, $extension);
             // 上传人恒为已登录用户；无身份时幂等键无处可记，直接跳过幂等
             $idemUser = $uploaderId !== null && $uploaderId > 0 ? $uploaderId : null;
@@ -79,7 +87,7 @@ final class UploadService
                 ? $this->requestHash($pending->sha256, $name, $visibility, $usage)
                 : null;
             $this->assertReplayable($idemUser, $idempotencyKey, $requestHash);
-            $storageKey = $this->storage->writeStream($pending->stream());
+            $storageKey = $this->storage->write($pending->stream(), $this->config->maxBytes);
             $draft = new FileDraft(
                 originalName: $name,
                 kind: $kind,
