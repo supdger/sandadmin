@@ -230,6 +230,12 @@ final class SemverConstraint
             return [];
         }
         $segments = explode('.', $lowerName);
+        $lastIndex = array_key_last($segments);
+        foreach ($segments as $index => $segment) {
+            if (in_array($segment, ['*', 'x'], true) && $index !== $lastIndex) {
+                throw new \InvalidArgumentException('通配符位置非法：' . $version);
+            }
+        }
         if (in_array($segments[0], ['*', 'x'], true)) {
             return [];
         }
