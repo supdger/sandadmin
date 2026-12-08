@@ -12,6 +12,8 @@ namespace Sandadmin\Task;
 use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\PluginRegistry;
 
 /**
  * 任务子系统的运行时装配：存储、投递、执行、处理器清单。
@@ -46,14 +48,10 @@ final readonly class TaskRuntime
         $taskConfig = config('task');
 
         try {
-            $database = $registry->hostDatabase();
-
-            return self::fromPdo(
-                $database->pdo(),
+            return self::fromRegistry(
+                $registry,
                 is_array($taskConfig) ? $taskConfig : [],
                 self::workerId(),
-                $database,
-                $registry,
             );
         } catch (\Throwable $exception) {
             error_log('task 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
@@ -67,6 +65,48 @@ final readonly class TaskRuntime
         $host = gethostname();
 
         return ($host === false ? 'localhost' : $host) . '-' . getmypid();
+    }
+
+    /**
+     * 经宿主连接注册表装配任务运行时，同时绑定受信任插件任务调度域。
+     *
+     * @param array<array-key, mixed> $taskConfig config/task.php 原始数组
+     */
+    public static function fromRegistry(
+        ConnectionRegistry $registry,
+        array $taskConfig,
+        string $workerId,
+        ?TaskHandlerFactory $handlers = null,
+        ?PluginRegistry $plugins = null,
+    ): self {
+        $database = $registry->hostDatabase();
+        $resolvedPlugins = $plugins ?? new DbalPluginRegistry($database->dbal());
+        $registry->resolvePluginScope($resolvedPlugins);
+        $config = TaskConfig::fromArray($taskConfig);
+        $store = new PdoTaskStore($database->pdo());
+        $clock = new SystemClock();
+        $resolvedHandlers = $handlers ?? new MappedTaskHandlerFactory(TaskHandlerCatalog::host());
+
+        return new self(
+            store: $store,
+            dispatcher: new TaskDispatcher($store, $clock),
+            executor: new TaskExecutor(
+                $store,
+                $resolvedHandlers,
+                $clock,
+                $workerId,
+                $config,
+                null,
+                self::taskLogger(),
+                $registry,
+                $registry,
+                $resolvedPlugins,
+            ),
+            handlers: $resolvedHandlers,
+            config: $config,
+            database: $database,
+            lifecycle: $registry,
+        );
     }
 
     /**

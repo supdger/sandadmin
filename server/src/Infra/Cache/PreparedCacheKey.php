@@ -24,21 +24,30 @@ final class PreparedCacheKey
         private readonly string $deployment,
         private readonly string $domain,
         private readonly string $namespace,
+        private readonly string $releaseVersion,
         private readonly string $datasetDigest,
     ) {
     }
 
     /**
-     * @param array{domain?: mixed, schema_version?: mixed, dataset_digest?: mixed} $allowEntry
+     * @param array{domain?: mixed, schema_version?: mixed, release_version?: mixed, dataset_digest?: mixed} $allowEntry
      *        cache-fallback.php 里匹配到的白名单条目
      */
     public static function create(array $allowEntry, string $deployment, string $namespace, string $businessKey): self
     {
         $domain = $allowEntry['domain'] ?? null;
         $schemaVersion = $allowEntry['schema_version'] ?? null;
+        $releaseVersion = $allowEntry['release_version'] ?? null;
         $datasetDigest = $allowEntry['dataset_digest'] ?? null;
-        if (!is_string($domain) || !is_string($schemaVersion) || !is_string($datasetDigest) || $datasetDigest === '') {
-            throw new \InvalidArgumentException('白名单条目缺少 domain/schema_version/dataset_digest');
+        if (
+            !is_string($domain)
+            || !is_string($schemaVersion)
+            || !is_string($releaseVersion)
+            || $releaseVersion === ''
+            || !is_string($datasetDigest)
+            || $datasetDigest === ''
+        ) {
+            throw new \InvalidArgumentException('白名单条目缺少 domain/schema_version/release_version/dataset_digest');
         }
 
         return new self(
@@ -46,6 +55,7 @@ final class PreparedCacheKey
             $deployment,
             $domain,
             $namespace,
+            $releaseVersion,
             $datasetDigest,
         );
     }
@@ -60,12 +70,21 @@ final class PreparedCacheKey
         return $this->domain;
     }
 
+    public function releaseVersion(): string
+    {
+        return $this->releaseVersion;
+    }
+
     public function datasetDigest(): string
     {
         return $this->datasetDigest;
     }
 
-    /** 同版本激活哨兵键：与数据键共享除业务键外的全部版本段。 */
+    /**
+     * 同发布版本唯一激活哨兵键：以 release_version 为维度，不包含 dataset_digest。
+     * 同一发布版本发生缩集（如 A+B -> A）重跑预热时，先撤掉并覆写同一激活记录，
+     * 彻底失效旧摘要下的所有残留键，防止旧 B 继续可读。
+     */
     public function activationKey(): CacheKey
     {
         return CacheKey::create(
@@ -73,7 +92,7 @@ final class PreparedCacheKey
             $this->domain,
             $this->namespace,
             $this->key->schemaVersion(),
-            $this->datasetDigest,
+            $this->releaseVersion,
             self::ACTIVATION_SENTINEL,
         );
     }

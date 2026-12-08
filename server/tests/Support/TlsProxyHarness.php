@@ -124,7 +124,11 @@ final class TlsProxyHarness
             self::startProxy($scheme, $base['host'], $base['port'], $directory, $certificate);
         }
         self::startProxy($scheme . '-plain', $plain['host'], $plain['port'], $directory, 'plain', 'good', $base['port']);
-        $fixtures[$scheme] = ['directory' => $directory, 'base' => $base, 'plain' => $plain];
+        $fixture = ['directory' => $directory, 'base' => $base, 'plain' => $plain];
+        if ($scheme === 'pgsql') {
+            self::assertProxiedPostgresMajor(self::proxiedConfig($fixture, 'good'));
+        }
+        $fixtures[$scheme] = $fixture;
 
         return $fixtures[$scheme];
     }
@@ -171,7 +175,8 @@ final class TlsProxyHarness
     }
 
     /**
-     * 随当前测试矩阵选择真实镜像版本（PG15 / PG17 / MySQL 8.4），禁止硬编码单一 PG15。
+     * 随当前测试矩阵选择真实镜像版本（PG15 / PG17 / MySQL 8.4），禁止硬编码单一 PG15，
+     * 也不允许 SAND_TLS_PG_IMAGE 旁路跳过主版本一致性核验。
      */
     private static function resolveImage(string $scheme): string
     {
@@ -180,10 +185,18 @@ final class TlsProxyHarness
 
             return is_string($override) && trim($override) !== '' ? trim($override) : 'mysql:8.4';
         }
+        $major = self::expectedPostgresMajor();
         $override = getenv('SAND_TLS_PG_IMAGE');
         if (is_string($override) && trim($override) !== '') {
             return trim($override);
         }
+
+        return 'postgres:' . $major;
+    }
+
+    /** 探测当前作业目标 PG 主版本并与 SAND_TLS_EXPECTED_PG_MAJOR 对账，无法确认即显式失败。 */
+    private static function expectedPostgresMajor(): int
+    {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || !str_starts_with(strtolower($url), 'pgsql://')) {
             throw new \RuntimeException('TLS PG 版本探测缺少有效 SAND_TEST_DB_URL');
@@ -204,11 +217,44 @@ final class TlsProxyHarness
             throw new \RuntimeException('TLS PG 主版本低于支持下限 15');
         }
         $expected = getenv('SAND_TLS_EXPECTED_PG_MAJOR');
-        if (is_string($expected) && trim($expected) !== '' && (int) trim($expected) !== $major) {
-            throw new \RuntimeException('TLS PG 主版本与当前作业不符：期望 ' . trim($expected) . '，实际 ' . $major);
+        if (is_string($expected) && trim($expected) !== '') {
+            if (!ctype_digit(trim($expected))) {
+                throw new \RuntimeException('SAND_TLS_EXPECTED_PG_MAJOR 格式非法：' . trim($expected));
+            }
+            if ((int) trim($expected) !== $major) {
+                throw new \RuntimeException('TLS PG 主版本与当前作业不符：期望 ' . trim($expected) . '，实际 ' . $major);
+            }
         }
 
-        return 'postgres:' . $major;
+        return $major;
+    }
+
+    /**
+     * 通过成功的 good TLS 代理会话实测后端 PostgreSQL 主版本。
+     * 即使设置了 SAND_TLS_PG_IMAGE 覆盖镜像，也必须以代理会话实测主版本对账，
+     * 无法确认或与当前 PG 作业主版本不一致时显式失败。
+     *
+     * @param TlsConfig $proxiedGoodConfig
+     */
+    private static function assertProxiedPostgresMajor(array $proxiedGoodConfig): void
+    {
+        $expectedMajor = self::expectedPostgresMajor();
+        try {
+            $pdo = DatabaseStartupCheck::connect($proxiedGoodConfig, DatabaseSession::PURPOSE_RUNTIME);
+            $stmt = $pdo->query('SHOW server_version_num');
+            $verNum = $stmt instanceof \PDOStatement ? (int) $stmt->fetchColumn() : 0;
+        } catch (\Throwable $error) {
+            throw new \RuntimeException('TLS 代理会话无法确认 PostgreSQL 后端主版本', 0, $error);
+        }
+        $actualMajor = intdiv($verNum, 10000);
+        if ($actualMajor < 15) {
+            throw new \RuntimeException('TLS 代理会话实测 PostgreSQL 主版本非法：' . $actualMajor);
+        }
+        if ($actualMajor !== $expectedMajor) {
+            throw new \RuntimeException(
+                'TLS 代理会话实测 PostgreSQL 主版本与当前作业不符：期望 ' . $expectedMajor . '，实际 ' . $actualMajor,
+            );
+        }
     }
 
     /**

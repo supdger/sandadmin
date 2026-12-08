@@ -10,8 +10,12 @@ namespace Sandadmin\Tests\Integration\Infra\Cache;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Cache\CacheBudget;
+use Sandadmin\Infra\Cache\CacheCircuit;
+use Sandadmin\Infra\Cache\CacheLookup;
 use Sandadmin\Infra\Cache\CacheMaintenanceWorker;
 use Sandadmin\Infra\Cache\CachePrewarmDataset;
+use Sandadmin\Infra\Cache\FallbackCache;
 use Sandadmin\Infra\Cache\RedisHealthProbe;
 use Sandadmin\Infra\Cache\DatabaseCacheStore;
 use Sandadmin\Infra\Cache\PreparedCacheKey;
@@ -338,5 +342,44 @@ final class CachePrewarmTest extends TestCase
             true,
             $approvedDataset,
         );
+    }
+
+    public function testSameReleaseVersionShrinkRevokesOldDatasetAndBlocksRemovedKey(): void
+    {
+        $conn = $this->conn;
+        self::assertNotNull($conn);
+        $entriesAB = [
+            ['business_key' => 'color:list', 'payload' => '{"colors":["red"]}'],
+            ['business_key' => 'color:removed', 'payload' => '{"colors":["legacy"]}'],
+        ];
+        $allowAB = $this->allowEntry($entriesAB);
+        $this->runPrewarm($entriesAB, true, $this->dataset($entriesAB));
+
+        $clock = static fn (): float => 1000.0;
+        $fallback = new FallbackCache(
+            new DatabaseCacheStore($conn),
+            new CacheBudget($clock, 32, 32, 16),
+            new CacheCircuit($clock),
+        );
+        $oldA = PreparedCacheKey::create($allowAB, 'deploy-test', 'core', 'color:list');
+        $oldB = PreparedCacheKey::create($allowAB, 'deploy-test', 'core', 'color:removed');
+        self::assertSame(CacheLookup::HIT, $fallback->lookup($oldA)->status());
+        self::assertSame(CacheLookup::HIT, $fallback->lookup($oldB)->status());
+
+        // 同一发布版本 1.1.0 从 A+B 缩集到 A：重跑预热必须撤掉旧摘要激活并覆写唯一发布版哨兵
+        $entriesA = [
+            ['business_key' => 'color:list', 'payload' => '{"colors":["red"]}'],
+        ];
+        $allowA = $this->allowEntry($entriesA);
+        self::assertSame($allowAB['release_version'], $allowA['release_version']);
+        self::assertNotSame($allowAB['dataset_digest'], $allowA['dataset_digest']);
+        $this->runPrewarm($entriesA, true, $this->dataset($entriesA));
+
+        $newA = PreparedCacheKey::create($allowA, 'deploy-test', 'core', 'color:list');
+        $newB = PreparedCacheKey::create($allowA, 'deploy-test', 'core', 'color:removed');
+        self::assertSame(CacheLookup::HIT, $fallback->lookup($newA)->status(), '缩集后的新 A 必须可读');
+        self::assertSame(CacheLookup::UNAVAILABLE, $fallback->lookup($oldB)->status(), '同发布版缩集后旧摘要 B 必须不可再读');
+        self::assertSame(CacheLookup::UNAVAILABLE, $fallback->lookup($newB)->status(), '缩集移除的键 B 按新摘要也必须不可读');
+        self::assertSame(CacheLookup::UNAVAILABLE, $fallback->lookup($oldA)->status(), '旧摘要 A 的激活记录已被撤销，不得再读');
     }
 }

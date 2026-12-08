@@ -490,12 +490,16 @@ function ocStructureDigest(PDO $pdo, string $dialect): ?string
  * @param array<string,mixed> $plan
  * @return list<array<string,mixed>>
  */
-function ocVerifyAgainstDatabase(array $plan, bool $probe): array
+function ocVerifyAgainstDatabase(array $plan, bool $probe, ?int $byteLimitOverride = null): array
 {
     $issues = [];
     if (!$probe) {
         return $issues;
     }
+    // 仅允许向下收紧临时字节阈值（供真实分区/TOAST 超阈验证），绝不允许放宽超过 OC_BYTE_LIMIT。
+    $byteLimit = $byteLimitOverride !== null && $byteLimitOverride > 0 && $byteLimitOverride < OC_BYTE_LIMIT
+        ? $byteLimitOverride
+        : OC_BYTE_LIMIT;
     $url = getenv('SAND_TEST_DB_URL');
     if (!is_string($url) || trim($url) === '') {
         ocAdd($issues, 'PROBE_UNCONFIGURED', ['scope' => 'probe']);
@@ -604,11 +608,11 @@ function ocVerifyAgainstDatabase(array $plan, bool $probe): array
             if ((int) $stats['rows'] > OC_ROW_LIMIT) {
                 ocAdd($issues, 'ROW_LIMIT_EXCEEDED', ['table' => $table, 'rows' => $stats['rows'], 'limit' => OC_ROW_LIMIT]);
             }
-            if ($bytes > OC_BYTE_LIMIT) {
-                ocAdd($issues, 'BYTE_LIMIT_EXCEEDED', ['table' => $table, 'bytes' => $bytes, 'limit' => OC_BYTE_LIMIT]);
+            if ($bytes > $byteLimit) {
+                ocAdd($issues, 'BYTE_LIMIT_EXCEEDED', ['table' => $table, 'bytes' => $bytes, 'limit' => $byteLimit]);
             }
-            if ($stats['partition_total_bytes'] > OC_BYTE_LIMIT) {
-                ocAdd($issues, 'BYTE_LIMIT_EXCEEDED', ['table' => $table, 'bytes' => $stats['partition_total_bytes'], 'limit' => OC_BYTE_LIMIT, 'scope' => 'partitions']);
+            if ($stats['partition_total_bytes'] > $byteLimit) {
+                ocAdd($issues, 'BYTE_LIMIT_EXCEEDED', ['table' => $table, 'bytes' => $stats['partition_total_bytes'], 'limit' => $byteLimit, 'scope' => 'partitions']);
             }
         }
     } catch (Throwable) {
@@ -624,7 +628,7 @@ function ocVerifyAgainstDatabase(array $plan, bool $probe): array
 }
 
 /** @return list<array<string,mixed>> */
-function ocCheckPlan(string $planPath, bool $probe = false): array
+function ocCheckPlan(string $planPath, bool $probe = false, ?int $byteLimitOverride = null): array
 {
     $issues = [];
     try {
@@ -646,7 +650,7 @@ function ocCheckPlan(string $planPath, bool $probe = false): array
         ocAdd($issues, $error->getMessage());
     }
 
-    return array_merge(ocWithScope($issues, 'offline'), ocVerifyAgainstDatabase($plan, $probe));
+    return array_merge(ocWithScope($issues, 'offline'), ocVerifyAgainstDatabase($plan, $probe, $byteLimitOverride));
 }
 
 /** @param list<array<string,mixed>> $issues */

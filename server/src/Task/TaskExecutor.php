@@ -11,8 +11,14 @@ namespace Sandadmin\Task;
 
 use Psr\Log\LoggerInterface;
 use Sandadmin\Http\RequestIds;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
 use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\PluginRegistry;
 
 /**
  * 单轮执行：认领一个任务、交给对应处理器、按结果回写终态。
@@ -41,6 +47,8 @@ final class TaskExecutor
         private readonly ?RequestScope $scope = null,
         private readonly ?LoggerInterface $logger = null,
         private readonly ?ConnectionLifecycleInterface $lifecycle = null,
+        private readonly ?ConnectionRegistry $registry = null,
+        private readonly ?PluginRegistry $plugins = null,
     ) {
     }
 
@@ -72,7 +80,20 @@ final class TaskExecutor
                 $this->config->leaseSeconds,
                 $deadline,
             );
-            $result = $handler->handle($claimed, $progress);
+            if ($handler instanceof PluginTaskHandler) {
+                if (!$this->registry instanceof ConnectionRegistry) {
+                    throw new ConnectionAccessException('插件任务调度缺少宿主连接注册表，不能签发插件连接身份');
+                }
+                $plugins = $this->plugins ?? new DbalPluginRegistry($this->registry->host());
+                $pluginScope = $this->registry->resolvePluginScope($plugins);
+                $result = $pluginScope->dispatch(
+                    $handler->pluginCode(),
+                    PluginExecutionEntrypoint::Task,
+                    static fn (PluginConnectionIdentity $plugin): ?array => $handler->handleForPlugin($claimed, $progress, $plugin),
+                );
+            } else {
+                $result = $handler->handle($claimed, $progress);
+            }
             $this->assertResult($result);
             // 成功回写前先断言 handler 没留事务；残留会在 catch 中按失败回写。
             $this->lifecycle?->assertNoTransactions();

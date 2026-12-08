@@ -31,24 +31,31 @@ jobs:
             image: postgres:15
             pg_major: "15"
             db_port: 5432
+            migration_db_port: 5434
             health_cmd: "pg_isready -U postgres"
             test_db_url: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
+            migration_test_db_url: pgsql://postgres:gate_test_pw@127.0.0.1:5434/sand_migration_test
           - db: postgres-17
             family: pgsql
             image: postgres:17
             pg_major: "17"
             db_port: 5432
+            migration_db_port: 5434
             health_cmd: "pg_isready -U postgres"
             test_db_url: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
+            migration_test_db_url: pgsql://postgres:gate_test_pw@127.0.0.1:5434/sand_migration_test
           # MySQL 8.4 LTS 推荐线（8.0 系列不再占槽位）。
           - db: mysql-8.4
             family: mysql
             image: mysql:8.4
             pg_major: ""
             db_port: 3306
+            migration_db_port: 3308
             health_cmd: "mysqladmin ping -h 127.0.0.1 -uroot -pgate_test_pw"
             test_db_url: mysql://root:gate_test_pw@127.0.0.1:3306/sand_test
+            migration_test_db_url: mysql://root:gate_test_pw@127.0.0.1:3308/sand_migration_test
     env:
+      APP_ENV: test
       SAND_TLS_EXPECTED_PG_MAJOR: ${{ matrix.pg_major }}
       SAND_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     services:
@@ -70,6 +77,21 @@ jobs:
           MYSQL_DATABASE: sand_test
         ports:
           - ${{ matrix.db_port }}:${{ matrix.db_port }}
+        options: >-
+          --health-cmd "${{ matrix.health_cmd }}"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      # 独立预分配迁移测试库：供 MigrationRunnerTest 与 RemainingMigrationTest 真实执行升级/回退验证，不再跳过。
+      migration_db:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_PASSWORD: gate_test_pw
+          POSTGRES_DB: sand_migration_test
+          MYSQL_ROOT_PASSWORD: gate_test_pw
+          MYSQL_DATABASE: sand_migration_test
+        ports:
+          - ${{ matrix.migration_db_port }}:${{ matrix.db_port }}
         options: >-
           --health-cmd "${{ matrix.health_cmd }}"
           --health-interval 10s
@@ -154,10 +176,17 @@ jobs:
             echo "${{ matrix.db }} 基线表 sand_system_user 未就绪，integration 不能按跳过口径放行" >&2
             exit 1
           fi
+          if [ "${{ matrix.family }}" = "pgsql" ]; then
+            PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=${{ matrix.migration_db_port }} user=postgres dbname=sand_migration_test" -tAc "SELECT 1" >/dev/null
+          else
+            php -r '$pdo = new PDO("mysql:host=127.0.0.1;port=" . (int) getenv("MIGRATION_DB_PORT") . ";dbname=sand_migration_test", "root", "gate_test_pw"); if ((int) $pdo->query("SELECT 1")->fetchColumn() !== 1) { exit(1); }'
+          fi
           echo "SAND_TEST_DB_URL=${{ matrix.test_db_url }}" >> "$GITHUB_ENV"
-          echo "基线就绪：集成测试真实执行"
+          echo "SAND_MIGRATION_TEST_DB_URL=${{ matrix.migration_test_db_url }}" >> "$GITHUB_ENV"
+          echo "基线与预分配迁移测试库就绪：集成测试与迁移测试真实执行"
         env:
           DB_PORT: ${{ matrix.db_port }}
+          MIGRATION_DB_PORT: ${{ matrix.migration_db_port }}
 
       - name: PHPUnit
         run: vendor/bin/phpunit

@@ -8,11 +8,16 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Db\Connection;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Application\File\FileRuntime;
+use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\Observation\SqlLogObserver;
 use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Task\TaskExecutor;
+use Sandadmin\Task\TaskRuntime;
 use support\Container;
 
 /**
@@ -21,11 +26,21 @@ use support\Container;
  */
 final class ConnectionRegistry implements ConnectionRegistryInterface, ConnectionLifecycleInterface
 {
+    /** @var list<class-string> */
+    private const TRUSTED_SCHEDULERS = [
+        BizKernel::class,
+        TaskRuntime::class,
+        TaskExecutor::class,
+        FileRuntime::class,
+    ];
+
     /** @var array<string, ConnectionDefinition> */
     private array $definitions = [];
 
     /** @var array<string, ProcessDatabase> */
     private array $databases = [];
+
+    private ?PluginExecutionScope $pluginScope = null;
 
     /**
      * @param list<ConnectionDefinition> $definitions
@@ -102,13 +117,40 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         return $this->database(ConnectionOwnerType::Host, null, $name, $usage);
     }
 
+    /**
+     * @internal 仅供宿主受信任调度内核（HTTP/任务/文件）绑定并复用本注册表唯一的插件执行域。
+     */
+    public function resolvePluginScope(PluginRegistry $plugins): PluginExecutionScope
+    {
+        $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2);
+        $caller = $trace[1]['class'] ?? null;
+        if (!is_string($caller) || !in_array($caller, self::TRUSTED_SCHEDULERS, true)) {
+            throw new ConnectionAccessException('禁止非宿主受信任调度内核绑定插件执行域');
+        }
+        if ($this->pluginScope === null) {
+            $this->pluginScope = PluginExecutionScope::bindForHostScheduler($plugins);
+
+            return $this->pluginScope;
+        }
+        if (!$this->pluginScope->usesRegistry($plugins)) {
+            throw new ConnectionAccessException('连接注册表已绑定宿主插件账本，禁止替换');
+        }
+
+        return $this->pluginScope;
+    }
+
     private function pluginDatabase(
         PluginConnectionIdentity $plugin,
         string $name,
         ConnectionUsage $usage = ConnectionUsage::RuntimeWrite,
     ): ProcessDatabase {
-        if (!$plugin->isCurrentExecution() || !$plugin->isInstalled()) {
-            throw new ConnectionAccessException("插件 {$plugin->code()} 连接身份不是当前内核执行上下文或已失效");
+        if (
+            !$this->pluginScope instanceof PluginExecutionScope
+            || !$plugin->belongsTo($this->pluginScope)
+            || !$plugin->isCurrentExecution()
+            || !$plugin->isInstalled()
+        ) {
+            throw new ConnectionAccessException("插件 {$plugin->code()} 连接身份不是当前宿主调度上下文或已失效");
         }
 
         return $this->database(ConnectionOwnerType::Plugin, $plugin->code(), $name, $usage);

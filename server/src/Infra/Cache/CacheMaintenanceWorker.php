@@ -206,7 +206,8 @@ final class CacheMaintenanceWorker
         }
         $store = new DatabaseCacheStore($conn);
         try {
-            // 同版本重跑先撤旧激活：此后任何失败都不会留下可读的老激活记录
+            // 同发布版本重跑（含 A+B -> A 缩集）先撤该发布版唯一激活哨兵：
+            // 旧摘要对应的激活记录立刻失效，此后任何失败都不会留下可读残态。
             $this->deleteActivation($conn, $lock, $lease, $store, $activationDigest);
             foreach (array_chunk($expectedRows, self::PREWARM_BATCH) as $chunk) {
                 $clock = hrtime(true) / 1e9;

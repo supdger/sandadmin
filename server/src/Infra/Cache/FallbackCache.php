@@ -47,9 +47,17 @@ final class FallbackCache
             $this->budget->release();
         }
         $this->circuit->reportSuccess();
-        // 激活哨兵缺失、结构损坏或当前键不在本次已验批次清单中，均视为不可读（防同版本缩集残留）
+        // 激活哨兵缺失、发布版本/数据摘要不符或当前键不在本次已验批次清单中，均视为不可读（防同发布版缩集残留）
         $activationRow = $rows[bin2hex($key->activationKey()->digest())] ?? null;
-        if ($activationRow === null || !$this->isKeyBatchApproved($activationRow['payload'], bin2hex($dataKey->digest()))) {
+        if (
+            $activationRow === null
+            || !$this->isKeyBatchApproved(
+                $activationRow['payload'],
+                bin2hex($dataKey->digest()),
+                $key->releaseVersion(),
+                $key->datasetDigest(),
+            )
+        ) {
             return CacheLookup::unavailable();
         }
         $row = $rows[bin2hex($dataKey->digest())] ?? null;
@@ -74,9 +82,13 @@ final class FallbackCache
         }
     }
 
-    /** 校验激活哨兵中已验批次清单，阻断同版本缩集预热后旧键残留被误读。 */
-    private function isKeyBatchApproved(mixed $activationPayload, string $dataDigestHex): bool
-    {
+    /** 校验激活哨兵中发布版本、数据摘要与已验批次清单，阻断同发布版缩集预热后旧摘要键残留被误读。 */
+    private function isKeyBatchApproved(
+        mixed $activationPayload,
+        string $dataDigestHex,
+        string $expectedReleaseVersion,
+        string $expectedDatasetDigest,
+    ): bool {
         if (is_resource($activationPayload)) {
             $activationPayload = stream_get_contents($activationPayload);
         }
@@ -89,6 +101,12 @@ final class FallbackCache
             return false;
         }
         if (!is_array($decoded) || ($decoded['activated'] ?? null) !== true) {
+            return false;
+        }
+        if (($decoded['release_version'] ?? null) !== $expectedReleaseVersion) {
+            return false;
+        }
+        if (($decoded['dataset_digest'] ?? null) !== $expectedDatasetDigest) {
             return false;
         }
         $approved = $decoded['approved_key_digests'] ?? null;

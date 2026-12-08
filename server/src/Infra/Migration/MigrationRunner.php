@@ -29,6 +29,7 @@ final class MigrationRunner
     /** @var array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string}|null */
     private ?array $protectedTarget = null;
 
+    /** @param (\Closure(string, string): void)|null $afterProtectedTableLock 回退窗口持排他表锁后、执行删表前的同步钩子（仅用于集成测试协调迟到连接，生产默认 null） */
     public function __construct(
         private readonly Connection $conn,
         private readonly MigrationCatalog $catalog,
@@ -36,6 +37,7 @@ final class MigrationRunner
         private readonly string $actor,
         ?MigrationSchema $schema = null,
         ?MigrationDownPolicy $downPolicy = null,
+        private readonly ?\Closure $afterProtectedTableLock = null,
     ) {
         $this->ledger = new MigrationLedger($conn);
         $this->lock = new MigrationLock($conn);
@@ -673,6 +675,9 @@ final class MigrationRunner
                 $this->conn->executeStatement('LOCK TABLE ' . $protectedTable . ' IN ACCESS EXCLUSIVE MODE NOWAIT');
                 $this->assertTableConsumersAbsent($file->version, $protectedTable);
                 $this->assertTableZeroRows($file->version, $protectedTable);
+                if ($this->afterProtectedTableLock instanceof \Closure) {
+                    $this->afterProtectedTableLock->__invoke($file->version, $protectedTable);
+                }
             }
             $this->execNative($sql);
             $this->ledger->ensureTable();
@@ -737,6 +742,9 @@ final class MigrationRunner
                 if ($tableLocked) {
                     $this->assertTableConsumersAbsent($file->version, $protectedTable);
                     $this->assertTableZeroRows($file->version, $protectedTable);
+                    if ($this->afterProtectedTableLock instanceof \Closure) {
+                        $this->afterProtectedTableLock->__invoke($file->version, $protectedTable);
+                    }
                 }
                 foreach (SqlStatementSplitter::split($sql) as $statement) {
                     if ($this->isMysqlDataStatement($statement)) {

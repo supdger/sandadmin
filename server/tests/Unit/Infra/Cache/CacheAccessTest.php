@@ -207,6 +207,8 @@ final class CacheAccessTest extends TestCase
             bin2hex($staleKey->key()->digest()) => ['payload' => '{"stale":true}'],
             bin2hex($correct->activationKey()->digest()) => ['payload' => json_encode([
                 'activated' => true,
+                'release_version' => $correct->releaseVersion(),
+                'dataset_digest' => $correct->datasetDigest(),
                 'approved_key_digests' => [bin2hex($correct->key()->digest())],
             ], JSON_THROW_ON_ERROR)],
         ];

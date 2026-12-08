@@ -165,35 +165,53 @@ final class RemainingMigrationTest extends TestCase
 
     public function testRollbackWindowTableLockIsolatesLateConsumer(): void
     {
-        $runner = $this->runner();
-        $runner->upgrade('0011');
-        $consumer = DriverManager::getConnection(DatabaseUrlParser::parse($this->independentAccountUrl()));
-        try {
-            if (self::dialect() === MigrationDialect::Mysql) {
-                $this->conn()->executeStatement('LOCK TABLES sand_system_lock WRITE');
-                $consumer->executeStatement('SET SESSION lock_wait_timeout = 1');
-            } else {
-                $this->conn()->beginTransaction();
-                $this->conn()->executeStatement('LOCK TABLE sand_system_lock IN ACCESS EXCLUSIVE MODE');
-                $consumer->executeStatement('SET statement_timeout = 200');
-            }
-            try {
-                $consumer->fetchOne('SELECT COUNT(*) FROM sand_system_lock');
-                self::fail('回退窗口持有排他表锁时，预检后新连入消费者不得读到受保护表');
-            } catch (\Throwable) {
-                $this->addToAssertionCount(1);
-            }
-        } finally {
+        $setupRunner = $this->runner();
+        $setupRunner->upgrade('0011');
+        // 预先确保异账号已建好且具备只读权限，然后断开任何消费者连接，让 downgrade 正常进入持锁窗口。
+        $consumerUrl = $this->independentAccountUrl();
+        $probedWindows = [];
+
+        $downgradeRunner = $this->runner(function (string $version, string $table) use ($consumerUrl, &$probedWindows): void {
+            $consumer = DriverManager::getConnection(DatabaseUrlParser::parse($consumerUrl));
             try {
                 if (self::dialect() === MigrationDialect::Mysql) {
-                    $this->conn()->executeStatement('UNLOCK TABLES');
-                } elseif ($this->conn()->isTransactionActive()) {
-                    $this->conn()->rollBack();
+                    $consumer->executeStatement('SET SESSION lock_wait_timeout = 1');
+                } else {
+                    $consumer->executeStatement('SET statement_timeout = 250');
                 }
+                $blockedByLock = false;
+                try {
+                    $consumer->fetchOne('SELECT COUNT(*) FROM ' . $table);
+                } catch (\Doctrine\DBAL\Exception $error) {
+                    self::assertMatchesRegularExpression(
+                        '/statement timeout|canceling statement|lock wait timeout|lock timeout/i',
+                        $error->getMessage(),
+                        "版本 {$version} 回退窗口应触发数据库锁等待/语句超时，而非其他错误",
+                    );
+                    $blockedByLock = true;
+                }
+                self::assertTrue(
+                    $blockedByLock,
+                    "版本 {$version} 实际 downgrade() 持排他锁窗口内，迟到异账号连接不得读到受保护表 {$table}",
+                );
+                $probedWindows[$version] = $table;
             } finally {
                 $consumer->close();
             }
-        }
+        });
+
+        $report = $downgradeRunner->downgrade('host', '0007');
+        self::assertSame(
+            ['0011', '0010', '0009', '0008'],
+            array_map(static fn (array $item): string => $item['version'], $report['executed']),
+        );
+        self::assertSame(
+            ['0009' => 'sand_system_lock', '0008' => 'sand_system_id_node'],
+            $probedWindows,
+            '必须真实进入 0009 与 0008 的 downgrade() 持锁回退窗口并拦截迟到异账号',
+        );
+        self::assertFalse($this->tableExists('sand_system_lock'));
+        self::assertFalse($this->tableExists('sand_system_id_node'));
     }
 
     private function independentAccountUrl(): string
@@ -215,8 +233,10 @@ final class RemainingMigrationTest extends TestCase
         $this->conn()->executeStatement("DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sand_mig_consumer') THEN CREATE ROLE sand_mig_consumer LOGIN PASSWORD 'sand_mig_consumer_pw'; END IF; END \$\$");
         $this->conn()->executeStatement('GRANT CONNECT ON DATABASE "' . $database . '" TO sand_mig_consumer');
         $this->conn()->executeStatement('GRANT USAGE ON SCHEMA public TO sand_mig_consumer');
-        if ($this->tableExists('sand_system_lock')) {
-            $this->conn()->executeStatement('GRANT SELECT ON sand_system_lock TO sand_mig_consumer');
+        foreach (['sand_system_lock', 'sand_system_id_node'] as $table) {
+            if ($this->tableExists($table)) {
+                $this->conn()->executeStatement('GRANT SELECT ON ' . $table . ' TO sand_mig_consumer');
+            }
         }
 
         return 'pgsql://sand_mig_consumer:' . rawurlencode('sand_mig_consumer_pw') . '@' . $host . ':' . $port . '/' . $database;
@@ -238,7 +258,8 @@ final class RemainingMigrationTest extends TestCase
         }
     }
 
-    private function runner(): MigrationRunner
+    /** @param (\Closure(string, string): void)|null $afterProtectedTableLock */
+    private function runner(?\Closure $afterProtectedTableLock = null): MigrationRunner
     {
         $target = MigrationDownPolicy::probeTarget($this->conn(), self::dialect());
         $target['purpose'] = 'isolated_migration_test';
@@ -250,6 +271,7 @@ final class RemainingMigrationTest extends TestCase
             'phpunit',
             null,
             MigrationDownPolicy::forTargets([$target]),
+            $afterProtectedTableLock,
         );
     }
 

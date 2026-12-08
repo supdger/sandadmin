@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Db\Connection;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionDefinition;
 use Sandadmin\Infra\Db\Connection\ConnectionDriver;
@@ -15,6 +16,7 @@ use Sandadmin\Infra\Db\Connection\ConnectionOwnerType;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
 use Sandadmin\Infra\Db\Connection\PluginExecutionScope;
 use Sandadmin\Infra\Db\Connection\PluginIdentityState;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
@@ -57,9 +59,14 @@ final class ConnectionRegistryTest extends TestCase
     public function testPluginOwnershipIsIsolatedFromHost(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $plugin = self::pluginScope()->execute(
+        $kernel = self::bizKernel($registry);
+        $plugin = $kernel->dispatchPluginHttp(
             'inventory',
-            static fn (PluginConnectionIdentity $identity) => $registry->forPlugin($identity, 'orders'),
+            static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound) {
+                self::assertSame(PluginExecutionEntrypoint::Http, $identity->entrypoint());
+
+                return $bound->forPlugin($identity, 'orders');
+            },
         );
 
         self::assertSame('plugin_orders', $plugin->getParams()['dbname'] ?? null);
@@ -70,36 +77,64 @@ final class ConnectionRegistryTest extends TestCase
     public function testPluginCannotUseUndeclaredOwner(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $kernel = self::bizKernel($registry, 'other-plugin');
 
         $this->expectException(ConnectionAccessException::class);
-        self::pluginScope('other-plugin')->execute(
+        $kernel->dispatchPluginHttp(
             'other-plugin',
-            static fn (PluginConnectionIdentity $identity) => $registry->forPlugin($identity, 'orders'),
+            static fn (PluginConnectionIdentity $identity, ConnectionRegistry $bound) => $bound->forPlugin($identity, 'orders'),
         );
     }
 
     public function testUninstalledPluginCannotEnterConnectionExecution(): void
     {
-        $scope = new PluginExecutionScope(new MemoryPluginRegistry());
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $kernel = BizKernel::fromRegistry($registry, new MemoryPluginRegistry());
 
         $this->expectException(ConnectionAccessException::class);
-        $scope->execute('inventory', static fn (PluginConnectionIdentity $identity): string => $identity->code());
+        $kernel->dispatchPluginHttp('inventory', static fn (PluginConnectionIdentity $identity): string => $identity->code());
     }
 
-    public function testDirectIdentityIssuanceOutsideKernelScopeIsRejected(): void
+    public function testExternalCallerCannotBindScopeOrForgeIdentity(): void
     {
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
-        $scope = new PluginExecutionScope($plugins);
+
+        self::assertFalse((new \ReflectionClass(PluginExecutionScope::class))->isInstantiable());
+        try {
+            PluginExecutionScope::bindForHostScheduler($plugins);
+            self::fail('非宿主受信任调度内核不得创建插件执行域');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        try {
+            $registry->resolvePluginScope($plugins);
+            self::fail('非宿主受信任调度内核不得绑定连接注册表执行域');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+    }
+
+    public function testIdentityIssuedByAnotherRegistryIsRejected(): void
+    {
+        $registryA = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $registryB = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $kernelA = self::bizKernel($registryA);
+        self::bizKernel($registryB);
 
         $this->expectException(ConnectionAccessException::class);
-        PluginConnectionIdentity::issueFromKernel('inventory', $plugins, new PluginIdentityState(), $scope, new \Sandadmin\Infra\Db\Connection\PluginExecutionGrant());
+        $kernelA->dispatchPluginHttp(
+            'inventory',
+            static fn (PluginConnectionIdentity $identity) => $registryB->forPlugin($identity, 'orders'),
+        );
     }
 
     public function testConnectionIdentityExpiresWhenPluginExecutionReturns(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $leaked = self::pluginScope()->execute(
+        $leaked = self::bizKernel($registry)->dispatchPluginHttp(
             'inventory',
             static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => $identity,
         );
@@ -111,7 +146,7 @@ final class ConnectionRegistryTest extends TestCase
     public function testClonedConnectionIdentityExpiresWithOriginalExecution(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $copy = self::pluginScope()->execute(
+        $copy = self::bizKernel($registry)->dispatchPluginHttp(
             'inventory',
             static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => clone $identity,
         );
@@ -362,11 +397,11 @@ final class ConnectionRegistryTest extends TestCase
         ];
     }
 
-    private static function pluginScope(string $code = 'inventory'): PluginExecutionScope
+    private static function bizKernel(ConnectionRegistry $registry, string $code = 'inventory'): BizKernel
     {
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall($code, $code, '1.0.0', str_repeat('a', 64));
 
-        return new PluginExecutionScope($plugins);
+        return BizKernel::fromRegistry($registry, $plugins);
     }
 }

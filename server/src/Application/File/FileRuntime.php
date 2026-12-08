@@ -11,12 +11,18 @@ use Sandadmin\Domain\File\FileActorProvider;
 use Sandadmin\Domain\File\UnavailableFileActorProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Domain\File\UsageAccess;
-use Sandadmin\Infra\File\FinfoMimeSniffer;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
+use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\File\PdoFileRepository;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
+use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\PluginRegistry;
 
 /**
  * 文件子系统的运行时装配：配置、存储、仓储、服务与各接缝实现。
@@ -31,6 +37,8 @@ final readonly class FileRuntime
         public UsageService $usages,
         public UsageAccess $usageAccess,
         public FileActorProvider $actors,
+        private ?ConnectionRegistry $registry = null,
+        private ?PluginRegistry $plugins = null,
     ) {
     }
 
@@ -45,32 +53,98 @@ final readonly class FileRuntime
             return null;
         }
         try {
-            $config = StorageConfig::fromArray(self::stringKeyed($fileConfig));
-            $pdo = $registry->hostDatabase()->pdo();
-            $storage = LocalFileStorage::open($config->root);
-            $repository = new PdoFileRepository($pdo);
-            $cleanup = new PdoCleanupQueue($pdo);
-            $idempotency = new PdoIdempotencyStore($pdo);
-            $service = new FileService($repository, $storage, $cleanup, $idempotency);
-
-            return new self(
-                uploads: new UploadService(
-                    $storage,
-                    $repository,
-                    $config,
-                    new FinfoMimeSniffer(),
-                    new BoundedCopier(),
-                    $idempotency,
-                ),
-                files: $service,
-                usages: new UsageService($repository),
-                usageAccess: new UnavailableUsageAccess(),
-                actors: new UnavailableFileActorProvider(),
-            );
+            return self::fromRegistry($registry, $fileConfig);
         } catch (\Throwable $exception) {
             error_log('file 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
 
             return null;
+        }
+    }
+
+    /**
+     * @param array<array-key, mixed> $fileConfig
+     */
+    public static function fromRegistry(
+        ConnectionRegistry $registry,
+        array $fileConfig,
+        ?PluginRegistry $plugins = null,
+    ): self {
+        $config = StorageConfig::fromArray(self::stringKeyed($fileConfig));
+        $database = $registry->hostDatabase();
+        $resolvedPlugins = $plugins ?? new DbalPluginRegistry($database->dbal());
+        $registry->resolvePluginScope($resolvedPlugins);
+        $pdo = $database->pdo();
+        $storage = LocalFileStorage::open($config->root);
+        $repository = new PdoFileRepository($pdo);
+        $cleanup = new PdoCleanupQueue($pdo);
+        $idempotency = new PdoIdempotencyStore($pdo);
+        $service = new FileService($repository, $storage, $cleanup, $idempotency);
+
+        return new self(
+            uploads: new UploadService(
+                $storage,
+                $repository,
+                $config,
+                new FinfoMimeSniffer(),
+                new BoundedCopier(),
+                $idempotency,
+            ),
+            files: $service,
+            usages: new UsageService($repository),
+            usageAccess: new UnavailableUsageAccess(),
+            actors: new UnavailableFileActorProvider(),
+            registry: $registry,
+            plugins: $resolvedPlugins,
+        );
+    }
+
+    /**
+     * 文件入口插件调度：由宿主文件运行时绑定当前插件主体，签发并在退出时自动吊销连接身份。
+     *
+     * @template T
+     * @param callable(PluginConnectionIdentity, ConnectionRegistry): T $handler
+     * @return T
+     */
+    public function dispatchPluginFile(string $pluginCode, callable $handler, ?string $requestId = null): mixed
+    {
+        if (!$this->registry instanceof ConnectionRegistry) {
+            throw new ConnectionAccessException('文件运行时未绑定连接注册表，不能签发插件连接身份');
+        }
+        $registry = $this->registry;
+        $plugins = $this->plugins ?? new DbalPluginRegistry($registry->host());
+        $scope = $registry->resolvePluginScope($plugins);
+        $requestScope = new RequestScope();
+        $boundRequest = $requestId !== null && $requestId !== '';
+        $registry->beginUse();
+        if ($boundRequest) {
+            $requestScope->bind($requestId);
+        }
+        $primaryError = null;
+        try {
+            return $scope->dispatch(
+                $pluginCode,
+                PluginExecutionEntrypoint::File,
+                static function (PluginConnectionIdentity $identity) use ($handler, $registry): mixed {
+                    $closure = $handler instanceof \Closure ? $handler : \Closure::fromCallable($handler);
+
+                    return $closure->__invoke($identity, $registry);
+                },
+            );
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
+        } finally {
+            try {
+                $registry->assertNoTransactions();
+            } catch (\Throwable $cleanupError) {
+                if (!$primaryError instanceof \Throwable) {
+                    throw $cleanupError;
+                }
+            } finally {
+                if ($boundRequest) {
+                    $requestScope->clear();
+                }
+            }
         }
     }
 

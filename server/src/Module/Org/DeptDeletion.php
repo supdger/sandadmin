@@ -30,14 +30,12 @@ final readonly class DeptDeletion
      * 删除预检（GET /depts/{dept_id}/delete-check 的数据源）。
      * 口径与 delete() 事务内复检一致，但本方法不加锁、可能有读删竞态，
      * 最终判定以 delete() 的锁内复检为准。
+     *
+     * @param (\Closure(int): void)|null $afterVersionRead 首次取得部门版本后、返回预检前触发的同步钩子（仅用于并发交错测试）
      */
-    public function check(int $deptId): DeptDeleteCheck
+    public function check(int $deptId, ?\Closure $afterVersionRead = null): DeptDeleteCheck
     {
-        if ($this->depts->find($deptId) === null) {
-            throw new DeptNotFoundException('部门不存在或已被删除');
-        }
-
-        return $this->buildCheck($deptId);
+        return $this->buildCheck($deptId, $afterVersionRead);
     }
 
     /**
@@ -85,11 +83,15 @@ final readonly class DeptDeletion
         return $dept->version;
     }
 
-    private function buildCheck(int $deptId): DeptDeleteCheck
+    /** @param (\Closure(int): void)|null $afterVersionRead */
+    private function buildCheck(int $deptId, ?\Closure $afterVersionRead = null): DeptDeleteCheck
     {
         $dept = $this->depts->find($deptId);
         if ($dept === null) {
             throw new DeptNotFoundException('部门不存在或已被删除');
+        }
+        if ($afterVersionRead instanceof \Closure) {
+            $afterVersionRead->__invoke($dept->version);
         }
 
         return new DeptDeleteCheck(

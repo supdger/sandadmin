@@ -7,31 +7,55 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Db\Connection;
 
+use Sandadmin\Application\File\FileRuntime;
+use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Task\TaskExecutor;
+use Sandadmin\Task\TaskRuntime;
 
 /**
- * 内核插件执行边界：唯一有权签发与吊销 PluginConnectionIdentity 的内核入口。
- * 插件代码只接收回调注入的身份对象，无法自行传入插件名或注册表伪造身份。
+ * 宿主受信任插件执行边界：唯一有权签发与吊销 PluginConnectionIdentity 的内核对象。
+ * 禁止外部直接实例化或自行签发，只允许由宿主 HTTP/任务/文件调度内核经绑定后的连接注册表调用。
  */
 final class PluginExecutionScope
 {
+    /** @var list<class-string> */
+    private const TRUSTED_SCHEDULERS = [
+        BizKernel::class,
+        TaskRuntime::class,
+        TaskExecutor::class,
+        FileRuntime::class,
+        ConnectionRegistry::class,
+    ];
+
     /** @var \SplObjectStorage<PluginExecutionGrant, true> */
     private readonly \SplObjectStorage $activeGrants;
 
-    public function __construct(private readonly PluginRegistry $registry)
+    private function __construct(private readonly PluginRegistry $registry)
     {
         $this->activeGrants = new \SplObjectStorage();
     }
 
     /**
-     * 在受控边界内执行插件回调：入口校验已安装状态并签发身份，退出无论正常或异常均立即吊销。
+     * @internal 仅供宿主受信任调度内核与 ConnectionRegistry 装配绑定。
+     */
+    public static function bindForHostScheduler(PluginRegistry $registry): self
+    {
+        self::assertTrustedCaller();
+
+        return new self($registry);
+    }
+
+    /**
+     * 在宿主受控边界内执行插件回调：入口校验已安装状态并签发身份，退出无论正常或异常均立即吊销。
      *
      * @template T
      * @param callable(PluginConnectionIdentity): T $callback
      * @return T
      */
-    public function execute(string $pluginCode, callable $callback): mixed
+    public function dispatch(string $pluginCode, PluginExecutionEntrypoint $entrypoint, callable $callback): mixed
     {
+        self::assertTrustedCaller();
         if (preg_match('/^[a-z][a-z0-9\-]{0,63}$/', $pluginCode) !== 1) {
             throw new ConnectionAccessException("插件标识 {$pluginCode} 非法");
         }
@@ -42,7 +66,7 @@ final class PluginExecutionScope
         $grant = new PluginExecutionGrant();
         $this->activeGrants->attach($grant, true);
         try {
-            $identity = PluginConnectionIdentity::issueFromKernel($pluginCode, $this->registry, $state, $this, $grant);
+            $identity = PluginConnectionIdentity::issueFromKernel($pluginCode, $entrypoint, $this->registry, $state, $this, $grant);
             $closure = $callback instanceof \Closure ? $callback : \Closure::fromCallable($callback);
 
             return $closure->__invoke($identity);
@@ -56,5 +80,19 @@ final class PluginExecutionScope
     public function isActiveGrant(PluginExecutionGrant $grant): bool
     {
         return $this->activeGrants->contains($grant);
+    }
+
+    public function usesRegistry(PluginRegistry $registry): bool
+    {
+        return $this->registry === $registry;
+    }
+
+    private static function assertTrustedCaller(): void
+    {
+        $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 3);
+        $caller = $trace[2]['class'] ?? null;
+        if (!is_string($caller) || !in_array($caller, self::TRUSTED_SCHEDULERS, true)) {
+            throw new ConnectionAccessException('禁止绕过宿主受信任调度内核签发插件连接身份');
+        }
     }
 }

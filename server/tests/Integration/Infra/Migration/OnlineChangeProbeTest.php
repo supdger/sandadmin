@@ -179,6 +179,69 @@ final class OnlineChangeProbeTest extends TestCase
         );
     }
 
+    /**
+     * 基于真库指定表的实测目录统计构造 plan 并走 --probe 校验，可传入向下收紧的临时字节阈值。
+     *
+     * @return list<array<string,mixed>>
+     */
+    private function checkExistingTable(PDO $pdo, string $dialect, string $table, ?int $byteLimitOverride = null): array
+    {
+        $identity = ocServerIdentity($pdo, $dialect);
+        $digest = ocStructureDigest($pdo, $dialect);
+        $stats = ocCatalogStats($pdo, $dialect, $table);
+        self::assertIsString($identity);
+        self::assertIsString($digest);
+        self::assertIsArray($stats);
+        $sql = 'ALTER TABLE ' . $table . ' ADD COLUMN probe_note varchar(128) NULL;';
+        $plan = [
+            'plan_version' => 1,
+            'environment' => 'test',
+            'database' => [
+                'dialect' => $dialect,
+                'identity' => $identity,
+                'structure_sha256' => $digest,
+                'baseline_structure_sha256' => $digest,
+            ],
+            'target' => ['identity' => $identity],
+            'recovery_point' => ['id' => 'probe-test', 'captured_at' => '2026-12-08T00:00:00+00:00'],
+            'candidate' => ['sha256' => hash('sha256', $sql), 'sql' => $sql],
+            'changes' => [[
+                'table' => $table,
+                'operation' => 'add_column',
+                'row_estimate' => (int) ($stats['rows'] ?? 0),
+                'table_bytes' => (int) ($stats['table_bytes'] ?? 0),
+                'index_bytes' => (int) ($stats['index_bytes'] ?? 0),
+                'statistics_source' => 'catalog',
+                'partitioned' => ((int) ($stats['partition_total_bytes'] ?? 0)) > 0,
+                'partition_total_bytes' => (int) ($stats['partition_total_bytes'] ?? 0),
+                'privileges_verified' => false,
+                'target_verified' => false,
+                'object_matches_baseline' => false,
+            ]],
+        ];
+        $path = $this->dir . '/plan-' . $table . '.json';
+        file_put_contents($path, json_encode($plan, JSON_UNESCAPED_SLASHES));
+
+        /** @var list<array<string,mixed>> $issues */
+        $issues = ocCheckPlan($path, true, $byteLimitOverride);
+
+        return $issues;
+    }
+
+    /**
+     * @param list<array<string,mixed>> $issues
+     * @return list<string>
+     */
+    private function probeReasons(array $issues): array
+    {
+        $probeOnly = array_values(array_filter(
+            $issues,
+            static fn (array $issue): bool => ($issue['scope'] ?? null) === 'probe',
+        ));
+
+        return $this->reasons($probeOnly);
+    }
+
     public function testCatalogStatsIncludesRealPartitionsAndPostgresToast(): void
     {
         [$pdo, $dialect] = $this->fixture();
@@ -193,7 +256,18 @@ final class OnlineChangeProbeTest extends TestCase
                 $pdo->exec('INSERT INTO ' . $partTable . " VALUES (1, 10, repeat('a', 4096))");
                 $partStats = ocCatalogStats($pdo, $dialect, $partTable);
                 self::assertIsArray($partStats);
-                self::assertGreaterThan(0, (int) ($partStats['partition_total_bytes'] ?? 0));
+                $partBytes = (int) ($partStats['partition_total_bytes'] ?? 0);
+                self::assertGreaterThan(0, $partBytes);
+
+                // 压低临时阈值至真实分区容量之下：由 --probe 实测分支独立触发 BYTE_LIMIT_EXCEEDED（不手填 OC_BYTE_LIMIT + 1）
+                $partLimit = max(1, $partBytes - 1);
+                $partIssues = $this->checkExistingTable($pdo, $dialect, $partTable, $partLimit);
+                self::assertContains(
+                    'BYTE_LIMIT_EXCEEDED',
+                    $this->probeReasons($partIssues),
+                    'PG 真实分区容量越过临时阈值时，--probe 实测分支必须独立触发 BYTE_LIMIT_EXCEEDED',
+                );
+                self::assertSame([], $this->checkExistingTable($pdo, $dialect, $partTable, $partBytes + 65536));
 
                 // 普通表写入大字段触发真实 TOAST，table_bytes 必须大于仅主堆的 pg_relation_size
                 $pdo->exec('CREATE TABLE ' . $toastTable . ' (id bigint PRIMARY KEY, body text NOT NULL)');
@@ -208,7 +282,19 @@ final class OnlineChangeProbeTest extends TestCase
                 $heapStmt = $pdo->query("SELECT pg_relation_size('{$toastTable}'::regclass)");
                 self::assertInstanceOf(\PDOStatement::class, $heapStmt);
                 $heapOnly = (int) $heapStmt->fetchColumn();
-                self::assertGreaterThan($heapOnly, (int) ($toastStats['table_bytes'] ?? 0), 'PG 普通表容量必须计全 TOAST');
+                $toastTableBytes = (int) ($toastStats['table_bytes'] ?? 0);
+                $toastTotalBytes = $toastTableBytes + (int) ($toastStats['index_bytes'] ?? 0);
+                self::assertGreaterThan($heapOnly, $toastTableBytes, 'PG 普通表容量必须计全 TOAST');
+
+                // 将临时阈值设为仅主堆大小：只有把 TOAST 计入实测容量才会由 --probe 独立触发 BYTE_LIMIT_EXCEEDED
+                $toastLimit = max(1, $heapOnly);
+                $toastIssues = $this->checkExistingTable($pdo, $dialect, $toastTable, $toastLimit);
+                self::assertContains(
+                    'BYTE_LIMIT_EXCEEDED',
+                    $this->probeReasons($toastIssues),
+                    'PG 真实 TOAST 容量越过主堆阈值时，--probe 实测分支必须独立触发 BYTE_LIMIT_EXCEEDED',
+                );
+                self::assertSame([], $this->checkExistingTable($pdo, $dialect, $toastTable, $toastTotalBytes + 65536));
             } else {
                 $pdo->exec(
                     'CREATE TABLE ' . $partTable . ' (id bigint NOT NULL, bucket int NOT NULL, payload varchar(255),'
@@ -218,7 +304,17 @@ final class OnlineChangeProbeTest extends TestCase
                 $pdo->exec('INSERT INTO ' . $partTable . " VALUES (1, 10, 'hello')");
                 $partStats = ocCatalogStats($pdo, $dialect, $partTable);
                 self::assertIsArray($partStats);
-                self::assertGreaterThan(0, (int) ($partStats['partition_total_bytes'] ?? 0));
+                $partBytes = (int) ($partStats['partition_total_bytes'] ?? 0);
+                self::assertGreaterThan(0, $partBytes);
+
+                $partLimit = max(1, $partBytes - 1);
+                $partIssues = $this->checkExistingTable($pdo, $dialect, $partTable, $partLimit);
+                self::assertContains(
+                    'BYTE_LIMIT_EXCEEDED',
+                    $this->probeReasons($partIssues),
+                    'MySQL 真实分区容量越过临时阈值时，--probe 实测分支必须独立触发 BYTE_LIMIT_EXCEEDED',
+                );
+                self::assertSame([], $this->checkExistingTable($pdo, $dialect, $partTable, $partBytes + 65536));
             }
         } finally {
             $pdo->exec('DROP TABLE IF EXISTS ' . $partTable);

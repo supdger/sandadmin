@@ -178,11 +178,14 @@ final class DeptService
         return $this->one($id);
     }
 
-    /** @return array{user_count: int, child_count: int, affected_roles: list<array{id: string, name: string}>, version: string} */
-    public function deleteCheck(int $id): array
+    /**
+     * @param (\Closure(int): void)|null $afterVersionRead 首次取得预检版本后、返回前触发的同步钩子（仅用于双连接并发交错测试）
+     * @return array{user_count: int, child_count: int, affected_roles: list<array{id: string, name: string}>, version: string}
+     */
+    public function deleteCheck(int $id, ?\Closure $afterVersionRead = null): array
     {
         try {
-            $check = $this->deletion->check($id);
+            $check = $this->deletion->check($id, $afterVersionRead);
         } catch (DeptNotFoundException) {
             throw OrgException::deptNotFound();
         }

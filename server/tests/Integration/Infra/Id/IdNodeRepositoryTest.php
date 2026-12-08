@@ -167,17 +167,207 @@ PHP;
 
     public function testRegistryRollbackCannotReuseLowerWatermark(): void
     {
-        [$firstCommand, $secondCommand] = $this->commands();
-        $firstCommand->acquire(100);
-        $this->conn->executeStatement(
-            'UPDATE sand_system_id_node SET owner_id = NULL, lease_token = NULL, lease_expire_time = NULL, heartbeat_time = NULL, reserved_until_time = NULL WHERE node_id = 100',
-        );
+        [$firstCommand, $secondCommand, $witness] = $this->commands();
+        $snapshotFile = sys_get_temp_dir() . '/sand-idnode-backup-' . bin2hex(random_bytes(6)) . '.sql';
         try {
-            $secondCommand->acquire(100);
-            self::fail('登记库回档丢失见证水位时必须拒绝重新发号');
-        } catch (SnowflakeUnavailableException $error) {
-            self::assertSame(SnowflakeUnavailableReason::WatermarkLost, $error->reason);
+            // 1. 在推进水位之前真实导出业务库登记表旧快照（pg_dump / mysqldump）
+            $this->dumpIdNodeTable($snapshotFile);
+            self::assertFileExists($snapshotFile);
+            self::assertGreaterThan(0, filesize($snapshotFile));
+
+            // 2. 真实领取节点，同时推进业务库与独立文件见证的水位
+            $first = $firstCommand->acquire(100);
+            $advancedRow = $this->repository->readNode(100);
+            self::assertNotNull($advancedRow);
+            self::assertSame($first->endMs, $advancedRow->reservedUntilMs);
+
+            // 3. 恢复旧快照模拟真实业务库备份回档（不手写 UPDATE 清水位）
+            $this->restoreIdNodeTable($snapshotFile);
+
+            $rolledBackRow = $this->repository->readNode(100);
+            self::assertNotNull($rolledBackRow);
+            self::assertNull($rolledBackRow->reservedUntilMs, '恢复旧快照后业务库登记行水位必须回到旧值');
+            self::assertSame($first->endMs, $witness->readNode(100)->highWatermark(), '独立文件见证必须仍保有高水位');
+
+            // 4. 重新领取必须因业务库水位低于独立见证水位而返回 WatermarkLost
+            try {
+                $secondCommand->acquire(100);
+                self::fail('业务库真实恢复旧快照丢失见证水位时必须拒绝重新发号');
+            } catch (SnowflakeUnavailableException $error) {
+                self::assertSame(SnowflakeUnavailableReason::WatermarkLost, $error->reason);
+            }
+        } finally {
+            @unlink($snapshotFile);
         }
+    }
+
+    private function dumpIdNodeTable(string $snapshotFile): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $parts = parse_url($url);
+        self::assertIsArray($parts);
+        $host = (string) ($parts['host'] ?? '127.0.0.1');
+        $user = rawurldecode((string) ($parts['user'] ?? ''));
+        $pass = rawurldecode((string) ($parts['pass'] ?? ''));
+        $database = trim((string) ($parts['path'] ?? ''), '/');
+
+        if ($this->dialect === IdNodeDialect::Mysql) {
+            $port = (int) ($parts['port'] ?? 3306);
+            if (self::hasBinary('mysqldump')) {
+                $cmd = sprintf(
+                    'MYSQL_PWD=%s mysqldump --protocol=TCP -h %s -P %d -u %s --single-transaction --no-tablespaces --set-gtid-purged=OFF %s sand_system_id_node > %s 2>&1',
+                    escapeshellarg($pass),
+                    escapeshellarg($host),
+                    $port,
+                    escapeshellarg($user),
+                    escapeshellarg($database),
+                    escapeshellarg($snapshotFile),
+                );
+            } else {
+                $cmd = sprintf(
+                    'docker run --rm --network host -e MYSQL_PWD=%s mysql:8.4 mysqldump --protocol=TCP -h %s -P %d -u %s --single-transaction --no-tablespaces --set-gtid-purged=OFF %s sand_system_id_node > %s 2>&1',
+                    escapeshellarg($pass),
+                    escapeshellarg($host),
+                    $port,
+                    escapeshellarg($user),
+                    escapeshellarg($database),
+                    escapeshellarg($snapshotFile),
+                );
+            }
+            exec($cmd, $output, $code);
+            self::assertSame(0, $code, 'mysqldump 导出旧快照失败：' . implode("\n", $output));
+
+            return;
+        }
+
+        $port = (int) ($parts['port'] ?? 5432);
+        $serverMajor = $this->postgresServerMajor();
+        if (self::pgDumpMajor() === $serverMajor) {
+            $cmd = sprintf(
+                'PGPASSWORD=%s pg_dump -h %s -p %d -U %s -d %s --clean --if-exists --table=sand_system_id_node --file=%s 2>&1',
+                escapeshellarg($pass),
+                escapeshellarg($host),
+                $port,
+                escapeshellarg($user),
+                escapeshellarg($database),
+                escapeshellarg($snapshotFile),
+            );
+        } else {
+            $dockerHost = PHP_OS_FAMILY === 'Darwin' && in_array($host, ['127.0.0.1', 'localhost'], true)
+                ? 'host.docker.internal'
+                : $host;
+            $networkFlag = PHP_OS_FAMILY === 'Darwin' ? '' : '--network host ';
+            $cmd = sprintf(
+                'docker run --rm %s-e PGPASSWORD=%s %s pg_dump -h %s -p %d -U %s -d %s --clean --if-exists --table=sand_system_id_node > %s 2>&1',
+                $networkFlag,
+                escapeshellarg($pass),
+                escapeshellarg('postgres:' . $serverMajor),
+                escapeshellarg($dockerHost),
+                $port,
+                escapeshellarg($user),
+                escapeshellarg($database),
+                escapeshellarg($snapshotFile),
+            );
+        }
+        exec($cmd, $output, $code);
+        self::assertSame(0, $code, 'pg_dump 导出旧快照失败：' . implode("\n", $output));
+    }
+
+    private function restoreIdNodeTable(string $snapshotFile): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $parts = parse_url($url);
+        self::assertIsArray($parts);
+        $host = (string) ($parts['host'] ?? '127.0.0.1');
+        $user = rawurldecode((string) ($parts['user'] ?? ''));
+        $pass = rawurldecode((string) ($parts['pass'] ?? ''));
+        $database = trim((string) ($parts['path'] ?? ''), '/');
+
+        if ($this->dialect === IdNodeDialect::Mysql) {
+            $port = (int) ($parts['port'] ?? 3306);
+            if (self::hasBinary('mysql')) {
+                $cmd = sprintf(
+                    'MYSQL_PWD=%s mysql --protocol=TCP -h %s -P %d -u %s %s < %s 2>&1',
+                    escapeshellarg($pass),
+                    escapeshellarg($host),
+                    $port,
+                    escapeshellarg($user),
+                    escapeshellarg($database),
+                    escapeshellarg($snapshotFile),
+                );
+            } else {
+                $cmd = sprintf(
+                    'docker run --rm -i --network host -e MYSQL_PWD=%s mysql:8.4 mysql --protocol=TCP -h %s -P %d -u %s %s < %s 2>&1',
+                    escapeshellarg($pass),
+                    escapeshellarg($host),
+                    $port,
+                    escapeshellarg($user),
+                    escapeshellarg($database),
+                    escapeshellarg($snapshotFile),
+                );
+            }
+            exec($cmd, $output, $code);
+            self::assertSame(0, $code, 'mysql 恢复旧快照失败：' . implode("\n", $output));
+
+            return;
+        }
+
+        $port = (int) ($parts['port'] ?? 5432);
+        if (self::hasBinary('psql')) {
+            $cmd = sprintf(
+                'PGPASSWORD=%s psql -v ON_ERROR_STOP=1 -h %s -p %d -U %s -d %s -f %s 2>&1',
+                escapeshellarg($pass),
+                escapeshellarg($host),
+                $port,
+                escapeshellarg($user),
+                escapeshellarg($database),
+                escapeshellarg($snapshotFile),
+            );
+        } else {
+            $serverMajor = $this->postgresServerMajor();
+            $cmd = sprintf(
+                'docker run --rm -i --network host -e PGPASSWORD=%s %s psql -v ON_ERROR_STOP=1 -h %s -p %d -U %s -d %s < %s 2>&1',
+                escapeshellarg($pass),
+                escapeshellarg('postgres:' . $serverMajor),
+                escapeshellarg($host),
+                $port,
+                escapeshellarg($user),
+                escapeshellarg($database),
+                escapeshellarg($snapshotFile),
+            );
+        }
+        exec($cmd, $output, $code);
+        self::assertSame(0, $code, 'psql 恢复旧快照失败：' . implode("\n", $output));
+    }
+
+    private function postgresServerMajor(): int
+    {
+        $verNum = $this->conn->fetchOne('SHOW server_version_num');
+        self::assertTrue(is_int($verNum) || (is_string($verNum) && ctype_digit($verNum)));
+
+        return intdiv((int) $verNum, 10000);
+    }
+
+    private static function pgDumpMajor(): int
+    {
+        if (!self::hasBinary('pg_dump')) {
+            return 0;
+        }
+        exec('pg_dump --version 2>/dev/null', $lines, $code);
+        if ($code !== 0 || !isset($lines[0])) {
+            return 0;
+        }
+
+        return preg_match('/(\d+)\.\d+/', $lines[0], $match) === 1 ? (int) $match[1] : 0;
+    }
+
+    private static function hasBinary(string $binary): bool
+    {
+        exec('command -v ' . escapeshellarg($binary) . ' >/dev/null 2>&1', result_code: $code);
+
+        return $code === 0;
     }
 
     public function testLateOldWorkerCannotRewriteOrReleaseAfterExpiredOwnerIsReplaced(): void

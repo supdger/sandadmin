@@ -198,16 +198,28 @@ final class DeptVersionTest extends TestCase
         $secondConnection = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         try {
             $secondKernel = BizKernel::fromConnection($secondConnection);
-            $check = self::$kernel->depts->deleteCheck($deptId);
-            self::assertSame('1', $check['version']);
-            $secondKernel->depts->update($deptId, [
-                'name' => '版测交错部门改',
-                'version' => $check['version'],
-            ], $this->actor, 'req-x2', '127.0.0.1', null);
+            $concurrentCommitted = false;
+            // 在 deleteCheck() 首次取得预检版本之后、返回之前，由第二连接真实提交并发更新，
+            // 将库内版本推进至 2；若存在二次读版本缺陷，deleteCheck() 将误返 2 导致断言直接失败。
+            $check = self::$kernel->depts->deleteCheck(
+                $deptId,
+                function (int $observedVersion) use ($secondKernel, $deptId, &$concurrentCommitted): void {
+                    self::assertSame(1, $observedVersion);
+                    $saved = $secondKernel->depts->update($deptId, [
+                        'name' => '版测交错部门改',
+                        'version' => (string) $observedVersion,
+                    ], $this->actor, 'req-x2', '127.0.0.1', null);
+                    self::assertSame('2', $saved['version']);
+                    $concurrentCommitted = true;
+                },
+            );
+            self::assertTrue($concurrentCommitted, '第二连接并发更新必须在 deleteCheck() 返回前已提交');
+            self::assertSame('1', $check['version'], 'deleteCheck() 必须返回首次读到的旧版本，严禁二次读新版本覆盖');
+            self::assertSame(2, OrgSql::int(self::$conn->fetchOne('SELECT version FROM sand_system_dept WHERE id = ?', [$deptId])));
 
             try {
                 self::$kernel->depts->remove($deptId, $this->actor, 'req-x3', '127.0.0.1', null, OrgSql::int($check['version']));
-                self::fail('预检后另一连接已编辑，旧 If-Match 必须拒绝');
+                self::fail('预检期间另一连接已提交更新，携旧 If-Match 删除必须返回 409 / STALE_VERSION');
             } catch (OrgException $error) {
                 self::assertSame(409, $error->status);
                 self::assertSame('STALE_VERSION', $error->errorCode);
