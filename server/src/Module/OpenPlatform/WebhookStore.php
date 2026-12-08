@@ -13,6 +13,8 @@ interface WebhookStore
     /** @return list<WebhookSubscription> */
     public function subscriptionsFor(string $orgKey, string $topic): array;
 
+    public function addDelivery(WebhookDelivery $delivery): WebhookDelivery;
+
     public function saveDelivery(WebhookDelivery $delivery): void;
 
     public function findDelivery(string $subscriptionId, string $eventId): ?WebhookDelivery;

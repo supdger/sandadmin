@@ -113,22 +113,32 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
         return $items;
     }
 
+    public function addDelivery(WebhookDelivery $delivery): WebhookDelivery
+    {
+        $dialect = $this->dialect();
+        $now = $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
+        $row = ['id' => $delivery->id, 'create_time' => $now] + $this->deliveryValues($delivery);
+        $columns = array_keys($row);
+        $quoted = [];
+        $placeholders = [];
+        foreach ($columns as $column) {
+            $quoted[] = $dialect->identifier($column);
+            $placeholders[] = ':' . $column;
+        }
+        $sql = 'INSERT INTO ' . $dialect->identifier('sand_open_webhook_delivery')
+            . ' (' . implode(', ', $quoted) . ') VALUES (' . implode(', ', $placeholders) . ') '
+            . $dialect->upsertNothingClause(['subscription_id', 'event_id']);
+        $this->connection->executeStatement($sql, $row);
+        $stored = $this->findDelivery($delivery->subscriptionId, $delivery->eventId);
+        if ($stored === null) {
+            throw new \RuntimeException('Webhook 投递写入后读取失败');
+        }
+        return $stored;
+    }
+
     public function saveDelivery(WebhookDelivery $delivery): void
     {
-        $data = [
-            'subscription_id' => $delivery->subscriptionId,
-            'org_key' => $delivery->orgKey,
-            'event_id' => $delivery->eventId,
-            'topic' => $delivery->topic,
-            'payload' => $delivery->payload,
-            'state' => $delivery->state,
-            'attempt_count' => $delivery->attemptCount,
-            'next_time' => $this->timeValue($delivery->nextTime),
-            'response_status' => $delivery->responseStatus,
-            'error' => $delivery->error,
-            'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
-        ];
-        $this->saveRow('sand_open_webhook_delivery', $delivery->id, $data);
+        $this->saveRow('sand_open_webhook_delivery', $delivery->id, $this->deliveryValues($delivery));
     }
 
     public function findDelivery(string $subscriptionId, string $eventId): ?WebhookDelivery
@@ -161,6 +171,24 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
             $items[] = $this->deliveryRow($row);
         }
         return $items;
+    }
+
+    /** @return array<string, string|int|null> */
+    private function deliveryValues(WebhookDelivery $delivery): array
+    {
+        return [
+            'subscription_id' => $delivery->subscriptionId,
+            'org_key' => $delivery->orgKey,
+            'event_id' => $delivery->eventId,
+            'topic' => $delivery->topic,
+            'payload' => $delivery->payload,
+            'state' => $delivery->state,
+            'attempt_count' => $delivery->attemptCount,
+            'next_time' => $this->timeValue($delivery->nextTime),
+            'response_status' => $delivery->responseStatus,
+            'error' => $delivery->error,
+            'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
+        ];
     }
 
     /**

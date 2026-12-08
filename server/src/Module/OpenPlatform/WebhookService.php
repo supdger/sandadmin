@@ -53,14 +53,8 @@ final readonly class WebhookService
             if ($subscription->status !== 1 || !$subscription->matches($topic)) {
                 continue;
             }
-            $existing = $this->store->findDelivery($subscription->id, $eventId);
-            if ($existing !== null) {
-                $deliveries[] = $existing;
-                continue;
-            }
             $delivery = new WebhookDelivery(($this->idGen)(), $subscription->id, $orgKey, $eventId, $topic, $payload, 'pending', 0, $now);
-            $this->store->saveDelivery($delivery);
-            $deliveries[] = $delivery;
+            $deliveries[] = $this->store->addDelivery($delivery);
         }
         return $deliveries;
     }

@@ -51,6 +51,16 @@ final class OpenStoreFake implements ApiKeyStore, WebhookStore
         ));
     }
 
+    public function addDelivery(WebhookDelivery $delivery): WebhookDelivery
+    {
+        $existing = $this->findDelivery($delivery->subscriptionId, $delivery->eventId);
+        if ($existing !== null) {
+            return $existing;
+        }
+        $this->deliveries[$delivery->id] = $delivery;
+        return $delivery;
+    }
+
     public function saveDelivery(WebhookDelivery $delivery): void
     {
         $this->deliveries[$delivery->id] = $delivery;
