@@ -14,6 +14,7 @@ use Sandadmin\Infra\Db\DbalConnection;
 use Sandadmin\Infra\Db\RoutedDatabase;
 use Sandadmin\Infra\Db\RoutingDialect;
 use Sandadmin\Infra\Db\WriteStickiness;
+use Sandadmin\Infra\Plugin\PluginDatabase;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Menu\MenuService;
@@ -98,6 +99,16 @@ final readonly class BizKernel
     public function hostRouting(): ?RoutedDatabase
     {
         return $this->connections instanceof ConnectionRegistry ? $this->connections->host() : null;
+    }
+
+    /** 插件 SDK 命名连接统一由内核注册表签发身份并注入。 */
+    public function pluginDatabase(string $plugin, string $name): PluginDatabase
+    {
+        if (!$this->connections instanceof ConnectionRegistry) {
+            throw new \RuntimeException('插件命名连接注册表不可用');
+        }
+
+        return $this->connections->pluginDatabase($plugin, $name);
     }
 
     /** 授权、会话、RBAC 与权限范围读取固定写主。 */

@@ -192,15 +192,17 @@ final class ConnectionRegistry
         return $this->routed['host'] ??= $this->createRouted($this->definitions['host']);
     }
 
-    public function forPlugin(PluginConnectionIdentity $owner, string $name): PluginDatabase
+    /** 插件身份只能由注册表按已审核拓扑签发，调用方不能自带 owner/prefix 伪造。 */
+    public function pluginDatabase(string $plugin, string $name): PluginDatabase
     {
         $definition = $this->definitions[$name] ?? null;
         if (!$definition instanceof ConnectionDefinition) {
             throw new \InvalidArgumentException('插件命名连接未登记');
         }
-        if ($owner->plugin !== $definition->owner || $owner->name !== $name) {
+        if ($plugin !== $definition->owner) {
             throw new \InvalidArgumentException('插件命名连接所有者不符');
         }
+        $owner = new PluginConnectionIdentity($plugin, $name, $definition->tablePrefix, $definition->slotLimit);
         if (!$owner->runtimeSupported()) {
             throw new \InvalidArgumentException('运行期只接通 outbox=none 且 audit_sink=none 的命名连接');
         }
