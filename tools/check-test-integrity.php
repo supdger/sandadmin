@@ -243,7 +243,11 @@ function testIntegrityGitRead(string $root, string $ref, string $path): ?string
         return null;
     }
     $content = shell_exec('git -C ' . escapeshellarg($root) . ' show ' . escapeshellarg($spec) . ' 2>/dev/null');
-    return is_string($content) ? $content : null;
+    if (is_string($content)) {
+        return $content;
+    }
+    // shell_exec 对零字节标准输出返回 null；cat-file 已确认 blob 存在，空输出就是空文件。
+    return '';
 }
 
 /** @return list<string> */
