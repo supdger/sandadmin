@@ -58,8 +58,10 @@ final class DatabaseLeaseLock
         $token = random_bytes(32);
         $fence = 0;
         $expireAt = null;
+        $generation = '';
         $this->conn->beginTransaction();
         try {
+            $generation = $this->sessionGeneration();
             $now = $this->dbNow();
             $nowText = $this->formatTime($now);
             $this->conn->executeStatement(
@@ -126,7 +128,7 @@ final class DatabaseLeaseLock
             $this->discardSession();
             throw new LockUnavailable('commit_unknown', '锁授予提交结果不明', $error);
         }
-        return DatabaseLease::create($resource, $this->ownerId, $token, $fence, $ttlMs, ($this->clock)());
+        return DatabaseLease::create($resource, $this->ownerId, $token, $fence, $ttlMs, ($this->clock)(), $generation);
     }
 
     /**
@@ -182,6 +184,7 @@ final class DatabaseLeaseLock
             $lease->fenceToken(),
             $lease->ttlMs(),
             ($this->clock)(),
+            $lease->sessionGeneration(),
         );
     }
 
@@ -230,7 +233,14 @@ final class DatabaseLeaseLock
         if ($transaction !== $this->conn) {
             throw new LockUnavailable('cross_backend', 'fencing 核验必须在授予租约的同一物理主库连接内');
         }
+        if (!$transaction->isTransactionActive()) {
+            throw new LockUnavailable('transaction_inactive', 'fencing 核验必须在受保护写入的活跃事务内');
+        }
         try {
+            $generation = $lease->sessionGeneration();
+            if (!is_string($generation) || $generation === '' || !hash_equals($generation, $this->sessionGeneration())) {
+                throw new LockUnavailable('session_mismatch', 'fencing 核验不认可其他物理主库会话代次授予的租约');
+            }
             $row = $this->lockRow($lease->resource());
             $this->assertRowMatches($row, $lease);
             $now = $this->dbNow();
@@ -310,6 +320,70 @@ final class DatabaseLeaseLock
         $value = $this->conn->executeQuery($this->dialect->nowSql())->fetchOne();
 
         return $this->parseTime($value) ?? throw new LockUnavailable('grant_unknown', '数据库时间读取失败');
+    }
+
+    /**
+     * 当前物理主库会话代次。MySQL 用 server_uuid + 启动秒 + connection_id，
+     * PostgreSQL 用 postmaster 启动时间 + backend pid + backend_start；进程重启或
+     * 会话重建后代次必然改变，无法可靠证明时直接失败，不用应用侧时间或连接对象猜测。
+     */
+    private function sessionGeneration(): string
+    {
+        if ($this->dialect === LockDialect::Mysql) {
+            $row = $this->conn->executeQuery(
+                'SELECT @@server_uuid AS server_uuid, CONNECTION_ID() AS connection_id,'
+                . ' UNIX_TIMESTAMP() AS now_epoch,'
+                . ' (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = \'UPTIME\') AS uptime,'
+                . ' @@global.read_only AS read_only, @@global.super_read_only AS super_read_only',
+            )->fetchAssociative();
+            if (!is_array($row)) {
+                throw new LockUnavailable('grant_unknown', 'MySQL 会话代次读取失败');
+            }
+            $readOnly = $row['read_only'] ?? null;
+            $superReadOnly = $row['super_read_only'] ?? null;
+            $readOnlyOff = $readOnly === 0 || $readOnly === '0';
+            $superReadOnlyOff = $superReadOnly === 0 || $superReadOnly === '0';
+            if (!$readOnlyOff || !$superReadOnlyOff) {
+                throw new LockUnavailable('cross_backend', 'MySQL 当前会话不是可写主库');
+            }
+            $uuid = $row['server_uuid'] ?? null;
+            $connectionId = $row['connection_id'] ?? null;
+            $nowEpoch = $row['now_epoch'] ?? null;
+            $uptime = $row['uptime'] ?? null;
+            if (!is_string($uuid) || $uuid === ''
+                || (!is_int($connectionId) && !(is_string($connectionId) && ctype_digit($connectionId)))
+                || (!is_int($nowEpoch) && !(is_string($nowEpoch) && ctype_digit($nowEpoch)))
+                || (!is_int($uptime) && !(is_string($uptime) && ctype_digit($uptime)))
+            ) {
+                throw new LockUnavailable('grant_unknown', 'MySQL 会话代次字段无法证明');
+            }
+            $bootEpoch = (int) $nowEpoch - (int) $uptime;
+
+            return 'mysql:' . hash('sha256', $uuid . ':' . $bootEpoch . ':' . (int) $connectionId);
+        }
+
+        $row = $this->conn->executeQuery(
+            'SELECT pg_postmaster_start_time()::text AS postmaster_start, pg_backend_pid() AS backend_pid,'
+            . ' (SELECT backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()) AS backend_start,'
+            . ' pg_is_in_recovery() AS in_recovery',
+        )->fetchAssociative();
+        if (!is_array($row)) {
+            throw new LockUnavailable('grant_unknown', 'PostgreSQL 会话代次读取失败');
+        }
+        $inRecovery = $row['in_recovery'] ?? true;
+        if ($inRecovery === true || $inRecovery === 't' || $inRecovery === 'true' || $inRecovery === 1 || $inRecovery === '1') {
+            throw new LockUnavailable('cross_backend', 'PostgreSQL 当前会话不是物理写主');
+        }
+        foreach (['postmaster_start', 'backend_pid', 'backend_start'] as $field) {
+            if (!is_string($row[$field] ?? null) && !is_int($row[$field] ?? null)) {
+                throw new LockUnavailable('grant_unknown', 'PostgreSQL 会话代次字段无法证明');
+            }
+        }
+
+        return 'pgsql:' . hash(
+            'sha256',
+            (string) $row['postmaster_start'] . ':' . (string) $row['backend_pid'] . ':' . (string) $row['backend_start'],
+        );
     }
 
     private function parseTime(mixed $value): ?\DateTimeImmutable

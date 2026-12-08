@@ -23,6 +23,7 @@ final class DatabaseLease
         private readonly int $fenceToken,
         private readonly float $localDeadline,
         private readonly int $ttlMs,
+        private readonly ?string $sessionGeneration,
     ) {
     }
 
@@ -33,6 +34,7 @@ final class DatabaseLease
         int $fenceToken,
         int $ttlMs,
         float $monotonicNow,
+        ?string $sessionGeneration = null,
     ): self {
         if (strlen($token) !== 32) {
             throw new \InvalidArgumentException('数据库租约 token 必须恰 32 字节');
@@ -41,7 +43,15 @@ final class DatabaseLease
             throw new \InvalidArgumentException('数据库租约 fence 必须为正');
         }
 
-        return new self($resource, $ownerId, $token, $fenceToken, $monotonicNow + ($ttlMs - self::LOCAL_SAFETY_MS) / 1000.0, $ttlMs);
+        return new self(
+            $resource,
+            $ownerId,
+            $token,
+            $fenceToken,
+            $monotonicNow + ($ttlMs - self::LOCAL_SAFETY_MS) / 1000.0,
+            $ttlMs,
+            $sessionGeneration,
+        );
     }
 
     public function resource(): LockResource
@@ -67,6 +77,12 @@ final class DatabaseLease
     public function ttlMs(): int
     {
         return $this->ttlMs;
+    }
+
+    /** 授租时绑定的物理主库会话代次；无代次的凭证不得通过 fencing。 */
+    public function sessionGeneration(): ?string
+    {
+        return $this->sessionGeneration;
     }
 
     /** 本地保守截止（已扣 250ms）；过期后不得续租，受保护写入必须已结束。 */

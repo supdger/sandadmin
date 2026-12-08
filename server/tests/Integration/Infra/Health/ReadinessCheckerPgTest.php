@@ -31,7 +31,7 @@ final class ReadinessCheckerPgTest extends TestCase
         $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
 
         self::assertTrue($status['ok']);
-        self::assertSame(7, $status['applied']);
+        self::assertSame(11, $status['applied']);
         self::assertSame(0, $status['pending']);
         self::assertSame('0011', $status['current']);
         self::assertSame('0011', $status['expected']);

@@ -166,6 +166,30 @@ final class RedisCacheFailureTest extends TestCase
         return [$access, $prepared];
     }
 
+    private function lockRowCount(): int
+    {
+        self::assertNotNull($this->conn);
+        $count = $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_lock');
+        if (!is_int($count) && !(is_string($count) && ctype_digit($count))) {
+            self::fail('锁表 COUNT 查询返回了非整数值');
+        }
+
+        return (int) $count;
+    }
+
+    /** 只写数据行不写激活哨兵：模拟半批预热中断后的残局。 */
+    private function prewarmDataOnly(PreparedCacheKey $prepared, string $payload): void
+    {
+        self::assertNotNull($this->conn);
+        $store = new DatabaseCacheStore($this->conn);
+        $store->storeRows([[
+            'id' => SnowflakeRuntime::next(),
+            'digest' => $prepared->key()->digest(),
+            'payload' => $payload,
+            'ttl_seconds' => 1800,
+        ]]);
+    }
+
     /** 经 DatabaseCacheStore 预热整批并写激活哨兵（与维护进程同路径）。 */
     private function prewarmRows(PreparedCacheKey $prepared, string $payload): void
     {
@@ -236,16 +260,29 @@ final class RedisCacheFailureTest extends TestCase
         $this->redisDown = true;
 
         // 故障窗口：白名单键走 DB 兜底命中，loader 零调用（源表零穿透）
+        $locksBefore = $this->lockRowCount();
         $lookup = $access->rememberPrepared($prepared, $loader);
         self::assertSame(CacheLookup::HIT, $lookup->status());
         self::assertSame('database', $lookup->layer());
         self::assertSame(1, $loads->count);
+        self::assertSame($locksBefore, $this->lockRowCount(), 'Redis 中断不得自动切用数据库锁');
 
         // 未预热的业务键：DB miss 也绝不回源，按不可用结束
         $cold = PreparedCacheKey::create($this->allowEntry(), 'deploy-test', 'core', 'color:cold');
         $lookup = $access->rememberPrepared($cold, $loader);
         self::assertSame(CacheLookup::UNAVAILABLE, $lookup->status());
         self::assertSame(1, $loads->count);
+
+        // 半批预热只有数据行、没有激活哨兵：即使行未过期也不可读
+        $halfAllow = $this->allowEntry();
+        $halfAllow['dataset_digest'] = 'd-half';
+        $half = PreparedCacheKey::create($halfAllow, 'deploy-test', 'core', 'color:half');
+        $this->prewarmDataOnly($half, $payload);
+        [$halfAccess] = $this->fixture();
+        $lookup = $halfAccess->rememberPrepared($half, $loader);
+        self::assertSame(CacheLookup::UNAVAILABLE, $lookup->status());
+        self::assertSame(1, $loads->count);
+        self::assertSame($locksBefore, $this->lockRowCount(), '半批预热读取也不得触碰数据库锁');
 
         // 限额：并发槽 1 + 突发 2 的预算在密集调用下耗尽即 limited
         $budgeted = 0;

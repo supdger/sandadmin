@@ -11,16 +11,15 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationRunner;
 
 /**
- * 缓存与锁迁移循环真库验证：空白库 0007→0011→0007→0011。
- * （main 上 0008 属并行 PR 未合入，回退边界用已合入的最高版本 0007；
- * 0008 合入后同一文件清单顺序不变，循环语义等价）
- * 结构等价、down 前锁表零行（本测试不写任何锁行）、MySQL 中断口径
+ * 缓存与锁迁移循环真库验证：空白库 0008→0011→0008→0011。
+ * 结构等价、down 前锁表零行（本测试主循环不写任何锁行）、MySQL 中断口径
  * 遵守核心契约（半成品库拒绝重跑由 MigrationRunnerTest 覆盖）。
  * 需要 SAND_TEST_DB_URL；另建 <库名>_remaining 临时库，不碰共享测试库。
  *
@@ -107,17 +106,18 @@ final class RemainingMigrationTest extends TestCase
         $this->assertCacheTableShape();
         self::assertTrue($this->indexExists('sand_system_cache', 'ix_sand_system_cache_expire_time'));
 
-        // down 到 0007：只回退 0011/0010/0009 三步，锁表全程零行
+        // down 到 0008：只回退 0011/0010/0009 三步，锁表全程零行
         self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_lock'));
-        $report = $runner->downgrade('host', '0007');
+        $report = $runner->downgrade('host', '0008');
         self::assertSame(
             ['0011', '0010', '0009'],
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_lock'));
         self::assertFalse($this->tableExists('sand_system_cache'));
-        // 0007 及之前的宿主结构不受回退影响
+        // 0008 及之前的宿主结构不受回退影响，节点表防重上界保留
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
+        self::assertTrue($this->tableExists('sand_system_id_node'));
 
         // 再升级到 0011：结构等价重建，索引列序与首轮一致
         $report = $runner->upgrade('0011');
@@ -126,6 +126,33 @@ final class RemainingMigrationTest extends TestCase
         $this->assertLockTableShape();
         $this->assertCacheTableShape();
         self::assertTrue($this->indexExists('sand_system_cache', 'ix_sand_system_cache_expire_time'));
+    }
+
+    public function testLockRowsAndActiveConsumersBlock0009Rollback(): void
+    {
+        $runner = $this->runner();
+        $runner->upgrade('0011');
+        $token = bin2hex(random_bytes(32));
+        $tokenSql = self::dialect() === MigrationDialect::Mysql
+            ? "X'{$token}'"
+            : "decode('{$token}', 'hex')";
+        $now = self::dialect() === MigrationDialect::Mysql ? 'UTC_TIMESTAMP(3)' : 'clock_timestamp()';
+        $expire = self::dialect() === MigrationDialect::Mysql
+            ? 'UTC_TIMESTAMP(3) + INTERVAL 60 SECOND'
+            : "clock_timestamp() + interval '60 seconds'";
+        $this->conn()->executeStatement(
+            'INSERT INTO sand_system_lock (lock_key, owner_id, lease_token, expire_time, fence_token, create_time, update_time)'
+            . " VALUES ('host.cache.cleanup', '" . str_repeat('a', 32) . "', {$tokenSql}, {$expire}, 1, {$now}, {$now})",
+        );
+
+        try {
+            $runner->downgrade('host', '0008');
+            self::fail('锁表含登记行或活跃消费者时，0009 回退必须失败');
+        } catch (MigrationFailedException $error) {
+            self::assertStringContainsString('0009_create_lock.down.sql', $error->getMessage());
+        }
+        self::assertTrue($this->tableExists('sand_system_lock'));
+        self::assertSame(1, $this->countRows('SELECT COUNT(*) FROM sand_system_lock'));
     }
 
     private function assertLockTableShape(): void

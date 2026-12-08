@@ -184,20 +184,30 @@ final class DatabaseLeaseLockTest extends TestCase
         self::assertInstanceOf(DatabaseLease::class, $leaseA);
 
         // 伪造许可：token 对不上、fence 对不上，两种都不得通过核验
-        $forgedToken = DatabaseLease::create($resource, $ownerA, random_bytes(32), $leaseA->fenceToken(), 15000, hrtime(true) / 1e9);
+        $forgedToken = DatabaseLease::create($resource, $ownerA, random_bytes(32), $leaseA->fenceToken(), 15000, hrtime(true) / 1e9, $leaseA->sessionGeneration());
+        $this->connA->beginTransaction();
         try {
             $lockA->guard($forgedToken, $this->connA);
             self::fail('伪造 token 不得通过 fencing');
         } catch (LockUnavailable $unavailable) {
             self::assertSame('fence_mismatch', $unavailable->reason());
+        } finally {
+            if ($this->connA->isTransactionActive()) {
+                $this->connA->rollBack();
+            }
         }
         // 伪造 fence：结果不明的授予重来不得承认——fence 加一伪造未来代数
-        $forgedFence = DatabaseLease::create($resource, $ownerA, $leaseA->token(), $leaseA->fenceToken() + 1, 15000, hrtime(true) / 1e9);
+        $forgedFence = DatabaseLease::create($resource, $ownerA, $leaseA->token(), $leaseA->fenceToken() + 1, 15000, hrtime(true) / 1e9, $leaseA->sessionGeneration());
+        $this->connA->beginTransaction();
         try {
             $lockA->guard($forgedFence, $this->connA);
             self::fail('伪造 fence 不得通过 fencing');
         } catch (LockUnavailable $unavailable) {
             self::assertSame('fence_mismatch', $unavailable->reason());
+        } finally {
+            if ($this->connA->isTransactionActive()) {
+                $this->connA->rollBack();
+            }
         }
         self::assertSame(0, $this->cacheRowCount());
 
@@ -206,6 +216,45 @@ final class DatabaseLeaseLockTest extends TestCase
         $lockA->guard($leaseA, $this->connA);
         $this->connA->rollBack();
         $lockA->release($leaseA);
+    }
+
+    public function testGuardRequiresActiveTransaction(): void
+    {
+        self::assertNotNull($this->connA);
+        $lockA = $this->lock($this->connA, str_repeat('a', 32));
+        $resource = LockResource::create('host.cache.cleanup', LockResource::BACKEND_DATABASE);
+        $lease = $lockA->acquire($resource);
+        self::assertInstanceOf(DatabaseLease::class, $lease);
+
+        try {
+            $lockA->guard($lease, $this->connA);
+            self::fail('没有活跃事务时 fencing 必须拒绝');
+        } catch (LockUnavailable $unavailable) {
+            self::assertSame('transaction_inactive', $unavailable->reason());
+        }
+        $lockA->release($lease);
+    }
+
+    public function testReconnectChangesSessionGenerationAndRejectsLease(): void
+    {
+        self::assertNotNull($this->connA);
+        $lockA = $this->lock($this->connA, str_repeat('a', 32));
+        $resource = LockResource::create('host.cache.cleanup', LockResource::BACKEND_DATABASE);
+        $lease = $lockA->acquire($resource);
+        self::assertInstanceOf(DatabaseLease::class, $lease);
+
+        $this->connA->close();
+        $this->connA->beginTransaction();
+        try {
+            $lockA->guard($lease, $this->connA);
+            self::fail('物理主库会话代次变化后旧租约必须拒绝');
+        } catch (LockUnavailable $unavailable) {
+            self::assertSame('session_mismatch', $unavailable->reason());
+        } finally {
+            if ($this->connA->isTransactionActive()) {
+                $this->connA->rollBack();
+            }
+        }
     }
 
     public function testFenceSurvivesRelease(): void

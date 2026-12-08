@@ -127,6 +127,36 @@ class DatabaseCacheStore
     }
 
     /**
+     * 删除指定摘要行：只供预热激活哨兵的失败清理与同版本重跑前撤场使用。
+     * 调用方必须处在受保护事务内并完成 fencing；本方法不承接普通缓存键淘汰。
+     *
+     * @param list<string> $digests 32 字节二进制摘要
+     */
+    public function deleteRows(array $digests): int
+    {
+        if ($digests === []) {
+            return 0;
+        }
+        $placeholders = [];
+        $params = [];
+        $types = [];
+        foreach ($digests as $index => $digest) {
+            if (strlen($digest) !== 32) {
+                throw new \InvalidArgumentException('缓存摘要必须恰 32 字节');
+            }
+            $placeholders[] = ':key' . $index;
+            $params['key' . $index] = $digest;
+            $types['key' . $index] = ParameterType::BINARY;
+        }
+
+        return (int) $this->conn->executeStatement(
+            'DELETE FROM sand_system_cache WHERE cache_key IN (' . implode(',', $placeholders) . ')',
+            $params,
+            $types,
+        );
+    }
+
+    /**
      * TTL 清理单批：候选批 200 行按 (expire_time,id) 排序锁定后硬删。
      * 返回删除行数；零行即本轮结束。调用方负责事务与 fencing。
      */
