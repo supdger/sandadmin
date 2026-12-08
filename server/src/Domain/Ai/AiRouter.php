@@ -109,11 +109,17 @@ final readonly class AiRouter
             throw new AiProviderException('供应商不支持该 AI 操作', AiProviderException::UNSUPPORTED);
         }
         $result = $provider->invoke($invocation->withTimeout($candidate->timeoutMs));
+        if ($result->operation !== $invocation->operation) {
+            throw new AiProviderException('供应商结果操作与调用契约不一致', AiProviderException::CONTRACT);
+        }
         if ($result->provider !== $spec->name || $result->model !== $spec->model) {
             throw new AiProviderException('供应商结果身份与登记契约不一致', AiProviderException::CONTRACT);
         }
         if ($result->usage->currency !== $spec->currency) {
             throw new AiProviderException('供应商结果币种与登记契约不一致', AiProviderException::CONTRACT);
+        }
+        if ($result->usage->totalTokens() === 0) {
+            throw new AiProviderException('供应商结果缺少 Token 用量', AiProviderException::CONTRACT);
         }
         if ($invocation->operation === AiOperation::Structured) {
             if ($result->structured === null) {

@@ -115,6 +115,43 @@ final class ModelRouterTest extends TestCase
         self::assertSame(AiProviderException::CONTRACT, $recorder->records()[0]->failureKind);
     }
 
+    public function testMismatchedResultOperationStopsChain(): void
+    {
+        [$first, $second, $router, $recorder] = $this->chain();
+        $first->pushResult(new AiResult(
+            AiOperation::Structured,
+            '回答',
+            new AiUsage(10, 5),
+            'primary',
+            'model-a',
+            ['answer' => 'yes'],
+        ));
+
+        try {
+            $router->invoke($this->invocation(), $recorder);
+            self::fail('结果操作不一致应按契约错误拒绝');
+        } catch (AiException $error) {
+            self::assertSame('AI_PROVIDER_FAILED', $error->errorCode());
+        }
+        self::assertSame([], $second->calls());
+        self::assertSame(AiProviderException::CONTRACT, $recorder->records()[0]->failureKind);
+    }
+
+    public function testZeroUsageResultIsContractFailure(): void
+    {
+        [$first, $second, $router, $recorder] = $this->chain();
+        $first->pushResult($this->aiResult('primary', 0, 0));
+
+        try {
+            $router->invoke($this->invocation(), $recorder);
+            self::fail('零用量成功结果应按契约错误拒绝');
+        } catch (AiException $error) {
+            self::assertSame('AI_PROVIDER_FAILED', $error->errorCode());
+        }
+        self::assertSame([], $second->calls());
+        self::assertSame(AiProviderException::CONTRACT, $recorder->records()[0]->failureKind);
+    }
+
     public function testEstimateUsesHighestCandidateCost(): void
     {
         [, , $router] = $this->chain();

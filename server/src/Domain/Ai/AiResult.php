@@ -32,6 +32,9 @@ final readonly class AiResult
         if ($provider === '' || $model === '') {
             throw new \InvalidArgumentException('结果的供应商与模型不能为空');
         }
+        if (!mb_check_encoding($content, 'UTF-8')) {
+            throw new \InvalidArgumentException('结果内容必须是合法 UTF-8');
+        }
         if ($finishReason === '' || strpbrk($finishReason, "\r\n") !== false) {
             throw new \InvalidArgumentException('finish_reason 不能为空或含换行');
         }
