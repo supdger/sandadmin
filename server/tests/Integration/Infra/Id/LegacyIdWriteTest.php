@@ -271,6 +271,38 @@ final class LegacyIdWriteTest extends PgFileCase
         }
     }
 
+    public function testMysqlWatermarkReadsFreshAutoIncrementWithWarmCache(): void
+    {
+        if (!SqlDialect::fromPdo(self::pdo())->isMysql()) {
+            self::markTestSkipped('MySQL information_schema 缓存用例');
+        }
+        $current = self::pdo()->query('SELECT @@SESSION.information_schema_stats_expiry');
+        self::assertInstanceOf(\PDOStatement::class, $current);
+        $original = $current->fetchColumn();
+        self::assertIsNumeric($original);
+        try {
+            self::pdo()->exec('SET SESSION information_schema_stats_expiry = 86400');
+            // 先热缓存，再立刻显式写入大 id；探测会话切实时读后必须看到新 AUTO_INCREMENT。
+            $warm = self::pdo()->prepare('SELECT AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table');
+            $warm->execute(['table' => LegacyIdPolicy::TABLE_SESSION]);
+            $warm->fetchColumn();
+            $id = SnowflakeRuntime::next();
+            $insert = self::pdo()->prepare(
+                'INSERT INTO sand_system_session (id, user_id, token_hash, auth_method, ip, device_label, expire_time)'
+                . ' VALUES (:id, :user_id, :hash, \'password\', \'0.0.0.0\', \'watermark-test\', DATE_ADD(NOW(), INTERVAL 1 DAY))'
+            );
+            $insert->execute([
+                'id' => $id,
+                'user_id' => self::$userId,
+                'hash' => hash('sha256', 'watermark-' . bin2hex(random_bytes(8))),
+            ]);
+            $watermarks = LegacyIdWatermark::readPdo(self::pdo());
+            self::assertGreaterThan($id, (int) $watermarks[LegacyIdPolicy::TABLE_SESSION]['next_value']);
+        } finally {
+            self::pdo()->exec('SET SESSION information_schema_stats_expiry = ' . (int) $original);
+        }
+    }
+
     public function testTaskDispatchCliBootsLeasedPolicy(): void
     {
         $url = getenv('SAND_TEST_DB_URL');
