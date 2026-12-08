@@ -44,7 +44,6 @@ final class ImportEngine
         $batchCount = 0;
         $batchRows = [];
         $batchHashes = [];
-        $claimedHashes = [];
         $issues = [];
 
         $transaction?->begin();
@@ -68,7 +67,6 @@ final class ImportEngine
                 }
                 $batchRows[] = $checked['values'];
                 $batchHashes[] = $hash;
-                $claimedHashes[] = $hash;
                 $rowsAccepted++;
                 if (count($batchRows) >= $quota->batchSize) {
                     $batch->write($batchRows, $orgKey, $kind);
@@ -85,7 +83,9 @@ final class ImportEngine
             $transaction?->commit();
         } catch (\Throwable $error) {
             $transaction?->rollBack();
-            $this->releaseClaims($orgKey, $kind, $transaction === null ? $batchHashes : $claimedHashes);
+            if ($transaction === null) {
+                $this->releaseClaims($orgKey, $kind, $batchHashes);
+            }
             throw $error;
         }
 
