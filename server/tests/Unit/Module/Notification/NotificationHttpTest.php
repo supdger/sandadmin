@@ -172,13 +172,13 @@ final class NotificationHttpTest extends TestCase
         }
 
         self::assertSame(200, $cursor['status']);
-        $cursorData = $cursor['body']['data'] ?? null;
-        self::assertIsArray($cursorData);
-        self::assertArrayHasKey('items', $cursorData);
-        self::assertArrayHasKey('next_cursor', $cursorData);
-        self::assertArrayHasKey('has_more', $cursorData);
-        self::assertArrayNotHasKey('total', $cursorData);
-        $items = $cursorData['items'] ?? null;
+        $cursorPayload = $cursor['body']['data'] ?? null;
+        self::assertIsArray($cursorPayload);
+        self::assertArrayHasKey('items', $cursorPayload);
+        self::assertArrayHasKey('next_cursor', $cursorPayload);
+        self::assertArrayHasKey('has_more', $cursorPayload);
+        self::assertArrayNotHasKey('total', $cursorPayload);
+        $items = $cursorPayload['items'] ?? null;
         self::assertIsArray($items);
         $firstItem = $items[0] ?? null;
         self::assertIsArray($firstItem);
