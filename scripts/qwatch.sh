@@ -62,6 +62,7 @@ started=0
 for t in "$Q"/tasks/*/; do
   [ -e "$t/task.md" ] || continue; n=$(basename "$t")
   [ -e "$A/$n/.launched" ] && continue
+  if [ -s "$A/.rl_until" ] && grep -q '^swe-' "$t/model.txt" 2>/dev/null && [ "$(date +%s)" -lt "$(cat "$A/.rl_until")" ]; then continue; fi
   [ "$(running)" -ge $MAX ] && break
   [ $started -ge 1 ] && break; started=1
   mkdir -p "$A/$n"; cp -R "$t/." "$A/$n/"

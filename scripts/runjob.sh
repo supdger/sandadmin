@@ -15,7 +15,12 @@ rl=0
 while tail -c 4000 "$log" | grep -q "Reached free model rate limit" && [ $rl -lt 8 ] && grep -q '^swe-' model.txt 2>/dev/null; do
   rl=$((rl+1))
   F=~/agent-work/assistant/.maxslots; C=4; [ -s $F ] && read C T < $F; C=$((C-1)); [ $C -lt 2 ] && C=2; echo "$C $(date +%s)" > $F
-  w=$(tail -c 4000 "$log" | grep -o "reset in [0-9]* [a-z]*" | tail -1 | awk '{n=$3; if ($4 ~ /^min/) n*=60; print n+60}'); [ -z "$w" ] && w=120
+  w=$(tail -c 4000 "$log" | python3 -c 'import re,sys; ms=re.findall(r"reset in ([0-9]+ hour[s]? ?)?([0-9]+ minute[s]? ?)?([0-9]+ second[s]?)?", sys.stdin.read()); s=0
+if ms:
+ h,m,sec=ms[-1]
+ s=(int(h.split()[0])*3600 if h else 0)+(int(m.split()[0])*60 if m else 0)+(int(sec.split()[0]) if sec else 0)
+print(s+60 if s>0 else 180)')
+  echo $(( $(date +%s) + w )) > ~/agent-work/assistant/.rl_until
   echo "[$(date)] rate limited #$rl, max slots now $C, wait ${w}s then continue same session" >> status.log
   sleep "$w"
   $D $M --permission-mode dangerous --respect-workspace-trust false -c -p "刚才被免费模型限速打断了。从中断处接着做，不要重读任务文件和日志。全部完成后单独一行输出 === RUN COMPLETE ===。" >> "$log" 2>&1
