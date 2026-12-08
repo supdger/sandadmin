@@ -1,0 +1,10 @@
+[Mon Dec  7 16:41:23 PST 2026] start goal-step2-line2-replica-plugin-1207
+[Mon Dec  7 16:41:28 PST 2026] rate limited #1, max slots now 2, wait 4740s then continue same session
+[Mon Dec  7 18:17:59 PST 2026] rate limited #2, max slots now 2, wait 2520s then continue same session
+[Mon Dec  7 19:41:18 PST 2026] rate limited #3, max slots now 2, wait 1140s then continue same session
+[Mon Dec  7 20:20:20 PST 2026] rate limited #4, max slots now 2, wait 2400s then continue same session
+[Mon Dec  7 21:00:24 PST 2026] rate limited #5, max slots now 2, wait 2400s then continue same session
+[Mon Dec  7 21:40:31 PST 2026] rate limited #6, max slots now 2, wait 2400s then continue same session
+[Mon Dec  7 22:20:38 PST 2026] rate limited #7, max slots now 2, wait 2400s then continue same session
+[Mon Dec  7 23:00:45 PST 2026] rate limited #8, max slots now 2, wait 2400s then continue same session
+[Mon Dec  7 23:40:51 PST 2026] gave up after 1
