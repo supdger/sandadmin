@@ -11,6 +11,7 @@ use Sandadmin\Domain\Security\MfaException;
 use Sandadmin\Domain\Security\MfaPolicy;
 use Sandadmin\Domain\Security\MfaStore;
 use Sandadmin\Domain\Security\RecoveryCode;
+use Sandadmin\Domain\Security\SecurityAuditEvent;
 use Sandadmin\Domain\Security\SecurityClock;
 use Sandadmin\Domain\Security\SecurityUser;
 use Sandadmin\Domain\Security\Totp;
@@ -71,7 +72,7 @@ final class MfaService
     }
 
     /** @return array{enabled: true, recovery_codes: list<string>} 恢复码只在本响应出现一次 */
-    public function confirmEnrollment(int $userId, string $code): array
+    public function confirmEnrollment(int $userId, string $code, ?SecurityAuditEvent $auditEvent = null): array
     {
         $credential = $this->store->findCredential($userId);
         if ($credential === null) {
@@ -89,7 +90,7 @@ final class MfaService
             throw MfaException::invalidCode();
         }
         $codes = RecoveryCode::generateBatch();
-        if (!$this->store->confirmCredential($userId, $counter, RecoveryCode::digests($codes))) {
+        if (!$this->store->confirmCredential($userId, $counter, RecoveryCode::digests($codes), $auditEvent)) {
             throw MfaException::invalidCode();
         }
 
@@ -142,20 +143,20 @@ final class MfaService
     }
 
     /** @return array{recovery_codes: list<string>} 新码只在本响应出现一次；路由 sudo 窗口就是本操作再验证。 */
-    public function regenerateRecoveryCodes(int $userId): array
+    public function regenerateRecoveryCodes(int $userId, ?SecurityAuditEvent $auditEvent = null): array
     {
         $credential = $this->store->findCredential($userId);
         if ($credential === null || !$credential->isActive()) {
             throw MfaException::notEnabled();
         }
         $codes = RecoveryCode::generateBatch();
-        $this->store->replaceRecoveryCodes($userId, RecoveryCode::digests($codes));
+        $this->store->replaceRecoveryCodes($userId, RecoveryCode::digests($codes), $auditEvent);
 
         return ['recovery_codes' => $codes];
     }
 
     /** 普通账号可选关闭；管理员与受角色约束账号由策略拒绝。路由 sudo 窗口就是本操作再验证。 */
-    public function disable(SecurityUser $user): void
+    public function disable(SecurityUser $user, ?SecurityAuditEvent $auditEvent = null): void
     {
         $credential = $this->store->findCredential($user->id);
         if ($credential === null || !$credential->isActive()) {
@@ -164,12 +165,12 @@ final class MfaService
         if (MfaPolicy::decide($user)->required) {
             throw MfaException::required();
         }
-        $this->store->resetMfa($user->id);
+        $this->store->resetMfa($user->id, $auditEvent);
     }
 
     /** 管理面重置用例；调用方必须先完成权限与 sudo 判定。 */
-    public function resetMfa(int $userId): void
+    public function resetMfa(int $userId, ?SecurityAuditEvent $auditEvent = null): void
     {
-        $this->store->resetMfa($userId);
+        $this->store->resetMfa($userId, $auditEvent);
     }
 }

@@ -26,15 +26,15 @@ interface MfaStore
     /**
      * 仅在仍未确认且时间步未用过时确认，并同事务写入首批恢复码摘要。
      *
-     * @param list<string> $recoveryDigests
+     * @param list<string> $recoveryDigests 恢复码摘要；auditEvent 非空时同事务写审计
      */
-    public function confirmCredential(int $userId, int $totpCounter, array $recoveryDigests): bool;
+    public function confirmCredential(int $userId, int $totpCounter, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null): bool;
 
     /** 仅在凭据已启用且时间步未用过时推进水位，返回是否抢到这次核销。 */
     public function consumeTotpCounter(int $userId, int $totpCounter): bool;
 
-    /** @param list<string> $digests 新摘要清单；旧未用摘要同事务作废 */
-    public function replaceRecoveryCodes(int $userId, array $digests): void;
+    /** @param list<string> $digests 新摘要清单；旧未用摘要同事务作废；auditEvent 非空时同事务写审计 */
+    public function replaceRecoveryCodes(int $userId, array $digests, ?SecurityAuditEvent $auditEvent = null): void;
 
     /** 原子把一张未用未作废恢复码标记为已用。 */
     public function consumeRecoveryCode(int $userId, string $digest): bool;
@@ -42,5 +42,5 @@ interface MfaStore
     public function countActiveRecoveryCodes(int $userId): int;
 
     /** 解绑/代人重置：删除当前凭据并作废全部未用恢复码。 */
-    public function resetMfa(int $userId): void;
+    public function resetMfa(int $userId, ?SecurityAuditEvent $auditEvent = null): void;
 }

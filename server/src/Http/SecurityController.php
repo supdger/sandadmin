@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Application\Security\MfaService;
 use Sandadmin\Application\Security\SudoService;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
@@ -16,6 +17,7 @@ use Sandadmin\Domain\Exception\InvalidRequestException;
 use Sandadmin\Domain\Exception\PermissionDeniedException;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Domain\Security\MfaException;
+use Sandadmin\Domain\Security\SecurityAuditEvent;
 use Sandadmin\Domain\Security\SecurityUser;
 use Sandadmin\Domain\Security\SudoThrottledException;
 use Sandadmin\Infra\Crypto\Crypto;
@@ -114,7 +116,11 @@ final class SecurityController
     {
         $user = $this->loadSecurityUser();
 
-        return ApiOutcome::ok($this->mfa->confirmEnrollment($user->id, $this->readRequiredString($request, 'code')), $requestId);
+        return ApiOutcome::ok($this->mfa->confirmEnrollment(
+            $user->id,
+            $this->readRequiredString($request, 'code'),
+            $this->auditEvent($user, 'mfa-enroll', '绑定并启用了双因素', $user, $requestId, $request),
+        ), $requestId);
     }
 
     /** @return Outcome */
@@ -122,30 +128,40 @@ final class SecurityController
     {
         $user = $this->loadSecurityUser();
 
-        return ApiOutcome::ok($this->mfa->regenerateRecoveryCodes($user->id), $requestId);
+        return ApiOutcome::ok($this->mfa->regenerateRecoveryCodes(
+            $user->id,
+            $this->auditEvent($user, 'mfa-recovery-rotate', '重置了双因素恢复码', $user, $requestId, $request),
+        ), $requestId);
     }
 
     /** @return Outcome */
     private function buildDestroyOutcome(Request $request, string $requestId): array
     {
         $user = $this->loadSecurityUser();
-        $this->mfa->disable($user);
+        $this->mfa->disable(
+            $user,
+            $this->auditEvent($user, 'mfa-disable', '关闭了双因素', $user, $requestId, $request),
+        );
 
         return ApiOutcome::ok(new \stdClass(), $requestId);
     }
 
     /** @return Outcome */
-    private function buildResetOutcome(string $targetUserId, string $requestId): array
+    private function buildResetOutcome(Request $request, string $targetUserId, string $requestId): array
     {
         $operator = $this->loadSecurityUser();
         $this->requirePermission($operator->id, PermissionRegistry::USER_RESET_MFA);
         if (!ctype_digit($targetUserId) || (int) $targetUserId <= 0) {
             throw new InvalidRequestException('请求内容有误，请按提示修改', ['user_id' => '用户编号不正确']);
         }
-        if ($this->mfa->findUser((int) $targetUserId) === null) {
+        $target = $this->mfa->findUser((int) $targetUserId);
+        if ($target === null) {
             throw MfaException::targetNotFound();
         }
-        $this->mfa->resetMfa((int) $targetUserId);
+        $this->mfa->resetMfa(
+            (int) $targetUserId,
+            $this->auditEvent($operator, 'mfa-reset', '重置了账号' . $target->accountName . '的双因素', $target, $requestId, $request),
+        );
 
         return ApiOutcome::ok(new \stdClass(), $requestId);
     }
@@ -167,6 +183,29 @@ final class SecurityController
         );
 
         return ApiOutcome::ok(['sudo_until_time' => $until->format(DATE_ATOM)], $requestId);
+    }
+
+    private function auditEvent(
+        SecurityUser $actor,
+        string $action,
+        string $actionText,
+        SecurityUser $target,
+        string $requestId,
+        ?Request $request,
+    ): SecurityAuditEvent {
+        $agent = $request?->header('user-agent');
+
+        return new SecurityAuditEvent(
+            $actor->id,
+            $actor->accountName,
+            $action,
+            $actionText,
+            $target->id,
+            $target->accountName,
+            $requestId,
+            $request === null ? null : ClientIpResolver::clientIp($request),
+            is_string($agent) ? mb_substr($agent, 0, 64) : null,
+        );
     }
 
     private function requirePermission(int $userId, string $permission): void
@@ -211,7 +250,7 @@ final class SecurityController
                 SecurityOperation::ConfirmMfaEnrollment => $this->buildConfirmOutcome($request, $requestId),
                 SecurityOperation::ReplaceRecoveryCodes => $this->buildRecoveryOutcome($request, $requestId),
                 SecurityOperation::DestroyMfa => $this->buildDestroyOutcome($request, $requestId),
-                SecurityOperation::ResetUserMfa => $this->buildResetOutcome($targetUserId, $requestId),
+                SecurityOperation::ResetUserMfa => $this->buildResetOutcome($request, $targetUserId, $requestId),
                 SecurityOperation::VerifySudo => $this->buildSudoOutcome($request, $requestId),
             };
         } catch (DomainException $error) {

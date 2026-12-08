@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Application\Security\MfaService;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Security\MfaException;
+use Sandadmin\Domain\Security\SecurityAuditEvent;
 use Sandadmin\Domain\Security\SecurityUser;
 use Sandadmin\Domain\Security\Totp;
 use Sandadmin\Infra\Crypto\Crypto;
@@ -130,6 +131,22 @@ final class MfaServiceTest extends TestCase
 
         self::assertNull($this->store->findCredential(2));
         self::assertFalse($this->service->verifySecondFactor(2, $ordinaryCodes[0]));
+    }
+
+    public function testSuccessfulMfaChangesCarryAuditEventIntoStoreTransaction(): void
+    {
+        $user = $this->addUser(1, false, false);
+        $event = new SecurityAuditEvent(1, 'user1', 'mfa-enroll', '绑定并启用了双因素', 1, 'user1', 'req-1', null, null);
+        $secret = $this->service->startEnrollment($user)['secret'];
+
+        $this->service->confirmEnrollment(1, Totp::codeAt($secret, self::NOW), $event);
+        $this->service->regenerateRecoveryCodes(1, $event);
+        $this->service->disable($user, $event);
+
+        self::assertCount(3, $this->store->auditEvents);
+        self::assertSame($event, $this->store->auditEvents[0]);
+        self::assertSame($event, $this->store->auditEvents[1]);
+        self::assertSame($event, $this->store->auditEvents[2]);
     }
 
     public function testStatusReportsPolicyDifference(): void

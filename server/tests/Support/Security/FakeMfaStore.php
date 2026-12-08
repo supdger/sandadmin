@@ -9,6 +9,7 @@ namespace Sandadmin\Tests\Support\Security;
 
 use Sandadmin\Domain\Security\MfaCredential;
 use Sandadmin\Domain\Security\MfaStore;
+use Sandadmin\Domain\Security\SecurityAuditEvent;
 use Sandadmin\Domain\Security\SecurityUser;
 
 final class FakeMfaStore implements MfaStore
@@ -27,6 +28,9 @@ final class FakeMfaStore implements MfaStore
 
     /** @var array<int, true> */
     private array $superUsers = [];
+
+    /** @var list<SecurityAuditEvent> */
+    public array $auditEvents = [];
 
     public function addUser(SecurityUser $user): void
     {
@@ -70,7 +74,7 @@ final class FakeMfaStore implements MfaStore
         $this->credentials[$userId] = new MfaCredential($userId, $secretCiphertext, null, null);
     }
 
-    public function confirmCredential(int $userId, int $totpCounter, array $recoveryDigests): bool
+    public function confirmCredential(int $userId, int $totpCounter, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null): bool
     {
         $existing = $this->credentials[$userId] ?? null;
         if ($existing === null || $existing->isActive()) {
@@ -86,6 +90,9 @@ final class FakeMfaStore implements MfaStore
             $totpCounter,
         );
         $this->replaceRecoveryCodes($userId, $recoveryDigests);
+        if ($auditEvent !== null) {
+            $this->auditEvents[] = $auditEvent;
+        }
 
         return true;
     }
@@ -109,7 +116,7 @@ final class FakeMfaStore implements MfaStore
         return true;
     }
 
-    public function replaceRecoveryCodes(int $userId, array $digests): void
+    public function replaceRecoveryCodes(int $userId, array $digests, ?SecurityAuditEvent $auditEvent = null): void
     {
         $states = $this->recoveryCodes[$userId] ?? [];
         foreach ($states as $digest => $state) {
@@ -121,6 +128,9 @@ final class FakeMfaStore implements MfaStore
             $states[$digest] = ['used' => false, 'revoked' => false];
         }
         $this->recoveryCodes[$userId] = $states;
+        if ($auditEvent !== null) {
+            $this->auditEvents[] = $auditEvent;
+        }
     }
 
     public function consumeRecoveryCode(int $userId, string $digest): bool
@@ -146,7 +156,7 @@ final class FakeMfaStore implements MfaStore
         return $count;
     }
 
-    public function resetMfa(int $userId): void
+    public function resetMfa(int $userId, ?SecurityAuditEvent $auditEvent = null): void
     {
         unset($this->credentials[$userId]);
         $states = $this->recoveryCodes[$userId] ?? [];
@@ -156,5 +166,8 @@ final class FakeMfaStore implements MfaStore
             }
         }
         $this->recoveryCodes[$userId] = $states;
+        if ($auditEvent !== null) {
+            $this->auditEvents[] = $auditEvent;
+        }
     }
 }

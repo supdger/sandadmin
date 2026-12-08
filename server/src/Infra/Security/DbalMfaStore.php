@@ -8,7 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Security;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Types\Types;
 use Sandadmin\Domain\Security\MfaCredential;
+use Sandadmin\Domain\Security\SecurityAuditEvent;
 use Sandadmin\Domain\Security\MfaStore;
 use Sandadmin\Domain\Security\SecurityUser;
 use Sandadmin\Infra\Db\ProcessDatabase;
@@ -134,7 +136,7 @@ final class DbalMfaStore implements MfaStore
         );
     }
 
-    public function confirmCredential(int $userId, int $totpCounter, array $recoveryDigests): bool
+    public function confirmCredential(int $userId, int $totpCounter, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null): bool
     {
         $now = $this->nowSql();
         $connection = $this->dbal();
@@ -159,6 +161,9 @@ final class DbalMfaStore implements MfaStore
                 return false;
             }
             $this->replaceDigestsInsideTransaction($connection, $userId, $recoveryDigests, $now);
+            if ($auditEvent !== null) {
+                $this->insertAuditEvent($connection, $auditEvent);
+            }
             $connection->commit();
 
             return true;
@@ -186,7 +191,7 @@ final class DbalMfaStore implements MfaStore
         ) > 0;
     }
 
-    public function replaceRecoveryCodes(int $userId, array $digests): void
+    public function replaceRecoveryCodes(int $userId, array $digests, ?SecurityAuditEvent $auditEvent = null): void
     {
         $now = $this->nowSql();
         $connection = $this->dbal();
@@ -194,6 +199,9 @@ final class DbalMfaStore implements MfaStore
         try {
             $this->lockActiveCredential($connection, $userId);
             $this->replaceDigestsInsideTransaction($connection, $userId, $digests, $now);
+            if ($auditEvent !== null) {
+                $this->insertAuditEvent($connection, $auditEvent);
+            }
             $connection->commit();
         } catch (\Throwable $error) {
             if ($connection->isTransactionActive()) {
@@ -232,7 +240,7 @@ final class DbalMfaStore implements MfaStore
         return is_numeric($count) ? (int) $count : 0;
     }
 
-    public function resetMfa(int $userId): void
+    public function resetMfa(int $userId, ?SecurityAuditEvent $auditEvent = null): void
     {
         $now = $this->nowSql();
         $connection = $this->dbal();
@@ -247,6 +255,9 @@ final class DbalMfaStore implements MfaStore
                 . ' WHERE user_id = :user_id AND used_time IS NULL AND revoked_time IS NULL',
                 ['now' => $now, 'user_id' => $userId],
             );
+            if ($auditEvent !== null) {
+                $this->insertAuditEvent($connection, $auditEvent);
+            }
             $connection->commit();
         } catch (\Throwable $error) {
             if ($connection->isTransactionActive()) {
@@ -254,6 +265,39 @@ final class DbalMfaStore implements MfaStore
             }
             throw new \RuntimeException('双因素重置失败', 0, $error);
         }
+    }
+
+    /** 审计行与本次安全变更共用事务；审计写不进时整个变更一起回滚。 */
+    private function insertAuditEvent(Connection $connection, SecurityAuditEvent $event): void
+    {
+        $connection->insert('sand_system_audit_log', [
+            'actor_type' => 'user',
+            'actor_id' => $event->actorId,
+            'actor_name' => mb_substr($event->actorName, 0, 20),
+            'module' => 'security',
+            'action' => mb_substr($event->action, 0, 96),
+            'action_text' => mb_substr($event->actionText, 0, 255),
+            'target_type' => 'user',
+            'target_id' => (string) $event->targetUserId,
+            'target_label' => mb_substr($event->targetLabel, 0, 128),
+            'succeeded' => true,
+            'changes' => null,
+            'ip' => self::validIp($event->ip),
+            'location' => '',
+            'device_label' => $event->deviceLabel === null ? '' : mb_substr($event->deviceLabel, 0, 64),
+            'request_id' => mb_substr($event->requestId, 0, 64),
+        ], [
+            'succeeded' => Types::BOOLEAN,
+        ]);
+    }
+
+    private static function validIp(?string $ip): ?string
+    {
+        if ($ip === null || $ip === '') {
+            return null;
+        }
+
+        return filter_var($ip, FILTER_VALIDATE_IP) === false ? null : $ip;
     }
 
     /** @param list<string> $digests */

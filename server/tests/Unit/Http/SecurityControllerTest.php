@@ -84,6 +84,10 @@ final class SecurityControllerTest extends TestCase
         self::assertIsArray($body);
         self::assertSame(ErrorCodeRegistry::OK, $body['code']);
         self::assertFalse($this->mfa->hasActiveCredential(2));
+        self::assertCount(1, $this->mfaStore->auditEvents);
+        self::assertSame('mfa-reset', $this->mfaStore->auditEvents[0]->action);
+        self::assertSame(1, $this->mfaStore->auditEvents[0]->actorId);
+        self::assertSame(2, $this->mfaStore->auditEvents[0]->targetUserId);
     }
 
 
