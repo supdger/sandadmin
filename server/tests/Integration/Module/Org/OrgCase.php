@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Org;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Org\DeptRepository;
 use Sandadmin\Module\Org\RoleRepository;
@@ -54,6 +55,14 @@ abstract class OrgCase extends TestCase
      */
     private function resetTables(): void
     {
+        $dialect = SqlDialect::fromConnection($this->conn);
+        $this->conn->executeStatement(
+            'DELETE FROM sand_system_setting WHERE ' . $dialect->identifier('key') . ' IN (?, ?, ?)',
+            ['security.password_rotation_enabled', 'security.password_expire_days', 'security.password_history_count'],
+        );
+        $this->conn->executeStatement('DELETE FROM sand_system_recovery_outbox');
+        $this->conn->executeStatement('DELETE FROM sand_system_recovery_ticket');
+        $this->conn->executeStatement('DELETE FROM sand_system_password_history');
         $this->conn->executeStatement('DELETE FROM sand_system_lifecycle_request');
         $this->conn->executeStatement('DELETE FROM sand_system_task_run');
         $this->conn->executeStatement('DELETE FROM sand_system_role_dept');
@@ -82,7 +91,7 @@ abstract class OrgCase extends TestCase
         $this->conn->insert('sand_system_user', [
             'phone' => $phone,
             'nickname' => $nickname,
-            'password_hash' => 'argon2id$test',
+            'password_hash' => '$argon2id$v=19$m=65536,t=4,p=1$' . 'Z3BMNlJCL3l5cThTU1VSZQ$' . 'Ei/ZnPWGw93UuP71us8kdsAHT41Z6jkRRhmoA1gcw8k',
             'dept_id' => $deptId,
             'status' => $status,
         ]);

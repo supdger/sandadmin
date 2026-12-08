@@ -103,6 +103,64 @@ final class RateLimitMiddlewareTest extends TestCase
         self::assertSame('login|account:admin', $this->fakeStore->hits[2]['subject']);
     }
 
+    public function testRecoveryJsonBodyCountsNormalizedAccount(): void
+    {
+        $body = json_encode(['account' => " Admin\u{200B} "], JSON_THROW_ON_ERROR);
+        $buffer = "POST /api/admin/v1/auth/recovery/email-links HTTP/1.1\r\nHost: localhost\r\n"
+            . "Content-Type: application/json\r\nContent-Length: " . strlen($body) . "\r\n\r\n" . $body;
+        $request = new class($buffer) extends Request {
+            public function getRemoteIp(): string
+            {
+                return '203.0.113.9';
+            }
+        };
+
+        $response = $this->middleware()->process($request, $this->pass());
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertCount(3, $this->fakeStore->hits);
+        self::assertSame('recovery|ip:203.0.113.9', $this->fakeStore->hits[1]['subject']);
+        self::assertSame('recovery|account:admin', $this->fakeStore->hits[2]['subject']);
+    }
+
+    public function testRecoveryIgnoresUsernameWhenChoosingAccountBucket(): void
+    {
+        $response = $this->middleware()->process(
+            $this->request('POST', '/api/admin/v1/auth/recovery/email-links', ['username' => 'attacker', 'account' => 'victim']),
+            $this->pass(),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertSame('recovery|account:victim', $this->fakeStore->hits[2]['subject']);
+    }
+
+    public function testRecoveryWriteUsesIndependentSensitiveRule(): void
+    {
+        $middleware = $this->middleware([
+            'recovery' => [
+                'ip_limit' => 7,
+                'ip_window_seconds' => 30,
+                'account_limit' => 9,
+                'account_window_seconds' => 1800,
+            ],
+        ]);
+
+        $response = $middleware->process($this->request('POST', '/api/admin/v1/auth/recovery/verifications'), $this->pass());
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertSame(7, $this->fakeStore->hits[1]['limit']);
+        self::assertSame(30, $this->fakeStore->hits[1]['window']);
+    }
+
+    public function testRecoveryCapabilityReadOnlyUsesPublicBucket(): void
+    {
+        $response = $this->middleware()->process($this->request('GET', '/api/admin/v1/auth/recovery/capability'), $this->pass());
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertCount(1, $this->fakeStore->hits);
+        self::assertSame('public|ip:203.0.113.9', $this->fakeStore->hits[0]['subject']);
+    }
+
     public function testCaptchaCountsEndpointSeparately(): void
     {
         $response = $this->middleware()->process($this->request('GET', '/core/captcha'), $this->pass());

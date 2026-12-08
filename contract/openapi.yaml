@@ -17,6 +17,8 @@ x-error-catalog:
   RATE_LIMITED:        {http_status: 429, summary: 请求太频繁，请稍后再试, common: true, note: 全局限流中间件发出并带 Retry-After}
   INTERNAL_ERROR:      {http_status: 500, summary: 系统出了点问题，请稍后再试, common: true}
   SESSION_EXPIRED:     {http_status: 401, summary: 会话过期或已吊销（B2 链预留）}
+  RECOVERY_UNAVAILABLE: {http_status: 403, summary: 找回密码暂未开放，请联系管理员}
+  RECOVERY_TOKEN_INVALID: {http_status: 422, summary: 链接已失效，请重新申请}
   NOT_FOUND:           {http_status: 404, summary: 要找的内容不存在或已被删除}
   IDEMPOTENCY_KEY_REUSED: {http_status: 409, summary: 相同请求标识被用于不同内容}
   FILE_NOT_FOUND:      {http_status: 404, summary: 文件不存在}
@@ -522,6 +524,66 @@ paths:
       x-error-codes: [LIFECYCLE_REQUEST_NOT_FOUND]
       parameters:
         - {name: request_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses: {'200': {description: 契约信封}}
+
+  # ── 找回密码（公开端点）──
+  /api/admin/v1/auth/recovery/capability:
+    get:
+      operationId: authRecoveryCapability
+      summary: 查询找回密码可用渠道
+      description: >-
+        登录前公开探测。只返回已配置渠道，不返回 SMTP/短信网关地址、站点配置或任何账号信息。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthRecoveryController::capability'
+      x-permission: public
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/recovery/email-links:
+    post:
+      operationId: authRecoveryEmailLink
+      summary: 申请邮箱找回链接
+      description: >-
+        无论账号是否存在、是否绑定邮箱、投递是否成功，成功受理时返回同形同文结果；
+        令牌明文只经邮件通道发送，服务端只保存 SHA-256 摘要。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthRecoveryController::emailLink'
+      x-permission: public
+      x-error-codes: [RECOVERY_UNAVAILABLE]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/recovery/sms-codes:
+    post:
+      operationId: authRecoverySmsCode
+      summary: 申请短信找回验证码
+      description: >-
+        无论账号是否存在、是否绑定手机号、投递是否成功，成功受理时返回同形同文结果；
+        验证码只存 Argon2id 摘要，错试达到上限后该次找回票据作废。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthRecoveryController::smsCode'
+      x-permission: public
+      x-error-codes: [RECOVERY_UNAVAILABLE]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/recovery/verifications:
+    post:
+      operationId: authRecoveryVerification
+      summary: 校验找回凭据（不核销）
+      description: >-
+        邮件落地页用 token 只校验有效性；短信流程用 account+code 校验验证码，
+        首次验过后返回一次性高熵 ticket；验证码不能重复换票。过期、伪造、已用、已吊销凭据统一拒绝。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthRecoveryController::verify'
+      x-permission: public
+      x-error-codes: [RECOVERY_TOKEN_INVALID]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/recovery/password:
+    post:
+      operationId: authRecoveryPassword
+      summary: 用找回令牌重置口令
+      description: >-
+        高熵 ticket 单次原子核销；成功后更新口令、记录历史摘要、清除强制改密标记并吊销该账号全部旧会话，
+        不自动登录。second_factor 为预留双因素校验对象。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthRecoveryController::resetPassword'
+      x-permission: public
+      x-error-codes: [RECOVERY_TOKEN_INVALID]
       responses: {'200': {description: 契约信封}}
 
   # ── 当前登录人 ──

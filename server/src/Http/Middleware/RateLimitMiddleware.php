@@ -13,6 +13,7 @@ use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Security\RateLimitStore;
 use Sandadmin\Http\JsonErrorResponse;
+use Sandadmin\Http\RequestBody;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Db\DbalConnection;
 use Sandadmin\Infra\Security\DatabaseLimitStore;
@@ -117,8 +118,9 @@ final class RateLimitMiddleware implements MiddlewareInterface
             }
         }
 
-        if ($group === 'login' || $group === 'recovery') {
-            $rule = $this->loginRule();
+        $sensitiveRecovery = $group === 'recovery' && strtoupper($request->method()) !== 'GET';
+        if ($group === 'login' || $sensitiveRecovery) {
+            $rule = $this->sensitiveRule($group);
             $result = $this->hit(
                 $request,
                 $store,
@@ -130,7 +132,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
             if ($result instanceof Response) {
                 return $result;
             }
-            $account = self::accountOf($request);
+            $account = self::accountOf($request, $group);
             if ($account !== null) {
                 $result = $this->hit(
                     $request,
@@ -256,9 +258,9 @@ final class RateLimitMiddleware implements MiddlewareInterface
     }
 
     /** @return array{ip_limit: int, ip_window: int, account_limit: int, account_window: int} */
-    private function loginRule(): array
+    private function sensitiveRule(string $group): array
     {
-        $row = $this->rules['login'] ?? [];
+        $row = $this->rules[$group] ?? $this->rules['login'] ?? [];
         if (!is_array($row)) {
             $row = [];
         }
@@ -275,9 +277,10 @@ final class RateLimitMiddleware implements MiddlewareInterface
      * 账号限流键只做计数归一，不做存在性判断：去首尾空白与零宽字符、
      * Unicode 环境可用时做 NFC，再小写；空值不进账号桶。
      */
-    private static function accountOf(Request $request): ?string
+    private static function accountOf(Request $request, string $group): ?string
     {
-        $raw = $request->post('username', $request->post('account', ''));
+        $body = RequestBody::parse($request);
+        $raw = $group === 'recovery' ? ($body['account'] ?? '') : ($body['username'] ?? $body['account'] ?? '');
         if (!is_string($raw)) {
             return null;
         }

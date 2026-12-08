@@ -32,6 +32,8 @@ final class MeController
                 throw OrgException::unauthenticated();
             }
 
+            $kernel->users->refreshPasswordExpiration($actor->userId);
+
             return ApiOutcome::ok($kernel->users->show($actor->userId), $requestId);
         });
     }
@@ -55,6 +57,8 @@ final class MeController
             if ($actor === null) {
                 throw OrgException::unauthenticated();
             }
+
+            $kernel->users->refreshPasswordExpiration($actor->userId);
 
             return ApiOutcome::ok($kernel->users->passwordPolicy($actor->userId), $requestId);
         });
@@ -133,35 +137,7 @@ final class MeController
     /** @return array<string, mixed> */
     private function body(Request $request): array
     {
-        $posted = $request->post();
-        $fromPost = is_array($posted) ? $this->stringKeys($posted) : [];
-        if ($fromPost !== []) {
-            return $fromPost;
-        }
-        $raw = $request->rawBody();
-        if ($raw === '') {
-            return [];
-        }
-        $decoded = json_decode($raw, true);
-
-        return is_array($decoded) ? $this->stringKeys($decoded) : [];
-    }
-
-    /**
-     * @param array<mixed> $raw
-     *
-     * @return array<string, mixed>
-     */
-    private function stringKeys(array $raw): array
-    {
-        $result = [];
-        foreach ($raw as $key => $value) {
-            if (is_string($key)) {
-                $result[$key] = $value;
-            }
-        }
-
-        return $result;
+        return RequestBody::parse($request);
     }
 
     private function device(Request $request): ?string

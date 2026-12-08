@@ -163,12 +163,16 @@ final class UserService
         if ($actor->userId === $id && $draft['status'] === 2) {
             throw OrgException::invalid([], '不能停用你自己');
         }
+        $contactChanged = ($before['username'] ?? null) !== $draft['username']
+            || ($before['phone'] ?? null) !== $draft['phone']
+            || ($before['email'] ?? null) !== $draft['email'];
         try {
-            $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $contactChanged, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
                     'UPDATE sand_system_user SET username = :username, phone = :phone, nickname = :nickname,'
                     . ' email = :email, dept_id = :dept_id, post_id = :post_id, status = :status,'
-                    . ' is_super = :is_super, is_admin = :is_admin, updated_by = :by, update_time = CURRENT_TIMESTAMP'
+                    . ' is_super = :is_super, is_admin = :is_admin, contact_version = contact_version + :contact_step,'
+                    . ' updated_by = :by, update_time = CURRENT_TIMESTAMP'
                     . ' WHERE id = :id AND delete_time IS NULL',
                     [
                         'username' => $draft['username'],
@@ -180,11 +184,15 @@ final class UserService
                         'status' => $draft['status'],
                         'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
                         'is_admin' => (int) $this->dialect()->booleanValue($flags['is_admin']),
+                        'contact_step' => $contactChanged ? 1 : 0,
                         'by' => $actor->writerId(),
                         'id' => $id,
                     ],
                 );
                 $this->replaceRoles($id, $draft['role_ids']);
+                if ($contactChanged) {
+                    $this->revokeRecoveryTickets($id);
+                }
                 if ($draft['status'] === 2) {
                     $this->revokeSessions($id, 'user_disabled');
                 }
@@ -234,18 +242,13 @@ final class UserService
     /** @return array<string, mixed> */
     public function passwordPolicy(int $id): array
     {
-        $this->requireAlive($id);
-        $admin = $this->holdsAdminTier($id);
+        return (new PasswordPolicyService($this->connection))->policy($id);
+    }
 
-        return [
-            'tier' => $admin ? 'admin' : 'normal',
-            'min_length' => $admin ? 10 : 8,
-            'require_letter' => true,
-            'require_digit' => true,
-            'forbid_weak' => self::forbidWeak(),
-            'forbid_same_as_username' => true,
-            'forbid_same_as_previous' => 0,
-        ];
+    /** 登录链或本人信息面每次进入时同步过期态；设置现读，不做进程内缓存。 */
+    public function refreshPasswordExpiration(int $id): bool
+    {
+        return (new PasswordPolicyService($this->connection))->refreshExpiration($id);
     }
 
     /**
@@ -257,46 +260,38 @@ final class UserService
      */
     public function changePassword(int $id, string $oldPassword, string $newPassword, ?string $ip = null, ?string $device = null): array
     {
-        $row = $this->requireAlive($id);
-        $stored = $this->connection->fetchOne(
-            'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL',
-            ['id' => $id],
-        );
-        $hash = is_string($stored) ? $stored : '';
-        if ($hash === '' || !password_verify($oldPassword, $hash)) {
-            throw OrgException::invalid(
-                ['old_password' => ['当前密码不对，请再输一遍']],
-                '当前密码不对，请再输一遍',
-            );
-        }
-        $policy = $this->passwordPolicy($id);
-        $minLength = is_int($policy['min_length']) ? $policy['min_length'] : 8;
-        if (strlen($newPassword) < $minLength) {
-            throw OrgException::invalid(
-                ['new_password' => ["密码太短了，至少要 {$minLength} 位"]],
-                '密码太短了',
-            );
-        }
-        if (preg_match('/[A-Za-z]/', $newPassword) !== 1 || preg_match('/\d/', $newPassword) !== 1) {
-            throw OrgException::invalid(
-                ['new_password' => ['密码里要有字母和数字']],
-                '密码里要有字母和数字',
-            );
-        }
-        $username = is_string($row['username'] ?? null) ? $row['username'] : '';
-        if ($username !== '' && strcasecmp($newPassword, $username) === 0) {
-            throw OrgException::invalid(
-                ['new_password' => ['密码不能和账号一样，请换一个']],
-                '密码不能和账号一样，请换一个',
-            );
-        }
-        self::assertNotWeak($newPassword, 'new_password');
+        $this->requireAlive($id);
         $token = bin2hex(random_bytes(32));
-        $this->connection->transactional(function () use ($id, $newPassword, $token, $ip, $device): void {
-            $this->connection->executeStatement(
-                'UPDATE sand_system_user SET password_hash = :hash, password_changed_time = CURRENT_TIMESTAMP WHERE id = :id',
-                ['hash' => $this->hashPassword($newPassword), 'id' => $id],
+        $this->connection->transactional(function () use ($id, $oldPassword, $newPassword, $token, $ip, $device): void {
+            $row = $this->connection->fetchAssociative(
+                'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
+                ['id' => $id],
             );
+            if ($row === false) {
+                throw OrgException::userNotFound();
+            }
+            $currentHash = is_string($row['password_hash'] ?? null) ? $row['password_hash'] : '';
+            if ($currentHash === '' || !password_verify($oldPassword, $currentHash)) {
+                throw OrgException::invalid(
+                    ['old_password' => ['当前密码不对，请再输一遍']],
+                    '当前密码不对，请再输一遍',
+                );
+            }
+            $policy = new PasswordPolicyService($this->connection);
+            $policy->assertNewPassword($id, $newPassword);
+            $hash = $this->hashPassword($newPassword);
+            $changed = $this->connection->executeStatement(
+                'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = :tier,'
+                . ' must_change_password = false, must_change_reason = NULL, password_changed_time = CURRENT_TIMESTAMP,'
+                . ' authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP'
+                . ' WHERE id = :id AND delete_time IS NULL',
+                ['hash' => $hash, 'tier' => $this->holdsAdminTier($id) ? 'admin' : 'normal', 'id' => $id],
+            );
+            if ($changed !== 1) {
+                throw OrgException::userNotFound();
+            }
+            $policy->recordPassword($id, $hash, $currentHash);
+            $this->revokeRecoveryTickets($id);
             $this->revokeSessions($id, 'password_changed');
             $this->issueSession($id, $token, $ip, $device);
         });
@@ -347,21 +342,27 @@ final class UserService
                 throw OrgException::invalid(['avatar_file_id' => ['头像文件不存在']]);
             }
         }
+        $contactChanged = ($before['phone'] ?? null) !== $phone || ($before['email'] ?? null) !== $email;
         try {
-            $this->connection->transactional(function () use ($id, $nickname, $phone, $email, $avatarId, $actor, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $nickname, $phone, $email, $avatarId, $actor, $contactChanged, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
                     'UPDATE sand_system_user SET nickname = :nickname, phone = :phone, email = :email,'
-                    . ' avatar_file_id = :avatar, updated_by = :by, update_time = CURRENT_TIMESTAMP'
+                    . ' avatar_file_id = :avatar, contact_version = contact_version + :contact_step,'
+                    . ' updated_by = :by, update_time = CURRENT_TIMESTAMP'
                     . ' WHERE id = :id AND delete_time IS NULL',
                     [
                         'nickname' => $nickname,
                         'phone' => $phone,
                         'email' => $email,
                         'avatar' => $avatarId,
+                        'contact_step' => $contactChanged ? 1 : 0,
                         'by' => $actor->writerId(),
                         'id' => $id,
                     ],
                 );
+                if ($contactChanged) {
+                    $this->revokeRecoveryTickets($id);
+                }
                 $this->audit->record($actor, 'user', 'update', '保存了个人资料' . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
             });
         } catch (\Throwable $error) {
@@ -457,15 +458,31 @@ final class UserService
         }
         self::assertNotWeak($password, 'password');
         $row = $this->requireAlive($id);
-        $hash = $this->hashPassword($password);
         $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $hash, $actor, $nickname, $requestId, $ip, $device): void {
-            $this->connection->executeStatement(
+        $this->connection->transactional(function () use ($id, $password, $actor, $nickname, $requestId, $ip, $device): void {
+            $locked = $this->connection->fetchAssociative(
+                'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
+                ['id' => $id],
+            );
+            if ($locked === false) {
+                throw OrgException::userNotFound();
+            }
+            $policy = new PasswordPolicyService($this->connection);
+            $policy->assertNotReused($id, $password, 'password');
+            $currentHash = is_string($locked['password_hash'] ?? null) ? $locked['password_hash'] : null;
+            $hash = $this->hashPassword($password);
+            $changed = $this->connection->executeStatement(
                 'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = \'temp\','
                 . ' must_change_password = true, must_change_reason = \'temp\', password_changed_time = CURRENT_TIMESTAMP,'
-                . ' update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
+                . ' authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP, updated_by = :by'
+                . ' WHERE id = :id AND delete_time IS NULL',
                 ['hash' => $hash, 'by' => $actor->writerId(), 'id' => $id],
             );
+            if ($changed !== 1) {
+                throw OrgException::userNotFound();
+            }
+            $policy->recordPassword($id, $hash, $currentHash);
+            $this->revokeRecoveryTickets($id);
             $this->revokeSessions($id, 'password_reset');
             $this->audit->record($actor, 'user', 'reset-password', '重置了用户' . $nickname . '的密码', 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
@@ -723,6 +740,7 @@ final class UserService
         if ($password === '') {
             throw OrgException::invalid(['password' => ['请填写临时密码']]);
         }
+        $passwordHash = $this->hashPassword($password);
         // 布尔按 (int) booleanValue 绑参：execute 数组恒字符串绑定，'0'/'1' 两库布尔列都合法
         $inserted = $this->dialect()->insertAndReturn(
             $this->connection,
@@ -737,7 +755,7 @@ final class UserService
                 'email' => $draft['email'],
                 'dept_id' => $draft['dept_id'],
                 'post_id' => $draft['post_id'],
-                'password_hash' => $this->hashPassword($password),
+                'password_hash' => $passwordHash,
                 'is_super' => (int) $this->dialect()->booleanValue($isSuper),
                 'is_admin' => (int) $this->dialect()->booleanValue($isAdmin),
                 'status' => $draft['status'],
@@ -747,7 +765,10 @@ final class UserService
             ['id'],
         );
 
-        return OrgSql::int($inserted['id'] ?? null);
+        $userId = OrgSql::int($inserted['id'] ?? null);
+        (new PasswordPolicyService($this->connection))->recordPassword($userId, $passwordHash);
+
+        return $userId;
     }
 
     /** @param list<int> $roleIds */
@@ -756,6 +777,32 @@ final class UserService
         $this->connection->executeStatement('DELETE FROM sand_system_user_role WHERE user_id = ?', [$userId]);
         foreach (array_unique($roleIds) as $roleId) {
             $this->connection->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
+        }
+    }
+
+    private function revokeRecoveryTickets(int $userId): void
+    {
+        $ticketIds = $this->connection->fetchFirstColumn(
+            'SELECT id FROM sand_system_recovery_ticket WHERE user_id = :id AND used_time IS NULL AND revoked_time IS NULL',
+            ['id' => $userId],
+        );
+        $this->connection->executeStatement(
+            'UPDATE sand_system_recovery_ticket SET revoked_time = CURRENT_TIMESTAMP, revoked_reason = \'replaced\''
+            . ' WHERE user_id = :id AND used_time IS NULL AND revoked_time IS NULL',
+            ['id' => $userId],
+        );
+        $ids = [];
+        foreach ($ticketIds as $ticketId) {
+            $value = OrgSql::int($ticketId);
+            if ($value > 0) {
+                $ids[] = $value;
+            }
+        }
+        if ($ids !== []) {
+            $this->connection->executeStatement(
+                'UPDATE sand_system_recovery_outbox SET state = \'cancelled\', update_time = CURRENT_TIMESTAMP'
+                . ' WHERE ticket_id IN (' . implode(',', $ids) . ') AND state IN (\'pending\', \'sending\')',
+            );
         }
     }
 

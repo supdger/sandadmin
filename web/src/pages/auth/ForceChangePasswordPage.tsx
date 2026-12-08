@@ -8,11 +8,11 @@ import { useTranslation } from 'react-i18next';
 import { Navigate, useNavigate } from 'react-router';
 import { z } from 'zod';
 
-import { forceChangePassword, getPasswordPolicy } from '@/api/auth';
+import { changePassword, getPasswordRule } from '@/api/v1/profile';
 import { Loading } from '@/components/Loading';
 import { env } from '@/config/env';
 import { useMe } from '@/hooks/useMe';
-import { apiErrorMessage, ApiError } from '@/lib/apiClient';
+import { isAdminApiError } from '@/lib/adminClient';
 import { clearToken, getToken } from '@/lib/authToken';
 
 export default function ForceChangePasswordPage() {
@@ -21,7 +21,7 @@ export default function ForceChangePasswordPage() {
   const queryClient = useQueryClient();
   const token = getToken();
   const me = useMe();
-  const policyQuery = useQuery({ queryKey: ['passwordPolicy'], queryFn: getPasswordPolicy });
+  const policyQuery = useQuery({ queryKey: ['passwordPolicy'], queryFn: getPasswordRule });
   const formApi = useRef<FormApi<Record<string, unknown>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -35,16 +35,9 @@ export default function ForceChangePasswordPage() {
         oldPassword: z.string().min(1, t('forceChange.required')),
         newPassword: z
           .string()
-          .min(policy.minLength, t('forceChange.rules.minLength', { count: policy.minLength }))
-          .refine(
-            (v) => !policy.requireMixedCase || (/[a-z]/.test(v) && /[A-Z]/.test(v)),
-            t('forceChange.rules.mixedCase'),
-          )
-          .refine((v) => !policy.requireDigit || /\d/.test(v), t('forceChange.rules.digit'))
-          .refine(
-            (v) => !policy.requireSymbol || /[^A-Za-z0-9]/.test(v),
-            t('forceChange.rules.symbol'),
-          ),
+          .min(policy.min_length, t('forceChange.rules.minLength', { count: policy.min_length }))
+          .refine((v) => !policy.require_letter || /[A-Za-z]/.test(v), t('forceChange.rules.letter'))
+          .refine((v) => !policy.require_digit || /\d/.test(v), t('forceChange.rules.digit')),
         confirmPassword: z.string().min(1, t('forceChange.required')),
       })
       .refine((d) => d.newPassword === d.confirmPassword, {
@@ -82,16 +75,17 @@ export default function ForceChangePasswordPage() {
     setSubmitting(true);
     setError(null);
     try {
-      await forceChangePassword(parsed.data.oldPassword, parsed.data.newPassword);
+      await changePassword({ old_password: parsed.data.oldPassword, new_password: parsed.data.newPassword });
       Toast.success(t('forceChange.success'));
       clearToken();
       queryClient.clear();
       navigate('/login', { replace: true });
     } catch (e) {
-      setError(apiErrorMessage(e, t('common:errors.system.message')));
-      if (e instanceof ApiError && e.fields) {
+      setError(isAdminApiError(e) ? e.message : t('common:errors.system.message'));
+      if (isAdminApiError(e) && e.fields) {
+        const names: Record<string, string> = { old_password: 'oldPassword', new_password: 'newPassword' };
         for (const [field, messages] of Object.entries(e.fields)) {
-          formApi.current?.setError(field, messages[0] ?? '');
+          formApi.current?.setError(names[field] ?? field, messages[0] ?? '');
         }
       }
     } finally {
@@ -101,12 +95,11 @@ export default function ForceChangePasswordPage() {
 
   const rules: string[] = policy
     ? [
-        t('forceChange.rules.minLength', { count: policy.minLength }),
-        ...(policy.requireMixedCase ? [t('forceChange.rules.mixedCase')] : []),
-        ...(policy.requireDigit ? [t('forceChange.rules.digit')] : []),
-        ...(policy.requireSymbol ? [t('forceChange.rules.symbol')] : []),
-        ...(policy.historyCheckCount > 0
-          ? [t('forceChange.rules.history', { count: policy.historyCheckCount })]
+        t('forceChange.rules.minLength', { count: policy.min_length }),
+        ...(policy.require_letter ? [t('forceChange.rules.letter')] : []),
+        ...(policy.require_digit ? [t('forceChange.rules.digit')] : []),
+        ...(policy.forbid_same_as_previous > 0
+          ? [t('forceChange.rules.history', { count: policy.forbid_same_as_previous })]
           : []),
       ]
     : [];

@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:cb4806361c2e9d746dba6a7fc008d20890c64dc752ea941596117962e93cbde3
+// 源哈希: sha256:6200fb9215a7749c735bb88a4d750e62e5d45526e9a7d480d1a8edb2dfca76e6
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -68,6 +68,8 @@ export type ErrorCode =
   | 'POST_NAME_TAKEN'
   | 'POST_NOT_FOUND'
   | 'RATE_LIMITED'
+  | 'RECOVERY_TOKEN_INVALID'
+  | 'RECOVERY_UNAVAILABLE'
   | 'ROLE_NAME_TAKEN'
   | 'SELF_LOCKOUT'
   | 'SESSION_EXPIRED'
@@ -404,6 +406,51 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: ['LIFECYCLE_REQUEST_NOT_FOUND'],
     tags: ['lifecycle'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/auth/recovery/capability',
+    operationId: 'authRecoveryCapability',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/recovery/email-links',
+    operationId: 'authRecoveryEmailLink',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['RECOVERY_UNAVAILABLE'],
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/recovery/sms-codes',
+    operationId: 'authRecoverySmsCode',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['RECOVERY_UNAVAILABLE'],
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/recovery/verifications',
+    operationId: 'authRecoveryVerification',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['RECOVERY_TOKEN_INVALID'],
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/recovery/password',
+    operationId: 'authRecoveryPassword',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['RECOVERY_TOKEN_INVALID'],
+    tags: ['auth'],
   },
   {
     method: 'GET',
