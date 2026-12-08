@@ -107,6 +107,9 @@ actor/org/trace/ip/resource/succeeded/error_code/changes/metadata/event_time）�
   同步写入 `sand_system_audit_outbox`，返回即代表崩溃可恢复。HTTP worker 只同步写出箱、不轮询共享队列；
   全宿主固定一个 `audit_relay` 进程负责周期投递，空闲数据库连接预算明确为 1 条，避免连接数随 web worker 数放大。
   容器懒装配；未安装/未配置宿主下 relay 明确空转退出，不会因空审计队列拒启或阻塞 HTTP 停机。
+  首次引入 `audit_relay` 属于进程拓扑变化：Workerman graceful reload 不会给运行中的 master 增补新进程，
+  该次发布必须先完整重启 master。`tools/release-sequence.php` 对照 `config/process.php` 与 master 子进程标题，
+  缺少任一配置进程时拒绝 graceful release；reload 后也等全部配置进程出现才恢复 readiness。
   每个真实批次边界先让审计独立连接完成本轮探活/重建准备；连接绝不随业务请求守卫复位，
   也绝不在审计事务中途替换物理连接。若断线发生在批中，当前批仍失败并保留，后续批次按同一边界恢复。
 - 出箱只保存不可变、已脱敏 `AuditEvent` 的 canonical payload；默认 `batch_size=100`、`max_buffered=1000`、

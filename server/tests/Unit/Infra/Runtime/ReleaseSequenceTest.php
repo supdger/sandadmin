@@ -12,6 +12,28 @@ use Sandadmin\Infra\Runtime\ReleaseSequence;
 
 final class ReleaseSequenceTest extends TestCase
 {
+    private static function removeTree(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        $items = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($items as $item) {
+            if (!$item instanceof \SplFileInfo) {
+                continue;
+            }
+            if ($item->isDir()) {
+                rmdir($item->getPathname());
+            } else {
+                unlink($item->getPathname());
+            }
+        }
+        rmdir($dir);
+    }
+
     public function testParseArgsAcceptsDocumentedOptions(): void
     {
         $options = ReleaseSequence::parseArgs([
@@ -74,6 +96,155 @@ final class ReleaseSequenceTest extends TestCase
         self::assertSame(19123, ReleaseSequence::readWorkerPort('WorkerMan: worker process  webman http://0.0.0.0:19123'));
         self::assertNull(ReleaseSequence::readWorkerPort('WorkerMan: worker process  monitor none'));
         self::assertNull(ReleaseSequence::readWorkerPort('php server.php webman http://0.0.0.0:19123'));
+        self::assertSame('audit_relay', ReleaseSequence::readWorkerProcessName('WorkerMan: worker process  audit_relay none'));
+        self::assertSame('webman', ReleaseSequence::readWorkerProcessName('WorkerMan: worker process  webman http://0.0.0.0:19123'));
+        self::assertNull(ReleaseSequence::readWorkerProcessName('php server.php webman http://0.0.0.0:19123'));
+    }
+
+    public function testConfiguredProcessNamesReadTopLevelKeysWithoutExecutingConfig(): void
+    {
+        $root = dirname(__DIR__, 4);
+
+        self::assertContains('audit_relay', ReleaseSequence::readConfiguredProcessNames($root));
+    }
+
+    public function testRunningMasterMissingAuditRelayRejectsGracefulReleaseBeforeDrain(): void
+    {
+        $root = sys_get_temp_dir() . '/release_sequence_' . bin2hex(random_bytes(6));
+        mkdir($root . '/config', 0700, true);
+        mkdir($root . '/vendor', 0700, true);
+        mkdir($root . '/runtime', 0700, true);
+        file_put_contents($root . '/start.php', "<?php\n");
+        file_put_contents($root . '/vendor/autoload.php', "<?php\n");
+        file_put_contents($root . '/config/server.php', "<?php\nreturn ['stop_timeout' => 30];\n");
+        file_put_contents($root . '/config/process.php', <<<'PHP_FIXTURE'
+<?php
+return [
+    'webman' => [],
+    'audit_relay' => [],
+];
+PHP_FIXTURE);
+        $masterPid = getmypid();
+        self::assertIsInt($masterPid);
+        file_put_contents($root . '/runtime/webman.pid', (string) $masterPid);
+        $startFile = realpath($root . '/start.php');
+        self::assertIsString($startFile);
+        $runner = static function (array $command, ?string $cwd) use ($masterPid, $startFile): array {
+            unset($cwd);
+            if ($command === ['ps', '-axo', 'pid=,ppid=']) {
+                return ['exit_code' => 0, 'stdout' => '987001 ' . $masterPid . "\n", 'stderr' => ''];
+            }
+            if (($command[0] ?? null) === 'ps' && ($command[4] ?? null) === (string) $masterPid) {
+                return ['exit_code' => 0, 'stdout' => 'WorkerMan: master process  start_file=' . $startFile . "\n", 'stderr' => ''];
+            }
+            if (($command[0] ?? null) === 'ps' && ($command[4] ?? null) === '987001') {
+                return ['exit_code' => 0, 'stdout' => "WorkerMan: worker process  webman http://0.0.0.0:19123\n", 'stderr' => ''];
+            }
+
+            return ['exit_code' => 127, 'stdout' => '', 'stderr' => 'unexpected command'];
+        };
+        $flagFile = $root . '/runtime/release/drain.json';
+
+        $exitCode = (new ReleaseSequence($runner))->run([
+            '--server-root=' . $root,
+            '--base-url=http://127.0.0.1:19123',
+            '--flag-file=' . $flagFile,
+            '--lb-wait-seconds=0',
+        ]);
+
+        self::assertSame(ReleaseSequence::EXIT_USAGE, $exitCode);
+        self::assertFileDoesNotExist($flagFile);
+        self::removeTree($root);
+    }
+
+    public function testReloadWaitsForAuditRelayBeforeRestoringReadiness(): void
+    {
+        $root = sys_get_temp_dir() . '/release_sequence_' . bin2hex(random_bytes(6));
+        mkdir($root . '/config', 0700, true);
+        mkdir($root . '/vendor', 0700, true);
+        mkdir($root . '/runtime', 0700, true);
+        file_put_contents($root . '/start.php', "<?php\n");
+        file_put_contents($root . '/vendor/autoload.php', "<?php\n");
+        file_put_contents($root . '/config/server.php', "<?php\nreturn ['stop_timeout' => 30];\n");
+        file_put_contents($root . '/config/process.php', <<<'PHP_FIXTURE'
+<?php
+return [
+    'webman' => [],
+    'audit_relay' => [],
+];
+PHP_FIXTURE);
+        $masterPid = getmypid();
+        self::assertIsInt($masterPid);
+        file_put_contents($root . '/runtime/webman.pid', (string) $masterPid);
+        $startFile = realpath($root . '/start.php');
+        self::assertIsString($startFile);
+
+        $socket = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+        self::assertIsResource($socket);
+        $socketName = stream_socket_get_name($socket, false);
+        fclose($socket);
+        self::assertIsString($socketName);
+        $port = (int) substr($socketName, (int) strrpos($socketName, ':') + 1);
+        $probeScript = $root . '/probe.php';
+        file_put_contents($probeScript, "<?php\nhttp_response_code(503);\n");
+        $pipes = [];
+        $server = proc_open(
+            [PHP_BINARY, '-S', '127.0.0.1:' . $port, $probeScript],
+            [
+                0 => ['file', '/dev/null', 'r'],
+                1 => ['file', '/dev/null', 'a'],
+                2 => ['file', '/dev/null', 'a'],
+            ],
+            $pipes,
+        );
+        self::assertIsResource($server);
+
+        $reloaded = false;
+        $runner = static function (array $command, ?string $cwd) use ($masterPid, $startFile, $port, &$reloaded): array {
+            unset($cwd);
+            if ($command === ['ps', '-axo', 'pid=,ppid=']) {
+                $children = $reloaded
+                    ? '987003 ' . $masterPid . "\n"
+                    : '987001 ' . $masterPid . "\n" . '987002 ' . $masterPid . "\n";
+                return ['exit_code' => 0, 'stdout' => $children, 'stderr' => ''];
+            }
+            if (($command[0] ?? null) === 'ps' && ($command[4] ?? null) === (string) $masterPid) {
+                return ['exit_code' => 0, 'stdout' => 'WorkerMan: master process  start_file=' . $startFile . "\n", 'stderr' => ''];
+            }
+            if (($command[0] ?? null) === 'ps' && in_array($command[4] ?? null, ['987001', '987003'], true)) {
+                return ['exit_code' => 0, 'stdout' => 'WorkerMan: worker process  webman http://0.0.0.0:' . $port . "\n", 'stderr' => ''];
+            }
+            if (($command[0] ?? null) === 'ps' && ($command[4] ?? null) === '987002') {
+                return ['exit_code' => 0, 'stdout' => "WorkerMan: worker process  audit_relay none\n", 'stderr' => ''];
+            }
+            if (($command[2] ?? null) === 'reload') {
+                $reloaded = true;
+                return ['exit_code' => 0, 'stdout' => '', 'stderr' => ''];
+            }
+
+            return ['exit_code' => 127, 'stdout' => '', 'stderr' => 'unexpected command'];
+        };
+        $flagFile = $root . '/runtime/release/drain.json';
+
+        try {
+            $exitCode = (new ReleaseSequence($runner))->run([
+                '--server-root=' . $root,
+                '--base-url=http://127.0.0.1:' . $port,
+                '--flag-file=' . $flagFile,
+                '--lb-wait-seconds=0',
+                '--ready-timeout-seconds=2',
+                '--reload-timeout-seconds=1',
+            ]);
+            $drainRetained = is_file($flagFile);
+        } finally {
+            proc_terminate($server);
+            proc_close($server);
+            self::removeTree($root);
+        }
+
+        self::assertTrue($reloaded);
+        self::assertSame(ReleaseSequence::EXIT_RELOAD_TIMEOUT, $exitCode);
+        self::assertTrue($drainRetained);
     }
 
     public function testWorkersReplacedRequiresSameCountAndNoOverlap(): void

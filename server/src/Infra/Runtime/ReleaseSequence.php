@@ -12,7 +12,8 @@ use Sandadmin\Infra\Http\CurlOutboundClient;
 
 /**
  * 单实例发版序列：readiness 置 0、等待外部 LB 摘流、graceful reload、
- * 精确验证 web worker 替换后恢复 readiness。脚本不同步制品、不迁移、不接 LB API。
+ * 精确验证 web worker 替换与配置进程齐全后恢复 readiness。脚本不同步制品、不迁移、不接 LB API；
+ * 进程拓扑变化必须先重启 master，不能用 graceful reload 掩盖缺失进程。
  */
 final class ReleaseSequence
 {
@@ -217,6 +218,33 @@ final class ReleaseSequence
         return (int) $matches[1];
     }
 
+    public static function readWorkerProcessName(string $command): ?string
+    {
+        if (!preg_match('/^WorkerMan: worker process\s+([^\s]+)(?:\s|$)/', trim($command), $matches)) {
+            return null;
+        }
+
+        return $matches[1];
+    }
+
+    /**
+     * process.php 顶层进程键按仓库固定缩进解析；不执行配置文件，避免发布工具
+     * 在 master 校验前装配日志、环境或插件目录。
+     *
+     * @return list<string>
+     */
+    public static function readConfiguredProcessNames(string $serverRoot): array
+    {
+        $file = $serverRoot . '/config/process.php';
+        $raw = is_file($file) ? file_get_contents($file) : false;
+        if ($raw === false) {
+            throw new \RuntimeException('config/process.php 不存在或不可读');
+        }
+        preg_match_all('/^    [\'\"]([A-Za-z0-9_]+)[\'\"]\s*=>\s*\[/m', $raw, $matches);
+
+        return array_values(array_unique($matches[1]));
+    }
+
     /**
      * @param list<int> $before
      * @param list<int> $current
@@ -262,7 +290,7 @@ final class ReleaseSequence
     /**
      * @param array{server_root:string,base_url:string,probe_path:string,flag_file:string,lb_wait_seconds:int,ready_timeout_seconds:int,reload_timeout_seconds:int|null,drain_ttl_seconds:int|null,dry_run:bool,help:bool} $options
      *
-     * @return array{start_file:string,pid_file:string,master_pid:int,worker_pids:list<int>,stop_timeout:int,base_port:int}
+     * @return array{start_file:string,pid_file:string,master_pid:int,worker_pids:list<int>,required_processes:list<string>,stop_timeout:int,base_port:int}
      */
     private function preflight(array $options): array
     {
@@ -287,6 +315,15 @@ final class ReleaseSequence
             throw new \RuntimeException('pid 文件指向的 master 不属于当前 start.php');
         }
 
+        $requiredProcesses = self::readConfiguredProcessNames($serverRoot);
+        $missingProcesses = array_values(array_diff($requiredProcesses, $this->workerProcessNames($masterPid)));
+        if ($missingProcesses !== []) {
+            throw new \RuntimeException(
+                '当前 master 缺少进程 ' . implode(',', $missingProcesses)
+                . '；新增或更名自定义进程必须先重启 master，不能用 graceful reload 发版'
+            );
+        }
+
         $basePort = self::readBasePort((string) $options['base_url']);
         $workers = $this->webWorkerPids($masterPid, $basePort);
         if ($workers === []) {
@@ -302,6 +339,7 @@ final class ReleaseSequence
             'pid_file' => $pidFile,
             'master_pid' => $masterPid,
             'worker_pids' => $workers,
+            'required_processes' => $requiredProcesses,
             'stop_timeout' => $stopTimeout,
             'base_port' => $basePort,
         ];
@@ -309,7 +347,7 @@ final class ReleaseSequence
 
     /**
      * @param array{server_root:string,base_url:string,probe_path:string,flag_file:string,lb_wait_seconds:int,ready_timeout_seconds:int,reload_timeout_seconds:int|null,drain_ttl_seconds:int|null,dry_run:bool,help:bool} $options
-     * @param array{start_file:string,pid_file:string,master_pid:int,worker_pids:list<int>,stop_timeout:int,base_port:int} $preflight
+     * @param array{start_file:string,pid_file:string,master_pid:int,worker_pids:list<int>,required_processes:list<string>,stop_timeout:int,base_port:int} $preflight
      */
     private function execute(array $options, array $preflight, int $reloadTimeout, int $drainTtl): int
     {
@@ -350,10 +388,19 @@ final class ReleaseSequence
             $preflight['base_port'],
             $preflight['start_file'],
             $before,
+            $preflight['required_processes'],
             (float) $reloadTimeout,
         );
         if ($replacement === null) {
-            $this->fail('FAIL reload_completion_timeout flag_retained=1');
+            $missingProcesses = array_values(array_diff(
+                $preflight['required_processes'],
+                $this->workerProcessNames($preflight['master_pid']),
+            ));
+            if ($missingProcesses !== []) {
+                $this->fail('FAIL required_processes_missing_after_reload missing=' . implode(',', $missingProcesses) . ' flag_retained=1');
+            } else {
+                $this->fail('FAIL reload_completion_timeout flag_retained=1');
+            }
             return self::EXIT_RELOAD_TIMEOUT;
         }
         $this->line(sprintf(
@@ -500,11 +547,18 @@ final class ReleaseSequence
 
     /**
      * @param list<int> $before
+     * @param list<string> $requiredProcesses
      *
      * @return array{pids:list<int>,elapsed_ms:int}|null
      */
-    private function waitReplacement(int $masterPid, int $port, string $startFile, array $before, float $timeoutSeconds): ?array
-    {
+    private function waitReplacement(
+        int $masterPid,
+        int $port,
+        string $startFile,
+        array $before,
+        array $requiredProcesses,
+        float $timeoutSeconds,
+    ): ?array {
         $started = microtime(true);
         $deadline = $started + $timeoutSeconds;
         do {
@@ -512,7 +566,12 @@ final class ReleaseSequence
                 return null;
             }
             $current = $this->webWorkerPids($masterPid, $port);
-            if (self::workersReplaced($before, $current)) {
+            if (!self::workersReplaced($before, $current)) {
+                usleep(self::POLL_MICROSECONDS);
+                continue;
+            }
+            $missingProcesses = array_values(array_diff($requiredProcesses, $this->workerProcessNames($masterPid)));
+            if ($missingProcesses === []) {
                 return [
                     'pids' => $current,
                     'elapsed_ms' => (int) round((microtime(true) - $started) * 1000),
@@ -536,6 +595,22 @@ final class ReleaseSequence
         sort($workers);
 
         return $workers;
+    }
+
+    /** @return list<string> */
+    private function workerProcessNames(int $masterPid): array
+    {
+        $names = [];
+        foreach ($this->childPids($masterPid) as $pid) {
+            $name = self::readWorkerProcessName($this->commandLine($pid));
+            if ($name !== null) {
+                $names[] = $name;
+            }
+        }
+        $names = array_values(array_unique($names));
+        sort($names, SORT_STRING);
+
+        return $names;
     }
 
     /** @return list<int> */
