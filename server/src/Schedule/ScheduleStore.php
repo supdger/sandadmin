@@ -12,32 +12,26 @@ namespace Sandadmin\Schedule;
 interface ScheduleStore
 {
     /** @return list<ScheduleEntry> */
-    public function dueEntries(\DateTimeImmutable $now): array;
+    public function dueEntries(\DateTimeImmutable $now, int $limit): array;
 
-    /** 行锁认领；已有其他 worker 持锁时返回 null。事务直到 complete/abort 才结束。 */
-    public function beginClaim(string $code, \DateTimeImmutable $now): ?ScheduleClaimedRun;
+    /**
+     * 短事务认领一个计划触发实例：锁定调度行、写入/接管执行记录、推进 next_run_time 后立刻提交。
+     * 返回 null 表示无需执行（未到期、被其他 worker 持有、已执行或只初始化时间）。
+     */
+    public function beginClaim(string $code, \DateTimeImmutable $now, int $leaseSeconds): ?ScheduleClaimedRun;
 
-    /** 在认领事务内插入一条执行记录并返回 id。 */
-    public function startRun(ScheduleClaimedRun $claim, string $trigger, \DateTimeImmutable $startTime): int;
-
-    /** 在认领事务内回写执行结果。 */
+    /**
+     * 条件完成执行结果：同一个短事务内回写执行记录与调度最近结果；
+     * 认领令牌不匹配、租约过期或已有终态时整体拒绝。
+     */
     public function finishRun(
         ScheduleClaimedRun $claim,
-        int $runId,
         bool $succeeded,
         \DateTimeImmutable $finishTime,
         ?string $errorCode,
         ?string $errorMessage,
     ): void;
 
-    /** 更新调度时间/结果并提交行锁事务。lastSucceeded 为 null 表示本轮没有真实执行。 */
-    public function completeClaim(
-        ScheduleClaimedRun $claim,
-        ?\DateTimeImmutable $nextRunTime,
-        ?bool $lastSucceeded,
-        \DateTimeImmutable $now,
-    ): void;
-
-    /** 执行链路异常时回滚行锁事务，保持 next_run_time 不丢触发。 */
-    public function abortClaim(ScheduleClaimedRun $claim): void;
+    /** 执行链路基础设施异常时按令牌把本次实例标记为 interrupted；租约已易主则不覆盖。 */
+    public function abortClaim(ScheduleClaimedRun $claim, \DateTimeImmutable $now): void;
 }

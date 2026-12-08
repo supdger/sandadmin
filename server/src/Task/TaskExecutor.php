@@ -66,6 +66,10 @@ final class TaskExecutor
     public function runClaimed(TaskRun $claimed): ?TaskRun
     {
         $publicId = $claimed->publicId;
+        $leaseToken = $claimed->leaseToken;
+        if ($leaseToken === null) {
+            throw new TaskStorageException('任务认领缺少租约令牌');
+        }
         $now = $this->clock->now();
         $scope = $this->scope ?? new RequestScope();
         $guard = $this->memoryGuard ?? new ResidentMemoryGuard(scope: $scope);
@@ -80,7 +84,7 @@ final class TaskExecutor
                 $this->store,
                 $this->clock,
                 $publicId,
-                $this->workerId,
+                $leaseToken,
                 $this->config->leaseSeconds,
                 $deadline,
             );
@@ -93,7 +97,7 @@ final class TaskExecutor
             if ($deadline !== null && $this->clock->now() >= $deadline) {
                 $this->finishFailure($claimed, 'timeout', '任务执行超时');
             } else {
-                $this->store->markSucceeded($publicId, $this->workerId, $result, $this->clock->now());
+                $this->store->markSucceeded($publicId, $leaseToken, $result, $this->clock->now());
             }
         } catch (TaskTimeoutException) {
             $this->finishFailure($claimed, 'timeout', '任务执行超时');
@@ -164,11 +168,19 @@ final class TaskExecutor
             if ($claimed->attempt < $this->config->maxAttempts) {
                 $seconds = $this->config->retryPolicy()->delaySeconds($claimed->attempt);
                 $retryTime = $now->modify(sprintf('+%d seconds', $seconds));
-                $this->store->markRetry($claimed->publicId, $this->workerId, $errorCode, $errorMessage, $now, $retryTime);
+                $leaseToken = $claimed->leaseToken;
+                if ($leaseToken === null) {
+                    throw new TaskStorageException('任务认领缺少租约令牌');
+                }
+                $this->store->markRetry($claimed->publicId, $leaseToken, $errorCode, $errorMessage, $now, $retryTime);
 
                 return;
             }
-            $this->store->markDead($claimed->publicId, $this->workerId, $errorCode, $errorMessage, $now);
+            $leaseToken = $claimed->leaseToken;
+            if ($leaseToken === null) {
+                throw new TaskStorageException('任务认领缺少租约令牌');
+            }
+            $this->store->markDead($claimed->publicId, $leaseToken, $errorCode, $errorMessage, $now);
         } catch (TaskStorageException $exception) {
             // 租约已易主：记录已由新认领者接管，不再覆盖
             $this->report($exception, $claimed->publicId);

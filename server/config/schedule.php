@@ -11,4 +11,6 @@ return [
     'lock_ttl_seconds' => 300,
     // run_all 漏触发策略单轮最多补跑次数，剩余欠账下个 tick 继续
     'max_catchup' => 10,
+    // worker 收到停机/重载信号后等待在途调度的软上限；超时由数据库租约回收兜底
+    'drain_timeout_seconds' => 30,
 ];

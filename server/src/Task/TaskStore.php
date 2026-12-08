@@ -26,23 +26,23 @@ interface TaskStore
     /**
      * 执行中心跳：刷新阶段/进度并续租。租约已易主或任务已结束时报错。
      */
-    public function reportProgress(string $publicId, string $workerId, string $stage, int $progress, \DateTimeImmutable $now, int $leaseSeconds): void;
+    public function reportProgress(string $publicId, string $leaseToken, string $stage, int $progress, \DateTimeImmutable $now, int $leaseSeconds): void;
 
     /**
      * @param array<string, mixed>|null $result
      */
-    public function markSucceeded(string $publicId, string $workerId, ?array $result, \DateTimeImmutable $now): void;
+    public function markSucceeded(string $publicId, string $leaseToken, ?array $result, \DateTimeImmutable $now): void;
 
-    public function markFailed(string $publicId, string $workerId, string $errorCode, string $errorMessage, \DateTimeImmutable $now): void;
+    public function markFailed(string $publicId, string $leaseToken, string $errorCode, string $errorMessage, \DateTimeImmutable $now): void;
 
     /** 本次尝试失败但未耗尽次数：归还队列并按 retryTime 延迟可见。 */
-    public function markRetry(string $publicId, string $workerId, string $errorCode, string $errorMessage, \DateTimeImmutable $now, \DateTimeImmutable $retryTime): void;
+    public function markRetry(string $publicId, string $leaseToken, string $errorCode, string $errorMessage, \DateTimeImmutable $now, \DateTimeImmutable $retryTime): void;
 
     /** 重试耗尽后进入逻辑死信队列；死信仍是 failed 终态，可查询与人工重放。 */
-    public function markDead(string $publicId, string $workerId, string $errorCode, string $errorMessage, \DateTimeImmutable $now): void;
+    public function markDead(string $publicId, string $leaseToken, string $errorCode, string $errorMessage, \DateTimeImmutable $now): void;
 
     /** 优雅停机时由租约持有者主动归还任务；租约已易主时报错。 */
-    public function releaseLease(string $publicId, string $workerId, \DateTimeImmutable $now): void;
+    public function releaseLease(string $publicId, string $leaseToken, \DateTimeImmutable $now): void;
 
     /** 死信队列分页；实现口径是 failed 终态记录。 */
     public function searchDead(int $page, int $pageSize): TaskPage;

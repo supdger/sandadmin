@@ -177,6 +177,12 @@ abstract class PgTaskCase extends TestCase
      * 只按 SAND_TEST_DB_URL 建一条 PDO 连接，解析与 DSN 生成走
      * DatabaseConfig，不再手写 scheme 判断。
      */
+    /** 双 worker 用例使用独立连接，避免把同一 PDO 的状态误当跨进程并发证明。 */
+    protected static function freshConnection(): ?\PDO
+    {
+        return self::connect();
+    }
+
     private static function connect(): ?\PDO
     {
         $url = getenv('SAND_TEST_DB_URL');

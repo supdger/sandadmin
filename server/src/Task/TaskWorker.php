@@ -84,7 +84,10 @@ final class TaskWorker
                 if ($control->isDraining()) {
                     // stop/reload 与认领竞速：还没进 handler 就不算开始执行，
                     // 原持锁者主动归还，避免等待整个租约期。
-                    $runtime->store->releaseLease($claimed->publicId, $runtime->executor->workerId(), (new SystemClock())->now());
+                    if ($claimed->leaseToken === null) {
+                        throw new TaskStorageException('任务认领缺少租约令牌');
+                    }
+                    $runtime->store->releaseLease($claimed->publicId, $claimed->leaseToken, (new SystemClock())->now());
                     break;
                 }
                 $control->beginTask();

@@ -70,8 +70,7 @@ final class FakeTaskStore implements TaskStore
             $claimable = ($task->state === TaskState::Queued
                     && ($task->availableTime === null || $task->availableTime <= $now))
                 || ($task->state === TaskState::Running
-                    && $task->leaseExpireTime !== null
-                    && $task->leaseExpireTime <= $now);
+                    && ($task->leaseExpireTime === null || $task->leaseExpireTime <= $now));
             if ($claimable) {
                 $candidates[] = $task;
             }
@@ -88,7 +87,8 @@ final class FakeTaskStore implements TaskStore
         $runningCounts = [];
         foreach ($this->tasks as $task) {
             if ($task->state === TaskState::Running
-                && ($task->leaseExpireTime === null || $task->leaseExpireTime > $now)) {
+                && $task->leaseExpireTime !== null
+                && $task->leaseExpireTime > $now) {
                 $runningCounts[$task->type] = ($runningCounts[$task->type] ?? 0) + 1;
             }
         }
@@ -151,6 +151,7 @@ final class FakeTaskStore implements TaskStore
                 updateTime: $now,
                 availableTime: $candidate->availableTime,
                 deadLetterTime: $candidate->deadLetterTime,
+                leaseToken: bin2hex(random_bytes(16)),
             );
             $this->tasks[$candidate->publicId] = $claimed;
             $runningCounts[$candidate->type] = $running + 1;
@@ -163,13 +164,13 @@ final class FakeTaskStore implements TaskStore
 
     public function reportProgress(
         string $publicId,
-        string $workerId,
+        string $leaseToken,
         string $stage,
         int $progress,
         \DateTimeImmutable $now,
         int $leaseSeconds,
     ): void {
-        $task = $this->requireRunning($publicId, $workerId);
+        $task = $this->requireRunning($publicId, $leaseToken, $now);
         try {
             $leaseUntil = $now->modify(sprintf('+%d seconds', $leaseSeconds));
         } catch (\DateMalformedStringException) {
@@ -196,12 +197,13 @@ final class FakeTaskStore implements TaskStore
             updateTime: $now,
             availableTime: $task->availableTime,
             deadLetterTime: $task->deadLetterTime,
+            leaseToken: $task->leaseToken,
         );
     }
 
-    public function markSucceeded(string $publicId, string $workerId, ?array $result, \DateTimeImmutable $now): void
+    public function markSucceeded(string $publicId, string $leaseToken, ?array $result, \DateTimeImmutable $now): void
     {
-        $task = $this->requireRunning($publicId, $workerId);
+        $task = $this->requireRunning($publicId, $leaseToken, $now);
         $this->tasks[$publicId] = new TaskRun(
             publicId: $task->publicId,
             type: $task->type,
@@ -228,12 +230,12 @@ final class FakeTaskStore implements TaskStore
 
     public function markFailed(
         string $publicId,
-        string $workerId,
+        string $leaseToken,
         string $errorCode,
         string $errorMessage,
         \DateTimeImmutable $now,
     ): void {
-        $task = $this->requireRunning($publicId, $workerId);
+        $task = $this->requireRunning($publicId, $leaseToken, $now);
         $this->tasks[$publicId] = new TaskRun(
             publicId: $task->publicId,
             type: $task->type,
@@ -260,13 +262,13 @@ final class FakeTaskStore implements TaskStore
 
     public function markRetry(
         string $publicId,
-        string $workerId,
+        string $leaseToken,
         string $errorCode,
         string $errorMessage,
         \DateTimeImmutable $now,
         \DateTimeImmutable $retryTime,
     ): void {
-        $task = $this->requireRunning($publicId, $workerId);
+        $task = $this->requireRunning($publicId, $leaseToken, $now);
         $this->tasks[$publicId] = new TaskRun(
             publicId: $task->publicId,
             type: $task->type,
@@ -293,17 +295,17 @@ final class FakeTaskStore implements TaskStore
 
     public function markDead(
         string $publicId,
-        string $workerId,
+        string $leaseToken,
         string $errorCode,
         string $errorMessage,
         \DateTimeImmutable $now,
     ): void {
-        $this->markFailed($publicId, $workerId, $errorCode, $errorMessage, $now);
+        $this->markFailed($publicId, $leaseToken, $errorCode, $errorMessage, $now);
     }
 
-    public function releaseLease(string $publicId, string $workerId, \DateTimeImmutable $now): void
+    public function releaseLease(string $publicId, string $leaseToken, \DateTimeImmutable $now): void
     {
-        $task = $this->requireRunning($publicId, $workerId);
+        $task = $this->requireRunning($publicId, $leaseToken);
         $this->tasks[$publicId] = new TaskRun(
             publicId: $task->publicId,
             type: $task->type,
@@ -406,10 +408,11 @@ final class FakeTaskStore implements TaskStore
         return new TaskPage($items, $total, $page, $pageSize);
     }
 
-    private function requireRunning(string $publicId, string $workerId): TaskRun
+    private function requireRunning(string $publicId, string $leaseToken, ?\DateTimeImmutable $now = null): TaskRun
     {
         $task = $this->tasks[$publicId] ?? null;
-        if ($task === null || $task->state !== TaskState::Running || $task->lockedBy !== $workerId) {
+        $expired = $now !== null && ($task?->leaseExpireTime === null || $task->leaseExpireTime <= $now);
+        if ($task === null || $task->state !== TaskState::Running || $task->leaseToken !== $leaseToken || $expired) {
             throw new TaskStorageException('任务执行租约已失效');
         }
 

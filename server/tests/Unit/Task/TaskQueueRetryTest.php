@@ -66,7 +66,8 @@ final class TaskQueueRetryTest extends TestCase
         $claimed = $this->store->claimNext('worker-a', $this->clock->now(), $config->claimPolicy());
         self::assertNotNull($claimed);
 
-        $this->store->releaseLease($task->publicId, 'worker-a', $this->clock->now());
+        self::assertNotNull($claimed->leaseToken);
+        $this->store->releaseLease($task->publicId, $claimed->leaseToken, $this->clock->now());
         $reclaimed = $this->store->claimNext('worker-b', $this->clock->now(), $config->claimPolicy());
 
         self::assertNotNull($reclaimed);

@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Infra\Health;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Health\ReadinessChecker;
+use Sandadmin\Infra\Migration\MigrationFile;
 use Sandadmin\Http\HealthController;
 use support\Request;
 
@@ -28,13 +29,19 @@ final class ReadinessCheckerPgTest extends TestCase
     {
         $database = self::database();
         $database->beginUse();
-        $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
+        $catalog = ReadinessChecker::loadHostCatalog($database);
+        $files = $catalog->all();
+        self::assertNotSame([], $files);
+        $lastFile = end($files);
+        self::assertInstanceOf(MigrationFile::class, $lastFile);
+        $expectedVersion = $lastFile->version;
+        $status = ReadinessChecker::migrationStatus($database, $catalog);
 
         self::assertTrue($status['ok']);
-        self::assertSame(7, $status['applied']);
+        self::assertSame(count($files), $status['applied']);
         self::assertSame(0, $status['pending']);
-        self::assertSame('0007', $status['current']);
-        self::assertSame('0007', $status['expected']);
+        self::assertSame($expectedVersion, $status['current']);
+        self::assertSame($expectedVersion, $status['expected']);
 
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
@@ -49,6 +56,11 @@ final class ReadinessCheckerPgTest extends TestCase
         $database = self::database();
         $database->beginUse();
         $catalog = ReadinessChecker::loadHostCatalog($database);
+        $files = $catalog->all();
+        self::assertNotSame([], $files);
+        $lastFile = end($files);
+        self::assertInstanceOf(MigrationFile::class, $lastFile);
+        $expectedVersion = $lastFile->version;
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
             static fn (): array => ReadinessChecker::migrationStatus($database, $catalog),
@@ -68,7 +80,7 @@ final class ReadinessCheckerPgTest extends TestCase
         $migration = $checks['migration'] ?? null;
         self::assertIsArray($migration);
         self::assertSame('ok', $migration['status'] ?? null);
-        self::assertSame('0007', $migration['current'] ?? null);
+        self::assertSame($expectedVersion, $migration['current'] ?? null);
     }
 
 

@@ -11,7 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 
 /**
- * MySQL 对等迁移文件配对：migrations/mysql/ 与 PG 根部 0001–0007
+ * MySQL 对等迁移文件配对：migrations/mysql/ 与 PG 根部 0001–0009
  * 文件名（含 .down.sql）一一对应，且目录能被清单扫描接受。只读文件，不改 SQL。
  */
 final class MysqlMigrationPairingTest extends TestCase
@@ -30,10 +30,10 @@ final class MysqlMigrationPairingTest extends TestCase
         );
     }
 
-    public function testMysqlDirCovers0001To0007(): void
+    public function testMysqlDirCovers0001To0009(): void
     {
         $mysqlNames = $this->sqlNames(self::DIR . '/mysql');
-        foreach (['0001', '0002', '0003', '0004', '0005', '0006', '0007'] as $version) {
+        foreach (['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009'] as $version) {
             $found = array_filter(
                 $mysqlNames,
                 static fn (string $name): bool => str_starts_with($name, $version . '_')
@@ -46,7 +46,7 @@ final class MysqlMigrationPairingTest extends TestCase
     public function testMysqlDirLoadsAsCatalog(): void
     {
         $catalog = MigrationCatalog::load(['host' => self::DIR . '/mysql']);
-        self::assertCount(7, $catalog->all());
+        self::assertCount(9, $catalog->all());
     }
 
     public function testMysqlBaselineIntegerColumnsMirrorPostgresWidthAndAutoIncrement(): void

@@ -11,20 +11,26 @@ namespace Sandadmin\Schedule;
 
 /**
  * 宿主内置调度清单（代码即定义，库里不存处理目标）。
- * 当前为空是显式状态：没有宿主内置调度被启用；新增内置调度时
- * 必须在两个映射中同时登记，插件调度经同一接口形状注入。
+ * 定义与处理器必须在两个映射中用同一个 code 成对登记；插件调度的
+ * 处理实例将来经统一扩展位注册合并，不按清单里的类名字符串动态实例化。
  */
 final class ScheduleCatalog
 {
     /** @return array<string, ScheduleSpec> */
     public static function hostDefinitions(): array
     {
-        return [];
+        return [
+            'host.log-cleanup' => ScheduleSpec::cron('10 3 * * *'),
+            'host.message-cleanup' => ScheduleSpec::cron('20 3 * * *'),
+        ];
     }
 
     /** @return array<string, ScheduleHandler> */
     public static function hostHandlers(): array
     {
-        return [];
+        return [
+            'host.log-cleanup' => new HostLogCleanupHandler(),
+            'host.message-cleanup' => new HostMessageCleanupHandler(),
+        ];
     }
 }

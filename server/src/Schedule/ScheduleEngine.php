@@ -15,9 +15,9 @@ use Sandadmin\Task\Clock;
 use Sandadmin\Task\TaskResidueException;
 
 /**
- * 调度执行引擎：Redis 锁做第一道防重入，数据库行锁事务做最终一致兜底。
- * 进程中断时行锁事务回滚，next_run_time 保持原值，其他 worker 可按
- * misfire 策略接管；执行记录只在同一事务内随状态一起提交。
+ * 调度执行引擎：Redis 锁做第一道防重入，数据库短事务认领加条件完成做最终兜底。
+ * 业务 handler 永远在数据库事务外执行；计划触发实例由唯一索引绑定，崩溃接管
+ * 复用同一实例身份，旧持有人的晚到回写被令牌与租约条件拒绝。
  */
 final class ScheduleEngine
 {
@@ -37,9 +37,8 @@ final class ScheduleEngine
     public function tick(): int
     {
         $now = $this->clock->now();
-        $entries = $this->store->dueEntries($now);
         $count = 0;
-        foreach (array_slice($entries, 0, $this->config->maxBatch) as $entry) {
+        foreach ($this->store->dueEntries($now, $this->config->maxBatch) as $entry) {
             $count += $this->runEntry($entry);
         }
 
@@ -49,77 +48,77 @@ final class ScheduleEngine
     private function runEntry(ScheduleEntry $candidate): int
     {
         $lease = null;
-        $claim = null;
+        $activeClaim = null;
         try {
             $lease = $this->lock->acquire('schedule:' . $candidate->code, $this->config->lockTtlSeconds, $this->ownerId);
             if (!$lease instanceof ScheduleLease) {
                 return 0;
             }
-            $claim = $this->store->beginClaim($candidate->code, $this->clock->now());
-            if (!$claim instanceof ScheduleClaimedRun) {
-                return 0;
-            }
-            $entry = $claim->entry;
-            $plan = SchedulePlanner::plan($entry->spec, $entry->nextRunTime, $this->clock->now(), $this->config->maxCatchup);
-            if ($plan->fireTimes === []) {
-                $this->store->completeClaim($claim, $plan->nextRunTime, null, $this->clock->now());
-                $claim = null;
-
-                return 0;
-            }
 
             $executed = 0;
-            $lastSucceeded = null;
-            $nextRunTime = $plan->nextRunTime;
-            foreach ($plan->fireTimes as $fireTime) {
-                $runId = $this->store->startRun($claim, 'schedule', $this->clock->now());
-                try {
-                    $handler = $this->handlers->forCode($entry->code);
-                    $handler->handle(new ScheduleContext($entry->code, $fireTime, $runId));
-                    $residues = ($this->memoryGuard ?? new ResidentMemoryGuard())->sweep();
-                    if ($residues !== []) {
-                        throw new TaskResidueException($residues);
-                    }
-                    $this->store->finishRun($claim, $runId, true, $this->clock->now(), null, null);
-                    $lastSucceeded = true;
-                    $executed++;
-                } catch (UnknownScheduleException) {
-                    $this->store->finishRun($claim, $runId, false, $this->clock->now(), 'unknown_schedule', '调度处理器未登记');
-                    $lastSucceeded = false;
-                    break;
-                } catch (\Throwable $exception) {
-                    $this->report($exception, $entry->code);
-                    $this->store->finishRun($claim, $runId, false, $this->clock->now(), 'handler_failed', '调度执行失败');
-                    $lastSucceeded = false;
+            for ($catchup = 0; $catchup < $this->config->maxCatchup; $catchup++) {
+                $claim = $this->store->beginClaim($candidate->code, $this->clock->now(), $this->config->lockTtlSeconds);
+                if (!$claim instanceof ScheduleClaimedRun) {
                     break;
                 }
-
-                $following = $entry->spec->nextAfter($fireTime);
-                $nextRunTime = $following;
-                if ($following === null) {
+                $activeClaim = $claim;
+                if (!$this->executeClaim($claim)) {
                     break;
                 }
+                $activeClaim = null;
+                $executed++;
             }
-            if ($lastSucceeded === false) {
-                // 补跑中途失败：下次从失败这一次之后继续，不能悄悄吞掉剩余欠账。
-                $failedFireTime = $plan->fireTimes[$executed] ?? null;
-                if ($failedFireTime instanceof \DateTimeImmutable) {
-                    $nextRunTime = $entry->spec->nextAfter($failedFireTime);
-                }
-            }
-            $this->store->completeClaim($claim, $nextRunTime, $lastSucceeded, $this->clock->now());
-            $claim = null;
 
             return $executed;
         } catch (\Throwable $exception) {
-            if ($claim instanceof ScheduleClaimedRun) {
-                $this->store->abortClaim($claim);
+            if ($activeClaim instanceof ScheduleClaimedRun) {
+                $this->store->abortClaim($activeClaim, $this->clock->now());
             }
             $this->report($exception, $candidate->code);
 
             return 0;
         } finally {
             $lease?->release();
+        }
+    }
+
+    /** 执行一个已认领实例；上下文清理与残留检查固定放在 finally，异常也不能漏。 */
+    private function executeClaim(ScheduleClaimedRun $claim): bool
+    {
+        $errorCode = null;
+        $errorMessage = null;
+        try {
+            $handler = $this->handlers->forCode($claim->entry->code);
+            $handler->handle(new ScheduleContext($claim->entry->code, $claim->fireTime, $claim->runId));
+        } catch (UnknownScheduleException) {
+            $errorCode = 'unknown_schedule';
+            $errorMessage = '调度处理器未登记';
+        } catch (\Throwable $exception) {
+            $this->report($exception, $claim->entry->code);
+            $errorCode = 'handler_failed';
+            $errorMessage = '调度执行失败';
+        } finally {
+            $residues = [];
+            try {
+                $residues = ($this->memoryGuard ?? new ResidentMemoryGuard())->sweep();
+            } catch (\Throwable $exception) {
+                $residues = ['上下文清理失败: ' . $exception::class];
+            }
+            if ($residues !== [] && $errorCode === null) {
+                $errorCode = 'resident_residue';
+                $errorMessage = (new TaskResidueException($residues))->getMessage();
+            }
+        }
+        $succeeded = $errorCode === null;
+        try {
+            $this->store->finishRun($claim, $succeeded, $this->clock->now(), $errorCode, $errorMessage);
+
+            return $succeeded;
+        } catch (\Throwable $exception) {
+            // 令牌过期或已易主时不能覆盖新持有人；实例留待数据库租约兜底接管。
+            $this->report($exception, $claim->entry->code);
+
+            return false;
         }
     }
 

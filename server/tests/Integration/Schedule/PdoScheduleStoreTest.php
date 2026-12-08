@@ -11,6 +11,7 @@ namespace Sandadmin\Tests\Integration\Schedule;
 
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Schedule\MappedScheduleSource;
+use Sandadmin\Schedule\PdoScheduleStore;
 use Sandadmin\Schedule\MappedScheduleHandlerFactory;
 use Sandadmin\Schedule\ScheduleConfig;
 use Sandadmin\Schedule\ScheduleContext;
@@ -27,7 +28,7 @@ use Sandadmin\Tests\Support\FixedClock;
 #[Group('integration')]
 final class PdoScheduleStoreTest extends PgScheduleCase
 {
-    public function testCronScheduleExecutesAndWritesRunInSameTransaction(): void
+    public function testCronScheduleExecutesAfterShortClaimTransaction(): void
     {
         $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
         self::insertSchedule('host.tick', self::time($now));
@@ -72,17 +73,18 @@ final class PdoScheduleStoreTest extends PgScheduleCase
             'host.abort' => ScheduleSpec::cron('* * * * *'),
         ]));
 
-        $claim = $store->beginClaim('host.abort', $now);
+        $claim = $store->beginClaim('host.abort', $now, 300);
         self::assertNotNull($claim);
-        $runId = $store->startRun($claim, 'schedule', $now);
-        self::assertGreaterThan(0, $runId);
-        $store->abortClaim($claim);
+        self::assertGreaterThan(0, $claim->runId);
+        $store->abortClaim($claim, $now);
 
-        $count = self::query('SELECT COUNT(*) FROM sand_system_schedule_run')->fetchColumn();
-        self::assertSame(0, (int) $count);
+        $run = self::query('SELECT error_code, finish_time FROM sand_system_schedule_run')->fetch(\PDO::FETCH_ASSOC);
+        self::assertIsArray($run);
+        self::assertSame('interrupted', $run['error_code']);
+        self::assertNotNull($run['finish_time']);
         $next = self::query("SELECT next_run_time FROM sand_system_schedule WHERE code = 'host.abort'")->fetchColumn();
         self::assertIsString($next);
-        self::assertSame('2026-01-01 00:00', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
+        self::assertSame('2026-01-01 00:01', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
     }
 
     public function testCronOverrideInScheduleJsonIsUsed(): void
@@ -114,6 +116,9 @@ final class PdoScheduleStoreTest extends PgScheduleCase
     {
         // 回归：完结的单次调度不得反复占据轮询批次（MySQL  NULLS FIRST 排序会饿死循环任务）。
         self::insertSchedule('host.once', '2026-01-01 00:00:00', '{"freq":"once","once_at":"2026-01-01T00:00:00Z","misfire":"fire_once"}');
+        // 覆盖 update_time 为执行同一秒：MySQL 对无值变化的 UPDATE 可能返回 0，
+        // 单次任务推进 next NULL 不能因此被误判失败。
+        self::pdo()->exec("UPDATE sand_system_schedule SET update_time = '2026-01-01 00:00:10' WHERE code = 'host.once'");
         $store = self::scheduleStore(new MappedScheduleSource([]));
         $handler = new class implements ScheduleHandler {
             public int $count = 0;
@@ -173,6 +178,101 @@ final class PdoScheduleStoreTest extends PgScheduleCase
         self::assertNull($row['next_run_time']);
         self::assertNotNull($row['last_run_time']);
         self::assertSame(0, $engine->tick());
+    }
+
+
+    public function testBeginClaimCommitsBeforeHandlerAndCrashTakeoverRejectsLateWrite(): void
+    {
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        self::insertSchedule('host.takeover', self::time($now));
+        $store = self::scheduleStore(new MappedScheduleSource([
+            'host.takeover' => ScheduleSpec::cron('* * * * *'),
+        ]));
+
+        $first = $store->beginClaim('host.takeover', $now, 60);
+        self::assertNotNull($first);
+        self::assertFalse(self::pdo()->inTransaction(), '认领返回前短事务必须已经提交');
+        self::assertSame('2026-01-01 00:00:00+00:00', $first->fireTime->format('Y-m-d H:i:sP'));
+        $runCount = self::query('SELECT COUNT(*) FROM sand_system_schedule_run')->fetchColumn();
+        self::assertSame(1, (int) $runCount);
+
+        // 租约未过期时第二个 worker（独立数据库连接）不能接管；过期后接管同一触发实例并换新令牌。
+        $secondPdo = self::freshConnection();
+        self::assertInstanceOf(\PDO::class, $secondPdo);
+        $secondStore = new PdoScheduleStore($secondPdo, new MappedScheduleSource([
+            'host.takeover' => ScheduleSpec::cron('* * * * *'),
+        ]));
+        self::assertNull($secondStore->beginClaim('host.takeover', $now->modify('+30 seconds'), 60));
+        $second = $secondStore->beginClaim('host.takeover', $now->modify('+61 seconds'), 60);
+        self::assertNotNull($second);
+        self::assertSame($first->runId, $second->runId);
+        self::assertSame($first->fireTime->format('Y-m-d H:i:s'), $second->fireTime->format('Y-m-d H:i:s'));
+        self::assertNotSame($first->claimToken, $second->claimToken);
+
+        try {
+            $store->finishRun($first, true, $now->modify('+62 seconds'), null, null);
+            self::fail('旧调度令牌不得晚到回写');
+        } catch (\Sandadmin\Schedule\InvalidScheduleException) {
+        }
+        $secondStore->finishRun($second, true, $now->modify('+62 seconds'), null, null);
+        $succeeded = self::query('SELECT succeeded FROM sand_system_schedule_run')->fetchColumn();
+        self::assertTrue(in_array($succeeded, [true, 1, '1', 't'], true));
+    }
+
+
+    public function testFireOnceMisfireKeepsFirstInstanceButSkipsIntermediateOccurrences(): void
+    {
+        $due = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        $now = new \DateTimeImmutable('2026-01-01 00:03:30+00:00');
+        self::insertSchedule('host.fire-once', self::time($due), '{"freq":"cron","cron":"* * * * *","misfire":"fire_once"}');
+        $store = self::scheduleStore(new MappedScheduleSource([]));
+
+        $claim = $store->beginClaim('host.fire-once', $now, 60);
+        self::assertNotNull($claim);
+        self::assertSame('2026-01-01 00:00:00', $claim->fireTime->format('Y-m-d H:i:s'));
+        $store->finishRun($claim, true, $now->modify('+1 second'), null, null);
+
+        $next = self::query("SELECT next_run_time FROM sand_system_schedule WHERE code = 'host.fire-once'")->fetchColumn();
+        self::assertIsString($next);
+        self::assertSame('2026-01-01 00:04', (new \DateTimeImmutable($next, new \DateTimeZone('UTC')))->format('Y-m-d H:i'));
+        self::assertNull($store->beginClaim('host.fire-once', $now->modify('+2 seconds'), 60));
+        self::assertSame(1, (int) self::query('SELECT COUNT(*) FROM sand_system_schedule_run')->fetchColumn());
+    }
+
+    public function testFinishedFireInstanceIsNotExecutedAgain(): void
+    {
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        self::insertSchedule('host.idempotent', self::time($now));
+        $store = self::scheduleStore(new MappedScheduleSource([
+            'host.idempotent' => ScheduleSpec::cron('* * * * *'),
+        ]));
+        $claim = $store->beginClaim('host.idempotent', $now, 60);
+        self::assertNotNull($claim);
+        $store->finishRun($claim, true, $now->modify('+10 seconds'), null, null);
+
+        // 管理员/异常恢复把 next_run_time 倒回同一触发点时，唯一实例约束让它只推进不重跑。
+        self::pdo()->exec("UPDATE sand_system_schedule SET next_run_time = '" . self::time($now) . "' WHERE code = 'host.idempotent'");
+        self::assertNull($store->beginClaim('host.idempotent', $now->modify('+20 seconds'), 60));
+        $count = self::query('SELECT COUNT(*) FROM sand_system_schedule_run')->fetchColumn();
+        self::assertSame(1, (int) $count);
+    }
+
+    public function testDueEntriesLimitsInSqlAndSkipsSingleBrokenRow(): void
+    {
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        self::insertSchedule('host.broken', self::time($now), '{"freq":"cron"}');
+        for ($index = 0; $index < 8; $index++) {
+            self::insertSchedule('host.valid-' . $index, self::time($now), '{"freq":"cron","cron":"* * * * *"}');
+        }
+        $store = self::scheduleStore(new MappedScheduleSource([]));
+
+        $entries = $store->dueEntries($now, 5);
+
+        self::assertCount(4, $entries);
+        self::assertSame('host.valid-0', $entries[0]->code);
+        foreach ($entries as $entry) {
+            self::assertNotSame('host.broken', $entry->code);
+        }
     }
 
     private static function query(string $sql): \PDOStatement

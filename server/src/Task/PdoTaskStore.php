@@ -20,8 +20,10 @@ final class PdoTaskStore implements TaskStore
     private const TABLE = 'sand_system_task_run';
 
     private const COLUMNS = 'public_id, type, payload, state, stage, progress, result,'
-        . ' error_code, error_message, created_by, idempotency_key, locked_by,'
+        . ' error_code, error_message, created_by, idempotency_key, locked_by, lease_token,'
         . ' lease_expire_time, attempt, start_time, finish_time, create_time, update_time';
+
+    private const CLAIM_LOCK = 'sandadmin_task_claim';
 
     private readonly SqlDialect $dialect;
 
@@ -90,17 +92,27 @@ final class PdoTaskStore implements TaskStore
 
     public function claimNext(string $workerId, \DateTimeImmutable $now, TaskClaimPolicy $policy): ?TaskRun
     {
-        $this->pdo->beginTransaction();
+        // 认领临界区串行化：同类型并发上限的“数 running + 改 running”
+        // 必须不可分割；锁只包住短事务，handler 永远在事务外执行。
+        $mysqlLockHeld = $this->acquireMysqlClaimLock();
         try {
-            $claimed = $this->claimInTransaction($workerId, $now, $policy);
-            $this->pdo->commit();
+            $this->pdo->beginTransaction();
+            try {
+                $this->acquirePostgresqlClaimLock();
+                $claimed = $this->claimInTransaction($workerId, $now, $policy);
+                $this->pdo->commit();
 
-            return $claimed;
-        } catch (\Throwable $exception) {
-            if ($this->pdo->inTransaction()) {
-                $this->pdo->rollBack();
+                return $claimed;
+            } catch (\Throwable $exception) {
+                if ($this->pdo->inTransaction()) {
+                    $this->pdo->rollBack();
+                }
+                throw $exception;
             }
-            throw $exception;
+        } finally {
+            if ($mysqlLockHeld) {
+                $this->releaseMysqlClaimLock();
+            }
         }
     }
 
@@ -113,7 +125,7 @@ final class PdoTaskStore implements TaskStore
         $select = $this->prepare(
             'SELECT public_id, type, state, attempt, payload FROM ' . self::TABLE . '
              WHERE (state = \'queued\' AND (' . $availableSql . ' IS NULL OR ' . $availableSql . ' <= :available))
-                OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now)
+                OR (state = \'running\' AND (lease_expire_time IS NULL OR lease_expire_time <= :now))
              ORDER BY create_time, id
              LIMIT 100
              ' . $this->dialect->forUpdateSkipLocked()
@@ -160,16 +172,17 @@ final class PdoTaskStore implements TaskStore
                 continue;
             }
 
+            $leaseToken = bin2hex(random_bytes(16));
             $update = $this->prepare(
                 'UPDATE ' . self::TABLE . '
                  SET state = \'running\', stage = \'执行中\',
-                     locked_by = :worker, lease_expire_time = :lease,
+                     locked_by = :worker, lease_token = :lease_token, lease_expire_time = :lease,
                      attempt = attempt + 1,
                      start_time = COALESCE(start_time, :now),
                      update_time = :now2
                  WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                    AND (state = \'queued\'
-                        OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now3))'
+                        OR (state = \'running\' AND (lease_expire_time IS NULL OR lease_expire_time <= :now3)))'
             );
             try {
                 $leaseUntil = $now->modify(sprintf('+%d seconds', $policy->leaseSeconds));
@@ -178,6 +191,7 @@ final class PdoTaskStore implements TaskStore
             }
             $update->execute([
                 'worker' => $workerId,
+                'lease_token' => $leaseToken,
                 'lease' => $this->time($leaseUntil),
                 'now' => $this->time($now),
                 'now2' => $this->time($now),
@@ -211,12 +225,12 @@ final class PdoTaskStore implements TaskStore
             $placeholders[] = ':' . $name;
             $params[$name] = $type;
         }
-        // 只统计租约未过期的 running：租约已过期的视为可回收，不占并发名额，
-        // 否则达到上限的陈旧任务永远无法被重新认领。
+        // 只统计租约未过期的 running：租约已过期或 0008 前留下的无租约 running
+        // 都视为可回收，不占并发名额，否则升级窗口的陈旧任务会永远卡住类型上限。
         $statement = $this->prepare(
             'SELECT type, COUNT(*) AS running_count FROM ' . self::TABLE . '
              WHERE state = \'running\'
-               AND (lease_expire_time IS NULL OR lease_expire_time > :now)
+               AND lease_expire_time IS NOT NULL AND lease_expire_time > :now
                AND type IN (' . implode(', ', $placeholders) . ')
              GROUP BY type'
         );
@@ -227,6 +241,40 @@ final class PdoTaskStore implements TaskStore
         }
 
         return $counts;
+    }
+
+    private function acquirePostgresqlClaimLock(): void
+    {
+        if (!$this->dialect->isPostgresql()) {
+            return;
+        }
+        $statement = $this->prepare('SELECT pg_advisory_xact_lock(hashtextextended(:name, 0))');
+        $statement->execute(['name' => self::CLAIM_LOCK]);
+    }
+
+    private function acquireMysqlClaimLock(): bool
+    {
+        if (!$this->dialect->isMysql()) {
+            return false;
+        }
+        $statement = $this->prepare('SELECT GET_LOCK(:name, 5)');
+        $statement->execute(['name' => self::CLAIM_LOCK]);
+        $result = $statement->fetchColumn();
+        if ((int) $result !== 1) {
+            throw new TaskStorageException('任务认领锁获取失败');
+        }
+
+        return true;
+    }
+
+    private function releaseMysqlClaimLock(): void
+    {
+        try {
+            $statement = $this->prepare('SELECT RELEASE_LOCK(:name)');
+            $statement->execute(['name' => self::CLAIM_LOCK]);
+        } catch (\Throwable) {
+            // 连接断开时 MySQL 会自动释放命名锁；释放失败不能覆盖认领结果。
+        }
     }
 
     /**
@@ -240,7 +288,8 @@ final class PdoTaskStore implements TaskStore
                  payload = ' . $this->dialect->jsonParameter(':payload') . ',
                  error_code = \'max_attempts_exceeded\',
                  error_message = \'任务多次执行未成功，已进入死信队列\',
-                 finish_time = :now, lease_expire_time = NULL, update_time = :now2
+                 finish_time = :now, locked_by = NULL, lease_token = NULL,
+                 lease_expire_time = NULL, update_time = :now2
              WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                AND state IN (\'queued\', \'running\')'
         );
@@ -254,7 +303,7 @@ final class PdoTaskStore implements TaskStore
 
     public function reportProgress(
         string $publicId,
-        string $workerId,
+        string $leaseToken,
         string $stage,
         int $progress,
         \DateTimeImmutable $now,
@@ -265,7 +314,8 @@ final class PdoTaskStore implements TaskStore
              SET stage = :stage, progress = :progress,
                  lease_expire_time = :lease, update_time = :now
              WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
-               AND state = \'running\' AND locked_by = :worker'
+               AND state = \'running\' AND lease_token = :lease_token
+               AND lease_expire_time IS NOT NULL AND lease_expire_time > :lease_now'
         );
         try {
             $leaseUntil = $now->modify(sprintf('+%d seconds', $leaseSeconds));
@@ -277,15 +327,16 @@ final class PdoTaskStore implements TaskStore
             'progress' => $progress,
             'lease' => $this->time($leaseUntil),
             'now' => $this->time($now),
+            'lease_now' => $this->time($now),
             'public_id' => $publicId,
-            'worker' => $workerId,
+            'lease_token' => $leaseToken,
         ]);
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException('任务执行租约已失效');
         }
     }
 
-    public function markSucceeded(string $publicId, string $workerId, ?array $result, \DateTimeImmutable $now): void
+    public function markSucceeded(string $publicId, string $leaseToken, ?array $result, \DateTimeImmutable $now): void
     {
         $payload = $this->payloadOf($publicId);
         $statement = $this->prepare(
@@ -294,17 +345,19 @@ final class PdoTaskStore implements TaskStore
                  payload = ' . $this->dialect->jsonParameter(':payload') . ',
                  result = ' . $this->dialect->jsonParameter(':result') . ',
                  error_code = NULL, error_message = NULL,
-                 finish_time = :now, lease_expire_time = NULL, update_time = :now2
+                 finish_time = :now, lease_token = NULL, lease_expire_time = NULL, update_time = :now2
              WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
-               AND state = \'running\' AND locked_by = :worker'
+               AND state = \'running\' AND lease_token = :lease_token
+               AND lease_expire_time IS NOT NULL AND lease_expire_time > :lease_now'
         );
         $statement->execute([
             'payload' => $this->encodeJson(TaskPayloadMeta::write($payload, null, null)),
             'result' => $result === null ? null : $this->encodeJson($result),
             'now' => $this->time($now),
             'now2' => $this->time($now),
+            'lease_now' => $this->time($now),
             'public_id' => $publicId,
-            'worker' => $workerId,
+            'lease_token' => $leaseToken,
         ]);
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException('任务执行租约已失效');
@@ -313,18 +366,18 @@ final class PdoTaskStore implements TaskStore
 
     public function markFailed(
         string $publicId,
-        string $workerId,
+        string $leaseToken,
         string $errorCode,
         string $errorMessage,
         \DateTimeImmutable $now,
     ): void {
         // 兼容旧入口：直接判失败的任务同样进入逻辑死信，保证可查、可人工重放。
-        $this->markDead($publicId, $workerId, $errorCode, $errorMessage, $now);
+        $this->markDead($publicId, $leaseToken, $errorCode, $errorMessage, $now);
     }
 
     public function markRetry(
         string $publicId,
-        string $workerId,
+        string $leaseToken,
         string $errorCode,
         string $errorMessage,
         \DateTimeImmutable $now,
@@ -336,17 +389,19 @@ final class PdoTaskStore implements TaskStore
              SET state = \'queued\', stage = \'等待重试\',
                  payload = ' . $this->dialect->jsonParameter(':payload') . ',
                  error_code = :error_code, error_message = :error_message,
-                 locked_by = NULL, lease_expire_time = NULL, update_time = :now
+                 locked_by = NULL, lease_token = NULL, lease_expire_time = NULL, update_time = :now
              WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
-               AND state = \'running\' AND locked_by = :worker'
+               AND state = \'running\' AND lease_token = :lease_token
+               AND lease_expire_time IS NOT NULL AND lease_expire_time > :lease_now'
         );
         $statement->execute([
             'payload' => $this->encodeJson(TaskPayloadMeta::write($payload, $retryTime, null)),
             'error_code' => mb_substr($errorCode, 0, 64),
             'error_message' => mb_substr($errorMessage, 0, 500),
             'now' => $this->time($now),
+            'lease_now' => $this->time($now),
             'public_id' => $publicId,
-            'worker' => $workerId,
+            'lease_token' => $leaseToken,
         ]);
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException('任务执行租约已失效');
@@ -355,7 +410,7 @@ final class PdoTaskStore implements TaskStore
 
     public function markDead(
         string $publicId,
-        string $workerId,
+        string $leaseToken,
         string $errorCode,
         string $errorMessage,
         \DateTimeImmutable $now,
@@ -366,9 +421,10 @@ final class PdoTaskStore implements TaskStore
              SET state = \'failed\', stage = \'进入死信\',
                  payload = ' . $this->dialect->jsonParameter(':payload') . ',
                  error_code = :error_code, error_message = :error_message,
-                 finish_time = :now, lease_expire_time = NULL, update_time = :now2
+                 finish_time = :now, lease_token = NULL, lease_expire_time = NULL, update_time = :now2
              WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
-               AND state = \'running\' AND locked_by = :worker'
+               AND state = \'running\' AND lease_token = :lease_token
+               AND lease_expire_time IS NOT NULL AND lease_expire_time > :lease_now'
         );
         $statement->execute([
             'payload' => $this->encodeJson(TaskPayloadMeta::write($payload, null, $now)),
@@ -376,30 +432,32 @@ final class PdoTaskStore implements TaskStore
             'error_message' => mb_substr($errorMessage, 0, 500),
             'now' => $this->time($now),
             'now2' => $this->time($now),
+            'lease_now' => $this->time($now),
             'public_id' => $publicId,
-            'worker' => $workerId,
+            'lease_token' => $leaseToken,
         ]);
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException('任务执行租约已失效');
         }
     }
 
-    public function releaseLease(string $publicId, string $workerId, \DateTimeImmutable $now): void
+    public function releaseLease(string $publicId, string $leaseToken, \DateTimeImmutable $now): void
     {
         $payload = $this->payloadOf($publicId);
         $statement = $this->prepare(
             'UPDATE ' . self::TABLE . '
              SET state = \'queued\', stage = \'排队中\', locked_by = NULL,
-                 lease_expire_time = NULL, payload = ' . $this->dialect->jsonParameter(':payload') . ',
+                 lease_token = NULL, lease_expire_time = NULL,
+                 payload = ' . $this->dialect->jsonParameter(':payload') . ',
                  update_time = :now
              WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
-               AND state = \'running\' AND locked_by = :worker'
+               AND state = \'running\' AND lease_token = :lease_token'
         );
         $statement->execute([
             'payload' => $this->encodeJson(TaskPayloadMeta::write($payload, null, null)),
             'now' => $this->time($now),
             'public_id' => $publicId,
-            'worker' => $workerId,
+            'lease_token' => $leaseToken,
         ]);
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException('任务执行租约已失效');
@@ -428,8 +486,8 @@ final class PdoTaskStore implements TaskStore
              SET state = \'queued\', stage = \'排队中\', progress = 0,
                  payload = ' . $this->dialect->jsonParameter(':payload') . ',
                  error_code = NULL, error_message = NULL, locked_by = NULL,
-                 lease_expire_time = NULL, attempt = 0, start_time = NULL, finish_time = NULL,
-                 update_time = :now
+                 lease_token = NULL, lease_expire_time = NULL, attempt = 0,
+                 start_time = NULL, finish_time = NULL, update_time = :now
              WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                AND state = \'failed\''
         );
@@ -652,6 +710,7 @@ final class PdoTaskStore implements TaskStore
             updateTime: $this->dateRequired($row['update_time'] ?? null),
             availableTime: TaskPayloadMeta::availableTime($storedPayload),
             deadLetterTime: TaskPayloadMeta::deadLetterTime($storedPayload),
+            leaseToken: self::nullableText($row['lease_token'] ?? null),
         );
     }
 

@@ -82,6 +82,28 @@ final class TaskExecutorTest extends TestCase
         self::assertSame($dispatched->publicId, $done->publicId);
     }
 
+    public function testIdempotentDispatchDoesNotRepeatExternalSideEffect(): void
+    {
+        $first = $this->dispatcher->dispatch('effect', [], 7, 'same-effect');
+        $second = $this->dispatcher->dispatch('effect', [], 7, 'same-effect');
+        self::assertSame($first->publicId, $second->publicId);
+        $handler = new class implements TaskHandler {
+            public int $count = 0;
+
+            public function handle(TaskRun $task, TaskProgress $progress): ?array
+            {
+                $this->count++;
+
+                return null;
+            }
+        };
+        $executor = $this->executor(['effect' => $handler]);
+
+        self::assertNotNull($executor->tick());
+        self::assertNull($executor->tick());
+        self::assertSame(1, $handler->count);
+    }
+
     public function testTickFailsUnknownType(): void
     {
         $this->dispatcher->dispatch('missing.handler', [], 7);
@@ -126,7 +148,7 @@ final class TaskExecutorTest extends TestCase
                 return null;
             }
         };
-        $done = $this->executor(['slow' => $handler], ['timeout_seconds' => 300])->tick();
+        $done = $this->executor(['slow' => $handler], ['timeout_seconds' => 300, 'lease_seconds' => 500])->tick();
         self::assertNotNull($done);
         self::assertSame(TaskState::Queued, $done->state);
         self::assertSame('timeout', $done->errorCode);
@@ -148,7 +170,7 @@ final class TaskExecutorTest extends TestCase
                 return null;
             }
         };
-        $done = $this->executor(['slow2' => $handler], ['timeout_seconds' => 300])->tick();
+        $done = $this->executor(['slow2' => $handler], ['timeout_seconds' => 300, 'lease_seconds' => 500])->tick();
         self::assertNotNull($done);
         self::assertSame(TaskState::Queued, $done->state);
         self::assertSame('timeout', $done->errorCode);
@@ -237,7 +259,8 @@ final class TaskExecutorTest extends TestCase
         $second = $this->store->claimNext('w2', $this->clock->now(), $config->claimPolicy());
         self::assertNull($second);
         // 第一个完成后第二个可被认领
-        $this->store->markSucceeded($first->publicId, 'w1', null, $this->clock->now());
+        self::assertNotNull($first->leaseToken);
+        $this->store->markSucceeded($first->publicId, $first->leaseToken, null, $this->clock->now());
         $third = $this->store->claimNext('w2', $this->clock->now(), $config->claimPolicy());
         self::assertNotNull($third);
         self::assertNotSame($first->publicId, $third->publicId);
@@ -266,7 +289,8 @@ final class TaskExecutorTest extends TestCase
         $claimed = $this->store->claimNext('w1', $this->clock->now(), $config->claimPolicy());
         self::assertNotNull($claimed);
         $this->clock->advance(8);
-        $this->store->reportProgress($claimed->publicId, 'w1', '处理中', 50, $this->clock->now(), 10);
+        self::assertNotNull($claimed->leaseToken);
+        $this->store->reportProgress($claimed->publicId, $claimed->leaseToken, '处理中', 50, $this->clock->now(), 10);
         $task = $this->store->findByPublicId($claimed->publicId);
         self::assertSame(50, $task?->progress);
         self::assertSame('处理中', $task->stage);

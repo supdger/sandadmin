@@ -15,7 +15,7 @@ use Workerman\Timer;
 
 /**
  * scheduler_worker 自定义进程。stop/reload 后不再认领新调度；
- * 正在执行的调度受数据库事务保护，进程被强杀时回滚并由其他实例接管。
+ * 已在执行的调度继续到安全终点，超时强退不覆盖状态，由数据库租约过期接管。
  */
 final class ScheduleWorker
 {
@@ -39,21 +39,29 @@ final class ScheduleWorker
 
     public function onWorkerStop(object $worker): void
     {
-        $this->control()->beginShutdown();
-        $this->cancelTimer();
+        $control = $this->control();
+        $control->beginShutdown();
+        if ($control->inFlight() === 0) {
+            $this->cancelTimer();
+        }
     }
 
     public function onWorkerReload(object $worker): void
     {
-        $this->control()->beginShutdown();
-        $this->cancelTimer();
+        $control = $this->control();
+        $control->beginShutdown();
+        if ($control->inFlight() === 0) {
+            $this->cancelTimer();
+        }
     }
 
     public function tick(?TaskWorkerControl $control = null): void
     {
         $control ??= $this->control();
         if ($control->isDraining()) {
-            $this->cancelTimer();
+            if (!$control->shouldWait()) {
+                $this->cancelTimer();
+            }
 
             return;
         }
@@ -61,6 +69,7 @@ final class ScheduleWorker
             return;
         }
         $this->running = true;
+        $control->beginTask();
         try {
             $database = ProcessDatabase::fromWebman();
             $database?->beginUse();
@@ -70,14 +79,18 @@ final class ScheduleWorker
         } catch (\Throwable $exception) {
             error_log('scheduler_worker tick 异常 ' . $exception::class . ': ' . $exception->getMessage());
         } finally {
+            $control->endTask();
             $this->running = false;
+            if ($control->isDraining() && $control->inFlight() === 0) {
+                $this->cancelTimer();
+            }
         }
     }
 
     private function control(): TaskWorkerControl
     {
         if (!$this->control instanceof TaskWorkerControl) {
-            $this->control = new TaskWorkerControl(30);
+            $this->control = new TaskWorkerControl($this->config()->drainTimeoutSeconds);
         }
 
         return $this->control;

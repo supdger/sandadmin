@@ -10,7 +10,14 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Task;
 
 use PHPUnit\Framework\Attributes\Group;
+use Sandadmin\Task\MappedTaskHandlerFactory;
+use Sandadmin\Task\SystemClock;
 use Sandadmin\Task\TaskClaimPolicy;
+use Sandadmin\Task\TaskConfig;
+use Sandadmin\Task\TaskExecutor;
+use Sandadmin\Task\TaskHandler;
+use Sandadmin\Task\TaskProgress;
+use Sandadmin\Task\TaskRun;
 use Sandadmin\Task\TaskIdempotencyConflictException;
 use Sandadmin\Task\TaskState;
 use Sandadmin\Task\TaskStorageException;
@@ -75,6 +82,37 @@ final class TaskStorePgTest extends PgTaskCase
         self::assertNotNull($store->findByIdempotencyKey('other', 'dup-key'));
     }
 
+
+    public function testIdempotentDispatchDoesNotRepeatExternalSideEffect(): void
+    {
+        $dispatcher = self::dispatcher();
+        $first = $dispatcher->dispatch('effect.integration', [], self::$userId, 'same-side-effect');
+        $second = $dispatcher->dispatch('effect.integration', [], self::$userId, 'same-side-effect');
+        self::assertSame($first->publicId, $second->publicId);
+
+        $handler = new class implements TaskHandler {
+            public int $count = 0;
+
+            public function handle(TaskRun $task, TaskProgress $progress): ?array
+            {
+                $this->count++;
+
+                return null;
+            }
+        };
+        $executor = new TaskExecutor(
+            self::store(),
+            new MappedTaskHandlerFactory(['effect.integration' => $handler]),
+            new SystemClock(),
+            'idempotency-worker',
+            TaskConfig::fromArray([]),
+        );
+
+        self::assertNotNull($executor->tick());
+        self::assertNull($executor->tick());
+        self::assertSame(1, $handler->count);
+    }
+
     public function testClaimTransitionsToRunningWithLease(): void
     {
         $store = self::store();
@@ -89,6 +127,7 @@ final class TaskStorePgTest extends PgTaskCase
         self::assertSame('worker-1', $claimed->lockedBy);
         self::assertSame(1, $claimed->attempt);
         self::assertNotNull($claimed->leaseExpireTime);
+        self::assertNotNull($claimed->leaseToken);
         self::assertNotNull($claimed->startTime);
 
         // 租约未过期：第二个 worker 领不到
@@ -111,6 +150,29 @@ final class TaskStorePgTest extends PgTaskCase
         self::assertSame($task->publicId, $reclaimed->publicId);
         self::assertSame(2, $reclaimed->attempt);
         self::assertSame('worker-live', $reclaimed->lockedBy);
+        self::assertNotNull($reclaimed->leaseToken);
+        self::assertNotSame($first->leaseToken, $reclaimed->leaseToken);
+    }
+
+
+    public function testLegacyRunningRowWithoutLeaseIsReclaimedAfterUpgrade(): void
+    {
+        $store = self::store();
+        $task = TaskRunFixture::make(type: 'limited.concurrent', createdBy: self::$userId);
+        $store->insert($task);
+        self::pdo()->exec(
+            "UPDATE sand_system_task_run SET state = 'running', locked_by = 'old-worker',"
+            . " lease_token = NULL, lease_expire_time = NULL WHERE public_id = '" . $task->publicId . "'"
+        );
+        $now = new \DateTimeImmutable('2026-11-10 12:00:00', new \DateTimeZone('UTC'));
+
+        $claimed = $store->claimNext('worker-new', $now, new TaskClaimPolicy(60, 3, ['limited.concurrent' => 1], 4));
+
+        self::assertNotNull($claimed);
+        self::assertSame($task->publicId, $claimed->publicId);
+        self::assertSame('worker-new', $claimed->lockedBy);
+        self::assertNotNull($claimed->leaseToken);
+        self::assertNotNull($claimed->leaseExpireTime);
     }
 
     public function testMaxAttemptsMarksFailed(): void
@@ -245,17 +307,17 @@ final class TaskStorePgTest extends PgTaskCase
 
         // 其他 worker 不能回写
         try {
-            $store->reportProgress($task->publicId, 'w2', 'x', 10, $now, 60);
+            $store->reportProgress($task->publicId, 'wrong-token', 'x', 10, $now, 60);
             self::fail('应拒绝非持有者回写');
         } catch (TaskStorageException) {
         }
 
-        $store->reportProgress($task->publicId, 'w1', '导出中', 60, $now->modify('+10 seconds'), 60);
+        $store->reportProgress($task->publicId, self::leaseToken($claimed), '导出中', 60, $now->modify('+10 seconds'), 60);
         $running = $store->findByPublicId($task->publicId);
         self::assertSame(60, $running?->progress);
         self::assertSame('导出中', $running->stage);
 
-        $store->markSucceeded($task->publicId, 'w1', ['file_id' => 3], $now->modify('+20 seconds'));
+        $store->markSucceeded($task->publicId, self::leaseToken($claimed), ['file_id' => 3], $now->modify('+20 seconds'));
         $done = $store->findByPublicId($task->publicId);
         self::assertSame(TaskState::Succeeded, $done?->state);
         self::assertSame(100, $done->progress);
@@ -266,7 +328,134 @@ final class TaskStorePgTest extends PgTaskCase
         // 终态后无法再被认领或回写
         self::assertNull($store->claimNext('w9', $now->modify('+3600 seconds'), $policy));
         $this->expectException(TaskStorageException::class);
-        $store->markFailed($task->publicId, 'w1', 'x', 'y', $now);
+        $store->markFailed($task->publicId, self::leaseToken($claimed), 'x', 'y', $now);
+    }
+
+
+    public function testConcurrentClaimsCannotBreakSameTypeQuota(): void
+    {
+        $store = self::store();
+        $store->insert(TaskRunFixture::make(type: 'limited.concurrent', createdBy: self::$userId));
+        $store->insert(TaskRunFixture::make(type: 'limited.concurrent', createdBy: self::$userId));
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $directory = sys_get_temp_dir() . '/task-claim-race-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($directory, 0700, true));
+        $scriptPath = $directory . '/claim.php';
+        $startPath = $directory . '/start';
+        $serverDir = dirname(__DIR__, 3);
+        $script = <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+require $argv[1] . '/vendor/autoload.php';
+
+$start = $argv[2];
+$worker = $argv[3];
+$url = $argv[4];
+$deadline = microtime(true) + 5;
+while (!is_file($start) && microtime(true) < $deadline) {
+    usleep(1000);
+}
+$config = Sandadmin\Infra\Db\DatabaseConfig::normalize(['url' => $url]);
+$pdo = new PDO(
+    Sandadmin\Infra\Db\DatabaseConfig::buildPdoDsn($config),
+    $config['user'],
+    $config['password'],
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC],
+);
+$store = new Sandadmin\Task\PdoTaskStore($pdo);
+$claimed = $store->claimNext(
+    $worker,
+    new DateTimeImmutable('2026-11-10 12:00:00+00:00'),
+    new Sandadmin\Task\TaskClaimPolicy(60, 3, ['limited.concurrent' => 1], 4),
+);
+echo json_encode($claimed === null ? null : [
+    'public_id' => $claimed->publicId,
+    'type' => $claimed->type,
+    'locked_by' => $claimed->lockedBy,
+], JSON_THROW_ON_ERROR);
+PHP;
+        self::assertNotFalse(file_put_contents($scriptPath, $script));
+        $processes = [];
+        $pipes = [];
+        foreach (['worker-a', 'worker-b'] as $worker) {
+            $pipe = [];
+            $process = proc_open(
+                [PHP_BINARY, $scriptPath, $serverDir, $startPath, $worker, $url],
+                [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipe,
+            );
+            self::assertIsResource($process);
+            $processes[$worker] = $process;
+            $pipes[$worker] = $pipe;
+        }
+        usleep(100000);
+        self::assertNotFalse(touch($startPath));
+
+        $outputs = [];
+        foreach ($processes as $worker => $process) {
+            $stdout = stream_get_contents($pipes[$worker][1]);
+            $stderr = stream_get_contents($pipes[$worker][2]);
+            fclose($pipes[$worker][1]);
+            fclose($pipes[$worker][2]);
+            $exitCode = proc_close($process);
+            self::assertSame(0, $exitCode, '并发认领子进程失败: ' . (is_string($stderr) ? $stderr : ''));
+            self::assertIsString($stdout);
+            $decoded = json_decode($stdout, true);
+            self::assertTrue($decoded === null || is_array($decoded), '子进程输出不是 JSON: ' . $stdout);
+            $outputs[$worker] = $decoded;
+        }
+
+        $claimed = array_values(array_filter($outputs, static fn (mixed $row): bool => is_array($row)));
+        self::assertCount(1, $claimed, '两个并发 worker 最多只能有一个突破同类型上限前的认领成功');
+        $firstClaim = $claimed[0] ?? null;
+        self::assertIsArray($firstClaim);
+        self::assertSame('limited.concurrent', $firstClaim['type']);
+    }
+
+    public function testOldLeaseTokenCannotWriteAfterExpiredTakeover(): void
+    {
+        $store = self::store();
+        $task = TaskRunFixture::make(createdBy: self::$userId);
+        $store->insert($task);
+        $now = new \DateTimeImmutable('2026-11-10 12:00:00+00:00');
+        $policy = new TaskClaimPolicy(60, 3, [], 4);
+        $first = $store->claimNext('worker-old', $now, $policy);
+        self::assertNotNull($first);
+        $second = $store->claimNext('worker-new', $now->modify('+61 seconds'), $policy);
+        self::assertNotNull($second);
+
+        try {
+            $store->reportProgress($task->publicId, self::leaseToken($first), '导出中', 50, $now->modify('+62 seconds'), 60);
+            self::fail('旧租约令牌不得晚到回写');
+        } catch (TaskStorageException) {
+        }
+
+        $store->reportProgress($task->publicId, self::leaseToken($second), '导出中', 50, $now->modify('+62 seconds'), 60);
+        self::assertSame(50, $store->findByPublicId($task->publicId)?->progress);
+    }
+
+    public function testExpiredLeaseTokenCannotWriteWithoutTakeover(): void
+    {
+        $store = self::store();
+        $task = TaskRunFixture::make(createdBy: self::$userId);
+        $store->insert($task);
+        $now = new \DateTimeImmutable('2026-11-10 12:00:00+00:00');
+        $policy = new TaskClaimPolicy(60, 3, [], 4);
+        $claimed = $store->claimNext('worker-expired', $now, $policy);
+        self::assertNotNull($claimed);
+
+        $this->expectException(TaskStorageException::class);
+        $store->markSucceeded($task->publicId, self::leaseToken($claimed), null, $now->modify('+61 seconds'));
+    }
+
+    private static function leaseToken(\Sandadmin\Task\TaskRun $task): string
+    {
+        self::assertNotNull($task->leaseToken);
+
+        return $task->leaseToken;
     }
 
     public function testSearchFiltersAndPaginates(): void

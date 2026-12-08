@@ -16,6 +16,7 @@ final readonly class ScheduleConfig
         public int $maxBatch = 20,
         public int $lockTtlSeconds = 300,
         public int $maxCatchup = 10,
+        public int $drainTimeoutSeconds = 30,
     ) {
         if ($this->pollInterval < 0.1 || $this->pollInterval > 60) {
             throw new InvalidScheduleException('调度轮询间隔超出范围');
@@ -29,6 +30,9 @@ final readonly class ScheduleConfig
         if ($this->maxCatchup < 1 || $this->maxCatchup > 100) {
             throw new InvalidScheduleException('漏触发补跑上限超出范围');
         }
+        if ($this->drainTimeoutSeconds < 1 || $this->drainTimeoutSeconds > 300) {
+            throw new InvalidScheduleException('调度停机等待时间超出范围');
+        }
     }
 
     /** @param array<array-key, mixed> $data */
@@ -39,6 +43,7 @@ final readonly class ScheduleConfig
             maxBatch: self::intValue($data['max_batch'] ?? 20),
             lockTtlSeconds: self::intValue($data['lock_ttl_seconds'] ?? 300),
             maxCatchup: self::intValue($data['max_catchup'] ?? 10),
+            drainTimeoutSeconds: self::intValue($data['drain_timeout_seconds'] ?? 30),
         );
     }
 

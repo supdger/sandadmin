@@ -37,7 +37,7 @@ final class SchedulePlannerTest extends TestCase
         $plan = SchedulePlanner::plan($spec, $expected, $now, 10);
 
         self::assertCount(1, $plan->fireTimes);
-        self::assertSame('2026-01-01 00:03:00', $plan->fireTimes[0]->format('Y-m-d H:i:s'));
+        self::assertSame('2026-01-01 00:00:00', $plan->fireTimes[0]->format('Y-m-d H:i:s'));
         self::assertSame('2026-01-01 00:04:00', $plan->nextRunTime?->format('Y-m-d H:i:s'));
     }
 

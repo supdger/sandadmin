@@ -49,7 +49,9 @@ final class SchedulePlanner
             return new SchedulePlan([], $spec->nextAfter($now));
         }
         if ($missed && $spec->misfire === MisfirePolicy::FireOnce) {
-            return new SchedulePlan([$now], $spec->nextAfter($now));
+            // 合并补跑仍绑定第一个错过的计划触发点；否则崩溃接管会用新的 now
+            // 生成另一份实例身份，绕过同一计划触发实例的幂等约束。
+            return new SchedulePlan([$expectedNext], $spec->nextAfter($now));
         }
 
         // 准点与 run_all 共用逐次推进；run_all 超过上限时保留后续欠账，
