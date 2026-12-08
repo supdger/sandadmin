@@ -12,7 +12,9 @@ SandAdmin 宿主：SaiAdmin 6.x 衍生的独立管理后台宿主，包含本仓
 - `tests/`：宿主验证脚本（`http-error-data-test.php`）。
 - `catalog.json`：插件目录；`RELEASE-CHECKLIST.md`：发布清单。
 
-注意：1.x 内核源码在本仓 `server/src`；`supdger/sand-core`、`supdger/sand-package` 仍经 Composer 安装到 `server/plugin/`（运行目录，非 1.x 内核源码权威）。接口契约源是 `contract/openapi.yaml`，生成产物由 `php tools/contract-build` 维护。宿主迁移在 `server/database/migrations/`，MySQL 方言在 `server/database/migrations/mysql/`，由统一迁移执行器 `server/bin/migrate.php` 按账本 `sand_system_schema_migration` 执行；新增插件表前缀 `sand_<域>_*`，历史 `sa_*` 表保留原名不改。
+注意：1.x 内核源码在本仓 `server/src`；`supdger/sand-core` 是 legacy 兼容层，不接收新功能；`supdger/sand-package` 是下线中的旧安装器，能力收进内核 PackageOps。两者仍可能经 Composer 安装到 `server/plugin/`（运行目录，非 1.x 内核源码权威），但新功能与新插件不得往那里写。接口契约源是 `contract/openapi.yaml`，生成产物由 `php tools/contract-build` 维护。宿主迁移在 `server/database/migrations/`，MySQL 方言在 `server/database/migrations/mysql/`，由统一迁移执行器 `server/bin/migrate.php` 按账本 `sand_system_schema_migration` 执行；新增插件表前缀 `sand_<域>_*`，历史 `sa_*` 表保留原名不改。
+
+退役边界：`server/composer.json` 里 `extra.sandadmin.frontend-path` 指向 artd、`support/sand-publish.php` 复制前端源码、zip 内携带/拷贝 `sandadmin-artd/` 目录树，都是 0.x 迁移期兼容链，不是 1.x 插件前端契约。1.x 插件使用包内 `web/` 前端源 + 宿主构建期收集；插件开发指路 `.agents/skills/sandadmin1x-plugin/references/contract.md`、`packaging.md` 与根 `catalog.json`，不要按 sand-package 旧安装器文档实现。
 
 ## 命名与注释规范
 
@@ -53,7 +55,7 @@ PHP ≥8.4（Webman/Workerman，PSR-12/PSR-4）+ React 19/TypeScript 前端。�
 
 ## 测试和检查命令
 
-- 后端：`cd server && composer install`；`composer run sand:publish`（`post-install-cmd`/`post-update-cmd` 自动执行 `php support/sand-publish.php` 发布核心前端源码）。
+- 后端：`cd server && composer install`；`composer run sand:publish`（`post-install-cmd`/`post-update-cmd` 自动执行 `php support/sand-publish.php`）属于 0.x 迁移期兼容链，只用于当前 legacy 载荷，不是 1.x 插件前端发布契约。
 - 前端：`cd web && pnpm dev` / `pnpm typecheck` / `pnpm lint` / `pnpm test`；pnpm 版本以 `web/package.json` 为准，Node 版本见 CI workflow。`sandadmin-artd/` 是退役中的 0.x Vue 工程，新页面不得加入。
 - `php tests/http-error-data-test.php`（对前端源文件做静态契约断言）；
   `cd server && vendor/bin/phpunit`（B1 起引入 PHPUnit，`tests/Unit` 与 `tests/Integration` 分套件，
@@ -67,7 +69,7 @@ PHP ≥8.4（Webman/Workerman，PSR-12/PSR-4）+ React 19/TypeScript 前端。�
 
 - `sandadmin1x-backend`：宿主后端（Webman/Workerman、`server/`）的写法与约束；
 - `sandadmin1x-frontend`：1.x 管理端前端（React 19 + Semi Design，`web/` 及插件前端）的写法与约束；
-- `sandadmin1x-plugin`：插件开发约定；
+- `sandadmin1x-plugin`：插件开发约定；写插件前必须先读 `references/contract.md` 与 `references/packaging.md`，再核对根 `catalog.json` 的实际登记字段；sand-package 文档不是 1.x 插件契约来源；
 - `sandadmin1x-ai-loop`：AI 参与开发的闭环流程。
 
 老版 skills 到 1.x 规范的逐条对照、冲突与未拍板事项登记见 `.agents/skills/COVERAGE.md`。

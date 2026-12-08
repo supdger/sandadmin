@@ -3323,8 +3323,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-12-04T10:35:10+00:00",
-            "published-time": "2026-12-04T10:35:39+00:00"
+            "time": "2026-12-04T10:35:10+00:00"
         },
         {
             "name": "phpoption/phpoption",
@@ -10668,5 +10667,5 @@
     "platform-overrides": {
         "php": "8.4.0"
     },
-    "plugin-api-version": "2.11.0"
+    "plugin-api-version": "2.9.0"
 }

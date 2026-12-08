@@ -5,6 +5,13 @@ allowBuilds:
   "@parcel/watcher": true
   msw: true
   "es5-ext": false
+audit:
+  ignore:
+    # Reason: @wangeditor/core embeds i18next 20.6.1 under a ^20.x range, so
+    # there is no compatible fixed 20.x release; the deepExtend fix is already
+    # applied through patchedDependencies. Re-review by 2027-01-06, or sooner
+    # if the editor dependency or any patch_hash changes.
+    - GHSA-6jcc-5g8w-32mx
 patchedDependencies:
   '@wangeditor/core@1.1.19': patches/@wangeditor__core@1.1.19.patch
   '@wangeditor/editor@5.1.23': patches/@wangeditor__editor@5.1.23.patch

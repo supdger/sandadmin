@@ -47,6 +47,12 @@
 `/files/{file_id}/download`、`/tasks/{task_id}/download` 成功时返回文件流；
 失败仍按 2.2 返回 JSON 信封（`Content-Type: application/json` 区分）。
 
+CSV/表格文本下载额外遵守统一单元格编码规约，不在各业务里另写私有转义：
+单元格始终用双引号包住，双引号写成两个双引号；若去掉开头空白和控制字符
+后的第一个字符是半角或全角 `=`、`+`、`-`、`@`，或是 Unicode 减号 `−`，
+在原文最前面补一个英文单引号作为文本标记。规则不裁剪、不改写单元格原文
+中的逗号、换行或其他内容，避免导出时被电子表格当公式执行。
+
 ### 2.4 错误码总表
 
 权威清单是 openapi.yaml 顶层 `x-error-catalog`（`码 → {http_status, summary}`），
@@ -89,6 +95,13 @@
 - **并发控制**：编辑类写接口用 `version` 字段乐观锁，冲突返回 409
   `STALE_VERSION`。
 - **参数命名**：路径/查询/JSON 字段一律小写蛇形，与数据列同名。
+- **查询参数登记口径（现状）**：`tools/contract-build` 会把 operation
+  `parameters` 解析进契约结构，但后续生成器目前不把 query 参数生成进
+  TypeScript 或 PHP 类型；因此新增 query 参数时不能只改 openapi 后就算完成。
+  必须在 operation `description` 写明参数名、类型、默认值/取值约束，在后端
+  装配层做显式校验，在前端 `AdminQuery` 类型与 mock/测试里同步落地。若后续
+  把 query 参数纳入机械契约，须一次性说明并重发全部生成物（含
+  `server/config/` 下机械产物），不能只提交部分生成文件。
 
 ## 4. 权限码与扩展字段
 

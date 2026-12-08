@@ -1,0 +1,19 @@
+function done(summary, latency, requests)
+  print(string.format(
+    '{"requests":%d,"duration_us":%d,"bytes":%d,"connect_errors":%d,"read_errors":%d,"write_errors":%d,"timeout_errors":%d,"status_errors":%d,"latency_min_us":%.0f,"latency_mean_us":%.2f,"latency_p50_us":%.0f,"latency_p95_us":%.0f,"latency_p99_us":%.0f,"latency_max_us":%.0f}',
+    summary.requests,
+    summary.duration,
+    summary.bytes,
+    summary.errors.connect,
+    summary.errors.read,
+    summary.errors.write,
+    summary.errors.timeout,
+    summary.errors.status,
+    latency.min,
+    latency.mean,
+    latency:percentile(50),
+    latency:percentile(95),
+    latency:percentile(99),
+    latency.max
+  ))
+end

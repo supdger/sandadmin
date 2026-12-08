@@ -12,6 +12,7 @@ use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\File\CsvCellCodec;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 
 /**
@@ -562,29 +563,18 @@ final class UserService
             foreach ($items as $item) {
                 $status = ($item['status'] ?? '') === 'enabled' ? '已启用' : '已停用';
                 $lines[] = implode(',', [
-                    $this->csvCell(is_string($item['nickname'] ?? null) ? $item['nickname'] : ''),
-                    $this->csvCell(is_string($item['phone'] ?? null) ? $item['phone'] : ''),
-                    $this->csvCell(is_string($item['username'] ?? null) ? $item['username'] : ''),
-                    $this->csvCell(is_string($item['dept_name'] ?? null) ? $item['dept_name'] : ''),
-                    $this->csvCell(is_string($item['post_name'] ?? null) ? $item['post_name'] : ''),
-                    $this->csvCell($status),
+                    CsvCellCodec::encode(is_string($item['nickname'] ?? null) ? $item['nickname'] : ''),
+                    CsvCellCodec::encode(is_string($item['phone'] ?? null) ? $item['phone'] : ''),
+                    CsvCellCodec::encode(is_string($item['username'] ?? null) ? $item['username'] : ''),
+                    CsvCellCodec::encode(is_string($item['dept_name'] ?? null) ? $item['dept_name'] : ''),
+                    CsvCellCodec::encode(is_string($item['post_name'] ?? null) ? $item['post_name'] : ''),
+                    CsvCellCodec::encode($status),
                 ]);
             }
             $page++;
         } while (count($items) === 100 && $page <= 100);
 
         return implode("\n", $lines) . "\n";
-    }
-
-    private function csvCell(string $value): string
-    {
-        $safe = $value;
-        if ($safe !== '' && str_contains('=+-@', $safe[0])) {
-            $safe = "'" . $safe;
-        }
-        $escaped = str_replace('"', '""', $safe);
-
-        return '"' . $escaped . '"';
     }
 
     /**
