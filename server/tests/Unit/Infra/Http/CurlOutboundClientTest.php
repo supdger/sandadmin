@@ -13,6 +13,7 @@ use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Domain\Http\TraceContextResolver;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 use Sandadmin\Infra\Http\RequestTraceResolver;
+use Sandadmin\Infra\Resilience\MemoryCircuitBackend;
 use Sandadmin\Tests\Support\FakeHttpServer;
 use Webman\Http\Request;
 
@@ -54,7 +55,7 @@ final class CurlOutboundClientTest extends TestCase
     }
 
     /** @param array<string, mixed> $config */
-    private function client(array $config = [], ?TraceContextResolver $traces = null): CurlOutboundClient
+    private function client(array $config = [], ?TraceContextResolver $traces = null, ?MemoryCircuitBackend $memoryCircuitBackend = null): CurlOutboundClient
     {
         return new CurlOutboundClient(array_merge([
             'connect_timeout_ms' => 1000,
@@ -68,7 +69,7 @@ final class CurlOutboundClientTest extends TestCase
             'allow_private_hosts' => ['127.0.0.1'],
         ], $config), null, $traces, function (int $us): void {
             $this->sleeps[] = $us;
-        }, static fn (int $max): int => 0);
+        }, static fn (int $max): int => 0, $memoryCircuitBackend);
     }
 
     public function testGetReturnsStatusHeadersBody(): void
@@ -360,6 +361,96 @@ final class CurlOutboundClientTest extends TestCase
             $requests[0]['head'],
         );
         self::assertSame(0, $target->requestCount());
+    }
+
+    public function testCircuitFastFailsRealDownstreamAfterFailures(): void
+    {
+        $server = $this->server(['status' => 500]);
+        $client = $this->client(['circuit' => [
+            'enabled' => true,
+            'driver' => 'memory',
+            'failure_percent' => 50,
+            'slow_percent' => 100,
+            'slow_ms' => 1000,
+            'minimum_calls' => 2,
+            'window_size' => 10,
+            'open_ms' => 1000,
+            'half_open_permits' => 1,
+        ]]);
+        $statuses = [];
+        $statuses[] = $client->request(new OutboundRequest('GET', $this->url($server)))->status;
+        $statuses[] = $client->request(new OutboundRequest('GET', $this->url($server)))->status;
+        self::assertSame([500, 500], $statuses);
+
+        try {
+            $client->request(new OutboundRequest('GET', $this->url($server)));
+            self::fail('熔断打开后未快速失败');
+        } catch (OutboundException $error) {
+            self::assertSame('circuit_open', $error->kind());
+        }
+        self::assertSame(2, $server->requestCount(), '熔断打开后不得再打到真实下游');
+    }
+
+    public function testMemoryCircuitHistorySurvivesSeparatelyConstructedClients(): void
+    {
+        $server = $this->server(['status' => 500]);
+        $config = ['circuit' => [
+            'enabled' => true,
+            'driver' => 'memory',
+            'failure_percent' => 50,
+            'slow_percent' => 100,
+            'slow_ms' => 1000,
+            'minimum_calls' => 2,
+            'window_size' => 10,
+            'open_ms' => 1000,
+            'half_open_permits' => 1,
+        ]];
+        $backend = new MemoryCircuitBackend();
+        $first = $this->client($config, null, $backend);
+        $first->request(new OutboundRequest('GET', $this->url($server)));
+        $first->request(new OutboundRequest('GET', $this->url($server)));
+
+        // 第二个客户端代表下一次请求重新构造的短命出站客户端；
+        // 生产装配共享容器单例，这里显式注入同一份状态等价验证。
+        $second = $this->client($config, null, $backend);
+        try {
+            $second->request(new OutboundRequest('GET', $this->url($server)));
+            self::fail('独立构造的客户端未共享内存熔断历史');
+        } catch (OutboundException $error) {
+            self::assertSame('circuit_open', $error->kind());
+        }
+        self::assertSame(2, $server->requestCount());
+    }
+
+    public function testCircuitHalfOpenProbeReclosesRealDownstream(): void
+    {
+        $server = $this->server(['status' => [500, 500, 200, 200]]);
+        $client = $this->client(['circuit' => [
+            'enabled' => true,
+            'driver' => 'memory',
+            'failure_percent' => 50,
+            'slow_percent' => 100,
+            'slow_ms' => 1000,
+            'minimum_calls' => 2,
+            'window_size' => 10,
+            'open_ms' => 120,
+            'half_open_permits' => 1,
+        ]]);
+        $client->request(new OutboundRequest('GET', $this->url($server)));
+        $client->request(new OutboundRequest('GET', $this->url($server)));
+        try {
+            $client->request(new OutboundRequest('GET', $this->url($server)));
+            self::fail('熔断打开后未快速失败');
+        } catch (OutboundException $error) {
+            self::assertSame('circuit_open', $error->kind());
+        }
+
+        usleep(160000);
+        $statuses = [];
+        $statuses[] = $client->request(new OutboundRequest('GET', $this->url($server)))->status;
+        $statuses[] = $client->request(new OutboundRequest('GET', $this->url($server)))->status;
+        self::assertSame([200, 200], $statuses);
+        self::assertSame(4, $server->requestCount(), '两次失败、一次半开探测与闭合后调用都应到达真实下游');
     }
 
     public function testEmptyProxyDisablesEnvironmentProxy(): void

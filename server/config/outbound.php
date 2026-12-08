@@ -31,4 +31,18 @@ return [
         'trim',
         explode(',', (string) env('SAND_OUTBOUND_ALLOW_PRIVATE_HOSTS', '')),
     ), static fn (string $host): bool => $host !== '')),
+    // 真实下游熔断：按 scheme 归一化后的 host:port 记账；Redis 跨 worker 共享。
+    // 许可时限默认由客户端按 total*attempts+退避推导，也可显式覆盖。
+    'circuit' => [
+        'enabled' => filter_var(env('SAND_OUTBOUND_CIRCUIT_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
+        'driver' => env('SAND_OUTBOUND_CIRCUIT_DRIVER', 'redis'),
+        'failure_percent' => (int) env('SAND_OUTBOUND_CIRCUIT_FAILURE_PERCENT', 50),
+        'slow_percent' => (int) env('SAND_OUTBOUND_CIRCUIT_SLOW_PERCENT', 50),
+        'slow_ms' => (int) env('SAND_OUTBOUND_CIRCUIT_SLOW_MS', 15000),
+        'minimum_calls' => (int) env('SAND_OUTBOUND_CIRCUIT_MINIMUM_CALLS', 5),
+        'window_size' => (int) env('SAND_OUTBOUND_CIRCUIT_WINDOW_SIZE', 20),
+        'open_ms' => (int) env('SAND_OUTBOUND_CIRCUIT_OPEN_MS', 30000),
+        'half_open_permits' => (int) env('SAND_OUTBOUND_CIRCUIT_HALF_OPEN_PERMITS', 1),
+        'permit_ms' => (int) env('SAND_OUTBOUND_CIRCUIT_PERMIT_MS', 0),
+    ],
 ];
