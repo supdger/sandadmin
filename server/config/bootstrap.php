@@ -30,6 +30,8 @@ return [
     app\bootstrap\FileStorageGuard::class,
     // 发号器节点配置自检：节点号不在部署号段内或回拨阈值缺失即拒绝启动（v4 J-3）。
     app\bootstrap\IdGeneratorGuard::class,
+    // 存量编号策略启动装配：leased 证据绑定物理目标、发行版、floor、writer 清单与排干证明。
+    app\bootstrap\LegacyIdGuard::class,
     // 常驻进程运行配置 schema 自检 + 内存水位回收定时器（3i P2）。
     app\bootstrap\RuntimeConfigGuard::class,
     support\bootstrap\Session::class,

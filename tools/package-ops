@@ -30,7 +30,9 @@ require __DIR__ . '/../server/vendor/autoload.php';
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Id\CliSnowflake;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
@@ -43,29 +45,76 @@ use Sandadmin\Module\Package\PackageTrustFile;
 use Sandadmin\Module\Package\PackageTrustKey;
 use Sandadmin\Module\Package\PackageTrustStore;
 
+function hasPackageDbEnv(): bool
+{
+    foreach (['DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER'] as $key) {
+        $value = getenv($key);
+        if (!is_string($value) || $value === '') {
+            return false;
+        }
+    }
+
+    return getenv('DB_PASSWORD') !== false;
+}
+
 function openPackageDb(bool $memoryHint): Connection
 {
     $dbUrl = getenv('SAND_DB_URL');
-    if (!is_string($dbUrl) || $dbUrl === '') {
+    $params = null;
+    if ((!is_string($dbUrl) || $dbUrl === '') && hasPackageDbEnv()) {
+        $type = getenv('DB_TYPE');
+        try {
+            $driver = DatabaseUrlParser::normalizeDriver(is_string($type) && trim($type) !== '' ? $type : 'pgsql');
+        } catch (\InvalidArgumentException) {
+            fwrite(STDERR, PackageText::message('cli_db_scheme_unsupported', ['scheme' => is_string($type) ? $type : '']) . "\n");
+            exit(2);
+        }
+        $params = [
+            'driver' => $driver,
+            'host' => (string) getenv('DB_HOST'),
+            'port' => (int) getenv('DB_PORT'),
+            'dbname' => (string) getenv('DB_NAME'),
+            'user' => (string) getenv('DB_USER'),
+            'password' => (string) getenv('DB_PASSWORD'),
+        ];
+    } elseif (is_string($dbUrl) && $dbUrl !== '') {
+        try {
+            $params = DatabaseUrlParser::parse($dbUrl);
+        } catch (\InvalidArgumentException) {
+            $scheme = parse_url($dbUrl, PHP_URL_SCHEME);
+            // 不回显整条连接串：串里带口令，报错会进终端与日志
+            $shown = is_string($scheme) && $scheme !== '' ? $scheme : PackageText::message('cli_db_scheme_unknown');
+            fwrite(STDERR, PackageText::message('cli_db_scheme_unsupported', ['scheme' => $shown]) . "\n");
+            exit(2);
+        }
+    }
+    if ($params === null) {
         $hint = $memoryHint ? PackageText::message('cli_db_memory_hint') : '';
         fwrite(STDERR, PackageText::message('cli_db_missing', ['hint' => $hint]) . "\n");
         exit(2);
     }
-    $scheme = parse_url($dbUrl, PHP_URL_SCHEME);
-    $map = [
-        'pgsql' => 'pdo-pgsql', 'postgres' => 'pdo-pgsql', 'postgresql' => 'pdo-pgsql',
-        'mysql' => 'pdo-mysql', 'mysqli' => 'pdo-mysql',
-    ];
-    if (!is_string($scheme) || !isset($map[$scheme])) {
-        // 不回显整条连接串：串里带口令，报错会进终端与日志
-        $shown = is_string($scheme) && $scheme !== '' ? $scheme : PackageText::message('cli_db_scheme_unknown');
-        fwrite(STDERR, PackageText::message('cli_db_scheme_unsupported', ['scheme' => $shown]) . "\n");
+
+    $connection = DriverManager::getConnection($params);
+    try {
+        $native = $connection->getNativeConnection();
+    } catch (\Throwable $error) {
+        fwrite(STDERR, '  ' . PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()]) . "\n");
+        exit(1);
+    }
+    if (!$native instanceof \PDO) {
+        fwrite(STDERR, PackageText::message('cli_db_missing', ['hint' => '']) . "\n");
         exit(2);
     }
+    try {
+        $mode = getenv('DB_LEGACY_SNOWFLAKE_MODE');
+        CliSnowflake::mountPdo($native, is_string($mode) && trim($mode) === 'leased');
+        LegacyIdPolicy::mountPdo($native);
+    } catch (\Throwable $error) {
+        fwrite(STDERR, '  ' . $error->getMessage() . "\n");
+        exit(1);
+    }
 
-    $dsn = $map[$scheme] . substr($dbUrl, strlen($scheme));
-
-    return DriverManager::getConnection((new DsnParser())->parse($dsn));
+    return $connection;
 }
 
 function makeTrustStore(string $repoRoot, string $trustDir, string $buildManifest): PackageTrustStore
@@ -122,6 +171,10 @@ if ($command === null || !in_array($command, ['check', 'install', 'upgrade', 'un
 }
 
 $repoRoot = is_string($options['repo-root']) ? $options['repo-root'] : dirname(__DIR__);
+$serverRoot = $repoRoot . '/server';
+if (class_exists(\Dotenv\Dotenv::class) && is_file($serverRoot . '/.env')) {
+    \Dotenv\Dotenv::createUnsafeImmutable($serverRoot)->load();
+}
 $pluginDir = is_string($options['plugin-dir']) ? $options['plugin-dir'] : $repoRoot . '/server/plugin';
 $workDir = is_string($options['work-dir']) ? $options['work-dir'] : $repoRoot . '/server/runtime/package-ops';
 $trustDir = is_string($options['trust-dir']) ? $options['trust-dir'] : $repoRoot . '/server/runtime/package-trust';

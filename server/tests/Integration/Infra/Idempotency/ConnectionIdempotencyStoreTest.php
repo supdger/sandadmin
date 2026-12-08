@@ -12,7 +12,9 @@ use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Domain\Idempotency\IdempotencyStore;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
+use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 
 /**
@@ -95,4 +97,23 @@ final class ConnectionIdempotencyStoreTest extends PgFileCase
         $this->expectException(\InvalidArgumentException::class);
         new ConnectionIdempotencyStore($connection, IdempotencyStore::MIN_RETENTION_HOURS - 1);
     }
+    public function testLegacyNumberingCompatibility(): void
+    {
+        $backup = LegacyIdFixture::enableLeased();
+        try {
+            $key = 'legacy-connection-' . bin2hex(random_bytes(4));
+            $this->store()->record(self::$userId, $key, $this->hash('legacy-numbering'), ['v' => 1]);
+            $keyColumn = SqlDialect::fromPdo(self::pdo())->identifier('key');
+            $statement = self::pdo()->prepare(
+                'SELECT id FROM sand_system_idempotency_key WHERE user_id = :user_id AND ' . $keyColumn . ' = :key'
+            );
+            $statement->execute(['user_id' => self::$userId, 'key' => $key]);
+            LegacyIdFixture::assertSnowflakeId($statement->fetchColumn());
+            $found = $this->store()->findActive(self::$userId, $key);
+            self::assertSame($this->hash('legacy-numbering'), $found['request_hash'] ?? null);
+        } finally {
+            LegacyIdFixture::restoreEnv($backup);
+        }
+    }
+
 }

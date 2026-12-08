@@ -12,6 +12,7 @@ namespace Sandadmin\Task;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
 use Sandadmin\Infra\Db\Observation\SqlLogObserver;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /**
  * CLI 入口装配：加载 .env 与 config/task.php，构造 TaskRuntime。
@@ -38,6 +39,7 @@ final class TaskCli
         try {
             $registry = ConnectionRegistry::fromDatabaseConfig($databaseConfig, SqlLogObserver::fromWebman());
             $database = $registry->hostDatabase('default', ConnectionUsage::RuntimeWrite);
+            LegacyIdPolicy::mountPdo($database->pdo());
 
             return [
                 'runtime' => TaskRuntime::fromPdo(
@@ -83,22 +85,13 @@ final class TaskCli
 
     private static function loadEnvFile(string $file): void
     {
-        if (!is_file($file)) {
+        if (!is_file($file) || !class_exists(\Dotenv\Dotenv::class)) {
             return;
         }
-        foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
-            $line = trim($line);
-            if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
-                continue;
-            }
-            [$key, $value] = explode('=', $line, 2);
-            $key = trim($key);
-            $value = trim($value, " \t\"'");
-            if ($key !== '' && getenv($key) === false) {
-                putenv($key . '=' . $value);
-                $_ENV[$key] = $value;
-            }
-        }
+        $path = dirname($file);
+        // 与 support/bootstrap.php 保持同一 Dotenv 语法和覆盖优先级，
+        // 防止 webman 与 task CLI 对同一行内注释/引号配置读出不同模式。
+        \Dotenv\Dotenv::createUnsafeMutable($path)->load();
     }
 
     private static function workerId(): string

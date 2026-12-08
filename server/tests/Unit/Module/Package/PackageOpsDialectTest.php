@@ -33,10 +33,25 @@ final class PackageOpsDialectTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['SAND_PACKAGE_OPS'] as $name) {
+        foreach ([
+            'SAND_PACKAGE_OPS',
+            'DB_LEGACY_SNOWFLAKE_MODE',
+            'DB_LEGACY_SNOWFLAKE_FLOOR',
+            'DB_LEGACY_SNOWFLAKE_EVIDENCE',
+            'DB_LEGACY_SNOWFLAKE_TABLES',
+            'DB_LEGACY_SNOWFLAKE_TASK_RUN',
+            'DB_LEGACY_SNOWFLAKE_DRAIN_FILE',
+        ] as $name) {
             $this->envBackup[$name] = getenv($name);
         }
         putenv('SAND_PACKAGE_OPS=1');
+        putenv('DB_LEGACY_SNOWFLAKE_MODE');
+        putenv('DB_LEGACY_SNOWFLAKE_FLOOR');
+        putenv('DB_LEGACY_SNOWFLAKE_EVIDENCE');
+        putenv('DB_LEGACY_SNOWFLAKE_TABLES');
+        putenv('DB_LEGACY_SNOWFLAKE_TASK_RUN');
+        putenv('DB_LEGACY_SNOWFLAKE_DRAIN_FILE');
+        \Sandadmin\Infra\Id\LegacyIdPolicy::resetForTests();
     }
 
     protected function tearDown(): void
