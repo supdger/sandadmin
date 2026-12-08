@@ -29,8 +29,8 @@ final class LegacyIdGrantTest extends PgFileCase
         self::pdo()->exec('CREATE ROLE ' . self::ROLE . " LOGIN PASSWORD 'probe_pw'");
         self::pdo()->exec('GRANT USAGE ON SCHEMA public TO ' . self::ROLE);
         self::pdo()->exec('GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO ' . self::ROLE);
-        self::pdo()->exec('GRANT SELECT ON ALL TABLES IN SCHEMA public TO ' . self::ROLE);
-        self::pdo()->exec('GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO ' . self::ROLE);
+        self::pdo()->exec('GRANT SELECT ON sand_system_file, sand_system_session, sand_system_lifecycle_request, sand_system_audit_log, sand_system_idempotency_key, sand_system_task_run TO ' . self::ROLE);
+        self::pdo()->exec('GRANT SELECT ON SEQUENCE sand_system_file_id_seq, sand_system_session_id_seq, sand_system_lifecycle_request_id_seq, sand_system_audit_log_id_seq, sand_system_idempotency_key_id_seq, sand_system_task_run_id_seq TO ' . self::ROLE);
         try {
             $url = getenv('SAND_TEST_DB_URL');
             self::assertIsString($url);
