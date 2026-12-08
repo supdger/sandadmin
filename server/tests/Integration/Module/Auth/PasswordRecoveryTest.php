@@ -509,6 +509,43 @@ final class PasswordRecoveryTest extends OrgCase
         self::assertSame('sent', $this->conn->fetchOne('SELECT state FROM sand_system_recovery_outbox WHERE id = ?', [$outboxId]));
     }
 
+    public function testAcceptedRequestConvertsAtQueueBoundary(): void
+    {
+        [$service] = $this->recoveryService();
+        $deptId = $this->addDept('找回部门');
+        $userId = $this->addUser($deptId, '13800018117', '找回用户');
+        $this->conn->update('sand_system_user', [
+            'username' => 'recoverboundary',
+            'email' => 'recover-boundary@example.com',
+        ], ['id' => $userId]);
+        for ($index = 0; $index < 999; $index++) {
+            $this->conn->insert('sand_system_recovery_outbox', [
+                'id' => SnowflakeRuntime::next(),
+                'ticket_id' => null,
+                'channel' => 'email',
+                'payload_envelope' => 'queued-intake',
+                'state' => 'pending',
+            ]);
+        }
+        $this->conn->insert('sand_system_recovery_outbox', [
+            'id' => SnowflakeRuntime::next(),
+            'ticket_id' => null,
+            'channel' => 'email',
+            'payload_envelope' => 'current-intake',
+            'state' => 'sending',
+        ]);
+
+        $service->processProof('recoverboundary', 'email');
+
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_recovery_ticket WHERE user_id = ?',
+            [$userId],
+        )));
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_recovery_outbox WHERE ticket_id IS NOT NULL',
+        )));
+    }
+
     public function testWorkerCancelsExpiredOutboxRow(): void
     {
         [$service] = $this->recoveryService();

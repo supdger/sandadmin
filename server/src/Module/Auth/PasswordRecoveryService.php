@@ -379,12 +379,6 @@ final class PasswordRecoveryService
             if (!hash_equals($currentTarget, $target)) {
                 return;
             }
-            $active = OrgSql::int($this->connection->fetchOne(
-                'SELECT COUNT(*) FROM sand_system_recovery_outbox WHERE state IN (\'pending\', \'sending\')',
-            ));
-            if ($active >= self::MAX_ACTIVE_OUTBOX) {
-                return;
-            }
             $ticketIds = $this->connection->fetchFirstColumn(
                 'SELECT id FROM sand_system_recovery_ticket WHERE user_id = :id AND used_time IS NULL AND revoked_time IS NULL',
                 ['id' => $userId],
