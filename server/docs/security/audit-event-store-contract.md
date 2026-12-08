@@ -28,9 +28,12 @@
 
 ## 2. 不可破坏的安全不变量
 
-1. **先脱敏，后入队**：调用方只能把 `AuditEventDraft` 交给 `AuditRecorder`；
-   `AuditEventFactory` 在对象进入常驻内存 buffer 前执行强脱敏管道。原始 draft
-   只许活在当前调用栈，不许静态保存、跨请求保存或写入日志。
+1. **先脱敏，后落库/入队**：调用方只能把 `AuditEventDraft` 交给 `AuditRecorder`；
+   `AuditEventFactory` 在对象进入数据库或常驻内存 buffer 前执行强脱敏管道。原始 draft
+   只许活在当前调用栈，不许静态保存、跨请求保存或写入日志。`record()` 是安全类业务写
+   默认入口：同步追加审计；连接已在业务事务内时，存储实现用 SAVEPOINT 参与同一事务，
+   业务回滚则审计一起回滚。`recordAsync()` 是显式异步入口，只允许不绑定业务写原子性、
+   或上游已经持久化的审计流量使用，禁止用它替代安全类业务写的 `record()`。
 2. **事件对象二次防绕**：`AuditEvent` 构造时再次跑严格脱敏管道做幂等校验；
    即使绕过 factory 直接构造，含疑似明文密码、令牌、TOTP 密钥、私钥、Cookie、
    Authorization、Session 等内容的 `summary`/`changes`/`metadata` 也会被拒绝。
@@ -39,8 +42,9 @@
    形态按值内容再过滤；CR/LF 转可见转义，防日志注入。
 4. **快照有界**：canonical payload 最大 128 KiB。超出即拒绝记录，不允许把无界导出
    内容或大文本塞进审计表拖垮写入链。
-5. **批次原子**：一个 sink 批次在同一数据库事务内追加；任一条失败，整批回滚，
-   事件保留在 buffer 待重试。禁止部分成功后吞错。
+5. **批次原子**：一个 sink 批次在同一数据库事务内追加；任一条失败，整批回滚。
+   调用方事务已存在时用 SAVEPOINT 只回滚审计批，绝不提前提交或回滚业务事务；
+   异步批失败时事件保留在 buffer 待重试。禁止部分成功后吞错。
 6. **链状态不落进程内存**：链头只在数据库行内推进，worker 内不缓存序号或哈希；
    多进程并发靠 `sand_system_audit_chain_head` 行锁串行化。进程重启不影响链正确性。
 7. **拒绝静默丢审计**：buffer 满、落库失败、上下文非法都 fail-closed 抛错；
@@ -83,7 +87,8 @@ entry_hash = SHA256(canonical_json({
 
 ## 4. Workerman/webman 常驻内存刷盘契约
 
-- 每个 worker 进程有独立 `AuditRuntime`：factory → recorder → buffer → flush worker。
+- 每个 worker 进程有独立 `AuditRuntime`：factory → recorder → durable sink / buffer → flush worker。
+  `record()` 经 durable sink 同步写库并参与调用方事务；只有显式 `recordAsync()` 才进内存 buffer。
   容器懒装配；空 buffer 周期 flush 不创建数据库连接，未安装/未配置宿主不会因空审计队列拒启。
 - buffer 只保存不可变、已脱敏 `AuditEvent`；默认 `batch_size=100`、
   `max_buffered=1000`、`flush_seconds=1.0`。达到 batch size 同步刷盘；

@@ -101,11 +101,32 @@ final class AuditRecorderTest extends TestCase
         self::assertSame('security', $event->resource->id);
     }
 
+    public function testRecordWritesSynchronouslyBelowBatchSize(): void
+    {
+        $sink = new RecordingAuditSink();
+        $recorder = self::recorder($sink, 10);
+
+        $recorder->record(AuditFixture::draft(AuditEventKind::HighRiskOperation));
+
+        self::assertSame(1, $sink->count());
+        self::assertCount(1, $sink->batches);
+    }
+
+    public function testRecordAsyncBuffersBelowBatchSizeUntilFlush(): void
+    {
+        $sink = new RecordingAuditSink();
+        $recorder = self::recorder($sink, 10);
+
+        $recorder->recordAsync(AuditFixture::draft(AuditEventKind::HighRiskOperation));
+
+        self::assertSame(0, $sink->count());
+    }
+
     private static function recorder(RecordingAuditSink $sink, int $batchSize): AuditRecorder
     {
         $buffer = new AuditEventBuffer($sink, $batchSize, 10);
         $factory = new AuditEventFactory(AuditRedactionPipeline::strict(), new FixedAuditIds(), new FixedAuditClock());
 
-        return new AuditRecorder($factory, $buffer);
+        return new AuditRecorder($factory, $buffer, $sink);
     }
 }

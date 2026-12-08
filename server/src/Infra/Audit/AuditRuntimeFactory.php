@@ -53,7 +53,7 @@ final class AuditRuntimeFactory
         );
 
         return new AuditRuntime(
-            new AuditRecorder($factory, $buffer),
+            new AuditRecorder($factory, $buffer, $sink),
             $buffer,
             new AuditFlushWorker($buffer, $ticker, $flushSeconds, $shutdownSweepSeconds),
         );

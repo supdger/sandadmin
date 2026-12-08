@@ -118,4 +118,42 @@ final class DbalAuditStoreTest extends TestCase
             self::assertSame(0, $this->store->chainHead('org:1')->sequence);
         }
     }
+
+    public function testAppendInsideOuterTransactionRollsBackWithBusinessTransaction(): void
+    {
+        $this->connection->beginTransaction();
+        $this->store->appendBatch([AuditFixture::event('100000000000000001')]);
+
+        $this->connection->rollBack();
+
+        $count = $this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_audit_event');
+        self::assertIsInt($count);
+        self::assertSame(0, $count);
+        self::assertSame(0, $this->store->chainHead('org:1')->sequence);
+    }
+
+    public function testFailedBatchInsideOuterTransactionRollsBackOnlyAuditSavepoint(): void
+    {
+        $event = AuditFixture::event('100000000000000001');
+        $this->connection->beginTransaction();
+        $this->connection->insert('sand_system_audit_chain_head', [
+            'chain_key' => 'org:999',
+            'head_seq' => 0,
+            'head_hash' => str_repeat('0', 64),
+        ]);
+
+        try {
+            $this->store->appendBatch([$event, $event]);
+            self::fail('重复事件号应让批次失败');
+        } catch (AuditStorageException) {
+            self::assertTrue($this->connection->isTransactionActive());
+        }
+        $count = $this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_audit_event');
+        self::assertIsInt($count);
+        self::assertSame(0, $count);
+        $outerRows = $this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_audit_chain_head WHERE chain_key = ?', ['org:999']);
+        self::assertIsInt($outerRows);
+        self::assertSame(1, $outerRows);
+        $this->connection->rollBack();
+    }
 }

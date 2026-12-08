@@ -40,7 +40,15 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
         if ($events === []) {
             return;
         }
-        $this->connection->beginTransaction();
+        $ownsTransaction = !$this->connection->isTransactionActive();
+        $savepoint = null;
+        if ($ownsTransaction) {
+            $this->connection->beginTransaction();
+        } else {
+            // 业务事务内直接写审计时，用 SAVEPOINT 保证本批原子，同时绝不提前提交或回滚业务事务。
+            $savepoint = 'sand_audit_' . bin2hex(random_bytes(8));
+            $this->connection->createSavepoint($savepoint);
+        }
         try {
             /** @var array<string, list<AuditEvent>> $groups */
             $groups = [];
@@ -67,11 +75,23 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
                     'chain_key' => $chainKey,
                 ]);
             }
-            $this->connection->commit();
+            if ($ownsTransaction) {
+                $this->connection->commit();
+            } elseif ($savepoint !== null) {
+                $this->connection->releaseSavepoint($savepoint);
+            }
         } catch (\Throwable $error) {
-            if ($this->connection->isTransactionActive()) {
+            if ($ownsTransaction) {
+                if ($this->connection->isTransactionActive()) {
+                    try {
+                        $this->connection->rollBack();
+                    } catch (\Throwable) {
+                        // 保留原始写失败，不用回滚次生错误覆盖。
+                    }
+                }
+            } elseif ($this->connection->isTransactionActive()) {
                 try {
-                    $this->connection->rollBack();
+                    $this->connection->rollbackSavepoint($savepoint);
                 } catch (\Throwable) {
                     // 保留原始写失败，不用回滚次生错误覆盖。
                 }

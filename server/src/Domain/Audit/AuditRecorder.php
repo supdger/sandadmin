@@ -13,11 +13,24 @@ final readonly class AuditRecorder
     public function __construct(
         private AuditEventFactory $factory,
         private AuditEventBuffer $buffer,
+        private AuditEventSinkInterface $durableSink,
     ) {
     }
 
-    /** 先脱敏建成不可变事件，再入常驻内存缓冲；缓冲满或刷盘失败会抛错拒绝。 */
+    /**
+     * 安全类业务写默认入口：同步追加到调用方当前数据库事务；返回时审计已随
+     * 同一事务待提交，业务回滚时审计一起回滚，不允许“业务没了审计还在”。
+     */
     public function record(AuditEventDraft $draft): AuditEvent
+    {
+        $event = $this->factory->create($draft);
+        $this->durableSink->appendBatch([$event]);
+
+        return $event;
+    }
+
+    /** 显式异步入口：只允许不绑定业务写原子性、或上游已持久化的审计流量使用。 */
+    public function recordAsync(AuditEventDraft $draft): AuditEvent
     {
         $event = $this->factory->create($draft);
         $this->buffer->append($event);
