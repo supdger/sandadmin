@@ -88,7 +88,7 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
     }
 
     public function forPlugin(
-        string $plugin,
+        PluginConnectionIdentity $plugin,
         string $name,
         ConnectionUsage $usage = ConnectionUsage::RuntimeWrite,
     ): Connection {
@@ -101,16 +101,16 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         return $this->database(ConnectionOwnerType::Host, null, $name, $usage);
     }
 
-    public function pluginDatabase(
-        string $plugin,
+    private function pluginDatabase(
+        PluginConnectionIdentity $plugin,
         string $name,
         ConnectionUsage $usage = ConnectionUsage::RuntimeWrite,
     ): ProcessDatabase {
-        if (preg_match('/^[a-z][a-z0-9\-]{0,63}$/', $plugin) !== 1) {
-            throw new ConnectionAccessException("插件标识 {$plugin} 非法");
+        if (!$plugin->isInstalled()) {
+            throw new ConnectionAccessException("插件 {$plugin->code()} 已离开内核已安装状态，连接身份已失效");
         }
 
-        return $this->database(ConnectionOwnerType::Plugin, $plugin, $name, $usage);
+        return $this->database(ConnectionOwnerType::Plugin, $plugin->code(), $name, $usage);
     }
 
     public function beginUse(): void
@@ -176,6 +176,9 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         if (!$definition instanceof ConnectionDefinition) {
             throw new ConnectionAccessException("命名连接 {$key} 未登记");
         }
+        if ($definition->connectionsPerProcess !== 1) {
+            throw new ConnectionAccessException("命名连接 {$key} 的每进程预算超过当前单物理连接实现");
+        }
         if ($definition->ownerType !== $ownerType || $definition->ownerKey() !== $ownerKey) {
             throw new ConnectionAccessException("命名连接 {$key} 归属不符");
         }
@@ -187,6 +190,7 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             }
             $config = $this->configs->resolve($configKey);
             self::assertDriverMatches($definition, $config, $key);
+            ConnectionTargetGuard::assertMatches($definition, $config, $key);
             $database = new ProcessDatabase($config, $this->observer, $key);
             $this->databases[$key] = $database;
         }

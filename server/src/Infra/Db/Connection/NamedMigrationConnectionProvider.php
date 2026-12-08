@@ -72,6 +72,10 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
         if ($resolvedDriver !== $definition->driver->value) {
             throw new ConnectionAccessException("迁移连接 {$name} 配置驱动与登记驱动不一致");
         }
+        ConnectionTargetGuard::assertMatches($definition, $config, 'migration:' . $name);
+        if (count($this->sessions) >= $definition->connectionsPerProcess) {
+            throw new ConnectionAccessException("迁移连接 {$name} 超过每进程连接预算");
+        }
         $database = new ProcessDatabase(
             $config,
             $this->observer,

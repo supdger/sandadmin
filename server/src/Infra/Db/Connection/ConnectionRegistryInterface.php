@@ -15,7 +15,7 @@ interface ConnectionRegistryInterface
     public function host(string $name = 'default', ConnectionUsage $usage = ConnectionUsage::RuntimeWrite): Connection;
 
     public function forPlugin(
-        string $plugin,
+        PluginConnectionIdentity $plugin,
         string $name,
         ConnectionUsage $usage = ConnectionUsage::RuntimeWrite,
     ): Connection;

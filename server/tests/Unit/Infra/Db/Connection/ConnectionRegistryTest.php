@@ -14,6 +14,8 @@ use Sandadmin\Infra\Db\Connection\ConnectionDriver;
 use Sandadmin\Infra\Db\Connection\ConnectionOwnerType;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
+use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
 use Sandadmin\Infra\Migration\MigrationCommand;
 
@@ -36,7 +38,7 @@ final class ConnectionRegistryTest extends TestCase
     public function testPluginOwnershipIsIsolatedFromHost(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $plugin = $registry->forPlugin('inventory', 'orders');
+        $plugin = $registry->forPlugin(self::identity(), 'orders');
 
         self::assertSame('plugin_orders', $plugin->getParams()['dbname'] ?? null);
         $this->expectException(ConnectionAccessException::class);
@@ -48,7 +50,15 @@ final class ConnectionRegistryTest extends TestCase
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
 
         $this->expectException(ConnectionAccessException::class);
-        $registry->forPlugin('other-plugin', 'orders');
+        $registry->forPlugin(self::identity('other-plugin'), 'orders');
+    }
+
+    public function testUninstalledPluginCannotMintConnectionIdentity(): void
+    {
+        $plugins = new MemoryPluginRegistry();
+
+        $this->expectException(ConnectionAccessException::class);
+        PluginConnectionIdentity::issue($plugins, 'inventory');
     }
 
     public function testUnknownConnectionAndMigrationUsageFailExplicitly(): void
@@ -88,11 +98,21 @@ final class ConnectionRegistryTest extends TestCase
     {
         $provider = NamedMigrationConnectionProvider::fromDatabaseConfig(self::databaseConfig());
         $first = $provider->forMigration('default');
+        $provider->closeConnection($first);
         $second = $provider->forMigration('default');
 
         self::assertNotSame($first, $second, '迁移会话不得复用运行期连接缓存');
         self::assertSame('migration_db', $first->getParams()['dbname'] ?? null);
         self::assertSame('pgsql://db.example:5432/migration_db/public', $provider->migrationTargetKey('default'));
+    }
+
+    public function testMigrationProviderEnforcesProcessConnectionBudget(): void
+    {
+        $provider = NamedMigrationConnectionProvider::fromDatabaseConfig(self::databaseConfig());
+        $provider->forMigration('default');
+
+        $this->expectException(ConnectionAccessException::class);
+        $provider->forMigration('default');
     }
 
     public function testMigrationAliasesSharingPhysicalTargetAreRejected(): void
@@ -197,5 +217,13 @@ final class ConnectionRegistryTest extends TestCase
             'migration_target_key' => $targetKey,
             'connections_per_process' => 1,
         ];
+    }
+
+    private static function identity(string $code = 'inventory'): PluginConnectionIdentity
+    {
+        $plugins = new MemoryPluginRegistry();
+        $plugins->recordInstall($code, $code, '1.0.0', str_repeat('a', 64));
+
+        return PluginConnectionIdentity::issue($plugins, $code);
     }
 }

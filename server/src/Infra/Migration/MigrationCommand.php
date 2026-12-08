@@ -7,152 +7,161 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Migration;
 
-use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
+use Sandadmin\Infra\Migration\Exception\MigrationDownDeniedException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 
 /**
  * 迁移执行器 CLI（bin/migrate.php）：迁移只走 CLI，不开 HTTP。
- * 连接目标只从显式 --connection 或 --dsn 取；二者互斥，绝不从默认连接或 DB_* 隐式猜测。
- * 退出码：0 成功；2 用法错误；3 锁被占用；4 半成品库；5 迁移执行失败；1 其他错误。
+ * 参数严格使用 --key=value；status/diagnose 只读，up/down/reconcile 受意图协议约束。
+ * 退出码：0 成功或一致；1 基础设施；2 用法；3 锁占用；4 不一致/开放意图/结果未知；
+ * 5 已知执行失败且开放意图保留；6 down 门禁拒绝。
  */
 final class MigrationCommand
 {
-    /**
-     * @param list<string> $argv
-     */
+    /** @param list<string> $argv */
     public static function main(array $argv, string $serverRoot): int
     {
-        self::bootstrapCli($serverRoot);
+        return self::execute($argv, $serverRoot);
+    }
+
+    /**
+     * 测试可注入连接工厂、环境数组和内存 down 白名单；生产入口 main 不传这些参数。
+     *
+     * @param list<string> $argv
+     * @param array<string, string|false>|null $environment
+     */
+    public static function execute(
+        array $argv,
+        string $serverRoot,
+        ?MigrationConnectionProvider $connectionProvider = null,
+        ?array $environment = null,
+        ?MigrationDownPolicy $downPolicy = null,
+    ): int {
         $command = $argv[1] ?? '';
-        $options = self::options(array_slice($argv, 2));
-        if (!in_array($command, ['up', 'down', 'status'], true)) {
+        if (!in_array($command, ['up', 'down', 'status', 'diagnose', 'reconcile'], true)) {
             self::usage();
 
             return 2;
         }
-
-        $hasDsn = isset($options['dsn']) && $options['dsn'] !== '';
-        $hasConnection = isset($options['connection']) && $options['connection'] !== '';
-        if ($hasDsn === $hasConnection) {
-            fwrite(STDERR, "迁移连接必须显式二选一：--connection=<名称> 或 --dsn=<连接串>；二者互斥且不得省略\n");
-
-            return 2;
-        }
-        if (self::isProduction() && $hasDsn) {
-            fwrite(STDERR, "生产环境正式迁移必须走已登记 --connection；--dsn 仅限隔离测试/恢复演练\n");
-
-            return 2;
-        }
-        if ($command === 'down' && self::isProduction()) {
-            fwrite(STDERR, "生产环境禁止执行迁移 down：回退只切上一版制品并按恢复点/备份恢复\n");
-
-            return 2;
-        }
-
         try {
-            $session = self::connection($options);
-            $conn = $session['connection'];
-            try {
-                $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
-                $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
-                $catalog = MigrationCatalog::load(['host' => $dir]);
-                $actor = getenv('SAND_MIGRATION_ACTOR');
-                $actor = is_string($actor) && $actor !== '' ? $actor : (get_current_user() ?: 'cli');
-                $recovery = isset($options['recovery-point'])
-                    ? new ManualRecoveryPoint($options['recovery-point'])
-                    : self::emptyRecovery();
-
-                $runner = new MigrationRunner($conn, $catalog, $recovery, $actor);
-
-                if ($command === 'status') {
-                    return self::status($runner);
+            $options = self::parseOptions(array_slice($argv, 2), $command);
+            $policy = $downPolicy ?? MigrationDownPolicy::production();
+            if ($command === 'down') {
+                // 建连前门：环境不合法、显式 --dsn 或缺少 SAND_TEST_DB_URL 都不得创建连接。
+                $policy->assertEnvironment(self::downEnvironment($environment));
+                if (isset($options['dsn'])) {
+                    throw new MigrationDownDeniedException();
                 }
-                if (!isset($options['recovery-point'])) {
-                    fwrite(STDERR, "up/down 必须带 --recovery-point=<位点>：拿不到可用恢复点拒绝迁移\n");
+                if (self::envValue($environment, 'SAND_TEST_DB_URL') === null) {
+                    throw new MigrationDownDeniedException();
+                }
+            }
+
+            $namedProvider = null;
+            if (isset($options['connection'])) {
+                $databaseConfig = require $serverRoot . '/config/database.php';
+                if (!is_array($databaseConfig)) {
+                    throw new \InvalidArgumentException('database 配置不是数组');
+                }
+                $namedProvider = NamedMigrationConnectionProvider::fromDatabaseConfig($databaseConfig);
+                $conn = $namedProvider->forMigration($options['connection']);
+            } else {
+                $dsn = self::dsn($options, $command, $environment);
+                if ($dsn === null) {
+                    fwrite(STDERR, "缺少连接参数：传 --dsn 或设 SAND_TEST_DB_URL / DB_URL / DB_* 环境变量\n");
 
                     return 2;
                 }
-                if ($command === 'up') {
-                    $to = $options['to'] ?? null;
-                    $report = $runner->upgrade($to);
-                    self::printReport('升级', $report);
+                $provider = $connectionProvider ?? new DbalMigrationConnectionProvider();
+                $conn = $provider->connect($dsn);
+            }
+            try {
+            $baseDir = $options['migrations'] ?? $serverRoot . '/database/migrations';
+            $dir = self::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($conn));
+            $catalog = MigrationCatalog::load(['host' => $dir]);
+            $actor = self::actor($environment);
+            $runner = new MigrationRunner(
+                $conn,
+                $catalog,
+                new ManualRecoveryPoint($options['recovery-point'] ?? ''),
+                $actor,
+                null,
+                $policy,
+            );
+
+            if ($command === 'status') {
+                return self::status($runner);
+            }
+            if ($command === 'diagnose') {
+                return self::diagnose($runner, $options['attempt'] ?? null);
+            }
+            if ($command === 'reconcile') {
+                if (isset($options['adopt-legacy-baseline'])) {
+                    $runner->adoptLegacyBaseline($options['recovery-point'] ?? '', $options['evidence'] ?? '');
+                    echo "基线接管结案完成\n";
 
                     return 0;
                 }
-                $to = $options['to'] ?? null;
-                if ($to === null) {
-                    fwrite(STDERR, "down 必须带 --to=<版本>\n");
-
-                    return 2;
+                $resolve = ($options['resolve'] ?? '') === 'abort' ? 'abort' : 'finalize';
+                $attemptId = $options['attempt'] ?? '';
+                $attempt = (new MigrationJournal($conn))->find($attemptId);
+                if ($attempt instanceof MigrationAttempt && $attempt->direction === 'down') {
+                    // reconcile 只有连上后才能只读识别方向；一旦识别为 down，写路径必须改用
+                    // SAND_TEST_DB_URL 目标并满足同一环境门禁，显式 --dsn 直接拒绝。
+                    $policy->assertEnvironment(self::downEnvironment($environment));
+                    if (isset($options['dsn']) || self::envValue($environment, 'SAND_TEST_DB_URL') === null) {
+                        throw new MigrationDownDeniedException();
+                    }
                 }
-                $namespace = $options['namespace'] ?? 'host';
-                $report = $runner->downgrade($namespace, $to);
-                self::printReport('回退', $report);
+                $runner->reconcile($attemptId, $resolve, $options['evidence'] ?? '');
+                echo "迁移意图结案完成\n";
 
+                return 0;
+            }
+            if ($command === 'up') {
+                $report = $runner->upgrade($options['to'] ?? null);
+                self::printReport('升级', $report);
+
+                return 0;
+            }
+            $report = $runner->downgrade($options['namespace'] ?? 'host', $options['to'] ?? '');
+            self::printReport('回退', $report);
+
+            return 0;
             } finally {
-                $provider = $session['provider'];
-                if ($provider instanceof NamedMigrationConnectionProvider) {
-                    $provider->closeConnection($conn);
-                } else {
-                    $conn->close();
+                if ($namedProvider instanceof NamedMigrationConnectionProvider) {
+                    $namedProvider->closeConnection($conn);
                 }
             }
-            return 0;
+        } catch (\InvalidArgumentException $error) {
+            fwrite(STDERR, self::sanitize($error->getMessage()) . "\n");
+
+            return 2;
+        } catch (MigrationDownDeniedException $error) {
+            fwrite(STDERR, MigrationDownDeniedException::MESSAGE . "\n");
+
+            return 6;
         } catch (MigrationBusyException $error) {
-            fwrite(STDERR, $error->getMessage() . "\n");
+            fwrite(STDERR, self::sanitize($error->getMessage()) . "\n");
 
             return 3;
         } catch (MigrationConsistencyException $error) {
-            fwrite(STDERR, $error->getMessage() . "\n");
+            fwrite(STDERR, self::sanitize($error->getMessage()) . "\n");
 
             return 4;
         } catch (MigrationFailedException $error) {
-            fwrite(STDERR, $error->getMessage() . "\n");
+            fwrite(STDERR, self::sanitize($error->getMessage()) . "\n");
 
             return 5;
         } catch (\Throwable $error) {
-            fwrite(STDERR, '迁移执行失败：' . $error->getMessage() . "\n");
+            fwrite(STDERR, '迁移执行失败：' . self::sanitize($error->getMessage()) . "\n");
 
             return 1;
-        }
-    }
-
-    /** 迁移 CLI 与 HTTP 进程同为独立引导：先读 .env，再装 config，生产防护和 --connection 才看得到真实配置。 */
-    private static function bootstrapCli(string $serverRoot): void
-    {
-        self::loadEnvFile($serverRoot . DIRECTORY_SEPARATOR . '.env');
-        // gssencmode.php 是 server 发行内固定文件；路径不用变量拼，保持 TypePHP 可静态确定。
-        require_once dirname(__DIR__, 3) . '/support/gssencmode.php';
-        $configPath = $serverRoot . DIRECTORY_SEPARATOR . 'config';
-        if (is_dir($configPath) && class_exists(\Webman\Config::class)) {
-            \Webman\Config::load($configPath, ['route', 'container']);
-        }
-    }
-
-    /** 只补进程里尚不存在的变量；外部显式环境优先于 .env。 */
-    private static function loadEnvFile(string $file): void
-    {
-        if (!is_file($file)) {
-            return;
-        }
-        foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
-            $line = trim($line);
-            if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
-                continue;
-            }
-            [$key, $value] = explode('=', $line, 2);
-            $key = trim($key);
-            $value = trim($value, " \t\"'");
-            if ($key !== '' && getenv($key) === false) {
-                putenv($key . '=' . $value);
-                $_ENV[$key] = $value;
-            }
         }
     }
 
@@ -160,14 +169,91 @@ final class MigrationCommand
      * @param list<string> $args
      * @return array<string, string>
      */
-    private static function options(array $args): array
+    private static function parseOptions(array $args, string $command): array
     {
+        $allowed = [
+            'up' => ['dsn', 'migrations', 'recovery-point', 'to', 'connection'],
+            'down' => ['dsn', 'migrations', 'recovery-point', 'to', 'namespace', 'connection'],
+            'status' => ['dsn', 'migrations', 'connection'],
+            'diagnose' => ['dsn', 'migrations', 'attempt', 'connection'],
+            'reconcile' => [
+                'dsn', 'migrations', 'attempt', 'resolve', 'evidence', 'connection',
+                'adopt-legacy-baseline', 'recovery-point',
+            ],
+        ][$command];
         $options = [];
         foreach ($args as $arg) {
-            if (preg_match('/^--([a-z0-9\-]+)(?:=(.*))?$/', $arg, $match) !== 1) {
+            if (!str_starts_with($arg, '--')) {
+                throw new \InvalidArgumentException("裸位置参数非法：{$arg}");
+            }
+            if ($arg === '--adopt-legacy-baseline') {
+                if (!in_array('adopt-legacy-baseline', $allowed, true) || isset($options['adopt-legacy-baseline'])) {
+                    throw new \InvalidArgumentException('adopt-legacy-baseline 参数非法或重复');
+                }
+                $options['adopt-legacy-baseline'] = '1';
                 continue;
             }
-            $options[$match[1]] = $match[2] ?? '';
+            if (preg_match('/^--([a-z0-9\-]+)=(.*)$/', $arg, $match) !== 1) {
+                throw new \InvalidArgumentException("参数必须使用 --key=value：{$arg}");
+            }
+            [, $key, $value] = $match;
+            if ($key === 'adopt-legacy-baseline') {
+                throw new \InvalidArgumentException('adopt-legacy-baseline 是唯一布尔开关，不允许带值');
+            }
+            if (!in_array($key, $allowed, true)) {
+                throw new \InvalidArgumentException("未知或互斥参数：{$key}");
+            }
+            if (array_key_exists($key, $options)) {
+                throw new \InvalidArgumentException("重复参数：{$key}");
+            }
+            if ($value === '') {
+                throw new \InvalidArgumentException("空参数值：{$key}");
+            }
+            $options[$key] = $value;
+        }
+
+        if (isset($options['to']) && preg_match('/^\d{4}$/', $options['to']) !== 1) {
+            throw new \InvalidArgumentException('目标版本必须是四位数字');
+        }
+        if (isset($options['namespace']) && preg_match('/^[a-z0-9][a-z0-9\-]*$/', $options['namespace']) !== 1) {
+            throw new \InvalidArgumentException('namespace 非法');
+        }
+        if (isset($options['recovery-point']) && !ManualRecoveryPoint::validReference($options['recovery-point'])) {
+            throw new \InvalidArgumentException('恢复点引用格式非法');
+        }
+        if (isset($options['evidence']) && !ManualRecoveryPoint::validReference($options['evidence'])) {
+            throw new \InvalidArgumentException('结案证据引用格式非法');
+        }
+        if (isset($options['attempt']) && preg_match('/\A[0-9a-f]{32}\z/', $options['attempt']) !== 1) {
+            throw new \InvalidArgumentException('attempt 必须是 32 位小写十六进制');
+        }
+        if (isset($options['resolve']) && !in_array($options['resolve'], ['abort', 'finalize'], true)) {
+            throw new \InvalidArgumentException('resolve 只接受 abort 或 finalize');
+        }
+
+        if ($command === 'up' && !isset($options['recovery-point'])) {
+            throw new \InvalidArgumentException('up 必须带 --recovery-point');
+        }
+        if ($command === 'down' && (!isset($options['recovery-point']) || !isset($options['to']))) {
+            throw new \InvalidArgumentException('down 必须带 --recovery-point 与 --to');
+        }
+        if (isset($options['connection'], $options['dsn'])) {
+            throw new \InvalidArgumentException('dsn 与 connection 只能二选一');
+        }
+        if (isset($options['connection']) && preg_match('/^[a-z][a-z0-9_]{0,63}$/', $options['connection']) !== 1) {
+            throw new \InvalidArgumentException('connection 必须是已登记的小写蛇形连接名');
+        }
+        if ($command === 'reconcile') {
+            $adopt = isset($options['adopt-legacy-baseline']);
+            if ($adopt) {
+                if (isset($options['attempt']) || isset($options['resolve'])
+                    || !isset($options['recovery-point'], $options['evidence'])) {
+                    throw new \InvalidArgumentException('adopt-legacy-baseline 必须单独搭配 recovery-point 与 evidence');
+                }
+            } elseif (!isset($options['attempt'], $options['resolve'], $options['evidence'])
+                || isset($options['recovery-point'])) {
+                throw new \InvalidArgumentException('reconcile 必须使用 attempt+resolve+evidence，或使用 adopt-legacy-baseline 形态');
+            }
         }
 
         return $options;
@@ -175,39 +261,105 @@ final class MigrationCommand
 
     /**
      * @param array<string, string> $options
-     * @return array{connection: Connection, provider: NamedMigrationConnectionProvider|null}
+     * @param array<string, string|false>|null $environment
      */
-    private static function connection(array $options): array
+    private static function dsn(array $options, string $command, ?array $environment): ?string
     {
-        if (isset($options['dsn']) && $options['dsn'] !== '') {
-            return ['connection' => DriverManager::getConnection(DatabaseUrlParser::parse($options['dsn'])), 'provider' => null];
+        if ($command === 'down') {
+            return self::envValue($environment, 'SAND_TEST_DB_URL');
         }
-        $name = $options['connection'] ?? '';
-        $databaseConfig = function_exists('config') ? config('database') : null;
-        if (!is_array($databaseConfig)) {
-            throw new MigrationException('database 配置缺失，无法解析迁移连接');
+        if (isset($options['dsn'])) {
+            return $options['dsn'];
         }
+        $appEnv = self::envValue($environment, 'APP_ENV');
+        if ($appEnv !== null && MigrationDownPolicy::normalizeEnvironment($appEnv) === 'test') {
+            $testUrl = self::envValue($environment, 'SAND_TEST_DB_URL');
+            if ($testUrl !== null) {
+                return $testUrl;
+            }
+        }
+        $dbUrl = self::envValue($environment, 'DB_URL');
+        if ($dbUrl !== null) {
+            return $dbUrl;
+        }
+        $host = self::envValue($environment, 'DB_HOST');
+        $port = self::envValue($environment, 'DB_PORT');
+        $database = self::envValue($environment, 'DB_NAME');
+        $user = self::envValue($environment, 'DB_USER');
+        if ($host === null || $port === null || $database === null || $user === null) {
+            return null;
+        }
+        $password = self::envValue($environment, 'DB_PASSWORD') ?? '';
+        $type = self::envValue($environment, 'DB_TYPE');
+        $driver = 'pdo_pgsql';
+        if ($type !== null && $type !== '') {
+            $driver = DatabaseUrlParser::normalizeDriver($type);
+        }
+        $scheme = $driver === 'pdo_mysql' ? 'mysql' : 'pgsql';
 
-        $provider = NamedMigrationConnectionProvider::fromDatabaseConfig($databaseConfig);
-
-        return ['connection' => $provider->forMigration($name), 'provider' => $provider];
+        return sprintf(
+            '%s://%s:%s@%s:%d/%s',
+            $scheme,
+            $user,
+            rawurlencode($password),
+            $host,
+            (int) $port,
+            $database,
+        );
     }
 
-    private static function isProduction(): bool
+    /** @param array<string, string|false>|null $environment */
+    private static function envValue(?array $environment, string $name): ?string
     {
-        $environment = getenv('APP_ENV');
-        if (!is_string($environment) || trim($environment) === '') {
-            $raw = $_ENV['APP_ENV'] ?? null;
-            $environment = is_string($raw) ? $raw : '';
-        }
-        $environment = strtolower(trim($environment));
+        if ($environment !== null) {
+            $value = $environment[$name] ?? null;
 
-        return in_array($environment, ['production', 'prod'], true);
+            return is_string($value) && $value !== '' ? $value : null;
+        }
+        $value = getenv($name);
+
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     /**
-     * 按平台选迁移目录：PG 已发布文件在迁移目录根部；MySQL 对等文件在同名
-     * mysql/ 子目录，不存在则明确报错。自定义 --migrations 目录走同一规则。
+     * @param array<string, string|false>|null $environment
+     * @return array{getenv: string|false|null, env: string|null}
+     */
+    private static function downEnvironment(?array $environment): array
+    {
+        if ($environment !== null) {
+            $envValue = $environment['APP_ENV_ENV'] ?? null;
+
+            return [
+                'getenv' => $environment['APP_ENV'] ?? null,
+                'env' => is_string($envValue) ? $envValue : null,
+            ];
+        }
+        $envValue = $_ENV['APP_ENV'] ?? null;
+
+        return ['getenv' => getenv('APP_ENV'), 'env' => is_string($envValue) ? $envValue : null];
+    }
+
+    /** @param array<string, string|false>|null $environment */
+    private static function actor(?array $environment): string
+    {
+        $configured = self::envValue($environment, 'SAND_MIGRATION_ACTOR');
+        if ($configured !== null && self::validActor($configured)) {
+            return $configured;
+        }
+        $system = get_current_user();
+
+        return self::validActor($system) ? $system : 'cli';
+    }
+
+    private static function validActor(string $actor): bool
+    {
+        return strlen($actor) >= 1 && strlen($actor) <= 64
+            && preg_match('/\A[A-Za-z0-9][A-Za-z0-9._:\/-]*\z/', $actor) === 1;
+    }
+
+    /**
+     * 按平台选迁移目录：PG 已发布文件在迁移目录根部；MySQL 对等文件在同名 mysql/ 子目录。
      */
     public static function resolveMigrationsDir(string $baseDir, MigrationDialect $dialect): string
     {
@@ -228,6 +380,14 @@ final class MigrationCommand
     private static function status(MigrationRunner $runner): int
     {
         $status = $runner->status();
+        echo '账本形状：' . $status['ledger_shape'] . "\n";
+        if (is_array($status['target'])) {
+            $target = $status['target'];
+            if (is_string($target['dialect'] ?? null) && is_string($target['database'] ?? null) && is_string($target['schema'] ?? null)) {
+                echo '物理目标：' . $target['dialect'] . '/' . $target['database']
+                    . '/' . $target['schema'] . "\n";
+            }
+        }
         if ($status['rows'] === []) {
             echo "账本为空\n";
         }
@@ -238,7 +398,7 @@ final class MigrationCommand
                 $row->direction,
                 $row->status,
                 $row->filename,
-                "release={$row->releaseVersion}",
+                'release=' . ($row->releaseVersion ?? 'null'),
                 "by={$row->appliedBy}",
                 "{$row->executionMs}ms",
             ]) . "\n";
@@ -249,8 +409,59 @@ final class MigrationCommand
                 $status['pending'],
             )) . "\n";
         }
+        foreach ($status['open_attempts'] as $attempt) {
+            echo '开放意图：' . $attempt->id . ' ' . $attempt->namespace . '/' . $attempt->version
+                . ' ' . $attempt->direction . ' ' . $attempt->state
+                . ' steps=' . $attempt->completedSteps . '/' . $attempt->stepCount . "\n";
+        }
 
-        return 0;
+        return $status['open_attempts'] === [] ? 0 : 4;
+    }
+
+    private static function diagnose(MigrationRunner $runner, ?string $attemptId): int
+    {
+        $diagnosis = $runner->diagnose($attemptId);
+        $shape = is_string($diagnosis['ledger_shape'] ?? null) ? $diagnosis['ledger_shape'] : 'unknown';
+        echo '账本形状：' . $shape . "\n";
+        $schemaProblems = $diagnosis['schema_problems'] ?? [];
+        if (!is_array($schemaProblems)) {
+            $schemaProblems = [];
+        }
+        foreach ($schemaProblems as $problem) {
+            if (is_string($problem)) {
+                echo '结构清单：' . self::sanitize($problem) . "\n";
+            }
+        }
+        $openAttempts = $diagnosis['open_attempts'] ?? [];
+        if (!is_array($openAttempts)) {
+            $openAttempts = [];
+        }
+        foreach ($openAttempts as $attempt) {
+            if (!$attempt instanceof MigrationAttempt) {
+                continue;
+            }
+            echo '开放意图：' . $attempt->id . ' batch=' . $attempt->batchId
+                . ' ' . $attempt->namespace . '/' . $attempt->version
+                . ' ' . $attempt->direction . ' ' . $attempt->state
+                . ' steps=' . $attempt->completedSteps . '/' . $attempt->stepCount
+                . ' error=' . ($attempt->errorCode ?? 'none') . "\n";
+        }
+        if (($diagnosis['attempt'] ?? null) instanceof MigrationAttempt) {
+            $attempt = $diagnosis['attempt'];
+            echo '指定意图：' . $attempt->id . ' state=' . $attempt->state
+                . ' plan=' . $attempt->planHash . "\n";
+        }
+        $actions = $diagnosis['available_actions'] ?? [];
+        if (!is_array($actions)) {
+            $actions = [];
+        }
+        foreach ($actions as $action) {
+            if (is_string($action)) {
+                echo '可用结案动作：' . $action . "\n";
+            }
+        }
+
+        return ($openAttempts === [] && $schemaProblems === []) ? 0 : 4;
     }
 
     /**
@@ -263,32 +474,43 @@ final class MigrationCommand
 
             return;
         }
-        echo "恢复点：{$report['recovery_point']}\n";
+        echo "恢复点引用已登记，执行器未验证备份可恢复：{$report['recovery_point']}\n";
         foreach ($report['executed'] as $item) {
             echo "{$label} {$item['namespace']}/{$item['version']} 完成 {$item['execution_ms']}ms\n";
         }
     }
 
-    private static function emptyRecovery(): RecoveryPointProvider
+    private static function sanitize(string $message): string
     {
-        return new ManualRecoveryPoint('');
+        $message = preg_replace(
+            '~([a-z][a-z0-9+.-]*://[^:/\s]+:)[^@\s]+@~i',
+            '$1[REDACTED]@',
+            $message,
+        ) ?? $message;
+        $message = preg_replace(
+            '~(?i)(password|passwd|pwd|secret|token)=([^\s;&]+)~',
+            '$1=[REDACTED]',
+            $message,
+        ) ?? $message;
+
+        return $message;
     }
 
     private static function usage(): void
     {
         fwrite(STDERR, <<<'TXT'
             用法：php bin/migrate.php <命令> [选项]
-              status                          打印账本与待执行清单
-              up [--to=0007]                  按命名空间+版本顺序执行未应用迁移
-              down --to=0003 [--namespace=host]  倒序执行 .down.sql 回退到目标版本（含）
+              status                         只读打印物理目标、账本、pending 与开放意图
+              diagnose [--attempt=<id>]       只读打印结构清单问题、开放意图与可结案动作
+              up --recovery-point=<ref> [--to=0007]
+              down --recovery-point=<ref> --to=0003 [--namespace=host]
+              reconcile --attempt=<id> --resolve=abort|finalize --evidence=<ref>
+              reconcile --adopt-legacy-baseline --recovery-point=<ref> --evidence=<ref>
             选项：
-              --connection=<名称>               已登记迁移连接（当前为 default）；配置缺失即失败，
-                                                 绝不回落运行账号或 database.default
-              --dsn=<scheme://u:p@host:port/db>  仅限隔离测试/恢复演练的显式连接串；与 --connection 互斥
-              --migrations=<dir>              迁移目录，默认 server/database/migrations；
-                                              MySQL 使用该目录下的 mysql/ 子目录，缺失则报错
-              --recovery-point=<ref>          up/down 必填：恢复点位点（快照号/PITR/测试标识），空值拒绝执行
-            退出码：0 成功；2 用法；3 锁被占用；4 半成品库；5 迁移失败；1 其他
+              --dsn=<scheme://u:p@host:port/db>  常规连接串；down 禁止显式传入
+              --migrations=<dir>                 迁移目录，默认 server/database/migrations
+            退出码：0 成功/一致；1 基础设施；2 用法；3 锁占用；4 不一致/开放意图/结果未知；
+                    5 已知执行失败且开放意图保留；6 down 门禁拒绝
             TXT);
     }
 }

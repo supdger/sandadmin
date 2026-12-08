@@ -9,15 +9,18 @@ namespace Sandadmin\Infra\Migration;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
+use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
+use Sandadmin\Infra\Migration\Exception\MigrationException;
 
 /**
- * 迁移锁：PostgreSQL 用会话级 advisory lock，MySQL 用命名锁 GET_LOCK。
- * 两者都是会话级锁，连接断开自动释放；拿不到锁立即报错退出，不排队等待。
+ * 迁移锁：PostgreSQL 用会话级 advisory lock，MySQL 用按实际库名派生的命名锁。
+ * 锁、目录探测、SQL 与记账都固定在同一非持久物理会话；释放返回值不可判定时按结果未知处理。
  */
 final class MigrationLock
 {
     private readonly int $key;
     private ?MigrationDialect $dialect = null;
+    private bool $held = false;
 
     public function __construct(private readonly Connection $conn)
     {
@@ -48,43 +51,114 @@ final class MigrationLock
     }
 
     /**
-     * @throws MigrationBusyException 锁被其他会话持有时
+     * @throws MigrationBusyException 锁明确由其他会话持有时
      */
     public function acquire(): void
     {
+        if ($this->held) {
+            $this->assertOwnership();
+
+            return;
+        }
         $dialect = $this->dialect();
         if ($dialect === MigrationDialect::Mysql) {
             $this->acquireMysql();
-
-            return;
+        } else {
+            $got = $this->conn->executeQuery(
+                $dialect->lockAcquireSql(),
+                ['key' => $this->key],
+            )->fetchOne();
+            if ($got === false || $got === 'f' || $got === 0 || $got === '0') {
+                throw new MigrationBusyException(
+                    '迁移锁被另一执行者持有，按约定不排队、直接退出'
+                );
+            }
+            if ($got !== true && $got !== 't' && $got !== 1 && $got !== '1') {
+                throw new MigrationException('迁移锁获取返回值不可判定，拒绝执行');
+            }
         }
-        $got = $this->conn->executeQuery(
-            $dialect->lockAcquireSql(),
-            ['key' => $this->key],
-        )->fetchOne();
-        if ($got !== true && $got !== 't' && $got !== 1 && $got !== '1') {
-            throw new MigrationBusyException(
-                '迁移锁被另一执行者持有，按约定不排队、直接退出。'
-                . '确认没有并发迁移在跑后重试；残留锁可用 pg_advisory_unlock 人工释放。'
-            );
+        $this->held = true;
+        try {
+            $this->assertOwnership();
+        } catch (\Throwable $error) {
+            $this->held = false;
+            throw $error;
         }
     }
 
-    public function release(): void
+    public function assertOwnership(): void
     {
-        $dialect = $this->dialect();
-        if ($dialect === MigrationDialect::Mysql) {
-            $this->conn->executeStatement(
-                $dialect->lockReleaseSql(),
+        if (!$this->held) {
+            throw new MigrationException('迁移锁未由当前会话持有');
+        }
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            $row = $this->conn->fetchAssociative(
+                'SELECT IS_USED_LOCK(:name) AS owner_id, CONNECTION_ID() AS session_id',
                 ['name' => self::mysqlLockName($this->databaseName())],
             );
+            $ownerId = is_array($row) ? ($row['owner_id'] ?? null) : null;
+            $sessionId = is_array($row) ? ($row['session_id'] ?? null) : null;
+            if (!is_array($row)
+                || (!is_string($ownerId) && !is_int($ownerId))
+                || (!is_string($sessionId) && !is_int($sessionId))
+                || (string) $ownerId === ''
+                || (string) $ownerId !== (string) $sessionId) {
+                throw new MigrationException('MySQL 迁移锁持有状态不可确认或已丢失');
+            }
 
             return;
         }
-        $this->conn->executeStatement(
-            $dialect->lockReleaseSql(),
-            ['key' => $this->key],
+
+        [$classId, $objectId] = self::postgresKeyParts($this->key);
+        $count = $this->conn->fetchOne(
+            "SELECT COUNT(*) FROM pg_locks"
+            . " WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+            . ' AND classid = :classid AND objid = :objid',
+            ['classid' => $classId, 'objid' => $objectId],
         );
+        if ($count !== 1 && $count !== '1') {
+            throw new MigrationException('PostgreSQL advisory 迁移锁持有状态不可确认或已丢失');
+        }
+    }
+
+    /**
+     * 释放必须读取返回值：PG 期望 true，MySQL 期望 1。NULL/失败/不可判定都不是“被占用”。
+     */
+    public function release(): void
+    {
+        if (!$this->held) {
+            return;
+        }
+        $dialect = $this->dialect();
+        if ($dialect === MigrationDialect::Mysql) {
+            $released = $this->conn->executeQuery(
+                $dialect->lockReleaseSql(),
+                ['name' => self::mysqlLockName($this->databaseName())],
+            )->fetchOne();
+        } else {
+            $released = $this->conn->executeQuery(
+                $dialect->lockReleaseSql(),
+                ['key' => $this->key],
+            )->fetchOne();
+        }
+        if ($released === true || $released === 't' || $released === 1 || $released === '1') {
+            $this->held = false;
+            try {
+                $this->conn->close();
+            } catch (\Throwable) {
+                // 关闭只是弃用固定物理会话，不改变已经成功释放的事实
+            }
+
+            return;
+        }
+        $this->held = false;
+        try {
+            $this->conn->close();
+        } catch (\Throwable) {
+            // 保留释放结果未知这个主错误
+        }
+
+        throw new MigrationConsistencyException('迁移锁释放返回值未知，已关闭并弃用当前物理会话');
     }
 
     /**
@@ -97,13 +171,33 @@ final class MigrationLock
             MigrationDialect::Mysql->lockAcquireSql(),
             ['name' => $name],
         )->fetchOne();
-        if ($got !== 1 && $got !== '1') {
+        if ($got === 0 || $got === '0') {
             throw new MigrationBusyException(
-                '迁移锁被另一执行者持有，按约定不排队、直接退出。'
-                . '确认没有并发迁移在跑后重试；残留锁可用 IS_USED_LOCK 找到持有会话后 KILL 释放：'
-                . "SELECT IS_USED_LOCK('{$name}')"
+                '迁移锁被另一执行者持有，按约定不排队、直接退出'
             );
         }
+        if ($got !== 1 && $got !== '1') {
+            throw new MigrationException('MySQL 迁移锁获取返回值不可判定，拒绝执行');
+        }
+    }
+
+    /**
+     * pg_locks 把 bigint advisory key 拆成两个有符号 32 位整数。
+     *
+     * @return array{int, int}
+     */
+    private static function postgresKeyParts(int $key): array
+    {
+        $classId = intdiv($key, 4294967296);
+        $objectId = $key % 4294967296;
+        if ($classId >= 2147483648) {
+            $classId -= 4294967296;
+        }
+        if ($objectId >= 2147483648) {
+            $objectId -= 4294967296;
+        }
+
+        return [$classId, $objectId];
     }
 
     private function databaseName(): string
