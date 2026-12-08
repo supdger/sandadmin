@@ -25,7 +25,8 @@ if ms:
  s=(int(h.split()[0])*3600 if h else 0)+(int(m.split()[0])*60 if m else 0)+(int(sec.split()[0]) if sec else 0)
 print(s+60 if s>0 else 180)')
   echo $(( $(date +%s) + w )) > ~/agent-work/assistant/.rl_until
-  echo "[$(date)] rate limited #$rl, max slots now $C, wait ${w}s then continue same session" >> status.log
+  j=$(( RANDOM % 90 )); w=$(( w + j ))
+  echo "[$(date)] rate limited #$rl, max slots now $C, wait ${w}s (jitter ${j}s) then continue same session" >> status.log
   sleep "$w"
   $D $M --permission-mode dangerous --respect-workspace-trust false -c -p "刚才被免费模型限速打断了。从中断处接着做，不要重读任务文件和日志。全部完成后单独一行输出 === RUN COMPLETE ===。" >> "$log" 2>&1
 done
