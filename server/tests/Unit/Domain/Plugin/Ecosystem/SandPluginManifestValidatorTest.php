@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Domain\Plugin\Ecosystem;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Plugin\Ecosystem\CompatibilityMatrix;
 use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifestValidator;
 
 /** sand-plugin.json 强 Schema：许可证、权限边界、路径边界、依赖与钩子声明。 */
@@ -150,6 +151,24 @@ final class SandPluginManifestValidatorTest extends TestCase
         self::assertStringContainsString('依赖自身', $text);
         self::assertStringContainsString('版本约束', $text);
         self::assertStringContainsString('插件标识非法', $text);
+    }
+
+    public function testSpacedExtensionNameAcceptedAndMatched(): void
+    {
+        $parsed = SandPluginManifestValidator::parse($this->document([
+            'compatibility' => [
+                'kernel' => '^1.0.0',
+                'php' => '>=8.4.0 <8.6.0',
+                'extensions' => ['zend opcache'],
+                'databases' => ['pgsql', 'mysql'],
+            ],
+        ]));
+
+        self::assertSame([], $parsed['problems']);
+        $manifest = $parsed['manifest'];
+        self::assertNotNull($manifest);
+        $matrix = new CompatibilityMatrix('1.2.0', '8.4.2', ['zend opcache'], 'pgsql');
+        self::assertSame([], $matrix->check($manifest));
     }
 
     public function testCompatibilityDeclarationRejectedWhenInvalid(): void

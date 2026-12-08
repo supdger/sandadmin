@@ -358,7 +358,7 @@ final class SandPluginManifestValidator
             $problems[] = 'sand-plugin.compatibility.extensions 缺失或不是列表';
         } else {
             foreach ($rawExtensions as $extension) {
-                if (!is_string($extension) || preg_match('/^[a-z0-9_]+$/', $extension) !== 1) {
+                if (!is_string($extension) || preg_match('/^[a-z0-9_]+(?: [a-z0-9_]+)*$/', $extension) !== 1) {
                     $problems[] = 'sand-plugin.compatibility.extensions 含非法扩展名';
                     continue;
                 }
