@@ -70,8 +70,6 @@ for t in "$Q"/tasks/*/; do
   if grep -q '^swe-' "$t/model.txt" 2>/dev/null; then
     if [ -s "$A/.rl_until" ] && [ "$(date +%s)" -lt "$(cat "$A/.rl_until")" ]; then continue; fi
     [ "$(running_swe)" -ge $MAX ] && continue
-  else
-    [ "$(running_paid)" -ge 1 ] && continue
   fi
   [ $started -ge 1 ] && break; started=1
   mkdir -p "$A/$n"; cp -R "$t/." "$A/$n/"
