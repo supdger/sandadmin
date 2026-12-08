@@ -668,8 +668,22 @@ final class MigrationRunner
 
     private function assertMysqlNoWarnings(): void
     {
-        // SHOW WARNINGS 是当前会话警告清单；任何警告都停止后续步骤
-        $rows = $this->conn->fetchAllAssociative('SHOW WARNINGS');
+        // SHOW WARNINGS 是当前会话警告清单；任何警告都停止后续步骤。
+        // MySQL 不支持在预处理协议执行 SHOW WARNINGS：pdo_mysql 原生预处理下
+        // 服务端 prepare 失败再回退文本执行，残留的 1295 错误会反过来掩盖真实警告，
+        // 读取前临时切模拟预处理强制走文本协议，读完恢复会话原有模式。
+        $native = $this->conn->getNativeConnection();
+        if (!$native instanceof \PDO) {
+            throw new MigrationFailedException('MySQL 迁移警告核验要求 PDO 物理连接');
+        }
+        $emulation = (bool) $native->getAttribute(\PDO::ATTR_EMULATE_PREPARES);
+        $native->setAttribute(\PDO::ATTR_EMULATE_PREPARES, true);
+        try {
+            $statement = $native->query('SHOW WARNINGS');
+            $rows = $statement instanceof \PDOStatement ? $statement->fetchAll(\PDO::FETCH_ASSOC) : [];
+        } finally {
+            $native->setAttribute(\PDO::ATTR_EMULATE_PREPARES, $emulation);
+        }
         if ($rows !== []) {
             throw new MigrationFailedException('MySQL 迁移语句产生非预期警告，停止后续步骤');
         }
