@@ -90,6 +90,6 @@ final readonly class BizKernel
         }
         // SAND-DEV-END
 
-        return new UnavailablePrincipalProvider();
+        return SessionPrincipal::fromConnection($connection);
     }
 }

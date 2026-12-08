@@ -13,6 +13,7 @@ x-error-catalog:
   VALIDATION_FAILED:   {http_status: 422, summary: 请求内容有误，请按提示修改, common: true, note: 装配层部分路径按 400 返回，取值语义不变}
   UNAUTHENTICATED:     {http_status: 401, summary: 请先登录, common: true}
   PERMISSION_DENIED:   {http_status: 403, summary: 你没有权限做这个操作, common: true}
+  SUDO_REQUIRED:       {http_status: 403, summary: 高危操作需要 sudo 再验证}
   CSRF_REJECTED:       {http_status: 403, summary: 请求未通过来源安全校验, common: true, note: 全局 CsrfMiddleware 对 /api/admin/v1 写操作发出}
   RATE_LIMITED:        {http_status: 429, summary: 请求太频繁，请稍后再试, common: true, note: 全局限流中间件发出并带 Retry-After}
   INTERNAL_ERROR:      {http_status: 500, summary: 系统出了点问题，请稍后再试, common: true}
@@ -276,6 +277,26 @@ paths:
       responses:
         '200': {description: 可接流应答（非契约信封）}
         '503': {description: 发布摘流中（非契约信封）}
+
+  # ── MCP 协议端点（非 v1 契约信封；JSON-RPC 由 SDK 协议层解释）──
+  /api/admin/mcp:
+    post:
+      operationId: mcpInvoke
+      summary: MCP 机器调用端点
+      description: >-
+        无状态 Streamable HTTP MCP 端点。生产只认 sand_system_api_token
+        机器令牌 Bearer；开发构建另认本机 dev 令牌并保留回环/Origin 门。
+        应答是 MCP/JSON-RPC 协议体，不是 v1 契约信封。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\McpController::handle'
+      x-permission: public
+      x-error-codes: [MCP_UNAUTHORIZED, MCP_ORIGIN_REJECTED, MCP_FORBIDDEN, MCP_RATE_LIMITED, MCP_IDEMPOTENCY_REQUIRED, MCP_HIGH_RISK_NOT_OPEN]
+      responses:
+        '200': {description: MCP 协议应答（非契约信封）}
+        '401': {description: 机器凭据无效（非契约信封）}
+        '403': {description: dev Origin 被拒绝（非契约信封）}
+        '404': {description: dev 本机门未通过（非契约信封）}
+        '429': {description: 频率超限（非契约信封）}
 
   # ── 文件（app\controller\FileController）──
   /api/admin/v1/files:

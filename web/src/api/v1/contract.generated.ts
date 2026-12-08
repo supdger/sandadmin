@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:cb4806361c2e9d746dba6a7fc008d20890c64dc752ea941596117962e93cbde3
+// 源哈希: sha256:fd2bc25a1f268cdcd5c35012cb391f8c0cb4252085bdc586c4755f6a85f70530
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -76,6 +76,7 @@ export type ErrorCode =
   | 'STREAM_DURATION_LIMIT'
   | 'STREAM_IDLE_TIMEOUT'
   | 'STREAM_LIMIT_REACHED'
+  | 'SUDO_REQUIRED'
   | 'SYSTEM_ROLE_READONLY'
   | 'SYSTEM_UPDATE_OPERATION_FORBIDDEN'
   | 'TASK_NOT_FOUND'
@@ -187,6 +188,15 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'public',
     permissionCodes: [],
     errorCodes: [],
+    tags: ['system'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/mcp',
+    operationId: 'mcpInvoke',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['MCP_UNAUTHORIZED', 'MCP_ORIGIN_REJECTED', 'MCP_FORBIDDEN', 'MCP_RATE_LIMITED', 'MCP_IDEMPOTENCY_REQUIRED', 'MCP_HIGH_RISK_NOT_OPEN'],
     tags: ['system'],
   },
   {

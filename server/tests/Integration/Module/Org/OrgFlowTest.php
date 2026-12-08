@@ -106,7 +106,18 @@ final class OrgFlowTest extends TestCase
     protected function setUp(): void
     {
         self::wipe();
-        $this->actor = new OrgActor(0, '测试账号', null, true, ['*']);
+        self::$conn->insert('sand_system_dept', ['name' => '甲测操作部门', 'status' => 1]);
+        $deptId = (int) self::$conn->lastInsertId();
+        self::$conn->insert('sand_system_user', [
+            'phone' => '13700009000',
+            'nickname' => '测试账号',
+            'password_hash' => 'argon2id$test',
+            'dept_id' => $deptId,
+            'is_super' => self::$dialect->booleanValue(true),
+            'is_admin' => self::$dialect->booleanValue(true),
+            'status' => 1,
+        ]);
+        $this->actor = new OrgActor((int) self::$conn->lastInsertId(), '测试账号', $deptId, true, ['*']);
     }
 
     public function testUserRenameRereadAndDuplicates(): void

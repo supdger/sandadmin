@@ -131,6 +131,8 @@ final class RoleService
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         try {
             $this->connection->transactional(function () use ($id, $draft, $actor, $before, $requestId, $ip, $device): void {
+                $this->lockRoles([$id]);
+                $this->assertWritable($this->requireRow($id));
                 $this->connection->executeStatement(
                     'UPDATE sand_system_role SET name = :name, remark = :remark, status = :status, authz_version = authz_version + 1, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                     ['name' => $draft['name'], 'remark' => $draft['remark'], 'status' => $draft['status'], 'by' => $actor->writerId(), 'id' => $id],
@@ -177,6 +179,12 @@ final class RoleService
         $moved = 0;
         $replacementName = null;
         $this->connection->transactional(function () use ($id, $replacementRoleId, $actor, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
+            $lockIds = [$id];
+            if ($replacementRoleId !== null && $replacementRoleId > 0) {
+                $lockIds[] = $replacementRoleId;
+            }
+            $this->lockRoles($lockIds);
+            $this->assertWritable($this->requireRow($id));
             $holders = $this->connection->fetchFirstColumn(
                 'SELECT ur.user_id FROM sand_system_user_role ur'
                 . ' JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL'
@@ -273,6 +281,8 @@ final class RoleService
         $this->assertWritable($row);
         $name = OrgSql::str($row['name'] ?? null);
         $this->connection->transactional(function () use ($id, $status, $actor, $name, $requestId, $ip, $device): void {
+            $this->lockRoles([$id]);
+            $this->assertWritable($this->requireRow($id));
             $this->connection->executeStatement(
                 'UPDATE sand_system_role SET status = :status, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['status' => $status, 'id' => $id],
@@ -349,7 +359,14 @@ final class RoleService
         $this->guardSelfLockout($id, $codes, $actor);
         $name = OrgSql::str($row['name'] ?? null);
         $affected = 0;
-        $this->connection->transactional(function () use ($id, $scope, $deptIds, $codes, $actor, $name, $requestId, $ip, $device, &$affected): void {
+        $this->connection->transactional(function () use ($id, $baseVersion, $scope, $deptIds, $codes, $actor, $name, $requestId, $ip, $device, &$affected): void {
+            $this->lockRoles([$id]);
+            $current = $this->requireRow($id);
+            $this->assertWritable($current);
+            if ($baseVersion !== OrgSql::int($current['authz_version'] ?? 0)) {
+                throw OrgException::stale();
+            }
+            $this->guardSelfLockout($id, $codes, $actor);
             $this->connection->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$id]);
             foreach ($codes as $code) {
                 $this->connection->insert('sand_system_role_permission', ['role_id' => $id, 'permission_code' => $code]);
@@ -423,6 +440,31 @@ final class RoleService
         }
 
         return ['name' => $name, 'remark' => $remark, 'status' => OrgInput::status($body, 1)];
+    }
+
+    /** @param list<int> $roleIds 写事务先按编号固定顺序锁角色行，再做版本与可写性重验。 */
+    private function lockRoles(array $roleIds): void
+    {
+        $ids = [];
+        foreach ($roleIds as $roleId) {
+            if ($roleId > 0 && !in_array($roleId, $ids, true)) {
+                $ids[] = $roleId;
+            }
+        }
+        if ($ids === []) {
+            return;
+        }
+        sort($ids);
+        $this->connection->fetchFirstColumn(
+            'SELECT id FROM sand_system_role WHERE id IN (:ids) ORDER BY id' . $this->forUpdate(),
+            ['ids' => $ids],
+            ['ids' => \Doctrine\DBAL\ArrayParameterType::INTEGER],
+        );
+    }
+
+    private function forUpdate(): string
+    {
+        return stripos($this->connection->getDriver()::class, 'sqlite') === false ? ' FOR UPDATE' : '';
     }
 
     /** @return array<string, mixed> */

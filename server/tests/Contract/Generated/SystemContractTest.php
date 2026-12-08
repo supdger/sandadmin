@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:cb4806361c2e9d746dba6a7fc008d20890c64dc752ea941596117962e93cbde3
+// 源哈希: sha256:fd2bc25a1f268cdcd5c35012cb391f8c0cb4252085bdc586c4755f6a85f70530
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -26,6 +26,7 @@ final class SystemContractTest extends TestCase
             ['healthLive', 'GET', '/health/live'],
             ['healthReady', 'GET', '/health/ready'],
             ['healthRelease', 'GET', '/health/release'],
+            ['mcpInvoke', 'POST', '/api/admin/mcp'],
             ['systemUpdateStatus', 'GET', '/api/admin/v1/system/update/status'],
             ['systemUpdateCheck', 'POST', '/api/admin/v1/system/update/check'],
             ['systemUpdateProbe', 'GET', '/api/admin/v1/system/update/probe'],
@@ -52,6 +53,12 @@ final class SystemContractTest extends TestCase
     public function testErrorCodesRegistered(): void
     {
         $codes = [
+            'MCP_UNAUTHORIZED',
+            'MCP_ORIGIN_REJECTED',
+            'MCP_FORBIDDEN',
+            'MCP_RATE_LIMITED',
+            'MCP_IDEMPOTENCY_REQUIRED',
+            'MCP_HIGH_RISK_NOT_OPEN',
             'UPDATE_NOT_AVAILABLE',
             'SYSTEM_UPDATE_OPERATION_FORBIDDEN',
             'PLUGIN_BUSY',
