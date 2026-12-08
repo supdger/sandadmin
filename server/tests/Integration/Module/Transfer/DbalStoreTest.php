@@ -91,8 +91,12 @@ final class DbalStoreTest extends TestCase
         $service->createEntry('ct_region', new DictEntry('china', '中国', null, true, 1));
         $service->createEntry('ct_region', new DictEntry('qingdao', '青岛', 'china', true, 1));
 
+        $wideValue = str_repeat('界', 64);
+        $service->createEntry('ct_region', new DictEntry($wideValue, '边界', null, true, 2));
+
         $reloaded = new DictionaryService(new DbalDictionaryStore(self::connection()));
         $reloaded->assertValue('ct_region', 'qingdao');
+        $reloaded->assertValue('ct_region', $wideValue);
         self::assertSame('qingdao', $reloaded->tree('ct_region')[0]->children[0]->value);
 
         $this->expectException(DictionaryException::class);

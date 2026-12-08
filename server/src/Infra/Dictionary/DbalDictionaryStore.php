@@ -158,7 +158,7 @@ final class DbalDictionaryStore implements DictionaryStore
             throw DictionaryException::invalid('name', '当前表结构分组名称最多 20 个字');
         }
         foreach ($type->entries() as $entry) {
-            if (mb_strlen($entry->label, 'UTF-8') > 20 || strlen($entry->value) > 64) {
+            if (mb_strlen($entry->label, 'UTF-8') > 20 || mb_strlen($entry->value, 'UTF-8') > 64) {
                 throw DictionaryException::invalid('value', '当前表结构选项名称最多 20 个字、值最多 64 字符');
             }
         }
