@@ -100,10 +100,10 @@ final class RegistrySourceConstraintsTest extends TestCase
         }
         // 合并 #75（33 个）与 #76（新增 PluginResidue、ScheduleClaim 两个 Infra 源文件）后为 35 个；
         // 后续新增 PluginManifest、PluginMenuEntry、PluginLocaleSpec 三个 Domain 值对象后为 38 个；
-        // 本轮新增 Ecosystem/Lifecycle 十九个 Domain 类型与 MemoryStateStore 一个 Infra 类型后为 58 个；
+        // 本轮新增 Ecosystem/Lifecycle 十九个 Domain 类型与 MemoryStateStore/DbalStateStore 两个 Infra 类型后为 59 个；
         // manifest/locale 的文件 IO 装载器在 src/Application/Plugin，不属本纯函数子树。
         // 重算依据：find src/Domain/Plugin src/Infra/Plugin -name '*.php'。
-        self::assertCount(58, $files);
+        self::assertCount(59, $files);
         foreach ($files as $path) {
             $source = file_get_contents($path);
             if (!is_string($source)) {

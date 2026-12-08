@@ -45,12 +45,12 @@ final class PackageArchive
      * @param array{max_entries?: int, max_total_bytes?: int, max_ratio?: float} $limits
      *        测试用小上限；生产缺省走类常量
      *
-     * @return array{manifest: ?PluginPackageManifest, payload: ?string, problems: list<string>, error_code: ?string}
+     * @return array{manifest: ?PluginPackageManifest, sand_manifest: ?\Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifest, payload: ?string, problems: list<string>, error_code: ?string}
      *         payload 是 zip 内插件目录前缀（plugin/<app>/ 或 server/）
      */
     public static function inspect(string $zipFile, ?string $expectedSha256, array $limits = []): array
     {
-        $empty = ['manifest' => null, 'payload' => null, 'problems' => [], 'error_code' => null];
+        $empty = ['manifest' => null, 'sand_manifest' => null, 'payload' => null, 'problems' => [], 'error_code' => null];
         if (!is_file($zipFile)) {
             $empty['problems'][] = '安装包不存在：' . $zipFile;
 
@@ -66,7 +66,7 @@ final class PackageArchive
         }
         $zip = new \ZipArchive();
         if ($zip->open($zipFile, \ZipArchive::RDONLY) !== true) {
-            return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['安装包不是可读取的 zip 文件']), 'error_code' => null];
+            return ['manifest' => null, 'sand_manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['安装包不是可读取的 zip 文件']), 'error_code' => null];
         }
 
         $names = [];
@@ -97,7 +97,7 @@ final class PackageArchive
         if (!is_int($zipFileBytes) || $zipFileBytes <= 0) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['无法测定安装包实际字节数']), 'error_code' => null];
+            return ['manifest' => null, 'sand_manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['无法测定安装包实际字节数']), 'error_code' => null];
         }
         foreach (self::limitProblems($zip, $limitArgs[0], $limitArgs[1], $limitArgs[2], $zipFileBytes) as $issue) {
             $problems[] = $issue;
@@ -105,20 +105,20 @@ final class PackageArchive
         if ($problems !== []) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => $problems, 'error_code' => $errorCode];
+            return ['manifest' => null, 'sand_manifest' => null, 'payload' => null, 'problems' => $problems, 'error_code' => $errorCode];
         }
 
         $rawManifest = self::readEntryBounded($zip, 'manifest.json', self::MANIFEST_MAX_BYTES);
         if ($rawManifest === null) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => ['zip 根缺少 manifest.json 或清单超过大小上限'], 'error_code' => null];
+            return ['manifest' => null, 'sand_manifest' => null, 'payload' => null, 'problems' => ['zip 根缺少 manifest.json 或清单超过大小上限'], 'error_code' => null];
         }
         $parsed = PluginPackageManifest::parse($rawManifest);
         if ($parsed['manifest'] === null) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => $parsed['problems'], 'error_code' => null];
+            return ['manifest' => null, 'sand_manifest' => null, 'payload' => null, 'problems' => $parsed['problems'], 'error_code' => null];
         }
         $manifest = $parsed['manifest'];
 
@@ -131,6 +131,7 @@ final class PackageArchive
 
         // sand-plugin.json 是 1.x 强清单；老包只有 manifest.json 时保持既有行为。
         // 只要新清单出现在包里，就必须过强 Schema，且与过渡清单的关键身份一致。
+        $sandManifest = null;
         $sandPluginStat = $zip->statName('sand-plugin.json');
         if (is_array($sandPluginStat)) {
             $rawSandPlugin = self::readEntryBounded($zip, 'sand-plugin.json', self::MANIFEST_MAX_BYTES);
@@ -191,10 +192,10 @@ final class PackageArchive
         $zip->close();
 
         if ($problems !== []) {
-            return ['manifest' => null, 'payload' => null, 'problems' => $problems, 'error_code' => $errorCode];
+            return ['manifest' => null, 'sand_manifest' => null, 'payload' => null, 'problems' => $problems, 'error_code' => $errorCode];
         }
 
-        return ['manifest' => $manifest, 'payload' => $payload, 'problems' => [], 'error_code' => null];
+        return ['manifest' => $manifest, 'sand_manifest' => $sandManifest, 'payload' => $payload, 'problems' => [], 'error_code' => null];
     }
 
     /**

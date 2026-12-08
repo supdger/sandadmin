@@ -76,6 +76,21 @@ final class PluginLifecycleService
         $this->execute($orgKey, $app, PluginLifecycleAction::Uninstall, null, $operation ?? new EmptyLifecycleOperation());
     }
 
+    /**
+     * 升级中断后的显式恢复：只接受 upgrading 账本，按账本里的稳定态与版本回滚。
+     * 调用方应传入原升级同一个操作对象；钩子回滚失败不拖垮常驻进程，汇总成异常。
+     */
+    public function rollbackUpgrade(string $orgKey, string $app, ?PluginLifecycleOperation $operation = null): void
+    {
+        $this->assertScope($orgKey, $app);
+        $this->store->acquire($orgKey, $app);
+        try {
+            $this->rollbackUpgradeExclusive($orgKey, $app, $operation);
+        } finally {
+            $this->store->release($orgKey, $app);
+        }
+    }
+
     public function record(string $orgKey, string $app): PluginLifecycleRecord
     {
         $this->assertScope($orgKey, $app);
@@ -176,6 +191,42 @@ final class PluginLifecycleService
 
         if ($action === PluginLifecycleAction::Uninstall) {
             $this->dispatcher->purgePlugin($orgKey, $app);
+        }
+    }
+
+    private function rollbackUpgradeExclusive(string $orgKey, string $app, ?PluginLifecycleOperation $operation): void
+    {
+        $record = $this->store->find($orgKey, $app) ?? PluginLifecycleRecord::uninstalled($orgKey, $app);
+        $this->machine->assertUpgrading($record->state);
+        if ($record->rollbackState === null || $record->rollbackVersion === null) {
+            throw new PluginLifecycleException('插件 ' . $app . ' 缺少升级回滚元数据，不能恢复');
+        }
+        $stableState = $this->machine->rollbackUpgrade($record->state, $record->rollbackState);
+        $failure = new PluginLifecycleException('插件升级中断，进入恢复回滚');
+        $event = new PluginLifecycleEvent(
+            $orgKey,
+            $app,
+            PluginLifecycleAction::Upgrade,
+            PluginLifecyclePhase::Rollback,
+            $record->state,
+            $stableState,
+            $record->rollbackVersion,
+            $record->targetVersion,
+        );
+        $problems = [];
+        if ($operation !== null) {
+            try {
+                $operation->rollback($event, $failure);
+            } catch (\Throwable $rollbackFailure) {
+                $problems[] = '操作回滚失败：' . $rollbackFailure->getMessage();
+            }
+        }
+        foreach ($this->dispatcher->rollback($event)->messages() as $message) {
+            $problems[] = '钩子回滚失败：' . $message;
+        }
+        $this->store->save(new PluginLifecycleRecord($orgKey, $app, $stableState, $record->rollbackVersion));
+        if ($problems !== []) {
+            throw new PluginLifecycleException('插件 ' . $app . ' 的升级恢复已落账，但回滚收尾存在失败', $problems);
         }
     }
 

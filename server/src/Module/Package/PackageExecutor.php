@@ -9,6 +9,9 @@ namespace Sandadmin\Module\Package;
 
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
+use Sandadmin\Domain\Plugin\Ecosystem\CompatibilityMatrix;
+use Sandadmin\Domain\Plugin\Ecosystem\PluginDependencyResolver;
+use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifest;
 use Sandadmin\Infra\BuildKind;
 use Sandadmin\Infra\File\SafeFs;
 
@@ -330,7 +333,7 @@ final class PackageExecutor implements PluginPackageExecutor
         $app = $manifest->app;
         $pluginPath = $this->pluginDir . '/' . $app;
         $current = $this->registry->installedVersion($app);
-        $problems = $this->gateProblems($kind, $manifest, $current, $pluginPath);
+        $problems = $this->gateProblems($kind, $manifest, $seen['sand_manifest'], $current, $pluginPath);
         if ($problems !== []) {
             return $this->fail($app, $manifest->version, 'gate', $problems, $shaOk);
         }
@@ -399,7 +402,7 @@ final class PackageExecutor implements PluginPackageExecutor
     /**
      * @return list<string>
      */
-    private function gateProblems(string $kind, PluginPackageManifest $manifest, ?string $current, string $pluginPath): array
+    private function gateProblems(string $kind, PluginPackageManifest $manifest, ?SandPluginManifest $sandManifest, ?string $current, string $pluginPath): array
     {
         $problems = [];
         $app = $manifest->app;
@@ -420,25 +423,33 @@ final class PackageExecutor implements PluginPackageExecutor
                 $problems[] = '插件有安装记录但运行目录缺失：' . $pluginPath;
             }
         }
-        if (!KernelApiVersion::satisfies($manifest->kernelApiMin, $manifest->kernelApiMax)) {
-            $problems[] = '插件要求 kernel_api ' . $manifest->kernelApiMin . '~' . $manifest->kernelApiMax
-                . '，当前宿主 ' . KernelApiVersion::CURRENT;
-        }
-        if (!in_array($this->dbDriver, $manifest->databases, true)) {
-            $problems[] = '插件不支持目标数据库 ' . $this->dbDriver . '（声明：' . implode(',', $manifest->databases) . '）';
-        }
         $installed = $this->registry->installedVersions();
-        foreach ($manifest->requires as $dep => $range) {
-            $ends = explode(',', $range);
-            $depMin = trim($ends[0]);
-            $depMax = trim($ends[1] ?? '');
-            $depVersion = $installed[$dep] ?? null;
-            if ($depVersion === null) {
-                $problems[] = '依赖插件未安装：' . $dep . '（要求 ' . $range . '）';
-            } elseif (!KernelApiVersion::isSemver($depVersion)
-                || KernelApiVersion::compare($depVersion, $depMin) < 0
-                || KernelApiVersion::compare($depVersion, $depMax) > 0) {
-                $problems[] = '依赖插件 ' . $dep . ' 版本 ' . $depVersion . ' 不在区间 ' . $range;
+        if ($sandManifest instanceof SandPluginManifest) {
+            // 强清单存在时它是兼容与依赖权威；manifest.json 只做过渡身份一致性校验。
+            $resolver = new PluginDependencyResolver(CompatibilityMatrix::current($this->dbDriver));
+            foreach ($resolver->resolve([$sandManifest], $installed)->problems as $problem) {
+                $problems[] = $problem;
+            }
+        } else {
+            if (!KernelApiVersion::satisfies($manifest->kernelApiMin, $manifest->kernelApiMax)) {
+                $problems[] = '插件要求 kernel_api ' . $manifest->kernelApiMin . '~' . $manifest->kernelApiMax
+                    . '，当前宿主 ' . KernelApiVersion::CURRENT;
+            }
+            if (!in_array($this->dbDriver, $manifest->databases, true)) {
+                $problems[] = '插件不支持目标数据库 ' . $this->dbDriver . '（声明：' . implode(',', $manifest->databases) . '）';
+            }
+            foreach ($manifest->requires as $dep => $range) {
+                $ends = explode(',', $range);
+                $depMin = trim($ends[0]);
+                $depMax = trim($ends[1] ?? '');
+                $depVersion = $installed[$dep] ?? null;
+                if ($depVersion === null) {
+                    $problems[] = '依赖插件未安装：' . $dep . '（要求 ' . $range . '）';
+                } elseif (!KernelApiVersion::isSemver($depVersion)
+                    || KernelApiVersion::compare($depVersion, $depMin) < 0
+                    || KernelApiVersion::compare($depVersion, $depMax) > 0) {
+                    $problems[] = '依赖插件 ' . $dep . ' 版本 ' . $depVersion . ' 不在区间 ' . $range;
+                }
             }
         }
 

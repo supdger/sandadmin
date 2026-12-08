@@ -138,6 +138,42 @@ final class PluginLifecycleServiceTest extends TestCase
         self::assertSame(PluginLifecycleState::Uninstalled, $service->record('org-two', 'sand-hello')->state);
     }
 
+    public function testInterruptedUpgradeRollbackRestoresRecordedStableState(): void
+    {
+        [$service, $store, $dispatcher] = $this->service();
+        $hook = new ServiceRecordingHook();
+        $operation = new RecordingLifecycleOperation();
+        $dispatcher->register('default', 'sand-hello', $hook);
+        $store->save(new PluginLifecycleRecord(
+            'default',
+            'sand-hello',
+            PluginLifecycleState::Upgrading,
+            '1.0.0',
+            '2.0.0',
+            PluginLifecycleState::Enabled,
+            '1.0.0',
+        ));
+
+        $service->rollbackUpgrade('default', 'sand-hello', $operation);
+
+        $record = $service->record('default', 'sand-hello');
+        self::assertSame(PluginLifecycleState::Enabled, $record->state);
+        self::assertSame('1.0.0', $record->version);
+        self::assertNull($record->rollbackState);
+        self::assertSame(1, $operation->rollbackCount);
+        self::assertSame(1, $hook->rollbackCount);
+    }
+
+    public function testRollbackUpgradeFromStableStateRejected(): void
+    {
+        [$service, $store] = $this->service();
+        $store->save(new PluginLifecycleRecord('default', 'sand-hello', PluginLifecycleState::Enabled, '1.0.0'));
+
+        $this->expectException(PluginLifecycleStateException::class);
+
+        $service->rollbackUpgrade('default', 'sand-hello');
+    }
+
     public function testStoreFailureBeforeOperationDoesNotInvokeOperationRollback(): void
     {
         $service = new PluginLifecycleService(new FailingSaveStore(), new PluginHookDispatcher());

@@ -49,6 +49,13 @@ final class PluginStateMachine
         return PluginLifecycleState::Upgrading;
     }
 
+    public function assertUpgrading(PluginLifecycleState $state): void
+    {
+        if ($state !== PluginLifecycleState::Upgrading) {
+            $this->reject(PluginLifecycleAction::Upgrade, $state);
+        }
+    }
+
     public function finishUpgrade(
         PluginLifecycleState $state,
         PluginLifecycleState $rollbackState,

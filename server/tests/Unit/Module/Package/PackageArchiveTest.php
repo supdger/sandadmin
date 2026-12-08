@@ -692,6 +692,7 @@ final class PackageArchiveTest extends TestCase
         $payload = $seen['payload'];
         self::assertNotNull($manifest);
         self::assertNotNull($payload);
+        self::assertSame('sand-hello', $seen['sand_manifest']?->app);
 
         $target = $this->dir . '/staged-sand-plugin';
         PackageArchive::unpack($file, $payload, $target, $manifest);
