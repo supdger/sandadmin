@@ -25,14 +25,11 @@ final class AuditStartPreflight
             return;
         }
         $script = isset($argv[0]) && is_string($argv[0]) ? basename($argv[0]) : '';
-        $command = isset($argv[1]) && is_string($argv[1]) ? strtolower($argv[1]) : null;
-        $isWebEntry = in_array($script, ['webman', 'webman.phar', 'webman.bin', 'start.php', 'windows.php'], true);
-        $isServiceCommand = $isWebEntry && is_string($command) && in_array($command, self::SERVICE_COMMANDS, true);
-        $isStartFile = in_array($script, ['start.php', 'windows.php'], true);
-        if (!$isServiceCommand && !($isStartFile && $command === null)) {
+        $command = self::serviceCommand($script, $argv);
+        if ($command === null) {
             return;
         }
-        self::assertWebCommand([$script, $command ?? 'start'], $auditConfig);
+        self::assertWebCommand([$script, $command], $auditConfig);
     }
 
     /** @param array<array-key, mixed> $argv */
@@ -46,5 +43,38 @@ final class AuditStartPreflight
             throw new \InvalidArgumentException('审计配置必须返回数组');
         }
         AuditConfig::fromArray($auditConfig, AuditConfig::isProductionEnvironment());
+    }
+
+    /**
+     * start.php/windows.php 由 Workerman 扫描全部 argv，因此 `php start.php -d start`
+     * 也是启动命令；webman CLI 先经 Symfony 解析，服务命令必须在 argv[1]。
+     *
+     * @param array<array-key, mixed> $argv
+     */
+    private static function serviceCommand(string $script, array $argv): ?string
+    {
+        $isStartFile = in_array($script, ['start.php', 'windows.php'], true);
+        $isWebmanCli = in_array($script, ['webman', 'webman.phar', 'webman.bin'], true);
+        if ($isWebmanCli) {
+            $command = $argv[1] ?? null;
+
+            return is_string($command) && in_array(strtolower($command), self::SERVICE_COMMANDS, true)
+                ? strtolower($command)
+                : null;
+        }
+        if (!$isStartFile) {
+            return null;
+        }
+        foreach ($argv as $index => $value) {
+            if ($index === 0 || !is_string($value)) {
+                continue;
+            }
+            $candidate = strtolower($value);
+            if (in_array($candidate, self::SERVICE_COMMANDS, true)) {
+                return $candidate;
+            }
+        }
+
+        return null;
     }
 }
