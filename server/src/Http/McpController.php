@@ -105,8 +105,8 @@ final class McpController
             $window,
         );
         $specs = $this->specs();
-
-        return $this->withinSingleOrg($requestId, static function () use ($specs, $kernel, $request, $identity): Response {
+        $orgContext = $this->bindSingleOrg($requestId);
+        try {
             $transport = (new McpServerFactory(
                 'sandadmin',
                 '1.x',
@@ -116,16 +116,16 @@ final class McpController
             return McpHttpBridge::fromPsr7(
                 $transport->handle(McpHttpBridge::toPsr7($request, $identity)),
             );
-        });
+        } finally {
+            $this->clearSingleOrg($orgContext);
+        }
     }
 
     /**
      * MCP 不走 v1 组织中间件；1.x 宿主是固定单组织，机器工具仍必须在同一
      * fail-closed 组织上下文里创建连接。上下文只活这一次协议调用。
-     *
-     * @param \Closure(): Response $work
      */
-    private function withinSingleOrg(string $requestId, \Closure $work): Response
+    private function bindSingleOrg(string $requestId): SingleRequestContext
     {
         $store = new OrgContextStore();
         if ($store->has()) {
@@ -133,12 +133,14 @@ final class McpController
         }
         $context = new SingleRequestContext(new SingleOrgContext(), $requestId);
         $store->set($context);
-        try {
-            return $work->__invoke();
-        } finally {
-            $context->clear();
-            $store->clear();
-        }
+
+        return $context;
+    }
+
+    private function clearSingleOrg(SingleRequestContext $context): void
+    {
+        $context->clear();
+        (new OrgContextStore())->clear();
     }
 
     /**

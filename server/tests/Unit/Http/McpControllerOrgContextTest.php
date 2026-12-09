@@ -8,26 +8,24 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Http;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Tenancy\SingleRequestContext;
 use Sandadmin\Http\McpController;
 use Sandadmin\Http\OrgContextStore;
-use support\Response;
 
 /** MCP 组织上下文只在单次协议调用内有效，结束后不能残留到常驻 worker。 */
 final class McpControllerOrgContextTest extends TestCase
 {
-    public function testSingleOrgContextIsBoundInsideCallAndClearedAfterwards(): void
+    public function testSingleOrgContextIsBoundAndClearedAfterwards(): void
     {
         $controller = new McpController();
         $store = new OrgContextStore();
         self::assertFalse($store->has());
 
-        $response = $this->invokeWithinSingleOrg($controller, static function () use ($store): Response {
-            self::assertSame(1, $store->requireCurrent()->org()->orgId());
+        $context = $this->bindSingleOrg($controller);
+        self::assertSame(1, $store->requireCurrent()->org()->orgId());
+        self::assertSame($context, $store->requireCurrent());
 
-            return new Response(204);
-        });
-
-        self::assertSame(204, $response->getStatusCode());
+        $this->clearSingleOrg($controller, $context);
         self::assertFalse($store->has());
     }
 
@@ -35,27 +33,49 @@ final class McpControllerOrgContextTest extends TestCase
     {
         $controller = new McpController();
         $store = new OrgContextStore();
+        $context = $this->bindSingleOrg($controller);
 
         try {
-            $this->invokeWithinSingleOrg($controller, static function (): Response {
+            try {
                 throw new \RuntimeException('probe failure');
-            });
-            self::fail('调用失败必须继续外抛');
+            } finally {
+                $this->clearSingleOrg($controller, $context);
+            }
         } catch (\RuntimeException $error) {
             self::assertSame('probe failure', $error->getMessage());
         }
         self::assertFalse($store->has());
     }
 
-    /** @param \Closure(): Response $work */
-    private function invokeWithinSingleOrg(McpController $controller, \Closure $work): Response
+    public function testSingleOrgContextRejectsNestedBinding(): void
     {
-        $method = new \ReflectionMethod(McpController::class, 'withinSingleOrg');
-        $result = $method->invoke($controller, 'req-mcp-org', $work);
-        if (!$result instanceof Response) {
-            throw new \RuntimeException('MCP 组织上下文调用必须返回 Response');
+        $controller = new McpController();
+        $context = $this->bindSingleOrg($controller);
+
+        try {
+            $this->bindSingleOrg($controller);
+            self::fail('同一次请求里不允许嵌套绑定组织上下文');
+        } catch (\RuntimeException $error) {
+            self::assertSame('organization context is already bound', $error->getMessage());
+        } finally {
+            $this->clearSingleOrg($controller, $context);
+        }
+    }
+
+    private function bindSingleOrg(McpController $controller): SingleRequestContext
+    {
+        $method = new \ReflectionMethod(McpController::class, 'bindSingleOrg');
+        $result = $method->invoke($controller, 'req-mcp-org');
+        if (!$result instanceof SingleRequestContext) {
+            throw new \RuntimeException('MCP 组织上下文绑定必须返回 SingleRequestContext');
         }
 
         return $result;
+    }
+
+    private function clearSingleOrg(McpController $controller, SingleRequestContext $context): void
+    {
+        $method = new \ReflectionMethod(McpController::class, 'clearSingleOrg');
+        $method->invoke($controller, $context);
     }
 }
