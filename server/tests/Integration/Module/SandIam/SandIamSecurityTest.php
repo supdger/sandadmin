@@ -7,23 +7,19 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Module\SandIam;
 
-use Sandadmin\Http\DevPrincipal;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Module\SandIam\IamSql;
 use Sandadmin\Module\SandIam\SandIamConfig;
 use Sandadmin\Module\SandIam\SandIamController;
 use Sandadmin\Module\SandIam\SandIamException;
 use Sandadmin\Module\SandIam\SandIamKernel;
+use Sandadmin\Module\SandIam\ScopePolicy;
+use Sandadmin\Tests\Support\WebmanTestServer;
 use support\Request;
 
 /** SandIAM 协议与两套身份体系隔离边界的真库回归。 */
 final class SandIamSecurityTest extends SandIamCase
 {
-    protected function tearDown(): void
-    {
-        putenv('SAND_DEV_LOGIN');
-    }
-
     public function testRegistrationLoginProfileAndFreezeLifecycle(): void
     {
         $fixture = self::fixture();
@@ -218,19 +214,13 @@ final class SandIamSecurityTest extends SandIamCase
     public function testPlatformAndSandIamTokensAreRejectedAcrossBoundary(): void
     {
         $fixture = self::fixture();
-        putenv('SAND_DEV_LOGIN=1');
-        $platformToken = bin2hex(random_bytes(32));
-        $principal = new DevPrincipal(self::$conn);
-
-        $platformActor = $principal->resolve(self::adminRequest($platformToken));
-        self::assertNotNull($platformActor, '开发平台令牌应能进入平台后台开发身份链');
-        self::$conn->insert('sand_system_session', [
-            'user_id' => $platformActor->userId,
-            'token_hash' => hash('sha256', $platformToken),
-            'auth_method' => 'dev',
-            'ip' => '127.0.0.1',
-            'expire_time' => '2030-01-01 00:00:00',
-        ]);
+        $server = WebmanTestServer::shared();
+        $login = $server->request('POST', '/api/admin/v1/auth/dev-login', [], null, ['X-Requested-With: XMLHttpRequest']);
+        self::assertSame(200, $login['status'], '开发本机登录必须签出真实落库的平台会话');
+        $loginData = ($login['json'] ?? [])['data'] ?? null;
+        self::assertIsArray($loginData);
+        $platformToken = $loginData['access_token'] ?? null;
+        self::assertIsString($platformToken);
         self::assertSame(
             1,
             IamSql::int(self::$conn->fetchOne(
@@ -239,7 +229,14 @@ final class SandIamSecurityTest extends SandIamCase
             )),
             '平台后台会话令牌必须真实落在 sand_system_session',
         );
-        self::assertNull($principal->resolve(self::adminRequest($fixture['access_token'])), 'SandIAM 令牌不得进入平台后台身份链');
+
+        $platformAllowed = $server->request('GET', '/api/admin/v1/me', [], $platformToken);
+        self::assertSame(200, $platformAllowed['status'], '真实平台后台会话应能通过后台真实路由');
+        $forgedToken = bin2hex(random_bytes(32));
+        $forgedDenied = $server->request('GET', '/api/admin/v1/me', [], $forgedToken);
+        self::assertSame(401, $forgedDenied['status'], '伪造平台令牌不得进入后台真实路由');
+        $crossDenied = $server->request('GET', '/api/admin/v1/me', [], $fixture['access_token']);
+        self::assertSame(401, $crossDenied['status'], 'SandIAM 令牌不得进入平台后台真实路由');
 
         try {
             self::$kernel->users->authenticateAccessToken($platformToken);
@@ -248,20 +245,225 @@ final class SandIamSecurityTest extends SandIamCase
             self::assertSame('unauthorized', $error->oauthError);
         }
 
-        $controller = new SandIamController(self::$kernel);
-        $allowed = $controller->me(self::iamRequest('/api/iam/v1/users/me', $fixture['access_token']));
-        self::assertSame(200, $allowed->getStatusCode());
-        $denied = $controller->me(self::iamRequest('/api/iam/v1/users/me', $platformToken));
-        self::assertSame(401, $denied->getStatusCode());
+        $iamAllowed = $server->request('GET', '/api/iam/v1/users/me', [], $fixture['access_token']);
+        self::assertSame(200, $iamAllowed['status']);
+        $iamDenied = $server->request('GET', '/api/iam/v1/users/me', [], $platformToken);
+        self::assertSame(401, $iamDenied['status']);
 
-        $jwks = $controller->jwks(self::iamRequest('/.well-known/jwks.json', null));
-        self::assertSame(200, $jwks->getStatusCode());
-        self::assertStringContainsString('"keys"', $jwks->rawBody());
-        $discovery = $controller->discovery(self::iamRequest('/.well-known/openid-configuration', null));
-        self::assertSame(200, $discovery->getStatusCode());
-        $metadata = json_decode($discovery->rawBody(), true);
+        $jwks = $server->request('GET', '/.well-known/jwks.json');
+        self::assertSame(200, $jwks['status']);
+        self::assertStringContainsString('"keys"', $jwks['body']);
+        $discovery = $server->request('GET', '/.well-known/openid-configuration');
+        self::assertSame(200, $discovery['status']);
+        $metadata = $discovery['json'];
         self::assertIsArray($metadata);
         self::assertSame('https://iam.example.test', $metadata['issuer'] ?? null);
+    }
+
+    public function testScopeWhitelistAndClientGrantAreEnforced(): void
+    {
+        $fixture = self::fixture();
+        $pkce = self::pkce();
+        try {
+            self::$kernel->oauth->authorize([
+                'client_id' => $fixture['client_id'],
+                'redirect_uri' => 'https://client.example/callback',
+                'response_type' => 'code',
+                'scope' => 'openid not-a-real-scope',
+                'code_challenge' => $pkce['challenge'],
+                'code_challenge_method' => 'S256',
+            ], $fixture['access_token']);
+            self::fail('不在白名单内的 scope 必须被拒绝');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_scope', $error->oauthError);
+        }
+
+        $application = self::$kernel->store->applicationByClientId($fixture['client_id']);
+        self::assertNotNull($application);
+        $allowedJson = json_encode(ScopePolicy::OIDC_SCOPES, JSON_UNESCAPED_SLASHES);
+        self::assertIsString($allowedJson);
+        self::$conn->update('iam_application', ['allowed_scopes' => $allowedJson], ['id' => IamSql::int($application['id'])]);
+        $limitedLogin = self::$kernel->users->login(
+            $fixture['tenant_code'],
+            $fixture['client_id'],
+            $fixture['login_name'],
+            $fixture['password'],
+        );
+        self::assertSame('openid profile email phone', self::jwtPayload(IamSql::str($limitedLogin['access_token']))['scope'] ?? null);
+
+        $writePkce = self::pkce();
+        try {
+            self::$kernel->oauth->authorize([
+                'client_id' => $fixture['client_id'],
+                'redirect_uri' => 'https://client.example/callback',
+                'response_type' => 'code',
+                'scope' => 'openid ' . ScopePolicy::USER_WRITE,
+                'code_challenge' => $writePkce['challenge'],
+                'code_challenge_method' => 'S256',
+            ], IamSql::str($limitedLogin['access_token']));
+            self::fail('客户端未授权的写 scope 必须被拒绝');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_scope', $error->oauthError);
+        }
+
+        $oidcPkce = self::pkce();
+        $grant = self::$kernel->oauth->authorize([
+            'client_id' => $fixture['client_id'],
+            'redirect_uri' => 'https://client.example/callback',
+            'response_type' => 'code',
+            'scope' => 'openid profile',
+            'code_challenge' => $oidcPkce['challenge'],
+            'code_challenge_method' => 'S256',
+        ], IamSql::str($limitedLogin['access_token']));
+        self::assertStringContainsString('code=', $grant['redirect_uri']);
+    }
+
+    public function testOpenidOnlyTokenCannotReadProfileWriteProfileOrFreeze(): void
+    {
+        $fixture = self::fixture();
+        $openidToken = self::grantAccessToken($fixture, 'openid');
+        $accessToken = IamSql::str($openidToken['access_token']);
+        $authenticated = self::$kernel->users->authenticateAccessToken($accessToken);
+        self::assertSame('openid', $authenticated['claims']['scope'] ?? null);
+
+        $controller = new SandIamController(self::$kernel);
+        self::assertSame(403, $controller->me(self::iamRequest('/api/iam/v1/users/me', $accessToken))->getStatusCode());
+        self::assertSame(403, $controller->updateMe(self::iamJsonRequest('PUT', '/api/iam/v1/users/me', $accessToken, [
+            'display_name' => '越权改名',
+        ]))->getStatusCode());
+        self::assertSame(403, $controller->freezeMe(self::iamJsonRequest('POST', '/api/iam/v1/users/me/freeze', $accessToken, []))->getStatusCode());
+
+        try {
+            self::$kernel->users->updateProfile($accessToken, ['display_name' => '越权改名']);
+            self::fail('只有 openid 的令牌不得修改资料');
+        } catch (SandIamException $error) {
+            self::assertSame('insufficient_scope', $error->oauthError);
+            self::assertSame(403, $error->status);
+        }
+
+        $writeToken = self::grantAccessToken($fixture, 'openid profile ' . ScopePolicy::USER_WRITE);
+        $writeAccessToken = IamSql::str($writeToken['access_token']);
+        self::assertSame(200, $controller->me(self::iamRequest('/api/iam/v1/users/me', $writeAccessToken))->getStatusCode());
+        $updated = $controller->updateMe(self::iamJsonRequest('PUT', '/api/iam/v1/users/me', $writeAccessToken, [
+            'display_name' => '授权改名',
+        ]));
+        self::assertSame(200, $updated->getStatusCode());
+    }
+
+    public function testDisabledTenantRejectsAccessTokenAndRefreshToken(): void
+    {
+        $fixture = self::fixture();
+        self::$conn->update('iam_tenant', ['status' => 2], ['code' => $fixture['tenant_code']]);
+
+        try {
+            self::$kernel->users->authenticateAccessToken($fixture['access_token']);
+            self::fail('租户停用后 Access Token 必须立即失效');
+        } catch (SandIamException $error) {
+            self::assertSame('unauthorized', $error->oauthError);
+            self::assertSame(401, $error->status);
+        }
+
+        try {
+            self::$kernel->oauth->token([
+                'client_id' => $fixture['client_id'],
+                'client_secret' => $fixture['client_secret'],
+                'grant_type' => 'refresh_token',
+                'refresh_token' => $fixture['refresh_token'],
+            ]);
+            self::fail('租户停用后 Refresh Token 不得续签');
+        } catch (SandIamException $error) {
+            self::assertContains($error->status, [401, 403]);
+        }
+    }
+
+    public function testAuthorizationDoesNotRewriteOriginalAuthenticationTime(): void
+    {
+        $fixture = self::fixture();
+        $accessPayload = self::jwtPayload($fixture['access_token']);
+        $familyId = IamSql::int($accessPayload['family_id'] ?? null);
+        self::assertGreaterThan(0, $familyId);
+        $originalAuthTime = '2020-01-02 03:04:05';
+        self::$conn->update('iam_token_family', ['auth_time' => $originalAuthTime], ['id' => $familyId]);
+
+        $token = self::grantAccessToken($fixture, 'openid profile');
+        $idPayload = self::jwtPayload(IamSql::str($token['id_token']));
+        self::assertSame(IamSql::timeStamp($originalAuthTime), IamSql::int($idPayload['auth_time'] ?? null));
+    }
+
+    public function testLoginFailureRunsEqualCostPasswordVerificationAndKeepsUniformError(): void
+    {
+        $fixture = self::fixture();
+
+        $missingStarted = hrtime(true);
+        try {
+            self::$kernel->users->login($fixture['tenant_code'], $fixture['client_id'], 'missing_' . $fixture['login_name'], 'wrong-password');
+            self::fail('不存在账号不得登录');
+        } catch (SandIamException $missingError) {
+            $missingElapsed = (hrtime(true) - $missingStarted) / 1_000_000;
+        }
+
+        $wrongStarted = hrtime(true);
+        try {
+            self::$kernel->users->login($fixture['tenant_code'], $fixture['client_id'], $fixture['login_name'], 'wrong-password');
+            self::fail('错误密码不得登录');
+        } catch (SandIamException $wrongError) {
+            $wrongElapsed = (hrtime(true) - $wrongStarted) / 1_000_000;
+        }
+
+        self::assertSame($missingError->getMessage(), $wrongError->getMessage());
+        self::assertSame($missingError->oauthError, $wrongError->oauthError);
+        self::assertSame($missingError->status, $wrongError->status);
+        self::assertGreaterThan(20.0, $missingElapsed, '不存在账号也必须完成等开销 Argon2id 校验');
+        self::assertGreaterThan(20.0, $wrongElapsed);
+        self::assertLessThan($wrongElapsed * 3.0, $missingElapsed, '账号存在与否不得产生数量级时序差异');
+
+        $authenticated = self::$kernel->users->authenticateAccessToken($fixture['access_token']);
+        self::$kernel->users->freeze(IamSql::int($authenticated['user']['id']), '测试冻结');
+        $frozenStarted = hrtime(true);
+        try {
+            self::$kernel->users->login($fixture['tenant_code'], $fixture['client_id'], $fixture['login_name'], $fixture['password']);
+            self::fail('停用账号不得登录');
+        } catch (SandIamException $frozenError) {
+            $frozenElapsed = (hrtime(true) - $frozenStarted) / 1_000_000;
+        }
+        self::assertSame($wrongError->getMessage(), $frozenError->getMessage());
+        self::assertGreaterThan(20.0, $frozenElapsed, '停用账号也必须完成等开销 Argon2id 校验');
+    }
+
+    /**
+     * @param array{tenant_code:string,client_id:string,client_secret:string,login_name:string,password:string,access_token:string,refresh_token:string} $fixture
+     * @return array<string,mixed>
+     */
+    private static function grantAccessToken(array $fixture, string $scope): array
+    {
+        $pkce = self::pkce();
+        $grant = self::$kernel->oauth->authorize([
+            'client_id' => $fixture['client_id'],
+            'redirect_uri' => 'https://client.example/callback',
+            'response_type' => 'code',
+            'scope' => $scope,
+            'code_challenge' => $pkce['challenge'],
+            'code_challenge_method' => 'S256',
+        ], $fixture['access_token']);
+
+        return self::$kernel->oauth->token([
+            'client_id' => $fixture['client_id'],
+            'client_secret' => $fixture['client_secret'],
+            'grant_type' => 'authorization_code',
+            'code' => $grant['code'],
+            'redirect_uri' => 'https://client.example/callback',
+            'code_verifier' => $pkce['verifier'],
+        ]);
+    }
+
+    /** @param array<string,mixed> $body */
+    private static function iamJsonRequest(string $method, string $path, string $token, array $body): Request
+    {
+        $json = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        self::assertIsString($json);
+        $length = strlen($json);
+
+        return new Request("{$method} {$path} HTTP/1.1\r\nHost: iam.example.test\r\nAuthorization: Bearer {$token}\r\nContent-Type: application/json\r\nContent-Length: {$length}\r\n\r\n{$json}");
     }
 
     /** @return array<string,mixed> */
@@ -317,17 +519,6 @@ final class SandIamSecurityTest extends SandIamCase
         self::$kernel->store->createSigningKey($kid, $json, self::$keys->wrapKey($privatePem, 'sandiam-signing'));
     }
 
-    private static function adminRequest(string $token): Request
-    {
-        $buffer = "GET /api/admin/v1/me HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {$token}\r\n\r\n";
-
-        return new class($buffer) extends Request {
-            public function getRemoteIp(): string
-            {
-                return '127.0.0.1';
-            }
-        };
-    }
 
     private static function iamRequest(string $path, ?string $token): Request
     {

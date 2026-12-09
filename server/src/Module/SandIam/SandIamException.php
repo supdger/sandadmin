@@ -35,6 +35,16 @@ final class SandIamException extends \RuntimeException
         return new self(400, 'invalid_grant', $message ?? ErrorText::detail('iam_invalid_grant'));
     }
 
+    public static function invalidScope(?string $message = null): self
+    {
+        return new self(400, 'invalid_scope', $message ?? ErrorText::detail('iam_scope_invalid'));
+    }
+
+    public static function insufficientScope(?string $message = null): self
+    {
+        return new self(403, 'insufficient_scope', $message ?? ErrorText::detail('iam_scope_insufficient'));
+    }
+
     public static function unauthorized(?string $message = null): self
     {
         return new self(401, 'unauthorized', $message ?? ErrorText::detail('iam_unauthenticated'));

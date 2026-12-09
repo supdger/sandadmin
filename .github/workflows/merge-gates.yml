@@ -104,10 +104,26 @@ jobs:
           echo "测试完整性对照基线：$base_ref"
           php tools/check-test-integrity.php --base "$base_ref"
 
-  # unit 套件不需要数据库；contract 套件只比对契约产物，同样不连库。
+  # unit 套件不需要数据库；SandIAM contract 成功路径按契约要求走真库与真实 HTTP，
+  # 因此本 job 与 integration 一样铺一个 PostgreSQL 服务容器。
   phpunit:
     name: phpunit
     runs-on: ubuntu-latest
+    env:
+      SAND_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: gate_test_pw
+          POSTGRES_DB: sand_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: server
@@ -125,6 +141,11 @@ jobs:
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
+
+      - name: 应用仓内迁移到契约测试库
+        run: >-
+          php bin/migrate.php up
+          --recovery-point="phpunit-contract-${{ github.run_id }}-${{ github.run_attempt }}"
 
       - name: PHPUnit unit + contract
         run: vendor/bin/phpunit --testsuite unit,contract

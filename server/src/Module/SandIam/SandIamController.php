@@ -62,17 +62,9 @@ final class SandIamController
     {
         try {
             $authenticated = $this->runtime()->users->authenticateAccessToken($this->requireAuth($request));
-            $user = $authenticated['user'];
+            ScopePolicy::assertClaim($authenticated['claims'], ScopePolicy::PROFILE);
 
-            return $this->success(200, ['user' => [
-                'id' => (string) IamSql::int($user['id']),
-                'tenant_id' => (string) IamSql::int($user['tenant_id']),
-                'login_name' => IamSql::str($user['login_name']),
-                'display_name' => IamSql::str($user['display_name']),
-                'email' => ($user['email'] ?? null) === null ? null : IamSql::str($user['email']),
-                'phone' => ($user['phone'] ?? null) === null ? null : IamSql::str($user['phone']),
-                'state' => IamSql::str($user['state']),
-            ]]);
+            return $this->success(200, ['user' => $this->scopedUser($authenticated['user'], $authenticated['claims'])]);
         } catch (\Throwable $error) {
             return $this->failure($error);
         }
@@ -96,9 +88,12 @@ final class SandIamController
             if (array_key_exists('phone', $body)) {
                 $profile['phone'] = $this->optionalString($body, 'phone');
             }
-            $user = $this->runtime()->users->updateProfile($this->requireAuth($request), $profile);
+            $token = $this->requireAuth($request);
+            $authenticated = $this->runtime()->users->authenticateAccessToken($token);
+            ScopePolicy::assertClaim($authenticated['claims'], ScopePolicy::USER_WRITE);
+            $user = $this->runtime()->users->updateProfile($token, $profile);
 
-            return $this->success(200, ['user' => $user]);
+            return $this->success(200, ['user' => $this->scopedUser($user, $authenticated['claims'])]);
         } catch (\Throwable $error) {
             return $this->failure($error);
         }
@@ -108,6 +103,7 @@ final class SandIamController
     {
         try {
             $authenticated = $this->runtime()->users->authenticateAccessToken($this->requireAuth($request));
+            ScopePolicy::assertClaim($authenticated['claims'], ScopePolicy::USER_FREEZE);
             $this->runtime()->users->freeze(IamSql::int($authenticated['user']['id']), ErrorText::detail('iam_self_freeze_reason'));
 
             return $this->success(200, ['frozen' => true]);
@@ -236,6 +232,28 @@ final class SandIamController
         }
 
         return $kernel;
+    }
+
+    /**
+     * @param array<string,mixed> $user
+     * @param array<string,mixed> $claims
+     * @return array<string,mixed>
+     */
+    private function scopedUser(array $user, array $claims): array
+    {
+        return [
+            'id' => (string) IamSql::int($user['id']),
+            'tenant_id' => (string) IamSql::int($user['tenant_id']),
+            'login_name' => IamSql::str($user['login_name']),
+            'display_name' => IamSql::str($user['display_name']),
+            'email' => ScopePolicy::has($claims, ScopePolicy::EMAIL) && ($user['email'] ?? null) !== null
+                ? IamSql::str($user['email'])
+                : null,
+            'phone' => ScopePolicy::has($claims, ScopePolicy::PHONE) && ($user['phone'] ?? null) !== null
+                ? IamSql::str($user['phone'])
+                : null,
+            'state' => IamSql::str($user['state']),
+        ];
     }
 
     /** @return array<string, mixed> */

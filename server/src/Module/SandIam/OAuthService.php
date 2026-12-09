@@ -43,14 +43,17 @@ final class OAuthService
         if ($responseType !== 'code') {
             throw SandIamException::invalidRequest(ErrorText::detail('iam_response_type_invalid'));
         }
-        if (!in_array('openid', preg_split('/\s+/', $scope) ?: [], true)) {
-            throw SandIamException::invalidRequest(ErrorText::detail('iam_scope_openid_required'));
+        $requestedScopes = ScopePolicy::parse($scope);
+        if (!in_array(ScopePolicy::OPENID, $requestedScopes, true)) {
+            throw SandIamException::invalidScope(ErrorText::detail('iam_scope_openid_required'));
         }
+        $scope = ScopePolicy::format($requestedScopes);
         if ($method !== 'S256' || preg_match('/^[A-Za-z0-9_-]{43,128}$/', $challenge) !== 1) {
             throw SandIamException::invalidRequest(ErrorText::detail('iam_pkce_required'));
         }
 
         $application = $this->users->requireApplication($clientId);
+        ScopePolicy::assertAllowed($requestedScopes, ScopePolicy::applicationScopes($application));
         if (!in_array($redirectUri, $this->redirectUris($application), true)) {
             throw SandIamException::invalidRequest(ErrorText::detail('iam_redirect_not_whitelisted'));
         }
@@ -60,10 +63,15 @@ final class OAuthService
 
         $authenticated = $this->users->authenticateAccessToken($accessToken);
         $claims = $authenticated['claims'];
+        ScopePolicy::assertClaim($claims, ScopePolicy::OPENID);
         if (($claims['client_id'] ?? null) !== $clientId) {
             throw SandIamException::forbidden(ErrorText::detail('iam_client_mismatch'));
         }
         $user = $authenticated['user'];
+        $authTime = IamSql::str($authenticated['family']['auth_time'] ?? null);
+        if ($authTime === '') {
+            throw SandIamException::unauthorized(ErrorText::detail('iam_login_state_stale'));
+        }
         $code = 'siam_ac_' . bin2hex(random_bytes(32));
         $this->store->createAuthorizationCode(
             IamSql::int($user['tenant_id']),
@@ -75,6 +83,7 @@ final class OAuthService
             $challenge,
             $nonce,
             $this->config->codeTtlSeconds,
+            $authTime,
         );
 
         $query = ['code' => $code];
@@ -143,7 +152,8 @@ final class OAuthService
         if ($user === null || IamSql::str($user['state']) !== 'active') {
             throw SandIamException::invalidGrant(ErrorText::detail('iam_user_unavailable'));
         }
-        $scope = IamSql::str($row['scope']);
+        $scope = ScopePolicy::format(ScopePolicy::parse(IamSql::str($row['scope'])));
+        ScopePolicy::assertAllowed(ScopePolicy::parse($scope), ScopePolicy::applicationScopes($application));
         $family = $this->store->createTokenFamily(
             IamSql::int($row['tenant_id']),
             IamSql::int($application['id']),
@@ -186,14 +196,25 @@ final class OAuthService
             if (IamSql::timeStamp($row['expire_time']) <= time()) {
                 return ['tokens' => null, 'replay' => false, 'invalid' => true];
             }
-            if (IamSql::str($row['state']) !== 'active' || !$this->store->markRefreshRotated(IamSql::int($row['id']))) {
+            if (IamSql::str($row['state']) !== 'active') {
                 $this->store->revokeTokenFamily(IamSql::int($family['id']), 'refresh_replay');
 
                 return ['tokens' => null, 'replay' => true, 'invalid' => false];
             }
+            $tenant = $this->store->tenantById(IamSql::int($family['tenant_id']));
+            if ($tenant === null || IamSql::int($tenant['status']) !== 1) {
+                throw SandIamException::forbidden(ErrorText::detail('iam_tenant_unavailable'));
+            }
+            $familyScopes = ScopePolicy::parse(IamSql::str($family['scope']));
+            ScopePolicy::assertAllowed($familyScopes, ScopePolicy::applicationScopes($application));
             $user = $this->store->endUserById(IamSql::int($family['user_id']));
             if ($user === null || IamSql::str($user['state']) !== 'active') {
                 return ['tokens' => null, 'replay' => false, 'invalid' => true];
+            }
+            if (!$this->store->markRefreshRotated(IamSql::int($row['id']))) {
+                $this->store->revokeTokenFamily(IamSql::int($family['id']), 'refresh_replay');
+
+                return ['tokens' => null, 'replay' => true, 'invalid' => false];
             }
             $next = $this->users->mintRefreshToken();
             $this->store->createRefreshToken(

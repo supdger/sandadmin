@@ -55,8 +55,18 @@ final class SandIamStore
         ));
     }
 
+    /** @return array<string, mixed>|null */
+    public function tenantById(int $tenantId): ?array
+    {
+        return IamSql::row($this->connection->fetchAssociative(
+            'SELECT id, code, name, status, create_time, update_time, delete_time FROM iam_tenant WHERE id = :id',
+            ['id' => $tenantId],
+        ));
+    }
+
     /**
      * @param list<string> $redirectUris
+     * @param list<string> $allowedScopes
      * @return array<string, mixed>
      */
     public function createApplication(
@@ -65,6 +75,7 @@ final class SandIamStore
         ?string $secretHash,
         array $redirectUris,
         bool $mustPkce,
+        array $allowedScopes,
     ): array {
         $id = SnowflakeRuntime::next();
         $clientId = 'siam_client_' . bin2hex(random_bytes(16));
@@ -75,6 +86,7 @@ final class SandIamStore
             'client_id' => $clientId,
             'client_secret_hash' => $secretHash,
             'redirect_uris' => $this->jsonEncode($redirectUris),
+            'allowed_scopes' => $this->jsonEncode($allowedScopes),
             'must_pkce' => $mustPkce,
             'access_ttl_seconds' => 900,
             'refresh_ttl_seconds' => 2592000,
@@ -95,7 +107,7 @@ final class SandIamStore
     public function applicationByClientId(string $clientId): ?array
     {
         return IamSql::row($this->connection->fetchAssociative(
-            'SELECT id, tenant_id, name, client_id, client_secret_hash, redirect_uris, must_pkce,'
+            'SELECT id, tenant_id, name, client_id, client_secret_hash, redirect_uris, allowed_scopes, must_pkce,'
             . ' access_ttl_seconds, refresh_ttl_seconds, status, version, create_time, update_time, delete_time'
             . ' FROM iam_application WHERE client_id = :client_id',
             ['client_id' => $clientId],
@@ -166,10 +178,10 @@ final class SandIamStore
         $this->connection->update('iam_end_user', $data, ['id' => $userId]);
     }
 
-    public function markEndUserLogin(int $userId): void
+    public function markEndUserLogin(int $userId, ?string $loginTime = null): void
     {
         $this->connection->update('iam_end_user', [
-            'last_login_time' => $this->dbTime(),
+            'last_login_time' => $loginTime ?? $this->dbTime(),
             'update_time' => $this->dbTime(),
         ], ['id' => $userId]);
     }
@@ -242,6 +254,7 @@ final class SandIamStore
         string $codeChallenge,
         ?string $nonce,
         int $ttlSeconds,
+        string $authTime,
     ): array {
         $id = SnowflakeRuntime::next();
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
@@ -256,7 +269,7 @@ final class SandIamStore
             'code_challenge' => $codeChallenge,
             'challenge_method' => 'S256',
             'nonce' => $nonce,
-            'auth_time' => $this->dbTime($now),
+            'auth_time' => $authTime,
             'expire_time' => $this->dbTime($now->modify('+' . $ttlSeconds . ' seconds')),
             'consumed_time' => null,
             'create_time' => $this->dbTime($now),

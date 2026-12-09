@@ -15,6 +15,9 @@ use Sandadmin\Application\Error\ErrorText;
  */
 final class PasswordUserService
 {
+    /** 登录失败统一消耗的常量 Argon2id 哈希；哈希本身有效，校验结果永不作为放行依据。 */
+    private const DUMMY_PASSWORD_HASH = '$argon2id$v=19$m=65536,t=4,p=1$TjVDb0UwZk1Gd0VsbU56Zw$Hq8I3TDeM4RtN+oYPvP6V4r7Bb4CrG2RGnymgy7vErY';
+
     public function __construct(
         private readonly SandIamStore $store,
         private readonly AccessTokenIssuer $tokens,
@@ -36,10 +39,16 @@ final class PasswordUserService
 
     /**
      * @param list<string> $redirectUris
+     * @param list<string>|null $allowedScopes
      * @return array{application:array<string,mixed>,client_secret:string}
      */
-    public function createApplication(string $tenantCode, string $name, array $redirectUris, bool $publicClient = false): array
-    {
+    public function createApplication(
+        string $tenantCode,
+        string $name,
+        array $redirectUris,
+        bool $publicClient = false,
+        ?array $allowedScopes = null,
+    ): array {
         $tenant = $this->requireTenant($tenantCode);
         foreach ($redirectUris as $uri) {
             $this->assertRedirectUri($uri);
@@ -55,6 +64,7 @@ final class PasswordUserService
             $hash,
             $redirectUris,
             true,
+            ScopePolicy::normalize($allowedScopes ?? ScopePolicy::OIDC_SCOPES),
         );
 
         return ['application' => $application, 'client_secret' => $secret ?? ''];
@@ -98,20 +108,25 @@ final class PasswordUserService
             throw SandIamException::invalidClient();
         }
         $user = $this->store->endUserByLogin(IamSql::int($tenant['id']), strtolower(trim($loginName)));
-        if ($user === null || IamSql::str($user['state']) !== 'active') {
+        $userActive = $user !== null && IamSql::str($user['state']) === 'active';
+        $credential = $userActive ? $this->store->passwordCredentialByUser(IamSql::int($user['id'])) : null;
+        $passwordHash = $credential === null
+            ? self::DUMMY_PASSWORD_HASH
+            : IamSql::str($credential['secret_hash']);
+        $passwordMatches = password_verify($password, $passwordHash);
+        if (!$userActive || $credential === null || !$passwordMatches) {
             throw SandIamException::unauthorized(ErrorText::detail('iam_login_failed'));
         }
-        $credential = $this->store->passwordCredentialByUser(IamSql::int($user['id']));
-        if ($credential === null || !password_verify($password, IamSql::str($credential['secret_hash']))) {
-            throw SandIamException::unauthorized(ErrorText::detail('iam_login_failed'));
-        }
+        $authenticatedAt = $this->store->dbTime();
         $this->store->touchPasswordCredential(IamSql::int($credential['id']));
-        $this->store->markEndUserLogin(IamSql::int($user['id']));
+        $this->store->markEndUserLogin(IamSql::int($user['id']), $authenticatedAt);
+        $scope = ScopePolicy::format(ScopePolicy::applicationScopes($application));
         $family = $this->store->createTokenFamily(
             IamSql::int($tenant['id']),
             IamSql::int($application['id']),
             IamSql::int($user['id']),
-            'iam:user',
+            $scope,
+            $authenticatedAt,
         );
         $refreshToken = $this->mintRefreshToken();
         $this->store->createRefreshToken(
@@ -124,7 +139,7 @@ final class PasswordUserService
             $user,
             $application,
             $family,
-            'iam:user',
+            $scope,
             IamSql::int($application['access_ttl_seconds']),
         );
 
@@ -137,13 +152,17 @@ final class PasswordUserService
         ];
     }
 
-    /** @return array{claims:array<string,mixed>,user:array<string,mixed>} */
+    /** @return array{claims:array<string,mixed>,user:array<string,mixed>,family:array<string,mixed>} */
     public function authenticateAccessToken(string $token): array
     {
         $claims = $this->tokens->verify($token);
         $family = $this->store->tokenFamilyById(IamSql::int($claims['family_id'] ?? null));
         if ($family === null || IamSql::str($family['state']) !== 'active') {
             throw SandIamException::unauthorized(ErrorText::detail('iam_login_state_stale'));
+        }
+        $tenant = $this->store->tenantById(IamSql::int($family['tenant_id']));
+        if ($tenant === null || IamSql::int($tenant['status']) !== 1) {
+            throw SandIamException::unauthorized(ErrorText::detail('iam_tenant_unavailable'));
         }
         $user = $this->store->endUserById(IamSql::int($claims['sub'] ?? null));
         if ($user === null || IamSql::str($user['state']) !== 'active') {
@@ -153,7 +172,7 @@ final class PasswordUserService
             throw SandIamException::unauthorized(ErrorText::detail('iam_login_state_stale'));
         }
 
-        return ['claims' => $claims, 'user' => $user];
+        return ['claims' => $claims, 'user' => $user, 'family' => $family];
     }
 
     /**
@@ -163,6 +182,7 @@ final class PasswordUserService
     public function updateProfile(string $accessToken, array $profile): array
     {
         $authenticated = $this->authenticateAccessToken($accessToken);
+        ScopePolicy::assertClaim($authenticated['claims'], ScopePolicy::USER_WRITE);
         $userId = IamSql::int($authenticated['user']['id']);
         if (isset($profile['display_name']) && trim((string) $profile['display_name']) === '') {
             throw SandIamException::invalidRequest(ErrorText::detail('iam_display_name_required'));
@@ -189,6 +209,10 @@ final class PasswordUserService
     {
         $application = $this->store->applicationByClientId($clientId);
         if ($application === null || IamSql::int($application['status']) !== 1) {
+            throw SandIamException::invalidClient();
+        }
+        $tenant = $this->store->tenantById(IamSql::int($application['tenant_id']));
+        if ($tenant === null || IamSql::int($tenant['status']) !== 1) {
             throw SandIamException::invalidClient();
         }
 
