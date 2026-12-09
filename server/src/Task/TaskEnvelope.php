@@ -25,6 +25,7 @@ final readonly class TaskEnvelope
         public ?string $idempotencyKey = null,
         public ?\DateTimeImmutable $availableTime = null,
         public ?string $requestId = null,
+        public ?string $traceId = null,
     ) {
     }
 

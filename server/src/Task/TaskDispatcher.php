@@ -16,11 +16,11 @@ use Sandadmin\Infra\Log\RequestScope;
  * 投递任务：校验载荷保密约束后落库为 queued 记录。
  * 同一 (type, idempotency_key) 重复投递直接返回既有记录，不产生第二条。
  *
- * 可观测约定：dispatch 的 $requestId 非空（显式传入或缺省取
- * RequestScope 绑定）时写入 payload 保留键 `__context.request_id`
- * （不属于业务入参，handler 约定不读它）；TaskExecutor 认领后绑进
- * 日志作用域并附 task_id/attempt，「发起请求 → 任务执行」凭
- * request_id 串联，任务内再派生沿用同一编号。表结构不变。
+ * 可观测约定：dispatch 的 request_id/trace_id 非空（显式传入或缺省取
+ * RequestScope 绑定）时写入 payload 保留键 `__context`（不属于业务入参，
+ * handler 约定不读）；TaskExecutor 认领后绑进日志作用域并附 task_id/attempt，
+ * 「发起请求 → 任务执行」凭 request_id/trace_id 串联，任务内再派生沿用同一编号。
+ * 表结构不变。
  */
 final class TaskDispatcher
 {
@@ -53,8 +53,9 @@ final class TaskDispatcher
      * @param string|null $requestId 发起请求的 request_id（RequestIds 口径），
      *        缺省时取 RequestScope 当前绑定；非空时写入
      *        payload.__context.request_id 供执行侧日志串联
+     * @param string|null $traceId 发起链路的 trace_id；缺省取当前日志作用域
      */
-    public function dispatch(string $type, array $payload, int $createdBy, ?string $idempotencyKey = null, ?string $requestId = null, ?\DateTimeImmutable $availableTime = null): TaskRun
+    public function dispatch(string $type, array $payload, int $createdBy, ?string $idempotencyKey = null, ?string $requestId = null, ?string $traceId = null, ?\DateTimeImmutable $availableTime = null): TaskRun
     {
         return $this->dispatchEnvelope(new TaskEnvelope(
             type: $type,
@@ -63,6 +64,7 @@ final class TaskDispatcher
             idempotencyKey: $idempotencyKey,
             availableTime: $availableTime,
             requestId: $requestId,
+            traceId: $traceId,
         ));
     }
 
@@ -74,6 +76,7 @@ final class TaskDispatcher
         $createdBy = $envelope->createdBy;
         $idempotencyKey = $envelope->idempotencyKey;
         $requestId = $envelope->requestId ?? $this->scopeRequestId();
+        $traceId = $envelope->traceId ?? $this->scopeTraceId();
         if (preg_match('/^[a-z][a-z0-9_.]{0,63}$/', $type) !== 1) {
             throw new InvalidTaskException('任务类型标识不正确');
         }
@@ -84,11 +87,21 @@ final class TaskDispatcher
         // __context/__queue 是保留键、归 dispatcher/store 独占：调用方自带的
         // 一律丢弃，否则伪造追踪或延迟元数据会绕过校验落库。
         unset($payload[self::CONTEXT_KEY], $payload[TaskPayloadMeta::KEY]);
+        if ($traceId !== null && preg_match('/^[0-9a-f]{32}$/', $traceId) !== 1) {
+            throw new InvalidTaskException('trace_id 不正确');
+        }
+        $context = [];
         if ($requestId !== null) {
             if (preg_match(RequestIds::PATTERN, $requestId) !== 1) {
                 throw new InvalidTaskException('request_id 不正确');
             }
-            $payload[self::CONTEXT_KEY] = ['request_id' => $requestId];
+            $context['request_id'] = $requestId;
+        }
+        if ($traceId !== null) {
+            $context['trace_id'] = $traceId;
+        }
+        if ($context !== []) {
+            $payload[self::CONTEXT_KEY] = $context;
         }
         if ($idempotencyKey !== null) {
             if (preg_match('/^[A-Za-z0-9._~-]{1,128}$/', $idempotencyKey) !== 1) {
@@ -180,6 +193,14 @@ final class TaskDispatcher
         return is_string($requestId) && preg_match(RequestIds::PATTERN, $requestId) === 1
             ? $requestId
             : null;
+    }
+
+    /** 取 RequestScope 当前绑定的 trace_id；无绑定或格式不合法返回 null。 */
+    private function scopeTraceId(): ?string
+    {
+        $traceId = $this->scope->fields()['trace_id'] ?? null;
+
+        return is_string($traceId) && preg_match('/^[0-9a-f]{32}$/', $traceId) === 1 ? $traceId : null;
     }
 
     private function uuid(): string

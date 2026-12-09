@@ -57,6 +57,7 @@ final class RuntimeConfigGuard implements Bootstrap
             'server' => config('server', []),
             'task' => config('task', []),
             'process' => config('process', []),
+            'observability' => config('observability', []),
         ];
     }
 }

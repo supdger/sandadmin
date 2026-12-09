@@ -20,6 +20,8 @@ use Sandadmin\Infra\Runtime\ResidentMemoryGuard;
  * 租约、并发上限、重试次数由 TaskClaimPolicy 在认领阶段保证；失败后的
  * 延迟可见时间由 RetryPolicy 计算。每个任务收尾强制 sweep 常驻内存，
  * 上下文、日志作用域、事务或缓存清理失败都会让本次执行失败并重试/入死信。
+ * 认领后把 payload.__context.request_id/trace_id 连同 task_id、attempt 绑进
+ * RequestScope，结束 finally 清空，不串到下一任务。
  */
 final class TaskExecutor
 {
@@ -74,7 +76,12 @@ final class TaskExecutor
         $now = $this->clock->now();
         $scope = $this->scope ?? new RequestScope();
         $guard = $this->memoryGuard ?? new ResidentMemoryGuard(scope: $scope);
-        $scope->bind($this->contextRequestId($claimed->payload), $publicId, $claimed->attempt);
+        $scope->bind(
+            $this->contextRequestId($claimed->payload),
+            $publicId,
+            $claimed->attempt,
+            $this->contextTraceId($claimed->payload),
+        );
 
         try {
             $handler = $this->handlers->forType($claimed->type);
@@ -141,6 +148,18 @@ final class TaskExecutor
         }
 
         return $requestId;
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function contextTraceId(array $payload): ?string
+    {
+        $context = $payload[self::CONTEXT_KEY] ?? null;
+        if (!is_array($context)) {
+            return null;
+        }
+        $traceId = $context['trace_id'] ?? null;
+
+        return is_string($traceId) && preg_match('/^[0-9a-f]{32}$/', $traceId) === 1 ? $traceId : null;
     }
 
     /**

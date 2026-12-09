@@ -43,7 +43,7 @@ final class IdGeneratorGuard implements Bootstrap
             $config = SnowflakeConfig::fromArray($idgenConfig ?? self::idgenConfig(), $plan->workerTotal);
             $nodeId = $plan->resolveNodeId($config->nodeBase, $processName, $workerId);
         } catch (SnowflakeConfigException $error) {
-            fwrite(STDERR, '[sandadmin] ' . $error->getMessage() . PHP_EOL);
+            self::alarm('[sandadmin] ' . $error->getMessage());
             if (is_object($worker)) {
                 ProductionDebugGuard::haltMaster($worker);
             }
@@ -70,6 +70,18 @@ final class IdGeneratorGuard implements Bootstrap
         $id = $vars['id'] ?? -1;
 
         return [is_string($name) ? $name : '', is_int($id) ? $id : -1];
+    }
+
+    /** daemon 化后 STDERR 可能已被关闭；能写 stderr 写 stderr，否则落 Workerman 日志。 */
+    private static function alarm(string $message): void
+    {
+        if (is_resource(STDERR)) {
+            fwrite(STDERR, $message . PHP_EOL);
+            return;
+        }
+        if (class_exists(\Workerman\Worker::class)) {
+            \Workerman\Worker::log($message);
+        }
     }
 
     /** @return array<mixed> */

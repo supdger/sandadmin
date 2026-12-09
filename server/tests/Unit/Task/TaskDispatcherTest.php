@@ -114,11 +114,12 @@ final class TaskDispatcherTest extends TestCase
 
     public function testDispatchStoresRequestIdInReservedContext(): void
     {
-        $task = $this->dispatcher->dispatch('noop', ['a' => 1], 7, null, 'req-trace0001');
+        $task = $this->dispatcher->dispatch('noop', ['a' => 1], 7, null, 'req-trace0001', str_repeat('a', 32));
         $context = $task->payload['__context'] ?? null;
         self::assertIsArray($context);
 
         self::assertSame('req-trace0001', $context['request_id'] ?? null);
+        self::assertSame(str_repeat('a', 32), $context['trace_id'] ?? null);
         self::assertSame(1, $task->payload['a'] ?? null);
     }
 
@@ -171,22 +172,29 @@ final class TaskDispatcherTest extends TestCase
     public function testDelayedDispatchKeepsAvailableTimeOutsideBusinessPayload(): void
     {
         $available = new \DateTimeImmutable('2026-11-10 00:05:00+00:00');
-        $task = $this->dispatcher->dispatch('noop', ['a' => 1], 7, null, null, $available);
+        $task = $this->dispatcher->dispatch('noop', ['a' => 1], 7, null, null, null, $available);
 
         self::assertSame($available, $task->availableTime);
         self::assertArrayNotHasKey('__queue', $task->payload);
         self::assertSame(1, $task->payload['a'] ?? null);
     }
 
+    public function testDispatchRejectsMalformedTraceId(): void
+    {
+        $this->expectException(InvalidTaskException::class);
+        $this->dispatcher->dispatch('noop', [], 7, null, 'req-trace0001', 'bad-trace');
+    }
+
     public function testDispatchDerivesRequestIdFromScope(): void
     {
         $scope = new RequestScope();
-        $scope->bind('req-scope0001');
+        $scope->bind('req-scope0001', traceId: str_repeat('b', 32));
         try {
             $task = $this->dispatcher->dispatch('noop', ['a' => 1], 7);
             $context = $task->payload['__context'] ?? null;
             self::assertIsArray($context);
             self::assertSame('req-scope0001', $context['request_id'] ?? null);
+            self::assertSame(str_repeat('b', 32), $context['trace_id'] ?? null);
         } finally {
             $scope->clear();
         }
