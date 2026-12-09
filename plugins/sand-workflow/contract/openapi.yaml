@@ -1,0 +1,139 @@
+openapi: 3.1.0
+info:
+  title: SandWorkflow 工作流插件接口
+  version: "0.1"
+  description: 工作流定义、实例、审批任务与流转动作契约片段。
+
+x-error-catalog:
+  SAND_WORKFLOW_NOT_FOUND: {http_status: 404, summary: 流程或任务不存在}
+  SAND_WORKFLOW_FORBIDDEN: {http_status: 403, summary: 你不能处理这条流程或任务}
+  SAND_WORKFLOW_VALIDATION_FAILED: {http_status: 422, summary: 流程内容不符合要求}
+  SAND_WORKFLOW_STATE_CONFLICT: {http_status: 409, summary: 流程刚被其他人处理，请刷新后重试}
+
+x-permission-tree:
+  - group_key: workflow
+    group_title: 工作流
+    menu_key: sand_workflow:definition
+    title: 流程定义
+    actions:
+      - {action: create, label: 新建}
+      - {action: read, label: 查看}
+      - {action: publish, label: 发布}
+  - group_key: workflow
+    group_title: 工作流
+    menu_key: sand_workflow:instance
+    title: 流程实例
+    actions:
+      - {action: start, label: 发起}
+      - {action: read, label: 查看}
+      - {action: withdraw, label: 撤回}
+      - {action: terminate, label: 终止}
+  - group_key: workflow
+    group_title: 工作流
+    menu_key: sand_workflow:task
+    title: 审批任务
+    actions:
+      - {action: read, label: 查看}
+      - {action: approve, label: 审批}
+      - {action: return, label: 退回}
+      - {action: transfer, label: 转审}
+
+x-sidebar-menus:
+  - {key: sand-workflow, title: 工作流, icon: flow-chart, path: /plugin/sand-workflow}
+
+paths:
+  /api/admin/v1/plugin/sand-workflow/definitions:
+    post:
+      operationId: createWorkflowDefinition
+      summary: 新建并发布流程定义首个版本
+      tags: [SandWorkflow]
+      x-handler: 'SandWorkflow\Http\DefinitionController::create'
+      x-permission: sand_workflow:definition:create
+      x-error-codes: [SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters: []
+  /api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions:
+    post:
+      operationId: publishWorkflowVersion
+      summary: 发布流程定义新版本
+      tags: [SandWorkflow]
+      x-handler: 'SandWorkflow\Http\DefinitionController::publish'
+      x-permission: sand_workflow:definition:publish
+      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+  /api/admin/v1/plugin/sand-workflow/instances:
+    get:
+      operationId: listWorkflowInstances
+      summary: 查询流程实例列表
+      tags: [SandWorkflow]
+      x-handler: 'SandWorkflow\Http\InstanceController::index'
+      x-permission: sand_workflow:instance:read
+      x-error-codes: [SAND_WORKFLOW_VALIDATION_FAILED]
+      parameters: []
+    post:
+      operationId: startWorkflowInstance
+      summary: 发起流程实例
+      tags: [SandWorkflow]
+      x-handler: 'SandWorkflow\Http\InstanceController::start'
+      x-permission: sand_workflow:instance:start
+      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters: []
+  /api/admin/v1/plugin/sand-workflow/instances/{instance_id}/withdrawals:
+    post:
+      operationId: withdrawWorkflowInstance
+      summary: 撤回流程实例
+      tags: [SandWorkflow]
+      x-handler: 'SandWorkflow\Http\InstanceController::withdraw'
+      x-permission: sand_workflow:instance:withdraw
+      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: instance_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+  /api/admin/v1/plugin/sand-workflow/instances/{instance_id}/terminations:
+    post:
+      operationId: terminateWorkflowInstance
+      summary: 终止流程实例
+      tags: [SandWorkflow]
+      x-handler: 'SandWorkflow\Http\InstanceController::terminate'
+      x-permission: sand_workflow:instance:terminate
+      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: instance_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+  /api/admin/v1/plugin/sand-workflow/tasks:
+    get:
+      operationId: listWorkflowTasks
+      summary: 查询当前审批人的待办任务
+      tags: [SandWorkflow]
+      x-handler: 'SandWorkflow\Http\TaskController::index'
+      x-permission: sand_workflow:task:read
+      x-error-codes: [SAND_WORKFLOW_VALIDATION_FAILED]
+      parameters: []
+  /api/admin/v1/plugin/sand-workflow/tasks/{task_id}/approvals:
+    post:
+      operationId: approveWorkflowTask
+      summary: 通过审批任务
+      tags: [SandWorkflow]
+      x-handler: 'SandWorkflow\Http\TaskController::approve'
+      x-permission: sand_workflow:task:approve
+      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: task_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+  /api/admin/v1/plugin/sand-workflow/tasks/{task_id}/returns:
+    post:
+      operationId: returnWorkflowTask
+      summary: 退回审批任务到前置节点
+      tags: [SandWorkflow]
+      x-handler: 'SandWorkflow\Http\TaskController::returnBack'
+      x-permission: sand_workflow:task:return
+      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: task_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+  /api/admin/v1/plugin/sand-workflow/tasks/{task_id}/transfers:
+    post:
+      operationId: transferWorkflowTask
+      summary: 转审审批任务
+      tags: [SandWorkflow]
+      x-handler: 'SandWorkflow\Http\TaskController::transfer'
+      x-permission: sand_workflow:task:transfer
+      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: task_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}

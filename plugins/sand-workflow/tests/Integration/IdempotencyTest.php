@@ -1,0 +1,61 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace SandWorkflow\Tests\Integration;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use SandWorkflow\Exception\ConflictException;
+use SandWorkflow\Tests\Support\IntegrationTest;
+
+final class IdempotencyTest extends IntegrationTest
+{
+    /** @return list<list<string>> */
+    public static function drivers(): array
+    {
+        return [['pgsql'], ['mysql']];
+    }
+
+    #[DataProvider('drivers')]
+    public function testRepeatedWritesDoNotDuplicateRows(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+
+        $firstPublish = $engine->publishDefinition(10, 'idemflow', '幂等流程', null, $this->simpleFlow('any', [11]), 100, 'publish-repeat-' . $driver);
+        $secondPublish = $engine->publishDefinition(10, 'idemflow', '幂等流程', null, $this->simpleFlow('any', [11]), 100, 'publish-repeat-' . $driver);
+        self::assertSame($firstPublish, $secondPublish);
+        self::assertSame(1, (int) $connection->fetchOne('SELECT COUNT(*) FROM sand_workflow_version'));
+
+        $startRequest = 'start-repeat-' . $driver;
+        $variables = ['days' => 2];
+        $firstStart = $engine->startInstance(10, (int) $firstPublish['definition_id'], null, $variables, '请假审批', 'leave', 'biz-1', 100, $startRequest);
+        $secondStart = $engine->startInstance(10, (int) $firstPublish['definition_id'], null, $variables, '请假审批', 'leave', 'biz-1', 100, $startRequest);
+        self::assertSame((string) $firstStart['id'], (string) $secondStart['id']);
+        self::assertSame(1, (int) $connection->fetchOne('SELECT COUNT(*) FROM sand_workflow_instance'));
+
+        $task = $engine->instanceDetail(10, (int) $firstStart['id'])['tasks'][0];
+        $approveRequest = 'approve-repeat-' . $driver;
+        $engine->approve(10, (int) $task['id'], 11, '同意', $approveRequest);
+        $engine->approve(10, (int) $task['id'], 11, '同意', $approveRequest);
+        self::assertSame(1, (int) $connection->fetchOne(
+            "SELECT COUNT(*) FROM sand_workflow_record WHERE action = 'approve'",
+        ));
+    }
+    #[DataProvider('drivers')]
+    public function testReusedStartKeyWithDifferentContentConflicts(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $ids = $this->publish($engine, $this->simpleFlow('any', [11]), 'reuseflow');
+        $requestId = 'start-reused-' . $driver;
+        $engine->startInstance(10, $ids['definition_id'], null, ['days' => 1], '请假审批', 'leave', 'biz-1', 100, $requestId);
+
+        $this->expectException(ConflictException::class);
+        $engine->startInstance(10, $ids['definition_id'], null, ['days' => 2], '请假审批', 'leave', 'biz-1', 100, $requestId);
+    }
+
+}

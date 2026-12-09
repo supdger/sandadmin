@@ -1,0 +1,103 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace SandWorkflow\Tests\Integration;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use SandWorkflow\Tests\Support\IntegrationTest;
+
+final class RoutingFlowTest extends IntegrationTest
+{
+    /** @return list<list<string>> */
+    public static function drivers(): array
+    {
+        return [['pgsql'], ['mysql']];
+    }
+
+    #[DataProvider('drivers')]
+    public function testConditionBranchSelectsPath(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $ids = $this->publish($engine, $this->conditionFlow(), 'conditionflow');
+
+        $small = $this->start($engine, $ids['definition_id'], ['amount' => 100]);
+        self::assertSame('completed', $engine->findInstance(10, (int) $small['id'])['state']);
+
+        $large = $this->start($engine, $ids['definition_id'], ['amount' => 1000]);
+        $task = $this->pendingTask($engine, (int) $large['id']);
+        self::assertSame('boss', $task['node_key']);
+        $engine->approve(10, (int) $task['id'], 21, '同意', 'condition-approve-' . $driver);
+        self::assertSame('completed', $engine->findInstance(10, (int) $large['id'])['state']);
+    }
+
+    #[DataProvider('drivers')]
+    public function testParallelBranchesJoinAfterBothApprovals(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $ids = $this->publish($engine, $this->parallelFlow(), 'parallelflow');
+        $instance = $this->start($engine, $ids['definition_id']);
+        $instanceId = (int) $instance['id'];
+        $tasks = $engine->instanceDetail(10, $instanceId)['tasks'];
+        self::assertCount(2, $tasks);
+
+        $engine->approve(10, (int) $tasks[0]['id'], (int) $tasks[0]['assignee_id'], '同意', 'parallel-one-' . $driver);
+        self::assertSame('running', $engine->findInstance(10, $instanceId)['state']);
+        $engine->approve(10, (int) $tasks[1]['id'], (int) $tasks[1]['assignee_id'], '同意', 'parallel-two-' . $driver);
+        self::assertSame('completed', $engine->findInstance(10, $instanceId)['state']);
+    }
+
+    /** @return array<string, mixed> */
+    private function conditionFlow(): array
+    {
+        return [
+            'version' => 1,
+            'nodes' => [
+                ['id' => 'start', 'type' => 'start', 'name' => '开始', 'next' => 'decide'],
+                [
+                    'id' => 'decide',
+                    'type' => 'condition',
+                    'name' => '金额判断',
+                    'branches' => [
+                        ['when' => ['field' => 'amount', 'op' => 'gte', 'value' => 1000], 'next' => 'boss'],
+                    ],
+                    'else_next' => 'finish',
+                ],
+                ['id' => 'boss', 'type' => 'approve', 'name' => '负责人审批', 'assignees' => [21], 'mode' => 'any', 'next' => 'finish'],
+                ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
+            ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function parallelFlow(): array
+    {
+        return [
+            'version' => 1,
+            'nodes' => [
+                ['id' => 'start', 'type' => 'start', 'name' => '开始', 'next' => 'split'],
+                ['id' => 'split', 'type' => 'parallel', 'name' => '并行审批', 'nexts' => ['finance', 'people'], 'join' => 'gather'],
+                ['id' => 'finance', 'type' => 'approve', 'name' => '财务审批', 'assignees' => [31], 'mode' => 'any', 'next' => 'gather'],
+                ['id' => 'people', 'type' => 'approve', 'name' => '人事审批', 'assignees' => [32], 'mode' => 'any', 'next' => 'gather'],
+                ['id' => 'gather', 'type' => 'join', 'name' => '汇聚', 'next' => 'finish'],
+                ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
+            ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function pendingTask(object $engine, int $instanceId): array
+    {
+        foreach ($engine->instanceDetail(10, $instanceId)['tasks'] as $task) {
+            if (($task['state'] ?? '') === 'pending') {
+                return $task;
+            }
+        }
+        self::fail('没有待办任务');
+    }
+}
