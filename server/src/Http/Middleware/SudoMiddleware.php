@@ -42,12 +42,13 @@ final class SudoMiddleware implements MiddlewareInterface
         ?RequestContextStore $contexts = null,
         private readonly bool $enforcementEnabled = true,
     ) {
-        if ($store === null && $enforcementEnabled) {
+        if ($store === null) {
             $database = ProcessDatabase::fromWebman();
-            if ($database === null) {
+            if ($database instanceof ProcessDatabase) {
+                $store = new DbalSudoStore($database);
+            } elseif ($enforcementEnabled) {
                 throw new \RuntimeException(ErrorText::detail('sudo_database_missing'));
             }
-            $store = new DbalSudoStore($database);
         }
         $this->store = $store;
         $this->clock = $clock ?? new SystemSecurityClock();
@@ -57,11 +58,13 @@ final class SudoMiddleware implements MiddlewareInterface
 
     public function process(Request $request, callable $handler): Response
     {
-        if (!$this->enforcementEnabled) {
-            return $this->downstream($request, $handler);
-        }
         $requestId = $this->contexts->ensure($request)->requestId;
         $user = $this->contexts->get()?->user;
+        // 分步启用期只放行没有 Cookie 会话身份的旧前端；一旦请求已带有效
+        // 会话，高危路由仍必须按当前会话查 sudo 窗口。
+        if (!$this->enforcementEnabled && $user === null) {
+            return $this->downstream($request, $handler);
+        }
         if ($user === null || !ctype_digit($user->id) || $user->sessionId === null) {
             return $this->reject($requestId, 401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED));
         }

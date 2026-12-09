@@ -67,6 +67,31 @@ final class LoginGuardHttpTest extends TestCase
             self::assertSame(200, $legacy['status'], (string) json_encode($legacy['body']));
             self::assertSame('OK', $legacy['body']['code'] ?? null);
 
+            // 分步启用只放开缺失凭证；已有有效 Cookie 会话仍要进入安全设置身份链。
+            $mfa = self::curl(
+                'GET',
+                'http://127.0.0.1:' . $port . '/api/admin/v1/me/mfa',
+                null,
+                ['Cookie: ' . SessionCookie::NAME . '=' . $passwordSession],
+            );
+            self::assertSame(200, $mfa['status'], (string) json_encode($mfa['body']));
+            self::assertSame('OK', $mfa['body']['code'] ?? null);
+
+            // 同一真实 HTTP 进程里，有效会话即使没有 sudo 窗口也不能写高危资料；
+            // 这只约束 Cookie 会话，不回头拦截 FE0 Bearer。
+            $profileGate = self::curl(
+                'PUT',
+                'http://127.0.0.1:' . $port . '/api/admin/v1/me/profile',
+                '{}',
+                [
+                    'Content-Type: application/json',
+                    'Cookie: ' . SessionCookie::NAME . '=' . $passwordSession,
+                    'X-Requested-With: XMLHttpRequest',
+                ],
+            );
+            self::assertSame(403, $profileGate['status'], (string) json_encode($profileGate['body']));
+            self::assertSame('SUDO_REQUIRED', $profileGate['body']['code'] ?? null);
+
             $wrong = $this->passwordRequest($port, $passwordSession, 'wrong-password', 'Aa1!' . bin2hex(random_bytes(6)));
             self::assertSame(422, $wrong['status']);
             self::assertSame('VALIDATION_FAILED', $wrong['body']['code'] ?? null);
@@ -153,6 +178,7 @@ final class LoginGuardHttpTest extends TestCase
             'APP_ENV' => 'dev',
             'APP_DEBUG' => 'true',
             'SAND_DEV_LOGIN' => '1',
+            'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(str_repeat('c', 32)),
             'SAND_RATE_LIMIT_DRIVER' => 'db',
             'SAND_GUARD_DRIVER' => 'db',
             'SAND_GUARD_FAILURE_THRESHOLD' => '2',

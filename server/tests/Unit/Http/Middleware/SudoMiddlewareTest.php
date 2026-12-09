@@ -62,6 +62,19 @@ final class SudoMiddlewareTest extends TestCase
         self::assertSame(204, $response->getStatusCode());
     }
 
+    public function testPhasedDisabledModeStillEnforcesSudoForCookieSession(): void
+    {
+        $middleware = new SudoMiddleware($this->sudoStore, $this->clock, new RequestContextStore(), enforcementEnabled: false);
+        $this->sudoStore->addSession(20, 2, $this->clock->now()->add(new \DateInterval('PT2H')));
+
+        $response = $middleware->process($this->requestWithUser(new AuthenticatedUser('2', 1, 20)), static fn (): Response => new Response(204));
+        $body = json_decode((string) $response->rawBody(), true);
+
+        self::assertSame(403, $response->getStatusCode());
+        self::assertIsArray($body);
+        self::assertSame('SUDO_REQUIRED', $body['code']);
+    }
+
     public function testUnauthenticatedOrSessionlessUserIsRejectedAsUnauthenticated(): void
     {
         $response = $this->middleware->process($this->requestWithUser(new AuthenticatedUser('1', 1)), static fn (Request $current): Response => new Response(204));
