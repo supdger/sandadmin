@@ -21,6 +21,15 @@ Webman 是本项目使用的底层框架；其框架文档可在 [Webman 文档]
 
 `composer.json` 中 `extra.sandadmin.frontend-path` 指向 `sandadmin-artd`、`support/sand-publish.php` 复制前端源码、zip 内携带或拷贝 `sandadmin-artd/` 目录树，均属于 0.x 迁移期兼容链，已退役为旧约定；不要为新插件或新页面沿用。
 
+
+## 数据库连接安全
+
+- 生产与跨主机连接默认 `verify-full`；`localhost`、内网 IP 和容器服务名都按跨主机处理，只有 `dev/local/test` 中字面 `127.0.0.1`/`::1` 可使用本地例外。
+- `verify-full` 必须配置可读 CA 绝对路径；客户端证书与私钥必须成对配置，生产私钥不能向组/其他用户开放。PostgreSQL 固定关闭 GSSAPI 加密协商，使用 libpq `sslmode=verify-full`。
+- 只支持 `DB_CONNECTION_MODE=direct` 主库直连；事务池、语句池或代理连接模式会在启动门禁拒绝。
+- 非生产跨主机明文例外必须同时显式开启 `DB_ALLOW_INSECURE_TRANSPORT` 并填写 `DB_INSECURE_TRANSPORT_REF` 审批/审计引用；生产任何关闭加密声明都会拒绝启动。
+- 迁移 CLI 不读取 `.env`：目标优先级为 `--dsn`、`SAND_TEST_DB_URL`（生产跳过）、`DB_URL`、离散 `DB_*` 环境变量。
+
 ## 测试
 
 - 单元测试：`vendor/bin/phpunit --testsuite unit`，不需要数据库。

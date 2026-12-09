@@ -204,6 +204,7 @@ jobs:
       matrix:
         postgres_version: ["15", "17"]
     env:
+      APP_ENV: test
       SAND_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
     services:
       postgres:
@@ -266,6 +267,7 @@ jobs:
       matrix:
         mysql_version: ["8.4"]
     env:
+      APP_ENV: test
       SAND_TEST_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3306/sand_test
     services:
       mysql:

@@ -16,6 +16,9 @@ $requiredEnvKeys = [
     'DB_USER' => false,
     'DB_PASSWORD' => true,
 ];
+$databaseUrl = env('DB_URL', '');
+$databaseUrl = is_string($databaseUrl) ? trim($databaseUrl) : '';
+$hasDatabaseUrl = $databaseUrl !== '';
 $envValues = [];
 foreach ($requiredEnvKeys as $name => $allowEmpty) {
     $value = env($name);
@@ -23,31 +26,64 @@ foreach ($requiredEnvKeys as $name => $allowEmpty) {
         $envValues[$name] = $value;
         continue;
     }
-    if ($envFileExists) {
+    if ($envFileExists && !$hasDatabaseUrl) {
         throw new \RuntimeException("缺少必需的环境变量 {$name}：请在宿主根目录 .env 中设置，不存在默认值。");
     }
     $envValues[$name] = '';
 }
 
-$dbType = env('DB_TYPE', 'pgsql');
-$dbType = is_string($dbType) ? $dbType : 'pgsql';
+$dbType = env('DB_TYPE');
+if ((!is_string($dbType) || trim($dbType) === '') && $hasDatabaseUrl && preg_match('/^([A-Za-z][A-Za-z0-9+.-]*):\/\//', $databaseUrl, $databaseUrlMatches) === 1) {
+    $dbType = strtolower($databaseUrlMatches[1]);
+}
+$dbType = is_string($dbType) && trim($dbType) !== '' ? $dbType : 'pgsql';
 $normalizedType = str_replace('-', '_', strtolower($dbType));
 $isMysql = in_array($normalizedType, ['mysql', 'mysqli', 'pdo_mysql'], true);
 $isPgsql = in_array($normalizedType, ['pgsql', 'postgres', 'postgresql', 'pdo_pgsql'], true);
 $driver = $isMysql ? 'mysql' : ($isPgsql ? 'pgsql' : $dbType);
 $charset = $isMysql ? 'utf8mb4' : 'utf8';
 $collation = $isMysql ? 'utf8mb4_unicode_ci' : 'utf8';
+$dbCharset = env('DB_CHARSET');
+$dbCharset = is_string($dbCharset) && trim($dbCharset) !== '' ? $dbCharset : ($hasDatabaseUrl ? '' : $charset);
+$dbCollation = env('DB_COLLATION');
+$dbCollation = is_string($dbCollation) && trim($dbCollation) !== '' ? $dbCollation : $collation;
+
+$appEnvironment = env('APP_ENV', 'dev');
+$appEnvironment = is_string($appEnvironment) ? $appEnvironment : 'dev';
+$connectionMode = env('DB_CONNECTION_MODE', 'direct');
+$connectionMode = is_string($connectionMode) ? $connectionMode : 'direct';
+$allowInsecureTransport = env('DB_ALLOW_INSECURE_TRANSPORT', 'false');
+$allowInsecureTransport = in_array(strtolower((string) $allowInsecureTransport), ['1', 'true', 'yes', 'on'], true);
+$insecureTransportRef = env('DB_INSECURE_TRANSPORT_REF', '');
+$insecureTransportRef = is_string($insecureTransportRef) ? $insecureTransportRef : '';
+$tls = [
+    'mode' => env('DB_TLS_MODE', ''),
+    'ca' => env('DB_TLS_CA', ''),
+    'cert' => env('DB_TLS_CERT', ''),
+    'key' => env('DB_TLS_KEY', ''),
+];
+foreach ($tls as $tlsKey => $tlsValue) {
+    $tls[$tlsKey] = is_string($tlsValue) ? trim($tlsValue) : '';
+}
+
+$dbPort = trim($envValues['DB_PORT']);
 
 $connection = [
     'driver' => $driver,
+    'url' => $databaseUrl,
+    'app_env' => $appEnvironment,
+    'connection_mode' => $connectionMode,
+    'allow_insecure_transport' => $allowInsecureTransport,
+    'insecure_transport_ref' => $insecureTransportRef,
+    'tls' => $tls,
     'host' => $envValues['DB_HOST'],
-    'port' => (int) $envValues['DB_PORT'],
+    'port' => $dbPort !== '' ? $dbPort : null,
     'database' => $envValues['DB_NAME'],
     'username' => $envValues['DB_USER'],
     'password' => $envValues['DB_PASSWORD'],
     'connect_timeout' => (int) env('DB_CONNECT_TIMEOUT', 2),
-    'charset' => env('DB_CHARSET', $charset),
-    'collation' => env('DB_COLLATION', $collation),
+    'charset' => $dbCharset,
+    'collation' => $dbCollation,
     'prefix' => env('DB_PREFIX', ''),
     'strict' => true,
     'engine' => null,

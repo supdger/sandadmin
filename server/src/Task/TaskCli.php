@@ -68,21 +68,38 @@ final class TaskCli
         // config/database.php 依赖 env() 与 base_path()，CLI 下直接解析 .env 后
         // 手工组装等价连接参数，避免引入 webman 引导。
         $env = self::envMap();
+        $databaseUrl = trim($env['DB_URL'] ?? '');
         $database = $env['DB_NAME'] ?? '';
         $username = $env['DB_USER'] ?? '';
-        if ($database === '' || $username === '') {
+        if ($databaseUrl === '' && ($database === '' || $username === '')) {
             return null;
         }
-        $type = $env['DB_TYPE'] ?? 'pgsql';
+        $type = $env['DB_TYPE'] ?? '';
+        if ($type === '' && preg_match('/^([A-Za-z][A-Za-z0-9+.-]*):\/\//', $databaseUrl, $schemeMatches) === 1) {
+            $type = strtolower($schemeMatches[1]);
+        }
+        $type = $type !== '' ? $type : 'pgsql';
         $defaultPort = self::isMysqlType($type) ? 3306 : 5432;
 
         return [
             'driver' => $type,
-            'host' => $env['DB_HOST'] ?? '127.0.0.1',
-            'port' => (int) ($env['DB_PORT'] ?? $defaultPort),
+            'url' => $databaseUrl,
+            'host' => $env['DB_HOST'] ?? '',
+            'port' => isset($env['DB_PORT']) && trim($env['DB_PORT']) !== '' ? trim($env['DB_PORT']) : ($databaseUrl === '' ? $defaultPort : null),
             'database' => $database,
             'username' => $username,
             'password' => $env['DB_PASSWORD'] ?? '',
+            'connect_timeout' => (int)($env['DB_CONNECT_TIMEOUT'] ?? 2),
+            'app_env' => $env['APP_ENV'] ?? 'dev',
+            'connection_mode' => $env['DB_CONNECTION_MODE'] ?? 'direct',
+            'allow_insecure_transport' => in_array(strtolower($env['DB_ALLOW_INSECURE_TRANSPORT'] ?? 'false'), ['1', 'true', 'yes', 'on'], true),
+            'insecure_transport_ref' => $env['DB_INSECURE_TRANSPORT_REF'] ?? '',
+            'tls' => [
+                'mode' => $env['DB_TLS_MODE'] ?? '',
+                'ca' => $env['DB_TLS_CA'] ?? '',
+                'cert' => $env['DB_TLS_CERT'] ?? '',
+                'key' => $env['DB_TLS_KEY'] ?? '',
+            ],
         ];
     }
 
@@ -115,7 +132,7 @@ final class TaskCli
     private static function envMap(): array
     {
         $map = [];
-        foreach (['DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_TYPE'] as $key) {
+        foreach (['DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_TYPE', 'DB_URL', 'DB_CONNECT_TIMEOUT', 'DB_CONNECTION_MODE', 'DB_ALLOW_INSECURE_TRANSPORT', 'DB_INSECURE_TRANSPORT_REF', 'DB_TLS_MODE', 'DB_TLS_CA', 'DB_TLS_CERT', 'DB_TLS_KEY', 'APP_ENV'] as $key) {
             $value = getenv($key);
             if ($value !== false) {
                 $map[$key] = $value;

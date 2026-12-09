@@ -340,17 +340,34 @@ final class SqlDialect
     }
 
     /** @return list<string> */
-    public function sessionStatements(): array
+    public function sessionStatements(string $purpose = DatabaseSession::PURPOSE_RUNTIME): array
     {
+        if (!in_array($purpose, DatabaseSession::purposes(), true)) {
+            throw new \InvalidArgumentException('数据库会话用途非法');
+        }
+        $statementTimeout = $purpose === DatabaseSession::PURPOSE_MIGRATION ? 300000 : 5000;
         if ($this->isPostgresql()) {
-            return ['SET TIME ZONE UTC'];
+            $statements = [
+                "SET SESSION client_encoding = 'UTF8'",
+                'SET TIME ZONE UTC',
+                'SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED',
+                'SET SESSION lock_timeout = 5000',
+                'SET SESSION statement_timeout = ' . $statementTimeout,
+            ];
+            if ($purpose === DatabaseSession::PURPOSE_RUNTIME) {
+                $statements[] = 'SET SESSION idle_in_transaction_session_timeout = 10000';
+            }
+
+            return $statements;
         }
 
         return [
-            "SET SESSION time_zone = 'UTC'",
+            "SET SESSION time_zone = '+00:00'",
             "SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'",
             "SET SESSION transaction_isolation = 'READ-COMMITTED'",
+            'SET SESSION max_execution_time = 5000',
             'SET SESSION innodb_lock_wait_timeout = 5',
+            'SET SESSION lock_wait_timeout = 5',
         ];
     }
 

@@ -6,6 +6,9 @@ namespace app\bootstrap;
 
 use InvalidArgumentException;
 use Sandadmin\Domain\Stream\StreamTicker;
+use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Runtime\DatabaseStartupCheck;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Sandadmin\Infra\Stream\WorkermanTicker;
 use Sandadmin\Infra\Runtime\StartupConfigValidator;
@@ -32,8 +35,9 @@ final class RuntimeConfigGuard implements Bootstrap
      */
     public static function start(mixed $worker, ?array $config = null, ?StreamTicker $ticker = null): void
     {
+        $runtimeConfig = $config ?? self::runtimeConfig();
         try {
-            StartupConfigValidator::assertValid($config ?? self::runtimeConfig());
+            StartupConfigValidator::assertValid($runtimeConfig);
         } catch (InvalidArgumentException $error) {
             fwrite(STDERR, '[sandadmin] 启动配置校验失败: ' . $error->getMessage() . PHP_EOL);
             if (is_object($worker)) {
@@ -42,10 +46,50 @@ final class RuntimeConfigGuard implements Bootstrap
             throw $error;
         }
 
+        if (is_object($worker)) {
+            self::assertDatabaseHandshake($runtimeConfig['database'] ?? null);
+            register_shutdown_function(static function (): void {
+                try {
+                    ProcessDatabase::fromWebman()?->close();
+                } catch (\Throwable) {
+                    // 进程退出收尾只尽力释放物理会话，不掩盖先有退出原因。
+                }
+            });
+        }
+
         $recycle = ProcessRecycle::fromConfig();
         ($ticker ?? new WorkermanTicker())->every(self::MEMORY_CHECK_SECONDS, static function () use ($recycle): void {
             $recycle->checkMemory();
         });
+    }
+
+
+    /**
+     * worker fork 后的首个启动检查：完整数据库配置必须完成真实 TLS/角色握手。
+     * 握手连接立即释放，业务连接仍按进程内懒建账本重新建立并复核。
+     *
+     * @param mixed $database
+     */
+    private static function assertDatabaseHandshake(mixed $database): void
+    {
+        if (!is_array($database)) {
+            return;
+        }
+        $connections = $database['connections'] ?? null;
+        if (!is_array($connections)) {
+            return;
+        }
+        $default = $database['default'] ?? null;
+        $connection = is_string($default) && $default !== '' ? ($connections[$default] ?? null) : null;
+        if (!is_array($connection)) {
+            $connection = $connections['pgsql'] ?? null;
+        }
+        if (!is_array($connection) || !DatabaseConfig::isComplete($connection)) {
+            return;
+        }
+
+        $pdo = DatabaseStartupCheck::connect($connection);
+        unset($pdo);
     }
 
     /** @return array<mixed> */
@@ -57,6 +101,8 @@ final class RuntimeConfigGuard implements Bootstrap
             'server' => config('server', []),
             'task' => config('task', []),
             'process' => config('process', []),
+            'database' => config('database', []),
+            'think-orm' => config('think-orm', []),
         ];
     }
 }

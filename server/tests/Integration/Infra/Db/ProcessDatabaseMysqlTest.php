@@ -75,6 +75,12 @@ final class ProcessDatabaseMysqlTest extends TestCase
         self::assertNotSame($oldId, self::connectionId($rebuiltPdo));
         self::assertSame(1, self::one($database->dbal()->fetchOne('SELECT 1')));
         self::assertSame($oldDbal, $database->dbal(), 'DBAL 代理包装应跨物理重连保持稳定');
+        $settings = $rebuiltPdo->query('SELECT @@session.time_zone AS time_zone, @@session.max_execution_time AS max_execution_time');
+        self::assertNotFalse($settings);
+        $session = $settings->fetch(\PDO::FETCH_ASSOC);
+        self::assertIsArray($session);
+        self::assertSame('+00:00', self::rowString($session, 'time_zone'), '重连后必须重新核验会话时区');
+        self::assertSame(5000, self::rowInt($session, 'max_execution_time'), '重连后必须重新核验执行时限');
     }
 
     public function testRuntimeGuardRejectsRequestThatLeavesTransactionOpen(): void
@@ -101,6 +107,101 @@ final class ProcessDatabaseMysqlTest extends TestCase
             self::assertFalse($database->pdo()->inTransaction());
         }
         self::assertSame(0, $drain->inFlightRequests());
+    }
+
+
+    public function testRuntimeSessionSettingsAreVerifiedOnConnect(): void
+    {
+        $database = self::database();
+        $statement = $database->pdo()->query(
+            'SELECT @@session.time_zone AS time_zone, @@session.sql_mode AS sql_mode, '
+            . '@@session.transaction_isolation AS transaction_isolation, @@session.max_execution_time AS max_execution_time, '
+            . '@@session.innodb_lock_wait_timeout AS innodb_lock_wait_timeout, @@session.lock_wait_timeout AS lock_wait_timeout, '
+            . '@@session.character_set_connection AS character_set_connection'
+        );
+        self::assertNotFalse($statement);
+        $row = $statement->fetch(\PDO::FETCH_ASSOC);
+        self::assertIsArray($row);
+        self::assertSame('+00:00', self::rowString($row, 'time_zone'));
+        self::assertStringContainsString('ONLY_FULL_GROUP_BY', strtoupper(self::rowString($row, 'sql_mode')));
+        self::assertStringContainsString('STRICT_ALL_TABLES', strtoupper(self::rowString($row, 'sql_mode')));
+        self::assertSame('READ-COMMITTED', strtoupper(self::rowString($row, 'transaction_isolation')));
+        self::assertSame(5000, self::rowInt($row, 'max_execution_time'));
+        self::assertSame(5, self::rowInt($row, 'innodb_lock_wait_timeout'));
+        self::assertSame(5, self::rowInt($row, 'lock_wait_timeout'));
+        self::assertSame('utf8mb4', strtolower(self::rowString($row, 'character_set_connection')));
+        $database->close();
+    }
+
+    public function testClosingPhysicalSessionStalesPreparedStatements(): void
+    {
+        $database = self::database();
+        $driverStatement = $database->dbal()->prepare('SELECT 1')->getWrappedStatement();
+        $database->close();
+
+        $this->expectException(\Doctrine\DBAL\Driver\Exception::class);
+        $driverStatement->execute();
+    }
+
+    public function testClosingPhysicalSessionStalesDirectPdoPreparedStatements(): void
+    {
+        $database = self::database();
+        $statement = $database->pdo()->prepare('SELECT 1');
+        self::assertNotFalse($statement);
+        $database->close();
+
+        $this->expectException(\PDOException::class);
+        $statement->execute();
+    }
+
+    public function testDbalAndDirectSlowQueriesAreEachRecordedExactlyOnce(): void
+    {
+        $database = self::database();
+        $logFile = tempnam(sys_get_temp_dir(), 'sand-slow-');
+        self::assertIsString($logFile);
+        $previous = ini_set('error_log', $logFile);
+        try {
+            $database->dbal()->prepare('SELECT SLEEP(1.1)')->executeQuery();
+            $database->pdo()->prepare('SELECT SLEEP(1.1)')->execute();
+        } finally {
+            if (is_string($previous)) {
+                ini_set('error_log', $previous);
+            }
+        }
+        $lines = file($logFile, FILE_IGNORE_NEW_LINES) ?: [];
+        unlink($logFile);
+        $dbalEvents = array_filter($lines, static fn (string $line): bool => str_contains($line, '"entry":"dbal_prepared_execute"'));
+        $directEvents = array_filter($lines, static fn (string $line): bool => str_contains($line, '"entry":"pdo_prepared_execute"'));
+        self::assertCount(1, $dbalEvents, 'DBAL 慢查询必须只记录一次');
+        self::assertCount(1, $directEvents, 'PDO 直连慢查询必须只记录一次');
+    }
+
+    /** @param array<array-key, mixed> $row */
+    private static function rowString(array $row, string $key): string
+    {
+        $value = $row[$key] ?? null;
+        if (is_string($value)) {
+            return $value;
+        }
+        if (is_scalar($value)) {
+            return (string)$value;
+        }
+
+        return '';
+    }
+
+    /** @param array<array-key, mixed> $row */
+    private static function rowInt(array $row, string $key): int
+    {
+        $value = $row[$key] ?? null;
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value) && preg_match('/^-?\d+$/', $value) === 1) {
+            return (int)$value;
+        }
+
+        return 0;
     }
 
     private static function one(mixed $value): int
@@ -143,6 +244,6 @@ final class ProcessDatabaseMysqlTest extends TestCase
         $url = getenv('SAND_TEST_DB_URL');
         self::assertIsString($url);
 
-        return ['url' => $url, 'connect_timeout' => 2];
+        return ['url' => $url, 'connect_timeout' => 2, 'app_env' => 'test'];
     }
 }

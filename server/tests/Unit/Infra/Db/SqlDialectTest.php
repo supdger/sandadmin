@@ -243,13 +243,35 @@ final class SqlDialectTest extends TestCase
         self::assertTrue($postgresql->booleanValue(true));
         self::assertSame(1, $mysql->booleanValue(true));
         self::assertSame(0, $mysql->booleanValue(false));
-        self::assertSame(['SET TIME ZONE UTC'], $postgresql->sessionStatements());
         self::assertSame(
             [
-                "SET SESSION time_zone = 'UTC'",
+                "SET SESSION client_encoding = 'UTF8'",
+                'SET TIME ZONE UTC',
+                'SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED',
+                'SET SESSION lock_timeout = 5000',
+                'SET SESSION statement_timeout = 5000',
+                'SET SESSION idle_in_transaction_session_timeout = 10000',
+            ],
+            $postgresql->sessionStatements(),
+        );
+        self::assertSame(
+            [
+                "SET SESSION client_encoding = 'UTF8'",
+                'SET TIME ZONE UTC',
+                'SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED',
+                'SET SESSION lock_timeout = 5000',
+                'SET SESSION statement_timeout = 300000',
+            ],
+            $postgresql->sessionStatements(\Sandadmin\Infra\Db\DatabaseSession::PURPOSE_MIGRATION),
+        );
+        self::assertSame(
+            [
+                "SET SESSION time_zone = '+00:00'",
                 "SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'",
                 "SET SESSION transaction_isolation = 'READ-COMMITTED'",
+                'SET SESSION max_execution_time = 5000',
                 'SET SESSION innodb_lock_wait_timeout = 5',
+                'SET SESSION lock_wait_timeout = 5',
             ],
             $mysql->sessionStatements(),
         );
