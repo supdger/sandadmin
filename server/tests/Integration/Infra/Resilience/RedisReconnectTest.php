@@ -32,26 +32,36 @@ final class RedisReconnectTest extends TestCase
             self::assertTrue($admin->auth($password));
         }
         $killed = $admin->rawCommand('CLIENT', 'KILL', 'ID', (string) $clientId);
-        self::assertNotFalse($killed);
+        $killedCount = is_int($killed) ? $killed : (is_numeric($killed) ? (int) $killed : 0);
+        self::assertGreaterThanOrEqual(1, $killedCount);
 
         self::assertTrue($client->ping());
         self::assertSame('before', $client->get($key));
+        self::assertTrue($client->set($key, 'after'));
+        self::assertSame('after', $client->get($key));
         $admin->del($key);
         $admin->close();
+    }
+
+    private static function envValue(string $name): ?string
+    {
+        $value = getenv($name);
+
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     /** @return array{0: string, 1: int, 2: string, 3: int} */
     private static function redisConfig(): array
     {
-        $host = getenv('SAND_TEST_REDIS_HOST');
-        $port = getenv('SAND_TEST_REDIS_PORT');
-        $password = getenv('SAND_TEST_REDIS_PASSWORD');
-        $database = getenv('SAND_TEST_REDIS_DB');
+        $host = self::envValue('SAND_TEST_REDIS_HOST') ?? self::envValue('REDIS_HOST');
+        $port = self::envValue('SAND_TEST_REDIS_PORT') ?? self::envValue('REDIS_PORT');
+        $password = self::envValue('SAND_TEST_REDIS_PASSWORD') ?? self::envValue('REDIS_PASSWORD');
+        $database = self::envValue('SAND_TEST_REDIS_DB') ?? self::envValue('REDIS_DB');
 
         return [
-            is_string($host) && $host !== '' ? $host : '127.0.0.1',
+            $host ?? '127.0.0.1',
             is_string($port) && ctype_digit($port) ? (int) $port : 6379,
-            is_string($password) ? $password : '',
+            $password ?? '',
             is_string($database) && ctype_digit($database) ? (int) $database : 0,
         ];
     }

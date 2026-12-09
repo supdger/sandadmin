@@ -27,15 +27,31 @@ final class ProcessRecycle
 
     private bool $recycleRequested = false;
 
+    /** @var \Closure(): bool */
+    private readonly \Closure $signalAvailable;
+
+    /** @var \Closure(int, int): bool */
+    private readonly \Closure $sendSignal;
+
+    /**
+     * @param null|\Closure(): bool $signalAvailable 信号能力判定替身，测试注入
+     * @param null|\Closure(int, int): bool $sendSignal 信号发送替身：入参 pid 与信号编号
+     */
     public function __construct(
         private readonly int $maxRequests,
         private readonly int $memoryWatermarkBytes,
         private readonly ?MetricsRegistry $metrics = null,
         private readonly ?WorkerRecycleHistory $history = null,
+        ?\Closure $signalAvailable = null,
+        ?\Closure $sendSignal = null,
     ) {
         if ($maxRequests < 0 || $memoryWatermarkBytes < 0) {
             throw new \InvalidArgumentException('回收阈值为 0（不启用）或正数');
         }
+        $this->signalAvailable = $signalAvailable ?? static fn (): bool => self::canSignal();
+        $this->sendSignal = $sendSignal ?? static function (int $pid, int $signal): bool {
+            return posix_kill($pid, $signal);
+        };
     }
 
     /**
@@ -132,19 +148,43 @@ final class ProcessRecycle
 
     private function recycle(string $reason): void
     {
-        if ($this->recycleRequested || !self::canSignal()) {
+        if ($this->recycleRequested || !($this->signalAvailable)()) {
+            return;
+        }
+        $pid = function_exists('posix_getpid') ? posix_getpid() : (int) getmypid();
+        try {
+            $sent = ($this->sendSignal)($pid, SIGUSR2);
+        } catch (\Throwable $error) {
+            $this->logEvent('worker_recycle_signal_failed', $reason, ['error' => $error::class]);
+            return;
+        }
+        if (!$sent) {
+            $this->logEvent('worker_recycle_signal_failed', $reason);
             return;
         }
         $this->recycleRequested = true;
-        $this->history?->note($reason);
+        try {
+            $this->history?->note($reason);
+        } catch (\Throwable $error) {
+            $this->logEvent('worker_recycle_history_failed', $reason, ['error' => $error::class]);
+        }
         $this->metrics?->increment('sandadmin_worker_recycle_total', ['reason' => $reason]);
-        Worker::log(json_encode([
-            'event' => 'worker_recycle_triggered',
-            'reason' => $reason,
-            'pid' => getmypid(),
-            'time' => gmdate('c'),
-        ], JSON_UNESCAPED_SLASHES) ?: 'worker recycle triggered');
-        posix_kill(posix_getpid(), SIGUSR2);
+        $this->logEvent('worker_recycle_triggered', $reason);
+    }
+
+    /** @param array<string, string> $extra */
+    private function logEvent(string $event, string $reason, array $extra = []): void
+    {
+        try {
+            Worker::log(json_encode([
+                'event' => $event,
+                'reason' => $reason,
+                'pid' => getmypid(),
+                'time' => gmdate('c'),
+            ] + $extra, JSON_UNESCAPED_SLASHES) ?: $event);
+        } catch (\Throwable) {
+            // 日志后端异常不能反过来阻断已触发的回收。
+        }
     }
 
     private static function canSignal(): bool

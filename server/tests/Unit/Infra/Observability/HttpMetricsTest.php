@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Infra\Observability;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Observability\HttpMetrics;
 use Sandadmin\Infra\Observability\MetricsRegistry;
@@ -43,8 +44,45 @@ final class HttpMetricsTest extends TestCase
         $metrics->observe($request, new Response(500), 0.01);
         $text = $registry->render();
 
-        self::assertStringContainsString('route="high-risk"', $text);
-        self::assertStringContainsString('sandadmin_http_errors_total{method="POST",route="high-risk",worker_pid="' . \Sandadmin\Infra\Observability\MetricsRegistry::resolveWorkerPid() . '"} 1', $text);        self::assertStringNotContainsString('password', $text);
+        self::assertStringContainsString('route="sensitive_admin"', $text);
+        self::assertStringContainsString('sandadmin_http_errors_total{method="POST",route="sensitive_admin",worker_pid="' . MetricsRegistry::resolveWorkerPid() . '"} 1', $text);
+        self::assertStringNotContainsString('password', $text);
+    }
+
+    #[DataProvider('sensitiveAdminPaths')]
+    public function testSensitiveAdminRoutesShareGroupLabel(string $path): void
+    {
+        $metrics = new HttpMetrics(new MetricsRegistry());
+        $request = self::request('GET ' . $path . ' HTTP/1.1');
+
+        self::assertSame('sensitive_admin', $metrics->routeTemplate($request));
+    }
+
+    /** @return list<array{0: string}> */
+    public static function sensitiveAdminPaths(): array
+    {
+        return [
+            ['/api/admin/v1/users/42/roles'],
+            ['/api/admin/v1/roles/7/permissions'],
+            ['/api/admin/v1/auth/mfa/verify'],
+            ['/api/admin/v1/sudo/confirm'],
+            ['/api/admin/v1/machine-tokens'],
+            ['/api/admin/v1/signing-keys/issue'],
+        ];
+    }
+
+    public function testSeparateSensitiveRoutesAggregateIntoOneSeries(): void
+    {
+        $registry = new MetricsRegistry();
+        $metrics = new HttpMetrics($registry);
+        foreach (['/api/admin/v1/users/42/roles', '/api/admin/v1/signing-keys/issue'] as $path) {
+            $metrics->observe(self::request('PUT ' . $path . ' HTTP/1.1'), new Response(200), 0.01);
+        }
+        $text = $registry->render();
+
+        self::assertStringContainsString('sandadmin_http_requests_total{method="PUT",route="sensitive_admin",status_class="2xx",worker_pid="' . MetricsRegistry::resolveWorkerPid() . '"} 2', $text);
+        self::assertStringNotContainsString('signing-keys', $text);
+        self::assertStringNotContainsString('/roles', $text);
     }
 
     private static function request(string $head): Request

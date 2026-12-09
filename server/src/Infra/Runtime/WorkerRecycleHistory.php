@@ -35,21 +35,36 @@ final class WorkerRecycleHistory
         $this->assertReason($reason);
         $handle = @fopen($this->file, 'c+');
         if (!is_resource($handle)) {
-            return;
+            throw new \RuntimeException('worker recycle ledger open failed');
         }
+        $locked = false;
         try {
             if (!flock($handle, LOCK_EX)) {
-                return;
+                throw new \RuntimeException('worker recycle ledger lock failed');
             }
+            $locked = true;
             $totals = $this->readTotals($handle);
             $totals[$reason] = ($totals[$reason] ?? 0) + 1;
             ksort($totals);
+            $encoded = json_encode($totals, JSON_UNESCAPED_SLASHES);
+            if (!is_string($encoded)) {
+                throw new \RuntimeException('worker recycle ledger encode failed');
+            }
             rewind($handle);
-            ftruncate($handle, 0);
-            fwrite($handle, json_encode($totals, JSON_UNESCAPED_SLASHES) ?: '{}');
-            fflush($handle);
-            flock($handle, LOCK_UN);
+            if (!ftruncate($handle, 0)) {
+                throw new \RuntimeException('worker recycle ledger truncate failed');
+            }
+            $written = fwrite($handle, $encoded);
+            if ($written !== strlen($encoded)) {
+                throw new \RuntimeException('worker recycle ledger write failed');
+            }
+            if (!fflush($handle)) {
+                throw new \RuntimeException('worker recycle ledger flush failed');
+            }
         } finally {
+            if ($locked) {
+                flock($handle, LOCK_UN);
+            }
             fclose($handle);
         }
     }

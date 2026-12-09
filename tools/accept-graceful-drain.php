@@ -628,6 +628,7 @@ function gdMain(array $argv): int
     @unlink($flagFile . '.lock');
     $ports = [];
     $masterPid = null;
+    $hasStartedProcess = false;
     $environment = [];
     $children = [];
     $exitCode = 1;
@@ -644,6 +645,7 @@ function gdMain(array $argv): int
         if ($startExit !== 0) {
             throw new RuntimeException('webman 启动命令退出码 ' . $startExit);
         }
+        $hasStartedProcess = true;
         $deadline = microtime(true) + 3.0;
         do {
             $candidate = gdReadPidFile($pidFile);
@@ -806,7 +808,10 @@ function gdMain(array $argv): int
         proc_close($child);
     }
     $cleanupFailed = false;
-    $cleanupPid = $masterPid ?? gdReadPidFile($pidFile);
+    $cleanupPid = $masterPid;
+    if ($cleanupPid === null && $hasStartedProcess) {
+        $cleanupPid = gdReadPidFile($pidFile);
+    }
     if ($cleanupPid !== null && gdStopWebman($cleanupPid, $serverDir, $startFile, $environment, $logFile) === false) {
         fwrite(STDERR, "FAIL webman 停止失败或主进程不属于本次验收\n");
         $cleanupFailed = true;

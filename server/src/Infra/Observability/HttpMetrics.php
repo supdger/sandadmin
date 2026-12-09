@@ -16,6 +16,24 @@ final class HttpMetrics
     /** @var list<float> 秒 */
     private const DURATION_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
 
+    private const SENSITIVE_ROUTE_LABEL = 'sensitive_admin';
+
+    /** @var list<string> 管理面高危能力的路径段；命中后只暴露统一分组，不暴露具体功能使用次数。 */
+    private const SENSITIVE_PATTERNS = [
+        '#/(?:auth|mfa|totp|sudo)(?:/|$)#',
+        '#/password(?:/|$)#',
+        '#/reset-password(?:/|$)#',
+        '#/session(?:/|$)#',
+        '#/mcp(?:/|$)#',
+        '#/roles(?:/|$)#',
+        '#/users/[^/]+/roles(?:/|$)#',
+        '#/permissions(?:/|$)#',
+        '#/(?:api-|machine-)?tokens?(?:/|$)#',
+        '#/(?:signing-)?keys?(?:/|$)#',
+        '#/(?:secrets|credentials)(?:/|$)#',
+        '#/(?:issue|sign)(?:/|$)#',
+    ];
+
     public function __construct(private readonly MetricsRegistry $registry)
     {
     }
@@ -48,7 +66,7 @@ final class HttpMetrics
     {
         $path = $this->rawPath($request);
         if ($this->isHighRisk($path)) {
-            return 'high-risk';
+            return self::SENSITIVE_ROUTE_LABEL;
         }
         try {
             $template = $request->route->getPath();
@@ -72,8 +90,8 @@ final class HttpMetrics
     /** 高危接口只保留类别标签，避免路径细节、账号状态或安全功能使用量在抓取面展开。 */
     private function isHighRisk(string $path): bool
     {
-        foreach (['/auth/', '/password', '/token', '/session', '/mcp', '/reset-password', '/sudo'] as $needle) {
-            if (str_contains($path, $needle)) {
+        foreach (self::SENSITIVE_PATTERNS as $pattern) {
+            if (preg_match($pattern, $path) === 1) {
                 return true;
             }
         }
