@@ -32,13 +32,15 @@ final class IdGeneratorGuard implements Bootstrap
      */
     public static function start(mixed $worker, ?array $idgenConfig = null, ?callable $alarm = null, ?array $processConfig = null, ?array $pluginConfig = null): void
     {
+        $processes = $processConfig ?? self::processConfig();
+        $plugins = $pluginConfig ?? self::pluginConfig();
+        [$processName, $workerId] = self::workerIdentity($worker);
         try {
-            $plan = SnowflakeNodePlan::fromConfigs(
-                $processConfig ?? self::processConfig(),
-                $pluginConfig ?? self::pluginConfig(),
-            );
+            if (!SnowflakeNodePlan::usesIdGenerator($processName, $processes, $plugins)) {
+                return;
+            }
+            $plan = SnowflakeNodePlan::fromConfigs($processes, $plugins);
             $config = SnowflakeConfig::fromArray($idgenConfig ?? self::idgenConfig(), $plan->workerTotal);
-            [$processName, $workerId] = self::workerIdentity($worker);
             $nodeId = $plan->resolveNodeId($config->nodeBase, $processName, $workerId);
         } catch (SnowflakeConfigException $error) {
             fwrite(STDERR, '[sandadmin] ' . $error->getMessage() . PHP_EOL);
