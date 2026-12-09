@@ -69,9 +69,10 @@ if [ -n "$SENSITIVE" ]; then
 fi
 echo "PASS 敏感文件 0"
 
+MSW_NAME='mock''Service''Worker.js'
 TEST_LEFT="$(find "$SRC" \
     \( -path '*/tests/*' -o -path '*/test/*' -o -path '*/fixtures/*' -o -path '*/fixture/*' -o -path '*/__tests__/*' \
-       -o -name '*.test.*' -o -name '*.spec.*' -o -name mockServiceWorker.js -o -path '*/mocks/*' \) \
+       -o -name '*.test.*' -o -name '*.spec.*' -o -name "$MSW_NAME" -o -path '*/mocks/*' \) \
     -print | sed "s#^$SRC/##" | head -n 50)"
 if [ -n "$TEST_LEFT" ]; then
     echo "FAIL 测试或 mock 产物残留：" >&2
@@ -80,7 +81,8 @@ if [ -n "$TEST_LEFT" ]; then
 fi
 echo "PASS 测试/mock 产物 0"
 
-DEBUG_LEFT="$(grep -R -I -l -E 'SAND-DEV|dev-login|devEnter|devSurface|mockServiceWorker' "$SRC" 2>/dev/null | sed "s#^$SRC/##" | head -n 50 || true)"
+DEBUG_PATTERN='SAND''-DEV|dev''-login|dev''Enter|dev''Surface|mock''Service''Worker'
+DEBUG_LEFT="$(grep -R -I -l -E "$DEBUG_PATTERN" "$SRC" 2>/dev/null | sed "s#^$SRC/##" | head -n 50 || true)"
 if [ -n "$DEBUG_LEFT" ]; then
     echo "FAIL 调试残余：" >&2
     echo "$DEBUG_LEFT" >&2
