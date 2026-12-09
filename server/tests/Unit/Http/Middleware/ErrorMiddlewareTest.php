@@ -102,6 +102,20 @@ final class ErrorMiddlewareTest extends TestCase
         );
     }
 
+
+    public function testMapsDatabaseFailureTo503WithRetryAfter(): void
+    {
+        $stack = $this->stack();
+        $response = $stack->dispatch(self::request('X-Request-Id: req-12345678'), fn (Request $current): Response => $stack->errors->process($current, static function (Request $request): Response {
+            throw \Sandadmin\Infra\Db\DatabaseFailure::writeOutcomeUnknown();
+        }));
+        $body = $this->decode($response);
+
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame('WRITE_OUTCOME_UNKNOWN', $body['code']);
+        self::assertSame('1', $response->getHeader('Retry-After'));
+    }
+
     public function testUnknownErrorsOmitInternalsAndStillReturnRequestId(): void
     {
         $stack = $this->stack();

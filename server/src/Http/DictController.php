@@ -10,6 +10,8 @@ namespace Sandadmin\Http;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Infra\Db\DatabaseFailure;
+use Sandadmin\Infra\Db\VerifiedDatabaseSubject;
 use Sandadmin\Module\Dict\DictException;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
@@ -31,10 +33,21 @@ final class DictController
     public function index(Request $request): Response
     {
         return $this->run($request, PermissionRegistry::DICT_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
-            unset($actor);
             $keyword = $this->query($request)['keyword'] ?? null;
+            $keyword = is_string($keyword) ? $keyword : null;
+            $routing = $kernel->hostRouting();
+            if ($routing === null || $actor->userId <= 0) {
+                return ApiOutcome::ok($kernel->dicts->listTypes($keyword), $requestId);
+            }
+            $use = $kernel->beginDatabaseUse();
+            try {
+                $use->bindSubject(VerifiedDatabaseSubject::forUser($actor->userId));
+                $result = $routing->read($use, fn ($reader): array => $kernel->dicts->listTypesRead($keyword, $reader));
 
-            return ApiOutcome::ok($kernel->dicts->listTypes(is_string($keyword) ? $keyword : null), $requestId);
+                return ApiOutcome::ok($result, $requestId);
+            } finally {
+                $use->close();
+            }
         });
     }
 
@@ -125,6 +138,13 @@ final class DictController
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (DictException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+        } catch (DatabaseFailure $error) {
+            $message = $error->category === 'WRITE_OUTCOME_UNKNOWN'
+                ? '写入结果暂时无法确认，请不要重复提交，稍后用原幂等键查询'
+                : '数据库暂时不可用，请稍后再试';
+            $response = $this->send(ApiOutcome::fail(503, $error->category, $message, [], $requestId));
+
+            return $response->withHeader('Retry-After', '1');
         } catch (Throwable $error) {
             error_log('DictController 异常 ' . $error::class . ': ' . $error->getMessage());
 

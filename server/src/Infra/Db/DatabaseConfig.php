@@ -42,7 +42,7 @@ final class DatabaseConfig
             ?? self::readString($urlParams, ['charset'])
             ?? ($driver === 'pdo_mysql' ? 'utf8mb4' : 'utf8');
 
-        if ($host === '' || $port < 1 || $dbname === '' || $user === '') {
+        if ($host === '' || $port < 1 || $port > 65535 || $dbname === '' || $user === '') {
             throw new \InvalidArgumentException('数据库配置不完整');
         }
 

@@ -34,19 +34,56 @@ final class PdoError
     /** MySQL 连接故障常报 HY000，需要按错误信息的驱动错误码再分类。 */
     private static function isMysqlConnectionError(\PDOException $error): bool
     {
-        $info = $error->errorInfo;
-        if (!is_array($info)) {
-            return false;
-        }
-        $driverCode = $info[1] ?? null;
-        if (is_string($driverCode) && preg_match('/^\d+$/', $driverCode) === 1) {
-            $driverCode = (int) $driverCode;
-        }
+        $driverCode = self::driverCode($error);
 
         return is_int($driverCode) && in_array($driverCode, [2002, 2003, 2006, 2013, 2055], true);
     }
 
-    private static function sqlState(\PDOException $error): string
+    /** 明确只读拒写；MySQL 1290 必须由调用侧结合角色探测复核后才按只读处理。 */
+    public static function isReadOnlyFailure(\PDOException $error): bool
+    {
+        $state = self::sqlState($error);
+        if ($state === '25006') {
+            return true;
+        }
+        $driverCode = self::driverCode($error);
+
+        return $driverCode === 1792;
+    }
+
+    /** MySQL 1290 只是候选信号，必须由当前角色探针确认，不能直接当地理拓扑结论。 */
+    public static function isMysqlReadOnly(\PDOException $error): bool
+    {
+        return self::driverCode($error) === 1290;
+    }
+
+    /** 事务冲突、锁等待或语句超时；保留细目但不自动重放事务。 */
+    public static function isConflictOrTimeout(\PDOException $error): bool
+    {
+        $state = self::sqlState($error);
+        if (in_array($state, ['40001', '40P01', '55P03', '57014'], true)) {
+            return true;
+        }
+        $driverCode = self::driverCode($error);
+
+        return is_int($driverCode) && in_array($driverCode, [1205, 1213, 3024], true);
+    }
+
+    public static function driverCode(\PDOException $error): ?int
+    {
+        $info = $error->errorInfo;
+        if (!is_array($info)) {
+            return null;
+        }
+        $driverCode = $info[1] ?? null;
+        if (is_string($driverCode) && preg_match('/^\d+$/', $driverCode) === 1) {
+            return (int) $driverCode;
+        }
+
+        return is_int($driverCode) ? $driverCode : null;
+    }
+
+    public static function sqlState(\PDOException $error): string
     {
         $info = $error->errorInfo;
         if (is_array($info) && isset($info[0]) && is_string($info[0])) {

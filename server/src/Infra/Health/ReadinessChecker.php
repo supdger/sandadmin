@@ -31,16 +31,21 @@ final class ReadinessChecker
     /** @var Closure(): bool|null null 表示本部署未启用 Redis */
     private readonly ?Closure $redisProbe;
 
+    /** @var Closure(): string */
+    private readonly Closure $replicaProbe;
+
     /**
      * @param callable(): bool $databaseProbe
      * @param callable(): array{ok: bool, applied: int, pending: int, current: ?string, expected: ?string} $migrationProbe
      * @param callable(): bool|null $redisProbe
+     * @param callable(): string|null $replicaProbe
      */
-    public function __construct(callable $databaseProbe, callable $migrationProbe, ?callable $redisProbe)
+    public function __construct(callable $databaseProbe, callable $migrationProbe, ?callable $redisProbe, ?callable $replicaProbe = null)
     {
         $this->databaseProbe = Closure::fromCallable($databaseProbe);
         $this->migrationProbe = Closure::fromCallable($migrationProbe);
         $this->redisProbe = $redisProbe === null ? null : Closure::fromCallable($redisProbe);
+        $this->replicaProbe = $replicaProbe === null ? static fn (): string => 'not_configured' : Closure::fromCallable($replicaProbe);
     }
 
     public static function fromWebman(): ?self
@@ -67,6 +72,7 @@ final class ReadinessChecker
                     return self::migrationStatus($database, $catalog);
                 },
                 self::redisProbe(),
+                self::replicaProbe(),
             );
         } catch (\Throwable) {
             return null;
@@ -130,6 +136,16 @@ final class ReadinessChecker
             }
         }
 
+        $replica = 'not_configured';
+        try {
+            $candidate = ($this->replicaProbe)();
+            if (in_array($candidate, ['not_configured', 'ok', 'degraded'], true)) {
+                $replica = $candidate;
+            }
+        } catch (\Throwable) {
+            $replica = 'degraded';
+        }
+
         return new ReadinessReport(
             $database,
             $redis,
@@ -138,6 +154,7 @@ final class ReadinessChecker
             max(0, (int) $migration['pending']),
             is_string($migration['current']) ? $migration['current'] : null,
             is_string($migration['expected']) ? $migration['expected'] : null,
+            $replica,
         );
     }
 
@@ -181,6 +198,24 @@ final class ReadinessChecker
             'current' => $current,
             'expected' => $expected,
         ];
+    }
+
+
+    /** 副本降级只观测不否决 ready；未配置显式 not_configured。 */
+    private static function replicaProbe(): Closure
+    {
+        return static function (): string {
+            $registry = \Sandadmin\Infra\Db\ConnectionRegistry::fromWebman();
+            if (!$registry instanceof \Sandadmin\Infra\Db\ConnectionRegistry) {
+                return 'not_configured';
+            }
+            $definition = $registry->definitions()['host'] ?? null;
+            if (!$definition instanceof \Sandadmin\Infra\Db\ConnectionDefinition || !$definition->hasReplica()) {
+                return 'not_configured';
+            }
+
+            return $registry->host()->heartbeat()->eligible() ? 'ok' : 'degraded';
+        };
     }
 
     /** @return (Closure(): bool)|null */

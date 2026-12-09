@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\ConnectionRegistry;
+use Sandadmin\Infra\Db\DatabaseUse;
 use Sandadmin\Infra\Db\ProcessDatabase;
 
 /**
@@ -36,16 +38,22 @@ final class TaskWorker
         try {
             $database = ProcessDatabase::fromWebman();
             $database?->beginUse();
-            $runtime = TaskRuntime::fromWebman();
-            if ($runtime === null) {
-                return;
-            }
-            for ($index = 0; $index < $maxBatch; $index++) {
-                if ($runtime->executor->tick() === null) {
-                    break;
+            $registry = ConnectionRegistry::fromWebman();
+            $use = $registry instanceof ConnectionRegistry ? $registry->beginUse() : DatabaseUse::begin(null);
+            try {
+                $runtime = TaskRuntime::fromWebman();
+                if ($runtime === null) {
+                    return;
                 }
+                for ($index = 0; $index < $maxBatch; $index++) {
+                    if ($runtime->executor->tick() === null) {
+                        break;
+                    }
+                }
+                $database?->assertNoTransaction();
+            } finally {
+                $use->close();
             }
-            $database?->assertNoTransaction();
         } catch (\Throwable $exception) {
             // 连接可能已断开：下个周期重建运行时，ProcessDatabase 负责探活重连
             error_log('task_worker tick 异常 ' . $exception::class . ': ' . $exception->getMessage());

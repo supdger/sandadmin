@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Http\Middleware;
 
 use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Infra\Db\ConnectionRegistry;
+use Sandadmin\Infra\Db\DatabaseUse;
 use Sandadmin\Infra\Db\IlluminateTransactionGuard;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Db\ThinkOrmGuard;
@@ -35,16 +37,30 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
 
     private readonly ?ProcessDatabase $database;
 
+    private readonly ?ConnectionRegistry $connections;
+
+    /** @var \Closure(): DatabaseUse */
+    private readonly \Closure $useFactory;
+
+    /**
+     * @param callable(): DatabaseUse|null $useFactory
+     */
     public function __construct(
         ?RequestContextStore $contexts = null,
         ?ProcessRecycle $recycle = null,
         ?WorkerDrain $drain = null,
         ?ProcessDatabase $database = null,
+        ?ConnectionRegistry $connections = null,
+        ?callable $useFactory = null,
     ) {
         $this->contexts = $contexts ?? new RequestContextStore();
         $this->recycle = $recycle ?? ProcessRecycle::fromConfig();
         $this->drain = $drain ?? self::sharedDrain();
         $this->database = $database ?? ProcessDatabase::fromWebman();
+        $this->connections = $connections ?? ConnectionRegistry::fromWebman();
+        $this->useFactory = $useFactory === null
+            ? fn (): DatabaseUse => $this->connections instanceof ConnectionRegistry ? $this->connections->beginUse() : DatabaseUse::begin(null)
+            : \Closure::fromCallable($useFactory);
     }
 
     public function process(Request $request, callable $handler): Response
@@ -52,6 +68,7 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
         $connection = $request->connection;
         $this->drain->beginRequest($connection);
         $this->database?->beginUse();
+        $use = ($this->useFactory)();
         try {
             $response = ($handler)($request);
         } finally {
@@ -72,9 +89,13 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
                 }
             } finally {
                 try {
-                    $this->recycle->noteRequest();
+                    $use->close();
                 } finally {
-                    $this->drain->endRequest($connection);
+                    try {
+                        $this->recycle->noteRequest();
+                    } finally {
+                        $this->drain->endRequest($connection);
+                    }
                 }
             }
         }

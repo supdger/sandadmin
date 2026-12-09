@@ -74,6 +74,36 @@ final class ReadinessCheckerTest extends TestCase
         self::assertFalse($report->migrations);
     }
 
+
+    public function testRequiredRedisRoleStillGatesReady(): void
+    {
+        $checker = new ReadinessChecker(
+            static fn (): bool => true,
+            static fn (): array => ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+            static fn (): bool => false,
+            static fn (): string => 'ok',
+        );
+        $report = $checker->check();
+
+        self::assertFalse($report->ready());
+        self::assertSame('fail', $report->checks()['redis']['status']);
+        self::assertSame('ok', $report->checks()['database_replica']['status']);
+    }
+
+    public function testReplicaDegradedDoesNotRejectReadiness(): void
+    {
+        $checker = new ReadinessChecker(
+            static fn (): bool => true,
+            static fn (): array => ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+            null,
+            static fn (): string => 'degraded',
+        );
+        $report = $checker->check();
+
+        self::assertTrue($report->ready());
+        self::assertSame('degraded', $report->checks()['database_replica']['status']);
+    }
+
     public function testRedisEnabledFollowsRealFeatureConfiguration(): void
     {
         self::assertFalse(ReadinessChecker::redisEnabled('file', 'file', 'file', 'db'));

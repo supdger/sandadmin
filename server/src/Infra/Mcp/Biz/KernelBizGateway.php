@@ -61,7 +61,12 @@ final class KernelBizGateway implements BizGateway
             if (!$kernel instanceof BizKernel) {
                 return BizReply::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试');
             }
-            $actor = $this->actors->resolve($identity, $kernel->connection);
+            $use = $kernel->beginDatabaseUse();
+            try {
+                $actor = $this->actors->resolve($identity, $kernel->authzConnection($use));
+            } finally {
+                $use->close();
+            }
             if ($actor === null) {
                 return BizReply::fail(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录');
             }

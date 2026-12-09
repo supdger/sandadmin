@@ -159,3 +159,7 @@ x-connections:
 路由在 `server/config/route.php` 的哨兵段手写、不进本契约 paths，
 打包时由开发构建剔除；dev 工具走顶层 `x-mcp-tools` 且必须
 `dev_only: true`。生产制品整条链不存在。
+
+## 8. 数据库故障与内部指标边界
+
+主库明确拒写映射 `503 DEPENDENCY_UNAVAILABLE` 且带 `Retry-After: 1`；写语句、事务或 COMMIT 发出后断线且无法确认结果映射 `503 WRITE_OUTCOME_UNKNOWN`，调用方只能凭既有幂等凭据查询确认，框架零次自动重放。`/metrics` 是内部只读快照，不属于公开 v1 契约信封；它由独立监听器和部署网络 ACL 限制来源，指标标签只允许逻辑名、角色、固定原因和路由模板。

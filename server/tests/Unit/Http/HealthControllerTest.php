@@ -93,6 +93,7 @@ final class HealthControllerTest extends TestCase
                 'message' => 'ready-message',
                 'checks' => [
                     'database' => ['status' => 'ok'],
+                    'database_replica' => ['status' => 'not_configured'],
                     'redis' => ['status' => 'disabled'],
                     'migration' => ['status' => 'ok', 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
                 ],
@@ -122,6 +123,29 @@ final class HealthControllerTest extends TestCase
         $redis = $checks['redis'] ?? null;
         self::assertIsArray($redis);
         self::assertSame('fail', $redis['status'] ?? null);
+    }
+
+
+    public function testReplicaDegradationKeepsReady(): void
+    {
+        $checker = new \Sandadmin\Infra\Health\ReadinessChecker(
+            static fn (): bool => true,
+            static fn (): array => ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+            null,
+            static fn (): string => 'degraded',
+        );
+        $controller = new HealthController(static fn (): string => 'ready-message', null, $checker);
+        $response = $controller->ready(self::request());
+        $body = json_decode($response->rawBody(), true);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertIsArray($body);
+        self::assertSame('ready', $body['status'] ?? null);
+        $checks = $body['checks'] ?? null;
+        self::assertIsArray($checks);
+        $replica = $checks['database_replica'] ?? null;
+        self::assertIsArray($replica);
+        self::assertSame('degraded', $replica['status'] ?? null);
     }
 
     private static function request(): Request

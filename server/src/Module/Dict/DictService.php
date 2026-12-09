@@ -8,7 +8,11 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Dict;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\ReplicaReader;
+use Sandadmin\Infra\Db\SelectQuery;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Db\VerifiedDatabaseSubject;
+use Sandadmin\Infra\Db\WriteStickiness;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
@@ -35,6 +39,7 @@ final class DictService
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
+        private readonly ?WriteStickiness $stickiness = null,
     ) {
     }
 
@@ -46,6 +51,15 @@ final class DictService
     /** @return array{items: list<array<string, mixed>>} */
     public function listTypes(?string $keyword): array
     {
+        return $this->listTypesRead($keyword, new ReplicaReader($this->connection, 'host', 'primary'));
+    }
+
+    /**
+     * 首批允许走副本的展示查询；调用方必须先完成主库鉴权。
+     * @return array{items: list<array<string, mixed>>}
+     */
+    public function listTypesRead(?string $keyword, ReplicaReader $reader): array
+    {
         $params = [];
         $where = '1=1';
         if ($keyword !== null && $keyword !== '') {
@@ -53,12 +67,12 @@ final class DictService
             $where = $dialect->likeInsensitive('name', ':kw');
             $params['kw'] = '%' . $dialect->escapeLike($keyword) . '%';
         }
-        $rows = $this->connection->fetchAllAssociative(
+        $rows = $reader->fetchAll(new SelectQuery(
             'SELECT t.id, t.name, t.code, t.remark, t.is_system, t.extension_key,'
             . ' (SELECT COUNT(*) FROM sand_system_dict_item i WHERE i.type_id = t.id) AS item_count'
             . ' FROM sand_system_dict_type t WHERE ' . $where . ' ORDER BY t.id',
             $params,
-        );
+        ));
         $items = [];
         foreach ($rows as $row) {
             $items[] = $this->typeItem($row);
@@ -96,6 +110,125 @@ final class DictService
      */
     public function createType(array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
     {
+        return $this->withStickiness($actor, fn (): array => $this->createTypeWrite($body, $actor, $requestId, $ip, $device, $idempotencyKey));
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
+    public function updateType(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
+    {
+        return $this->withStickiness($actor, fn (): array => $this->updateTypeWrite($id, $body, $actor, $requestId, $ip, $device));
+    }
+
+    public function removeType(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    {
+        $this->withStickiness($actor, function () use ($id, $actor, $requestId, $ip, $device): null {
+            $this->removeTypeWrite($id, $actor, $requestId, $ip, $device);
+
+            return null;
+        });
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
+    public function createItem(int $typeId, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
+    {
+        return $this->withStickiness($actor, fn (): array => $this->createItemWrite($typeId, $body, $actor, $requestId, $ip, $device, $idempotencyKey));
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
+    public function updateItem(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
+    {
+        return $this->withStickiness($actor, fn (): array => $this->updateItemWrite($id, $body, $actor, $requestId, $ip, $device));
+    }
+
+    public function removeItem(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    {
+        $this->withStickiness($actor, function () use ($id, $actor, $requestId, $ip, $device): null {
+            $this->removeItemWrite($id, $actor, $requestId, $ip, $device);
+
+            return null;
+        });
+    }
+
+    public function setItemStatus(int $id, int $status, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    {
+        $this->withStickiness($actor, function () use ($id, $status, $actor, $requestId, $ip, $device): null {
+            $this->setItemStatusWrite($id, $status, $actor, $requestId, $ip, $device);
+
+            return null;
+        });
+    }
+
+    /** @param list<int> $itemIds */
+    public function sortItems(int $typeId, array $itemIds, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    {
+        $this->withStickiness($actor, function () use ($typeId, $itemIds, $actor, $requestId, $ip, $device): null {
+            $this->sortItemsWrite($typeId, $itemIds, $actor, $requestId, $ip, $device);
+
+            return null;
+        });
+    }
+
+    /**
+     * 字典候选写与粘滞标记同事务；只有外层提交确认后才延期，失败保持 pinned。
+     *
+     * @template T
+     * @param \Closure(): T $write
+     * @return T
+     */
+    private function withStickiness(OrgActor $actor, \Closure $write): mixed
+    {
+        $stickiness = null;
+        if (isset($this->stickiness)) {
+            $stickiness = $this->stickiness;
+        }
+        if (!$stickiness instanceof WriteStickiness || $actor->userId <= 0) {
+            try {
+                return $write->__invoke();
+            } catch (\Throwable $error) {
+                if (\Sandadmin\Infra\Db\DatabaseFailure::isConnectionFailure($error)) {
+                    throw \Sandadmin\Infra\Db\DatabaseFailure::writeOutcomeUnknown($error);
+                }
+                throw $error;
+            }
+        }
+        $subject = VerifiedDatabaseSubject::forUser($actor->userId);
+        $token = $stickiness->newToken();
+        try {
+            $result = $this->connection->transactional(function () use ($write, $subject, $token, $stickiness): mixed {
+                $stickiness->markInTransaction($subject, $token);
+
+                return $write->__invoke();
+            });
+        } catch (\Throwable $error) {
+            if (\Sandadmin\Infra\Db\DatabaseFailure::isConnectionFailure($error)) {
+                throw \Sandadmin\Infra\Db\DatabaseFailure::writeOutcomeUnknown($error);
+            }
+            throw $error;
+        }
+        try {
+            $stickiness->confirm($subject, $token);
+        } catch (\Throwable $error) {
+            error_log('写后读粘滞确认失败：' . $error::class);
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
+    private function createTypeWrite(array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
+    {
         $draft = $this->typeDraft($body);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'dict.type.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
@@ -127,7 +260,7 @@ final class DictService
      *
      * @return array<string, mixed>
      */
-    public function updateType(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
+    private function updateTypeWrite(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
     {
         $before = $this->requireType($id);
         $draft = $this->typeDraft($body);
@@ -158,7 +291,7 @@ final class DictService
         return $this->typeItem($this->requireType($id));
     }
 
-    public function removeType(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    private function removeTypeWrite(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
     {
         $row = $this->requireType($id);
         $isSystem = ($row['is_system'] ?? null) === true || ($row['is_system'] ?? null) === 't' || ($row['is_system'] ?? null) === 1 || ($row['is_system'] ?? null) === '1';
@@ -178,7 +311,7 @@ final class DictService
      *
      * @return array<string, mixed>
      */
-    public function createItem(int $typeId, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
+    private function createItemWrite(int $typeId, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
     {
         $this->requireType($typeId);
         $draft = $this->itemDraft($body);
@@ -223,7 +356,7 @@ final class DictService
      *
      * @return array<string, mixed>
      */
-    public function updateItem(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
+    private function updateItemWrite(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
     {
         $before = $this->requireItem($id);
         $draft = $this->itemDraft($body);
@@ -270,7 +403,7 @@ final class DictService
         return $this->item($this->requireItem($id));
     }
 
-    public function removeItem(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    private function removeItemWrite(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
     {
         $row = $this->requireItem($id);
         $isSystem = ($row['is_system'] ?? null) === true || ($row['is_system'] ?? null) === 't' || ($row['is_system'] ?? null) === 1 || ($row['is_system'] ?? null) === '1';
@@ -284,7 +417,7 @@ final class DictService
         });
     }
 
-    public function setItemStatus(int $id, int $status, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    private function setItemStatusWrite(int $id, int $status, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
     {
         $row = $this->requireItem($id);
         $label = OrgSql::str($row['label'] ?? null);
@@ -299,7 +432,7 @@ final class DictService
     }
 
     /** @param list<int> $itemIds */
-    public function sortItems(int $typeId, array $itemIds, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    private function sortItemsWrite(int $typeId, array $itemIds, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
     {
         $this->requireType($typeId);
         $this->connection->transactional(function () use ($typeId, $itemIds, $actor, $requestId, $ip, $device): void {

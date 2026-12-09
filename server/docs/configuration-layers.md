@@ -150,3 +150,7 @@ tag 校验。
 | P5 | 不涉及：进程自愈与配置分层无交叉 |
 | P6 | 不直接展开：`max_requests`/内存水位线属配置文件层，归 P6 |
 | G1 | 本文主体 |
+
+## 数据库拓扑与插件连接变量（线路 2）
+
+拓扑属启动必需且禁止热更：`DB_URL`、`DB_REPLICA_URL`、`DB_TOPOLOGY_EPOCH`、`DB_REPLICA_MAX_LAG_SECONDS`、`DB_STICKY_SECONDS`、`DB_PLUGIN_<NAME>_URL`、`DB_PLUGIN_<NAME>_REPLICA_URL`、`DB_PLUGIN_<NAME>_OWNER`、`DB_PLUGIN_<NAME>_TARGET_KEY`、`DB_PLUGIN_<NAME>_CONNECTIONS_PER_PROCESS`、`DB_PLUGIN_<NAME>_TABLE_PREFIX`。副本配置非法即拒启；副本合法但暂不可达只取消副本资格，不影响主库服务。`SAND_METRICS_LISTEN` 默认 `http://127.0.0.1:9188`，跨机采集必须随部署网络 ACL 一并评审。

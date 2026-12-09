@@ -8,7 +8,13 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\ConnectionRegistry;
+use Sandadmin\Infra\Db\DatabaseUse;
 use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\RoutedDatabase;
+use Sandadmin\Infra\Db\RoutingDialect;
+use Sandadmin\Infra\Db\WriteStickiness;
+use Sandadmin\Infra\Plugin\PluginDatabase;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Menu\MenuService;
@@ -35,6 +41,7 @@ final readonly class BizKernel
         public DictService $dicts,
         public MenuService $menus,
         public PrincipalProvider $principal,
+        private readonly ?ConnectionRegistry $connections = null,
     ) {
     }
 
@@ -49,8 +56,9 @@ final readonly class BizKernel
         }
         try {
             $connection = DbalConnection::connection($database);
+            $registry = ConnectionRegistry::fromWebman();
 
-            return self::fromConnection($connection);
+            return self::fromConnection($connection, $registry);
         } catch (\Throwable $error) {
             error_log('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
 
@@ -58,7 +66,7 @@ final readonly class BizKernel
         }
     }
 
-    public static function fromConnection(Connection $connection): self
+    public static function fromConnection(Connection $connection, ?ConnectionRegistry $registry = null): self
     {
         $audit = new OrgAudit($connection);
         $deletion = new DeptDeletion(
@@ -75,9 +83,61 @@ final readonly class BizKernel
             new DeptService($connection, $deletion, $audit, $keys),
             new RoleService($connection, $audit, $keys),
             new PostService($connection, $audit, $keys),
-            new DictService($connection, $audit, $keys),
+            new DictService($connection, $audit, $keys, self::stickiness($connection, $registry)),
             new MenuService($connection, $audit, $keys),
             self::principal($connection),
+            $registry,
+        );
+    }
+
+
+    public function beginDatabaseUse(): DatabaseUse
+    {
+        return $this->connections instanceof ConnectionRegistry ? $this->connections->beginUse() : DatabaseUse::begin(null);
+    }
+
+    public function hostRouting(): ?RoutedDatabase
+    {
+        return $this->connections instanceof ConnectionRegistry ? $this->connections->host() : null;
+    }
+
+    /** 插件 SDK 命名连接统一由内核注册表签发身份并注入。 */
+    public function pluginDatabase(string $plugin, string $name): PluginDatabase
+    {
+        if (!$this->connections instanceof ConnectionRegistry) {
+            throw new \RuntimeException('插件命名连接注册表不可用');
+        }
+
+        return $this->connections->pluginDatabase($plugin, $name);
+    }
+
+    /** 授权、会话、RBAC 与权限范围读取固定写主。 */
+    public function authzConnection(DatabaseUse $use): Connection
+    {
+        if ($this->connections instanceof ConnectionRegistry) {
+            return $this->connections->host()->forAuthz($use);
+        }
+
+        return $this->connection;
+    }
+
+    private static function stickiness(Connection $connection, ?ConnectionRegistry $registry): ?WriteStickiness
+    {
+        if (!$registry instanceof ConnectionRegistry) {
+            return null;
+        }
+        $definition = $registry->definitions()['host'] ?? null;
+        if (!$definition instanceof \Sandadmin\Infra\Db\ConnectionDefinition || !$definition->hasReplica()) {
+            return null;
+        }
+
+        return new WriteStickiness(
+            $connection,
+            RoutingDialect::fromDriver($definition->driver),
+            $registry->deploymentDomain(),
+            'host',
+            $definition->stickySeconds,
+            'sand_system_db_sticky',
         );
     }
 

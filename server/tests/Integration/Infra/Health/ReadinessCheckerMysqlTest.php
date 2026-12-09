@@ -31,10 +31,10 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
 
         self::assertTrue($status['ok']);
-        self::assertSame(7, $status['applied']);
+        self::assertSame(10, $status['applied']);
         self::assertSame(0, $status['pending']);
-        self::assertSame('0007', $status['current']);
-        self::assertSame('0007', $status['expected']);
+        self::assertSame('0014', $status['current']);
+        self::assertSame('0014', $status['expected']);
 
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
@@ -68,7 +68,7 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $migration = $checks['migration'] ?? null;
         self::assertIsArray($migration);
         self::assertSame('ok', $migration['status'] ?? null);
-        self::assertSame('0007', $migration['current'] ?? null);
+        self::assertSame('0014', $migration['current'] ?? null);
     }
 
     public function testReadOnlyTransactionRejectsMysqlWriteProbe(): void
@@ -100,7 +100,7 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $dbal->beginTransaction();
         try {
             $changed = $dbal->executeStatement(
-                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = '0007'",
+                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = '0014'",
             );
             self::assertSame(1, $changed);
             $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));

@@ -11,6 +11,7 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Error\ErrorLogger;
 use Sandadmin\Domain\Exception\DomainException;
 use Sandadmin\Domain\Plugin\InvalidExtensionException;
+use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Db\Exception\InvalidQueryException;
 
 /** 把异常映射为契约错误体。未知异常不把内部信息返回给调用方。 */
@@ -24,6 +25,14 @@ final class ErrorResponder
     {
         if ($requestId === '') {
             throw new \InvalidArgumentException('request_id 不能为空');
+        }
+        if ($error instanceof DatabaseFailure) {
+            $this->logger->unexpected($error, $requestId);
+            $message = $error->category === 'WRITE_OUTCOME_UNKNOWN'
+                ? '写入结果暂时无法确认，请不要重复提交，稍后用原幂等键查询'
+                : '数据库暂时不可用，请稍后再试';
+
+            return new ErrorBody(503, $error->category, $message, [], $requestId);
         }
         if ($error instanceof InvalidQueryException) {
             return new ErrorBody(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), self::queryFieldMessages($error->fields), $requestId);

@@ -203,3 +203,13 @@ D1 / H3，修订计划条目 M-20（9f 修订稿第 1 段 1-16）。
 | P5 | 不直接展开：进程自愈归 P5；数据库切换不依赖进程重建 |
 | P6 | 不涉及：常驻内存卫生与切换语义无交叉 |
 | G1 | 直接相关：拓扑变更（新主地址）通过配置下发，配置分层归 configuration-layers.md |
+
+## 主从读写分离、粘滞与插件连接（线路 2 实施口径）
+
+- 一个逻辑连接最多一主一从。`DB_REPLICA_URL` 缺省表示无副本；配置后必须是同驱动、同逻辑库名、独立端点，并配置 32 位小写十六进制 `DB_TOPOLOGY_EPOCH`。
+- 写、事务、授权、会话、RBAC、幂等、迁移、调度与节点租约固定走主。首批普通副本读只开放 `DictController::index` 的字典展示查询，且必须先完成主库鉴权。
+- 写后读粘滞落主库 `sand_system_db_sticky`，按已认证主体＋逻辑连接区分。候选业务写在同事务写入 16 字节 `write_token` 且 `expire_time=NULL`；外层提交确认后才延期。回包丢失不重放业务，旧 token 不得缩短后续窗口。
+- `sand_system_db_heartbeat` 单行心跳由专用进程每 2 秒推进。副本样本需同时满足写主可写、副本只读、复制流可用、同源、同代次、序号不回退、主心跳不陈旧且延迟不超过 `DB_REPLICA_MAX_LAG_SECONDS`；任一不合格立即摘除，连续三次合格才挂回。
+- 普通缓冲 SELECT 在副本连接故障时回主一次；主侧安全 SELECT 也只重试一次。写语句、事务或 COMMIT 发出后断线按 `WRITE_OUTCOME_UNKNOWN`，绝不自动重放。
+- 插件命名连接运行期只接通显式登记且 `outbox=none`、`audit_sink=none` 的规格。插件 SQL 只能访问本插件前缀，宿主 `sand_system_*` 必须走 SDK；独立迁移账本、物理目标、预算和副本心跳/粘滞表按连接隔离。
+- `/health/ready` 新增 `checks.database_replica.status=not_configured|ok|degraded` 观测项，副本降级不单独否决 ready。`/metrics` 只在独立回环监听器输出低基数有界快照，不包含 DSN、SQL 参数、主体或 `request_id`。
