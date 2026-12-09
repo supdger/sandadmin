@@ -288,6 +288,7 @@ final class WorkflowEngine
             if (!FlowGraph::pathExists($flow, $targetNode, $currentKey)) {
                 throw new ValidationException('目标节点不是当前节点的前置节点');
             }
+            $this->assertReturnScope($flow, $targetNode, $currentKey);
             $time = $this->nowText();
             $this->insertRecord($orgId, $this->asInt($instance['id']), $taskId, 'return', $actorId, null, $targetNode, $comment, $requestId);
             $this->store->updateTask($orgId, $taskId, [
@@ -302,8 +303,6 @@ final class WorkflowEngine
                 'node_key' => $targetNode,
                 'epoch' => $epoch,
                 'state' => 'active',
-                'parent_id' => null,
-                'join_key' => null,
             ], $time);
             $this->writeEvent($orgId, $this->asInt($instance['id']), 'node_returned', 'instance:' . $this->asInt($instance['id']) . ':task:' . $taskId . ':returned', [
                 'from_node' => $currentKey,
@@ -601,6 +600,26 @@ final class WorkflowEngine
         ]);
     }
 
+    /** @param array<string, mixed> $flow */
+    private function assertReturnScope(array $flow, string $targetNode, string $currentKey): void
+    {
+        foreach (FlowGraph::nodes($flow) as $parallel) {
+            if (($parallel['type'] ?? '') !== 'parallel') {
+                continue;
+            }
+            $parallelKey = (string) $parallel['id'];
+            $joinKey = (string) ($parallel['join'] ?? '');
+            $crossesSplit = FlowGraph::pathExists($flow, $targetNode, $parallelKey)
+                && FlowGraph::pathExists($flow, $parallelKey, $currentKey);
+            $crossesJoin = $joinKey !== ''
+                && FlowGraph::pathExists($flow, $targetNode, $joinKey)
+                && FlowGraph::pathExists($flow, $joinKey, $currentKey);
+            if ($crossesSplit || $crossesJoin) {
+                throw new ValidationException('不能跨并行边界退回');
+            }
+        }
+    }
+
     /** @param array<string, mixed> $instance */
     private function closeInstance(int $orgId, array $instance, string $state, string $action, int $actorId, string $comment, string $requestId): void
     {
@@ -735,7 +754,7 @@ final class WorkflowEngine
                 'acted_by' => null,
                 'acted_time' => null,
                 'comment' => null,
-                'create_key' => 'task:' . $tokenId . ':' . $epoch . ':' . $assigneeId,
+                'create_key' => 'task:' . $tokenId . ':' . $epoch . ':' . (string) $node['id'] . ':' . $assigneeId,
                 'version' => 1,
                 'create_time' => $time,
                 'update_time' => null,

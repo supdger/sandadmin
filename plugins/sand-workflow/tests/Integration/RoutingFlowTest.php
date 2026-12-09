@@ -52,6 +52,32 @@ final class RoutingFlowTest extends IntegrationTest
         self::assertSame('completed', $engine->findInstance(10, $instanceId)['state']);
     }
 
+    #[DataProvider('drivers')]
+    public function testReturnInsideParallelBranchKeepsJoinContext(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $ids = $this->publish($engine, $this->parallelReturnFlow(), 'parallelreturn');
+        $instance = $this->start($engine, $ids['definition_id']);
+        $instanceId = (int) $instance['id'];
+
+        $first = $this->pendingTaskAt($engine, $instanceId, 'finance_first');
+        $engine->approve(10, (int) $first['id'], 31, '财务一审通过', 'parallel-return-first-' . $driver);
+        $second = $this->pendingTaskAt($engine, $instanceId, 'finance_second');
+        $engine->returnBack(10, (int) $second['id'], 31, 'finance_first', '退回财务一审', 'parallel-return-back-' . $driver);
+
+        $firstAgain = $this->pendingTaskAt($engine, $instanceId, 'finance_first');
+        self::assertSame('2', (string) $firstAgain['epoch']);
+        $engine->approve(10, (int) $firstAgain['id'], 31, '财务重审通过', 'parallel-return-first-again-' . $driver);
+        $secondAgain = $this->pendingTaskAt($engine, $instanceId, 'finance_second');
+        $engine->approve(10, (int) $secondAgain['id'], 31, '财务二审通过', 'parallel-return-second-' . $driver);
+        self::assertSame('running', $engine->findInstance(10, $instanceId)['state']);
+
+        $people = $this->pendingTaskAt($engine, $instanceId, 'people');
+        $engine->approve(10, (int) $people['id'], 32, '人事通过', 'parallel-return-people-' . $driver);
+        self::assertSame('completed', $engine->findInstance(10, $instanceId)['state']);
+    }
+
     /** @return array<string, mixed> */
     private function conditionFlow(): array
     {
@@ -88,6 +114,34 @@ final class RoutingFlowTest extends IntegrationTest
                 ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
             ],
         ];
+    }
+
+    /** @return array<string, mixed> */
+    private function parallelReturnFlow(): array
+    {
+        return [
+            'version' => 1,
+            'nodes' => [
+                ['id' => 'start', 'type' => 'start', 'name' => '开始', 'next' => 'split'],
+                ['id' => 'split', 'type' => 'parallel', 'name' => '并行审批', 'nexts' => ['finance_first', 'people'], 'join' => 'gather'],
+                ['id' => 'finance_first', 'type' => 'approve', 'name' => '财务一审', 'assignees' => [31], 'mode' => 'any', 'next' => 'finance_second'],
+                ['id' => 'finance_second', 'type' => 'approve', 'name' => '财务二审', 'assignees' => [31], 'mode' => 'any', 'next' => 'gather'],
+                ['id' => 'people', 'type' => 'approve', 'name' => '人事审批', 'assignees' => [32], 'mode' => 'any', 'next' => 'gather'],
+                ['id' => 'gather', 'type' => 'join', 'name' => '汇聚', 'next' => 'finish'],
+                ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
+            ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function pendingTaskAt(object $engine, int $instanceId, string $nodeKey): array
+    {
+        foreach ($engine->instanceDetail(10, $instanceId)['tasks'] as $task) {
+            if (($task['state'] ?? '') === 'pending' && ($task['node_key'] ?? '') === $nodeKey) {
+                return $task;
+            }
+        }
+        self::fail('没有待办任务：' . $nodeKey);
     }
 
     /** @return array<string, mixed> */
