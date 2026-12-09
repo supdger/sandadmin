@@ -33,7 +33,7 @@ use Sandadmin\Tests\Support\FileKit;
 #[Group('integration')]
 final class FileCleanupTaskHandlerTest extends PgFileCase
 {
-    public function testCleanupDeletesOnlyUnusedTrackedAttachmentsOlderThanThirtyDays(): void
+    public function testCleanupDeletesOnlyUnusedTrackedFilesOlderThanThirtyDays(): void
     {
         $root = FileKit::scratchRoot();
         try {
