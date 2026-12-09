@@ -213,7 +213,7 @@ final class InstallUpgradeReleaseTest extends TestCase
             self::assertSame(1, $this->migrationCount($connection, '0008'));
             $probeRows = $connection->fetchOne('SELECT COUNT(*) FROM sand_tool_upgrade_probe');
             self::assertTrue($probeRows === 0 || $probeRows === '0');
-            $this->assertIdentityAheadOfData($connection);
+            $this->assertSequenceAhead($connection);
 
             $this->resetScratch();
             $containerOptions = $installOptions;
@@ -356,7 +356,7 @@ final class InstallUpgradeReleaseTest extends TestCase
         return is_string($value);
     }
 
-    private function assertIdentityAheadOfData(Connection $connection): void
+    private function assertSequenceAhead(Connection $connection): void
     {
         $max = $connection->fetchOne('SELECT MAX(id) FROM sand_system_user');
         if (!is_int($max) && !(is_string($max) && ctype_digit($max))) {
