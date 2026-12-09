@@ -92,10 +92,13 @@ final class TestIntegrityGateTest extends TestCase
     {
         $source = <<<'PHP'
             <?php
-            private const ALLOWLIST = array_merge(
-                ['Sandadmin\\Infra\\OneRuntime' => ['list' => '理由']],
-                ['Sandadmin\\Infra\\TwoRuntime' => ['cache' => '藏进去的豁免']],
-            );
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = array_merge(
+                    ['Sandadmin\\Infra\\OneRuntime' => ['list' => '理由']],
+                    ['Sandadmin\\Infra\\TwoRuntime' => ['cache' => '藏进去的豁免']],
+                );
+            }
             PHP;
         $this->expectException(\RuntimeException::class);
         testIntegrityParseResidentAllowlist($source);
@@ -105,8 +108,11 @@ final class TestIntegrityGateTest extends TestCase
     {
         $source = <<<'PHP'
             <?php
-            private const ALLOWLIST = ['Sandadmin\\Infra\\OneRuntime' => ['list' => '理由']]
-                + ['Sandadmin\\Infra\\TwoRuntime' => ['cache' => '藏进去的豁免']];
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = ['Sandadmin\\Infra\\OneRuntime' => ['list' => '理由']]
+                    + ['Sandadmin\\Infra\\TwoRuntime' => ['cache' => '藏进去的豁免']];
+            }
             PHP;
         $this->expectException(\RuntimeException::class);
         testIntegrityParseResidentAllowlist($source);
@@ -182,7 +188,7 @@ final class TestIntegrityGateTest extends TestCase
 
     public function testOneLineResidentAllowlistEntryIsParsed(): void
     {
-        $source = "<?php\nprivate const ALLOWLIST = [\n    'Sandadmin\\\\Infra\\\\OneRuntime' => ['list' => '理由'],\n];\n";
+        $source = "<?php\nfinal class ResidentStateRule {\n    private const ALLOWLIST = [\n        'Sandadmin\\\\Infra\\\\OneRuntime' => ['list' => '理由'],\n    ];\n}\n";
         self::assertSame(
             ['Sandadmin\\Infra\\OneRuntime::$list'],
             testIntegrityParseResidentAllowlist($source),
@@ -193,7 +199,10 @@ final class TestIntegrityGateTest extends TestCase
     {
         $source = <<<'PHP'
             <?php
-            private const ALLOWLIST = ['Sandadmin\\Infra\\OneRuntime' => ['list' => '理由']];
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = ['Sandadmin\\Infra\\OneRuntime' => ['list' => '理由']];
+            }
             PHP;
         self::assertSame(
             ['Sandadmin\\Infra\\OneRuntime::$list'],
@@ -205,7 +214,10 @@ final class TestIntegrityGateTest extends TestCase
     {
         $source = <<<'PHP'
             <?php
-            private const ALLOWLIST = array("Sandadmin\\Infra\\OneRuntime" => array("list" => "理由"));
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = array("Sandadmin\\Infra\\OneRuntime" => array("list" => "理由"));
+            }
             PHP;
         self::assertSame(
             ['Sandadmin\\Infra\\OneRuntime::$list'],
@@ -217,7 +229,10 @@ final class TestIntegrityGateTest extends TestCase
     {
         $source = <<<'PHP'
             <?php
-            private const ALLOWLIST = ["Sandadmin\u{5c}Infra\u{5c}OneRuntime" => ['list' => '理由']];
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = ["Sandadmin\u{5c}Infra\u{5c}OneRuntime" => ['list' => '理由']];
+            }
             PHP;
         self::assertSame(
             ['Sandadmin\\Infra\\OneRuntime::$list'],
@@ -229,7 +244,10 @@ final class TestIntegrityGateTest extends TestCase
     {
         $source = <<<'PHP'
             <?php
-            private const ALLOWLIST = ['Sandadmin\\Infra\\' . 'OneRuntime' => ['list' => '理由']];
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = ['Sandadmin\\Infra\\' . 'OneRuntime' => ['list' => '理由']];
+            }
             PHP;
         $this->expectException(\RuntimeException::class);
         testIntegrityParseResidentAllowlist($source);
@@ -272,6 +290,138 @@ final class TestIntegrityGateTest extends TestCase
         self::assertSame([], testIntegrityGrowth(testIntegrityParseTypephpAllow($current), testIntegrityParseTypephpAllow($base)));
     }
 
+    public function testDecoyClassBeforeRealRuleYieldsRealEntries(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            class DecoyRule
+            {
+                private const ALLOWLIST = ['Safe\One' => ['safe' => 'dummy']];
+            }
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = ['Evil\Runtime' => ['cache' => 'hidden']];
+            }
+            PHP;
+        self::assertSame(
+            ['Evil\\Runtime::$cache'],
+            testIntegrityParseResidentAllowlist($source),
+        );
+    }
+
+    public function testDecoyClassWithArrayMergeRealRuleFailsClosed(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            class DecoyRule
+            {
+                private const ALLOWLIST = ['Safe\One' => ['safe' => 'dummy']];
+            }
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = array_merge(
+                    ['Sandadmin\Infra\OneRuntime' => ['list' => '理由']],
+                    ['Sandadmin\Infra\TwoRuntime' => ['cache' => '藏进去的豁免']],
+                );
+            }
+            PHP;
+        $this->expectException(\RuntimeException::class);
+        testIntegrityParseResidentAllowlist($source);
+    }
+
+    public function testDecoyClassWithUnionRealRuleFailsClosed(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            class DecoyRule
+            {
+                private const ALLOWLIST = ['Safe\One' => ['safe' => 'dummy']];
+            }
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = ['Sandadmin\Infra\OneRuntime' => ['list' => '理由']]
+                    + ['Sandadmin\Infra\TwoRuntime' => ['cache' => '藏进去的豁免']];
+            }
+            PHP;
+        $this->expectException(\RuntimeException::class);
+        testIntegrityParseResidentAllowlist($source);
+    }
+
+    public function testMissingResidentStateRuleClassFailsClosed(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            private const ALLOWLIST = ['Sandadmin\Infra\OneRuntime' => ['list' => '理由']];
+            PHP;
+        $this->expectException(\RuntimeException::class);
+        testIntegrityParseResidentAllowlist($source);
+    }
+
+    public function testAllowlistOnlyInDecoyClassFailsClosed(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            class DecoyRule
+            {
+                private const ALLOWLIST = ['Safe\One' => ['safe' => 'dummy']];
+            }
+            PHP;
+        $this->expectException(\RuntimeException::class);
+        testIntegrityParseResidentAllowlist($source);
+    }
+
+    public function testMultipleResidentStateRuleDeclarationsFailClosed(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            class ResidentStateRule
+            {
+                private const ALLOWLIST = ['Safe\One' => ['safe' => 'dummy']];
+            }
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = ['Evil\Runtime' => ['cache' => 'hidden']];
+            }
+            PHP;
+        $this->expectException(\RuntimeException::class);
+        testIntegrityParseResidentAllowlist($source);
+    }
+
+    public function testMultipleAllowlistCandidatesInRealRuleFailClosed(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = ['Safe\One' => ['safe' => 'dummy']];
+                private const ALLOWLIST = ['Evil\Runtime' => ['cache' => 'hidden']];
+            }
+            PHP;
+        $this->expectException(\RuntimeException::class);
+        testIntegrityParseResidentAllowlist($source);
+    }
+
+    public function testMethodBodyAllowlistTextIsNotExtractedAsConstant(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            final class ResidentStateRule
+            {
+                private const ALLOWLIST = ['Sandadmin\Infra\OneRuntime' => ['list' => '理由']];
+
+                public function processNode(): void
+                {
+                    $copy = self::ALLOWLIST;
+                    $ALLOWLIST = 'shadow';
+                }
+            }
+            PHP;
+        self::assertSame(
+            ['Sandadmin\\Infra\\OneRuntime::$list'],
+            testIntegrityParseResidentAllowlist($source),
+        );
+    }
+
     private function runGit(string $root, string $arguments): string
     {
         exec('git -C ' . escapeshellarg($root) . ' ' . $arguments . ' 2>&1', $lines, $status);
@@ -292,6 +442,6 @@ final class TestIntegrityGateTest extends TestCase
             }
             $body .= "        ],\n";
         }
-        return "<?php\nprivate const ALLOWLIST = [\n" . $body . "    ];\n";
+        return "<?php\nfinal class ResidentStateRule {\n    private const ALLOWLIST = [\n" . $body . "    ];\n}\n";
     }
 }

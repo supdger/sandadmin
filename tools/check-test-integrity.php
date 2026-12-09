@@ -295,6 +295,81 @@ function testIntegrityParseArrayLiteral(array $tokens, int &$index): array
 }
 
 /**
+ * 返回指定命名类在 token 流中的全部声明位置。匿名类与 ::class 魔术常量
+ * 的下一个有效 token 都不是类名，天然不会混入。
+ *
+ * @param array<int,array{0:int,1:string,2:int}|string> $tokens
+ * @return list<int>
+ */
+function testIntegrityClassDeclarations(array $tokens, string $className): array
+{
+    $positions = [];
+    $size = count($tokens);
+    for ($i = 0; $i + 1 < $size; $i++) {
+        $token = $tokens[$i];
+        if (!is_array($token) || $token[0] !== T_CLASS) {
+            continue;
+        }
+        $nameToken = $tokens[$i + 1];
+        if (is_array($nameToken) && $nameToken[0] === T_STRING && $nameToken[1] === $className) {
+            $positions[] = $i;
+        }
+    }
+    return $positions;
+}
+
+/**
+ * 定位类体花括号区间。extends/implements 段只允许接口名与逗号，出现其它
+ * 结构说明声明形态无法确定；花括号不闭合同样无法确定，一律 fail-closed。
+ *
+ * @param array<int,array{0:int,1:string,2:int}|string> $tokens
+ * @return array{0:int,1:int} 类体起止花括号的 token 下标
+ */
+function testIntegrityClassBodyRange(array $tokens, int $classIndex, string $className): array
+{
+    $size = count($tokens);
+    $open = null;
+    for ($j = $classIndex + 2; $j < $size; $j++) {
+        $probe = $tokens[$j];
+        if ($probe === '{') {
+            $open = $j;
+            break;
+        }
+        if ($probe === ',') {
+            continue;
+        }
+        if (is_array($probe) && in_array($probe[0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_EXTENDS, T_IMPLEMENTS], true)) {
+            continue;
+        }
+        throw new RuntimeException($className . ' 类声明结构无法确定');
+    }
+    if ($open === null) {
+        throw new RuntimeException($className . ' 类体缺失');
+    }
+    $depth = 0;
+    for ($k = $open; $k < $size; $k++) {
+        $current = $tokens[$k];
+        if ($current === '{' || (is_array($current) && in_array($current[0], [T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES], true))) {
+            $depth++;
+            continue;
+        }
+        if ($current !== '}') {
+            continue;
+        }
+        $depth--;
+        if ($depth === 0) {
+            return [$open, $k];
+        }
+    }
+    throw new RuntimeException($className . ' 类体花括号不闭合');
+}
+
+/**
+ * 提取 ResidentStateRule 类体内的 const ALLOWLIST。只接受恰好一处类声明、
+ * 类体直接成员里恰好一处 const ALLOWLIST 赋值：前置诱饵类、其它类的同名
+ * 常量、方法体内的同名文本都不算目标；类缺失、声明多处、候选多处或结构
+ * 无法确定时一律 fail-closed，不放行任何提取不到的豁免条目。
+ *
  * @return list<string>
  */
 function testIntegrityParseResidentAllowlist(string $source): array
@@ -307,27 +382,48 @@ function testIntegrityParseResidentAllowlist(string $source): array
         $tokens[] = $token;
     }
 
-    $allowlist = null;
-    $size = count($tokens);
-    for ($i = 0; $i < $size; $i++) {
+    $declarations = testIntegrityClassDeclarations($tokens, 'ResidentStateRule');
+    if (count($declarations) !== 1) {
+        throw new RuntimeException(sprintf('ResidentStateRule 类声明必须恰好一处，实际 %d 处', count($declarations)));
+    }
+    [$open, $close] = testIntegrityClassBodyRange($tokens, $declarations[0], 'ResidentStateRule');
+
+    // 只看类体直接成员（depth 1）：方法签名、方法体、闭包内的同名文本都在
+    // 更深一层，不会误认为常量声明。
+    $candidates = [];
+    $depth = 1;
+    for ($i = $open + 1; $i < $close; $i++) {
         $token = $tokens[$i];
-        if (!is_array($token) || $token[0] !== T_STRING || $token[1] !== 'ALLOWLIST') {
+        if ($token === '{' || (is_array($token) && in_array($token[0], [T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES], true))) {
+            $depth++;
+            continue;
+        }
+        if ($token === '}') {
+            $depth--;
+            continue;
+        }
+        if ($depth !== 1 || !is_array($token) || $token[0] !== T_STRING || $token[1] !== 'ALLOWLIST') {
             continue;
         }
         if (($tokens[$i + 1] ?? null) !== '=') {
             continue;
         }
-        $index = $i + 2;
-        $allowlist = testIntegrityParseArrayLiteral($tokens, $index);
-        // 数组字面量之后只允许语句结束：array_merge、+ 合并、拼接或任何尾随
-        // 表达式都可能藏进扫描不到的豁免条目，一律 fail-closed 拒绝。
-        if (($tokens[$index] ?? null) !== ';') {
-            throw new RuntimeException('ResidentStateRule::ALLOWLIST 必须是单一字面量数组，禁止合并、拼接或其他尾随表达式');
+        $before = $tokens[$i - 1] ?? null;
+        if (!is_array($before) || $before[0] !== T_CONST) {
+            throw new RuntimeException('ResidentStateRule 内 ALLOWLIST 赋值不是常量声明，结构无法确定');
         }
-        break;
+        $candidates[] = $i;
     }
-    if (!is_array($allowlist)) {
-        throw new RuntimeException('找不到 ResidentStateRule::ALLOWLIST 数组');
+    if (count($candidates) !== 1) {
+        throw new RuntimeException(sprintf('ResidentStateRule::ALLOWLIST 常量声明必须恰好一处，实际 %d 处', count($candidates)));
+    }
+
+    $index = $candidates[0] + 2;
+    $allowlist = testIntegrityParseArrayLiteral($tokens, $index);
+    // 数组字面量之后只允许语句结束：array_merge、+ 合并、拼接或任何尾随
+    // 表达式都可能藏进扫描不到的豁免条目，一律 fail-closed 拒绝。
+    if (($tokens[$index] ?? null) !== ';') {
+        throw new RuntimeException('ResidentStateRule::ALLOWLIST 必须是单一字面量数组，禁止合并、拼接或其他尾随表达式');
     }
 
     $entries = [];
