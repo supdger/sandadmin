@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Module\SandIam;
 
+use Sandadmin\Http\DevPrincipal;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Module\SandIam\IamSql;
 use Sandadmin\Module\SandIam\SandIamConfig;
@@ -258,6 +259,37 @@ final class SandIamSecurityTest extends SandIamCase
         $metadata = $discovery['json'];
         self::assertIsArray($metadata);
         self::assertSame('https://iam.example.test', $metadata['issuer'] ?? null);
+    }
+
+    public function testDisabledPlatformAdminCannotReceiveDevSession(): void
+    {
+        $principal = new DevPrincipal(self::$conn);
+        $issued = $principal->issue('127.0.0.1', 'scope-test');
+        $adminId = IamSql::int($issued['user']['id']);
+        $sessionCount = IamSql::int(self::$conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_session WHERE user_id = :user',
+            ['user' => $adminId],
+        ));
+        $status = IamSql::int(self::$conn->fetchOne(
+            'SELECT status FROM sand_system_user WHERE id = :id',
+            ['id' => $adminId],
+        ));
+
+        self::$conn->update('sand_system_user', ['status' => 2], ['id' => $adminId]);
+        try {
+            try {
+                $principal->issue('127.0.0.1', 'scope-test');
+                self::fail('平台 admin 停用后不得签发开发会话');
+            } catch (\RuntimeException $error) {
+                self::assertSame('开发账号不可用', $error->getMessage());
+            }
+            self::assertSame($sessionCount, IamSql::int(self::$conn->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_session WHERE user_id = :user',
+                ['user' => $adminId],
+            )), '停用 admin 不得留下看似成功但不可用的会话');
+        } finally {
+            self::$conn->update('sand_system_user', ['status' => $status], ['id' => $adminId]);
+        }
     }
 
     public function testScopeWhitelistAndClientGrantAreEnforced(): void

@@ -125,10 +125,10 @@ final class DevPrincipal implements PrincipalProvider
     private function ensure(): ?array
     {
         $found = $this->connection->fetchAssociative(
-            'SELECT id, nickname, dept_id FROM sand_system_user WHERE lower(username) = \'admin\' AND delete_time IS NULL',
+            'SELECT id, nickname, dept_id, status FROM sand_system_user WHERE lower(username) = \'admin\' AND delete_time IS NULL',
         );
         if ($found !== false) {
-            return $found;
+            return OrgSql::int($found['status'] ?? null) === 1 ? $found : null;
         }
         $hash = password_hash(bin2hex(random_bytes(16)), PASSWORD_ARGON2ID);
         $created = $this->connection->transactional(function () use ($hash): array {
