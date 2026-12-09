@@ -175,7 +175,7 @@ final class LeasedSnowflakeTest extends TestCase
             serialize($window);
             self::fail('许可令牌禁止序列化');
         } catch (\Exception $error) {
-            self::assertStringContainsString("Serialization of 'Closure' is not allowed", $error->getMessage());
+            self::assertStringContainsString("Serialization of 'SplFileObject' is not allowed", $error->getMessage());
         }
         ob_start();
         var_dump($window);

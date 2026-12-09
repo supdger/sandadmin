@@ -9,12 +9,19 @@ namespace Sandadmin\Infra\Id;
 
 use Workerman\Timer;
 
-/** 生产 worker 钩子：告警写 STDERR，定时器走 Workerman，退出回调走 PHP shutdown。 */
+/** 生产 worker 钩子：告警优先写 STDERR，daemon 关闭后落 Workerman 日志。 */
 final class WorkermanIdHooks implements IdWorkerHooks
 {
     public function alarm(string $message): void
     {
-        fwrite(STDERR, '[sandadmin] ' . $message . PHP_EOL);
+        $line = '[sandadmin] ' . $message;
+        if (is_resource(STDERR)) {
+            fwrite(STDERR, $line . PHP_EOL);
+            return;
+        }
+        if (class_exists(\Workerman\Worker::class)) {
+            \Workerman\Worker::log($line);
+        }
     }
 
     public function addTimer(float $seconds, callable $tick): int

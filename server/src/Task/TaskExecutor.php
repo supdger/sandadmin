@@ -18,9 +18,9 @@ use Sandadmin\Infra\Log\RequestScope;
  * 租约、并发上限、重试次数由 TaskClaimPolicy 在认领阶段保证；
  * 超时由 TaskProgress 心跳与执行器兜底双重判定。
  *
- * 可观测：认领后把 payload.__context.request_id（TaskDispatcher 写入的
- * 发起请求编号）连同 task_id、attempt 绑进 RequestScope，本任务期间的
- * Log 记录自动带这三个字段；结束 finally 清空，不串到下一任务。
+ * 可观测：认领后把 payload.__context.request_id/trace_id（TaskDispatcher
+ * 写入的发起链路编号）连同 task_id、attempt 绑进 RequestScope，本任务期间的
+ * Log 记录自动带这些字段；结束 finally 清空，不串到下一任务。
  * __context 是保留键，handler 约定不读。
  */
 final class TaskExecutor
@@ -54,7 +54,7 @@ final class TaskExecutor
         }
         $publicId = $claimed->publicId;
         $scope = $this->scope ?? new RequestScope();
-        $scope->bind($this->contextRequestId($claimed->payload), $publicId, $claimed->attempt);
+        $scope->bind($this->contextRequestId($claimed->payload), $publicId, $claimed->attempt, $this->contextTraceId($claimed->payload));
 
         try {
             $handler = $this->handlers->forType($claimed->type);
@@ -110,6 +110,18 @@ final class TaskExecutor
         }
 
         return $requestId;
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function contextTraceId(array $payload): ?string
+    {
+        $context = $payload[self::CONTEXT_KEY] ?? null;
+        if (!is_array($context)) {
+            return null;
+        }
+        $traceId = $context['trace_id'] ?? null;
+
+        return is_string($traceId) && preg_match('/^[0-9a-f]{32}$/', $traceId) === 1 ? $traceId : null;
     }
 
     /**

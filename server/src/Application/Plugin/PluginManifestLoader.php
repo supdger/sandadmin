@@ -11,6 +11,7 @@ use Sandadmin\Domain\Plugin\InvalidExtensionException;
 use Sandadmin\Domain\Plugin\PluginLocaleSpec;
 use Sandadmin\Domain\Plugin\PluginManifest;
 use Sandadmin\Domain\Plugin\PluginMenuEntry;
+use Sandadmin\Infra\Observability\CacheMetrics;
 
 /**
  * 从 <插件根>/<code>/manifest.json 读取宿主消费的声明段（menus、locales）。
@@ -31,6 +32,7 @@ final class PluginManifestLoader
     public function __construct(
         private readonly string $pluginDir,
         private readonly ?\Closure $warn = null,
+        private readonly ?CacheMetrics $cacheMetrics = null,
     ) {
     }
 
@@ -45,12 +47,19 @@ final class PluginManifestLoader
             }
         }
 
-        return new self($dir, self::defaultWarn());
+        return new self($dir, self::defaultWarn(), self::sharedCacheMetrics());
     }
 
     public function load(string $code): PluginManifest
     {
-        return $this->cache[$code] ??= $this->read($code);
+        if (isset($this->cache[$code])) {
+            $this->cacheMetrics?->noteLookup('plugin_manifest', true);
+
+            return $this->cache[$code];
+        }
+        $this->cacheMetrics?->noteLookup('plugin_manifest', false);
+
+        return $this->cache[$code] = $this->read($code);
     }
 
     private function read(string $code): PluginManifest
@@ -231,6 +240,20 @@ final class PluginManifestLoader
     private function notice(string $code, string $reason): void
     {
         ($this->warn ?? self::defaultWarn())('插件 ' . $code . ' ' . $reason);
+    }
+
+    private static function sharedCacheMetrics(): ?CacheMetrics
+    {
+        if (!class_exists(\support\Container::class)) {
+            return null;
+        }
+        try {
+            $metrics = \support\Container::get(CacheMetrics::class);
+
+            return $metrics instanceof CacheMetrics ? $metrics : null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /** @return \Closure(string): void */

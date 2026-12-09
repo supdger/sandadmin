@@ -106,6 +106,14 @@ final class SecurityConfigFileTest extends TestCase
         self::assertSame($expected, SecurityHeadersConfig::fromArray(self::loadSecurityFile())->hstsMaxAge);
     }
 
+    public function testCorsFileAllowsTraceHeaders(): void
+    {
+        $headers = CorsConfig::fromArray(self::loadSecurityFile())->allowedHeaders;
+
+        self::assertContains('traceparent', $headers);
+        self::assertContains('tracestate', $headers);
+    }
+
     #[DataProvider('corsMaxAgeCases')]
     public function testCorsMaxAgeEnvParsing(?string $env, int $expected): void
     {

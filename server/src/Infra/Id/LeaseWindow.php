@@ -8,12 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Id;
 
 /**
- * 一次已三方确认的排他发号许可。token、物理会话与直连目标保存在进程内
- * WeakMap 保管处，不作为对象属性进入 var_dump/print_r/var_export；空闭包是敏感材料的进程内 opaque key，同时阻断序列化，不捕获任何敏感值。
+ * 一次已三方确认的排他发号许可。token、物理会话与直连目标保存在许可自己的
+ * 内存流保管对象里，不作为明文属性进入 var_dump/print_r/var_export；保管对象同时阻断序列化。
  */
 final class LeaseWindow
 {
-    private readonly \Closure $secretKey;
+    private readonly LeaseSecret $secret;
 
     public function __construct(
         public readonly int $nodeId,
@@ -41,23 +41,22 @@ final class LeaseWindow
         if ($startMs >= $endMs) {
             throw new SnowflakeConfigException('许可窗口必须是非空半开区间');
         }
-        $this->secretKey = static fn (): null => null;
-        LeaseSecretStore::put($this->secretKey, $token, $sessionId, $target);
+        $this->secret = new LeaseSecret($token, $sessionId, $target);
     }
 
     public function token(): string
     {
-        return LeaseSecretStore::token($this->secretKey);
+        return $this->secret->token();
     }
 
     public function sessionId(): string
     {
-        return LeaseSecretStore::sessionId($this->secretKey);
+        return $this->secret->sessionId();
     }
 
     public function target(): IdNodeTarget
     {
-        return LeaseSecretStore::target($this->secretKey);
+        return $this->secret->target();
     }
 
     public function contains(int $unixMs): bool

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Sandadmin\Domain\Auth\RequestContext;
+use Sandadmin\Domain\Http\TraceContext;
 use Sandadmin\Domain\Runtime\ContextStoreInterface;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Infra\Runtime\ScopedContextStore;
@@ -66,9 +67,14 @@ final class RequestContextStore
             return $existing;
         }
         $requestId = $this->requestIds->resolve($this->headers->optional($request, 'x-request-id'));
-        $context = new RequestContext(null, $requestId);
+        $traceparent = $this->headers->optional($request, 'traceparent');
+        $trace = is_string($traceparent)
+            ? TraceContext::continueFrom($traceparent, $this->headers->optional($request, 'tracestate'), $requestId)
+            : null;
+        $effective = $trace instanceof TraceContext ? $trace : TraceContext::generate($requestId);
+        $context = new RequestContext(null, $requestId, $effective->traceId, $effective->tracestate, $effective->traceFlags);
         $this->set($context);
-        $this->scope->bind($requestId);
+        $this->scope->bind($requestId, traceId: $effective->traceId);
 
         return $context;
     }

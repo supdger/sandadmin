@@ -29,12 +29,14 @@ final class RequestContextMiddleware implements MiddlewareInterface
 
     public function process(Request $request, callable $handler): Response
     {
-        $this->contexts->ensure($request);
+        $context = $this->contexts->ensure($request);
         $response = ($handler)($request);
         if (!$response instanceof Response) {
             throw new \RuntimeException('请求上下文中间件下游必须返回 Response');
         }
 
-        return $response;
+        return $response
+            ->withHeader('X-Request-Id', $context->requestId)
+            ->withHeader('X-Trace-Id', $context->traceId);
     }
 }

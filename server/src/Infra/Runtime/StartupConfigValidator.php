@@ -27,6 +27,24 @@ final class StartupConfigValidator
         self::assertServer($config['server'] ?? null);
         self::assertTask($config['task'] ?? null);
         self::assertProcess($config['process'] ?? null);
+        self::assertObservability($config['observability'] ?? null);
+    }
+
+    /** @param mixed $observability */
+    private static function assertObservability(mixed $observability): void
+    {
+        $observability = self::asOptionalArray($observability, 'observability');
+        if ($observability === null) {
+            return;
+        }
+        $slow = $observability['slow_query_ms'] ?? null;
+        if ($slow !== null && (!is_int($slow) || $slow <= 0)) {
+            throw new \InvalidArgumentException('observability.slow_query_ms 必须是正整数');
+        }
+        $token = $observability['metrics_token'] ?? null;
+        if ($token !== null && !is_string($token)) {
+            throw new \InvalidArgumentException('observability.metrics_token 必须是字符串');
+        }
     }
 
     /** @param mixed $runtime */

@@ -16,7 +16,7 @@ use Sandadmin\Infra\Id\IdNodeRepository;
 use Sandadmin\Infra\Id\IdNodeTarget;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableReason;
-use Sandadmin\Tests\Support\FakeIdWindowWitness;
+use Sandadmin\Tests\Support\FileIdWitness;
 use Sandadmin\Tests\Support\IdTestFactory;
 
 /**
@@ -37,7 +37,7 @@ final class IdNodeRepositoryTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || (!str_starts_with(strtolower($url), 'pgsql://') && !str_starts_with(strtolower($url), 'mysql://'))) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
+            throw new \RuntimeException('集成测试必须设置 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
         $this->conn = self::database()->dbal();
         $this->dialect = IdNodeDialect::fromConnection($this->conn);
@@ -45,6 +45,13 @@ final class IdNodeRepositoryTest extends TestCase
         $this->prove0008Applied();
         $this->repository = new IdNodeRepository($this->conn);
         $this->target = $this->repository->targetIdentity();
+    }
+
+    protected function tearDown(): void
+    {
+        if (isset($this->conn)) {
+            $this->conn->executeStatement("DELETE FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0008'");
+        }
     }
 
     public function testCompetingWorkersCannotAcquireSameNode(): void
@@ -137,10 +144,10 @@ final class IdNodeRepositoryTest extends TestCase
         self::assertSame('frozen', $witness->readDomain()->state);
     }
 
-    /** @return array{0:IdNodeCommand,1:IdNodeCommand,2:FakeIdWindowWitness} */
+    /** @return array{0:IdNodeCommand,1:IdNodeCommand,2:FileIdWitness} */
     private function commands(): array
     {
-        $witness = new FakeIdWindowWitness($this->target);
+        $witness = new FileIdWitness($this->target);
         $config = IdTestFactory::config(['allocation_mode' => 'lease', 'node_id' => '', 'node_range' => '100-102']);
         $firstStore = $this->repository;
         $secondStore = new IdNodeRepository(self::database()->dbal());
