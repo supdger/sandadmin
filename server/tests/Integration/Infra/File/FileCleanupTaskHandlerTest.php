@@ -44,6 +44,9 @@ final class FileCleanupTaskHandlerTest extends PgFileCase
             $oldUntracked = $this->addFile($repository, $storage, 'old-untracked.txt', false, true);
             $oldUsed = $this->addFile($repository, $storage, 'old-used.txt', true, true);
             $repository->addUsage(new FileUsage($oldUsed['id'], 'announcement', 'a-1', '公告附件'));
+            $oldAvatar = $this->addFile($repository, $storage, 'old-avatar.txt', true, true);
+            self::pdo()->prepare('UPDATE sand_system_user SET avatar_file_id = :file_id WHERE id = :user_id')
+                ->execute(['file_id' => $oldAvatar['id'], 'user_id' => self::$userId]);
 
             $store = new PdoTaskStore(self::pdo());
             $clock = new SystemClock();
@@ -70,11 +73,13 @@ final class FileCleanupTaskHandlerTest extends PgFileCase
             self::assertSame(['scanned' => 1, 'deleted' => 1, 'failed' => 0], $result);
             self::assertFalse($storage->exists($oldUnused['storage_key']));
             self::assertNull($repository->findById($oldUnused['id']));
-            foreach ([$recentUnused, $oldUntracked, $oldUsed] as $kept) {
+            foreach ([$recentUnused, $oldUntracked, $oldUsed, $oldAvatar] as $kept) {
                 self::assertTrue($storage->exists($kept['storage_key']));
                 self::assertNotNull($repository->findById($kept['id']));
             }
         } finally {
+            self::pdo()->prepare('UPDATE sand_system_user SET avatar_file_id = NULL WHERE id = ?')
+                ->execute([self::$userId]);
             FileKit::removeTree($root);
         }
     }

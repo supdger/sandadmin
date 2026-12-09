@@ -91,6 +91,7 @@ final class FileCleanupTaskHandler implements TaskHandler
             . " WHERE f.purpose = 'attachment' AND f.delete_time IS NULL AND f.usage_tracked = :tracked"
             . ' AND f.create_time <= :cutoff'
             . ' AND NOT EXISTS (SELECT 1 FROM sand_system_file_usage u WHERE u.file_id = f.id)'
+            . ' AND NOT EXISTS (SELECT 1 FROM sand_system_user avatar_owner WHERE avatar_owner.avatar_file_id = f.id)'
             . ' ORDER BY f.id LIMIT ' . max(1, $limit)
         );
         $statement->execute([
@@ -120,6 +121,7 @@ final class FileCleanupTaskHandler implements TaskHandler
             'UPDATE sand_system_file SET delete_time = :delete_time, update_time = :update_time'
             . ' WHERE id = :id AND delete_time IS NULL'
             . ' AND NOT EXISTS (SELECT 1 FROM sand_system_file_usage u WHERE u.file_id = sand_system_file.id)'
+            . ' AND NOT EXISTS (SELECT 1 FROM sand_system_user avatar_owner WHERE avatar_owner.avatar_file_id = sand_system_file.id)'
         );
         $statement->execute(['delete_time' => $now, 'update_time' => $now, 'id' => $id]);
 
