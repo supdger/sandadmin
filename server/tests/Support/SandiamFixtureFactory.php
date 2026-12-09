@@ -11,11 +11,15 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Id\SnowflakeConfigException;
+use Sandadmin\Infra\Id\SnowflakeGenerator;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Module\SandIam\IamSql;
 use Sandadmin\Module\SandIam\Rs256Jwt;
 use Sandadmin\Module\SandIam\SandIamConfig;
 use Sandadmin\Module\SandIam\SandIamKernel;
 use Sandadmin\Module\SandIam\ScopePolicy;
+use Sandadmin\Task\SystemClock;
 
 /** SandIAM 真库测试夹具：随机租户隔离，结构必须由迁移执行器提前铺好。 */
 final class SandiamFixtureFactory
@@ -37,6 +41,7 @@ final class SandiamFixtureFactory
     public static function kernel(): SandIamKernel
     {
         self::boot();
+        self::mountGenerator();
         if (!self::$kernel instanceof SandIamKernel) {
             throw new \RuntimeException('SandIAM 测试内核不可用');
         }
@@ -104,6 +109,19 @@ final class SandiamFixtureFactory
         self::$connection = null;
         self::$kernel = null;
         self::$keys = null;
+    }
+
+    private static function mountGenerator(): void
+    {
+        $mounted = true;
+        try {
+            SnowflakeRuntime::generator();
+        } catch (SnowflakeConfigException) {
+            $mounted = false;
+        }
+        if (!$mounted) {
+            SnowflakeRuntime::mount(new SnowflakeGenerator(1023, new SystemClock(), 10));
+        }
     }
 
     private static function boot(): void
