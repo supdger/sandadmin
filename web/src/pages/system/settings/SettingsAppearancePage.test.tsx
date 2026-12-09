@@ -1,20 +1,35 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n/i18n';
+import type { FileObject } from '@/api/v1/files';
 import { env } from '@/config/env';
 import { clearToken, setToken } from '@/lib/authToken';
 import { resetAppearanceMock } from '@/mocks/handlers/adminSystemSettings';
 import { server } from '@/mocks/server';
+const hoisted = vi.hoisted(() => ({
+  uploadFile: vi.fn(),
+}));
+
+vi.mock('@/api/v1/files', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/v1/files')>()),
+  uploadFile: hoisted.uploadFile,
+}));
+
 import { SettingsAppearancePage } from './SettingsAppearancePage';
 
 const base = `${env.apiBaseUrl}/admin/v1`;
+
+beforeAll(() => {
+  URL.createObjectURL = () => 'blob:local-logo';
+  URL.revokeObjectURL = () => undefined;
+});
 
 function renderPage() {
   const queryClient = new QueryClient({
@@ -51,6 +66,7 @@ function useInitialAppearance() {
 
 describe('SettingsAppearancePage', () => {
   afterEach(() => {
+    hoisted.uploadFile.mockReset();
     clearToken();
     server.resetHandlers();
     resetAppearanceMock();
@@ -99,6 +115,39 @@ describe('SettingsAppearancePage', () => {
     expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
     expect(screen.getByText('当前账号只能查看，不能修改')).toBeInTheDocument();
   });
+
+  it('保存图标后预览使用可直接显示的图片地址', async () => {
+    setToken('mock-admin-token');
+    hoisted.uploadFile.mockResolvedValue({
+      id: 'file-logo',
+      original_name: 'logo.png',
+      kind: 'image',
+      media_type: 'image/png',
+      size_bytes: 3,
+      usage_state: 'unknown',
+      usage_label: null,
+      visibility: 'public',
+      purpose: 'attachment',
+      uploader_id: 'user-admin',
+      uploader_name: '管理员',
+      create_time: '2026-12-01T10:00:00',
+    } as FileObject);
+    const user = userEvent.setup();
+    const { container } = renderPage();
+
+    await screen.findByDisplayValue('SandAdmin');
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(input, new File(['png'], 'logo.png', { type: 'image/png' }));
+
+    expect(await screen.findByRole('button', { name: '移除图标' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => {
+      const image = screen.getByAltText('系统图标') as HTMLImageElement;
+      expect(image.src.startsWith('data:image/png;base64,')).toBe(true);
+    });
+  });
+
 
   it('接口失败时显示错误态和重试', async () => {
     setToken('mock-admin-token');

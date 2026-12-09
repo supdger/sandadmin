@@ -2,6 +2,7 @@ import { http, type HttpHandler } from 'msw';
 
 import type { AppearanceDraft, AppearanceSettings } from '@/api/v1/systemSettings';
 import { failV1, okV1, requirePermission, requireUser, v1Base } from './_v1';
+import { MOCK_IMAGE_PNG_URL } from './data';
 
 const TEXT_MAX_LENGTH = 80;
 
@@ -48,7 +49,8 @@ export default [
     }
     appearance = {
       logo_file_id: body.logo_file_id,
-      logo_url: body.logo_file_id ? `${v1Base}/files/${encodeURIComponent(body.logo_file_id)}/download` : null,
+      // mock 的下载接口依赖请求头令牌，<img> 直链带不上；预览用与同一段 PNG 字节一致的数据地址。
+      logo_url: body.logo_file_id ? MOCK_IMAGE_PNG_URL : null,
       system_name: body.system_name.trim(),
       welcome_message: body.welcome_message.trim(),
       update_time: new Date().toISOString(),
