@@ -18,6 +18,7 @@ declare(strict_types=1);
 use Sandadmin\Http\Middleware\AuthMiddleware;
 use Sandadmin\Http\Middleware\CorsMiddleware;
 use Sandadmin\Http\Middleware\CsrfMiddleware;
+use Sandadmin\Http\Middleware\ObservabilityMiddleware;
 use Sandadmin\Http\Middleware\OrgContextMiddleware;
 use Sandadmin\Http\Middleware\RateLimitMiddleware;
 use Sandadmin\Http\Middleware\RequestContextMiddleware;
@@ -26,7 +27,7 @@ use Sandadmin\Http\Middleware\SecurityHeadersMiddleware;
 
 // '' 键 = 宿主全局：列表顺序即执行顺序（先列者最外层）。
 // RuntimeGuard 最外：请求收尾的上下文残留断言与回收计数要包住一切短路响应；
-// SecurityHeaders 仍在其内，保证 403/204 也带安全头；RequestContext 紧随其后，
+// Observability 紧随其外包住全链路指标；SecurityHeaders 仍在其内，保证 403/204 也带安全头；RequestContext 紧随其后，
 // 保证其下游（含限流/CSRF 短路拒绝）都有 request_id；
 // Auth 紧随其后：先按契约元数据建立可信认证主体；OrgContext 再在已认证身份上
 // 绑定组织并校验成员资格，公开路由由统一路由元数据跳过这两条链；
@@ -35,6 +36,7 @@ use Sandadmin\Http\Middleware\SecurityHeadersMiddleware;
 return [
     '' => [
         RuntimeGuardMiddleware::class,
+        ObservabilityMiddleware::class,
         SecurityHeadersMiddleware::class,
         RequestContextMiddleware::class,
         AuthMiddleware::class,

@@ -17,8 +17,11 @@ use Sandadmin\Infra\Db\ProcessDatabase;
  */
 final class TaskWorker
 {
+    private bool $draining = false;
+
     public function onWorkerStart(object $worker): void
     {
+        $this->event('task_worker_start');
         if (!class_exists(\Workerman\Timer::class)) {
             throw new TaskStorageException('TaskWorker 需要 Workerman\\Timer，请在 webman 进程内启动');
         }
@@ -31,8 +34,22 @@ final class TaskWorker
         );
     }
 
+    /** graceful reload/stop：先停认领新任务；当前 tick 是同步执行，信号处理天然等它收尾。 */
+    public function onWorkerReload(object $worker): void
+    {
+        $this->drain('reload');
+    }
+
+    public function onWorkerStop(object $worker): void
+    {
+        $this->drain('stop');
+    }
+
     private function tick(int $maxBatch): void
     {
+        if ($this->draining) {
+            return;
+        }
         try {
             $database = ProcessDatabase::fromWebman();
             $database?->beginUse();
@@ -50,6 +67,40 @@ final class TaskWorker
             // 连接可能已断开：下个周期重建运行时，ProcessDatabase 负责探活重连
             error_log('task_worker tick 异常 ' . $exception::class . ': ' . $exception->getMessage());
         }
+    }
+
+    private function drain(string $reason): void
+    {
+        if ($this->draining) {
+            return;
+        }
+        $this->draining = true;
+        $error = null;
+        try {
+            $database = ProcessDatabase::fromWebman();
+            $database?->assertNoTransaction();
+            $database?->close();
+        } catch (\Throwable $caught) {
+            $error = $caught::class;
+        }
+        $fields = ['reason' => $reason, 'database' => 'closed'];
+        if ($error !== null) {
+            $fields['error'] = $error;
+        }
+        $this->event('task_worker_drain', $fields);
+    }
+
+    /** @param array<string, scalar> $fields */
+    private function event(string $event, array $fields = []): void
+    {
+        $pid = getmypid();
+        $payload = ['event' => $event, 'pid' => is_int($pid) ? $pid : 0, 'time' => gmdate('c')] + $fields;
+        $json = json_encode($payload, JSON_UNESCAPED_SLASHES);
+        if (class_exists(\Workerman\Worker::class)) {
+            \Workerman\Worker::log(is_string($json) ? $json : '{"event":"task_worker_log_error"}');
+            return;
+        }
+        error_log(is_string($json) ? $json : '{"event":"task_worker_log_error"}');
     }
 
     private function config(): TaskConfig

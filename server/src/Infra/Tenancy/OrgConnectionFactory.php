@@ -13,6 +13,7 @@ use Sandadmin\Domain\Tenancy\ShardResolverInterface;
 use Sandadmin\Domain\Tenancy\DefaultShardResolver;
 use Sandadmin\Http\OrgContextStore;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Observability\MetricsRegistry;
 use support\Container;
 
 /**
@@ -34,6 +35,7 @@ final class OrgConnectionFactory
         private readonly ShardResolverInterface $shards = new DefaultShardResolver(),
         private readonly ?OrgContextStore $orgContexts = null,
         private readonly ?ProcessDatabase $defaultDatabase = null,
+        private readonly ?MetricsRegistry $metrics = null,
     ) {
     }
 
@@ -70,6 +72,7 @@ final class OrgConnectionFactory
         }
 
         $defaultDatabase = null;
+        $metrics = null;
         if (class_exists(Container::class)) {
             try {
                 $container = Container::instance();
@@ -77,12 +80,16 @@ final class OrgConnectionFactory
                 if ($candidate instanceof ProcessDatabase) {
                     $defaultDatabase = $candidate;
                 }
+                $metricCandidate = $container instanceof \Psr\Container\ContainerInterface ? $container->get(MetricsRegistry::class) : null;
+                if ($metricCandidate instanceof MetricsRegistry) {
+                    $metrics = $metricCandidate;
+                }
             } catch (\Throwable) {
                 // CLI/测试没有容器定义：按连接名自建。
             }
         }
 
-        return new self($namedConnections, $default, $shards ?? new DefaultShardResolver(), $orgContexts, $defaultDatabase);
+        return new self($namedConnections, $default, $shards ?? new DefaultShardResolver(), $orgContexts, $defaultDatabase, $metrics);
     }
 
     public function requireDbal(): Connection
@@ -113,7 +120,7 @@ final class OrgConnectionFactory
             return $existing;
         }
         $config = $this->configFor($connectionName);
-        $database = new ProcessDatabase($config);
+        $database = new ProcessDatabase($config, $this->metrics);
         $this->databases[$connectionName] = $database;
 
         return $database;

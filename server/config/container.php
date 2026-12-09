@@ -40,7 +40,15 @@ $container->addDefinitions([
 
         return new Sandadmin\Http\Middleware\OrgContextMiddleware($provider, $shards);
     },
-    Sandadmin\Infra\Db\ProcessDatabase::class => static function (): Sandadmin\Infra\Db\ProcessDatabase {
+    Sandadmin\Infra\Observability\CacheMetrics::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Observability\CacheMetrics {
+        $registry = $container->get(Sandadmin\Infra\Observability\MetricsRegistry::class);
+        if (!$registry instanceof Sandadmin\Infra\Observability\MetricsRegistry) {
+            throw new RuntimeException('指标注册表容器实例类型非法');
+        }
+
+        return new Sandadmin\Infra\Observability\CacheMetrics($registry);
+    },
+    Sandadmin\Infra\Db\ProcessDatabase::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Db\ProcessDatabase {
         $database = null;
         $default = config('database.default');
         if (is_string($default) && $default !== '') {
@@ -54,7 +62,12 @@ $container->addDefinitions([
             throw new RuntimeException('数据库配置缺失');
         }
 
-        return new Sandadmin\Infra\Db\ProcessDatabase($database);
+        $metrics = $container->get(Sandadmin\Infra\Observability\MetricsRegistry::class);
+        if (!$metrics instanceof Sandadmin\Infra\Observability\MetricsRegistry) {
+            throw new RuntimeException('指标注册表容器实例类型非法');
+        }
+
+        return new Sandadmin\Infra\Db\ProcessDatabase($database, $metrics);
     },
     Sandadmin\Infra\Tenancy\OrgConnectionFactory::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Tenancy\OrgConnectionFactory {
         $connections = config('database.connections');
@@ -74,8 +87,12 @@ $container->addDefinitions([
         if (!$database instanceof Sandadmin\Infra\Db\ProcessDatabase) {
             throw new RuntimeException('默认数据库连接账本未绑定');
         }
+        $metrics = $container->get(Sandadmin\Infra\Observability\MetricsRegistry::class);
+        if (!$metrics instanceof Sandadmin\Infra\Observability\MetricsRegistry) {
+            throw new RuntimeException('指标注册表容器实例类型非法');
+        }
 
-        return new Sandadmin\Infra\Tenancy\OrgConnectionFactory($connections, $default, $shards, null, $database);
+        return new Sandadmin\Infra\Tenancy\OrgConnectionFactory($connections, $default, $shards, null, $database, $metrics);
     },
     Sandadmin\Domain\Auth\Authenticator::class => static function (): Sandadmin\Domain\Auth\Authenticator {
         return new Sandadmin\Infra\Auth\LazyAuthenticator(static function (): Sandadmin\Domain\Auth\Authenticator {

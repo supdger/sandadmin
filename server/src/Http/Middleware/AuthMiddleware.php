@@ -47,7 +47,7 @@ final class AuthMiddleware implements MiddlewareInterface
         if (!$this->requiresAuthentication($request)) {
             return $this->downstream($request, $handler);
         }
-        $requestId = $this->contexts->ensure($request)->requestId;
+        $anonymous = $this->contexts->ensure($request);
 
         try {
             $user = $this->authenticator->authenticate($this->credential($request));
@@ -57,7 +57,7 @@ final class AuthMiddleware implements MiddlewareInterface
             return $this->reject($request, new AuthUnavailableException(previous: $error))
                 ->withHeader('Retry-After', '5');
         }
-        $this->contexts->set(new RequestContext($user, $requestId));
+        $this->contexts->set(new RequestContext($user, $anonymous->requestId, $anonymous->traceId, $anonymous->traceState, $anonymous->traceFlags));
 
         $response = $this->downstream($request, $handler);
 

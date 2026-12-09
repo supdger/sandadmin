@@ -149,15 +149,23 @@ try {
     waitPortFree($port, 10);
     waitPortFree($channelPort, 10);
     $started = false;
-    $startStatus = benchCommand(['php', 'start.php', 'start', '-d'], $serverRoot, $env, $outDir . '/start-status.log');
-    if ($startStatus !== 0) {
-        throw new RuntimeException('精确状态校验实例启动失败，详情见 start-status.log');
-    }
-    $started = true;
-    waitReady($baseUrl . '/health/live', 15);
-
     $results = [];
     foreach ($scenarios as $name => $scenario) {
+        if ($started) {
+            $stopStatus = benchCommand(['php', 'start.php', 'stop'], $serverRoot, $env, $outDir . '/stop-status.log');
+            if ($stopStatus !== 0) {
+                throw new RuntimeException('上一台精确状态校验实例停止失败');
+            }
+            waitPortFree($port, 10);
+            waitPortFree($channelPort, 10);
+            $started = false;
+        }
+        $startStatus = benchCommand(['php', 'start.php', 'start', '-d'], $serverRoot, $env, $outDir . '/start-status.log');
+        if ($startStatus !== 0) {
+            throw new RuntimeException('精确状态校验实例启动失败，详情见 start-status.log');
+        }
+        $started = true;
+        waitReady($baseUrl . '/health/live', 15);
         $statusValidation = runStatusValidation($outDir, $name, $scenario, $baseUrl, $serverRoot, $env, $threads, $statusDuration);
         $results[$name] = summarizeRuns($measurements[$name], $statusValidation);
     }
@@ -403,6 +411,8 @@ function benchScenarios(): array
         'auth-reject' => ['method' => 'GET', 'path' => '/api/dev/bench/auth', 'headers' => [], 'body' => null, 'expect_status' => 401, 'expect' => 'json-error'],
         'validate-valid' => ['method' => 'POST', 'path' => '/api/dev/bench/validate', 'headers' => $jsonHeaders, 'body' => $validBody, 'expect_status' => 200, 'expect' => 'json-ok'],
         'validate-invalid' => ['method' => 'POST', 'path' => '/api/dev/bench/validate', 'headers' => $jsonHeaders, 'body' => $invalidBody, 'expect_status' => 422, 'expect' => 'json-error'],
+        'write-state' => ['method' => 'POST', 'path' => '/api/dev/bench/write', 'headers' => $jsonHeaders, 'body' => '{}', 'expect_status' => 200, 'expect' => 'json-ok'],
+        'cache-read' => ['method' => 'GET', 'path' => '/api/dev/bench/cache-read', 'headers' => [], 'body' => null, 'expect_status' => 200, 'expect' => 'json-ok'],
         'item' => ['method' => 'GET', 'path' => '/api/dev/bench/items/42', 'headers' => [], 'body' => null, 'expect_status' => 200, 'expect' => 'json-ok'],
         'plugin' => ['method' => 'GET', 'path' => '/core/dev-login/available', 'headers' => [], 'body' => null, 'expect_status' => 200, 'expect' => 'json-available'],
     ];
@@ -639,7 +649,7 @@ function benchFingerprint(array $env): array
 {
     return [
         'machine' => trim((string) shell_exec('uname -m')),
-        'os' => trim((string) shell_exec('sw_vers -productVersion 2>/dev/null')),
+        'os' => PHP_OS_FAMILY . ' ' . trim((string) shell_exec('uname -sr')),
         'php' => PHP_VERSION,
         'php_sapi' => PHP_SAPI,
         'workers' => $env['SANDADMIN_WEB_WORKERS'],
@@ -676,7 +686,7 @@ function renderReport(array $results, ?array $sse, array $micro, array $gate, ar
     $lines = [
         '# SandAdmin 无库性能基线报告',
         '',
-        '本报告由 `tests/perf/perf-baseline.php` 生成。数字只代表本台 macOS 回环环境，不能换算生产容量。',
+        '本报告由 `tests/perf/perf-baseline.php` 生成。数字只代表本机回环环境，不能换算生产容量。',
         '',
         '- 输出目录：`' . $outDir . '`',
         '- worker 数：' . $settings['workers'] . '；单场景时长：' . $settings['duration'] . ' 秒；重复：' . $settings['repeat'] . ' 次；进程回收：框架默认配置（本夹具不改运行时）',
@@ -728,7 +738,7 @@ function renderReport(array $results, ?array $sse, array $micro, array $gate, ar
     $lines[] = '- 无库基线不包含会话存储、数据库、Redis、TLS、外呼与真实业务写入。';
     $lines[] = '- 鉴权场景只测真实 AuthMiddleware 加内存夹具的成本下限。';
     $lines[] = '- 传输错误/10万请求是把 wrk socket/timeout 错误数折算到已完成请求数上的可比口径，不是服务端返回的失败率；非预期状态率由独立 `*-status.txt` 校验轮逐响应精确计数，该校验轮不用于 QPS/P50/P99。';
-    $lines[] = '- web 进程按框架默认 max_requests=10000 平滑回收；本夹具不改运行时配置，回收造成的连接层抖动会如实进入传输错误列。';
+    $lines[] = '- web 进程按框架默认 max_requests=10000 平滑回收；本夹具不改运行时配置，回收造成的连接层抖动会如实进入传输错误列。精确状态校验每个场景重启一次干净实例，只校验响应状态，不把累计请求触发的回收窗口混入状态计数。';
     $lines[] = '';
 
     return implode("\n", $lines);
