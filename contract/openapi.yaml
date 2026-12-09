@@ -315,6 +315,24 @@ paths:
         '404': {description: dev 本机门未通过（非契约信封）}
         '429': {description: 频率超限（非契约信封）}
 
+  /health/metrics:
+    get:
+      operationId: metricsIndex
+      summary: 当前 worker Prometheus 指标
+      description: >-
+        按 Prometheus 0.0.4 文本格式导出当前 worker 的 HTTP、数据库、缓存与进程指标，
+        并回放本机跨 worker 代际的主动回收计数。标签只允许方法、契约路由模板、状态段、
+        驱动、缓存池与 worker_pid 等低基数维度；不含租户、用户、凭证、查询参数、SQL 或
+        请求/链路编号。高危认证与安全接口统一归为 high-risk 类别。多 worker 部署下除主动
+        回收计数外，每次抓取只代表被连接命中的 worker。应答不是契约信封。
+        只接受 observability.metrics_token 配置的 Bearer 令牌；未配置时抓取保持关闭，避免同机反向代理误暴露。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\MetricsController::index'
+      x-permission: public
+      responses:
+        '200': {description: Prometheus 文本应答（非契约信封）}
+        '403': {description: 非回环抓取或 Bearer 令牌不匹配}
+
   # ── 文件（app\controller\FileController）──
   /api/admin/v1/files:
     post:

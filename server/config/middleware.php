@@ -20,6 +20,7 @@ use Sandadmin\Http\Middleware\CorsMiddleware;
 use Sandadmin\Http\Middleware\CsrfMiddleware;
 use Sandadmin\Http\Middleware\LoginGuardMiddleware;
 use Sandadmin\Http\Middleware\MfaEnrollmentMiddleware;
+use Sandadmin\Http\Middleware\ObservabilityMiddleware;
 use Sandadmin\Http\Middleware\OrgContextMiddleware;
 use Sandadmin\Http\Middleware\PasswordExpirationMiddleware;
 use Sandadmin\Http\Middleware\QuotaMiddleware;
@@ -39,6 +40,7 @@ use Sandadmin\Http\Middleware\SecurityHeadersMiddleware;
 return [
     '' => [
         RuntimeGuardMiddleware::class,
+        ObservabilityMiddleware::class,
         SecurityHeadersMiddleware::class,
         RequestContextMiddleware::class,
         CorsMiddleware::class,

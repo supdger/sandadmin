@@ -48,7 +48,7 @@ final class AuthMiddleware implements MiddlewareInterface
         if (!$this->requiresAuthentication($request)) {
             return $this->downstream($request, $handler);
         }
-        $requestId = $this->contexts->ensure($request)->requestId;
+        $anonymous = $this->contexts->ensure($request);
 
         try {
             $credential = $this->credential($request);
@@ -61,9 +61,12 @@ final class AuthMiddleware implements MiddlewareInterface
         }
         $this->contexts->set(new RequestContext(
             $user,
-            $requestId,
-            SingleOrgContext::DEFAULT_ORG_ID,
-            hash('sha256', $credential),
+            $anonymous->requestId,
+            $anonymous->traceId,
+            $anonymous->traceState,
+            $anonymous->traceFlags,
+            orgId: SingleOrgContext::DEFAULT_ORG_ID,
+            credentialId: hash('sha256', $credential),
         ));
 
         $response = $this->downstream($request, $handler);

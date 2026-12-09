@@ -69,12 +69,14 @@ final class JsonLogFormatterTest extends TestCase
     {
         $out = $this->format($this->record([
             'request_id' => 'req-abc12345',
+            'trace_id' => str_repeat('a', 32),
             'task_id' => 'task-1',
             'attempt' => 2,
             'other' => 'keep',
         ]));
 
         self::assertSame('req-abc12345', $out['request_id']);
+        self::assertSame(str_repeat('a', 32), $out['trace_id']);
         self::assertSame('task-1', $out['task_id']);
         self::assertSame(2, $out['attempt']);
         self::assertSame(['other' => 'keep'], $out['extra']);

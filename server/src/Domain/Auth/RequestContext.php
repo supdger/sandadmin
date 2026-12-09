@@ -14,14 +14,26 @@ namespace Sandadmin\Domain\Auth;
  */
 final readonly class RequestContext
 {
+    public readonly string $traceId;
+
     public function __construct(
         public ?AuthenticatedUser $user,
         public string $requestId,
+        string $traceId = '',
+        public readonly ?string $traceState = null,
+        public readonly string $traceFlags = '01',
         public ?int $orgId = null,
         public ?string $credentialId = null,
     ) {
         if ($this->requestId === '') {
             throw new \InvalidArgumentException('request_id 不能为空');
+        }
+        $value = $traceId === '' ? bin2hex(random_bytes(16)) : strtolower($traceId);
+        if (strlen($value) !== 32 || !ctype_xdigit($value)) {
+            throw new \InvalidArgumentException('trace_id 必须是 32 位十六进制');
+        }
+        if (strlen($this->traceFlags) !== 2 || !ctype_xdigit($this->traceFlags) || $this->traceFlags !== strtolower($this->traceFlags)) {
+            throw new \InvalidArgumentException('trace_flags must be two lowercase hex characters');
         }
         if ($this->orgId !== null && $this->orgId < 1) {
             throw new \InvalidArgumentException('组织号必须 ≥ 1');
@@ -29,6 +41,7 @@ final readonly class RequestContext
         if ($this->credentialId === '') {
             throw new \InvalidArgumentException('凭证标识不能为空');
         }
+        $this->traceId = $value;
     }
 
     public function authzVersion(): int

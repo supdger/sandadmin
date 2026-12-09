@@ -23,6 +23,14 @@ $definitions = [
     Sandadmin\Infra\Resilience\MemoryCircuitBackend::class => static function (): Sandadmin\Infra\Resilience\MemoryCircuitBackend {
         return new Sandadmin\Infra\Resilience\MemoryCircuitBackend();
     },
+    Sandadmin\Infra\Observability\CacheMetrics::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Observability\CacheMetrics {
+        $registry = $container->get(Sandadmin\Infra\Observability\MetricsRegistry::class);
+        if (!$registry instanceof Sandadmin\Infra\Observability\MetricsRegistry) {
+            throw new RuntimeException('指标注册表容器实例类型非法');
+        }
+
+        return new Sandadmin\Infra\Observability\CacheMetrics($registry);
+    },
     // 组织上下文注入口：宿主固定单组织；产品侧多组织发行版在同一接缝换绑
     // TenantContextProviderInterface 与 ShardResolverInterface，业务与插件不得自造第二套组织上下文。
     Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class => static function (): Sandadmin\Domain\Tenancy\TenantContextProviderInterface {
@@ -43,7 +51,7 @@ $definitions = [
 
         return new Sandadmin\Http\Middleware\OrgContextMiddleware($provider, $shards);
     },
-    Sandadmin\Infra\Db\ProcessDatabase::class => static function (): Sandadmin\Infra\Db\ProcessDatabase {
+    Sandadmin\Infra\Db\ProcessDatabase::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Db\ProcessDatabase {
         $database = null;
         $default = config('database.default');
         if (is_string($default) && $default !== '') {
@@ -57,7 +65,12 @@ $definitions = [
             throw new RuntimeException('数据库配置缺失');
         }
 
-        return new Sandadmin\Infra\Db\ProcessDatabase($database);
+        $metrics = $container->get(Sandadmin\Infra\Observability\MetricsRegistry::class);
+        if (!$metrics instanceof Sandadmin\Infra\Observability\MetricsRegistry) {
+            throw new RuntimeException('指标注册表容器实例类型非法');
+        }
+
+        return new Sandadmin\Infra\Db\ProcessDatabase($database, $metrics);
     },
     Sandadmin\Infra\Tenancy\OrgConnectionFactory::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Tenancy\OrgConnectionFactory {
         $connections = config('database.connections');

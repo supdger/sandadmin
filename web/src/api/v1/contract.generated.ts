@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:35d35b454edfa008c04d7758afb6b3191a34d8359949d061cd759456764b4ef9
+// 源哈希: sha256:e3075ee8350d75f38e41293fd9dc340c6a1203bddbbf2702f5ae358336be30a7
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -216,6 +216,16 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'public',
     permissionCodes: [],
     errorCodes: ['MCP_UNAUTHORIZED', 'MCP_ORIGIN_REJECTED', 'MCP_FORBIDDEN', 'MCP_RATE_LIMITED', 'MCP_IDEMPOTENCY_REQUIRED', 'MCP_HIGH_RISK_NOT_OPEN'],
+    sudoRequired: false,
+    tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/health/metrics',
+    operationId: 'metricsIndex',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
     sudoRequired: false,
     tags: ['system'],
   },

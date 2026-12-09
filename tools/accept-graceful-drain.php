@@ -69,6 +69,7 @@ function gdEnvironment(int $httpPort, int $channelPort, string $flagFile): array
     $environment['SAND_IDGEN_NODE_ID'] = '0';
     $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';
     $environment['APP_DEBUG'] = 'false';
+    $environment['SANDADMIN_METRICS_TOKEN'] = bin2hex(random_bytes(16));
 
     return $environment;
 }
@@ -91,14 +92,15 @@ function gdCommandExit(array $command, string $cwd, array $environment, string $
 }
 
 /** @return array{status:int,body:string}|null */
-function gdHttpGet(int $port, string $path, float $timeout = 0.5): ?array
+function gdHttpGet(int $port, string $path, float $timeout = 0.5, ?string $bearerToken = null): ?array
 {
     $socket = @stream_socket_client('tcp://127.0.0.1:' . $port, $errorNumber, $errorText, $timeout);
     if ($socket === false) {
         return null;
     }
     stream_set_timeout($socket, 1);
-    $request = "GET {$path} HTTP/1.1\r\nHost: 127.0.0.1:{$port}\r\nConnection: close\r\n\r\n";
+    $auth = $bearerToken === null ? '' : "Authorization: Bearer {$bearerToken}\r\n";
+    $request = "GET {$path} HTTP/1.1\r\nHost: 127.0.0.1:{$port}\r\n{$auth}Connection: close\r\n\r\n";
     fwrite($socket, $request);
     $raw = '';
     while (!feof($socket) && strlen($raw) < 65536) {
@@ -114,7 +116,7 @@ function gdHttpGet(int $port, string $path, float $timeout = 0.5): ?array
     }
     $parts = explode("\r\n\r\n", $raw, 2);
 
-    return ['status' => (int) $matches[1], 'body' => $parts[1] ?? ''];
+    return ['status' => (int) $matches[1], 'body' => $parts[1] ?? '', 'head' => $parts[0] ?? ''];
 }
 
 function gdHttpLiveOk(int $port): bool
@@ -554,6 +556,35 @@ function gdRunRelease(string $root, int $port, string $flagFile, string $environ
     return ['exit' => $exit, 'saw503' => $saw503, 'reload_at' => $reloadAt, 'output' => $output];
 }
 
+
+/** dev 验收没有安装库与 .env；legacy JWT 守卫仍要求随机密钥。现场生成仓库忽略的临时配置，结束后删除。 */
+function gdEnsureJwtConfig(string $serverDir): ?string
+{
+    $path = $serverDir . '/config/plugin/tinywan/jwt/app.php';
+    if (is_file($path)) {
+        return null;
+    }
+    $template = $serverDir . '/vendor/tinywan/jwt/src/config/plugin/tinywan/jwt/app.php';
+    $content = file_get_contents($template);
+    if (!is_string($content)) {
+        throw new RuntimeException('缺少 tinywan/jwt 配置模板');
+    }
+    $content = strtr($content, [
+        '__JWT_ACCESS_SECRET_KEY__' => bin2hex(random_bytes(32)),
+        '__JWT_REFRESH_SECRET_KEY__' => bin2hex(random_bytes(32)),
+    ]);
+    $dir = dirname($path);
+    if (!is_dir($dir) && !mkdir($dir, 0700, true)) {
+        throw new RuntimeException('无法创建临时 JWT 配置目录');
+    }
+    if (file_put_contents($path, $content, LOCK_EX) === false) {
+        throw new RuntimeException('无法写入临时 JWT 配置');
+    }
+    chmod($path, 0600);
+
+    return $path;
+}
+
 function gdMain(array $argv): int
 {
     if ($argv !== []) {
@@ -597,12 +628,15 @@ function gdMain(array $argv): int
     @unlink($flagFile . '.lock');
     $ports = [];
     $masterPid = null;
+    $hasStartedProcess = false;
     $environment = [];
     $children = [];
     $exitCode = 1;
     $pidFile = $serverDir . '/runtime/webman.pid';
+    $jwtFile = null;
 
     try {
+        $jwtFile = gdEnsureJwtConfig($serverDir);
         gdPreparePidFile($pidFile);
         [$httpPort, $channelPort] = gdPickPorts();
         $ports = [$httpPort, $channelPort];
@@ -611,6 +645,7 @@ function gdMain(array $argv): int
         if ($startExit !== 0) {
             throw new RuntimeException('webman 启动命令退出码 ' . $startExit);
         }
+        $hasStartedProcess = true;
         $deadline = microtime(true) + 3.0;
         do {
             $candidate = gdReadPidFile($pidFile);
@@ -625,6 +660,19 @@ function gdMain(array $argv): int
         }
         if (!gdWaitLive($httpPort, 10.0)) {
             throw new RuntimeException('/health/live 未就绪');
+        }
+        $live = gdHttpGet($httpPort, '/health/live');
+        $liveHead = strtolower((string) ($live['head'] ?? ''));
+        if (!str_contains($liveHead, 'x-request-id:') || !str_contains($liveHead, 'x-trace-id:')) {
+            throw new RuntimeException('健康响应缺少 request/trace 响应头');
+        }
+        $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
+        $metricsBody = (string) ($metrics['body'] ?? '');
+        if (($metrics['status'] ?? null) !== 200 || !str_contains($metricsBody, 'sandadmin_http_requests_total')) {
+            throw new RuntimeException('/health/metrics 未导出 HTTP 指标');
+        }
+        if (str_contains($metricsBody, 'tenant_id') || str_contains($metricsBody, 'user_id')) {
+            throw new RuntimeException('/health/metrics 暴露身份标签');
         }
         $ping = gdHttpGet($httpPort, '/api/dev/stream/ping');
         if (($ping['status'] ?? null) !== 200) {
@@ -760,7 +808,10 @@ function gdMain(array $argv): int
         proc_close($child);
     }
     $cleanupFailed = false;
-    $cleanupPid = $masterPid ?? gdReadPidFile($pidFile);
+    $cleanupPid = $masterPid;
+    if ($cleanupPid === null && $hasStartedProcess) {
+        $cleanupPid = gdReadPidFile($pidFile);
+    }
     if ($cleanupPid !== null && gdStopWebman($cleanupPid, $serverDir, $startFile, $environment, $logFile) === false) {
         fwrite(STDERR, "FAIL webman 停止失败或主进程不属于本次验收\n");
         $cleanupFailed = true;
@@ -775,6 +826,9 @@ function gdMain(array $argv): int
     }
     @unlink($flagFile);
     @unlink($flagFile . '.lock');
+    if (is_string($jwtFile)) {
+        @unlink($jwtFile);
+    }
 
     return $cleanupFailed ? 1 : $exitCode;
 }

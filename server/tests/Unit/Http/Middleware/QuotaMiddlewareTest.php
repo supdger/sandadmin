@@ -79,8 +79,8 @@ final class QuotaMiddlewareTest extends TestCase
         (new RequestContextStore())->set(new RequestContext(
             new AuthenticatedUser('user-7', 1),
             'req-quota',
-            7,
-            hash('sha256', 'verified-session'),
+            orgId: 7,
+            credentialId: hash('sha256', 'verified-session'),
         ));
         $response = $this->middleware()->process(
             $this->request('POST', '/api/admin/v1/auth/login', ['username' => " Admin\u{200B} "], ['Authorization' => 'Bearer secret-token']),
