@@ -71,10 +71,10 @@ final class RequestContextStore
         $trace = is_string($traceparent)
             ? TraceContext::continueFrom($traceparent, $this->headers->optional($request, 'tracestate'), $requestId)
             : null;
-        $traceId = $trace instanceof TraceContext ? $trace->traceId : TraceContext::generate($requestId)->traceId;
-        $context = new RequestContext(null, $requestId, $traceId, $trace?->tracestate);
+        $effective = $trace instanceof TraceContext ? $trace : TraceContext::generate($requestId);
+        $context = new RequestContext(null, $requestId, $effective->traceId, $effective->tracestate, $effective->traceFlags);
         $this->set($context);
-        $this->scope->bind($requestId, traceId: $traceId);
+        $this->scope->bind($requestId, traceId: $effective->traceId);
 
         return $context;
     }

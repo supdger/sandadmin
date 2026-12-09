@@ -113,11 +113,12 @@ final class RequestTraceResolverTest extends TestCase
         try {
             $contexts = new RequestContextStore();
             $traceId = str_repeat('e', 32);
-            $contexts->set(new RequestContext(null, 'ctx-req-trace', $traceId, 'vendor=abc'));
+            $contexts->set(new RequestContext(null, 'ctx-req-trace', $traceId, 'vendor=abc', '00'));
             $trace = $this->resolver($this->request(), $contexts)->resolve();
 
             self::assertNotNull($trace);
             self::assertStringStartsWith('00-' . $traceId . '-', $trace->traceparent());
+            self::assertStringEndsWith('-00', $trace->traceparent());
             self::assertSame('vendor=abc', $trace->tracestate);
             self::assertSame('ctx-req-trace', $trace->requestId);
         } finally {
