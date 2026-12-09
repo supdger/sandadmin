@@ -56,10 +56,16 @@ final class FileCleanupTaskHandlerTest extends PgFileCase
             self::assertIsString($leaseToken);
 
             $handler = new FileCleanupTaskHandler(self::pdo(), $root);
-            $result = $handler->handle(
-                $claimed,
-                new TaskProgress($store, $clock, $claimed->publicId, $leaseToken, 60, null),
-            );
+            $emulatePrepares = self::pdo()->getAttribute(\PDO::ATTR_EMULATE_PREPARES);
+            self::pdo()->setAttribute(\PDO::ATTR_EMULATE_PREPARES, false);
+            try {
+                $result = $handler->handle(
+                    $claimed,
+                    new TaskProgress($store, $clock, $claimed->publicId, $leaseToken, 60, null),
+                );
+            } finally {
+                self::pdo()->setAttribute(\PDO::ATTR_EMULATE_PREPARES, $emulatePrepares === true);
+            }
 
             self::assertSame(['scanned' => 1, 'deleted' => 1, 'failed' => 0], $result);
             self::assertFalse($storage->exists($oldUnused['storage_key']));

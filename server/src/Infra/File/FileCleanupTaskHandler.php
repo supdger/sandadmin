@@ -112,10 +112,10 @@ final class FileCleanupTaskHandler implements TaskHandler
     {
         $now = $this->dialect->formatTime(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
         $statement = $this->pdo->prepare(
-            'UPDATE sand_system_file SET delete_time = :time, update_time = :time'
+            'UPDATE sand_system_file SET delete_time = :delete_time, update_time = :update_time'
             . ' WHERE id = :id AND delete_time IS NULL'
         );
-        $statement->execute(['time' => $now, 'id' => $id]);
+        $statement->execute(['delete_time' => $now, 'update_time' => $now, 'id' => $id]);
 
         return $statement->rowCount() > 0;
     }
