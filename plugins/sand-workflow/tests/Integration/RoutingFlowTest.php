@@ -78,6 +78,28 @@ final class RoutingFlowTest extends IntegrationTest
         self::assertSame('completed', $engine->findInstance(10, $instanceId)['state']);
     }
 
+    #[DataProvider('drivers')]
+    public function testNestedParallelBranchesRejoinOuterJoin(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $ids = $this->publish($engine, $this->nestedParallelFlow(), 'nestedparallel');
+        $instance = $this->start($engine, $ids['definition_id']);
+        $instanceId = (int) $instance['id'];
+
+        foreach (['inner_a' => 41, 'inner_b' => 42] as $nodeKey => $actorId) {
+            $task = $this->pendingTaskAt($engine, $instanceId, $nodeKey);
+            $engine->approve(10, (int) $task['id'], $actorId, '内层通过', 'nested-' . $nodeKey . '-' . $driver);
+        }
+        $leftDone = $this->pendingTaskAt($engine, $instanceId, 'left_done');
+        $engine->approve(10, (int) $leftDone['id'], 43, '左线完成', 'nested-left-' . $driver);
+        self::assertSame('running', $engine->findInstance(10, $instanceId)['state']);
+
+        $right = $this->pendingTaskAt($engine, $instanceId, 'right');
+        $engine->approve(10, (int) $right['id'], 44, '右线完成', 'nested-right-' . $driver);
+        self::assertSame('completed', $engine->findInstance(10, $instanceId)['state']);
+    }
+
     /** @return array<string, mixed> */
     private function conditionFlow(): array
     {
@@ -128,6 +150,26 @@ final class RoutingFlowTest extends IntegrationTest
                 ['id' => 'finance_second', 'type' => 'approve', 'name' => '财务二审', 'assignees' => [31], 'mode' => 'any', 'next' => 'gather'],
                 ['id' => 'people', 'type' => 'approve', 'name' => '人事审批', 'assignees' => [32], 'mode' => 'any', 'next' => 'gather'],
                 ['id' => 'gather', 'type' => 'join', 'name' => '汇聚', 'next' => 'finish'],
+                ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
+            ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function nestedParallelFlow(): array
+    {
+        return [
+            'version' => 1,
+            'nodes' => [
+                ['id' => 'start', 'type' => 'start', 'name' => '开始', 'next' => 'outer_split'],
+                ['id' => 'outer_split', 'type' => 'parallel', 'name' => '外层并行', 'nexts' => ['inner_split', 'right'], 'join' => 'outer_join'],
+                ['id' => 'inner_split', 'type' => 'parallel', 'name' => '内层并行', 'nexts' => ['inner_a', 'inner_b'], 'join' => 'inner_join'],
+                ['id' => 'inner_a', 'type' => 'approve', 'name' => '内层甲', 'assignees' => [41], 'mode' => 'any', 'next' => 'inner_join'],
+                ['id' => 'inner_b', 'type' => 'approve', 'name' => '内层乙', 'assignees' => [42], 'mode' => 'any', 'next' => 'inner_join'],
+                ['id' => 'inner_join', 'type' => 'join', 'name' => '内层汇聚', 'next' => 'left_done'],
+                ['id' => 'left_done', 'type' => 'approve', 'name' => '左线收尾', 'assignees' => [43], 'mode' => 'any', 'next' => 'outer_join'],
+                ['id' => 'right', 'type' => 'approve', 'name' => '右线审批', 'assignees' => [44], 'mode' => 'any', 'next' => 'outer_join'],
+                ['id' => 'outer_join', 'type' => 'join', 'name' => '外层汇聚', 'next' => 'finish'],
                 ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
             ],
         ];

@@ -825,12 +825,13 @@ final class WorkflowEngine
             $this->store->updateToken($orgId, $this->asInt($row['id']), ['state' => 'completed'], $time);
         }
         $nextKey = (string) ($node['next'] ?? '');
+        $parent = $this->store->findToken($orgId, $this->asInt($first['parent_id'] ?? 0));
         $this->store->updateToken($orgId, $this->asInt($first['id']), [
             'node_key' => $nextKey,
-            'branch_key' => 'root',
+            'branch_key' => $parent === null ? 'root' : (string) $parent['branch_key'],
             'state' => 'active',
-            'parent_id' => null,
-            'join_key' => null,
+            'parent_id' => $parent === null || $parent['parent_id'] === null ? null : $this->asInt($parent['parent_id']),
+            'join_key' => $parent === null || $parent['join_key'] === null ? null : (string) $parent['join_key'],
         ], $time);
         $this->writeEvent($orgId, $instanceId, 'node_completed', 'instance:' . $instanceId . ':join:' . $joinKey . ':completed', [
             'node_key' => (string) $node['id'],
