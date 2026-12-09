@@ -97,13 +97,13 @@ CREATE TABLE IF NOT EXISTS sand_open_api_key (
   status tinyint NOT NULL DEFAULT 1,
   expire_time datetime(6) NULL,
   revoke_time datetime(6) NULL,
-  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   update_time datetime(6) NULL,
   delete_time datetime(6) NULL,
-  CONSTRAINT ck_sand_open_api_key_status CHECK (status IN (1, 2)),
-  KEY ix_sand_open_api_key_org_key (org_key),
-  KEY ix_sand_open_api_key_prefix (prefix)
+  CONSTRAINT ck_sand_open_api_key_status CHECK (status IN (1, 2))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='开放平台 API Key';
+CREATE INDEX ix_sand_open_api_key_org_key ON sand_open_api_key (org_key);
+CREATE INDEX ix_sand_open_api_key_prefix ON sand_open_api_key (prefix);
 
 CREATE TABLE IF NOT EXISTS sand_open_webhook_subscription (
   id bigint NOT NULL PRIMARY KEY,
@@ -113,12 +113,12 @@ CREATE TABLE IF NOT EXISTS sand_open_webhook_subscription (
   secret_box text NOT NULL,
   status tinyint NOT NULL DEFAULT 1,
   failure_count int NOT NULL DEFAULT 0,
-  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   update_time datetime(6) NULL,
   delete_time datetime(6) NULL,
-  CONSTRAINT ck_sand_open_webhook_subscription_status CHECK (status IN (1, 2)),
-  KEY ix_sand_open_webhook_subscription_org_key (org_key)
+  CONSTRAINT ck_sand_open_webhook_subscription_status CHECK (status IN (1, 2))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Webhook 订阅';
+CREATE INDEX ix_sand_open_webhook_subscription_org_key ON sand_open_webhook_subscription (org_key);
 
 CREATE TABLE IF NOT EXISTS sand_open_webhook_delivery (
   id bigint NOT NULL PRIMARY KEY,
@@ -132,13 +132,13 @@ CREATE TABLE IF NOT EXISTS sand_open_webhook_delivery (
   next_time datetime(6) NOT NULL,
   response_status int NULL,
   error varchar(255) NULL,
-  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   update_time datetime(6) NULL,
   CONSTRAINT uk_sand_open_webhook_delivery_event UNIQUE (subscription_id, event_id),
-  CONSTRAINT ck_sand_open_webhook_delivery_state CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled')),
-  KEY ix_sand_open_webhook_delivery_next_time (state, next_time),
-  KEY ix_sand_open_webhook_delivery_org_key (org_key)
+  CONSTRAINT ck_sand_open_webhook_delivery_state CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Webhook 投递记录';
+CREATE INDEX ix_sand_open_webhook_delivery_next_time ON sand_open_webhook_delivery (state, next_time);
+CREATE INDEX ix_sand_open_webhook_delivery_org_key ON sand_open_webhook_delivery (org_key);
 ```
 
 ## 回退口径

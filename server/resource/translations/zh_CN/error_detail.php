@@ -93,7 +93,7 @@ return [
     'cursor_not_advanced' => '游标没有向前推进',
     'delivery_target_required' => '投递目标不能为空',
     'dict_concurrent_modification_prefix' => '数据字典已被并发修改，请重试：',
-    'dict_group_missing_prefix' => '数据字典分组不存在：',
+    'dict_type_missing_prefix' => '数据字典分组不存在：',
     'dict_invalid_prefix' => '数据字典不合法：',
     'dict_kind_enum_tree_only' => '字典类型只支持 enum/tree',
     'dict_prefix' => '数据字典 ',

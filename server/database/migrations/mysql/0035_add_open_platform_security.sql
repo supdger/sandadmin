@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS sand_open_api_key (
   status tinyint NOT NULL DEFAULT 1,
   expire_time datetime(6) NULL,
   revoke_time datetime(6) NULL,
-  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   update_time datetime(6) NULL,
   delete_time datetime(6) NULL,
   CONSTRAINT ck_sand_open_api_key_status CHECK (status IN (1, 2))
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS sand_open_webhook_subscription (
   secret_box text NOT NULL,
   status tinyint NOT NULL DEFAULT 1,
   failure_count int NOT NULL DEFAULT 0,
-  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   update_time datetime(6) NULL,
   delete_time datetime(6) NULL,
   CONSTRAINT ck_sand_open_webhook_subscription_status CHECK (status IN (1, 2))
@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS sand_open_webhook_delivery (
   next_time datetime(6) NOT NULL,
   response_status int NULL,
   error varchar(255) NULL,
-  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  create_time datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   update_time datetime(6) NULL,
   CONSTRAINT uk_sand_open_webhook_delivery_event UNIQUE (subscription_id, event_id),
   CONSTRAINT ck_sand_open_webhook_delivery_state CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled'))

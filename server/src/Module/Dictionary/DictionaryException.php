@@ -25,7 +25,7 @@ final class DictionaryException extends \RuntimeException
 
     public static function missingType(string $code): self
     {
-        return new self(ErrorText::detail('dict_group_missing_prefix') . $code);
+        return new self(ErrorText::detail('dict_type_missing_prefix') . $code);
     }
 
     public static function missingValue(string $code, string $value): self
