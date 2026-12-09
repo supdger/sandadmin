@@ -178,11 +178,26 @@ final class SandIamSecurityTest extends SandIamCase
     {
         $fixture = self::fixture();
         putenv('SAND_DEV_LOGIN=1');
-        $platformToken = 'dev-platform-token-' . bin2hex(random_bytes(8));
+        $platformToken = bin2hex(random_bytes(32));
         $principal = new DevPrincipal(self::$conn);
 
         $platformActor = $principal->resolve(self::adminRequest($platformToken));
         self::assertNotNull($platformActor, '开发平台令牌应能进入平台后台开发身份链');
+        self::$conn->insert('sand_system_session', [
+            'user_id' => $platformActor->userId,
+            'token_hash' => hash('sha256', $platformToken),
+            'auth_method' => 'dev',
+            'ip' => '127.0.0.1',
+            'expire_time' => '2030-01-01 00:00:00',
+        ]);
+        self::assertSame(
+            1,
+            IamSql::int(self::$conn->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_session WHERE token_hash = :hash',
+                ['hash' => hash('sha256', $platformToken)],
+            )),
+            '平台后台会话令牌必须真实落在 sand_system_session',
+        );
         self::assertNull($principal->resolve(self::adminRequest($fixture['access_token'])), 'SandIAM 令牌不得进入平台后台身份链');
 
         try {
