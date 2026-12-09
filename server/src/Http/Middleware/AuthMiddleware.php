@@ -47,22 +47,44 @@ final class AuthMiddleware implements MiddlewareInterface
     public function process(Request $request, callable $handler): Response
     {
         if (!$this->enforcementEnabled) {
-            return $this->downstream($request, $handler);
+            $user = $this->authenticateQuietly($request);
+            $response = $this->downstream($request, $handler);
+
+            return $user === null ? $response : $response->withHeader('X-Authz-Version', (string) $user->authzVersion);
         }
         if (!$this->requiresAuthentication($request)) {
             return $this->downstream($request, $handler);
         }
-        $anonymous = $this->contexts->ensure($request);
 
         try {
-            $credential = $this->credential($request);
-            $user = $this->authenticator->authenticate($credential);
+            $user = $this->authenticate($request);
         } catch (DomainException $error) {
             return $this->reject($request, $error);
         } catch (\Throwable $error) {
             return $this->reject($request, new AuthUnavailableException(previous: $error))
                 ->withHeader('Retry-After', '5');
         }
+
+        $response = $this->downstream($request, $handler);
+
+        return $response->withHeader('X-Authz-Version', (string) $user->authzVersion);
+    }
+
+    /** 分步启用期只把已有 Cookie 会话读进上下文；缺失或失效都不拦旧前端。 */
+    private function authenticateQuietly(Request $request): ?\Sandadmin\Domain\Auth\AuthenticatedUser
+    {
+        try {
+            return $this->authenticate($request);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function authenticate(Request $request): \Sandadmin\Domain\Auth\AuthenticatedUser
+    {
+        $anonymous = $this->contexts->ensure($request);
+        $credential = $this->credential($request);
+        $user = $this->authenticator->authenticate($credential);
         $this->contexts->set(new RequestContext(
             $user,
             $anonymous->requestId,
@@ -73,9 +95,7 @@ final class AuthMiddleware implements MiddlewareInterface
             credentialId: hash('sha256', $credential),
         ));
 
-        $response = $this->downstream($request, $handler);
-
-        return $response->withHeader('X-Authz-Version', (string) $user->authzVersion);
+        return $user;
     }
 
     /** 公开面只认契约元数据或启动期显式登记；其余未登记 v1 路径按受保护面 fail-closed。 */

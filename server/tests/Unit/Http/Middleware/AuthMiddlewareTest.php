@@ -76,6 +76,29 @@ final class AuthMiddlewareTest extends TestCase
         self::assertSame(204, $response->getStatusCode());
     }
 
+    public function testPhasedDisabledModeStillReadsValidSessionCookie(): void
+    {
+        $user = new AuthenticatedUser('user-8', 3);
+        $middleware = new AuthMiddleware(new MapAuthenticator(['good-token' => $user]), new RequestContextStore(), enforcementEnabled: false);
+        $request = self::request("Cookie: sandadmin_session=good-token\r\n");
+
+        try {
+            $response = $middleware->process($request, static function () use ($user): Response {
+                $context = (new RequestContextStore())->get();
+                self::assertNotNull($context);
+                self::assertSame($user->id, $context->user?->id);
+                self::assertSame(3, $context->authzVersion());
+
+                return new Response(204);
+            });
+        } finally {
+            Context::destroy();
+        }
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertSame('3', $response->getHeader('X-Authz-Version'));
+    }
+
     public function testMissingAndInvalidCredentialsThrowBeforeTheHandler(): void
     {
         $stack = HttpStack::create(new MapAuthenticator([]));
