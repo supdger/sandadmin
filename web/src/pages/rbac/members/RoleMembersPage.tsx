@@ -112,9 +112,11 @@ export function RoleMembersPage() {
         title={t('members.title', { name: role.data?.name ?? '' })}
         subtitle={t('members.subtitle')}
         toolbar={
-          <Button theme="light" onClick={() => navigate(`/system/role/${encodeURIComponent(roleId)}/permission`)}>
-            {t('members.goPermissions')}
-          </Button>
+          <Permission code="system:role:permission:index">
+            <Button theme="light" onClick={() => navigate(`/system/role/${encodeURIComponent(roleId)}/permission`)}>
+              {t('members.goPermissions')}
+            </Button>
+          </Permission>
         }
         filters={
           <Card className="w-full" bodyStyle={{ padding: 12 }}>
