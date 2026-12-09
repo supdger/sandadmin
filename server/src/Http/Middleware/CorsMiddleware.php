@@ -65,7 +65,9 @@ final class CorsMiddleware implements MiddlewareInterface
         $response = self::varyOn($response);
 
         return $matched !== null
-            ? $response->withHeader('Access-Control-Allow-Origin', $matched)
+            ? $response
+                ->withHeader('Access-Control-Allow-Origin', $matched)
+                ->withHeader('Access-Control-Expose-Headers', 'X-Request-Id, X-Trace-Id')
             : $response;
     }
 

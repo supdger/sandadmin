@@ -292,7 +292,7 @@ final class TaskExecutorTest extends TestCase
                 return ['fields' => $this->scope->fields()];
             }
         };
-        $this->dispatcher->dispatch('noop', [], 7, null, 'req-trace0002');
+        $this->dispatcher->dispatch('noop', [], 7, null, 'req-trace0002', str_repeat('c', 32));
 
         $executor = $this->executorWithScope($handler, $scope);
         $done = $executor->tick();
@@ -301,6 +301,7 @@ final class TaskExecutorTest extends TestCase
         $fields = $done->result['fields'] ?? [];
         self::assertIsArray($fields);
         self::assertSame('req-trace0002', $fields['request_id'] ?? null);
+        self::assertSame(str_repeat('c', 32), $fields['trace_id'] ?? null);
         self::assertSame($done->publicId, $fields['task_id'] ?? null);
         self::assertSame(1, $fields['attempt'] ?? null);
         // 执行结束作用域必须清空，不串到下一任务

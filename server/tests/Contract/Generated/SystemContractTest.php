@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:8709c696579fa0fd876e4546d282422ee10a1717069f5e7a238e089e4ebf158b
+// 源哈希: sha256:62c5efb2fb9d9851b523d14345bf335aa7f28dd2ad70ef6558a478528f001fa8
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -26,6 +26,7 @@ final class SystemContractTest extends TestCase
             ['healthLive', 'GET', '/health/live'],
             ['healthReady', 'GET', '/health/ready'],
             ['healthRelease', 'GET', '/health/release'],
+            ['metricsIndex', 'GET', '/health/metrics'],
             ['systemUpdateStatus', 'GET', '/api/admin/v1/system/update/status'],
             ['systemUpdateCheck', 'POST', '/api/admin/v1/system/update/check'],
             ['systemUpdateProbe', 'GET', '/api/admin/v1/system/update/probe'],
