@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Http\Middleware;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Tenancy\SingleOrgContextProvider;
 use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Application\Security\SecurityHeadersConfig;
 use Sandadmin\Domain\Auth\SessionCookie;
@@ -64,7 +65,7 @@ final class AuthMiddlewareTest extends TestCase
 
     public function testPhasedDisabledModeDoesNotBlockLegacyBearerFrontend(): void
     {
-        $middleware = new AuthMiddleware(new MapAuthenticator([]), new RequestContextStore(), enforcementEnabled: false);
+        $middleware = new AuthMiddleware(new MapAuthenticator([]), new RequestContextStore(), enforcementEnabled: false, orgProvider: new SingleOrgContextProvider());
         $request = self::request("Authorization: Bearer legacy-token\r\n");
 
         try {
@@ -79,7 +80,7 @@ final class AuthMiddlewareTest extends TestCase
     public function testPhasedDisabledModeStillReadsValidSessionCookie(): void
     {
         $user = new AuthenticatedUser('user-8', 3);
-        $middleware = new AuthMiddleware(new MapAuthenticator(['good-token' => $user]), new RequestContextStore(), enforcementEnabled: false);
+        $middleware = new AuthMiddleware(new MapAuthenticator(['good-token' => $user]), new RequestContextStore(), enforcementEnabled: false, orgProvider: new SingleOrgContextProvider());
         $request = self::request("Cookie: sandadmin_session=good-token\r\n");
 
         try {
@@ -107,7 +108,7 @@ final class AuthMiddlewareTest extends TestCase
                 throw new \RuntimeException('database down');
             }
         };
-        $middleware = new AuthMiddleware($failing, new RequestContextStore(), enforcementEnabled: false);
+        $middleware = new AuthMiddleware($failing, new RequestContextStore(), enforcementEnabled: false, orgProvider: new SingleOrgContextProvider());
         $request = self::request('Cookie: sandadmin_session=' . str_repeat('a', 64) . "\r\n");
 
         try {

@@ -16,14 +16,12 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Mcp\CredentialVerifier;
 use Sandadmin\Domain\Mcp\McpIdentity;
 use Sandadmin\Domain\Stream\StreamWriterInterface;
-use Sandadmin\Domain\Tenancy\DefaultShardResolver;
 use Sandadmin\Domain\Tenancy\OrgContextException;
 use Sandadmin\Domain\Tenancy\OrgContextInterface;
 use Sandadmin\Domain\Tenancy\OrgKeyException;
 use Sandadmin\Domain\Tenancy\OrgKeyGuard;
 use Sandadmin\Domain\Tenancy\OrgResolutionInput;
 use Sandadmin\Domain\Tenancy\ShardResolverInterface;
-use Sandadmin\Domain\Tenancy\SingleOrgContextProvider;
 use Sandadmin\Domain\Tenancy\SingleRequestContext;
 use Sandadmin\Domain\Tenancy\TenantContextProviderInterface;
 use Sandadmin\Infra\Mcp\Biz\BusinessCatalog;
@@ -69,6 +67,8 @@ final class McpController
         ?StreamWriterInterface $streamWriter = null,
         ?RequestContextStore $contexts = null,
         ?CredentialVerifier $verifier = null,
+        private readonly ?TenantContextProviderInterface $orgProvider = null,
+        private readonly ?ShardResolverInterface $shards = null,
     ) {
         $this->streamWriter = $streamWriter ?? new MemoryStreamWriter();
         $this->contexts = $contexts ?? new RequestContextStore();
@@ -220,6 +220,9 @@ final class McpController
 
     private function tenantProvider(): TenantContextProviderInterface
     {
+        if ($this->orgProvider instanceof TenantContextProviderInterface) {
+            return $this->orgProvider;
+        }
         try {
             $container = Container::instance();
             if (!$container instanceof ContainerInterface) {
@@ -230,14 +233,17 @@ final class McpController
                 return $candidate;
             }
         } catch (\Throwable) {
-            // CLI/单元测试没有容器时装配宿主单组织实现。
+            // 容器故障和显式拒绝都不能回落到固定组织。
         }
 
-        return new SingleOrgContextProvider();
+        throw OrgContextException::unavailable();
     }
 
     private function shardResolver(): ShardResolverInterface
     {
+        if ($this->shards instanceof ShardResolverInterface) {
+            return $this->shards;
+        }
         try {
             $container = Container::instance();
             if (!$container instanceof ContainerInterface) {
@@ -248,10 +254,10 @@ final class McpController
                 return $candidate;
             }
         } catch (\Throwable) {
-            // CLI/单元测试没有容器时装配宿主单分片实现。
+            // 容器故障和显式拒绝都不能回落到固定分片。
         }
 
-        return new DefaultShardResolver();
+        throw OrgContextException::unavailable();
     }
 
     private function clearSingleOrg(SingleRequestContext $context): void

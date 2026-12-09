@@ -25,6 +25,7 @@ rm server/src/Infra/DevBuild.php
 rm server/app/support/DevLoginGate.php
 rm server/app/controller/DevLoginController.php
 rm server/src/Http/DevPrincipal.php
+rm server/src/Infra/Auth/DevTokenAuthenticator.php
 rm server/src/Task/DevTaskActorProvider.php
 rm server/src/Module/Announcement/DevAnnouncementActorProvider.php
 rm server/src/Module/Lifecycle/DevLifecycleActorProvider.php

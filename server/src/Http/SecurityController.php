@@ -126,6 +126,11 @@ final class SecurityController
     private function buildConfirmOutcome(Request $request, string $requestId): array
     {
         $user = $this->loadSecurityUser();
+        if ($this->mfa->hasActiveCredential($user->id) && !$this->rebindActive($user->id)) {
+            // 重绑确认不能只信候选密钥自己的截止：发起后 short sudo 窗可能先过期
+            // 或被吊销，确认时必须按当前会话重新核一次。
+            throw MfaException::invalidCode();
+        }
 
         return ApiOutcome::ok($this->mfa->confirmEnrollment(
             $user->id,

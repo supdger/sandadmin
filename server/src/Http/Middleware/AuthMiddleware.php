@@ -19,7 +19,6 @@ use Sandadmin\Domain\Exception\SessionExpiredException;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Domain\Tenancy\OrgContextException;
 use Sandadmin\Domain\Tenancy\OrgResolutionInput;
-use Sandadmin\Domain\Tenancy\SingleOrgContextProvider;
 use Sandadmin\Domain\Tenancy\TenantContextProviderInterface;
 use Sandadmin\Http\AuthPublicRoutes;
 use Sandadmin\Infra\Auth\DevTokenAuthenticator;
@@ -42,7 +41,7 @@ final class AuthMiddleware implements MiddlewareInterface
 {
     private readonly AuthPublicRoutes $publicRoutes;
 
-    private readonly TenantContextProviderInterface $orgProvider;
+    private readonly ?TenantContextProviderInterface $orgProvider;
 
     public function __construct(
         private readonly Authenticator $authenticator,
@@ -52,7 +51,7 @@ final class AuthMiddleware implements MiddlewareInterface
         ?TenantContextProviderInterface $orgProvider = null,
     ) {
         $this->publicRoutes = $publicRoutes ?? new AuthPublicRoutes();
-        $this->orgProvider = $orgProvider ?? new SingleOrgContextProvider();
+        $this->orgProvider = $orgProvider;
     }
 
     public function process(Request $request, callable $handler): Response
@@ -113,11 +112,14 @@ final class AuthMiddleware implements MiddlewareInterface
             if (!$database instanceof ProcessDatabase) {
                 throw new \RuntimeException('dev auth database unavailable');
             }
-            if (!$request instanceof SupportRequest) {
+            if (!$request instanceof SupportRequest || !class_exists(DevTokenAuthenticator::class)) {
                 throw new UnauthenticatedException();
             }
             $user = (new DevTokenAuthenticator($database->dbal()))->authenticate($request, $bearer);
             $credential = $bearer;
+        }
+        if (!$this->orgProvider instanceof TenantContextProviderInterface) {
+            throw OrgContextException::unavailable();
         }
         $org = $this->orgProvider->resolveOrg(new OrgResolutionInput(
             $this->requestedOrgId($request),

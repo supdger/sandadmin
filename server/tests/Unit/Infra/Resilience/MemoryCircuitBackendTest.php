@@ -113,6 +113,33 @@ final class MemoryCircuitBackendTest extends TestCase
         self::assertSame(CircuitState::Open, $snapshot->state, '同代在途失败不能因为许可到期被丢弃');
     }
 
+    public function testLateProbeFailureReopensEvenAfterProbeQuotaClosed(): void
+    {
+        $now = 100000;
+        $backend = new MemoryCircuitBackend(static function () use (&$now): int {
+            return $now;
+        });
+        $policy = $this->policy();
+        for ($index = 0; $index < 4; $index++) {
+            $this->complete($backend, $policy, false, 20);
+        }
+        $now += 1000;
+        $first = $backend->acquire('mailer', $policy);
+        $second = $backend->acquire('mailer', $policy);
+        self::assertInstanceOf(CircuitPermit::class, $first->permit);
+        self::assertInstanceOf(CircuitPermit::class, $second->permit);
+        $backend->complete('mailer', $policy, true, 20, $second->permit);
+
+        $now = $first->permit->expiresAtMs + 1;
+        $replacement = $backend->acquire('mailer', $policy);
+        self::assertInstanceOf(CircuitPermit::class, $replacement->permit);
+        $closed = $backend->complete('mailer', $policy, true, 20, $replacement->permit);
+        self::assertSame(CircuitState::Closed, $closed->state);
+
+        $lateFailure = $backend->complete('mailer', $policy, false, 20, $first->permit);
+        self::assertSame(CircuitState::Open, $lateFailure->state, '关闭不能丢弃同代已在下游飞行的探测失败');
+    }
+
     public function testFailedOrSlowProbeReopensImmediately(): void
     {
         $now = 100000;

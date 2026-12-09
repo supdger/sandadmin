@@ -92,6 +92,31 @@ final class SecurityControllerTest extends TestCase
     }
 
 
+    public function testRebindConfirmRequiresCurrentRebindWindow(): void
+    {
+        $operator = new SecurityUser(1, 'operator', false, false);
+        $secret = $this->mfa->startEnrollment($operator)['secret'];
+        $this->mfa->confirmEnrollment(1, Totp::codeAt($secret, (new \DateTimeImmutable('2026-01-01 00:00:00', new \DateTimeZone('UTC')))->getTimestamp()));
+        $replacement = $this->mfa->startRebindEnrollment($operator, 10)['secret'];
+        $replacementKey = Totp::base32Decode($replacement);
+        self::assertNotNull($replacementKey);
+        $time = (new \DateTimeImmutable('2026-01-01 00:00:00', new \DateTimeZone('UTC')))->getTimestamp();
+        $code = Totp::codeForCounter($replacementKey, intdiv($time, Totp::PERIOD_SECONDS) + 1);
+
+        $response = $this->controller->confirmMfaEnrollment($this->operatorRequestWithBody('POST /api/admin/v1/me/mfa/enrollments/confirm', ['code' => $code]));
+        self::assertSame(422, $response->getStatusCode());
+
+        $this->sudoStore->addSession(10, 1, new \DateTimeImmutable('2026-01-01 01:00:00', new \DateTimeZone('UTC')));
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00', new \DateTimeZone('UTC'));
+        self::assertTrue($this->sudoStore->grantSudo(1, 10, $now->add(new \DateInterval('PT3M')), $now, 'mfa_rebind'));
+        $response = $this->controller->confirmMfaEnrollment($this->operatorRequestWithBody('POST /api/admin/v1/me/mfa/enrollments/confirm', ['code' => $code]));
+        $body = json_decode((string) $response->rawBody(), true);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertIsArray($body);
+        self::assertSame(ErrorCodeRegistry::OK, $body['code']);
+    }
+
     public function testSudoPasswordKeepsEdgeWhitespace(): void
     {
         $this->sudoStore->addPasswordHash(1, ' correct-password ');

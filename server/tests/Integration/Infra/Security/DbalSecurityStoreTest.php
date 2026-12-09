@@ -11,6 +11,7 @@ use ArrayObject;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Tenancy\SingleOrgContextProvider;
 use Sandadmin\Application\Security\MfaService;
 use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Domain\Auth\RequestContext;
@@ -369,7 +370,7 @@ final class DbalSecurityStoreTest extends TestCase
     {
         $request = $this->cookieRequest('/api/admin/v1/users', $token);
         $authenticator = new DatabaseSessionAuthenticator($this->conn);
-        $auth = new AuthMiddleware($authenticator, new RequestContextStore());
+        $auth = new AuthMiddleware($authenticator, new RequestContextStore(), orgProvider: new SingleOrgContextProvider());
         $sudo = new SudoMiddleware($this->sudoStore, new SystemSecurityClock(), new RequestContextStore());
 
         return $auth->process(

@@ -158,12 +158,17 @@ PHP;
             self::assertInstanceOf(CircuitPermit::class, $freshOne->permit);
             self::assertInstanceOf(CircuitPermit::class, $freshTwo->permit);
 
+            $closingOne = $backend->complete($name, $policy, true, 20, $freshOne->permit);
+            self::assertSame(CircuitState::HalfOpen, $closingOne->state);
+            $closingTwo = $backend->complete($name, $policy, true, 20, $freshTwo->permit);
+            self::assertSame(CircuitState::Closed, $closingTwo->state);
+
             $stale = new CircuitPermit((string) $winner[1], (int) $winner[2], (int) $winner[3], true);
             $afterStale = $backend->complete($name, $policy, false, 20, $stale);
-            self::assertSame(CircuitState::Open, $afterStale->state, '同代在途失败不能因为许可到期被丢弃');
+            self::assertSame(CircuitState::Open, $afterStale->state, '关闭也不能丢弃同代已在下游飞行的探测失败');
             $duplicate = $backend->complete($name, $policy, false, 20, $stale);
             self::assertSame(CircuitState::Open, $duplicate->state, '同一迟到许可不能重复推进状态');
-            self::assertSame(2, $backend->snapshot($name, $policy)->totalCalls, '半开失败不写闭合态滚动窗口');
+            self::assertSame(0, $backend->snapshot($name, $policy)->totalCalls, '半开失败不写闭合态滚动窗口');
         } finally {
             $redis->del($key);
             $redis->close();

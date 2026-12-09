@@ -134,8 +134,10 @@ if valid then
   permits[permit_id] = nil
   forfeited[permit_id] = nil
 end
-if valid and is_probe and state == 'half_open' then
+if valid and is_probe and (state == 'half_open' or state == 'closed') then
   if (not success) or slow then
+    -- 半开关闭后同代许可仍可能已在下游飞行；迟到失败必须能重新打开，
+    -- 不能被关闭时的代次推进或许可清空吞掉。
     state = 'open'
     opened = now
     generation = generation + 1
@@ -144,17 +146,15 @@ if valid and is_probe and state == 'half_open' then
     forfeits = 0
     permits = {}
     forfeited = {}
-  else
+  elseif state == 'half_open' then
     probes = probes + 1
     if probes >= permit_count then
+      -- 关闭保留未核销许可与当前代次；迟到成功只核销，迟到失败仍能 reopen。
       state = 'closed'
       opened = 0
-      generation = generation + 1
       probes = 0
       issued = 0
       forfeits = 0
-      permits = {}
-      forfeited = {}
       events = {}
     end
   end

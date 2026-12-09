@@ -9,7 +9,9 @@ namespace Sandadmin\Tests\Unit\Http;
 
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Mcp\McpIdentity;
+use Sandadmin\Domain\Tenancy\DefaultShardResolver;
 use Sandadmin\Domain\Tenancy\OrgContextException;
+use Sandadmin\Domain\Tenancy\SingleOrgContextProvider;
 use Sandadmin\Domain\Tenancy\SingleRequestContext;
 use Sandadmin\Http\McpController;
 use Sandadmin\Http\OrgContextStore;
@@ -20,7 +22,7 @@ final class McpControllerOrgContextTest extends TestCase
 {
     public function testSingleOrgContextIsBoundAndClearedAfterwards(): void
     {
-        $controller = new McpController();
+        $controller = new McpController(orgProvider: new SingleOrgContextProvider(), shards: new DefaultShardResolver());
         $store = new OrgContextStore();
         self::assertFalse($store->has());
 
@@ -34,7 +36,7 @@ final class McpControllerOrgContextTest extends TestCase
 
     public function testSingleOrgContextIsClearedWhenCallFails(): void
     {
-        $controller = new McpController();
+        $controller = new McpController(orgProvider: new SingleOrgContextProvider(), shards: new DefaultShardResolver());
         $store = new OrgContextStore();
         $context = $this->bindSingleOrg($controller);
 
@@ -52,7 +54,7 @@ final class McpControllerOrgContextTest extends TestCase
 
     public function testSingleOrgContextRejectsNestedBinding(): void
     {
-        $controller = new McpController();
+        $controller = new McpController(orgProvider: new SingleOrgContextProvider(), shards: new DefaultShardResolver());
         $context = $this->bindSingleOrg($controller);
 
         try {
@@ -67,7 +69,7 @@ final class McpControllerOrgContextTest extends TestCase
 
     public function testMachineSubjectThatCannotBindAUserIsRejected(): void
     {
-        $controller = new McpController();
+        $controller = new McpController(orgProvider: new SingleOrgContextProvider(), shards: new DefaultShardResolver());
         $method = new \ReflectionMethod(McpController::class, 'bindMachineOrg');
         $request = new Request("POST /api/admin/mcp HTTP/1.1\r\nHost: example.test\r\n\r\n");
 

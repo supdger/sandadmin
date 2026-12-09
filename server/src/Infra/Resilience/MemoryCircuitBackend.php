@@ -116,18 +116,19 @@ final class MemoryCircuitBackend implements CircuitBackend
             // 同一许可即使跨到期点复用，也只能影响一次调用结果。
             unset($entry['permits'][$permit->id], $entry['forfeited'][$permit->id]);
         }
-        if ($valid && $permit->probe && $entry['state'] === CircuitState::HalfOpen) {
+        if ($valid && $permit->probe && in_array($entry['state'], [CircuitState::HalfOpen, CircuitState::Closed], true)) {
             if (!$success || $slow) {
+                // 半开关闭不代表早前同代探测凭空消失；许可仍有效时，
+                // 迟到的失败必须能越过短暂关闭把熔断器重新打开。
                 $entry = $this->opened($entry, $now);
-            } else {
+            } elseif ($entry['state'] === CircuitState::HalfOpen) {
                 $entry['probes']++;
                 if ($entry['probes'] >= $policy->halfOpenPermits) {
+                    // 关闭不清空未核销的同代许可，也不推进代次：否则到期释放名额后
+                    // 仍在飞的探测失败会被跨代规则吞掉。迟到成功只核销，不改闭合窗口。
                     $entry['state'] = CircuitState::Closed;
-                    $entry['generation']++;
                     $entry['events'] = [];
                     $entry['opened'] = 0;
-                    $entry['permits'] = [];
-                    $entry['forfeited'] = [];
                     $entry['probes'] = 0;
                     $entry['issued'] = 0;
                     $entry['forfeits'] = 0;
