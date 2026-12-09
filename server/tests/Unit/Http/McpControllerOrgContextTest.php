@@ -47,8 +47,8 @@ final class McpControllerOrgContextTest extends TestCase
         self::assertFalse($store->has());
     }
 
-    /** @param callable(): Response $work */
-    private function invokeWithinSingleOrg(McpController $controller, callable $work): Response
+    /** @param \Closure(): Response $work */
+    private function invokeWithinSingleOrg(McpController $controller, \Closure $work): Response
     {
         $method = new \ReflectionMethod(McpController::class, 'withinSingleOrg');
         $result = $method->invoke($controller, 'req-mcp-org', $work);

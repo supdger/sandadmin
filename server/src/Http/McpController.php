@@ -123,9 +123,9 @@ final class McpController
      * MCP 不走 v1 组织中间件；1.x 宿主是固定单组织，机器工具仍必须在同一
      * fail-closed 组织上下文里创建连接。上下文只活这一次协议调用。
      *
-     * @param callable(): Response $work
+     * @param \Closure(): Response $work
      */
-    private function withinSingleOrg(string $requestId, callable $work): Response
+    private function withinSingleOrg(string $requestId, \Closure $work): Response
     {
         $store = new OrgContextStore();
         if ($store->has()) {
@@ -134,7 +134,7 @@ final class McpController
         $context = new SingleRequestContext(new SingleOrgContext(), $requestId);
         $store->set($context);
         try {
-            return $work();
+            return $work->__invoke();
         } finally {
             $context->clear();
             $store->clear();
