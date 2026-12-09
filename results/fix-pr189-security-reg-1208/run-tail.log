@@ -1,0 +1,46 @@
+完成。修复已提交并普通推送到 `feat/step2-unified-1208`。
+
+## 结果
+
+- 最终 commit：`76124ca67898739e680d97e8931dd84cb027ce7a`
+- 推送：`153f7b38..76124ca6`，fast-forward 普通推送；未 force push，未新建/合并 PR，PR #189 仍 OPEN
+- 本地与远端分支均已确认指向 `76124ca6`，仓库工作树干净
+- GitHub Actions `merge-gates` run `48237560439` 已 success，原失败的 `security-regression` 已恢复 success
+
+## 根因与修复
+
+复现到的真实异常是：
+
+- `InvalidArgumentException: 数据库主机为空`
+- 包装为 `ConnectionAccessException: 命名连接 host:default:runtime_write 配置不完整`
+- 栈路径经 `ConnectionRegistry->host()` → `freezeHostExecutionAssembly()` → `server/support/bootstrap.php`
+
+修复方式：
+
+- 新增 `DeferredPluginRegistry`，冻结期只绑定账本对象，不解析数据库配置、不触库；真实账本读写时才委托 `DbalPluginRegistry`。[DeferredPluginRegistry.php](file:///Users/supdger/agent-work/assistant/fix-pr189-security-reg-1208/repo/server/src/Infra/Db/Connection/DeferredPluginRegistry.php)
+- `freezeHostExecutionAssembly()` 改为绑定该延迟账本。[ConnectionRegistry.php](file:///Users/supdger/agent-work/assistant/fix-pr189-security-reg-1208/repo/server/src/Infra/Db/Connection/ConnectionRegistry.php)
+- 启动冻结仍在插件 autoload/bootstrap 执行点前。[bootstrap.php:68-76](file:///Users/supdger/agent-work/assistant/fix-pr189-security-reg-1208/repo/server/support/bootstrap.php)
+
+安全语义独立验收结论：未削弱。冻结的账本实例身份、预绑 fail-closed、冻结后禁止替换插件账本/执行登记表/任务工厂均仍有测试覆盖；数据库配置缺失时真实读写仍抛 `ConnectionAccessException`，不会静默放行。
+
+## 验收证据
+
+独立验收 7/7 PASS：
+
+- `bash tools/assert-security-headers.sh`：exit 0，19107 正常监听，21/21 安全头断言 PASS
+- `bash tools/pre-merge.sh --fast`：exit 0，全部门禁通过；后端 unit 1618 tests / 10091 assertions
+- `ConnectionRegistryTest`：exit 0，44 tests / 198 assertions
+- PG15 `ConnectionRegistryIntegrationTest`：exit 0，5 tests / 137 assertions，实测 PostgreSQL 15.20
+- `python3 tools/naming_check.py code`：exit 0；同时有效文件口径与 diff 口径均无 FAIL/WARN
+- 推送形态与 PR 状态：PASS
+- 安全语义审查：PASS
+
+最终报告已写入：
+
+- [RESULT.md](file:///Users/supdger/agent-work/assistant/fix-pr189-security-reg-1208/RESULT.md)
+- 详细独立验收证据：[RESULT.verify.md](file:///Users/supdger/agent-work/assistant/fix-pr189-security-reg-1208/RESULT.verify.md)
+- 实现过程报告：[RESULT.impl.md](file:///Users/supdger/agent-work/assistant/fix-pr189-security-reg-1208/RESULT.impl.md)
+
+`RESULT.md` 首段为 3 行要点，末行已按要求为 `=== RUN COMPLETE ===`。
+
+本轮使用档案：`dv-implementer-sonnet`、`dv-verifier`。主代理为 SWE-2.1 High；实现子代理自报 SWE-2.1 High。验收子代理的底层 generation model 未在本地 `sessions.db` 消息元数据中查到可复核记录。
