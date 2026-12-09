@@ -13,8 +13,12 @@ import {
 } from '@/api/v1/notifications';
 import { PageHeader } from '@/components/PageHeader';
 import { ErrorState } from '@/components/ErrorState';
-import { adminErrorMessage } from '@/lib/adminError';
+import { adminErrorMessage, isAdminForbidden } from '@/lib/adminError';
 import { formatRelativeTime } from './relativeTime';
+
+function safeNotificationLink(item: NotificationItem): string | null {
+  return item.link?.startsWith('/') ? item.link : null;
+}
 
 const PAGE_SIZE = 20;
 const LIST_QUERY_KEY = ['notifications', 'list'] as const;
@@ -81,8 +85,9 @@ export function NotificationsPage() {
         // Read-marking is best-effort; navigation still proceeds.
       }
     }
-    if (item.link) {
-      navigate(item.link);
+    const link = safeNotificationLink(item);
+    if (link) {
+      navigate(link);
     }
   };
 
@@ -121,7 +126,7 @@ export function NotificationsPage() {
         </Skeleton>
       ) : listQuery.isError ? (
         <ErrorState
-          kind="error"
+          kind={isAdminForbidden(listQuery.error) ? '403' : 'error'}
           error={listQuery.error}
           onRetry={() => void listQuery.refetch()}
           showHome={false}
@@ -129,7 +134,7 @@ export function NotificationsPage() {
       ) : items.length === 0 ? (
         <Empty
           title={isUnreadTab ? t('page.emptyUnread') : t('page.empty')}
-          description={isUnreadTab ? undefined : t('page.emptyDesc')}
+          description={isUnreadTab ? t('page.emptyUnreadDesc') : t('page.emptyDesc')}
         />
       ) : (
         <>
@@ -142,7 +147,7 @@ export function NotificationsPage() {
               return (
                 <List.Item
                   key={`${item.kind}-${item.id}`}
-                  style={{ cursor: item.link || unread ? 'pointer' : 'default' }}
+                  style={{ cursor: safeNotificationLink(item) || unread ? 'pointer' : 'default' }}
                   onClick={() => void handleOpen(item)}
                   extra={
                     <Typography.Text type="tertiary" size="small">

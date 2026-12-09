@@ -1,7 +1,6 @@
 import { Toast } from '@douyinfe/semi-ui';
 import type { QueryClient } from '@tanstack/react-query';
 
-import { ME_QUERY_KEY } from '@/hooks/useMe';
 import { clearToken } from '@/lib/authToken';
 import { onAppEvent } from '@/lib/eventBus';
 import { loginUrl, PATH_LOGIN } from '@/routes/paths';
@@ -26,7 +25,7 @@ export function bindGlobalEvents(router: NavigateTarget, queryClient: QueryClien
   return onAppEvent('session:expired', ({ message }) => {
     const { pathname, search } = router.state.location;
     clearToken();
-    queryClient.removeQueries({ queryKey: ME_QUERY_KEY });
+    queryClient.clear();
     if (pathname !== PATH_LOGIN) {
       Toast.warning({ content: message });
       router.navigate(loginUrl(`${pathname}${search}`), { replace: true });
