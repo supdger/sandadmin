@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:62c5efb2fb9d9851b523d14345bf335aa7f28dd2ad70ef6558a478528f001fa8
+// 源哈希: sha256:e3075ee8350d75f38e41293fd9dc340c6a1203bddbbf2702f5ae358336be30a7
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -15,6 +15,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Tests\Contract\ContractAssertions;
+use Sandadmin\Tests\Contract\ContractSuccessFixtures;
 
 /** 机械断言：路由注册、权限声明、错误码登记必跑；成功路径不假绿。 */
 final class MeContractTest extends TestCase
@@ -23,6 +24,12 @@ final class MeContractTest extends TestCase
     public static function operationProvider(): array
     {
         return [
+            ['mfaStatus', 'GET', '/api/admin/v1/me/mfa'],
+            ['mfaDestroy', 'DELETE', '/api/admin/v1/me/mfa'],
+            ['mfaEnrollmentStart', 'POST', '/api/admin/v1/me/mfa/enrollments'],
+            ['mfaEnrollmentConfirm', 'POST', '/api/admin/v1/me/mfa/enrollments/confirm'],
+            ['mfaRecoveryCodesReplace', 'POST', '/api/admin/v1/me/mfa/recovery-codes'],
+            ['authSudoVerify', 'POST', '/api/admin/v1/auth/sudo'],
             ['authPasswordPolicy', 'GET', '/api/admin/v1/auth/password-policy'],
             ['authChangePassword', 'POST', '/api/admin/v1/auth/password/change'],
             ['meShow', 'GET', '/api/admin/v1/me'],
@@ -50,6 +57,12 @@ final class MeContractTest extends TestCase
     public function testErrorCodesRegistered(): void
     {
         $codes = [
+            'MFA_NOT_ENABLED',
+            'MFA_REQUIRED',
+            'MFA_ALREADY_ENABLED',
+            'MFA_CODE_INVALID',
+            'SUDO_VERIFICATION_FAILED',
+            'MFA_ENROLLMENT_REQUIRED',
             'USER_NOT_FOUND',
         ];
         self::assertSame([], array_diff($codes, ErrorCodeRegistry::ALL),
@@ -59,6 +72,9 @@ final class MeContractTest extends TestCase
     #[DataProvider('operationProvider')]
     public function testSuccessPath(string $operationId, string $method, string $path): void
     {
-        self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+        if (!ContractSuccessFixtures::has($operationId)) {
+            self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+        }
+        ContractSuccessFixtures::run($operationId);
     }
 }

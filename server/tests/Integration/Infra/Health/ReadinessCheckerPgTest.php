@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Infra\Health;
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Health\ReadinessChecker;
@@ -14,13 +15,14 @@ use Sandadmin\Http\HealthController;
 use support\Request;
 
 /** 隔离 PostgreSQL 上的迁移版本就绪判定；改坏账本形状的用例全程在事务内并回滚。 */
+#[Group('postgresql')]
 final class ReadinessCheckerPgTest extends TestCase
 {
     protected function setUp(): void
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || !str_starts_with(strtolower($url), 'pgsql://')) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
     }
 
@@ -31,10 +33,10 @@ final class ReadinessCheckerPgTest extends TestCase
         $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
 
         self::assertTrue($status['ok']);
-        self::assertSame(7, $status['applied']);
+        self::assertSame(15, $status['applied']);
         self::assertSame(0, $status['pending']);
-        self::assertSame('0007', $status['current']);
-        self::assertSame('0007', $status['expected']);
+        self::assertSame('0027', $status['current']);
+        self::assertSame('0027', $status['expected']);
 
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
@@ -68,7 +70,7 @@ final class ReadinessCheckerPgTest extends TestCase
         $migration = $checks['migration'] ?? null;
         self::assertIsArray($migration);
         self::assertSame('ok', $migration['status'] ?? null);
-        self::assertSame('0007', $migration['current'] ?? null);
+        self::assertSame('0027', $migration['current'] ?? null);
     }
 
 
@@ -97,7 +99,7 @@ final class ReadinessCheckerPgTest extends TestCase
         $dbal->beginTransaction();
         try {
             $changed = $dbal->executeStatement(
-                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = '0007'",
+                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = '0027'",
             );
             self::assertSame(1, $changed);
             $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));

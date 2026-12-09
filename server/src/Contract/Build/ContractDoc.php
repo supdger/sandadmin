@@ -24,6 +24,7 @@ use Symfony\Component\Yaml\Yaml;
  *   permission_kind: string,
  *   permission_codes: list<string>,
  *   error_codes: list<string>,
+ *   sudo_required: bool,
  *   mcp: ?McpSpec,
  *   parameters: list<ParameterSpec>,
  *   source: string,
@@ -74,6 +75,8 @@ final class ContractDoc
     // 宿主独占的存活探针前缀（3i HR5-a）：/health/live 不进 v1 业务面，
     // 只允许 host 契约在此前缀下声明，插件契约一律不许。
     private const HEALTH_PREFIX = '/health/';
+    // MCP 是宿主独占的机器协议端点，不是 v1 资源面；只允许 host 契约声明这一条精确路径。
+    private const MCP_PATH = '/api/admin/mcp';
     private const CONNECTION_NAME_PATTERN = '/^[a-z][a-z0-9_]{0,63}$/';
     // 宿主连接键（config/database.php 的 default/pgsql/mysql）不许被插件命名连接占用
     private const HOST_CONNECTION_NAMES = ['default', 'pgsql', 'mysql'];
@@ -326,8 +329,9 @@ final class ContractDoc
         foreach ($raw as $path => $item) {
             $routePath = (string) $path;
             $isHealthPath = $source === 'host' && str_starts_with($routePath, self::HEALTH_PREFIX);
-            if (!str_starts_with($routePath, self::V1_PREFIX) && !$isHealthPath) {
-                $problems[] = "{$source}: 路径 {$routePath} 不在 " . self::V1_PREFIX . ' 或 ' . self::HEALTH_PREFIX . ' 前缀下';
+            $isMcpPath = $source === 'host' && $routePath === self::MCP_PATH;
+            if (!str_starts_with($routePath, self::V1_PREFIX) && !$isHealthPath && !$isMcpPath) {
+                $problems[] = "{$source}: 路径 {$routePath} 不在许可的宿主/插件前缀下";
                 continue;
             }
             if ($source !== 'host') {
@@ -398,6 +402,18 @@ final class ContractDoc
             }
         }
 
+        $sudoRequired = false;
+        if (array_key_exists('x-sudo', $op)) {
+            if (is_bool($op['x-sudo'])) {
+                $sudoRequired = $op['x-sudo'];
+            } else {
+                $problems[] = "{$source}: {$label} 的 x-sudo 必须是布尔值";
+            }
+        }
+        if ($sudoRequired && in_array($kind, ['public', 'invalid'], true)) {
+            $problems[] = "{$source}: {$label} 标了 x-sudo 就不能是 public/非法权限";
+        }
+
         $mcp = null;
         if (isset($op['x-mcp'])) {
             $mcp = self::parseOpMcp($op['x-mcp'], $kind, $codes, $operationId, $path, $source, $label, $problems);
@@ -431,6 +447,7 @@ final class ContractDoc
             'permission_kind' => $kind,
             'permission_codes' => $codes,
             'error_codes' => $errorCodes,
+            'sudo_required' => $sudoRequired,
             'mcp' => $mcp,
             'parameters' => $parameters,
             'source' => $source,

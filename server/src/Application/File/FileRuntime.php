@@ -12,8 +12,8 @@ use Sandadmin\Domain\File\UnavailableFileActorProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Domain\File\UsageAccess;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
-use Sandadmin\Infra\Db\ProcessDatabase;
-use Sandadmin\Infra\File\LocalFileStorage;
+use Sandadmin\Infra\Tenancy\OrgConnectionFactory;
+use Sandadmin\Infra\Tenancy\OrgStorageFactory;
 use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\File\PdoFileRepository;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
@@ -41,14 +41,14 @@ final readonly class FileRuntime
             return null;
         }
         $fileConfig = config('file');
-        $database = ProcessDatabase::fromWebman();
-        if (!is_array($fileConfig) || !$database instanceof ProcessDatabase) {
+        $connections = OrgConnectionFactory::fromWebman();
+        if (!is_array($fileConfig) || !$connections instanceof OrgConnectionFactory) {
             return null;
         }
         try {
             $config = StorageConfig::fromArray(self::stringKeyed($fileConfig));
-            $pdo = $database->pdo();
-            $storage = LocalFileStorage::open($config->root);
+            $pdo = $connections->requireDatabase()->pdo();
+            $storage = (new OrgStorageFactory($config->root))->openForCurrentRequest();
             $repository = new PdoFileRepository($pdo);
             $cleanup = new PdoCleanupQueue($pdo);
             $idempotency = new PdoIdempotencyStore($pdo);

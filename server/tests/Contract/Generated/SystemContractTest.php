@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:62c5efb2fb9d9851b523d14345bf335aa7f28dd2ad70ef6558a478528f001fa8
+// 源哈希: sha256:e3075ee8350d75f38e41293fd9dc340c6a1203bddbbf2702f5ae358336be30a7
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -15,6 +15,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Tests\Contract\ContractAssertions;
+use Sandadmin\Tests\Contract\ContractSuccessFixtures;
 
 /** 机械断言：路由注册、权限声明、错误码登记必跑；成功路径不假绿。 */
 final class SystemContractTest extends TestCase
@@ -26,6 +27,7 @@ final class SystemContractTest extends TestCase
             ['healthLive', 'GET', '/health/live'],
             ['healthReady', 'GET', '/health/ready'],
             ['healthRelease', 'GET', '/health/release'],
+            ['mcpInvoke', 'POST', '/api/admin/mcp'],
             ['metricsIndex', 'GET', '/health/metrics'],
             ['systemUpdateStatus', 'GET', '/api/admin/v1/system/update/status'],
             ['systemUpdateCheck', 'POST', '/api/admin/v1/system/update/check'],
@@ -53,6 +55,12 @@ final class SystemContractTest extends TestCase
     public function testErrorCodesRegistered(): void
     {
         $codes = [
+            'MCP_UNAUTHORIZED',
+            'MCP_ORIGIN_REJECTED',
+            'MCP_FORBIDDEN',
+            'MCP_RATE_LIMITED',
+            'MCP_IDEMPOTENCY_REQUIRED',
+            'MCP_HIGH_RISK_NOT_OPEN',
             'UPDATE_NOT_AVAILABLE',
             'SYSTEM_UPDATE_OPERATION_FORBIDDEN',
             'PLUGIN_BUSY',
@@ -66,6 +74,9 @@ final class SystemContractTest extends TestCase
     #[DataProvider('operationProvider')]
     public function testSuccessPath(string $operationId, string $method, string $path): void
     {
-        self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+        if (!ContractSuccessFixtures::has($operationId)) {
+            self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+        }
+        ContractSuccessFixtures::run($operationId);
     }
 }

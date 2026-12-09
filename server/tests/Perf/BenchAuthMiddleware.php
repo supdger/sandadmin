@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Perf;
 
+use Sandadmin\Domain\Tenancy\SingleOrgContextProvider;
 use Sandadmin\Application\Error\ErrorResponder;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\Middleware\AuthMiddleware;
@@ -27,7 +28,7 @@ final class BenchAuthMiddleware implements MiddlewareInterface
     {
         $contexts = new RequestContextStore();
         $this->errors = new ErrorMiddleware(new ErrorResponder(new BenchErrorLogger()), new JsonErrorResponse(), $contexts);
-        $this->auth = new AuthMiddleware(new BenchAuthenticator(), $contexts);
+        $this->auth = new AuthMiddleware(new BenchAuthenticator(), $contexts, orgProvider: new SingleOrgContextProvider());
     }
 
     public function process(Request $request, callable $handler): Response

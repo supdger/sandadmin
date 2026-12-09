@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:62c5efb2fb9d9851b523d14345bf335aa7f28dd2ad70ef6558a478528f001fa8
+// 源哈希: sha256:e3075ee8350d75f38e41293fd9dc340c6a1203bddbbf2702f5ae358336be30a7
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -36,6 +36,7 @@ final class ContractSurfaceTest extends TestCase
             'GET /health/live',
             'GET /health/ready',
             'GET /health/release',
+            'POST /api/admin/mcp',
             'GET /health/metrics',
             'POST /api/admin/v1/files',
             'GET /api/admin/v1/files',
@@ -61,6 +62,17 @@ final class ContractSurfaceTest extends TestCase
             'GET /api/admin/v1/notifications',
             'POST /api/admin/v1/notifications/{notification_id}/read',
             'GET /api/admin/v1/lifecycle-requests/{request_id}',
+            'GET /api/admin/v1/auth/recovery/capability',
+            'POST /api/admin/v1/auth/recovery/email-links',
+            'POST /api/admin/v1/auth/recovery/sms-codes',
+            'POST /api/admin/v1/auth/recovery/verifications',
+            'POST /api/admin/v1/auth/recovery/password',
+            'GET /api/admin/v1/me/mfa',
+            'DELETE /api/admin/v1/me/mfa',
+            'POST /api/admin/v1/me/mfa/enrollments',
+            'POST /api/admin/v1/me/mfa/enrollments/confirm',
+            'POST /api/admin/v1/me/mfa/recovery-codes',
+            'POST /api/admin/v1/auth/sudo',
             'GET /api/admin/v1/auth/password-policy',
             'POST /api/admin/v1/auth/password/change',
             'GET /api/admin/v1/me',
@@ -92,6 +104,7 @@ final class ContractSurfaceTest extends TestCase
             'PUT /api/admin/v1/users/{user_id}/status',
             'GET /api/admin/v1/users/{user_id}/disable-check',
             'POST /api/admin/v1/users/{user_id}/reset-password',
+            'DELETE /api/admin/v1/users/{user_id}/mfa',
             'PUT /api/admin/v1/users/{user_id}/roles',
             'GET /api/admin/v1/org/user-options',
             'GET /api/admin/v1/org/dept-options',

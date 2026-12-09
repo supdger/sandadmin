@@ -12,6 +12,7 @@ use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Domain\Plugin\PluginMenuEntry;
 use Sandadmin\Application\Plugin\PluginManifestLoader;
+use Sandadmin\Module\Org\AuthzVersionService;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgIdempotency;
@@ -28,6 +29,7 @@ final class MenuService
     private const URL_MAX = 2048;
 
     private readonly PluginManifestLoader $manifests;
+    private readonly AuthzVersionService $versions;
 
     private ?SqlDialect $dialect = null;
 
@@ -36,8 +38,10 @@ final class MenuService
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
         ?PluginManifestLoader $manifests = null,
+        ?AuthzVersionService $versions = null,
     ) {
         $this->manifests = $manifests ?? PluginManifestLoader::atDefault();
+        $this->versions = $versions ?? new AuthzVersionService($connection);
     }
 
     private function dialect(): SqlDialect
@@ -1023,6 +1027,7 @@ final class MenuService
             . ' ' . $dialect->upsertClause(['key'], ['value' => null, 'update_time' => 'CURRENT_TIMESTAMP']),
             ['value' => (string) $next],
         );
+        $this->versions->bumpAllUsers(AuthzVersionService::CAUSE_MENU_CHANGED);
     }
 
     private function isOn(mixed $value): bool

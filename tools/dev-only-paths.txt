@@ -25,19 +25,16 @@ rm server/src/Infra/DevBuild.php
 rm server/app/support/DevLoginGate.php
 rm server/app/controller/DevLoginController.php
 rm server/src/Http/DevPrincipal.php
+rm server/src/Infra/Auth/DevTokenAuthenticator.php
 rm server/src/Task/DevTaskActorProvider.php
 rm server/src/Module/Announcement/DevAnnouncementActorProvider.php
 rm server/src/Module/Lifecycle/DevLifecycleActorProvider.php
 
-# ── 开发构建 MCP 端点与工具（R-6）；Infra/Mcp 下三个通用类当前唯一
-#    消费方是被剔除的 McpController，U-3 生产 MCP 落地时再按生产
-#    口径实现，不留死代码 ──────────────────────────────────────
-rm server/src/Http/McpController.php
+# ── 开发构建 MCP 工具与本机门（R-6）；生产 MCP 端点保留机器令牌链，
+#    dev 分支由 McpController 哨兵剔除 ─────────────────────────────
 rm server/src/Infra/Mcp/Dev
 rm server/src/Infra/Mcp/DevTokenVerifier.php
 rm server/src/Infra/Mcp/McpGate.php
-rm server/src/Infra/Mcp/WindowRateLimiter.php
-rm server/src/Infra/Mcp/LogAuditSink.php
 rm server/config/mcp.php
 
 # ── 测试与开发期门禁/工具，发布包不携带 ───────────────────────
@@ -93,6 +90,7 @@ rm sandadmin-artd/src/**/*.test.ts
 
 # ── 含哨兵块的生产文件（剔除块后随包发布）─────────────────────
 strip server/config/route.php
+strip server/src/Http/McpController.php
 strip server/support/bootstrap.php
 strip server/src/Http/BizKernel.php
 strip server/src/Http/TaskController.php

@@ -22,7 +22,7 @@ use Sandadmin\Domain\Mcp\ToolTier;
 /**
  * 每次 MCP 工具调用的收口：权限码 → 三档 → 按工具限流 → 执行 → 审计。
  * 普通写档本期只立门槛：幂等键必查、dry_run 透传给工具自己处理；
- * 与 v1 写接口同一套幂等存储的接通在 sand_system_api_token 落地时做。
+ * 幂等存储由宿主调用链注入，机器令牌只改变身份来源不改变写门槛。
  */
 final class McpKernel
 {

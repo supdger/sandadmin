@@ -7,12 +7,20 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Http;
 
+use InvalidArgumentException;
 use Sandadmin\Domain\Http\OutboundException;
 use Sandadmin\Domain\Http\OutboundHttpClientInterface;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Domain\Http\OutboundResponse;
 use Sandadmin\Domain\Http\TraceContext;
 use Sandadmin\Domain\Http\TraceContextResolver;
+use Sandadmin\Domain\Resilience\CircuitBreaker;
+use Sandadmin\Domain\Resilience\CircuitOpenException;
+use Sandadmin\Domain\Resilience\CircuitPolicy;
+use Psr\Container\ContainerInterface;
+use Sandadmin\Infra\Resilience\MemoryCircuitBackend;
+use Sandadmin\Infra\Resilience\RedisCircuitBackend;
+use support\Container;
 
 /**
  * 统一出站 HTTP 客户端（curl 单句柄同步实现）。
@@ -52,12 +60,17 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
     /** @var list<int> */
     private readonly array $retryStatuses;
 
-    private readonly ?string $proxy;
+    private readonly OutboundTrustStore $trustStore;
+
+    private readonly ?CircuitBreaker $breaker;
+
+    private readonly ?CircuitPolicy $circuitPolicy;
 
     /**
      * @param array<string, mixed> $config outbound.php 配置数组，键缺失回落默认值
      * @param null|\Closure(int): void $sleeper 重试退避睡眠替身（微秒入参），测试注入
      * @param null|\Closure(int): int $jitter 抖动替身：入参上限毫秒，返回 [0, 上限]
+     * @param MemoryCircuitBackend|null $memoryCircuitBackend 内存熔断状态，生产缺省走 worker 容器单例
      */
     public function __construct(
         array $config = [],
@@ -65,8 +78,13 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         ?TraceContextResolver $traces = null,
         ?\Closure $sleeper = null,
         ?\Closure $jitter = null,
+        ?MemoryCircuitBackend $memoryCircuitBackend = null,
     ) {
-        $this->gate = $gate ?? new OutboundAddressGate(self::stringList($config, 'allow_private_hosts'));
+        $this->gate = $gate ?? new OutboundAddressGate(
+            self::stringList($config, 'allow_private_hosts'),
+            null,
+            self::portList($config),
+        );
         $this->traces = $traces ?? new RequestTraceResolver();
         $this->sleeper = $sleeper ?? static function (int $microseconds): void {
             usleep($microseconds);
@@ -82,10 +100,21 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         $this->backoffMaxMs = max($this->backoffBaseMs, self::intOption($config, 'backoff_max_ms', 2000));
         $this->maxBodyBytes = max(1, self::intOption($config, 'max_body_bytes', self::DEFAULT_MAX_BODY_BYTES));
         $this->retryStatuses = self::intList($config, 'retry_statuses', [502, 503, 504]);
-        // proxy 语义：缺省/null 不设置 CURLOPT_PROXY（沿用 curl 默认即环境变量代理）；
-        // 字符串原样作为 CURLOPT_PROXY 值，'' 显式禁用代理
-        $proxy = $config['proxy'] ?? null;
-        $this->proxy = is_string($proxy) ? $proxy : null;
+        self::assertProxyDisabled($config);
+        $this->trustStore = new OutboundTrustStore($config);
+        [$this->breaker, $this->circuitPolicy] = self::circuit($config, $this->totalTimeoutMs, $this->maxAttempts, $this->backoffBaseMs, $this->backoffMaxMs, $memoryCircuitBackend);
+    }
+
+    /**
+     * 启动期配置校验：只验形状与文件可读性，不发起任何网络请求。
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function assertConfigValid(array $config): void
+    {
+        new OutboundAddressGate([], null, self::portList($config));
+        self::assertProxyDisabled($config);
+        OutboundTrustStore::assertConfigValid($config);
     }
 
     /**
@@ -106,6 +135,31 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
     }
 
     public function request(OutboundRequest $request): OutboundResponse
+    {
+        if (!$this->breaker instanceof CircuitBreaker || !$this->circuitPolicy instanceof CircuitPolicy) {
+            return $this->send($request);
+        }
+        try {
+            return $this->breaker->call(
+                self::circuitName($request->url),
+                $this->circuitPolicy,
+                function () use ($request): OutboundResponse {
+                    $response = $this->send($request);
+                    if ($response->status >= 500) {
+                        throw new OutboundResponseFailure($response);
+                    }
+
+                    return $response;
+                },
+            );
+        } catch (OutboundResponseFailure $failure) {
+            return $failure->response;
+        } catch (CircuitOpenException $error) {
+            throw new OutboundException('下游熔断打开，请求已快速失败', 'circuit_open', $error);
+        }
+    }
+
+    private function send(OutboundRequest $request): OutboundResponse
     {
         // SSRF 闸门先于一切重试：每个 attempt 共用同一份钉住地址
         $ips = $this->gate->resolve($request->url);
@@ -134,6 +188,91 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         }
 
         throw $last ?? new OutboundException('出站请求失败', 'transport');
+    }
+
+
+    /**
+     * @param array<string, mixed> $config
+     * @return array{0: CircuitBreaker|null, 1: CircuitPolicy|null}
+     */
+    private static function circuit(array $config, int $totalTimeoutMs, int $maxAttempts, int $backoffBaseMs, int $backoffMaxMs, ?MemoryCircuitBackend $memoryCircuitBackend): array
+    {
+        $raw = $config['circuit'] ?? null;
+        if (!is_array($raw)) {
+            return [null, null];
+        }
+        $enabled = filter_var($raw['enabled'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        if (!$enabled) {
+            return [null, null];
+        }
+        $circuit = [];
+        foreach ($raw as $key => $value) {
+            if (is_string($key)) {
+                $circuit[$key] = $value;
+            }
+        }
+        $driver = self::textOption($circuit, 'driver', 'redis');
+        $slowMs = self::intOption($circuit, 'slow_ms', max(1, $totalTimeoutMs));
+        $openMs = self::intOption($circuit, 'open_ms', 30000);
+        // 许可时限覆盖整组重试与最大退避，另留一秒收尾余量；失联调用到期后
+        // 半开名额自动释放，完成结果即使迟到也只会被原子忽略。
+        $lease = $totalTimeoutMs * $maxAttempts + ($backoffMaxMs + $backoffBaseMs) * max(0, $maxAttempts - 1) + 1000;
+        $permitMs = self::intOption($circuit, 'permit_ms', 0);
+        $policy = new CircuitPolicy(
+            self::intOption($circuit, 'failure_percent', 50),
+            self::intOption($circuit, 'slow_percent', 50),
+            $slowMs,
+            self::intOption($circuit, 'minimum_calls', 5),
+            self::intOption($circuit, 'window_size', 20),
+            $openMs,
+            self::intOption($circuit, 'half_open_permits', 1),
+            $permitMs > 0 ? $permitMs : max($lease, $openMs, $slowMs * 4),
+        );
+        $backend = match ($driver) {
+            'redis' => new RedisCircuitBackend(),
+            'memory' => self::memoryBackend($memoryCircuitBackend),
+            default => throw new \InvalidArgumentException('出站熔断驱动配置不正确'),
+        };
+
+        return [new CircuitBreaker($backend), $policy];
+    }
+
+    /** 内存熔断状态由 Webman 容器按 worker 单例持有；CLI/测试可显式注入隔离实例。 */
+    private static function memoryBackend(?MemoryCircuitBackend $injected): MemoryCircuitBackend
+    {
+        if ($injected instanceof MemoryCircuitBackend) {
+            return $injected;
+        }
+        $container = Container::instance();
+        if ($container instanceof ContainerInterface) {
+            $backend = $container->get(MemoryCircuitBackend::class);
+            if ($backend instanceof MemoryCircuitBackend) {
+                return $backend;
+            }
+        }
+
+        return new MemoryCircuitBackend();
+    }
+
+    private static function circuitName(string $url): string
+    {
+        $host = parse_url($url, PHP_URL_HOST);
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        $port = parse_url($url, PHP_URL_PORT);
+        if (!is_string($host) || $host === '') {
+            return 'outbound:unknown';
+        }
+        $port = is_int($port) ? $port : ($scheme === 'https' ? 443 : 80);
+
+        return 'outbound:' . strtolower($host) . ':' . $port;
+    }
+
+    /** @param array<string, mixed> $config */
+    private static function textOption(array $config, string $key, string $fallback): string
+    {
+        $value = $config[$key] ?? null;
+
+        return is_string($value) && $value !== '' ? $value : $fallback;
     }
 
     /**
@@ -193,8 +332,12 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         if ($resolve !== null) {
             $options[CURLOPT_RESOLVE] = [$resolve];
         }
-        if ($this->proxy !== null) {
-            $options[CURLOPT_PROXY] = $this->proxy;
+        // 代理侧会自行解析目标主机，CURLOPT_RESOLVE 钉不住；统一入口不支持代理，
+        // 同时显式置空，防止 curl 继承 http_proxy/https_proxy 环境变量绕开 SSRF 闸门。
+        $options[CURLOPT_PROXY] = '';
+        $caBundle = $this->trustStore->path();
+        if ($caBundle !== null) {
+            $options[CURLOPT_CAINFO] = $caBundle;
         }
         if (defined('CURLOPT_PROTOCOLS_STR')) {
             $options[CURLOPT_PROTOCOLS_STR] = 'http,https';
@@ -369,6 +512,45 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         }
 
         return $list;
+    }
+
+
+    /** @param array<string, mixed> $config */
+    private static function assertProxyDisabled(array $config): void
+    {
+        $proxy = $config['proxy'] ?? null;
+        if ($proxy !== null && $proxy !== '' && $proxy !== false) {
+            throw new InvalidArgumentException('统一出站入口不支持代理：代理侧解析会绕开 SSRF 钉住防护');
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     *
+     * @return list<int|string>
+     */
+    private static function portList(array $config): array
+    {
+        $value = $config['allowed_ports'] ?? [80, 443];
+        if (is_string($value)) {
+            $value = explode(',', $value);
+        }
+        if (!is_array($value)) {
+            throw new InvalidArgumentException('outbound.allowed_ports 必须是端口列表');
+        }
+        $ports = [];
+        foreach ($value as $item) {
+            if (is_int($item)) {
+                $ports[] = $item;
+            } elseif (is_string($item) && trim($item) !== '') {
+                $ports[] = trim($item);
+            }
+        }
+        if ($ports === []) {
+            throw new InvalidArgumentException('outbound.allowed_ports 不允许为空');
+        }
+
+        return $ports;
     }
 
     /**

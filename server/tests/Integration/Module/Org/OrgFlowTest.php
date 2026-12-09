@@ -38,7 +38,7 @@ final class OrgFlowTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
         self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$dialect = SqlDialect::fromConnection(self::$conn);
@@ -106,7 +106,18 @@ final class OrgFlowTest extends TestCase
     protected function setUp(): void
     {
         self::wipe();
-        $this->actor = new OrgActor(0, '测试账号', null, true, ['*']);
+        self::$conn->insert('sand_system_dept', ['name' => '甲测操作部门', 'status' => 1]);
+        $deptId = (int) self::$conn->lastInsertId();
+        self::$conn->insert('sand_system_user', [
+            'phone' => '13700009000',
+            'nickname' => '测试账号',
+            'password_hash' => 'argon2id$test',
+            'dept_id' => $deptId,
+            'is_super' => self::$dialect->booleanValue(true),
+            'is_admin' => self::$dialect->booleanValue(true),
+            'status' => 1,
+        ]);
+        $this->actor = new OrgActor((int) self::$conn->lastInsertId(), '测试账号', $deptId, true, ['*']);
     }
 
     public function testUserRenameRereadAndDuplicates(): void
@@ -129,7 +140,7 @@ final class OrgFlowTest extends TestCase
             'dept_id' => $dept['id'],
             'role_ids' => [$role['id']],
         ], $this->actor, 'req-user-2', '127.0.0.1', null);
-        $again = self::$kernel->users->show(OrgSql::int($created['id']));
+        $again = self::$kernel->users->show(OrgSql::int($created['id']), $this->actor);
         $this->assertSame('甲测改名', $renamed['nickname']);
         $this->assertSame('甲测改名', $again['nickname']);
 
@@ -188,7 +199,7 @@ final class OrgFlowTest extends TestCase
     public function testDeptRenameAndBlockedDelete(): void
     {
         $dept = self::$kernel->depts->create(['name' => '甲测部门'], $this->actor, 'req-d1', '127.0.0.1', null);
-        $renamed = self::$kernel->depts->update(OrgSql::int($dept['id']), ['name' => '甲测部门改'], $this->actor, 'req-d2', '127.0.0.1', null);
+        $renamed = self::$kernel->depts->update(OrgSql::int($dept['id']), ['name' => '甲测部门改', 'base_version' => OrgSql::str($dept['update_time'] ?? null)], $this->actor, 'req-d2', '127.0.0.1', null);
         $this->assertSame('甲测部门改', $renamed['name']);
         try {
             self::$kernel->depts->create(['name' => '甲测部门改'], $this->actor, 'req-d3', '127.0.0.1', null);
@@ -329,7 +340,7 @@ final class OrgFlowTest extends TestCase
         );
         $deptKept = self::$kernel->depts->update(
             OrgSql::int($dept['id']),
-            ['name' => '甲测停用部门改'],
+            ['name' => '甲测停用部门改', 'base_version' => OrgSql::str($dept['update_time'] ?? null)],
             $this->actor,
             'req-st-d2',
             '127.0.0.1',
@@ -453,7 +464,7 @@ final class OrgFlowTest extends TestCase
         ], $this->actor, 'req-pf-up', '127.0.0.1', null);
         $this->assertSame('甲测资料改', $saved['nickname']);
         $this->assertSame('甲测资料部门', $saved['dept_name']);
-        $again = self::$kernel->users->show(OrgSql::int($user['id']));
+        $again = self::$kernel->users->show(OrgSql::int($user['id']), $this->actor);
         $this->assertSame('enabled', $again['status']);
     }
 
@@ -469,6 +480,7 @@ final class OrgFlowTest extends TestCase
             'dept_id' => $dept['id'],
             'role_ids' => [$role['id']],
         ], $this->actor, 'req-owner', '127.0.0.1', null);
+        self::$conn->executeStatement('UPDATE sand_system_user SET is_super = ?, is_admin = ? WHERE id = ?', [true, true, OrgSql::int($owner['id'])]);
         $actor = new OrgActor(OrgSql::int($owner['id']), '幂等操作人', null, true, ['*']);
 
         $body = ['name' => '幂等部门'];
@@ -885,6 +897,7 @@ final class OrgFlowTest extends TestCase
             'dept_id' => $dept['id'],
             'role_ids' => [$role['id']],
         ], $this->actor, 'req-' . $username . '-u', '127.0.0.1', null);
+        self::$conn->executeStatement('UPDATE sand_system_user SET is_super = ?, is_admin = ? WHERE id = ?', [true, true, OrgSql::int($user['id'])]);
 
         return new OrgActor(OrgSql::int($user['id']), $nickname, null, true, ['*']);
     }

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Org;
 
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\PermissionRegistry;
@@ -22,12 +23,15 @@ final class RoleService
     private const SCOPES = ['all', 'dept_and_child', 'dept', 'self', 'custom'];
 
     private ?SqlDialect $dialect = null;
+    private readonly AuthzVersionService $versions;
 
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
+        ?AuthzVersionService $versions = null,
     ) {
+        $this->versions = $versions ?? new AuthzVersionService($connection);
     }
 
     private function dialect(): SqlDialect
@@ -128,10 +132,14 @@ final class RoleService
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         try {
             $this->connection->transactional(function () use ($id, $draft, $actor, $before, $requestId, $ip, $device): void {
+                $this->lockRoles([$id]);
+                $this->assertWritable($this->requireRow($id));
                 $this->connection->executeStatement(
-                    'UPDATE sand_system_role SET name = :name, remark = :remark, status = :status, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                    'UPDATE sand_system_role SET name = :name, remark = :remark, status = :status, authz_version = authz_version + 1, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                     ['name' => $draft['name'], 'remark' => $draft['remark'], 'status' => $draft['status'], 'by' => $actor->writerId(), 'id' => $id],
                 );
+                $this->refreshMfaPolicy($id);
+                $this->versions->bumpRoleHolders([$id], AuthzVersionService::CAUSE_ROLE_CHANGED);
                 $this->audit->record(
                     $actor,
                     'role',
@@ -173,6 +181,12 @@ final class RoleService
         $moved = 0;
         $replacementName = null;
         $this->connection->transactional(function () use ($id, $replacementRoleId, $actor, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
+            $lockIds = [$id];
+            if ($replacementRoleId !== null && $replacementRoleId > 0) {
+                $lockIds[] = $replacementRoleId;
+            }
+            $this->lockRoles($lockIds);
+            $this->assertWritable($this->requireRow($id));
             $holders = $this->connection->fetchFirstColumn(
                 'SELECT ur.user_id FROM sand_system_user_role ur'
                 . ' JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL'
@@ -206,6 +220,7 @@ final class RoleService
                     ['new_id' => $replacementRoleId, 'old_id' => $id],
                 );
             }
+            $this->versions->bumpUsers($userIds, AuthzVersionService::CAUSE_ROLE_CHANGED);
             $this->connection->executeStatement('DELETE FROM sand_system_role WHERE id = ?', [$id]);
             $detail = $replacementName === null ? '删除了角色' . $name : '删除了角色' . $name . '，' . $moved . '个人换成了' . $replacementName;
             $this->audit->record($actor, 'role', 'delete', $detail, 'role', (string) $id, $name, $requestId, $ip, $device);
@@ -268,10 +283,14 @@ final class RoleService
         $this->assertWritable($row);
         $name = OrgSql::str($row['name'] ?? null);
         $this->connection->transactional(function () use ($id, $status, $actor, $name, $requestId, $ip, $device): void {
+            $this->lockRoles([$id]);
+            $this->assertWritable($this->requireRow($id));
             $this->connection->executeStatement(
-                'UPDATE sand_system_role SET status = :status, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                'UPDATE sand_system_role SET status = :status, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['status' => $status, 'id' => $id],
             );
+            $this->refreshMfaPolicy($id);
+            $this->versions->bumpRoleHolders([$id], AuthzVersionService::CAUSE_ROLE_CHANGED);
             $verb = $status === 2 ? '停用了角色' : '启用了角色';
             $this->audit->record($actor, 'role', 'update', $verb . $name, 'role', (string) $id, $name, $requestId, $ip, $device);
         });
@@ -343,7 +362,14 @@ final class RoleService
         $this->guardSelfLockout($id, $codes, $actor);
         $name = OrgSql::str($row['name'] ?? null);
         $affected = 0;
-        $this->connection->transactional(function () use ($id, $scope, $deptIds, $codes, $actor, $name, $requestId, $ip, $device, &$affected): void {
+        $this->connection->transactional(function () use ($id, $baseVersion, $scope, $deptIds, $codes, $actor, $name, $requestId, $ip, $device, &$affected): void {
+            $this->lockRoles([$id]);
+            $current = $this->requireRow($id);
+            $this->assertWritable($current);
+            if ($baseVersion !== OrgSql::int($current['authz_version'] ?? 0)) {
+                throw OrgException::stale();
+            }
+            $this->guardSelfLockout($id, $codes, $actor);
             $this->connection->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$id]);
             foreach ($codes as $code) {
                 $this->connection->insert('sand_system_role_permission', ['role_id' => $id, 'permission_code' => $code]);
@@ -356,14 +382,70 @@ final class RoleService
                 'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['scope' => $scope, 'id' => $id],
             );
-            $affected = OrgSql::int($this->connection->fetchOne(
-                'SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = ?',
-                [$id],
-            ));
+            $this->refreshMfaPolicy($id);
+            $affected = $this->versions->bumpRoleHolders([$id], AuthzVersionService::CAUSE_DATA_SCOPE_CHANGED);
             $this->audit->record($actor, 'role', 'update', '保存了角色' . $name . '的权限', 'role', (string) $id, $name, $requestId, $ip, $device);
         });
 
         return ['affected_users' => $affected];
+    }
+
+    /** 角色权限或启停变化后，立即按实时角色权限重算强制 MFA 并限制未绑定管理员旧会话。 */
+    private function refreshMfaPolicy(int $roleId): void
+    {
+        $holders = $this->connection->fetchFirstColumn(
+            'SELECT DISTINCT ur.user_id FROM sand_system_user_role ur'
+            . ' JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL'
+            . ' WHERE ur.role_id = :role_id',
+            ['role_id' => $roleId],
+        );
+        foreach ($holders as $rawUserId) {
+            $userId = OrgSql::int($rawUserId);
+            if ($userId <= 0) {
+                continue;
+            }
+            $row = $this->connection->fetchAssociative(
+                'SELECT u.is_super,'
+                . ' EXISTS ('
+                . ' SELECT 1 FROM sand_system_user_role aur'
+                . ' JOIN sand_system_role ar ON ar.id = aur.role_id AND ar.status = 1'
+                . ' JOIN sand_system_role_permission arp ON arp.role_id = ar.id'
+                . ' WHERE aur.user_id = u.id AND arp.permission_code IN (:admin_codes)'
+                . ' ) AS effective_admin,'
+                . ' EXISTS ('
+                . ' SELECT 1 FROM sand_system_user_role mr'
+                . ' JOIN sand_system_role rr ON rr.id = mr.role_id AND rr.status = 1 AND rr.must_enroll_mfa'
+                . ' WHERE mr.user_id = u.id'
+                . ' ) AS role_requires_mfa,'
+                . ' EXISTS ('
+                . ' SELECT 1 FROM sand_system_mfa_credential mc'
+                . ' WHERE mc.user_id = u.id AND mc.confirmed_time IS NOT NULL'
+                . ' ) AS has_mfa'
+                . ' FROM sand_system_user u WHERE u.id = :user_id',
+                ['user_id' => $userId, 'admin_codes' => PermissionRegistry::ADMIN_CODES],
+                ['admin_codes' => ArrayParameterType::STRING],
+            );
+            if (!is_array($row)) {
+                continue;
+            }
+            $effectiveAdmin = $this->truthy($row['is_super'] ?? null) || $this->truthy($row['effective_admin'] ?? null);
+            $this->connection->executeStatement(
+                'UPDATE sand_system_user SET is_admin = :is_admin, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                ['is_admin' => $this->dialect()->booleanValue($effectiveAdmin), 'id' => $userId],
+            );
+            if (($effectiveAdmin || $this->truthy($row['role_requires_mfa'] ?? null)) && !$this->truthy($row['has_mfa'] ?? null)) {
+                $this->connection->executeStatement(
+                    "UPDATE sand_system_session SET access_scope = 'mfa_enroll'"
+                    . ' WHERE user_id = :user_id AND revoked_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
+                    ['user_id' => $userId],
+                );
+            }
+        }
+    }
+
+    private function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
     }
 
     /** @return array{items: list<array<string, mixed>>} */
@@ -420,6 +502,31 @@ final class RoleService
         }
 
         return ['name' => $name, 'remark' => $remark, 'status' => OrgInput::status($body, 1)];
+    }
+
+    /** @param list<int> $roleIds 写事务先按编号固定顺序锁角色行，再做版本与可写性重验。 */
+    private function lockRoles(array $roleIds): void
+    {
+        $ids = [];
+        foreach ($roleIds as $roleId) {
+            if ($roleId > 0 && !in_array($roleId, $ids, true)) {
+                $ids[] = $roleId;
+            }
+        }
+        if ($ids === []) {
+            return;
+        }
+        sort($ids);
+        $this->connection->fetchFirstColumn(
+            'SELECT id FROM sand_system_role WHERE id IN (:ids) ORDER BY id' . $this->forUpdate(),
+            ['ids' => $ids],
+            ['ids' => \Doctrine\DBAL\ArrayParameterType::INTEGER],
+        );
+    }
+
+    private function forUpdate(): string
+    {
+        return stripos($this->connection->getDriver()::class, 'sqlite') === false ? ' FOR UPDATE' : '';
     }
 
     /** @return array<string, mixed> */
