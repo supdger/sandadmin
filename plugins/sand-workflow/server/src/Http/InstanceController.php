@@ -17,6 +17,7 @@ final class InstanceController
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
+    #[Permission('sand_workflow:instance:read')]
     public function index(array $input): array
     {
         $items = [];
@@ -28,6 +29,7 @@ final class InstanceController
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
+    #[Permission('sand_workflow:instance:start')]
     public function start(array $input): array
     {
         $variables = $input['variables'] ?? [];
@@ -50,6 +52,7 @@ final class InstanceController
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
+    #[Permission('sand_workflow:instance:withdraw')]
     public function withdraw(array $input): array
     {
         $this->engine->withdraw(
@@ -64,6 +67,7 @@ final class InstanceController
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
+    #[Permission('sand_workflow:instance:terminate')]
     public function terminate(array $input): array
     {
         $this->engine->terminate(

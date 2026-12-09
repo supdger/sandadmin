@@ -17,12 +17,14 @@ final class DefinitionController
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
+    #[Permission('sand_workflow:definition:create')]
     public function create(array $input): array
     {
         return $this->publish($input);
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
+    #[Permission('sand_workflow:definition:publish')]
     public function publish(array $input): array
     {
         $flow = $input['flow'] ?? null;

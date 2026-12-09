@@ -17,6 +17,7 @@ final class TaskController
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
+    #[Permission('sand_workflow:task:read')]
     public function index(array $input): array
     {
         $items = [];
@@ -33,6 +34,7 @@ final class TaskController
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
+    #[Permission('sand_workflow:task:approve')]
     public function approve(array $input): array
     {
         $this->engine->approve(
@@ -47,6 +49,7 @@ final class TaskController
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
+    #[Permission('sand_workflow:task:return')]
     public function returnBack(array $input): array
     {
         $this->engine->returnBack(
@@ -62,6 +65,7 @@ final class TaskController
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
+    #[Permission('sand_workflow:task:transfer')]
     public function transfer(array $input): array
     {
         $this->engine->transfer(
