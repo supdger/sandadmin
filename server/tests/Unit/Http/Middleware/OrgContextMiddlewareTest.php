@@ -18,6 +18,7 @@ use Sandadmin\Domain\Tenancy\RequestContextInterface;
 use Sandadmin\Domain\Tenancy\ScopedOrgContext;
 use Sandadmin\Domain\Tenancy\ShardResolverInterface;
 use Sandadmin\Domain\Tenancy\TenantContextProviderInterface;
+use Sandadmin\Http\AuthPublicRoutes;
 use Sandadmin\Http\Middleware\OrgContextMiddleware;
 use Sandadmin\Http\OrgContextStore;
 use Sandadmin\Http\RequestContextStore;
@@ -326,6 +327,24 @@ final class OrgContextMiddlewareTest extends TestCase
         $response = self::dispatch(
             new OrgContextMiddleware($this->mapProvider([], null), null, $store),
             self::request([], '/api/admin/v1/system/update/probe', 'GET'),
+            static function () use ($store): Response {
+                self::assertNull($store->get());
+
+                return new Response(204);
+            },
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+    }
+
+    public function testRegisteredNonContractPublicRouteDoesNotBindOrganization(): void
+    {
+        $store = new OrgContextStore();
+        $publicRoutes = new AuthPublicRoutes();
+        $publicRoutes->allow('POST', '/api/admin/v1/auth/dev-login');
+        $response = self::dispatch(
+            new OrgContextMiddleware($this->mapProvider([], null), null, $store, null, $publicRoutes),
+            self::request([], '/api/admin/v1/auth/dev-login', 'POST'),
             static function () use ($store): Response {
                 self::assertNull($store->get());
 

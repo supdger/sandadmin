@@ -21,6 +21,7 @@ use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Domain\Tenancy\SingleOrgContextProvider;
 use Sandadmin\Domain\Tenancy\SingleRequestContext;
 use Sandadmin\Domain\Tenancy\TenantContextProviderInterface;
+use Sandadmin\Http\AuthPublicRoutes;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\OrgContextStore;
 use Sandadmin\Http\RequestContextStore;
@@ -55,11 +56,14 @@ final class OrgContextMiddleware implements MiddlewareInterface
 
     private readonly JsonErrorResponse $json;
 
+    private readonly AuthPublicRoutes $publicRoutes;
+
     public function __construct(
         ?TenantContextProviderInterface $provider = null,
         ?ShardResolverInterface $shards = null,
         ?OrgContextStore $orgContexts = null,
         ?RequestContextStore $requestContexts = null,
+        ?AuthPublicRoutes $publicRoutes = null,
     ) {
         $this->provider = $provider ?? new SingleOrgContextProvider();
         $this->shards = $shards ?? new DefaultShardResolver();
@@ -67,11 +71,12 @@ final class OrgContextMiddleware implements MiddlewareInterface
         $this->requestContexts = $requestContexts ?? new RequestContextStore();
         $this->headers = new RequestHeaders();
         $this->json = new JsonErrorResponse();
+        $this->publicRoutes = $publicRoutes ?? new AuthPublicRoutes();
     }
 
     public function process(Request $request, callable $handler): Response
     {
-        if (!self::appliesTo($request)) {
+        if (!$this->appliesTo($request)) {
             return $this->downstream($request, $handler);
         }
         $requestId = $this->requestContexts->ensure($request)->requestId;
@@ -184,12 +189,15 @@ final class OrgContextMiddleware implements MiddlewareInterface
         return (int) $raw;
     }
 
-    private static function appliesTo(Request $request): bool
+    private function appliesTo(Request $request): bool
     {
         if (strtoupper($request->method()) === 'OPTIONS') {
             return false;
         }
         $path = $request->path();
+        if ($this->publicRoutes->has($request->method(), $path)) {
+            return false;
+        }
         if ($path !== self::V1_ROOT && !str_starts_with($path, self::V1_PREFIX)) {
             return false;
         }

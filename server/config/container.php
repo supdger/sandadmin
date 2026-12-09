@@ -37,8 +37,12 @@ $container->addDefinitions([
         if (!$shards instanceof Sandadmin\Domain\Tenancy\ShardResolverInterface) {
             throw new RuntimeException('组织分片解析器未实现 ShardResolverInterface');
         }
+        $publicRoutes = $container->get(Sandadmin\Http\AuthPublicRoutes::class);
+        if (!$publicRoutes instanceof Sandadmin\Http\AuthPublicRoutes) {
+            throw new RuntimeException('公开认证路由登记表未绑定');
+        }
 
-        return new Sandadmin\Http\Middleware\OrgContextMiddleware($provider, $shards);
+        return new Sandadmin\Http\Middleware\OrgContextMiddleware($provider, $shards, null, null, $publicRoutes);
     },
     Sandadmin\Infra\Observability\CacheMetrics::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Observability\CacheMetrics {
         $registry = $container->get(Sandadmin\Infra\Observability\MetricsRegistry::class);
