@@ -1,4 +1,5 @@
-import type { A2uiComponent, A2uiEnvelope, A2uiSurface, JsonObject, JsonValue } from './types';
+import type { A2uiComponent, A2uiSurface, JsonObject, JsonValue } from './types';
+import { isA2uiEnvelope } from './validation';
 
 export type A2uiSurfaceMap = Record<string, A2uiSurface>;
 
@@ -92,8 +93,11 @@ export function createSurface(input: {
   };
 }
 
-/** 按到达顺序应用 v1.0 信封；重复创建与未知表面更新会被忽略，防止流状态被破坏。 */
-export function applyA2uiMessage(surfaces: A2uiSurfaceMap, message: A2uiEnvelope): A2uiSurfaceMap {
+/** 按到达顺序应用 v1.0 信封；畸形信封、重复创建与未知表面更新会被忽略，防止流状态被破坏。 */
+export function applyA2uiMessage(surfaces: A2uiSurfaceMap, message: unknown): A2uiSurfaceMap {
+  if (!isA2uiEnvelope(message)) {
+    return surfaces;
+  }
   if (message.createSurface) {
     const input = message.createSurface;
     if (!input.surfaceId || surfaces[input.surfaceId]) {

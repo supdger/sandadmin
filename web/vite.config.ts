@@ -1,4 +1,5 @@
 import { rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 
 import { loadEnv } from 'vite';
@@ -52,20 +53,19 @@ function stripDevBlocks(): Plugin {
   };
 }
 
-// Production builds ship without the MSW service worker, so msw stays a
-// dev-only tool even when the file exists under public/.
-function stripMockWorker(): Plugin {
-  let outDir = 'dist';
-  let keep = false;
+// 生产构建无条件剔除 MSW worker：即使 CI 误设 VITE_ENABLE_MOCKS，mock 也只能留在开发链。
+export function stripMockWorker(): Plugin {
+  let outDir: string | null = null;
   return {
     name: 'sandadmin:strip-mock-worker',
     apply: 'build',
     configResolved(config) {
-      outDir = config.build.outDir;
-      keep = ['true', '1'].includes(String(config.env.VITE_ENABLE_MOCKS ?? '').trim());
+      outDir = resolve(config.root, config.build.outDir);
     },
     closeBundle() {
-      if (!keep) rmSync(fileURLToPath(new URL(`./${outDir}/mockServiceWorker.js`, import.meta.url)), { force: true });
+      if (outDir !== null) {
+        rmSync(join(outDir, 'mockServiceWorker.js'), { force: true });
+      }
     },
   };
 }

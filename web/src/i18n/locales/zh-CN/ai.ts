@@ -31,6 +31,7 @@ export default {
     unsafe: '这条交互卡片含有不允许的内容，已被安全拦截',
     invalid: '这条交互卡片不符合白名单要求，已被安全拦截',
     invalidRows: '这条交互卡片的表格数据缺少唯一行键，已被安全拦截',
+    tooComplex: '这条交互卡片层级或节点过多，已被安全拦截',
     emptyTable: '暂无数据',
     actionColumn: '操作',
   },

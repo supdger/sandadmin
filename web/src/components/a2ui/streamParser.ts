@@ -1,6 +1,5 @@
 import type { A2uiEnvelope } from './types';
-
-const MESSAGE_KEYS = ['createSurface', 'updateComponents', 'updateDataModel', 'deleteSurface'] as const;
+import { isA2uiEnvelope } from './validation';
 
 export interface A2uiStreamError {
   line: number;
@@ -25,14 +24,6 @@ function normalizeFrame(line: string): string | null {
     return null;
   }
   return withoutPrefix;
-}
-
-function validEnvelope(value: unknown): value is A2uiEnvelope {
-  if (!isObject(value)) {
-    return false;
-  }
-  const count = MESSAGE_KEYS.filter((key) => key in value).length;
-  return count === 1;
 }
 
 /**
@@ -75,7 +66,7 @@ export class A2uiStreamParser {
     }
     try {
       const parsed: unknown = JSON.parse(frame);
-      if (!validEnvelope(parsed)) {
+      if (!isA2uiEnvelope(parsed)) {
         if (isObject(parsed) && typeof parsed.type === 'string' && this.onStreamEvent) {
           this.onStreamEvent(parsed);
         } else {

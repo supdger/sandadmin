@@ -1,32 +1,27 @@
 import { useState } from 'react';
 
-import { Button, Card, Tag, Toast, Typography } from '@douyinfe/semi-ui';
+import { Banner, Button, Tag } from '@douyinfe/semi-ui';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams } from 'react-router';
 
 import { getRole } from '@/api/v1/roles';
-import type { Id, UserStatus } from '@/api/v1/types';
-import { assignUserRoles, getUser, listUsers, type User } from '@/api/v1/users';
+import type { UserStatus } from '@/api/v1/types';
+import { listUsers, type User } from '@/api/v1/users';
 import { AdminErrorNotice } from '@/components/AdminErrorNotice';
 import { ListPage } from '@/components/ListPage';
-import { UserSelect } from '@/components/form/UserSelect';
-import { adminErrorMessage } from '@/lib/adminError';
-import { confirmDanger } from '@/lib/confirmAction';
 import { Permission } from '@/components/Permission';
 
 function statusTag(status: UserStatus, enabledText: string, disabledText: string) {
   return <Tag color={status === 'enabled' ? 'green' : 'grey'}>{status === 'enabled' ? enabledText : disabledText}</Tag>;
 }
 
-/** 角色成员授权页：查看当前成员、加入成员、移除成员。 */
+/** 角色成员页只读：成员接口没有原子增删或版本条件，不能拿列表快照全量覆盖他人并发撤权。 */
 export function RoleMembersPage() {
   const { t } = useTranslation('iam');
   const { roleId = '' } = useParams<{ roleId: string }>();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const [selectedUserId, setSelectedUserId] = useState<Id>();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -37,46 +32,6 @@ export function RoleMembersPage() {
     enabled: roleId !== '',
   });
 
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ['rbac', 'role-members', roleId] });
-    void queryClient.invalidateQueries({ queryKey: ['rbac', 'role', roleId] });
-  };
-
-  const addMember = useMutation({
-    mutationFn: async (userId: Id) => {
-      const detail = await getUser(userId);
-      const nextRoleIds = Array.from(new Set([...detail.roles.map((item) => item.id), roleId]));
-      await assignUserRoles(userId, nextRoleIds);
-    },
-    onSuccess: () => {
-      Toast.success(t('members.added'));
-      setSelectedUserId(undefined);
-      refresh();
-    },
-    onError: (error) => Toast.error(adminErrorMessage(error, t('members.saveFailed'))),
-  });
-
-  const removeMember = useMutation({
-    mutationFn: async (user: User) => {
-      await assignUserRoles(user.id, user.role_ids.filter((id) => id !== roleId));
-    },
-    onSuccess: () => {
-      Toast.success(t('members.removed'));
-      refresh();
-    },
-    onError: (error) => Toast.error(adminErrorMessage(error, t('members.saveFailed'))),
-  });
-
-  const confirmRemove = (user: User) => {
-    confirmDanger({
-      title: t('members.removeTitle', { name: user.nickname }),
-      content: t('members.removeBody', { role: role.data?.name ?? '' }),
-      okText: t('members.remove'),
-      cancelText: t('common:actions.cancel'),
-      onOk: () => removeMember.mutate(user),
-    });
-  };
-
   const columns: ColumnProps<User>[] = [
     { title: t('members.columnUser'), dataIndex: 'nickname' },
     { title: t('members.columnAccount'), dataIndex: 'username', render: (value) => (typeof value === 'string' && value !== '' ? value : '—') },
@@ -85,18 +40,6 @@ export function RoleMembersPage() {
       title: t('members.columnStatus'),
       dataIndex: 'status',
       render: (value) => statusTag(value as UserStatus, t('members.enabled'), t('members.disabled')),
-    },
-    {
-      title: t('members.columnActions'),
-      width: 120,
-      render: (_value, user) =>
-        user ? (
-          <Permission code="system:user:assign-role">
-            <Button size="small" type="danger" theme="light" onClick={() => confirmRemove(user)}>
-              {t('members.remove')}
-            </Button>
-          </Permission>
-        ) : null,
     },
   ];
 
@@ -117,23 +60,13 @@ export function RoleMembersPage() {
           </Permission>
         }
         filters={
-          <Permission code="system:user:assign-role">
-            <Card className="w-full" bodyStyle={{ padding: 12 }}>
-              <div className="flex flex-wrap items-center gap-2">
-                <Typography.Text strong size="small">{t('members.addUser')}</Typography.Text>
-                <UserSelect value={selectedUserId} onChange={(value) => setSelectedUserId(typeof value === 'string' ? value : undefined)} enabledOnly />
-                <Button
-                  type="primary"
-                  theme="solid"
-                  disabled={!selectedUserId}
-                  loading={addMember.isPending}
-                  onClick={() => selectedUserId && addMember.mutate(selectedUserId)}
-                >
-                  {t('members.add')}
-                </Button>
-              </div>
-            </Card>
-          </Permission>
+          <Banner
+            className="w-full"
+            type="warning"
+            fullMode={false}
+            closeIcon={null}
+            description={t('members.readonlyNotice')}
+          />
         }
         columns={columns}
         dataSource={members.data?.items ?? []}

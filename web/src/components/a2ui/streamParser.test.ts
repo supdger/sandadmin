@@ -58,4 +58,38 @@ describe('A2uiStreamParser', () => {
 
     expect(messages).toHaveLength(1);
   });
+
+  it('rejects malformed components before emitting the envelope', () => {
+    const messages: A2uiEnvelope[] = [];
+    const errors: string[] = [];
+    const parser = new A2uiStreamParser(
+      (message) => messages.push(message),
+      (error) => errors.push(error.message),
+    );
+    const malformedFrames = [
+      { updateComponents: { surfaceId: 'card_1', components: { root: { id: 'root', component: 'Column' } } } },
+      { updateComponents: { surfaceId: 'card_1', components: [null] } },
+      { updateComponents: { surfaceId: 'card_1', components: [{ id: 'root', component: 'Column', children: 'text' }] } },
+      { updateComponents: { surfaceId: 'card_1', components: [{ id: '__proto__', component: 'Text', text: '污染原型' }] } },
+      { createSurface: { surfaceId: 'card_1', components: [{ id: 'root' }] } },
+    ];
+
+    for (const frame of malformedFrames) {
+      parser.feed(`${JSON.stringify(frame)}\n`);
+    }
+
+    expect(messages).toHaveLength(0);
+    expect(errors).toHaveLength(malformedFrames.length);
+    expect(errors.every((message) => message === '消息不是合法的 A2UI 信封')).toBe(true);
+  });
+
+  it('continues parsing valid messages after a malformed frame', () => {
+    const messages: A2uiEnvelope[] = [];
+    const parser = new A2uiStreamParser((message) => messages.push(message));
+
+    parser.feed(`${JSON.stringify({ updateComponents: { surfaceId: 'card_1', components: 'bad' } })}\n`);
+    parser.feed(`${JSON.stringify({ deleteSurface: { surfaceId: 'card_1' } })}\n`);
+
+    expect(messages).toEqual([{ deleteSurface: { surfaceId: 'card_1' } }]);
+  });
 });

@@ -6,6 +6,7 @@ import '@/i18n/i18n';
 import { A2uiRenderer } from './A2uiRenderer';
 import { createSurface } from './surface';
 import { A2UI_CATALOG_ID, type A2uiComponent, type JsonObject, type JsonValue } from './types';
+import { A2UI_DEPTH_LIMIT, A2UI_EXPANSION_LIMIT } from './validation';
 
 function surfaceWith(components: A2uiComponent[], dataModel: JsonObject = {}) {
   return createSurface({
@@ -218,5 +219,71 @@ describe('A2uiRenderer', () => {
 
     expect(screen.getByText('这条交互卡片的表格数据缺少唯一行键，已被安全拦截')).toBeInTheDocument();
     expect(screen.queryByText('配置')).toBeNull();
+  });
+
+  function sharedTreeComponents(): A2uiComponent[] {
+    let levelCount = 1;
+    while (2 ** (levelCount + 1) - 1 <= A2UI_EXPANSION_LIMIT) {
+      levelCount += 1;
+    }
+    const idsAt = (level: number) => [`shared_${level}_a`, `shared_${level}_b`];
+    const components: A2uiComponent[] = [{ id: 'root', component: 'Column', children: idsAt(0) }];
+    for (let level = 0; level < levelCount; level += 1) {
+      const isLeaf = level === levelCount - 1;
+      for (const id of idsAt(level)) {
+        components.push(
+          isLeaf
+            ? { id, component: 'Text', text: '共享子树叶子' }
+            : { id, component: 'Column', children: idsAt(level + 1) },
+        );
+      }
+    }
+    return components;
+  }
+
+  it('rejects a shared subtree whose repeated expansion exceeds the card budget and still renders later cards', () => {
+    const badSurface = surfaceWith(sharedTreeComponents());
+    const goodSurface = surfaceWith([{ id: 'root', component: 'Text', text: '后续正常卡片' }]);
+
+    render(
+      <>
+        <A2uiRenderer surface={badSurface} />
+        <A2uiRenderer surface={goodSurface} />
+      </>,
+    );
+
+    expect(screen.getByText('这条交互卡片层级或节点过多，已被安全拦截')).toBeInTheDocument();
+    expect(screen.queryByText('共享子树叶子')).toBeNull();
+    expect(screen.getByText('后续正常卡片')).toBeInTheDocument();
+  });
+
+  it('rejects a component tree deeper than the card depth limit', () => {
+    const chainLength = A2UI_DEPTH_LIMIT + 1;
+    const components: A2uiComponent[] = Array.from({ length: chainLength }, (_, index) => {
+      const id = index === 0 ? 'root' : `deep_${index}`;
+      if (index === chainLength - 1) {
+        return { id, component: 'Text', text: '超深叶子' };
+      }
+      return { id, component: 'Column', children: [`deep_${index + 1}`] };
+    });
+
+    render(<A2uiRenderer surface={surfaceWith(components)} />);
+
+    expect(screen.getByText('这条交互卡片层级或节点过多，已被安全拦截')).toBeInTheDocument();
+    expect(screen.queryByText('超深叶子')).toBeNull();
+  });
+
+  it('rejects repeated cyclic references before they can monopolize rendering', () => {
+    const cyclicSurface = surfaceWith([
+      {
+        id: 'root',
+        component: 'Column',
+        children: Array.from({ length: A2UI_EXPANSION_LIMIT + 1 }, () => 'root'),
+      },
+    ]);
+
+    render(<A2uiRenderer surface={cyclicSurface} />);
+
+    expect(screen.getByText('这条交互卡片层级或节点过多，已被安全拦截')).toBeInTheDocument();
   });
 });

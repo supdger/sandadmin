@@ -17,7 +17,12 @@ import { useTranslation } from 'react-i18next';
 
 import { readJsonPointer, writeJsonPointer } from './surface';
 import type { A2uiActionEvent, A2uiComponent, A2uiSurface, JsonObject, JsonValue } from './types';
-import { validateA2uiComponent, validateTableRowKeys } from './validation';
+import {
+  A2UI_DEPTH_LIMIT,
+  A2UI_EXPANSION_LIMIT,
+  validateA2uiComponent,
+  validateTableRowKeys,
+} from './validation';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -70,10 +75,6 @@ function resolveJson(value: unknown, model: JsonObject): JsonValue | undefined {
   return undefined;
 }
 
-function childIds(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
-}
-
 function ariaProps(component: A2uiComponent): Record<string, string | boolean | undefined> {
   const access = isRecord(component['@accessibility']) ? component['@accessibility'] : {};
   return {
@@ -81,6 +82,24 @@ function ariaProps(component: A2uiComponent): Record<string, string | boolean | 
     'aria-description': typeof access.description === 'string' ? access.description : undefined,
     'aria-hidden': access.hidden === true ? true : undefined,
   };
+}
+
+interface RenderBudget {
+  expandedCount: number;
+  exceeded: boolean;
+}
+
+function createRenderBudget(): RenderBudget {
+  return { expandedCount: 0, exceeded: false };
+}
+
+function reserveExpansion(budget: RenderBudget, depth: number): boolean {
+  if (depth > A2UI_DEPTH_LIMIT || budget.expandedCount >= A2UI_EXPANSION_LIMIT) {
+    budget.exceeded = true;
+    return false;
+  }
+  budget.expandedCount += 1;
+  return true;
 }
 
 export interface A2uiRendererProps {
@@ -126,9 +145,18 @@ export function A2uiRenderer({ surface, onAction, onDataModelChange }: A2uiRende
     onDataModelChange?.(surface.surfaceId, path, nextValue);
   };
 
-  const renderChildren = (component: A2uiComponent, seen: Set<string>): ReactNode => {
-    const ids = childIds(component.children);
-    return ids.map((id) => renderComponent(id, seen));
+  const renderChildren = (component: A2uiComponent, seen: Set<string>, depth: number, budget: RenderBudget): ReactNode => {
+    const children = Array.isArray(component.children) ? component.children : [];
+    const rendered: ReactNode[] = [];
+    for (const id of children) {
+      if (budget.exceeded) {
+        break;
+      }
+      if (typeof id === 'string') {
+        rendered.push(renderComponent(id, seen, depth, budget));
+      }
+    }
+    return rendered;
   };
 
   const dispatchAction = (component: A2uiComponent) => {
@@ -155,7 +183,10 @@ export function A2uiRenderer({ surface, onAction, onDataModelChange }: A2uiRende
     }
   };
 
-  const renderComponent = (id: string, seen: Set<string>): ReactNode => {
+  const renderComponent = (id: string, seen: Set<string>, depth: number, budget: RenderBudget): ReactNode => {
+    if (!reserveExpansion(budget, depth)) {
+      return null;
+    }
     if (seen.has(id)) {
       return null;
     }
@@ -185,23 +216,23 @@ export function A2uiRenderer({ surface, onAction, onDataModelChange }: A2uiRende
     const common = ariaProps(component);
     switch (component.component) {
       case 'Card': {
-        const child = typeof component.child === 'string' ? renderComponent(component.child, nextSeen) : null;
+        const child = typeof component.child === 'string' ? renderComponent(component.child, nextSeen, depth + 1, budget) : null;
         return (
           <Card key={id} title={textOf(resolveValue(component.title, dataModel)) || undefined} {...common}>
-            {child ?? renderChildren(component, nextSeen)}
+            {child ?? renderChildren(component, nextSeen, depth + 1, budget)}
           </Card>
         );
       }
       case 'Column':
         return (
           <div key={id} className="flex flex-col gap-3" {...common}>
-            {renderChildren(component, nextSeen)}
+            {renderChildren(component, nextSeen, depth + 1, budget)}
           </div>
         );
       case 'Row':
         return (
           <div key={id} className="flex flex-wrap items-center gap-3" {...common}>
-            {renderChildren(component, nextSeen)}
+            {renderChildren(component, nextSeen, depth + 1, budget)}
           </div>
         );
       case 'Text': {
@@ -224,7 +255,7 @@ export function A2uiRenderer({ surface, onAction, onDataModelChange }: A2uiRende
       case 'Form':
         return (
           <div key={id} className="flex flex-col gap-3" role="form" {...common}>
-            {renderChildren(component, nextSeen)}
+            {renderChildren(component, nextSeen, depth + 1, budget)}
           </div>
         );
       case 'TextField': {
@@ -339,7 +370,7 @@ export function A2uiRenderer({ surface, onAction, onDataModelChange }: A2uiRende
         const label = component.text
           ? textOf(resolveValue(component.text, dataModel))
           : typeof component.child === 'string'
-            ? renderComponent(component.child, nextSeen)
+            ? renderComponent(component.child, nextSeen, depth + 1, budget)
             : t('a2ui.actionColumn');
         return (
           <Button
@@ -369,5 +400,18 @@ export function A2uiRenderer({ surface, onAction, onDataModelChange }: A2uiRende
     );
   }
 
-  return <div className="a2ui-surface flex flex-col gap-3">{renderComponent('root', new Set())}</div>;
+  const budget = createRenderBudget();
+  const content = renderComponent('root', new Set(), 1, budget);
+  if (budget.exceeded) {
+    return (
+      <Banner
+        type="warning"
+        fullMode={false}
+        closeIcon={null}
+        description={t('a2ui.tooComplex')}
+      />
+    );
+  }
+
+  return <div className="a2ui-surface flex flex-col gap-3">{content}</div>;
 }

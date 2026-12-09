@@ -1,4 +1,11 @@
-import { A2UI_CATALOG_ID, type A2uiComponent } from './types';
+import { A2UI_CATALOG_ID, type A2uiComponent, type A2uiEnvelope, type JsonObject, type JsonValue } from './types';
+
+// 单张卡片的渲染资源上限。展开数把共享子树的重复展开也算进去，DAG 不能靠复用节点绕过限制。
+export const A2UI_DEPTH_LIMIT = 24;
+export const A2UI_EXPANSION_LIMIT = 200;
+
+const JSON_DEPTH_LIMIT = 64;
+const MESSAGE_KEYS = ['createSurface', 'updateComponents', 'updateDataModel', 'deleteSurface'] as const;
 
 // 危险 HTML 键名只许拦截；渲染侧依赖 React escapeHtml 语义，不二次拼接 HTML。
 
@@ -21,6 +28,10 @@ const COMPONENT_PROPS: Record<string, Set<string>> = {
 
 const IDENTIFIER = /^[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}]*$/u;
 
+function isPrototypeKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
 function isDangerousKey(key: string): boolean {
   const lower = key.toLowerCase();
   return (
@@ -32,14 +43,126 @@ function isDangerousKey(key: string): boolean {
     lower === 'srcdoc' ||
     lower === 'formaction' ||
     lower.startsWith('on') ||
-    key === '__proto__' ||
-    key === 'constructor' ||
-    key === 'prototype'
+    isPrototypeKey(key)
   );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isJsonValue(value: unknown, depth = 0): value is JsonValue {
+  if (depth > JSON_DEPTH_LIMIT) {
+    return false;
+  }
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return true;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value);
+  }
+  if (Array.isArray(value)) {
+    return value.every((item) => isJsonValue(item, depth + 1));
+  }
+  if (isRecord(value)) {
+    return Object.values(value).every((item) => isJsonValue(item, depth + 1));
+  }
+  return false;
+}
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return isRecord(value) && isJsonValue(value);
+}
+
+function isA2uiComponent(value: unknown): value is A2uiComponent {
+  if (!isRecord(value) || typeof value.id !== 'string' || value.id === '' || isPrototypeKey(value.id)) {
+    return false;
+  }
+  if (typeof value.component !== 'string' || value.component === '') {
+    return false;
+  }
+  if (!Object.values(value).every((item) => isJsonValue(item))) {
+    return false;
+  }
+  if ('child' in value && typeof value.child !== 'string') {
+    return false;
+  }
+  if ('children' in value && (!Array.isArray(value.children) || !value.children.every((item) => typeof item === 'string'))) {
+    return false;
+  }
+  return true;
+}
+
+function isA2uiComponentList(value: unknown): value is A2uiComponent[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  const ids = new Set<string>();
+  for (const item of value) {
+    if (!isA2uiComponent(item) || ids.has(item.id)) {
+      return false;
+    }
+    ids.add(item.id);
+  }
+  return true;
+}
+
+function hasOnlyJsonValues(value: Record<string, unknown>): boolean {
+  return Object.values(value).every((item) => isJsonValue(item));
+}
+
+function validCreateSurface(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.surfaceId !== 'string' || value.surfaceId === '' || !hasOnlyJsonValues(value)) {
+    return false;
+  }
+  if ('catalogId' in value && typeof value.catalogId !== 'string') return false;
+  if ('sendDataModel' in value && typeof value.sendDataModel !== 'boolean') return false;
+  if ('components' in value && !isA2uiComponentList(value.components)) return false;
+  if ('dataModel' in value && !isJsonObject(value.dataModel)) return false;
+  return true;
+}
+
+function validUpdateComponents(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.surfaceId === 'string' &&
+    value.surfaceId !== '' &&
+    hasOnlyJsonValues(value) &&
+    isA2uiComponentList(value.components)
+  );
+}
+
+function validUpdateModel(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.surfaceId === 'string' &&
+    value.surfaceId !== '' &&
+    hasOnlyJsonValues(value) &&
+    (!('path' in value) || typeof value.path === 'string') &&
+    Object.prototype.hasOwnProperty.call(value, 'value')
+  );
+}
+
+function validDeleteSurface(value: unknown): boolean {
+  return isRecord(value) && typeof value.surfaceId === 'string' && value.surfaceId !== '' && hasOnlyJsonValues(value);
+}
+
+/** 流消息进入 surface 状态前的结构边界；语义白名单仍在渲染侧按卡片拦截。 */
+export function isA2uiEnvelope(value: unknown): value is A2uiEnvelope {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if ('version' in value && typeof value.version !== 'string') {
+    return false;
+  }
+  const count = MESSAGE_KEYS.filter((key) => key in value).length;
+  if (count !== 1) {
+    return false;
+  }
+  if ('createSurface' in value) return validCreateSurface(value.createSurface);
+  if ('updateComponents' in value) return validUpdateComponents(value.updateComponents);
+  if ('updateDataModel' in value) return validUpdateModel(value.updateDataModel);
+  return validDeleteSurface(value.deleteSurface);
 }
 
 function hasUnsafeUrl(value: unknown, depth = 0): boolean {
