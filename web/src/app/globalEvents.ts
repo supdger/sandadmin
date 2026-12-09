@@ -1,9 +1,12 @@
 import { Toast } from '@douyinfe/semi-ui';
 import type { QueryClient } from '@tanstack/react-query';
 
+import { MY_MENUS_QUERY_KEY } from '@/api/v1/me';
+import { ME_QUERY_KEY } from '@/hooks/useMe';
+import { subscribeAuthzVersion } from '@/lib/adminClient';
 import { clearToken } from '@/lib/authToken';
 import { onAppEvent } from '@/lib/eventBus';
-import { loginUrl, PATH_LOGIN } from '@/routes/paths';
+import { loginUrl, PATH_LOGIN, PATH_SECURITY_MFA } from '@/routes/paths';
 
 /**
  * 全局事件接线：request 层发出的事件在这里转成路由跳转、
@@ -12,7 +15,8 @@ import { loginUrl, PATH_LOGIN } from '@/routes/paths';
  *
  * - session:expired → 清会话缓存，跳登录页（带回来地址），
  *   提示用服务端 message，前端不自己编。
- * - sudo:required → 事件即挂点：全局 sudo 弹窗（后续包）订阅同名事件。
+ * - mfa:enrollment-required → 转安全中心强制绑定流程。
+ * - X-Authz-Version 变化 → 失效用户与菜单缓存，让权限平滑刷新。
  */
 
 /** 便于测试的最小路由形状；生产传入 createAppRouter() 的产物。 */
@@ -22,7 +26,7 @@ export interface NavigateTarget {
 }
 
 export function bindGlobalEvents(router: NavigateTarget, queryClient: QueryClient): () => void {
-  return onAppEvent('session:expired', ({ message }) => {
+  const offSession = onAppEvent('session:expired', ({ message }) => {
     const { pathname, search } = router.state.location;
     clearToken();
     queryClient.clear();
@@ -31,5 +35,20 @@ export function bindGlobalEvents(router: NavigateTarget, queryClient: QueryClien
       router.navigate(loginUrl(`${pathname}${search}`), { replace: true });
     }
   });
+  const offMfa = onAppEvent('mfa:enrollment-required', ({ message }) => {
+    if (router.state.location.pathname !== PATH_SECURITY_MFA) {
+      Toast.warning({ content: message });
+      router.navigate(`${PATH_SECURITY_MFA}?enroll=required`, { replace: true });
+    }
+  });
+  const offAuthz = subscribeAuthzVersion(() => {
+    void queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY });
+    void queryClient.invalidateQueries({ queryKey: MY_MENUS_QUERY_KEY });
+  });
+  return () => {
+    offSession();
+    offMfa();
+    offAuthz();
+  };
 }
 

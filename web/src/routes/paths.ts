@@ -11,6 +11,15 @@ export const PATH_PROFILE = '/profile';
 export const PATH_NOTIFICATIONS = '/notifications';
 export const PATH_TODOS = '/todos';
 
+export const PATH_SECURITY_LOGIN = '/security/login';
+export const PATH_SECURITY_MFA = '/security/mfa';
+export const PATH_SECURITY_RECOVERY = '/security/recovery';
+export const PATH_SECURITY_RECOVERY_RESET = '/security/recovery/reset';
+export const PATH_SECURITY_CHANGE_PASSWORD = '/security/force-change-password';
+export const PATH_IAM_ROLES = '/iam/roles';
+export const PATH_IAM_ROLE_MEMBERS = '/iam/roles/:roleId/members';
+export const PATH_IAM_ROLE_PERMISSIONS = '/iam/roles/:roleId/permissions';
+
 export const PATH_RESULT_SUCCESS = '/result/success';
 export const PATH_RESULT_FAIL = '/result/fail';
 export const PATH_FORBIDDEN = '/403';

@@ -1,14 +1,16 @@
 import type { RouteObject } from 'react-router';
 
-import ForceChangePasswordPage from '@/pages/auth/ForceChangePasswordPage';
 import LoginPage from '@/pages/auth/LoginPage';
+import SecurityLoginPage from '@/pages/security/login/SecurityLoginPage';
+import ForceChangePasswordPage from '@/pages/security/password/ForceChangePasswordPage';
 
 // Bare public routes — no shell, no auth guard. The force-change page
 // self-checks the token via useMe and bounces to /login when absent.
 export default [
   {
     path: '/login',
-    element: <LoginPage />,
+    // 开发态保留原免登录入口；生产构建使用安全登录页。
+    element: import.meta.env.DEV ? <LoginPage /> : <SecurityLoginPage />,
     handle: { public: true, title: '登录' },
   },
   {
