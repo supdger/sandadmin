@@ -7,12 +7,22 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Runtime;
 
+use Dotenv\Dotenv;
+use Dotenv\Loader\Loader;
+use Dotenv\Parser\Parser;
+use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\Adapter\EnvConstAdapter;
+use Dotenv\Repository\Adapter\PutenvAdapter;
+use Dotenv\Repository\Adapter\ServerConstAdapter;
+use Dotenv\Repository\RepositoryBuilder;
+use Dotenv\Store\StringStore;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 
 /**
  * 单实例发版序列：readiness 置 0、等待外部 LB 摘流、graceful reload、
- * 精确验证 web worker 替换后恢复 readiness。脚本不同步制品、不迁移、不接 LB API。
+ * 精确验证 web worker 替换与配置进程齐全后恢复 readiness。脚本不同步制品、不迁移、不接 LB API；
+ * 进程拓扑变化必须先重启 master，不能用 graceful reload 掩盖缺失进程。
  */
 final class ReleaseSequence
 {
@@ -217,6 +227,15 @@ final class ReleaseSequence
         return (int) $matches[1];
     }
 
+    public static function readWorkerProcessName(string $command): ?string
+    {
+        if (!preg_match('/^WorkerMan: worker process\s+([^\s]+)(?:\s|$)/', trim($command), $matches)) {
+            return null;
+        }
+
+        return $matches[1];
+    }
+
     /**
      * @param list<int> $before
      * @param list<int> $current
@@ -262,7 +281,7 @@ final class ReleaseSequence
     /**
      * @param array{server_root:string,base_url:string,probe_path:string,flag_file:string,lb_wait_seconds:int,ready_timeout_seconds:int,reload_timeout_seconds:int|null,drain_ttl_seconds:int|null,dry_run:bool,help:bool} $options
      *
-     * @return array{start_file:string,pid_file:string,master_pid:int,worker_pids:list<int>,stop_timeout:int,base_port:int}
+     * @return array{start_file:string,pid_file:string,master_pid:int,worker_pids:list<int>,required_processes:list<string>,stop_timeout:int,base_port:int}
      */
     private function preflight(array $options): array
     {
@@ -287,6 +306,15 @@ final class ReleaseSequence
             throw new \RuntimeException('pid 文件指向的 master 不属于当前 start.php');
         }
 
+        $requiredProcesses = $this->readEnabledProcessNames($serverRoot);
+        $missingProcesses = array_values(array_diff($requiredProcesses, $this->workerProcessNames($masterPid)));
+        if ($missingProcesses !== []) {
+            throw new \RuntimeException(
+                '当前 master 缺少进程 ' . implode(',', $missingProcesses)
+                . '；新增或更名自定义进程必须先重启 master，不能用 graceful reload 发版'
+            );
+        }
+
         $basePort = self::readBasePort((string) $options['base_url']);
         $workers = $this->webWorkerPids($masterPid, $basePort);
         if ($workers === []) {
@@ -302,6 +330,7 @@ final class ReleaseSequence
             'pid_file' => $pidFile,
             'master_pid' => $masterPid,
             'worker_pids' => $workers,
+            'required_processes' => $requiredProcesses,
             'stop_timeout' => $stopTimeout,
             'base_port' => $basePort,
         ];
@@ -309,10 +338,14 @@ final class ReleaseSequence
 
     /**
      * @param array{server_root:string,base_url:string,probe_path:string,flag_file:string,lb_wait_seconds:int,ready_timeout_seconds:int,reload_timeout_seconds:int|null,drain_ttl_seconds:int|null,dry_run:bool,help:bool} $options
-     * @param array{start_file:string,pid_file:string,master_pid:int,worker_pids:list<int>,stop_timeout:int,base_port:int} $preflight
+     * @param array{start_file:string,pid_file:string,master_pid:int,worker_pids:list<int>,required_processes:list<string>,stop_timeout:int,base_port:int} $preflight
      */
     private function execute(array $options, array $preflight, int $reloadTimeout, int $drainTtl): int
     {
+        $probeClient = self::probeClient(
+            $preflight['base_port'],
+            self::outboundConfig((string) $options['server_root']),
+        );
         $drain = new ReleaseDrain((string) $options['flag_file']);
         $drainId = bin2hex(random_bytes(16));
         try {
@@ -324,7 +357,7 @@ final class ReleaseSequence
         $this->line(sprintf('PASS drain_activated drain_id=%s expires_epoch_seconds=%d', $drainId, $expiresEpochSeconds));
 
         $probeUrl = self::probeUrl((string) $options['base_url'], (string) $options['probe_path']);
-        $probeElapsed = self::waitProbeStatus($probeUrl, 503, (float) $options['ready_timeout_seconds']);
+        $probeElapsed = self::waitProbeStatus($probeClient, $probeUrl, 503, (float) $options['ready_timeout_seconds']);
         if ($probeElapsed === null) {
             $drain->clear($drainId);
             $this->fail('FAIL drain_probe_503_timeout');
@@ -350,10 +383,19 @@ final class ReleaseSequence
             $preflight['base_port'],
             $preflight['start_file'],
             $before,
+            $preflight['required_processes'],
             (float) $reloadTimeout,
         );
         if ($replacement === null) {
-            $this->fail('FAIL reload_completion_timeout flag_retained=1');
+            $missingProcesses = array_values(array_diff(
+                $preflight['required_processes'],
+                $this->workerProcessNames($preflight['master_pid']),
+            ));
+            if ($missingProcesses !== []) {
+                $this->fail('FAIL required_processes_missing_after_reload missing=' . implode(',', $missingProcesses) . ' flag_retained=1');
+            } else {
+                $this->fail('FAIL reload_completion_timeout flag_retained=1');
+            }
             return self::EXIT_RELOAD_TIMEOUT;
         }
         $this->line(sprintf(
@@ -367,7 +409,7 @@ final class ReleaseSequence
             $this->fail('FAIL drain_clear');
             return self::EXIT_RESTORE;
         }
-        $restoreElapsed = self::waitProbeStatus($probeUrl, 200, (float) $options['ready_timeout_seconds']);
+        $restoreElapsed = self::waitProbeStatus($probeClient, $probeUrl, 200, (float) $options['ready_timeout_seconds']);
         if ($restoreElapsed === null) {
             $this->fail('FAIL drain_probe_200_timeout');
             return self::EXIT_RESTORE;
@@ -438,9 +480,8 @@ final class ReleaseSequence
         return sprintf('%s://%s:%d%s', $parts['scheme'], $host, $parts['port'], $probePath);
     }
 
-    private static function waitProbeStatus(string $url, int $expected, float $timeoutSeconds): ?int
+    private static function waitProbeStatus(CurlOutboundClient $client, string $url, int $expected, float $timeoutSeconds): ?int
     {
-        $client = self::probeClient();
         $started = microtime(true);
         $deadline = $started + $timeoutSeconds;
         do {
@@ -454,19 +495,112 @@ final class ReleaseSequence
     }
 
     /**
-     * 编排脚本只探测本机实例，统一客户端按回环白名单放行；
+     * 编排脚本只探测本机实例，统一客户端按回环白名单与精确监听端口放行；
      * 单次失败返回 null 由外层轮询窗口消化，不能向外网或代理旁路。
+     *
+     * @param array<string, mixed> $outboundConfig
      */
-    private static function probeClient(): CurlOutboundClient
+    private static function probeClient(int $port, array $outboundConfig): CurlOutboundClient
     {
-        return CurlOutboundClient::fromConfig([
-            'connect_timeout_ms' => self::PROBE_CONNECT_TIMEOUT_MS,
-            'read_timeout_ms' => self::PROBE_TOTAL_TIMEOUT_MS,
-            'total_timeout_ms' => self::PROBE_TOTAL_TIMEOUT_MS,
-            'max_attempts' => 1,
-            'allow_private_hosts' => self::PROBE_ALLOWED_HOSTS,
-            'proxy' => '',
-        ]);
+        $config = $outboundConfig;
+        $config['connect_timeout_ms'] = self::PROBE_CONNECT_TIMEOUT_MS;
+        $config['read_timeout_ms'] = self::PROBE_TOTAL_TIMEOUT_MS;
+        $config['total_timeout_ms'] = self::PROBE_TOTAL_TIMEOUT_MS;
+        $config['max_attempts'] = 1;
+        $config['allow_private_hosts'] = self::PROBE_ALLOWED_HOSTS;
+        $config['allowed_ports'] = [$port];
+        // 本机发布编排探测不是外部下游，不能依赖 Redis 熔断后端。
+        $config['circuit'] = ['enabled' => false];
+        $config['proxy'] = '';
+
+        return new CurlOutboundClient($config);
+    }
+
+    // 只解析探测 trust store 直接相关的键，不执行目标 PHP 配置或 worker bootstrap。
+    /** @return array<string, mixed> */
+    private static function outboundConfig(string $serverRoot): array
+    {
+        $fileValues = self::envFileValues($serverRoot);
+        $canonicalRoot = realpath($serverRoot);
+        $baseRoot = is_string($canonicalRoot) ? $canonicalRoot : $serverRoot;
+        $config = [];
+        $systemPath = self::envValue('SAND_OUTBOUND_SYSTEM_CA_BUNDLE_PATH', $fileValues);
+        if (is_string($systemPath) && trim($systemPath) !== '') {
+            $config['system_ca_bundle_path'] = self::resolvePath(trim($systemPath), $baseRoot);
+        }
+        $internalPaths = self::envValue('SAND_OUTBOUND_INTERNAL_CA_PATHS', $fileValues);
+        if (is_string($internalPaths)) {
+            $paths = array_values(array_filter(array_map(
+                'trim',
+                explode(',', $internalPaths),
+            ), static fn (string $path): bool => $path !== ''));
+            $config['internal_ca_paths'] = array_map(
+                static fn (string $path): string => self::resolvePath($path, $baseRoot),
+                $paths,
+            );
+        }
+
+        return $config;
+    }
+
+    /** @return array<string, string|null> */
+    private static function envFileValues(string $serverRoot): array
+    {
+        $file = rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env';
+        if (!is_file($file)) {
+            return [];
+        }
+        $content = file_get_contents($file);
+        if ($content === false) {
+            throw new \RuntimeException('目标实例 .env 读取失败');
+        }
+        try {
+            $memory = ArrayAdapter::create()->get();
+            $repository = RepositoryBuilder::createWithNoAdapters()
+                ->addReader($memory)
+                ->addReader(ServerConstAdapter::class)
+                ->addReader(EnvConstAdapter::class)
+                ->addReader(PutenvAdapter::class)
+                ->addWriter($memory)
+                ->make();
+            $dotenv = new Dotenv(new StringStore($content), new Parser(), new Loader(), $repository);
+
+            return $dotenv->load();
+        } catch (\Dotenv\Exception\InvalidFileException $error) {
+            throw new \RuntimeException('目标实例 .env 解析失败：' . $error->getMessage(), 0, $error);
+        }
+    }
+
+    private static function resolvePath(string $path, string $root): string
+    {
+        if (preg_match('/^file:\/\//i', $path) === 1
+            || str_starts_with($path, '/')
+            || str_starts_with($path, '\\')
+            || preg_match('/^[A-Za-z]:[\\\\\/]/', $path) === 1) {
+            return $path;
+        }
+
+        return rtrim($root, '/\\') . DIRECTORY_SEPARATOR . $path;
+    }
+
+    // .env 已定义键优先；未定义时按 $_SERVER、$_ENV、putenv 读当前进程环境。
+    /** @param array<string, string|null> $fileValues */
+    private static function envValue(string $key, array $fileValues): ?string
+    {
+        if (array_key_exists($key, $fileValues)) {
+            return $fileValues[$key];
+        }
+        foreach ([$_SERVER, $_ENV] as $source) {
+            if (!array_key_exists($key, $source)) {
+                continue;
+            }
+            $value = $source[$key];
+
+            return is_scalar($value) ? (string) $value : null;
+        }
+        $value = getenv($key);
+
+        return $value === false ? null : $value;
     }
 
     private static function httpStatus(CurlOutboundClient $client, string $url): ?int
@@ -500,11 +634,18 @@ final class ReleaseSequence
 
     /**
      * @param list<int> $before
+     * @param list<string> $requiredProcesses
      *
      * @return array{pids:list<int>,elapsed_ms:int}|null
      */
-    private function waitReplacement(int $masterPid, int $port, string $startFile, array $before, float $timeoutSeconds): ?array
-    {
+    private function waitReplacement(
+        int $masterPid,
+        int $port,
+        string $startFile,
+        array $before,
+        array $requiredProcesses,
+        float $timeoutSeconds,
+    ): ?array {
         $started = microtime(true);
         $deadline = $started + $timeoutSeconds;
         do {
@@ -512,7 +653,12 @@ final class ReleaseSequence
                 return null;
             }
             $current = $this->webWorkerPids($masterPid, $port);
-            if (self::workersReplaced($before, $current)) {
+            if (!self::workersReplaced($before, $current)) {
+                usleep(self::POLL_MICROSECONDS);
+                continue;
+            }
+            $missingProcesses = array_values(array_diff($requiredProcesses, $this->workerProcessNames($masterPid)));
+            if ($missingProcesses === []) {
                 return [
                     'pids' => $current,
                     'elapsed_ms' => (int) round((microtime(true) - $started) * 1000),
@@ -536,6 +682,57 @@ final class ReleaseSequence
         sort($workers);
 
         return $workers;
+    }
+
+    /**
+     * 启用进程必须以 webman 同一份配置装载结果为准；静态抄键会误把 enable=false
+     * 的合法禁用进程当成必需进程。
+     *
+     * @return list<string>
+     */
+    private function readEnabledProcessNames(string $serverRoot): array
+    {
+        $manifest = realpath($serverRoot . '/bin/process-manifest.php');
+        if ($manifest === false) {
+            throw new \RuntimeException('bin/process-manifest.php 不存在或不可读');
+        }
+        $result = $this->runCommand(
+            [PHP_BINARY, $manifest],
+            null,
+        );
+        if ($result['exit_code'] !== 0) {
+            throw new \RuntimeException('启用进程清单读取失败 exit_code=' . $result['exit_code']);
+        }
+        $decoded = json_decode($result['stdout'], true);
+        $processes = is_array($decoded) ? ($decoded['processes'] ?? null) : null;
+        if (!is_array($processes) || !array_is_list($processes)) {
+            throw new \RuntimeException('启用进程清单形状非法');
+        }
+        $names = [];
+        foreach ($processes as $name) {
+            if (!is_string($name) || $name === '') {
+                throw new \RuntimeException('启用进程清单包含非法进程名');
+            }
+            $names[] = $name;
+        }
+
+        return array_values(array_unique($names));
+    }
+
+    /** @return list<string> */
+    private function workerProcessNames(int $masterPid): array
+    {
+        $names = [];
+        foreach ($this->childPids($masterPid) as $pid) {
+            $name = self::readWorkerProcessName($this->commandLine($pid));
+            if ($name !== null) {
+                $names[] = $name;
+            }
+        }
+        $names = array_values(array_unique($names));
+        sort($names, SORT_STRING);
+
+        return $names;
     }
 
     /** @return list<int> */

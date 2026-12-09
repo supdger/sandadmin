@@ -82,6 +82,22 @@ final class PhpEmit
         foreach ($classes as $class) {
             $lines[] = 'use ' . $class . ';';
         }
+        $hasSudoRoute = false;
+        $hasSessionRoute = false;
+        foreach ($operations as $op) {
+            if ($op['sudo_required']) {
+                $hasSudoRoute = true;
+            }
+            if (self::requiresSessionAuthentication($op)) {
+                $hasSessionRoute = true;
+            }
+        }
+        if ($hasSessionRoute) {
+            $lines[] = 'use Sandadmin\\Http\\Middleware\\AuthMiddleware;';
+        }
+        if ($hasSudoRoute) {
+            $lines[] = 'use Sandadmin\\Http\\Middleware\\SudoMiddleware;';
+        }
         $lines[] = 'use Webman\Route;';
         $lines[] = '';
         $lines[] = '// Config::loadFromDir 会按 *.php 误包本表（只排除基名 route.php）：';
@@ -96,7 +112,18 @@ final class PhpEmit
             [$class, $method] = explode('::', $op['handler'], 2);
             $basename = self::classBasename($class);
             $verb = strtolower($op['method']);
-            $lines[] = "Route::{$verb}('{$op['path']}', [{$basename}::class, '{$method}']);";
+            $route = "Route::{$verb}('{$op['path']}', [{$basename}::class, '{$method}'])";
+            $middleware = [];
+            if (self::requiresSessionAuthentication($op)) {
+                $middleware[] = 'AuthMiddleware::class';
+            }
+            if ($op['sudo_required']) {
+                $middleware[] = 'SudoMiddleware::class';
+            }
+            if ($middleware !== []) {
+                $route .= '->middleware([' . implode(', ', $middleware) . '])';
+            }
+            $lines[] = $route . ';';
         }
         $lines[] = '';
 
@@ -158,6 +185,85 @@ final class PhpEmit
         $lines[] = "require __DIR__ . '/route.generated.php';";
         $lines[] = '';
         $lines[] = 'Route::disableDefaultRoute(' . var_export($pluginName, true) . ');';
+        $lines[] = '';
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * 路由元数据注册表：公开/登录/权限要求与路由表同源于契约。
+     * 中间件在路由分发前只能靠它判定公开面，禁止另写路径前缀清单。
+     *
+     * @param list<Operation> $operations
+     * @param list<string> $sourceLabels
+     */
+    public static function emitRouteMetadata(array $operations, array $sourceLabels, string $sourceHash): string
+    {
+        $rows = [];
+        foreach ($operations as $op) {
+            $rows[] = [
+                'method' => $op['method'],
+                'path' => $op['path'],
+                'operation_id' => $op['operation_id'],
+                'permission_kind' => $op['permission_kind'],
+                'permission_codes' => $op['permission_codes'],
+            ];
+        }
+
+        $lines = ['<?php', '', 'declare(strict_types=1);', ''];
+        foreach (SourceHash::headerLines($sourceLabels, $sourceHash) as $line) {
+            $lines[] = '// ' . $line;
+        }
+        $lines[] = '';
+        $lines[] = 'namespace Sandadmin\\Contract\\Generated;';
+        $lines[] = '';
+        $lines[] = '/**';
+        $lines[] = ' * 路由元数据注册表：与 route.generated.php 同一份契约源。';
+        $lines[] = ' * 查找在路由分发前完成；{} 参数段按单段通配匹配，不执行控制器。';
+        $lines[] = ' */';
+        $lines[] = 'final class RouteMetadataRegistry';
+        $lines[] = '{';
+        $lines[] = '    /** @var list<array{method: string, path: string, operation_id: string, permission_kind: string, permission_codes: list<string>}> */';
+        $lines[] = '    public const OPERATIONS = ' . self::exportValue($rows, 1) . ';';
+        $lines[] = '';
+        $lines[] = '    /**';
+        $lines[] = '     * @return array{method: string, path: string, operation_id: string, permission_kind: string, permission_codes: list<string>}|null';
+        $lines[] = '     */';
+        $lines[] = '    public static function find(string $method, string $path): ?array';
+        $lines[] = '    {';
+        $lines[] = '        $method = strtoupper($method);';
+        $lines[] = '        foreach (self::OPERATIONS as $operation) {';
+        $lines[] = '            if ($operation[\'method\'] === $method && self::pathMatches($operation[\'path\'], $path)) {';
+        $lines[] = '                return $operation;';
+        $lines[] = '            }';
+        $lines[] = '        }';
+        $lines[] = '';
+        $lines[] = '        return null;';
+        $lines[] = '    }';
+        $lines[] = '';
+        $lines[] = '    private static function pathMatches(string $pattern, string $path): bool';
+        $lines[] = '    {';
+        $lines[] = '        if ($pattern === $path) {';
+        $lines[] = '            return true;';
+        $lines[] = '        }';
+        $lines[] = '        $expected = explode(\'/\', trim($pattern, \'/\'));';
+        $lines[] = '        $actual = explode(\'/\', trim($path, \'/\'));';
+        $lines[] = '        if (count($expected) !== count($actual)) {';
+        $lines[] = '            return false;';
+        $lines[] = '        }';
+        $lines[] = '        foreach ($expected as $index => $segment) {';
+        $lines[] = '            $isParameter = str_starts_with($segment, \'{\') && str_ends_with($segment, \'}\');';
+        $lines[] = '            if ($isParameter && ($actual[$index] ?? \'\') !== \'\') {';
+        $lines[] = '                continue;';
+        $lines[] = '            }';
+        $lines[] = '            if (($actual[$index] ?? null) !== $segment) {';
+        $lines[] = '                return false;';
+        $lines[] = '            }';
+        $lines[] = '        }';
+        $lines[] = '';
+        $lines[] = '        return true;';
+        $lines[] = '    }';
+        $lines[] = '}';
         $lines[] = '';
 
         return implode("\n", $lines);
@@ -501,6 +607,18 @@ final class PhpEmit
     private static function errorMessageKey(string $code): string
     {
         return strtolower($code);
+    }
+
+    /**
+     * MFA/sudo 端点必须拿到数据库会话编号；公开找回端点不在本控制器内。
+     *
+     * @param array<string, mixed> $op
+     */
+    private static function requiresSessionAuthentication(array $op): bool
+    {
+        return ($op['sudo_required'] ?? false) === true
+            || (is_string($op['handler'] ?? null)
+                && str_starts_with((string) $op['handler'], 'Sandadmin\\Http\\SecurityController::'));
     }
 
     private static function classBasename(string $class): string

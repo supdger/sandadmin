@@ -3,23 +3,26 @@ import { useRef, useState } from 'react';
 import { useCallback, useEffect } from 'react';
 // SAND-DEV-END
 
-import { Banner, Button, Card, Form, Modal, Typography } from '@douyinfe/semi-ui';
+import { Banner, Button, Card, Form, Typography } from '@douyinfe/semi-ui';
 // SAND-DEV-BEGIN
 import { Spin } from '@douyinfe/semi-ui';
 // SAND-DEV-END
 import { IconSemiLogo } from '@douyinfe/semi-icons';
 import type { FormApi } from '@douyinfe/semi-ui/lib/es/form';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { z } from 'zod';
 
 import { login } from '@/api/auth';
+import { getRecoveryCapability } from '@/api/v1/recovery';
 // SAND-DEV-BEGIN
 import { devLogin, getDevLoginAvailable } from '@/api/auth';
 import type { DevLoginAvailability } from '@/api/auth';
 // SAND-DEV-END
 import { env } from '@/config/env';
 import { apiErrorMessage, ApiError } from '@/lib/apiClient';
+import { PATH_RECOVERY } from '@/routes/paths';
 import { AuthTopBar } from './AuthTopBar';
 import { ClickCaptcha } from './ClickCaptcha';
 import { LoginLeftView } from './LoginLeftView';
@@ -54,6 +57,11 @@ export default function LoginPage() {
   const [needCaptcha, setNeedCaptcha] = useState(false);
   const [captchaEpoch, setCaptchaEpoch] = useState(0);
   const [verified, setVerified] = useState<VerifiedCaptcha | null>(null);
+  const recoveryQuery = useQuery({
+    queryKey: ['recoveryCapability'],
+    queryFn: getRecoveryCapability,
+    retry: false,
+  });
   // SAND-DEV-BEGIN
   // null while the availability request is in flight — nothing renders until
   // the backend has answered, so production never flashes dev elements.
@@ -175,13 +183,6 @@ export default function LoginPage() {
     setError(null);
   };
   // SAND-DEV-END
-
-  const showForgot = () => {
-    Modal.info({
-      title: t('login.forgotTitle'),
-      content: t('login.forgotContent'),
-    });
-  };
 
   // SAND-DEV-BEGIN
   if (dev === null) {
@@ -329,11 +330,13 @@ export default function LoginPage() {
                   >
                     {submitting ? t('login.submitting') : t('login.submit')}
                   </Button>
-                  <div className="flex justify-end pt-3">
-                    <Button theme="borderless" size="small" onClick={showForgot}>
-                      {t('login.forgot')}
-                    </Button>
-                  </div>
+                  {(recoveryQuery.data?.channels.length ?? 0) > 0 ? (
+                    <div className="flex justify-end pt-3">
+                      <Button theme="borderless" size="small" onClick={() => navigate(PATH_RECOVERY)}>
+                        {t('login.forgot')}
+                      </Button>
+                    </div>
+                  ) : null}
                 </>
               ) : null}
             </Form>

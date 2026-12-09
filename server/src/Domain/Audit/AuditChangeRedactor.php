@@ -41,6 +41,11 @@ final class AuditChangeRedactor
         'smscode',
         'captchaanswer',
         'recoverycode',
+        'recoverycodes',
+        'totpcode',
+        'verificationcode',
+        'secondfactorcode',
+        'otpauthurl',
     ];
 
     /**
@@ -61,6 +66,9 @@ final class AuditChangeRedactor
         'authorization',
         'cookie',
         'session',
+        'totp',
+        'otpauth',
+        'recovery',
     ];
 
     /** @var list<string> 仅用户上下文脱敏的个人信息键名 */

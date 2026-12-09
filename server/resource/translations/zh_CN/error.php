@@ -5,12 +5,13 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:8709c696579fa0fd876e4546d282422ee10a1717069f5e7a238e089e4ebf158b
+// 源哈希: sha256:35d35b454edfa008c04d7758afb6b3191a34d8359949d061cd759456764b4ef9
 // 生成器: contract-build v1
 
 // 错误码默认文案（domain=error）。key 是错误码小写蛇形。
 return [
     'announcement_not_found' => '公告不存在或对你不可见',
+    'auth_unavailable' => '认证服务暂时不可用，请稍后再试',
     'csrf_rejected' => '请求未通过来源安全校验',
     'data_scope_invalid' => '数据范围选择不正确',
     'dept_name_taken' => '同一上级下已经有同名部门了',
@@ -40,7 +41,17 @@ return [
     'menu_locked' => '菜单被锁，不能这样操作',
     'menu_not_found' => '要操作的菜单不存在或已被删除',
     'menu_url_invalid' => '链接地址不正确，只能是 http 或 https 开头',
+    'mfa_already_enabled' => '双因素已经开启，请先重置后再绑定',
+    'mfa_code_invalid' => '验证码不正确或已经过期',
+    'mfa_enrollment_required' => '请先完成双因素绑定',
+    'mfa_not_enabled' => '双因素还没有开启',
+    'mfa_required' => '当前账号按安全策略必须开启双因素',
     'not_found' => '要找的内容不存在或已被删除',
+    'org_context_disabled' => '这个组织已停用',
+    'org_context_forbidden' => '你没有权限使用这个组织',
+    'org_context_invalid' => '组织标识不正确',
+    'org_context_required' => '请先选择要操作的组织',
+    'org_context_unavailable' => '组织服务暂时不可用，请稍后再试',
     'permission_denied' => '你没有权限做这个操作',
     'plugin_already_installed' => '已经装好了',
     'plugin_busy' => '已有别的安装或升级在进行',
@@ -54,6 +65,8 @@ return [
     'post_name_taken' => '这个岗位名称已经有人用了',
     'post_not_found' => '岗位不存在',
     'rate_limited' => '请求太频繁，请稍后再试',
+    'recovery_token_invalid' => '链接已失效，请重新申请',
+    'recovery_unavailable' => '找回密码暂未开放，请联系管理员',
     'role_name_taken' => '这个角色名称已经有人用了，请换一个',
     'self_lockout' => '不能移除你自己正在使用的权限',
     'session_expired' => '登录已过期，请重新登录',
@@ -62,6 +75,8 @@ return [
     'stream_duration_limit' => '流式连接已达时长上限，已断开',
     'stream_idle_timeout' => '流式连接空闲超时，已断开',
     'stream_limit_reached' => '流式连接数已达上限，稍后再试',
+    'sudo_required' => '需要再次验证后才能继续',
+    'sudo_verification_failed' => '再验证没有通过，请重新输入',
     'system_role_readonly' => '系统角色不能修改',
     'system_update_operation_forbidden' => '系统更新被禁（编译版或开关关闭）',
     'task_not_found' => '要找的内容不存在或已被删除',

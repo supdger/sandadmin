@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:8709c696579fa0fd876e4546d282422ee10a1717069f5e7a238e089e4ebf158b
+// 源哈希: sha256:35d35b454edfa008c04d7758afb6b3191a34d8359949d061cd759456764b4ef9
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -23,6 +23,12 @@ final class MeContractTest extends TestCase
     public static function operationProvider(): array
     {
         return [
+            ['mfaStatus', 'GET', '/api/admin/v1/me/mfa'],
+            ['mfaDestroy', 'DELETE', '/api/admin/v1/me/mfa'],
+            ['mfaEnrollmentStart', 'POST', '/api/admin/v1/me/mfa/enrollments'],
+            ['mfaEnrollmentConfirm', 'POST', '/api/admin/v1/me/mfa/enrollments/confirm'],
+            ['mfaRecoveryCodesReplace', 'POST', '/api/admin/v1/me/mfa/recovery-codes'],
+            ['authSudoVerify', 'POST', '/api/admin/v1/auth/sudo'],
             ['authPasswordPolicy', 'GET', '/api/admin/v1/auth/password-policy'],
             ['authChangePassword', 'POST', '/api/admin/v1/auth/password/change'],
             ['meShow', 'GET', '/api/admin/v1/me'],
@@ -50,6 +56,12 @@ final class MeContractTest extends TestCase
     public function testErrorCodesRegistered(): void
     {
         $codes = [
+            'MFA_NOT_ENABLED',
+            'MFA_REQUIRED',
+            'MFA_ALREADY_ENABLED',
+            'MFA_CODE_INVALID',
+            'SUDO_VERIFICATION_FAILED',
+            'MFA_ENROLLMENT_REQUIRED',
             'USER_NOT_FOUND',
         ];
         self::assertSame([], array_diff($codes, ErrorCodeRegistry::ALL),

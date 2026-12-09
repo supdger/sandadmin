@@ -3,6 +3,7 @@ import { cleanup } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll } from 'vitest';
 
 import { server } from '@/mocks/server';
+import { __securityMock } from '@/mocks/handlers/security';
 
 // Node's built-in `localStorage` global is inert without a backing file and
 // blocks jsdom's from being injected into the test environment. Install a
@@ -127,9 +128,17 @@ beforeAll(() => {
   server.listen({ onUnhandledRequest: 'error' });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // jsdom 无布局，Semi 浮层靠 100ms 补时定时器完成首次定位；若仍有浮层开着，
+  // 先让补时链路在挂载状态下耗尽，再 cleanup，避免卸载后访问空触发节点。
+  if (document.querySelector('.semi-portal-inner') !== null) {
+    await new Promise((resolve) => {
+      window.setTimeout(resolve, 150);
+    });
+  }
   cleanup();
   server.resetHandlers();
+  __securityMock.reset();
 });
 
 afterAll(() => {

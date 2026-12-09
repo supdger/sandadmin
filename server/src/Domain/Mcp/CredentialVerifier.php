@@ -9,9 +9,8 @@ namespace Sandadmin\Domain\Mcp;
 
 /**
  * MCP 凭据校验端口（U-3/M-01）。
- * 本期实现只有开发构建的本机开发令牌；正式机器令牌
- * （sand_system_api_token，摘要 + scope + 过期 + authz_version 联动）
- * 上线时另写实现，调用方不变。
+ * 开发构建可使用本机开发令牌；生产实现读取 sand_system_api_token
+ * 并经权限版本链收口，调用方不区分凭据种类。
  */
 interface CredentialVerifier
 {

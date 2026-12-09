@@ -250,6 +250,29 @@ PHP_FIXTURE
         self::assertArrayNotHasKey('server/src/Contract/Build/Fake.php', $found);
     }
 
+    public function testScannerIgnoresAuditStartupValidationText(): void
+    {
+        mkdir($this->dir . '/server/src/Application/Audit', 0o700, true);
+        file_put_contents(
+            $this->dir . '/server/src/Application/Audit/AuditConfig.php',
+            "<?php\nthrow new \\InvalidArgumentException('审计配置非法');\n",
+        );
+        file_put_contents(
+            $this->dir . '/server/src/Application/Audit/AuditStartPreflight.php',
+            "<?php\nthrow new \\RuntimeException('审计配置必须返回数组');\n",
+        );
+        file_put_contents(
+            $this->dir . '/server/src/Application/Error/Fake.php',
+            "<?php\nthrow new \\RuntimeException('接口错误');\n",
+        );
+
+        $found = errorI18nScan($this->dir);
+
+        self::assertArrayNotHasKey('server/src/Application/Audit/AuditConfig.php', $found);
+        self::assertArrayNotHasKey('server/src/Application/Audit/AuditStartPreflight.php', $found);
+        self::assertSame(["'接口错误'" => 1], $found['server/src/Application/Error/Fake.php'] ?? []);
+    }
+
     public function testBaselineRejectsAddedOrRaisedLiteralCounts(): void
     {
         $problems = errorI18nBaselineExpansions(

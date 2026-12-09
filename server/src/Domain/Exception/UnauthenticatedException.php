@@ -11,6 +11,11 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 
 final class UnauthenticatedException extends DomainException
 {
+    public static function unauthenticated(): self
+    {
+        return new self();
+    }
+
     public function __construct(string $message = '', ?\Throwable $previous = null)
     {
         parent::__construct(

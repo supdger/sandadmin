@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Org;
 
+use Sandadmin\Application\Error\ErrorText;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\PermissionRegistry;
@@ -25,12 +27,18 @@ final class UserService
     private const ADMIN_CODES = PermissionRegistry::ADMIN_CODES;
 
     private ?SqlDialect $dialect = null;
+    private readonly DataScopeResolver $scopes;
+    private readonly AuthzVersionService $versions;
 
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
+        ?DataScopeResolver $scopes = null,
+        ?AuthzVersionService $versions = null,
     ) {
+        $this->scopes = $scopes ?? new DataScopeResolver($connection);
+        $this->versions = $versions ?? new AuthzVersionService($connection);
     }
 
     private function dialect(): SqlDialect
@@ -43,7 +51,7 @@ final class UserService
      *
      * @return array{items: list<array<string, mixed>>, total: int, page: int, page_size: int}
      */
-    public function search(array $query): array
+    public function search(array $query, OrgActor $actor): array
     {
         $page = $this->page($query['page'] ?? null);
         $pageSize = $this->pageSize($query['page_size'] ?? null);
@@ -54,8 +62,10 @@ final class UserService
         $postId = $this->queryId($query['post_id'] ?? null, 'post_id');
         $deptIds = $deptId === null ? [] : $this->deptAndChildren($deptId);
 
-        $where = ['u.delete_time IS NULL'];
-        $params = [];
+        $scope = $this->scopes->resolveForActor($actor)->buildCondition('u.id', 'u.dept_id');
+        $where = ['u.delete_time IS NULL', $scope->sql];
+        $params = $scope->params;
+        $types = $scope->types;
         if ($keyword !== '') {
             $dialect = $this->dialect();
             // username 为 NULL 时 like 结果等同空串不匹配：模式含转义后的字面字符，空串命中不了
@@ -69,7 +79,9 @@ final class UserService
             $params['status'] = $status;
         }
         if ($deptIds !== []) {
-            $where[] = 'u.dept_id IN (' . implode(',', $deptIds) . ')';
+            $where[] = 'u.dept_id IN (:filter_dept_ids)';
+            $params['filter_dept_ids'] = $deptIds;
+            $types['filter_dept_ids'] = ArrayParameterType::INTEGER;
         }
         if ($roleId !== null) {
             $where[] = 'EXISTS (SELECT 1 FROM sand_system_user_role ur WHERE ur.user_id = u.id AND ur.role_id = :role_id)';
@@ -83,6 +95,7 @@ final class UserService
         $total = OrgSql::int($this->connection->fetchOne(
             'SELECT COUNT(*) FROM sand_system_user u WHERE ' . $sqlWhere,
             $params,
+            $types,
         ));
         $params['lim'] = $pageSize;
         $params['off'] = ($page - 1) * $pageSize;
@@ -96,7 +109,7 @@ final class UserService
             . ' WHERE ' . $sqlWhere
             . ' ORDER BY u.create_time DESC, u.id DESC LIMIT :lim OFFSET :off',
             $params,
-            ['lim' => ParameterType::INTEGER, 'off' => ParameterType::INTEGER],
+            array_merge($types, ['lim' => ParameterType::INTEGER, 'off' => ParameterType::INTEGER]),
         );
         $ids = [];
         foreach ($rows as $row) {
@@ -122,6 +135,7 @@ final class UserService
     {
         $draft = $this->draft($body, true);
         $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
+        $this->assertDeptVisible($draft['dept_id'], $actor);
         $flags = $this->flagsForRoles($draft['role_ids']);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $flags, $actor, $requestId, $ip, $device): array {
@@ -140,7 +154,7 @@ final class UserService
                     $device,
                 );
 
-                return $this->show($createdId);
+                return $this->show($createdId, $actor);
             });
         } catch (\Throwable $error) {
             OrgDbMap::map($error);
@@ -155,20 +169,39 @@ final class UserService
     public function update(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
     {
         $before = $this->requireAlive($id);
+        $this->assertVisible($before, $actor);
         $draft = $this->draft($body, false);
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
+        $this->assertDeptVisible($draft['dept_id'], $actor);
         $flags = $this->flagsForRoles($draft['role_ids']);
         $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
         if ($actor->userId === $id && $draft['status'] === 2) {
-            throw OrgException::invalid([], '不能停用你自己');
+            throw OrgException::invalid([], ErrorText::detail('self_disable'));
         }
+        $contactChanged = ($before['username'] ?? null) !== $draft['username']
+            || ($before['phone'] ?? null) !== $draft['phone']
+            || ($before['email'] ?? null) !== $draft['email'];
         try {
-            $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $draft, $actor, $before, $contactChanged, $requestId, $ip, $device): void {
+                $this->lockRoles();
+                $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids'], true);
+                $currentActor = $this->revalidateActor($id, $actor, PermissionRegistry::USER_UPDATE);
+                $current = $this->requireAlive($id);
+                $this->assertVisible($current, $currentActor);
+                $this->assertDeptVisible($draft['dept_id'], $currentActor);
+                $flags = $this->flagsForRoles($draft['role_ids']);
+                $this->assertGrantableRoles($draft['role_ids'], $currentActor);
+                $this->assertSudo($this->isTruthy($current['is_super'] ?? null) || $flags['is_super'], $currentActor);
+                $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
+                if ($currentActor->userId === $id && $draft['status'] === 2) {
+                    throw OrgException::invalid([], ErrorText::detail('self_disable'));
+                }
                 $this->connection->executeStatement(
                     'UPDATE sand_system_user SET username = :username, phone = :phone, nickname = :nickname,'
                     . ' email = :email, dept_id = :dept_id, post_id = :post_id, status = :status,'
-                    . ' is_super = :is_super, is_admin = :is_admin, updated_by = :by, update_time = CURRENT_TIMESTAMP'
+                    . ' is_super = :is_super, is_admin = :is_admin, contact_version = contact_version + :contact_step,'
+                    . ' updated_by = :by, update_time = CURRENT_TIMESTAMP'
                     . ' WHERE id = :id AND delete_time IS NULL',
                     [
                         'username' => $draft['username'],
@@ -180,16 +213,21 @@ final class UserService
                         'status' => $draft['status'],
                         'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
                         'is_admin' => (int) $this->dialect()->booleanValue($flags['is_admin']),
-                        'by' => $actor->writerId(),
+                        'contact_step' => $contactChanged ? 1 : 0,
+                        'by' => $currentActor->writerId(),
                         'id' => $id,
                     ],
                 );
                 $this->replaceRoles($id, $draft['role_ids']);
+                $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_USER_ROLES_CHANGED);
+                if ($contactChanged) {
+                    $this->revokeRecoveryTickets($id);
+                }
                 if ($draft['status'] === 2) {
                     $this->revokeSessions($id, 'user_disabled');
                 }
                 $this->audit->record(
-                    $actor,
+                    $currentActor,
                     'user',
                     'update',
                     '保存了用户' . $draft['nickname'],
@@ -206,7 +244,7 @@ final class UserService
             OrgDbMap::map($error);
         }
 
-        return $this->show($id);
+        return $this->show($id, $actor);
     }
 
     /** @return array<string, mixed> */
@@ -234,18 +272,13 @@ final class UserService
     /** @return array<string, mixed> */
     public function passwordPolicy(int $id): array
     {
-        $this->requireAlive($id);
-        $admin = $this->holdsAdminTier($id);
+        return (new PasswordPolicyService($this->connection))->policy($id);
+    }
 
-        return [
-            'tier' => $admin ? 'admin' : 'normal',
-            'min_length' => $admin ? 10 : 8,
-            'require_letter' => true,
-            'require_digit' => true,
-            'forbid_weak' => self::forbidWeak(),
-            'forbid_same_as_username' => true,
-            'forbid_same_as_previous' => 0,
-        ];
+    /** 登录链或本人信息面每次进入时同步过期态；设置现读，不做进程内缓存。 */
+    public function refreshPasswordExpiration(int $id): bool
+    {
+        return (new PasswordPolicyService($this->connection))->refreshExpiration($id);
     }
 
     /**
@@ -257,46 +290,39 @@ final class UserService
      */
     public function changePassword(int $id, string $oldPassword, string $newPassword, ?string $ip = null, ?string $device = null): array
     {
-        $row = $this->requireAlive($id);
-        $stored = $this->connection->fetchOne(
-            'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL',
-            ['id' => $id],
-        );
-        $hash = is_string($stored) ? $stored : '';
-        if ($hash === '' || !password_verify($oldPassword, $hash)) {
-            throw OrgException::invalid(
-                ['old_password' => ['当前密码不对，请再输一遍']],
-                '当前密码不对，请再输一遍',
-            );
-        }
-        $policy = $this->passwordPolicy($id);
-        $minLength = is_int($policy['min_length']) ? $policy['min_length'] : 8;
-        if (strlen($newPassword) < $minLength) {
-            throw OrgException::invalid(
-                ['new_password' => ["密码太短了，至少要 {$minLength} 位"]],
-                '密码太短了',
-            );
-        }
-        if (preg_match('/[A-Za-z]/', $newPassword) !== 1 || preg_match('/\d/', $newPassword) !== 1) {
-            throw OrgException::invalid(
-                ['new_password' => ['密码里要有字母和数字']],
-                '密码里要有字母和数字',
-            );
-        }
-        $username = is_string($row['username'] ?? null) ? $row['username'] : '';
-        if ($username !== '' && strcasecmp($newPassword, $username) === 0) {
-            throw OrgException::invalid(
-                ['new_password' => ['密码不能和账号一样，请换一个']],
-                '密码不能和账号一样，请换一个',
-            );
-        }
-        self::assertNotWeak($newPassword, 'new_password');
+        $this->requireAlive($id);
         $token = bin2hex(random_bytes(32));
-        $this->connection->transactional(function () use ($id, $newPassword, $token, $ip, $device): void {
-            $this->connection->executeStatement(
-                'UPDATE sand_system_user SET password_hash = :hash, password_changed_time = CURRENT_TIMESTAMP WHERE id = :id',
-                ['hash' => $this->hashPassword($newPassword), 'id' => $id],
+        $this->connection->transactional(function () use ($id, $oldPassword, $newPassword, $token, $ip, $device): void {
+            $row = $this->connection->fetchAssociative(
+                'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
+                ['id' => $id],
             );
+            if ($row === false) {
+                throw OrgException::userNotFound();
+            }
+            $currentHash = is_string($row['password_hash'] ?? null) ? $row['password_hash'] : '';
+            if ($currentHash === '' || !password_verify($oldPassword, $currentHash)) {
+                throw OrgException::invalid(
+                    ['old_password' => ['当前密码不对，请再输一遍']],
+                    '当前密码不对，请再输一遍',
+                );
+            }
+            $policy = new PasswordPolicyService($this->connection);
+            $policy->assertNewPassword($id, $newPassword);
+            $hash = $this->hashPassword($newPassword);
+            $changed = $this->connection->executeStatement(
+                'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = :tier,'
+                . ' must_change_password = false, must_change_reason = NULL, password_changed_time = CURRENT_TIMESTAMP,'
+                . ' update_time = CURRENT_TIMESTAMP'
+                . ' WHERE id = :id AND delete_time IS NULL',
+                ['hash' => $hash, 'tier' => $this->holdsAdminTier($id) ? 'admin' : 'normal', 'id' => $id],
+            );
+            if ($changed !== 1) {
+                throw OrgException::userNotFound();
+            }
+            $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_ACCOUNT_CHANGED);
+            $policy->recordPassword($id, $hash, $currentHash);
+            $this->revokeRecoveryTickets($id);
             $this->revokeSessions($id, 'password_changed');
             $this->issueSession($id, $token, $ip, $device);
         });
@@ -347,21 +373,27 @@ final class UserService
                 throw OrgException::invalid(['avatar_file_id' => ['头像文件不存在']]);
             }
         }
+        $contactChanged = ($before['phone'] ?? null) !== $phone || ($before['email'] ?? null) !== $email;
         try {
-            $this->connection->transactional(function () use ($id, $nickname, $phone, $email, $avatarId, $actor, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $nickname, $phone, $email, $avatarId, $actor, $contactChanged, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
                     'UPDATE sand_system_user SET nickname = :nickname, phone = :phone, email = :email,'
-                    . ' avatar_file_id = :avatar, updated_by = :by, update_time = CURRENT_TIMESTAMP'
+                    . ' avatar_file_id = :avatar, contact_version = contact_version + :contact_step,'
+                    . ' updated_by = :by, update_time = CURRENT_TIMESTAMP'
                     . ' WHERE id = :id AND delete_time IS NULL',
                     [
                         'nickname' => $nickname,
                         'phone' => $phone,
                         'email' => $email,
                         'avatar' => $avatarId,
+                        'contact_step' => $contactChanged ? 1 : 0,
                         'by' => $actor->writerId(),
                         'id' => $id,
                     ],
                 );
+                if ($contactChanged) {
+                    $this->revokeRecoveryTickets($id);
+                }
                 $this->audit->record($actor, 'user', 'update', '保存了个人资料' . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
             });
         } catch (\Throwable $error) {
@@ -372,9 +404,31 @@ final class UserService
     }
 
     /** @return array<string, mixed> */
-    public function show(int $id): array
+    public function show(int $id, OrgActor $actor): array
     {
         $row = $this->requireAlive($id);
+        $this->assertVisible($row, $actor);
+
+        return $this->presentUser($row);
+    }
+
+    /** 当前登录人读取自己不属于数据范围判定；只允许 /me 传入已认证的本人编号。
+     *
+     * @return array<string, mixed>
+     */
+    public function showSelf(int $id): array
+    {
+        return $this->presentUser($this->requireAlive($id));
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     *
+     * @return array<string, mixed>
+     */
+    private function presentUser(array $row): array
+    {
+        $id = OrgSql::int($row['id'] ?? null);
         $roles = $this->rolesForUsers([$id]);
         $pair = $roles[$id] ?? ['ids' => [], 'names' => []];
         $item = $this->listItem($row, $pair['ids'], $pair['names']);
@@ -402,9 +456,17 @@ final class UserService
             throw OrgException::invalid([], '不能删除你自己');
         }
         $row = $this->requireAlive($id);
+        $this->assertVisible($row, $actor);
         $this->guardLastAdmin($id, false);
         $nickname = OrgSql::str($row['nickname'] ?? null);
         $this->connection->transactional(function () use ($id, $actor, $nickname, $requestId, $ip, $device): void {
+            $this->lockRoles();
+            $currentActor = $this->revalidateActor($id, $actor, PermissionRegistry::USER_DELETE);
+            $current = $this->requireAlive($id);
+            $this->assertVisible($current, $currentActor);
+            $this->assertSudo($this->isTruthy($current['is_super'] ?? null), $currentActor);
+            $this->guardLastAdmin($id, false);
+            $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_ACCOUNT_CHANGED);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET delete_time = CURRENT_TIMESTAMP, dept_id = NULL, update_time = CURRENT_TIMESTAMP'
                 . ' WHERE id = ? AND delete_time IS NULL',
@@ -415,30 +477,40 @@ final class UserService
                 [$id],
             );
             $this->revokeSessions($id, 'user_deleted');
-            $this->audit->record($actor, 'user', 'delete', '删除了用户' . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
+            $this->audit->record($currentActor, 'user', 'delete', '删除了用户' . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
     }
 
     public function setStatus(int $id, int $status, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
     {
         if ($actor->userId === $id && $status === 2) {
-            throw OrgException::invalid([], '不能停用你自己');
+            throw OrgException::invalid([], ErrorText::detail('self_disable'));
         }
         $row = $this->requireAlive($id);
+        $this->assertVisible($row, $actor);
         if ($status === 2) {
             $this->guardLastAdmin($id, false);
         }
         $nickname = OrgSql::str($row['nickname'] ?? null);
         $this->connection->transactional(function () use ($id, $status, $actor, $nickname, $requestId, $ip, $device): void {
+            $this->lockRoles();
+            $currentActor = $this->revalidateActor($id, $actor, PermissionRegistry::USER_UPDATE);
+            $current = $this->requireAlive($id);
+            $this->assertVisible($current, $currentActor);
+            $this->assertSudo($this->isTruthy($current['is_super'] ?? null), $currentActor);
+            if ($status === 2) {
+                $this->guardLastAdmin($id, false);
+            }
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET status = :status, update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
-                ['status' => $status, 'by' => $actor->writerId(), 'id' => $id],
+                ['status' => $status, 'by' => $currentActor->writerId(), 'id' => $id],
             );
+            $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_ACCOUNT_CHANGED);
             if ($status === 2) {
                 $this->revokeSessions($id, 'user_disabled');
             }
             $verb = $status === 2 ? '停用了用户' : '启用了用户';
-            $this->audit->record($actor, 'user', 'update', $verb . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
+            $this->audit->record($currentActor, 'user', 'update', $verb . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
     }
 
@@ -457,17 +529,40 @@ final class UserService
         }
         self::assertNotWeak($password, 'password');
         $row = $this->requireAlive($id);
-        $hash = $this->hashPassword($password);
+        $this->assertVisible($row, $actor);
         $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $hash, $actor, $nickname, $requestId, $ip, $device): void {
-            $this->connection->executeStatement(
+        $this->connection->transactional(function () use ($id, $password, $actor, $nickname, $requestId, $ip, $device): void {
+            $this->lockRoles();
+            $currentActor = $this->revalidateActor($id, $actor, PermissionRegistry::USER_RESET_PASSWORD);
+            $current = $this->requireAlive($id);
+            $this->assertVisible($current, $currentActor);
+            $this->assertSudo($this->isTruthy($current['is_super'] ?? null), $currentActor);
+            $locked = $this->connection->fetchAssociative(
+                'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
+                ['id' => $id],
+            );
+            if ($locked === false) {
+                throw OrgException::userNotFound();
+            }
+            $policy = new PasswordPolicyService($this->connection);
+            $policy->assertNotReused($id, $password, 'password');
+            $currentHash = is_string($locked['password_hash'] ?? null) ? $locked['password_hash'] : null;
+            $hash = $this->hashPassword($password);
+            $changed = $this->connection->executeStatement(
                 'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = \'temp\','
                 . ' must_change_password = true, must_change_reason = \'temp\', password_changed_time = CURRENT_TIMESTAMP,'
-                . ' update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
-                ['hash' => $hash, 'by' => $actor->writerId(), 'id' => $id],
+                . ' update_time = CURRENT_TIMESTAMP, updated_by = :by'
+                . ' WHERE id = :id AND delete_time IS NULL',
+                ['hash' => $hash, 'by' => $currentActor->writerId(), 'id' => $id],
             );
+            if ($changed !== 1) {
+                throw OrgException::userNotFound();
+            }
+            $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_ACCOUNT_CHANGED);
+            $policy->recordPassword($id, $hash, $currentHash);
+            $this->revokeRecoveryTickets($id);
             $this->revokeSessions($id, 'password_reset');
-            $this->audit->record($actor, 'user', 'reset-password', '重置了用户' . $nickname . '的密码', 'user', (string) $id, $nickname, $requestId, $ip, $device);
+            $this->audit->record($currentActor, 'user', 'reset-password', '重置了用户' . $nickname . '的密码', 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
     }
 
@@ -478,15 +573,26 @@ final class UserService
             throw OrgException::invalid(['role_ids' => ['请至少选一个角色']]);
         }
         $row = $this->requireAlive($id);
+        $this->assertVisible($row, $actor);
         $this->assertRefs(OrgSql::int($row['dept_id'] ?? null), null, $roleIds);
         $flags = $this->flagsForRoles($roleIds);
         $stillEnabled = OrgSql::int($row['status'] ?? 1) === 1;
         $this->guardLastAdmin($id, $stillEnabled && $flags['is_super']);
         $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $roleIds, $flags, $actor, $nickname, $requestId, $ip, $device): void {
+        $this->connection->transactional(function () use ($id, $roleIds, $actor, $nickname, $requestId, $ip, $device): void {
+            $this->lockRoles();
+            $this->assertRefs(null, null, $roleIds, true);
+            $currentActor = $this->revalidateActor($id, $actor, PermissionRegistry::USER_ASSIGN_ROLE);
+            $current = $this->requireAlive($id);
+            $this->assertVisible($current, $currentActor);
+            $flags = $this->flagsForRoles($roleIds);
+            $this->assertGrantableRoles($roleIds, $currentActor);
+            $this->assertSudo($this->isTruthy($current['is_super'] ?? null) || $flags['is_super'], $currentActor);
+            $stillEnabled = OrgSql::int($current['status'] ?? 1) === 1;
+            $this->guardLastAdmin($id, $stillEnabled && $flags['is_super']);
             $this->replaceRoles($id, $roleIds);
             $this->connection->executeStatement(
-                'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin, authz_version = authz_version + 1,'
+                'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin,'
                 . ' update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 [
                     'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
@@ -494,7 +600,8 @@ final class UserService
                     'id' => $id,
                 ],
             );
-            $this->audit->record($actor, 'user', 'assign-role', '调整了用户' . $nickname . '的角色', 'user', (string) $id, $nickname, $requestId, $ip, $device);
+            $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_USER_ROLES_CHANGED);
+            $this->audit->record($currentActor, 'user', 'assign-role', '调整了用户' . $nickname . '的角色', 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
     }
 
@@ -519,7 +626,7 @@ final class UserService
         if (!is_string($payload)) {
             $payload = '{}';
         }
-        $csv = $this->exportCsv($filters);
+        $csv = $this->exportCsv($filters, $actor);
         $fileId = UserExportFile::write($this->connection, $csv, $by);
         $result = json_encode(['file_id' => $fileId], JSON_UNESCAPED_UNICODE);
         $dialect = $this->dialect();
@@ -549,7 +656,7 @@ final class UserService
     }
 
     /** @param array<string, mixed> $filters */
-    private function exportCsv(array $filters): string
+    private function exportCsv(array $filters, OrgActor $actor): string
     {
         $lines = ["\xEF\xBB\xBF" . '姓名,手机,登录账号,部门,岗位,状态'];
         $items = [];
@@ -558,7 +665,7 @@ final class UserService
             $query = $filters;
             $query['page'] = $page;
             $query['page_size'] = 100;
-            $found = $this->search($query);
+            $found = $this->search($query, $actor);
             $items = $found['items'];
             foreach ($items as $item) {
                 $status = ($item['status'] ?? '') === 'enabled' ? '已启用' : '已停用';
@@ -580,10 +687,12 @@ final class UserService
     /**
      * @return array{items: list<array<string, mixed>>}
      */
-    public function options(?string $keyword, ?int $deptId): array
+    public function options(?string $keyword, ?int $deptId, OrgActor $actor): array
     {
-        $where = ['u.delete_time IS NULL'];
-        $params = [];
+        $scope = $this->scopes->resolveForActor($actor)->buildCondition('u.id', 'u.dept_id', 'option_scope');
+        $where = ['u.delete_time IS NULL', $scope->sql];
+        $params = $scope->params;
+        $types = $scope->types;
         if ($keyword !== null && $keyword !== '') {
             $dialect = $this->dialect();
             $where[] = '(' . $dialect->likeInsensitive('u.nickname', ':kw')
@@ -600,6 +709,7 @@ final class UserService
             . ' FROM sand_system_user u LEFT JOIN sand_system_dept d ON d.id = u.dept_id'
             . ' WHERE ' . implode(' AND ', $where) . ' ORDER BY u.id',
             $params,
+            $types,
         );
         $items = [];
         foreach ($rows as $row) {
@@ -669,11 +779,13 @@ final class UserService
     }
 
     /** @param list<int> $roleIds */
-    private function assertRefs(int $deptId, ?int $postId, array $roleIds): void
+    private function assertRefs(?int $deptId, ?int $postId, array $roleIds, bool $lockRoles = false): void
     {
-        $dept = OrgSql::int($this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_dept WHERE id = ?', [$deptId]));
-        if ($dept !== 1) {
-            throw OrgException::deptNotFound();
+        if ($deptId !== null) {
+            $dept = OrgSql::int($this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_dept WHERE id = ?', [$deptId]));
+            if ($dept !== 1) {
+                throw OrgException::deptNotFound();
+            }
         }
         if ($postId !== null) {
             $post = OrgSql::int($this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_post WHERE id = ?', [$postId]));
@@ -684,11 +796,141 @@ final class UserService
         if ($roleIds === []) {
             return;
         }
-        $found = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_role WHERE id IN (' . implode(',', $roleIds) . ')',
-        ));
+        if ($lockRoles) {
+            $foundRows = $this->connection->fetchFirstColumn(
+                'SELECT id FROM sand_system_role WHERE id IN (:role_ids) ORDER BY id' . $this->forUpdate(),
+                ['role_ids' => array_values(array_unique($roleIds))],
+                ['role_ids' => ArrayParameterType::INTEGER],
+            );
+            $found = count($foundRows);
+        } else {
+            $found = OrgSql::int($this->connection->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_role WHERE id IN (:role_ids)',
+                ['role_ids' => $roleIds],
+                ['role_ids' => ArrayParameterType::INTEGER],
+            ));
+        }
         if ($found !== count(array_unique($roleIds))) {
             throw OrgException::roleNotFound();
+        }
+    }
+
+    /** 角色权限与用户授权读写共用同一串行点，防止授权检查后角色权限被并发收窄。 */
+    private function lockRoles(): void
+    {
+        $this->connection->fetchFirstColumn(
+            'SELECT id FROM sand_system_role ORDER BY id' . $this->forUpdate(),
+        );
+    }
+
+    /** 写事务内按用户编号固定顺序锁定操作人与目标，权限版本递增会争抢同一行从而形成串行点。 */
+    private function lockUsers(int $targetId, int $actorId): void
+    {
+        $ids = array_values(array_unique(array_filter([$targetId, $actorId], static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return;
+        }
+        sort($ids);
+        $this->connection->fetchFirstColumn(
+            'SELECT id FROM sand_system_user WHERE id IN (:ids) ORDER BY id' . $this->forUpdate(),
+            ['ids' => $ids],
+            ['ids' => ArrayParameterType::INTEGER],
+        );
+    }
+
+    private function forUpdate(): string
+    {
+        return stripos($this->connection->getDriver()::class, 'sqlite') === false ? ' FOR UPDATE' : '';
+    }
+
+    /** 重新读取操作人本人、角色与权限码；调用前必须先锁住本人用户行。 */
+    private function reloadActor(OrgActor $actor): OrgActor
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT id, nickname, dept_id, is_super, status FROM sand_system_user WHERE id = ? AND delete_time IS NULL',
+            [$actor->userId],
+        );
+        if (!is_array($row) || OrgSql::int($row['status'] ?? 2) !== 1) {
+            throw OrgException::unauthenticated();
+        }
+        $isSuper = ($row['is_super'] ?? false) === true || OrgSql::int($row['is_super'] ?? null) === 1;
+        $hasSudo = false;
+        if ($actor->sessionId !== null) {
+            $session = $this->connection->fetchAssociative(
+                'SELECT (sudo_until_time IS NOT NULL AND sudo_until_time > CURRENT_TIMESTAMP) AS has_sudo'
+                . ' FROM sand_system_session'
+                . ' WHERE id = :id AND user_id = :user_id AND revoked_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
+                ['id' => $actor->sessionId, 'user_id' => $actor->userId],
+            );
+            if (!is_array($session)) {
+                throw OrgException::unauthenticated();
+            }
+            $hasSudo = ($session['has_sudo'] ?? false) === true || OrgSql::int($session['has_sudo'] ?? null) === 1;
+        }
+
+        return new OrgActor(
+            $actor->userId,
+            OrgSql::str($row['nickname'] ?? null),
+            ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']),
+            $isSuper,
+            $isSuper ? ['*'] : $this->permissionCodes($actor->userId),
+            $hasSudo,
+            $actor->sessionId,
+        );
+    }
+
+    /** 写事务内的最终授权：操作人仍启用、仍持入口权限码，再返回刷新后的 actor。 */
+    private function revalidateActor(int $targetId, OrgActor $actor, string $permission): OrgActor
+    {
+        $this->lockUsers($targetId, $actor->userId);
+        $current = $this->reloadActor($actor);
+        if (!$current->can($permission)) {
+            throw OrgException::denied();
+        }
+
+        return $current;
+    }
+
+    private function isTruthy(mixed $value): bool
+    {
+        return $value === true || $value === 't' || OrgSql::int($value) === 1;
+    }
+
+    /** 机器凭证没有 sudo 会话；凡涉及超管归属或超管本身的写都必须持有效 sudo 窗口。 */
+    private function assertSudo(bool $required, OrgActor $actor): void
+    {
+        if ($required && !$actor->hasSudo) {
+            throw OrgException::sudoRequired();
+        }
+    }
+
+    /** @param list<int> $roleIds 角色授出的权限集不得超过操作人当前权限集；超级角色也只有当前超管能授予。 */
+    private function assertGrantableRoles(array $roleIds, OrgActor $actor): void
+    {
+        $roleIds = array_values(array_unique(array_filter($roleIds, static fn (int $id): bool => $id > 0)));
+        if ($roleIds === []) {
+            return;
+        }
+        $super = OrgSql::int($this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_role WHERE is_super AND id IN (:role_ids)',
+            ['role_ids' => $roleIds],
+            ['role_ids' => ArrayParameterType::INTEGER],
+        ));
+        if ($super > 0 && !$actor->isSuper) {
+            throw OrgException::denied();
+        }
+        if ($actor->isSuper) {
+            return;
+        }
+        $held = array_fill_keys($actor->permissions, true);
+        foreach ($this->connection->iterateColumn(
+            'SELECT DISTINCT permission_code FROM sand_system_role_permission WHERE role_id IN (:role_ids)',
+            ['role_ids' => $roleIds],
+            ['role_ids' => ArrayParameterType::INTEGER],
+        ) as $code) {
+            if (is_string($code) && !isset($held[$code])) {
+                throw OrgException::denied();
+            }
         }
     }
 
@@ -702,13 +944,16 @@ final class UserService
         if ($roleIds === []) {
             return ['is_super' => false, 'is_admin' => false];
         }
-        $in = implode(',', $roleIds);
         $super = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_role WHERE is_super AND id IN (' . $in . ')',
+            'SELECT COUNT(*) FROM sand_system_role WHERE is_super AND id IN (:role_ids)',
+            ['role_ids' => $roleIds],
+            ['role_ids' => ArrayParameterType::INTEGER],
         ));
         $admin = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id IN (' . $in . ')'
-            . ' AND permission_code IN (\'' . implode('\',\'', self::ADMIN_CODES) . '\')',
+            'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id IN (:role_ids)'
+            . ' AND permission_code IN (:permission_codes)',
+            ['role_ids' => $roleIds, 'permission_codes' => self::ADMIN_CODES],
+            ['role_ids' => ArrayParameterType::INTEGER, 'permission_codes' => ArrayParameterType::STRING],
         ));
 
         return ['is_super' => $super > 0, 'is_admin' => $super > 0 || $admin > 0];
@@ -721,8 +966,9 @@ final class UserService
     {
         $password = $draft['password'] ?? '';
         if ($password === '') {
-            throw OrgException::invalid(['password' => ['请填写临时密码']]);
+            throw OrgException::invalid(['password' => [ErrorText::detail('password_required')]]);
         }
+        $passwordHash = $this->hashPassword($password);
         // 布尔按 (int) booleanValue 绑参：execute 数组恒字符串绑定，'0'/'1' 两库布尔列都合法
         $inserted = $this->dialect()->insertAndReturn(
             $this->connection,
@@ -737,7 +983,7 @@ final class UserService
                 'email' => $draft['email'],
                 'dept_id' => $draft['dept_id'],
                 'post_id' => $draft['post_id'],
-                'password_hash' => $this->hashPassword($password),
+                'password_hash' => $passwordHash,
                 'is_super' => (int) $this->dialect()->booleanValue($isSuper),
                 'is_admin' => (int) $this->dialect()->booleanValue($isAdmin),
                 'status' => $draft['status'],
@@ -747,7 +993,10 @@ final class UserService
             ['id'],
         );
 
-        return OrgSql::int($inserted['id'] ?? null);
+        $userId = OrgSql::int($inserted['id'] ?? null);
+        (new PasswordPolicyService($this->connection))->recordPassword($userId, $passwordHash);
+
+        return $userId;
     }
 
     /** @param list<int> $roleIds */
@@ -756,6 +1005,32 @@ final class UserService
         $this->connection->executeStatement('DELETE FROM sand_system_user_role WHERE user_id = ?', [$userId]);
         foreach (array_unique($roleIds) as $roleId) {
             $this->connection->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
+        }
+    }
+
+    private function revokeRecoveryTickets(int $userId): void
+    {
+        $ticketIds = $this->connection->fetchFirstColumn(
+            'SELECT id FROM sand_system_recovery_ticket WHERE user_id = :id AND used_time IS NULL AND revoked_time IS NULL',
+            ['id' => $userId],
+        );
+        $this->connection->executeStatement(
+            'UPDATE sand_system_recovery_ticket SET revoked_time = CURRENT_TIMESTAMP, revoked_reason = \'replaced\''
+            . ' WHERE user_id = :id AND used_time IS NULL AND revoked_time IS NULL',
+            ['id' => $userId],
+        );
+        $ids = [];
+        foreach ($ticketIds as $ticketId) {
+            $value = OrgSql::int($ticketId);
+            if ($value > 0) {
+                $ids[] = $value;
+            }
+        }
+        if ($ids !== []) {
+            $this->connection->executeStatement(
+                'UPDATE sand_system_recovery_outbox SET state = \'cancelled\', update_time = CURRENT_TIMESTAMP'
+                . ' WHERE ticket_id IN (' . implode(',', $ids) . ') AND state IN (\'pending\', \'sending\')',
+            );
         }
     }
 
@@ -778,6 +1053,7 @@ final class UserService
             'hash' => hash('sha256', $token),
             'ip' => $address,
             'device' => $device === null ? '' : mb_substr($device, 0, 64),
+            'access_scope' => $this->sessionAccessScope($userId),
         ];
         $idColumn = '';
         $idValue = '';
@@ -787,11 +1063,67 @@ final class UserService
             $idColumn = 'id, ';
             $idValue = ':id, ';
         }
+        $version = OrgSql::int($this->connection->fetchOne(
+            'SELECT authz_version FROM sand_system_user WHERE id = ? AND delete_time IS NULL',
+            [$userId],
+        ));
+        if ($version <= 0) {
+            throw new \RuntimeException(ErrorText::detail('session_version_missing'));
+        }
+        $params['credential_version'] = $version;
         $this->connection->executeStatement(
-            'INSERT INTO sand_system_session (' . $idColumn . 'user_id, token_hash, auth_method, ip, device_label, expire_time)'
-            . ' VALUES (' . $idValue . ':user, :hash, \'password\', :ip, :device, CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(7, 'day') . ')',
+            'INSERT INTO sand_system_session (' . $idColumn . 'user_id, token_hash, auth_method, ip, device_label, access_scope, expire_time, credential_version)'
+            . ' VALUES (' . $idValue . ':user, :hash, \'password\', :ip, :device, :access_scope, CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(7, 'day') . ', :credential_version)',
             $params,
         );
+    }
+
+    /** @param array<string, mixed> $row */
+    private function assertVisible(array $row, OrgActor $actor): void
+    {
+        $constraint = $this->scopes->resolveForActor($actor);
+        $userId = OrgSql::int($row['id'] ?? null);
+        $deptId = ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']);
+        if (!$constraint->allowsUser($userId, $deptId)) {
+            throw OrgException::denied();
+        }
+    }
+
+    private function assertDeptVisible(int $deptId, OrgActor $actor): void
+    {
+        if (!$this->scopes->resolveForActor($actor)->allowsDept($deptId)) {
+            throw OrgException::denied();
+        }
+    }
+
+    /** 强制绑定账号未完成 MFA 时，新签会话只给 mfa_enroll 受限范围。 */
+    private function sessionAccessScope(int $userId): string
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT u.is_admin,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_user_role ur'
+            . ' JOIN sand_system_role r ON r.id = ur.role_id'
+            . ' WHERE ur.user_id = u.id AND r.status = 1 AND r.must_enroll_mfa'
+            . ' ) AS role_requires_mfa,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_mfa_credential c'
+            . ' WHERE c.user_id = u.id AND c.confirmed_time IS NOT NULL'
+            . ' ) AS has_mfa'
+            . ' FROM sand_system_user u WHERE u.id = :id AND u.delete_time IS NULL',
+            ['id' => $userId],
+        );
+        if ($row === false) {
+            return 'general';
+        }
+        $required = $this->truthy($row['is_admin'] ?? null) || $this->truthy($row['role_requires_mfa'] ?? null);
+
+        return $required && !$this->truthy($row['has_mfa'] ?? null) ? 'mfa_enroll' : 'general';
+    }
+
+    private function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
     }
 
     private function guardLastAdmin(int $userId, bool $remainsActiveSuper): void
@@ -854,7 +1186,9 @@ final class UserService
         $rows = $this->connection->fetchAllAssociative(
             'SELECT ur.user_id, r.id AS role_id, r.name FROM sand_system_user_role ur'
             . ' JOIN sand_system_role r ON r.id = ur.role_id'
-            . ' WHERE ur.user_id IN (' . implode(',', $ids) . ') ORDER BY r.id',
+            . ' WHERE ur.user_id IN (:user_ids) ORDER BY r.id',
+            ['user_ids' => $ids],
+            ['user_ids' => ArrayParameterType::INTEGER],
         );
         foreach ($rows as $row) {
             $userId = OrgSql::int($row['user_id'] ?? null);
@@ -956,7 +1290,7 @@ final class UserService
         $rows = $this->connection->fetchFirstColumn(
             'WITH RECURSIVE tree AS ('
             . ' SELECT id FROM sand_system_dept WHERE id = :id'
-            . ' UNION ALL SELECT d.id FROM sand_system_dept d JOIN tree t ON d.parent_id = t.id'
+            . ' UNION SELECT d.id FROM sand_system_dept d JOIN tree t ON d.parent_id = t.id'
             . ') SELECT id FROM tree',
             ['id' => $deptId],
         );
@@ -1034,7 +1368,7 @@ final class UserService
         if ($raw === 'disabled') {
             return 2;
         }
-        throw OrgException::invalid(['status' => ['状态不正确']]);
+        throw OrgException::invalid(['status' => [ErrorText::detail('status_invalid')]]);
     }
 
     private function queryId(mixed $raw, string $key): ?int

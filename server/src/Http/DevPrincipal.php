@@ -16,7 +16,8 @@ use support\Request;
 
 /**
  * 开发本机登录之后的操作人。
- * 只在 SAND_DEV_LOGIN、回环地址、没有转发头、并且请求带了令牌时生效。
+ * 开发令牌只在 SAND_DEV_LOGIN、回环地址、没有转发头时生效；
+ * 未走开发令牌时仍回落到真实会话身份，不能让开发构建丢掉浏览器登录链。
  * 令牌内容不解析：开发登录端点本身已经过同一道门，这里只确认「带了令牌」。
  */
 final class DevPrincipal implements PrincipalProvider
@@ -30,29 +31,24 @@ final class DevPrincipal implements PrincipalProvider
         if (!$request instanceof Request) {
             return null;
         }
-        if (!DevLoginGate::allowed($request)) {
-            return null;
-        }
         $header = $request->header('authorization');
-        if (!is_string($header) || !str_starts_with(strtolower($header), 'bearer ')) {
-            return null;
-        }
-        $token = trim(substr($header, 7));
-        if ($token === '') {
-            return null;
-        }
-        $row = $this->ensure();
-        if ($row === null) {
-            return null;
+        $token = is_string($header) && str_starts_with(strtolower($header), 'bearer ')
+            ? trim(substr($header, 7))
+            : '';
+        if (DevLoginGate::allowed($request) && $token !== '') {
+            $row = $this->ensure();
+            if ($row !== null) {
+                return new OrgActor(
+                    OrgSql::int($row['id'] ?? null),
+                    OrgSql::str($row['nickname'] ?? '开发账号'),
+                    ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']),
+                    true,
+                    ['*'],
+                );
+            }
         }
 
-        return new OrgActor(
-            OrgSql::int($row['id'] ?? null),
-            OrgSql::str($row['nickname'] ?? '开发账号'),
-            ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']),
-            true,
-            ['*'],
-        );
+        return SessionPrincipal::fromConnection($this->connection)->resolve($request);
     }
 
     /** @return array<string, mixed>|null */

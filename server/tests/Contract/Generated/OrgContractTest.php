@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:8709c696579fa0fd876e4546d282422ee10a1717069f5e7a238e089e4ebf158b
+// 源哈希: sha256:35d35b454edfa008c04d7758afb6b3191a34d8359949d061cd759456764b4ef9
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -32,6 +32,7 @@ final class OrgContractTest extends TestCase
             ['usersStatus', 'PUT', '/api/admin/v1/users/{user_id}/status'],
             ['usersDisableCheck', 'GET', '/api/admin/v1/users/{user_id}/disable-check'],
             ['usersResetPassword', 'POST', '/api/admin/v1/users/{user_id}/reset-password'],
+            ['usersResetMfa', 'DELETE', '/api/admin/v1/users/{user_id}/mfa'],
             ['usersRoles', 'PUT', '/api/admin/v1/users/{user_id}/roles'],
             ['orgUserOptions', 'GET', '/api/admin/v1/org/user-options'],
             ['orgDeptOptions', 'GET', '/api/admin/v1/org/dept-options'],
@@ -72,6 +73,7 @@ final class OrgContractTest extends TestCase
             'system:user:update',
             'system:user:delete',
             'system:user:reset-password',
+            'system:user:reset-mfa',
             'system:user:assign-role',
             'system:dept:index',
             'system:dept:create',
@@ -102,6 +104,7 @@ final class OrgContractTest extends TestCase
             'STALE_VERSION',
             'LAST_ADMIN',
             'USER_DISABLE_BLOCKED',
+            'SUDO_REQUIRED',
             'DEPT_NAME_TAKEN',
             'DEPT_NOT_FOUND',
             'DEPT_NOT_EMPTY',
