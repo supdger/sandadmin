@@ -26,6 +26,7 @@ final class MfaEnrollmentMiddleware implements MiddlewareInterface
 {
     private const ALLOWED_PATHS = [
         '/api/admin/v1/me',
+        '/api/admin/v1/me/profile',
         '/api/admin/v1/me/mfa',
         '/api/admin/v1/me/mfa/enrollments',
         '/api/admin/v1/me/mfa/enrollments/confirm',

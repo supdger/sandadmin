@@ -298,6 +298,11 @@ final class DbalSecurityStoreTest extends TestCase
             static fn (Request $current): Response => new Response(204),
         );
         self::assertSame(204, $allowed->getStatusCode());
+        $profile = $middleware->process(
+            $this->cookieRequest('/api/admin/v1/me/profile', $token),
+            static fn (Request $current): Response => new Response(204),
+        );
+        self::assertSame(204, $profile->getStatusCode());
 
         $this->conn->executeStatement(
             "UPDATE sand_system_session SET access_scope = 'general' WHERE id = ?",
