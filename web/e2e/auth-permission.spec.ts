@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { ADMIN_PASSWORD, ADMIN_USERNAME, seedToken } from './helpers';
+import { ADMIN_PASSWORD, ADMIN_USERNAME, dismissAnnouncementPopups, seedToken } from './helpers';
 
 test('未登录访问被拦回登录页，真实表单登录后回到目标页', async ({ page }) => {
   await page.goto('/system/user');
@@ -25,4 +25,15 @@ test('无权限用户直达受保护路由会看到 403，不白屏', async ({ p
   await page.waitForURL((url) => url.pathname === '/403', { timeout: 15_000 });
   await expect(page.getByText('没有权限').first()).toBeVisible();
   await expect(page.getByText('用户管理')).toHaveCount(0);
+});
+
+test('只读用户可查看角色成员，但看不到成员变更按钮', async ({ page }) => {
+  await seedToken(page, 'mock-viewer-token');
+  await page.goto('/system/role/role-ops/members');
+  await dismissAnnouncementPopups(page);
+
+  await expect(page.getByText('角色成员：运营专员').first()).toBeVisible();
+  await expect(page.getByText('没有权限')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '加入角色' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '移除' })).toHaveCount(0);
 });

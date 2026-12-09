@@ -22,7 +22,7 @@ const routes: RouteObject[] = [
   {
     path: '/system/role/:roleId/members',
     element: <RoleMembersPage />,
-    handle: { title: 'iam:members.routeTitle', permission: 'system:user:assign-role' },
+    handle: { title: 'iam:members.routeTitle', permission: ['system:role:index', 'system:user:index'] },
   },
   {
     path: '/system/menu',

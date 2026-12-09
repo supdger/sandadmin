@@ -8,6 +8,14 @@ export const ADMIN_PASSWORD = 'Admin@123456';
 /** 逐条关掉重要公告弹窗；这是壳层真实交互，不关会遮住后续所有真点操作。 */
 export async function dismissAnnouncementPopups(page: Page): Promise<void> {
   const gotIt = page.getByRole('button', { name: '知道了' });
+  const firstVisible = await gotIt.first()
+    .waitFor({ state: 'visible', timeout: 1_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!firstVisible) {
+    await expect(gotIt).toHaveCount(0);
+    return;
+  }
   for (let index = 0; index < 5; index += 1) {
     const visible = await gotIt.first().isVisible().catch(() => false);
     if (!visible) {
