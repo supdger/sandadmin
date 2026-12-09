@@ -28,13 +28,16 @@ final class ReadinessCheckerMysqlTest extends TestCase
     {
         $database = self::database();
         $database->beginUse();
-        $status = ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database));
+        $catalog = ReadinessChecker::loadHostCatalog($database);
+        $status = ReadinessChecker::migrationStatus($database, $catalog);
+        $files = $catalog->forNamespace('host');
+        $latest = $files === [] ? null : $files[array_key_last($files)]->version;
 
         self::assertTrue($status['ok']);
-        self::assertSame(7, $status['applied']);
+        self::assertSame(count($files), $status['applied']);
         self::assertSame(0, $status['pending']);
-        self::assertSame('0007', $status['current']);
-        self::assertSame('0007', $status['expected']);
+        self::assertSame($latest, $status['current']);
+        self::assertSame($latest, $status['expected']);
 
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
@@ -68,7 +71,9 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $migration = $checks['migration'] ?? null;
         self::assertIsArray($migration);
         self::assertSame('ok', $migration['status'] ?? null);
-        self::assertSame('0007', $migration['current'] ?? null);
+        $files = $catalog->forNamespace('host');
+        $latest = $files === [] ? null : $files[array_key_last($files)]->version;
+        self::assertSame($latest, $migration['current'] ?? null);
     }
 
     public function testReadOnlyTransactionRejectsMysqlWriteProbe(): void
