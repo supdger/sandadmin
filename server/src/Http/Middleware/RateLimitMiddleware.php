@@ -278,7 +278,22 @@ final class RateLimitMiddleware implements MiddlewareInterface
      */
     private static function accountOf(Request $request): ?string
     {
-        $raw = $request->post('username', $request->post('account', $request->post('login_name', '')));
+        if ($request->path() === '/api/iam/v1/auth/login') {
+            $account = self::normalizedAccount(self::iamField($request, 'login_name'));
+            if ($account === null) {
+                return null;
+            }
+            $tenant = self::normalizedAccount(self::iamField($request, 'tenant_code')) ?? '';
+
+            return 'iam:' . $tenant . ':' . $account;
+        }
+        $raw = $request->post('username', $request->post('account', ''));
+
+        return self::normalizedAccount($raw);
+    }
+
+    private static function normalizedAccount(mixed $raw): ?string
+    {
         if (!is_string($raw)) {
             return null;
         }
@@ -293,6 +308,20 @@ final class RateLimitMiddleware implements MiddlewareInterface
         $account = mb_strtolower($account);
 
         return $account === '' ? null : $account;
+    }
+
+    private static function iamField(Request $request, string $name): mixed
+    {
+        $posted = $request->post();
+        if (is_array($posted) && $posted !== []) {
+            return $posted[$name] ?? null;
+        }
+        $decoded = json_decode($request->rawBody(), true);
+        if (!is_array($decoded)) {
+            return null;
+        }
+
+        return $decoded[$name] ?? null;
     }
 
     /** @return array<string, mixed> */
