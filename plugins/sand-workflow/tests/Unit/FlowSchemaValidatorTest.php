@@ -61,6 +61,32 @@ final class FlowSchemaValidatorTest extends TestCase
         (new FlowSchemaValidator())->validate($flow);
     }
 
+    public function testRejectsParallelConditionBypassingJoin(): void
+    {
+        $flow = [
+            'version' => 1,
+            'nodes' => [
+                ['id' => 'start', 'type' => 'start', 'name' => '开始', 'next' => 'split'],
+                ['id' => 'split', 'type' => 'parallel', 'name' => '并行', 'nexts' => ['gate', 'two'], 'join' => 'join'],
+                [
+                    'id' => 'gate',
+                    'type' => 'condition',
+                    'name' => '条件',
+                    'branches' => [['when' => ['field' => 'amount', 'op' => 'gte', 'value' => 1000], 'next' => 'one']],
+                    'else_next' => 'finish',
+                ],
+                ['id' => 'one', 'type' => 'approve', 'name' => '一审', 'assignees' => [11], 'mode' => 'any', 'next' => 'join'],
+                ['id' => 'two', 'type' => 'approve', 'name' => '二审', 'assignees' => [12], 'mode' => 'any', 'next' => 'join'],
+                ['id' => 'join', 'type' => 'join', 'name' => '汇聚', 'next' => 'finish'],
+                ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
+            ],
+        ];
+
+        $this->expectException(ValidationException::class);
+        $this->expectExceptionMessage('绕过汇聚');
+        (new FlowSchemaValidator())->validate($flow);
+    }
+
     public function testChoosesConditionBranch(): void
     {
         $node = [

@@ -90,4 +90,42 @@ final class FlowGraph
 
         return false;
     }
+    /** @param array<string, mixed> $flow */
+    public static function pathExistsAvoiding(array $flow, string $fromKey, string $toKey, string $avoidKey): bool
+    {
+        if ($fromKey === $avoidKey) {
+            return false;
+        }
+        if ($fromKey === $toKey) {
+            return true;
+        }
+        $pending = [$fromKey];
+        $seen = [];
+        while ($pending !== []) {
+            $key = array_shift($pending);
+            if (!is_string($key) || isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            try {
+                $node = self::node($flow, $key);
+            } catch (ValidationException) {
+                continue;
+            }
+            foreach (self::nextKeys($node) as $nextKey) {
+                if ($nextKey === $avoidKey) {
+                    continue;
+                }
+                if ($nextKey === $toKey) {
+                    return true;
+                }
+                if (!isset($seen[$nextKey])) {
+                    $pending[] = $nextKey;
+                }
+            }
+        }
+
+        return false;
+    }
+
 }
