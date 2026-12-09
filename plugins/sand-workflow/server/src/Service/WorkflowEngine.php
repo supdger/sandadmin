@@ -442,6 +442,9 @@ final class WorkflowEngine
         $this->assertPositive($fromUserId, '移交人');
         $this->assertPositive($toUserId, '接收人');
         $this->assertPositive($operatorId, '操作人');
+        if ($fromUserId === $toUserId) {
+            throw new ValidationException('移交人和接收人不能相同');
+        }
         $this->assertText($requestPrefix, 80, '交接幂等前缀');
         $moved = 0;
         foreach ($this->store->pendingTasksOf($orgId, $fromUserId, 500) as $task) {
@@ -785,6 +788,8 @@ final class WorkflowEngine
         }
         $time = $this->nowText();
         foreach ($assignees as $assigneeId) {
+            $escalateTo = $timeout !== null && isset($timeout['escalate_to']) ? $this->asInt($timeout['escalate_to']) : null;
+            $selfEscalation = $timeoutAction === 'escalate' && $escalateTo === $assigneeId;
             $this->store->insertTask([
                 'id' => $this->ids->next(),
                 'org_id' => $orgId,
@@ -798,10 +803,10 @@ final class WorkflowEngine
                 'assignee_id' => $assigneeId,
                 'seat_key' => 'seat:' . $assigneeId,
                 'state' => 'pending',
-                'timeout_action' => $timeoutAction,
-                'due_time' => $dueTime,
+                'timeout_action' => $selfEscalation ? 'none' : $timeoutAction,
+                'due_time' => $selfEscalation ? null : $dueTime,
                 'reminded_time' => null,
-                'escalate_to' => $timeout !== null && isset($timeout['escalate_to']) ? $this->asInt($timeout['escalate_to']) : null,
+                'escalate_to' => $selfEscalation ? null : $escalateTo,
                 'acted_by' => null,
                 'acted_time' => null,
                 'comment' => null,
@@ -933,13 +938,17 @@ final class WorkflowEngine
     /** @param \Closure(array<string, mixed>): void $action */
     private function locked(int $orgId, int $instanceId, \Closure $action): void
     {
-        $this->connection->transactional(function () use ($orgId, $instanceId, $action): void {
-            $instance = $this->store->lockInstance($orgId, $instanceId);
-            if ($instance === null) {
-                throw new NotFoundException('流程实例不存在');
-            }
-            $action->__invoke($instance);
-        });
+        try {
+            $this->connection->transactional(function () use ($orgId, $instanceId, $action): void {
+                $instance = $this->store->lockInstance($orgId, $instanceId);
+                if ($instance === null) {
+                    throw new NotFoundException('流程实例不存在');
+                }
+                $action->__invoke($instance);
+            });
+        } catch (UniqueConstraintViolationException) {
+            throw new ConflictException('同一个幂等键或流程对象已经存在');
+        }
     }
 
     /** @param array<string, mixed> $instance */

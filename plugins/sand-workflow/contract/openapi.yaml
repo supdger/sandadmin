@@ -17,7 +17,6 @@ x-permission-tree:
     title: 流程定义
     actions:
       - {action: create, label: 新建}
-      - {action: read, label: 查看}
       - {action: publish, label: 发布}
   - group_key: workflow
     group_title: 工作流

@@ -20,12 +20,18 @@ final class DefinitionController
     #[Permission('sand_workflow:definition:create')]
     public function create(array $input): array
     {
-        return $this->publish($input);
+        return $this->publishDefinition($input, null);
     }
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
     #[Permission('sand_workflow:definition:publish')]
     public function publish(array $input): array
+    {
+        return $this->publishDefinition($input, $this->number($input, 'definition_id'));
+    }
+
+    /** @param array<string, mixed> $input @return array<string, mixed> */
+    private function publishDefinition(array $input, ?int $definitionId): array
     {
         $flow = $input['flow'] ?? null;
         if (!is_array($flow)) {
@@ -39,7 +45,7 @@ final class DefinitionController
             $flow,
             $this->number($input, 'actor_id'),
             $this->text($input, 'request_id'),
-            isset($input['definition_id']) ? $this->number($input, 'definition_id') : null,
+            $definitionId,
         );
 
         return [

@@ -22,6 +22,9 @@ final class Lifecycle
     public function beforeDisable(array $input): array
     {
         $orgId = isset($input['org_id']) && is_numeric($input['org_id']) ? (int) $input['org_id'] : 0;
+        if ($orgId <= 0) {
+            return ['can_disable' => false, 'reasons' => ['缺少组织上下文']];
+        }
         $running = $this->store->countRunningInstances($orgId);
 
         return [

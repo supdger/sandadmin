@@ -120,6 +120,9 @@ final class FlowSchemaValidator
                 if (!is_array($join) || ($join['type'] ?? '') !== 'join') {
                     throw new ValidationException('并行节点指向的汇聚节点非法：' . $key);
                 }
+                if (FlowGraph::pathExistsAvoiding($flow, $startKey, $joinKey, $key)) {
+                    throw new ValidationException('汇聚节点存在绕过并行节点的路径：' . $joinKey);
+                }
                 foreach ((array) $node['nexts'] as $branchKey) {
                     if (!FlowGraph::pathExists($flow, (string) $branchKey, $joinKey)) {
                         throw new ValidationException('并行分支无法到达汇聚节点：' . (string) $branchKey);
