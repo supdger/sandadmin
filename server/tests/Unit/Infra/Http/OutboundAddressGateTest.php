@@ -95,6 +95,7 @@ final class OutboundAddressGateTest extends TestCase
     {
         $this->assertAllBlocked([
             'http://[::1]/',
+            'http://[::8.8.8.8]/',
             'http://[::]/',
             'http://[fc00::1]/',
             'http://[fd12:3456::1]/',
@@ -106,6 +107,7 @@ final class OutboundAddressGateTest extends TestCase
             'http://[::ffff:10.0.0.1]/',
             'http://[::ffff:169.254.169.254]/',
             'http://[2001:db8::1]/',
+            'http://[3fff::1]/',
             'http://[100::1]/',
             'http://[2001:2::1]/',
             'http://[2001:1::1]/',
@@ -120,6 +122,7 @@ final class OutboundAddressGateTest extends TestCase
     {
         $gate = $this->gate();
         self::assertSame(['2606:4700:4700::1111'], $gate->resolve('http://[2606:4700:4700::1111]/'));
+        self::assertSame(['2001:4860:4860::8888'], $gate->resolve('http://[2001:4860:4860::8888]/'));
     }
 
     public function testHostnameResolutionOutcomes(): void

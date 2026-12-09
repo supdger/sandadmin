@@ -256,9 +256,9 @@ final class OutboundAddressGate
     private static function isNonPublicV6(string $packed): bool
     {
         $zeros = str_repeat("\0", 16);
-        // :: 与 ::1 及 ::/96 兼容地址：前 12 字节全零时按末 4 字节走 IPv4 规则
+        // ::/96 是未指定、回环与已废弃 IPv4-compatible 区，不是可路由公网地址。
         if (substr($packed, 0, 12) === str_repeat("\0", 12)) {
-            return self::isNonPublicV4(substr($packed, 12));
+            return true;
         }
         // ::ffff:a.b.c.d IPv4 映射地址先解映射再按 IPv4 规则判
         if (substr($packed, 0, 10) === str_repeat("\0", 10) && substr($packed, 10, 2) === "\xff\xff") {
@@ -300,10 +300,16 @@ final class OutboundAddressGate
         if ($first === 0x01 && $second === 0x00 && substr($packed, 2, 6) === str_repeat("\0", 6)) {
             return true;
         }
-        // 2001::/23 是 IETF 特殊用途保留区，覆盖 Teredo、benchmarking
-        // 2001:2::/48、文档段 2001:db8::/32 等；出网只认全球可达公网段，
-        // 特殊用途段无论字面量还是 DNS 答案都统一 fail-closed。
-        if ($first === 0x20 && ($second & 0xFE) === 0x00) {
+        // 2001::/23 是 IETF 特殊用途保留区（Teredo、benchmarking
+        // 2001:2::/48 等）；判断第 17-23 位，不能把整个 2001::/16
+        // 全球单播段误杀。文档段 2001:db8::/32 与 3fff::/20 也永远不是公网。
+        if ($first === 0x20 && $second === 0x01 && (ord($packed[2]) & 0xFE) === 0) {
+            return true;
+        }
+        if ($first === 0x20 && $second === 0x01 && ord($packed[2]) === 0x0D && ord($packed[3]) === 0xB8) {
+            return true;
+        }
+        if ($first === 0x3F && $second === 0xFF && (ord($packed[2]) & 0xF0) === 0) {
             return true;
         }
 
