@@ -12,6 +12,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Task\SystemClock;
 
 /**
  * 发号器启动自检：必填项缺失、基值加进程总数超出号段、进程不在布局内
@@ -29,7 +30,7 @@ final class IdGeneratorGuardTest extends TestCase
 
     protected function tearDown(): void
     {
-        SnowflakeRuntime::reset();
+        SnowflakeRuntime::mount(new SnowflakeGenerator(1023, new SystemClock(), 10));
     }
 
     /** @return array<string,int|string> */

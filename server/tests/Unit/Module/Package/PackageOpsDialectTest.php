@@ -45,7 +45,7 @@ final class PackageOpsDialectTest extends TestCase
                 putenv($name . '=' . $value);
             }
         }
-        SnowflakeRuntime::reset();
+        SnowflakeRuntime::mount(new SnowflakeGenerator(1023, new SystemClock(), 10));
     }
 
     public function testInstallPostgresqlUsesDialectInsert(): void
