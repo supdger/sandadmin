@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:5b776847be0b380e97508d1a4c5217444d0ba4e8893f70a71af6b0218ad4f06e
+// 源哈希: sha256:dccf96b17051a3b7fe4c1e5f829ff63ec7a50d4406bdb3aafc1e61999cec0bc2
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;
@@ -153,6 +153,74 @@ final class ErrorCodeRegistry
     /** @var list<string> 契约声明的全部错误码 */
     public const ALL = ['ANNOUNCEMENT_NOT_FOUND', 'CSRF_REJECTED', 'DATA_SCOPE_INVALID', 'DEPT_NAME_TAKEN', 'DEPT_NOT_EMPTY', 'DEPT_NOT_FOUND', 'DEPT_REQUIRED', 'DICT_ITEM_TAKEN', 'DICT_TYPE_TAKEN', 'FILE_NOT_FOUND', 'FILE_TOO_LARGE', 'FILE_TYPE_NOT_ALLOWED', 'IDEMPOTENCY_KEY_REUSED', 'INTERNAL_ERROR', 'LAST_ADMIN', 'LIFECYCLE_REQUEST_NOT_FOUND', 'MCP_BAD_ARGUMENT', 'MCP_FORBIDDEN', 'MCP_GATE_MISSING', 'MCP_HIGH_RISK_NOT_OPEN', 'MCP_IDEMPOTENCY_REQUIRED', 'MCP_ORIGIN_REJECTED', 'MCP_RATE_LIMITED', 'MCP_TARGET_REJECTED', 'MCP_TOOL_FAILED', 'MCP_UNAUTHORIZED', 'MENU_DEPTH_EXCEEDED', 'MENU_LOCKED', 'MENU_NOT_FOUND', 'MENU_URL_INVALID', 'NOT_FOUND', 'PERMISSION_DENIED', 'PLUGIN_ALREADY_INSTALLED', 'PLUGIN_BUSY', 'PLUGIN_CONTRACT_CONFLICT', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_OPERATION_FORBIDDEN', 'PLUGIN_PACKAGE_INVALID', 'PLUGIN_VERSION_INCOMPATIBLE', 'POST_NAME_TAKEN', 'POST_NOT_FOUND', 'RATE_LIMITED', 'ROLE_NAME_TAKEN', 'SELF_LOCKOUT', 'SESSION_EXPIRED', 'STALE_VERSION', 'STREAM_AUTHZ_REVOKED', 'STREAM_DURATION_LIMIT', 'STREAM_IDLE_TIMEOUT', 'STREAM_LIMIT_REACHED', 'SYSTEM_ROLE_READONLY', 'SYSTEM_UPDATE_OPERATION_FORBIDDEN', 'TASK_NOT_FOUND', 'TASK_RUN_NOT_DOWNLOADABLE', 'TASK_RUN_NOT_FOUND', 'TASK_SCHEDULE_INVALID', 'UNAUTHENTICATED', 'UPDATE_NOT_AVAILABLE', 'USERNAME_TAKEN', 'USER_DISABLE_BLOCKED', 'USER_NOT_FOUND', 'VALIDATION_FAILED'];
 
+    /** @var array<string, string> code => zh_CN/error.php 里的文案 key */
+    public const MESSAGE_KEYS = [
+        'ANNOUNCEMENT_NOT_FOUND' => 'announcement_not_found',
+        'CSRF_REJECTED' => 'csrf_rejected',
+        'DATA_SCOPE_INVALID' => 'data_scope_invalid',
+        'DEPT_NAME_TAKEN' => 'dept_name_taken',
+        'DEPT_NOT_EMPTY' => 'dept_not_empty',
+        'DEPT_NOT_FOUND' => 'dept_not_found',
+        'DEPT_REQUIRED' => 'dept_required',
+        'DICT_ITEM_TAKEN' => 'dict_item_taken',
+        'DICT_TYPE_TAKEN' => 'dict_type_taken',
+        'FILE_NOT_FOUND' => 'file_not_found',
+        'FILE_TOO_LARGE' => 'file_too_large',
+        'FILE_TYPE_NOT_ALLOWED' => 'file_type_not_allowed',
+        'IDEMPOTENCY_KEY_REUSED' => 'idempotency_key_reused',
+        'INTERNAL_ERROR' => 'internal_error',
+        'LAST_ADMIN' => 'last_admin',
+        'LIFECYCLE_REQUEST_NOT_FOUND' => 'lifecycle_request_not_found',
+        'MCP_BAD_ARGUMENT' => 'mcp_bad_argument',
+        'MCP_FORBIDDEN' => 'mcp_forbidden',
+        'MCP_GATE_MISSING' => 'mcp_gate_missing',
+        'MCP_HIGH_RISK_NOT_OPEN' => 'mcp_high_risk_not_open',
+        'MCP_IDEMPOTENCY_REQUIRED' => 'mcp_idempotency_required',
+        'MCP_ORIGIN_REJECTED' => 'mcp_origin_rejected',
+        'MCP_RATE_LIMITED' => 'mcp_rate_limited',
+        'MCP_TARGET_REJECTED' => 'mcp_target_rejected',
+        'MCP_TOOL_FAILED' => 'mcp_tool_failed',
+        'MCP_UNAUTHORIZED' => 'mcp_unauthorized',
+        'MENU_DEPTH_EXCEEDED' => 'menu_depth_exceeded',
+        'MENU_LOCKED' => 'menu_locked',
+        'MENU_NOT_FOUND' => 'menu_not_found',
+        'MENU_URL_INVALID' => 'menu_url_invalid',
+        'NOT_FOUND' => 'not_found',
+        'PERMISSION_DENIED' => 'permission_denied',
+        'PLUGIN_ALREADY_INSTALLED' => 'plugin_already_installed',
+        'PLUGIN_BUSY' => 'plugin_busy',
+        'PLUGIN_CONTRACT_CONFLICT' => 'plugin_contract_conflict',
+        'PLUGIN_MIGRATIONS_FORBIDDEN' => 'plugin_migrations_forbidden',
+        'PLUGIN_NOT_FOUND' => 'plugin_not_found',
+        'PLUGIN_NOT_INSTALLED' => 'plugin_not_installed',
+        'PLUGIN_OPERATION_FORBIDDEN' => 'plugin_operation_forbidden',
+        'PLUGIN_PACKAGE_INVALID' => 'plugin_package_invalid',
+        'PLUGIN_VERSION_INCOMPATIBLE' => 'plugin_version_incompatible',
+        'POST_NAME_TAKEN' => 'post_name_taken',
+        'POST_NOT_FOUND' => 'post_not_found',
+        'RATE_LIMITED' => 'rate_limited',
+        'ROLE_NAME_TAKEN' => 'role_name_taken',
+        'SELF_LOCKOUT' => 'self_lockout',
+        'SESSION_EXPIRED' => 'session_expired',
+        'STALE_VERSION' => 'stale_version',
+        'STREAM_AUTHZ_REVOKED' => 'stream_authz_revoked',
+        'STREAM_DURATION_LIMIT' => 'stream_duration_limit',
+        'STREAM_IDLE_TIMEOUT' => 'stream_idle_timeout',
+        'STREAM_LIMIT_REACHED' => 'stream_limit_reached',
+        'SYSTEM_ROLE_READONLY' => 'system_role_readonly',
+        'SYSTEM_UPDATE_OPERATION_FORBIDDEN' => 'system_update_operation_forbidden',
+        'TASK_NOT_FOUND' => 'task_not_found',
+        'TASK_RUN_NOT_DOWNLOADABLE' => 'task_run_not_downloadable',
+        'TASK_RUN_NOT_FOUND' => 'task_run_not_found',
+        'TASK_SCHEDULE_INVALID' => 'task_schedule_invalid',
+        'UNAUTHENTICATED' => 'unauthenticated',
+        'UPDATE_NOT_AVAILABLE' => 'update_not_available',
+        'USERNAME_TAKEN' => 'username_taken',
+        'USER_DISABLE_BLOCKED' => 'user_disable_blocked',
+        'USER_NOT_FOUND' => 'user_not_found',
+        'VALIDATION_FAILED' => 'validation_failed',
+    ];
+
     /** @var list<string> 通用码：接口不必逐个声明 */
     public const COMMON = ['CSRF_REJECTED', 'INTERNAL_ERROR', 'PERMISSION_DENIED', 'RATE_LIMITED', 'UNAUTHENTICATED', 'VALIDATION_FAILED'];
 
@@ -164,5 +232,10 @@ final class ErrorCodeRegistry
     public static function isDeclared(string $code): bool
     {
         return in_array($code, self::ALL, true);
+    }
+
+    public static function messageKey(string $code): string
+    {
+        return self::MESSAGE_KEYS[$code] ?? strtolower($code);
     }
 }

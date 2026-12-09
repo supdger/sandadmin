@@ -34,8 +34,8 @@
 
 `sand_system_upload_task` / `sand_system_upload_chunk` 的权威结构见：
 
-- PostgreSQL：`server/database/migrations/0014_add_upload_session_tables.sql`
-- MySQL：`server/database/migrations/mysql/0014_add_upload_session_tables.sql`
+- PostgreSQL：`server/database/migrations/0030_add_upload_session_tables.sql`
+- MySQL：`server/database/migrations/mysql/0030_add_upload_session_tables.sql`
 
 两条迁移都有同名 `.down.sql`；测试库按「升级 → 回退 → 再升级」验证，生产回退靠制品回滚与备份，不执行回退脚本。表结构包含会话幂等键、组织号、分片参数、状态、上传人、最终对象键与文件元数据关联；分片表以 `(session_key, chunk_index)` 为主键幂等去重。
 

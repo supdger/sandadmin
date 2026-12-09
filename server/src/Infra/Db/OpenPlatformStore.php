@@ -13,7 +13,7 @@ use Sandadmin\Module\OpenPlatform\WebhookSubscription;
 
 /**
  * 开放平台双库仓储。只使用显式列、参数绑定与两库通用 SQL；
- * 表结构见 server/database/migrations/candidates/open-platform-security.md。
+ * 表结构见 server/docs/open-platform-security-contract.md。
  */
 final class OpenPlatformStore implements ApiKeyStore, WebhookStore
 {

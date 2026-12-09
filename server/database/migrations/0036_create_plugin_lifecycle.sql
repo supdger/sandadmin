@@ -1,4 +1,4 @@
--- sandadmin 1.x 宿主 · 迁移 0008
+-- sandadmin 1.x 宿主 · 迁移 0036
 -- 迁移版本（release_version）：1.1.0；兼容标记：compatible
 -- 目标数据库：PostgreSQL 15+；由迁移执行器在一个事务里执行，本文件不写事务语句，失败整体回滚。
 -- 插件五态生命周期账本：org_key + plugin_code 隔离，upgrading 暂态保留升级前

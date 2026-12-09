@@ -1,6 +1,6 @@
 # SandAI 内置核心运行层契约
 
-本文是 SandAI 1.x 内置能力的运行层与候选存储契约，不是已发布迁移。当前变更不执行真实建库或迁移；后续上线时必须把本文 DDL 评审后拆成 `server/database/migrations/` 与 `server/database/migrations/mysql/` 下的正式编号迁移。
+本文是 SandAI 1.x 内置能力的运行层与存储契约。表结构已落入正式迁移 `0033_add_ai_core_tables`（PostgreSQL 与 MySQL 双库同名配对）；本文 DDL 是该迁移的结构说明，改动表结构必须另出后续迁移并同步更新本文。
 
 ## 1. 运行顺序
 
@@ -68,7 +68,7 @@ Schema 子集只支持 object/array/string/integer/number/boolean、`properties`
 
 高危确认令牌是 HMAC 签名的一次性令牌，绑定组织、操作人、工具名和规范化参数摘要。审计只记录脱敏后参数摘要与结果摘要，不记录原始秘密。
 
-## 5. 候选表结构（PostgreSQL 15+）
+## 5. 表结构（PostgreSQL 15+）
 
 ```sql
 CREATE TABLE sand_ai_usage (
@@ -169,7 +169,7 @@ CREATE INDEX ix_sand_ai_quota_lease_org_period ON sand_ai_quota_lease (org_id, p
 CREATE INDEX ix_sand_ai_quota_lease_expire_time ON sand_ai_quota_lease (expire_time);
 ```
 
-## 6. 候选表结构（MySQL 8.4 LTS+）
+## 6. 表结构（MySQL 8.4 LTS+）
 
 ```sql
 CREATE TABLE sand_ai_usage (

@@ -1,6 +1,6 @@
 # 配置中心、数据字典与流式导入导出契约
 
-状态：本文件是运行契约。结构已经落入正式迁移 `0017_add_config_dictionary_transfer`（PostgreSQL 与 MySQL 双库同名配对，编号按终审要求避开 0008–0016）；`sand_system_dict_type` 与 `sand_system_dict_item` 的新增列由该迁移提供，DBAL 适配器遇到缺列必须直接失败，禁止降级成静默缺省。
+状态：本文件是运行契约。结构已经落入正式迁移 `0034_add_config_dictionary_transfer`（PostgreSQL 与 MySQL 双库同名配对，编号按终审要求避开 0008–0016）；`sand_system_dict_type` 与 `sand_system_dict_item` 的新增列由该迁移提供，DBAL 适配器遇到缺列必须直接失败，禁止降级成静默缺省。
 
 ## 范围
 
@@ -48,10 +48,10 @@
 - 游标必须单调前进；空结果只输出表头；批次边界不重复、不漏行。
 - `ExportTaskStore` 的读取与列表必须带组织条件；跨组织标识按不存在处理，不返回越权错误细节。列表按 id 倒序并强制 1 到 500 条上限，避免常驻进程一次装入无限任务清单。
 
-## 正式迁移 0017（PostgreSQL 15+）
+## 正式迁移 0034（PostgreSQL 15+）
 
 ```sql
--- 正式增量迁移 0017。
+-- 正式增量迁移 0034。
 ALTER TABLE sand_system_dict_type
     ADD COLUMN kind varchar(8) NOT NULL DEFAULT 'enum';
 ALTER TABLE sand_system_dict_type
@@ -140,10 +140,10 @@ ALTER TABLE sand_system_dict_type DROP COLUMN IF EXISTS revision;
 ALTER TABLE sand_system_dict_type DROP COLUMN IF EXISTS kind;
 ```
 
-## 正式迁移 0017（MySQL 8.4 LTS+）
+## 正式迁移 0034（MySQL 8.4 LTS+）
 
 ```sql
--- 正式增量迁移 0017。
+-- 正式增量迁移 0034。
 ALTER TABLE sand_system_dict_type
     ADD COLUMN kind varchar(8) NOT NULL DEFAULT 'enum' AFTER name,
     ADD COLUMN revision bigint NOT NULL DEFAULT 1 AFTER kind,

@@ -1,6 +1,6 @@
-# 开放平台安全子系统候选迁移契约
+# 开放平台安全子系统存储契约
 
-状态：候选草案，未纳入正式迁移序号；不得在生产直接执行。正式实施前按当时最大序号拆分为正式迁移，并分别生成 `.down.sql`。目标数据库：PostgreSQL 15+ 与 MySQL 8.4 LTS+。
+状态：表结构已落入正式迁移 `0035_add_open_platform_security`（PostgreSQL 与 MySQL 双库同名配对，均带 `.down.sql`）。本文 DDL 是该迁移的结构说明，改动表结构必须另出后续迁移并同步更新本文。目标数据库：PostgreSQL 15+ 与 MySQL 8.4 LTS+。
 
 ## 密钥落库口径
 
@@ -20,7 +20,7 @@
 
 投递请求头：`X-Sand-Event`、`X-Sand-Event-Id`、`X-Sand-Delivery-Id`、`X-Sand-Timestamp`、`X-Sand-Signature`。签名原文是 `timestamp + '.' + 原始 JSON body`，签名头格式 `sha256=<hex>`。接收方应校验时间窗后用常量时间比对。目标地址只许 http/https，回环、私网、链路本地、组播、保留与文档网段一律拒绝；订阅时校验，每次投递前复审，传输层钉住 DNS 结果防 rebinding。同一订阅下同一 event_id 由唯一约束保证只入队一次；失败按指数退避加抖动重试，最终失败计数连续达到阈值后订阅自动停用。
 
-## PostgreSQL 15+ 草案
+## PostgreSQL 15+ 表结构
 
 ```sql
 CREATE TABLE IF NOT EXISTS sand_open_api_key (
@@ -82,7 +82,7 @@ CREATE INDEX IF NOT EXISTS ix_sand_open_webhook_delivery_org_key ON sand_open_we
 COMMENT ON TABLE sand_open_webhook_delivery IS 'Webhook 投递记录（雪花主键，游标增长表）';
 ```
 
-## MySQL 8.4 LTS+ 草案
+## MySQL 8.4 LTS+ 表结构
 
 ```sql
 CREATE TABLE IF NOT EXISTS sand_open_api_key (
@@ -141,6 +141,6 @@ CREATE TABLE IF NOT EXISTS sand_open_webhook_delivery (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Webhook 投递记录';
 ```
 
-## 候选回退草案
+## 回退口径
 
 两库回退均为按逆序 `DROP TABLE IF EXISTS sand_open_webhook_delivery`、`sand_open_webhook_subscription`、`sand_open_api_key`；这是删表丢数据操作，仅可在测试库或刚上线未写入数据窗口经人工确认执行，生产回退按制品切换与备份恢复口径。

@@ -130,6 +130,20 @@ final class MigrationRunnerTest extends TestCase
         self::assertTrue($this->columnExists('sand_system_schedule_run', 'fire_time'));
         self::assertTrue($this->tableExists('sand_system_upload_task'));
         self::assertTrue($this->tableExists('sand_system_upload_chunk'));
+        self::assertTrue($this->tableExists('sand_ai_usage'));
+        self::assertTrue($this->tableExists('sand_ai_tool_audit'));
+        self::assertTrue($this->tableExists('sand_ai_confirmation'));
+        self::assertTrue($this->tableExists('sand_ai_org_config'));
+        self::assertTrue($this->tableExists('sand_ai_quota'));
+        self::assertTrue($this->tableExists('sand_ai_quota_lease'));
+        self::assertTrue($this->tableExists('sand_system_config_value'));
+        self::assertTrue($this->tableExists('sand_system_config_event'));
+        self::assertTrue($this->tableExists('sand_system_import_claim'));
+        self::assertTrue($this->tableExists('sand_system_export_task'));
+        self::assertTrue($this->tableExists('sand_open_api_key'));
+        self::assertTrue($this->tableExists('sand_open_webhook_subscription'));
+        self::assertTrue($this->tableExists('sand_open_webhook_delivery'));
+        self::assertTrue($this->tableExists('sand_system_plugin_lifecycle'));
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
@@ -138,6 +152,21 @@ final class MigrationRunnerTest extends TestCase
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));
         self::assertFalse($this->tableExists('sand_system_upload_task'));
+        self::assertFalse($this->tableExists('sand_system_upload_chunk'));
+        self::assertFalse($this->tableExists('sand_ai_usage'));
+        self::assertFalse($this->tableExists('sand_ai_tool_audit'));
+        self::assertFalse($this->tableExists('sand_ai_confirmation'));
+        self::assertFalse($this->tableExists('sand_ai_org_config'));
+        self::assertFalse($this->tableExists('sand_ai_quota'));
+        self::assertFalse($this->tableExists('sand_ai_quota_lease'));
+        self::assertFalse($this->tableExists('sand_system_config_value'));
+        self::assertFalse($this->tableExists('sand_system_config_event'));
+        self::assertFalse($this->tableExists('sand_system_import_claim'));
+        self::assertFalse($this->tableExists('sand_system_export_task'));
+        self::assertFalse($this->tableExists('sand_open_api_key'));
+        self::assertFalse($this->tableExists('sand_open_webhook_subscription'));
+        self::assertFalse($this->tableExists('sand_open_webhook_delivery'));
+        self::assertFalse($this->tableExists('sand_system_plugin_lifecycle'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'sample_time'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'mem_used_bytes'));
         self::assertFalse($this->columnExists('sand_system_metric_sample', 'cpu_cores'));

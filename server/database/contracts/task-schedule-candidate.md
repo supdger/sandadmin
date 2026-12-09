@@ -1,6 +1,6 @@
 # 异步任务与定时调度候选结构契约
 
-本文记录现行运行契约与仍未落地的候选结构。`0017_add_task_schedule_execution_lease` 已是可执行迁移，为任务与调度补租约/实例身份列；`0018_seed_host_schedules` 登记宿主调度行。任务级 `available_time`、`dead_letter_time` 仍暂存在 `payload.__queue` 保留键内，读写时对业务载荷剥离该键；封存的 0001–0007 不改。
+本文记录现行运行契约与仍未落地的候选结构。`0031_add_task_schedule_execution_lease` 已是可执行迁移，为任务与调度补租约/实例身份列；`0032_seed_host_schedules` 登记宿主调度行。任务级 `available_time`、`dead_letter_time` 仍暂存在 `payload.__queue` 保留键内，读写时对业务载荷剥离该键；封存的 0001–0007 不改。
 
 ## 现行存储契约
 
