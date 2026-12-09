@@ -137,6 +137,42 @@ final class ApprovalFlowTest extends IntegrationTest
     }
 
     #[DataProvider('drivers')]
+    public function testReturnedAllSignRequiresFreshEpochApprovals(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $flow = [
+            'version' => 1,
+            'nodes' => [
+                ['id' => 'start', 'type' => 'start', 'name' => '开始', 'next' => 'first'],
+                ['id' => 'first', 'type' => 'approve', 'name' => '一审', 'assignees' => [11, 12], 'mode' => 'all', 'next' => 'second'],
+                ['id' => 'second', 'type' => 'approve', 'name' => '二审', 'assignees' => [13], 'mode' => 'any', 'next' => 'finish'],
+                ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
+            ],
+        ];
+        $ids = $this->publish($engine, $flow, 'returnall');
+        $instance = $this->start($engine, $ids['definition_id']);
+        $instanceId = (int) $instance['id'];
+        foreach ($engine->instanceDetail(10, $instanceId)['tasks'] as $task) {
+            $engine->approve(10, (int) $task['id'], (int) $task['assignee_id'], '一审通过', 'first-all-' . $task['assignee_id'] . '-' . $driver);
+        }
+        $second = $this->pendingTask($engine, $instanceId);
+        $engine->returnBack(10, (int) $second['id'], 13, 'first', '退回重审', 'return-all-' . $driver);
+
+        $returned = [];
+        foreach ($engine->instanceDetail(10, $instanceId)['tasks'] as $task) {
+            if (($task['state'] ?? '') === 'pending') {
+                $returned[(string) $task['assignee_id']] = $task;
+            }
+        }
+        self::assertCount(2, $returned);
+        $engine->approve(10, (int) $returned['11']['id'], 11, '重审通过', 'return-all-one-' . $driver);
+        self::assertSame('running', $engine->findInstance(10, $instanceId)['state']);
+        $engine->approve(10, (int) $returned['12']['id'], 12, '重审通过', 'return-all-two-' . $driver);
+        self::assertSame('second', $this->pendingTask($engine, $instanceId)['node_key']);
+    }
+
+    #[DataProvider('drivers')]
     public function testOrgIsolation(string $driver): void
     {
         [$connection, $engine] = $this->engine($driver);

@@ -437,12 +437,12 @@ final class WorkflowEngine
                 continue;
             }
             $instanceId = $this->asInt($task['instance_id']);
-            $this->locked($orgId, $instanceId, function (array $instance) use ($orgId, $taskId, $operatorId, $toUserId, $requestId, &$moved): void {
+            $this->locked($orgId, $instanceId, function (array $instance) use ($orgId, $taskId, $fromUserId, $operatorId, $toUserId, $requestId, &$moved): void {
                 if (($instance['state'] ?? '') !== 'running') {
                     return;
                 }
                 $taskRow = $this->mustTask($orgId, $taskId);
-                if (($taskRow['state'] ?? '') !== 'pending') {
+                if (($taskRow['state'] ?? '') !== 'pending' || $this->asInt($taskRow['assignee_id']) !== $fromUserId) {
                     return;
                 }
                 $this->transferInside($orgId, $instance, $taskRow, $operatorId, $toUserId, '用户交接转审', $requestId);
@@ -513,9 +513,10 @@ final class WorkflowEngine
             throw new ValidationException('审批节点缺少审批人');
         }
         $tasks = $this->store->tasksOfToken($orgId, $this->asInt($taskRow['token_id']));
+        $epoch = $this->asInt($taskRow['epoch']);
         $approved = [];
         foreach ($tasks as $row) {
-            if (($row['state'] ?? '') === 'approved') {
+            if (($row['state'] ?? '') === 'approved' && $this->asInt($row['epoch']) === $epoch) {
                 $approved[(string) $row['seat_key']] = true;
             }
         }
