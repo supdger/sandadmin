@@ -1,0 +1,34 @@
+已完成并普通 push 到 `feat/perf-observability-resilience-1208`。
+
+- 新提交：`7dd62a647e0005095f3481d5a8091299b0bb414b`（`7dd62a6`）
+- 远端分支 HEAD 已确认一致；未 force push、未新建 PR、未合并 PR
+- 交付记录：[RESULT.md](file:///Users/supdger/agent-work/assistant/fix-pr194-astra-r3-1208/RESULT.md)
+
+变更仅 3 个文件：
+
+1. [HttpMetrics.php](file:///Users/supdger/agent-work/assistant/fix-pr194-astra-r3-1208/sandadmin/server/src/Infra/Observability/HttpMetrics.php)
+   - 高危指标标签对齐为 `high-risk`
+   - `POST /api/admin/v1/users/export` 纳入统一高危归组
+2. [HttpMetricsTest.php](file:///Users/supdger/agent-work/assistant/fix-pr194-astra-r3-1208/sandadmin/server/tests/Unit/Infra/Observability/HttpMetricsTest.php)
+   - 覆盖 BusinessCatalog 四项高危路由
+   - 断言 export 不以完整路由出现在 Prometheus 输出中
+3. [GracefulDrainRefusalTest.php](file:///Users/supdger/agent-work/assistant/fix-pr194-astra-r3-1208/sandadmin/server/tests/Integration/Infra/Resilience/GracefulDrainRefusalTest.php)
+   - 新增真实隔离 fixture 回归测试
+   - 验证拒绝接管退出码为 1，且既有占位进程不被误停
+
+验证结果：
+
+- `HttpMetricsTest`：`OK (12 tests, 22 assertions)`
+- `GracefulDrainRefusalTest`：`OK (1 test, 15 assertions)`
+- `python3 tools/naming_check.py code` 裸命令 exit 0 但为空跑；显式传入 3 个变更文件的检查 exit 0 无输出
+- `bash tools/pre-merge.sh --fast`：exit 0，`全部门禁通过`
+  - 注：本机默认 PHP `memory_limit=128M` 会导致 phpstan 崩溃；最终仅在执行环境中用 `PHP_INI_SCAN_DIR=/tmp/php-scan-eaZJ6x` 提高到 2048M，未改仓库配置
+- `php tools/check-test-integrity.php`：当前分支原样不存在该文件，真实输出为 `Could not open input file`
+  - 按范围约束未把该门禁文件引入 PR
+  - 临时取 `origin/main` 中脚本与 baseline 做合并后仿真，结果为 `PASS 测试完整性与静态豁免只减不增`；临时文件已删除
+
+独立验收：`dv-verifier` 裁决 **APPROVE**；包括误停回归的变异实验验证。最终工作树干净，`server/webman` / `server/windows.php` 无改动。
+
+本轮使用档案：`dv-scout`、`dv-implementer-sonnet`、`dv-implementer`、`dv-verifier`；实际模型未逐一记录。
+
+=== RUN COMPLETE ===
