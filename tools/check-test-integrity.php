@@ -61,6 +61,14 @@ function testIntegrityScanCode(string $code, string $path): array
                     $occurrences[] = testIntegrityOccurrence($path, $rule, $text, $line);
                 }
             }
+            // PHPUnit 原生替身同样是内存替身：对象/静态/普通函数三种调用形态都拦，
+            // 方法名大小写不敏感与 PHP 运行口径一致；注释和字符串不会产出 T_STRING。
+            if (in_array($lower, ['createstub', 'createconfiguredstub', 'createmock', 'createpartialmock', 'getmockbuilder'], true)) {
+                $next = testIntegrityNextMeaningful($tokens, $index);
+                if (($tokens[$next] ?? null) === '(') {
+                    $occurrences[] = testIntegrityOccurrence($path, 'phpunit-double', $text, $line);
+                }
+            }
         }
         if (!in_array($id, [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)) {
             continue;
@@ -311,6 +319,11 @@ function testIntegrityParseResidentAllowlist(string $source): array
         }
         $index = $i + 2;
         $allowlist = testIntegrityParseArrayLiteral($tokens, $index);
+        // 数组字面量之后只允许语句结束：array_merge、+ 合并、拼接或任何尾随
+        // 表达式都可能藏进扫描不到的豁免条目，一律 fail-closed 拒绝。
+        if (($tokens[$index] ?? null) !== ';') {
+            throw new RuntimeException('ResidentStateRule::ALLOWLIST 必须是单一字面量数组，禁止合并、拼接或其他尾随表达式');
+        }
         break;
     }
     if (!is_array($allowlist)) {

@@ -57,6 +57,97 @@ final class TestIntegrityGateTest extends TestCase
         self::assertSame(1, $counts['server/tests/Integration/Example/ExampleTest.php|test-skip|markTestSkipped'] ?? 0);
     }
 
+    public function testPhpunitNativeDoubleCallIsBlocked(): void
+    {
+        $code = <<<'PHP'
+            <?php
+            $stub = $this->createStub(ExampleInterface::class);
+            $configured = $this->createConfiguredStub(ExampleInterface::class, []);
+            $mock = $this->createMock(ExampleClass::class);
+            $partial = $this->createPartialMock(ExampleClass::class, ['method']);
+            $builder = $this->getMockBuilder(ExampleClass::class);
+            $static = self::createMock(ExampleClass::class);
+            PHP;
+        $counts = $this->scanCounts($code);
+        $prefix = 'server/tests/Integration/Example/ExampleTest.php|phpunit-double|';
+        self::assertSame(1, $counts[$prefix . 'createStub'] ?? 0);
+        self::assertSame(1, $counts[$prefix . 'createConfiguredStub'] ?? 0);
+        self::assertSame(2, $counts[$prefix . 'createMock'] ?? 0);
+        self::assertSame(1, $counts[$prefix . 'createPartialMock'] ?? 0);
+        self::assertSame(1, $counts[$prefix . 'getMockBuilder'] ?? 0);
+    }
+
+    public function testPhpunitNativeDoubleWordsInCommentsAndStringsAreAllowed(): void
+    {
+        $code = <<<'PHP'
+            <?php
+            // $this->createStub(ExampleInterface::class);
+            $note = 'createMock(ExampleClass::class)';
+            $text = "getMockBuilder";
+            PHP;
+        self::assertSame([], $this->scanCounts($code));
+    }
+
+    public function testArrayMergeResidentAllowlistFailsClosed(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            private const ALLOWLIST = array_merge(
+                ['Sandadmin\\Infra\\OneRuntime' => ['list' => '理由']],
+                ['Sandadmin\\Infra\\TwoRuntime' => ['cache' => '藏进去的豁免']],
+            );
+            PHP;
+        $this->expectException(\RuntimeException::class);
+        testIntegrityParseResidentAllowlist($source);
+    }
+
+    public function testUnionResidentAllowlistFailsClosed(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            private const ALLOWLIST = ['Sandadmin\\Infra\\OneRuntime' => ['list' => '理由']]
+                + ['Sandadmin\\Infra\\TwoRuntime' => ['cache' => '藏进去的豁免']];
+            PHP;
+        $this->expectException(\RuntimeException::class);
+        testIntegrityParseResidentAllowlist($source);
+    }
+
+    public function testPushBaselineComparisonDetectsNewViolation(): void
+    {
+        $root = sys_get_temp_dir() . '/test-integrity-push-' . bin2hex(random_bytes(4));
+        if (!mkdir($root . '/server/tests/Integration/Demo', 0777, true)) {
+            self::fail('无法创建临时仓库目录');
+        }
+        try {
+            $relative = 'server/tests/Integration/Demo/DemoTest.php';
+            file_put_contents($root . '/' . $relative, "<?php\nfinal class DemoTest {}\n");
+            $this->runGit($root, 'init -q');
+            $this->runGit($root, 'add ' . escapeshellarg($relative));
+            $this->runGit($root, '-c user.name=gate -c user.email=gate@example.test commit -q -m init');
+            $before = trim($this->runGit($root, 'rev-parse HEAD'));
+
+            // 模拟一次 push 的新提交：在集成测试里引入 PHPUnit 原生替身调用
+            file_put_contents(
+                $root . '/' . $relative,
+                "<?php\nfinal class DemoTest {\n    public function make(): void {\n        \$x = \$this->createStub(\\stdClass::class);\n    }\n}\n",
+            );
+            $this->runGit($root, 'add ' . escapeshellarg($relative));
+            $this->runGit($root, '-c user.name=gate -c user.email=gate@example.test commit -q -m add-double');
+            $after = trim($this->runGit($root, 'rev-parse HEAD'));
+
+            $growth = testIntegrityGrowth(
+                testIntegrityScanRef($root, $after),
+                testIntegrityScanRef($root, $before),
+            );
+            self::assertCount(1, $growth);
+            self::assertSame($relative . '|phpunit-double|createStub', $growth[0]['key']);
+            self::assertSame(0, $growth[0]['base']);
+            self::assertSame(1, $growth[0]['current']);
+        } finally {
+            exec('rm -rf ' . escapeshellarg($root));
+        }
+    }
+
     public function testUnregisteredViolationFailsBaselineCoverage(): void
     {
         $counts = ['server/tests/Integration/Example/ExampleTest.php|memory-double|FakeClient' => 1];
@@ -179,6 +270,15 @@ final class TestIntegrityGateTest extends TestCase
         $base = "server/src/One.php:8 # 到期 2027-01-01\nserver/src/Two.php:* # 到期 2027-01-01\n";
         $current = "server/src/One.php:8 # 到期 2027-01-01\n";
         self::assertSame([], testIntegrityGrowth(testIntegrityParseTypephpAllow($current), testIntegrityParseTypephpAllow($base)));
+    }
+
+    private function runGit(string $root, string $arguments): string
+    {
+        exec('git -C ' . escapeshellarg($root) . ' ' . $arguments . ' 2>&1', $lines, $status);
+        if ($status !== 0) {
+            self::fail('git 执行失败：' . $arguments . '：' . implode("\n", $lines));
+        }
+        return implode("\n", $lines);
     }
 
     /** @param array<string,list<string>> $allow */

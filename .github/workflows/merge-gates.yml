@@ -83,8 +83,26 @@ jobs:
           php-version: "8.4"
           coverage: none
 
+      # 对照基线按事件分派：pull_request 对目标分支；push 到 main 时 main 自己
+      # 就是 origin/main，必须对推送前旧 HEAD（github.event.before）才能识别
+      # 当次推送新增的豁免；首个 commit 全零 before 回退 HEAD~1。其余事件对 origin/main。
       - name: Test integrity gate
-        run: php tools/check-test-integrity.php --base origin/main
+        run: |
+          base_ref="origin/main"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            if [ -n "${{ github.base_ref }}" ]; then
+              base_ref="origin/${{ github.base_ref }}"
+            fi
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            before="${{ github.event.before }}"
+            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ]; then
+              base_ref="$before"
+            else
+              base_ref="HEAD~1"
+            fi
+          fi
+          echo "测试完整性对照基线：$base_ref"
+          php tools/check-test-integrity.php --base "$base_ref"
 
   # unit 套件不需要数据库；contract 套件只比对契约产物，同样不连库。
   phpunit:
