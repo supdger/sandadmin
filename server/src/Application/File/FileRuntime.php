@@ -15,6 +15,7 @@ use Sandadmin\Domain\File\SecureObjectStorage;
 use Sandadmin\Domain\File\SingleOrgFileProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Domain\File\UsageAccess;
+use Sandadmin\Infra\Auth\PdoAuthenticator;
 use Sandadmin\Infra\File\DbalFileActorProvider;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\Db\ProcessDatabase;
@@ -114,7 +115,7 @@ final readonly class FileRuntime
                 urlSigner: $signer,
                 usages: new UsageService($repository),
                 usageAccess: new UnavailableUsageAccess(),
-                actors: new DbalFileActorProvider($database->dbal(), $orgs),
+                actors: new DbalFileActorProvider(new PdoAuthenticator($database->pdo()), $database->dbal(), $orgs),
                 orgs: $orgs,
             );
         } catch (\Throwable $exception) {

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\File;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Auth\Authenticator;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Domain\File\FileActor;
 use Sandadmin\Domain\File\FileActorProvider;
@@ -15,12 +16,13 @@ use Sandadmin\Domain\File\FileOrgProvider;
 use Webman\Http\Request;
 
 /**
- * 生产文件操作主体：只认 sand_system_session 的有效会话 Cookie，
- * 每次请求按主库复核用户启停/软删与角色权限，并绑定可信请求组织。
+ * 生产文件操作主体：Cookie 校验统一走 Authenticator，权限再按主库
+ * 复核角色与超级管理员标记，并绑定可信请求组织。
  */
 final readonly class DbalFileActorProvider implements FileActorProvider
 {
     public function __construct(
+        private Authenticator $authenticator,
         private Connection $connection,
         private FileOrgProvider $orgs,
     ) {
@@ -41,18 +43,18 @@ final readonly class DbalFileActorProvider implements FileActorProvider
         }
 
         try {
-            $row = $this->connection->fetchAssociative(
-                'SELECT u.id, u.is_super, u.authz_version'
-                . ' FROM sand_system_session s'
-                . ' JOIN sand_system_user u ON u.id = s.user_id'
-                . ' WHERE s.token_hash = :hash AND s.revoked_time IS NULL AND s.expire_time > CURRENT_TIMESTAMP'
-                . ' AND u.status = 1 AND u.delete_time IS NULL',
-                ['hash' => hash('sha256', trim($token))],
-            );
-            if (!is_array($row) || !is_numeric($row['id'] ?? null)) {
+            $user = $this->authenticator->authenticate($token);
+            if (!ctype_digit($user->id)) {
                 return null;
             }
-            $userId = (int) $row['id'];
+            $userId = (int) $user->id;
+            $row = $this->connection->fetchAssociative(
+                'SELECT is_super FROM sand_system_user WHERE id = :id AND status = 1 AND delete_time IS NULL',
+                ['id' => $userId],
+            );
+            if (!is_array($row)) {
+                return null;
+            }
             $rawSuper = $row['is_super'] ?? false;
             $isSuper = $rawSuper === true || $rawSuper === 1 || $rawSuper === '1' || $rawSuper === 't' || $rawSuper === 'true';
 
