@@ -666,8 +666,17 @@ function gdMain(array $argv): int
         if (!str_contains($liveHead, 'x-request-id:') || !str_contains($liveHead, 'x-trace-id:')) {
             throw new RuntimeException('健康响应缺少 request/trace 响应头');
         }
-        $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
-        $metricsBody = (string) ($metrics['body'] ?? '');
+        $metrics = null;
+        $metricsBody = '';
+        // 指标按 worker 进程记账；本次抓取在响应渲染后才计入，所以多打几轮必有一个 worker 被重复命中。
+        for ($attempt = 0; $attempt < 8; $attempt++) {
+            $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
+            $metricsBody = (string) ($metrics['body'] ?? '');
+            if (($metrics['status'] ?? null) === 200 && str_contains($metricsBody, 'sandadmin_http_requests_total')) {
+                break;
+            }
+            usleep(50000);
+        }
         if (($metrics['status'] ?? null) !== 200 || !str_contains($metricsBody, 'sandadmin_http_requests_total')) {
             throw new RuntimeException('/health/metrics 未导出 HTTP 指标');
         }
