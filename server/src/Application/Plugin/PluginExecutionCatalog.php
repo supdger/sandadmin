@@ -111,6 +111,48 @@ final readonly class PluginExecutionCatalog
     }
 
     /**
+     * 宿主文件配置里的插件用途绑定表；键非法或不是数组时不静默降级为空表。
+     * 进程内 HTTP 与文件装配共用同一份提取逻辑，保证两侧拼出的登记表内容一致。
+     *
+     * @param array<array-key, mixed> $fileConfig
+     * @return array<array-key, mixed>
+     */
+    public static function resolveFileUsages(array $fileConfig): array
+    {
+        $bindings = $fileConfig['plugin_file_usages'] ?? [];
+        if (!is_array($bindings)) {
+            throw new \InvalidArgumentException('宿主插件文件用途绑定表形状非法');
+        }
+
+        return $bindings;
+    }
+
+    /**
+     * 内容级比对：HTTP 路由、任务类型与文件用途三段绑定逐键一致才算同一份登记表。
+     * 文件用途回调按宿主登记的同一回调身份比较，字符串键相同但闭包换人不算一致。
+     */
+    public function hasSameBindings(self $other): bool
+    {
+        if ($this->httpRoutes !== $other->httpRoutes || $this->taskTypes !== $other->taskTypes) {
+            return false;
+        }
+        if (array_keys($this->fileUsages) !== array_keys($other->fileUsages)) {
+            return false;
+        }
+        foreach ($this->fileUsages as $usage => $binding) {
+            $candidate = $other->fileUsages[$usage];
+            if ($binding['plugin'] !== $candidate['plugin']) {
+                return false;
+            }
+            if (!self::matchesCallback($binding['handler'], $candidate['handler'])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * 校验并规范化文件用途绑定。闭包按对象身份绑定；类方法/函数回调
      * 必须是真实 callable，避免把声明表写成可复制冒用的字符串口令。
      *

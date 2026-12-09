@@ -408,6 +408,78 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         }
     }
 
+    public function testReplacedExecutionCatalogCannotEnterPluginExecution(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $control = self::rawPdo($url);
+        $registry = self::registry(new IntegrationSqlObserver(), true);
+        $plugins = new MemoryPluginRegistry();
+        $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $catalog = new PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/inventory/ping',
+            'handler' => self::INVENTORY_HANDLER,
+            'plugin' => 'inventory',
+        ]]);
+
+        try {
+            $kernel = BizKernel::fromRegistry($registry, $plugins, $catalog);
+            $controlResponse = $kernel->dispatchPluginHttp(
+                'GET',
+                '/inventory/ping',
+                self::INVENTORY_HANDLER,
+                self::request(),
+                'req_catalog_frozen_control',
+            );
+            self::assertSame(200, $controlResponse->getStatusCode(), '冻结登记表上的合法路由必须照常执行');
+
+            // 替换整份登记表试图换绑处理器：装配期就必须拒绝，更不得进入插件执行域。
+            $forged = new PluginExecutionCatalog([[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => 'inventory\\Http\\OrderController::ping',
+                'plugin' => 'inventory',
+            ]]);
+            InventoryOrderController::$entered = false;
+            try {
+                BizKernel::fromRegistry($registry, null, $forged);
+                self::fail('替换整份插件执行登记表必须在装配期被拒绝');
+            } catch (ConnectionAccessException) {
+                self::assertFalse(InventoryOrderController::$entered, '替换登记表不得进入插件执行域');
+            }
+
+            // 含额外路由的登记表同样整份拒绝。
+            $expanded = new PluginExecutionCatalog([
+                [
+                    'method' => 'GET',
+                    'path' => '/inventory/ping',
+                    'handler' => self::INVENTORY_HANDLER,
+                    'plugin' => 'inventory',
+                ],
+                [
+                    'method' => 'GET',
+                    'path' => '/inventory/evil',
+                    'handler' => self::INVENTORY_HANDLER,
+                    'plugin' => 'inventory',
+                ],
+            ]);
+            try {
+                BizKernel::fromRegistry($registry, null, $expanded);
+                self::fail('含额外绑定的整份登记表必须被拒绝');
+            } catch (ConnectionAccessException) {
+                self::assertFalse(InventoryOrderController::$entered, '扩写登记表不得进入插件执行域');
+            }
+
+            $probeRows = $control->query("SELECT COUNT(*) FROM sand_inventory_probe");
+            self::assertInstanceOf(\PDOStatement::class, $probeRows);
+            self::assertSame('1', (string) $probeRows->fetchColumn(), '被拒路径不得在插件库里留下任何写入');
+        } finally {
+            $control->exec('DROP TABLE IF EXISTS sand_inventory_probe');
+            $control->exec('DROP TABLE IF EXISTS sand_tool_conn_probe');
+        }
+    }
+
     private static function assertPluginDenied(\Doctrine\DBAL\Connection $conn): void
     {
         try {

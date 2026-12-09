@@ -11,7 +11,8 @@ use Sandadmin\Module\Package\PluginRegistry;
 
 /**
  * 内核在插件执行入口注入的连接身份。
- * 外部调用方无法直接构造或签发，只能由宿主受信任调度内核经 PluginExecutionScope::dispatch() 签发并自动吊销；
+ * 外部调用方无法直接构造或签发，只能由 PluginExecutionScope 的类型化入口（HTTP/文件/任务）
+ * 在「签发-调用登记处理器-吊销」原子序列内签发并自动吊销；
  * 注册表每次取用都复核身份归属本注册表绑定的执行域、当前执行有效且插件仍处于内核 installed 状态。
  */
 final class PluginConnectionIdentity
@@ -26,7 +27,7 @@ final class PluginConnectionIdentity
     }
 
     /**
-     * @internal 仅供内核 PluginExecutionScope::dispatch() 签发；必须出示当前执行域登记的能力令牌。
+     * @internal 仅供内核 PluginExecutionScope 类型化入口在原子序列内签发；必须出示当前执行域登记的能力令牌。
      */
     public static function issueFromKernel(
         string $code,

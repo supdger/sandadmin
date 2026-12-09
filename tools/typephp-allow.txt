@@ -1,5 +1,5 @@
 # TypePHP 禁用写法白名单（tools/typephp_check.php）。一行一条：文件相对路径[:行号|*] #原因
 # 路径相对仓库根（如 server/src/Foo.php:12）；不带行号或 :* 整文件豁免。
 # 门禁文件只减不增：新增条目须人审并在 # 后写明原因与到期日。
-server/src/Http/BizKernel.php:194 # 插件 HTTP 控制器唯一实例化点：登记键先经 class_exists/method_exists 核验，且实例化权必须收归宿主；到期 2027-01-08
-server/src/Http/BizKernel.php:205 # 插件 HTTP 控制器唯一动作调用点：登记键先经 class_exists/method_exists 核验，调用面无可执行输入槽；到期 2027-01-08
+server/src/Http/BizKernel.php:189 # 插件 HTTP 控制器唯一实例化点：登记键先经 class_exists/method_exists 核验，且实例化权必须收归宿主；到期 2027-01-08
+server/src/Http/BizKernel.php:200 # 插件 HTTP 控制器唯一动作调用点：登记键先经 class_exists/method_exists 核验，调用面无可执行输入槽；到期 2027-01-08

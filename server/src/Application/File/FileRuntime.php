@@ -14,7 +14,6 @@ use Sandadmin\Domain\File\UsageAccess;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
-use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
@@ -59,7 +58,7 @@ final readonly class FileRuntime
                 $registry,
                 $fileConfig,
                 null,
-                PluginExecutionCatalog::fromDefaultFile(self::resolvePluginFileUsages($fileConfig)),
+                PluginExecutionCatalog::fromDefaultFile(PluginExecutionCatalog::resolveFileUsages($fileConfig)),
             );
         } catch (\Throwable $exception) {
             error_log('file 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
@@ -84,6 +83,7 @@ final readonly class FileRuntime
             $resolvedPlugins = new DbalPluginRegistry($database->dbal());
         }
         $registry->resolvePluginScope($resolvedPlugins);
+        $executionCatalog = $registry->resolveExecutionCatalog($executionCatalog);
         $pdo = $database->pdo();
         $storage = LocalFileStorage::open($config->root);
         $repository = new PdoFileRepository($pdo);
@@ -122,16 +122,13 @@ final readonly class FileRuntime
         if (!$this->registry instanceof ConnectionRegistry) {
             throw new ConnectionAccessException('文件运行时未绑定连接注册表，不能签发插件连接身份');
         }
-        $catalog = $this->executionCatalog ?? PluginExecutionCatalog::empty();
-        $pluginCode = $catalog->pluginForFileUsage($usageKey);
-        $trustedHandler = $catalog->fileUsageHandler($usageKey);
-        if ($pluginCode === null || $trustedHandler === null) {
-            throw new ConnectionAccessException('插件文件用途未在宿主注册主体绑定，禁止进入执行上下文');
-        }
+        $registry = $this->registry;
+        // 手工装配（未走 fromRegistry）的运行时在此补冻结：本地登记表只是候选，
+        // 与已冻结内容不一致当场拒绝，执行域内部只认注册表里的冻结实例。
+        $catalog = $registry->resolveExecutionCatalog($this->executionCatalog) ?? PluginExecutionCatalog::empty();
         if (!$catalog->matchesFileUsageHandler($usageKey, $handler)) {
             throw new ConnectionAccessException('插件文件用途回调与宿主注册处理器不一致，禁止进入执行上下文');
         }
-        $registry = $this->registry;
         $scope = $registry->resolvePluginScope($this->plugins);
         $requestScope = new RequestScope();
         $boundRequest = $requestId !== null && $requestId !== '';
@@ -141,15 +138,7 @@ final readonly class FileRuntime
         }
         $primaryError = null;
         try {
-            return $scope->dispatch(
-                $pluginCode,
-                PluginExecutionEntrypoint::File,
-                static function (PluginConnectionIdentity $identity) use ($trustedHandler, $registry): mixed {
-                    $closure = $trustedHandler instanceof \Closure ? $trustedHandler : \Closure::fromCallable($trustedHandler);
-
-                    return $closure->__invoke($identity, $registry);
-                },
-            );
+            return $scope->dispatchFileUsage($usageKey);
         } catch (\Throwable $error) {
             $primaryError = $error;
             throw $error;
@@ -166,22 +155,6 @@ final readonly class FileRuntime
                 }
             }
         }
-    }
-
-    /**
-     * 宿主文件配置里的插件用途绑定表；键非法或不是数组时不静默降级为空表。
-     *
-     * @param array<array-key, mixed> $fileConfig
-     * @return array<array-key, mixed>
-     */
-    private static function resolvePluginFileUsages(array $fileConfig): array
-    {
-        $bindings = $fileConfig['plugin_file_usages'] ?? [];
-        if (!is_array($bindings)) {
-            throw new ConnectionAccessException('宿主插件文件用途绑定表形状非法');
-        }
-
-        return $bindings;
     }
 
     /**

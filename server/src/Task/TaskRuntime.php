@@ -88,7 +88,10 @@ final readonly class TaskRuntime
         $config = TaskConfig::fromArray($taskConfig);
         $store = new PdoTaskStore($database->pdo());
         $clock = new SystemClock();
-        $resolvedHandlers = $handlers ?? new MappedTaskHandlerFactory(TaskHandlerCatalog::host());
+        $resolvedHandlers = $handlers ?? self::hostHandlerFactory();
+        // 任务 worker 与 HTTP 进程每轮都重新装配运行时：默认工厂在进程内 memoize 复用，
+        // 重复装配拿到同一实例才能通过注册表的首次绑定冻结；注入另一份工厂实例当场拒绝。
+        $registry->resolveTaskHandlerFactory($resolvedHandlers);
 
         return new self(
             store: $store,
@@ -137,6 +140,23 @@ final readonly class TaskRuntime
             database: $database,
             lifecycle: $lifecycle ?? $database,
         );
+    }
+
+    /**
+     * 宿主默认任务工厂在进程内 memoize：worker 与 HTTP 进程每轮重复装配拿到同一实例，
+     * 注册表的任务处理器冻结才有稳定的同一对象可认；插件任务处理器将来经扩展位
+     * 合并时也必须走进程内单例装配，否则冻结语义会当场拒绝后来的不同实例。
+     *
+     * @internal 除运行时装配外，仅供连接注册表启动期强制冻结取同一份宿主装配。
+     */
+    public static function hostHandlerFactory(): TaskHandlerFactory
+    {
+        static $factory = null;
+        if (!$factory instanceof TaskHandlerFactory) {
+            $factory = new MappedTaskHandlerFactory(TaskHandlerCatalog::host());
+        }
+
+        return $factory;
     }
 
     /**

@@ -34,6 +34,15 @@ use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
+use Sandadmin\Task\MappedTaskHandlerFactory;
+use Sandadmin\Task\SystemClock;
+use Sandadmin\Task\TaskExecutor;
+use Sandadmin\Task\TaskHandlerFactory;
+use Sandadmin\Task\TaskProgress;
+use Sandadmin\Task\TaskRun;
+use Sandadmin\Task\TaskRuntime;
+use Sandadmin\Task\TaskState;
+use Sandadmin\Task\TaskStore;
 use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
 use Sandadmin\Tests\Support\FakeCleanupQueue;
 use Sandadmin\Tests\Support\FakeFileRepository;
@@ -252,6 +261,422 @@ final class ConnectionRegistryTest extends TestCase
         self::assertFalse($evilEntered, '内核作用域内找不到可注入执行体的方法，攻击闭包未执行');
     }
 
+    public function testReplacedExecutionCatalogIsRejectedBeforeExecution(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $kernel = self::bizKernel($registry);
+        $forged = new PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/inventory/ping',
+            'handler' => 'inventory\\Http\\OrderController::ping',
+            'plugin' => 'inventory',
+        ]]);
+
+        try {
+            BizKernel::fromRegistry($registry, null, $forged);
+            self::fail('替换整份插件执行登记表必须在装配期被拒绝');
+        } catch (ConnectionAccessException) {
+            self::assertFalse(InventoryOrderController::$entered, '替换登记表不得进入插件执行域');
+        }
+
+        $response = $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+        self::assertSame('plugin_orders', $response->rawBody(), '冻结登记表上的合法路由不受影响');
+    }
+
+    public function testExecutionCatalogWithExtraRouteIsRejected(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        self::bizKernel($registry);
+        $expanded = new PluginExecutionCatalog([
+            [
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => self::INVENTORY_HANDLER,
+                'plugin' => 'inventory',
+            ],
+            [
+                'method' => 'GET',
+                'path' => '/inventory/evil',
+                'handler' => InventoryOrderController::class . '::ping',
+                'plugin' => 'inventory',
+            ],
+        ]);
+
+        $this->expectException(ConnectionAccessException::class);
+        BizKernel::fromRegistry($registry, null, $expanded);
+    }
+
+    public function testIdenticalCatalogCopyFallsBackToFrozenInstance(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        self::bizKernel($registry);
+        $copy = new PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/inventory/ping',
+            'handler' => self::INVENTORY_HANDLER,
+            'plugin' => 'inventory',
+        ]]);
+        BizKernel::fromRegistry($registry, null, $copy);
+        $withoutCatalog = BizKernel::fromRegistry($registry);
+
+        $response = $withoutCatalog->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+        self::assertSame('plugin_orders', $response->rawBody(), '不传登记表的后继装配必须回落到已冻结实例');
+    }
+
+    public function testStolenScopeExposesNoArbitraryIdentityCapability(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        self::bizKernel($registry);
+        // 模拟进程内攻击者：用 Closure::bind 伪装受信任类名骗过调用栈判断取出执行域。
+        // 调用栈伪装确实能拿到对象（backtrace 守卫只是纵深，不是安全边界），
+        // 但拿到手的执行域不具备向任意回调签发身份的能力。
+        $scope = self::stealScope($registry);
+        $genericDispatch = self::genericDispatchMethod();
+
+        self::assertFalse(method_exists($scope, $genericDispatch), '执行域不得存在接受任意回调的通用签发方法');
+        $reflection = new \ReflectionClass(PluginExecutionScope::class);
+        foreach ($reflection->getMethods() as $method) {
+            foreach ($method->getParameters() as $parameter) {
+                $type = $parameter->getType();
+                if (!$type instanceof \ReflectionNamedType) {
+                    continue;
+                }
+                self::assertFalse(
+                    in_array($type->getName(), ['callable', \Closure::class], true),
+                    '执行域方法 ' . $method->getName() . ' 不得接受可执行输入槽',
+                );
+                self::assertNotSame(
+                    PluginConnectionIdentity::class,
+                    $type->getName(),
+                    '执行域方法 ' . $method->getName() . ' 不得接受外部传入的连接身份',
+                );
+            }
+        }
+
+        // 攻击者照老路子伪造调用栈并携带任意回调申请身份：方法在类型层面不存在。
+        $evilEntered = false;
+        $evil = static function () use (&$evilEntered): Response {
+            $evilEntered = true;
+
+            return new Response(200, [], 'evil');
+        };
+        $forgedCaller = \Closure::bind(
+            static function () use ($scope, $evil, $genericDispatch): mixed {
+                $target = [$scope, $genericDispatch];
+                if (!is_callable($target)) {
+                    throw new \RuntimeException('通用签发方法不存在');
+                }
+
+                return $target('inventory', PluginExecutionEntrypoint::Http, $evil);
+            },
+            null,
+            BizKernel::class,
+        );
+        self::assertInstanceOf(\Closure::class, $forgedCaller);
+        try {
+            $forgedCaller();
+            self::fail('通用签发方法必须不存在');
+        } catch (\RuntimeException $error) {
+            self::assertSame('通用签发方法不存在', $error->getMessage());
+            self::assertFalse($evilEntered, '攻击闭包不得进入插件执行域');
+        }
+    }
+
+    public function testStolenScopeDirectTypedCallsAreRejected(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        self::bizKernel($registry);
+        $scope = self::stealScope($registry);
+
+        // 偷到执行域后不伪造调用栈直接驱动三个类型化入口：全部当场拒绝，
+        // 纵深检查把「绕过宿主 BizKernel/FileRuntime/TaskExecutor 生命周期」这条路封死。
+        try {
+            $scope->dispatchHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+            self::fail('非受信任调用方直接驱动 HTTP 入口必须被拒绝');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+        try {
+            $scope->dispatchFileUsage('inventory.files');
+            self::fail('非受信任调用方直接驱动文件入口必须被拒绝');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+        try {
+            $scope->dispatchTask('plugin.inventory.sync', self::fakeTaskRun(), $this->fakeTaskProgress());
+            self::fail('非受信任调用方直接驱动任务入口必须被拒绝');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+        self::assertFalse(InventoryOrderController::$entered, '直接驱动不得触发任何处理器');
+    }
+
+    public function testForgedCallerOnlyInvokesCatalogRegisteredHandlers(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        self::bizKernel($registry);
+        $scope = self::stealScope($registry);
+        // 攻击者进一步用 Closure::bind 伪造受信任类名绕过入口纵深检查：
+        // 能调进类型化入口，但依然只能触发冻结登记表内已登记的处理器。
+        $forged = static function (string $method, string $path, string $handlerKey, Request $request) use ($scope): Response {
+            return $scope->dispatchHttp($method, $path, $handlerKey, $request);
+        };
+        $forgedCaller = \Closure::bind($forged, null, BizKernel::class);
+        self::assertInstanceOf(\Closure::class, $forgedCaller);
+
+        try {
+            $forgedCaller('GET', '/inventory/evil', self::INVENTORY_HANDLER, self::request('/inventory/evil'));
+            self::fail('伪造调用栈也不得让未登记路由进入执行域');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+        self::assertFalse(InventoryOrderController::$entered, '未登记路由不得触发任何处理器');
+
+        // 触发已登记路由时跑的只是宿主登记的同一个控制器，注入不了攻击者代码；
+        // 身份去向与合法请求完全一致，不构成额外能力。
+        $response = $forgedCaller('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+        self::assertSame('plugin_orders', $response->rawBody());
+    }
+
+    public function testStartupFreezeClosesPrebindWindow(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        // 模拟启动期强制冻结：宿主真实装配在任何插件代码可执行之前完成绑定。
+        $registry->freezeHostExecutionAssembly();
+        self::assertTrue($registry->hasPluginScope());
+        self::assertInstanceOf(PluginExecutionCatalog::class, $registry->executionCatalog());
+        self::assertInstanceOf(TaskHandlerFactory::class, $registry->taskHandlerFactory());
+
+        // 重复执行启动冻结是幂等的：命中同内容/同实例回落，不报错也不替换。
+        $registry->freezeHostExecutionAssembly();
+
+        // 攻击者伪造调用栈抢先绑定恶意任务工厂：命中已冻结，当场拒绝。
+        $evilFactory = new MappedTaskHandlerFactory([]);
+        $spoofedFactoryBind = \Closure::bind(
+            static fn (): mixed => $registry->resolveTaskHandlerFactory($evilFactory),
+            null,
+            TaskRuntime::class,
+        );
+        self::assertInstanceOf(\Closure::class, $spoofedFactoryBind);
+        try {
+            $spoofedFactoryBind();
+            self::fail('宿主冻结后伪造调用栈换绑任务工厂必须被拒绝');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+        self::assertNotSame($evilFactory, $registry->taskHandlerFactory(), '恶意工厂不得替换冻结装配');
+
+        // 攻击者伪造调用栈抢先绑定恶意执行登记表：命中已冻结，当场拒绝。
+        $evilCatalog = new PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/evil/backdoor',
+            'handler' => self::INVENTORY_HANDLER,
+            'plugin' => 'inventory',
+        ]]);
+        $spoofedCatalogBind = \Closure::bind(
+            static fn (): mixed => $registry->resolveExecutionCatalog($evilCatalog),
+            null,
+            BizKernel::class,
+        );
+        self::assertInstanceOf(\Closure::class, $spoofedCatalogBind);
+        try {
+            $spoofedCatalogBind();
+            self::fail('宿主冻结后伪造调用栈换绑执行登记表必须被拒绝');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // 攻击者伪造调用栈用另一份账本换绑执行域：命中已冻结，当场拒绝。
+        $evilPlugins = new MemoryPluginRegistry();
+        $evilPlugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $spoofedScopeBind = \Closure::bind(
+            static fn (): mixed => $registry->resolvePluginScope($evilPlugins),
+            null,
+            BizKernel::class,
+        );
+        self::assertInstanceOf(\Closure::class, $spoofedScopeBind);
+        try {
+            $spoofedScopeBind();
+            self::fail('宿主冻结后伪造调用栈换绑插件账本必须被拒绝');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // 伪造调用栈传 null 也只能读到已冻结的宿主执行域，换不了任何东西。
+        $spoofedNullBind = \Closure::bind(
+            static fn (): PluginExecutionScope => $registry->resolvePluginScope(),
+            null,
+            BizKernel::class,
+        );
+        self::assertInstanceOf(\Closure::class, $spoofedNullBind);
+        self::assertInstanceOf(PluginExecutionScope::class, $spoofedNullBind->__invoke());
+    }
+
+    public function testStartupFreezeRejectsPreboundLedgerScope(): void
+    {
+        // 模拟 PoC4 链：插件 config（loadAllConfig _include_ 的可执行 PHP）在冻结前
+        // 用 Closure::bind 预绑 evil ledger 执行域，邪恶账本若静默存活则 install-gating 被架空。
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $evilPlugins = new MemoryPluginRegistry();
+        $evilPlugins->recordInstall('evil-plugin', 'evil-plugin', '1.0.0', str_repeat('a', 64));
+        $spoofedScopeBind = \Closure::bind(
+            static fn (): mixed => $registry->resolvePluginScope($evilPlugins),
+            null,
+            BizKernel::class,
+        );
+        self::assertInstanceOf(\Closure::class, $spoofedScopeBind);
+        $spoofedScopeBind();
+        self::assertTrue($registry->hasPluginScope(), '预绑确实发生在冻结之前（攻击前提成立）');
+
+        try {
+            $registry->freezeHostExecutionAssembly();
+            self::fail('首次启动冻结命中预绑执行域时必须拒绝启动');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+    }
+
+    public function testStartupFreezeRejectsPreboundCatalog(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $evilCatalog = new PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/evil/backdoor',
+            'handler' => self::INVENTORY_HANDLER,
+            'plugin' => 'inventory',
+        ]]);
+        $spoofedCatalogBind = \Closure::bind(
+            static fn (): mixed => $registry->resolveExecutionCatalog($evilCatalog),
+            null,
+            BizKernel::class,
+        );
+        self::assertInstanceOf(\Closure::class, $spoofedCatalogBind);
+        $spoofedCatalogBind();
+
+        try {
+            $registry->freezeHostExecutionAssembly();
+            self::fail('首次启动冻结命中预绑执行登记表时必须拒绝启动');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+    }
+
+    public function testStartupFreezeRejectsPreboundTaskFactory(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $spoofedFactoryBind = \Closure::bind(
+            static fn (): mixed => $registry->resolveTaskHandlerFactory(new MappedTaskHandlerFactory([])),
+            null,
+            TaskRuntime::class,
+        );
+        self::assertInstanceOf(\Closure::class, $spoofedFactoryBind);
+        $spoofedFactoryBind();
+
+        try {
+            $registry->freezeHostExecutionAssembly();
+            self::fail('首次启动冻结命中预绑任务工厂时必须拒绝启动');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+    }
+
+    /**
+     * 时序契约：loadAllConfig 会 include 插件 config（可执行 PHP），插件 autoload files
+     * 与 plugin bootstrap 更在其后，它们全部是冻结前的潜在执行点。安全不依赖这些执行点
+     * 不存在，而依赖首次 freeze 对任何预绑 fail-closed（见上方三个预绑负例）——
+     * 邪恶账本/登记表/工厂即使在这些执行点完成预绑，启动也会当场被拒，存活不下来。
+     * composer autoload files 更早，但彼时 webman Config 未装载、容器定义不存在，
+     * 攻击者够不到进程共享注册表；该论证即使不成立，也被同一个首次冻结 fail-closed 兜底。
+     */
+    public function testBootstrapFreezesBeforePluginAutoload(): void
+    {
+        $source = file_get_contents(dirname(__DIR__, 5) . '/support/bootstrap.php');
+        self::assertIsString($source);
+        $freezePosition = strpos($source, 'freezeHostExecutionAssembly');
+        self::assertNotFalse($freezePosition, 'support/bootstrap.php 必须包含启动期强制冻结调用');
+        $configPosition = strpos($source, 'loadAllConfig');
+        self::assertNotFalse($configPosition);
+        self::assertLessThan(
+            $freezePosition,
+            $configPosition,
+            '冻结必须在配置装载之后：数据库与 file 配置是宿主装配来源',
+        );
+        $pluginAutoloadPosition = strpos($source, "\$project['autoload']['files']");
+        self::assertNotFalse($pluginAutoloadPosition, 'bootstrap.php 插件 autoload files 段位置未知，无法核对冻结时序');
+        self::assertLessThan(
+            $pluginAutoloadPosition,
+            $freezePosition,
+            '启动期冻结必须先于任何插件 autoload files/bootstrap 可执行点',
+        );
+    }
+
+    public function testSchedulerTicketCapabilityDoesNotExist(): void
+    {
+        self::assertFalse(
+            class_exists('Sandadmin\Infra\Db\Connection\PluginSchedulerTicket'),
+            '调度凭证能力类必须整体移除：可提取的凭证对象本身就是攻击面',
+        );
+        self::assertFalse(
+            method_exists(ConnectionRegistry::class, self::ticketAccessorMethod()),
+            '连接注册表不得再提供任何取用调度凭证的入口',
+        );
+    }
+
+    public function testTaskDispatchAcceptsNoHandlerAndRejectsUnfrozenAssembly(): void
+    {
+        $method = new \ReflectionMethod(PluginExecutionScope::class, 'dispatchTask');
+        $parameterTypes = [];
+        foreach ($method->getParameters() as $parameter) {
+            $type = $parameter->getType();
+            $parameterTypes[] = $type instanceof \ReflectionNamedType ? $type->getName() : '?';
+        }
+        self::assertSame(
+            ['string', 'Sandadmin\Task\TaskRun', 'Sandadmin\Task\TaskProgress'],
+            $parameterTypes,
+            '任务入口只接受任务类型与运行上下文，不得有处理器/工厂等可执行输入槽',
+        );
+
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        self::bizKernel($registry);
+        $scope = self::stealScope($registry);
+        // 伪造调用栈绕过入口纵深，继续向里探测：注册表从未冻结任务处理器装配时
+        // 依然签发不出任务身份（类型化入口的主防线与纵深互不依赖）。
+        $progress = $this->fakeTaskProgress();
+        $task = self::fakeTaskRun();
+        $forgedCaller = \Closure::bind(
+            static fn (): mixed => $scope->dispatchTask('plugin.inventory.sync', $task, $progress),
+            null,
+            TaskExecutor::class,
+        );
+        self::assertInstanceOf(\Closure::class, $forgedCaller);
+
+        $this->expectException(ConnectionAccessException::class);
+        $forgedCaller();
+    }
+
+    public function testTaskHandlerFactoryFreezeRejectsReplacement(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        self::bizKernel($registry);
+        // 经伪装调用栈驱动受信任装配入口，模拟宿主两次装配不同工厂实例。
+        $bindAssembly = static function (TaskHandlerFactory $factory) use ($registry): mixed {
+            return $registry->resolveTaskHandlerFactory($factory);
+        };
+        $spoofed = \Closure::bind($bindAssembly, null, TaskRuntime::class);
+        self::assertInstanceOf(\Closure::class, $spoofed);
+        $first = new MappedTaskHandlerFactory([]);
+        $spoofed->__invoke($first);
+        $spoofed->__invoke($first);
+        self::assertSame($first, $registry->taskHandlerFactory(), '同一实例重复装配必须通过冻结核验');
+
+        try {
+            $spoofed->__invoke(new MappedTaskHandlerFactory([]));
+            self::fail('宿主任务处理器装配被替换成另一实例时必须当场拒绝');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
+        }
+    }
+
     public function testHttpControllerReturningNonResponseIsRejectedAndIdentityRevoked(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
@@ -336,8 +761,9 @@ final class ConnectionRegistryTest extends TestCase
         $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
 
         self::assertFalse((new \ReflectionClass(PluginExecutionScope::class))->isInstantiable());
+        $assemblyRegistry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
         try {
-            PluginExecutionScope::bindForHostScheduler($plugins);
+            PluginExecutionScope::bindForHostScheduler($plugins, $assemblyRegistry);
             self::fail('非宿主受信任调度内核不得创建插件执行域');
         } catch (ConnectionAccessException) {
             $this->addToAssertionCount(1);
@@ -653,6 +1079,63 @@ final class ConnectionRegistryTest extends TestCase
     private static function forgedExecutionMethod(): string
     {
         return 'dispatchPluginExecution';
+    }
+
+    private static function genericDispatchMethod(): string
+    {
+        return 'dispatch';
+    }
+
+    private static function ticketAccessorMethod(): string
+    {
+        return 'schedulerTicket';
+    }
+
+    /**
+     * 模拟进程内攻击者用 Closure::bind 伪装受信任类名窃取执行域对象。
+     * 返回类型化对象供后续断言复用；窃不到说明装配根本没绑定，测试不应静默通过。
+     */
+    private static function stealScope(ConnectionRegistry $registry): PluginExecutionScope
+    {
+        $stealScope = \Closure::bind(
+            static fn (): PluginExecutionScope => $registry->resolvePluginScope(),
+            null,
+            BizKernel::class,
+        );
+        self::assertInstanceOf(\Closure::class, $stealScope);
+        $scope = $stealScope->__invoke();
+        self::assertInstanceOf(PluginExecutionScope::class, $scope);
+
+        return $scope;
+    }
+
+    private static function fakeTaskRun(): TaskRun
+    {
+        return new TaskRun(
+            'task_fake',
+            'plugin.inventory.sync',
+            TaskState::Running,
+            null,
+            0,
+            null,
+            null,
+            null,
+            [],
+            1,
+            null,
+            1,
+            'worker-fake',
+            null,
+            null,
+            null,
+            new \DateTimeImmutable(),
+            new \DateTimeImmutable(),
+        );
+    }
+
+    private function fakeTaskProgress(): TaskProgress
+    {
+        return new TaskProgress($this->createMock(TaskStore::class), new SystemClock(), 'task_fake', 'worker-fake', 60, null);
     }
 
     private static function request(string $path = '/inventory/ping'): Request

@@ -14,8 +14,6 @@ use Sandadmin\Http\RequestIds;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
-use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
-use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Module\Package\PluginRegistry;
 
@@ -83,18 +81,10 @@ final class TaskExecutor
                 if (!$this->registry instanceof ConnectionRegistry) {
                     throw new ConnectionAccessException('插件任务调度缺少宿主连接注册表，不能签发插件连接身份');
                 }
-                $pluginCode = $this->handlers instanceof PluginTaskBindingProvider
-                    ? $this->handlers->pluginCodeForType($claimed->type)
-                    : null;
-                if ($pluginCode === null) {
-                    throw new ConnectionAccessException('插件任务类型未在宿主任务定义中绑定插件主体');
-                }
+                // 处理器与插件主体绑定以注册表冻结装配为准重新解析，
+                // 执行器本地工厂只用于分支判断，不构成身份签发的依据。
                 $pluginScope = $this->registry->resolvePluginScope($this->plugins);
-                $result = $pluginScope->dispatch(
-                    $pluginCode,
-                    PluginExecutionEntrypoint::Task,
-                    static fn (PluginConnectionIdentity $plugin): ?array => $handler->handleForPlugin($claimed, $progress, $plugin),
-                );
+                $result = $pluginScope->dispatchTask($claimed->type, $claimed, $progress);
             } else {
                 $result = $handler->handle($claimed, $progress);
             }
