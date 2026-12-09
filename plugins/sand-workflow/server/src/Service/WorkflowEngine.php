@@ -556,10 +556,8 @@ final class WorkflowEngine
     {
         $this->assertFreshAction($orgId, $requestId, $this->asInt($taskRow['id']), $actorId === 0 ? 'escalate' : 'transfer');
         $tokenId = $this->asInt($taskRow['token_id']);
-        foreach ($this->store->tasksOfToken($orgId, $tokenId) as $row) {
-            if (($row['state'] ?? '') === 'pending' && $this->asInt($row['assignee_id']) === $targetUserId) {
-                throw new ConflictException('接收人已经有当前节点待办');
-            }
+        if ($this->asInt($taskRow['assignee_id']) === $targetUserId) {
+            throw new ConflictException('接收人已经是当前处理人');
         }
         $time = $this->nowText();
         $taskId = $this->asInt($taskRow['id']);

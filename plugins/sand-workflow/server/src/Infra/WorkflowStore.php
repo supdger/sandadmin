@@ -235,7 +235,7 @@ final class WorkflowStore
     public function dueTasks(int $orgId, string $time, int $limit): array
     {
         return $this->rows(
-            'SELECT ' . self::TASK_COLUMNS . ' FROM sand_workflow_task WHERE org_id = ? AND state = \'pending\' AND due_time IS NOT NULL AND due_time <= ? AND delete_time IS NULL ORDER BY due_time, id LIMIT ' . max(1, $limit),
+            'SELECT ' . self::TASK_COLUMNS . ' FROM sand_workflow_task WHERE org_id = ? AND state = \'pending\' AND due_time IS NOT NULL AND due_time <= ? AND NOT (timeout_action = \'remind\' AND reminded_time IS NOT NULL) AND delete_time IS NULL ORDER BY due_time, id LIMIT ' . max(1, $limit),
             [$orgId, $time],
         );
     }

@@ -40,6 +40,22 @@ final class TimeoutScanTest extends IntegrationTest
     }
 
     #[DataProvider('drivers')]
+    public function testRemindedTasksDoNotFillScanLimit(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $ids = $this->publish($engine, $this->simpleFlow('all', [11, 12], ['minutes' => 1, 'action' => 'remind']), 'remindlimit');
+        $this->start($engine, $ids['definition_id']);
+        $this->makeDue($connection);
+
+        $first = $engine->scanTimeouts(10, 1);
+        $second = $engine->scanTimeouts(10, 1);
+
+        self::assertSame(1, $first['reminded']);
+        self::assertSame(1, $second['reminded']);
+    }
+
+    #[DataProvider('drivers')]
     public function testEscalationMovesTaskOnce(string $driver): void
     {
         [$connection, $engine] = $this->engine($driver);
@@ -59,6 +75,29 @@ final class TimeoutScanTest extends IntegrationTest
         self::assertSame('pending', $detail['tasks'][1]['state']);
         self::assertSame('13', (string) $detail['tasks'][1]['assignee_id']);
         self::assertSame('none', $detail['tasks'][1]['timeout_action']);
+    }
+
+    #[DataProvider('drivers')]
+    public function testEscalationAllowsSameTargetAcrossSeats(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $ids = $this->publish($engine, $this->simpleFlow('all', [11, 12], ['minutes' => 1, 'action' => 'escalate', 'escalate_to' => 13]), 'escalateseats');
+        $instance = $this->start($engine, $ids['definition_id']);
+        $instanceId = (int) $instance['id'];
+        $this->makeDue($connection);
+
+        $result = $engine->scanTimeouts(10);
+
+        self::assertSame(2, $result['escalated']);
+        $pending = [];
+        foreach ($engine->instanceDetail(10, $instanceId)['tasks'] as $task) {
+            if (($task['state'] ?? '') === 'pending') {
+                $pending[] = $task;
+            }
+        }
+        self::assertCount(2, $pending);
+        self::assertSame(['13', '13'], array_map(static fn(array $task): string => (string) $task['assignee_id'], $pending));
     }
 
     #[DataProvider('drivers')]
