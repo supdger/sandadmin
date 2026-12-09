@@ -297,7 +297,7 @@ final class ChunkUploadServiceTest extends TestCase
         }
         self::assertSame(UploadSessionState::Aborted, $service->session(1, $session->id, 7)->state);
     }
-    public function testCompletionRejectedAfterAbortReclaimsUnpublishedAttachment(): void
+    public function testCompletionRejectedAfterAbortReclaimsUnpublishedFile(): void
     {
         $content = self::content();
         $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
