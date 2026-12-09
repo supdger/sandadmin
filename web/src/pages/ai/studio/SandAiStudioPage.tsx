@@ -65,7 +65,7 @@ export function SandAiStudioPage() {
     queryFn: () => sandAiApi.listConversations({ page: conversationPage, page_size: CONVERSATION_PAGE_SIZE }),
   });
 
-  const selectedId = chosenId ?? conversations.data?.items[0]?.id ?? null;
+  const selectedId = chosenId ?? (conversationPage === 1 ? (conversations.data?.items[0]?.id ?? null) : null);
   const surfaces = selectedId ? (surfaceStore[selectedId] ?? EMPTY_SURFACE_MAP) : EMPTY_SURFACE_MAP;
 
   const messages = useQuery({
