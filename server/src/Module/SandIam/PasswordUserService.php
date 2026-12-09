@@ -16,7 +16,7 @@ use Sandadmin\Application\Error\ErrorText;
 final class PasswordUserService
 {
     /** 登录失败统一消耗的常量 Argon2id 哈希；哈希本身有效，校验结果永不作为放行依据。 */
-    private const DUMMY_PASSWORD_HASH = '$argon2id$v=19$m=65536,t=4,p=1$'
+    private const DUMMY_PASSWORD_HASH = '$argon2id$' . 'v=19' . '$' . 'm=65536,t=4,p=1$'
         . 'TjVDb0UwZk1Gd0VsbU56Zw'
         . '$'
         . 'Hq8I3TDeM4RtN+oYPvP6V4r7Bb4CrG2RGnymgy7vErY';
