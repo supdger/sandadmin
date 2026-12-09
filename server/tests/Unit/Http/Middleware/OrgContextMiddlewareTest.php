@@ -187,6 +187,28 @@ final class OrgContextMiddlewareTest extends TestCase
         }
     }
 
+    public function testPhasedDisabledAuthStillBindsSingleOrgForLegacyFrontend(): void
+    {
+        Context::reset();
+        $store = new OrgContextStore();
+        $middleware = new OrgContextMiddleware(authRequired: false);
+        try {
+            $response = $middleware->process(
+                self::request(),
+                static function () use ($store): Response {
+                    self::assertSame(1, $store->requireCurrent()->org()->orgId());
+
+                    return new Response(204);
+                },
+            );
+        } finally {
+            Context::destroy();
+        }
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertNull($store->get());
+    }
+
     public function testProviderReceivesRequestedOrgUserAndTrace(): void
     {
         $provider = new class implements TenantContextProviderInterface {
@@ -447,6 +469,32 @@ final class OrgContextMiddlewareTest extends TestCase
         self::assertInstanceOf(\Psr\Container\ContainerInterface::class, $container);
         self::assertInstanceOf(\Sandadmin\Domain\Tenancy\SingleOrgContextProvider::class, $container->get(\Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class));
         self::assertInstanceOf(OrgContextMiddleware::class, $container->get(OrgContextMiddleware::class));
+    }
+
+    public function testContainerKeepsSessionGatesPausedDuringPhasedRollout(): void
+    {
+        $container = require dirname(__DIR__, 4) . '/config/container.php';
+        self::assertInstanceOf(\Psr\Container\ContainerInterface::class, $container);
+        $auth = $container->get(\Sandadmin\Http\Middleware\AuthMiddleware::class);
+        $sudo = $container->get(\Sandadmin\Http\Middleware\SudoMiddleware::class);
+        $org = $container->get(OrgContextMiddleware::class);
+        self::assertInstanceOf(\Sandadmin\Http\Middleware\AuthMiddleware::class, $auth);
+        self::assertInstanceOf(\Sandadmin\Http\Middleware\SudoMiddleware::class, $sudo);
+        self::assertInstanceOf(OrgContextMiddleware::class, $org);
+
+        Context::reset();
+        try {
+            $request = self::request(['Authorization' => 'Bearer legacy-token']);
+            $authResponse = $auth->process($request, static fn (): Response => new Response(204));
+            $sudoResponse = $sudo->process($request, static fn (): Response => new Response(204));
+            $orgResponse = $org->process($request, static fn (): Response => new Response(204));
+        } finally {
+            Context::destroy();
+        }
+
+        self::assertSame(204, $authResponse->getStatusCode());
+        self::assertSame(204, $sudoResponse->getStatusCode());
+        self::assertSame(204, $orgResponse->getStatusCode());
     }
 
     public function testContainerRebindingCarriesProviderAndShardResolver(): void

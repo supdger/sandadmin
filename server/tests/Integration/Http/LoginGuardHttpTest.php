@@ -57,6 +57,16 @@ final class LoginGuardHttpTest extends TestCase
             $started = true;
             $this->waitLive($port);
 
+            // 第三步分步启用：完整 Cookie 登录链进后续 PR 前，FE0 Bearer 前端不能被新会话门禁拦住。
+            $legacy = self::curl(
+                'GET',
+                'http://127.0.0.1:' . $port . '/api/admin/v1/me',
+                null,
+                ['Authorization: Bearer fe0-transition-token'],
+            );
+            self::assertSame(200, $legacy['status'], (string) json_encode($legacy['body']));
+            self::assertSame('OK', $legacy['body']['code'] ?? null);
+
             $wrong = $this->passwordRequest($port, $passwordSession, 'wrong-password', 'Aa1!' . bin2hex(random_bytes(6)));
             self::assertSame(422, $wrong['status']);
             self::assertSame('VALIDATION_FAILED', $wrong['body']['code'] ?? null);

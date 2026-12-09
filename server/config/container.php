@@ -17,6 +17,11 @@ declare(strict_types=1);
 
 $container = new Webman\Container;
 
+// 第三步分步启用：完整验证码 + Cookie 登录链在后续 PR 落地前，先不让
+// 新会话/sudo 门禁拦截 FE0 Bearer 前端。类构造默认仍是启用，后续登录 PR
+// 把这处装配改回启用并删除本说明。
+$sessionGateEnabled = false;
+
 // 进程级数据库连接账本：config/container.php 在 worker 启动后才装载，
 // 容器实例不跨进程共享；对象只在首次取库时按活动驱动建立本进程连接。
 $definitions = [
@@ -39,7 +44,7 @@ $definitions = [
     Sandadmin\Domain\Tenancy\ShardResolverInterface::class => static function (): Sandadmin\Domain\Tenancy\ShardResolverInterface {
         return new Sandadmin\Domain\Tenancy\DefaultShardResolver();
     },
-    Sandadmin\Http\Middleware\OrgContextMiddleware::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Http\Middleware\OrgContextMiddleware {
+    Sandadmin\Http\Middleware\OrgContextMiddleware::class => static function (Psr\Container\ContainerInterface $container) use ($sessionGateEnabled): Sandadmin\Http\Middleware\OrgContextMiddleware {
         $provider = $container->get(Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class);
         if (!$provider instanceof Sandadmin\Domain\Tenancy\TenantContextProviderInterface) {
             throw new RuntimeException('组织上下文 provider 未实现 TenantContextProviderInterface');
@@ -49,7 +54,7 @@ $definitions = [
             throw new RuntimeException('组织分片解析器未实现 ShardResolverInterface');
         }
 
-        return new Sandadmin\Http\Middleware\OrgContextMiddleware($provider, $shards);
+        return new Sandadmin\Http\Middleware\OrgContextMiddleware($provider, $shards, authRequired: $sessionGateEnabled);
     },
     Sandadmin\Infra\Db\ProcessDatabase::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Db\ProcessDatabase {
         $database = null;
@@ -111,7 +116,7 @@ $definitions = [
             );
         });
     },
-    Sandadmin\Http\Middleware\AuthMiddleware::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Http\Middleware\AuthMiddleware {
+    Sandadmin\Http\Middleware\AuthMiddleware::class => static function (Psr\Container\ContainerInterface $container) use ($sessionGateEnabled): Sandadmin\Http\Middleware\AuthMiddleware {
         $authenticator = $container->get(Sandadmin\Domain\Auth\Authenticator::class);
         if (!$authenticator instanceof Sandadmin\Domain\Auth\Authenticator) {
             throw new RuntimeException('认证器未实现 Authenticator');
@@ -122,7 +127,15 @@ $definitions = [
             throw new RuntimeException('公开认证路由登记表未绑定');
         }
 
-        return new Sandadmin\Http\Middleware\AuthMiddleware($authenticator, new Sandadmin\Http\RequestContextStore(), $publicRoutes);
+        return new Sandadmin\Http\Middleware\AuthMiddleware(
+            $authenticator,
+            new Sandadmin\Http\RequestContextStore(),
+            $publicRoutes,
+            enforcementEnabled: $sessionGateEnabled,
+        );
+    },
+    Sandadmin\Http\Middleware\SudoMiddleware::class => static function () use ($sessionGateEnabled): Sandadmin\Http\Middleware\SudoMiddleware {
+        return new Sandadmin\Http\Middleware\SudoMiddleware(enforcementEnabled: $sessionGateEnabled);
     },
 ];
 

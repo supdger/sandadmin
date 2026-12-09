@@ -39,12 +39,16 @@ final class AuthMiddleware implements MiddlewareInterface
         private readonly Authenticator $authenticator,
         private readonly RequestContextStore $contexts,
         ?AuthPublicRoutes $publicRoutes = null,
+        private readonly bool $enforcementEnabled = true,
     ) {
         $this->publicRoutes = $publicRoutes ?? new AuthPublicRoutes();
     }
 
     public function process(Request $request, callable $handler): Response
     {
+        if (!$this->enforcementEnabled) {
+            return $this->downstream($request, $handler);
+        }
         if (!$this->requiresAuthentication($request)) {
             return $this->downstream($request, $handler);
         }

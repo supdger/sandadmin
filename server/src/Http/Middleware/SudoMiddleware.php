@@ -28,7 +28,7 @@ use Webman\MiddlewareInterface;
  */
 final class SudoMiddleware implements MiddlewareInterface
 {
-    private readonly SudoStore $store;
+    private readonly ?SudoStore $store;
 
     private readonly SecurityClock $clock;
 
@@ -40,8 +40,9 @@ final class SudoMiddleware implements MiddlewareInterface
         ?SudoStore $store = null,
         ?SecurityClock $clock = null,
         ?RequestContextStore $contexts = null,
+        private readonly bool $enforcementEnabled = true,
     ) {
-        if ($store === null) {
+        if ($store === null && $enforcementEnabled) {
             $database = ProcessDatabase::fromWebman();
             if ($database === null) {
                 throw new \RuntimeException(ErrorText::detail('sudo_database_missing'));
@@ -56,17 +57,29 @@ final class SudoMiddleware implements MiddlewareInterface
 
     public function process(Request $request, callable $handler): Response
     {
+        if (!$this->enforcementEnabled) {
+            return $this->downstream($request, $handler);
+        }
         $requestId = $this->contexts->ensure($request)->requestId;
         $user = $this->contexts->get()?->user;
         if ($user === null || !ctype_digit($user->id) || $user->sessionId === null) {
             return $this->reject($requestId, 401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED));
         }
-        if (!$this->store->isSudoActive((int) $user->id, $user->sessionId, $this->clock->now())) {
+        $store = $this->store;
+        if ($store === null) {
+            throw new \RuntimeException(ErrorText::detail('sudo_database_missing'));
+        }
+        if (!$store->isSudoActive((int) $user->id, $user->sessionId, $this->clock->now())) {
             $required = new SudoRequiredException();
 
             return $this->reject($requestId, $required->httpStatus(), $required->errorCode(), $required->getMessage());
         }
 
+        return $this->downstream($request, $handler);
+    }
+
+    private function downstream(Request $request, callable $handler): Response
+    {
         if (!$handler instanceof \Closure) {
             throw new \RuntimeException(ErrorText::detail('sudo_handler_invalid'));
         }

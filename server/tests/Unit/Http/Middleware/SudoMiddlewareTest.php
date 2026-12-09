@@ -53,6 +53,15 @@ final class SudoMiddlewareTest extends TestCase
         self::assertSame(204, $response->getStatusCode());
     }
 
+    public function testPhasedDisabledModePassesWithoutSession(): void
+    {
+        $middleware = new SudoMiddleware(enforcementEnabled: false);
+
+        $response = $middleware->process($this->requestWithUser(null), static fn (): Response => new Response(204));
+
+        self::assertSame(204, $response->getStatusCode());
+    }
+
     public function testUnauthenticatedOrSessionlessUserIsRejectedAsUnauthenticated(): void
     {
         $response = $this->middleware->process($this->requestWithUser(new AuthenticatedUser('1', 1)), static fn (Request $current): Response => new Response(204));

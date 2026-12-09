@@ -12,9 +12,12 @@ use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Application\Security\SecurityHeadersConfig;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Http\AuthPublicRoutes;
+use Sandadmin\Http\Middleware\AuthMiddleware;
+use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Tests\Support\HttpStack;
 use Sandadmin\Http\Middleware\SecurityHeadersMiddleware;
 use Sandadmin\Tests\Support\MapAuthenticator;
+use Webman\Context;
 use Webman\Http\Request;
 use Webman\Http\Response;
 
@@ -57,6 +60,20 @@ final class AuthMiddlewareTest extends TestCase
 
         self::assertSame(401, $response->getStatusCode());
         self::assertSame('UNAUTHENTICATED', self::errorCode($response));
+    }
+
+    public function testPhasedDisabledModeDoesNotBlockLegacyBearerFrontend(): void
+    {
+        $middleware = new AuthMiddleware(new MapAuthenticator([]), new RequestContextStore(), enforcementEnabled: false);
+        $request = self::request("Authorization: Bearer legacy-token\r\n");
+
+        try {
+            $response = $middleware->process($request, static fn (): Response => new Response(204));
+        } finally {
+            Context::destroy();
+        }
+
+        self::assertSame(204, $response->getStatusCode());
     }
 
     public function testMissingAndInvalidCredentialsThrowBeforeTheHandler(): void

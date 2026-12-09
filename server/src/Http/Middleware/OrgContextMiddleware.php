@@ -60,6 +60,7 @@ final class OrgContextMiddleware implements MiddlewareInterface
         ?ShardResolverInterface $shards = null,
         ?OrgContextStore $orgContexts = null,
         ?RequestContextStore $requestContexts = null,
+        private readonly bool $authRequired = true,
     ) {
         $this->provider = $provider ?? new SingleOrgContextProvider();
         $this->shards = $shards ?? new DefaultShardResolver();
@@ -82,7 +83,7 @@ final class OrgContextMiddleware implements MiddlewareInterface
         }
 
         $userId = $this->requestContexts->get()?->user?->id;
-        if ($userId === null) {
+        if ($userId === null && $this->authRequired) {
             throw new UnauthenticatedException();
         }
         try {
