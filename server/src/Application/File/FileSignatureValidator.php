@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\File;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\File\FileException;
 
 /**
@@ -47,7 +48,7 @@ final class FileSignatureValidator
         array $allowedExtensions,
     ): void {
         if (!is_resource($stream)) {
-            throw FileException::invalid(['file' => ['上传内容不是可读流']]);
+            throw FileException::invalid(['file' => [ErrorText::detail('upload_content_not_readable_stream')]]);
         }
         $extension = strtolower($extension);
         if ($extension === '' || !in_array($extension, $allowedExtensions, true)) {
@@ -58,14 +59,14 @@ final class FileSignatureValidator
             throw FileException::typeNotAllowed();
         }
         if (!rewind($stream)) {
-            throw FileException::internal('无法读取上传内容');
+            throw FileException::internal(ErrorText::detail('upload_content_read_failed'));
         }
         $header = fread($stream, self::HEADER_BYTES);
         if (!is_string($header) || $header === '') {
-            throw FileException::invalid(['file' => ['不能上传空文件']]);
+            throw FileException::invalid(['file' => [ErrorText::detail('empty_file_upload_forbidden')]]);
         }
         if (!rewind($stream)) {
-            throw FileException::internal('无法读取上传内容');
+            throw FileException::internal(ErrorText::detail('upload_content_read_failed'));
         }
         if (in_array($extension, ['txt', 'csv', 'md'], true)) {
             if (!$this->textStreamIsClean($stream) || !rewind($stream)) {

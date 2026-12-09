@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package\Lifecycle;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifestValidator;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleAction;
@@ -16,8 +17,8 @@ use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleOperation;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecyclePhase;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleRecord;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleState;
-use Sandadmin\Domain\Plugin\Lifecycle\PluginStateMachine;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleStore;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginStateMachine;
 
 /**
  * 生命周期编排器：状态机严格跳转 + 前后钩子 + 操作失败回滚。
@@ -39,7 +40,7 @@ final class PluginLifecycleService
         string $version,
         PluginLifecycleOperation $operation,
     ): void {
-        $this->assertVersion($version, '安装版本');
+        $this->assertVersion($version, ErrorText::detail('install_version'));
         $this->execute($orgKey, $app, PluginLifecycleAction::Install, $version, $operation);
     }
 
@@ -59,7 +60,7 @@ final class PluginLifecycleService
         string $targetVersion,
         PluginLifecycleOperation $operation,
     ): void {
-        $this->assertVersion($targetVersion, '升级目标版本');
+        $this->assertVersion($targetVersion, ErrorText::detail('upgrade_target_version'));
         $this->execute($orgKey, $app, PluginLifecycleAction::Upgrade, $targetVersion, $operation);
     }
 
@@ -117,12 +118,12 @@ final class PluginLifecycleService
         $original = $stored ?? PluginLifecycleRecord::uninstalled($orgKey, $app);
         if ($action === PluginLifecycleAction::Upgrade) {
             if ($targetVersion === null) {
-                throw new \LogicException('升级动作缺少目标版本');
+                throw new \LogicException(ErrorText::detail('upgrade_target_version_missing'));
             }
             if ($original->version !== null
                 && KernelApiVersion::compare($targetVersion, $original->version) <= 0) {
-                throw new PluginLifecycleException('插件升级目标版本必须高于当前版本', [
-                    '插件 ' . $app . ' 当前版本 ' . $original->version . '，目标版本 ' . $targetVersion,
+                throw new PluginLifecycleException(ErrorText::detail('plugin_upgrade_target_must_exceed_current'), [
+                    ErrorText::detail('plugin_prefix') . $app . ErrorText::detail('current_version_infix') . $original->version . ErrorText::detail('target_version_infix') . $targetVersion,
                 ]);
             }
         }
@@ -144,7 +145,7 @@ final class PluginLifecycleService
             $rollback = $this->rollbackEvent($orgKey, $app, $action, $settledState, $original, $targetVersion);
             $hookReport = $this->dispatcher->rollback($rollback);
             throw new PluginLifecycleException(
-                '插件 ' . $app . ' 的 ' . $action->value . ' 被钩子拒绝',
+                ErrorText::detail('plugin_prefix') . $app . ErrorText::detail('of_infix') . $action->value . ErrorText::detail('rejected_by_hook_suffix'),
                 array_merge($beforeReport->messages(), $hookReport->messages()),
             );
         }
@@ -174,7 +175,7 @@ final class PluginLifecycleService
             );
             $afterReport = $this->dispatcher->dispatch($after);
             if (!$afterReport->ok()) {
-                throw new PluginLifecycleException('插件后置钩子执行失败', $afterReport->messages());
+                throw new PluginLifecycleException(ErrorText::detail('plugin_post_hook_failed'), $afterReport->messages());
             }
         } catch (\Throwable $failure) {
             $this->restoreFailure(
@@ -202,10 +203,10 @@ final class PluginLifecycleService
         $record = $this->store->find($orgKey, $app) ?? PluginLifecycleRecord::uninstalled($orgKey, $app);
         $this->machine->assertUpgrading($record->state);
         if ($record->rollbackState === null || $record->rollbackVersion === null) {
-            throw new PluginLifecycleException('插件 ' . $app . ' 缺少升级回滚元数据，不能恢复');
+            throw new PluginLifecycleException(ErrorText::detail('plugin_prefix') . $app . ErrorText::detail('upgrade_rollback_metadata_missing_suffix'));
         }
         $stableState = $this->machine->rollbackUpgrade($record->state, $record->rollbackState);
-        $failure = new PluginLifecycleException('插件升级中断，进入恢复回滚');
+        $failure = new PluginLifecycleException(ErrorText::detail('plugin_upgrade_interrupted_recovery_started'));
         $event = new PluginLifecycleEvent(
             $orgKey,
             $app,
@@ -221,15 +222,15 @@ final class PluginLifecycleService
             try {
                 $operation->rollback($event, $failure);
             } catch (\Throwable $rollbackFailure) {
-                $problems[] = '操作回滚失败：' . $rollbackFailure->getMessage();
+                $problems[] = ErrorText::detail('operation_rollback_failed_prefix') . $rollbackFailure->getMessage();
             }
         }
         foreach ($this->dispatcher->rollback($event)->messages() as $message) {
-            $problems[] = '钩子回滚失败：' . $message;
+            $problems[] = ErrorText::detail('hook_rollback_failed_prefix') . $message;
         }
         $this->store->save(new PluginLifecycleRecord($orgKey, $app, $stableState, $record->rollbackVersion));
         if ($problems !== []) {
-            throw new PluginLifecycleException('插件 ' . $app . ' 的升级恢复已落账，但回滚收尾存在失败', $problems);
+            throw new PluginLifecycleException(ErrorText::detail('plugin_prefix') . $app . ErrorText::detail('upgrade_recovery_recorded_but_cleanup_failed_suffix'), $problems);
         }
     }
 
@@ -263,7 +264,7 @@ final class PluginLifecycleService
     ): PluginLifecycleRecord {
         if ($action === PluginLifecycleAction::Upgrade) {
             if ($original->version === null) {
-                throw new PluginLifecycleException('插件 ' . $app . ' 缺少当前版本，不能升级');
+                throw new PluginLifecycleException(ErrorText::detail('plugin_prefix') . $app . ErrorText::detail('current_version_missing_upgrade_forbidden_suffix'));
             }
 
             return new PluginLifecycleRecord(
@@ -299,7 +300,7 @@ final class PluginLifecycleService
         PluginLifecycleEvent $runEvent,
         \Throwable $failure,
     ): never {
-        $problems = ['操作失败：' . $failure->getMessage()];
+        $problems = [ErrorText::detail('operation_failed_prefix') . $failure->getMessage()];
         if ($failure instanceof PluginLifecycleException) {
             foreach ($failure->problems() as $problem) {
                 $problems[] = $problem;
@@ -310,11 +311,11 @@ final class PluginLifecycleService
             try {
                 $operation->rollback($runEvent, $failure);
             } catch (\Throwable $rollbackFailure) {
-                $problems[] = '操作回滚失败：' . $rollbackFailure->getMessage();
+                $problems[] = ErrorText::detail('operation_rollback_failed_prefix') . $rollbackFailure->getMessage();
             }
         }
         foreach ($this->dispatcher->rollback($rollback)->messages() as $message) {
-            $problems[] = '钩子回滚失败：' . $message;
+            $problems[] = ErrorText::detail('hook_rollback_failed_prefix') . $message;
         }
         try {
             if ($wasAbsent) {
@@ -323,11 +324,11 @@ final class PluginLifecycleService
                 $this->store->save($original);
             }
         } catch (\Throwable $storeFailure) {
-            $problems[] = '账本恢复失败：' . $storeFailure->getMessage();
+            $problems[] = ErrorText::detail('ledger_recovery_failed_prefix') . $storeFailure->getMessage();
         }
 
         throw new PluginLifecycleException(
-            '插件 ' . $app . ' 的 ' . $action->value . ' 失败，已按回滚契约收尾',
+            ErrorText::detail('plugin_prefix') . $app . ErrorText::detail('of_infix') . $action->value . ErrorText::detail('failed_rollback_completed_suffix'),
             $problems,
             $failure,
         );
@@ -356,17 +357,17 @@ final class PluginLifecycleService
     private function assertScope(string $orgKey, string $app): void
     {
         if (preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/', $orgKey) !== 1) {
-            throw new \InvalidArgumentException('组织隔离键非法：' . $orgKey);
+            throw new \InvalidArgumentException(ErrorText::detail('org_scope_key_invalid_prefix') . $orgKey);
         }
         if (!SandPluginManifestValidator::validApp($app)) {
-            throw new \InvalidArgumentException('插件标识非法：' . $app);
+            throw new \InvalidArgumentException(ErrorText::detail('plugin_key_invalid_prefix') . $app);
         }
     }
 
     private function assertVersion(string $version, string $label): void
     {
         if (!KernelApiVersion::isSemver($version)) {
-            throw new \InvalidArgumentException($label . '必须是严格语义化版本：' . $version);
+            throw new \InvalidArgumentException($label . ErrorText::detail('strict_semver_required_prefix') . $version);
         }
     }
 }

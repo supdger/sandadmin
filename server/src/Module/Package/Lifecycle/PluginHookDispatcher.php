@@ -7,11 +7,12 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package\Lifecycle;
 
+use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifestValidator;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginHookFailure;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginHookReport;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleEvent;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleHook;
-use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifestValidator;
 
 /**
  * 组织隔离、异常隔离的钩子分发器。每个钩子都在独立 try/catch 中执行：
@@ -90,10 +91,10 @@ final class PluginHookDispatcher
     private function assertScope(string $orgKey, string $app): void
     {
         if (preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/', $orgKey) !== 1) {
-            throw new \InvalidArgumentException('组织隔离键非法：' . $orgKey);
+            throw new \InvalidArgumentException(ErrorText::detail('org_scope_key_invalid_prefix') . $orgKey);
         }
         if (!SandPluginManifestValidator::validApp($app)) {
-            throw new \InvalidArgumentException('插件标识非法：' . $app);
+            throw new \InvalidArgumentException(ErrorText::detail('plugin_key_invalid_prefix') . $app);
         }
     }
 }

@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 final class TransferException extends \RuntimeException
 {
     private function __construct(
@@ -18,46 +20,46 @@ final class TransferException extends \RuntimeException
 
     public static function invalidFormat(string $format): self
     {
-        return new self('不支持的导入格式：' . $format);
+        return new self(ErrorText::detail('import_format_unsupported_prefix') . $format);
     }
 
     public static function invalidStream(): self
     {
-        return new self('导入导出必须使用可读取或可写入的流');
+        return new self(ErrorText::detail('import_export_readable_writable_stream_required'));
     }
 
     public static function quotaBytes(int $limit): self
     {
-        return new self('导入大小超过配额 ' . $limit . ' 字节');
+        return new self(ErrorText::detail('import_size_quota_exceeded_prefix') . $limit . ErrorText::detail('bytes_suffix'));
     }
 
     public static function quotaRows(int $limit): self
     {
-        return new self('导入行数超过配额 ' . $limit . ' 行');
+        return new self(ErrorText::detail('import_rows_quota_exceeded_prefix') . $limit . ErrorText::detail('rows_suffix'));
     }
 
     public static function quotaIssues(int $limit): self
     {
-        return new self('导入错误明细超过配额 ' . $limit . ' 条');
+        return new self(ErrorText::detail('import_issues_quota_exceeded_prefix') . $limit . ErrorText::detail('issues_suffix'));
     }
 
     public static function parseFailed(int $line, string $reason): self
     {
-        return new self('第 ' . $line . ' 行解析失败：' . $reason, $line);
+        return new self(ErrorText::detail('line_prefix') . $line . ErrorText::detail('line_parse_failed_infix') . $reason, $line);
     }
 
     public static function orgMismatch(): self
     {
-        return new self('导出任务与数据来源不属于同一组织');
+        return new self(ErrorText::detail('export_task_source_org_mismatch'));
     }
 
     public static function noColumns(): self
     {
-        return new self('没有可导出的列');
+        return new self(ErrorText::detail('export_columns_required'));
     }
 
     public static function badValue(string $field, string $reason): self
     {
-        return new self('字段 ' . $field . ' 不合法：' . $reason);
+        return new self(ErrorText::detail('field_prefix') . $field . ErrorText::detail('invalid_suffix') . $reason);
     }
 }

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package\Lifecycle;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleAction;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleEvent;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleException;
@@ -33,10 +34,10 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
             PluginLifecycleAction::Upgrade,
             PluginLifecycleAction::Uninstall,
         ], true)) {
-            throw new \InvalidArgumentException('PackageOps 生命周期桥只支持 install/upgrade/uninstall');
+            throw new \InvalidArgumentException(ErrorText::detail('package_ops_bridge_actions_only'));
         }
         if ($action !== PluginLifecycleAction::Uninstall && $zipFile === '') {
-            throw new \InvalidArgumentException('PackageOps 安装与升级必须提供离线包路径');
+            throw new \InvalidArgumentException(ErrorText::detail('package_ops_package_path_required'));
         }
     }
 
@@ -56,14 +57,14 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
                 $this->allowUnsigned,
             ),
             PluginLifecycleAction::Uninstall => $this->executor->uninstall($event->app, $this->dataPolicy),
-            default => throw new \LogicException('不支持的生命周期动作'),
+            default => throw new \LogicException(ErrorText::detail('lifecycle_action_unsupported')),
         };
         if ($result['result'] === 'ok') {
             return;
         }
 
         throw new PluginLifecycleException(
-            'PackageOps 执行失败：' . $result['stage'],
+            ErrorText::detail('package_ops_execution_failed_prefix') . $result['stage'],
             $result['problems'],
         );
     }

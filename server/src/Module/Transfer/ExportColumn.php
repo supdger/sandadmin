@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 final class ExportColumn
 {
     public function __construct(
@@ -16,13 +18,13 @@ final class ExportColumn
         public readonly bool $isSensitive = false,
     ) {
         if (preg_match('/\A[a-z][a-z0-9_]{0,63}\z/', $key) !== 1) {
-            throw TransferException::badValue($key, '导出列名必须是小写蛇形');
+            throw TransferException::badValue($key, ErrorText::detail('export_column_snake_case_required'));
         }
         if ($label === '' || !mb_check_encoding($label, 'UTF-8') || mb_strlen($label, 'UTF-8') > 100) {
-            throw TransferException::badValue($key, '导出列标题为空或超过长度上限');
+            throw TransferException::badValue($key, ErrorText::detail('export_column_title_empty_or_too_long'));
         }
         if ($permission !== null && preg_match('/\A[a-z][a-z0-9_]*(?::[a-z][a-z0-9_]*){2}\z/', $permission) !== 1) {
-            throw TransferException::badValue($key, '导出列权限必须是 域:资源:动作 格式');
+            throw TransferException::badValue($key, ErrorText::detail('export_column_permission_format_invalid'));
         }
     }
 }

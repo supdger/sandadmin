@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 安全流式导出引擎；每批写出后立即丢弃批次，不保留结果集。 */
 final class ExportEngine
 {
@@ -49,16 +51,16 @@ final class ExportEngine
         do {
             $batch = $source->batch($cursor, $request->batchSize);
             if ($batch->rows === [] && $batch->nextCursor !== null) {
-                throw TransferException::badValue('cursor', '空批次不能推进游标');
+                throw TransferException::badValue('cursor', ErrorText::detail('empty_batch_cannot_advance_cursor'));
             }
             if ($batch->nextCursor !== null && $batch->nextCursor === $cursor) {
-                throw TransferException::badValue('cursor', '游标没有向前推进');
+                throw TransferException::badValue('cursor', ErrorText::detail('cursor_not_advanced'));
             }
             foreach ($batch->rows as $row) {
                 $cells = [];
                 foreach ($allowed as $column) {
                     $value = $row[$column->key] ?? null;
-                    $cells[] = $column->isSensitive ? '[已脱敏]' : $this->cell($value);
+                    $cells[] = $column->isSensitive ? ErrorText::detail('redacted_placeholder') : $this->cell($value);
                 }
                 $this->writeLine($output, $cells);
                 $rowsWritten++;
@@ -104,7 +106,7 @@ final class ExportEngine
         }
         if (is_int($value) || is_float($value)) {
             if (is_float($value) && !is_finite($value)) {
-                throw TransferException::badValue('cell', '浮点数必须有限');
+                throw TransferException::badValue('cell', ErrorText::detail('finite_float_required'));
             }
 
             return (string) $value;
@@ -116,6 +118,6 @@ final class ExportEngine
             return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         }
 
-        throw TransferException::badValue('cell', '导出值类型不受支持');
+        throw TransferException::badValue('cell', ErrorText::detail('export_value_type_unsupported'));
     }
 }

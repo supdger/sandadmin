@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\OpenPlatform;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Crypto\KeyProviderInterface;
 use Sandadmin\Domain\Http\OutboundException;
 use Sandadmin\Domain\Http\OutboundHttpClientInterface;
@@ -38,7 +39,7 @@ final readonly class WebhookDeliveryEngine
             $subscription = $this->store->findSubscription($delivery->subscriptionId);
             if ($subscription === null || $subscription->status !== 1) {
                 $delivery->state = 'cancelled';
-                $delivery->error = '订阅已停用或不存在';
+                $delivery->error = ErrorText::detail('webhook_subscription_inactive_or_missing');
                 $this->store->saveDelivery($delivery);
                 continue;
             }

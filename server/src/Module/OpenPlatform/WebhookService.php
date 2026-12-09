@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\OpenPlatform;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Crypto\KeyProviderInterface;
 use Sandadmin\Infra\Http\OutboundAddressGate;
 
@@ -27,11 +28,11 @@ final readonly class WebhookService
     public function subscribe(string $orgKey, string $targetUrl, array $topics): array
     {
         if (preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/', $orgKey) !== 1 || $topics === [] || strlen($targetUrl) > 1024) {
-            throw new \InvalidArgumentException('组织、事件主题或目标地址不正确');
+            throw new \InvalidArgumentException(ErrorText::detail('org_topic_or_target_invalid'));
         }
         foreach ($topics as $topic) {
             if (strlen($topic) < 1 || strlen($topic) > 128 || preg_match('/\s/', $topic) === 1) {
-                throw new \InvalidArgumentException('事件主题格式不正确');
+                throw new \InvalidArgumentException(ErrorText::detail('event_topic_format_invalid'));
             }
         }
         $this->gate->resolve($targetUrl);
@@ -45,7 +46,7 @@ final readonly class WebhookService
     public function publish(string $orgKey, string $eventId, string $topic, string $payload, \DateTimeImmutable $now): array
     {
         if ($eventId === '' || strlen($eventId) > 128 || $topic === '' || strlen($topic) > 128) {
-            throw new \InvalidArgumentException('事件编号或主题不正确');
+            throw new \InvalidArgumentException(ErrorText::detail('event_id_or_topic_invalid'));
         }
         json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
         $deliveries = [];

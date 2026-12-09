@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\OpenPlatform;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** Webhook 订阅。secret_box 为主密钥包裹密文；failure_count 达阈值后 status 置 2 停用。 */
 final class WebhookSubscription
 {
@@ -18,7 +20,7 @@ final class WebhookSubscription
         public int $failureCount,
     ) {
         if (preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/', $orgKey) !== 1) {
-            throw new \InvalidArgumentException('组织标识格式不正确');
+            throw new \InvalidArgumentException(ErrorText::detail('org_key_format_invalid'));
         }
     }
 

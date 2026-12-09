@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Dictionary;
 
+use Sandadmin\Application\Error\ErrorText;
+
 final class DictType
 {
     /** @var array<string, DictEntry> */
@@ -23,13 +25,13 @@ final class DictType
         public readonly int $revision = 0,
     ) {
         if ($revision < 0) {
-            throw DictionaryException::invalid('revision', '字典版本号不能为负数');
+            throw DictionaryException::invalid('revision', ErrorText::detail('dict_version_negative_forbidden'));
         }
         if (preg_match('/\A[a-z][a-z0-9_]{0,63}\z/', $code) !== 1) {
-            throw DictionaryException::invalid('code', '分组编码必须是小写蛇形');
+            throw DictionaryException::invalid('code', ErrorText::detail('group_code_snake_case_required'));
         }
         if ($name === '' || !mb_check_encoding($name, 'UTF-8') || mb_strlen($name, 'UTF-8') > 100) {
-            throw DictionaryException::invalid('name', '分组名称为空、编码非法或超过长度上限');
+            throw DictionaryException::invalid('name', ErrorText::detail('group_name_empty_invalid_or_too_long'));
         }
         foreach ($entries as $entry) {
             if (isset($this->entries[$entry->value])) {
@@ -85,10 +87,10 @@ final class DictType
     {
         foreach ($this->entries as $entry) {
             if ($this->kind === DictKind::Enum && !$entry->isRoot()) {
-                throw DictionaryException::invalid('parent_value', '枚举字典不能有父级');
+                throw DictionaryException::invalid('parent_value', ErrorText::detail('enum_dict_parent_forbidden'));
             }
             if ($this->kind === DictKind::Tree && !$entry->isRoot() && !isset($this->entries[(string) $entry->parentValue])) {
-                throw DictionaryException::invalid('parent_value', '父级值不存在');
+                throw DictionaryException::invalid('parent_value', ErrorText::detail('parent_value_missing'));
             }
         }
         foreach (array_keys($this->entries) as $value) {

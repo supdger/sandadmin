@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\File;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Domain\File\FileActor;
 use Sandadmin\Domain\File\FileException;
@@ -17,9 +18,9 @@ use Sandadmin\Domain\File\FileRecord;
 use Sandadmin\Domain\File\FileRepository;
 use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Domain\File\UsageAccess;
-use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Domain\Idempotency\IdempotencyConflict;
 use Sandadmin\Domain\Idempotency\IdempotencyStore;
+use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Infra\File\LocalFileStorage;
 
 /**
@@ -164,7 +165,7 @@ final class FileService
             return $current;
         }
 
-        throw FileException::internal('文件存储键迁移冲突');
+        throw FileException::internal(ErrorText::detail('file_storage_key_migration_conflict'));
     }
 
     /**

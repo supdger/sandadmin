@@ -103,7 +103,7 @@ final class NotificationHttp
         self::checkKey($idempotencyKey);
         $raw = $body['notification_ids'] ?? null;
         if (!is_array($raw) || $raw === [] || count($raw) > 200) {
-            throw NotificationException::invalid(['notification_ids' => ['消息编号清单不正确']]);
+            throw NotificationException::invalid(['notification_ids' => [ErrorText::detail('notification_id_list_invalid')]]);
         }
         $ids = [];
         foreach ($raw as $value) {
@@ -112,10 +112,10 @@ final class NotificationHttp
             } elseif (is_string($value) && preg_match(self::ID_PATTERN, $value) === 1) {
                 $id = (int) $value;
             } else {
-                throw NotificationException::invalid(['notification_ids' => ['消息编号清单不正确']]);
+                throw NotificationException::invalid(['notification_ids' => [ErrorText::detail('notification_id_list_invalid')]]);
             }
             if ($id < 1 || $id > 999999999999999999 || in_array($id, $ids, true)) {
-                throw NotificationException::invalid(['notification_ids' => ['消息编号清单不正确']]);
+                throw NotificationException::invalid(['notification_ids' => [ErrorText::detail('notification_id_list_invalid')]]);
             }
             $ids[] = $id;
         }

@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** JSON 流式读取；支持顶层对象数组与 NDJSON，两种形态都只保留当前记录。 */
 final class JsonStreamReader implements ImportReader
 {
@@ -34,25 +36,25 @@ final class JsonStreamReader implements ImportReader
         while (($char = $this->nextNonSpace($cursor, $line, $quota)) !== null) {
             if ($char === ']') {
                 if ($expectValue && $hasElement) {
-                    throw TransferException::parseFailed($line, 'JSON 数组存在多余逗号或缺少元素');
+                    throw TransferException::parseFailed($line, ErrorText::detail('json_array_extra_comma_or_missing_element'));
                 }
                 if ($this->hasTrailing($cursor, $line, $quota)) {
-                    throw TransferException::parseFailed($line, 'JSON 数组闭合后存在多余内容');
+                    throw TransferException::parseFailed($line, ErrorText::detail('json_content_after_array_close'));
                 }
                 return;
             }
             if ($char === ',') {
                 if ($expectValue) {
-                    throw TransferException::parseFailed($line, 'JSON 数组存在多余逗号');
+                    throw TransferException::parseFailed($line, ErrorText::detail('json_array_extra_comma'));
                 }
                 $expectValue = true;
                 continue;
             }
             if (!$expectValue) {
-                throw TransferException::parseFailed($line, 'JSON 数组元素之间缺少逗号');
+                throw TransferException::parseFailed($line, ErrorText::detail('json_array_comma_missing'));
             }
             if ($char !== '{') {
-                throw TransferException::parseFailed($line, 'JSON 数组元素必须是对象');
+                throw TransferException::parseFailed($line, ErrorText::detail('json_array_element_object_required'));
             }
             $rowLine = $line;
             $raw = $this->readObject($cursor, $line, $quota, $char, $rowLine);
@@ -61,7 +63,7 @@ final class JsonStreamReader implements ImportReader
             $hasElement = true;
         }
 
-        throw TransferException::parseFailed($line, 'JSON 数组未闭合');
+        throw TransferException::parseFailed($line, ErrorText::detail('json_array_unclosed'));
     }
 
     /** @return iterable<ImportRow> */
@@ -87,15 +89,15 @@ final class JsonStreamReader implements ImportReader
         try {
             $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
-            throw TransferException::parseFailed($line, 'JSON 无法解析');
+            throw TransferException::parseFailed($line, ErrorText::detail('json_parse_failed'));
         }
         if (!is_array($decoded)) {
-            throw TransferException::parseFailed($line, 'JSON 记录必须是对象');
+            throw TransferException::parseFailed($line, ErrorText::detail('json_record_object_required'));
         }
         $row = [];
         foreach ($decoded as $key => $value) {
             if (!is_string($key)) {
-                throw TransferException::parseFailed($line, 'JSON 对象字段名必须是字符串');
+                throw TransferException::parseFailed($line, ErrorText::detail('json_object_field_name_string_required'));
             }
             $row[$key] = $value;
         }
@@ -141,13 +143,13 @@ final class JsonStreamReader implements ImportReader
                     return $raw;
                 }
                 if ($depth < 0) {
-                    throw TransferException::parseFailed($rowLine, 'JSON 括号不匹配');
+                    throw TransferException::parseFailed($rowLine, ErrorText::detail('json_bracket_mismatch'));
                 }
             }
 
             $next = $cursor->next();
             if ($next === null) {
-                throw TransferException::parseFailed($rowLine, 'JSON 对象未闭合');
+                throw TransferException::parseFailed($rowLine, ErrorText::detail('json_object_unclosed'));
             }
             $quota->checkBytes($cursor->bytes());
             $char = $next;

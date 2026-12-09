@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\File;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Domain\File\ObjectKey;
@@ -34,42 +35,42 @@ final class FileObjectHttp
         string $requestId,
     ): array {
         if ($signer === null || !$storage instanceof LocalFileStorage) {
-            return self::failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            return self::failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
         }
         $fields = [];
         $key = self::stringParam($query, 'key');
         $objectKey = null;
         if ($key === null) {
-            $fields['key'] = ['对象键不正确'];
+            $fields['key'] = [ErrorText::detail('object_key_invalid')];
         } else {
             try {
                 $objectKey = ObjectKey::parse($key);
             } catch (\InvalidArgumentException) {
-                $fields['key'] = ['对象键不正确'];
+                $fields['key'] = [ErrorText::detail('object_key_invalid')];
             }
         }
         $expiresRaw = self::stringParam($query, 'expires');
         $expires = $expiresRaw !== null && preg_match('/\A\d{1,18}\z/', $expiresRaw) === 1 ? (int) $expiresRaw : 0;
         if ($expires < 1) {
-            $fields['expires'] = ['过期时间不正确'];
+            $fields['expires'] = [ErrorText::detail('expire_time_invalid')];
         }
         $signature = self::stringParam($query, 'signature');
         if ($signature === null) {
-            $fields['signature'] = ['签名不正确'];
+            $fields['signature'] = [ErrorText::detail('signature_invalid')];
 
-            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', $fields, $requestId);
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), $fields, $requestId);
         }
         if (preg_match('/\A[A-Za-z0-9_-]{43}\z/', $signature) !== 1) {
-            $fields['signature'] = ['签名不正确'];
+            $fields['signature'] = [ErrorText::detail('signature_invalid')];
         }
         if ($fields !== []) {
-            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', $fields, $requestId);
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), $fields, $requestId);
         }
         if (!$objectKey->belongsTo($trustedOrgId)) {
-            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '下载链接已过期或签名无效', [], $requestId);
+            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::detail('download_link_expired_or_signature_invalid'), [], $requestId);
         }
         if (!$signer->verify($key, $expires, $signature, new \DateTimeImmutable('now', new \DateTimeZone('UTC')))) {
-            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '下载链接已过期或签名无效', [], $requestId);
+            return self::failure(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::detail('download_link_expired_or_signature_invalid'), [], $requestId);
         }
         try {
             $record = $files->findByStorageKey($key);

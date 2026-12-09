@@ -225,11 +225,11 @@ final class FileHttp
     public static function temporaryUrl(FileService $files, UsageAccess $access, ?FileActor $actor, string $fileId, string $requestId): array
     {
         if ($actor === null) {
-            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', [], $requestId);
+            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), [], $requestId);
         }
         $id = self::fileId($fileId);
         if ($id === null) {
-            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['file_id' => ['文件编号不正确']], $requestId);
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['file_id' => [ErrorText::detail('file_id_invalid')]], $requestId);
         }
         try {
             $record = $files->findForManagement($id);

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\File\Chunk;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Domain\File\FileException;
 
@@ -42,18 +43,18 @@ final readonly class ChunkUploadPolicy
             || $this->userInflightBytes < 1
             || $this->orgInflightBytes < 1
         ) {
-            throw FileException::internal('分片上传配置无效');
+            throw FileException::internal(ErrorText::detail('chunk_upload_config_invalid'));
         }
         $mimes = $allowedMimeTypes === [] ? StorageConfig::defaultAllowedMimeTypes() : $allowedMimeTypes;
         $extensions = $allowedExtensions === [] ? StorageConfig::defaultAllowedExtensions() : $allowedExtensions;
         foreach ($mimes as $mime) {
             if (preg_match(StorageConfig::MIME_PATTERN, $mime) !== 1) {
-                throw FileException::internal('分片上传类型配置无效');
+                throw FileException::internal(ErrorText::detail('chunk_upload_types_config_invalid'));
             }
         }
         foreach ($extensions as $extension) {
             if (preg_match('/\A[a-z0-9]{1,16}\z/', $extension) !== 1) {
-                throw FileException::internal('分片上传扩展名配置无效');
+                throw FileException::internal(ErrorText::detail('chunk_upload_extensions_config_invalid'));
             }
         }
         $this->allowedMimeTypes = $mimes;

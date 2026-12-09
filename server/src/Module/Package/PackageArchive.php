@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifestValidator;
 use Sandadmin\Infra\File\SafeFs;
@@ -136,7 +137,7 @@ final class PackageArchive
         if (is_array($sandPluginStat)) {
             $rawSandPlugin = self::readEntryBounded($zip, 'sand-plugin.json', self::MANIFEST_MAX_BYTES);
             if ($rawSandPlugin === null) {
-                $problems[] = 'sand-plugin.json 超过大小上限或无法读取';
+                $problems[] = ErrorText::detail('sand_plugin_manifest_unreadable');
             } else {
                 $sandParsed = SandPluginManifestValidator::parse($rawSandPlugin);
                 if ($sandParsed['manifest'] === null) {
@@ -146,24 +147,24 @@ final class PackageArchive
                 } else {
                     $sandManifest = $sandParsed['manifest'];
                     if ($sandManifest->app !== $manifest->app) {
-                        $problems[] = 'sand-plugin.json 与 manifest.json 的插件标识不一致';
+                        $problems[] = ErrorText::detail('sand_plugin_identity_mismatch');
                     }
                     if ($sandManifest->version !== $manifest->version) {
-                        $problems[] = 'sand-plugin.json 与 manifest.json 的版本不一致';
+                        $problems[] = ErrorText::detail('sand_plugin_version_mismatch');
                     }
                     $sandDatabases = $sandManifest->databases;
                     $legacyDatabases = $manifest->databases;
                     sort($sandDatabases);
                     sort($legacyDatabases);
                     if ($sandDatabases !== $legacyDatabases) {
-                        $problems[] = 'sand-plugin.json 与 manifest.json 的数据库声明不一致';
+                        $problems[] = ErrorText::detail('sand_plugin_database_mismatch');
                     }
                     $sandRequires = array_keys($sandManifest->requires);
                     $legacyRequires = array_keys($manifest->requires);
                     sort($sandRequires);
                     sort($legacyRequires);
                     if ($sandRequires !== $legacyRequires) {
-                        $problems[] = 'sand-plugin.json 与 manifest.json 的依赖插件集合不一致';
+                        $problems[] = ErrorText::detail('sand_plugin_dependencies_mismatch');
                     }
                 }
             }
@@ -192,7 +193,7 @@ final class PackageArchive
         if ($payload !== null) {
             foreach ($names as $name) {
                 if (self::isPayloadManifestEntry($name, $payload)) {
-                    $problems[] = 'sand-plugin.json 只能放在 zip 根，载荷内同名路径会造成清单来源歧义：' . $name;
+                    $problems[] = ErrorText::detail('sand_plugin_manifest_root_only_prefix') . $name;
                 }
             }
         }
@@ -253,7 +254,7 @@ final class PackageArchive
                     throw new \RuntimeException('安装包含非法条目：' . $name);
                 }
                 if (self::isPayloadManifestEntry($name, $payloadPrefix)) {
-                    throw new \RuntimeException('sand-plugin.json 只能放在 zip 根，载荷内同名路径会造成清单来源歧义：' . $name);
+                    throw new \RuntimeException(ErrorText::detail('sand_plugin_manifest_root_only_prefix') . $name);
                 }
                 $relative = substr($name, strlen($payloadPrefix));
                 if ($relative === '') {
@@ -282,7 +283,7 @@ final class PackageArchive
             // 压缩比递增复核一项不少，防止 manifest 成预算外通道
             $manifestBytes = strlen($rawManifest);
             if ($totalBytes + $manifestBytes > $maxTotalBytes) {
-                throw new \RuntimeException('解压总大小超过上限 ' . $maxTotalBytes . ' 字节（根清单计入同一预算）');
+                throw new \RuntimeException(ErrorText::detail('extracted_size_limit_exceeded_prefix') . $maxTotalBytes . ' 字节（根清单计入同一预算）');
             }
             // 根清单覆盖 payload 内同名文件，落位后的声明以 zip 根为准
             $safe->writeBytes('manifest.json', $rawManifest, 0644, $maxTotalBytes - $totalBytes);
@@ -291,25 +292,25 @@ final class PackageArchive
             $manifestStat = $zip->statName('manifest.json');
             if (is_array($manifestStat) && $manifestStat['size'] !== $manifestBytes) {
                 throw new \RuntimeException(
-                    'zip 条目声明尺寸 ' . $manifestStat['size'] . ' 与实际解压 ' . $manifestBytes . ' 字节不符：manifest.json',
+                    ErrorText::detail('zip_entry_declared_size_prefix') . $manifestStat['size'] . ErrorText::detail('actual_extracted_infix') . $manifestBytes . ' 字节不符：manifest.json',
                 );
             }
             $sandPluginStat = $zip->statName('sand-plugin.json');
             if (is_array($sandPluginStat)) {
                 $rawSandPlugin = self::readEntryBounded($zip, 'sand-plugin.json', self::MANIFEST_MAX_BYTES);
                 if ($rawSandPlugin === null) {
-                    throw new \RuntimeException('sand-plugin.json 超过大小上限或无法读取');
+                    throw new \RuntimeException(ErrorText::detail('sand_plugin_manifest_unreadable'));
                 }
                 $sandPluginBytes = strlen($rawSandPlugin);
                 if ($totalBytes + $sandPluginBytes > $maxTotalBytes) {
-                    throw new \RuntimeException('解压总大小超过上限 ' . $maxTotalBytes . ' 字节（强清单计入同一预算）');
+                    throw new \RuntimeException(ErrorText::detail('extracted_size_limit_exceeded_prefix') . $maxTotalBytes . ErrorText::detail('bytes_manifest_budget_suffix'));
                 }
                 $safe->writeBytes('sand-plugin.json', $rawSandPlugin, 0644, $maxTotalBytes - $totalBytes);
                 $totalBytes += $sandPluginBytes;
                 self::assertAmplificationWithin($totalBytes, $zipFileBytes, $maxRatio);
                 if ($sandPluginStat['size'] !== $sandPluginBytes) {
                     throw new \RuntimeException(
-                        'zip 条目声明尺寸 ' . $sandPluginStat['size'] . ' 与实际解压 ' . $sandPluginBytes . ' 字节不符：sand-plugin.json',
+                        ErrorText::detail('zip_entry_declared_size_prefix') . $sandPluginStat['size'] . ErrorText::detail('actual_extracted_infix') . $sandPluginBytes . ErrorText::detail('bytes_mismatch_sand_plugin_suffix'),
                     );
                 }
             }
@@ -452,14 +453,14 @@ final class PackageArchive
             $declared = is_array($stat) ? $stat['size'] : 0;
             $remaining = $maxTotalBytes - $totalBytes;
             if ($declared > $remaining) {
-                throw new \RuntimeException('解压总大小超过上限 ' . $maxTotalBytes . ' 字节（流式计数中止）');
+                throw new \RuntimeException(ErrorText::detail('extracted_size_limit_exceeded_prefix') . $maxTotalBytes . ' 字节（流式计数中止）');
             }
             try {
                 $written = $safe->writeStream($relative, $source, 0644, $remaining);
             } catch (SafeFsException $error) {
                 if ($error->reason === SafeFsException::SIZE_EXCEEDED) {
                     throw new \RuntimeException(
-                        '解压总大小超过上限 ' . $maxTotalBytes . ' 字节（按实际解压字节硬切断）',
+                        ErrorText::detail('extracted_size_limit_exceeded_prefix') . $maxTotalBytes . ' 字节（按实际解压字节硬切断）',
                         0,
                         $error,
                     );
@@ -474,7 +475,7 @@ final class PackageArchive
         self::assertAmplificationWithin($totalBytes, $zipFileBytes, $maxRatio);
         if ($written !== $declared) {
             throw new \RuntimeException(
-                'zip 条目声明尺寸 ' . $declared . ' 与实际解压 ' . $written . ' 字节不符：' . $name,
+                ErrorText::detail('zip_entry_declared_size_prefix') . $declared . ErrorText::detail('actual_extracted_infix') . $written . ' 字节不符：' . $name,
             );
         }
 

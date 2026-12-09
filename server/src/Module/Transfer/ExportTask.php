@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 final class ExportTask
 {
     public function __construct(
@@ -16,13 +18,13 @@ final class ExportTask
         public readonly ExportState $state,
     ) {
         if (preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z/', $orgKey) !== 1) {
-            throw TransferException::badValue('org_key', '组织标识格式非法');
+            throw TransferException::badValue('org_key', ErrorText::detail('org_key_format_illegal'));
         }
         if (!self::isSnowflake($id)) {
-            throw TransferException::badValue('task', '任务标识必须是雪花数字');
+            throw TransferException::badValue('task', ErrorText::detail('task_id_snowflake_required'));
         }
         if (preg_match('/\A[a-z][a-z0-9_]{0,63}\z/', $kind) !== 1) {
-            throw TransferException::badValue('task', '任务类型必须是小写蛇形');
+            throw TransferException::badValue('task', ErrorText::detail('task_type_snake_case_required'));
         }
     }
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http\Middleware;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Module\OpenPlatform\ApiAuthException;
 use Sandadmin\Module\OpenPlatform\ApiSignatureVerifier;
 use Sandadmin\Module\OpenPlatform\OpenApiContext;
@@ -28,12 +29,12 @@ final readonly class OpenApiAuthMiddleware implements MiddlewareInterface
             $identity = $this->verifier->verify($this->signed($request), $this->scope);
             $this->context->set($identity);
             if (!$handler instanceof \Closure) {
-                throw new \RuntimeException('webman 中间件下游必须是 Closure');
+                throw new \RuntimeException(ErrorText::detail('webman_middleware_next_closure_required'));
             }
             // 显式调用 Closure::__invoke：webman 的 callable 接缝在编译友好写法下落到确定方法。
             $response = $handler->__invoke($request);
             if (!$response instanceof Response) {
-                throw new \RuntimeException('开放平台验签中间件下游必须返回 Response');
+                throw new \RuntimeException(ErrorText::detail('open_api_middleware_response_required'));
             }
             return $response;
         } catch (ApiAuthException $error) {
@@ -63,7 +64,7 @@ final readonly class OpenApiAuthMiddleware implements MiddlewareInterface
     {
         $value = $request->header($name);
         if (!is_string($value) || trim($value) === '') {
-            throw new ApiAuthException('签名请求头不完整', 'signature_header_missing');
+            throw new ApiAuthException(ErrorText::detail('signature_headers_incomplete'), 'signature_header_missing');
         }
         return trim($value);
     }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\OpenPlatform;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Crypto\KeyProviderInterface;
 
 /** API Key 签发、双活轮换与即时吊销。明文只返回一次；库里只留前缀、摘要与主密钥包裹密文。 */
@@ -21,11 +22,11 @@ final readonly class ApiKeyService
     public function issue(string $orgKey, array $scopes, ?\DateTimeImmutable $expireTime = null): IssuedApiKey
     {
         if (preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/', $orgKey) !== 1 || $scopes === []) {
-            throw new \InvalidArgumentException('组织标识或权限范围不正确');
+            throw new \InvalidArgumentException(ErrorText::detail('org_key_or_scopes_invalid'));
         }
         foreach ($scopes as $scope) {
             if (strlen($scope) < 1 || strlen($scope) > 128 || preg_match('/\s/', $scope) === 1) {
-                throw new \InvalidArgumentException('权限范围格式不正确');
+                throw new \InvalidArgumentException(ErrorText::detail('scope_format_invalid'));
             }
         }
         $secret = self::mintSecret();
@@ -50,7 +51,7 @@ final readonly class ApiKeyService
     public function rotate(ApiKey $key): IssuedApiKey
     {
         if ($key->previousSecretBox !== null) {
-            throw new \InvalidArgumentException('已有双活密钥，先收口旧副本再轮换');
+            throw new \InvalidArgumentException(ErrorText::detail('dual_active_keys_exist'));
         }
         $secret = self::mintSecret();
         $next = new ApiKey(

@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Config;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * @phpstan-type ConfigValue string|int|float|bool|array<array-key, mixed>|null
  */
@@ -33,16 +35,16 @@ final class ConfigRule
             throw ConfigException::invalidKey($key);
         }
         if ($this->type === ConfigType::Secret && $fallback !== null) {
-            throw ConfigException::invalidValue($key, '敏感配置不允许明文默认值');
+            throw ConfigException::invalidValue($key, ErrorText::detail('sensitive_config_plain_default_forbidden'));
         }
         if ($this->type === ConfigType::Secret && $this->isHot) {
-            throw ConfigException::invalidValue($key, '敏感配置不允许进入常驻内存热缓存');
+            throw ConfigException::invalidValue($key, ErrorText::detail('sensitive_config_hot_cache_forbidden'));
         }
         if ($this->minimum !== null && $this->maximum !== null && $this->minimum > $this->maximum) {
-            throw new \InvalidArgumentException('配置下限不能大于上限');
+            throw new \InvalidArgumentException(ErrorText::detail('config_minimum_greater_than_maximum'));
         }
         if ($this->maxLength !== null && $this->maxLength < 1) {
-            throw new \InvalidArgumentException('配置长度上限必须为正整数');
+            throw new \InvalidArgumentException(ErrorText::detail('config_length_limit_positive_integer_required'));
         }
         if ($fallback !== null) {
             $this->validate($fallback);
@@ -96,7 +98,7 @@ final class ConfigRule
             return (string) $checked;
         }
 
-        throw ConfigException::invalidValue($this->key, '配置值类型无法编码');
+        throw ConfigException::invalidValue($this->key, ErrorText::detail('config_value_type_not_encodable'));
     }
 
     /**
@@ -113,7 +115,7 @@ final class ConfigRule
                 ConfigType::Json => $this->decodeJson($stored),
             };
         } catch (\JsonException) {
-            throw ConfigException::invalidValue($this->key, 'JSON 无法解析');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('json_parse_failed'));
         }
 
         return $this->validate($decoded);
@@ -124,7 +126,7 @@ final class ConfigRule
     {
         $decoded = json_decode($stored, true, 512, JSON_THROW_ON_ERROR);
         if (!is_array($decoded)) {
-            throw ConfigException::invalidValue($this->key, '必须是 JSON 数组或对象');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('json_array_or_object_required'));
         }
 
         return $decoded;
@@ -135,18 +137,18 @@ final class ConfigRule
         return match ($stored) {
             'true', '1' => true,
             'false', '0' => false,
-            default => throw ConfigException::invalidValue($this->key, '布尔值只接受 true/false'),
+            default => throw ConfigException::invalidValue($this->key, ErrorText::detail('boolean_true_false_only')),
         };
     }
 
     private function decodeInt(string $stored): int
     {
         if (preg_match('/\A-?\d+\z/', $stored) !== 1) {
-            throw ConfigException::invalidValue($this->key, '整数格式非法');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('integer_format_invalid'));
         }
         $number = filter_var($stored, FILTER_VALIDATE_INT);
         if (!is_int($number)) {
-            throw ConfigException::invalidValue($this->key, '整数超出平台范围');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('integer_platform_range_exceeded'));
         }
 
         return $number;
@@ -155,11 +157,11 @@ final class ConfigRule
     private function decodeFloat(string $stored): float
     {
         if (!is_numeric($stored)) {
-            throw ConfigException::invalidValue($this->key, '浮点数格式非法');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('float_format_invalid'));
         }
         $number = (float) $stored;
         if (!is_finite($number)) {
-            throw ConfigException::invalidValue($this->key, '浮点数必须有限');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('finite_float_required'));
         }
 
         return $number;
@@ -169,7 +171,7 @@ final class ConfigRule
     private function validateBool(mixed $value): bool
     {
         if (!is_bool($value)) {
-            throw ConfigException::invalidValue($this->key, '必须是布尔值');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('boolean_required'));
         }
 
         return $value;
@@ -179,7 +181,7 @@ final class ConfigRule
     private function validateInt(mixed $value): int
     {
         if (!is_int($value)) {
-            throw ConfigException::invalidValue($this->key, '必须是整数');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('integer_invalid'));
         }
 
         return $value;
@@ -189,11 +191,11 @@ final class ConfigRule
     private function validateFloat(mixed $value): float
     {
         if (!is_int($value) && !is_float($value)) {
-            throw ConfigException::invalidValue($this->key, '必须是浮点数');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('float_required'));
         }
         $number = (float) $value;
         if (!is_finite($number)) {
-            throw ConfigException::invalidValue($this->key, '浮点数必须有限');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('finite_float_required'));
         }
 
         return $number;
@@ -203,19 +205,19 @@ final class ConfigRule
     private function validateText(mixed $value, bool $secret): string
     {
         if (!is_string($value)) {
-            throw ConfigException::invalidValue($this->key, '必须是字符串');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('string_invalid'));
         }
         if (!mb_check_encoding($value, 'UTF-8')) {
-            throw ConfigException::invalidValue($this->key, '必须是合法 UTF-8');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('valid_utf8_required'));
         }
         if ($secret && $value === '') {
-            throw ConfigException::invalidValue($this->key, '敏感值不能为空');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('sensitive_value_required'));
         }
         if ($this->maxLength !== null && mb_strlen($value, 'UTF-8') > $this->maxLength) {
-            throw ConfigException::invalidValue($this->key, '长度超过上限');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('length_limit_exceeded'));
         }
         if ($this->pattern !== null && preg_match($this->pattern, $value) !== 1) {
-            throw ConfigException::invalidValue($this->key, '格式不符合约束');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('format_constraint_mismatch'));
         }
 
         return $value;
@@ -229,7 +231,7 @@ final class ConfigRule
     private function validateJson(mixed $value): array
     {
         if (!is_array($value)) {
-            throw ConfigException::invalidValue($this->key, '必须是 JSON 数组或对象');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('json_array_or_object_required'));
         }
         json_encode($value, JSON_THROW_ON_ERROR);
 
@@ -244,10 +246,10 @@ final class ConfigRule
         }
         $number = (float) $value;
         if ($this->minimum !== null && $number < $this->minimum) {
-            throw ConfigException::invalidValue($this->key, '低于允许下限');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('below_minimum'));
         }
         if ($this->maximum !== null && $number > $this->maximum) {
-            throw ConfigException::invalidValue($this->key, '高于允许上限');
+            throw ConfigException::invalidValue($this->key, ErrorText::detail('above_maximum'));
         }
     }
 }

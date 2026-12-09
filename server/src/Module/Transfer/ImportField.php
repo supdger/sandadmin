@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * @phpstan-type ImportValue string|int|float|bool|array<array-key, mixed>|null
  */
@@ -21,13 +23,13 @@ final class ImportField
         public readonly ?int $maxLength = null,
     ) {
         if (preg_match('/\A[a-z][a-z0-9_]{0,63}\z/', $name) !== 1) {
-            throw TransferException::badValue($name, '字段名必须是小写蛇形');
+            throw TransferException::badValue($name, ErrorText::detail('field_name_snake_case_required'));
         }
         if ($this->minimum !== null && $this->maximum !== null && $this->minimum > $this->maximum) {
-            throw new \InvalidArgumentException('导入字段下限不能大于上限');
+            throw new \InvalidArgumentException(ErrorText::detail('import_field_minimum_greater_than_maximum'));
         }
         if ($this->maxLength !== null && $this->maxLength < 1) {
-            throw new \InvalidArgumentException('导入字段长度上限必须为正整数');
+            throw new \InvalidArgumentException(ErrorText::detail('import_field_length_limit_positive_integer_required'));
         }
     }
 
@@ -48,10 +50,10 @@ final class ImportField
         if (is_int($checked) || is_float($checked)) {
             $number = (float) $checked;
             if ($this->minimum !== null && $number < $this->minimum) {
-                throw TransferException::badValue($this->name, '低于允许下限');
+                throw TransferException::badValue($this->name, ErrorText::detail('below_minimum'));
             }
             if ($this->maximum !== null && $number > $this->maximum) {
-                throw TransferException::badValue($this->name, '高于允许上限');
+                throw TransferException::badValue($this->name, ErrorText::detail('above_maximum'));
             }
         }
 
@@ -67,11 +69,11 @@ final class ImportField
             return match ($value) {
                 'true', '1' => true,
                 'false', '0' => false,
-                default => throw TransferException::badValue($this->name, '必须是布尔值'),
+                default => throw TransferException::badValue($this->name, ErrorText::detail('boolean_required')),
             };
         }
 
-        throw TransferException::badValue($this->name, '必须是布尔值');
+        throw TransferException::badValue($this->name, ErrorText::detail('boolean_required'));
     }
 
     private function checkInt(mixed $value, bool $fromText): int
@@ -86,7 +88,7 @@ final class ImportField
             }
         }
 
-        throw TransferException::badValue($this->name, '必须是整数');
+        throw TransferException::badValue($this->name, ErrorText::detail('integer_invalid'));
     }
 
     private function checkFloat(mixed $value, bool $fromText): float
@@ -96,10 +98,10 @@ final class ImportField
         } elseif ($fromText && is_string($value) && is_numeric($value)) {
             $number = (float) $value;
         } else {
-            throw TransferException::badValue($this->name, '必须是浮点数');
+            throw TransferException::badValue($this->name, ErrorText::detail('float_required'));
         }
         if (!is_finite($number)) {
-            throw TransferException::badValue($this->name, '浮点数必须有限');
+            throw TransferException::badValue($this->name, ErrorText::detail('finite_float_required'));
         }
 
         return $number;
@@ -108,10 +110,10 @@ final class ImportField
     private function checkText(mixed $value): string
     {
         if (!is_string($value) || !mb_check_encoding($value, 'UTF-8')) {
-            throw TransferException::badValue($this->name, '必须是合法 UTF-8 字符串');
+            throw TransferException::badValue($this->name, ErrorText::detail('valid_utf8_string_required'));
         }
         if ($this->maxLength !== null && mb_strlen($value, 'UTF-8') > $this->maxLength) {
-            throw TransferException::badValue($this->name, '长度超过上限');
+            throw TransferException::badValue($this->name, ErrorText::detail('length_limit_exceeded'));
         }
 
         return $value;
@@ -129,13 +131,13 @@ final class ImportField
             try {
                 $decoded = json_decode($value, true, 512, JSON_THROW_ON_ERROR);
             } catch (\JsonException) {
-                throw TransferException::badValue($this->name, 'JSON 无法解析');
+                throw TransferException::badValue($this->name, ErrorText::detail('json_parse_failed'));
             }
             if (is_array($decoded)) {
                 return $decoded;
             }
         }
 
-        throw TransferException::badValue($this->name, '必须是 JSON 数组或对象');
+        throw TransferException::badValue($this->name, ErrorText::detail('json_array_or_object_required'));
     }
 }

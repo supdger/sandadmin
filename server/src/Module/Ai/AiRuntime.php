@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Ai;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Ai\AiBudget;
 use Sandadmin\Domain\Ai\AiContextEngine;
 use Sandadmin\Domain\Ai\AiException;
@@ -79,7 +80,7 @@ final readonly class AiRuntime
     public function assertClean(): void
     {
         if ($this->store->has(self::ORG_KEY) || $this->store->has(self::SCENE_KEY) || $this->store->has(self::REQUEST_KEY)) {
-            throw new AiException('AI 运行层存在跨执行单元残留状态', 'AI_CONTEXT_RESIDUE');
+            throw new AiException(ErrorText::detail('ai_runtime_residual_state'), 'AI_CONTEXT_RESIDUE');
         }
     }
 
@@ -96,7 +97,7 @@ final readonly class AiRuntime
         try {
             $config = $this->orgs->get($invocation->orgId);
             if ($config === null || !$config->enabled) {
-                throw new AiException('该组织未启用 SandAI', 'AI_ORG_DISABLED');
+                throw new AiException(ErrorText::detail('ai_org_disabled'), 'AI_ORG_DISABLED');
             }
             $capped = $invocation->withMaxOutput(min($invocation->maxOutputTokens, $config->reserveOutputTokens));
             $prepared = $this->prepare($capped, $template, $variables);
@@ -104,7 +105,7 @@ final readonly class AiRuntime
             $trimmed = $prepared->withMessages($context->messages);
             $estimate = $this->router->estimateCost($trimmed->scene, $context->inputTokens, $trimmed->maxOutputTokens);
             if ($estimate->currency !== $config->costCurrency) {
-                throw new AiException('AI 路由成本币种与组织配额币种不一致', 'AI_CURRENCY_MISMATCH');
+                throw new AiException(ErrorText::detail('ai_route_cost_currency_mismatch'), 'AI_CURRENCY_MISMATCH');
             }
             $lease = $this->quotas->reserve(
                 $trimmed->orgId,
@@ -141,7 +142,7 @@ final readonly class AiRuntime
     {
         if ($reference === null) {
             if ($variables !== []) {
-                throw new AiException('未引用提示词模板时不能传模板变量', 'AI_TEMPLATE_VARIABLES');
+                throw new AiException(ErrorText::detail('prompt_template_variables_without_template'), 'AI_TEMPLATE_VARIABLES');
             }
 
             return $invocation;

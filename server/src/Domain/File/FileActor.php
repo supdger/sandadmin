@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Domain\File;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 一次请求里「谁在操作文件」的身份；权限码清单只由可信登录/角色解析给出。 */
 final readonly class FileActor
 {
@@ -20,7 +22,7 @@ final readonly class FileActor
             throw new \InvalidArgumentException('user_id 必须为正整数');
         }
         if ($orgId !== null && $orgId < 1) {
-            throw new \InvalidArgumentException('org_id 必须为正整数');
+            throw new \InvalidArgumentException(ErrorText::detail('org_id_positive_integer_required'));
         }
     }
 

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Domain\Plugin\Ecosystem\CompatibilityMatrix;
@@ -428,7 +429,7 @@ final class PackageExecutor implements PluginPackageExecutor
             // 强清单存在时它是兼容与依赖权威；manifest.json 只做过渡身份一致性校验。
             if ($kind === 'upgrade' && $current !== null
                 && KernelApiVersion::compare($manifest->version, $current) < 0) {
-                $problems[] = '插件升级目标版本必须高于当前版本：当前 ' . $current . '，目标 ' . $manifest->version;
+                $problems[] = ErrorText::detail('plugin_upgrade_target_must_exceed_current_prefix') . $current . ErrorText::detail('target_infix') . $manifest->version;
             }
             $resolver = new PluginDependencyResolver(CompatibilityMatrix::current($this->dbDriver));
             foreach ($resolver->resolve([$sandManifest], $installed)->problems as $problem) {

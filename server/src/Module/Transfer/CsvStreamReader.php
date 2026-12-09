@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 逐字符 CSV 流式读取；只保留当前行，支持带引号的多行单元格。 */
 final class CsvStreamReader implements ImportReader
 {
@@ -29,7 +31,7 @@ final class CsvStreamReader implements ImportReader
             yield new ImportRow($record['line'], $values, $record['bytes']);
         }
         if ($header === null) {
-            throw TransferException::parseFailed(1, 'CSV 缺少表头');
+            throw TransferException::parseFailed(1, ErrorText::detail('csv_header_missing'));
         }
     }
 
@@ -87,7 +89,7 @@ final class CsvStreamReader implements ImportReader
                     continue;
                 }
 
-                throw TransferException::parseFailed($line, '引号闭合后存在多余字符');
+                throw TransferException::parseFailed($line, ErrorText::detail('extra_characters_after_quote'));
             }
 
             if ($isFieldStart && $char === '"') {
@@ -116,7 +118,7 @@ final class CsvStreamReader implements ImportReader
         }
 
         if ($state === 'in_quotes') {
-            throw TransferException::parseFailed($rowLine, '引号未闭合');
+            throw TransferException::parseFailed($rowLine, ErrorText::detail('quote_unclosed'));
         }
         if ($hasRow || $field !== '' || $row !== []) {
             $row[] = $field;
@@ -144,15 +146,15 @@ final class CsvStreamReader implements ImportReader
     private function header(array $fields, int $line): array
     {
         if ($fields === []) {
-            throw TransferException::parseFailed($line, 'CSV 缺少表头');
+            throw TransferException::parseFailed($line, ErrorText::detail('csv_header_missing'));
         }
         $seen = [];
         foreach ($fields as $name) {
             if (preg_match('/\A[a-z][a-z0-9_]{0,63}\z/', $name) !== 1) {
-                throw TransferException::parseFailed($line, '表头字段名必须是小写蛇形');
+                throw TransferException::parseFailed($line, ErrorText::detail('header_field_snake_case_required'));
             }
             if (isset($seen[$name])) {
-                throw TransferException::parseFailed($line, '表头字段重复：' . $name);
+                throw TransferException::parseFailed($line, ErrorText::detail('header_field_duplicate_prefix') . $name);
             }
             $seen[$name] = true;
         }

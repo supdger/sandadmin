@@ -7,10 +7,11 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\File\Chunk;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\File\BoundedCopier;
 use Sandadmin\Application\File\FileSignatureValidator;
-use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Application\File\OriginalName;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\File\FileDraft;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Domain\File\FileKind;
@@ -62,14 +63,14 @@ final class ChunkUploadService
             throw FileException::tooLarge();
         }
         if ($chunkSize < $this->policy->minChunkBytes || $chunkSize > $this->policy->maxChunkBytes) {
-            throw FileException::invalid(['chunk_size' => ['分片大小不在允许范围内']]);
+            throw FileException::invalid(['chunk_size' => [ErrorText::detail('chunk_size_out_of_range')]]);
         }
         if (preg_match('/\A[0-9a-f]{64}\z/', $sha256) !== 1) {
-            throw FileException::invalid(['sha256' => ['文件 SHA-256 不正确']]);
+            throw FileException::invalid(['sha256' => [ErrorText::detail('file_sha256_invalid')]]);
         }
         $chunkCount = intdiv($sizeBytes + $chunkSize - 1, $chunkSize);
         if ($chunkCount > $this->policy->maxChunks) {
-            throw FileException::invalid(['chunk_count' => ['分片数量超过上限']]);
+            throw FileException::invalid(['chunk_count' => [ErrorText::detail('chunk_count_limit_exceeded')]]);
         }
         $name = OriginalName::sanitize($originalName);
         $extension = OriginalName::extension($name);
@@ -120,16 +121,16 @@ final class ChunkUploadService
     ): UploadSession {
         $session = $this->writableSession($orgId, $sessionId, $uploaderId, $now);
         if ($index < 0 || $index >= $session->chunkCount) {
-            throw FileException::invalid(['chunk_index' => ['分片序号越界']]);
+            throw FileException::invalid(['chunk_index' => [ErrorText::detail('chunk_index_out_of_range')]]);
         }
         $expectedBytes = $session->expectedBytesAt($index);
         $pending = $this->copier->copy($stream, $expectedBytes);
         try {
             if ($pending->size !== $expectedBytes) {
-                throw FileException::invalid(['chunk' => ['分片实际大小与声明不一致']]);
+                throw FileException::invalid(['chunk' => [ErrorText::detail('chunk_size_mismatch')]]);
             }
             if ($sha256 !== null && !hash_equals(strtolower($sha256), $pending->sha256)) {
-                throw FileException::invalid(['sha256' => ['分片 SHA-256 不一致']]);
+                throw FileException::invalid(['sha256' => [ErrorText::detail('chunk_sha256_mismatch')]]);
             }
             $existing = $session->chunks[$index] ?? null;
             if ($existing instanceof UploadChunk) {
@@ -137,7 +138,7 @@ final class ChunkUploadService
                     return $session;
                 }
 
-                throw FileException::invalid(['chunk' => ['相同序号的分片内容不一致']]);
+                throw FileException::invalid(['chunk' => [ErrorText::detail('same_chunk_content_mismatch')]]);
             }
             $key = $this->chunkKey($session, $index, $pending->sha256);
             $written = $this->storage->put($key, $pending->stream(), $expectedBytes);
@@ -147,7 +148,7 @@ final class ChunkUploadService
                 } catch (\Throwable) {
                     // 短写对象回收失败时，孤儿分片由清理任务兜底
                 }
-                throw FileException::internal('分片实际落盘长度不符');
+                throw FileException::internal(ErrorText::detail('chunk_written_length_mismatch'));
             }
             $next = $session->withChunk(new UploadChunk($index, $pending->size, $pending->sha256));
             try {
@@ -171,11 +172,11 @@ final class ChunkUploadService
     {
         $session = $this->writableSession($orgId, $sessionId, $uploaderId, $now);
         if ($session->missingIndexes() !== []) {
-            throw FileException::invalid(['chunks' => ['分片还没有传完']]);
+            throw FileException::invalid(['chunks' => [ErrorText::detail('chunks_incomplete')]]);
         }
         $merged = fopen('php://temp/maxmemory:1048576', 'wb+');
         if ($merged === false) {
-            throw FileException::internal('无法创建合并临时文件');
+            throw FileException::internal(ErrorText::detail('merge_temp_file_create_failed'));
         }
         $hash = hash_init('sha256');
         $mergedBytes = 0;
@@ -183,7 +184,7 @@ final class ChunkUploadService
             for ($index = 0; $index < $session->chunkCount; $index++) {
                 $chunk = $session->chunks[$index] ?? null;
                 if (!$chunk instanceof UploadChunk) {
-                    throw FileException::invalid(['chunks' => ['分片还没有传完']]);
+                    throw FileException::invalid(['chunks' => [ErrorText::detail('chunks_incomplete')]]);
                 }
                 $source = $this->storage->read($this->chunkKey($session, $index, $chunk->sha256));
                 try {
@@ -192,15 +193,15 @@ final class ChunkUploadService
                     fclose($source);
                 }
                 if ($copied !== $chunk->sizeBytes || $copied !== $session->expectedBytesAt($index)) {
-                    throw FileException::invalid(['chunks' => ['分片内容已损坏，不能合并']]);
+                    throw FileException::invalid(['chunks' => [ErrorText::detail('chunk_content_corrupted')]]);
                 }
                 $mergedBytes += $copied;
             }
             if ($mergedBytes !== $session->sizeBytes) {
-                throw FileException::invalid(['size_bytes' => ['合并后的文件大小不一致']]);
+                throw FileException::invalid(['size_bytes' => [ErrorText::detail('merged_file_size_mismatch')]]);
             }
             if (!rewind($merged)) {
-                throw FileException::internal('无法读取合并文件');
+                throw FileException::internal(ErrorText::detail('merged_file_read_failed'));
             }
             $mime = $this->sniffer->sniff($merged);
             $this->signatures->validate(
@@ -212,7 +213,7 @@ final class ChunkUploadService
             );
             $sha256 = hash_final($hash);
             if (!hash_equals($session->sha256, $sha256)) {
-                throw FileException::invalid(['sha256' => ['合并后的文件 SHA-256 不一致']]);
+                throw FileException::invalid(['sha256' => [ErrorText::detail('merged_file_sha256_mismatch')]]);
             }
             $storageKey = $this->completedObjectKey($session);
             $written = $this->storage->put($storageKey, $merged, $session->sizeBytes);
@@ -222,7 +223,7 @@ final class ChunkUploadService
                 } catch (\Throwable) {
                     // 短写对象回收失败时，孤儿对象由清理任务兜底
                 }
-                throw FileException::internal('合并文件实际落盘长度不符');
+                throw FileException::internal(ErrorText::detail('merged_file_written_length_mismatch'));
             }
             $fileId = $this->reusableFileId($session, $mime, $sha256, $storageKey);
             if ($fileId === null) {
@@ -329,10 +330,10 @@ final class ChunkUploadService
         $session = $this->ownedSession($orgId, $sessionId, $uploaderId);
         if ($session->isExpired($now)) {
             $this->expire($session);
-            throw FileException::invalid(['upload_session' => ['上传会话已过期']]);
+            throw FileException::invalid(['upload_session' => [ErrorText::detail('upload_session_expired')]]);
         }
         if (!$session->state->acceptsChunks()) {
-            throw FileException::invalid(['upload_session' => ['上传会话当前状态不能写入']]);
+            throw FileException::invalid(['upload_session' => [ErrorText::detail('upload_session_state_not_writable')]]);
         }
 
         return $session;
@@ -371,7 +372,7 @@ final class ChunkUploadService
         while (!feof($source)) {
             $part = fread($source, BoundedCopier::CHUNK_BYTES);
             if ($part === false) {
-                throw FileException::internal('读取分片失败');
+                throw FileException::internal(ErrorText::detail('chunk_read_failed'));
             }
             if ($part === '') {
                 break;
@@ -382,7 +383,7 @@ final class ChunkUploadService
             while ($offset < $length) {
                 $written = fwrite($target, substr($part, $offset));
                 if ($written === false || $written === 0) {
-                    throw FileException::internal('写入合并文件失败');
+                    throw FileException::internal(ErrorText::detail('merged_file_write_failed'));
                 }
                 $offset += $written;
                 $bytes += $written;
@@ -416,7 +417,7 @@ final class ChunkUploadService
             || $record->purpose !== FilePurpose::Attachment
             || $record->uploaderId !== $session->uploaderId
         ) {
-            throw FileException::internal('文件元数据与分片合并结果冲突');
+            throw FileException::internal(ErrorText::detail('file_metadata_conflicts_merged_chunks'));
         }
 
         return $record->id;

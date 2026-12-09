@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Notification;
 
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Tenancy\SingleOrgContext;
 
 /**
@@ -22,7 +23,7 @@ final readonly class DbalRecipientResolver implements NotificationRecipientResol
         private int $trustedOrgId = SingleOrgContext::DEFAULT_ORG_ID,
     ) {
         if ($this->trustedOrgId < 1) {
-            throw new \InvalidArgumentException('可信组织号必须为正整数');
+            throw new \InvalidArgumentException(ErrorText::detail('trusted_org_id_positive_integer_required'));
         }
     }
 

@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * task_worker 停机状态机。对象只存 worker 生命周期状态，不存任务载荷；
  * 收到停机/重载后停止认领新任务，已在执行的任务继续到安全终点，
@@ -25,7 +27,7 @@ final class TaskWorkerControl
     public function __construct(private readonly int $timeoutSeconds)
     {
         if ($timeoutSeconds < 1) {
-            throw new InvalidTaskException('停机等待时间必须是正整数秒');
+            throw new InvalidTaskException(ErrorText::detail('shutdown_wait_positive_integer_seconds_required'));
         }
     }
 

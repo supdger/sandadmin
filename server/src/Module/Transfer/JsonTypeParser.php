@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 把单条合法 JSON 解析成带对象/数组类型标签的 canonical 结构。 */
 final class JsonTypeParser
 {
@@ -18,7 +20,7 @@ final class JsonTypeParser
         $value = $this->readValue($text);
         $this->skipSpace($text);
         if ($this->offset !== strlen($text)) {
-            throw new \JsonException('JSON 末尾存在多余内容');
+            throw new \JsonException(ErrorText::detail('json_trailing_content'));
         }
 
         return $value;
@@ -28,7 +30,7 @@ final class JsonTypeParser
     {
         $this->skipSpace($text);
         if ($this->offset >= strlen($text)) {
-            throw new \JsonException('JSON 缺少值');
+            throw new \JsonException(ErrorText::detail('json_value_missing'));
         }
 
         return match ($text[$this->offset]) {
@@ -108,30 +110,30 @@ final class JsonTypeParser
                 $token = substr($text, $start, $this->offset - $start);
                 $decoded = json_decode($token, true, 512, JSON_THROW_ON_ERROR);
                 if (!is_string($decoded)) {
-                    throw new \JsonException('JSON 字符串无法解析');
+                    throw new \JsonException(ErrorText::detail('json_string_parse_failed'));
                 }
 
                 return $decoded;
             }
             if (ord($char) < 0x20) {
-                throw new \JsonException('JSON 字符串包含未转义控制字符');
+                throw new \JsonException(ErrorText::detail('json_string_unescaped_control_character'));
             }
             $this->offset++;
         }
 
-        throw new \JsonException('JSON 字符串未闭合');
+        throw new \JsonException(ErrorText::detail('json_string_unclosed'));
     }
 
     private function readNumber(string $text): int|float
     {
         if (preg_match('/\G-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/', $text, $matches, 0, $this->offset) !== 1) {
-            throw new \JsonException('JSON 数字格式非法');
+            throw new \JsonException(ErrorText::detail('json_number_format_invalid'));
         }
         $token = $matches[0];
         $this->offset += strlen($token);
         $decoded = json_decode($token, true, 512, JSON_THROW_ON_ERROR);
         if (!is_int($decoded) && !is_float($decoded)) {
-            throw new \JsonException('JSON 数字无法解析');
+            throw new \JsonException(ErrorText::detail('json_number_parse_failed'));
         }
 
         return $decoded;
@@ -142,7 +144,7 @@ final class JsonTypeParser
         $length = strlen($literal);
         for ($index = 0; $index < $length; $index++) {
             if (($text[$this->offset + $index] ?? null) !== $literal[$index]) {
-                throw new \JsonException('JSON 字面量非法');
+                throw new \JsonException(ErrorText::detail('json_literal_invalid'));
             }
         }
         $this->offset += $length;
@@ -170,7 +172,7 @@ final class JsonTypeParser
     private function expect(string $text, string $expected): void
     {
         if (!$this->consume($text, $expected)) {
-            throw new \JsonException('JSON 缺少 ' . $expected);
+            throw new \JsonException(ErrorText::detail('json_missing_prefix') . $expected);
         }
     }
 }

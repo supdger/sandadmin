@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace app\controller;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\File\Chunk\ChunkUploadHttp;
 use Sandadmin\Application\File\FileHttp;
 use Sandadmin\Application\File\FileObjectHttp;
@@ -32,7 +33,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
             $upload = $request->file('file');
             if (is_array($upload)) {
@@ -80,7 +81,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
             $query = $request->get();
 
@@ -99,7 +100,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
 
             return $this->respondJson(
@@ -117,7 +118,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
 
             return $this->respondJson(
@@ -135,7 +136,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
             $outcome = FileHttp::download(
                 $runtime->files,
@@ -161,7 +162,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
 
             return $this->respondJson(
@@ -185,11 +186,11 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
             $orgId = $runtime->orgs->orgId($request);
             if ($orgId === null) {
-                return $this->failure(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作', [], $requestId);
+                return $this->failure(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::forCode(ErrorCodeRegistry::PERMISSION_DENIED), [], $requestId);
             }
             $query = $request->get();
             $outcome = FileObjectHttp::download(
@@ -217,7 +218,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
             $key = $this->idempotencyKey($request);
 
@@ -241,7 +242,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
 
             return $this->respondJson(
@@ -264,7 +265,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
 
             return $this->respondJson(
@@ -282,16 +283,16 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
             $stream = fopen('php://temp/maxmemory:1048576', 'wb+');
             if ($stream === false) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
             try {
                 $this->writeAll($stream, $request->rawBody());
                 if (!rewind($stream)) {
-                    return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                    return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
                 }
                 $sha256 = $request->header('x-chunk-sha256');
 
@@ -321,7 +322,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
 
             return $this->respondJson(
@@ -339,7 +340,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
 
             return $this->respondJson(
@@ -402,7 +403,7 @@ final class FileController
     {
         $body = $outcome['body'] ?? null;
         if (!is_array($body)) {
-            return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
         }
 
         return new Response(
@@ -440,7 +441,7 @@ final class FileController
             fclose($file['stream']);
         }
         if (!is_string($body)) {
-            return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
         }
 
         return new Response(200, [
@@ -462,7 +463,7 @@ final class FileController
         while ($offset < $length) {
             $written = fwrite($stream, substr($bytes, $offset));
             if ($written === false || $written === 0) {
-                throw new \RuntimeException('写入分片临时流失败');
+                throw new \RuntimeException(ErrorText::detail('chunk_temp_stream_write_failed'));
             }
             $offset += $written;
         }
@@ -496,6 +497,6 @@ final class FileController
     {
         error_log('FileController 异常 ' . $error::class . ': ' . $error->getMessage());
 
-        return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+        return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
     }
 }

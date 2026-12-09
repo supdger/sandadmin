@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Notification;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\File\UploadCompletionListener;
 use Sandadmin\Domain\File\UploadSession;
 use Sandadmin\Domain\File\UploadSessionState;
@@ -24,7 +25,7 @@ final readonly class UploadCompletionNotifier implements UploadCompletionListene
 
     public static function template(): NotificationTemplate
     {
-        return new NotificationTemplate(self::TEMPLATE_CODE, '文件 {{ file_name }} 上传完成', '/data/file');
+        return new NotificationTemplate(self::TEMPLATE_CODE, ErrorText::detail('notification_upload_complete'), '/data/file');
     }
 
     public function notifyCompleted(UploadSession $session): void

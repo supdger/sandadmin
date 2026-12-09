@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 单字符回退游标；字节数只在新读入时增加，回退字符不重复计数。 */
 final class StreamCursor
 {
@@ -38,7 +40,7 @@ final class StreamCursor
     public function back(string $char): void
     {
         if ($this->pushback !== null) {
-            throw new \LogicException('流游标一次只能回退一个字符');
+            throw new \LogicException(ErrorText::detail('stream_cursor_one_character_rewind_only'));
         }
         $this->pushback = $char;
     }

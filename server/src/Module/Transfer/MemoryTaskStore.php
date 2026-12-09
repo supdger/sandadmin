@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 内存任务存储只供测试；生产实现查询与读取都必须带组织条件。 */
 final class MemoryTaskStore implements ExportTaskStore
 {
@@ -16,7 +18,7 @@ final class MemoryTaskStore implements ExportTaskStore
     public function add(ExportTask $task): void
     {
         if (isset($this->tasks[$task->id])) {
-            throw TransferException::badValue('task', '任务标识已存在');
+            throw TransferException::badValue('task', ErrorText::detail('task_id_exists'));
         }
         $this->tasks[$task->id] = $task;
     }
@@ -34,7 +36,7 @@ final class MemoryTaskStore implements ExportTaskStore
     public function listFor(string $orgKey, int $limit = 100): array
     {
         if ($limit < 1 || $limit > 500) {
-            throw TransferException::badValue('limit', '列表条数必须在 1 到 500 之间');
+            throw TransferException::badValue('limit', ErrorText::detail('list_limit_between_1_and_500'));
         }
         $tasks = [];
         foreach ($this->tasks as $task) {

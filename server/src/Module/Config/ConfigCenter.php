@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Config;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * 动态配置中心。解析顺序固定为组织覆盖、平台配置、登记默认值；
  * 敏感值只在内部读取时解密，展示读取恒返回脱敏占位。
@@ -83,7 +85,7 @@ final class ConfigCenter
     {
         $rule = $this->findRule($key);
         if ($rule->type === ConfigType::Secret) {
-            return '[已脱敏]';
+            return ErrorText::detail('redacted_placeholder');
         }
 
         return $this->get($key, $orgKey);

@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Notification;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * 通知模板安全渲染：变量经 HTML 转义，链接变量单独 URL 编码；
  * 只做一轮替换，变量值里的花括号不会再被当模板执行，防模板注入。
@@ -23,7 +25,7 @@ final class NotificationTemplateRenderer
     {
         $text = $this->renderText($template->textTemplate, $variables);
         if ($text === '' || mb_strlen($text) > 255) {
-            throw NotificationException::invalid(['text' => ['通知内容长度不正确']]);
+            throw NotificationException::invalid(['text' => [ErrorText::detail('notification_content_length_invalid')]]);
         }
         $link = null;
         if ($template->linkTemplate !== null) {
@@ -51,7 +53,7 @@ final class NotificationTemplateRenderer
             || preg_match('/%5c/i', $link) === 1
             || preg_match('/[\x00-\x20<>"\']/', $link) === 1
         ) {
-            throw NotificationException::invalid(['link' => ['通知链接不正确']]);
+            throw NotificationException::invalid(['link' => [ErrorText::detail('notification_link_invalid')]]);
         }
 
         return $link;
@@ -64,7 +66,7 @@ final class NotificationTemplateRenderer
     {
         $stripped = preg_replace(self::PLACEHOLDER_PATTERN, '', $template);
         if (!is_string($stripped) || str_contains($stripped, '{{') || str_contains($stripped, '}}')) {
-            throw NotificationException::invalid(['variables' => ['通知模板变量不正确']]);
+            throw NotificationException::invalid(['variables' => [ErrorText::detail('notification_template_variables_invalid')]]);
         }
         $missing = [];
         $result = preg_replace_callback(
@@ -88,7 +90,7 @@ final class NotificationTemplateRenderer
             $template,
         );
         if (!is_string($result) || $missing !== []) {
-            throw NotificationException::invalid(['variables' => ['通知模板变量不正确']]);
+            throw NotificationException::invalid(['variables' => [ErrorText::detail('notification_template_variables_invalid')]]);
         }
 
         return $result;

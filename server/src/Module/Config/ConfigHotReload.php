@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Config;
 
+use Sandadmin\Application\Error\ErrorText;
+
 final class ConfigHotReload implements ConfigRefresh
 {
     /** @var array<string, array{key: string, org_key: ?string}> */
@@ -18,14 +20,14 @@ final class ConfigHotReload implements ConfigRefresh
         private readonly int $intervalSeconds = 5,
     ) {
         if ($intervalSeconds < 1) {
-            throw new \InvalidArgumentException('配置热刷新间隔必须为正整数');
+            throw new \InvalidArgumentException(ErrorText::detail('config_hot_reload_interval_positive_integer_required'));
         }
     }
 
     public function watch(string $key, ?string $orgKey = null): void
     {
         if (!$this->center->isHot($key)) {
-            throw ConfigException::invalidValue($key, '只允许热键进入刷新监听');
+            throw ConfigException::invalidValue($key, ErrorText::detail('only_hot_keys_can_watch'));
         }
         $scope = $orgKey === null ? 'platform' : 'org/' . $orgKey;
         $watchKey = $scope . "\x1F" . $key;

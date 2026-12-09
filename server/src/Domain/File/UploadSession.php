@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Domain\File;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 分片上传会话的不可变状态快照；每次状态迁移生成新快照再落账。 */
 final readonly class UploadSession
 {
@@ -40,31 +42,31 @@ final readonly class UploadSession
             || ($this->fileId !== null && $this->fileId < 1)
             || preg_match('/\A[0-9a-f]{64}\z/', $this->sha256) !== 1
         ) {
-            throw new \InvalidArgumentException('上传会话格式非法');
+            throw new \InvalidArgumentException(ErrorText::detail('upload_session_format_invalid'));
         }
         if (intdiv($this->sizeBytes + $this->chunkSize - 1, $this->chunkSize) !== $this->chunkCount) {
-            throw new \InvalidArgumentException('上传会话分片数不一致');
+            throw new \InvalidArgumentException(ErrorText::detail('upload_session_chunk_count_mismatch'));
         }
         foreach ($this->chunks as $index => $chunk) {
             if ($chunk->index !== $index) {
-                throw new \InvalidArgumentException('上传会话分片账本不一致');
+                throw new \InvalidArgumentException(ErrorText::detail('upload_session_chunk_ledger_mismatch'));
             }
             if ($index >= $this->chunkCount) {
-                throw new \InvalidArgumentException('上传会话含越界分片');
+                throw new \InvalidArgumentException(ErrorText::detail('upload_session_has_out_of_range_chunk'));
             }
         }
         if ($this->state !== UploadSessionState::Completed && ($this->storageKey !== null || $this->fileId !== null)) {
-            throw new \InvalidArgumentException('未完成会话不能带最终对象');
+            throw new \InvalidArgumentException(ErrorText::detail('unfinished_session_final_object_forbidden'));
         }
         if ($this->state === UploadSessionState::Completed && ($this->storageKey === null || $this->fileId === null)) {
-            throw new \InvalidArgumentException('完成会话必须带最终对象与文件编号');
+            throw new \InvalidArgumentException(ErrorText::detail('completed_session_final_object_file_id_required'));
         }
     }
 
     public function expectedBytesAt(int $index): int
     {
         if ($index < 0 || $index >= $this->chunkCount) {
-            throw new \InvalidArgumentException('分片序号越界');
+            throw new \InvalidArgumentException(ErrorText::detail('chunk_index_out_of_range'));
         }
         if ($index < $this->chunkCount - 1) {
             return $this->chunkSize;

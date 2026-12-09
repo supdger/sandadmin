@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Notification;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 定向投递目标：可按组织、角色、指定用户组合，最终收件人取并集去重。 */
 final readonly class NotificationTarget
 {
@@ -20,19 +22,19 @@ final readonly class NotificationTarget
         public array $userIds = [],
     ) {
         if ($this->orgId !== null && $this->orgId < 1) {
-            throw NotificationException::invalid(['org_id' => ['组织编号不正确']]);
+            throw NotificationException::invalid(['org_id' => [ErrorText::detail('org_id_invalid')]]);
         }
         if ($this->orgId === null && $this->roleCodes === [] && $this->userIds === []) {
-            throw NotificationException::invalid(['target' => ['投递目标不能为空']]);
+            throw NotificationException::invalid(['target' => [ErrorText::detail('delivery_target_required')]]);
         }
         foreach ($this->roleCodes as $code) {
             if (preg_match('/\A[A-Za-z0-9_-]{1,64}\z/', $code) !== 1) {
-                throw NotificationException::invalid(['role_codes' => ['角色编码不正确']]);
+                throw NotificationException::invalid(['role_codes' => [ErrorText::detail('role_code_invalid')]]);
             }
         }
         foreach ($this->userIds as $userId) {
             if ($userId < 1) {
-                throw NotificationException::invalid(['user_ids' => ['用户编号不正确']]);
+                throw NotificationException::invalid(['user_ids' => [ErrorText::detail('user_id_invalid')]]);
             }
         }
     }

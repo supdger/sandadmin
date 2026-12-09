@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * task.php 配置的类型化视图。数值非法时在装载期抛 InvalidTaskException，
  * 避免运行中拿到隐式默认值。
@@ -34,7 +36,7 @@ final readonly class TaskConfig
         public int $drainTimeoutSeconds = 30,
     ) {
         if ($this->retryMaxSeconds < $this->retryBaseSeconds) {
-            throw new InvalidTaskException('重试上限不能低于基础秒数');
+            throw new InvalidTaskException(ErrorText::detail('retry_max_below_base_seconds'));
         }
     }
 

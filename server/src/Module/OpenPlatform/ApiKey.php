@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\OpenPlatform;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 开放平台密钥快照。secret_box 是主密钥包裹后的 HMAC 密钥密文，绝不是明文。 */
 final readonly class ApiKey
 {
@@ -22,10 +24,10 @@ final readonly class ApiKey
         public ?\DateTimeImmutable $revokeTime,
     ) {
         if ($id === '' || $orgKey === '' || $prefix === '' || $secretHash === '' || $secretBox === '') {
-            throw new \InvalidArgumentException('API Key 快照缺少必填字段');
+            throw new \InvalidArgumentException(ErrorText::detail('api_key_snapshot_field_missing'));
         }
         if (preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/', $orgKey) !== 1) {
-            throw new \InvalidArgumentException('组织标识格式不正确');
+            throw new \InvalidArgumentException(ErrorText::detail('org_key_format_invalid'));
         }
     }
 

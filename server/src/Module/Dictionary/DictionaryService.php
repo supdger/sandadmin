@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Dictionary;
 
+use Sandadmin\Application\Error\ErrorText;
+
 final class DictionaryService
 {
     public function __construct(private readonly DictionaryStore $store)
@@ -16,7 +18,7 @@ final class DictionaryService
     public function createType(string $code, string $name, DictKind $kind): DictType
     {
         if ($this->store->find($code) !== null) {
-            throw DictionaryException::invalid('code', '分组编码已存在');
+            throw DictionaryException::invalid('code', ErrorText::detail('group_code_exists'));
         }
         $type = new DictType($code, $name, $kind);
         $this->store->save($type);

@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Db\DbalConnection;
 // SAND-DEV-BEGIN
@@ -174,7 +175,7 @@ final class TaskController
             $failure = TaskHttp::failure(
                 409,
                 ErrorCodeRegistry::TASK_RUN_NOT_DOWNLOADABLE,
-                '结果文件已过期或不存在',
+                ErrorText::forCode(ErrorCodeRegistry::TASK_RUN_NOT_DOWNLOADABLE),
                 [],
                 $requestId,
             );
@@ -193,7 +194,7 @@ final class TaskController
             $failure = TaskHttp::failure(
                 409,
                 ErrorCodeRegistry::TASK_RUN_NOT_DOWNLOADABLE,
-                '结果文件已过期或不存在',
+                ErrorText::forCode(ErrorCodeRegistry::TASK_RUN_NOT_DOWNLOADABLE),
                 [],
                 $requestId,
             );

@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Sandadmin\Task;
 
 use Psr\Log\LoggerInterface;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Http\RequestIds;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Infra\Runtime\ResidentMemoryGuard;
@@ -68,7 +69,7 @@ final class TaskExecutor
         $publicId = $claimed->publicId;
         $leaseToken = $claimed->leaseToken;
         if ($leaseToken === null) {
-            throw new TaskStorageException('任务认领缺少租约令牌');
+            throw new TaskStorageException(ErrorText::detail('task_claim_lease_token_missing'));
         }
         $now = $this->clock->now();
         $scope = $this->scope ?? new RequestScope();
@@ -105,7 +106,7 @@ final class TaskExecutor
             $this->finishFailure($claimed, 'unknown_type', '任务类型未注册');
         } catch (TaskResidueException $exception) {
             $this->report($exception, $publicId);
-            $this->finishFailure($claimed, 'resident_residue', '任务执行环境清理失败');
+            $this->finishFailure($claimed, 'resident_residue', ErrorText::detail('task_environment_cleanup_failed'));
         } catch (InvalidTaskException) {
             $this->finishFailure($claimed, 'invalid_result', '任务结果不正确');
         } catch (\Throwable $exception) {
@@ -170,7 +171,7 @@ final class TaskExecutor
                 $retryTime = $now->modify(sprintf('+%d seconds', $seconds));
                 $leaseToken = $claimed->leaseToken;
                 if ($leaseToken === null) {
-                    throw new TaskStorageException('任务认领缺少租约令牌');
+                    throw new TaskStorageException(ErrorText::detail('task_claim_lease_token_missing'));
                 }
                 $this->store->markRetry($claimed->publicId, $leaseToken, $errorCode, $errorMessage, $now, $retryTime);
 
@@ -178,7 +179,7 @@ final class TaskExecutor
             }
             $leaseToken = $claimed->leaseToken;
             if ($leaseToken === null) {
-                throw new TaskStorageException('任务认领缺少租约令牌');
+                throw new TaskStorageException(ErrorText::detail('task_claim_lease_token_missing'));
             }
             $this->store->markDead($claimed->publicId, $leaseToken, $errorCode, $errorMessage, $now);
         } catch (TaskStorageException $exception) {

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\File;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Domain\File\ObjectKey;
 use Sandadmin\Domain\File\SecureObjectStorage;
@@ -69,7 +70,7 @@ final class LocalFileStorage implements SecureObjectStorage
     {
         $writeOrgId = $orgId ?? $this->orgId;
         if ($writeOrgId === null) {
-            throw FileException::internal('多组织存储写入缺少组织号');
+            throw FileException::internal(ErrorText::detail('multi_org_storage_org_id_missing'));
         }
         $key = null;
         for ($attempt = 0; $attempt < 3; $attempt++) {
@@ -123,7 +124,7 @@ final class LocalFileStorage implements SecureObjectStorage
                 throw FileException::notFound();
             }
 
-            throw FileException::internal('文件读取失败', $error);
+            throw FileException::internal(ErrorText::detail('file_read_failed'), $error);
         }
     }
 
@@ -160,7 +161,7 @@ final class LocalFileStorage implements SecureObjectStorage
             throw FileException::denied();
         }
         if (preg_match('/\A[a-f0-9]{32}\z/', $key) !== 1) {
-            throw FileException::internal('旧扁平存储键无效');
+            throw FileException::internal(ErrorText::detail('legacy_flat_storage_key_invalid'));
         }
         try {
             $target = ObjectKey::forPath($orgId, [$key])->value;
@@ -170,7 +171,7 @@ final class LocalFileStorage implements SecureObjectStorage
                 return $target;
             }
             if ($targetKind !== null) {
-                throw FileException::internal('旧文件键迁移目标冲突');
+                throw FileException::internal(ErrorText::detail('legacy_file_key_migration_target_conflict'));
             }
             if ($sourceKind !== 'file') {
                 throw FileException::notFound();
@@ -193,7 +194,7 @@ final class LocalFileStorage implements SecureObjectStorage
         } catch (FileException $error) {
             throw $error;
         } catch (\InvalidArgumentException|SafeFsException $error) {
-            throw FileException::internal('旧文件键迁移失败', $error);
+            throw FileException::internal(ErrorText::detail('legacy_file_key_migration_failed'), $error);
         }
     }
 
@@ -201,7 +202,7 @@ final class LocalFileStorage implements SecureObjectStorage
     {
         $objectKey = $this->key($key);
         if ($this->signer === null) {
-            throw FileException::internal('临时下载签名配置缺失');
+            throw FileException::internal(ErrorText::detail('temporary_download_signature_config_missing'));
         }
         $separator = str_contains($this->downloadPath, '?') ? '&' : '?';
 

@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Workerman\Timer;
 
@@ -85,7 +86,7 @@ final class TaskWorker
                     // stop/reload 与认领竞速：还没进 handler 就不算开始执行，
                     // 原持锁者主动归还，避免等待整个租约期。
                     if ($claimed->leaseToken === null) {
-                        throw new TaskStorageException('任务认领缺少租约令牌');
+                        throw new TaskStorageException(ErrorText::detail('task_claim_lease_token_missing'));
                     }
                     $runtime->store->releaseLease($claimed->publicId, $claimed->leaseToken, (new SystemClock())->now());
                     break;

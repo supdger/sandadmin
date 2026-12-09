@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * 安全流式导入引擎。引擎只保存当前批次，不把文件或结果集整体放进内存；
  * 行校验失败跳过该行并记录行号与字段，合法行继续按批输出。
@@ -32,7 +34,7 @@ final class ImportEngine
     ): ImportResult {
         $this->checkOrg($orgKey);
         if (preg_match('/\A[a-z][a-z0-9_]{0,63}\z/', $kind) !== 1) {
-            throw TransferException::badValue('kind', '导入类型必须是小写蛇形');
+            throw TransferException::badValue('kind', ErrorText::detail('import_type_snake_case_required'));
         }
         $reader = match ($format) {
             ImportFormat::Csv => new CsvStreamReader(),
@@ -103,7 +105,7 @@ final class ImportEngine
     private function checkOrg(string $orgKey): void
     {
         if (preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z/', $orgKey) !== 1) {
-            throw TransferException::badValue('org_key', '组织标识格式非法');
+            throw TransferException::badValue('org_key', ErrorText::detail('org_key_format_illegal'));
         }
     }
 }

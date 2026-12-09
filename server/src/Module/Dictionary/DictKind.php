@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Dictionary;
 
+use Sandadmin\Application\Error\ErrorText;
+
 enum DictKind: string
 {
     case Enum = 'enum';
@@ -14,6 +16,6 @@ enum DictKind: string
 
     public static function fromName(string $name): self
     {
-        return self::tryFrom($name) ?? throw DictionaryException::invalid('kind', '字典类型只支持 enum/tree');
+        return self::tryFrom($name) ?? throw DictionaryException::invalid('kind', ErrorText::detail('dict_kind_enum_tree_only'));
     }
 }

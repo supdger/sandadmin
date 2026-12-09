@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Domain\File;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * 对象存储键。组织前缀固定为 org/<正整数组织号>，后续段只允许受控字符；
  * 不接受绝对路径、反斜杠、百分号编码、空段与 .. 段。
@@ -41,7 +43,7 @@ final readonly class ObjectKey
     {
         self::assertOrg($orgId);
         if ($segments === []) {
-            throw new \InvalidArgumentException('对象键至少需要一个对象段');
+            throw new \InvalidArgumentException(ErrorText::detail('object_key_segment_required'));
         }
         foreach ($segments as $segment) {
             self::assertSegment($segment);
@@ -53,24 +55,24 @@ final readonly class ObjectKey
     public static function parse(string $value): self
     {
         if ($value === '' || strlen($value) > self::MAX_BYTES || str_contains($value, "\0")) {
-            throw new \InvalidArgumentException('对象键格式非法');
+            throw new \InvalidArgumentException(ErrorText::detail('object_key_format_invalid'));
         }
         if (str_contains($value, '\\') || str_contains($value, '%') || str_starts_with($value, '/')) {
-            throw new \InvalidArgumentException('对象键含非法路径字符');
+            throw new \InvalidArgumentException(ErrorText::detail('object_key_path_character_invalid'));
         }
         $segments = explode('/', $value);
         if (count($segments) < 3) {
-            throw new \InvalidArgumentException('对象键缺少组织前缀');
+            throw new \InvalidArgumentException(ErrorText::detail('object_key_org_prefix_missing'));
         }
         $prefix = array_shift($segments);
         $orgRaw = array_shift($segments);
         if ($prefix !== 'org' || preg_match(self::ORG_PATTERN, $orgRaw) !== 1) {
-            throw new \InvalidArgumentException('对象键组织前缀非法');
+            throw new \InvalidArgumentException(ErrorText::detail('object_key_org_prefix_invalid'));
         }
         foreach ($segments as $index => $segment) {
             self::assertSegment($segment);
             if ($segment === 'org' && isset($segments[$index + 1]) && preg_match(self::ORG_PATTERN, $segments[$index + 1]) === 1) {
-                throw new \InvalidArgumentException('对象键不能嵌套组织前缀');
+                throw new \InvalidArgumentException(ErrorText::detail('object_key_org_prefix_nested'));
             }
         }
         $orgId = (int) $orgRaw;
@@ -94,14 +96,14 @@ final readonly class ObjectKey
     private static function assertOrg(int $orgId): void
     {
         if ($orgId < 1) {
-            throw new \InvalidArgumentException('组织号必须是正整数');
+            throw new \InvalidArgumentException(ErrorText::detail('org_number_positive_integer_required'));
         }
     }
 
     private static function assertSegment(string $segment): void
     {
         if (preg_match(self::SEGMENT_PATTERN, $segment) !== 1 || str_contains($segment, '..')) {
-            throw new \InvalidArgumentException('对象键路径段非法');
+            throw new \InvalidArgumentException(ErrorText::detail('object_key_path_segment_invalid'));
         }
     }
 }

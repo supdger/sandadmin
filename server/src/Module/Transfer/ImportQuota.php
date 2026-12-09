@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 final class ImportQuota
 {
     public function __construct(
@@ -16,7 +18,7 @@ final class ImportQuota
         public readonly int $maxIssues = 1000,
     ) {
         if ($maxBytes < 1 || $maxRows < 1 || $batchSize < 1 || $maxIssues < 1) {
-            throw new \InvalidArgumentException('导入配额与批大小必须为正整数');
+            throw new \InvalidArgumentException(ErrorText::detail('import_quota_batch_positive_integer_required'));
         }
     }
 

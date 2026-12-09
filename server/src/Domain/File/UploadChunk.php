@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Domain\File;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 已接收分片的校验账本；重复分片只有同尺寸同哈希才幂等。 */
 final readonly class UploadChunk
 {
@@ -16,7 +18,7 @@ final readonly class UploadChunk
         public string $sha256,
     ) {
         if ($this->index < 0 || $this->sizeBytes < 1 || preg_match('/\A[0-9a-f]{64}\z/', $this->sha256) !== 1) {
-            throw new \InvalidArgumentException('分片账本格式非法');
+            throw new \InvalidArgumentException(ErrorText::detail('chunk_ledger_format_invalid'));
         }
     }
 }

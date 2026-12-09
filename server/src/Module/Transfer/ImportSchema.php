@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * @phpstan-import-type ImportValue from ImportField
  */
@@ -26,17 +28,17 @@ final class ImportSchema
     {
         foreach ($fields as $field) {
             if (isset($this->fields[$field->name])) {
-                throw new \InvalidArgumentException('导入字段重复：' . $field->name);
+                throw new \InvalidArgumentException(ErrorText::detail('import_field_duplicate_prefix') . $field->name);
             }
             $this->fields[$field->name] = $field;
         }
         if ($keyFields === []) {
-            throw new \InvalidArgumentException('导入幂等键字段不能为空');
+            throw new \InvalidArgumentException(ErrorText::detail('import_idempotency_key_field_required'));
         }
         foreach ($keyFields as $name) {
             $field = $this->fields[$name] ?? null;
             if ($field === null || !$field->isRequired) {
-                throw new \InvalidArgumentException('导入幂等键字段必须已登记且必填');
+                throw new \InvalidArgumentException(ErrorText::detail('import_idempotency_key_field_registered_required'));
             }
         }
         $this->keyFields = $keyFields;
@@ -53,14 +55,14 @@ final class ImportSchema
         $issues = [];
         foreach (array_keys($row) as $name) {
             if (!isset($this->fields[$name])) {
-                $issues[] = new ImportIssue($line, $name, 'UNKNOWN_FIELD', '字段未在导入 schema 登记');
+                $issues[] = new ImportIssue($line, $name, 'UNKNOWN_FIELD', ErrorText::detail('field_not_registered_in_import_schema'));
             }
         }
         foreach ($this->fields as $name => $field) {
             $value = $row[$name] ?? null;
             if ($value === null || ($fromText && $value === '')) {
                 if ($field->isRequired) {
-                    $issues[] = new ImportIssue($line, $name, 'REQUIRED', '必填字段缺失');
+                    $issues[] = new ImportIssue($line, $name, 'REQUIRED', ErrorText::detail('required_field_missing'));
                 } else {
                     $values[$name] = null;
                 }

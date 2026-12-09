@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Dictionary;
 
+use Sandadmin\Application\Error\ErrorText;
+
 final class DictEntry
 {
     public function __construct(
@@ -31,10 +33,10 @@ final class DictEntry
     private static function checkText(string $value, string $field, int $maxLength): void
     {
         if ($value === '' || !mb_check_encoding($value, 'UTF-8') || mb_strlen($value, 'UTF-8') > $maxLength) {
-            throw DictionaryException::invalid($field, '文本为空、编码非法或超过长度上限');
+            throw DictionaryException::invalid($field, ErrorText::detail('text_empty_invalid_or_too_long'));
         }
         if (preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
-            throw DictionaryException::invalid($field, '文本不能包含控制字符');
+            throw DictionaryException::invalid($field, ErrorText::detail('text_control_character_forbidden'));
         }
     }
 }

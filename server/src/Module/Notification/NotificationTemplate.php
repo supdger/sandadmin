@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Notification;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 站内通知模板；模板与变量名只能使用登记的白名单形态。 */
 final readonly class NotificationTemplate
 {
@@ -18,10 +20,10 @@ final readonly class NotificationTemplate
         public ?string $linkTemplate = null,
     ) {
         if (preg_match(self::CODE_PATTERN, $this->code) !== 1) {
-            throw NotificationException::invalid(['template_code' => ['通知模板编号不正确']]);
+            throw NotificationException::invalid(['template_code' => [ErrorText::detail('notification_template_code_invalid')]]);
         }
         if ($this->textTemplate === '' || mb_strlen($this->textTemplate) > 255) {
-            throw NotificationException::invalid(['template' => ['通知模板内容不正确']]);
+            throw NotificationException::invalid(['template' => [ErrorText::detail('notification_template_content_invalid')]]);
         }
     }
 }

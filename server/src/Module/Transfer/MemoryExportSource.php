@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Transfer;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 内存数据源只供测试与开发替身使用；生产实现按游标分批查库。 */
 final class MemoryExportSource implements ExportSource
 {
@@ -33,7 +35,7 @@ final class MemoryExportSource implements ExportSource
         $offset = 0;
         if ($cursor !== null) {
             if (preg_match('/\A\d+\z/', $cursor) !== 1) {
-                throw TransferException::badValue('cursor', '游标格式非法');
+                throw TransferException::badValue('cursor', ErrorText::detail('cursor_format_invalid'));
             }
             $offset = (int) $cursor;
         }

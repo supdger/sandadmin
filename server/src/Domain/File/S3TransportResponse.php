@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Domain\File;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** S3 传输层响应。body 只能是空或只读流，避免大文件进入内存。 */
 final readonly class S3TransportResponse
 {
@@ -20,7 +22,7 @@ final readonly class S3TransportResponse
         public array $headers = [],
     ) {
         if ($body !== null && !is_resource($body)) {
-            throw new \InvalidArgumentException('S3 响应体必须是流');
+            throw new \InvalidArgumentException(ErrorText::detail('s3_response_body_stream_required'));
         }
     }
 

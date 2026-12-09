@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** 任务结束后发现常驻内存或事务残留；执行结果必须按失败处理。 */
 final class TaskResidueException extends \RuntimeException
 {
@@ -17,6 +19,6 @@ final class TaskResidueException extends \RuntimeException
      */
     public function __construct(public readonly array $violations)
     {
-        parent::__construct('任务执行上下文未清理干净: ' . implode('; ', $violations));
+        parent::__construct(ErrorText::detail('task_context_residue_prefix') . implode('; ', $violations));
     }
 }

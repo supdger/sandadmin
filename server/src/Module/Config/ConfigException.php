@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Config;
 
+use Sandadmin\Application\Error\ErrorText;
+
 final class ConfigException extends \RuntimeException
 {
     private function __construct(
@@ -18,36 +20,36 @@ final class ConfigException extends \RuntimeException
 
     public static function invalidType(string $type): self
     {
-        return new self('不支持的配置类型：' . $type);
+        return new self(ErrorText::detail('config_type_unsupported_prefix') . $type);
     }
 
     public static function unknownKey(string $key): self
     {
-        return new self('未登记的配置键：' . $key);
+        return new self(ErrorText::detail('config_key_unregistered_prefix') . $key);
     }
 
     public static function invalidKey(string $key): self
     {
-        return new self('配置键格式非法：' . $key);
+        return new self(ErrorText::detail('config_key_format_invalid_prefix') . $key);
     }
 
     public static function invalidValue(string $key, string $reason): self
     {
-        return new self('配置 ' . $key . ' 不合法：' . $reason);
+        return new self(ErrorText::detail('config_prefix') . $key . ErrorText::detail('invalid_suffix') . $reason);
     }
 
     public static function missingValue(string $key): self
     {
-        return new self('配置 ' . $key . ' 缺少必填值', true);
+        return new self(ErrorText::detail('config_prefix') . $key . ErrorText::detail('required_value_missing_suffix'), true);
     }
 
     public static function overrideDenied(string $key): self
     {
-        return new self('配置 ' . $key . ' 不允许组织覆盖');
+        return new self(ErrorText::detail('config_prefix') . $key . ErrorText::detail('org_override_forbidden_suffix'));
     }
 
     public static function scopeInvalid(string $scope): self
     {
-        return new self('配置组织标识格式非法：' . $scope);
+        return new self(ErrorText::detail('config_org_key_format_invalid_prefix') . $scope);
     }
 }
