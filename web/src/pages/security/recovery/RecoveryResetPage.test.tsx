@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { __securityMock } from '@/mocks/handlers/adminSecurity';
 import RecoveryResetPage from './RecoveryResetPage';
 
 function wrap({ children }: { children: ReactNode }) {
@@ -19,11 +20,13 @@ function wrap({ children }: { children: ReactNode }) {
 
 describe('RecoveryResetPage', () => {
   afterEach(() => {
+    __securityMock.reset();
     window.history.replaceState(null, '', '/');
   });
 
   it('读取邮件 fragment 令牌后立即清地址栏，并完成重置', async () => {
-    window.history.replaceState(null, '', '/recovery/reset#token=valid-token');
+    const token = __securityMock.issueEmailToken();
+    window.history.replaceState(null, '', `/recovery/reset#token=${token}`);
     const user = userEvent.setup();
     render(<RecoveryResetPage />, { wrapper: wrap });
 

@@ -5,7 +5,7 @@ import { fail, ok } from './_shared';
 
 const base = env.apiBaseUrl;
 
-const MOCK_PASSWORD = 'Admin@123456';
+export const MOCK_PASSWORD = 'Admin@123456';
 const CAPTCHA_AFTER_FAILURES = 3;
 const LOCK_AFTER_FAILURES = 10;
 const LOCK_MINUTES = 15;

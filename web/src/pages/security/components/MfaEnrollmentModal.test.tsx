@@ -16,11 +16,13 @@ function ok(data: unknown) {
 describe('MfaEnrollmentModal', () => {
   it('展示 MFA_CODE_INVALID 服务端错误，改正后显示一次性恢复码', async () => {
     let confirmCalls = 0;
+    const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[byte % 32]).join('');
+    const recoveryCodes = [`rc-${crypto.randomUUID()}`, `rc-${crypto.randomUUID()}`];
     server.use(
       http.post(`${base}/me/mfa/enrollments`, () =>
         ok({
-          secret: 'JBSWY3DPEHPK3PXP',
-          otpauth_url: 'otpauth://totp/SandAdmin:admin?secret=JBSWY3DPEHPK3PXP&issuer=SandAdmin',
+          secret,
+          otpauth_url: `otpauth://totp/SandAdmin:admin?secret=${secret}&issuer=SandAdmin`,
         }),
       ),
       http.post(`${base}/me/mfa/enrollments/confirm`, () => {
@@ -35,7 +37,7 @@ describe('MfaEnrollmentModal', () => {
               },
               { status: 422 },
             )
-          : ok({ enabled: true, recovery_codes: ['recovery-one', 'recovery-two'] });
+          : ok({ enabled: true, recovery_codes: recoveryCodes });
       }),
     );
     const onEnabled = vi.fn();
@@ -51,7 +53,7 @@ describe('MfaEnrollmentModal', () => {
     await userEvent.type(input, '123456');
     await userEvent.click(screen.getByRole('button', { name: '确认绑定' }));
 
-    expect(await screen.findByText('recovery-one')).toBeInTheDocument();
+    expect(await screen.findByText(recoveryCodes[0])).toBeInTheDocument();
     expect(screen.getByText('恢复码只显示这一次。验证器不可用时可以代替动态验证码，请离线妥善保存。')).toBeInTheDocument();
     expect(onEnabled).toHaveBeenCalledTimes(1);
     expect(confirmCalls).toBe(2);

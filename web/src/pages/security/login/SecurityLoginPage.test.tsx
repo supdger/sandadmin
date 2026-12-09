@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from '@/config/env';
 import { clearToken, getToken } from '@/lib/authToken';
 import { ok } from '@/mocks/handlers/_shared';
-import { __authMock } from '@/mocks/handlers/auth';
+import { __authMock, MOCK_PASSWORD } from '@/mocks/handlers/auth';
 import { server } from '@/mocks/server';
 import SecurityLoginPage from './SecurityLoginPage';
 
@@ -57,7 +57,7 @@ describe('SecurityLoginPage', () => {
     const user = userEvent.setup();
 
     await user.type(await screen.findByPlaceholderText('请输入用户名'), 'admin');
-    await user.type(screen.getByPlaceholderText('请输入密码'), 'Admin@123456');
+    await user.type(screen.getByPlaceholderText('请输入密码'), MOCK_PASSWORD);
     await user.click(screen.getByRole('button', { name: '登录' }));
 
     expect(await screen.findByText('这个账号已开启双因素验证，请输入验证器验证码；验证器不可用时输入恢复码。')).toBeInTheDocument();

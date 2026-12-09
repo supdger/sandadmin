@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { env } from '@/config/env';
 import { server } from '@/mocks/server';
+import { MOCK_PASSWORD } from '@/mocks/handlers/auth';
 import { adminPost } from '@/lib/adminClient';
 import { resetSudoApproval } from '@/lib/sudoFlow';
 import { SudoApprovalModal } from './SudoApprovalModal';
@@ -63,12 +64,12 @@ describe('SudoApprovalModal', () => {
     void originalRequest.catch(() => undefined);
 
     expect(await screen.findByText('请再次验证身份')).toBeInTheDocument();
-    await userEvent.type(await screen.findByPlaceholderText('请输入当前密码'), 'Admin@123456');
+    await userEvent.type(await screen.findByPlaceholderText('请输入当前密码'), MOCK_PASSWORD);
     await userEvent.type(await screen.findByPlaceholderText('输入验证器验证码或恢复码'), '123456');
     await userEvent.click(screen.getByRole('button', { name: '继续验证' }));
 
     await expect(originalRequest).resolves.toEqual({ saved: true });
     expect(protectedCalls).toBe(2);
-    expect(sudoBodies).toEqual([{ password: 'Admin@123456', code: '123456' }]);
+    expect(sudoBodies).toEqual([{ password: MOCK_PASSWORD, code: '123456' }]);
   });
 });

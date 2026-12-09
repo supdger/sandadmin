@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { clearToken, getToken, setToken } from '@/lib/authToken';
 import ForceChangePasswordPage from './ForceChangePasswordPage';
+import { MOCK_PASSWORD } from '@/mocks/handlers/auth';
 
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -36,7 +37,7 @@ describe('ForceChangePasswordPage', () => {
     const user = userEvent.setup();
 
     expect(await screen.findByText('至少 10 个字符')).toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText('请输入当前密码'), 'Admin@123456');
+    await user.type(screen.getByPlaceholderText('请输入当前密码'), MOCK_PASSWORD);
     await user.type(screen.getByPlaceholderText('请输入新密码'), 'Abcdef12345!');
     expect(await screen.findByText('密码强度很好')).toBeInTheDocument();
     await user.type(screen.getByPlaceholderText('请再输入一次新密码'), 'Abcdef12345!');
