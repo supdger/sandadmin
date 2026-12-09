@@ -47,17 +47,7 @@ abstract class SandIamCase extends TestCase
         }
     }
 
-    /**
-     * @return array{
-     *   tenant_code:string,
-     *   client_id:string,
-     *   client_secret:string,
-     *   login_name:string,
-     *   password:string,
-     *   access_token:string,
-     *   refresh_token:string
-     * }
-     */
+    /** @return array{tenant_code:string,client_id:string,client_secret:string,login_name:string,password:string,access_token:string,refresh_token:string} */
     protected static function fixture(): array
     {
         $suffix = bin2hex(random_bytes(5));
