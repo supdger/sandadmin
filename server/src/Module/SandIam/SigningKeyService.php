@@ -59,9 +59,13 @@ final class SigningKeyService
     /** @return array{keys:list<array<string,mixed>>} */
     public function jwks(): array
     {
-        $this->activeMaterial();
+        $rows = $this->store->publicSigningKeys();
+        if ($rows === []) {
+            $this->generate();
+            $rows = $this->store->publicSigningKeys();
+        }
         $keys = [];
-        foreach ($this->store->publicSigningKeys() as $row) {
+        foreach ($rows as $row) {
             $jwk = $this->publicJwk(IamSql::str($row['public_jwk'] ?? null));
             unset($jwk['pem']);
             $keys[] = $jwk;

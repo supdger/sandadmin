@@ -8,9 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Module\SandIam;
 
 use Sandadmin\Http\DevPrincipal;
+use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Module\SandIam\IamSql;
+use Sandadmin\Module\SandIam\SandIamConfig;
 use Sandadmin\Module\SandIam\SandIamController;
 use Sandadmin\Module\SandIam\SandIamException;
+use Sandadmin\Module\SandIam\SandIamKernel;
 use support\Request;
 
 /** SandIAM 协议与两套身份体系隔离边界的真库回归。 */
@@ -180,6 +183,21 @@ final class SandIamSecurityTest extends SandIamCase
 
         $authenticated = self::$kernel->users->authenticateAccessToken($fixture['access_token']);
         self::assertSame($fixture['login_name'], IamSql::str($authenticated['user']['login_name']));
+    }
+
+    public function testJwksStaysAvailableWhenPrivateKeyCannotUnwrap(): void
+    {
+        self::$kernel->signingKeys->activeMaterial();
+        $wrongKeys = EnvKeyProvider::fromSpec('v1=' . base64_encode(str_repeat('x', 32)), '');
+        $brokenKernel = SandIamKernel::fromConnection(
+            self::$conn,
+            $wrongKeys,
+            new SandIamConfig('https://iam.example.test', 'sandiam'),
+        );
+
+        $jwks = $brokenKernel->signingKeys->jwks();
+        self::assertNotEmpty($jwks['keys']);
+        self::assertArrayNotHasKey('pem', $jwks['keys'][0]);
     }
 
     public function testRedirectUriOutsideExactWhitelistIsRejected(): void
