@@ -280,4 +280,148 @@ enum MigrationDialect: string
                 SQL,
         ];
     }
+
+    /**
+     * 迁移执行意图表 DDL。PG 的表、索引与注释由调用方放进同一事务；
+     * MySQL 按契约写成单条 CREATE TABLE，依靠单条 DDL 的原子性。
+     *
+     * @return list<string>
+     */
+    public function migrationAttemptCreateStatements(): array
+    {
+        if ($this === self::Postgres) {
+            return [
+                <<<'SQL'
+                    CREATE TABLE sand_system_migration_attempt (
+                        id               char(32)     NOT NULL,
+                        batch_id         char(32)     NOT NULL,
+                        namespace        varchar(64)  NOT NULL,
+                        version          char(4)      NOT NULL,
+                        direction        varchar(8)   NOT NULL,
+                        operation        varchar(16)  NOT NULL,
+                        filename         varchar(255) NOT NULL,
+                        checksum         char(64)     NOT NULL,
+                        up_checksum      char(64)     NOT NULL,
+                        target_hash      char(64)     NOT NULL,
+                        manifest_hash    char(64)     NOT NULL,
+                        plan_hash        char(64)     NOT NULL,
+                        recovery_ref     varchar(128) NOT NULL,
+                        actor            varchar(64)  NOT NULL,
+                        state            varchar(16)  NOT NULL,
+                        open_slot        smallint     NULL,
+                        step_count       integer      NOT NULL,
+                        completed_steps  integer      NOT NULL,
+                        error_code       varchar(48)  NULL,
+                        resolution_ref   varchar(128) NULL,
+                        resolved_by      varchar(64)  NULL,
+                        create_time      timestamptz(6) NOT NULL,
+                        update_time      timestamptz(6) NOT NULL,
+                        delete_time      timestamptz(6) NULL,
+                        CONSTRAINT pk_sand_system_migration_attempt PRIMARY KEY (id),
+                        CONSTRAINT uk_sand_system_migration_attempt_open_slot UNIQUE (open_slot),
+                        CONSTRAINT ck_sand_system_migration_attempt_direction
+                            CHECK (direction IN ('up', 'down')),
+                        CONSTRAINT ck_sand_system_migration_attempt_operation
+                            CHECK (operation = 'migrate'
+                                   OR (operation = 'adopt_baseline'
+                                       AND namespace = 'host' AND version = '0001' AND direction = 'up')),
+                        CONSTRAINT ck_sand_system_migration_attempt_state
+                            CHECK (state IN ('prepared', 'executing', 'sql_done', 'succeeded', 'aborted')),
+                        CONSTRAINT ck_sand_system_migration_attempt_progress
+                            CHECK (step_count >= 0
+                                   AND completed_steps >= 0
+                                   AND completed_steps <= step_count),
+                        CONSTRAINT ck_sand_system_migration_attempt_prepared_progress
+                            CHECK (state <> 'prepared' OR completed_steps = 0),
+                        CONSTRAINT ck_sand_system_migration_attempt_done_progress
+                            CHECK (state NOT IN ('sql_done', 'succeeded')
+                                   OR completed_steps = step_count),
+                        CONSTRAINT ck_sand_system_migration_attempt_open_slot
+                            CHECK ((state IN ('prepared', 'executing', 'sql_done')
+                                    AND open_slot IS NOT NULL AND open_slot = 1)
+                                   OR (state IN ('succeeded', 'aborted') AND open_slot IS NULL)),
+                        CONSTRAINT ck_sand_system_migration_attempt_resolution
+                            CHECK ((resolution_ref IS NULL AND resolved_by IS NULL)
+                                   OR (resolution_ref IS NOT NULL AND resolved_by IS NOT NULL)),
+                        CONSTRAINT ck_sand_system_migration_attempt_delete_time
+                            CHECK (delete_time IS NULL)
+                    )
+                    SQL,
+                'CREATE INDEX ix_sand_system_migration_attempt_batch_id'
+                    . ' ON sand_system_migration_attempt (batch_id, id)',
+                "COMMENT ON TABLE sand_system_migration_attempt IS '迁移执行意图与人工结案审计；开放意图全目标唯一'",
+            ];
+        }
+
+        return [
+            <<<'SQL'
+                CREATE TABLE sand_system_migration_attempt (
+                    id               char(32)     NOT NULL,
+                    batch_id         char(32)     NOT NULL,
+                    namespace        varchar(64)  NOT NULL,
+                    version          char(4)      NOT NULL,
+                    direction        varchar(8)   NOT NULL,
+                    operation        varchar(16)  NOT NULL,
+                    filename         varchar(255) NOT NULL,
+                    checksum         char(64)     NOT NULL,
+                    up_checksum      char(64)     NOT NULL,
+                    target_hash      char(64)     NOT NULL,
+                    manifest_hash    char(64)     NOT NULL,
+                    plan_hash        char(64)     NOT NULL,
+                    recovery_ref     varchar(128) NOT NULL,
+                    actor            varchar(64)  NOT NULL,
+                    state            varchar(16)  NOT NULL,
+                    open_slot        smallint     NULL,
+                    step_count       int          NOT NULL,
+                    completed_steps  int          NOT NULL,
+                    error_code       varchar(48)  NULL,
+                    resolution_ref   varchar(128) NULL,
+                    resolved_by      varchar(64)  NULL,
+                    create_time      datetime(6)  NOT NULL,
+                    update_time      datetime(6)  NOT NULL,
+                    delete_time      datetime(6)  NULL,
+                    CONSTRAINT pk_sand_system_migration_attempt PRIMARY KEY (id),
+                    CONSTRAINT uk_sand_system_migration_attempt_open_slot UNIQUE (open_slot),
+                    KEY ix_sand_system_migration_attempt_batch_id (batch_id, id),
+                    CONSTRAINT ck_sand_system_migration_attempt_direction
+                        CHECK (direction IN ('up', 'down')),
+                    CONSTRAINT ck_sand_system_migration_attempt_operation
+                        CHECK (operation = 'migrate'
+                               OR (operation = 'adopt_baseline'
+                                   AND namespace = 'host' AND version = '0001' AND direction = 'up')),
+                    CONSTRAINT ck_sand_system_migration_attempt_state
+                        CHECK (state IN ('prepared', 'executing', 'sql_done', 'succeeded', 'aborted')),
+                    CONSTRAINT ck_sand_system_migration_attempt_progress
+                        CHECK (step_count >= 0
+                               AND completed_steps >= 0
+                               AND completed_steps <= step_count),
+                    CONSTRAINT ck_sand_system_migration_attempt_prepared_progress
+                        CHECK (state <> 'prepared' OR completed_steps = 0),
+                    CONSTRAINT ck_sand_system_migration_attempt_done_progress
+                        CHECK (state NOT IN ('sql_done', 'succeeded')
+                               OR completed_steps = step_count),
+                    CONSTRAINT ck_sand_system_migration_attempt_open_slot
+                        CHECK ((state IN ('prepared', 'executing', 'sql_done')
+                                AND open_slot IS NOT NULL AND open_slot = 1)
+                               OR (state IN ('succeeded', 'aborted') AND open_slot IS NULL)),
+                    CONSTRAINT ck_sand_system_migration_attempt_resolution
+                        CHECK ((resolution_ref IS NULL AND resolved_by IS NULL)
+                               OR (resolution_ref IS NOT NULL AND resolved_by IS NOT NULL)),
+                    CONSTRAINT ck_sand_system_migration_attempt_delete_time
+                        CHECK (delete_time IS NULL)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+                  COMMENT='迁移执行意图与人工结案审计；开放意图全目标唯一'
+                SQL,
+        ];
+    }
+
+    /** 当前时间表达式：MySQL 统一 UTC，PG 使用带时区当前时间。 */
+    public function currentTimeExpression(): string
+    {
+        return match ($this) {
+            self::Postgres => 'CURRENT_TIMESTAMP',
+            self::Mysql => 'UTC_TIMESTAMP(6)',
+        };
+    }
+
 }

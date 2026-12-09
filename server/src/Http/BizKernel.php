@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Menu\MenuService;
@@ -43,14 +43,13 @@ final readonly class BizKernel
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
-            return null;
-        }
         try {
-            $connection = DbalConnection::connection($database);
+            $registry = ConnectionRegistry::fromWebman();
+            if (!$registry instanceof ConnectionRegistry) {
+                return null;
+            }
 
-            return self::fromConnection($connection);
+            return self::fromConnection($registry->host());
         } catch (\Throwable $error) {
             error_log('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
 

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Health;
 
 use Closure;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Migration\LedgerConsistency;
 use Sandadmin\Infra\Migration\LedgerRow;
@@ -49,10 +50,11 @@ final class ReadinessChecker
             return null;
         }
         try {
-            $database = ProcessDatabase::fromWebman();
-            if (!$database instanceof ProcessDatabase) {
+            $registry = ConnectionRegistry::fromWebman();
+            if (!$registry instanceof ConnectionRegistry) {
                 return null;
             }
+            $database = $registry->hostDatabase();
             $catalog = self::loadHostCatalog($database);
 
             return new self(

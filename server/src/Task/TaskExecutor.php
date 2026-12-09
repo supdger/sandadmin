@@ -11,6 +11,7 @@ namespace Sandadmin\Task;
 
 use Psr\Log\LoggerInterface;
 use Sandadmin\Http\RequestIds;
+use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Log\RequestScope;
 
 /**
@@ -39,6 +40,7 @@ final class TaskExecutor
         private readonly TaskConfig $config,
         private readonly ?RequestScope $scope = null,
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?ConnectionLifecycleInterface $lifecycle = null,
     ) {
     }
 
@@ -47,6 +49,7 @@ final class TaskExecutor
      */
     public function tick(): ?TaskRun
     {
+        $this->lifecycle?->beginUse();
         $now = $this->clock->now();
         $claimed = $this->store->claimNext($this->workerId, $now, $this->config->claimPolicy());
         if ($claimed === null) {
@@ -71,6 +74,8 @@ final class TaskExecutor
             );
             $result = $handler->handle($claimed, $progress);
             $this->assertResult($result);
+            // 成功回写前先断言 handler 没留事务；残留会在 catch 中按失败回写。
+            $this->lifecycle?->assertNoTransactions();
             if ($deadline !== null && $this->clock->now() >= $deadline) {
                 $this->store->markFailed($publicId, $this->workerId, 'timeout', '任务执行超时', $this->clock->now());
             } else {
@@ -132,6 +137,12 @@ final class TaskExecutor
 
     private function finishFailed(string $publicId, string $errorCode, string $errorMessage): void
     {
+        try {
+            // handler 失败后也必须先回滚残留事务，终态回写不得混进业务事务。
+            $this->lifecycle?->assertNoTransactions();
+        } catch (\Throwable $error) {
+            $this->report($error, $publicId);
+        }
         try {
             $this->store->markFailed($publicId, $this->workerId, $errorCode, $errorMessage, $this->clock->now());
         } catch (TaskStorageException $exception) {

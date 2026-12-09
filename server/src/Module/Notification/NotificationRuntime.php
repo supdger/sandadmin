@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Notification;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Module\Announcement\AnnouncementActorProvider;
 // SAND-DEV-BEGIN
 use Sandadmin\Module\Announcement\DevAnnouncementActorProvider;
@@ -29,12 +29,12 @@ final readonly class NotificationRuntime
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
-            return null;
-        }
         try {
-            $connection = DbalConnection::connection($database);
+            $registry = ConnectionRegistry::fromWebman();
+            if (!$registry instanceof ConnectionRegistry) {
+                return null;
+            }
+            $connection = $registry->host();
 
             return new self(
                 new NotificationRepository($connection),

@@ -76,6 +76,7 @@ final class RequestContextStore
     public function clear(): void
     {
         $this->store->remove(self::KEY);
+        $this->scope->clear();
     }
 
     /** 请求收尾断言：除生命周期自有键外不允许有任何残留。 */

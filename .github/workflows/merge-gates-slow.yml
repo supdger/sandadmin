@@ -83,7 +83,9 @@ jobs:
       - name: 应用仓内迁移到测试库
         run: |
           export SAND_TEST_DB_URL="${{ matrix.test_db_url }}"
-          php bin/migrate.php up --recovery-point="merge-gates-${{ matrix.db }}-${{ github.run_id }}-${{ github.run_attempt }}"
+          export DB_TYPE="${{ matrix.family }}"
+          export DB_MIGRATION_URL="$SAND_TEST_DB_URL"
+          php bin/migrate.php up --connection=default --recovery-point="merge-gates-${{ matrix.db }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
       # 迁移步骤失败会直接红；这里再显式断言基线表就绪后才写入
       # SAND_TEST_DB_URL，防止“连上空库、全套跳过却显示绿”的假象。

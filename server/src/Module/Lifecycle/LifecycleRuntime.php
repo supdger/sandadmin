@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Lifecycle;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 
 /** 生命周期详情 Webman 装配。 */
 final readonly class LifecycleRuntime
@@ -24,12 +24,12 @@ final readonly class LifecycleRuntime
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
-            return null;
-        }
         try {
-            $connection = DbalConnection::connection($database);
+            $registry = ConnectionRegistry::fromWebman();
+            if (!$registry instanceof ConnectionRegistry) {
+                return null;
+            }
+            $connection = $registry->host();
 
             return new self(
                 new LifecycleRepository($connection),

@@ -8,8 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Db;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
-use support\Container;
+use Sandadmin\Infra\Db\Observation\ObservingDriver;
+use Sandadmin\Infra\Db\Observation\ObservingPdo;
+use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
+use Sandadmin\Infra\Log\RequestScope;
 
 /**
  * 单进程数据库连接账本：DBAL 与旧 PDO 接缝共用同一个原生连接。
@@ -17,7 +21,7 @@ use support\Container;
  * 建好连接再被 fork 继承。每个请求/任务周期开始调用 beginUse()，第一次取
  * 连接时探活；断线当前操作仍失败，下一次取连接时重建，不假装失败中的事务可继续。
  */
-final class ProcessDatabase
+final class ProcessDatabase implements ConnectionLifecycleInterface
 {
     /** @var 'pdo_mysql'|'pdo_pgsql' */
     private readonly string $driver;
@@ -47,9 +51,15 @@ final class ProcessDatabase
 
     private bool $verified = false;
 
-    /** @param array<array-key, mixed> $databaseConfig 活动数据库连接配置形状 */
-    public function __construct(array $databaseConfig)
-    {
+    /**
+     * @param array<array-key, mixed> $databaseConfig 活动数据库连接配置形状
+     * @param string $connectionName 观测日志里的有界逻辑连接键，不是 DSN 或凭据
+     */
+    public function __construct(
+        array $databaseConfig,
+        private readonly ?SqlObserverInterface $sqlObserver = null,
+        private readonly string $connectionName = 'default',
+    ) {
         try {
             $normalized = DatabaseConfig::normalize($databaseConfig);
         } catch (\InvalidArgumentException $exception) {
@@ -64,80 +74,6 @@ final class ProcessDatabase
         $this->charset = $normalized['charset'];
         $this->urlOptions = $normalized['options'];
         $this->connectTimeout = self::readConnectTimeout($databaseConfig, $normalized['options']);
-    }
-
-    /**
-     * webman worker 内经容器取同一份进程连接；裸 CLI/单元测试没有容器定义时
-     * 退回本对象自建连接（一次性进程，不引入第二套常驻状态）。
-     *
-     * @param array<array-key, mixed> $databaseConfig
-     */
-    public static function fromConfig(array $databaseConfig): self
-    {
-        if (class_exists(Container::class)) {
-            try {
-                $container = Container::instance();
-                $candidate = $container instanceof \Psr\Container\ContainerInterface ? $container->get(self::class) : null;
-                if ($candidate instanceof self) {
-                    return $candidate;
-                }
-            } catch (\Throwable) {
-                // CLI/测试没有容器定义：按一次性进程对象处理。
-            }
-        }
-
-        return new self($databaseConfig);
-    }
-
-    public static function fromWebman(): ?self
-    {
-        if (!function_exists('config')) {
-            return null;
-        }
-        $database = self::activeWebmanConfig();
-        if ($database === null) {
-            return null;
-        }
-
-        return self::fromConfig($database);
-    }
-
-    /** @return array<array-key, mixed>|null */
-    private static function activeWebmanConfig(): ?array
-    {
-        $database = null;
-        $default = config('database.default');
-        if (is_string($default) && $default !== '') {
-            $candidate = config('database.connections.' . $default);
-            if (is_array($candidate)) {
-                $database = $candidate;
-            }
-        }
-        if (!is_array($database)) {
-            // connections.pgsql 兼容键在双库配置里始终承载活动连接。
-            $database = config('database.connections.pgsql');
-        }
-        if (!is_array($database) || !self::configComplete($database)) {
-            return null;
-        }
-
-        return $database;
-    }
-
-    /**
-     * 未安装/安装向导阶段允许配置缺位；健康探针与 RuntimeGuard 不得因此失败。
-     *
-     * @param array<array-key, mixed> $database
-     */
-    private static function configComplete(array $database): bool
-    {
-        try {
-            DatabaseConfig::normalize($database);
-
-            return true;
-        } catch (\InvalidArgumentException) {
-            return false;
-        }
     }
 
     /**
@@ -173,6 +109,19 @@ final class ProcessDatabase
         $this->verified = false;
     }
 
+    /** 显式关闭短生命周期会话；运行期 registry 不调用，CLI 迁移结束必须调用。 */
+    public function close(): void
+    {
+        $dbal = $this->dbal;
+        if ($dbal instanceof Connection) {
+            $dbal->close();
+        }
+        $this->dbal = null;
+        $this->pdo = null;
+        $this->verified = false;
+        $this->broken = false;
+    }
+
     /** 当前执行单元第一次取连接时探活；断线即重建，健康时复用同一 PDO 对象。 */
     public function pdo(): \PDO
     {
@@ -194,6 +143,9 @@ final class ProcessDatabase
                 'pdo_mysql' => new ProcessMysqlDriver($this),
                 'pdo_pgsql' => new ProcessPgsqlDriver($this),
             };
+            if ($this->sqlObserver instanceof SqlObserverInterface) {
+                $driver = new ObservingDriver($driver, $this->sqlObserver, $this->connectionName, new RequestScope());
+            }
             $this->dbal = new Connection([
                 'driver' => $this->driver,
                 'host' => $this->host,
@@ -206,6 +158,12 @@ final class ProcessDatabase
         }
 
         return $this->dbal;
+    }
+
+    /** 注册表统一收尾口径；单连接旧接缝仍调用 assertNoTransaction。 */
+    public function assertNoTransactions(): void
+    {
+        $this->assertNoTransaction();
     }
 
     /** 执行单元收尾断言；发现残留事务先尽力回滚，再让当前请求/任务失败。 */
@@ -283,7 +241,9 @@ final class ProcessDatabase
             return;
         }
         try {
-            $statement = $this->pdo->query('SELECT 1');
+            $statement = $this->pdo instanceof ObservingPdo
+                ? $this->pdo->queryUnobserved('SELECT 1')
+                : $this->pdo->query('SELECT 1');
             if ($statement === false) {
                 throw new \PDOException('数据库探活失败');
             }
@@ -329,17 +289,19 @@ final class ProcessDatabase
         } else {
             $options[\PDO::ATTR_TIMEOUT] = $this->connectTimeout;
         }
-        $this->pdo = new \PDO(
-            $dsn,
-            $this->username,
-            $this->password,
-            $options,
-        );
+        $this->pdo = $this->sqlObserver instanceof SqlObserverInterface
+            ? new ObservingPdo($dsn, $this->username, $this->password, $options, $this->sqlObserver, $this->connectionName, new RequestScope())
+            : new \PDO($dsn, $this->username, $this->password, $options);
         if ($this->isPostgresql() && $this->charset !== '') {
             if (preg_match('/^[A-Za-z0-9_\-]+$/', $this->charset) !== 1) {
                 throw new \RuntimeException('PostgreSQL 字符集配置非法');
             }
-            $this->pdo->exec('SET NAMES ' . $this->pdo->quote($this->charset));
+            $sql = 'SET NAMES ' . $this->pdo->quote($this->charset);
+            if ($this->pdo instanceof ObservingPdo) {
+                $this->pdo->execUnobserved($sql);
+            } else {
+                $this->pdo->exec($sql);
+            }
         }
         $this->broken = false;
     }
