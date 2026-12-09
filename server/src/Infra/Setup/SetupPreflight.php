@@ -18,7 +18,7 @@ final class SetupPreflight
     /**
      * @return list<array{name: string, ok: bool, detail: string}>
      */
-    public static function run(string $serverRoot, string $databaseUrl, string $redisUrl, string $envFile, string $lockFile): array
+    public static function run(string $serverRoot, string $databaseUrl, string $redisUrl, string $envFile, string $lockFile, bool $writeEnv = true, ?string $jwtFile = null, bool $writeJwt = false): array
     {
         $results = [];
         $phpOk = version_compare(PHP_VERSION, '8.4.0', '>=');
@@ -35,7 +35,7 @@ final class SetupPreflight
             $databaseParseError = $error->getMessage();
             $driver = str_starts_with($databaseUrl, 'mysql') ? 'pdo_mysql' : 'pdo_pgsql';
         }
-        $extensions = ['pdo', 'mbstring', 'fileinfo', 'openssl', 'redis'];
+        $extensions = ['pdo', 'mbstring', 'fileinfo', 'openssl', 'redis', 'zip', 'gd'];
         $extensions[] = $driver === 'pdo_mysql' ? 'pdo_mysql' : 'pdo_pgsql';
         $missing = [];
         foreach (array_unique($extensions) as $extension) {
@@ -51,12 +51,20 @@ final class SetupPreflight
 
         $paths = [
             $serverRoot . '/runtime' => '运行目录',
-            dirname($envFile) => '配置目录',
             dirname($lockFile) => '安装锁目录',
         ];
+        if ($writeEnv) {
+            $paths[dirname($envFile)] = '配置目录';
+        }
+        if ($writeJwt && is_string($jwtFile)) {
+            $paths[dirname($jwtFile)] = 'JWT 配置目录';
+        }
         $badPaths = [];
         foreach ($paths as $path => $label) {
             $probe = is_dir($path) ? $path : dirname($path);
+            while (!is_dir($probe) && dirname($probe) !== $probe) {
+                $probe = dirname($probe);
+            }
             if (!is_dir($probe) || !is_writable($probe)) {
                 $badPaths[] = $label . '(' . $path . ')';
             }
@@ -64,7 +72,7 @@ final class SetupPreflight
         $results[] = [
             'name' => '写权限',
             'ok' => $badPaths === [],
-            'detail' => $badPaths === [] ? '运行、配置与锁目录可写' : '不可写：' . implode('、', $badPaths),
+            'detail' => $badPaths === [] ? '所需写入位置可写' : '不可写：' . implode('、', $badPaths),
         ];
 
         try {

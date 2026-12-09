@@ -47,10 +47,23 @@ final class InstallCommand
         $databaseUrl = SetupConnector::resolveDatabaseUrl($options);
         $redisUrl = SetupConnector::resolveRedisUrl($options);
         $envFile = CliOptions::readText($options, 'env-file') ?? $serverRoot . '/.env';
+        $writeEnv = !CliOptions::hasFlag($options, 'no-env-file');
+        $jwtFile = CliOptions::readText($options, 'jwt-file') ?? $serverRoot . '/config/plugin/tinywan/jwt/app.php';
+        $writeJwt = JwtConfigWriter::needsWrite($jwtFile);
+        if (!$writeJwt && JwtConfigWriter::usesEnvironment($jwtFile)) {
+            JwtConfigWriter::assertEnvironment();
+        }
+        $siteOrigin = CliOptions::readText($options, 'site-origin');
+        if ($siteOrigin !== null && preg_match('#^https?://[^/\s]+/?$#', $siteOrigin) !== 1) {
+            throw new SetupException('--site-origin 必须是 http(s)://主机[:端口] 形式，不带路径');
+        }
         $lockFile = CliOptions::readText($options, 'lock-file') ?? $serverRoot . '/runtime/install.lock';
         $version = CliOptions::readText($options, 'version') ?? '1.0.0';
+        if (preg_match('/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?$/', $version) !== 1) {
+            throw new SetupException('版本号必须是 x.y.z 形式：' . $version);
+        }
 
-        $checks = SetupPreflight::run($serverRoot, $databaseUrl, $redisUrl, $envFile, $lockFile);
+        $checks = SetupPreflight::run($serverRoot, $databaseUrl, $redisUrl, $envFile, $lockFile, $writeEnv, $jwtFile, $writeJwt);
         foreach ($checks as $check) {
             echo ($check['ok'] ? 'PASS ' : 'FAIL ') . $check['name'] . '：' . $check['detail'] . "\n";
         }
@@ -72,6 +85,9 @@ final class InstallCommand
                 echo "PASS 检查模式结束：未安装，未写入任何文件\n";
                 return 0;
             }
+            if ($writeEnv && file_exists($envFile)) {
+                throw new SetupException('配置文件已存在，为避免覆盖现有部署已停止：' . $envFile);
+            }
 
             $admin = self::readAdmin($options);
             $passwordWasGenerated = self::passwordGenerated($options);
@@ -81,8 +97,15 @@ final class InstallCommand
             $lock->acquire($version);
             try {
                 self::migrate($connection, $serverRoot, $options);
+                $ormHelpersCreated = OrmHelperBootstrap::ensure($connection, $serverRoot);
                 self::createAdministrator($connection, $admin, $password, $version);
-                self::writeEnvironment($serverRoot, $envFile, $databaseUrl, $redisUrl);
+                if ($writeEnv) {
+                    self::writeEnvironment($serverRoot, $envFile, $databaseUrl, $redisUrl, $siteOrigin);
+                }
+                $jwtWritten = JwtConfigWriter::write(
+                    $serverRoot . '/vendor/tinywan/jwt/src/config/plugin/tinywan/jwt/app.php',
+                    $jwtFile,
+                );
                 $lock->complete($version, [
                     'database_driver' => MigrationDialect::fromConnection($connection)->value,
                     'admin_username' => $admin['username'],
@@ -99,11 +122,26 @@ final class InstallCommand
         }
 
         echo "PASS 数据库迁移完成\n";
+        if ($ormHelpersCreated) {
+            echo "PASS think-orm PostgreSQL 辅助对象已创建\n";
+        }
         echo 'PASS 首位超级管理员已创建：' . $admin['username'] . "（管理员，首次登录必须绑定 TOTP 双因素）\n";
-        echo 'PASS 配置已写入：' . $envFile . "（0600）\n";
+        if ($writeEnv) {
+            echo 'PASS 配置已写入：' . $envFile . "（0600）\n";
+        } else {
+            echo "PASS 配置由容器/进程环境变量提供，未写 .env\n";
+        }
+        if ($jwtWritten) {
+            echo "PASS JWT access/refresh 会话密钥已生成（各自独立，0600）\n";
+        } else {
+            echo "PASS JWT 会话密钥已由现有配置提供，未覆盖\n";
+        }
         echo 'PASS 安装锁已写入：' . $lockFile . "\n";
         if ($passwordWasGenerated) {
             echo "初始管理员密码（只显示一次，请立即保存）：" . $password . "\n";
+        }
+        if ($writeEnv && $siteOrigin === null) {
+            echo "提示：生产启动前请在 .env 补 SAND_SITE_ORIGIN（浏览器访问本站的完整地址），或用 --site-origin 重装前指定\n";
         }
         echo "OK 安装完成\n";
 
@@ -262,7 +300,7 @@ final class InstallCommand
         }
     }
 
-    private static function writeEnvironment(string $serverRoot, string $envFile, string $databaseUrl, string $redisUrl): void
+    private static function writeEnvironment(string $serverRoot, string $envFile, string $databaseUrl, string $redisUrl, ?string $siteOrigin): void
     {
         $database = SetupConnector::readDatabaseEnv($databaseUrl);
         $redis = SetupConnector::readRedisSettings($redisUrl);
@@ -277,9 +315,13 @@ final class InstallCommand
             'REDIS_PORT' => (string) $redis['port'],
             'REDIS_PASSWORD' => $redis['password'],
             'REDIS_DB' => (string) $redis['database'],
+            'SAND_IDGEN_NODE_RANGE' => '0-1023',
+            'SAND_IDGEN_NODE_ID' => '0',
+            'SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS' => '10',
+            'SANDADMIN_INSTANCES' => '1',
             'SAND_SESSION_KEY' => bin2hex(random_bytes(32)),
             'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(random_bytes(32)),
-        ]);
+        ] + ($siteOrigin === null ? [] : ['SAND_SITE_ORIGIN' => $siteOrigin]));
     }
 
     private static function readInstallState(Connection $connection): ?string
@@ -328,9 +370,12 @@ final class InstallCommand
   --admin-phone=<11位手机号>            管理员手机号（必填）
   --admin-password=<密码>                不传则生成一次性初始密码
   --env-file=<路径>                      默认 server/.env
+  --no-env-file                          容器注入环境变量时使用，不写 .env
+  --jwt-file=<路径>                      默认 server/config/plugin/tinywan/jwt/app.php
   --lock-file=<路径>                     默认 server/runtime/install.lock
   --migrations=<目录>                    默认 server/database/migrations
   --version=1.0.0                        写入安装记录的宿主版本
+  --site-origin=https://example.com      站点对外地址（生产必填，可后续写进 .env）
   --check-only                           只做预检与安装状态检查，不写文件不改库
 
 TXT;

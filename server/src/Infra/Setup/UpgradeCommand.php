@@ -108,6 +108,7 @@ final class UpgradeCommand
             try {
                 $runner = self::runner($connection, $serverRoot, $options, 'backup:' . $manifestFile);
                 $report = $runner->upgrade();
+                OrmHelperBootstrap::ensure($connection, $serverRoot);
                 $executed = $report['executed'];
                 $manifest['executed'] = $executed;
                 $manifest['state'] = 'upgraded';

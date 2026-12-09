@@ -73,20 +73,46 @@ if (!is_string($json) || file_put_contents($argv[1], $json . "\n") === false) {
 }
 ' "$SRC/release-metadata.json"
 
-(
-    cd "$SRC"
-    find . -type f ! -name SHA256SUMS -print0 \
-        | sort -z \
-        | xargs -0 sha256sum > SHA256SUMS
-)
+php -r '
+$root = $argv[1];
+$iterator = new RecursiveIteratorIterator(
+    new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
+);
+$paths = [];
+foreach ($iterator as $file) {
+    if (!$file instanceof SplFileInfo || !$file->isFile() || $file->isLink()) {
+        continue;
+    }
+    $path = $file->getPathname();
+    $rel = substr($path, strlen($root) + 1);
+    if ($rel === "SHA256SUMS") {
+        continue;
+    }
+    $paths[] = "./" . str_replace(DIRECTORY_SEPARATOR, "/", $rel);
+}
+sort($paths, SORT_STRING);
+$lines = [];
+foreach ($paths as $path) {
+    $full = $root . "/" . substr($path, 2);
+    $lines[] = hash_file("sha256", $full) . "  " . $path;
+}
+if (file_put_contents($root . "/SHA256SUMS", implode("\n", $lines) . "\n") === false) {
+    fwrite(STDERR, "FAIL SHA256SUMS 写入失败\n");
+    exit(1);
+}
+' "$SRC"
 
 NEW_OUT="$OUT.new"
 rm -f "$NEW_OUT"
-COPYFILE_DISABLE=1 tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$NEW_OUT" -C "$TMP" "$PKG"
+if tar --help 2>/dev/null | grep -q -- '--sort=name'; then
+    tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$NEW_OUT" -C "$TMP" "$PKG"
+else
+    COPYFILE_DISABLE=1 tar -czf "$NEW_OUT" -C "$TMP" "$PKG"
+fi
 mv "$NEW_OUT" "$OUT"
 rm -rf "$TMP"
 
-SHA256="$(sha256sum "$OUT" | awk '{print $1}')"
+SHA256="$(php -r 'echo hash_file("sha256", $argv[1]);' "$OUT")"
 export OUT SHA256 VERSION PKG
 php -r '
 $file = $argv[1];

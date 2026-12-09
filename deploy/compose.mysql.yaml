@@ -10,6 +10,7 @@ services:
     image: mysql:8.4
     restart: unless-stopped
     read_only: true
+    user: "999:999"
     security_opt:
       - no-new-privileges:true
     cap_drop:

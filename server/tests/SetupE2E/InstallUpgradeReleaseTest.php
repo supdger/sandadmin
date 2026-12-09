@@ -100,6 +100,7 @@ final class InstallUpgradeReleaseTest extends TestCase
                 'admin-phone' => '13900000000',
                 'admin-password' => 'Abcdef12345!',
                 'env-file' => $envFile,
+                'jwt-file' => $this->workspace . '/jwt-app.php',
                 'lock-file' => $lockFile,
                 'version' => '1.0.0',
             ];
@@ -107,6 +108,7 @@ final class InstallUpgradeReleaseTest extends TestCase
             self::assertSame(0, $code, $output);
             self::assertStringContainsString('OK 安装完成', $output);
             self::assertStringContainsString('首次登录必须绑定 TOTP 双因素', $output);
+            self::assertStringContainsString('JWT access/refresh 会话密钥已生成', $output);
             self::assertFileExists($envFile);
             self::assertFileExists($lockFile);
             self::assertSame('0600', sprintf('0%o', fileperms($envFile) & 0777));
@@ -116,8 +118,27 @@ final class InstallUpgradeReleaseTest extends TestCase
             self::assertMatchesRegularExpression('/^SAND_SESSION_KEY=[0-9a-f]{64}$/m', $env);
             self::assertMatchesRegularExpression('/^SAND_CRYPTO_KEY=v1=[A-Za-z0-9+\/]+=*$/m', $env);
             self::assertStringNotContainsString('SAND_CRYPTO_KEY=change-me', $env);
+            $jwt = file_get_contents($this->workspace . '/jwt-app.php');
+            self::assertIsString($jwt);
+            self::assertStringNotContainsString('__JWT_ACCESS_SECRET_KEY__', $jwt);
+            self::assertStringNotContainsString('__JWT_REFRESH_SECRET_KEY__', $jwt);
+            self::assertSame('0600', sprintf('0%o', fileperms($this->workspace . '/jwt-app.php') & 0777));
+            self::assertSame(1, preg_match("/'access_secret_key' => '([0-9a-f]{64})'/", $jwt, $accessMatch));
+            self::assertSame(1, preg_match("/'refresh_secret_key' => '([0-9a-f]{64})'/", $jwt, $refreshMatch));
+            if (!isset($accessMatch[1]) || !isset($refreshMatch[1])) {
+                self::fail('JWT 密钥提取失败');
+            }
+            self::assertNotSame($accessMatch[1], $refreshMatch[1]);
             self::assertSame('completed', $connection->fetchOne('SELECT setup_state FROM sand_system_installation WHERE id = 1'));
             self::assertSame('1.0.0', $connection->fetchOne('SELECT host_version FROM sand_system_installation WHERE id = 1'));
+            if (str_starts_with(self::$url ?? '', 'pgsql')) {
+                foreach (['public.pgsql_type(character varying)', 'public.table_msg(character varying)', 'public.table_msg(character varying,character varying)'] as $signature) {
+                    $helperExists = $connection->fetchOne('SELECT to_regprocedure(:signature) IS NOT NULL', ['signature' => $signature]);
+                    self::assertTrue(self::truthy($helperExists), 'think-orm 辅助函数缺失：' . $signature);
+                }
+                $typeExists = $connection->fetchOne("SELECT to_regtype('public.tablestruct') IS NOT NULL");
+                self::assertTrue(self::truthy($typeExists), 'think-orm tablestruct 类型缺失');
+            }
             $admin = $connection->fetchAssociative(
                 'SELECT username, password_hash, password_policy_tier, is_super, is_admin FROM sand_system_user WHERE username = :username',
                 ['username' => 'admin'],
@@ -163,6 +184,7 @@ final class InstallUpgradeReleaseTest extends TestCase
             self::assertSame('1.0.1', $connection->fetchOne('SELECT host_version FROM sand_system_installation WHERE id = 1'));
             self::assertTrue($this->tableExists($connection, 'sand_tool_upgrade_probe'));
             self::assertSame(1, $this->migrationCount($connection, '0008'));
+            $connection->insert('sand_tool_upgrade_probe', ['note' => 'post-upgrade']);
 
             $manifests = glob($this->workspace . '/upgrade/rollback-*.json') ?: [];
             self::assertCount(1, $manifests);
@@ -189,6 +211,21 @@ final class InstallUpgradeReleaseTest extends TestCase
             self::assertSame('1.0.0', $connection->fetchOne('SELECT host_version FROM sand_system_installation WHERE id = 1'));
             self::assertTrue($this->tableExists($connection, 'sand_tool_upgrade_probe'));
             self::assertSame(1, $this->migrationCount($connection, '0008'));
+            $probeRows = $connection->fetchOne('SELECT COUNT(*) FROM sand_tool_upgrade_probe');
+            self::assertTrue($probeRows === 0 || $probeRows === '0');
+            $this->assertIdentityAheadOfData($connection);
+
+            $this->resetScratch();
+            $containerOptions = $installOptions;
+            $containerOptions['no-env-file'] = true;
+            $containerOptions['lock-file'] = $this->workspace . '/container-install.lock';
+            $containerOptions['env-file'] = $this->workspace . '/container.env';
+            $containerOptions['jwt-file'] = $this->workspace . '/container-jwt-app.php';
+            [$code, $output] = $this->capture(static fn (): int => InstallCommand::run($containerOptions, self::SERVER_ROOT));
+            self::assertSame(0, $code, $output);
+            self::assertStringContainsString('未写 .env', $output);
+            self::assertFileDoesNotExist($this->workspace . '/container.env');
+            self::assertSame('completed', $connection->fetchOne('SELECT setup_state FROM sand_system_installation WHERE id = 1'));
         } finally {
             $connection->close();
         }
@@ -317,6 +354,27 @@ final class InstallUpgradeReleaseTest extends TestCase
         }
 
         return is_string($value);
+    }
+
+    private function assertIdentityAheadOfData(Connection $connection): void
+    {
+        $max = $connection->fetchOne('SELECT MAX(id) FROM sand_system_user');
+        if (!is_int($max) && !(is_string($max) && ctype_digit($max))) {
+            self::fail('用户主键最大值读取失败');
+        }
+        if (self::dialect() === MigrationDialect::Postgres) {
+            $value = $connection->fetchOne(
+                "SELECT last_value FROM pg_sequences WHERE schemaname = 'public' AND sequencename = 'sand_system_user_id_seq'",
+            );
+        } else {
+            $value = $connection->fetchOne(
+                "SELECT AUTO_INCREMENT FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'sand_system_user'",
+            );
+        }
+        if (!is_int($value) && !(is_string($value) && ctype_digit($value))) {
+            self::fail('自增序列读取失败');
+        }
+        self::assertGreaterThanOrEqual((int) $max, (int) $value);
     }
 
     private function migrationCount(Connection $connection, string $version): int

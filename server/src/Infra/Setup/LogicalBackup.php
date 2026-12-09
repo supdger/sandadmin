@@ -180,7 +180,7 @@ final class LogicalBackup
         array $layout,
         string $file,
     ): void {
-        $tables = self::dataTables($layout);
+        $tables = self::restoreTables($connection, $dialect);
         $connection->beginTransaction();
         try {
             if ($tables !== []) {
@@ -197,6 +197,7 @@ final class LogicalBackup
                 }
                 $connection->executeStatement('TRUNCATE TABLE ' . implode(', ', $quoted) . ' RESTART IDENTITY CASCADE');
                 self::insertRows($connection, $dialect, $layout, $file);
+                self::resetPostgresqlSequences($connection, $dialect, $layout);
                 foreach ($foreignKeys as $foreignKey) {
                     $connection->executeStatement(
                         'ALTER TABLE ' . $dialect->identifier($foreignKey['table'])
@@ -216,6 +217,38 @@ final class LogicalBackup
         }
     }
 
+
+    /**
+     * 显式回填 identity 主键不会推进 PG 序列；恢复到备份时点后必须把序列
+     * 对齐全表最大值，否则旧制品下一张工单/用户可能撞主键。
+     *
+     * @param array{tables: array<string, array<string, string>>, table_count: int, row_count: int, driver: string, database: string} $layout
+     */
+    private static function resetPostgresqlSequences(Connection $connection, SqlDialect $dialect, array $layout): void
+    {
+        foreach (self::dataTables($layout) as $table) {
+            $columns = $layout['tables'][$table];
+            if (!array_key_exists('id', $columns)) {
+                continue;
+            }
+            $sequence = $connection->fetchOne(
+                'SELECT pg_get_serial_sequence(:table_name, :column_name)',
+                ['table_name' => $table, 'column_name' => 'id'],
+            );
+            if (!is_string($sequence) || $sequence === '') {
+                continue;
+            }
+            $max = $connection->fetchOne('SELECT MAX(id) FROM ' . $dialect->identifier($table));
+            if ($max === null || $max === false) {
+                $connection->executeStatement('SELECT setval(CAST(? AS regclass), 1, false)', [$sequence]);
+                continue;
+            }
+            if (!is_int($max) && !(is_string($max) && ctype_digit($max))) {
+                throw new SetupException('PostgreSQL identity 最大值读取失败：' . $table);
+            }
+            $connection->executeStatement('SELECT setval(CAST(? AS regclass), ?, true)', [$sequence, (int) $max]);
+        }
+    }
 
     /**
      * @param list<string> $tables
@@ -253,8 +286,8 @@ final class LogicalBackup
     }
 
     /**
-     * MySQL TRUNCATE 隐式提交，回滚恢复不能伪装成单事务。失败时文案如实说明，
-     * 备份文件仍在，管理员可修复原因后重试同一 manifest。
+     * MySQL 用 DELETE 放在单事务里，不用会隐式提交的 TRUNCATE；失败时整批回滚，
+     * FOREIGN_KEY_CHECKS 只影响当前连接，finally 恢复后不会穿透连接池。
      *
      * @param array{tables: array<string, array<string, string>>, table_count: int, row_count: int, driver: string, database: string} $layout
      */
@@ -266,11 +299,11 @@ final class LogicalBackup
     ): void {
         try {
             $connection->executeStatement('SET FOREIGN_KEY_CHECKS=0');
-            foreach (self::dataTables($layout) as $table) {
-                $connection->executeStatement('TRUNCATE TABLE ' . $dialect->identifier($table));
-            }
             $connection->beginTransaction();
             try {
+                foreach (self::restoreTables($connection, $dialect) as $table) {
+                    $connection->executeStatement('DELETE FROM ' . $dialect->identifier($table));
+                }
                 self::insertRows($connection, $dialect, $layout, $file);
                 $connection->commit();
             } catch (\Throwable $error) {
@@ -281,8 +314,7 @@ final class LogicalBackup
             }
         } catch (\Throwable $error) {
             throw new SetupException(
-                'MySQL 恢复备份失败；TRUNCATE 已隐式提交，库可能处于半恢复状态，请修复后用同一备份重试：'
-                . $error->getMessage(),
+                'MySQL 恢复备份失败，数据库已回滚到恢复前状态：' . $error->getMessage(),
                 0,
                 $error,
             );
@@ -295,6 +327,15 @@ final class LogicalBackup
         }
     }
 
+
+    /** @return list<string> */
+    private static function restoreTables(Connection $connection, SqlDialect $dialect): array
+    {
+        return array_values(array_filter(
+            self::listTables($connection, $dialect),
+            static fn (string $table): bool => $table !== 'sand_system_schema_migration',
+        ));
+    }
 
     /**
      * 迁移账本不是业务数据：数据回滚不清空它。expand 迁移已留下的结构仍被视为

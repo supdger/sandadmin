@@ -14,7 +14,7 @@ if [ ! -f "$ARTIFACT" ]; then
     echo "FAIL 发布包不存在：$ARTIFACT" >&2
     exit 1
 fi
-command -v sha256sum >/dev/null 2>&1 || { echo "FAIL 缺少 sha256sum" >&2; exit 1; }
+command -v php >/dev/null 2>&1 || { echo "FAIL 缺少 php" >&2; exit 1; }
 
 TMP="$(mktemp -d /tmp/sandadmin-verify.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
@@ -95,13 +95,59 @@ if [ "$COUNT" -lt 100 ]; then
     echo "FAIL SHA256SUMS 覆盖文件过少：$COUNT" >&2
     exit 1
 fi
-if ! (cd "$SRC" && sha256sum -c --quiet SHA256SUMS > "$TMP/sha256-pass.txt" 2> "$TMP/sha256-error.txt"); then
+if ! php -r '
+$root = $argv[1];
+$file = $root . "/SHA256SUMS";
+$lines = file($file, FILE_IGNORE_NEW_LINES);
+if (!is_array($lines)) {
+    fwrite(STDERR, "SHA256SUMS 不可读\n");
+    exit(1);
+}
+$seen = [];
+$checked = 0;
+foreach ($lines as $line) {
+    if (preg_match("/^([a-f0-9]{64})  (.+)$/", $line, $matches) !== 1) {
+        fwrite(STDERR, "SHA256SUMS 行格式非法\n");
+        exit(1);
+    }
+    $path = $matches[2];
+    if (str_starts_with($path, "./")) {
+        $path = substr($path, 2);
+    }
+    if ($path === "" || str_contains($path, "..") || str_starts_with($path, "/") || isset($seen[$path])) {
+        fwrite(STDERR, "SHA256SUMS 路径非法或重复：" . $path . "\n");
+        exit(1);
+    }
+    $seen[$path] = true;
+    $full = $root . "/" . $path;
+    if (!is_file($full) || hash_file("sha256", $full) !== $matches[1]) {
+        fwrite(STDERR, "摘要不匹配：" . $path . "\n");
+        exit(1);
+    }
+    $checked++;
+}
+$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+$actual = 0;
+foreach ($iterator as $file) {
+    if (!$file instanceof SplFileInfo || !$file->isFile() || $file->isLink()) {
+        continue;
+    }
+    $rel = substr($file->getPathname(), strlen($root) + 1);
+    if ($rel !== "SHA256SUMS") {
+        $actual++;
+    }
+}
+if ($actual !== $checked) {
+    fwrite(STDERR, "SHA256SUMS 覆盖不完整：清单 " . $checked . "，实际 " . $actual . "\n");
+    exit(1);
+}
+' "$SRC" 2> "$TMP/sha256-error.txt"; then
     echo "FAIL SHA-256 校验不通过：" >&2
     cat "$TMP/sha256-error.txt" >&2
     exit 1
 fi
 echo "PASS SHA-256 校验通过（$COUNT 个文件）"
 
-ARCHIVE_SHA="$(sha256sum "$ARTIFACT" | awk '{print $1}')"
+ARCHIVE_SHA="$(php -r 'echo hash_file("sha256", $argv[1]);' "$ARTIFACT")"
 echo "PASS 包文件 sha256：$ARCHIVE_SHA"
 echo "OK 发布包校验通过：$ARTIFACT"

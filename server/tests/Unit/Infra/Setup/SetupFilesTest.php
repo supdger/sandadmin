@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Setup\CliOptions;
 use Sandadmin\Infra\Setup\EnvFileWriter;
 use Sandadmin\Infra\Setup\InstallLock;
+use Sandadmin\Infra\Setup\JwtConfigWriter;
 use Sandadmin\Infra\Setup\SetupException;
 
 /** 安装期文件契约：.env 原子 0600，安装锁防重入，CLI 只接受显式长选项。 */
@@ -76,6 +77,33 @@ final class SetupFilesTest extends TestCase
         $this->expectException(SetupException::class);
         $this->expectExceptionMessage('拒绝重复安装');
         $second->acquire('1.0.1');
+    }
+
+    public function testJwtWriterGeneratesDistinctSecretsWithoutOverwriting(): void
+    {
+        $template = $this->dir . '/jwt-template.php';
+        $target = $this->dir . '/jwt-app.php';
+        file_put_contents(
+            $template,
+            "<?php return ['jwt' => ['access_secret_key' => '__JWT_ACCESS_SECRET_KEY__', 'refresh_secret_key' => '__JWT_REFRESH_SECRET_KEY__']];
+",
+        );
+
+        self::assertTrue(JwtConfigWriter::write($template, $target));
+        $first = file_get_contents($target);
+        self::assertIsString($first);
+        self::assertStringNotContainsString('__JWT_ACCESS_SECRET_KEY__', $first);
+        self::assertStringNotContainsString('__JWT_REFRESH_SECRET_KEY__', $first);
+        self::assertSame('0600', sprintf('0%o', fileperms($target) & 0777));
+        self::assertSame(1, preg_match("/'access_secret_key' => '([0-9a-f]{64})'/", $first, $accessMatch));
+        self::assertSame(1, preg_match("/'refresh_secret_key' => '([0-9a-f]{64})'/", $first, $refreshMatch));
+        if (!isset($accessMatch[1]) || !isset($refreshMatch[1])) {
+            self::fail('JWT 密钥提取失败');
+        }
+        self::assertNotSame($accessMatch[1], $refreshMatch[1]);
+
+        self::assertFalse(JwtConfigWriter::write($template, $target));
+        self::assertSame($first, file_get_contents($target));
     }
 
     public function testCliOptionsParseLongOptionsOnly(): void
