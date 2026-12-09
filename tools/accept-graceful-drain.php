@@ -666,8 +666,19 @@ function gdMain(array $argv): int
         if (!str_contains($liveHead, 'x-request-id:') || !str_contains($liveHead, 'x-trace-id:')) {
             throw new RuntimeException('健康响应缺少 request/trace 响应头');
         }
-        $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
-        $metricsBody = (string) ($metrics['body'] ?? '');
+        // 指标账本按 worker 进程隔离；外部端口不保证健康请求与抓取落同一 worker。
+        // 成对重试验证的是“至少一个真实 worker 的端到端记账”，不是跨 worker 聚合。
+        $metrics = null;
+        $metricsBody = '';
+        for ($attempt = 0; $attempt < 12; $attempt++) {
+            gdHttpGet($httpPort, '/health/live', 0.2);
+            $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
+            $metricsBody = (string) ($metrics['body'] ?? '');
+            if (($metrics['status'] ?? null) === 200 && str_contains($metricsBody, 'sandadmin_http_requests_total')) {
+                break;
+            }
+            usleep(50000);
+        }
         if (($metrics['status'] ?? null) !== 200 || !str_contains($metricsBody, 'sandadmin_http_requests_total')) {
             throw new RuntimeException('/health/metrics 未导出 HTTP 指标');
         }
