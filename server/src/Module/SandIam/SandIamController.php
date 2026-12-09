@@ -138,7 +138,7 @@ final class SandIamController
                 if ($decoded !== false && str_contains($decoded, ':')) {
                     [$clientId, $secret] = explode(':', $decoded, 2);
                     $input['client_id'] = rawurldecode($clientId);
-                    $input['client_secret'] = $secret;
+                    $input['client_secret'] = rawurldecode($secret);
                 }
             }
             $result = $this->runtime()->oauth->token($input);
