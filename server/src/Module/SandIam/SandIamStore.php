@@ -315,7 +315,7 @@ final class SandIamStore
     }
 
     /** @return array<string, mixed> */
-    public function createTokenFamily(int $tenantId, int $applicationId, int $userId, string $scope, ?string $authTime = null): array
+    public function createTokenFamily(int $tenantId, int $applicationId, int $userId, string $scope, string $authTime): array
     {
         $id = SnowflakeRuntime::next();
         $now = $this->dbTime();
@@ -327,7 +327,7 @@ final class SandIamStore
             'scope' => $scope,
             'state' => 'active',
             'revoked_reason' => null,
-            'auth_time' => $authTime ?? $now,
+            'auth_time' => $authTime,
             'revoke_time' => null,
             'create_time' => $now,
             'update_time' => $now,
