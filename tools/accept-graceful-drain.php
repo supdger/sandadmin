@@ -119,6 +119,23 @@ function gdHttpGet(int $port, string $path, float $timeout = 0.5, ?string $beare
     return ['status' => (int) $matches[1], 'body' => $parts[1] ?? '', 'head' => $parts[0] ?? ''];
 }
 
+function gdWaitHttpMetrics(int $port, ?string $bearerToken): ?string
+{
+    // HTTP 指标按 worker 进程内账本导出；两个 worker 轮换接待时，
+    // 首次抓取可能打到尚无样本的 worker，短窗内重试仍要求至少一次真实导出。
+    $deadline = microtime(true) + 2.0;
+    do {
+        $metrics = gdHttpGet($port, '/health/metrics', 0.5, $bearerToken);
+        $body = (string) ($metrics['body'] ?? '');
+        if (($metrics['status'] ?? null) === 200 && str_contains($body, 'sandadmin_http_requests_total')) {
+            return $body;
+        }
+        usleep(50000);
+    } while (microtime(true) < $deadline);
+
+    return null;
+}
+
 function gdHttpLiveOk(int $port): bool
 {
     $response = gdHttpGet($port, '/health/live');
@@ -666,9 +683,8 @@ function gdMain(array $argv): int
         if (!str_contains($liveHead, 'x-request-id:') || !str_contains($liveHead, 'x-trace-id:')) {
             throw new RuntimeException('健康响应缺少 request/trace 响应头');
         }
-        $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
-        $metricsBody = (string) ($metrics['body'] ?? '');
-        if (($metrics['status'] ?? null) !== 200 || !str_contains($metricsBody, 'sandadmin_http_requests_total')) {
+        $metricsBody = gdWaitHttpMetrics($httpPort, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
+        if ($metricsBody === null) {
             throw new RuntimeException('/health/metrics 未导出 HTTP 指标');
         }
         if (str_contains($metricsBody, 'tenant_id') || str_contains($metricsBody, 'user_id')) {
