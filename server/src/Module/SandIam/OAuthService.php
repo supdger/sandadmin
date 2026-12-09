@@ -34,6 +34,10 @@ final class OAuthService
         $responseType = $this->requiredString($input, 'response_type');
         $scope = $this->optionalString($input, 'scope') ?? 'openid profile';
         $state = $this->optionalString($input, 'state');
+        $nonce = $this->optionalString($input, 'nonce');
+        if ($nonce !== null && strlen($nonce) > 255) {
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_field_format_invalid', ['key' => 'nonce']));
+        }
         $challenge = $this->requiredString($input, 'code_challenge');
         $method = $this->optionalString($input, 'code_challenge_method') ?? '';
         if ($responseType !== 'code') {
@@ -69,6 +73,7 @@ final class OAuthService
             $redirectUri,
             $scope,
             $challenge,
+            $nonce,
             $this->config->codeTtlSeconds,
         );
 
@@ -135,13 +140,23 @@ final class OAuthService
         if ($user === null || IamSql::str($user['state']) !== 'active') {
             throw SandIamException::invalidGrant(ErrorText::detail('iam_user_unavailable'));
         }
+        $scope = IamSql::str($row['scope']);
         $family = $this->store->createTokenFamily(
             IamSql::int($row['tenant_id']),
             IamSql::int($application['id']),
             IamSql::int($user['id']),
+            $scope,
         );
 
-        return $this->issueGrant($user, $application, $family, IamSql::str($row['scope']), IamSql::timeStamp($row['auth_time']), null, null);
+        return $this->issueGrant(
+            $user,
+            $application,
+            $family,
+            $scope,
+            IamSql::timeStamp($row['auth_time']),
+            ($row['nonce'] ?? null) === null ? null : IamSql::str($row['nonce']),
+            null,
+        );
     }
 
     /**
@@ -185,7 +200,7 @@ final class OAuthService
             );
 
             return [
-                'tokens' => $this->issueGrant($user, $application, $family, 'openid profile iam:user', IamSql::timeStamp($family['auth_time']), null, $next),
+                'tokens' => $this->issueGrant($user, $application, $family, IamSql::str($family['scope']), IamSql::timeStamp($family['auth_time']), null, $next),
                 'replay' => false,
                 'invalid' => false,
             ];

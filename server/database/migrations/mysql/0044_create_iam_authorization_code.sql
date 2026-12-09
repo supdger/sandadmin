@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS iam_authorization_code (
     scope             varchar(256)  NOT NULL,
     code_challenge    varchar(128)  NOT NULL,
     challenge_method  varchar(8)    NOT NULL,
+    nonce             varchar(255)  NULL,
     auth_time         datetime      NOT NULL,
     expire_time       datetime      NOT NULL,
     consumed_time     datetime      NULL,

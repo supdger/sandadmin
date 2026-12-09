@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS iam_token_family (
     tenant_id       bigint        NOT NULL,
     application_id  bigint        NOT NULL,
     user_id         bigint        NOT NULL,
+    scope           varchar(256)  NOT NULL,
     state           varchar(16)   NOT NULL DEFAULT 'active',
     revoked_reason  varchar(32)   NULL,
     auth_time       timestamptz(0) NOT NULL,

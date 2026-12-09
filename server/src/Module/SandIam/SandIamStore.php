@@ -240,6 +240,7 @@ final class SandIamStore
         string $redirectUri,
         string $scope,
         string $codeChallenge,
+        ?string $nonce,
         int $ttlSeconds,
     ): array {
         $id = SnowflakeRuntime::next();
@@ -254,6 +255,7 @@ final class SandIamStore
             'scope' => $scope,
             'code_challenge' => $codeChallenge,
             'challenge_method' => 'S256',
+            'nonce' => $nonce,
             'auth_time' => $this->dbTime($now),
             'expire_time' => $this->dbTime($now->modify('+' . $ttlSeconds . ' seconds')),
             'consumed_time' => null,
@@ -273,7 +275,7 @@ final class SandIamStore
     {
         return IamSql::row($this->connection->fetchAssociative(
             'SELECT id, tenant_id, application_id, user_id, code_hash, redirect_uri, scope, code_challenge,'
-            . ' challenge_method, auth_time, expire_time, consumed_time, create_time, update_time'
+            . ' challenge_method, nonce, auth_time, expire_time, consumed_time, create_time, update_time'
             . ' FROM iam_authorization_code WHERE code_hash = :hash',
             ['hash' => $codeHash],
         ));
@@ -300,7 +302,7 @@ final class SandIamStore
     }
 
     /** @return array<string, mixed> */
-    public function createTokenFamily(int $tenantId, int $applicationId, int $userId): array
+    public function createTokenFamily(int $tenantId, int $applicationId, int $userId, string $scope): array
     {
         $id = SnowflakeRuntime::next();
         $now = $this->dbTime();
@@ -309,6 +311,7 @@ final class SandIamStore
             'tenant_id' => $tenantId,
             'application_id' => $applicationId,
             'user_id' => $userId,
+            'scope' => $scope,
             'state' => 'active',
             'revoked_reason' => null,
             'auth_time' => $now,
@@ -328,7 +331,7 @@ final class SandIamStore
     public function tokenFamilyById(int $familyId): ?array
     {
         return IamSql::row($this->connection->fetchAssociative(
-            'SELECT id, tenant_id, application_id, user_id, state, revoked_reason, auth_time, revoke_time, create_time, update_time'
+            'SELECT id, tenant_id, application_id, user_id, scope, state, revoked_reason, auth_time, revoke_time, create_time, update_time'
             . ' FROM iam_token_family WHERE id = :id',
             ['id' => $familyId],
         ));

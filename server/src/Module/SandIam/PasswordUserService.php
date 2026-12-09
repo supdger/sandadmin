@@ -107,6 +107,7 @@ final class PasswordUserService
             IamSql::int($tenant['id']),
             IamSql::int($application['id']),
             IamSql::int($user['id']),
+            'iam:user',
         );
         $refreshToken = $this->mintRefreshToken();
         $this->store->createRefreshToken(

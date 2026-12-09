@@ -51,6 +51,7 @@ final class SandIamSecurityTest extends SandIamCase
             'response_type' => 'code',
             'scope' => 'openid profile',
             'state' => 'state-one',
+            'nonce' => 'nonce-one',
             'code_challenge' => $pkce['challenge'],
             'code_challenge_method' => 'S256',
         ], $fixture['access_token']);
@@ -68,6 +69,21 @@ final class SandIamSecurityTest extends SandIamCase
         self::assertArrayHasKey('access_token', $token);
         self::assertArrayHasKey('refresh_token', $token);
         self::assertArrayHasKey('id_token', $token);
+        $idParts = explode('.', IamSql::str($token['id_token']));
+        self::assertCount(3, $idParts);
+        $idPayloadRaw = base64_decode(strtr($idParts[1], '-_', '+/'), true);
+        self::assertIsString($idPayloadRaw);
+        $idPayload = json_decode($idPayloadRaw, true);
+        self::assertIsArray($idPayload);
+        self::assertSame('nonce-one', $idPayload['nonce'] ?? null);
+
+        $refreshed = self::$kernel->oauth->token([
+            'client_id' => $fixture['client_id'],
+            'client_secret' => $fixture['client_secret'],
+            'grant_type' => 'refresh_token',
+            'refresh_token' => IamSql::str($token['refresh_token']),
+        ]);
+        self::assertSame('openid profile', $refreshed['scope'] ?? null);
 
         try {
             self::$kernel->oauth->token([
