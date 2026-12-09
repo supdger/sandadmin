@@ -116,7 +116,7 @@ final class PackageExecutorOperationTest extends TestCase
         $store = new MemoryStateStore();
         $store->save(new PluginLifecycleRecord('default', 'sand-hello', PluginLifecycleState::Installed, '1.0.0'));
         $dispatcher = new PluginHookDispatcher();
-        $dispatcher->register('default', 'sand-hello', new FailingAfterLifecycleHook());
+        $dispatcher->register('default', 'sand-hello', new AfterHookFailure());
         $service = new PluginLifecycleService($store, $dispatcher);
         $operation = new PackageExecutorOperation(
             $executor,
@@ -172,7 +172,7 @@ final class PackageExecutorOperationTest extends TestCase
     }
 }
 
-final class FailingAfterLifecycleHook implements PluginLifecycleHook
+final class AfterHookFailure implements PluginLifecycleHook
 {
     public function handle(PluginLifecycleEvent $event): void
     {

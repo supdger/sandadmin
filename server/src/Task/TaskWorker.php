@@ -140,7 +140,7 @@ final class TaskWorker
         $payload = ['event' => $event, 'pid' => is_int($pid) ? $pid : 0, 'time' => gmdate('c')] + $fields;
         $json = json_encode($payload, JSON_UNESCAPED_SLASHES);
         $message = is_string($json) ? $json : '{"event":"task_worker_log_error"}';
-        if (class_exists(\Workerman\Worker::class)) {
+        if (class_exists(\Workerman\Worker::class) && \Workerman\Worker::$logFile !== '') {
             \Workerman\Worker::log($message);
 
             return;

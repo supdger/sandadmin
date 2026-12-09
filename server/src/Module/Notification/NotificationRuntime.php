@@ -9,13 +9,12 @@ namespace Sandadmin\Module\Notification;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Auth\PdoAuthenticator;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Module\Announcement\AnnouncementActorProvider;
 // SAND-DEV-BEGIN
 use Sandadmin\Module\Announcement\DevAnnouncementActorProvider;
 // SAND-DEV-END
 use Sandadmin\Module\Announcement\SessionAnnouncementActorProvider;
-use Sandadmin\Module\Announcement\UnavailableAnnouncementActorProvider;
 
 /** 消息中心装配。操作人与公告共用开发登录解析。 */
 final readonly class NotificationRuntime
@@ -40,7 +39,8 @@ final readonly class NotificationRuntime
             return null;
         }
         try {
-            $connection = DbalConnection::connection($database);
+            $processDatabase = ProcessDatabase::fromConfig($database);
+            $connection = $processDatabase->dbal();
 
             $inbox = new NotificationRepository($connection);
             $templates = new NotificationTemplateRegistry();
@@ -54,7 +54,7 @@ final readonly class NotificationRuntime
 
             return new self(
                 $inbox,
-                self::actorProvider($connection),
+                self::actorProvider($connection, $processDatabase->pdo()),
                 new NotificationDeliveryEngine(
                     $templates,
                     new NotificationTemplateRenderer(),
@@ -70,29 +70,16 @@ final readonly class NotificationRuntime
     }
 
     // 哨兵块里的身份提供方只存在于开发构建，发布打包时整段剔除。
-    private static function actorProvider(Connection $connection): AnnouncementActorProvider
+    private static function actorProvider(Connection $connection, \PDO $pdo): AnnouncementActorProvider
     {
-        $session = self::sessionProvider($connection);
+        $session = new SessionAnnouncementActorProvider(new PdoAuthenticator($pdo), $connection);
         // SAND-DEV-BEGIN
         if (class_exists(DevAnnouncementActorProvider::class)) {
             return new DevAnnouncementActorProvider($connection, $session);
         }
         // SAND-DEV-END
 
-        return $session ?? new UnavailableAnnouncementActorProvider();
+        return $session;
     }
 
-    private static function sessionProvider(Connection $connection): ?SessionAnnouncementActorProvider
-    {
-        try {
-            $pdo = $connection->getNativeConnection();
-            if (!$pdo instanceof \PDO) {
-                return null;
-            }
-
-            return new SessionAnnouncementActorProvider(new PdoAuthenticator($pdo), $connection);
-        } catch (\Throwable) {
-            return null;
-        }
-    }
 }

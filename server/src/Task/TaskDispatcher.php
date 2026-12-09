@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Http\RequestIds;
 use Sandadmin\Infra\Log\RequestScope;
 
@@ -88,7 +89,7 @@ final class TaskDispatcher
         // 一律丢弃，否则伪造追踪或延迟元数据会绕过校验落库。
         unset($payload[self::CONTEXT_KEY], $payload[TaskPayloadMeta::KEY]);
         if ($traceId !== null && preg_match('/^[0-9a-f]{32}$/', $traceId) !== 1) {
-            throw new InvalidTaskException('trace_id 不正确');
+            throw new InvalidTaskException(ErrorText::detail('task_trace_id_invalid'));
         }
         $context = [];
         if ($requestId !== null) {

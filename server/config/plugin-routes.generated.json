@@ -6,5 +6,8 @@
         "源哈希: sha256:10828685f5b1251dcd45432c811f985a7899b3cc4bc1e0eb498befd6b484dece",
         "生成器: contract-build v1"
     ],
-    "routes": []
+    "routes": [
+        "plugin/sandadmin/config/route.php",
+        "plugin/sandpackage/config/route.php"
+    ]
 }

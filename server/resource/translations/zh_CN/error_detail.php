@@ -41,6 +41,7 @@ return [
     'schedule_code_invalid' => '任务编码不正确',
     'status_invalid' => '状态不正确',
     'task_id_invalid' => '任务编号不正确',
+    'task_trace_id_invalid' => '调用链编号不正确',
     'task_state_invalid' => '任务状态不正确',
     'task_type_invalid' => '任务类型不正确',
     'time_format_invalid' => '时间格式应为 ISO 8601',

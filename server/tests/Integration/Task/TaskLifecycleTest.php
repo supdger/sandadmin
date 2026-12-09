@@ -86,6 +86,7 @@ final class TaskLifecycleTest extends PgTaskCase
             self::$userId,
             null,
             null,
+            null,
             new \DateTimeImmutable('2026-11-10 00:01:00+00:00'),
         );
         $executor = self::executor([], $clock);

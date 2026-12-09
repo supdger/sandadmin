@@ -9,7 +9,7 @@ namespace Sandadmin\Module\Announcement;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Auth\PdoAuthenticator;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 
 /** 公告模块 Webman 装配：连接、仓储、服务、幂等存储一次构建。 */
@@ -31,21 +31,19 @@ final readonly class AnnouncementRuntime
             return null;
         }
         try {
-            $connection = DbalConnection::connection($database);
+            $processDatabase = ProcessDatabase::fromConfig($database);
+            $connection = $processDatabase->dbal();
             $repository = new AnnouncementRepository($connection);
             $idempotency = null;
             try {
-                $pdo = $connection->getNativeConnection();
-                if ($pdo instanceof \PDO) {
-                    $idempotency = new PdoIdempotencyStore($pdo);
-                }
+                $idempotency = new PdoIdempotencyStore($processDatabase->pdo());
             } catch (\Throwable) {
                 // 幂等表不可用时退化为不记录，接口照常工作
             }
 
             return new self(
                 new AnnouncementService($repository, new AnnouncementAuditWriter($connection), $idempotency),
-                self::actorProvider($connection),
+                self::actorProvider($connection, $processDatabase->pdo()),
             );
         } catch (\Throwable $exception) {
             error_log('公告运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
@@ -55,29 +53,15 @@ final readonly class AnnouncementRuntime
     }
 
     // 哨兵块里的身份提供方只存在于开发构建，发布打包时整段剔除。
-    private static function actorProvider(Connection $connection): AnnouncementActorProvider
+    private static function actorProvider(Connection $connection, \PDO $pdo): AnnouncementActorProvider
     {
-        $session = self::sessionProvider($connection);
+        $session = new SessionAnnouncementActorProvider(new PdoAuthenticator($pdo), $connection);
         // SAND-DEV-BEGIN
         if (class_exists(DevAnnouncementActorProvider::class)) {
             return new DevAnnouncementActorProvider($connection, $session);
         }
         // SAND-DEV-END
 
-        return $session ?? new UnavailableAnnouncementActorProvider();
-    }
-
-    private static function sessionProvider(Connection $connection): ?SessionAnnouncementActorProvider
-    {
-        try {
-            $pdo = $connection->getNativeConnection();
-            if (!$pdo instanceof \PDO) {
-                return null;
-            }
-
-            return new SessionAnnouncementActorProvider(new PdoAuthenticator($pdo), $connection);
-        } catch (\Throwable) {
-            return null;
-        }
+        return $session;
     }
 }
