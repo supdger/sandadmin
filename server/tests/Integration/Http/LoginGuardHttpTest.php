@@ -73,7 +73,7 @@ final class LoginGuardHttpTest extends TestCase
             self::assertNotSame('', $blocked['headers']['retry-after'] ?? '');
             self::assertSame(3, self::fetchInt($connection, 'SELECT COUNT(*) FROM sand_system_auth_throttle'));
 
-            sleep(2);
+            sleep(3);
             $newPassword = 'Aa1!' . bin2hex(random_bytes(6));
             $success = $this->passwordRequest($port, $passwordSession, $oldPassword, $newPassword);
             self::assertSame(200, $success['status'], (string) json_encode($success['body']));
@@ -147,8 +147,9 @@ final class LoginGuardHttpTest extends TestCase
             'SAND_GUARD_DRIVER' => 'db',
             'SAND_GUARD_FAILURE_THRESHOLD' => '2',
             'SAND_GUARD_LOCK_THRESHOLD' => '3',
-            'SAND_GUARD_BASE_COOLDOWN_SECONDS' => '1',
-            'SAND_GUARD_MAX_COOLDOWN_SECONDS' => '1',
+            // 冷却窗口要跨过整秒边界，避免测试在跨秒时把已阻断请求放行。
+            'SAND_GUARD_BASE_COOLDOWN_SECONDS' => '2',
+            'SAND_GUARD_MAX_COOLDOWN_SECONDS' => '2',
             'SAND_GUARD_LOCK_SECONDS' => '3',
             'SAND_QUOTA_DRIVER' => 'redis',
             'SAND_OUTBOUND_CIRCUIT_ENABLED' => 'true',
