@@ -42,7 +42,7 @@ final class DictServiceTest extends TestCase
         if (!is_string($url) || $url === '') {
             throw new \RuntimeException('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
-        self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        self::$conn = self::connect();
         self::$actorId = UserFixture::ensureUser(self::$conn, '13900001007', '测试管理员', '字典集成部');
         // 0005 迁移的引用表：基线较旧的 PG 库可能还没有，缺才建。
         // MySQL 即使表已存在也会先解析 DDL，timestamptz 直接语法错误；
@@ -80,6 +80,16 @@ final class DictServiceTest extends TestCase
         self::wipe();
         $this->dicts = new DictService(self::$conn, new OrgAudit(self::$conn), new OrgIdempotency(null));
         $this->actor = new OrgActor(self::$actorId, '测试管理员', null, true, ['*']);
+    }
+
+    private static function connect(): Connection
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            throw new \RuntimeException('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+        }
+
+        return DriverManager::getConnection(DatabaseUrlParser::parse($url));
     }
 
     private static function wipe(): void
@@ -121,6 +131,93 @@ final class DictServiceTest extends TestCase
             self::assertSame('revision', $error->field);
         }
         self::assertNotNull($store->find('cksvc_revision'));
+    }
+
+    public function testConcurrentStaleSaveKeepsNewItem(): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            throw new \RuntimeException('并发集成测试必须有 pcntl');
+        }
+        $type = $this->addType('race');
+        $typeId = OrgSql::int($type['id'] ?? null);
+        $snapshot = (new DbalDictionaryStore(self::$conn))->find('cksvc_race');
+        self::assertNotNull($snapshot);
+        $dir = sys_get_temp_dir() . '/sand-dict-race-' . bin2hex(random_bytes(6));
+        if (!mkdir($dir) && !is_dir($dir)) {
+            throw new \RuntimeException('字典竞态临时目录创建失败');
+        }
+        $startFile = $dir . '/start';
+        self::$conn->close();
+        $pids = [];
+        foreach (['create', 'save'] as $mode) {
+            $pid = pcntl_fork();
+            if ($pid === -1) {
+                throw new \RuntimeException('字典竞态测试 fork 失败');
+            }
+            if ($pid === 0) {
+                $result = 'error';
+                try {
+                    $childConn = self::connect();
+                    while (!is_file($startFile)) {
+                        usleep(1000);
+                    }
+                    if ($mode === 'create') {
+                        $service = new DictService($childConn, new OrgAudit($childConn), new OrgIdempotency(null));
+                        $service->createItem(
+                            $typeId,
+                            ['label' => '竞态新增', 'sort' => 1, 'status' => 1],
+                            new OrgActor(self::$actorId, '测试管理员', null, true, ['*']),
+                            'cksvc_race_req',
+                            null,
+                            null,
+                        );
+                        $result = 'create-ok';
+                    } else {
+                        try {
+                            (new DbalDictionaryStore($childConn))->save($snapshot);
+                            $result = 'save-ok';
+                        } catch (DictionaryException $error) {
+                            $result = $error->field === 'revision' ? 'save-conflict' : 'error';
+                        }
+                    }
+                    $childConn->close();
+                } catch (\Throwable) {
+                    $result = 'error';
+                }
+                file_put_contents($dir . '/' . $mode . '.result', $result, LOCK_EX);
+                exit(0);
+            }
+            $pids[] = $pid;
+        }
+        file_put_contents($startFile, '1', LOCK_EX);
+        foreach ($pids as $pid) {
+            pcntl_waitpid($pid, $status);
+        }
+        $results = [];
+        foreach (['create', 'save'] as $mode) {
+            $file = $dir . '/' . $mode . '.result';
+            $results[$mode] = is_file($file) ? trim((string) file_get_contents($file)) : 'missing';
+            if (is_file($file)) {
+                unlink($file);
+            }
+        }
+        if (is_file($startFile)) {
+            unlink($startFile);
+        }
+        rmdir($dir);
+        self::$conn = self::connect();
+        $this->dicts = new DictService(self::$conn, new OrgAudit(self::$conn), new OrgIdempotency(null));
+
+        self::assertSame('create-ok', $results['create'], implode(',', $results));
+        self::assertContains($results['save'], ['save-ok', 'save-conflict'], implode(',', $results));
+        self::assertSame(1, OrgSql::int(self::$conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_dict_item WHERE type_id = :type_id',
+            ['type_id' => $typeId],
+        )), implode(',', $results));
+        self::assertGreaterThan($snapshot->revision, OrgSql::int(self::$conn->fetchOne(
+            'SELECT revision FROM sand_system_dict_type WHERE id = :id',
+            ['id' => $typeId],
+        )));
     }
 
     /** @return array<string, mixed> */
