@@ -129,6 +129,10 @@ final class RoutingFlowTest extends IntegrationTest
         self::assertSame('running', $engine->findInstance(10, $instanceId)['state']);
         $engine->approve(10, (int) $inner[3]['id'], (int) $inner[3]['assignee_id'], '第二执行补齐', 'shared-four-' . $driver);
         self::assertSame('completed', $engine->findInstance(10, $instanceId)['state']);
+        self::assertSame(2, (int) $connection->fetchOne(
+            "SELECT COUNT(*) FROM sand_workflow_outbox WHERE instance_id = ? AND event_key LIKE '%join:inner_join:parent:%'",
+            [$instanceId],
+        ));
     }
 
     #[DataProvider('drivers')]

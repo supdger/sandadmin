@@ -892,8 +892,9 @@ final class WorkflowEngine
             'join_key' => $parent === null || $parent['join_key'] === null ? null : (string) $parent['join_key'],
             'path_json' => $this->pathWith($first, $nextKey),
         ], $time);
-        $this->writeEvent($orgId, $instanceId, 'node_completed', 'instance:' . $instanceId . ':join:' . $joinKey . ':completed', [
+        $this->writeEvent($orgId, $instanceId, 'node_completed', 'instance:' . $instanceId . ':join:' . $joinKey . ':parent:' . $parentId . ':completed', [
             'node_key' => (string) $node['id'],
+            'parent_id' => (string) $parentId,
         ]);
         $this->writeEvent($orgId, $instanceId, 'node_entered', 'instance:' . $instanceId . ':token:' . $this->asInt($first['id']) . ':node:' . $nextKey . ':entered:' . $first['epoch'], [
             'node_key' => $nextKey,
