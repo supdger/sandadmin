@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\SandIam;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * OAuth 2.0 / OIDC 核心协议引擎：Authorization Code + PKCE、
  * 授权码原子一次性核销、Refresh Token 轮换与重放整族吊销。
@@ -35,27 +37,27 @@ final class OAuthService
         $challenge = $this->requiredString($input, 'code_challenge');
         $method = $this->optionalString($input, 'code_challenge_method') ?? '';
         if ($responseType !== 'code') {
-            throw SandIamException::invalidRequest('只支持授权码模式');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_response_type_invalid'));
         }
         if (!in_array('openid', preg_split('/\s+/', $scope) ?: [], true)) {
-            throw SandIamException::invalidRequest('scope 必须包含 openid');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_scope_openid_required'));
         }
         if ($method !== 'S256' || preg_match('/^[A-Za-z0-9_-]{43,128}$/', $challenge) !== 1) {
-            throw SandIamException::invalidRequest('必须使用 S256 PKCE');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_pkce_required'));
         }
 
         $application = $this->users->requireApplication($clientId);
         if (!in_array($redirectUri, $this->redirectUris($application), true)) {
-            throw SandIamException::invalidRequest('回调地址不在白名单内');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_redirect_not_whitelisted'));
         }
         if (IamSql::bool($application['must_pkce']) !== true) {
-            throw SandIamException::invalidRequest('第一阶段客户端必须强制 PKCE');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_pkce_forced'));
         }
 
         $authenticated = $this->users->authenticateAccessToken($accessToken);
         $claims = $authenticated['claims'];
         if (($claims['client_id'] ?? null) !== $clientId) {
-            throw SandIamException::forbidden('当前用户凭证不属于这个客户端');
+            throw SandIamException::forbidden(ErrorText::detail('iam_client_mismatch'));
         }
         $user = $authenticated['user'];
         $code = 'siam_ac_' . bin2hex(random_bytes(32));
@@ -98,7 +100,7 @@ final class OAuthService
         return match ($grantType) {
             'authorization_code' => $this->exchangeCode($application, $input),
             'refresh_token' => $this->refresh($application, $this->requiredString($input, 'refresh_token')),
-            default => throw SandIamException::invalidRequest('不支持的授权类型'),
+            default => throw SandIamException::invalidRequest(ErrorText::detail('iam_grant_type_unsupported')),
         };
     }
 
@@ -114,24 +116,24 @@ final class OAuthService
         $verifier = $this->requiredString($input, 'code_verifier');
         $row = $this->store->consumeAuthorizationCode($this->users->tokenHash($code));
         if ($row === null) {
-            throw SandIamException::invalidGrant('授权码已被使用或不存在');
+            throw SandIamException::invalidGrant(ErrorText::detail('iam_code_replayed'));
         }
         if (IamSql::int($row['application_id']) !== IamSql::int($application['id'])
             || IamSql::str($row['redirect_uri']) !== $redirectUri
         ) {
-            throw SandIamException::invalidGrant('授权码与客户端或回调地址不匹配');
+            throw SandIamException::invalidGrant(ErrorText::detail('iam_grant_mismatch'));
         }
         if (IamSql::timeStamp($row['expire_time']) <= time()) {
-            throw SandIamException::invalidGrant('授权码已过期');
+            throw SandIamException::invalidGrant(ErrorText::detail('iam_code_expired'));
         }
         if (preg_match('/^[A-Za-z0-9._~-]{43,128}$/', $verifier) !== 1
             || !hash_equals(IamSql::str($row['code_challenge']), Rs256Jwt::b64(hash('sha256', $verifier, true)))
         ) {
-            throw SandIamException::invalidGrant('PKCE 校验失败');
+            throw SandIamException::invalidGrant(ErrorText::detail('iam_pkce_invalid'));
         }
         $user = $this->store->endUserById(IamSql::int($row['user_id']));
         if ($user === null || IamSql::str($user['state']) !== 'active') {
-            throw SandIamException::invalidGrant('产品用户不可用');
+            throw SandIamException::invalidGrant(ErrorText::detail('iam_user_unavailable'));
         }
         $family = $this->store->createTokenFamily(
             IamSql::int($row['tenant_id']),
@@ -189,7 +191,7 @@ final class OAuthService
             ];
         });
         if ($outcome['replay'] === true) {
-            throw SandIamException::invalidGrant('Refresh Token 重放，令牌家族已吊销');
+            throw SandIamException::invalidGrant(ErrorText::detail('iam_refresh_replay'));
         }
         if ($outcome['invalid'] === true || $outcome['tokens'] === null) {
             throw SandIamException::invalidGrant();
@@ -275,7 +277,7 @@ final class OAuthService
             return null;
         }
         if (!is_string($value)) {
-            throw SandIamException::invalidRequest('参数格式不正确 ' . $key);
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_field_format_invalid', ['key' => $key]));
         }
 
         return trim($value);
@@ -286,7 +288,7 @@ final class OAuthService
     {
         $value = $input[$key] ?? null;
         if (!is_string($value) || trim($value) === '') {
-            throw SandIamException::invalidRequest('缺少必要参数 ' . $key);
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_field_required', ['key' => $key]));
         }
 
         return trim($value);

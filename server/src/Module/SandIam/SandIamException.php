@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\SandIam;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /** SandIAM 业务拒绝；对外只暴露 OAuth 错误类名与安全文案。 */
 final class SandIamException extends \RuntimeException
 {
@@ -18,29 +20,29 @@ final class SandIamException extends \RuntimeException
         parent::__construct($message);
     }
 
-    public static function invalidRequest(string $message = '请求内容不正确'): self
+    public static function invalidRequest(?string $message = null): self
     {
-        return new self(400, 'invalid_request', $message);
+        return new self(400, 'invalid_request', $message ?? ErrorText::detail('iam_invalid_request'));
     }
 
     public static function invalidClient(): self
     {
-        return new self(401, 'invalid_client', '客户端凭据不正确');
+        return new self(401, 'invalid_client', ErrorText::detail('iam_invalid_client'));
     }
 
-    public static function invalidGrant(string $message = '授权已失效，请重新登录'): self
+    public static function invalidGrant(?string $message = null): self
     {
-        return new self(400, 'invalid_grant', $message);
+        return new self(400, 'invalid_grant', $message ?? ErrorText::detail('iam_invalid_grant'));
     }
 
-    public static function unauthorized(string $message = '请先登录'): self
+    public static function unauthorized(?string $message = null): self
     {
-        return new self(401, 'unauthorized', $message);
+        return new self(401, 'unauthorized', $message ?? ErrorText::detail('iam_unauthenticated'));
     }
 
-    public static function forbidden(string $message = '你没有权限做这个操作'): self
+    public static function forbidden(?string $message = null): self
     {
-        return new self(403, 'forbidden', $message);
+        return new self(403, 'forbidden', $message ?? ErrorText::detail('iam_forbidden'));
     }
 
     public static function conflict(string $message): self

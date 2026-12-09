@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\SandIam;
 
+use Sandadmin\Application\Error\ErrorText;
+
 use support\Request;
 use support\Response;
 
@@ -84,7 +86,7 @@ final class SandIamController
             if (array_key_exists('display_name', $body)) {
                 $displayName = $this->optionalString($body, 'display_name');
                 if ($displayName === null) {
-                    throw SandIamException::invalidRequest('显示名不能为空');
+                    throw SandIamException::invalidRequest(ErrorText::detail('iam_display_name_required'));
                 }
                 $profile['display_name'] = $displayName;
             }
@@ -106,7 +108,7 @@ final class SandIamController
     {
         try {
             $authenticated = $this->runtime()->users->authenticateAccessToken($this->requireAuth($request));
-            $this->runtime()->users->freeze(IamSql::int($authenticated['user']['id']), '用户主动冻结');
+            $this->runtime()->users->freeze(IamSql::int($authenticated['user']['id']), ErrorText::detail('iam_self_freeze_reason'));
 
             return $this->success(200, ['frozen' => true]);
         } catch (\Throwable $error) {
@@ -200,7 +202,7 @@ final class SandIamController
         }
         error_log('SandIAM 请求失败 ' . $error::class . ': ' . $error->getMessage());
 
-        return $this->deny(500, 'server_error', '系统出了点问题，请稍后再试');
+        return $this->deny(500, 'server_error', ErrorText::detail('iam_server_error'));
     }
 
     private function deny(int $status, string $error, string $message): Response
@@ -216,11 +218,11 @@ final class SandIamController
     {
         $header = $request->header('authorization');
         if (!is_string($header) || !str_starts_with(strtolower($header), 'bearer ')) {
-            throw SandIamException::unauthorized('缺少 SandIAM 访问令牌');
+            throw SandIamException::unauthorized(ErrorText::detail('iam_token_missing'));
         }
         $token = trim(substr($header, 7));
         if ($token === '') {
-            throw SandIamException::unauthorized('缺少 SandIAM 访问令牌');
+            throw SandIamException::unauthorized(ErrorText::detail('iam_token_missing'));
         }
 
         return $token;
@@ -230,7 +232,7 @@ final class SandIamController
     {
         $kernel = $this->kernel ?? SandIamKernel::fromWebman();
         if (!$kernel instanceof SandIamKernel) {
-            throw new \RuntimeException('SandIAM 运行时不可用');
+            throw new \RuntimeException('SandIAM runtime is unavailable');
         }
 
         return $kernel;
@@ -284,7 +286,7 @@ final class SandIamController
             return null;
         }
         if (!is_string($value)) {
-            throw SandIamException::invalidRequest('参数格式不正确 ' . $key);
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_field_format_invalid', ['key' => $key]));
         }
 
         return trim($value);
@@ -295,7 +297,7 @@ final class SandIamController
     {
         $value = $body[$key] ?? null;
         if (!is_string($value) || trim($value) === '') {
-            throw SandIamException::invalidRequest('缺少必要参数 ' . $key);
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_field_required', ['key' => $key]));
         }
 
         return trim($value);

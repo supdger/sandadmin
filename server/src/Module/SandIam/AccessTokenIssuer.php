@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\SandIam;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * SandIAM Access Token 签发与校验。iss/aud/typ 三项固定独立，
  * 平台后台令牌即使同为 JWT 也不会通过这道边界。
@@ -88,16 +90,16 @@ final class AccessTokenIssuer
             || ($claims['aud'] ?? null) !== $this->config->audience
             || (($claims['typ'] ?? null) !== 'iam_access')
         ) {
-            throw SandIamException::unauthorized('令牌不是 SandIAM 产品用户凭证');
+            throw SandIamException::unauthorized(ErrorText::detail('iam_token_type_invalid'));
         }
         $expires = $claims['exp'] ?? null;
         $notBefore = $claims['nbf'] ?? 0;
         if (!is_int($expires) || $expires <= time() || !is_int($notBefore) || $notBefore > time()) {
-            throw SandIamException::unauthorized('令牌已过期');
+            throw SandIamException::unauthorized(ErrorText::detail('iam_token_expired'));
         }
         foreach (['sub', 'tenant_id', 'application_id', 'family_id'] as $claim) {
             if (!is_string($claims[$claim] ?? null) || (string) $claims[$claim] === '') {
-                throw SandIamException::unauthorized('令牌缺少必要身份字段');
+                throw SandIamException::unauthorized(ErrorText::detail('iam_token_missing_claims'));
             }
         }
 

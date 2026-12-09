@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\SandIam;
 
+use Sandadmin\Application\Error\ErrorText;
+
 /**
  * SandIAM 产品用户注册、登录、冻结与资料管理。
  * 密码只经 Argon2id 哈希进 iam_user_credential，绝不写平台后台用户表。
@@ -23,10 +25,10 @@ final class PasswordUserService
     public function createTenant(string $code, string $name): array
     {
         if (preg_match('/^[a-z][a-z0-9_-]{1,63}$/', $code) !== 1) {
-            throw SandIamException::invalidRequest('租户标识格式不正确');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_tenant_code_invalid'));
         }
         if ($this->store->tenantByCode($code) !== null) {
-            throw SandIamException::conflict('租户标识已经被使用');
+            throw SandIamException::conflict(ErrorText::detail('iam_tenant_code_taken'));
         }
 
         return $this->store->createTenant($code, $name);
@@ -43,7 +45,7 @@ final class PasswordUserService
             $this->assertRedirectUri($uri);
         }
         if ($redirectUris === []) {
-            throw SandIamException::invalidRequest('至少要登记一个回调地址');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_redirect_required'));
         }
         $secret = $publicClient ? null : 'siam_secret_' . bin2hex(random_bytes(24));
         $hash = $secret === null ? null : password_hash($secret, PASSWORD_ARGON2ID);
@@ -66,11 +68,11 @@ final class PasswordUserService
         $tenant = $this->requireTenant($tenantCode);
         $loginName = strtolower(trim($loginName));
         if (preg_match('/^[a-z0-9][a-z0-9_.-]{2,63}$/', $loginName) !== 1) {
-            throw SandIamException::invalidRequest('登录名格式不正确');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_login_name_invalid'));
         }
         $this->assertPassword($password);
         if ($this->store->endUserByLogin(IamSql::int($tenant['id']), $loginName) !== null) {
-            throw SandIamException::conflict('这个登录名已经被使用');
+            throw SandIamException::conflict(ErrorText::detail('iam_login_name_taken'));
         }
         $user = $this->store->createEndUser(IamSql::int($tenant['id']), $loginName, $displayName, $email, $phone);
         $this->store->createPasswordCredential(IamSql::int($user['id']), password_hash($password, PASSWORD_ARGON2ID));
@@ -93,11 +95,11 @@ final class PasswordUserService
         }
         $user = $this->store->endUserByLogin(IamSql::int($tenant['id']), strtolower(trim($loginName)));
         if ($user === null || IamSql::str($user['state']) !== 'active') {
-            throw SandIamException::unauthorized('登录名或密码不正确');
+            throw SandIamException::unauthorized(ErrorText::detail('iam_login_failed'));
         }
         $credential = $this->store->passwordCredentialByUser(IamSql::int($user['id']));
         if ($credential === null || !password_verify($password, IamSql::str($credential['secret_hash']))) {
-            throw SandIamException::unauthorized('登录名或密码不正确');
+            throw SandIamException::unauthorized(ErrorText::detail('iam_login_failed'));
         }
         $this->store->touchPasswordCredential(IamSql::int($credential['id']));
         $this->store->markEndUserLogin(IamSql::int($user['id']));
@@ -136,10 +138,10 @@ final class PasswordUserService
         $claims = $this->tokens->verify($token);
         $user = $this->store->endUserById(IamSql::int($claims['sub'] ?? null));
         if ($user === null || IamSql::str($user['state']) !== 'active') {
-            throw SandIamException::unauthorized('产品用户不可用');
+            throw SandIamException::unauthorized(ErrorText::detail('iam_user_unavailable'));
         }
         if (IamSql::int($user['authz_version']) !== IamSql::int($claims['authz_version'] ?? null)) {
-            throw SandIamException::unauthorized('登录状态已失效，请重新登录');
+            throw SandIamException::unauthorized(ErrorText::detail('iam_login_state_stale'));
         }
 
         return ['claims' => $claims, 'user' => $user];
@@ -154,12 +156,12 @@ final class PasswordUserService
         $authenticated = $this->authenticateAccessToken($accessToken);
         $userId = IamSql::int($authenticated['user']['id']);
         if (isset($profile['display_name']) && trim((string) $profile['display_name']) === '') {
-            throw SandIamException::invalidRequest('显示名不能为空');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_display_name_required'));
         }
         $this->store->updateEndUserProfile($userId, $profile);
         $user = $this->store->endUserById($userId);
         if ($user === null) {
-            throw SandIamException::unauthorized('产品用户不可用');
+            throw SandIamException::unauthorized(ErrorText::detail('iam_user_unavailable'));
         }
 
         return $this->publicUser($user);
@@ -200,13 +202,13 @@ final class PasswordUserService
     {
         $parts = parse_url($uri);
         if (!is_array($parts) || !isset($parts['scheme'], $parts['host']) || isset($parts['fragment'])) {
-            throw SandIamException::invalidRequest('回调地址格式不正确');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_redirect_invalid'));
         }
         $scheme = strtolower(IamSql::str($parts['scheme']));
         $host = strtolower(IamSql::str($parts['host']));
         $isLoopbackHttp = $scheme === 'http' && in_array($host, ['localhost', '127.0.0.1', '::1'], true);
         if ($scheme !== 'https' && !$isLoopbackHttp) {
-            throw SandIamException::invalidRequest('回调地址必须使用 HTTPS');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_redirect_https_required'));
         }
     }
 
@@ -225,7 +227,7 @@ final class PasswordUserService
     {
         $tenant = $this->store->tenantByCode($code);
         if ($tenant === null || IamSql::int($tenant['status']) !== 1) {
-            throw SandIamException::invalidRequest('租户不存在或已停用');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_tenant_unavailable'));
         }
 
         return $tenant;
@@ -234,7 +236,7 @@ final class PasswordUserService
     private function assertPassword(string $password): void
     {
         if (strlen($password) < 12 || strlen($password) > 128) {
-            throw SandIamException::invalidRequest('密码长度必须是 12 到 128 位');
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_password_length_invalid'));
         }
     }
 

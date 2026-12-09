@@ -85,7 +85,7 @@ final class SandIamStore
         ]);
         $row = $this->applicationByClientId($clientId);
         if ($row === null) {
-            throw new \RuntimeException('应用创建后回读失败');
+            throw new \RuntimeException('Application row missing after create');
         }
 
         return $row;
@@ -126,7 +126,7 @@ final class SandIamStore
         ]);
         $row = $this->endUserById($id);
         if ($row === null) {
-            throw new \RuntimeException('产品用户创建后回读失败');
+            throw new \RuntimeException('End user row missing after create');
         }
 
         return $row;
@@ -206,7 +206,7 @@ final class SandIamStore
         ]);
         $row = $this->passwordCredentialByUser($userId);
         if ($row === null) {
-            throw new \RuntimeException('密码凭据创建后回读失败');
+            throw new \RuntimeException('Password credential row missing after create');
         }
 
         return $row;
@@ -262,7 +262,7 @@ final class SandIamStore
         ]);
         $row = $this->authorizationCodeByHash($codeHash);
         if ($row === null) {
-            throw new \RuntimeException('授权码创建后回读失败');
+            throw new \RuntimeException('Authorization code row missing after create');
         }
 
         return $row;
@@ -318,7 +318,7 @@ final class SandIamStore
         ]);
         $row = $this->tokenFamilyById($id);
         if ($row === null) {
-            throw new \RuntimeException('令牌家族创建后回读失败');
+            throw new \RuntimeException('Token family row missing after create');
         }
 
         return $row;
@@ -353,7 +353,7 @@ final class SandIamStore
         ]);
         $row = $this->refreshTokenByHash($tokenHash);
         if ($row === null) {
-            throw new \RuntimeException('Refresh Token 创建后回读失败');
+            throw new \RuntimeException('Refresh token row missing after create');
         }
 
         return $row;
@@ -453,7 +453,7 @@ final class SandIamStore
             ['kid' => $kid],
         ));
         if ($row === null) {
-            throw new \RuntimeException('签名密钥创建后回读失败');
+            throw new \RuntimeException('Signing key row missing after create');
         }
 
         return $row;
@@ -471,7 +471,7 @@ final class SandIamStore
     {
         $json = json_encode($values, JSON_UNESCAPED_SLASHES);
         if ($json === false) {
-            throw new \RuntimeException('JSON 编码失败');
+            throw new \RuntimeException('JSON encoding failed');
         }
 
         return $json;

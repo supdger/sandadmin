@@ -23,7 +23,7 @@ final class IamSql
             return (string) $value;
         }
 
-        throw new \RuntimeException('数据库行字段不是字符串');
+        throw new \RuntimeException('Database row field is not a string');
     }
 
     public static function int(mixed $value): int
@@ -35,7 +35,7 @@ final class IamSql
             return (int) $value;
         }
 
-        throw new \RuntimeException('数据库行字段不是整数');
+        throw new \RuntimeException('Database row field is not an integer');
     }
 
     public static function bool(mixed $value): bool
@@ -50,7 +50,7 @@ final class IamSql
             return false;
         }
 
-        throw new \RuntimeException('数据库行字段不是布尔值');
+        throw new \RuntimeException('Database row field is not a boolean');
     }
 
     /**
@@ -67,7 +67,7 @@ final class IamSql
         $text = self::str($value);
         $time = strtotime($text);
         if ($time === false) {
-            throw new \RuntimeException('数据库时间字段无法解析');
+            throw new \RuntimeException('Database time field cannot be parsed');
         }
 
         return $time;

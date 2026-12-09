@@ -61,11 +61,11 @@ final class SigningKeyService
         ]);
         $privatePem = '';
         if ($resource === false || !openssl_pkey_export($resource, $privatePem) || !is_string($privatePem) || $privatePem === '') {
-            throw new \RuntimeException('SandIAM 签名密钥生成失败');
+            throw new \RuntimeException('SandIAM signing key generation failed');
         }
         $details = openssl_pkey_get_details($resource);
         if (!is_array($details) || !isset($details['rsa'], $details['key']) || !is_array($details['rsa'])) {
-            throw new \RuntimeException('SandIAM 签名密钥读取失败');
+            throw new \RuntimeException('SandIAM signing key read failed');
         }
         $kid = 'siam_key_' . bin2hex(random_bytes(8));
         $publicJwk = [
@@ -79,7 +79,7 @@ final class SigningKeyService
         ];
         $json = json_encode($publicJwk, JSON_UNESCAPED_SLASHES);
         if ($json === false) {
-            throw new \RuntimeException('SandIAM 公钥编码失败');
+            throw new \RuntimeException('SandIAM public key encoding failed');
         }
 
         return $this->store->createSigningKey(
@@ -94,12 +94,12 @@ final class SigningKeyService
     {
         $decoded = json_decode($json, true);
         if (!is_array($decoded) || ($decoded['kty'] ?? null) !== 'RSA') {
-            throw new \RuntimeException('SandIAM 公钥材料损坏');
+            throw new \RuntimeException('SandIAM public key material is corrupt');
         }
         $jwk = [];
         foreach ($decoded as $key => $value) {
             if (!is_string($key)) {
-                throw new \RuntimeException('SandIAM 公钥材料损坏');
+                throw new \RuntimeException('SandIAM public key material is corrupt');
             }
             $jwk[$key] = $value;
         }

@@ -19,7 +19,7 @@ final readonly class SandIamConfig
         public int $codeTtlSeconds = 600,
     ) {
         if ($this->issuer === '' || $this->audience === '') {
-            throw new \InvalidArgumentException('SandIAM issuer 与 audience 不能为空');
+            throw new \InvalidArgumentException('SandIAM issuer and audience must not be empty');
         }
     }
 
