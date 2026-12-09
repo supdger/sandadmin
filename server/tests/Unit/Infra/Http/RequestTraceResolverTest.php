@@ -12,6 +12,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Http\RequestTraceResolver;
+use Sandadmin\Infra\Log\RequestScope;
 use Webman\Context;
 use Webman\Http\Request;
 
@@ -35,10 +36,46 @@ final class RequestTraceResolverTest extends TestCase
 
     public function testNoRequestContextReturnsNullAndGeneratesId(): void
     {
-        $resolver = $this->resolver();
-        self::assertNull($resolver->resolve());
-        $id = $resolver->requestId();
-        self::assertMatchesRegularExpression('/^[A-Za-z0-9_-]{8,128}$/', $id);
+        Context::reset(new ArrayObject());
+        try {
+            $resolver = $this->resolver();
+            self::assertNull($resolver->resolve());
+            $id = $resolver->requestId();
+            self::assertMatchesRegularExpression('/^[A-Za-z0-9_-]{8,128}$/', $id);
+        } finally {
+            Context::destroy();
+        }
+    }
+
+    public function testTaskScopeTraceContinuesWithoutRequest(): void
+    {
+        Context::reset(new ArrayObject());
+        try {
+            $scope = new RequestScope();
+            $traceId = str_repeat('f', 32);
+            $scope->bind('req-task-123', 'task-public-1', 2, $traceId);
+            $resolver = new RequestTraceResolver(
+                null,
+                null,
+                null,
+                static fn (): null => null,
+                $scope,
+            );
+
+            $first = $resolver->resolve();
+            $second = $resolver->resolve();
+
+            self::assertNotNull($first);
+            self::assertNotNull($second);
+            self::assertSame($traceId, $first->traceId);
+            self::assertSame($first->traceId, $second->traceId);
+            self::assertSame('req-task-123', $first->requestId);
+            self::assertSame('req-task-123', $resolver->requestId());
+            self::assertStringStartsWith('00-' . $traceId . '-', $first->traceparent());
+            self::assertStringEndsWith('-01', $first->traceparent());
+        } finally {
+            Context::destroy();
+        }
     }
 
     public function testInboundTraceContinuedWithNewParentId(): void
@@ -105,5 +142,24 @@ final class RequestTraceResolverTest extends TestCase
 
         self::assertNull($resolver->resolve());
         self::assertSame('header-only-1', $resolver->requestId());
+    }
+
+    public function testStoredTraceContinuesWhenInboundHeaderIsAbsent(): void
+    {
+        Context::reset(new ArrayObject());
+        try {
+            $contexts = new RequestContextStore();
+            $traceId = str_repeat('e', 32);
+            $contexts->set(new RequestContext(null, 'ctx-req-trace', $traceId, 'vendor=abc', '00'));
+            $trace = $this->resolver($this->request(), $contexts)->resolve();
+
+            self::assertNotNull($trace);
+            self::assertStringStartsWith('00-' . $traceId . '-', $trace->traceparent());
+            self::assertStringEndsWith('-00', $trace->traceparent());
+            self::assertSame('vendor=abc', $trace->tracestate);
+            self::assertSame('ctx-req-trace', $trace->requestId);
+        } finally {
+            Context::destroy();
+        }
     }
 }

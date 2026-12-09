@@ -10,6 +10,7 @@ namespace Sandadmin\Infra\Runtime;
 use Sandadmin\Application\Stream\StreamRuntime;
 use Sandadmin\Application\Stream\StreamSupervisor;
 use Sandadmin\Domain\Stream\StreamTicker;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Stream\SseStreamWriter;
 use Sandadmin\Infra\Stream\WorkermanTicker;
 use Workerman\Connection\TcpConnection;
@@ -32,7 +33,12 @@ final class WorkerDrain
     /** @var null|\Closure(string): void */
     private readonly ?\Closure $logger;
 
+    /** @var null|\Closure(): void */
+    private readonly ?\Closure $releaseResources;
+
     private bool $draining = false;
+
+    private bool $resourcesReleased = false;
 
     private int $requests = 0;
 
@@ -49,6 +55,7 @@ final class WorkerDrain
         ?int $timeoutSeconds = null,
         ?StreamSupervisor $supervisor = null,
         ?\Closure $logger = null,
+        ?\Closure $releaseResources = null,
     ) {
         $configured = function_exists('config') ? config('server.stop_timeout', 30) : 30;
         $timeout = $timeoutSeconds ?? (is_int($configured) && $configured > 0 ? $configured : 30);
@@ -59,6 +66,7 @@ final class WorkerDrain
         $this->timeoutSeconds = $timeout;
         $this->supervisor = $supervisor;
         $this->logger = $logger;
+        $this->releaseResources = $releaseResources;
     }
 
     public function beginRequest(?TcpConnection $connection): void
@@ -96,13 +104,11 @@ final class WorkerDrain
         }
         $this->draining = true;
         $worker->pauseAccept();
+        $this->event('worker_drain_start', [
+            'requests' => $this->requests,
+            'streams' => count($this->streamConnectionIds()),
+        ]);
         $this->sweep($worker);
-        $this->log(sprintf(
-            'worker drain start pid=%d requests=%d streams=%d',
-            self::pid(),
-            $this->requests,
-            count($this->streamConnectionIds()),
-        ));
         $this->sweepTimerId = $this->ticker->every(self::SWEEP_SECONDS, function () use ($worker): void {
             $this->sweep($worker);
         });
@@ -135,6 +141,9 @@ final class WorkerDrain
             }
             $connection->end();
         }
+        if ($this->requests === 0 && $streams === []) {
+            $this->releaseRuntimeResources();
+        }
         // ENDING 连接经 linger 定时器收尾，定时器闭包与请求对象可能形成
         // 引用环；Workerman 靠连接析构计数退出 worker，排空周期内每秒收一次环。
         $now = microtime(true);
@@ -160,13 +169,13 @@ final class WorkerDrain
             $connection->destroy();
         }
         gc_collect_cycles();
-        $this->log(sprintf(
-            'worker drain forced timeout_seconds=%d connections=%d requests=%d streams=%d',
-            $this->timeoutSeconds,
-            $connections,
-            $this->requests,
-            count($this->streamConnectionIds()),
-        ));
+        $this->releaseRuntimeResources();
+        $this->event('worker_drain_forced', [
+            'timeout_seconds' => $this->timeoutSeconds,
+            'connections' => $connections,
+            'requests' => $this->requests,
+            'streams' => count($this->streamConnectionIds()),
+        ]);
     }
 
     /** @return list<int> */
@@ -182,6 +191,43 @@ final class WorkerDrain
         }
 
         return array_keys($ids);
+    }
+
+    /** 在途请求与活跃流归零后释放进程资源；只执行一次。 */
+    private function releaseRuntimeResources(): void
+    {
+        if ($this->resourcesReleased) {
+            return;
+        }
+        $this->resourcesReleased = true;
+        $error = null;
+        try {
+            if ($this->releaseResources instanceof \Closure) {
+                ($this->releaseResources)();
+            } elseif (function_exists('config')) {
+                ProcessDatabase::fromWebman()?->close();
+            }
+        } catch (\Throwable $caught) {
+            $error = $caught::class;
+        }
+        // 迁移/数据库会话锁绑定物理连接，close() 断开即释放；进程退出同时释放文件锁。
+        $fields = ['database' => 'closed', 'locks' => 'connection_scoped'];
+        if ($error !== null) {
+            $fields['error'] = $error;
+        }
+        $this->event('worker_drain_resources_released', $fields);
+    }
+
+    /** @param array<string, scalar> $fields */
+    private function event(string $event, array $fields): void
+    {
+        $payload = [
+            'event' => $event,
+            'pid' => self::pid(),
+            'time' => gmdate('c'),
+        ] + $fields;
+        $json = json_encode($payload, JSON_UNESCAPED_SLASHES);
+        $this->log(is_string($json) ? $json : '{"event":"worker_drain_log_error"}');
     }
 
     private function log(string $line): void
