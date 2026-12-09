@@ -66,6 +66,22 @@ final class MigrationDialectTest extends TestCase
         self::assertNull(MigrationDialect::mysqlVersionSupported('unknown'));
     }
 
+    public function testMysqlRequiredSqlModesCoverMysql84StrictDefaults(): void
+    {
+        self::assertSame([
+            'ONLY_FULL_GROUP_BY',
+            'STRICT_TRANS_TABLES',
+            'NO_ZERO_IN_DATE',
+            'NO_ZERO_DATE',
+            'ERROR_FOR_DIVISION_BY_ZERO',
+            'NO_ENGINE_SUBSTITUTION',
+        ], MigrationDialect::MYSQL_REQUIRED_SQL_MODES);
+        self::assertSame(
+            'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION',
+            MigrationDialect::mysqlRequiredSqlMode(),
+        );
+    }
+
     public function testLockSqlBranchesByDialect(): void
     {
         self::assertStringContainsString('pg_try_advisory_lock', MigrationDialect::Postgres->lockAcquireSql());
