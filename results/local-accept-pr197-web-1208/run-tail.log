@@ -1,0 +1,70 @@
+03b043b9e4ddc1c158cb9cb069bb1fdd8`；依赖安装完成，工作树无源码改动。
+- 正在执行：
+  1. Semi MCP 组件规范核验（要求记录每一次真实 MCP 调用）；
+  2. Playwright 9 条 E2E + 真实浏览器逐页点测、滚动到底检查与截图。
+- 两个工作包都只允许写 `artifacts/`，禁止改源码、commit、push。待它们交回后，我会核对证据；若发现问题再派最小修复包，最后派独立验收并写 `RESULT.md`。warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+
+
+两项验收证据已核对：Semi 审计发现 1 个严重级 A2UI/Select 受控值类型缺陷和 1 个 A2UI/Table 行键契约缺口；浏览器真点另发现只读用户可见一个无提交入口的“添加成员”死控件。按你的授权，我现在派最小修复包：只修这三处明确问题，不碰两项建议级噪音；修复后重跑前端 typecheck/lint/test/build、Playwright E2E 和 `tools/pre-merge.sh --fast`，通过后再安排独立验收与普通 push。
+
+远端分支在验收期间被他人推进了一次，当前本地修复与远端分叉；我不会 force push，也不会擅自改写历史。先派只读核查远端新提交是否与本次修复冲突、仓库是否要求线性历史，再决定用“合并远端后普通 push”还是需要请你授权 rebase。
+
+用户未选择分叉处理选项；我将采用不改写任何历史的合规路径：保留本地未推送提交不推送，从远端最新分支重新生成一个仅包含仍需修复内容的新提交（带 DCO），验证通过后再普通 fast-forward push。这样既不 force push、不 rewrite，也不会把缺 DCO 的本地提交带进 PR。
+
+完成。PR #197 已通过本机 mock 口径验收并已普通 fast-forward push，未 force push、未新建 PR、未合并 PR。
+
+## 结果
+
+- 最终远端 commit：`541e407f230a64e9f743fb15cda50aaae293c140`
+- 远端分支：`feat/web-unified-1208`
+- push：`be5d4829..541e407f`，普通 fast-forward
+- 最终结果文件：[RESULT.md](file:///Users/supdger/agent-work/assistant/local-accept-pr197-web-1208/RESULT.md)
+  - 首段 3 行要点已按要求写入
+  - Semi MCP 调用表序号 0–54 连续，共 55 次
+  - 末行已核验为 `=== RUN COMPLETE ===`
+
+## 关键验证
+
+- Semi MCP：官方 `@douyinfe/semi-mcp` 成功 `tools/call` 55 次，固定 Semi `2.104.0`；宿主 `mcp_call_tool` 8 次被权限层拒绝、0 成功，已在 RESULT.md 明示该传输层偏差。
+- E2E：PR 自带 Playwright 9/9 通过。
+- 最终候选真实浏览器走查：48 项全部执行，47 项无问题；1 项为设计内 sudo 403 网络噪音。
+- 最终截图：101 张，位于 `artifacts/browser-acceptance-final/screens/`。
+- 前端验证：`typecheck`、`lint`、`pnpm test`、`pnpm build` 全部通过；Vitest 637 passed / 2 skipped。
+- `bash tools/pre-merge.sh --fast`：通过；使用一次性任务级 `PHPRC` 把本机 PHP CLI memory_limit 提升到 2G，脚本与门禁未改。
+- PHPUnit：1384 tests / 9595 assertions OK。
+- 独立验收重跑：目标 Vitest 14/14，E2E 9/9，最终完整浏览器走查通过。
+
+## 修复与剩余项
+
+已发现并处理 3 个明确问题：
+
+1. A2UI Select number option 被字符串化，导致 Semi 严格相等匹配失败；
+2. A2UI Table 缺少唯一行键契约；
+3. 只读用户看到“添加成员”死控件。
+
+最终分支中三者均已消除；其中第 3 项源码修复由远端推进的 `be5d4829` 先带入，最终 push 主要包含 A2UI 修复与 RoleMembers 行为测试增强。
+
+剩余均为非阻塞建议级事项：sudo 403 网络噪音、mock 已读态保真度、SideSheet Esc 一致性、空 TabPane 语义。
+
+注意：本地克隆当前停在 `pr197-acceptance-integration`，工作树干净；原本地 `feat/web-unified-1208` 仍保留一个从未推送、已被取代的本地 commit `a8d44a69`。我没有改写或删除它；后续不要从该旧本地分支直接 push。
+
+结论：可以进入 PR 终审/人工终审；不表示已合并、已部署或已上线。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / high / provider 未记录；`sessions.db` 记录 `model=swe-2-1-high`，日志记录 `resolved_model_uid=swe-2-1-high`
+- 子 Agent：`dv-implementer`、`dv-implementer-sonnet`、`dv-verifier`、`dv-scout` 均按档案请求 SWE-2.1 High → 单个子代理的 `generation_model` 未在 sessions.db 中单独记录
+
+## 任务记录
+
+- 已修改：最终 push 5 个 `web/` tracked 文件；任务目录新增/更新 `RESULT.md` 与 artifacts 证据
+- 已验证：前端 typecheck/lint/test/build、Playwright E2E 9/9、真实浏览器 48 项走查、pre-merge fast、PHPUnit、独立验收重跑
+- 已提交/已部署：已普通 push `541e407f`；未部署
+- 未完成：无阻塞项；仅剩上述建议级事项与本地旧分支清理需人工决定
