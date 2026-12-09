@@ -22,10 +22,12 @@ export interface ImportantAnnouncementModalProps {
 export function ImportantAnnouncementModal({ items, onCloseAll }: ImportantAnnouncementModalProps) {
   const { t } = useTranslation('notifications');
   const queryClient = useQueryClient();
-  const [index, setIndex] = useState(0);
+  const [acknowledgedIds, setAcknowledgedIds] = useState<string[]>([]);
   const [marking, setMarking] = useState(false);
 
-  const current = items[index];
+  // 已读会触发列表重拉，队首可能马上消失；按 id 跳过已确认项，
+  // 不依赖数组下标，第二条公告不会被跳过。
+  const current = items.find((item) => !acknowledgedIds.includes(item.id));
   if (!current) {
     return null;
   }
@@ -37,10 +39,10 @@ export function ImportantAnnouncementModal({ items, onCloseAll }: ImportantAnnou
     try {
       await markAnnouncementRead(current.id);
       void queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      if (index + 1 >= items.length) {
+      const nextAcknowledgedIds = [...acknowledgedIds, current.id];
+      setAcknowledgedIds(nextAcknowledgedIds);
+      if (!items.some((item) => !nextAcknowledgedIds.includes(item.id))) {
         onCloseAll();
-      } else {
-        setIndex(index + 1);
       }
     } catch (e) {
       Toast.error(adminErrorMessage(e, t('announcement.readFailed')));
@@ -74,7 +76,7 @@ export function ImportantAnnouncementModal({ items, onCloseAll }: ImportantAnnou
       )}
       {items.length > 1 ? (
         <Typography.Text type="tertiary" size="small">
-          {index + 1} / {items.length}
+          {items.findIndex((item) => item.id === current.id) + 1} / {items.length}
         </Typography.Text>
       ) : null}
     </Modal>

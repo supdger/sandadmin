@@ -27,6 +27,10 @@ async function bootstrap() {
   initTheme();
   document.title = env.appName;
 
+  if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+    void navigator.serviceWorker.register('/offline-sw.js');
+  }
+
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <App />

@@ -81,6 +81,7 @@ rm server/src/Module/DemoNote
 # ── web/ 前端：MSW mock 与测试代码 ───────────────────────────
 rm web/src/mocks
 rm web/src/test
+rm web/vite.config.test.ts
 rm web/src/**/*.test.ts
 rm web/src/**/*.test.tsx
 rm web/public/mockServiceWorker.js

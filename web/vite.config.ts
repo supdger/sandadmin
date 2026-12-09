@@ -1,4 +1,5 @@
 import { rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 
 import { loadEnv } from 'vite';
@@ -8,20 +9,63 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import semiTheming from '@douyinfe/semi-vite-plugin';
 
-// Production builds ship without the MSW service worker unless mocks are
-// explicitly enabled (VITE_ENABLE_MOCKS=true), so msw stays a dev-only tool.
-function stripMockWorker(): Plugin {
-  let outDir = 'dist';
-  let keep = false;
+// Production builds physically remove SAND-DEV blocks before bundling. Keeping
+// this as a source transform (not only dead-code elimination) prevents the
+// dev-login and MSW chains from leaving callable code or strings in artifacts.
+function stripDevBlocks(): Plugin {
+  let enabled = false;
+  return {
+    name: 'sandadmin:strip-dev-blocks',
+    enforce: 'pre',
+    configResolved(config) {
+      enabled = config.command === 'build';
+    },
+    transform(code, id) {
+      if (!enabled || !id.includes('/src/') || !code.includes('SAND-DEV-BEGIN')) {
+        return null;
+      }
+      const kept: string[] = [];
+      let skipping = false;
+      for (const line of code.split('\n')) {
+        if (line.includes('SAND-DEV-BEGIN')) {
+          if (skipping) {
+            throw new Error(`nested SAND-DEV block in ${id}`);
+          }
+          skipping = true;
+          continue;
+        }
+        if (line.includes('SAND-DEV-END')) {
+          if (!skipping) {
+            throw new Error(`unmatched SAND-DEV end in ${id}`);
+          }
+          skipping = false;
+          continue;
+        }
+        if (!skipping) {
+          kept.push(line);
+        }
+      }
+      if (skipping) {
+        throw new Error(`unclosed SAND-DEV block in ${id}`);
+      }
+      return { code: kept.join('\n'), map: null };
+    },
+  };
+}
+
+// 生产构建无条件剔除 MSW worker：即使 CI 误设 VITE_ENABLE_MOCKS，mock 也只能留在开发链。
+export function stripMockWorker(): Plugin {
+  let outDir: string | null = null;
   return {
     name: 'sandadmin:strip-mock-worker',
     apply: 'build',
     configResolved(config) {
-      outDir = config.build.outDir;
-      keep = ['true', '1'].includes(String(config.env.VITE_ENABLE_MOCKS ?? '').trim());
+      outDir = resolve(config.root, config.build.outDir);
     },
     closeBundle() {
-      if (!keep) rmSync(fileURLToPath(new URL(`./${outDir}/mockServiceWorker.js`, import.meta.url)), { force: true });
+      if (outDir !== null) {
+        rmSync(join(outDir, 'mockServiceWorker.js'), { force: true });
+      }
     },
   };
 }
@@ -32,6 +76,7 @@ export default defineConfig(({ mode }) => {
   const proxyTarget = loadEnv(mode, process.cwd(), '').VITE_API_PROXY?.trim();
   return {
   plugins: [
+    stripDevBlocks(),
     stripMockWorker(),
     react(),
     // Semi theming: emit Semi styles inside a CSS cascade layer so utility

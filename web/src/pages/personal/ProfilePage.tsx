@@ -1,11 +1,8 @@
-import { useState } from 'react';
-
-import { Tabs } from '@douyinfe/semi-ui';
+import { Banner, Tabs } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
 
 import { PageHeader } from '@/components/PageHeader';
-import { confirmAction } from '@/lib/confirmAction';
 import { ProfileBasicTab } from './ProfileBasicTab';
 import { ProfileSecurityTab } from './ProfileSecurityTab';
 
@@ -17,39 +14,15 @@ function isTabKey(value: string | null): value is TabKey {
   return TAB_KEYS.includes(value as TabKey);
 }
 
-/**
- * Personal settings: left tab rail (basic / security), active tab
- * mirrored into ?tab=. Unsaved basic-profile edits trigger a discard confirm
- * before switching away.
- */
+/** 个人中心只读展示本人资料；当前页签同步到 ?tab=，直接链接可以落到对应页签。 */
 export function ProfilePage() {
   const { t } = useTranslation('profile');
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
   const activeTab: TabKey = isTabKey(tabParam) ? tabParam : 'basic';
-  const [dirty, setDirty] = useState(false);
 
   const handleTabChange = (key: string) => {
     if (key === activeTab || !isTabKey(key)) {
-      return;
-    }
-    if (dirty && activeTab === 'basic') {
-      confirmAction({
-        title: t('basic.unsavedTitle'),
-        okText: t('basic.unsavedOk'),
-        cancelText: t('basic.unsavedCancel'),
-        onOk: () => {
-          setDirty(false);
-          setSearchParams(
-            (prev) => {
-              const next = new URLSearchParams(prev);
-              next.set('tab', key);
-              return next;
-            },
-            { replace: true },
-          );
-        },
-      });
       return;
     }
     setSearchParams(
@@ -65,6 +38,13 @@ export function ProfilePage() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
+      <Banner
+        type="info"
+        fullMode={false}
+        closeIcon={null}
+        title={t('cancellation.title')}
+        description={t('cancellation.description')}
+      />
       <Tabs
         tabPosition="left"
         activeKey={activeTab}
@@ -72,7 +52,7 @@ export function ProfilePage() {
         tabBarStyle={{ minWidth: 160 }}
       >
         <Tabs.TabPane itemKey="basic" tab={t('tabs.basic')}>
-          <ProfileBasicTab onDirtyChange={setDirty} />
+          <ProfileBasicTab />
         </Tabs.TabPane>
         <Tabs.TabPane itemKey="security" tab={t('tabs.security')}>
           <ProfileSecurityTab />

@@ -4,10 +4,12 @@ import {
   IconChevronDown,
   IconExit,
   IconLock,
+  IconSafe,
   IconSetting,
   IconUser,
 } from '@douyinfe/semi-icons';
 import { Avatar, Dropdown, Spin, Toast, Typography } from '@douyinfe/semi-ui';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 
@@ -20,6 +22,7 @@ import { apiErrorMessage } from '@/lib/apiClient';
 export function UserMenu() {
   const { t } = useTranslation('shell');
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const me = useMe();
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
@@ -31,6 +34,8 @@ export function UserMenu() {
       // reason instead of failing silently.
       Toast.error(apiErrorMessage(e, t('common:errors.system.message')));
     } finally {
+      // 换账号后不能沿用上一账号的查询缓存；清掉再回登录页。
+      queryClient.clear();
       navigate('/login', { replace: true });
     }
   };
@@ -51,6 +56,9 @@ export function UserMenu() {
           <Dropdown.Menu>
             <Dropdown.Item icon={<IconUser />} onClick={() => navigate('/profile')}>
               {t('profile:title')}
+            </Dropdown.Item>
+            <Dropdown.Item icon={<IconSafe />} onClick={() => navigate('/security/mfa')}>
+              {t('security:page.title')}
             </Dropdown.Item>
             <Dropdown.Item
               icon={<IconLock />}

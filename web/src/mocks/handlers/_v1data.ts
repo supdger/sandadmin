@@ -343,6 +343,93 @@ export const mockPermissionTree: PermissionGroup[] = [
           { code: 'system:update:upload', action: 'upload', label: '上传升级包' },
         ],
       },
+      {
+        menu_key: 'system:login-log',
+        title: '登录日志',
+        actions: [
+          { code: 'system:login-log:index', action: 'index', label: '查看本人' },
+          { code: 'system:login-log:all', action: 'all', label: '查看全部' },
+        ],
+      },
+      {
+        menu_key: 'system:online-user',
+        title: '在线用户',
+        actions: [{ code: 'system:online-user:index', action: 'index', label: '查看' }],
+      },
+      {
+        menu_key: 'system:audit-log',
+        title: '操作审计',
+        actions: [{ code: 'system:audit-log:index', action: 'index', label: '查看' }],
+      },
+      {
+        menu_key: 'system:monitor',
+        title: '服务监控',
+        actions: [{ code: 'system:monitor:index', action: 'index', label: '查看' }],
+      },
+      {
+        menu_key: 'system:settings',
+        title: '外观设置',
+        actions: [
+          { code: 'system:settings:index', action: 'index', label: '查看' },
+          { code: 'system:settings:update', action: 'update', label: '保存' },
+        ],
+      },
+    ],
+  },
+  {
+    group_key: 'ops',
+    group_title: '运维治理',
+    menus: [
+      {
+        menu_key: 'ops:config-transfer',
+        title: '配置导入导出',
+        actions: [
+          { code: 'ops:config-transfer:index', action: 'index', label: '查看' },
+          { code: 'ops:config-transfer:export', action: 'export', label: '导出' },
+          { code: 'ops:config-transfer:import', action: 'import', label: '导入' },
+        ],
+      },
+      {
+        menu_key: 'ops:task-center',
+        title: '任务队列与定时调度',
+        actions: [
+          { code: 'ops:task:index', action: 'index', label: '查看' },
+          { code: 'ops:task:retry', action: 'retry', label: '死信重试' },
+        ],
+      },
+      {
+        menu_key: 'ops:open-platform',
+        title: '开放平台密钥与 Webhook',
+        actions: [
+          { code: 'ops:open-platform:index', action: 'index', label: '查看' },
+          { code: 'ops:open-platform:issue', action: 'issue', label: '签发密钥' },
+          { code: 'ops:open-platform:rotate', action: 'rotate', label: '轮换密钥' },
+          { code: 'ops:open-platform:revoke', action: 'revoke', label: '吊销密钥' },
+        ],
+      },
+      {
+        menu_key: 'ops:plugin-ecosystem',
+        title: '插件生态治理',
+        actions: [
+          { code: 'ops:plugin-ecosystem:index', action: 'index', label: '查看' },
+          { code: 'ops:plugin-ecosystem:enable', action: 'enable', label: '启用' },
+          { code: 'ops:plugin-ecosystem:disable', action: 'disable', label: '停用' },
+        ],
+      },
+    ],
+  },
+  {
+    group_key: 'ai',
+    group_title: 'SandAI',
+    menus: [
+      {
+        menu_key: 'ai:studio',
+        title: 'SandAI 工作台',
+        actions: [
+          { code: 'ai:studio:index', action: 'index', label: '查看' },
+          { code: 'ai:studio:clear', action: 'clear', label: '清理上下文' },
+        ],
+      },
     ],
   },
 ];
@@ -405,7 +492,48 @@ export function buildMenuTree(): MenuTree {
           { key: 'system:plugin', type: 'page', title: '插件管理', icon: 'layers', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/plugins' },
           { key: 'system:update', type: 'page', title: '系统更新', icon: 'refresh', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/update' },
           { key: 'system:task', type: 'page', title: '任务中心', icon: 'clock', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/tasks' },
+          { key: 'system:settings', type: 'page', title: '外观设置', icon: 'setting', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/settings' },
+          { key: 'system:monitor', type: 'page', title: '服务监控', icon: 'chart', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/monitor' },
         ],
+      },
+      {
+        key: 'security',
+        type: 'group',
+        title: '安全中心',
+        icon: 'safe',
+        source: { kind: 'system' },
+        visible: true,
+        locked: { move: false, hide: false },
+        children: [
+          { key: 'system:login-log', type: 'page', title: '登录日志', icon: 'list', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/login-log' },
+          { key: 'system:online-user', type: 'page', title: '在线用户', icon: 'user', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/online-users' },
+          { key: 'system:audit-log', type: 'page', title: '操作审计', icon: 'eye', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/audit-log' },
+        ],
+      },
+      {
+        key: 'ops',
+        type: 'group',
+        title: '运维治理',
+        icon: 'wrench',
+        source: { kind: 'system' },
+        visible: true,
+        locked: { move: false, hide: false },
+        children: [
+          { key: 'ops:config-transfer', type: 'page', title: '配置导入导出', icon: 'swap', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ops/config-transfer' },
+          { key: 'ops:task-center', type: 'page', title: '任务队列与定时调度', icon: 'clock', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ops/task-center' },
+          { key: 'ops:open-platform', type: 'page', title: '开放平台密钥与 Webhook', icon: 'key', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ops/open-platform' },
+          { key: 'ops:plugin-ecosystem', type: 'page', title: '插件生态治理', icon: 'layers', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ops/plugin-ecosystem' },
+        ],
+      },
+      {
+        key: 'ai:studio',
+        type: 'page',
+        title: 'SandAI 工作台',
+        icon: 'sparkles',
+        source: { kind: 'system' },
+        visible: true,
+        locked: { move: false, hide: false },
+        url: '/ai/studio',
       },
       {
         key: 'plugin:analytics',

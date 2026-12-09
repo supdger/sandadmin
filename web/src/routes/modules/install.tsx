@@ -6,6 +6,6 @@ export default [
   {
     path: '/install',
     element: <InstallPage />,
-    handle: { public: true, title: '安装向导' },
+    handle: { public: true, title: 'install:title' },
   },
 ] satisfies RouteObject[];

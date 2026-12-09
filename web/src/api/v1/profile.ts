@@ -34,6 +34,9 @@ export interface PasswordRule {
   forbid_weak: boolean;
   forbid_same_as_username: boolean;
   forbid_same_as_previous: number;
+  rotation_enabled: boolean;
+  expire_days: number;
+  password_expired: boolean;
 }
 
 /** GET /me/sessions item — one signed-in device. ip/user_agent 接口照收，页面一律不显示。 */
