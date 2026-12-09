@@ -6,6 +6,9 @@ DROP TABLE IF EXISTS sand_system_mfa_recovery_code;
 DROP TABLE IF EXISTS sand_system_mfa_credential;
 ALTER TABLE sand_system_role DROP COLUMN must_enroll_mfa;
 
+UPDATE sand_system_session SET revoked_reason = 'password_reset'
+WHERE revoked_reason = 'mfa_reset';
+
 ALTER TABLE sand_system_session DROP CONSTRAINT ck_sand_system_session_revoked;
 ALTER TABLE sand_system_session
     ADD CONSTRAINT ck_sand_system_session_revoked

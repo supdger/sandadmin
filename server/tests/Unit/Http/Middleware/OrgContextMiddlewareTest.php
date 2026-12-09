@@ -390,9 +390,10 @@ final class OrgContextMiddlewareTest extends TestCase
 
     public function testRuntimeGuardSeesNoOrgResidueAfterRequest(): void
     {
-        $stack = HttpStack::create(new MapAuthenticator(['token-seven' => new AuthenticatedUser('user-7', 1)]));
+        $provider = $this->mapProvider([7 => new ScopedOrgContext(7)]);
+        $stack = HttpStack::create(new MapAuthenticator(['token-seven' => new AuthenticatedUser('user-7', 1)]), orgProvider: $provider);
         $store = new OrgContextStore();
-        $middleware = new OrgContextMiddleware($this->mapProvider([7 => new ScopedOrgContext(7)]), null, $store);
+        $middleware = new OrgContextMiddleware($provider, null, $store);
 
         $response = $stack->dispatch(
             self::request(['X-Org-Id' => '7', 'Cookie' => 'sandadmin_session=token-seven']),
@@ -428,7 +429,7 @@ final class OrgContextMiddlewareTest extends TestCase
         $stack = HttpStack::create(new MapAuthenticator([
             'token-seven' => new AuthenticatedUser('user-seven', 1),
             'token-eight' => new AuthenticatedUser('user-eight', 1),
-        ]));
+        ]), orgProvider: $provider);
         $orgStore = new OrgContextStore();
         $orgMiddleware = new OrgContextMiddleware($provider, null, $orgStore);
         $seen = [];

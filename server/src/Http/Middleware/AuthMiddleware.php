@@ -17,11 +17,17 @@ use Sandadmin\Domain\Exception\AuthUnavailableException;
 use Sandadmin\Domain\Exception\DomainException;
 use Sandadmin\Domain\Exception\SessionExpiredException;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
-use Sandadmin\Domain\Tenancy\SingleOrgContext;
+use Sandadmin\Domain\Tenancy\OrgContextException;
+use Sandadmin\Domain\Tenancy\OrgResolutionInput;
+use Sandadmin\Domain\Tenancy\SingleOrgContextProvider;
+use Sandadmin\Domain\Tenancy\TenantContextProviderInterface;
 use Sandadmin\Http\AuthPublicRoutes;
+use Sandadmin\Infra\Auth\DevTokenAuthenticator;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Http\RequestContextStore;
 use Webman\Http\Request;
+use support\Request as SupportRequest;
 use Webman\Http\Response;
 use Webman\MiddlewareInterface;
 
@@ -36,13 +42,17 @@ final class AuthMiddleware implements MiddlewareInterface
 {
     private readonly AuthPublicRoutes $publicRoutes;
 
+    private readonly TenantContextProviderInterface $orgProvider;
+
     public function __construct(
         private readonly Authenticator $authenticator,
         private readonly RequestContextStore $contexts,
         ?AuthPublicRoutes $publicRoutes = null,
         private readonly bool $enforcementEnabled = true,
+        ?TenantContextProviderInterface $orgProvider = null,
     ) {
         $this->publicRoutes = $publicRoutes ?? new AuthPublicRoutes();
+        $this->orgProvider = $orgProvider ?? new SingleOrgContextProvider();
     }
 
     public function process(Request $request, callable $handler): Response
@@ -90,18 +100,59 @@ final class AuthMiddleware implements MiddlewareInterface
     {
         $anonymous = $this->contexts->ensure($request);
         $credential = $this->credential($request);
-        $user = $this->authenticator->authenticate($credential);
+        if ($credential !== null) {
+            $user = $this->authenticator->authenticate($credential);
+        } else {
+            $bearer = $this->bearer($request);
+            // 公开健康/找回等路由上的第三方 Bearer（例如指标抓取令牌）不是后台身份，
+            // 分步启用期不能为了它触碰认证库，更不能把无库验收环境打成 503。
+            if ($bearer === null || !$this->requiresAuthentication($request) || preg_match('/^[0-9a-f]{64}$/', $bearer) !== 1) {
+                throw new UnauthenticatedException();
+            }
+            $database = ProcessDatabase::fromWebman();
+            if (!$database instanceof ProcessDatabase) {
+                throw new \RuntimeException('dev auth database unavailable');
+            }
+            if (!$request instanceof SupportRequest) {
+                throw new UnauthenticatedException();
+            }
+            $user = (new DevTokenAuthenticator($database->dbal()))->authenticate($request, $bearer);
+            $credential = $bearer;
+        }
+        $org = $this->orgProvider->resolveOrg(new OrgResolutionInput(
+            $this->requestedOrgId($request),
+            $user->id,
+            $anonymous->requestId,
+        ));
+        $orgId = $org->orgId();
+        if ($orgId === null) {
+            throw OrgContextException::required();
+        }
         $this->contexts->set(new RequestContext(
             $user,
             $anonymous->requestId,
             $anonymous->traceId,
             $anonymous->traceState,
             $anonymous->traceFlags,
-            orgId: SingleOrgContext::DEFAULT_ORG_ID,
+            orgId: $orgId,
             credentialId: hash('sha256', $credential),
         ));
 
         return $user;
+    }
+
+    private function requestedOrgId(Request $request): ?int
+    {
+        $raw = $request->header('x-org-id');
+        if (!is_string($raw) || trim($raw) === '') {
+            return null;
+        }
+        $raw = trim($raw);
+        if (preg_match('/\A[1-9][0-9]{0,18}\z/', $raw) !== 1) {
+            throw OrgContextException::invalid();
+        }
+
+        return (int) $raw;
     }
 
     /** 公开面只认契约元数据或启动期显式登记；其余未登记 v1 路径按受保护面 fail-closed。 */
@@ -154,17 +205,24 @@ final class AuthMiddleware implements MiddlewareInterface
         return $response;
     }
 
-    private function credential(Request $request): string
+    private function credential(Request $request): ?string
     {
         $token = $request->cookie(SessionCookie::NAME);
-        if (!is_string($token)) {
-            throw new UnauthenticatedException();
-        }
-        $token = trim($token);
-        if ($token === '') {
-            throw new UnauthenticatedException();
+        if (!is_string($token) || trim($token) === '') {
+            return null;
         }
 
-        return $token;
+        return trim($token);
+    }
+
+    private function bearer(Request $request): ?string
+    {
+        $header = $request->header('authorization');
+        if (!is_string($header) || !str_starts_with(strtolower($header), 'bearer ')) {
+            return null;
+        }
+        $token = trim(substr($header, 7));
+
+        return $token === '' ? null : $token;
     }
 }

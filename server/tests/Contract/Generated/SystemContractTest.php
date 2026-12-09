@@ -15,6 +15,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Tests\Contract\ContractAssertions;
+use Sandadmin\Tests\Contract\ContractSuccessFixtures;
 
 /** 机械断言：路由注册、权限声明、错误码登记必跑；成功路径不假绿。 */
 final class SystemContractTest extends TestCase
@@ -73,6 +74,9 @@ final class SystemContractTest extends TestCase
     #[DataProvider('operationProvider')]
     public function testSuccessPath(string $operationId, string $method, string $path): void
     {
-        self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+        if (!ContractSuccessFixtures::has($operationId)) {
+            self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+        }
+        ContractSuccessFixtures::run($operationId);
     }
 }

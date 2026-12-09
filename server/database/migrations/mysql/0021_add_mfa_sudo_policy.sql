@@ -29,6 +29,9 @@ CREATE TABLE sand_system_mfa_credential (
     id                  bigint       NOT NULL AUTO_INCREMENT,
     user_id             bigint       NOT NULL,
     secret_ciphertext   varchar(1024) NOT NULL,
+    pending_secret_ciphertext varchar(1024) NULL,
+    pending_session_id  bigint       NULL,
+    pending_expire_time datetime     NULL,
     confirmed_time      datetime     NULL,
     last_totp_counter   bigint       NULL,
     credential_version  bigint       NOT NULL DEFAULT 1,
@@ -39,6 +42,11 @@ CREATE TABLE sand_system_mfa_credential (
     CONSTRAINT ck_sand_system_mfa_credential_counter
         CHECK (last_totp_counter IS NULL OR last_totp_counter >= 0),
     CONSTRAINT ck_sand_system_mfa_credential_version CHECK (credential_version >= 1),
+    CONSTRAINT ck_sand_system_mfa_credential_pending
+        CHECK ((pending_secret_ciphertext IS NULL AND pending_session_id IS NULL AND pending_expire_time IS NULL)
+               OR (pending_secret_ciphertext IS NOT NULL AND pending_session_id IS NOT NULL AND pending_expire_time IS NOT NULL)),
+    CONSTRAINT fk_sand_system_mfa_credential_pending_session
+        FOREIGN KEY (pending_session_id) REFERENCES sand_system_session (id) ON DELETE CASCADE,
     CONSTRAINT fk_sand_system_mfa_credential_user
         FOREIGN KEY (user_id) REFERENCES sand_system_user (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin

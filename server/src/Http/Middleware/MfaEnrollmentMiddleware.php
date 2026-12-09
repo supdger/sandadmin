@@ -7,9 +7,11 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http\Middleware;
 
+use Doctrine\DBAL\ArrayParameterType;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Error\ErrorBody;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Http\JsonErrorResponse;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Http\RequestContextStore;
@@ -82,11 +84,52 @@ final class MfaEnrollmentMiddleware implements MiddlewareInterface
         if ($database === null) {
             return true;
         }
-        $scope = $database->dbal()->fetchOne(
-            'SELECT access_scope FROM sand_system_session WHERE token_hash = :hash AND revoked_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
-            ['hash' => hash('sha256', trim($token))],
+        $row = $database->dbal()->fetchAssociative(
+            'SELECT s.user_id, s.access_scope,'
+            . ' (u.is_super OR EXISTS ('
+            . ' SELECT 1 FROM sand_system_user_role aur'
+            . ' JOIN sand_system_role ar ON ar.id = aur.role_id AND ar.status = 1'
+            . ' JOIN sand_system_role_permission arp ON arp.role_id = ar.id'
+            . ' WHERE aur.user_id = u.id AND arp.permission_code IN (:admin_codes)'
+            . ' )) AS effective_admin,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_user_role ur'
+            . ' JOIN sand_system_role r ON r.id = ur.role_id'
+            . ' WHERE ur.user_id = u.id AND r.status = 1 AND r.must_enroll_mfa'
+            . ' ) AS role_requires_mfa,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_mfa_credential mc'
+            . ' WHERE mc.user_id = u.id AND mc.confirmed_time IS NOT NULL'
+            . ' ) AS has_mfa'
+            . ' FROM sand_system_session s'
+            . ' JOIN sand_system_user u ON u.id = s.user_id AND u.status = 1 AND u.delete_time IS NULL'
+            . ' WHERE s.token_hash = :hash AND s.revoked_time IS NULL AND s.expire_time > CURRENT_TIMESTAMP',
+            ['hash' => hash('sha256', trim($token)), 'admin_codes' => PermissionRegistry::ADMIN_CODES],
+            ['admin_codes' => ArrayParameterType::STRING],
         );
+        if (!is_array($row)) {
+            return false;
+        }
+        $required = self::truthy($row['effective_admin'] ?? null) || self::truthy($row['role_requires_mfa'] ?? null);
+        $hasMfa = self::truthy($row['has_mfa'] ?? null);
+        $userId = is_numeric($row['user_id'] ?? null) ? (int) $row['user_id'] : 0;
+        if ($required && !$hasMfa && $userId > 0 && ($row['access_scope'] ?? null) !== 'mfa_enroll') {
+            // 权限升级后旧会话不能继续按 general 使用；只降级不删除，完成绑定的
+            // 那一条会话随后由确认事务单独提升，其他设备仍受限。
+            $database->dbal()->executeStatement(
+                "UPDATE sand_system_session SET access_scope = 'mfa_enroll'"
+                . ' WHERE user_id = :user_id AND revoked_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
+                ['user_id' => $userId],
+            );
 
-        return $scope === 'mfa_enroll';
+            return true;
+        }
+
+        return ($row['access_scope'] ?? null) === 'mfa_enroll';
+    }
+
+    private static function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
     }
 }

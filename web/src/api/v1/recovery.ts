@@ -47,9 +47,10 @@ export function verifyRecoverySms(account: string, code: string): Promise<Recove
   return adminPost<RecoverySmsVerification>('/auth/recovery/verifications', { account, code });
 }
 
-export function resetRecoveryPassword(token: string, newPassword: string): Promise<RecoveryResetResult> {
+export function resetRecoveryPassword(token: string, newPassword: string, secondFactorCode = ''): Promise<RecoveryResetResult> {
   return adminPost<RecoveryResetResult>('/auth/recovery/password', {
     token,
     new_password: newPassword,
+    second_factor: secondFactorCode.trim() === '' ? {} : { code: secondFactorCode.trim() },
   });
 }

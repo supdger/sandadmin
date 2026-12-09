@@ -124,14 +124,20 @@ final class DeptService
         $this->assertParent($draft['parent_id']);
         $this->assertNotDescendant($id, $draft['parent_id']);
         $this->assertLeader($draft['leader_id']);
-        $beforeParentId = ($before['parent_id'] ?? null) === null ? null : OrgSql::int($before['parent_id']);
-        $parentChanged = $beforeParentId !== $draft['parent_id'];
-        $scopeDeptIds = [];
-        if ($parentChanged) {
-            $scopeDeptIds = array_merge($this->deptAndAncestors($id), $this->deptAndAncestors($draft['parent_id']));
-        }
         try {
-            $this->connection->transactional(function () use ($id, $base, $draft, $actor, $before, $parentChanged, $scopeDeptIds, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $base, $draft, $actor, $before, $requestId, $ip, $device): void {
+                // 并发移动共用部门表行锁串行点；锁内重读父链后再防环、再算影响面，
+                // 不能用事务外的旧树决定版本递增对象。
+                $this->lockDeptRows();
+                $current = $this->requireRow($id);
+                $currentParentId = ($current['parent_id'] ?? null) === null ? null : OrgSql::int($current['parent_id']);
+                $moveChangesTree = $currentParentId !== $draft['parent_id'];
+                $this->assertParent($draft['parent_id']);
+                $this->assertNotDescendant($id, $draft['parent_id']);
+                $this->assertLeader($draft['leader_id']);
+                $scopeDeptIds = $moveChangesTree
+                    ? array_merge($this->deptAndAncestors($id), $this->deptAndAncestors($currentParentId), $this->deptAndAncestors($draft['parent_id']))
+                    : [];
                 $sql = 'UPDATE sand_system_dept SET parent_id = :parent_id, name = :name, leader_id = :leader_id,'
                     . ' phone = :phone, sort = :sort, status = :status, updated_by = :by, update_time = CURRENT_TIMESTAMP'
                     . ' WHERE id = :id';
@@ -145,15 +151,13 @@ final class DeptService
                     'by' => $actor->writerId(),
                     'id' => $id,
                 ];
-                if ($base !== null) {
-                    $sql .= ' AND update_time = :base_version';
-                    $params['base_version'] = $base;
-                }
+                $sql .= ' AND update_time = :base_version';
+                $params['base_version'] = $base;
                 $affected = $this->connection->executeStatement($sql, $params);
-                if ($base !== null && $affected !== 1) {
+                if ($affected !== 1) {
                     throw OrgException::stale();
                 }
-                if ($parentChanged) {
+                if ($moveChangesTree) {
                     $this->versions->bumpDeptTreeUsers($scopeDeptIds, AuthzVersionService::CAUSE_DATA_SCOPE_CHANGED);
                 }
                 $this->audit->record(
@@ -265,10 +269,10 @@ final class DeptService
      *
      * @param array<string, mixed> $body
      */
-    private function readBaseVersion(array $body): ?string
+    private function readBaseVersion(array $body): string
     {
         if (!array_key_exists('base_version', $body) || $body['base_version'] === null || $body['base_version'] === '') {
-            return null;
+            throw OrgException::stale();
         }
         $raw = $body['base_version'];
         if (!is_string($raw)) {
@@ -281,6 +285,13 @@ final class DeptService
         }
 
         return $this->dialect()->formatTime($at);
+    }
+
+    /** 部门移动属于树结构写；固定顺序锁全表行，保证并发父链判断看到同一结构快照。 */
+    private function lockDeptRows(): void
+    {
+        $forUpdate = stripos($this->connection->getDriver()::class, 'sqlite') === false ? ' FOR UPDATE' : '';
+        $this->connection->fetchFirstColumn('SELECT id FROM sand_system_dept ORDER BY id' . $forUpdate);
     }
 
     private function assertParent(?int $parentId): void

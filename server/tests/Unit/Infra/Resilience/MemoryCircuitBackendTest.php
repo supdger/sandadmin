@@ -83,9 +83,34 @@ final class MemoryCircuitBackendTest extends TestCase
 
         $expired = $second->permit->expiresAtMs + 1;
         $now = $expired;
+        // 到期只是释放新的半开名额；同代在途结果回来仍要入账。
         $late = $backend->complete('mailer', $policy, true, 20, $second->permit);
-        self::assertSame(CircuitState::HalfOpen, $late->state);
+        self::assertSame(CircuitState::Closed, $late->state);
         self::assertTrue($backend->acquire('mailer', $policy)->allowed);
+    }
+
+    public function testExpiredInFlightProbeFailureStillReopensSameGeneration(): void
+    {
+        $now = 100000;
+        $backend = new MemoryCircuitBackend(static function () use (&$now): int {
+            return $now;
+        });
+        $policy = $this->policy();
+        for ($index = 0; $index < 4; $index++) {
+            $this->complete($backend, $policy, false, 20);
+        }
+        $now += 1000;
+        $first = $backend->acquire('mailer', $policy);
+        $second = $backend->acquire('mailer', $policy);
+        self::assertInstanceOf(CircuitPermit::class, $first->permit);
+        self::assertInstanceOf(CircuitPermit::class, $second->permit);
+
+        $now = $first->permit->expiresAtMs + 1;
+        $replacement = $backend->acquire('mailer', $policy);
+        self::assertTrue($replacement->allowed, '到期许可只应释放半开名额');
+        $snapshot = $backend->complete('mailer', $policy, false, 20, $first->permit);
+
+        self::assertSame(CircuitState::Open, $snapshot->state, '同代在途失败不能因为许可到期被丢弃');
     }
 
     public function testFailedOrSlowProbeReopensImmediately(): void

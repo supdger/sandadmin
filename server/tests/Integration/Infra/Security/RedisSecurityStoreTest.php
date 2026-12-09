@@ -16,7 +16,7 @@ use Sandadmin\Domain\Security\GuardPolicy;
 use Sandadmin\Infra\Resilience\RedisCircuitBackend;
 use Sandadmin\Infra\Security\RedisGuardStore;
 
-/** 真实 Redis 验证：并发原子递增、半开许可并发抢占、超时释放与迟到结果忽略。 */
+/** 真实 Redis 验证：并发原子递增、半开许可并发抢占、超时释放名额与同代迟到失败入账。 */
 #[Group('redis')]
 final class RedisSecurityStoreTest extends TestCase
 {
@@ -104,7 +104,7 @@ PHP;
         }
     }
 
-    public function testConcurrentProbePermitsExpireAndLateResultsAreIgnored(): void
+    public function testConcurrentProbePermitsExpireAndSameGenerationFailuresStillCount(): void
     {
         $redis = self::redis();
         if (!$redis instanceof \Redis) {
@@ -159,13 +159,11 @@ PHP;
             self::assertInstanceOf(CircuitPermit::class, $freshTwo->permit);
 
             $stale = new CircuitPermit((string) $winner[1], (int) $winner[2], (int) $winner[3], true);
-            $backend->complete($name, $policy, true, 20, $stale);
-            $afterOne = $backend->complete($name, $policy, true, 20, $freshOne->permit);
-            self::assertSame(CircuitState::HalfOpen, $afterOne->state);
-            $duplicate = $backend->complete($name, $policy, true, 20, $freshOne->permit);
-            self::assertSame(CircuitState::HalfOpen, $duplicate->state);
-            $afterTwo = $backend->complete($name, $policy, true, 20, $freshTwo->permit);
-            self::assertSame(CircuitState::Closed, $afterTwo->state);
+            $afterStale = $backend->complete($name, $policy, false, 20, $stale);
+            self::assertSame(CircuitState::Open, $afterStale->state, '同代在途失败不能因为许可到期被丢弃');
+            $duplicate = $backend->complete($name, $policy, false, 20, $stale);
+            self::assertSame(CircuitState::Open, $duplicate->state, '同一迟到许可不能重复推进状态');
+            self::assertSame(2, $backend->snapshot($name, $policy)->totalCalls, '半开失败不写闭合态滚动窗口');
         } finally {
             $redis->del($key);
             $redis->close();

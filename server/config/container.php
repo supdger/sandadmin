@@ -127,11 +127,17 @@ $definitions = [
             throw new RuntimeException('公开认证路由登记表未绑定');
         }
 
+        $provider = $container->get(Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class);
+        if (!$provider instanceof Sandadmin\Domain\Tenancy\TenantContextProviderInterface) {
+            throw new RuntimeException('组织上下文 provider 未实现 TenantContextProviderInterface');
+        }
+
         return new Sandadmin\Http\Middleware\AuthMiddleware(
             $authenticator,
             new Sandadmin\Http\RequestContextStore(),
             $publicRoutes,
             enforcementEnabled: $sessionGateEnabled,
+            orgProvider: $provider,
         );
     },
     Sandadmin\Http\Middleware\SudoMiddleware::class => static function () use ($sessionGateEnabled): Sandadmin\Http\Middleware\SudoMiddleware {

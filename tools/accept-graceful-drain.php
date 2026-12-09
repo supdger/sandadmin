@@ -671,7 +671,11 @@ function gdMain(array $argv): int
         $metrics = null;
         $metricsBody = '';
         for ($attempt = 0; $attempt < 12; $attempt++) {
-            gdHttpGet($httpPort, '/health/live', 0.2);
+            // 双 worker 轮询时一对固定请求会永远错开；奇偶轮次改变前置探针数，
+            // 保证至少一轮抓取落到刚刚记过 live 请求的同一个真实 worker。
+            for ($probe = 0; $probe < ($attempt % 2) + 1; $probe++) {
+                gdHttpGet($httpPort, '/health/live', 0.2);
+            }
             $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
             $metricsBody = (string) ($metrics['body'] ?? '');
             if (($metrics['status'] ?? null) === 200 && str_contains($metricsBody, 'sandadmin_http_requests_total')) {

@@ -11,8 +11,13 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Auth\RecoveryDeliveryWorker;
 use Sandadmin\Module\Auth\RecoveryQueueCipher;
+use Sandadmin\Domain\Security\RecoveryCode;
+use Sandadmin\Domain\Security\Totp;
+use Sandadmin\Infra\Crypto\Crypto;
+use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Module\Org\OrgSql;
 
 /**
@@ -35,6 +40,13 @@ final class ContractSuccessFixtures
             'authRecoverySmsCode',
             'authRecoveryVerification',
             'authRecoveryPassword',
+            'mfaStatus',
+            'mfaDestroy',
+            'mfaEnrollmentStart',
+            'mfaEnrollmentConfirm',
+            'mfaRecoveryCodesReplace',
+            'authSudoVerify',
+            'usersResetMfa',
         ], true);
     }
 
@@ -47,6 +59,13 @@ final class ContractSuccessFixtures
             'authRecoverySmsCode' => self::smsCode(),
             'authRecoveryVerification' => self::verification(),
             'authRecoveryPassword' => self::password(),
+            'mfaStatus' => self::mfaStatus(),
+            'mfaDestroy' => self::mfaDestroy(),
+            'mfaEnrollmentStart' => self::mfaEnrollmentStart(),
+            'mfaEnrollmentConfirm' => self::mfaEnrollmentConfirm(),
+            'mfaRecoveryCodesReplace' => self::mfaRecoveryCodesReplace(),
+            'authSudoVerify' => self::authSudoVerify(),
+            'usersResetMfa' => self::usersResetMfa(),
             default => throw new \InvalidArgumentException('没有成功路径夹具'),
         };
     }
@@ -116,6 +135,175 @@ final class ContractSuccessFixtures
         TestCase::assertTrue(password_verify($newPassword, $hash));
     }
 
+    private static function mfaStatus(): void
+    {
+        $account = self::seedAdminSession();
+        [$status, $body] = self::http('GET', '/api/admin/v1/me/mfa', null, self::cookieHeaders($account['token']));
+        TestCase::assertSame(200, $status, (string) json_encode($body, JSON_UNESCAPED_UNICODE));
+        $data = self::data($body);
+        TestCase::assertSame(false, $data['enabled'] ?? null);
+    }
+
+    private static function mfaEnrollmentStart(): void
+    {
+        $account = self::seedAdminSession();
+        [$status, $body] = self::http('POST', '/api/admin/v1/me/mfa/enrollments', null, self::cookieHeaders($account['token']));
+        TestCase::assertSame(200, $status, (string) json_encode($body, JSON_UNESCAPED_UNICODE));
+        $data = self::data($body);
+        TestCase::assertIsString($data['secret'] ?? null);
+        TestCase::assertIsString($data['otpauth_url'] ?? null);
+    }
+
+    private static function mfaEnrollmentConfirm(): void
+    {
+        $account = self::seedAdminSession();
+        $enrollment = self::startEnrollmentHttp($account);
+        $secret = $enrollment['secret'] ?? null;
+        if (!is_string($secret)) {
+            TestCase::fail('MFA 绑定响应缺少 secret');
+        }
+        $code = Totp::codeAt($secret, time());
+        [$status, $body] = self::http('POST', '/api/admin/v1/me/mfa/enrollments/confirm', ['code' => $code], self::cookieHeaders($account['token']));
+        TestCase::assertSame(200, $status, (string) json_encode($body, JSON_UNESCAPED_UNICODE));
+        $data = self::data($body);
+        TestCase::assertSame(true, $data['enabled'] ?? null);
+        TestCase::assertIsArray($data['recovery_codes'] ?? null);
+        TestCase::assertCount(10, $data['recovery_codes']);
+    }
+
+    private static function authSudoVerify(): void
+    {
+        $account = self::seedAdminSession();
+        [$status, $body] = self::http('POST', '/api/admin/v1/auth/sudo', [
+            'password' => $account['password'],
+        ], self::cookieHeaders($account['token']));
+        TestCase::assertSame(200, $status, (string) json_encode($body, JSON_UNESCAPED_UNICODE));
+        $data = self::data($body);
+        TestCase::assertSame('general', $data['sudo_scope'] ?? null);
+        TestCase::assertIsString($data['sudo_until_time'] ?? null);
+    }
+
+    private static function mfaRecoveryCodesReplace(): void
+    {
+        $account = self::seedAdminSession();
+        self::enableMfa($account['user_id']);
+        self::grantSudo($account['session_id']);
+        [$status, $body] = self::http('POST', '/api/admin/v1/me/mfa/recovery-codes', null, self::cookieHeaders($account['token']));
+        TestCase::assertSame(200, $status, (string) json_encode($body, JSON_UNESCAPED_UNICODE));
+        $data = self::data($body);
+        TestCase::assertIsArray($data['recovery_codes'] ?? null);
+        TestCase::assertCount(10, $data['recovery_codes']);
+    }
+
+    private static function mfaDestroy(): void
+    {
+        $account = self::seedAdminSession();
+        self::enableMfa($account['user_id']);
+        self::grantSudo($account['session_id']);
+        [$status, $body] = self::http('DELETE', '/api/admin/v1/me/mfa', null, self::cookieHeaders($account['token']));
+        TestCase::assertSame(200, $status, (string) json_encode($body, JSON_UNESCAPED_UNICODE));
+        self::data($body);
+        TestCase::assertSame(0, OrgSql::int(self::db()->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_mfa_credential WHERE user_id = ?',
+            [$account['user_id']],
+        )));
+    }
+
+    private static function usersResetMfa(): void
+    {
+        $operator = self::seedAdminSession(true);
+        $target = self::seedAdminSession();
+        self::enableMfa($operator['user_id']);
+        self::enableMfa($target['user_id']);
+        self::grantSudo($operator['session_id']);
+        [$status, $body] = self::http(
+            'DELETE',
+            '/api/admin/v1/users/' . $target['user_id'] . '/mfa',
+            null,
+            self::cookieHeaders($operator['token']),
+        );
+        TestCase::assertSame(200, $status, (string) json_encode($body, JSON_UNESCAPED_UNICODE));
+        self::data($body);
+        TestCase::assertSame(0, OrgSql::int(self::db()->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_mfa_credential WHERE user_id = ?',
+            [$target['user_id']],
+        )));
+    }
+
+    /**
+     * @param array{token: string} $account
+     * @return array<string, mixed>
+     */
+    private static function startEnrollmentHttp(array $account): array
+    {
+        [$status, $body] = self::http('POST', '/api/admin/v1/me/mfa/enrollments', null, self::cookieHeaders($account['token']));
+        TestCase::assertSame(200, $status, (string) json_encode($body, JSON_UNESCAPED_UNICODE));
+        $data = self::data($body);
+        TestCase::assertIsString($data['secret'] ?? null);
+
+        return $data;
+    }
+
+    private static function enableMfa(int $userId): void
+    {
+        $key = 'v1=' . base64_encode(str_repeat('c', 32));
+        $crypto = new Crypto(EnvKeyProvider::fromSpec($key, ''));
+        self::db()->insert('sand_system_mfa_credential', [
+            'user_id' => $userId,
+            'secret_ciphertext' => $crypto->encrypt(Totp::generateSecret()),
+            'confirmed_time' => gmdate('Y-m-d H:i:s'),
+        ]);
+    }
+
+    private static function grantSudo(int $sessionId): void
+    {
+        $driver = (string) (self::db()->getParams()['driver'] ?? '');
+        $expire = $driver === 'pdo_mysql'
+            ? "DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 10 MINUTE)"
+            : "CURRENT_TIMESTAMP + INTERVAL '10 minutes'";
+        self::db()->executeStatement(
+            'UPDATE sand_system_session SET sudo_until_time = ' . $expire . ", sudo_scope = 'general' WHERE id = ?",
+            [$sessionId],
+        );
+    }
+
+    /** @return array{username: string, user_id: int, session_id: int, token: string, password: string} */
+    private static function seedAdminSession(bool $super = false): array
+    {
+        $account = self::seedUser();
+        $password = 'Aa1Session' . bin2hex(random_bytes(4));
+        self::db()->update('sand_system_user', [
+            'password_hash' => password_hash($password, PASSWORD_ARGON2ID),
+            'is_super' => (int) SqlDialect::fromConnection(self::db())->booleanValue($super),
+        ], ['id' => $account['user_id']]);
+        $token = bin2hex(random_bytes(32));
+        self::db()->insert('sand_system_session', [
+            'user_id' => $account['user_id'],
+            'token_hash' => hash('sha256', $token),
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => gmdate('Y-m-d H:i:s', time() + 3600),
+        ]);
+        $sessionId = OrgSql::int(self::db()->fetchOne(
+            'SELECT id FROM sand_system_session WHERE token_hash = ?',
+            [hash('sha256', $token)],
+        ));
+
+        return [
+            'username' => $account['username'],
+            'user_id' => $account['user_id'],
+            'session_id' => $sessionId,
+            'token' => $token,
+            'password' => $password,
+        ];
+    }
+
+    /** @return array<string, string> */
+    private static function cookieHeaders(string $token): array
+    {
+        return ['Cookie' => 'sandadmin_session=' . $token];
+    }
+
     /** @return array{username: string, user_id: int} */
     private static function seedUser(): array
     {
@@ -168,11 +356,15 @@ final class ContractSuccessFixtures
 
     /**
      * @param array<string, mixed>|null $payload
+     * @param array<string, string> $extraHeaders
      * @return array{0: int, 1: array<string, mixed>}
      */
-    private static function http(string $method, string $path, ?array $payload = null): array
+    private static function http(string $method, string $path, ?array $payload = null, array $extraHeaders = []): array
     {
         $headers = "Accept: application/json\r\nOrigin: https://admin.example.com\r\nX-Requested-With: XMLHttpRequest\r\n";
+        foreach ($extraHeaders as $name => $value) {
+            $headers .= $name . ': ' . $value . "\r\n";
+        }
         $content = '';
         if ($payload !== null) {
             $headers .= "Content-Type: application/json\r\n";
@@ -269,6 +461,7 @@ final class ContractSuccessFixtures
             'SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS' => '10',
             'SAND_SITE_ORIGIN' => 'https://admin.example.com',
             'SAND_RECOVERY_QUEUE_KEY' => base64_encode(self::QUEUE_KEY),
+            'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(str_repeat('c', 32)),
             'SAND_RECOVERY_SMTP_HOST' => '127.0.0.1',
             'SAND_RECOVERY_SMTP_PORT' => '9',
             'SAND_RECOVERY_SMTP_ENCRYPTION' => 'tls',

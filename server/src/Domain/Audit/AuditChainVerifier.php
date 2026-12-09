@@ -27,8 +27,29 @@ final readonly class AuditChainVerifier
         if ($cursorBatchSize < 1 || $cursorBatchSize > 1000) {
             throw new \InvalidArgumentException('审计链游标批量必须是 1-1000 的整数');
         }
-        $head = $reader->chainHead($chainKey);
         $checkpoint = $checkpointStore->checkpoint($chainKey);
+        if ($reader instanceof AuditConsistentReaderInterface) {
+            /** @var AuditChainHead $consistentHead */
+            $consistentHead = $reader->consistentRead(
+                fn (): AuditChainHead => $this->verifySnapshot($reader, $chainKey, $checkpoint, $cursorBatchSize),
+            );
+        } else {
+            $consistentHead = $this->verifySnapshot($reader, $chainKey, $checkpoint, $cursorBatchSize);
+        }
+        if ($consistentHead->sequence > 0) {
+            $checkpointStore->saveCheckpoint(new AuditChainCheckpoint($chainKey, $consistentHead->sequence, $consistentHead->hash));
+        }
+
+        return $consistentHead;
+    }
+
+    private function verifySnapshot(
+        AuditChainReaderInterface $reader,
+        string $chainKey,
+        ?AuditChainCheckpoint $checkpoint,
+        int $cursorBatchSize,
+    ): AuditChainHead {
+        $head = $reader->chainHead($chainKey);
         if ($checkpoint instanceof AuditChainCheckpoint && $checkpoint->sequence > $head->sequence) {
             throw new AuditChainViolationException('审计链头低于可信检查点，存在回滚或尾部截断');
         }
@@ -69,10 +90,6 @@ final readonly class AuditChainVerifier
         if (!$checkpointMatched) {
             throw new AuditChainViolationException('审计链缺少可信检查点位置，存在截断或替换');
         }
-        if ($head->sequence > 0) {
-            $checkpointStore->saveCheckpoint(new AuditChainCheckpoint($chainKey, $head->sequence, $head->hash));
-        }
-
         return $head;
     }
 

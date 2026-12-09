@@ -292,22 +292,16 @@ final class PasswordRecoveryService
         if ($this->cipher === null) {
             return;
         }
-        $active = OrgSql::int($this->connection->fetchOne(
-            "SELECT COUNT(*) FROM sand_system_recovery_outbox WHERE state IN ('pending', 'sending')",
-        ));
-        if ($active >= self::MAX_ACTIVE_OUTBOX) {
-            return;
-        }
         $dialect = SqlDialect::fromConnection($this->connection);
-        $this->connection->executeStatement(
-            'INSERT INTO sand_system_recovery_outbox (id, ticket_id, channel, payload_envelope, next_retry_time)'
-            . ' VALUES (:id, NULL, :channel, :envelope, CURRENT_TIMESTAMP - ' . $dialect->intervalExpression(1, 'second') . ')',
-            [
-                'id' => SnowflakeRuntime::next(),
-                'channel' => $channel,
-                'envelope' => $this->cipher->seal($channel, $account, ''),
-            ],
-        );
+        $this->connection->transactional(function () use ($account, $channel, $dialect): void {
+            $this->insertOutboxIfCapacity(
+                SnowflakeRuntime::next(),
+                null,
+                $channel,
+                $this->cipher->seal($channel, $account, ''),
+                $dialect,
+            );
+        });
     }
 
     /**
@@ -315,11 +309,11 @@ final class PasswordRecoveryService
      * 存在、不存在、未绑定联系方式和出箱已满都不向调用方分支；票据与投递信封在同一事务写入。
      * @internal 只供恢复投递进程调用，不是页面/插件接口。
      */
-    public function processProof(string $account, string $channel, ?PasswordResetDelivery $delivery = null): void
+    public function processProof(string $account, string $channel, ?PasswordResetDelivery $delivery = null, ?int $requestOutboxId = null): bool
     {
         $user = $this->findUser($account);
         if ($user === null) {
-            return;
+            return false;
         }
         $target = $channel === 'email'
             ? OrgSql::str($user['email'] ?? null)
@@ -328,7 +322,7 @@ final class PasswordRecoveryService
             ? filter_var($target, FILTER_VALIDATE_EMAIL) !== false
             : preg_match('/^1[0-9]{10}$/', $target) === 1;
         if (!$usable) {
-            return;
+            return false;
         }
         if ($channel === 'email') {
             $ticket = ResetToken::generate();
@@ -339,17 +333,18 @@ final class PasswordRecoveryService
             $proof = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
             $code = $proof;
         }
-        $this->storeTicket(
+        return $this->storeTicket(
             OrgSql::int($user['id'] ?? null),
             OrgSql::int($user['contact_version'] ?? 0),
             $channel,
             $target,
             $ticket,
             $code,
+            $requestOutboxId,
         );
     }
 
-    private function storeTicket(int $userId, int $contactVersion, string $channel, string $target, ?ResetToken $ticket, ?string $code): bool
+    private function storeTicket(int $userId, int $contactVersion, string $channel, string $target, ?ResetToken $ticket, ?string $code, ?int $requestOutboxId = null): bool
     {
         if ($userId <= 0 || $contactVersion <= 0 || $this->cipher === null) {
             return false;
@@ -364,7 +359,7 @@ final class PasswordRecoveryService
         $ticketId = SnowflakeRuntime::next();
         $outboxId = SnowflakeRuntime::next();
         $stored = false;
-        $this->connection->transactional(function () use ($userId, $contactVersion, $channel, $target, $ticket, $codeHash, $dialect, $ticketId, $outboxId, $envelope, &$stored): void {
+        $this->connection->transactional(function () use ($userId, $contactVersion, $channel, $target, $ticket, $codeHash, $dialect, $ticketId, $outboxId, $envelope, $requestOutboxId, &$stored): void {
             $locked = $this->connection->fetchAssociative(
                 'SELECT id, email, phone, contact_version FROM sand_system_user WHERE id = :id FOR UPDATE',
                 ['id' => $userId],
@@ -412,20 +407,66 @@ final class PasswordRecoveryService
                     'code' => $codeHash,
                 ],
             );
-            $this->connection->executeStatement(
-                'INSERT INTO sand_system_recovery_outbox (id, ticket_id, channel, payload_envelope, next_retry_time)'
-                . ' VALUES (:id, :ticket, :channel, :envelope, CURRENT_TIMESTAMP - ' . $dialect->intervalExpression(1, 'second') . ')',
-                [
-                    'id' => $outboxId,
-                    'ticket' => $ticketId,
-                    'channel' => $channel,
-                    'envelope' => $envelope,
-                ],
-            );
+            if ($requestOutboxId !== null) {
+                $changed = $this->connection->executeStatement(
+                    'UPDATE sand_system_recovery_outbox SET ticket_id = :ticket, channel = :channel, payload_envelope = :envelope,'
+                    . ' state = \'pending\', attempt_count = 0, next_retry_time = CURRENT_TIMESTAMP - ' . $dialect->intervalExpression(1, 'second') . ','
+                    . ' update_time = CURRENT_TIMESTAMP WHERE id = :id AND ticket_id IS NULL',
+                    [
+                        'ticket' => $ticketId,
+                        'channel' => $channel,
+                        'envelope' => $envelope,
+                        'id' => $requestOutboxId,
+                    ],
+                );
+                $stored = $changed === 1;
+                return;
+            }
+            if (!$this->insertOutboxIfCapacity($outboxId, $ticketId, $channel, $envelope, $dialect)) {
+                throw AuthException::recoveryUnavailable();
+            }
             $stored = true;
         });
 
         return $stored;
+    }
+
+    /** 容量计数和出箱插入在同一事务、同一互斥行锁内完成；满员返回 false，绝不先数后插。 */
+    private function insertOutboxIfCapacity(int $outboxId, ?int $ticketId, string $channel, string $envelope, SqlDialect $dialect): bool
+    {
+        if ($envelope === '') {
+            return false;
+        }
+        $forUpdate = stripos($this->connection->getDriver()::class, 'sqlite') === false ? ' FOR UPDATE' : '';
+        $mutex = $this->connection->fetchAssociative(
+            'SELECT scope FROM sand_system_recovery_outbox_mutex WHERE scope = :scope' . $forUpdate,
+            ['scope' => 'global'],
+        );
+        if ($mutex === false) {
+            throw AuthException::recoveryUnavailable();
+        }
+        // MySQL REPEATABLE READ 下，事务前段的用户行锁读不会刷新后续普通 COUNT 快照；
+        // 聚合并发容量必须走当前读的 FOR UPDATE 形态。PostgreSQL 禁止聚合带锁，
+        // 但其 READ COMMITTED 每条语句本就拿新快照。
+        $countLock = $dialect->isMysql() ? ' FOR UPDATE' : '';
+        $active = OrgSql::int($this->connection->fetchOne(
+            "SELECT COUNT(*) FROM sand_system_recovery_outbox WHERE state IN ('pending', 'sending')" . $countLock,
+        ));
+        if ($active >= self::MAX_ACTIVE_OUTBOX) {
+            return false;
+        }
+        $this->connection->executeStatement(
+            'INSERT INTO sand_system_recovery_outbox (id, ticket_id, channel, payload_envelope, next_retry_time)'
+            . ' VALUES (:id, :ticket, :channel, :envelope, CURRENT_TIMESTAMP - ' . $dialect->intervalExpression(1, 'second') . ')',
+            [
+                'id' => $outboxId,
+                'ticket' => $ticketId,
+                'channel' => $channel,
+                'envelope' => $envelope,
+            ],
+        );
+
+        return true;
     }
 
     /** @param array<string, mixed> $row */

@@ -47,6 +47,8 @@ export default {
     confirmPasswordPlaceholder: '请再输入一次新密码',
     passwordRequired: '请输入新密码',
     confirmRequired: '请再输入一次新密码',
+    secondFactor: '双因素验证码（如已开启）',
+    secondFactorPlaceholder: '输入验证器验证码或恢复码；未开启可留空',
     passwordMismatch: '两次输入的密码不一样',
     backLogin: '返回登录',
     resetTitle: '设置新密码',

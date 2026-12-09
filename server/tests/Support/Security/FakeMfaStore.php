@@ -87,32 +87,53 @@ final class FakeMfaStore implements MfaStore
         $this->credentials[$userId] = new MfaCredential($userId, $secretCiphertext, null, null, $existing === null ? 1 : $existing->credentialVersion + 1);
     }
 
-    public function replaceActiveSecret(int $userId, string $secretCiphertext, int $credentialVersion): bool
+    public function replaceActiveSecret(int $userId, string $secretCiphertext, int $credentialVersion, int $sessionId, \DateTimeImmutable $expireTime): bool
     {
         $existing = $this->credentials[$userId] ?? null;
         if ($existing === null || !$existing->isActive() || $existing->credentialVersion !== $credentialVersion) {
             return false;
         }
-        $this->credentials[$userId] = new MfaCredential($userId, $secretCiphertext, null, null, $credentialVersion + 1);
+        $this->credentials[$userId] = new MfaCredential(
+            $userId,
+            $existing->secretCiphertext,
+            $existing->confirmedTime,
+            $existing->lastTotpCounter,
+            $credentialVersion + 1,
+            $secretCiphertext,
+            $sessionId,
+            $expireTime,
+        );
 
         return true;
     }
 
-    public function confirmCredential(int $userId, int $totpCounter, int $credentialVersion, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null): bool
+    public function confirmCredential(int $userId, int $totpCounter, int $credentialVersion, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null, ?int $sessionId = null): bool
     {
         $existing = $this->credentials[$userId] ?? null;
-        if ($existing === null || $existing->isActive() || $existing->credentialVersion !== $credentialVersion) {
+        if ($existing === null || $existing->credentialVersion !== $credentialVersion) {
             return false;
+        }
+        $secret = $existing->secretCiphertext;
+        $version = $existing->credentialVersion;
+        if ($existing->isActive()) {
+            if (!$existing->hasRebindCandidate()
+                || $existing->pendingSecretCiphertext === null
+                || $existing->pendingSessionId !== $sessionId
+                || $existing->pendingExpireTime === null) {
+                return false;
+            }
+            $secret = $existing->pendingSecretCiphertext;
+            $version++;
         }
         if ($existing->lastTotpCounter !== null && $existing->lastTotpCounter >= $totpCounter) {
             return false;
         }
         $this->credentials[$userId] = new MfaCredential(
             $userId,
-            $existing->secretCiphertext,
+            $secret,
             new \DateTimeImmutable('now', new \DateTimeZone('UTC')),
             $totpCounter,
-            $existing->credentialVersion,
+            $version,
         );
         $this->replaceRecoveryCodes($userId, $recoveryDigests);
         if ($auditEvent !== null) {
@@ -137,6 +158,9 @@ final class FakeMfaStore implements MfaStore
             $existing->confirmedTime,
             $totpCounter,
             $existing->credentialVersion,
+            $existing->pendingSecretCiphertext,
+            $existing->pendingSessionId,
+            $existing->pendingExpireTime,
         );
 
         return true;

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Auth;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Module\Auth\PasswordResetDelivery;
 use Sandadmin\Module\Auth\RecoveryQueueCipher;
 
 final class RecoveryDeliveryWorkerTest extends TestCase
@@ -23,6 +24,17 @@ final class RecoveryDeliveryWorkerTest extends TestCase
         self::assertStringContainsString('pending', $worker);
         self::assertStringContainsString('next_retry_time', $worker);
         self::assertStringContainsString('purgeFinished', $worker);
+    }
+
+
+    public function testMovedFailureDoubleFailsDeliveryExplicitly(): void
+    {
+        $delivery = new FailingResetDelivery();
+
+        self::assertSame('email', $delivery->channel());
+        self::assertTrue($delivery->available());
+        $this->expectException(\RuntimeException::class);
+        $delivery->sendResetProof('user@example.com', 'proof');
     }
 
     public function testCipherReopensOnlyUntouchedEnvelope(): void
@@ -46,5 +58,24 @@ final class RecoveryDeliveryWorkerTest extends TestCase
         $envelope = $cipher->seal('email', 'account-name', '');
 
         self::assertSame(['channel' => 'email', 'target' => 'account-name', 'proof' => ''], $cipher->open($envelope));
+    }
+}
+
+/** 单元测试专用故障投递替身；集成测试改用真实数据库故障，不再手写该类。 */
+final class FailingResetDelivery implements PasswordResetDelivery
+{
+    public function channel(): string
+    {
+        return 'email';
+    }
+
+    public function available(): bool
+    {
+        return true;
+    }
+
+    public function sendResetProof(string $target, string $proof): void
+    {
+        throw new \RuntimeException('delivery down');
     }
 }

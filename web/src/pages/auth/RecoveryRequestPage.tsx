@@ -134,7 +134,7 @@ export default function RecoveryRequestPage() {
     setSubmitting(true);
     setError(null);
     try {
-      await resetRecoveryPassword(ticket, parsed.data.newPassword);
+      await resetRecoveryPassword(ticket, parsed.data.newPassword, typeof values.secondFactor === 'string' ? values.secondFactor : '');
       setTicket('');
       setStep('success');
     } catch (e) {
@@ -261,6 +261,11 @@ export default function RecoveryRequestPage() {
                     label={t('recovery.confirmPassword')}
                     placeholder={t('recovery.confirmPasswordPlaceholder')}
                     rules={[{ required: true, message: t('recovery.confirmRequired') }]}
+                  />
+                  <Form.Input
+                    field="secondFactor"
+                    label={t('recovery.secondFactor')}
+                    placeholder={t('recovery.secondFactorPlaceholder')}
                   />
                   <Button htmlType="submit" type="primary" theme="solid" block loading={submitting}>
                     {t('recovery.resetSubmit')}

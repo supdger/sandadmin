@@ -130,6 +130,27 @@ final class MigrationRunnerTest extends TestCase
         self::assertTrue($this->tableExists('sand_system_audit_outbox'));
         self::assertTrue($this->tableExists('sand_system_audit_outbox_mutex'));
 
+        // 真实 mfa_reset 吊销记录必须能随 0021 回退：回退先映射到旧约束可表示的
+        // password_reset，revoked_time 保留，不能因枚举不兼容让整张会话表回退失败。
+        $this->conn()->insert('sand_system_dept', ['name' => '迁移回退部']);
+        $deptId = (int) $this->conn()->lastInsertId();
+        $this->conn()->insert('sand_system_user', [
+            'phone' => '13800019999',
+            'nickname' => '迁移回退用户',
+            'password_hash' => '$argon2id$v=19$m=65536,t=4,p=1$Z3BMNlJCL3l5cThTU1VSZQ$Ei/ZnPWGw93UuP71us8kdsAHT41Z6jkRRhmoA1gcw8k',
+            'dept_id' => $deptId,
+        ]);
+        $resetUserId = (int) $this->conn()->lastInsertId();
+        $this->conn()->insert('sand_system_session', [
+            'user_id' => $resetUserId,
+            'token_hash' => hash('sha256', 'migration-mfa-reset-session'),
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => self::dialect() === MigrationDialect::Mysql ? gmdate('Y-m-d H:i:s', time() + 3600) : gmdate('Y-m-d H:i:sP', time() + 3600),
+            'revoked_time' => self::dialect() === MigrationDialect::Mysql ? gmdate('Y-m-d H:i:s') : gmdate('Y-m-d H:i:sP'),
+            'revoked_reason' => 'mfa_reset',
+        ]);
+
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
             ['0027', '0026', '0025', '0024', '0023', '0022', '0021', '0020', '0007', '0006', '0005', '0004'],
@@ -152,6 +173,13 @@ final class MigrationRunnerTest extends TestCase
         self::assertFalse($this->tableExists('sand_system_mfa_recovery_code'));
         self::assertFalse($this->tableExists('sand_system_recovery_ticket'));
         self::assertFalse($this->tableExists('sand_system_password_history'));
+        $mapped = $this->conn()->fetchAssociative(
+            'SELECT revoked_time, revoked_reason FROM sand_system_session WHERE token_hash = ?',
+            [hash('sha256', 'migration-mfa-reset-session')],
+        );
+        self::assertIsArray($mapped);
+        self::assertSame('password_reset', $mapped['revoked_reason']);
+        self::assertNotNull($mapped['revoked_time']);
 
         $report = $runner->upgrade();
         self::assertCount(12, $report['executed']);

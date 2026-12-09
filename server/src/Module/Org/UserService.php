@@ -12,6 +12,7 @@ use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Domain\Auth\DataScopeConstraint;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\CsvCellCodec;
@@ -145,8 +146,10 @@ final class UserService
                 $currentFlags = $this->flagsForRoles($draft['role_ids']);
                 $this->assertGrantableRoles($draft['role_ids'], $currentActor);
                 $this->assertSudo($currentFlags['is_super'], $currentActor);
+                $actorScopeBeforeGrant = $this->scopes->resolveForActor($currentActor);
                 $createdId = $this->insertUser($draft, $currentFlags['is_super'], $currentFlags['is_admin'], $currentActor->userId);
                 $this->replaceRoles($createdId, $draft['role_ids']);
+                $this->assertPostGrantScopeWithinActor($createdId, $actorScopeBeforeGrant);
                 $this->audit->record(
                     $currentActor,
                     'user',
@@ -224,7 +227,10 @@ final class UserService
                         'id' => $id,
                     ],
                 );
+                $actorScopeBeforeGrant = $this->scopes->resolveForActor($currentActor);
                 $this->replaceRoles($id, $draft['role_ids']);
+                $this->assertPostGrantScopeWithinActor($id, $actorScopeBeforeGrant);
+                $this->restrictSessionsIfMfaRequired($id);
                 $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_USER_ROLES_CHANGED);
                 if ($contactChanged) {
                     $this->revokeRecoveryTickets($id);
@@ -596,6 +602,7 @@ final class UserService
             $this->assertSudo($this->isTruthy($current['is_super'] ?? null) || $flags['is_super'], $currentActor);
             $stillEnabled = OrgSql::int($current['status'] ?? 1) === 1;
             $this->guardLastAdmin($id, $stillEnabled && $flags['is_super']);
+            $actorScopeBeforeGrant = $this->scopes->resolveForActor($currentActor);
             $this->replaceRoles($id, $roleIds);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin,'
@@ -606,6 +613,8 @@ final class UserService
                     'id' => $id,
                 ],
             );
+            $this->assertPostGrantScopeWithinActor($id, $actorScopeBeforeGrant);
+            $this->restrictSessionsIfMfaRequired($id);
             $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_USER_ROLES_CHANGED);
             $this->audit->record($currentActor, 'user', 'assign-role', '调整了用户' . $nickname . '的角色', 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
@@ -898,6 +907,45 @@ final class UserService
         return $current;
     }
 
+    /** 角色赋予管理权限或强制 MFA 后，未绑定账号的旧会话立刻降为受限范围。 */
+    private function restrictSessionsIfMfaRequired(int $userId): void
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT u.is_super,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_user_role aur'
+            . ' JOIN sand_system_role ar ON ar.id = aur.role_id AND ar.status = 1'
+            . ' JOIN sand_system_role_permission arp ON arp.role_id = ar.id'
+            . ' WHERE aur.user_id = u.id AND arp.permission_code IN (:admin_codes)'
+            . ' ) AS effective_admin,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_user_role mr'
+            . ' JOIN sand_system_role rr ON rr.id = mr.role_id AND rr.status = 1 AND rr.must_enroll_mfa'
+            . ' WHERE mr.user_id = u.id'
+            . ' ) AS role_requires_mfa,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_mfa_credential mc'
+            . ' WHERE mc.user_id = u.id AND mc.confirmed_time IS NOT NULL'
+            . ' ) AS has_mfa'
+            . ' FROM sand_system_user u WHERE u.id = :user_id',
+            ['user_id' => $userId, 'admin_codes' => self::ADMIN_CODES],
+            ['admin_codes' => ArrayParameterType::STRING],
+        );
+        if (!is_array($row)) {
+            return;
+        }
+        $required = $this->isTruthy($row['is_super'] ?? null)
+            || $this->isTruthy($row['effective_admin'] ?? null)
+            || $this->isTruthy($row['role_requires_mfa'] ?? null);
+        if ($required && !$this->isTruthy($row['has_mfa'] ?? null)) {
+            $this->connection->executeStatement(
+                "UPDATE sand_system_session SET access_scope = 'mfa_enroll'"
+                . ' WHERE user_id = :user_id AND revoked_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
+                ['user_id' => $userId],
+            );
+        }
+    }
+
     private function isTruthy(mixed $value): bool
     {
         return $value === true || $value === 't' || OrgSql::int($value) === 1;
@@ -936,6 +984,48 @@ final class UserService
             ['role_ids' => ArrayParameterType::INTEGER],
         ) as $code) {
             if (is_string($code) && !isset($held[$code])) {
+                throw OrgException::denied();
+            }
+        }
+    }
+
+    /**
+     * 授权后的目标有效数据范围必须被操作人自己的有效范围覆盖。
+     * 该检查用角色替换前已重验的操作人范围，对照角色替换后同事务内的目标范围；自授与代授扩权都拒绝。
+     */
+    private function assertPostGrantScopeWithinActor(int $targetUserId, DataScopeConstraint $actorScope): void
+    {
+        $target = $this->requireAlive($targetUserId);
+        $targetActor = new OrgActor(
+            $targetUserId,
+            OrgSql::str($target['nickname'] ?? null),
+            ($target['dept_id'] ?? null) === null ? null : OrgSql::int($target['dept_id']),
+            $this->isTruthy($target['is_super'] ?? null),
+            [],
+        );
+        $targetScope = $this->scopes->resolveForActor($targetActor);
+        if ($targetScope->unrestricted) {
+            if (!$actorScope->unrestricted) {
+                throw OrgException::denied();
+            }
+
+            return;
+        }
+        $targetDeptId = ($target['dept_id'] ?? null) === null ? null : OrgSql::int($target['dept_id']);
+        if ($targetScope->selfUserId !== null && !$actorScope->allowsUser($targetUserId, $targetDeptId)) {
+            throw OrgException::denied();
+        }
+        $deptIds = $targetScope->deptTreeIds;
+        foreach ($targetScope->customDeptIds as $deptId) {
+            if (!in_array($deptId, $deptIds, true)) {
+                $deptIds[] = $deptId;
+            }
+        }
+        if ($targetScope->ownDeptId !== null && !in_array($targetScope->ownDeptId, $deptIds, true)) {
+            $deptIds[] = $targetScope->ownDeptId;
+        }
+        foreach ($deptIds as $deptId) {
+            if (!$actorScope->allowsDept($deptId)) {
                 throw OrgException::denied();
             }
         }
@@ -1107,7 +1197,13 @@ final class UserService
     private function sessionAccessScope(int $userId): string
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT u.is_admin,'
+            'SELECT u.is_super,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_user_role aur'
+            . ' JOIN sand_system_role ar ON ar.id = aur.role_id AND ar.status = 1'
+            . ' JOIN sand_system_role_permission arp ON arp.role_id = ar.id'
+            . ' WHERE aur.user_id = u.id AND arp.permission_code IN (:admin_codes)'
+            . ' ) AS effective_admin,'
             . ' EXISTS ('
             . ' SELECT 1 FROM sand_system_user_role ur'
             . ' JOIN sand_system_role r ON r.id = ur.role_id'
@@ -1118,12 +1214,15 @@ final class UserService
             . ' WHERE c.user_id = u.id AND c.confirmed_time IS NOT NULL'
             . ' ) AS has_mfa'
             . ' FROM sand_system_user u WHERE u.id = :id AND u.delete_time IS NULL',
-            ['id' => $userId],
+            ['id' => $userId, 'admin_codes' => self::ADMIN_CODES],
+            ['admin_codes' => ArrayParameterType::STRING],
         );
         if ($row === false) {
             return 'general';
         }
-        $required = $this->truthy($row['is_admin'] ?? null) || $this->truthy($row['role_requires_mfa'] ?? null);
+        $required = $this->truthy($row['is_super'] ?? null)
+            || $this->truthy($row['effective_admin'] ?? null)
+            || $this->truthy($row['role_requires_mfa'] ?? null);
 
         return $required && !$this->truthy($row['has_mfa'] ?? null) ? 'mfa_enroll' : 'general';
     }

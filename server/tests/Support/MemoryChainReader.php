@@ -9,15 +9,22 @@ namespace Sandadmin\Tests\Support;
 
 use Sandadmin\Domain\Audit\AuditChainHead;
 use Sandadmin\Domain\Audit\AuditChainReaderInterface;
+use Sandadmin\Domain\Audit\AuditConsistentReaderInterface;
 use Sandadmin\Domain\Audit\AuditChainRecord;
 
-final class MemoryChainReader implements AuditChainReaderInterface
+final class MemoryChainReader implements AuditChainReaderInterface, AuditConsistentReaderInterface
 {
     /** @param list<AuditChainRecord> $records */
     public function __construct(
         private readonly array $records,
         private readonly AuditChainHead $head,
     ) {
+    }
+
+
+    public function consistentRead(\Closure $read): mixed
+    {
+        return $read->__invoke();
     }
 
     public function chainRecords(string $chainKey, int $afterSequence = 0, ?int $throughSequence = null, int $limit = 500): array

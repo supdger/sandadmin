@@ -50,19 +50,30 @@ final class LoginGuardHttpTest extends TestCase
             ], ['id' => $userId]);
             $connection->executeStatement('DELETE FROM sand_system_auth_throttle');
             $passwordSession = self::addSession($connection, $userId);
-
             $environment = $this->serverEnvironment($params, $port, $channelPort);
             [$startCode, $startOutput] = self::shell($server, $environment, 'php start.php start', true);
             self::assertSame(0, $startCode, $startOutput);
             $started = true;
             $this->waitLive($port);
 
-            // 第三步分步启用：完整 Cookie 登录链进后续 PR 前，FE0 Bearer 前端不能被新会话门禁拦住。
+            // 签发与验票走同一个开发登录端点；令牌本身必须验票，
+            // 不能靠 Bearer 非空另造管理员。
+            $available = self::curl('GET', 'http://127.0.0.1:' . $port . '/api/auth/dev-login/available');
+            self::assertSame(200, $available['status'], (string) json_encode($available['body']));
+            $availableData = $available['body']['data'] ?? null;
+            self::assertIsArray($availableData);
+            self::assertTrue($availableData['available'] ?? false, (string) json_encode($available['body']));
+            $login = self::curl('POST', 'http://127.0.0.1:' . $port . '/api/auth/dev-login', '{}', ['Content-Type: application/json']);
+            self::assertSame(200, $login['status'], (string) json_encode($login['body']));
+            $loginData = $login['body']['data'] ?? null;
+            self::assertIsArray($loginData);
+            $devToken = $loginData['access_token'] ?? null;
+            self::assertIsString($devToken);
             $legacy = self::curl(
                 'GET',
                 'http://127.0.0.1:' . $port . '/api/admin/v1/me',
                 null,
-                ['Authorization: Bearer fe0-transition-token'],
+                ['Authorization: Bearer ' . $devToken],
             );
             self::assertSame(200, $legacy['status'], (string) json_encode($legacy['body']));
             self::assertSame('OK', $legacy['body']['code'] ?? null);

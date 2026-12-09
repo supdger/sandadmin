@@ -111,36 +111,66 @@ final class DbalSecurityStoreTest extends TestCase
         $user = new SecurityUser($userId, 'u' . $userId, false, false);
         $secret = $this->mfa->startEnrollment($user)['secret'];
         $restrictedSession = $this->createSession($userId, str_repeat('4', 64));
-        $this->conn->executeStatement(
-            "UPDATE sand_system_session SET access_scope = 'mfa_enroll' WHERE id = ?",
-            [$restrictedSession],
-        );
+        $secondSession = $this->createSession($userId, str_repeat('5', 64));
+        foreach ([$restrictedSession, $secondSession] as $sessionId) {
+            $this->conn->executeStatement(
+                "UPDATE sand_system_session SET access_scope = 'mfa_enroll' WHERE id = ?",
+                [$sessionId],
+            );
+        }
         $code = Totp::codeAt($secret, time());
-        $enrolled = $this->mfa->confirmEnrollment($userId, $code);
+        $enrolled = $this->mfa->confirmEnrollment($userId, $code, null, $restrictedSession);
         self::assertSame(
             'general',
             $this->conn->fetchOne('SELECT access_scope FROM sand_system_session WHERE id = ?', [$restrictedSession]),
+        );
+        self::assertSame(
+            'mfa_enroll',
+            $this->conn->fetchOne('SELECT access_scope FROM sand_system_session WHERE id = ?', [$secondSession]),
+            '一次绑定只能提升完成验证的当前会话，不能把另一台设备一起放开',
         );
 
         $credential = $this->mfaStore->findCredential($userId);
         self::assertNotNull($credential);
         self::assertSame(1, $credential->credentialVersion);
-        $nextCounter = ($credential->lastTotpCounter ?? 0) + 1;
-        self::assertTrue($this->mfaStore->consumeTotpCounter($userId, $nextCounter, 1));
-        self::assertFalse($this->mfaStore->consumeTotpCounter($userId, $nextCounter - 1, 1));
-
         $digest = RecoveryCode::digest($enrolled['recovery_codes'][0]);
         self::assertNotNull($digest);
         self::assertTrue($this->mfaStore->consumeRecoveryCode($userId, $digest));
         self::assertFalse($this->mfaStore->consumeRecoveryCode($userId, $digest));
 
-        $replacement = $this->mfa->startRebindEnrollment($user)['secret'];
+        $beforeSecret = $this->conn->fetchOne('SELECT secret_ciphertext FROM sand_system_mfa_credential WHERE user_id = ?', [$userId]);
+        $replacement = $this->mfa->startRebindEnrollment($user, $restrictedSession)['secret'];
         $rebound = $this->mfaStore->findCredential($userId);
         self::assertNotNull($rebound);
         self::assertSame(2, $rebound->credentialVersion);
-        self::assertFalse($this->mfaStore->consumeTotpCounter($userId, $nextCounter + 10, 1));
-        self::assertFalse($this->mfaStore->confirmCredential($userId, $nextCounter + 10, 1, []));
-        self::assertTrue($this->mfaStore->confirmCredential($userId, $nextCounter + 10, 2, RecoveryCode::digests([RecoveryCode::generateBatch()[0]])));
+        self::assertNotNull($rebound->pendingSecretCiphertext);
+        self::assertSame($restrictedSession, $rebound->pendingSessionId);
+        self::assertSame($beforeSecret, $this->conn->fetchOne('SELECT secret_ciphertext FROM sand_system_mfa_credential WHERE user_id = ?', [$userId]));
+
+        $nextCounter = intdiv(time(), Totp::PERIOD_SECONDS) + 1;
+        $replacementKey = Totp::base32Decode($replacement);
+        self::assertNotNull($replacementKey);
+        $replacementCode = Totp::codeForCounter($replacementKey, $nextCounter);
+        try {
+            $this->mfa->confirmEnrollment($userId, $replacementCode, null, $secondSession);
+            self::fail('重绑确认不能换到非发起会话');
+        } catch (\Throwable) {
+            // 会话不匹配必须失败，下面用发起会话完成原子替换。
+        }
+        $this->mfa->confirmEnrollment($userId, $replacementCode, null, $restrictedSession);
+        $after = $this->conn->fetchAssociative('SELECT secret_ciphertext, pending_secret_ciphertext, pending_session_id, pending_expire_time FROM sand_system_mfa_credential WHERE user_id = ?', [$userId]);
+        self::assertIsArray($after);
+        self::assertNotSame($beforeSecret, $after['secret_ciphertext']);
+        self::assertNull($after['pending_secret_ciphertext']);
+        self::assertNull($after['pending_session_id']);
+        self::assertNull($after['pending_expire_time']);
+
+        $credential = $this->mfaStore->findCredential($userId);
+        self::assertNotNull($credential);
+        self::assertSame(3, $credential->credentialVersion);
+        $consumeCounter = ($credential->lastTotpCounter ?? 0) + 10;
+        self::assertTrue($this->mfaStore->consumeTotpCounter($userId, $consumeCounter, 3));
+        self::assertFalse($this->mfaStore->consumeTotpCounter($userId, $consumeCounter - 1, 3));
         self::assertNotSame($secret, $replacement);
     }
 

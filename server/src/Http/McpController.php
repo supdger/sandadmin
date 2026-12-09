@@ -14,9 +14,18 @@ use Sandadmin\Application\Mcp\ToolCatalog;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Mcp\CredentialVerifier;
+use Sandadmin\Domain\Mcp\McpIdentity;
 use Sandadmin\Domain\Stream\StreamWriterInterface;
-use Sandadmin\Domain\Tenancy\SingleOrgContext;
+use Sandadmin\Domain\Tenancy\DefaultShardResolver;
+use Sandadmin\Domain\Tenancy\OrgContextException;
+use Sandadmin\Domain\Tenancy\OrgContextInterface;
+use Sandadmin\Domain\Tenancy\OrgKeyException;
+use Sandadmin\Domain\Tenancy\OrgKeyGuard;
+use Sandadmin\Domain\Tenancy\OrgResolutionInput;
+use Sandadmin\Domain\Tenancy\ShardResolverInterface;
+use Sandadmin\Domain\Tenancy\SingleOrgContextProvider;
 use Sandadmin\Domain\Tenancy\SingleRequestContext;
+use Sandadmin\Domain\Tenancy\TenantContextProviderInterface;
 use Sandadmin\Infra\Mcp\Biz\BusinessCatalog;
 use Sandadmin\Infra\Mcp\Biz\KernelBizGateway;
 use Sandadmin\Infra\Mcp\Biz\OrgActorSource;
@@ -29,7 +38,9 @@ use Sandadmin\Infra\Mcp\Dev\DevCatalog;
 use Sandadmin\Infra\Mcp\DevTokenVerifier;
 use Sandadmin\Infra\Mcp\McpGate;
 // SAND-DEV-END
+use Psr\Container\ContainerInterface;
 use Sandadmin\Infra\Stream\MemoryStreamWriter;
+use support\Container;
 use support\Request;
 use support\Response;
 use Webman\Route;
@@ -105,7 +116,11 @@ final class McpController
             $window,
         );
         $specs = $this->specs();
-        $orgContext = $this->bindSingleOrg($requestId);
+        try {
+            $orgContext = $this->bindMachineOrg($identity, $request, $requestId);
+        } catch (OrgContextException $error) {
+            return $this->json($error->httpStatus(), $error->errorCode(), $error->getMessage());
+        }
         try {
             $transport = (new McpServerFactory(
                 'sandadmin',
@@ -122,19 +137,121 @@ final class McpController
     }
 
     /**
-     * MCP 不走 v1 组织中间件；1.x 宿主是固定单组织，机器工具仍必须在同一
-     * fail-closed 组织上下文里创建连接。上下文只活这一次协议调用。
+     * MCP 不走 v1 组织中间件，必须在这里走同一个 provider 接缝完成成员、
+     * 启停与越权校验；机器主体落不到用户或 provider 给不出组织时直接拒绝。
      */
-    private function bindSingleOrg(string $requestId): SingleRequestContext
+    private function bindMachineOrg(McpIdentity $identity, Request $request, string $requestId): SingleRequestContext
     {
         $store = new OrgContextStore();
         if ($store->has()) {
             throw new \RuntimeException('organization context is already bound');
         }
-        $context = new SingleRequestContext(new SingleOrgContext(), $requestId);
+        $userId = $this->machineUserId($identity);
+        if ($userId === null) {
+            throw OrgContextException::forbidden();
+        }
+        $org = $this->tenantProvider()->resolveOrg(new OrgResolutionInput(
+            $this->requestedOrgId($request),
+            $userId,
+            $requestId,
+        ));
+        $this->assertTrustworthyOrg($org);
+        $context = new SingleRequestContext($org, $requestId);
+        if ($this->shardResolver()->shardKeyOf($context) !== $org->shardKey()) {
+            throw OrgContextException::invalid();
+        }
         $store->set($context);
 
         return $context;
+    }
+
+    private function machineUserId(McpIdentity $identity): ?string
+    {
+        if (preg_match('/^user:([1-9]\d*)$/', $identity->subject, $match) === 1) {
+            return (string) (int) $match[1];
+        }
+        // 开发面历史主体是用户名；用数据库账号行换出真实用户号，不让无法
+        // 绑定组织成员关系的伪主体进入业务工具。
+        $database = ProcessDatabase::fromWebman();
+        if (!$database instanceof ProcessDatabase) {
+            return null;
+        }
+        try {
+            $row = $database->dbal()->fetchOne(
+                'SELECT id FROM sand_system_user WHERE lower(username) = lower(:name) AND status = 1 AND delete_time IS NULL',
+                ['name' => $identity->subject],
+            );
+
+            return is_numeric($row) ? (string) (int) $row : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function requestedOrgId(Request $request): ?int
+    {
+        $raw = $request->header('x-org-id');
+        if (!is_string($raw) || trim($raw) === '') {
+            return null;
+        }
+        $raw = trim($raw);
+        if (preg_match('/\A[1-9][0-9]{0,18}\z/', $raw) !== 1) {
+            throw OrgContextException::invalid();
+        }
+
+        return (int) $raw;
+    }
+
+    private function assertTrustworthyOrg(OrgContextInterface $org): void
+    {
+        if ($org->orgId() === null) {
+            throw OrgContextException::required();
+        }
+        try {
+            if ($this->shardResolver()->connectionNameOf($org->shardKey()) === '') {
+                throw OrgContextException::invalid();
+            }
+            OrgKeyGuard::assertCachePrefix($org->cachePrefix());
+            OrgKeyGuard::assertStoragePrefix($org->storagePrefix());
+        } catch (OrgKeyException|\InvalidArgumentException $error) {
+            throw OrgContextException::invalid($error);
+        }
+    }
+
+    private function tenantProvider(): TenantContextProviderInterface
+    {
+        try {
+            $container = Container::instance();
+            if (!$container instanceof ContainerInterface) {
+                throw new \RuntimeException('host container shape invalid');
+            }
+            $candidate = $container->get(TenantContextProviderInterface::class);
+            if ($candidate instanceof TenantContextProviderInterface) {
+                return $candidate;
+            }
+        } catch (\Throwable) {
+            // CLI/单元测试没有容器时装配宿主单组织实现。
+        }
+
+        return new SingleOrgContextProvider();
+    }
+
+    private function shardResolver(): ShardResolverInterface
+    {
+        try {
+            $container = Container::instance();
+            if (!$container instanceof ContainerInterface) {
+                throw new \RuntimeException('host container shape invalid');
+            }
+            $candidate = $container->get(ShardResolverInterface::class);
+            if ($candidate instanceof ShardResolverInterface) {
+                return $candidate;
+            }
+        } catch (\Throwable) {
+            // CLI/单元测试没有容器时装配宿主单分片实现。
+        }
+
+        return new DefaultShardResolver();
     }
 
     private function clearSingleOrg(SingleRequestContext $context): void

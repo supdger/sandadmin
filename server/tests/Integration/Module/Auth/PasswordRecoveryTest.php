@@ -90,24 +90,6 @@ final class DeliveryProbe implements PasswordResetDelivery
     }
 }
 
-final class FailingResetDelivery implements PasswordResetDelivery
-{
-    public function channel(): string
-    {
-        return 'email';
-    }
-
-    public function available(): bool
-    {
-        return true;
-    }
-
-    public function sendResetProof(string $target, string $proof): void
-    {
-        throw new \RuntimeException('delivery down');
-    }
-}
-
 /** 找回密码安全闭环：防枚举、摘要落库、短有效期、单次核销、旧会话失效。 */
 final class PasswordRecoveryTest extends OrgCase
 {
@@ -520,7 +502,10 @@ final class PasswordRecoveryTest extends OrgCase
         self::assertIsString($envelope);
         self::assertStringNotContainsString('recover-retry@example.com', $envelope);
 
-        (new RecoveryDeliveryWorker([new FailingResetDelivery()], null, $this->conn))->processBatch();
+        // 下游故障也用真实基础设施失败验证：探针投递依赖测试表，删掉表后插入必然失败。
+        $brokenProbe = new DeliveryProbe($this->conn);
+        $this->conn->executeStatement('DROP TABLE IF EXISTS sand_test_recovery_delivery_probe');
+        (new RecoveryDeliveryWorker([$brokenProbe], null, $this->conn))->processBatch();
         $row = $this->conn->fetchAssociative('SELECT state, attempt_count FROM sand_system_recovery_outbox WHERE id = ?', [$outboxId]);
         self::assertIsArray($row);
         self::assertSame('pending', $row['state']);
@@ -560,15 +545,18 @@ final class PasswordRecoveryTest extends OrgCase
                 'state' => 'pending',
             ]);
         }
+        $intakeId = SnowflakeRuntime::next();
         $this->conn->insert('sand_system_recovery_outbox', [
-            'id' => SnowflakeRuntime::next(),
+            'id' => $intakeId,
             'ticket_id' => null,
             'channel' => 'email',
             'payload_envelope' => 'current-intake',
             'state' => 'sending',
         ]);
 
-        $service->processProof('recoverboundary', 'email');
+        // 当前申请行进队时已经占过容量；worker 解析时原位换成票据投递行，
+        // 不能在容量边界又把它当成一条新增出箱行计数。
+        $service->processProof('recoverboundary', 'email', null, $intakeId);
 
         self::assertSame(1, OrgSql::int($this->conn->fetchOne(
             'SELECT COUNT(*) FROM sand_system_recovery_ticket WHERE user_id = ?',
@@ -576,6 +564,63 @@ final class PasswordRecoveryTest extends OrgCase
         )));
         self::assertSame(1, OrgSql::int($this->conn->fetchOne(
             'SELECT COUNT(*) FROM sand_system_recovery_outbox WHERE ticket_id IS NOT NULL',
+        )));
+    }
+
+    public function testOutboxCapacityReservationAdmitsOnlyOneOfTwoConcurrentConnections(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            self::fail('需要 SAND_TEST_DB_URL 验证出箱并发容量');
+        }
+        $deptId = $this->addDept('找回部门');
+        $firstUser = $this->addUser($deptId, '13800018118', '并发一');
+        $secondUser = $this->addUser($deptId, '13800018119', '并发二');
+        $this->conn->update('sand_system_user', [
+            'username' => 'capacitya',
+            'email' => 'capacity-a@example.com',
+        ], ['id' => $firstUser]);
+        $this->conn->update('sand_system_user', [
+            'username' => 'capacityb',
+            'email' => 'capacity-b@example.com',
+        ], ['id' => $secondUser]);
+        for ($index = 0; $index < 999; $index++) {
+            $this->conn->insert('sand_system_recovery_outbox', [
+                'id' => SnowflakeRuntime::next(),
+                'ticket_id' => null,
+                'channel' => 'email',
+                'payload_envelope' => 'queued-intake',
+                'state' => 'pending',
+            ]);
+        }
+
+        $processes = [];
+        foreach (['capacitya', 'capacityb'] as $index => $account) {
+            $command = implode(' ', array_map('escapeshellarg', [
+                PHP_BINARY,
+                __DIR__ . '/recovery-capacity-runner.php',
+                $url,
+                $account,
+                'email',
+                (string) ($index + 1),
+            ]));
+            $process = proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+            if (!is_resource($process)) {
+                self::fail('容量并发子进程启动失败');
+            }
+            $processes[] = $process;
+        }
+        $codes = [];
+        foreach ($processes as $process) {
+            $codes[] = proc_close($process);
+        }
+
+        sort($codes);
+        self::assertSame([0, 3], $codes, '容量只剩一格时两条独立连接只能有一条完成原子预留');
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_recovery_ticket')));
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_recovery_outbox WHERE ticket_id IS NOT NULL')));
+        self::assertSame(1000, OrgSql::int($this->conn->fetchOne(
+            "SELECT COUNT(*) FROM sand_system_recovery_outbox WHERE state IN ('pending', 'sending')",
         )));
     }
 

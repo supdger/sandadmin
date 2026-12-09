@@ -133,6 +133,57 @@ final class MfaServiceTest extends TestCase
         self::assertFalse($this->service->verifySecondFactor(2, $ordinaryCodes[0]));
     }
 
+    public function testRebindKeepsOldFactorAndOnlyInitiatingSessionCanAtomicallyReplaceIt(): void
+    {
+        [$oldSecret] = $this->enroll(1);
+        $user = new SecurityUser(1, 'user1', false, false);
+        $oldCredential = $this->store->findCredential(1);
+        self::assertNotNull($oldCredential);
+
+        $replacement = $this->service->startRebindEnrollment($user, 10)['secret'];
+        $candidate = $this->store->findCredential(1);
+        self::assertNotNull($candidate);
+        self::assertSame($oldCredential->secretCiphertext, $candidate->secretCiphertext);
+        self::assertNotNull($candidate->pendingSecretCiphertext);
+        self::assertSame(10, $candidate->pendingSessionId);
+        self::assertSame(self::NOW + 180, $candidate->pendingExpireTime?->getTimestamp());
+        self::assertNotSame($oldSecret, $replacement);
+
+        $binary = Totp::base32Decode($replacement);
+        self::assertNotNull($binary);
+        $code = Totp::codeForCounter($binary, intdiv(self::NOW, Totp::PERIOD_SECONDS) + 1);
+        try {
+            $this->service->confirmEnrollment(1, $code, null, 11);
+            self::fail('非发起会话不应完成重绑');
+        } catch (MfaException $error) {
+            self::assertSame(ErrorCodeRegistry::MFA_CODE_INVALID, $error->errorCode());
+        }
+        $stillOld = $this->store->findCredential(1);
+        self::assertNotNull($stillOld);
+        self::assertSame($oldCredential->secretCiphertext, $stillOld->secretCiphertext);
+
+        $this->service->confirmEnrollment(1, $code, null, 10);
+        $replaced = $this->store->findCredential(1);
+        self::assertNotNull($replaced);
+        self::assertSame($candidate->pendingSecretCiphertext, $replaced->secretCiphertext);
+        self::assertNull($replaced->pendingSecretCiphertext);
+    }
+
+    public function testExpiredRebindCandidateIsRejected(): void
+    {
+        $this->enroll(1);
+        $user = new SecurityUser(1, 'user1', false, false);
+        $replacement = $this->service->startRebindEnrollment($user, 10)['secret'];
+        $this->clock->advanceSeconds(181);
+
+        try {
+            $this->service->confirmEnrollment(1, Totp::codeAt($replacement, $this->clock->now()->getTimestamp()), null, 10);
+            self::fail('超过重绑短窗的候选密钥不应确认');
+        } catch (MfaException $error) {
+            self::assertSame(ErrorCodeRegistry::MFA_CODE_INVALID, $error->errorCode());
+        }
+    }
+
     public function testSuccessfulMfaChangesCarryAuditEventIntoStoreTransaction(): void
     {
         $user = $this->addUser(1, false, false);

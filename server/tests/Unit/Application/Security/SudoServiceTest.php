@@ -85,6 +85,22 @@ final class SudoServiceTest extends TestCase
         self::assertNull($this->sudoStore->sudoUntil(10));
     }
 
+    public function testPasswordOnlyCannotEscalateWhileOptionalMfaRebindIsPending(): void
+    {
+        $secret = $this->enroll(1);
+        $user = new SecurityUser(1, 'user1', false, false);
+        $this->mfa->startRebindEnrollment($user, 10);
+
+        try {
+            $this->service->verify(1, 10, 'correct-password', null);
+            self::fail('重绑候选存在期间不能只凭密码拿到 general sudo');
+        } catch (SudoVerificationException) {
+        }
+        self::assertNull($this->sudoStore->sudoUntil(10));
+        $this->clock->advanceSeconds(30);
+        self::assertTrue($this->mfa->verifyTotp(1, Totp::codeAt($secret, $this->clock->now()->getTimestamp())));
+    }
+
     public function testMfaAccountMustProvideFreshSecondFactorAndCannotReplayIt(): void
     {
         $secret = $this->enroll(1);

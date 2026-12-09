@@ -64,6 +64,36 @@ final class RoleConcurrencyTest extends OrgCase
         self::assertSame(0, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_role WHERE id = ?', [$roleId])));
     }
 
+    public function testAdminPermissionUpgradeRecalculatesMfaPolicyAndRestrictsOldSessions(): void
+    {
+        [$actor, $roleId] = $this->actorAndRole();
+        $deptId = $this->addDept('强制 MFA 部');
+        $userId = $this->addUser($deptId, '13712000002', '待升级用户');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
+        $this->conn->insert('sand_system_session', [
+            'user_id' => $userId,
+            'token_hash' => hash('sha256', 'role-upgrade-session'),
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => gmdate('Y-m-d H:i:s', time() + 3600),
+        ]);
+        $baseVersion = OrgSql::int($this->conn->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
+
+        $this->roles()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'dept_ids' => [],
+            'permission_codes' => ['system:user:create'],
+            'base_version' => $baseVersion,
+        ], $actor, 'req-role-mfa-upgrade', '127.0.0.1', null);
+
+        $isAdmin = $this->conn->fetchOne('SELECT is_admin FROM sand_system_user WHERE id = ?', [$userId]);
+        self::assertContains($isAdmin, [true, 1, '1', 't']);
+        self::assertSame('mfa_enroll', $this->conn->fetchOne(
+            'SELECT access_scope FROM sand_system_session WHERE token_hash = ?',
+            [hash('sha256', 'role-upgrade-session')],
+        ));
+    }
+
     /** @return array{0: OrgActor, 1: int} */
     private function actorAndRole(): array
     {

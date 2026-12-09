@@ -57,6 +57,13 @@ CREATE INDEX ix_sand_system_recovery_ticket_user
 CREATE INDEX ix_sand_system_recovery_ticket_expire_time
     ON sand_system_recovery_ticket (expire_time) WHERE used_time IS NULL AND revoked_time IS NULL;
 
+-- 出箱容量预留互斥行；计数与插入必须在同一事务锁住本行，不能用先数后插。
+CREATE TABLE sand_system_recovery_outbox_mutex (
+    scope varchar(16) NOT NULL,
+    CONSTRAINT pk_sand_system_recovery_outbox_mutex PRIMARY KEY (scope)
+);
+INSERT INTO sand_system_recovery_outbox_mutex (scope) VALUES ('global');
+
 -- 持久出箱。payload_envelope 是 sodium secretbox 加密信封，联系方式与票据明文不落库；
 -- ticket_id 为空表示待解析的加密申请；一张票据至多一条投递记录，应用层另按活跃总量与批次上限约束队列。
 CREATE TABLE sand_system_recovery_outbox (

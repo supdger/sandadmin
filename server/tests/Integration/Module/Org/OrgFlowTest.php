@@ -199,7 +199,7 @@ final class OrgFlowTest extends TestCase
     public function testDeptRenameAndBlockedDelete(): void
     {
         $dept = self::$kernel->depts->create(['name' => '甲测部门'], $this->actor, 'req-d1', '127.0.0.1', null);
-        $renamed = self::$kernel->depts->update(OrgSql::int($dept['id']), ['name' => '甲测部门改'], $this->actor, 'req-d2', '127.0.0.1', null);
+        $renamed = self::$kernel->depts->update(OrgSql::int($dept['id']), ['name' => '甲测部门改', 'base_version' => OrgSql::str($dept['update_time'] ?? null)], $this->actor, 'req-d2', '127.0.0.1', null);
         $this->assertSame('甲测部门改', $renamed['name']);
         try {
             self::$kernel->depts->create(['name' => '甲测部门改'], $this->actor, 'req-d3', '127.0.0.1', null);
@@ -340,7 +340,7 @@ final class OrgFlowTest extends TestCase
         );
         $deptKept = self::$kernel->depts->update(
             OrgSql::int($dept['id']),
-            ['name' => '甲测停用部门改'],
+            ['name' => '甲测停用部门改', 'base_version' => OrgSql::str($dept['update_time'] ?? null)],
             $this->actor,
             'req-st-d2',
             '127.0.0.1',

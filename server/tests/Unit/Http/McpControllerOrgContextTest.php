@@ -8,9 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Http;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Mcp\McpIdentity;
+use Sandadmin\Domain\Tenancy\OrgContextException;
 use Sandadmin\Domain\Tenancy\SingleRequestContext;
 use Sandadmin\Http\McpController;
 use Sandadmin\Http\OrgContextStore;
+use support\Request;
 
 /** MCP 组织上下文只在单次协议调用内有效，结束后不能残留到常驻 worker。 */
 final class McpControllerOrgContextTest extends TestCase
@@ -62,10 +65,21 @@ final class McpControllerOrgContextTest extends TestCase
         }
     }
 
+    public function testMachineSubjectThatCannotBindAUserIsRejected(): void
+    {
+        $controller = new McpController();
+        $method = new \ReflectionMethod(McpController::class, 'bindMachineOrg');
+        $request = new Request("POST /api/admin/mcp HTTP/1.1\r\nHost: example.test\r\n\r\n");
+
+        $this->expectException(OrgContextException::class);
+        $method->invoke($controller, new McpIdentity('machine-without-user', 'api-token-test', ['mcp'], []), $request, 'req-mcp-org');
+    }
+
     private function bindSingleOrg(McpController $controller): SingleRequestContext
     {
-        $method = new \ReflectionMethod(McpController::class, 'bindSingleOrg');
-        $result = $method->invoke($controller, 'req-mcp-org');
+        $method = new \ReflectionMethod(McpController::class, 'bindMachineOrg');
+        $request = new Request("POST /api/admin/mcp HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        $result = $method->invoke($controller, new McpIdentity('user:7', 'api-token-test', ['mcp'], []), $request, 'req-mcp-org');
         if (!$result instanceof SingleRequestContext) {
             throw new \RuntimeException('MCP 组织上下文绑定必须返回 SingleRequestContext');
         }

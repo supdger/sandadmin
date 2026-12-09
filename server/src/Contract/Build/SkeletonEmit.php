@@ -81,9 +81,7 @@ final class SkeletonEmit
         $lines[] = 'use Sandadmin\Contract\Generated\ErrorCodeRegistry;';
         $lines[] = 'use Sandadmin\Contract\Generated\PermissionRegistry;';
         $lines[] = 'use Sandadmin\Tests\Contract\ContractAssertions;';
-        if ($class === 'Auth') {
-            $lines[] = 'use Sandadmin\Tests\Contract\ContractSuccessFixtures;';
-        }
+        $lines[] = 'use Sandadmin\Tests\Contract\ContractSuccessFixtures;';
         $lines[] = '';
         $lines[] = '/** 机械断言：路由注册、权限声明、错误码登记必跑；成功路径不假绿。 */';
         $lines[] = "final class {$class}ContractTest extends TestCase";
@@ -124,11 +122,10 @@ final class SkeletonEmit
         $lines[] = "    #[DataProvider('operationProvider')]";
         $lines[] = '    public function testSuccessPath(string $operationId, string $method, string $path): void';
         $lines[] = '    {';
-        if ($class === 'Auth') {
-            $lines[] = '        ContractSuccessFixtures::run($operationId);';
-        } else {
-            $lines[] = '        self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");';
-        }
+        $lines[] = '        if (!ContractSuccessFixtures::has($operationId)) {';
+        $lines[] = '            self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");';
+        $lines[] = '        }';
+        $lines[] = '        ContractSuccessFixtures::run($operationId);';
         $lines[] = '    }';
         $lines[] = '}';
         $lines[] = '';

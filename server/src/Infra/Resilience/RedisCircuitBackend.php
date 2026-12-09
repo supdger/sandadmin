@@ -30,12 +30,16 @@ local permit_count = tonumber(input.permit_count)
 local permit_ms = tonumber(input.permit_ms)
 local ttl = tonumber(input.ttl)
 local permit_id = tostring(input.permit_id)
-local row = redis.call('HMGET', key, 'state', 'opened', 'generation', 'permits')
+local row = redis.call('HMGET', key, 'state', 'opened', 'generation', 'permits', 'forfeited', 'issued', 'forfeits')
 local state = row[1] or 'closed'
 local opened = tonumber(row[2]) or 0
 local generation = tonumber(row[3]) or 0
 local permits = cjson.decode(row[4] or '{}')
+local forfeited = cjson.decode(row[5] or '{}')
+local issued = tonumber(row[6]) or 0
+local forfeits = tonumber(row[7]) or 0
 if type(permits) ~= 'table' then permits = {} end
+if type(forfeited) ~= 'table' then forfeited = {} end
 local allowed = 0
 local probe = 0
 local retry = 0
@@ -46,7 +50,10 @@ if state == 'open' then
     state = 'half_open'
     generation = generation + 1
     permits = {}
-    redis.call('HSET', key, 'probes', 0)
+    forfeited = {}
+    issued = 0
+    forfeits = 0
+    redis.call('HSET', key, 'probes', 0, 'issued', 0, 'forfeits', 0, 'forfeited', '{}')
   else
     redis.call('HSET', key, 'touched', now)
     redis.call('PEXPIRE', key, ttl)
@@ -54,21 +61,23 @@ if state == 'open' then
   end
 end
 if state == 'half_open' then
-  local active = 0
+  local expired = 0
   for id, deadline in pairs(permits) do
     if tonumber(deadline) <= now then
       permits[id] = nil
-    else
-      active = active + 1
+      forfeited[id] = tonumber(deadline)
+      expired = expired + 1
     end
   end
-  if active >= permit_count then
-    redis.call('HSET', key, 'permits', cjson.encode(permits), 'touched', now)
+  forfeits = forfeits + expired
+  if issued - forfeits >= permit_count then
+    redis.call('HSET', key, 'permits', cjson.encode(permits), 'forfeited', cjson.encode(forfeited), 'forfeits', forfeits, 'touched', now)
     redis.call('PEXPIRE', key, ttl)
     return cjson.encode({allowed=0, retry=math.min(1000, open_ms), state=state, probe=0, permit='', generation=generation, expires=0})
   end
   expires = now + permit_ms
   permits[permit_id] = expires
+  issued = issued + 1
   allowed = 1
   probe = 1
 else
@@ -77,7 +86,7 @@ else
   allowed = 1
 end
 redis.call('HSET', key, 'state', state, 'opened', opened, 'generation', generation,
-  'permits', cjson.encode(permits), 'touched', now)
+  'permits', cjson.encode(permits), 'forfeited', cjson.encode(forfeited), 'issued', issued, 'forfeits', forfeits, 'touched', now)
 redis.call('PEXPIRE', key, ttl)
 return cjson.encode({allowed=allowed, retry=0, state=state, probe=probe, permit=permit_id, generation=generation, expires=expires})
 LUA;
@@ -99,7 +108,7 @@ local window = tonumber(input.window)
 local open_ms = tonumber(input.open_ms)
 local permit_count = tonumber(input.permit_count)
 local ttl = tonumber(input.ttl)
-local row = redis.call('HMGET', key, 'state', 'opened', 'generation', 'probes', 'events', 'permits')
+local row = redis.call('HMGET', key, 'state', 'opened', 'generation', 'probes', 'events', 'permits', 'forfeited', 'issued', 'forfeits')
 local state = row[1] or 'closed'
 local opened = tonumber(row[2]) or 0
 local generation = tonumber(row[3]) or 0
@@ -108,12 +117,22 @@ local events = cjson.decode(row[5] or '[]')
 if type(events) ~= 'table' then events = {} end
 local permits = cjson.decode(row[6] or '{}')
 if type(permits) ~= 'table' then permits = {} end
+local forfeited = cjson.decode(row[7] or '{}')
+if type(forfeited) ~= 'table' then forfeited = {} end
+local issued = tonumber(row[8]) or 0
+local forfeits = tonumber(row[9]) or 0
 for id, deadline in pairs(permits) do
-  if tonumber(deadline) <= now then permits[id] = nil end
+  if tonumber(deadline) <= now then
+    permits[id] = nil
+    forfeited[id] = tonumber(deadline)
+    forfeits = forfeits + 1
+  end
 end
-local valid = permit_generation == generation and permit_expires > now and tonumber(permits[permit_id]) == permit_expires
+local valid = permit_generation == generation and
+  ((tonumber(permits[permit_id]) == permit_expires) or (tonumber(forfeited[permit_id]) == permit_expires))
 if valid then
   permits[permit_id] = nil
+  forfeited[permit_id] = nil
 end
 if valid and is_probe and state == 'half_open' then
   if (not success) or slow then
@@ -121,7 +140,10 @@ if valid and is_probe and state == 'half_open' then
     opened = now
     generation = generation + 1
     probes = 0
+    issued = 0
+    forfeits = 0
     permits = {}
+    forfeited = {}
   else
     probes = probes + 1
     if probes >= permit_count then
@@ -129,7 +151,10 @@ if valid and is_probe and state == 'half_open' then
       opened = 0
       generation = generation + 1
       probes = 0
+      issued = 0
+      forfeits = 0
       permits = {}
+      forfeited = {}
       events = {}
     end
   end
@@ -153,11 +178,14 @@ elseif valid and (not is_probe) and state == 'closed' then
     opened = now
     generation = generation + 1
     probes = 0
+    issued = 0
+    forfeits = 0
     permits = {}
+    forfeited = {}
   end
 end
 redis.call('HSET', key, 'state', state, 'opened', opened, 'generation', generation,
-  'probes', probes, 'permits', cjson.encode(permits), 'events', cjson.encode(events), 'touched', now)
+  'probes', probes, 'permits', cjson.encode(permits), 'forfeited', cjson.encode(forfeited), 'events', cjson.encode(events), 'issued', issued, 'forfeits', forfeits, 'touched', now)
 redis.call('PEXPIRE', key, ttl)
 local total = #events
 local failed = 0

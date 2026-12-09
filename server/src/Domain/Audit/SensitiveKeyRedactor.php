@@ -44,6 +44,7 @@ final class SensitiveKeyRedactor implements AuditRedactionStage
         'smscode',
         'captchaanswer',
         'recoverycode',
+        'recoverycodes',
         'totp',
         'totpsecret',
         'otpsecret',

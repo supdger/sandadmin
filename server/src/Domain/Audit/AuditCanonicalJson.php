@@ -29,7 +29,12 @@ final class AuditCanonicalJson
 
     private static function normalize(mixed $value): mixed
     {
-        if ($value === null || is_string($value) || is_int($value) || is_bool($value)) {
+        if (is_string($value)) {
+            self::assertString($value);
+
+            return $value;
+        }
+        if ($value === null || is_int($value) || is_bool($value)) {
             return $value;
         }
         if (is_float($value)) {
@@ -47,10 +52,20 @@ final class AuditCanonicalJson
         }
         $object = [];
         foreach ($value as $key => $item) {
-            $object[(string) $key] = self::normalize($item);
+            $key = (string) $key;
+            self::assertString($key);
+            $object[$key] = self::normalize($item);
         }
         ksort($object, SORT_STRING);
 
         return $object;
+    }
+
+    /** PostgreSQL jsonb 不能表示含 NUL 的文本；入队前必须拒绝而不是让落库随机失败。 */
+    private static function assertString(string $value): void
+    {
+        if (str_contains($value, "\0")) {
+            throw new \InvalidArgumentException('审计负载不能包含 NUL 字符');
+        }
     }
 }

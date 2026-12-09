@@ -131,7 +131,7 @@ final class LoginGuardMiddlewareTest extends TestCase
 
         self::assertSame(422, $response->getStatusCode());
         $victim = $store->load('account', hash('sha256', 'login-guard|account|victim'));
-        $sessionUser = $store->load('account', hash('sha256', 'login-guard|account|user-7'));
+        $sessionUser = $store->load('account', hash('sha256', 'login-guard|account|session:user-7'));
         self::assertSame(0, $victim->failures);
         self::assertSame(1, $sessionUser->failures);
 
@@ -156,7 +156,7 @@ final class LoginGuardMiddlewareTest extends TestCase
         $policy = new GuardPolicy(3, 4, 10, 40, 100, 60);
         $guard = new LoginGuard($store, $policy, $clock);
         $middleware = new LoginGuardMiddleware($guard, null, static fn (Request $request): string => $request->getRemoteIp());
-        $subject = hash('sha256', 'login-guard|account|admin');
+        $subject = hash('sha256', 'login-guard|account|login:admin');
         $store->recordFailure('account', $subject, $policy, false, 1000, 2000);
 
         foreach ([new Response(403), new Response(204), new Response(200, ['Content-Type' => 'application/json'], '{}')] as $downstream) {
@@ -170,14 +170,33 @@ final class LoginGuardMiddlewareTest extends TestCase
         self::assertSame(1, $store->load('account', $subject)->failures);
     }
 
+    public function testLoginSuccessWithoutServerVerifiedSessionDoesNotClearSubmittedAccount(): void
+    {
+        $clock = static fn (): int => 1000;
+        $store = new MemoryGuardStore($clock);
+        $policy = new GuardPolicy(3, 4, 10, 40, 100, 60);
+        $guard = new LoginGuard($store, $policy, $clock);
+        $middleware = new LoginGuardMiddleware($guard, null, static fn (Request $request): string => $request->getRemoteIp());
+        $subject = hash('sha256', 'login-guard|account|login:admin');
+        $store->recordFailure('account', $subject, $policy, false, 1000, 2000);
+
+        $response = $middleware->process(
+            $this->request('POST', '/api/admin/v1/auth/login', ['username' => 'admin']),
+            static fn (Request $request): Response => loginGuardOkResponse(),
+        );
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(1, $store->load('account', $subject)->failures, '请求体账号不能拿来清零');
+    }
+
     public function testCredentialValidationBucketsCountAcrossSensitiveRoutes(): void
     {
         $cases = [
             ['/api/admin/v1/auth/captcha/verify', 'captcha'],
             ['/api/admin/v1/auth/recovery/verifications', 'verification_code'],
             ['/api/admin/v1/auth/recovery/password', 'recovery_code'],
-            ['/api/admin/v1/auth/mfa/verify', 'mfa_code'],
-            ['/api/admin/v1/auth/sudo/verify', 'password'],
+            ['/api/admin/v1/me/mfa/enrollments/confirm', 'mfa_code'],
+            ['/api/admin/v1/auth/sudo', 'password'],
         ];
         foreach ($cases as [$path, $field]) {
             $clock = static fn (): int => 1000;
@@ -197,7 +216,14 @@ final class LoginGuardMiddlewareTest extends TestCase
                 static fn (Request $request): Response => new Response(422, ['Content-Type' => 'application/json'], $body),
             );
 
-            $subject = hash('sha256', 'login-guard|account|admin');
+            $bucket = str_contains($path, '/recovery/') ? 'recovery:' : (str_contains($path, '/sudo') || str_contains($path, '/mfa/') ? 'session:' : 'login:');
+            $subject = hash('sha256', 'login-guard|account|' . $bucket . 'admin');
+            if ((str_contains($path, '/sudo') || str_contains($path, '/mfa/')) && $store->load('account', $subject)->failures === 0) {
+                // 已登录接口没有会话时只按 IP 计数；账号计数由会话主体用例覆盖。
+                $ipSubject = hash('sha256', 'login-guard|ip|203.0.113.9');
+                self::assertSame(1, $store->load('ip', $ipSubject)->failures, $path . ' 必须计入凭证错误分桶');
+                continue;
+            }
             self::assertSame(1, $store->load('account', $subject)->failures, $path . ' 必须计入凭证错误分桶');
         }
     }

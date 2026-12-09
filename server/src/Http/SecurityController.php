@@ -111,7 +111,12 @@ final class SecurityController
     {
         $user = $this->loadSecurityUser();
         if ($this->mfa->hasActiveCredential($user->id) && $this->rebindActive($user->id)) {
-            return ApiOutcome::ok($this->mfa->startRebindEnrollment($user), $requestId);
+            $sessionId = $this->contexts->get()?->user?->sessionId;
+            if ($sessionId === null) {
+                throw UnauthenticatedException::unauthenticated();
+            }
+
+            return ApiOutcome::ok($this->mfa->startRebindEnrollment($user, $sessionId), $requestId);
         }
 
         return ApiOutcome::ok($this->mfa->startEnrollment($user), $requestId);
@@ -126,6 +131,7 @@ final class SecurityController
             $user->id,
             $this->readRequiredString($request, 'code'),
             $this->auditEvent($user, 'mfa-enroll', ErrorText::detail('audit_mfa_enrolled'), $user, $requestId, $request),
+            $this->contexts->get()?->user?->sessionId,
         ), $requestId);
     }
 

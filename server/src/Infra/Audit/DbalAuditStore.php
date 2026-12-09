@@ -14,6 +14,7 @@ use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Types\Types;
 use Sandadmin\Domain\Audit\AuditChainHasher;
+use Sandadmin\Domain\Audit\AuditConsistentReaderInterface;
 use Sandadmin\Domain\Audit\AuditChainHead;
 use Sandadmin\Domain\Audit\AuditChainReaderInterface;
 use Sandadmin\Domain\Audit\AuditChainRecord;
@@ -27,7 +28,7 @@ use Sandadmin\Domain\Audit\AuditEventSinkInterface;
  * 外层业务事务，避免缓冲误把未提交保存点当成持久确认。多 worker 并发由链头
  * 行锁串行化，进程内存绝不保存链状态。
  */
-final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditChainReaderInterface
+final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditChainReaderInterface, AuditConsistentReaderInterface
 {
     public const EVENT_TABLE = 'sand_system_audit_event';
     public const HEAD_TABLE = 'sand_system_audit_chain_head';
@@ -94,6 +95,33 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
                 throw $error;
             }
             throw new AuditStorageException('审计事件批量写入失败', 0, $error);
+        }
+    }
+
+
+    public function consistentRead(\Closure $read): mixed
+    {
+        if ($this->connection->isTransactionActive()) {
+            throw new AuditStorageException('审计链一致读不能复用外层写事务');
+        }
+        $platform = $this->connection->getDatabasePlatform();
+        if ($platform instanceof AbstractMySQLPlatform) {
+            $this->connection->executeStatement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        }
+        $this->connection->beginTransaction();
+        try {
+            if ($platform instanceof PostgreSQLPlatform) {
+                $this->connection->executeStatement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            }
+            $result = $read->__invoke();
+            $this->connection->commit();
+
+            return $result;
+        } catch (\Throwable $error) {
+            if ($this->connection->isTransactionActive()) {
+                $this->connection->rollBack();
+            }
+            throw $error;
         }
     }
 

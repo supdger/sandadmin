@@ -27,14 +27,14 @@ interface MfaStore
     public function savePendingSecret(int $userId, string $secretCiphertext): void;
 
     /** 受限重绑状态内替换已启用密钥；只有凭据版本仍匹配时才写入并递增版本。 */
-    public function replaceActiveSecret(int $userId, string $secretCiphertext, int $credentialVersion): bool;
+    public function replaceActiveSecret(int $userId, string $secretCiphertext, int $credentialVersion, int $sessionId, \DateTimeImmutable $expireTime): bool;
 
     /**
      * 仅在仍未确认且时间步未用过时确认，并同事务写入首批恢复码摘要。
      *
      * @param list<string> $recoveryDigests 恢复码摘要；auditEvent 非空时同事务写审计
      */
-    public function confirmCredential(int $userId, int $totpCounter, int $credentialVersion, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null): bool;
+    public function confirmCredential(int $userId, int $totpCounter, int $credentialVersion, array $recoveryDigests, ?SecurityAuditEvent $auditEvent = null, ?int $sessionId = null): bool;
 
     /** 仅在凭据已启用且时间步未用过时推进水位，返回是否抢到这次核销。 */
     public function consumeTotpCounter(int $userId, int $totpCounter, int $credentialVersion): bool;

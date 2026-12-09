@@ -85,7 +85,7 @@ export default function RecoveryResetPage() {
     setSubmitting(true);
     setError(null);
     try {
-      await resetRecoveryPassword(token, parsed.data.newPassword);
+      await resetRecoveryPassword(token, parsed.data.newPassword, typeof values.secondFactor === 'string' ? values.secondFactor : '');
       setToken('');
       setState('success');
     } catch (e) {
@@ -166,6 +166,11 @@ export default function RecoveryResetPage() {
                     label={t('forceChange.confirmPassword')}
                     placeholder={t('forceChange.confirmPasswordPlaceholder')}
                     rules={[{ required: true, message: t('forceChange.required') }]}
+                  />
+                  <Form.Input
+                    field="secondFactor"
+                    label={t('recovery.secondFactor')}
+                    placeholder={t('recovery.secondFactorPlaceholder')}
                   />
                   <Button htmlType="submit" type="primary" theme="solid" block loading={submitting}>
                     {t('recovery.resetSubmit')}

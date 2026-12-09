@@ -89,6 +89,44 @@ final class UserWriteAuthorizationTest extends OrgCase
         )));
     }
 
+    public function testAssignRolesRejectsBroaderPostGrantDataScopeForOtherUser(): void
+    {
+        [$actor, $targetId, , $deptId] = $this->fixture(['system:user:assign-role']);
+        $actorRoleId = OrgSql::int($this->conn->fetchOne('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$actor->userId]));
+        $this->conn->update('sand_system_role', ['data_scope' => 'dept'], ['id' => $actorRoleId]);
+        $broadRoleId = $this->addRole('全行数据角色', 'all');
+
+        try {
+            $this->users()->assignRoles($targetId, [$broadRoleId], $actor, 'req-write-scope-proxy', '127.0.0.1', null);
+            self::fail('受限操作人不能给他人授出更宽数据范围');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user_role WHERE user_id = ? AND role_id = ?',
+            [$targetId, $broadRoleId],
+        )));
+    }
+
+    public function testAssignRolesRejectsBroaderPostGrantDataScopeForSelf(): void
+    {
+        [$actor, , , $deptId] = $this->fixture(['system:user:assign-role']);
+        $actorRoleId = OrgSql::int($this->conn->fetchOne('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$actor->userId]));
+        $this->conn->update('sand_system_role', ['data_scope' => 'dept'], ['id' => $actorRoleId]);
+        $broadRoleId = $this->addRole('自授全行角色', 'all');
+
+        try {
+            $this->users()->assignRoles($actor->userId, [$broadRoleId], $actor, 'req-write-scope-self', '127.0.0.1', null);
+            self::fail('受限操作人不能给自己授出更宽数据范围');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user_role WHERE user_id = ? AND role_id = ?',
+            [$actor->userId, $broadRoleId],
+        )));
+    }
+
     public function testSuperUserWriteRequiresLiveSudoSessionInsideWriteTransaction(): void
     {
         [$actor] = $this->fixture([], true);

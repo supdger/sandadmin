@@ -110,13 +110,20 @@ final class RecoveryDeliveryWorker
             }
             try {
                 $delivery->sendResetProof($payload['target'], $payload['proof']);
+            } catch (\Throwable) {
+                $this->markRetry($connection, $outboxId);
+                continue;
+            }
+            try {
                 $connection->executeStatement(
                     'UPDATE sand_system_recovery_outbox SET state = \'sent\', sent_time = CURRENT_TIMESTAMP,'
                     . ' update_time = CURRENT_TIMESTAMP WHERE id = :id AND state = \'sending\'',
                     ['id' => $outboxId],
                 );
-            } catch (\Throwable) {
-                $this->markRetry($connection, $outboxId);
+            } catch (\Throwable $error) {
+                // 下游已经投递成功；记账失败只保留 sending 供人工/租约核对，
+                // 不能落入投递失败分支而按重试再次发短信。
+                error_log('找回投递成功记账失败 ' . $error::class);
             }
         }
 
@@ -166,10 +173,17 @@ final class RecoveryDeliveryWorker
                     new NoopSecondFactor(),
                     $this->cipher,
                 );
-                $service->processProof($account, $channel);
-                $this->markCancelled($connection, $outboxId);
+                $proofQueued = $service->processProof($account, $channel, null, $outboxId);
             } catch (\Throwable) {
                 $this->markRetry($connection, $outboxId);
+                continue;
+            }
+            if (!$proofQueued) {
+                try {
+                    $this->markCancelled($connection, $outboxId);
+                } catch (\Throwable $error) {
+                    error_log('找回申请解析记账失败 ' . $error::class);
+                }
             }
         }
 

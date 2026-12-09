@@ -70,12 +70,148 @@ final class OrgSqlIsolation
             $safePredicates = self::safeOrgPredicateCount($normalized);
             if ($safePredicates === 0) {
                 $violations[] = '组织隔离读写必须有 org_id = ? 或 org_id = :org_id 参数条件';
-            } elseif ($referencesScopedTable && $safePredicates < $scopedReferences) {
-                $violations[] = 'JOIN 或子查询里的每处组织表引用都必须各有一条当前组织等值参数条件';
+            } elseif ($referencesScopedTable) {
+                // 不再按全句条件数量猜安全。每个直接 SQL 作用域单独验，嵌套子查询
+                // 递归验；别名条件必须限定到对应表，不能靠外层或无关条件凑数。
+                $violations = array_merge($violations, self::validateScopedBranches($normalized, $scopedTables));
             }
         }
 
         return array_values(array_unique($violations));
+    }
+
+    /**
+     * 逐层验证组织表引用。括号内是独立查询作用域，外层条件不能替内层表证明隔离；
+     * 同一层 JOIN 的 ON/WHERE 可以证明本层表，但必须落到对应别名的参数等值上。
+     *
+     * @param list<string> $scopedTables
+     * @return list<string>
+     */
+    private static function validateScopedBranches(string $sql, array $scopedTables): array
+    {
+        if (preg_match('/^\s*with\b/', $sql) === 1) {
+            // CTE 的名字解析和物化边界超出这个静态门禁的可靠判定范围。
+            return ['组织隔离 SQL 无法判定 CTE 分支的逐表隔离条件'];
+        }
+
+        return self::validateScope($sql, $scopedTables);
+    }
+
+    /**
+     * @param list<string> $scopedTables
+     * @return list<string>
+     */
+    private static function validateScope(string $sql, array $scopedTables): array
+    {
+        $violations = [];
+        $direct = self::maskNestedParentheses($sql);
+        $references = self::scopedTableReferences($direct, $scopedTables);
+        foreach ($references as $reference) {
+            if (!self::referenceHasTrustedOrgPredicate($direct, $reference, count($references))) {
+                $violations[] = 'JOIN 或子查询里的每处组织表引用都必须各有一条当前组织等值参数条件';
+                break;
+            }
+        }
+        foreach (self::nestedParentheses($sql) as $nested) {
+            if (preg_match('/\b(?:select|insert|update|delete)\b/', $nested) === 1) {
+                $violations = array_merge($violations, self::validateScope($nested, $scopedTables));
+            }
+        }
+
+        return array_values(array_unique($violations));
+    }
+
+    /**
+     * @param list<string> $scopedTables
+     * @return list<array{table: string, alias: string|null}>
+     */
+    private static function scopedTableReferences(string $sql, array $scopedTables): array
+    {
+        $references = [];
+        foreach (array_unique(array_map('strtolower', $scopedTables)) as $table) {
+            if ($table === '' || preg_match('/^[a-z][a-z0-9_]*$/', $table) !== 1) {
+                continue;
+            }
+            $pattern = '/\b(?:from|join|update|into)\s+(?:only\s+)?(?:["`]?[a-z][a-z0-9_]*["`]?\.)?["`]?'
+                . preg_quote($table, '/') . '["`]?(\s+(?:as\s+)?([a-z][a-z0-9_]*))?(?=\s|$|[,;()])/';
+            if (preg_match_all($pattern, $sql, $matches, PREG_SET_ORDER) === false) {
+                continue;
+            }
+            foreach ($matches as $match) {
+                $rawAlias = $match[2] ?? '';
+                $alias = $rawAlias === '' ? null : strtolower($rawAlias);
+                if (is_string($alias) && in_array($alias, ['where', 'join', 'on', 'set', 'values', 'order', 'group', 'limit', 'left', 'right', 'inner', 'outer', 'cross', 'and'], true)) {
+                    $alias = null;
+                }
+                $references[] = ['table' => $table, 'alias' => $alias];
+            }
+        }
+
+        return $references;
+    }
+
+    /** @param array{table: string, alias: string|null} $reference */
+    private static function referenceHasTrustedOrgPredicate(string $scopeSql, array $reference, int $referenceCount): bool
+    {
+        $parameter = '(?:\?|:org_id)';
+        $alias = $reference['alias'];
+        if (is_string($alias) && $alias !== '') {
+            return preg_match('/(?:^|\W)' . preg_quote($alias, '/') . '\s*\.\s*org_id\s*=\s*' . $parameter . '(?=\W|$)/', $scopeSql) === 1;
+        }
+        if ($referenceCount > 1) {
+            // 同层有多处组织表时，裸 org_id 不能证明属于哪一张表。
+            return false;
+        }
+
+        return preg_match('/(?:^|\W)org_id\s*=\s*' . $parameter . '(?=\W|$)/', $scopeSql) === 1;
+    }
+
+    private static function maskNestedParentheses(string $sql): string
+    {
+        $chars = str_split($sql);
+        $depth = 0;
+        foreach ($chars as $index => $char) {
+            if ($char === '(') {
+                $depth++;
+                $chars[$index] = ' ';
+                continue;
+            }
+            if ($char === ')') {
+                if ($depth > 0) {
+                    $chars[$index] = ' ';
+                }
+                $depth = max(0, $depth - 1);
+                continue;
+            }
+            if ($depth > 0) {
+                $chars[$index] = ' ';
+            }
+        }
+
+        return implode('', $chars);
+    }
+
+    /** @return list<string> */
+    private static function nestedParentheses(string $sql): array
+    {
+        $result = [];
+        $stack = [];
+        $length = strlen($sql);
+        for ($index = 0; $index < $length; $index++) {
+            if ($sql[$index] === '(') {
+                $stack[] = $index;
+                continue;
+            }
+            if ($sql[$index] !== ')' || $stack === []) {
+                continue;
+            }
+            $start = array_pop($stack);
+            if ($stack === []) {
+                $result[] = substr($sql, $start + 1, $index - $start - 1);
+            }
+        }
+
+        return $result;
     }
 
     /** @return array<string, string> */

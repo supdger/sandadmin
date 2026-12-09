@@ -16,9 +16,7 @@ use Sandadmin\Domain\Audit\AuditChainVerifier;
 use Sandadmin\Domain\Audit\AuditChainViolationException;
 use Sandadmin\Domain\Audit\AuditEventBuffer;
 use Sandadmin\Domain\Audit\AuditEventFactory;
-use Sandadmin\Domain\Audit\AuditEvent;
 use Sandadmin\Domain\Audit\AuditEventKind;
-use Sandadmin\Domain\Audit\AuditEventSinkInterface;
 use Sandadmin\Domain\Audit\AuditFlushException;
 use Sandadmin\Domain\Audit\AuditRecorder;
 use Sandadmin\Domain\Audit\AuditRedactionPipeline;
@@ -117,16 +115,56 @@ final class AuditRuntimeIntegrationTest extends TestCase
         $recorder->record(AuditFixture::draft(AuditEventKind::ConfigurationChange, [
             'password' => ['before' => 'old-secret', 'after' => 'new-secret'],
             'private_key' => ['before' => $privateKey, 'after' => null],
+            'recovery_codes' => ['before' => ['old-recovery-secret'], 'after' => ['new-recovery-secret']],
             'note' => ['before' => '{"password":"json-secret"}', 'after' => null],
         ]));
 
         $row = $this->conn->fetchAssociative('SELECT changes, metadata, payload, summary FROM sand_system_audit_event');
         self::assertIsArray($row);
         $joined = implode("\n", array_map(static fn (mixed $value): string => is_string($value) ? $value : '', $row));
-        foreach (['old-secret', 'new-secret', 'json-secret', 'BEGIN PRIVATE KEY'] as $secret) {
+        foreach (['old-secret', 'new-secret', 'json-secret', 'BEGIN PRIVATE KEY', 'old-recovery-secret', 'new-recovery-secret'] as $secret) {
             self::assertStringNotContainsString($secret, $joined);
         }
         self::assertStringContainsString('[已脱敏]', $joined);
+    }
+
+    public function testPluralRecoveryCodesAreRedactedInOutboxPayload(): void
+    {
+        $factory = new AuditEventFactory(AuditRedactionPipeline::strict(), new FixedAuditIds(), new FixedAuditClock());
+        $event = $factory->create(AuditFixture::draft(AuditEventKind::HighRiskOperation, [
+            'recovery_codes' => ['before' => ['old-recovery-secret'], 'after' => ['new-recovery-secret']],
+        ]));
+        $outbox = new DbalAuditOutbox(
+            fn (): Connection => $this->conn,
+            new DbalAuditStore($this->conn),
+            10,
+            100,
+            1024 * 1024,
+        );
+
+        $outbox->append($event);
+
+        $payload = $this->conn->fetchOne('SELECT payload FROM sand_system_audit_outbox WHERE id = ?', [(int) $event->id]);
+        self::assertIsString($payload);
+        self::assertStringNotContainsString('old-recovery-secret', $payload);
+        self::assertStringNotContainsString('new-recovery-secret', $payload);
+        self::assertStringContainsString('[已脱敏]', $payload);
+    }
+
+    public function testNulPayloadIsRejectedBeforeOutboxEnqueue(): void
+    {
+        $factory = new AuditEventFactory(AuditRedactionPipeline::strict(), new FixedAuditIds(), new FixedAuditClock());
+
+        try {
+            $factory->create(AuditFixture::draft(AuditEventKind::HighRiskOperation, [
+                'note' => ['before' => "bad\0text", 'after' => null],
+            ]));
+            self::fail('含 NUL 的审计负载必须在入队前拒绝');
+        } catch (\InvalidArgumentException $error) {
+            self::assertStringContainsString('NUL', $error->getMessage());
+        }
+        $outboxRows = $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_audit_outbox');
+        self::assertSame(0, is_numeric($outboxRows) ? (int) $outboxRows : -1);
     }
 
     public function testEventTimeIsIndependentOfSessionTimezone(): void
@@ -203,22 +241,40 @@ final class AuditRuntimeIntegrationTest extends TestCase
 
         // 换一条独立数据库连接 replay，证明已受理事件不靠 worker 内存存活。
         $replayConn = self::connect();
-        $replayStore = new DbalAuditStore($replayConn);
+        $outboxConn = self::connect();
         $replayOutbox = new DbalAuditOutbox(
-            static fn (): Connection => $replayConn,
-            new FailingAuditSink($replayStore),
+            static fn (): Connection => $outboxConn,
+            new DbalAuditStore($replayConn),
             10,
             100,
             1024 * 1024,
         );
         try {
+            // 首轮不手写替身：真实数据库会话被服务端断开，投递必然失败；
+            // 之后换一条健康连接重放，验证事件没有靠 worker 内存存活。
+            self::dropAuditSession($this->conn, $replayConn);
             try {
                 $replayOutbox->flush();
                 self::fail('首次投递故障必须保留出箱事件');
             } catch (AuditFlushException) {
             }
             self::assertSame(1, $replayOutbox->pendingCount());
-            $failure = $replayConn->fetchAssociative('SELECT attempts, last_error FROM sand_system_audit_outbox WHERE id = ?', [(int) $event->id]);
+        } finally {
+            $replayConn->close();
+            $outboxConn->close();
+        }
+
+        $retryConn = self::connect();
+        $retryStore = new DbalAuditStore($retryConn);
+        $retryOutbox = new DbalAuditOutbox(
+            static fn (): Connection => $retryConn,
+            $retryStore,
+            10,
+            100,
+            1024 * 1024,
+        );
+        try {
+            $failure = $retryConn->fetchAssociative('SELECT attempts, last_error FROM sand_system_audit_outbox WHERE id = ?', [(int) $event->id]);
             self::assertIsArray($failure);
             if (!is_numeric($failure['attempts'])) {
                 throw new \RuntimeException('出箱重试计数形状非法');
@@ -226,13 +282,13 @@ final class AuditRuntimeIntegrationTest extends TestCase
             self::assertSame(1, (int) $failure['attempts']);
             self::assertIsString($failure['last_error']);
 
-            self::assertSame(1, $replayOutbox->flush());
-            self::assertSame(0, $replayOutbox->pendingCount());
-            self::assertSame(1, self::eventCount($replayConn));
-            $head = (new AuditChainVerifier())->verify($replayStore, 'org:1', new DbalCheckpointStore($replayConn));
+            self::assertSame(1, $retryOutbox->flush());
+            self::assertSame(0, $retryOutbox->pendingCount());
+            self::assertSame(1, self::eventCount($retryConn));
+            $head = (new AuditChainVerifier())->verify($retryStore, 'org:1', new DbalCheckpointStore($retryConn));
             self::assertSame(1, $head->sequence);
         } finally {
-            $replayConn->close();
+            $retryConn->close();
         }
     }
 
@@ -481,25 +537,5 @@ final class AuditRuntimeIntegrationTest extends TestCase
         }
 
         return (int) $count;
-    }
-}
-
-/** 首轮注入故障、后续委托真实数据库审计库的故障注入器。 */
-final class FailingAuditSink implements AuditEventSinkInterface
-{
-    private bool $failed = false;
-
-    public function __construct(private readonly AuditEventSinkInterface $inner)
-    {
-    }
-
-    /** @param list<AuditEvent> $events */
-    public function appendBatch(array $events): void
-    {
-        if (!$this->failed) {
-            $this->failed = true;
-            throw new \Sandadmin\Infra\Audit\AuditStorageException('注入的首轮审计投递故障');
-        }
-        $this->inner->appendBatch($events);
     }
 }

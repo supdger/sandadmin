@@ -46,10 +46,9 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         '/api/admin/v1/auth/recovery/verifications',
         '/api/auth/recovery/password',
         '/api/admin/v1/auth/recovery/password',
-        '/api/auth/mfa/verify',
-        '/api/admin/v1/auth/mfa/verify',
-        '/api/auth/sudo/verify',
-        '/api/admin/v1/auth/sudo/verify',
+        '/api/admin/v1/me/mfa/enrollments/confirm',
+        '/api/auth/sudo',
+        '/api/admin/v1/auth/sudo',
     ];
 
     /** @var list<string> */
@@ -101,11 +100,17 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         $sessionPrincipal = self::usesSessionPrincipal($request->path());
         $sessionAccount = null;
         $ip = ClientIpBucket::normalize(($this->ipOf)($request));
+        $payload = RequestPayload::values($request);
+        $ticketAccount = self::isRecoveryPasswordPath($request->path()) ? $this->recoveryTicketAccount($payload) : null;
         try {
             if ($sessionPrincipal) {
                 $sessionAccount = ($this->sessionAccountOf)($request);
             }
-            $account = $sessionPrincipal ? $sessionAccount : self::accountOf(RequestPayload::values($request));
+            $account = $sessionPrincipal ? $sessionAccount : self::accountOf($payload);
+            if ($ticketAccount !== null) {
+                $account = $ticketAccount;
+            }
+            $account = self::bucketedAccount($request->path(), $account);
             $decision = $this->guardInstance()->inspect($account, $ip);
         } catch (\Throwable $error) {
             return $this->reject($request, 503, ErrorText::detail('login_guard_unavailable'), 5);
@@ -120,8 +125,17 @@ final class LoginGuardMiddleware implements MiddlewareInterface
             // 只是客户端输入，不能用来清零或污染其他账号的失败计数。
             $user = $this->contexts->get()?->user;
             $account = $user instanceof AuthenticatedUser ? $user->id : $sessionAccount;
+            $account = self::bucketedAccount($request->path(), $account === null ? null : (string) $account);
+        } elseif ($ticketAccount !== null) {
+            // 找回改密只按服务端票据反查到的用户记账；请求体不能冒充他人清零。
+            $account = self::bucketedAccount($request->path(), $ticketAccount);
         }
         $outcome = $this->attemptOutcome($request->path(), $response);
+        if ($outcome === 'success' && !$sessionPrincipal && $ticketAccount === null) {
+            // 登录成功清零只认服务端新会话反查到的用户。请求体账号只是声明，
+            // 攻击者不能用别人的账号名提交自己的正确口令来清掉别人的失败计数。
+            $account = self::bucketedAccount($request->path(), $this->verifiedLoginAccount($response));
+        }
         if ($outcome === 'ignore') {
             return $response;
         }
@@ -255,11 +269,11 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         if (str_contains($path, '/recovery/password')) {
             return ['verification_code', 'recovery_code', 'token'];
         }
-        if (str_contains($path, '/mfa/verify')) {
+        if (str_contains($path, '/mfa/')) {
             return ['mfa_code', 'totp_code', 'recovery_code', 'code'];
         }
-        if (str_contains($path, '/sudo/verify')) {
-            return ['sudo_password', 'current_password', 'password'];
+        if (str_contains($path, '/sudo')) {
+            return ['sudo_password', 'current_password', 'password', 'code'];
         }
         if (str_contains($path, '/login')) {
             return ['password', 'captcha', 'code'];
@@ -365,9 +379,97 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         return is_string($value) && $value !== '' ? $value : $fallback;
     }
 
+    private static function isRecoveryPasswordPath(string $path): bool
+    {
+        return $path === '/api/auth/recovery/password' || $path === '/api/admin/v1/auth/recovery/password';
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function recoveryTicketAccount(array $payload): ?string
+    {
+        $token = $payload['token'] ?? null;
+        if (!is_string($token) || preg_match('/^[0-9a-f]{64}$/', trim($token)) !== 1) {
+            return null;
+        }
+        try {
+            $database = ProcessDatabase::fromWebman();
+            if (!$database instanceof ProcessDatabase) {
+                return null;
+            }
+            $userId = $database->dbal()->fetchOne(
+                'SELECT user_id FROM sand_system_recovery_ticket WHERE token_hash = :hash',
+                ['hash' => hash('sha256', trim($token))],
+            );
+
+            return is_numeric($userId) && (int) $userId > 0 ? (string) (int) $userId : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /** 从下游登录成功响应里的新会话令牌反查用户；查不到就绝不清零。 */
+    private function verifiedLoginAccount(Response $response): ?string
+    {
+        $body = json_decode((string) $response->rawBody(), true);
+        if (!is_array($body)) {
+            return null;
+        }
+        $data = $body['data'] ?? null;
+        $token = null;
+        if (is_array($data)) {
+            foreach (['access_token', 'token'] as $field) {
+                if (is_string($data[$field] ?? null)) {
+                    $token = trim((string) $data[$field]);
+                    break;
+                }
+            }
+        }
+        if ($token === null || preg_match('/^[0-9a-f]{64}$/', $token) !== 1) {
+            return null;
+        }
+        try {
+            $database = ProcessDatabase::fromWebman();
+            if (!$database instanceof ProcessDatabase) {
+                return null;
+            }
+            $userId = $database->dbal()->fetchOne(
+                'SELECT s.user_id FROM sand_system_session s'
+                . ' JOIN sand_system_user u ON u.id = s.user_id AND u.status = 1 AND u.delete_time IS NULL'
+                . ' WHERE s.token_hash = :hash AND s.revoked_time IS NULL AND s.expire_time > CURRENT_TIMESTAMP',
+                ['hash' => hash('sha256', $token)],
+            );
+
+            return is_numeric($userId) && (int) $userId > 0 ? (string) (int) $userId : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     private static function usesSessionPrincipal(string $path): bool
     {
-        return $path === '/api/auth/password/change' || $path === '/api/admin/v1/auth/password/change';
+        return in_array($path, [
+            '/api/auth/password/change',
+            '/api/admin/v1/auth/password/change',
+            '/api/auth/sudo',
+            '/api/admin/v1/auth/sudo',
+            '/api/admin/v1/me/mfa/enrollments/confirm',
+        ], true);
+    }
+
+    /** 登录、找回和已登录敏感验证分桶计数；跨流程不能互相清零或共享冷却。 */
+    private static function bucketedAccount(string $path, ?string $account): ?string
+    {
+        if ($account === null || $account === '') {
+            return null;
+        }
+        if (str_contains($path, '/recovery/')) {
+            return 'recovery:' . $account;
+        }
+        if (str_contains($path, '/password/change') || str_contains($path, '/sudo') || str_contains($path, '/mfa/')) {
+            return 'session:' . $account;
+        }
+
+        return 'login:' . $account;
     }
 
     /** @param array<string, mixed> $payload */

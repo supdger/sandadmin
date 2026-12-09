@@ -46,7 +46,7 @@ final class MfaService
 
         return [
             'enabled' => $enabled,
-            'pending_enrollment' => $credential !== null && !$credential->isActive(),
+            'pending_enrollment' => $credential !== null && (!$credential->isActive() || $credential->hasRebindCandidate()),
             'required' => $policy->required,
             'required_reason' => $policy->required ? $policy->reason : null,
             'must_enroll_mfa' => $policy->mustEnroll($enabled),
@@ -72,14 +72,15 @@ final class MfaService
     }
 
     /** @return array{secret: string, otpauth_url: string} 只在短时受限重绑状态中调用 */
-    public function startRebindEnrollment(SecurityUser $user): array
+    public function startRebindEnrollment(SecurityUser $user, int $sessionId): array
     {
         $credential = $this->store->findCredential($user->id);
         if ($credential === null || !$credential->isActive()) {
             throw MfaException::notEnabled();
         }
         $secret = Totp::generateSecret();
-        if (!$this->store->replaceActiveSecret($user->id, $this->crypto->encrypt($secret), $credential->credentialVersion)) {
+        $expireTime = $this->clock->now()->add(new \DateInterval('PT' . SudoService::REBIND_WINDOW_SECONDS . 'S'));
+        if (!$this->store->replaceActiveSecret($user->id, $this->crypto->encrypt($secret), $credential->credentialVersion, $sessionId, $expireTime)) {
             throw MfaException::invalidCode();
         }
 
@@ -90,17 +91,24 @@ final class MfaService
     }
 
     /** @return array{enabled: true, recovery_codes: list<string>} 恢复码只在本响应出现一次 */
-    public function confirmEnrollment(int $userId, string $code, ?SecurityAuditEvent $auditEvent = null): array
+    public function confirmEnrollment(int $userId, string $code, ?SecurityAuditEvent $auditEvent = null, ?int $sessionId = null): array
     {
         $credential = $this->store->findCredential($userId);
         if ($credential === null) {
             throw MfaException::notEnabled();
         }
+        $candidateSecret = $credential->secretCiphertext;
         if ($credential->isActive()) {
-            throw MfaException::alreadyEnabled();
+            if (!$credential->hasRebindCandidate() || $credential->pendingSecretCiphertext === null) {
+                throw MfaException::alreadyEnabled();
+            }
+            if ($credential->pendingExpireTime === null || $credential->pendingExpireTime <= $this->clock->now()) {
+                throw MfaException::invalidCode();
+            }
+            $candidateSecret = $credential->pendingSecretCiphertext;
         }
         $counter = Totp::matchingCounter(
-            $this->crypto->decrypt($credential->secretCiphertext),
+            $this->crypto->decrypt($candidateSecret),
             $code,
             $this->clock->now()->getTimestamp(),
         );
@@ -108,7 +116,7 @@ final class MfaService
             throw MfaException::invalidCode();
         }
         $codes = RecoveryCode::generateBatch();
-        if (!$this->store->confirmCredential($userId, $counter, $credential->credentialVersion, RecoveryCode::digests($codes), $auditEvent)) {
+        if (!$this->store->confirmCredential($userId, $counter, $credential->credentialVersion, RecoveryCode::digests($codes), $auditEvent, $sessionId)) {
             throw MfaException::invalidCode();
         }
 

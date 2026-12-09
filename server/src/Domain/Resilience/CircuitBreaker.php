@@ -58,7 +58,12 @@ final class CircuitBreaker
         }
 
         $duration = max(0, ($this->clock)() - $started);
-        $this->backend->complete($name, $policy, true, $duration, $permit);
+        try {
+            $this->backend->complete($name, $policy, true, $duration, $permit);
+        } catch (\Throwable $error) {
+            // 下游已经返回成功，记账故障不能把该结果改报失败并诱发重试放大。
+            error_log('熔断成功记账失败 ' . $error::class);
+        }
 
         return $result;
     }

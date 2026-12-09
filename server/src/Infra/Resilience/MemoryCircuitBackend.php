@@ -21,7 +21,7 @@ use Sandadmin\Domain\Resilience\CircuitState;
  */
 final class MemoryCircuitBackend implements CircuitBackend
 {
-    /** @var array<string, array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int}> */
+    /** @var array<string, array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, forfeited: array<string, int>, probes: int, issued: int, forfeits: int, touched: int}> */
     private array $entries = [];
 
     /** @var \Closure(): int */
@@ -55,11 +55,19 @@ final class MemoryCircuitBackend implements CircuitBackend
             $entry['state'] = CircuitState::HalfOpen;
             $entry['generation']++;
             $entry['permits'] = [];
+            $entry['forfeited'] = [];
             $entry['probes'] = 0;
+            $entry['issued'] = 0;
+            $entry['forfeits'] = 0;
         }
         if ($entry['state'] === CircuitState::HalfOpen) {
-            $entry['permits'] = self::activePermits($entry['permits'], $now);
-            if (count($entry['permits']) >= $policy->halfOpenPermits) {
+            [$activePermits, $expiredPermits] = self::activePermits($entry['permits'], $now);
+            $entry['permits'] = $activePermits;
+            foreach ($expiredPermits as $expiredId => $expiredAt) {
+                $entry['forfeited'][$expiredId] = $expiredAt;
+            }
+            $entry['forfeits'] += count($expiredPermits);
+            if ($entry['issued'] - $entry['forfeits'] >= $policy->halfOpenPermits) {
                 $entry['touched'] = $now;
                 $this->entries[$name] = $entry;
                 $this->evictOverflow();
@@ -69,6 +77,7 @@ final class MemoryCircuitBackend implements CircuitBackend
             $id = self::permitId($entry['permits']);
             $expires = $now + $policy->permitMs;
             $entry['permits'][$id] = $expires;
+            $entry['issued']++;
             $entry['touched'] = $now;
             $this->entries[$name] = $entry;
             $this->evictOverflow();
@@ -93,15 +102,19 @@ final class MemoryCircuitBackend implements CircuitBackend
     {
         $now = $this->now();
         $entry = $this->entry($name, $now);
-        $entry['permits'] = self::activePermits($entry['permits'], $now);
+        [$entry['permits'], $expiredPermits] = self::activePermits($entry['permits'], $now);
+        foreach ($expiredPermits as $expiredId => $expiredAt) {
+            $entry['forfeited'][$expiredId] = $expiredAt;
+        }
+        $entry['forfeits'] += count($expiredPermits);
         $valid = $permit->generation === $entry['generation']
-            && $permit->expiresAtMs > $now
-            && array_key_exists($permit->id, $entry['permits'])
-            && $entry['permits'][$permit->id] === $permit->expiresAtMs;
+            && ((array_key_exists($permit->id, $entry['permits']) && $entry['permits'][$permit->id] === $permit->expiresAtMs)
+                || (array_key_exists($permit->id, $entry['forfeited']) && $entry['forfeited'][$permit->id] === $permit->expiresAtMs));
         $slow = $durationMs >= $policy->slowMs;
         if ($valid) {
-            // 先核销再推进：同一许可即使被复用，也只能影响一次调用结果。
-            unset($entry['permits'][$permit->id]);
+            // 先核销再推进：过期只释放半开名额，不丢弃同代在途结果；
+            // 同一许可即使跨到期点复用，也只能影响一次调用结果。
+            unset($entry['permits'][$permit->id], $entry['forfeited'][$permit->id]);
         }
         if ($valid && $permit->probe && $entry['state'] === CircuitState::HalfOpen) {
             if (!$success || $slow) {
@@ -114,7 +127,10 @@ final class MemoryCircuitBackend implements CircuitBackend
                     $entry['events'] = [];
                     $entry['opened'] = 0;
                     $entry['permits'] = [];
+                    $entry['forfeited'] = [];
                     $entry['probes'] = 0;
+                    $entry['issued'] = 0;
+                    $entry['forfeits'] = 0;
                 }
             }
         } elseif ($valid && !$permit->probe && $entry['state'] === CircuitState::Closed) {
@@ -157,7 +173,7 @@ final class MemoryCircuitBackend implements CircuitBackend
         return count($this->entries);
     }
 
-    /** @return array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int} */
+    /** @return array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, forfeited: array<string, int>, probes: int, issued: int, forfeits: int, touched: int} */
     private function entry(string $name, int $now): array
     {
         return $this->entries[$name] ?? [
@@ -166,14 +182,17 @@ final class MemoryCircuitBackend implements CircuitBackend
             'opened' => 0,
             'generation' => 0,
             'permits' => [],
+            'forfeited' => [],
             'probes' => 0,
+            'issued' => 0,
+            'forfeits' => 0,
             'touched' => $now,
         ];
     }
 
     /**
-     * @param array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int} $entry
-     * @return array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int}
+     * @param array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, forfeited: array<string, int>, probes: int, issued: int, forfeits: int, touched: int} $entry
+     * @return array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, forfeited: array<string, int>, probes: int, issued: int, forfeits: int, touched: int}
      */
     private function opened(array $entry, int $now): array
     {
@@ -181,24 +200,29 @@ final class MemoryCircuitBackend implements CircuitBackend
         $entry['opened'] = $now;
         $entry['generation']++;
         $entry['permits'] = [];
+        $entry['forfeited'] = [];
         $entry['probes'] = 0;
+        $entry['issued'] = 0;
+        $entry['forfeits'] = 0;
 
         return $entry;
     }
 
     /**
      * @param array<string, int> $permits
-     * @return array<string, int>
+     * @return array{array<string, int>, array<string, int>}
      */
     private static function activePermits(array $permits, int $now): array
     {
+        $expired = [];
         foreach ($permits as $id => $expires) {
             if ($expires <= $now) {
                 unset($permits[$id]);
+                $expired[$id] = $expires;
             }
         }
 
-        return $permits;
+        return [$permits, $expired];
     }
 
     /** @param array<string, int> $existing */
@@ -225,7 +249,7 @@ final class MemoryCircuitBackend implements CircuitBackend
     }
 
     /**
-     * @param array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, probes: int, touched: int} $entry
+     * @param array{state: CircuitState, events: list<int>, opened: int, generation: int, permits: array<string, int>, forfeited: array<string, int>, probes: int, issued: int, forfeits: int, touched: int} $entry
      */
     private function snapshotAt(array $entry, CircuitPolicy $policy, int $now): CircuitSnapshot
     {
@@ -249,7 +273,11 @@ final class MemoryCircuitBackend implements CircuitBackend
     {
         $removed = 0;
         foreach ($this->entries as $key => $entry) {
-            $entry['permits'] = self::activePermits($entry['permits'], $now);
+            [$entry['permits'], $expiredPermits] = self::activePermits($entry['permits'], $now);
+            foreach ($expiredPermits as $expiredId => $expiredAt) {
+                $entry['forfeited'][$expiredId] = $expiredAt;
+            }
+            $entry['forfeits'] += count($expiredPermits);
             $this->entries[$key] = $entry;
             if ($entry['permits'] === [] && $now - $entry['touched'] > $this->idleMs) {
                 unset($this->entries[$key]);

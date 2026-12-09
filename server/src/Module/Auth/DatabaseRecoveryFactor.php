@@ -8,7 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Auth;
 
 use Sandadmin\Application\Error\ErrorText;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Domain\Security\RecoveryCode;
 use Sandadmin\Domain\Security\Totp;
 use Sandadmin\Infra\Crypto\Crypto;
@@ -32,7 +34,8 @@ final readonly class DatabaseRecoveryFactor implements RecoverySecondFactor
     public function assertEligible(int $userId, array $proof): void
     {
         if (!$this->mfaSchemaReady()) {
-            return;
+            // 表结构或策略读取不可判定时不能按“无需第二因子”放行改密。
+            throw AuthException::recoveryUnavailable();
         }
         $user = $this->securityUser($userId);
         if ($user === null) {
@@ -66,21 +69,28 @@ final readonly class DatabaseRecoveryFactor implements RecoverySecondFactor
     private function securityUser(int $userId): ?array
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT u.is_admin, u.is_super,'
+            'SELECT u.is_super,'
+            . ' EXISTS ('
+            . ' SELECT 1 FROM sand_system_user_role aur'
+            . ' JOIN sand_system_role ar ON ar.id = aur.role_id AND ar.status = 1'
+            . ' JOIN sand_system_role_permission arp ON arp.role_id = ar.id'
+            . ' WHERE aur.user_id = u.id AND arp.permission_code IN (:admin_codes)'
+            . ' ) AS effective_admin,'
             . ' EXISTS ('
             . ' SELECT 1 FROM sand_system_user_role ur'
             . ' JOIN sand_system_role r ON r.id = ur.role_id'
             . ' WHERE ur.user_id = u.id AND r.status = 1 AND r.must_enroll_mfa'
             . ' ) AS role_requires_mfa'
             . ' FROM sand_system_user u WHERE u.id = :id AND u.status = 1 AND u.delete_time IS NULL',
-            ['id' => $userId],
+            ['id' => $userId, 'admin_codes' => PermissionRegistry::ADMIN_CODES],
+            ['admin_codes' => ArrayParameterType::STRING],
         );
         if (!is_array($row)) {
             return null;
         }
 
         return [
-            'required' => $this->truthy($row['is_admin'] ?? null)
+            'required' => $this->truthy($row['effective_admin'] ?? null)
                 || $this->truthy($row['is_super'] ?? null)
                 || $this->truthy($row['role_requires_mfa'] ?? null),
         ];

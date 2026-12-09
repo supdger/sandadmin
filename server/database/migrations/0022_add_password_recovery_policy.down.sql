@@ -4,6 +4,7 @@
 
 DROP TABLE IF EXISTS sand_system_password_history;
 DROP TABLE IF EXISTS sand_system_recovery_outbox;
+DROP TABLE IF EXISTS sand_system_recovery_outbox_mutex;
 DROP TABLE IF EXISTS sand_system_recovery_ticket;
 
 -- 旧结构没有 expired 取值； downgrade 时保留强制改密要求，归入策略升级原因。

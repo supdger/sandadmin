@@ -184,25 +184,62 @@ final class DbalAuditOutbox implements AuditEventQueueInterface
         return is_numeric($bytes) ? (int) $bytes : 0;
     }
 
-    /** 出箱行若已在审计事件表出现，说明上次崩溃发生在“投成功、标记前”，直接补确认。 */
+    /** 出箱行只有行号、事件号与规范化载荷三者一致，才能补确认；内容冲突保留并告警。 */
     private function markAlreadyPersisted(Connection $connection): void
     {
-        $ids = $connection->fetchFirstColumn(
-            'SELECT o.id FROM ' . self::TABLE . ' o'
+        $rows = $connection->fetchAllAssociative(
+            'SELECT o.id, o.payload AS outbox_payload, e.payload AS event_payload FROM ' . self::TABLE . ' o'
             . ' INNER JOIN ' . DbalAuditStore::EVENT_TABLE . ' e ON e.id = o.id'
-            . ' WHERE o.deliver_time IS NULL LIMIT 100',
+            . ' WHERE o.deliver_time IS NULL ORDER BY o.id LIMIT 100',
         );
-        if ($ids === []) {
+        if ($rows === []) {
             return;
         }
-        $normalized = [];
-        foreach ($ids as $id) {
-            if (!is_numeric($id)) {
-                throw new AuditStorageException('审计出箱事件号形状非法');
+        $confirmed = [];
+        foreach ($rows as $row) {
+            if (!is_numeric($row['id'] ?? null) || !is_string($row['outbox_payload'] ?? null) || !is_string($row['event_payload'] ?? null)) {
+                throw new AuditStorageException('审计出箱事件号或载荷形状非法');
             }
-            $normalized[] = (string) (int) $id;
+            $id = (int) $row['id'];
+            if (self::sameCanonicalEvent($id, $row['outbox_payload'], $row['event_payload'])) {
+                $confirmed[] = (string) $id;
+                continue;
+            }
+            error_log('审计出箱与已持久事件内容冲突，保留待人工核对 id=' . $id);
+            $connection->executeStatement(
+                'UPDATE ' . self::TABLE
+                . ' SET last_error = ?, update_time = CURRENT_TIMESTAMP WHERE id = ? AND deliver_time IS NULL',
+                ['审计出箱与已持久事件内容冲突', $id],
+            );
         }
-        $this->markDelivered($connection, $normalized);
+        if ($confirmed !== []) {
+            $this->markDelivered($connection, $confirmed);
+        }
+    }
+
+    /** 比较规范化 JSON 与载荷内事件号，避免仅凭行号把不同事件误确认。 */
+    private static function sameCanonicalEvent(int $id, string $outboxPayload, string $eventPayload): bool
+    {
+        try {
+            $outbox = json_decode($outboxPayload, true, 512, JSON_THROW_ON_ERROR);
+            $event = json_decode($eventPayload, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return false;
+        }
+        if (!is_array($outbox) || !is_array($event)) {
+            return false;
+        }
+        $outboxEventId = $outbox['id'] ?? null;
+        $eventId = $event['id'] ?? null;
+        if (!is_numeric($outboxEventId) || !is_numeric($eventId)
+            || (int) $outboxEventId !== $id || (int) $eventId !== $id) {
+            return false;
+        }
+        try {
+            return AuditCanonicalJson::encode($outbox) === AuditCanonicalJson::encode($event);
+        } catch (\InvalidArgumentException) {
+            return false;
+        }
     }
 
     /** @param list<string> $ids */

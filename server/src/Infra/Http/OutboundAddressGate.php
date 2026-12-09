@@ -296,8 +296,17 @@ final class OutboundAddressGate
         if ($first === 0xFE && ($second & 0xC0) === 0xC0) {
             return true; // fec0::/10 已废弃站点本地
         }
-        // 2001:db8::/32 文档保留段
-        return $first === 0x20 && $second === 0x01
-            && ord($packed[2]) === 0x0D && ord($packed[3]) === 0xB8;
+        // 100::/64 discard-only；这一段不是全球可达公网地址。
+        if ($first === 0x01 && $second === 0x00 && substr($packed, 2, 6) === str_repeat("\0", 6)) {
+            return true;
+        }
+        // 2001::/23 是 IETF 特殊用途保留区，覆盖 Teredo、benchmarking
+        // 2001:2::/48、文档段 2001:db8::/32 等；出网只认全球可达公网段，
+        // 特殊用途段无论字面量还是 DNS 答案都统一 fail-closed。
+        if ($first === 0x20 && ($second & 0xFE) === 0x00) {
+            return true;
+        }
+
+        return false;
     }
 }
