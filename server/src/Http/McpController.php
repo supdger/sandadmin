@@ -15,6 +15,8 @@ use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Mcp\CredentialVerifier;
 use Sandadmin\Domain\Stream\StreamWriterInterface;
+use Sandadmin\Domain\Tenancy\SingleOrgContext;
+use Sandadmin\Domain\Tenancy\SingleRequestContext;
 use Sandadmin\Infra\Mcp\Biz\BusinessCatalog;
 use Sandadmin\Infra\Mcp\Biz\KernelBizGateway;
 use Sandadmin\Infra\Mcp\Biz\OrgActorSource;
@@ -102,15 +104,41 @@ final class McpController
             self::intConfig('mcp.dev.tool_limit', 30),
             $window,
         );
-        $transport = (new McpServerFactory(
-            'sandadmin',
-            '1.x',
-            new \Sandadmin\Infra\Log\SdkQuietLogger(\support\Log::channel('default')),
-        ))->build(new ToolCatalog($this->specs()), $kernel);
+        $specs = $this->specs();
 
-        return McpHttpBridge::fromPsr7(
-            $transport->handle(McpHttpBridge::toPsr7($request, $identity)),
-        );
+        return $this->withinSingleOrg($requestId, static function () use ($specs, $kernel, $request, $identity): Response {
+            $transport = (new McpServerFactory(
+                'sandadmin',
+                '1.x',
+                new \Sandadmin\Infra\Log\SdkQuietLogger(\support\Log::channel('default')),
+            ))->build(new ToolCatalog($specs), $kernel);
+
+            return McpHttpBridge::fromPsr7(
+                $transport->handle(McpHttpBridge::toPsr7($request, $identity)),
+            );
+        });
+    }
+
+    /**
+     * MCP 不走 v1 组织中间件；1.x 宿主是固定单组织，机器工具仍必须在同一
+     * fail-closed 组织上下文里创建连接。上下文只活这一次协议调用。
+     *
+     * @param callable(): Response $work
+     */
+    private function withinSingleOrg(string $requestId, callable $work): Response
+    {
+        $store = new OrgContextStore();
+        if ($store->has()) {
+            throw new \RuntimeException('organization context is already bound');
+        }
+        $context = new SingleRequestContext(new SingleOrgContext(), $requestId);
+        $store->set($context);
+        try {
+            return $work();
+        } finally {
+            $context->clear();
+            $store->clear();
+        }
     }
 
     /**
