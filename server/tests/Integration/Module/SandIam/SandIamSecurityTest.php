@@ -399,10 +399,10 @@ final class SandIamSecurityTest extends SandIamCase
         $writeToken = self::grantAccessToken($fixture, 'openid profile ' . ScopePolicy::USER_WRITE);
         $writeAccessToken = IamSql::str($writeToken['access_token']);
         self::assertSame(200, $controller->me(self::iamRequest('/api/iam/v1/users/me', $writeAccessToken))->getStatusCode());
-        $updated = $controller->updateMe(self::iamJsonRequest('PUT', '/api/iam/v1/users/me', $writeAccessToken, [
+        $updateResponse = $controller->updateMe(self::iamJsonRequest('PUT', '/api/iam/v1/users/me', $writeAccessToken, [
             'display_name' => '授权改名',
         ]));
-        self::assertSame(200, $updated->getStatusCode());
+        self::assertSame(200, $updateResponse->getStatusCode());
     }
 
     public function testOpenidOnlyBearerCannotAuthorizeBroaderScopes(): void
@@ -426,6 +426,29 @@ final class SandIamSecurityTest extends SandIamCase
             self::assertSame('invalid_scope', $error->oauthError);
             self::assertSame('https://client.example/callback', $error->redirectUri);
             self::assertSame('bearer-scope-state', $error->state);
+        }
+    }
+
+    public function testScopeErrorCallbackPreservesExactState(): void
+    {
+        $fixture = self::fixture();
+        $pkce = self::pkce();
+        $exactState = ' padded state ';
+
+        try {
+            self::$kernel->oauth->authorize([
+                'client_id' => $fixture['client_id'],
+                'redirect_uri' => 'https://client.example/callback',
+                'response_type' => 'code',
+                'scope' => 'openid not-a-real-scope',
+                'state' => $exactState,
+                'code_challenge' => $pkce['challenge'],
+                'code_challenge_method' => 'S256',
+            ], $fixture['access_token']);
+            self::fail('非法 scope 必须被拒绝');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_scope', $error->oauthError);
+            self::assertSame($exactState, $error->state);
         }
     }
 

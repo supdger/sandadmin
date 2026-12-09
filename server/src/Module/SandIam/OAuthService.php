@@ -33,8 +33,8 @@ final class OAuthService
         $redirectUri = $this->requiredString($input, 'redirect_uri');
         $responseType = $this->requiredString($input, 'response_type');
         $scope = $this->optionalString($input, 'scope') ?? 'openid profile';
-        $state = $this->optionalString($input, 'state');
-        $nonce = $this->optionalString($input, 'nonce');
+        $state = $this->optionalExactString($input, 'state');
+        $nonce = $this->optionalExactString($input, 'nonce');
         if ($nonce !== null && strlen($nonce) > 255) {
             throw SandIamException::invalidRequest(ErrorText::detail('iam_field_format_invalid', ['key' => 'nonce']));
         }
@@ -336,6 +336,20 @@ final class OAuthService
         }
 
         return trim($value);
+    }
+
+    /** @param array<string,mixed> $input */
+    private function optionalExactString(array $input, string $key): ?string
+    {
+        $value = $input[$key] ?? null;
+        if ($value === null) {
+            return null;
+        }
+        if (!is_string($value)) {
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_field_format_invalid', ['key' => $key]));
+        }
+
+        return $value;
     }
 
     /** @param array<string,mixed> $input */
