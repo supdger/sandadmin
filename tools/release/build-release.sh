@@ -48,6 +48,9 @@ if [ ! -f "$SRC/LICENSE" ] || [ ! -f "$SRC/NOTICE" ]; then
 fi
 # 官方包按最严口径：任何真实 .env 都不进包（.env.example 模板保留）。
 find "$SRC" -type f -name .env -delete
+# 这些是构建期工具与发布流程说明，运行时不用；其中对调试/mock 机制的文字说明
+# 会被最严洁净度扫描命中，官方离线包物理移除。
+rm -f "$SRC/web/eslint.config.js" "$SRC/web/README.md" "$SRC/web/vite.config.ts" "$SRC/RELEASE-CHECKLIST.md"
 
 COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 BRANCH="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
