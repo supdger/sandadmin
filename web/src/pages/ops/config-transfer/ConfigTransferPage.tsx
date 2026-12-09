@@ -95,7 +95,10 @@ export function ConfigTransferPage() {
 
   const runPrecheck = useMutation({
     mutationFn: (nextFile: File) => opsApi.precheckImport(nextFile),
-    onSuccess: (result) => {
+    onSuccess: (result, nextFile) => {
+      if (nextFile !== file) {
+        return;
+      }
       setPrecheck(result);
       Toast.success(t('transfer.precheckReady'));
     },
@@ -153,7 +156,7 @@ export function ConfigTransferPage() {
       title: t('transfer.columns.actions'),
       dataIndex: 'actions',
       render: (_value, item) =>
-        item.state === 'succeeded' ? (
+        item.state === 'succeeded' && canExport ? (
           <Button size="small" theme="borderless" icon={<IconDownload />} onClick={() => void download(item)}>
             {t('transfer.download')}
           </Button>
@@ -249,7 +252,7 @@ export function ConfigTransferPage() {
 
         <Card title={t('transfer.importTitle')}>
           <div className="flex flex-col gap-3">
-            <Input value={file?.name ?? ''} placeholder={t('transfer.file')} readonly onClick={() => fileInput.current?.click()} />
+            <Input value={file?.name ?? ''} placeholder={t('transfer.file')} readonly />
             <input
               ref={fileInput}
               type="file"
@@ -263,6 +266,9 @@ export function ConfigTransferPage() {
               }}
             />
             <div className="flex gap-2">
+              <Button disabled={!canImport} onClick={() => fileInput.current?.click()}>
+                {t('transfer.file')}
+              </Button>
               <Button
                 icon={<IconUpload />}
                 theme="solid"
