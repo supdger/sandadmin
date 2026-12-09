@@ -179,13 +179,13 @@ final class OAuthService
             if (IamSql::str($family['state']) !== 'active') {
                 return ['tokens' => null, 'replay' => false, 'invalid' => true];
             }
+            if (IamSql::timeStamp($row['expire_time']) <= time()) {
+                return ['tokens' => null, 'replay' => false, 'invalid' => true];
+            }
             if (IamSql::str($row['state']) !== 'active' || !$this->store->markRefreshRotated(IamSql::int($row['id']))) {
                 $this->store->revokeTokenFamily(IamSql::int($family['id']), 'refresh_replay');
 
                 return ['tokens' => null, 'replay' => true, 'invalid' => false];
-            }
-            if (IamSql::timeStamp($row['expire_time']) <= time()) {
-                return ['tokens' => null, 'replay' => false, 'invalid' => true];
             }
             $user = $this->store->endUserById(IamSql::int($family['user_id']));
             if ($user === null || IamSql::str($user['state']) !== 'active') {
@@ -234,7 +234,7 @@ final class OAuthService
             $user,
             $application,
             $family,
-            $scope . ' iam:user',
+            $scope,
             IamSql::int($application['access_ttl_seconds']),
         );
         $refreshToken = $knownRefreshToken;
