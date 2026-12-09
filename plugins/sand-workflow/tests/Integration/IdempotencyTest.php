@@ -10,6 +10,7 @@ namespace SandWorkflow\Tests\Integration;
 use PHPUnit\Framework\Attributes\DataProvider;
 use SandWorkflow\Exception\ConflictException;
 use SandWorkflow\Exception\ValidationException;
+use SandWorkflow\Http\DefinitionController;
 use SandWorkflow\Tests\Support\IntegrationTest;
 
 final class IdempotencyTest extends IntegrationTest
@@ -65,6 +66,34 @@ final class IdempotencyTest extends IntegrationTest
         $second = $engine->publishDefinition(10, 'scopedflow', '范围流程', null, $this->simpleFlow('any', [12]), 100, 'right-scope-' . $driver, $definitionId);
         self::assertSame($definitionId, $second['definition_id']);
         self::assertSame(2, $second['revision']);
+    }
+
+    #[DataProvider('drivers')]
+    public function testCreateIgnoresForeignDefinitionInput(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $controller = new DefinitionController($engine);
+        $first = $controller->create([
+            'org_id' => 10,
+            'code' => 'createone',
+            'name' => '第一个流程',
+            'flow' => $this->simpleFlow('any', [11]),
+            'actor_id' => 100,
+            'request_id' => 'controller-one-' . $driver,
+        ]);
+        $second = $controller->create([
+            'org_id' => 10,
+            'code' => 'createtwo',
+            'name' => '第二个流程',
+            'flow' => $this->simpleFlow('any', [11]),
+            'actor_id' => 100,
+            'request_id' => 'controller-two-' . $driver,
+            'definition_id' => $first['definition_id'],
+        ]);
+
+        self::assertNotSame($first['definition_id'], $second['definition_id']);
+        self::assertSame(1, (int) $connection->fetchOne("SELECT COUNT(*) FROM sand_workflow_definition WHERE code = 'createtwo'"));
     }
 
     #[DataProvider('drivers')]
