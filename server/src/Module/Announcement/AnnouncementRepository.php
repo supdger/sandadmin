@@ -235,7 +235,7 @@ final class AnnouncementRepository extends Repository
     /**
      * @param list<int> $fileIds
      *
-     * @return list<int> 存在且未软删的文件编号
+     * @return list<int> 存在且未软删的文件编号；必须在写事务内调用，行锁挡文件清理竞态
      */
     public function existingFileIds(array $fileIds): array
     {
@@ -243,7 +243,7 @@ final class AnnouncementRepository extends Repository
             return [];
         }
         $rows = $this->connection->fetchFirstColumn(
-            'SELECT id FROM sand_system_file WHERE delete_time IS NULL AND id IN (:ids)',
+            'SELECT id FROM sand_system_file WHERE delete_time IS NULL AND id IN (:ids) ORDER BY id FOR UPDATE',
             ['ids' => $fileIds],
             ['ids' => ArrayParameterType::INTEGER],
         );

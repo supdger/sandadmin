@@ -16,7 +16,8 @@ use Sandadmin\Task\TaskRun;
 
 /**
  * cleanup.files 后台任务：清理已登记用途但当前无引用、上传满 30 天的附件。
- * 先删对象再软删元数据；对象删除幂等，失败留到下一轮任务重试。
+ * 先用一行原子 UPDATE 把仍无引用的文件置为墓碑，再删对象；对象删除失败
+ * 宁可留下孤儿对象，也不能在引用登记竞态中先删字节造成在线文件断裂。
  */
 final class FileCleanupTaskHandler implements TaskHandler
 {
@@ -57,8 +58,8 @@ final class FileCleanupTaskHandler implements TaskHandler
             foreach ($candidates as $candidate) {
                 $scanned++;
                 try {
-                    $storage->delete($candidate['storage_key']);
-                    if ($this->markDeleted($candidate['id'])) {
+                    if ($this->markDeletedIfUnused($candidate['id'])) {
+                        $storage->delete($candidate['storage_key']);
                         $deleted++;
                         $advanced = true;
                     }
@@ -108,12 +109,17 @@ final class FileCleanupTaskHandler implements TaskHandler
         return $candidates;
     }
 
-    private function markDeleted(int $id): bool
+    /**
+     * 原子抢占删除资格：引用方在事务内先锁未删文件行再写引用，
+     * 因此这里要么等到引用提交后放弃，要么先立墓碑让后续引用验证失败。
+     */
+    private function markDeletedIfUnused(int $id): bool
     {
         $now = $this->dialect->formatTime(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
         $statement = $this->pdo->prepare(
             'UPDATE sand_system_file SET delete_time = :delete_time, update_time = :update_time'
             . ' WHERE id = :id AND delete_time IS NULL'
+            . ' AND NOT EXISTS (SELECT 1 FROM sand_system_file_usage u WHERE u.file_id = sand_system_file.id)'
         );
         $statement->execute(['delete_time' => $now, 'update_time' => $now, 'id' => $id]);
 

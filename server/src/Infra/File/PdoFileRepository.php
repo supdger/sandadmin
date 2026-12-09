@@ -249,17 +249,28 @@ final class PdoFileRepository implements FileRepository
     public function addUsage(FileUsage $usage): void
     {
         try {
-            $statement = $this->pdo->prepare(
-                'INSERT INTO sand_system_file_usage (file_id, subject_type, subject_id, label)'
-                . ' VALUES (:file_id, :subject_type, :subject_id, :label) '
-                . $this->dialect->upsertNothingClause(['file_id', 'subject_type', 'subject_id'])
-            );
-            $statement->execute([
-                'file_id' => $usage->fileId,
-                'subject_type' => $usage->subjectType,
-                'subject_id' => $usage->subjectId,
-                'label' => $usage->label,
-            ]);
+            $this->transaction(function () use ($usage): void {
+                $lock = $this->pdo->prepare(
+                    'SELECT id FROM sand_system_file WHERE id = :file_id AND delete_time IS NULL FOR UPDATE'
+                );
+                $lock->execute(['file_id' => $usage->fileId]);
+                if ($lock->fetch() === false) {
+                    throw FileException::notFound();
+                }
+                $statement = $this->pdo->prepare(
+                    'INSERT INTO sand_system_file_usage (file_id, subject_type, subject_id, label)'
+                    . ' VALUES (:file_id, :subject_type, :subject_id, :label) '
+                    . $this->dialect->upsertNothingClause(['file_id', 'subject_type', 'subject_id'])
+                );
+                $statement->execute([
+                    'file_id' => $usage->fileId,
+                    'subject_type' => $usage->subjectType,
+                    'subject_id' => $usage->subjectId,
+                    'label' => $usage->label,
+                ]);
+            });
+        } catch (FileException $error) {
+            throw $error;
         } catch (\Throwable $error) {
             throw FileException::internal('文件引用登记失败', $error);
         }

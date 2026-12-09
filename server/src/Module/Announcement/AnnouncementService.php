@@ -53,9 +53,9 @@ final class AnnouncementService
     {
         return $this->idempotent($actor->userId, $idempotencyKey, 'create', $rawBody, function () use ($draft, $actor, $requestId, $ip, $deviceLabel): Announcement {
             $this->assertDeptsExist($draft->deptIds);
-            $this->assertFilesExist($draft->imageFileIds);
             $connection = $this->announcements->connection();
             $id = $connection->transactional(function () use ($draft, $actor, $requestId, $ip, $deviceLabel): int {
+                $this->assertFilesExist($draft->imageFileIds);
                 $id = $this->announcements->create($draft, $actor->userId);
                 $this->announcements->replaceDepts($id, $draft->deptIds);
                 $this->announcements->replaceImageUsages($id, $draft->imageFileIds, $draft->title);
@@ -80,9 +80,9 @@ final class AnnouncementService
         return $this->idempotent($actor->userId, $idempotencyKey, 'update', $rawBody + ['_id' => $id], function () use ($id, $draft, $actor, $requestId, $ip, $deviceLabel): Announcement {
             $before = $this->requireOne($id);
             $this->assertDeptsExist($draft->deptIds);
-            $this->assertFilesExist($draft->imageFileIds);
             $connection = $this->announcements->connection();
             $connection->transactional(function () use ($id, $draft, $actor, $before, $requestId, $ip, $deviceLabel): void {
+                $this->assertFilesExist($draft->imageFileIds);
                 $this->announcements->update($id, $draft, $actor->userId);
                 $this->announcements->replaceDepts($id, $draft->deptIds);
                 $this->announcements->replaceImageUsages($id, $draft->imageFileIds, $draft->title);
