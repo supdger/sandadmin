@@ -25,13 +25,13 @@ final class CacheMetrics
         $row = $this->lookups[$store] ?? ['hits' => 0, 'misses' => 0];
         if ($hit) {
             $row['hits']++;
-            $this->registry->increment('sandadmin_cache_hits_total', ['store' => $store]);
+            $this->registry->increment('sandadmin_cache_hits_total', ['store' => $store, 'worker_pid' => MetricsRegistry::resolveWorkerPid()]);
         } else {
             $row['misses']++;
-            $this->registry->increment('sandadmin_cache_misses_total', ['store' => $store]);
+            $this->registry->increment('sandadmin_cache_misses_total', ['store' => $store, 'worker_pid' => MetricsRegistry::resolveWorkerPid()]);
         }
         $this->lookups[$store] = $row;
         $total = $row['hits'] + $row['misses'];
-        $this->registry->setGauge('sandadmin_cache_hit_ratio', ['store' => $store], $total > 0 ? $row['hits'] / $total : 0.0);
+        $this->registry->setGauge('sandadmin_cache_hit_ratio', ['store' => $store, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], $total > 0 ? $row['hits'] / $total : 0.0);
     }
 }

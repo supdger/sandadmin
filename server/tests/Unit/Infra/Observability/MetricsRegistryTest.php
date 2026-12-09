@@ -37,7 +37,7 @@ final class MetricsRegistryTest extends TestCase
         (new MetricsRegistry())->increment('sandadmin_http_requests_total', ['tenant_id' => '7']);
     }
 
-    public function testCacheHitRatioUsesOnlyStoreLabel(): void
+    public function testCacheHitRatioUsesStoreAndWorkerLabels(): void
     {
         $registry = new MetricsRegistry();
         $cache = new CacheMetrics($registry);
@@ -46,8 +46,8 @@ final class MetricsRegistryTest extends TestCase
 
         $text = $registry->render();
 
-        self::assertStringContainsString('sandadmin_cache_hits_total{store="plugin_manifest"} 1', $text);
-        self::assertStringContainsString('sandadmin_cache_misses_total{store="plugin_manifest"} 1', $text);
-        self::assertStringContainsString('sandadmin_cache_hit_ratio{store="plugin_manifest"} 0.5', $text);
+        self::assertStringContainsString('sandadmin_cache_hits_total{store="plugin_manifest",worker_pid="' . MetricsRegistry::resolveWorkerPid() . '"} 1', $text);
+        self::assertStringContainsString('sandadmin_cache_misses_total{store="plugin_manifest",worker_pid="' . MetricsRegistry::resolveWorkerPid() . '"} 1', $text);
+        self::assertStringContainsString('sandadmin_cache_hit_ratio{store="plugin_manifest",worker_pid="' . MetricsRegistry::resolveWorkerPid() . '"} 0.5', $text);
     }
 }

@@ -44,8 +44,7 @@ final class HttpMetricsTest extends TestCase
         $text = $registry->render();
 
         self::assertStringContainsString('route="high-risk"', $text);
-        self::assertStringContainsString('sandadmin_http_errors_total{method="POST",route="high-risk"} 1', $text);
-        self::assertStringNotContainsString('password', $text);
+        self::assertStringContainsString('sandadmin_http_errors_total{method="POST",route="high-risk",worker_pid="' . \Sandadmin\Infra\Observability\MetricsRegistry::resolveWorkerPid() . '"} 1', $text);        self::assertStringNotContainsString('password', $text);
     }
 
     private static function request(string $head): Request

@@ -273,7 +273,7 @@ final class ProcessDatabase
         if (!$this->metrics instanceof MetricsRegistry) {
             return;
         }
-        $labels = ['driver' => $this->driver];
+        $labels = ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()];
         $this->metrics->increment('sandadmin_db_queries_total', $labels);
         $this->metrics->observe('sandadmin_db_query_duration_seconds', max(0.0, $seconds), [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0], $labels);
         $thresholdMs = function_exists('config') ? config('observability.slow_query_ms', 200) : 200;
@@ -296,7 +296,7 @@ final class ProcessDatabase
         if (PdoError::isConnectionFailure($error)) {
             $this->broken = true;
         }
-        $this->metrics?->increment('sandadmin_db_errors_total', ['driver' => $this->driver]);
+        $this->metrics?->increment('sandadmin_db_errors_total', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()]);
     }
 
     private function ensureConnected(): void
@@ -361,7 +361,7 @@ final class ProcessDatabase
             $options,
         );
         $this->metrics?->increment('sandadmin_db_connects_total', ['driver' => $this->driver]);
-        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver], 1.0);
+        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 1.0);
         if ($this->isPostgresql() && $this->charset !== '') {
             if (preg_match('/^[A-Za-z0-9_\-]+$/', $this->charset) !== 1) {
                 throw new \RuntimeException('PostgreSQL 字符集配置非法');
@@ -376,7 +376,7 @@ final class ProcessDatabase
         if ($this->pdo instanceof \PDO) {
             $this->metrics?->increment('sandadmin_db_disconnects_total', ['driver' => $this->driver]);
         }
-        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver], 0.0);
+        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 0.0);
         $this->pdo = null;
         // DBAL 包装经代理跟随当前 PDO，不能因重建物理连接就拆散对象关系；
         // 事务嵌套计数由 assertNoTransaction() 按 DBAL 自己的回滚语义清理。

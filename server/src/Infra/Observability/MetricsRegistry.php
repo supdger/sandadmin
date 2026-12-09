@@ -33,6 +33,14 @@ final class MetricsRegistry
     /** @var array<string, array{name: string, labels: array<string, string>, buckets: array<string, int>, count: int, sum: float}> */
     private array $histograms = [];
 
+    /** 当前 worker 进程号标签值；无 POSIX/进程号可用时用 0，绝不读请求输入。 */
+    public static function resolveWorkerPid(): string
+    {
+        $pid = function_exists('posix_getpid') ? posix_getpid() : getmypid();
+
+        return is_int($pid) ? (string) $pid : '0';
+    }
+
     /** @param array<string, scalar> $labels */
     public function increment(string $name, array $labels = [], float $amount = 1.0): void
     {

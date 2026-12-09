@@ -31,6 +31,7 @@ final class HttpMetrics
             'method' => strtoupper($request->method()),
             'route' => $route,
             'status_class' => intdiv($status, 100) . 'xx',
+            'worker_pid' => MetricsRegistry::resolveWorkerPid(),
         ];
         $this->registry->increment('sandadmin_http_requests_total', $labels);
         $this->registry->observe('sandadmin_http_request_duration_seconds', max(0.0, $seconds), self::DURATION_BUCKETS, $labels);
@@ -38,6 +39,7 @@ final class HttpMetrics
             $this->registry->increment('sandadmin_http_errors_total', [
                 'method' => $labels['method'],
                 'route' => $labels['route'],
+                'worker_pid' => $labels['worker_pid'],
             ]);
         }
     }
