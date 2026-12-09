@@ -16,6 +16,8 @@ use Sandadmin\Domain\File\FileException;
 use Sandadmin\Domain\File\UploadCompletionListener;
 use Sandadmin\Domain\File\UploadSession;
 use Sandadmin\Domain\File\UploadSessionState;
+use Sandadmin\Domain\File\UploadSessionStore;
+use Sandadmin\Domain\File\FileQuery;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Infra\File\LocalFileStorage;
@@ -295,6 +297,100 @@ final class ChunkUploadServiceTest extends TestCase
         }
         self::assertSame(UploadSessionState::Aborted, $service->session(1, $session->id, 7)->state);
     }
+    public function testCompletionRejectedAfterAbortReclaimsUnpublishedAttachment(): void
+    {
+        $content = self::content();
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        $inner = $this->sessions;
+        $racingStore = new class($inner) implements UploadSessionStore {
+            public function __construct(private readonly UploadSessionStore $inner)
+            {
+            }
+
+            public function insert(UploadSession $session): void
+            {
+                $this->inner->insert($session);
+            }
+
+            public function insertWithinQuota(UploadSession $session, int $userInflightBytes, int $orgInflightBytes, \DateTimeImmutable $now): void
+            {
+                $this->inner->insertWithinQuota($session, $userInflightBytes, $orgInflightBytes, $now);
+            }
+
+            public function find(string $sessionId): ?UploadSession
+            {
+                return $this->inner->find($sessionId);
+            }
+
+            public function save(UploadSession $session, ?UploadSessionState $expectedCurrent = null): void
+            {
+                $current = $this->inner->find($session->id);
+                if ($session->state === UploadSessionState::Completed && $current instanceof UploadSession && $current->state === UploadSessionState::Open) {
+                    $this->inner->save($current->withState(UploadSessionState::Aborted), UploadSessionState::Open);
+                }
+                $this->inner->save($session, $expectedCurrent);
+            }
+
+            public function inflightBytes(int $orgId, int $uploaderId, \DateTimeImmutable $now): array
+            {
+                return $this->inner->inflightBytes($orgId, $uploaderId, $now);
+            }
+
+            public function expiredOpen(\DateTimeImmutable $now, int $limit = 100): array
+            {
+                return $this->inner->expiredOpen($now, $limit);
+            }
+
+            public function terminalWithChunks(int $limit = 100): array
+            {
+                return $this->inner->terminalWithChunks($limit);
+            }
+
+            public function removeChunk(string $sessionId, int $index): void
+            {
+                $this->inner->removeChunk($sessionId, $index);
+            }
+        };
+        $service = new ChunkUploadService(
+            $this->storage,
+            $racingStore,
+            $this->files,
+            new ChunkUploadPolicy(
+                maxBytes: 4096,
+                minChunkBytes: 4,
+                maxChunkBytes: 64,
+                maxChunks: 16,
+                sessionTtlSeconds: 60,
+                userInflightBytes: 800,
+                orgInflightBytes: 1200,
+            ),
+            new BoundedCopier(),
+            new FinfoMimeSniffer(),
+            new FileSignatureValidator(),
+        );
+        $session = $service->begin(1, 'image.png', strlen($content), 32, hash('sha256', $content), 7, FileVisibility::Private, $now);
+        foreach ([0, 1, 2] as $index) {
+            $part = substr($content, $index * 32, 32);
+            $stream = FileKit::stream($part);
+            $session = $service->writeChunk(1, $session->id, 7, $index, $stream, hash('sha256', $part), $now);
+            fclose($stream);
+        }
+
+        try {
+            $service->complete(1, $session->id, 7, $now);
+            self::fail('合并期间会话被中止时不能完成');
+        } catch (FileException $error) {
+            self::assertSame('VALIDATION_FAILED', $error->errorCode);
+        }
+
+        $objectName = substr(hash('sha256', 'sand-file-object/' . $session->id . '/' . $session->sha256), 0, 32);
+        $storageKey = 'org/1/' . $objectName;
+        self::assertFalse($this->storage->exists($storageKey));
+        self::assertNull($this->files->findByStorageKey($storageKey));
+        $page = $this->files->search(new FileQuery(null, null, null, null, null, null, 1, 10));
+        self::assertSame(0, $page->total);
+    }
+
     public function testCompletionInvokesBusinessListener(): void
     {
         $listener = new class implements UploadCompletionListener {

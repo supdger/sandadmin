@@ -105,6 +105,20 @@ final class FakeFileRepository implements FileRepository
         return true;
     }
 
+    public function removeUnreferenced(int $id, string $storageKey): bool
+    {
+        $entry = $this->files[$id] ?? null;
+        if ($entry === null || $entry['deleted'] || $entry['draft']->storageKey !== $storageKey) {
+            return false;
+        }
+        if (($this->usages[$id] ?? []) !== []) {
+            return false;
+        }
+        unset($this->files[$id]);
+
+        return true;
+    }
+
     public function updateStorageKey(int $id, string $fromKey, string $toKey): bool
     {
         $entry = $this->files[$id] ?? null;

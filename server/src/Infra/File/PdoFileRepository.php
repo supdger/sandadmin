@@ -182,6 +182,26 @@ final class PdoFileRepository implements FileRepository
         return $statement->rowCount() > 0;
     }
 
+    public function removeUnreferenced(int $id, string $storageKey): bool
+    {
+        try {
+            $statement = $this->pdo->prepare(
+                'DELETE FROM sand_system_file'
+                . ' WHERE id = :id AND storage_key = :storage_key AND delete_time IS NULL'
+                . ' AND NOT EXISTS (SELECT 1 FROM sand_system_file_usage WHERE file_id = :usage_file_id)'
+            );
+            $statement->execute([
+                'id' => $id,
+                'storage_key' => $storageKey,
+                'usage_file_id' => $id,
+            ]);
+        } catch (\Throwable $error) {
+            throw FileException::internal('文件元数据回收失败', $error);
+        }
+
+        return $statement->rowCount() > 0;
+    }
+
     public function updateStorageKey(int $id, string $fromKey, string $toKey): bool
     {
         try {

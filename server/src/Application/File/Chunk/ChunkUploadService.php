@@ -226,6 +226,7 @@ final class ChunkUploadService
                 throw FileException::internal(ErrorText::detail('merged_file_written_length_mismatch'));
             }
             $fileId = $this->reusableFileId($session, $mime, $sha256, $storageKey);
+            $createdFileId = null;
             if ($fileId === null) {
                 try {
                     $fileId = $this->files->insert(new FileDraft(
@@ -241,6 +242,7 @@ final class ChunkUploadService
                         usageTracked: false,
                         uploaderId: $session->uploaderId,
                     ));
+                    $createdFileId = $fileId;
                 } catch (\Throwable $error) {
                     $fileId = $this->reusableFileId($session, $mime, $sha256, $storageKey);
                     if ($fileId === null) {
@@ -254,7 +256,26 @@ final class ChunkUploadService
                 }
             }
             $completed = $session->withState(UploadSessionState::Completed, $storageKey, $fileId);
-            $this->sessions->save($completed, UploadSessionState::Open);
+            try {
+                $this->sessions->save($completed, UploadSessionState::Open);
+            } catch (\Throwable $error) {
+                $removed = false;
+                if ($createdFileId !== null) {
+                    try {
+                        $removed = $this->files->removeUnreferenced($createdFileId, $storageKey);
+                    } catch (\Throwable) {
+                        // 元数据回收失败时保留原始账本错误，对象与行由后续清理/重试兜底
+                    }
+                }
+                if ($removed) {
+                    try {
+                        $this->storage->delete($storageKey);
+                    } catch (\Throwable) {
+                        // 账本拒绝后对象回收失败时，孤儿对象由清理任务兜底
+                    }
+                }
+                throw $error;
+            }
             $this->deleteChunksQuietly($session);
             if ($this->completionListener !== null) {
                 try {
