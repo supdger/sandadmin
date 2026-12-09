@@ -81,4 +81,25 @@ describe('ImportantAnnouncementModal', () => {
     await waitFor(() => expect(onCloseAll).toHaveBeenCalled());
     expect(readIds).toEqual(['ann-1', 'ann-2']);
   });
+
+  it('第一条已读离队后继续显示第二条，不提前关窗', async () => {
+    setToken('mock-admin-token');
+    server.use(
+      http.post(`${base}/announcements/:id/read`, () =>
+        HttpResponse.json({ code: 'OK', data: { read: true }, request_id: 't' }),
+      ),
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = (items: typeof ITEMS) => (
+      <QueryClientProvider client={queryClient}>
+        <ImportantAnnouncementModal items={items} onCloseAll={() => undefined} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(ui(ITEMS));
+
+    await userEvent.click(await screen.findByRole('button', { name: '知道了' }));
+    rerender(ui(ITEMS.slice(1)));
+
+    expect(await screen.findByText('第二条重要公告')).toBeInTheDocument();
+  });
 });

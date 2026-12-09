@@ -11,6 +11,7 @@ export default {
   },
 
   members: {
+    routeTitle: '角色成员授权',
     title: '角色成员：{{name}}',
     subtitle: '把用户加入角色后，用户会获得这个角色已分配的权限。',
     columnUser: '姓名',

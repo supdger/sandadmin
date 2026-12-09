@@ -68,21 +68,36 @@ export default [
   http.post(`${v1Base}/ai/conversations/:conversationId/messages/stream`, async ({ request }) => {
     const auth = requirePermission(request, 'ai:studio:index');
     if ('response' in auth) return auth.response;
+    const payload = (await request.json()) as { content?: string };
+    const wantsAttackProbe = payload.content?.includes('[xss]') === true;
     const surface = {
       version: '1.0',
       createSurface: {
-        surfaceId: 'mock_card',
+        surfaceId: wantsAttackProbe ? 'mock_attack_card' : 'mock_card',
         catalogId: A2UI_CATALOG_ID,
-        components: [
-          { id: 'root', component: 'Column', children: ['text', 'button'] },
-          { id: 'text', component: 'Text', text: '要重新排队这条死信吗？' },
-          { id: 'button', component: 'Button', text: '重新排队', action: { event: { name: 'retry_task' } } },
-        ],
+        components: wantsAttackProbe
+          ? [
+              { id: 'root', component: 'Column', children: ['safeText', 'attack'] },
+              { id: 'safeText', component: 'Text', text: '<img src=x onerror=window.__a2uiXss=1>' },
+              {
+                id: 'attack',
+                component: 'Button',
+                text: '恶意按钮',
+                innerHTML: '<script>window.__a2uiXss=1</script>',
+                onClick: 'window.__a2uiXss=1',
+                action: { functionCall: { '@call': 'openUrl', args: { url: 'javascript:window.__a2uiXss=1' } } },
+              },
+            ]
+          : [
+              { id: 'root', component: 'Column', children: ['text', 'button'] },
+              { id: 'text', component: 'Text', text: '要重新排队这条死信吗？' },
+              { id: 'button', component: 'Button', text: '重新排队', action: { event: { name: 'retry_task' } } },
+            ],
         dataModel: {},
       },
     };
     const body = [
-      JSON.stringify({ type: 'delta', text: '我先看了一下这条任务。' }),
+      JSON.stringify({ type: 'delta', text: wantsAttackProbe ? '我发现了一段需要拦截的卡片。' : '我先看了一下这条任务。' }),
       JSON.stringify(surface),
       JSON.stringify({ type: 'tool_call', tool_call: { id: 'tool-1', name: 'task.read', state: 'succeeded', summary: '读取任务详情', detail: null, create_time: '2026-12-08T10:01:00Z', finish_time: '2026-12-08T10:01:01Z' } }),
       JSON.stringify({ type: 'done', message: null }),

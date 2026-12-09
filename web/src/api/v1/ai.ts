@@ -1,6 +1,7 @@
 import { env } from '@/config/env';
 import { adminGet, adminPost } from '@/lib/adminClient';
 import { getToken } from '@/lib/authToken';
+import { getCurrentOrgId } from '@/lib/orgContext';
 import { A2uiStreamParser } from '@/components/a2ui/streamParser';
 import type { A2uiEnvelope } from '@/components/a2ui/types';
 import type { Id, Page } from './types';
@@ -80,6 +81,10 @@ export async function streamSandAiMessage(
     'Idempotency-Key': crypto.randomUUID(),
   };
   headers[env.csrfHeaderName] = env.csrfHeaderValue;
+  const orgId = getCurrentOrgId();
+  if (orgId !== null) {
+    headers['X-Org-Id'] = orgId;
+  }
   const token = getToken();
   if (token) {
     headers.Authorization = `Bearer ${token}`;

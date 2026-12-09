@@ -16,8 +16,8 @@ const base = `${env.apiBaseUrl}/admin/v1`;
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
-    [{ path: '/iam/roles/:roleId/members', element: <RoleMembersPage /> }],
-    { initialEntries: ['/iam/roles/role-ops/members'] },
+    [{ path: '/system/role/:roleId/members', element: <RoleMembersPage /> }],
+    { initialEntries: ['/system/role/role-ops/members'] },
   );
   render(
     <QueryClientProvider client={queryClient}>

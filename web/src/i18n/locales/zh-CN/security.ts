@@ -1,4 +1,12 @@
 export default {
+  routes: {
+    login: '登录',
+    forceChange: '修改密码',
+    recovery: '找回密码',
+    recoveryReset: '重置密码',
+    mfa: '账号安全',
+  },
+
   page: {
     title: '账号安全',
     subtitle: '管理双因素验证和账号保护设置',

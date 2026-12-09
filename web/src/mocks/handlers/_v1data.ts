@@ -376,6 +376,62 @@ export const mockPermissionTree: PermissionGroup[] = [
       },
     ],
   },
+  {
+    group_key: 'ops',
+    group_title: '运维治理',
+    menus: [
+      {
+        menu_key: 'ops:config-transfer',
+        title: '配置导入导出',
+        actions: [
+          { code: 'ops:config-transfer:index', action: 'index', label: '查看' },
+          { code: 'ops:config-transfer:export', action: 'export', label: '导出' },
+          { code: 'ops:config-transfer:import', action: 'import', label: '导入' },
+        ],
+      },
+      {
+        menu_key: 'ops:task-center',
+        title: '任务队列与定时调度',
+        actions: [
+          { code: 'ops:task:index', action: 'index', label: '查看' },
+          { code: 'ops:task:retry', action: 'retry', label: '死信重试' },
+        ],
+      },
+      {
+        menu_key: 'ops:open-platform',
+        title: '开放平台密钥与 Webhook',
+        actions: [
+          { code: 'ops:open-platform:index', action: 'index', label: '查看' },
+          { code: 'ops:open-platform:issue', action: 'issue', label: '签发密钥' },
+          { code: 'ops:open-platform:rotate', action: 'rotate', label: '轮换密钥' },
+          { code: 'ops:open-platform:revoke', action: 'revoke', label: '吊销密钥' },
+        ],
+      },
+      {
+        menu_key: 'ops:plugin-ecosystem',
+        title: '插件生态治理',
+        actions: [
+          { code: 'ops:plugin-ecosystem:index', action: 'index', label: '查看' },
+          { code: 'ops:plugin-ecosystem:enable', action: 'enable', label: '启用' },
+          { code: 'ops:plugin-ecosystem:disable', action: 'disable', label: '停用' },
+        ],
+      },
+    ],
+  },
+  {
+    group_key: 'ai',
+    group_title: 'SandAI',
+    menus: [
+      {
+        menu_key: 'ai:studio',
+        title: 'SandAI 工作台',
+        actions: [
+          { code: 'ai:studio:index', action: 'index', label: '查看' },
+          { code: 'ai:studio:clear', action: 'clear', label: '清理上下文' },
+        ],
+      },
+    ],
+  },
 ];
 
 export function buildMenuTree(): MenuTree {
@@ -453,6 +509,31 @@ export function buildMenuTree(): MenuTree {
           { key: 'system:online-user', type: 'page', title: '在线用户', icon: 'user', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/online-users' },
           { key: 'system:audit-log', type: 'page', title: '操作审计', icon: 'eye', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/audit-log' },
         ],
+      },
+      {
+        key: 'ops',
+        type: 'group',
+        title: '运维治理',
+        icon: 'wrench',
+        source: { kind: 'system' },
+        visible: true,
+        locked: { move: false, hide: false },
+        children: [
+          { key: 'ops:config-transfer', type: 'page', title: '配置导入导出', icon: 'swap', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ops/config-transfer' },
+          { key: 'ops:task-center', type: 'page', title: '任务队列与定时调度', icon: 'clock', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ops/task-center' },
+          { key: 'ops:open-platform', type: 'page', title: '开放平台密钥与 Webhook', icon: 'key', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ops/open-platform' },
+          { key: 'ops:plugin-ecosystem', type: 'page', title: '插件生态治理', icon: 'layers', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ops/plugin-ecosystem' },
+        ],
+      },
+      {
+        key: 'ai:studio',
+        type: 'page',
+        title: 'SandAI 工作台',
+        icon: 'sparkles',
+        source: { kind: 'system' },
+        visible: true,
+        locked: { move: false, hide: false },
+        url: '/ai/studio',
       },
       {
         key: 'plugin:analytics',

@@ -8,8 +8,52 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import semiTheming from '@douyinfe/semi-vite-plugin';
 
-// Production builds ship without the MSW service worker unless mocks are
-// explicitly enabled (VITE_ENABLE_MOCKS=true), so msw stays a dev-only tool.
+// Production builds physically remove SAND-DEV blocks before bundling. Keeping
+// this as a source transform (not only dead-code elimination) prevents the
+// dev-login and MSW chains from leaving callable code or strings in artifacts.
+function stripDevBlocks(): Plugin {
+  let enabled = false;
+  return {
+    name: 'sandadmin:strip-dev-blocks',
+    enforce: 'pre',
+    configResolved(config) {
+      enabled = config.command === 'build';
+    },
+    transform(code, id) {
+      if (!enabled || !id.includes('/src/') || !code.includes('SAND-DEV-BEGIN')) {
+        return null;
+      }
+      const kept: string[] = [];
+      let skipping = false;
+      for (const line of code.split('\n')) {
+        if (line.includes('SAND-DEV-BEGIN')) {
+          if (skipping) {
+            throw new Error(`nested SAND-DEV block in ${id}`);
+          }
+          skipping = true;
+          continue;
+        }
+        if (line.includes('SAND-DEV-END')) {
+          if (!skipping) {
+            throw new Error(`unmatched SAND-DEV end in ${id}`);
+          }
+          skipping = false;
+          continue;
+        }
+        if (!skipping) {
+          kept.push(line);
+        }
+      }
+      if (skipping) {
+        throw new Error(`unclosed SAND-DEV block in ${id}`);
+      }
+      return { code: kept.join('\n'), map: null };
+    },
+  };
+}
+
+// Production builds ship without the MSW service worker, so msw stays a
+// dev-only tool even when the file exists under public/.
 function stripMockWorker(): Plugin {
   let outDir = 'dist';
   let keep = false;
@@ -32,6 +76,7 @@ export default defineConfig(({ mode }) => {
   const proxyTarget = loadEnv(mode, process.cwd(), '').VITE_API_PROXY?.trim();
   return {
   plugins: [
+    stripDevBlocks(),
     stripMockWorker(),
     react(),
     // Semi theming: emit Semi styles inside a CSS cascade layer so utility

@@ -1,24 +1,26 @@
 import type { RouteObject } from 'react-router';
+import { Navigate } from 'react-router';
 
-import { RoleMembersPage } from '@/pages/iam/members/RoleMembersPage';
-import { IamRolePermissionPage } from '@/pages/iam/roles/IamRolePermissionPage';
-import { IamRolesPage } from '@/pages/iam/roles/IamRolesPage';
+import { IamRoleMembersRedirect, IamRolePermissionRedirect } from '../legacyRedirects';
 
-// 多组织权限管理独立路由；不占用批 1 的 /system/role 路径。
-export default [
+// PR #193 开发期的 /iam/* 深链保留为兼容别名；正式入口统一在
+// /system/role，避免同一套角色与数据权限出现两套页面和两套菜单。
+const routes: RouteObject[] = [
   {
     path: '/iam/roles',
-    element: <IamRolesPage />,
-    handle: { title: '角色与数据权限', permission: 'system:role:index' },
+    element: <Navigate to="/system/role" replace />,
+    handle: { title: 'rbac:roles.title' },
   },
   {
     path: '/iam/roles/:roleId/permissions',
-    element: <IamRolePermissionPage />,
-    handle: { title: '配置角色权限', permission: 'system:role:permission:index' },
+    element: <IamRolePermissionRedirect />,
+    handle: { title: 'rbac:permission.breadcrumbSet' },
   },
   {
     path: '/iam/roles/:roleId/members',
-    element: <RoleMembersPage />,
-    handle: { title: '角色成员授权', permission: 'system:user:assign-role' },
+    element: <IamRoleMembersRedirect />,
+    handle: { title: 'iam:members.routeTitle' },
   },
-] satisfies RouteObject[];
+];
+
+export default routes;

@@ -15,7 +15,7 @@ import { UserSelect } from '@/components/form/UserSelect';
 import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage } from '@/lib/adminError';
 import { confirmDanger } from '@/lib/confirmAction';
-import { Permission } from '../components/Permission';
+import { Permission } from '@/components/Permission';
 
 function statusTag(status: UserStatus, enabledText: string, disabledText: string) {
   return <Tag color={status === 'enabled' ? 'green' : 'grey'}>{status === 'enabled' ? enabledText : disabledText}</Tag>;
@@ -32,16 +32,16 @@ export function RoleMembersPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
-  const role = useQuery({ queryKey: ['iam', 'role', roleId], queryFn: () => getRole(roleId), enabled: roleId !== '' });
+  const role = useQuery({ queryKey: ['rbac', 'role', roleId], queryFn: () => getRole(roleId), enabled: roleId !== '' });
   const members = useQuery({
-    queryKey: ['iam', 'role-members', roleId, page, pageSize],
+    queryKey: ['rbac', 'role-members', roleId, page, pageSize],
     queryFn: () => listUsers({ role_id: roleId, page, page_size: pageSize }),
     enabled: roleId !== '',
   });
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ['iam', 'role-members', roleId] });
-    void queryClient.invalidateQueries({ queryKey: ['iam', 'role', roleId] });
+    void queryClient.invalidateQueries({ queryKey: ['rbac', 'role-members', roleId] });
+    void queryClient.invalidateQueries({ queryKey: ['rbac', 'role', roleId] });
   };
 
   const addMember = useMutation({
@@ -112,7 +112,7 @@ export function RoleMembersPage() {
         title={t('members.title', { name: role.data?.name ?? '' })}
         subtitle={t('members.subtitle')}
         toolbar={
-          <Button theme="light" onClick={() => navigate(`/iam/roles/${encodeURIComponent(roleId)}/permissions`)}>
+          <Button theme="light" onClick={() => navigate(`/system/role/${encodeURIComponent(roleId)}/permission`)}>
             {t('members.goPermissions')}
           </Button>
         }
@@ -149,7 +149,7 @@ export function RoleMembersPage() {
         }}
       />
       <div>
-        <Button theme="borderless" onClick={() => navigate('/iam/roles')}>
+        <Button theme="borderless" onClick={() => navigate('/system/role')}>
           {t('members.backRoles')}
         </Button>
       </div>
