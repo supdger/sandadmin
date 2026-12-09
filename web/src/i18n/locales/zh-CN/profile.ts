@@ -1,6 +1,11 @@
 export default {
-  title: '个人设置',
-  subtitle: '管理你自己的资料和密码',
+  title: '个人中心',
+  subtitle: '查看你的账号资料和账号安全状态',
+
+  cancellation: {
+    title: '账号注销说明',
+    description: '账号本人申请注销后，须在 15 个工作日内办完匿名化。',
+  },
 
   tabs: {
     basic: '基本资料',
@@ -10,14 +15,12 @@ export default {
 
   basic: {
     avatar: '头像',
-    changeAvatar: '更换头像',
-    avatarHint: '支持 jpg 和 png 图片，不超过 2MB',
     nickname: '姓名',
-    nicknamePlaceholder: '请输入姓名',
     phone: '手机号',
-    phonePlaceholder: '请输入 11 位手机号',
     email: '邮箱',
-    emailPlaceholder: '例如 name@company.com',
+    empty: '未填写',
+    profileTitle: '账号资料',
+    readOnlyNotice: '这些资料当前只供查看。',
     readOnlyTitle: '以下信息由管理员维护',
     username: '登录账号',
     usernameEmpty: '没有单独的登录账号，用手机号登录',
@@ -26,29 +29,15 @@ export default {
     post: '岗位',
     postEmpty: '未分配岗位',
     role: '角色',
-    roleSuper: '超级管理员',
-    roleAdmin: '管理员',
-    roleMember: '普通成员',
-    contactAdmin: '要改请联系管理员',
-    save: '保存',
-    saved: '已保存',
-    saveFailed: '没能保存，请稍后再试',
-    unsavedTitle: '放弃刚才的修改吗？',
-    unsavedOk: '放弃修改',
-    unsavedCancel: '继续编辑',
-    nicknameRequired: '请填写姓名',
-    nicknameTooLong: '姓名最多 20 个字',
-    phoneInvalid: '手机号要 11 位数字，请检查后再填',
-    emailInvalid: '邮箱格式不对，例如 name@company.com',
-    avatarTooLarge: '图片太大了，请换一张 2MB 以内的',
-    avatarType: '只支持 jpg 和 png 图片',
+    roleEmpty: '未分配角色',
+    managedNotice: '登录账号、部门、岗位和角色由管理员维护。',
   },
 
   security: {
     passwordLabel: '登录密码',
     passwordValue: '上次修改 {{time}}',
-    changePassword: '修改密码',
-    contactAdmin: '忘了密码请联系管理员重置',
+    readOnlyNotice: '这里只展示账号安全状态，当前不能在个人中心修改密码。',
+    contactAdmin: '如果无法登录，请联系管理员处理。',
   },
 
   devices: {

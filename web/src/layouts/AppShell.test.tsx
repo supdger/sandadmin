@@ -293,7 +293,7 @@ describe('AppShell', () => {
     });
   });
 
-  it('links 个人设置 and 修改密码 from the avatar menu', async () => {
+  it('links 个人中心 and 修改密码 from the avatar menu', async () => {
     setToken('mock-admin-token');
     mockMe();
 
@@ -301,7 +301,7 @@ describe('AppShell', () => {
     await waitFor(() => expect(nav()).toBeTruthy());
 
     await userEvent.click(await screen.findByText('管理员'));
-    await userEvent.click(await screen.findByText('个人设置'));
+    await userEvent.click(await screen.findByText('个人中心'));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/profile');
     });
