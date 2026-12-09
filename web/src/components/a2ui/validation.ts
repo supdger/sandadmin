@@ -92,3 +92,22 @@ export function validateA2uiComponent(component: A2uiComponent, surfaceCatalogId
 export function isAllowedComponentName(name: string): boolean {
   return name in COMPONENT_PROPS;
 }
+
+/** Table 行键契约：每行在 rowKey 字段上必须有唯一的非空字符串或数字，缺失或重复会让行状态错乱。 */
+export function validateTableRowKeys(rows: Record<string, unknown>[], rowKey: string): string[] {
+  const errors: string[] = [];
+  const seen = new Set<string | number>();
+  rows.forEach((row, index) => {
+    const value = row[rowKey];
+    if ((typeof value === 'string' && value !== '') || typeof value === 'number') {
+      if (seen.has(value)) {
+        errors.push(`第 ${index + 1} 行行键 ${rowKey} 重复`);
+      } else {
+        seen.add(value);
+      }
+      return;
+    }
+    errors.push(`第 ${index + 1} 行缺少行键 ${rowKey}`);
+  });
+  return errors;
+}

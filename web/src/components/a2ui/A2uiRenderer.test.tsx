@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '@/i18n/i18n';
 import { A2uiRenderer } from './A2uiRenderer';
 import { createSurface } from './surface';
-import { A2UI_CATALOG_ID, type A2uiComponent, type JsonObject } from './types';
+import { A2UI_CATALOG_ID, type A2uiComponent, type JsonObject, type JsonValue } from './types';
 
 function surfaceWith(components: A2uiComponent[], dataModel: JsonObject = {}) {
   return createSurface({
@@ -45,7 +45,7 @@ describe('A2uiRenderer', () => {
       ],
       { title: '运维确认', note: '同意执行' },
     );
-    surface.dataModel.rows = [{ name: '配置', state: '待确认' }];
+    surface.dataModel.rows = [{ key: 'row-1', name: '配置', state: '待确认' }];
 
     render(<A2uiRenderer surface={surface} onAction={onAction} />);
 
@@ -101,5 +101,122 @@ describe('A2uiRenderer', () => {
     render(<A2uiRenderer surface={surface} />);
 
     expect(screen.getByText('这条交互卡片不符合白名单要求，已被安全拦截')).toBeInTheDocument();
+  });
+
+  it('keeps numeric select values matching numeric option labels', async () => {
+    const user = userEvent.setup();
+    const onDataModelChange = vi.fn();
+    const surface = surfaceWith(
+      [
+        { id: 'root', component: 'Column', children: ['level'] },
+        {
+          id: 'level',
+          component: 'Select',
+          label: '档位',
+          value: { '@path': '/level' },
+          options: [
+            { label: '一档', value: 1 },
+            { label: '二档', value: 2 },
+          ],
+        },
+      ],
+      { level: 1 },
+    );
+
+    const { container } = render(<A2uiRenderer surface={surface} onDataModelChange={onDataModelChange} />);
+
+    const selection = () => container.querySelector('.semi-select-selection')?.textContent;
+    expect(selection()).toBe('一档');
+
+    await user.click(container.querySelector('.semi-select') as HTMLElement);
+    await user.click(await screen.findByText('二档'));
+
+    expect(onDataModelChange).toHaveBeenCalledWith('card_1', '/level', 2);
+    expect(selection()).toBe('二档');
+  });
+
+  it('keeps string select values matching string option labels', () => {
+    const surface = surfaceWith(
+      [
+        { id: 'root', component: 'Column', children: ['level'] },
+        {
+          id: 'level',
+          component: 'Select',
+          label: '档位',
+          value: { '@path': '/level' },
+          options: [
+            { label: '一档', value: 'one' },
+            { label: '二档', value: 'two' },
+          ],
+        },
+      ],
+      { level: 'two' },
+    );
+
+    const { container } = render(<A2uiRenderer surface={surface} />);
+
+    expect(container.querySelector('.semi-select-selection')?.textContent).toBe('二档');
+  });
+
+  function tableSurface(rows: Array<Record<string, JsonValue>>, rowKey?: string) {
+    return surfaceWith(
+      [
+        { id: 'root', component: 'Column', children: ['table'] },
+        {
+          id: 'table',
+          component: 'Table',
+          columns: [{ title: '名称', dataIndex: 'name' }],
+          rows: { '@path': '/rows' },
+          ...(rowKey === undefined ? {} : { rowKey }),
+        },
+      ],
+      { rows },
+    );
+  }
+
+  it('renders table rows with a unique default key', () => {
+    const surface = tableSurface([{ key: 'row-1', name: '配置' }]);
+
+    render(<A2uiRenderer surface={surface} />);
+
+    expect(screen.getByText('配置')).toBeInTheDocument();
+  });
+
+  it('renders table rows keyed by a declared rowKey field', () => {
+    const surface = tableSurface([{ id: 'task-1', name: '配置' }], 'id');
+
+    render(<A2uiRenderer surface={surface} />);
+
+    expect(screen.getByText('配置')).toBeInTheDocument();
+  });
+
+  it('blocks table rows missing the default key', () => {
+    const surface = tableSurface([{ name: '配置' }]);
+
+    render(<A2uiRenderer surface={surface} />);
+
+    expect(screen.getByText('这条交互卡片的表格数据缺少唯一行键，已被安全拦截')).toBeInTheDocument();
+    expect(screen.queryByText('配置')).toBeNull();
+  });
+
+  it('blocks table rows with duplicate keys', () => {
+    const surface = tableSurface([
+      { key: 'row-1', name: '配置' },
+      { key: 'row-1', name: '配置副本' },
+    ]);
+
+    render(<A2uiRenderer surface={surface} />);
+
+    expect(screen.getByText('这条交互卡片的表格数据缺少唯一行键，已被安全拦截')).toBeInTheDocument();
+    expect(screen.queryByText('配置副本')).toBeNull();
+  });
+
+  it('blocks table rows missing the declared rowKey field', () => {
+    const surface = tableSurface([{ key: 'row-1', name: '配置' }], 'id');
+
+    render(<A2uiRenderer surface={surface} />);
+
+    expect(screen.getByText('这条交互卡片的表格数据缺少唯一行键，已被安全拦截')).toBeInTheDocument();
+    expect(screen.queryByText('配置')).toBeNull();
   });
 });

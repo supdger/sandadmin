@@ -100,5 +100,18 @@ describe('RoleMembersPage', () => {
     expect(await screen.findByText('角色成员：运营专员')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '配置权限' })).toBeNull();
     expect(screen.queryByText('添加成员')).toBeNull();
+    expect(screen.queryByText('搜索并选择用户')).toBeNull();
+    expect(screen.queryByRole('button', { name: '加入角色' })).toBeNull();
+    expect(await screen.findByText('王五')).toBeInTheDocument();
+  });
+
+  it('有成员变更权限时保留添加成员控件', async () => {
+    mockPermissions(['system:role:index', 'system:user:index', 'system:user:assign-role']);
+    renderPage();
+
+    expect(await screen.findByText('角色成员：运营专员')).toBeInTheDocument();
+    expect(screen.getByText('添加成员')).toBeInTheDocument();
+    expect(screen.getByText('搜索并选择用户')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '加入角色' })).toBeDisabled();
   });
 });

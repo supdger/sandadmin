@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next';
 
 import { readJsonPointer, writeJsonPointer } from './surface';
 import type { A2uiActionEvent, A2uiComponent, A2uiSurface, JsonObject, JsonValue } from './types';
-import { validateA2uiComponent } from './validation';
+import { validateA2uiComponent, validateTableRowKeys } from './validation';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -282,17 +282,22 @@ export function A2uiRenderer({ surface, onAction, onDataModelChange }: A2uiRende
               return [{ label: item.label, value }];
             })
           : [];
+        // Semi 按严格相等匹配 option value，受控值必须原样保持 string/number，不能字符串化。
+        const rawValue = resolveValue(component.value, dataModel);
+        const value = typeof rawValue === 'string' || typeof rawValue === 'number' ? rawValue : undefined;
         return (
           <label key={id} className="flex flex-col gap-1" {...common}>
             <Typography.Text size="small" type="secondary">
               {textOf(resolveValue(component.label, dataModel))}
             </Typography.Text>
             <Select
-              value={textOf(resolveValue(component.value, dataModel))}
+              value={value}
               optionList={options}
               placeholder={textOf(resolveValue(component.placeholder, dataModel)) || undefined}
               disabled={component.disabled === true}
-              onChange={(next) => writeBoundValue(component.value, typeof next === 'number' ? next : String(next ?? ''))}
+              onChange={(next) =>
+                writeBoundValue(component.value, typeof next === 'string' || typeof next === 'number' ? next : '')
+              }
             />
           </label>
         );
@@ -305,12 +310,24 @@ export function A2uiRenderer({ surface, onAction, onDataModelChange }: A2uiRende
         });
         const rawRows = resolveValue(component.rows, dataModel);
         const rows = Array.isArray(rawRows) ? rawRows.filter(isRecord) : [];
+        const rowKey = typeof component.rowKey === 'string' && component.rowKey !== '' ? component.rowKey : 'key';
+        if (validateTableRowKeys(rows, rowKey).length > 0) {
+          return (
+            <Banner
+              key={id}
+              type="warning"
+              fullMode={false}
+              closeIcon={null}
+              description={t('a2ui.invalidRows')}
+            />
+          );
+        }
         return (
           <Table
             key={id}
             columns={columns}
             dataSource={rows}
-            rowKey={typeof component.rowKey === 'string' ? component.rowKey : undefined}
+            rowKey={rowKey}
             pagination={false}
             size="small"
             empty={textOf(component.emptyText) || t('a2ui.emptyTable')}
