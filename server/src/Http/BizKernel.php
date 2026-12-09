@@ -8,7 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Tenancy\OrgConnectionFactory;
+use Sandadmin\Infra\Tenancy\OrgScopedRepository;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Menu\MenuService;
@@ -38,19 +39,25 @@ final readonly class BizKernel
     ) {
     }
 
+    /** @param list<string> $scopedTables 含 org_id 的表名；组织参数由仓储统一注入 */
+    public function orgRepository(array $scopedTables): OrgScopedRepository
+    {
+        $org = (new OrgContextStore())->requireCurrent()->org();
+
+        return new OrgScopedRepository($this->connection, $org, $scopedTables);
+    }
+
     public static function fromWebman(): ?self
     {
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
+        $connections = OrgConnectionFactory::fromWebman();
+        if (!$connections instanceof OrgConnectionFactory) {
             return null;
         }
         try {
-            $connection = DbalConnection::connection($database);
-
-            return self::fromConnection($connection);
+            return self::fromConnection($connections->requireDbal());
         } catch (\Throwable $error) {
             error_log('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
 

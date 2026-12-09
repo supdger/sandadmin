@@ -164,6 +164,85 @@ final class PhpEmit
     }
 
     /**
+     * 路由元数据注册表：公开/登录/权限要求与路由表同源于契约。
+     * 中间件在路由分发前只能靠它判定公开面，禁止另写路径前缀清单。
+     *
+     * @param list<Operation> $operations
+     * @param list<string> $sourceLabels
+     */
+    public static function emitRouteMetadata(array $operations, array $sourceLabels, string $sourceHash): string
+    {
+        $rows = [];
+        foreach ($operations as $op) {
+            $rows[] = [
+                'method' => $op['method'],
+                'path' => $op['path'],
+                'operation_id' => $op['operation_id'],
+                'permission_kind' => $op['permission_kind'],
+                'permission_codes' => $op['permission_codes'],
+            ];
+        }
+
+        $lines = ['<?php', '', 'declare(strict_types=1);', ''];
+        foreach (SourceHash::headerLines($sourceLabels, $sourceHash) as $line) {
+            $lines[] = '// ' . $line;
+        }
+        $lines[] = '';
+        $lines[] = 'namespace Sandadmin\\Contract\\Generated;';
+        $lines[] = '';
+        $lines[] = '/**';
+        $lines[] = ' * 路由元数据注册表：与 route.generated.php 同一份契约源。';
+        $lines[] = ' * 查找在路由分发前完成；{} 参数段按单段通配匹配，不执行控制器。';
+        $lines[] = ' */';
+        $lines[] = 'final class RouteMetadataRegistry';
+        $lines[] = '{';
+        $lines[] = '    /** @var list<array{method: string, path: string, operation_id: string, permission_kind: string, permission_codes: list<string>}> */';
+        $lines[] = '    public const OPERATIONS = ' . self::exportValue($rows, 1) . ';';
+        $lines[] = '';
+        $lines[] = '    /**';
+        $lines[] = '     * @return array{method: string, path: string, operation_id: string, permission_kind: string, permission_codes: list<string>}|null';
+        $lines[] = '     */';
+        $lines[] = '    public static function find(string $method, string $path): ?array';
+        $lines[] = '    {';
+        $lines[] = '        $method = strtoupper($method);';
+        $lines[] = '        foreach (self::OPERATIONS as $operation) {';
+        $lines[] = '            if ($operation[\'method\'] === $method && self::pathMatches($operation[\'path\'], $path)) {';
+        $lines[] = '                return $operation;';
+        $lines[] = '            }';
+        $lines[] = '        }';
+        $lines[] = '';
+        $lines[] = '        return null;';
+        $lines[] = '    }';
+        $lines[] = '';
+        $lines[] = '    private static function pathMatches(string $pattern, string $path): bool';
+        $lines[] = '    {';
+        $lines[] = '        if ($pattern === $path) {';
+        $lines[] = '            return true;';
+        $lines[] = '        }';
+        $lines[] = '        $expected = explode(\'/\', trim($pattern, \'/\'));';
+        $lines[] = '        $actual = explode(\'/\', trim($path, \'/\'));';
+        $lines[] = '        if (count($expected) !== count($actual)) {';
+        $lines[] = '            return false;';
+        $lines[] = '        }';
+        $lines[] = '        foreach ($expected as $index => $segment) {';
+        $lines[] = '            $isParameter = str_starts_with($segment, \'{\') && str_ends_with($segment, \'}\');';
+        $lines[] = '            if ($isParameter && ($actual[$index] ?? \'\') !== \'\') {';
+        $lines[] = '                continue;';
+        $lines[] = '            }';
+        $lines[] = '            if (($actual[$index] ?? null) !== $segment) {';
+        $lines[] = '                return false;';
+        $lines[] = '            }';
+        $lines[] = '        }';
+        $lines[] = '';
+        $lines[] = '        return true;';
+        $lines[] = '    }';
+        $lines[] = '}';
+        $lines[] = '';
+
+        return implode("\n", $lines);
+    }
+
+    /**
      * @param array<string, string> $permissions code => title（已排序）
      * @param list<TreeNode> $tree
      * @param list<string> $adminCodes

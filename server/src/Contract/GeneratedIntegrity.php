@@ -46,6 +46,7 @@ final class GeneratedIntegrity
         $files = $artifactFiles ?? [
             $serverRoot . '/config/route.generated.php',
             $serverRoot . '/config/plugin-routes.generated.json',
+            $serverRoot . '/src/Contract/Generated/RouteMetadataRegistry.php',
             $serverRoot . '/src/Contract/Generated/PermissionRegistry.php',
             $serverRoot . '/src/Contract/Generated/McpToolRegistry.php',
             $serverRoot . '/src/Contract/Generated/ErrorCodeRegistry.php',

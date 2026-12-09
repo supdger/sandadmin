@@ -5,12 +5,13 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:62c5efb2fb9d9851b523d14345bf335aa7f28dd2ad70ef6558a478528f001fa8
+// 源哈希: sha256:882f7c00e88acbb9a6b3ade03f0446fff1d80b309d0a66a9333c7b333fecd0fc
 // 生成器: contract-build v1
 
 // 错误码默认文案（domain=error）。key 是错误码小写蛇形。
 return [
     'announcement_not_found' => '公告不存在或对你不可见',
+    'auth_unavailable' => '认证服务暂时不可用，请稍后再试',
     'csrf_rejected' => '请求未通过来源安全校验',
     'data_scope_invalid' => '数据范围选择不正确',
     'dept_name_taken' => '同一上级下已经有同名部门了',
@@ -41,6 +42,11 @@ return [
     'menu_not_found' => '要操作的菜单不存在或已被删除',
     'menu_url_invalid' => '链接地址不正确，只能是 http 或 https 开头',
     'not_found' => '要找的内容不存在或已被删除',
+    'org_context_disabled' => '这个组织已停用',
+    'org_context_forbidden' => '你没有权限使用这个组织',
+    'org_context_invalid' => '组织标识不正确',
+    'org_context_required' => '请先选择要操作的组织',
+    'org_context_unavailable' => '组织服务暂时不可用，请稍后再试',
     'permission_denied' => '你没有权限做这个操作',
     'plugin_already_installed' => '已经装好了',
     'plugin_busy' => '已有别的安装或升级在进行',

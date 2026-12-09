@@ -8,6 +8,11 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\File;
 
 use Sandadmin\Domain\File\FileException;
+use Sandadmin\Domain\Tenancy\OrgContextInterface;
+use Sandadmin\Domain\Tenancy\OrgKeyException;
+use Sandadmin\Domain\Tenancy\OrgKeyGuard;
+use Sandadmin\Http\OrgContextStore;
+use Sandadmin\Infra\Tenancy\OrgScopeGuard;
 
 /**
  * 1.0 只接本机磁盘，一切写/删/判存都经 SafeFs 收口（M-03）：
@@ -22,10 +27,26 @@ final class LocalFileStorage
     private function __construct(
         private readonly SafeFs $safe,
         private readonly string $root,
+        private readonly ?OrgContextInterface $org,
+        private readonly ?OrgContextStore $orgContexts,
     ) {
     }
 
     public static function open(string $root): self
+    {
+        return self::openWithOrg($root, null);
+    }
+
+    /**
+     * 按当前组织打开租户文件存储。实例只许随请求/任务短期持有，
+     * 不得放进进程级单例，否则组织上下文会跨请求串号。
+     */
+    public static function openScoped(string $root, OrgContextInterface $org, ?OrgContextStore $orgContexts = null): self
+    {
+        return self::openWithOrg($root, $org, $orgContexts);
+    }
+
+    private static function openWithOrg(string $root, ?OrgContextInterface $org, ?OrgContextStore $orgContexts = null): self
     {
         if ($root === '') {
             throw FileException::internal('存储配置无效');
@@ -40,7 +61,7 @@ final class LocalFileStorage
             throw FileException::internal('存储目录不可用');
         }
 
-        return new self($safe, $resolved);
+        return new self($safe, $resolved, $org, $orgContexts);
     }
 
     /**
@@ -51,6 +72,7 @@ final class LocalFileStorage
      */
     public function writeStream(mixed $stream): string
     {
+        $this->assertActiveScope();
         if (!is_resource($stream)) {
             throw FileException::invalid(['file' => ['上传内容不是可读流']]);
         }
@@ -69,7 +91,8 @@ final class LocalFileStorage
 
     public function exists(string $key): bool
     {
-        self::assertKey($key);
+        $this->assertActiveScope();
+        $this->assertKey($key);
         try {
             return $this->safe->kind($key) === 'file';
         } catch (SafeFsException $error) {
@@ -79,7 +102,8 @@ final class LocalFileStorage
 
     public function delete(string $key): void
     {
-        self::assertKey($key);
+        $this->assertActiveScope();
+        $this->assertKey($key);
         try {
             if ($this->safe->kind($key) === null) {
                 return;
@@ -93,14 +117,31 @@ final class LocalFileStorage
     /** 本机存储下对象键即根目录内相对路径；仅下载响应使用。 */
     public function localPath(string $key): string
     {
-        self::assertKey($key);
+        $this->assertActiveScope();
+        $this->assertKey($key);
 
         return $this->root . DIRECTORY_SEPARATOR . $key;
     }
 
-    private static function assertKey(string $key): void
+    private function assertActiveScope(): void
     {
-        if (preg_match(self::KEY_PATTERN, $key) !== 1) {
+        if ($this->org instanceof OrgContextInterface) {
+            OrgScopeGuard::requireActive($this->org, $this->orgContexts);
+        }
+    }
+
+    private function assertKey(string $key): void
+    {
+        $objectName = $key;
+        if ($this->org !== null) {
+            try {
+                OrgKeyGuard::requireStorageKey($this->org, $key);
+            } catch (OrgKeyException $error) {
+                throw FileException::internal('storage key organization prefix is invalid', $error);
+            }
+            $objectName = substr($key, strlen($this->org->storagePrefix()));
+        }
+        if (preg_match(self::KEY_PATTERN, $objectName) !== 1) {
             throw FileException::internal('存储键无效');
         }
     }
@@ -108,7 +149,8 @@ final class LocalFileStorage
     private function allocateKey(): string
     {
         for ($attempt = 0; $attempt < 3; $attempt++) {
-            $key = bin2hex(random_bytes(16));
+            $objectName = bin2hex(random_bytes(16));
+            $key = $this->org === null ? $objectName : OrgKeyGuard::prepareStorageKey($this->org, $objectName);
             if ($this->safe->kind($key) === null) {
                 return $key;
             }
