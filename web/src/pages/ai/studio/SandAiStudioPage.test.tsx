@@ -1,7 +1,7 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -44,5 +44,12 @@ describe('SandAiStudioPage', () => {
 
     await user.click(screen.getByRole('button', { name: '重新排队' }));
     expect(await screen.findByText('操作已发给 SandAI')).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole('button', { name: /新会话/ })[0]);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /新会话/ }).length).toBeGreaterThan(1));
+    expect(screen.queryByText('要重新排队这条死信吗？')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /运维排查/ }));
+    expect(await screen.findByText('要重新排队这条死信吗？')).toBeInTheDocument();
   });
 });

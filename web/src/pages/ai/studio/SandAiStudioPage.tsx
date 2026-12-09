@@ -20,6 +20,7 @@ import { applyA2uiMessage, updateSurfaceModel, type A2uiSurfaceMap } from '@/com
 import type { A2uiActionEvent, JsonValue } from '@/components/a2ui/types';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
+import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage } from '@/lib/adminError';
 import { confirmDanger } from '@/lib/confirmAction';
 import { formatDateTime } from '@/lib/format';
@@ -30,6 +31,8 @@ function toolColor(state: AiToolCall['state']): 'green' | 'blue' | 'red' | 'oran
   if (state === 'failed') return 'red';
   return 'orange';
 }
+
+const EMPTY_SURFACE_MAP: A2uiSurfaceMap = {};
 
 function mergeTool(calls: AiToolCall[], next: AiToolCall): AiToolCall[] {
   const index = calls.findIndex((item) => item.id === next.id);
@@ -49,9 +52,10 @@ export function SandAiStudioPage() {
   const [input, setInput] = useState('');
   const [draft, setDraft] = useState('');
   const [toolCalls, setToolCalls] = useState<AiToolCall[]>([]);
-  const [surfaces, setSurfaces] = useState<A2uiSurfaceMap>({});
+  const [surfaceStore, setSurfaceStore] = useState<Record<string, A2uiSurfaceMap>>({});
   const [sending, setSending] = useState(false);
   const streamAbort = useRef<AbortController | null>(null);
+  const canClear = useCan('ai:studio:clear');
 
   const conversations = useQuery({
     queryKey: ['sand-ai', 'conversations'],
@@ -59,6 +63,7 @@ export function SandAiStudioPage() {
   });
 
   const selectedId = chosenId ?? conversations.data?.items[0]?.id ?? null;
+  const surfaces = selectedId ? (surfaceStore[selectedId] ?? EMPTY_SURFACE_MAP) : EMPTY_SURFACE_MAP;
 
   const messages = useQuery({
     queryKey: ['sand-ai', 'messages', selectedId],
@@ -69,7 +74,6 @@ export function SandAiStudioPage() {
   const resetConversationView = () => {
     setDraft('');
     setToolCalls([]);
-    setSurfaces({});
     streamAbort.current?.abort();
     setSending(false);
   };
@@ -92,6 +96,14 @@ export function SandAiStudioPage() {
     mutationFn: (conversationId: string) => sandAiApi.clearContext(conversationId),
     onSuccess: () => {
       Toast.success(t('clearSuccess'));
+      setSurfaceStore((current) => {
+        if (!selectedId || !(selectedId in current)) {
+          return current;
+        }
+        const next = { ...current };
+        delete next[selectedId];
+        return next;
+      });
       void queryClient.invalidateQueries({ queryKey: ['sand-ai', 'messages', selectedId] });
     },
     onError: (error) => Toast.error(adminErrorMessage(error, t('clearFailed'))),
@@ -118,7 +130,11 @@ export function SandAiStudioPage() {
       await streamSandAiMessage(conversationId, content, {
         signal: controller.signal,
         onDelta: (text) => setDraft((current) => current + text),
-        onA2ui: (message) => setSurfaces((current) => applyA2uiMessage(current, message)),
+        onA2ui: (message) =>
+          setSurfaceStore((current) => ({
+            ...current,
+            [conversationId]: applyA2uiMessage(current[conversationId] ?? {}, message),
+          })),
         onToolCall: (toolCall) => setToolCalls((current) => mergeTool(current, toolCall)),
         onDone: () => {
           setDraft('');
@@ -156,7 +172,13 @@ export function SandAiStudioPage() {
   };
 
   const handleDataChange = (surfaceId: string, path: string, value: JsonValue) => {
-    setSurfaces((current) => updateSurfaceModel(current, surfaceId, path, value));
+    if (!selectedId) {
+      return;
+    }
+    setSurfaceStore((current) => ({
+      ...current,
+      [selectedId]: updateSurfaceModel(current[selectedId] ?? {}, surfaceId, path, value),
+    }));
   };
 
   const messageItems = messages.data?.items;
@@ -229,7 +251,7 @@ export function SandAiStudioPage() {
             <Button
               icon={<IconDelete />}
               type="warning"
-              disabled={!selectedId}
+              disabled={!selectedId || !canClear}
               onClick={() => {
                 if (!selectedId) return;
                 confirmDanger({
@@ -318,7 +340,7 @@ export function SandAiStudioPage() {
               placeholder={t('inputPlaceholder')}
               disabled={!selectedId || sending}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   void send();
                 }
