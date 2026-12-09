@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Module\SandIam;
 
+use Sandadmin\Http\DevPrincipal;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Module\SandIam\IamSql;
 use Sandadmin\Module\SandIam\SandIamConfig;
@@ -260,6 +261,37 @@ final class SandIamSecurityTest extends SandIamCase
         self::assertSame('https://iam.example.test', $metadata['issuer'] ?? null);
     }
 
+    public function testDisabledPlatformAdminCannotReceiveDevSession(): void
+    {
+        $principal = new DevPrincipal(self::$conn);
+        $issued = $principal->issue('127.0.0.1', 'scope-test');
+        $adminId = IamSql::int($issued['user']['id']);
+        $sessionCount = IamSql::int(self::$conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_session WHERE user_id = :user',
+            ['user' => $adminId],
+        ));
+        $status = IamSql::int(self::$conn->fetchOne(
+            'SELECT status FROM sand_system_user WHERE id = :id',
+            ['id' => $adminId],
+        ));
+
+        self::$conn->update('sand_system_user', ['status' => 2], ['id' => $adminId]);
+        try {
+            try {
+                $principal->issue('127.0.0.1', 'scope-test');
+                self::fail('平台 admin 停用后不得签发开发会话');
+            } catch (\RuntimeException $error) {
+                self::assertSame('开发账号不可用', $error->getMessage());
+            }
+            self::assertSame($sessionCount, IamSql::int(self::$conn->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_session WHERE user_id = :user',
+                ['user' => $adminId],
+            )), '停用 admin 不得留下看似成功但不可用的会话');
+        } finally {
+            self::$conn->update('sand_system_user', ['status' => $status], ['id' => $adminId]);
+        }
+    }
+
     public function testScopeWhitelistAndClientGrantAreEnforced(): void
     {
         $fixture = self::fixture();
@@ -298,13 +330,36 @@ final class SandIamSecurityTest extends SandIamCase
                 'redirect_uri' => 'https://client.example/callback',
                 'response_type' => 'code',
                 'scope' => 'openid ' . ScopePolicy::USER_WRITE,
+                'state' => 'scope-state',
                 'code_challenge' => $writePkce['challenge'],
                 'code_challenge_method' => 'S256',
             ], IamSql::str($limitedLogin['access_token']));
             self::fail('客户端未授权的写 scope 必须被拒绝');
         } catch (SandIamException $error) {
             self::assertSame('invalid_scope', $error->oauthError);
+            self::assertSame('https://client.example/callback', $error->redirectUri);
+            self::assertSame('scope-state', $error->state);
         }
+
+        $controller = new SandIamController(self::$kernel);
+        $query = http_build_query([
+            'client_id' => $fixture['client_id'],
+            'redirect_uri' => 'https://client.example/callback',
+            'response_type' => 'code',
+            'scope' => 'openid ' . ScopePolicy::USER_WRITE,
+            'state' => 'scope-state',
+            'code_challenge' => $writePkce['challenge'],
+            'code_challenge_method' => 'S256',
+        ]);
+        $denied = $controller->authorize(self::iamRequest(
+            '/api/iam/v1/oauth/authorize?' . $query,
+            IamSql::str($limitedLogin['access_token']),
+        ));
+        self::assertSame(302, $denied->getStatusCode());
+        $location = $denied->getHeader('Location');
+        self::assertIsString($location);
+        self::assertStringContainsString('error=invalid_scope', $location);
+        self::assertStringContainsString('state=scope-state', $location);
 
         $oidcPkce = self::pkce();
         $grant = self::$kernel->oauth->authorize([
@@ -344,10 +399,92 @@ final class SandIamSecurityTest extends SandIamCase
         $writeToken = self::grantAccessToken($fixture, 'openid profile ' . ScopePolicy::USER_WRITE);
         $writeAccessToken = IamSql::str($writeToken['access_token']);
         self::assertSame(200, $controller->me(self::iamRequest('/api/iam/v1/users/me', $writeAccessToken))->getStatusCode());
-        $updated = $controller->updateMe(self::iamJsonRequest('PUT', '/api/iam/v1/users/me', $writeAccessToken, [
+        $updateResponse = $controller->updateMe(self::iamJsonRequest('PUT', '/api/iam/v1/users/me', $writeAccessToken, [
             'display_name' => '授权改名',
         ]));
-        self::assertSame(200, $updated->getStatusCode());
+        self::assertSame(200, $updateResponse->getStatusCode());
+    }
+
+    public function testOpenidOnlyBearerCannotAuthorizeBroaderScopes(): void
+    {
+        $fixture = self::fixture();
+        $openidToken = self::grantAccessToken($fixture, 'openid');
+        $pkce = self::pkce();
+
+        try {
+            self::$kernel->oauth->authorize([
+                'client_id' => $fixture['client_id'],
+                'redirect_uri' => 'https://client.example/callback',
+                'response_type' => 'code',
+                'scope' => 'openid ' . ScopePolicy::USER_WRITE,
+                'state' => 'bearer-scope-state',
+                'code_challenge' => $pkce['challenge'],
+                'code_challenge_method' => 'S256',
+            ], IamSql::str($openidToken['access_token']));
+            self::fail('只有 openid 的 bearer 不得授权写 scope');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_scope', $error->oauthError);
+            self::assertSame('https://client.example/callback', $error->redirectUri);
+            self::assertSame('bearer-scope-state', $error->state);
+        }
+    }
+
+    public function testScopeErrorCallbackPreservesExactState(): void
+    {
+        $fixture = self::fixture();
+        $pkce = self::pkce();
+        $exactState = ' padded state ';
+
+        try {
+            self::$kernel->oauth->authorize([
+                'client_id' => $fixture['client_id'],
+                'redirect_uri' => 'https://client.example/callback',
+                'response_type' => 'code',
+                'scope' => 'openid not-a-real-scope',
+                'state' => $exactState,
+                'code_challenge' => $pkce['challenge'],
+                'code_challenge_method' => 'S256',
+            ], $fixture['access_token']);
+            self::fail('非法 scope 必须被拒绝');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_scope', $error->oauthError);
+            self::assertSame($exactState, $error->state);
+        }
+    }
+
+    public function testLoginResponseRedactsContactFieldsOutsideClientScopes(): void
+    {
+        $fixture = self::fixture();
+        $authenticated = self::$kernel->users->authenticateAccessToken($fixture['access_token']);
+        self::$conn->update('iam_end_user', [
+            'email' => 'scoped@example.test',
+            'phone' => '13900001111',
+        ], ['id' => IamSql::int($authenticated['user']['id'])]);
+
+        $fullLogin = self::$kernel->users->login(
+            $fixture['tenant_code'],
+            $fixture['client_id'],
+            $fixture['login_name'],
+            $fixture['password'],
+        );
+        self::assertSame('scoped@example.test', ($fullLogin['user']['email'] ?? null));
+        self::assertSame('13900001111', ($fullLogin['user']['phone'] ?? null));
+
+        $application = self::$kernel->store->applicationByClientId($fixture['client_id']);
+        self::assertNotNull($application);
+        $allowedJson = json_encode([ScopePolicy::OPENID, ScopePolicy::PROFILE], JSON_UNESCAPED_SLASHES);
+        self::assertIsString($allowedJson);
+        self::$conn->update('iam_application', ['allowed_scopes' => $allowedJson], ['id' => IamSql::int($application['id'])]);
+        $limitedLogin = self::$kernel->users->login(
+            $fixture['tenant_code'],
+            $fixture['client_id'],
+            $fixture['login_name'],
+            $fixture['password'],
+        );
+
+        self::assertSame('openid profile', self::jwtPayload(IamSql::str($limitedLogin['access_token']))['scope'] ?? null);
+        self::assertNull($limitedLogin['user']['email'] ?? null);
+        self::assertNull($limitedLogin['user']['phone'] ?? null);
     }
 
     public function testDisabledTenantRejectsAccessTokenAndRefreshToken(): void

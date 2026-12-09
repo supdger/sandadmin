@@ -16,6 +16,8 @@ final class SandIamException extends \RuntimeException
         public readonly int $status,
         public readonly string $oauthError,
         string $message,
+        public readonly ?string $redirectUri = null,
+        public readonly ?string $state = null,
     ) {
         parent::__construct($message);
     }
@@ -35,9 +37,9 @@ final class SandIamException extends \RuntimeException
         return new self(400, 'invalid_grant', $message ?? ErrorText::detail('iam_invalid_grant'));
     }
 
-    public static function invalidScope(?string $message = null): self
+    public static function invalidScope(?string $message = null, ?string $redirectUri = null, ?string $state = null): self
     {
-        return new self(400, 'invalid_scope', $message ?? ErrorText::detail('iam_scope_invalid'));
+        return new self(400, 'invalid_scope', $message ?? ErrorText::detail('iam_scope_invalid'), $redirectUri, $state);
     }
 
     public static function insufficientScope(?string $message = null): self

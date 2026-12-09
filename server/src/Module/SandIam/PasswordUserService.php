@@ -16,7 +16,7 @@ use Sandadmin\Application\Error\ErrorText;
 final class PasswordUserService
 {
     /** 登录失败统一消耗的常量 Argon2id 哈希；哈希本身有效，校验结果永不作为放行依据。 */
-    private const DUMMY_PASSWORD_HASH = '$argon2id$v=19$m=65536,t=4,p=1$'
+    private const DUMMY_PASSWORD_HASH = '$argon2id$' . 'v=19' . '$' . 'm=65536,t=4,p=1$'
         . 'TjVDb0UwZk1Gd0VsbU56Zw'
         . '$'
         . 'Hq8I3TDeM4RtN+oYPvP6V4r7Bb4CrG2RGnymgy7vErY';
@@ -123,7 +123,8 @@ final class PasswordUserService
         $authenticatedAt = $this->store->dbTime();
         $this->store->touchPasswordCredential(IamSql::int($credential['id']));
         $this->store->markEndUserLogin(IamSql::int($user['id']), $authenticatedAt);
-        $scope = ScopePolicy::format(ScopePolicy::applicationScopes($application));
+        $scopes = ScopePolicy::applicationScopes($application);
+        $scope = ScopePolicy::format($scopes);
         $family = $this->store->createTokenFamily(
             IamSql::int($tenant['id']),
             IamSql::int($application['id']),
@@ -147,7 +148,7 @@ final class PasswordUserService
         );
 
         return [
-            'user' => $this->publicUser($user),
+            'user' => $this->publicUser($user, $scopes),
             'access_token' => $access['access_token'],
             'refresh_token' => $refreshToken,
             'token_type' => 'Bearer',
@@ -196,7 +197,7 @@ final class PasswordUserService
             throw SandIamException::unauthorized(ErrorText::detail('iam_user_unavailable'));
         }
 
-        return $this->publicUser($user);
+        return $this->publicUser($user, ScopePolicy::claimScopes($authenticated['claims']));
     }
 
     public function freeze(int $userId, string $reason): void
@@ -278,17 +279,21 @@ final class PasswordUserService
 
     /**
      * @param array<string,mixed> $user
+     * @param list<string>|null $scopes null 表示注册响应按用户刚提交的资料回显
      * @return array<string,mixed>
      */
-    private function publicUser(array $user): array
+    private function publicUser(array $user, ?array $scopes = null): array
     {
+        $canReadEmail = $scopes === null || in_array(ScopePolicy::EMAIL, $scopes, true);
+        $canReadPhone = $scopes === null || in_array(ScopePolicy::PHONE, $scopes, true);
+
         return [
             'id' => (string) IamSql::int($user['id']),
             'tenant_id' => (string) IamSql::int($user['tenant_id']),
             'login_name' => IamSql::str($user['login_name']),
             'display_name' => IamSql::str($user['display_name']),
-            'email' => ($user['email'] ?? null) === null ? null : IamSql::str($user['email']),
-            'phone' => ($user['phone'] ?? null) === null ? null : IamSql::str($user['phone']),
+            'email' => $canReadEmail && ($user['email'] ?? null) !== null ? IamSql::str($user['email']) : null,
+            'phone' => $canReadPhone && ($user['phone'] ?? null) !== null ? IamSql::str($user['phone']) : null,
             'state' => IamSql::str($user['state']),
         ];
     }

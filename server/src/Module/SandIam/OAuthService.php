@@ -33,8 +33,8 @@ final class OAuthService
         $redirectUri = $this->requiredString($input, 'redirect_uri');
         $responseType = $this->requiredString($input, 'response_type');
         $scope = $this->optionalString($input, 'scope') ?? 'openid profile';
-        $state = $this->optionalString($input, 'state');
-        $nonce = $this->optionalString($input, 'nonce');
+        $state = $this->optionalExactString($input, 'state');
+        $nonce = $this->optionalExactString($input, 'nonce');
         if ($nonce !== null && strlen($nonce) > 255) {
             throw SandIamException::invalidRequest(ErrorText::detail('iam_field_format_invalid', ['key' => 'nonce']));
         }
@@ -43,29 +43,44 @@ final class OAuthService
         if ($responseType !== 'code') {
             throw SandIamException::invalidRequest(ErrorText::detail('iam_response_type_invalid'));
         }
-        $requestedScopes = ScopePolicy::parse($scope);
-        if (!in_array(ScopePolicy::OPENID, $requestedScopes, true)) {
-            throw SandIamException::invalidScope(ErrorText::detail('iam_scope_openid_required'));
-        }
-        $scope = ScopePolicy::format($requestedScopes);
         if ($method !== 'S256' || preg_match('/^[A-Za-z0-9_-]{43,128}$/', $challenge) !== 1) {
             throw SandIamException::invalidRequest(ErrorText::detail('iam_pkce_required'));
         }
 
         $application = $this->users->requireApplication($clientId);
-        ScopePolicy::assertAllowed($requestedScopes, ScopePolicy::applicationScopes($application));
         if (!in_array($redirectUri, $this->redirectUris($application), true)) {
             throw SandIamException::invalidRequest(ErrorText::detail('iam_redirect_not_whitelisted'));
         }
         if (IamSql::bool($application['must_pkce']) !== true) {
             throw SandIamException::invalidRequest(ErrorText::detail('iam_pkce_forced'));
         }
+        try {
+            $requestedScopes = ScopePolicy::parse($scope);
+            if (!in_array(ScopePolicy::OPENID, $requestedScopes, true)) {
+                throw SandIamException::invalidScope(ErrorText::detail('iam_scope_openid_required'));
+            }
+            ScopePolicy::assertAllowed($requestedScopes, ScopePolicy::applicationScopes($application));
+        } catch (SandIamException $error) {
+            if ($error->oauthError === 'invalid_scope') {
+                throw SandIamException::invalidScope($error->getMessage(), $redirectUri, $state);
+            }
+            throw $error;
+        }
+        $scope = ScopePolicy::format($requestedScopes);
 
         $authenticated = $this->users->authenticateAccessToken($accessToken);
         $claims = $authenticated['claims'];
         ScopePolicy::assertClaim($claims, ScopePolicy::OPENID);
         if (($claims['client_id'] ?? null) !== $clientId) {
             throw SandIamException::forbidden(ErrorText::detail('iam_client_mismatch'));
+        }
+        try {
+            ScopePolicy::assertAllowed($requestedScopes, ScopePolicy::claimScopes($claims));
+        } catch (SandIamException $error) {
+            if ($error->oauthError === 'invalid_scope') {
+                throw SandIamException::invalidScope($error->getMessage(), $redirectUri, $state);
+            }
+            throw $error;
         }
         $user = $authenticated['user'];
         $authTime = IamSql::str($authenticated['family']['auth_time'] ?? null);
@@ -321,6 +336,20 @@ final class OAuthService
         }
 
         return trim($value);
+    }
+
+    /** @param array<string,mixed> $input */
+    private function optionalExactString(array $input, string $key): ?string
+    {
+        $value = $input[$key] ?? null;
+        if ($value === null) {
+            return null;
+        }
+        if (!is_string($value)) {
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_field_format_invalid', ['key' => $key]));
+        }
+
+        return $value;
     }
 
     /** @param array<string,mixed> $input */
