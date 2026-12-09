@@ -11,7 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 
 /**
- * MySQL 对等迁移文件配对：migrations/mysql/ 与 PG 根部 0001–0007
+ * MySQL 对等迁移文件配对：migrations/mysql/ 与 PG 根部全部迁移
  * 文件名（含 .down.sql）一一对应，且目录能被清单扫描接受。只读文件，不改 SQL。
  */
 final class MysqlMigrationPairingTest extends TestCase
@@ -45,8 +45,9 @@ final class MysqlMigrationPairingTest extends TestCase
 
     public function testMysqlDirLoadsAsCatalog(): void
     {
-        $catalog = MigrationCatalog::load(['host' => self::DIR . '/mysql']);
-        self::assertCount(7, $catalog->all());
+        $postgresCatalog = MigrationCatalog::load(['host' => self::DIR]);
+        $mysqlCatalog = MigrationCatalog::load(['host' => self::DIR . '/mysql']);
+        self::assertCount(count($postgresCatalog->all()), $mysqlCatalog->all());
     }
 
     public function testMysqlBaselineIntegerColumnsMirrorPostgresWidthAndAutoIncrement(): void
