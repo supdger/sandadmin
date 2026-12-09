@@ -25,8 +25,8 @@ final readonly class SandIamConfig
 
     public static function fromEnv(): self
     {
-        $issuer = getenv('SAND_IAM_ISSUER');
-        $audience = getenv('SAND_IAM_AUDIENCE');
+        $issuer = function_exists('env') ? env('SAND_IAM_ISSUER') : getenv('SAND_IAM_ISSUER');
+        $audience = function_exists('env') ? env('SAND_IAM_AUDIENCE') : getenv('SAND_IAM_AUDIENCE');
 
         return new self(
             is_string($issuer) && trim($issuer) !== '' ? rtrim(trim($issuer), '/') : 'http://localhost:8787',
