@@ -1,0 +1,33 @@
+我先核对仓库分支与现有改动，再按仓内 `dev-only`/发布剥离规则定位唯一失败点；后续会实跑三类门禁并只做普通推送。
+
+已复现失败并确认最小修复点：`vite.config.test.ts` 本身就是被测配置旁的测试文件，仓规是测试随被测文件旁放；问题不在断言内容，而是它位于 `web/` 根、未被现有 `web/src/**/*.test.ts` 剥离规则覆盖。我已按清单机制登记该文件， targeted 门禁已从 8 处命中变为 PASS。接下来安装本地依赖并跑完整命令。
+
+现在执行用户指定的前端实测命令；日志写到交接目录，不进入仓库。
+
+前端实测已通过：150 个测试文件、647 通过 / 2 跳过，生产构建成功。继续跑仓内快档门禁。
+
+快档唯一 FAIL 是本机 PHP CLI 默认 `memory_limit=128M` 导致 PHPStan 进程崩溃，不是代码或本次修复失败；我用不改仓库的本地 `PHP_INI_SCAN_DIR` 把 CLI 内存临时调到 1G 后重跑同一命令。
+
+快档已全绿，且修复已提交成本地 commit；现在跑 `dependency-audit` 使用的同一条发布链自检（它从 `HEAD` 归档导出，因此必须在提交后跑，才能验证本次清单修复真实进入剥离包）。
+
+完成，已普通推送到 `feat/web-unified-1208`，未 force push、未新建 PR、未合并 PR。
+
+- 提交：`9cd109a58f744c059a883e7819a87ad57887d9c9`（`fix(tools): 登记 vite 配置测试剥离路径`）
+- 修改：`tools/dev-only-paths.txt` 新增 `rm web/vite.config.test.ts`，未削弱原测试断言 [dev-only-paths.txt](file:///Users/supdger/agent-work/assistant/fix-pr197-ci-r3-1209/repo/tools/dev-only-paths.txt)
+- 验证：
+  - `bash tools/pre-merge.sh --fast`：全部门禁通过
+  - `cd web && pnpm test && pnpm build`：150 个测试文件通过，647 通过 / 2 跳过，构建成功
+  - `bash tools/build-release.sh --self-check`：`web/vite.config.test.ts` 被剥离，dev-only 扫描与免登录/dev 链符号扫描均 PASS，自检通过
+- `RESULT.md` 已按要求写好，首段 3 行、末行 `=== RUN COMPLETE ===` [RESULT.md](file:///Users/supdger/agent-work/assistant/fix-pr197-ci-r3-1209/RESULT.md)
+
+备注：本机 PHP CLI 默认 `memory_limit=128M` 导致 PHPStan 首次因内存崩溃；未改仓库，仅用本地临时 `PHP_INI_SCAN_DIR` 调到 1G 后重跑，快档全绿。
+
+## 模型记录
+- 主 Agent：swe-2-1-high / high
+- 子 Agent：未使用
+
+## 任务记录
+- 已修改：`tools/dev-only-paths.txt`；交接目录新增 `RESULT.md` 与验证日志
+- 已验证：`pre-merge --fast` 通过；web 测试/构建通过；发布包剥离与符号扫描通过
+- 已提交/已部署：已提交并普通推送；未部署
+- 未完成：无
