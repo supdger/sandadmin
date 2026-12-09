@@ -9,7 +9,6 @@ namespace Sandadmin\Module\Package\Lifecycle;
 
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
-use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifestValidator;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleAction;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleEvent;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleException;
@@ -18,6 +17,7 @@ use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecyclePhase;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleRecord;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleState;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleStore;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginUpgradeReconciler;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginStateMachine;
 
 /**
@@ -79,6 +79,40 @@ final class PluginLifecycleService
         $this->store->acquire($orgKey, $app);
         try {
             $this->rollbackUpgradeExclusive($orgKey, $app, $operation);
+        } finally {
+            $this->store->release($orgKey, $app);
+        }
+    }
+
+    /**
+     * 崩溃恢复专用的升级收尾：文件/安装账本修正在同一把生命周期锁内先执行；
+     * 中断包操作回旧版，已完整落盘的包操作向前收尾。文件修正失败时账本保持
+     * upgrading，下一次 recover 继续重试，不把中断现场误判成已完成升级。
+     *
+     * @return list<string>
+     */
+    public function recoverUpgrade(string $orgKey, string $app, PluginUpgradeReconciler $reconciler): array
+    {
+        $this->assertScope($orgKey, $app);
+        $this->store->acquire($orgKey, $app);
+        try {
+            $record = $this->store->find($orgKey, $app);
+            if (!$record instanceof PluginLifecycleRecord || $record->state !== PluginLifecycleState::Upgrading) {
+                return [];
+            }
+            $recovery = $reconciler->reconcile($record);
+            if ($recovery->packageCompleted) {
+                if ($record->rollbackState === null || $record->targetVersion === null) {
+                    throw new PluginLifecycleException(ErrorText::detail('plugin_prefix') . $app . ErrorText::detail('upgrade_rollback_metadata_missing_suffix'));
+                }
+                $stableState = $this->machine->finishUpgrade($record->state, $record->rollbackState);
+                $this->store->save(new PluginLifecycleRecord($orgKey, $app, $stableState, $record->targetVersion));
+
+                return $recovery->notes;
+            }
+            $this->rollbackUpgradeExclusive($orgKey, $app, null);
+
+            return $recovery->notes;
         } finally {
             $this->store->release($orgKey, $app);
         }
@@ -358,7 +392,7 @@ final class PluginLifecycleService
         if (preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/', $orgKey) !== 1) {
             throw new \InvalidArgumentException(ErrorText::detail('org_scope_key_invalid_prefix') . $orgKey);
         }
-        if (!SandPluginManifestValidator::validApp($app)) {
+        if (preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/', $app) !== 1) {
             throw new \InvalidArgumentException(ErrorText::detail('plugin_key_invalid_prefix') . $app);
         }
     }

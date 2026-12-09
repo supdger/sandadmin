@@ -23,6 +23,9 @@ interface PluginLifecycleStore
 
     public function find(string $orgKey, string $app): ?PluginLifecycleRecord;
 
+    /** @return list<PluginLifecycleRecord> */
+    public function listByState(PluginLifecycleState $state): array;
+
     public function save(PluginLifecycleRecord $record): void;
 
     public function delete(string $orgKey, string $app): void;

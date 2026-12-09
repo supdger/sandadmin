@@ -51,4 +51,13 @@ return [
     'trust_root_ok' => 'PASS 插件签名信任根校验通过',
     'trust_root_invalid' => 'FAIL 插件签名信任根校验未通过',
     'trust_root_required' => 'FAIL 发布信任根必须至少包含一把正式 official- 公钥',
+    'package_backup_cleanup_warning' => '旧版备份清理失败，recover 可继续收尾 {{path}}：{{message}}',
+    'package_manifest_missing' => '插件清单缺失，无法回写安装账本：{{path}}',
+    'package_manifest_missing_manual' => '插件清单缺失，账本回写未完成，需人工核查 {{path}}',
+    'package_completed_backup_cleanup' => '清掉已完成升级的遗留备份 {{path}}',
+    'package_uninstalled_backup_cleanup' => '清掉已卸载插件的遗留备份 {{path}}',
+    'package_finished_backup_cleanup' => '清掉已完成操作的遗留备份 {{path}}',
+    'package_uninstall_backup_conflict' => '插件目录与卸载备份同时存在，需人工核查 {{path}}',
+    'package_upgrade_backup_conflict' => '插件目录与升级备份同时存在，需人工核查 {{path}}',
+    'package_upgrade_backup_missing' => '升级备份缺失，无法判断插件目录版本，需人工核查 {{path}}',
 ];

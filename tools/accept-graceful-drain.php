@@ -666,8 +666,17 @@ function gdMain(array $argv): int
         if (!str_contains($liveHead, 'x-request-id:') || !str_contains($liveHead, 'x-trace-id:')) {
             throw new RuntimeException('健康响应缺少 request/trace 响应头');
         }
-        $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
-        $metricsBody = (string) ($metrics['body'] ?? '');
+        $metrics = null;
+        $metricsBody = '';
+        $metricsDeadline = microtime(true) + 3.0;
+        do {
+            $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
+            $metricsBody = (string) ($metrics['body'] ?? '');
+            if (($metrics['status'] ?? null) === 200 && str_contains($metricsBody, 'sandadmin_http_requests_total')) {
+                break;
+            }
+            usleep(100000);
+        } while (microtime(true) < $metricsDeadline);
         if (($metrics['status'] ?? null) !== 200 || !str_contains($metricsBody, 'sandadmin_http_requests_total')) {
             throw new RuntimeException('/health/metrics 未导出 HTTP 指标');
         }

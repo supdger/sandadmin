@@ -13,6 +13,7 @@ use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleEvent;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleException;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleOperation;
 use Sandadmin\Infra\File\SafeFs;
+use Sandadmin\Module\Package\PackageBackupAware;
 use Sandadmin\Module\Package\PluginPackageExecutor;
 use Sandadmin\Module\Package\PluginPackageRollback;
 
@@ -26,7 +27,13 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
 
     private bool $snapshotExisted = false;
 
+    private ?int $snapshotDevice = null;
+
+    private ?int $snapshotInode = null;
+
     private bool $operationCompleted = false;
+
+    private ?string $retainedBackupPath = null;
 
     /** @var array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}|null */
     private ?array $lastResult = null;
@@ -69,13 +76,17 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
                 $this->sha256,
                 $this->signatureFile,
                 $this->allowUnsigned,
+                true,
             ),
-            PluginLifecycleAction::Uninstall => $this->executor->uninstall($event->app, $this->dataPolicy),
+            PluginLifecycleAction::Uninstall => $this->executor->uninstall($event->app, $this->dataPolicy, true),
             default => throw new \LogicException(ErrorText::detail('lifecycle_action_unsupported')),
         };
         $this->lastResult = $result;
         $this->operationCompleted = $result['result'] === 'ok';
         if ($result['result'] === 'ok') {
+            if ($this->executor instanceof PackageBackupAware) {
+                $this->retainedBackupPath = $this->executor->retainedBackupPath();
+            }
             return;
         }
 
@@ -96,17 +107,47 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
         if ($this->snapshotPath === null || $this->pluginDir === null || $this->workDir === null) {
             return;
         }
-        $target = $this->pluginDir . '/' . $event->app;
-        if (is_dir($target)) {
-            SafeFs::removeTreeGuarded($target, [$this->pluginDir]);
-        }
-        if ($this->snapshotExisted && is_dir($this->snapshotPath)) {
-            SafeFs::moveGuarded($this->snapshotPath, $target, [$this->workDir], [$this->pluginDir]);
+        $stage = $this->lastResult['stage'] ?? '';
+        $executorChangedFiles = $this->operationCompleted || in_array($stage, ['remove', 'place', 'register', 'collect'], true);
+        if ($executorChangedFiles) {
+            $target = $this->pluginDir . '/' . $event->app;
+            if (!$this->operationCompleted && $this->targetIsOriginal($target)) {
+                // 执行器内部回滚已经把原备份改名复位；再套快照会换掉原目录，
+                // 丢失原属主、属组与 inode。
+                if (is_dir($this->snapshotPath)) {
+                    SafeFs::removeTreeGuarded($this->snapshotPath, [$this->workDir]);
+                }
+            } else {
+                if (is_dir($target)) {
+                    SafeFs::removeTreeGuarded($target, [$this->pluginDir]);
+                }
+                $restoredFromBackup = false;
+                if ($this->operationCompleted
+                    && $this->retainedBackupPath !== null
+                    && is_dir($this->retainedBackupPath)) {
+                    try {
+                        SafeFs::moveGuarded($this->retainedBackupPath, $target, [$this->workDir], [$this->pluginDir]);
+                        $restoredFromBackup = true;
+                    } catch (\Throwable $backupFailure) {
+                        error_log('插件原备份恢复失败，改用生命周期快照：' . $backupFailure->getMessage());
+                        $restoredFromBackup = false;
+                    }
+                }
+                if (!$restoredFromBackup) {
+                    if ($this->snapshotExisted && is_dir($this->snapshotPath)) {
+                        SafeFs::moveGuarded($this->snapshotPath, $target, [$this->workDir], [$this->pluginDir]);
+                    } elseif (is_dir($this->snapshotPath)) {
+                        SafeFs::removeTreeGuarded($this->snapshotPath, [$this->workDir]);
+                    }
+                } elseif (is_dir($this->snapshotPath)) {
+                    SafeFs::removeTreeGuarded($this->snapshotPath, [$this->workDir]);
+                }
+            }
         } elseif (is_dir($this->snapshotPath)) {
             SafeFs::removeTreeGuarded($this->snapshotPath, [$this->workDir]);
         }
         try {
-            if ($this->operationCompleted && $this->executor instanceof PluginPackageRollback) {
+            if ($executorChangedFiles && $this->executor instanceof PluginPackageRollback) {
                 $this->executor->rollbackSuccessfulAction($event->app, $event->version);
             }
         } finally {
@@ -116,6 +157,14 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
 
     public function commit(PluginLifecycleEvent $event): void
     {
+        if ($this->retainedBackupPath !== null && $this->workDir !== null && is_dir($this->retainedBackupPath)) {
+            try {
+                SafeFs::removeTreeGuarded($this->retainedBackupPath, [$this->workDir]);
+            } catch (\Throwable $error) {
+                error_log('插件生命周期备份清理失败：' . $error->getMessage());
+            }
+        }
+        $this->retainedBackupPath = null;
         if ($this->snapshotPath !== null && $this->workDir !== null && is_dir($this->snapshotPath)) {
             try {
                 SafeFs::removeTreeGuarded($this->snapshotPath, [$this->workDir]);
@@ -124,6 +173,19 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
             }
         }
         $this->clearSnapshot();
+    }
+
+    private function targetIsOriginal(string $target): bool
+    {
+        if (!$this->snapshotExisted || $this->snapshotDevice === null || $this->snapshotInode === null || !is_dir($target)) {
+            return false;
+        }
+        $stat = stat($target);
+        if (!is_array($stat)) {
+            return false;
+        }
+
+        return $stat['dev'] === $this->snapshotDevice && $stat['ino'] === $this->snapshotInode;
     }
 
     private function prepareSnapshot(string $app): void
@@ -140,6 +202,11 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
         $this->snapshotPath = $this->workDir . '/lifecycle-rollback-' . $app . '-' . bin2hex(random_bytes(6));
         if (!$this->snapshotExisted) {
             return;
+        }
+        $stat = stat($target);
+        if (is_array($stat)) {
+            $this->snapshotDevice = $stat['dev'];
+            $this->snapshotInode = $stat['ino'];
         }
         try {
             $this->copyTree($target, $this->snapshotPath);
@@ -161,6 +228,12 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
         if (!mkdir($target, 0700, true) && !is_dir($target)) {
             throw new \RuntimeException(ErrorText::detail('plugin_snapshot_dir_create_failed_prefix') . $target);
         }
+        /** @var array<string, int> $directoryModes */
+        $directoryModes = [];
+        $rootMode = fileperms($root);
+        if (is_int($rootMode)) {
+            $directoryModes[$target] = $rootMode & 0777;
+        }
         $iterator = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
             \RecursiveIteratorIterator::SELF_FIRST,
@@ -179,6 +252,10 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
                 if (!mkdir($destination, 0700, true) && !is_dir($destination)) {
                     throw new \RuntimeException(ErrorText::detail('plugin_snapshot_subdir_create_failed_prefix') . $destination);
                 }
+                $mode = fileperms($path);
+                if (is_int($mode)) {
+                    $directoryModes[$destination] = $mode & 0777;
+                }
                 continue;
             }
             if (!$item->isFile()) {
@@ -196,11 +273,16 @@ final class PackageExecutorOperation implements PluginLifecycleOperation
                 chmod($destination, $mode & 0777);
             }
         }
+        foreach (array_reverse($directoryModes, true) as $directory => $mode) {
+            chmod($directory, $mode);
+        }
     }
 
     private function clearSnapshot(): void
     {
         $this->snapshotPath = null;
         $this->snapshotExisted = false;
+        $this->snapshotDevice = null;
+        $this->snapshotInode = null;
     }
 }

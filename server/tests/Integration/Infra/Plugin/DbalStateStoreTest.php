@@ -68,6 +68,16 @@ final class DbalStateStoreTest extends TestCase
         self::assertSame(PluginLifecycleState::Uninstalled, $service->record('org-one', self::APP)->state);
     }
 
+    public function testLegacyHyphenPluginIdPersists(): void
+    {
+        $service = $this->service();
+        $service->install('org-one', 'hello-tools', '1.0.0', new EmptyLifecycleOperation());
+
+        $record = $service->record('org-one', 'hello-tools');
+        self::assertSame(PluginLifecycleState::Installed, $record->state);
+        self::assertSame('1.0.0', $record->version);
+    }
+
     public function testUpgradeFailureRestoresPersistedRecord(): void
     {
         $service = $this->service();
@@ -129,8 +139,8 @@ final class DbalStateStoreTest extends TestCase
     private function wipe(): void
     {
         $this->conn->executeStatement(
-            'DELETE FROM sand_system_plugin_lifecycle WHERE plugin_code = ?',
-            [self::APP],
+            'DELETE FROM sand_system_plugin_lifecycle WHERE plugin_code IN (?, ?)',
+            [self::APP, 'hello-tools'],
         );
     }
 }

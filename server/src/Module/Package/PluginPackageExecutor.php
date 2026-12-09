@@ -27,8 +27,9 @@ interface PluginPackageExecutor
         ?string $sha256,
         ?string $signatureFile = null,
         bool $allowUnsigned = false,
+        bool $preserveBackup = false,
     ): array;
 
     /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
-    public function uninstall(string $app, string $dataPolicy = 'keep'): array;
+    public function uninstall(string $app, string $dataPolicy = 'keep', bool $preserveBackup = false): array;
 }

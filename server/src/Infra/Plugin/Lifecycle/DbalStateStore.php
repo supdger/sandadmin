@@ -88,6 +88,44 @@ final class DbalStateStore implements PluginLifecycleStore
         );
     }
 
+    /** @return list<PluginLifecycleRecord> */
+    public function listByState(PluginLifecycleState $state): array
+    {
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT org_key, plugin_code, state, version, target_version, rollback_state, rollback_version'
+            . ' FROM sand_system_plugin_lifecycle WHERE state = ? ORDER BY org_key, plugin_code',
+            [$state->value],
+        );
+        $records = [];
+        foreach ($rows as $row) {
+            $orgKey = $row['org_key'] ?? null;
+            $app = $row['plugin_code'] ?? null;
+            $rowState = is_string($row['state'] ?? null) ? PluginLifecycleState::tryFrom((string) $row['state']) : null;
+            if (!is_string($orgKey) || !is_string($app) || !$rowState instanceof PluginLifecycleState) {
+                throw new \RuntimeException('插件生命周期账本含不可恢复状态行');
+            }
+            $rollbackState = null;
+            $rawRollbackState = $row['rollback_state'] ?? null;
+            if (is_string($rawRollbackState)) {
+                $rollbackState = PluginLifecycleState::tryFrom($rawRollbackState);
+                if (!$rollbackState instanceof PluginLifecycleState) {
+                    throw new \RuntimeException('插件生命周期账本含未知回滚状态：' . $orgKey . '/' . $app);
+                }
+            }
+            $records[] = new PluginLifecycleRecord(
+                $orgKey,
+                $app,
+                $rowState,
+                $this->nullableString($row['version'] ?? null),
+                $this->nullableString($row['target_version'] ?? null),
+                $rollbackState,
+                $this->nullableString($row['rollback_version'] ?? null),
+            );
+        }
+
+        return $records;
+    }
+
     public function save(PluginLifecycleRecord $record): void
     {
         $params = [

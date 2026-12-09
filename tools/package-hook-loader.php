@@ -10,10 +10,15 @@ namespace Sandadmin\Module\Package\Lifecycle;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleAction;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleHook;
+use Sandadmin\Infra\File\SafeFs;
+use Sandadmin\Module\Package\PackageArchive;
+use Sandadmin\Module\Package\PluginPackageManifest;
 
 /**
- * 生命周期钩子装配器。zip 只能在验签后传入；装配器只做类名到 PHP 文件的
- * 有界映射和 require，实例必须实现 PluginLifecycleHook，否则拒绝本次动作。
+ * 生命周期钩子装配器。zip 只能在验签后传入；装配器先把载荷按包检查口径
+ * 隔离展开，再做类名到 PHP 文件的有界映射和 require，实例必须实现
+ * PluginLifecycleHook，否则拒绝本次动作。展开的相对路径保留到钩子结束，
+ * 钩子里的 __DIR__ 同目录文件与卸载后的惰性类加载都指向稳定副本。
  */
 final class LifecycleHookLoader
 {
@@ -31,6 +36,7 @@ final class LifecycleHookLoader
     public function registerZip(
         string $zipFile,
         string $payload,
+        PluginPackageManifest $manifest,
         array $hooks,
         PluginLifecycleAction $action,
         string $orgKey,
@@ -41,66 +47,19 @@ final class LifecycleHookLoader
         if (!is_string($class) || $class === '') {
             return;
         }
-        $zip = new \ZipArchive();
-        if ($zip->open($zipFile, \ZipArchive::RDONLY) !== true) {
-            throw new \RuntimeException(ErrorText::detail('lifecycle_hook_package_read_failed'));
-        }
-        $entries = [];
-        $scanned = 0;
-        try {
-            for ($index = 0; $index < $zip->numFiles; $index++) {
-                $name = $zip->getNameIndex($index);
-                $stat = $zip->statIndex($index);
-                if (!is_string($name) || !str_starts_with($name, $payload) || !str_ends_with(strtolower($name), '.php') || !is_array($stat)) {
-                    continue;
-                }
-                $size = $stat['size'];
-                if ($size <= 0 || $size > self::MAX_HOOK_FILE_BYTES || $scanned + $size > self::MAX_SCAN_BYTES) {
-                    continue;
-                }
-                $code = $zip->getFromIndex($index);
-                if (!is_string($code)) {
-                    continue;
-                }
-                $scanned += strlen($code);
-                foreach (self::classesIn($code) as $className) {
-                    $entries[$className] = $name;
-                }
-            }
-        } finally {
-            $zip->close();
-        }
+        $temporary = $this->makeTemporaryDir();
+        $root = $temporary . '/payload';
+        PackageArchive::unpack($zipFile, $payload, $root, $manifest);
+        $entries = self::entriesInDirectory($root);
         if (!isset($entries[$class])) {
             throw new \RuntimeException(ErrorText::detail('lifecycle_hook_class_missing_package_prefix') . $class);
         }
 
-        $temporary = sys_get_temp_dir() . '/sand-plugin-hooks-' . bin2hex(random_bytes(6));
-        if (!mkdir($temporary, 0700, true) && !is_dir($temporary)) {
-            throw new \RuntimeException(ErrorText::detail('lifecycle_hook_temp_dir_create_failed'));
-        }
-        $this->temporaryDirs[] = $temporary;
-        $loader = static function (string $requested) use ($entries, $zipFile, $temporary): void {
-            $entry = $entries[$requested] ?? null;
-            if (!is_string($entry)) {
-                return;
+        $loader = static function (string $requested) use ($entries): void {
+            $file = $entries[$requested] ?? null;
+            if (is_string($file) && is_file($file)) {
+                require_once $file;
             }
-            $zip = new \ZipArchive();
-            if ($zip->open($zipFile, \ZipArchive::RDONLY) !== true) {
-                return;
-            }
-            try {
-                $code = $zip->getFromName($entry);
-            } finally {
-                $zip->close();
-            }
-            if (!is_string($code)) {
-                return;
-            }
-            $file = $temporary . '/' . hash('sha256', $requested) . '.php';
-            if (!is_file($file) && file_put_contents($file, $code, LOCK_EX) === false) {
-                return;
-            }
-            require_once $file;
         };
         spl_autoload_register($loader);
         $this->loaders[] = $loader;
@@ -124,26 +83,8 @@ final class LifecycleHookLoader
         if (!is_string($root) || !is_dir($root)) {
             throw new \RuntimeException(ErrorText::detail('lifecycle_hook_installed_read_failed'));
         }
-        $entries = [];
-        $scanned = 0;
-        $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
-        foreach ($iterator as $item) {
-            if (!$item instanceof \SplFileInfo || !$item->isFile() || $item->isLink() || strtolower($item->getExtension()) !== 'php') {
-                continue;
-            }
-            $size = $item->getSize();
-            if (!is_int($size) || $size <= 0 || $size > self::MAX_HOOK_FILE_BYTES || $scanned + $size > self::MAX_SCAN_BYTES) {
-                continue;
-            }
-            $code = file_get_contents($item->getPathname());
-            if (!is_string($code)) {
-                continue;
-            }
-            $scanned += strlen($code);
-            foreach (self::classesIn($code) as $className) {
-                $entries[$className] = $item->getPathname();
-            }
-        }
+        $staged = $this->stageDirectory($root);
+        $entries = self::entriesInDirectory($staged);
         if (!isset($entries[$class])) {
             throw new \RuntimeException(ErrorText::detail('lifecycle_hook_class_missing_installed_prefix') . $class);
         }
@@ -165,16 +106,104 @@ final class LifecycleHookLoader
         }
         $this->loaders = [];
         foreach ($this->temporaryDirs as $directory) {
-            foreach (glob($directory . '/*.php') ?: [] as $file) {
-                if (is_file($file)) {
-                    unlink($file);
-                }
-            }
-            if (is_dir($directory)) {
-                rmdir($directory);
+            try {
+                SafeFs::removeTreeGuarded($directory, [sys_get_temp_dir()]);
+            } catch (\Throwable $error) {
+                error_log('插件生命周期钩子临时目录清理失败：' . $error->getMessage());
             }
         }
         $this->temporaryDirs = [];
+    }
+
+    private function makeTemporaryDir(): string
+    {
+        $temporary = sys_get_temp_dir() . '/sand-plugin-hooks-' . bin2hex(random_bytes(6));
+        if (!mkdir($temporary, 0700, true) && !is_dir($temporary)) {
+            throw new \RuntimeException(ErrorText::detail('lifecycle_hook_temp_dir_create_failed'));
+        }
+        $this->temporaryDirs[] = $temporary;
+
+        return $temporary;
+    }
+
+    /** 卸载前把插件树复制到稳定副本，after 钩子执行期间不再依赖原目录。 */
+    private function stageDirectory(string $source): string
+    {
+        $temporary = $this->makeTemporaryDir();
+        $target = $temporary . '/payload';
+        if (!mkdir($target, 0700, true) && !is_dir($target)) {
+            throw new \RuntimeException(ErrorText::detail('lifecycle_hook_temp_dir_create_failed'));
+        }
+        $totalBytes = 0;
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($source, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST,
+        );
+        foreach ($iterator as $item) {
+            if (!$item instanceof \SplFileInfo) {
+                continue;
+            }
+            $path = $item->getPathname();
+            $relative = substr($path, strlen($source) + 1);
+            $destination = $target . '/' . $relative;
+            if ($item->isLink()) {
+                throw new \RuntimeException(ErrorText::detail('lifecycle_hook_installed_read_failed'));
+            }
+            if ($item->isDir()) {
+                if (!mkdir($destination, 0700, true) && !is_dir($destination)) {
+                    throw new \RuntimeException(ErrorText::detail('lifecycle_hook_temp_dir_create_failed'));
+                }
+                continue;
+            }
+            if (!$item->isFile()) {
+                throw new \RuntimeException(ErrorText::detail('lifecycle_hook_installed_read_failed'));
+            }
+            $size = $item->getSize();
+            if (!is_int($size) || $size < 0 || $totalBytes + $size > PackageArchive::MAX_TOTAL_BYTES) {
+                throw new \RuntimeException(ErrorText::detail('lifecycle_hook_installed_read_failed'));
+            }
+            $parent = dirname($destination);
+            if (!is_dir($parent) && !mkdir($parent, 0700, true) && !is_dir($parent)) {
+                throw new \RuntimeException(ErrorText::detail('lifecycle_hook_temp_dir_create_failed'));
+            }
+            if (!copy($path, $destination)) {
+                throw new \RuntimeException(ErrorText::detail('lifecycle_hook_installed_read_failed'));
+            }
+            $totalBytes += $size;
+            $mode = fileperms($path);
+            if (is_int($mode)) {
+                chmod($destination, $mode & 0777);
+            }
+        }
+
+        return $target;
+    }
+
+    /** @return array<string, string> */
+    private static function entriesInDirectory(string $root): array
+    {
+        $entries = [];
+        $scanned = 0;
+        $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
+        foreach ($iterator as $item) {
+            if (!$item instanceof \SplFileInfo || !$item->isFile() || $item->isLink() || strtolower($item->getExtension()) !== 'php') {
+                continue;
+            }
+            $size = $item->getSize();
+            if (!is_int($size) || $size <= 0 || $size > self::MAX_HOOK_FILE_BYTES || $scanned + $size > self::MAX_SCAN_BYTES) {
+                continue;
+            }
+            $code = file_get_contents($item->getPathname());
+            if (!is_string($code)) {
+                continue;
+            }
+            $scanned += strlen($code);
+            foreach (self::classesIn($code) as $className) {
+                $entries[$className] = $item->getPathname();
+            }
+        }
+
+        return $entries;
     }
 
     private function registerClass(string $class, string $orgKey, string $app, PluginHookDispatcher $dispatcher): void

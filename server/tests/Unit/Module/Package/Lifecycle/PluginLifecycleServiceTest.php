@@ -250,6 +250,12 @@ final class FailingSaveStore implements PluginLifecycleStore
         return null;
     }
 
+    /** @return list<PluginLifecycleRecord> */
+    public function listByState(PluginLifecycleState $state): array
+    {
+        return [];
+    }
+
     public function save(PluginLifecycleRecord $record): void
     {
         throw new \RuntimeException('store unavailable');

@@ -107,8 +107,10 @@ final class PackageExecutorOperationTest extends TestCase
         $root = sys_get_temp_dir() . '/sand-package-rollback-' . bin2hex(random_bytes(6));
         $pluginDir = $root . '/plugin';
         $workDir = $root . '/work';
-        mkdir($pluginDir . '/sand-hello', 0700, true);
+        mkdir($pluginDir . '/sand-hello/nested', 0700, true);
         mkdir($workDir, 0700, true);
+        chmod($pluginDir . '/sand-hello', 0755);
+        chmod($pluginDir . '/sand-hello/nested', 0750);
         file_put_contents($pluginDir . '/sand-hello/version.txt', 'old');
         $executor = new FakePackageExecutor();
         $executor->targetFile = $pluginDir . '/sand-hello/version.txt';
@@ -131,8 +133,80 @@ final class PackageExecutorOperationTest extends TestCase
             self::fail('后置钩子失败必须让升级进入回滚');
         } catch (PluginLifecycleException) {
             self::assertSame('old', file_get_contents($pluginDir . '/sand-hello/version.txt'));
+            self::assertSame(0755, fileperms($pluginDir . '/sand-hello') & 0777);
+            self::assertSame(0750, fileperms($pluginDir . '/sand-hello/nested') & 0777);
             self::assertSame(1, $executor->rollbackRegistrationCount);
             self::assertSame('1.0.0', $executor->rollbackVersion);
+        }
+
+        self::removeTree($root);
+    }
+
+    public function testFailedOperationBeforeMutationKeepsOriginalTreeInPlace(): void
+    {
+        $root = sys_get_temp_dir() . '/sand-package-unchanged-' . bin2hex(random_bytes(6));
+        $pluginDir = $root . '/plugin';
+        $workDir = $root . '/work';
+        mkdir($pluginDir . '/sand-hello', 0700, true);
+        mkdir($workDir, 0700, true);
+        file_put_contents($pluginDir . '/sand-hello/version.txt', 'old');
+        $inode = fileinode($pluginDir . '/sand-hello');
+        self::assertIsInt($inode);
+        $executor = new FakePackageExecutor('failed', ['验签前失败']);
+        $store = new MemoryStateStore();
+        $store->save(new PluginLifecycleRecord('default', 'sand-hello', PluginLifecycleState::Installed, '1.0.0'));
+        $service = new PluginLifecycleService($store, new PluginHookDispatcher());
+        $operation = new PackageExecutorOperation(
+            $executor,
+            PluginLifecycleAction::Upgrade,
+            '/tmp/sand-hello.zip',
+            pluginDir: $pluginDir,
+            workDir: $workDir,
+        );
+
+        try {
+            $service->upgrade('default', 'sand-hello', '1.1.0', $operation);
+            self::fail('执行器失败没有进入生命周期回滚');
+        } catch (PluginLifecycleException) {
+            self::assertSame($inode, fileinode($pluginDir . '/sand-hello'));
+            self::assertSame('old', file_get_contents($pluginDir . '/sand-hello/version.txt'));
+        }
+
+        self::removeTree($root);
+    }
+
+    public function testFailedOperationAlreadyRestoredKeepsOriginalTreeInPlace(): void
+    {
+        $root = sys_get_temp_dir() . '/sand-package-restored-' . bin2hex(random_bytes(6));
+        $pluginDir = $root . '/plugin';
+        $workDir = $root . '/work';
+        mkdir($pluginDir . '/sand-hello', 0700, true);
+        mkdir($workDir, 0700, true);
+        file_put_contents($pluginDir . '/sand-hello/manifest.json', json_encode(['version' => '1.0.0']) ?: '');
+        file_put_contents($pluginDir . '/sand-hello/version.txt', 'old');
+        clearstatcache(true, $pluginDir . '/sand-hello');
+        $inode = fileinode($pluginDir . '/sand-hello');
+        self::assertIsInt($inode);
+        $executor = new FakePackageExecutor('failed', ['契约收集失败'], 'collect');
+        $store = new MemoryStateStore();
+        $store->save(new PluginLifecycleRecord('default', 'sand-hello', PluginLifecycleState::Installed, '1.0.0'));
+        $service = new PluginLifecycleService($store, new PluginHookDispatcher());
+        $operation = new PackageExecutorOperation(
+            $executor,
+            PluginLifecycleAction::Upgrade,
+            '/tmp/sand-hello.zip',
+            pluginDir: $pluginDir,
+            workDir: $workDir,
+        );
+
+        try {
+            $service->upgrade('default', 'sand-hello', '1.1.0', $operation);
+            self::fail('执行器失败没有进入生命周期回滚');
+        } catch (PluginLifecycleException) {
+            clearstatcache(true, $pluginDir . '/sand-hello');
+            self::assertSame($inode, fileinode($pluginDir . '/sand-hello'));
+            self::assertSame('old', file_get_contents($pluginDir . '/sand-hello/version.txt'));
+            self::assertSame(1, $executor->rollbackRegistrationCount);
         }
 
         self::removeTree($root);
@@ -195,6 +269,7 @@ final class FakePackageExecutor implements PluginPackageExecutor, PluginPackageR
     public ?string $sha256 = null;
     public ?string $signatureFile = null;
     public bool $allowUnsigned = false;
+    public bool $preserveBackup = false;
     public ?string $app = null;
     public ?string $dataPolicy = null;
     public ?string $targetFile = null;
@@ -208,6 +283,7 @@ final class FakePackageExecutor implements PluginPackageExecutor, PluginPackageR
     public function __construct(
         private readonly string $result = 'ok',
         private readonly array $problems = [],
+        private readonly string $stage = 'execute',
     ) {
     }
 
@@ -232,18 +308,20 @@ final class FakePackageExecutor implements PluginPackageExecutor, PluginPackageR
         ?string $sha256,
         ?string $signatureFile = null,
         bool $allowUnsigned = false,
+        bool $preserveBackup = false,
     ): array {
         $this->upgradeCount++;
         $this->zipFile = $zipFile;
         $this->sha256 = $sha256;
         $this->signatureFile = $signatureFile;
         $this->allowUnsigned = $allowUnsigned;
+        $this->preserveBackup = $preserveBackup;
         $this->replaceTarget();
 
         return $this->result();
     }
 
-    public function uninstall(string $app, string $dataPolicy = 'keep'): array
+    public function uninstall(string $app, string $dataPolicy = 'keep', bool $preserveBackup = false): array
     {
         $this->uninstallCount++;
         $this->app = $app;
@@ -272,7 +350,7 @@ final class FakePackageExecutor implements PluginPackageExecutor, PluginPackageR
             'result' => $this->result,
             'app' => 'sand-hello',
             'version' => '1.0.0',
-            'stage' => 'execute',
+            'stage' => $this->stage,
             'problems' => $this->problems,
             'sha256_verified' => true,
             'signature_verified' => true,

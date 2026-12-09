@@ -24,11 +24,13 @@ use Sandadmin\Infra\File\SafeFs;
  * 显式 allowUnsigned）为 false。buildManifest 是构建清单路径，缺失或
  * 非 development 都按编译制品拒绝。
  */
-final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollback
+final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollback, PackageBackupAware
 {
     private const DATA_POLICIES = ['keep', 'export-delete', 'delete'];
 
     private readonly PackageTrustStore $trustStore;
+
+    private ?string $retainedBackupPath = null;
 
     public function __construct(
         private readonly PluginRegistry $registry,
@@ -58,8 +60,14 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
         ?string $sha256,
         ?string $signatureFile = null,
         bool $allowUnsigned = false,
+        bool $preserveBackup = false,
     ): array {
-        return $this->applyPackage($zipFile, $sha256, $signatureFile, $allowUnsigned, 'upgrade');
+        return $this->applyPackage($zipFile, $sha256, $signatureFile, $allowUnsigned, 'upgrade', $preserveBackup);
+    }
+
+    public function retainedBackupPath(): ?string
+    {
+        return $this->retainedBackupPath;
     }
 
     /**
@@ -70,8 +78,9 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
      *
      * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
      */
-    public function uninstall(string $app, string $dataPolicy = 'keep'): array
+    public function uninstall(string $app, string $dataPolicy = 'keep', bool $preserveBackup = false): array
     {
+        $this->retainedBackupPath = null;
         if ($this->isLocked()) {
             return $this->fail($app, null, 'gate', ['编译版或生产宿主不执行插件卸载'], false);
         }
@@ -112,8 +121,12 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException('插件契约收集未通过');
             }
-            SafeFs::removeTreeGuarded($backup, [$this->workDir]);
-            $journal->mark($id, 'purged');
+            if ($preserveBackup && is_dir($backup)) {
+                $this->retainedBackupPath = $backup;
+            } else {
+                SafeFs::removeTreeGuarded($backup, [$this->workDir]);
+                $journal->mark($id, 'purged');
+            }
             $journal->finish($id);
 
             $problems = [];
@@ -150,9 +163,9 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
      *
      * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, notes: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
      */
-    public function recover(): array
+    public function recover(bool $recoverJournals = true): array
     {
-        $notes = $this->journal()->recoverPending();
+        $notes = $recoverJournals ? $this->journal()->recoverPending() : [];
         $leftovers = glob($this->workDir . '/staged-*');
         if ($leftovers !== false) {
             foreach ($leftovers as $dir) {
@@ -230,12 +243,29 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
                 continue;
             }
             $pluginPath = $this->pluginDir . '/' . $match[1];
+            if (str_starts_with($match[2], 'uninstall-') && $this->registry->installedVersion($match[1]) === null) {
+                // uninstall journal 只在操作成功后删除；此时孤儿备份是提交后的残留，
+                // 不能按中断现场挪回，否则已卸载插件会重新暴露代码。
+                try {
+                    SafeFs::removeTreeGuarded($dir, [$this->workDir]);
+                    $notes[] = PackageText::message('package_uninstalled_backup_cleanup', ['path' => $dir]);
+                } catch (\Throwable $error) {
+                    $notes[] = PackageText::message('package_backup_cleanup_warning', [
+                        'path' => $dir,
+                        'message' => $error->getMessage(),
+                    ]);
+                }
+                continue;
+            }
             if (is_dir($pluginPath)) {
                 try {
                     SafeFs::removeTreeGuarded($dir, [$this->workDir]);
-                    $notes[] = '清掉已完成操作的遗留备份 ' . $dir;
+                    $notes[] = PackageText::message('package_finished_backup_cleanup', ['path' => $dir]);
                 } catch (\Throwable $error) {
-                    $notes[] = '遗留备份清理失败需人工核查 ' . $dir . '：' . $error->getMessage();
+                    $notes[] = PackageText::message('package_backup_cleanup_warning', [
+                        'path' => $dir,
+                        'message' => $error->getMessage(),
+                    ]);
                 }
                 continue;
             }
@@ -263,7 +293,9 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
         ?string $signatureFile,
         bool $allowUnsigned,
         string $kind,
+        bool $preserveBackup = false,
     ): array {
+        $this->retainedBackupPath = null;
         $shaOk = $this->shaMatches($zipFile, $sha256);
         if ($this->isLocked()) {
             return $this->fail(null, null, 'gate', ['编译版或生产宿主不执行插件安装与升级'], $shaOk);
@@ -274,7 +306,7 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
             return $this->fail(null, null, 'isolate', ['操作中断：' . $error->getMessage()], $shaOk);
         }
         try {
-            $result = $this->applyIsolated($isolation . '/package.zip', $sha256, $signatureFile, $allowUnsigned, $kind, $shaOk);
+            $result = $this->applyIsolated($isolation . '/package.zip', $sha256, $signatureFile, $allowUnsigned, $kind, $shaOk, $preserveBackup);
         } catch (\Throwable $error) {
             $result = $this->fail(null, null, 'isolate', ['操作中断：' . $error->getMessage()], $shaOk);
         }
@@ -317,6 +349,7 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
         bool $allowUnsigned,
         string $kind,
         bool $shaOk,
+        bool $preserveBackup = false,
     ): array {
         // 先验签再解包：此时 zip 目录项都还没解析、零载荷写入，
         // 编译版闸在前面已整体拒绝，allowUnsigned 的口子进不了生产
@@ -365,8 +398,12 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
             SafeFs::moveGuarded($staged, $pluginPath, [$this->workDir], [$this->pluginDir]);
             $journal->mark($id, 'placed');
             $stage = 'register';
-            $digest = hash_file('sha256', $pluginPath . '/manifest.json');
-            $this->registry->recordInstall($app, $app, $manifest->version, is_string($digest) ? $digest : '');
+            $manifestFile = $pluginPath . '/manifest.json';
+            $digest = is_file($manifestFile) ? hash_file('sha256', $manifestFile) : false;
+            if (!is_string($digest)) {
+                throw new \RuntimeException(PackageText::message('package_manifest_missing', ['path' => $manifestFile]));
+            }
+            $this->registry->recordInstall($app, $app, $manifest->version, $digest);
             $registered = true;
             $journal->mark($id, 'registered');
             $stage = 'collect';
@@ -375,12 +412,27 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException('插件契约收集未通过');
             }
-            if (is_dir($backup)) {
-                SafeFs::removeTreeGuarded($backup, [$this->workDir]);
+            // completed 必须先于备份清理落 journal：之后即使进程中断，
+            // recover 也知道文件操作已经越过可回滚点，只能向前收尾。
+            $journal->mark($id, 'completed');
+            $cleanupProblems = [];
+            $retainBackup = $preserveBackup && $kind === 'upgrade' && is_dir($backup);
+            if ($retainBackup) {
+                $this->retainedBackupPath = $backup;
+            }
+            if (is_dir($backup) && !$retainBackup) {
+                try {
+                    SafeFs::removeTreeGuarded($backup, [$this->workDir]);
+                } catch (\Throwable $cleanup) {
+                    $cleanupProblems[] = PackageText::message('package_backup_cleanup_warning', [
+                        'path' => $backup,
+                        'message' => $cleanup->getMessage(),
+                    ]);
+                }
             }
             $journal->finish($id);
 
-            return $this->report('ok', $app, $manifest->version, 'done', [], $shaOk, $signature['verified'], false);
+            return $this->report('ok', $app, $manifest->version, 'done', $cleanupProblems, $shaOk, $signature['verified'], false);
         } catch (\Throwable $error) {
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
             $this->undoPlace($id, $app, $pluginPath, $registered, $current, $problems);
@@ -397,7 +449,10 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
         } else {
             $manifest = $this->pluginDir . '/' . $app . '/manifest.json';
             $digest = is_file($manifest) ? hash_file('sha256', $manifest) : false;
-            $this->registry->recordInstall($app, $app, $version, is_string($digest) ? $digest : '');
+            if (!is_string($digest)) {
+                throw new \RuntimeException(PackageText::message('package_manifest_missing', ['path' => $manifest]));
+            }
+            $this->registry->recordInstall($app, $app, $version, $digest);
         }
         $report = ContractBuild::collectPlugins($this->repoRoot);
         if ($report['result'] !== 'ok') {
@@ -483,8 +538,11 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
      */
     private function undoPlace(string $id, string $app, string $pluginPath, bool $registered, ?string $current, array &$problems): void
     {
-        if ($this->journal()->rollback($id) === null) {
+        $rollback = $this->journal()->rollbackResult($id);
+        if ($rollback === null) {
             $problems[] = 'journal 缺失，文件回滚未完成，需人工核查 ' . $pluginPath;
+        } elseif (!$rollback['ok']) {
+            $problems[] = $rollback['note'];
         }
         if (!$registered) {
             return;
@@ -497,7 +555,11 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
                 $digest = is_file($pluginPath . '/manifest.json')
                     ? hash_file('sha256', $pluginPath . '/manifest.json')
                     : false;
-                $this->registry->recordInstall($app, $app, $current, is_string($digest) ? $digest : '');
+                if (!is_string($digest)) {
+                    $problems[] = PackageText::message('package_manifest_missing_manual', ['path' => $pluginPath]);
+                    return;
+                }
+                $this->registry->recordInstall($app, $app, $current, $digest);
             }
         } catch (\Throwable $error) {
             $problems[] = '账本回写失败：' . $error->getMessage();
@@ -511,7 +573,10 @@ final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollb
             $digest = is_file($pluginPath . '/manifest.json')
                 ? hash_file('sha256', $pluginPath . '/manifest.json')
                 : false;
-            $this->registry->recordInstall($app, $app, $current, is_string($digest) ? $digest : '');
+            if (!is_string($digest)) {
+                throw new \RuntimeException(PackageText::message('package_manifest_missing', ['path' => $pluginPath]));
+            }
+            $this->registry->recordInstall($app, $app, $current, $digest);
         } catch (\Throwable $error) {
             $problems[] = '账本回写失败：' . $error->getMessage();
         }

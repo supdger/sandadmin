@@ -123,8 +123,8 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
     public function incrementSubscriptionFailure(string $subscriptionId, int $disableThreshold): void
     {
         $this->connection->executeStatement(
-            'UPDATE sand_open_webhook_subscription SET failure_count = failure_count + 1,'
-            . ' status = CASE WHEN failure_count + 1 >= :threshold THEN 2 ELSE status END, update_time = :update_time'
+            'UPDATE sand_open_webhook_subscription SET status = CASE WHEN failure_count + 1 >= :threshold THEN 2 ELSE status END,'
+            . ' failure_count = failure_count + 1, update_time = :update_time'
             . ' WHERE id = :id',
             [
                 'threshold' => max(1, $disableThreshold),

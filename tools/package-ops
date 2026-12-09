@@ -37,7 +37,10 @@ use Sandadmin\Infra\Plugin\Lifecycle\MemoryStateStore;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleAction;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleException;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleRecord;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleState;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleStore;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginUpgradeReconciler;
+use Sandadmin\Domain\Plugin\Lifecycle\UpgradeRecoveryResult;
 use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifestValidator;
 use Sandadmin\Module\Package\Lifecycle\LifecycleHookLoader;
 use Sandadmin\Module\Package\Lifecycle\PackageExecutorOperation;
@@ -47,6 +50,8 @@ use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
 use Sandadmin\Module\Package\PackageExecutor;
+use Sandadmin\Module\Package\PackageJournal;
+use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Module\Package\PackageSignature;
 use Sandadmin\Module\Package\PackageText;
 use Sandadmin\Module\Package\PackageTrustAddition;
@@ -137,6 +142,12 @@ function lazyLifecycleStore(Connection $connection): PluginLifecycleStore
             return $this->inner()->find($orgKey, $app);
         }
 
+        /** @return list<PluginLifecycleRecord> */
+        public function listByState(PluginLifecycleState $state): array
+        {
+            return $this->inner()->listByState($state);
+        }
+
         public function save(PluginLifecycleRecord $record): void
         {
             $this->inner()->save($record);
@@ -162,6 +173,285 @@ function makeTrustStore(string $repoRoot, string $trustDir, string $buildManifes
         $trustDir . '/whitelist.json',
         $buildManifest,
     );
+}
+
+
+function readPluginVersion(string $directory): ?string
+{
+    $raw = is_file($directory . '/manifest.json') ? file_get_contents($directory . '/manifest.json') : false;
+    $data = is_string($raw) ? json_decode($raw, true) : null;
+    $version = is_array($data) ? ($data['version'] ?? null) : null;
+
+    return is_string($version) && $version !== '' ? $version : null;
+}
+
+function pluginManifestDigest(string $directory): string
+{
+    $manifest = $directory . '/manifest.json';
+    $digest = is_file($manifest) ? hash_file('sha256', $manifest) : false;
+    if (!is_string($digest)) {
+        throw new \RuntimeException('插件清单缺失，无法回写安装账本：' . $manifest);
+    }
+
+    return $digest;
+}
+
+function rewriteRegistryVersion(PluginRegistry $registry, string $pluginDir, string $app, string $version): void
+{
+    $registry->recordInstall($app, $app, $version, pluginManifestDigest($pluginDir . '/' . $app));
+}
+
+/**
+ * @param list<array{id: string, kind: string, app: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string}> $entries
+ */
+function makeUpgradeReconciler(
+    array $entries,
+    PackageJournal $journal,
+    PluginRegistry $registry,
+    string $pluginDir,
+): PluginUpgradeReconciler {
+    return new class($entries, $journal, $registry, $pluginDir) implements PluginUpgradeReconciler {
+        /**
+         * @param list<array{id: string, kind: string, app: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string}> $entries
+         */
+        public function __construct(
+            private readonly array $entries,
+            private readonly PackageJournal $journal,
+            private readonly PluginRegistry $registry,
+            private readonly string $pluginDir,
+        ) {
+        }
+
+        public function reconcile(PluginLifecycleRecord $record): UpgradeRecoveryResult
+        {
+            $notes = [];
+            if (count($this->entries) > 1) {
+                throw new \RuntimeException('插件 ' . $record->app . ' 有多个未完成升级 journal，需人工核查');
+            }
+            if ($this->entries !== []) {
+                $entry = $this->entries[0];
+                if ($record->rollbackVersion === null || $record->targetVersion === null) {
+                    throw new \RuntimeException('插件 ' . $record->app . ' 升级账本缺目标或回滚版本');
+                }
+                if (in_array('completed', $entry['steps'], true)) {
+                    $registryVersion = $this->registry->installedVersion($record->app);
+                    $diskVersion = readPluginVersion($this->pluginDir . '/' . $record->app);
+                    if ($registryVersion !== $record->targetVersion || $diskVersion !== $record->targetVersion) {
+                        throw new \RuntimeException('插件 ' . $record->app . ' 已越过升级完成点，但文件与安装账本不一致，需人工核查');
+                    }
+                    $result = $this->journal->rollbackResult($entry['id'], $record->targetVersion);
+                    if ($result === null) {
+                        throw new \RuntimeException('升级 journal 无法解析：' . $entry['id']);
+                    }
+                    $notes[] = $result['note'];
+                    if (!$result['ok']) {
+                        throw new \RuntimeException('已完成升级的遗留清理未完成：' . $result['note']);
+                    }
+                    rewriteRegistryVersion($this->registry, $this->pluginDir, $record->app, $record->targetVersion);
+
+                    return new UpgradeRecoveryResult(true, $notes);
+                }
+                // backup 已丢且磁盘不是回滚版本时，回滚本身不可行；
+                // 在写安装账本月前就失败，避免把新文件摘要记到旧版本名下。
+                $backupAvailable = is_string($entry['backup']) && is_dir($entry['backup']);
+                $diskVersion = readPluginVersion($this->pluginDir . '/' . $record->app);
+                if (!$backupAvailable && $diskVersion !== $record->rollbackVersion) {
+                    throw new \RuntimeException('插件 ' . $record->app . ' 升级备份缺失，无法安全回滚，需人工核查');
+                }
+                // 先回安装账本再动文件：若进程再次中断，journal 仍在，
+                // 下次 recover 仍按“升级未完成”继续回滚文件，不会误判完成。
+                $digestSource = is_string($entry['backup']) && is_file($entry['backup'] . '/manifest.json')
+                    ? $entry['backup']
+                    : $this->pluginDir . '/' . $record->app;
+                $this->registry->recordInstall(
+                    $record->app,
+                    $record->app,
+                    $record->rollbackVersion,
+                    pluginManifestDigest($digestSource),
+                );
+                $result = $this->journal->rollbackResult($entry['id'], $record->rollbackVersion);
+                if ($result === null) {
+                    throw new \RuntimeException('升级 journal 无法解析：' . $entry['id']);
+                }
+                $notes[] = $result['note'];
+                if (!$result['ok']) {
+                    throw new \RuntimeException('升级文件回滚未完成：' . $result['note']);
+                }
+                rewriteRegistryVersion($this->registry, $this->pluginDir, $record->app, $record->rollbackVersion);
+
+                return new UpgradeRecoveryResult(false, $notes);
+            }
+
+            if ($record->targetVersion === null || $record->rollbackVersion === null) {
+                throw new \RuntimeException('插件 ' . $record->app . ' 升级账本缺目标或回滚版本');
+            }
+            $registryVersion = $this->registry->installedVersion($record->app);
+            $diskVersion = readPluginVersion($this->pluginDir . '/' . $record->app);
+            if ($registryVersion === $record->targetVersion && $diskVersion === $record->targetVersion) {
+                rewriteRegistryVersion($this->registry, $this->pluginDir, $record->app, $record->targetVersion);
+
+                return new UpgradeRecoveryResult(true, $notes);
+            }
+            if ($registryVersion === $record->rollbackVersion && $diskVersion === $record->rollbackVersion) {
+                return new UpgradeRecoveryResult(false, $notes);
+            }
+            throw new \RuntimeException(
+                '插件 ' . $record->app . ' 文件版本 ' . ($diskVersion ?? '缺失')
+                . ' 与安装账本版本 ' . ($registryVersion ?? '缺失') . ' 不一致，需人工核查',
+            );
+        }
+    };
+}
+
+/**
+ * recover 的账本对齐段：升级暂态行先在同一把生命周期锁内对齐文件、
+ * 安装账本和 lifecycle 账本；其余 journal 也按插件加锁后重放。返回
+ * handled 是为了避免同一条 journal 在本进程里重复回滚。
+ *
+ * @return array{notes: list<string>, failed: bool, handled: list<string>}
+ */
+function recoverLifecycleJournals(
+    PluginLifecycleService $lifecycle,
+    PluginLifecycleStore $lifecycleStore,
+    PluginRegistry $registry,
+    string $workDir,
+    string $pluginDir,
+): array {
+    $journal = new PackageJournal($workDir, $pluginDir);
+    $pending = $journal->pending();
+    $pendingIds = [];
+    foreach ($pending as $entry) {
+        $pendingIds[$entry['id']] = true;
+    }
+    $notes = [];
+    $handled = [];
+    $failed = false;
+
+    try {
+        $upgrading = $lifecycleStore->listByState(PluginLifecycleState::Upgrading);
+    } catch (\Throwable $error) {
+        return [
+            'notes' => ['生命周期账本读取失败：' . $error->getMessage()],
+            'failed' => true,
+            'handled' => [],
+        ];
+    }
+
+    foreach ($upgrading as $record) {
+        if ($record->orgKey !== 'default') {
+            continue;
+        }
+        $entries = [];
+        foreach ($pending as $entry) {
+            if ($entry['kind'] === 'upgrade' && $entry['app'] === $record->app) {
+                $entries[] = $entry;
+            }
+        }
+        try {
+            foreach ($entries as $entry) {
+                $handled[] = $entry['id'];
+            }
+            $recoveryNotes = $lifecycle->recoverUpgrade(
+                $record->orgKey,
+                $record->app,
+                makeUpgradeReconciler($entries, $journal, $registry, $pluginDir),
+            );
+            foreach ($recoveryNotes as $note) {
+                $notes[] = $note;
+            }
+            $notes[] = '生命周期升级恢复完成 ' . $record->orgKey . '/' . $record->app;
+        } catch (\Throwable $error) {
+            $notes[] = '生命周期升级恢复失败 ' . $record->orgKey . '/' . $record->app . '：' . $error->getMessage();
+            $failed = true;
+        }
+    }
+
+    $files = glob($workDir . '/*.json');
+    if ($files !== false) {
+        foreach ($files as $file) {
+            $id = basename($file, '.json');
+            if (!isset($pendingIds[$id])) {
+                $notes[] = 'journal 无法解析，留待人工核查：' . $file;
+                $failed = true;
+            }
+        }
+    }
+
+    foreach ($pending as $entry) {
+        if (in_array($entry['id'], $handled, true)) {
+            continue;
+        }
+        if ($entry['app'] === '') {
+            $notes[] = 'journal 缺插件标识，留待人工核查：' . $entry['id'];
+            $failed = true;
+            continue;
+        }
+        $locked = false;
+        try {
+            $lifecycleStore->acquire('default', $entry['app']);
+            $locked = true;
+            if (!is_file($workDir . '/' . $entry['id'] . '.json')) {
+                $notes[] = 'journal 已由并发 recover 收尾：' . $entry['id'];
+                $handled[] = $entry['id'];
+                continue;
+            }
+            if ($entry['kind'] === 'install'
+                && !in_array('completed', $entry['steps'], true)) {
+                if (in_array('registered', $entry['steps'], true)) {
+                    $registry->recordUninstall($entry['app'], false);
+                }
+                // install 没有独立暂态：working 账本一开始就是 installed。
+                // 先删掉这条假稳定账再回文件；若 recover 再次中断，journal 仍在，
+                // 下次可幂等重试，不会留下「账本已装但磁盘无文件」的死状态。
+                $lifecycleStore->delete('default', $entry['app']);
+            }
+            $restoredVersion = null;
+            if ($entry['kind'] === 'upgrade' && !in_array('completed', $entry['steps'], true)) {
+                $restoredVersion = is_string($entry['backup']) ? readPluginVersion($entry['backup']) : null;
+                if ($restoredVersion !== null && is_string($entry['backup'])) {
+                    $registry->recordInstall(
+                        $entry['app'],
+                        $entry['app'],
+                        $restoredVersion,
+                        pluginManifestDigest($entry['backup']),
+                    );
+                }
+            }
+            $expectedPluginVersion = $restoredVersion;
+            if ($entry['kind'] === 'upgrade' && $expectedPluginVersion === null) {
+                $stable = $lifecycleStore->find('default', $entry['app']);
+                if ($stable instanceof PluginLifecycleRecord && $stable->state !== PluginLifecycleState::Upgrading) {
+                    $expectedPluginVersion = $stable->version;
+                }
+            }
+            $result = $journal->rollbackResult($entry['id'], $expectedPluginVersion);
+            if ($result === null) {
+                throw new \RuntimeException('journal 无法解析');
+            }
+            $notes[] = $result['note'];
+            if (!$result['ok']) {
+                throw new \RuntimeException('文件恢复未完成');
+            }
+            if ($restoredVersion !== null) {
+                rewriteRegistryVersion($registry, $pluginDir, $entry['app'], $restoredVersion);
+            }
+            $handled[] = $entry['id'];
+        } catch (\Throwable $error) {
+            $notes[] = 'journal 恢复失败 ' . $entry['id'] . '：' . $error->getMessage();
+            $failed = true;
+        } finally {
+            if ($locked) {
+                try {
+                    $lifecycleStore->release('default', $entry['app']);
+                } catch (\Throwable $error) {
+                    $notes[] = '生命周期锁释放失败 ' . $entry['app'] . '：' . $error->getMessage();
+                    $failed = true;
+                }
+            }
+        }
+    }
+
+    return ['notes' => $notes, 'failed' => $failed, 'handled' => $handled];
 }
 
 $args = $_SERVER['argv'];
@@ -307,13 +597,12 @@ if ($command === 'check') {
     exit(0);
 }
 
-// recover 不碰账本，装/升/卸才需要登记口
+// recover 也要对齐安装账本与生命周期账本；只有显式 --registry memory
+// 才用本地演练账本，缺省仍按真实 SAND_DB_URL 连库。
 $registry = null;
 $connection = null;
-$memoryRegistry = $command === 'recover' || $options['registry'] === 'memory';
-if ($command === 'recover') {
-    $registry = new MemoryPluginRegistry();
-} elseif ($options['registry'] === 'memory') {
+$memoryRegistry = $options['registry'] === 'memory';
+if ($memoryRegistry) {
     // 仅供本地无库演练：账本落 work-dir 下 registry.state（刻意不叫
     // .json，免得被 recoverPending 当成 journal 扫描），跨命令进程的
     // 装/升/卸才读到同一状态；不产生真实登记
@@ -335,6 +624,14 @@ if (!in_array($dbDriver, ['pgsql', 'mysql'], true)) {
     exit(2);
 }
 
+$lifecycleStore = $memoryRegistry || !$connection instanceof Connection
+    ? new MemoryStateStore()
+    : lazyLifecycleStore($connection);
+$hookDispatcher = new PluginHookDispatcher();
+$hookLoader = new LifecycleHookLoader();
+$lifecycle = new PluginLifecycleService($lifecycleStore, $hookDispatcher);
+$orgKey = 'default';
+
 // 构建清单是生命周期闸：发布制品把它改写为 compiled；就算有人把本工具
 // 搬进制品运行，也过不了 BuildKind 这道闸
 $executor = new PackageExecutor(
@@ -348,7 +645,13 @@ $executor = new PackageExecutor(
 );
 
 if ($command === 'recover') {
-    $result = $executor->recover();
+    $recovery = recoverLifecycleJournals($lifecycle, $lifecycleStore, $registry, $workDir, $pluginDir);
+    $result = $executor->recover(false);
+    $result['notes'] = array_merge($recovery['notes'], $result['notes']);
+    if ($recovery['failed']) {
+        $result['result'] = 'failed';
+        $result['problems'][] = '生命周期恢复未完成，详见恢复记录';
+    }
     foreach ($result['notes'] as $note) {
         echo '  ' . $note . "\n";
     }
@@ -357,14 +660,6 @@ if ($command === 'recover') {
     }
     exit($result['result'] === 'ok' ? 0 : 1);
 }
-
-$lifecycleStore = $memoryRegistry || !$connection instanceof Connection
-    ? new MemoryStateStore()
-    : lazyLifecycleStore($connection);
-$hookDispatcher = new PluginHookDispatcher();
-$hookLoader = new LifecycleHookLoader();
-$lifecycle = new PluginLifecycleService($lifecycleStore, $hookDispatcher);
-$orgKey = 'default';
 
 if ($command === 'uninstall') {
     $app = $operands[0] ?? null;
@@ -492,6 +787,7 @@ if ($command === 'uninstall') {
                 $hookLoader->registerZip(
                     $packageFile,
                     (string) $seen['payload'],
+                    $manifest,
                     $seen['sand_manifest']->hooks,
                     $action,
                     $orgKey,

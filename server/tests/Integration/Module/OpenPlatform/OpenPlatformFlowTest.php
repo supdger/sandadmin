@@ -249,6 +249,26 @@ final class OpenPlatformFlowTest extends TestCase
     }
 
 
+    public function testFailureThresholdExact(): void
+    {
+        $store = new OpenPlatformStore($this->conn);
+        $store->saveSubscription(new WebhookSubscription('910110', 'org-a', 'https://example.com/hook', ['order.*'], 'box', 1, 0));
+
+        for ($failure = 1; $failure <= 4; $failure++) {
+            $store->incrementSubscriptionFailure('910110', 5);
+            $current = $store->findSubscription('910110');
+            self::assertNotNull($current);
+            self::assertSame(1, $current->status, '第 ' . $failure . ' 次失败不得提前熔断');
+            self::assertSame($failure, $current->failureCount);
+        }
+
+        $store->incrementSubscriptionFailure('910110', 5);
+        $current = $store->findSubscription('910110');
+        self::assertNotNull($current);
+        self::assertSame(2, $current->status);
+        self::assertSame(5, $current->failureCount);
+    }
+
     public function testConcurrentWebhookClaimsAreAtomicAcrossDatabaseConnections(): void
     {
         if (!function_exists('pcntl_fork')) {

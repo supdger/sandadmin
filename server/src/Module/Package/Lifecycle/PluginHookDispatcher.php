@@ -8,7 +8,6 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package\Lifecycle;
 
 use Sandadmin\Application\Error\ErrorText;
-use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifestValidator;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginHookFailure;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginHookReport;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleEvent;
@@ -93,7 +92,7 @@ final class PluginHookDispatcher
         if (preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/', $orgKey) !== 1) {
             throw new \InvalidArgumentException(ErrorText::detail('org_scope_key_invalid_prefix') . $orgKey);
         }
-        if (!SandPluginManifestValidator::validApp($app)) {
+        if (preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/', $app) !== 1) {
             throw new \InvalidArgumentException(ErrorText::detail('plugin_key_invalid_prefix') . $app);
         }
     }

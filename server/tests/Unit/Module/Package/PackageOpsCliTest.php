@@ -69,7 +69,8 @@ final class PackageOpsCliTest extends TestCase
                 . '{' . "\n"
                 . '    public function handle(PluginLifecycleEvent $event): void' . "\n"
                 . '    {' . "\n"
-                . '        file_put_contents(' . var_export($marker, true) . ', $event->action->value, LOCK_EX);' . "\n"
+                . '        require_once __DIR__ . \'/defaults.php\';' . "\n"
+                . '        file_put_contents(' . var_export($marker, true) . ', hook_default_value() . \':\' . $event->action->value, LOCK_EX);' . "\n"
                 . '    }' . "\n\n"
                 . '    public function rollback(PluginLifecycleEvent $event): void' . "\n"
                 . '    {' . "\n"
@@ -98,6 +99,7 @@ final class PackageOpsCliTest extends TestCase
             PackageKit::fixtureZip($zip, 'sand-hello', null, [
                 'sand-plugin.json' => $document,
                 'plugin/sand-hello/app/HelloLifecycle.php' => $hookCode,
+                'plugin/sand-hello/app/defaults.php' => '<?php function hook_default_value(): string { return \'sibling\'; }',
             ]);
             putenv('SAND_DB_URL');
             $script = PackageKit::repoRoot() . '/tools/package-ops';
@@ -112,7 +114,7 @@ final class PackageOpsCliTest extends TestCase
 
             $stderr = implode("\n", $output);
             self::assertSame(0, $code, $stderr);
-            self::assertSame('install', is_file($marker) ? file_get_contents($marker) : null, $stderr);
+            self::assertSame('sibling:install', is_file($marker) ? file_get_contents($marker) : null, $stderr);
             self::assertFileExists($root . '/plugin/sand-hello/manifest.json');
         } finally {
             FileKit::removeTree($root);
@@ -192,6 +194,302 @@ final class PackageOpsCliTest extends TestCase
                 self::fail('演练账本缺少回滚后的插件记录');
             }
             self::assertSame('uninstalled', $row['state'] ?? null, $stderr);
+        } finally {
+            FileKit::removeTree($root);
+        }
+    }
+
+    public function testUpgradeAfterHookFailureRestoresOriginalBackupInodeAndModes(): void
+    {
+        $root = sys_get_temp_dir() . '/sand-upgrade-backup-' . bin2hex(random_bytes(6));
+        if (!mkdir($root, 0700, true)) {
+            self::fail('无法创建临时测试目录');
+        }
+        try {
+            $base = $root . '/base.zip';
+            PackageKit::fixtureZip($base, 'sand-hello');
+            $upgrade = $root . '/upgrade.zip';
+            $hookCode = '<?php' . "\n\n" . 'declare(strict_types=1);' . "\n\n"
+                . 'namespace plugin\\sandhello\\app;' . "\n\n"
+                . 'use Sandadmin\\Domain\\Plugin\\Lifecycle\\PluginLifecycleEvent;' . "\n"
+                . 'use Sandadmin\\Domain\\Plugin\\Lifecycle\\PluginLifecycleHook;' . "\n"
+                . 'use Sandadmin\\Domain\\Plugin\\Lifecycle\\PluginLifecyclePhase;' . "\n\n"
+                . 'final class UpgradeLifecycle implements PluginLifecycleHook' . "\n"
+                . '{' . "\n"
+                . '    public function handle(PluginLifecycleEvent $event): void' . "\n"
+                . '    {' . "\n"
+                . '        if ($event->phase === PluginLifecyclePhase::After) {' . "\n"
+                . '            throw new \\RuntimeException(\'after failed\');' . "\n"
+                . '        }' . "\n"
+                . '    }' . "\n\n"
+                . '    public function rollback(PluginLifecycleEvent $event): void' . "\n"
+                . '    {' . "\n"
+                . '    }' . "\n"
+                . '}' . "\n";
+            $sandPlugin = [
+                'schema_version' => 1,
+                'app' => 'sand-hello',
+                'version' => '0.2.0',
+                'license' => 'MIT',
+                'permissions' => [
+                    'scopes' => ['sand_hello:page:read'],
+                    'paths' => ['read' => ['server', 'web'], 'write' => ['runtime']],
+                ],
+                'requires' => new \stdClass(),
+                'compatibility' => [
+                    'kernel' => '>=1.0.0 <2.0.0',
+                    'php' => '>=8.4.0 <9.0.0',
+                    'extensions' => [],
+                    'databases' => ['pgsql', 'mysql'],
+                ],
+                'hooks' => ['upgrade' => 'plugin\\sandhello\\app\\UpgradeLifecycle'],
+            ];
+            $sandDocument = json_encode($sandPlugin, JSON_UNESCAPED_SLASHES);
+            self::assertIsString($sandDocument);
+            PackageKit::fixtureZip($upgrade, 'sand-hello', PackageKit::fixtureManifest('sand-hello', ['version' => '0.2.0']), [
+                'sand-plugin.json' => $sandDocument,
+                'plugin/sand-hello/app/UpgradeLifecycle.php' => $hookCode,
+            ]);
+            putenv('SAND_DB_URL');
+            $script = PackageKit::repoRoot() . '/tools/package-ops';
+            $shared = ' --registry memory --allow-unsigned'
+                . ' --work-dir ' . escapeshellarg($root . '/work')
+                . ' --plugin-dir ' . escapeshellarg($root . '/plugin')
+                . ' --trust-dir ' . escapeshellarg($root . '/trust');
+            $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script);
+            exec($command . ' install ' . escapeshellarg($base) . $shared . ' 2>&1', $installOutput, $installCode);
+            self::assertSame(0, $installCode, implode("\n", $installOutput));
+
+            $pluginPath = $root . '/plugin/sand-hello';
+            mkdir($pluginPath . '/nested', 0750, true);
+            file_put_contents($pluginPath . '/nested/custom.txt', 'old');
+            chmod($pluginPath, 0750);
+            clearstatcache(true, $pluginPath);
+            $inode = fileinode($pluginPath);
+            self::assertIsInt($inode);
+
+            exec($command . ' upgrade ' . escapeshellarg($upgrade) . $shared . ' 2>&1', $output, $code);
+
+            $stderr = implode("\n", $output);
+            self::assertSame(1, $code, $stderr);
+            clearstatcache(true, $pluginPath);
+            self::assertSame($inode, fileinode($pluginPath), $stderr);
+            self::assertSame(0750, fileperms($pluginPath) & 0777, $stderr);
+            self::assertSame(0750, fileperms($pluginPath . '/nested') & 0777, $stderr);
+            self::assertSame('old', file_get_contents($pluginPath . '/nested/custom.txt'), $stderr);
+            self::assertSame([], glob($root . '/work/backup-sand-hello-*') ?: [], $stderr);
+        } finally {
+            FileKit::removeTree($root);
+        }
+    }
+
+    public function testUninstallAfterHookLoadsClassesFromStableCopy(): void
+    {
+        $root = sys_get_temp_dir() . '/sand-package-uninstall-hook-' . bin2hex(random_bytes(6));
+        if (!mkdir($root, 0700, true)) {
+            self::fail('无法创建临时测试目录');
+        }
+        try {
+            $marker = $root . '/cleanup-fired';
+            $zip = $root . '/sand-hello.zip';
+            $hookCode = '<?php' . "\n\n" . 'declare(strict_types=1);' . "\n\n"
+                . 'namespace plugin\\sandhello\\app;' . "\n\n"
+                . 'use Sandadmin\\Domain\\Plugin\\Lifecycle\\PluginLifecycleEvent;' . "\n"
+                . 'use Sandadmin\\Domain\\Plugin\\Lifecycle\\PluginLifecycleHook;' . "\n"
+                . 'use Sandadmin\\Domain\\Plugin\\Lifecycle\\PluginLifecyclePhase;' . "\n\n"
+                . 'final class HelloUninstall implements PluginLifecycleHook' . "\n"
+                . '{' . "\n"
+                . '    public function handle(PluginLifecycleEvent $event): void' . "\n"
+                . '    {' . "\n"
+                . '        if ($event->phase === PluginLifecyclePhase::After) {' . "\n"
+                . '            Cleanup::finish();' . "\n"
+                . '        }' . "\n"
+                . '    }' . "\n\n"
+                . '    public function rollback(PluginLifecycleEvent $event): void' . "\n"
+                . '    {' . "\n"
+                . '    }' . "\n"
+                . '}' . "\n";
+            $cleanupCode = '<?php' . "\n\n" . 'declare(strict_types=1);' . "\n\n"
+                . 'namespace plugin\\sandhello\\app;' . "\n\n"
+                . 'final class Cleanup' . "\n"
+                . '{' . "\n"
+                . '    public static function finish(): void' . "\n"
+                . '    {' . "\n"
+                . '        file_put_contents(' . var_export($marker, true) . ', \'after\', LOCK_EX);' . "\n"
+                . '    }' . "\n"
+                . '}' . "\n";
+            $sandPlugin = [
+                'schema_version' => 1,
+                'app' => 'sand-hello',
+                'version' => '0.1.0',
+                'license' => 'MIT',
+                'permissions' => [
+                    'scopes' => ['sand_hello:page:read'],
+                    'paths' => ['read' => ['server', 'web'], 'write' => ['runtime']],
+                ],
+                'requires' => new \stdClass(),
+                'compatibility' => [
+                    'kernel' => '>=1.0.0 <2.0.0',
+                    'php' => '>=8.4.0 <9.0.0',
+                    'extensions' => [],
+                    'databases' => ['pgsql', 'mysql'],
+                ],
+                'hooks' => ['uninstall' => 'plugin\\sandhello\\app\\HelloUninstall'],
+            ];
+            $document = json_encode($sandPlugin, JSON_UNESCAPED_SLASHES);
+            self::assertIsString($document);
+            PackageKit::fixtureZip($zip, 'sand-hello', null, [
+                'sand-plugin.json' => $document,
+                'plugin/sand-hello/app/HelloUninstall.php' => $hookCode,
+                'plugin/sand-hello/app/Cleanup.php' => $cleanupCode,
+            ]);
+            putenv('SAND_DB_URL');
+            $script = PackageKit::repoRoot() . '/tools/package-ops';
+            $shared = ' --registry memory --allow-unsigned'
+                . ' --work-dir ' . escapeshellarg($root . '/work')
+                . ' --plugin-dir ' . escapeshellarg($root . '/plugin')
+                . ' --trust-dir ' . escapeshellarg($root . '/trust');
+            $install = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+                . ' install ' . escapeshellarg($zip) . $shared . ' 2>&1';
+            exec($install, $installOutput, $installCode);
+            self::assertSame(0, $installCode, implode("\n", $installOutput));
+
+            $uninstall = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+                . ' uninstall sand-hello' . $shared . ' 2>&1';
+            exec($uninstall, $output, $code);
+
+            $stderr = implode("\n", $output);
+            self::assertSame(0, $code, $stderr);
+            self::assertSame('after', is_file($marker) ? file_get_contents($marker) : null, $stderr);
+            self::assertDirectoryDoesNotExist($root . '/plugin/sand-hello');
+        } finally {
+            FileKit::removeTree($root);
+        }
+    }
+
+    public function testUninstallAfterHookFailureRestoresOriginalBackupInodeAndModes(): void
+    {
+        $root = sys_get_temp_dir() . '/sand-uninstall-backup-' . bin2hex(random_bytes(6));
+        if (!mkdir($root, 0700, true)) {
+            self::fail('无法创建临时测试目录');
+        }
+        try {
+            $zip = $root . '/sand-hello.zip';
+            $hookCode = '<?php' . "\n\n" . 'declare(strict_types=1);' . "\n\n"
+                . 'namespace plugin\\sandhello\\app;' . "\n\n"
+                . 'use Sandadmin\\Domain\\Plugin\\Lifecycle\\PluginLifecycleEvent;' . "\n"
+                . 'use Sandadmin\\Domain\\Plugin\\Lifecycle\\PluginLifecycleHook;' . "\n"
+                . 'use Sandadmin\\Domain\\Plugin\\Lifecycle\\PluginLifecyclePhase;' . "\n\n"
+                . 'final class UninstallLifecycle implements PluginLifecycleHook' . "\n"
+                . '{' . "\n"
+                . '    public function handle(PluginLifecycleEvent $event): void' . "\n"
+                . '    {' . "\n"
+                . '        if ($event->phase === PluginLifecyclePhase::After) {' . "\n"
+                . '            throw new \\RuntimeException(\'after failed\');' . "\n"
+                . '        }' . "\n"
+                . '    }' . "\n\n"
+                . '    public function rollback(PluginLifecycleEvent $event): void' . "\n"
+                . '    {' . "\n"
+                . '    }' . "\n"
+                . '}' . "\n";
+            $sandPlugin = [
+                'schema_version' => 1,
+                'app' => 'sand-hello',
+                'version' => '0.1.0',
+                'license' => 'MIT',
+                'permissions' => [
+                    'scopes' => ['sand_hello:page:read'],
+                    'paths' => ['read' => ['server', 'web'], 'write' => ['runtime']],
+                ],
+                'requires' => new \stdClass(),
+                'compatibility' => [
+                    'kernel' => '>=1.0.0 <2.0.0',
+                    'php' => '>=8.4.0 <9.0.0',
+                    'extensions' => [],
+                    'databases' => ['pgsql', 'mysql'],
+                ],
+                'hooks' => ['uninstall' => 'plugin\\sandhello\\app\\UninstallLifecycle'],
+            ];
+            $sandDocument = json_encode($sandPlugin, JSON_UNESCAPED_SLASHES);
+            self::assertIsString($sandDocument);
+            PackageKit::fixtureZip($zip, 'sand-hello', null, [
+                'sand-plugin.json' => $sandDocument,
+                'plugin/sand-hello/app/UninstallLifecycle.php' => $hookCode,
+            ]);
+            putenv('SAND_DB_URL');
+            $script = PackageKit::repoRoot() . '/tools/package-ops';
+            $shared = ' --registry memory --allow-unsigned'
+                . ' --work-dir ' . escapeshellarg($root . '/work')
+                . ' --plugin-dir ' . escapeshellarg($root . '/plugin')
+                . ' --trust-dir ' . escapeshellarg($root . '/trust');
+            $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script);
+            exec($command . ' install ' . escapeshellarg($zip) . $shared . ' 2>&1', $installOutput, $installCode);
+            self::assertSame(0, $installCode, implode("\n", $installOutput));
+
+            $pluginPath = $root . '/plugin/sand-hello';
+            mkdir($pluginPath . '/nested', 0750, true);
+            file_put_contents($pluginPath . '/nested/custom.txt', 'old');
+            chmod($pluginPath, 0750);
+            clearstatcache(true, $pluginPath);
+            $inode = fileinode($pluginPath);
+            self::assertIsInt($inode);
+
+            exec($command . ' uninstall sand-hello' . $shared . ' 2>&1', $output, $code);
+
+            $stderr = implode("\n", $output);
+            self::assertSame(1, $code, $stderr);
+            clearstatcache(true, $pluginPath);
+            self::assertSame($inode, fileinode($pluginPath), $stderr);
+            self::assertSame(0750, fileperms($pluginPath) & 0777, $stderr);
+            self::assertSame(0750, fileperms($pluginPath . '/nested') & 0777, $stderr);
+            self::assertSame('old', file_get_contents($pluginPath . '/nested/custom.txt'), $stderr);
+            $raw = file_get_contents($root . '/work/registry.state');
+            self::assertIsString($raw, $stderr);
+            $registry = json_decode($raw, true);
+            self::assertIsArray($registry);
+            $row = $registry['sand-hello'] ?? null;
+            self::assertIsArray($row, $stderr);
+            self::assertSame('installed', $row['state'] ?? null, $stderr);
+            self::assertSame([], glob($root . '/work/backup-sand-hello-*') ?: [], $stderr);
+        } finally {
+            FileKit::removeTree($root);
+        }
+    }
+
+    public function testLegacyHyphenPluginIdPassesLifecycleScope(): void
+    {
+        $root = sys_get_temp_dir() . '/sand-package-legacy-' . bin2hex(random_bytes(6));
+        if (!mkdir($root, 0700, true)) {
+            self::fail('无法创建临时测试目录');
+        }
+        try {
+            $manifest = json_encode([
+                'app' => 'hello-tools',
+                'version' => '1.0.0',
+                'kernel_api_min' => '1.0.0',
+                'kernel_api_max' => '1.9.9',
+                'databases' => ['pgsql', 'mysql'],
+            ], JSON_UNESCAPED_SLASHES);
+            self::assertIsString($manifest);
+            $zip = $root . '/hello-tools.zip';
+            PackageKit::makeZip($zip, [
+                'manifest.json' => $manifest,
+                'plugin/hello-tools/app/Hello.php' => '<?php final class Hello {}',
+            ]);
+            putenv('SAND_DB_URL');
+            $script = PackageKit::repoRoot() . '/tools/package-ops';
+            $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+                . ' install ' . escapeshellarg($zip)
+                . ' --registry memory --allow-unsigned'
+                . ' --work-dir ' . escapeshellarg($root . '/work')
+                . ' --plugin-dir ' . escapeshellarg($root . '/plugin')
+                . ' --trust-dir ' . escapeshellarg($root . '/trust') . ' 2>&1';
+
+            exec($command, $output, $code);
+
+            $stderr = implode("\n", $output);
+            self::assertSame(0, $code, $stderr);
+            self::assertFileExists($root . '/plugin/hello-tools/manifest.json');
         } finally {
             FileKit::removeTree($root);
         }

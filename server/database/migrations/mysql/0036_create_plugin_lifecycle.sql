@@ -21,7 +21,7 @@ CREATE TABLE sand_system_plugin_lifecycle (
     CONSTRAINT ck_sand_system_plugin_lifecycle_org
         CHECK (REGEXP_LIKE(org_key, '^[a-z0-9][a-z0-9_-]{0,63}$')),
     CONSTRAINT ck_sand_system_plugin_lifecycle_plugin
-        CHECK (REGEXP_LIKE(plugin_code, '^sand-[a-z0-9]+(-[a-z0-9]+)*$')),
+        CHECK (REGEXP_LIKE(plugin_code, '^[a-z0-9]+(-[a-z0-9]+)*$')),
     CONSTRAINT ck_sand_system_plugin_lifecycle_state
         CHECK (state IN ('installed', 'enabled', 'disabled', 'upgrading', 'uninstalled')),
     CONSTRAINT ck_sand_system_plugin_lifecycle_versions

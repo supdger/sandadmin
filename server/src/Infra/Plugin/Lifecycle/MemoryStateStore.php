@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Plugin\Lifecycle;
 
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleRecord;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleState;
 use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleStore;
 
 /**
@@ -30,6 +31,21 @@ final class MemoryStateStore implements PluginLifecycleStore
     public function find(string $orgKey, string $app): ?PluginLifecycleRecord
     {
         return $this->records[$orgKey][$app] ?? null;
+    }
+
+    /** @return list<PluginLifecycleRecord> */
+    public function listByState(PluginLifecycleState $state): array
+    {
+        $records = [];
+        foreach ($this->records as $apps) {
+            foreach ($apps as $record) {
+                if ($record->state === $state) {
+                    $records[] = $record;
+                }
+            }
+        }
+
+        return $records;
     }
 
     public function save(PluginLifecycleRecord $record): void
