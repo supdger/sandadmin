@@ -24,7 +24,7 @@ final class DatabaseReconnectTest extends TestCase
         $pdo = $database->pdo();
         self::assertSame(1, self::selectInteger($pdo, 'SELECT 1'));
         self::assertSame(1, self::integerValue($database->dbal()->executeQuery('SELECT 1')->fetchOne()));
-        self::assertStringContainsString('sandadmin_db_queries_total{driver="' . $normalized['driver'] . '"}', $registry->render());
+        self::assertStringContainsString('sandadmin_db_queries_total{driver="' . $normalized['driver'] . '",worker_pid="' . MetricsRegistry::resolveWorkerPid() . '"}', $registry->render());
         $beforeId = self::connectionId($pdo, $normalized['driver']);
 
         $admin = new \PDO(
