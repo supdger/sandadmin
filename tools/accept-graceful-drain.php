@@ -69,6 +69,7 @@ function gdEnvironment(int $httpPort, int $channelPort, string $flagFile): array
     $environment['SAND_IDGEN_NODE_ID'] = '0';
     $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';
     $environment['APP_DEBUG'] = 'false';
+    $environment['SANDADMIN_METRICS_TOKEN'] = bin2hex(random_bytes(16));
 
     return $environment;
 }
@@ -91,14 +92,15 @@ function gdCommandExit(array $command, string $cwd, array $environment, string $
 }
 
 /** @return array{status:int,body:string}|null */
-function gdHttpGet(int $port, string $path, float $timeout = 0.5): ?array
+function gdHttpGet(int $port, string $path, float $timeout = 0.5, ?string $bearerToken = null): ?array
 {
     $socket = @stream_socket_client('tcp://127.0.0.1:' . $port, $errorNumber, $errorText, $timeout);
     if ($socket === false) {
         return null;
     }
     stream_set_timeout($socket, 1);
-    $request = "GET {$path} HTTP/1.1\r\nHost: 127.0.0.1:{$port}\r\nConnection: close\r\n\r\n";
+    $auth = $bearerToken === null ? '' : "Authorization: Bearer {$bearerToken}\r\n";
+    $request = "GET {$path} HTTP/1.1\r\nHost: 127.0.0.1:{$port}\r\n{$auth}Connection: close\r\n\r\n";
     fwrite($socket, $request);
     $raw = '';
     while (!feof($socket) && strlen($raw) < 65536) {
@@ -662,7 +664,7 @@ function gdMain(array $argv): int
         if (!str_contains($liveHead, 'x-request-id:') || !str_contains($liveHead, 'x-trace-id:')) {
             throw new RuntimeException('健康响应缺少 request/trace 响应头');
         }
-        $metrics = gdHttpGet($httpPort, '/health/metrics');
+        $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
         $metricsBody = (string) ($metrics['body'] ?? '');
         if (($metrics['status'] ?? null) !== 200 || !str_contains($metricsBody, 'sandadmin_http_requests_total')) {
             throw new RuntimeException('/health/metrics 未导出 HTTP 指标');

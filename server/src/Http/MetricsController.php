@@ -40,20 +40,19 @@ final class MetricsController
         ], $registry->render());
     }
 
-    /** 配置了令牌就只认 Bearer；未配置时只回本机回环抓取，避免把运行指标暴露到公网。 */
+    /** 只认配置的 Bearer 令牌；空配置直接关闭抓取，避免同机反向代理把内网指标转给外部。 */
     private function isAllowed(Request $request): bool
     {
         $configured = $this->token ?? (function_exists('config') ? config('observability.metrics_token', '') : '');
         $expected = is_string($configured) ? trim($configured) : '';
-        if ($expected !== '') {
-            $header = $request->header('authorization', '');
-
-            return is_string($header)
-                && str_starts_with($header, 'Bearer ')
-                && hash_equals($expected, substr($header, 7));
+        if ($expected === '') {
+            return false;
         }
+        $header = $request->header('authorization', '');
 
-        return in_array($request->getRemoteIp(), ['127.0.0.1', '::1'], true);
+        return is_string($header)
+            && str_starts_with($header, 'Bearer ')
+            && hash_equals($expected, substr($header, 7));
     }
 
     /** 回收计数在旧 worker 退出后仍从单机账本回放；reason 只来自既有固定枚举。 */

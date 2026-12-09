@@ -287,7 +287,7 @@ paths:
         驱动、缓存池与 worker_pid 等低基数维度；不含租户、用户、凭证、查询参数、SQL 或
         请求/链路编号。高危认证与安全接口统一归为 high-risk 类别。多 worker 部署下除主动
         回收计数外，每次抓取只代表被连接命中的 worker。应答不是契约信封。
-        配置 observability.metrics_token 后只接受对应 Bearer 令牌；未配置时只接受本机回环抓取。
+        只接受 observability.metrics_token 配置的 Bearer 令牌；未配置时抓取保持关闭，避免同机反向代理误暴露。
       tags: [system]
       x-handler: 'Sandadmin\Http\MetricsController::index'
       x-permission: public

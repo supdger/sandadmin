@@ -44,6 +44,13 @@ final class MetricsControllerTest extends TestCase
         }
     }
 
+    public function testEmptyTokenClosesMetricsEndpoint(): void
+    {
+        $response = (new MetricsController(new MetricsRegistry(), ''))->index(new Request("GET /health/metrics HTTP/1.1\r\nHost: example.test\r\n\r\n"));
+
+        self::assertSame(403, $response->getStatusCode());
+    }
+
     public function testRejectsWrongBearerToken(): void
     {
         $response = (new MetricsController(new MetricsRegistry(), 'test-token'))->index(new Request("GET /health/metrics HTTP/1.1\r\nHost: example.test\r\nAuthorization: Bearer wrong\r\n\r\n"));
