@@ -182,10 +182,10 @@ final class SandiamContractFlow
         $location = $response['headers']['location'] ?? '';
         Assert::assertNotSame('', $location);
         Assert::assertStringStartsWith('https://client.example/callback?', $location);
-        $queryString = parse_url($location, PHP_URL_QUERY);
-        Assert::assertIsString($queryString);
+        $rawQuery = parse_url($location, PHP_URL_QUERY);
+        Assert::assertIsString($rawQuery);
         $values = [];
-        parse_str($queryString, $values);
+        parse_str($rawQuery, $values);
         Assert::assertSame('contract-state', $values['state'] ?? null);
         $code = $values['code'] ?? null;
         Assert::assertIsString($code);

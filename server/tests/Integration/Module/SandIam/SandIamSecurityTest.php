@@ -217,9 +217,9 @@ final class SandIamSecurityTest extends SandIamCase
         $server = WebmanTestServer::shared();
         $login = $server->request('POST', '/api/admin/v1/auth/dev-login', [], null, ['X-Requested-With: XMLHttpRequest']);
         self::assertSame(200, $login['status'], '开发本机登录必须签出真实落库的平台会话');
-        $loginData = ($login['json'] ?? [])['data'] ?? null;
-        self::assertIsArray($loginData);
-        $platformToken = $loginData['access_token'] ?? null;
+        $loginPayload = ($login['json'] ?? [])['data'] ?? null;
+        self::assertIsArray($loginPayload);
+        $platformToken = $loginPayload['access_token'] ?? null;
         self::assertIsString($platformToken);
         self::assertSame(
             1,
