@@ -177,6 +177,7 @@ final class PackageContractLifecycleTest extends TestCase
             'dept_id' => $dept['id'],
             'role_ids' => [$role['id']],
         ], $this->actor, 'req-' . $username . '-u', '127.0.0.1', null);
+        self::$conn->executeStatement('UPDATE sand_system_user SET is_super = ?, is_admin = ? WHERE id = ?', [true, true, OrgSql::int($user['id'])]);
 
         return new OrgActor(OrgSql::int($user['id']), $nickname, null, true, ['*']);
     }

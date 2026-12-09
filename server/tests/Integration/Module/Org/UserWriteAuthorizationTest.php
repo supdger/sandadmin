@@ -17,6 +17,46 @@ use Sandadmin\Module\Org\UserService;
 /** 双库写授权重验：入口权限、可授予权限集和超管 sudo 都以事务内fresh行而不是请求快照为准。 */
 final class UserWriteAuthorizationTest extends OrgCase
 {
+    public function testCreateRevalidatesEntryPermissionInsideWriteTransaction(): void
+    {
+        [$actor, , $roleId, $deptId] = $this->fixture([]);
+        $body = $this->userBody('新建拒绝', $deptId, [$roleId]);
+        $body['phone'] = '13713000011';
+        $body['password'] = 'Temp12345';
+
+        try {
+            $this->users()->create($body, $actor, 'req-create-perm', '127.0.0.1', null);
+            self::fail('操作人当前角色没有用户新建权限时不能凭请求快照放行');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user WHERE phone = ?',
+            ['13713000011'],
+        )));
+    }
+
+    public function testCreateRevalidatesGrantablePermissionSetInsideWriteTransaction(): void
+    {
+        [$actor, , , $deptId] = $this->fixture(['system:user:create']);
+        $grantRoleId = $this->addRole('新建越权角色', 'self');
+        $this->conn->insert('sand_system_role_permission', ['role_id' => $grantRoleId, 'permission_code' => 'system:user:delete']);
+        $body = $this->userBody('新建越权', $deptId, [$grantRoleId]);
+        $body['phone'] = '13713000012';
+        $body['password'] = 'Temp12345';
+
+        try {
+            $this->users()->create($body, $actor, 'req-create-grant', '127.0.0.1', null);
+            self::fail('新建用户授出权限超过操作人当前权限集时不能保存');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user WHERE phone = ?',
+            ['13713000012'],
+        )));
+    }
+
     public function testUpdateRevalidatesEntryPermissionInsideWriteTransaction(): void
     {
         [$actor, $targetId, $roleId, $deptId] = $this->fixture(['system:user:index']);

@@ -136,13 +136,19 @@ final class UserService
         $draft = $this->draft($body, true);
         $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
         $this->assertDeptVisible($draft['dept_id'], $actor);
-        $flags = $this->flagsForRoles($draft['role_ids']);
         try {
-            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $flags, $actor, $requestId, $ip, $device): array {
-                $createdId = $this->insertUser($draft, $flags['is_super'], $flags['is_admin'], $actor->userId);
+            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
+                $this->lockRoles();
+                $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids'], true);
+                $currentActor = $this->revalidateActor(0, $actor, PermissionRegistry::USER_CREATE);
+                $this->assertDeptVisible($draft['dept_id'], $currentActor);
+                $currentFlags = $this->flagsForRoles($draft['role_ids']);
+                $this->assertGrantableRoles($draft['role_ids'], $currentActor);
+                $this->assertSudo($currentFlags['is_super'], $currentActor);
+                $createdId = $this->insertUser($draft, $currentFlags['is_super'], $currentFlags['is_admin'], $currentActor->userId);
                 $this->replaceRoles($createdId, $draft['role_ids']);
                 $this->audit->record(
-                    $actor,
+                    $currentActor,
                     'user',
                     'create',
                     '添加了用户' . $draft['nickname'],
@@ -154,7 +160,7 @@ final class UserService
                     $device,
                 );
 
-                return $this->show($createdId, $actor);
+                return $this->show($createdId, $currentActor);
             });
         } catch (\Throwable $error) {
             OrgDbMap::map($error);
