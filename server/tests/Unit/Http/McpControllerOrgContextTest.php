@@ -51,7 +51,11 @@ final class McpControllerOrgContextTest extends TestCase
     private function invokeWithinSingleOrg(McpController $controller, callable $work): Response
     {
         $method = new \ReflectionMethod(McpController::class, 'withinSingleOrg');
+        $result = $method->invoke($controller, 'req-mcp-org', $work);
+        if (!$result instanceof Response) {
+            throw new \RuntimeException('MCP 组织上下文调用必须返回 Response');
+        }
 
-        return $method->invoke($controller, 'req-mcp-org', $work);
+        return $result;
     }
 }
