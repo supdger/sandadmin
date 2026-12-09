@@ -4,6 +4,7 @@ import {
   IconChevronDown,
   IconExit,
   IconLock,
+  IconSafe,
   IconSetting,
   IconUser,
 } from '@douyinfe/semi-icons';
@@ -51,6 +52,9 @@ export function UserMenu() {
           <Dropdown.Menu>
             <Dropdown.Item icon={<IconUser />} onClick={() => navigate('/profile')}>
               {t('profile:title')}
+            </Dropdown.Item>
+            <Dropdown.Item icon={<IconSafe />} onClick={() => navigate('/security/mfa')}>
+              {t('security:page.title')}
             </Dropdown.Item>
             <Dropdown.Item
               icon={<IconLock />}
