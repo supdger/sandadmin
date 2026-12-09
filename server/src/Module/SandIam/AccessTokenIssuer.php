@@ -84,7 +84,14 @@ final class AccessTokenIssuer
     /** @return array<string, mixed> */
     public function verify(string $token): array
     {
-        $material = $this->signingKeys->activeMaterial();
+        $kid = Rs256Jwt::kidOf($token);
+        if ($kid === null) {
+            throw SandIamException::unauthorized(ErrorText::detail('iam_token_type_invalid'));
+        }
+        $material = $this->signingKeys->materialForKid($kid);
+        if ($material === null) {
+            throw SandIamException::unauthorized(ErrorText::detail('iam_token_signature_invalid'));
+        }
         $claims = Rs256Jwt::decodeVerified($token, $material['public_pem'], $material['kid']);
         if (($claims['iss'] ?? null) !== $this->config->issuer
             || ($claims['aud'] ?? null) !== $this->config->audience

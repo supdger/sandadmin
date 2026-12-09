@@ -302,7 +302,7 @@ final class SandIamStore
     }
 
     /** @return array<string, mixed> */
-    public function createTokenFamily(int $tenantId, int $applicationId, int $userId, string $scope): array
+    public function createTokenFamily(int $tenantId, int $applicationId, int $userId, string $scope, ?string $authTime = null): array
     {
         $id = SnowflakeRuntime::next();
         $now = $this->dbTime();
@@ -314,7 +314,7 @@ final class SandIamStore
             'scope' => $scope,
             'state' => 'active',
             'revoked_reason' => null,
-            'auth_time' => $now,
+            'auth_time' => $authTime ?? $now,
             'revoke_time' => null,
             'create_time' => $now,
             'update_time' => $now,
@@ -417,6 +417,16 @@ final class SandIamStore
             'SELECT id, kid, algorithm, public_jwk, private_key_encrypted, state, create_time, update_time'
             . ' FROM iam_signing_key WHERE state = :state ORDER BY create_time DESC, id DESC LIMIT 1',
             ['state' => 'active'],
+        ));
+    }
+
+    /** @return array<string, mixed>|null */
+    public function signingKeyByKid(string $kid): ?array
+    {
+        return IamSql::row($this->connection->fetchAssociative(
+            'SELECT id, kid, algorithm, public_jwk, private_key_encrypted, state, create_time, update_time'
+            . ' FROM iam_signing_key WHERE kid = :kid AND state IN (:active, :retired)',
+            ['kid' => $kid, 'active' => 'active', 'retired' => 'retired'],
         ));
     }
 

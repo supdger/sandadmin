@@ -69,12 +69,7 @@ final class SandIamSecurityTest extends SandIamCase
         self::assertArrayHasKey('access_token', $token);
         self::assertArrayHasKey('refresh_token', $token);
         self::assertArrayHasKey('id_token', $token);
-        $idParts = explode('.', IamSql::str($token['id_token']));
-        self::assertCount(3, $idParts);
-        $idPayloadRaw = base64_decode(strtr($idParts[1], '-_', '+/'), true);
-        self::assertIsString($idPayloadRaw);
-        $idPayload = json_decode($idPayloadRaw, true);
-        self::assertIsArray($idPayload);
+        $idPayload = self::jwtPayload(IamSql::str($token['id_token']));
         self::assertSame('nonce-one', $idPayload['nonce'] ?? null);
 
         $refreshed = self::$kernel->oauth->token([
@@ -84,6 +79,8 @@ final class SandIamSecurityTest extends SandIamCase
             'refresh_token' => IamSql::str($token['refresh_token']),
         ]);
         self::assertSame('openid profile', $refreshed['scope'] ?? null);
+        $refreshedIdPayload = self::jwtPayload(IamSql::str($refreshed['id_token']));
+        self::assertSame($idPayload['auth_time'] ?? null, $refreshedIdPayload['auth_time'] ?? null);
 
         try {
             self::$kernel->oauth->token([
@@ -121,6 +118,15 @@ final class SandIamSecurityTest extends SandIamCase
         } catch (SandIamException $error) {
             self::assertSame('invalid_grant', $error->oauthError);
         }
+        $corrected = self::$kernel->oauth->token([
+            'client_id' => $fixture['client_id'],
+            'client_secret' => $fixture['client_secret'],
+            'grant_type' => 'authorization_code',
+            'code' => $second['code'],
+            'redirect_uri' => 'https://client.example/callback',
+            'code_verifier' => $secondPkce['verifier'],
+        ]);
+        self::assertArrayHasKey('access_token', $corrected, '错误 verifier 不得提前烧掉授权码');
     }
 
     public function testRefreshRotationAndReplayRevokeWholeTokenFamily(): void
@@ -157,6 +163,23 @@ final class SandIamSecurityTest extends SandIamCase
         } catch (SandIamException $error) {
             self::assertSame('invalid_grant', $error->oauthError);
         }
+
+        try {
+            self::$kernel->users->authenticateAccessToken(IamSql::str($rotated['access_token']));
+            self::fail('令牌家族吊销后未过期 Access Token 必须同时失效');
+        } catch (SandIamException $error) {
+            self::assertSame('unauthorized', $error->oauthError);
+        }
+    }
+
+    public function testCompetingActiveSigningKeysStillVerifyIssuedTokens(): void
+    {
+        $fixture = self::fixture();
+        self::$kernel->users->authenticateAccessToken($fixture['access_token']);
+        self::createCompetingSigningKey();
+
+        $authenticated = self::$kernel->users->authenticateAccessToken($fixture['access_token']);
+        self::assertSame($fixture['login_name'], IamSql::str($authenticated['user']['login_name']));
     }
 
     public function testRedirectUriOutsideExactWhitelistIsRejected(): void
@@ -221,6 +244,59 @@ final class SandIamSecurityTest extends SandIamCase
         $metadata = json_decode($discovery->rawBody(), true);
         self::assertIsArray($metadata);
         self::assertSame('https://iam.example.test', $metadata['issuer'] ?? null);
+    }
+
+    /** @return array<string,mixed> */
+    private static function jwtPayload(string $token): array
+    {
+        $parts = explode('.', $token);
+        self::assertCount(3, $parts);
+        $raw = base64_decode(strtr($parts[1], '-_', '+/'), true);
+        self::assertIsString($raw);
+        $payload = json_decode($raw, true);
+        self::assertIsArray($payload);
+        $claims = [];
+        foreach ($payload as $key => $value) {
+            if (is_string($key)) {
+                $claims[$key] = $value;
+            }
+        }
+
+        return $claims;
+    }
+
+    private static function createCompetingSigningKey(): void
+    {
+        $resource = openssl_pkey_new([
+            'private_key_type' => OPENSSL_KEYTYPE_RSA,
+            'private_key_bits' => 2048,
+        ]);
+        if ($resource === false) {
+            throw new \RuntimeException('测试签名私钥生成失败');
+        }
+        $privatePem = '';
+        if (!openssl_pkey_export($resource, $privatePem) || !is_string($privatePem) || $privatePem === '') {
+            throw new \RuntimeException('测试签名私钥导出失败');
+        }
+        $details = openssl_pkey_get_details($resource);
+        if (!is_array($details) || !isset($details['rsa'], $details['key']) || !is_array($details['rsa'])) {
+            throw new \RuntimeException('测试签名公钥读取失败');
+        }
+        $kid = 'siam_key_test_' . bin2hex(random_bytes(8));
+        $publicJwk = [
+            'kty' => 'RSA',
+            'use' => 'sig',
+            'alg' => 'RS256',
+            'kid' => $kid,
+            'n' => \Sandadmin\Module\SandIam\Rs256Jwt::b64(IamSql::str($details['rsa']['n'] ?? null)),
+            'e' => \Sandadmin\Module\SandIam\Rs256Jwt::b64(IamSql::str($details['rsa']['e'] ?? null)),
+            'pem' => IamSql::str($details['key']),
+        ];
+        $json = json_encode($publicJwk, JSON_UNESCAPED_SLASHES);
+        if (!is_string($json)) {
+            throw new \RuntimeException('测试签名公钥编码失败');
+        }
+        self::$kernel->store->createSigningKey($kid, $json, self::$keys->wrapKey($privatePem, 'sandiam-signing'));
     }
 
     private static function adminRequest(string $token): Request

@@ -24,6 +24,7 @@ abstract class SandIamCase extends TestCase
 {
     protected static Connection $conn;
     protected static SandIamKernel $kernel;
+    protected static EnvKeyProvider $keys;
 
     public static function setUpBeforeClass(): void
     {
@@ -32,10 +33,10 @@ abstract class SandIamCase extends TestCase
             self::fail('需要 SAND_TEST_DB_URL 指向已迁移的 PostgreSQL 或 MySQL 真库');
         }
         self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
-        $keyProvider = EnvKeyProvider::fromSpec('v1=' . base64_encode(str_repeat('k', 32)), '');
+        self::$keys = EnvKeyProvider::fromSpec('v1=' . base64_encode(str_repeat('k', 32)), '');
         self::$kernel = SandIamKernel::fromConnection(
             self::$conn,
-            $keyProvider,
+            self::$keys,
             new SandIamConfig('https://iam.example.test', 'sandiam'),
         );
     }

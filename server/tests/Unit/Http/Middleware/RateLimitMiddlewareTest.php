@@ -103,6 +103,19 @@ final class RateLimitMiddlewareTest extends TestCase
         self::assertSame('login|account:admin', $this->fakeStore->hits[2]['subject']);
     }
 
+    public function testSandIamLoginCountsIpAndLoginName(): void
+    {
+        $response = $this->middleware()->process(
+            $this->request('POST', '/api/iam/v1/auth/login', ['login_name' => 'End_User']),
+            $this->pass(),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertCount(3, $this->fakeStore->hits);
+        self::assertSame('login|ip:203.0.113.9', $this->fakeStore->hits[1]['subject']);
+        self::assertSame('login|account:end_user', $this->fakeStore->hits[2]['subject']);
+    }
+
     public function testCaptchaCountsEndpointSeparately(): void
     {
         $response = $this->middleware()->process($this->request('GET', '/core/captcha'), $this->pass());

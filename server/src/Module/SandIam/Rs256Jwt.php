@@ -30,6 +30,18 @@ final class Rs256Jwt
         return $input . '.' . self::b64($signature);
     }
 
+    public static function kidOf(string $token): ?string
+    {
+        $parts = explode('.', $token);
+        if (count($parts) !== 3) {
+            throw SandIamException::unauthorized(ErrorText::detail('iam_token_format_invalid'));
+        }
+        $header = self::jsonDecode(self::unb64($parts[0]));
+        $kid = $header['kid'] ?? null;
+
+        return is_string($kid) && $kid !== '' ? $kid : null;
+    }
+
     /**
      * @return array<string, mixed>
      */

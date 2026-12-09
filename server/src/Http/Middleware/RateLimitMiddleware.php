@@ -35,6 +35,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
         '/core/login',
         '/api/auth/login',
         '/api/admin/v1/auth/login',
+        '/api/iam/v1/auth/login',
     ];
 
     /** @var list<string> */
@@ -277,7 +278,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
      */
     private static function accountOf(Request $request): ?string
     {
-        $raw = $request->post('username', $request->post('account', ''));
+        $raw = $request->post('username', $request->post('account', $request->post('login_name', '')));
         if (!is_string($raw)) {
             return null;
         }

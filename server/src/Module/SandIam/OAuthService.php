@@ -119,7 +119,7 @@ final class OAuthService
         $code = $this->requiredString($input, 'code');
         $redirectUri = $this->requiredString($input, 'redirect_uri');
         $verifier = $this->requiredString($input, 'code_verifier');
-        $row = $this->store->consumeAuthorizationCode($this->users->tokenHash($code));
+        $row = $this->store->authorizationCodeByHash($this->users->tokenHash($code));
         if ($row === null) {
             throw SandIamException::invalidGrant(ErrorText::detail('iam_code_replayed'));
         }
@@ -136,6 +136,9 @@ final class OAuthService
         ) {
             throw SandIamException::invalidGrant(ErrorText::detail('iam_pkce_invalid'));
         }
+        if ($this->store->consumeAuthorizationCode($this->users->tokenHash($code)) === null) {
+            throw SandIamException::invalidGrant(ErrorText::detail('iam_code_replayed'));
+        }
         $user = $this->store->endUserById(IamSql::int($row['user_id']));
         if ($user === null || IamSql::str($user['state']) !== 'active') {
             throw SandIamException::invalidGrant(ErrorText::detail('iam_user_unavailable'));
@@ -146,6 +149,7 @@ final class OAuthService
             IamSql::int($application['id']),
             IamSql::int($user['id']),
             $scope,
+            IamSql::str($row['auth_time']),
         );
 
         return $this->issueGrant(

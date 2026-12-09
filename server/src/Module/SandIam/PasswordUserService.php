@@ -74,8 +74,12 @@ final class PasswordUserService
         if ($this->store->endUserByLogin(IamSql::int($tenant['id']), $loginName) !== null) {
             throw SandIamException::conflict(ErrorText::detail('iam_login_name_taken'));
         }
-        $user = $this->store->createEndUser(IamSql::int($tenant['id']), $loginName, $displayName, $email, $phone);
-        $this->store->createPasswordCredential(IamSql::int($user['id']), password_hash($password, PASSWORD_ARGON2ID));
+        $user = $this->store->connection()->transactional(function () use ($tenant, $loginName, $displayName, $email, $phone, $password): array {
+            $created = $this->store->createEndUser(IamSql::int($tenant['id']), $loginName, $displayName, $email, $phone);
+            $this->store->createPasswordCredential(IamSql::int($created['id']), password_hash($password, PASSWORD_ARGON2ID));
+
+            return $created;
+        });
 
         return ['user' => $this->publicUser($user)];
     }
@@ -137,6 +141,10 @@ final class PasswordUserService
     public function authenticateAccessToken(string $token): array
     {
         $claims = $this->tokens->verify($token);
+        $family = $this->store->tokenFamilyById(IamSql::int($claims['family_id'] ?? null));
+        if ($family === null || IamSql::str($family['state']) !== 'active') {
+            throw SandIamException::unauthorized(ErrorText::detail('iam_login_state_stale'));
+        }
         $user = $this->store->endUserById(IamSql::int($claims['sub'] ?? null));
         if ($user === null || IamSql::str($user['state']) !== 'active') {
             throw SandIamException::unauthorized(ErrorText::detail('iam_user_unavailable'));

@@ -28,6 +28,23 @@ final class SigningKeyService
         if ($row === null) {
             $row = $this->generate();
         }
+        return $this->material($row);
+    }
+
+    /** @return array{kid:string,private_pem:string,public_pem:string,public_jwk:array<string,mixed>}|null */
+    public function materialForKid(string $kid): ?array
+    {
+        $row = $this->store->signingKeyByKid($kid);
+
+        return $row === null ? null : $this->material($row);
+    }
+
+    /**
+     * @param array<string,mixed> $row
+     * @return array{kid:string,private_pem:string,public_pem:string,public_jwk:array<string,mixed>}
+     */
+    private function material(array $row): array
+    {
         $publicJwk = $this->publicJwk(IamSql::str($row['public_jwk'] ?? null));
         $publicPem = IamSql::str($publicJwk['pem'] ?? null);
 
@@ -42,6 +59,7 @@ final class SigningKeyService
     /** @return array{keys:list<array<string,mixed>>} */
     public function jwks(): array
     {
+        $this->activeMaterial();
         $keys = [];
         foreach ($this->store->publicSigningKeys() as $row) {
             $jwk = $this->publicJwk(IamSql::str($row['public_jwk'] ?? null));

@@ -65,6 +65,9 @@ final class IamSql
     public static function timeStamp(mixed $value): int
     {
         $text = self::str($value);
+        if (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/', $text) === 1) {
+            $text .= ' UTC';
+        }
         $time = strtotime($text);
         if ($time === false) {
             throw new \RuntimeException('Database time field cannot be parsed');
