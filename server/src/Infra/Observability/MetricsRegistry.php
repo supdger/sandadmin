@@ -118,36 +118,50 @@ final class MetricsRegistry
         $this->histograms[$key]['sum'] += $value;
     }
 
-    /** Prometheus 0.0.4 文本格式；尾部必须带换行。 */
+    /** Prometheus 0.0.4 文本格式；同一 metric family 的样本必须连续，尾部必须带换行。 */
     public function render(): string
     {
-        $lines = [];
         $types = [];
         foreach ($this->counters as $series) {
             $types[$series['name']] = 'counter';
-            $lines[] = $series['name'] . $this->formatLabels($series['labels']) . ' ' . $this->formatNumber($series['value']);
         }
         foreach ($this->gauges as $series) {
             $types[$series['name']] = 'gauge';
-            $lines[] = $series['name'] . $this->formatLabels($series['labels']) . ' ' . $this->formatNumber($series['value']);
         }
         foreach ($this->histograms as $series) {
             $types[$series['name']] = 'histogram';
-            foreach ($series['buckets'] as $bucket => $count) {
-                $labels = $series['labels'] + ['le' => $bucket];
-                $lines[] = $series['name'] . '_bucket' . $this->formatLabels($labels) . ' ' . $count;
-            }
-            $labels = $series['labels'] + ['le' => '+Inf'];
-            $lines[] = $series['name'] . '_bucket' . $this->formatLabels($labels) . ' ' . $series['count'];
-            $lines[] = $series['name'] . '_sum' . $this->formatLabels($series['labels']) . ' ' . $this->formatNumber($series['sum']);
-            $lines[] = $series['name'] . '_count' . $this->formatLabels($series['labels']) . ' ' . $series['count'];
         }
         ksort($types);
+
         $output = [];
         foreach ($types as $name => $type) {
             $output[] = '# TYPE ' . $name . ' ' . $type;
+            foreach ($this->counters as $series) {
+                if ($series['name'] === $name) {
+                    $output[] = $series['name'] . $this->formatLabels($series['labels']) . ' ' . $this->formatNumber($series['value']);
+                }
+            }
+            foreach ($this->gauges as $series) {
+                if ($series['name'] === $name) {
+                    $output[] = $series['name'] . $this->formatLabels($series['labels']) . ' ' . $this->formatNumber($series['value']);
+                }
+            }
+            foreach ($this->histograms as $series) {
+                if ($series['name'] !== $name) {
+                    continue;
+                }
+                foreach ($series['buckets'] as $bucket => $count) {
+                    $labels = $series['labels'] + ['le' => $bucket];
+                    $output[] = $series['name'] . '_bucket' . $this->formatLabels($labels) . ' ' . $count;
+                }
+                $labels = $series['labels'] + ['le' => '+Inf'];
+                $output[] = $series['name'] . '_bucket' . $this->formatLabels($labels) . ' ' . $series['count'];
+                $output[] = $series['name'] . '_sum' . $this->formatLabels($series['labels']) . ' ' . $this->formatNumber($series['sum']);
+                $output[] = $series['name'] . '_count' . $this->formatLabels($series['labels']) . ' ' . $series['count'];
+            }
         }
-        return implode("\n", array_merge($output, $lines)) . "\n";
+
+        return implode("\n", $output) . "\n";
     }
 
     /** @param array<array-key, scalar> $labels */

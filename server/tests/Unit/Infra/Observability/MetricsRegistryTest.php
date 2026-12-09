@@ -39,6 +39,24 @@ final class MetricsRegistryTest extends TestCase
         self::assertStringEndsWith("\n", $text);
     }
 
+    public function testMetricFamiliesAreNotSplitByInsertionOrder(): void
+    {
+        $registry = new MetricsRegistry();
+        $registry->observe('sandadmin_http_request_duration_seconds', 0.01, [0.05], ['route' => '/health/live']);
+        $registry->observe('sandadmin_db_query_duration_seconds', 0.01, [0.05], ['driver' => 'pgsql']);
+        $registry->observe('sandadmin_http_request_duration_seconds', 0.01, [0.05], ['route' => '/health/ready']);
+
+        $text = $registry->render();
+        $firstHttp = strpos($text, 'sandadmin_http_request_duration_seconds_bucket');
+        $lastHttp = strrpos($text, 'sandadmin_http_request_duration_seconds_bucket');
+        $firstDatabase = strpos($text, 'sandadmin_db_query_duration_seconds_bucket');
+
+        self::assertIsInt($firstHttp);
+        self::assertIsInt($lastHttp);
+        self::assertIsInt($firstDatabase);
+        self::assertFalse($firstDatabase > $firstHttp && $firstDatabase < $lastHttp);
+    }
+
     public function testRejectsIdentityAndTenantLabels(): void
     {
         $this->expectException(\InvalidArgumentException::class);
