@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:8709c696579fa0fd876e4546d282422ee10a1717069f5e7a238e089e4ebf158b
+// 源哈希: sha256:9c3545299a2a31637b0a17c4ea577aad2a1fbc2c98f852b08f3f65d6fdb9f31e
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -1097,6 +1097,87 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: ['TASK_NOT_FOUND', 'TASK_SCHEDULE_INVALID'],
     tags: ['system'],
+  },
+  {
+    method: 'POST',
+    path: '/api/iam/v1/users/register',
+    operationId: 'iamUsersRegister',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['sandiam'],
+  },
+  {
+    method: 'POST',
+    path: '/api/iam/v1/auth/login',
+    operationId: 'iamAuthLogin',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['sandiam'],
+  },
+  {
+    method: 'GET',
+    path: '/api/iam/v1/users/me',
+    operationId: 'iamUsersMe',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['sandiam'],
+  },
+  {
+    method: 'PUT',
+    path: '/api/iam/v1/users/me',
+    operationId: 'iamUsersUpdateMe',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['sandiam'],
+  },
+  {
+    method: 'POST',
+    path: '/api/iam/v1/users/me/freeze',
+    operationId: 'iamUsersFreezeMe',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['sandiam'],
+  },
+  {
+    method: 'GET',
+    path: '/api/iam/v1/oauth/authorize',
+    operationId: 'iamOauthAuthorize',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['sandiam'],
+  },
+  {
+    method: 'POST',
+    path: '/api/iam/v1/oauth/token',
+    operationId: 'iamOauthToken',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['sandiam'],
+  },
+  {
+    method: 'GET',
+    path: '/.well-known/jwks.json',
+    operationId: 'iamJwks',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['sandiam'],
+  },
+  {
+    method: 'GET',
+    path: '/.well-known/openid-configuration',
+    operationId: 'iamOidcDiscovery',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['sandiam'],
   },
 ]
 

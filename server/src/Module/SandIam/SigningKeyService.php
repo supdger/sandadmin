@@ -1,0 +1,109 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Module\SandIam;
+
+use Sandadmin\Domain\Crypto\KeyProviderInterface;
+
+/**
+ * SandIAM RS256 签名密钥。数据库只存主密钥包裹后的私钥密文；
+ * JWKS 输出只含公开参数，pem 扩展字段不出现在公开端点。
+ */
+final class SigningKeyService
+{
+    public function __construct(
+        private readonly SandIamStore $store,
+        private readonly KeyProviderInterface $keys,
+    ) {
+    }
+
+    /** @return array{kid:string,private_pem:string,public_pem:string,public_jwk:array<string,mixed>} */
+    public function activeMaterial(): array
+    {
+        $row = $this->store->activeSigningKey();
+        if ($row === null) {
+            $row = $this->generate();
+        }
+        $publicJwk = $this->publicJwk(IamSql::str($row['public_jwk'] ?? null));
+        $publicPem = IamSql::str($publicJwk['pem'] ?? null);
+
+        return [
+            'kid' => IamSql::str($row['kid'] ?? null),
+            'private_pem' => $this->keys->unwrapKey(IamSql::str($row['private_key_encrypted'] ?? null), 'sandiam-signing'),
+            'public_pem' => $publicPem,
+            'public_jwk' => $publicJwk,
+        ];
+    }
+
+    /** @return array{keys:list<array<string,mixed>>} */
+    public function jwks(): array
+    {
+        $keys = [];
+        foreach ($this->store->publicSigningKeys() as $row) {
+            $jwk = $this->publicJwk(IamSql::str($row['public_jwk'] ?? null));
+            unset($jwk['pem']);
+            $keys[] = $jwk;
+        }
+
+        return ['keys' => $keys];
+    }
+
+    /** @return array<string, mixed> */
+    private function generate(): array
+    {
+        $resource = openssl_pkey_new([
+            'private_key_type' => OPENSSL_KEYTYPE_RSA,
+            'private_key_bits' => 2048,
+        ]);
+        $privatePem = '';
+        if ($resource === false || !openssl_pkey_export($resource, $privatePem) || !is_string($privatePem) || $privatePem === '') {
+            throw new \RuntimeException('SandIAM 签名密钥生成失败');
+        }
+        $details = openssl_pkey_get_details($resource);
+        if (!is_array($details) || !isset($details['rsa'], $details['key']) || !is_array($details['rsa'])) {
+            throw new \RuntimeException('SandIAM 签名密钥读取失败');
+        }
+        $kid = 'siam_key_' . bin2hex(random_bytes(8));
+        $publicJwk = [
+            'kty' => 'RSA',
+            'use' => 'sig',
+            'alg' => 'RS256',
+            'kid' => $kid,
+            'n' => Rs256Jwt::b64(IamSql::str($details['rsa']['n'] ?? null)),
+            'e' => Rs256Jwt::b64(IamSql::str($details['rsa']['e'] ?? null)),
+            'pem' => IamSql::str($details['key']),
+        ];
+        $json = json_encode($publicJwk, JSON_UNESCAPED_SLASHES);
+        if ($json === false) {
+            throw new \RuntimeException('SandIAM 公钥编码失败');
+        }
+
+        return $this->store->createSigningKey(
+            $kid,
+            $json,
+            $this->keys->wrapKey($privatePem, 'sandiam-signing'),
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private function publicJwk(string $json): array
+    {
+        $decoded = json_decode($json, true);
+        if (!is_array($decoded) || ($decoded['kty'] ?? null) !== 'RSA') {
+            throw new \RuntimeException('SandIAM 公钥材料损坏');
+        }
+        $jwk = [];
+        foreach ($decoded as $key => $value) {
+            if (!is_string($key)) {
+                throw new \RuntimeException('SandIAM 公钥材料损坏');
+            }
+            $jwk[$key] = $value;
+        }
+
+        return $jwk;
+    }
+}

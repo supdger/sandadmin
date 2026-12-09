@@ -1,0 +1,64 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Module\SandIam;
+
+use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Crypto\KeyProviderInterface;
+use Sandadmin\Infra\Crypto\EnvKeyProvider;
+use Sandadmin\Infra\Db\DbalConnection;
+
+/** SandIAM 一次请求内的服务装配；不放请求态，不碰平台后台身份链。 */
+final readonly class SandIamKernel
+{
+    public function __construct(
+        public SandIamStore $store,
+        public PasswordUserService $users,
+        public OAuthService $oauth,
+        public SigningKeyService $signingKeys,
+        public SandIamConfig $config,
+    ) {
+    }
+
+    public static function fromConnection(
+        Connection $connection,
+        ?KeyProviderInterface $keyProvider = null,
+        ?SandIamConfig $config = null,
+    ): self {
+        $config ??= SandIamConfig::fromEnv();
+        $store = new SandIamStore($connection);
+        $signingKeys = new SigningKeyService($store, $keyProvider ?? EnvKeyProvider::fromEnv());
+        $tokens = new AccessTokenIssuer($config, $signingKeys);
+        $users = new PasswordUserService($store, $tokens);
+
+        return new self(
+            $store,
+            $users,
+            new OAuthService($store, $users, $tokens, $config),
+            $signingKeys,
+            $config,
+        );
+    }
+
+    public static function fromWebman(): ?self
+    {
+        if (!function_exists('config')) {
+            return null;
+        }
+        $database = config('database.connections.pgsql');
+        if (!is_array($database)) {
+            return null;
+        }
+        try {
+            return self::fromConnection(DbalConnection::connection($database));
+        } catch (\Throwable $error) {
+            error_log('SandIAM 初始化失败 ' . $error::class . ': ' . $error->getMessage());
+
+            return null;
+        }
+    }
+}

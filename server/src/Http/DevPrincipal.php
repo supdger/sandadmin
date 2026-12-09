@@ -9,6 +9,7 @@ namespace Sandadmin\Http;
 
 use app\support\DevLoginGate;
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Auth\IamTokenBoundary;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
@@ -16,8 +17,8 @@ use support\Request;
 
 /**
  * 开发本机登录之后的操作人。
- * 只在 SAND_DEV_LOGIN、回环地址、没有转发头、并且请求带了令牌时生效。
- * 令牌内容不解析：开发登录端点本身已经过同一道门，这里只确认「带了令牌」。
+ * 只在 SAND_DEV_LOGIN、回环地址、没有转发头、并且请求带了非 SandIAM 令牌时生效。
+ * SandIAM 产品用户令牌即使格式合法，也绝不进入平台后台身份链。
  */
 final class DevPrincipal implements PrincipalProvider
 {
@@ -38,7 +39,7 @@ final class DevPrincipal implements PrincipalProvider
             return null;
         }
         $token = trim(substr($header, 7));
-        if ($token === '') {
+        if ($token === '' || IamTokenBoundary::isSandIamCredential($token)) {
             return null;
         }
         $row = $this->ensure();

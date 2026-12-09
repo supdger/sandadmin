@@ -135,9 +135,9 @@ def table_body(sql, open_at):
 def check_table(table, allow):
     if table in allow:
         return
-    m = re.fullmatch(r"sand_[a-z0-9]+_([a-z0-9_]+)", table)
+    m = re.fullmatch(r"(?:sand_[a-z0-9]+|iam)_([a-z0-9_]+)", table)
     if not m:
-        report("FAIL", "表名格式", table, table, "应为 sand_<模块>_<名词>，小写蛇形")
+        report("FAIL", "表名格式", table, table, "应为 sand_<模块>_<名词>；SandIAM 独立身份表用 iam_<名词>，小写蛇形")
         return
     core = m.group(1)
     count = len(core.split("_"))
@@ -161,7 +161,7 @@ def check_column(table, column, kind, allow):
         body = body[:-1]
     if len(body) > COLUMN_MAX[0] or len(column) > COLUMN_MAX[1]:
         report("FAIL", "列名长度", where, column, f"主体 {len(body)} 词、全长 {len(column)}，上限 {COLUMN_MAX}")
-    core = re.sub(r"^sand_[a-z0-9]+_", "", table)
+    core = re.sub(r"^(?:sand_[a-z0-9]+|iam)_", "", table)
     if column.startswith(core + "_"):
         report("FAIL", "列名重复表名", where, column, f"去掉开头的 {core}_")
     if re.search(r"_(at|timestamp|datetime)$", column):

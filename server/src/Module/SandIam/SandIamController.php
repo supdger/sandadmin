@@ -1,0 +1,280 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Module\SandIam;
+
+use support\Request;
+use support\Response;
+
+/**
+ * SandIAM 独立 HTTP 入口。它只认 SandIAM RS256 令牌，
+ * 不读取 sandadmin_session、不调用平台后台 AuthMiddleware 或权限守卫。
+ */
+final class SandIamController
+{
+    public function __construct(private readonly ?SandIamKernel $kernel = null)
+    {
+    }
+
+    public function register(Request $request): Response
+    {
+        return $this->respond(function () use ($request): array {
+            $body = $this->body($request);
+            $result = $this->runtime()->users->register(
+                $this->stringField($body, 'tenant_code'),
+                $this->stringField($body, 'login_name'),
+                $this->stringField($body, 'password'),
+                $this->optionalString($body, 'display_name') ?? $this->stringField($body, 'login_name'),
+                $this->optionalString($body, 'email'),
+                $this->optionalString($body, 'phone'),
+            );
+
+            return [201, $result];
+        });
+    }
+
+    public function login(Request $request): Response
+    {
+        return $this->respond(function () use ($request): array {
+            $body = $this->body($request);
+
+            return [200, $this->runtime()->users->login(
+                $this->stringField($body, 'tenant_code'),
+                $this->stringField($body, 'client_id'),
+                $this->stringField($body, 'login_name'),
+                $this->stringField($body, 'password'),
+            )];
+        });
+    }
+
+    public function me(Request $request): Response
+    {
+        return $this->respond(function () use ($request): array {
+            $authenticated = $this->runtime()->users->authenticateAccessToken($this->requireAuth($request));
+            $user = $authenticated['user'];
+
+            return [200, ['user' => [
+                'id' => (string) IamSql::int($user['id']),
+                'tenant_id' => (string) IamSql::int($user['tenant_id']),
+                'login_name' => IamSql::str($user['login_name']),
+                'display_name' => IamSql::str($user['display_name']),
+                'email' => ($user['email'] ?? null) === null ? null : IamSql::str($user['email']),
+                'phone' => ($user['phone'] ?? null) === null ? null : IamSql::str($user['phone']),
+                'state' => IamSql::str($user['state']),
+            ]]];
+        });
+    }
+
+    public function updateMe(Request $request): Response
+    {
+        return $this->respond(function () use ($request): array {
+            $body = $this->body($request);
+            $profile = [];
+            if (array_key_exists('display_name', $body)) {
+                $displayName = $this->optionalString($body, 'display_name');
+                if ($displayName === null) {
+                    throw SandIamException::invalidRequest('显示名不能为空');
+                }
+                $profile['display_name'] = $displayName;
+            }
+            if (array_key_exists('email', $body)) {
+                $profile['email'] = $this->optionalString($body, 'email');
+            }
+            if (array_key_exists('phone', $body)) {
+                $profile['phone'] = $this->optionalString($body, 'phone');
+            }
+
+            return [200, ['user' => $this->runtime()->users->updateProfile($this->requireAuth($request), $profile)]];
+        });
+    }
+
+    public function freezeMe(Request $request): Response
+    {
+        return $this->respond(function () use ($request): array {
+            $authenticated = $this->runtime()->users->authenticateAccessToken($this->requireAuth($request));
+            $this->runtime()->users->freeze(IamSql::int($authenticated['user']['id']), '用户主动冻结');
+
+            return [200, ['frozen' => true]];
+        });
+    }
+
+    public function authorize(Request $request): Response
+    {
+        return $this->respond(function () use ($request): array {
+            $input = $this->query($request);
+            $result = $this->runtime()->oauth->authorize($input, $this->requireAuth($request));
+
+            return [302, [], ['Location' => $result['redirect_uri']]];
+        });
+    }
+
+    public function token(Request $request): Response
+    {
+        return $this->respond(function () use ($request): array {
+            $input = $this->body($request);
+            $authorization = $request->header('authorization');
+            if (is_string($authorization) && str_starts_with(strtolower($authorization), 'basic ')) {
+                $decoded = base64_decode(trim(substr($authorization, 6)), true);
+                if ($decoded !== false && str_contains($decoded, ':')) {
+                    [$clientId, $secret] = explode(':', $decoded, 2);
+                    $input['client_id'] = rawurldecode($clientId);
+                    $input['client_secret'] = $secret;
+                }
+            }
+            $result = $this->runtime()->oauth->token($input);
+
+            return [200, $result, ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']];
+        });
+    }
+
+    public function jwks(Request $request): Response
+    {
+        return $this->respond(fn (): array => [
+            200,
+            $this->runtime()->signingKeys->jwks(),
+            ['Cache-Control' => 'public, max-age=300'],
+        ]);
+    }
+
+    public function discovery(Request $request): Response
+    {
+        return $this->respond(function (): array {
+            $issuer = $this->runtime()->config->issuer;
+
+            return [200, [
+                'issuer' => $issuer,
+                'authorization_endpoint' => $issuer . '/api/iam/v1/oauth/authorize',
+                'token_endpoint' => $issuer . '/api/iam/v1/oauth/token',
+                'jwks_uri' => $issuer . '/.well-known/jwks.json',
+                'response_types_supported' => ['code'],
+                'grant_types_supported' => ['authorization_code', 'refresh_token'],
+                'subject_types_supported' => ['public'],
+                'id_token_signing_alg_values_supported' => ['RS256'],
+                'code_challenge_methods_supported' => ['S256'],
+                'token_endpoint_auth_methods_supported' => ['client_secret_basic', 'client_secret_post', 'none'],
+            ], ['Cache-Control' => 'public, max-age=300']];
+        });
+    }
+
+    /**
+     * @param callable(): array{0:int,1:array<string,mixed>,2?:array<string,string>} $work
+     */
+    private function respond(callable $work): Response
+    {
+        try {
+            $result = $work();
+            $headers = array_merge(['Content-Type' => 'application/json; charset=utf-8'], $result[2] ?? []);
+            $body = $result[1] === [] && $result[0] === 302 ? '' : (string) json_encode($result[1], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+            return new Response($result[0], $headers, $body);
+        } catch (SandIamException $error) {
+            return $this->deny($error->status, $error->oauthError, $error->getMessage());
+        } catch (\Throwable $error) {
+            error_log('SandIAM 请求失败 ' . $error::class . ': ' . $error->getMessage());
+
+            return $this->deny(500, 'server_error', '系统出了点问题，请稍后再试');
+        }
+    }
+
+    private function deny(int $status, string $error, string $message): Response
+    {
+        return new Response(
+            $status,
+            ['Content-Type' => 'application/json; charset=utf-8', 'Cache-Control' => 'no-store', 'Pragma' => 'no-cache'],
+            (string) json_encode(['error' => $error, 'error_description' => $message], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        );
+    }
+
+    private function requireAuth(Request $request): string
+    {
+        $header = $request->header('authorization');
+        if (!is_string($header) || !str_starts_with(strtolower($header), 'bearer ')) {
+            throw SandIamException::unauthorized('缺少 SandIAM 访问令牌');
+        }
+        $token = trim(substr($header, 7));
+        if ($token === '') {
+            throw SandIamException::unauthorized('缺少 SandIAM 访问令牌');
+        }
+
+        return $token;
+    }
+
+    private function runtime(): SandIamKernel
+    {
+        $kernel = $this->kernel ?? SandIamKernel::fromWebman();
+        if (!$kernel instanceof SandIamKernel) {
+            throw new \RuntimeException('SandIAM 运行时不可用');
+        }
+
+        return $kernel;
+    }
+
+    /** @return array<string, mixed> */
+    private function body(Request $request): array
+    {
+        $posted = $request->post();
+        if (is_array($posted) && $posted !== []) {
+            return $this->stringKeys($posted);
+        }
+        $raw = $request->rawBody();
+        if ($raw === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+
+        return is_array($decoded) ? $this->stringKeys($decoded) : [];
+    }
+
+    /** @return array<string, mixed> */
+    private function query(Request $request): array
+    {
+        $query = $request->get();
+
+        return is_array($query) ? $this->stringKeys($query) : [];
+    }
+
+    /**
+     * @param array<mixed> $raw
+     * @return array<string,mixed>
+     */
+    private function stringKeys(array $raw): array
+    {
+        $result = [];
+        foreach ($raw as $key => $value) {
+            if (is_string($key)) {
+                $result[$key] = $value;
+            }
+        }
+
+        return $result;
+    }
+
+    /** @param array<string,mixed> $body */
+    private function optionalString(array $body, string $key): ?string
+    {
+        $value = $body[$key] ?? null;
+        if ($value === null) {
+            return null;
+        }
+        if (!is_string($value)) {
+            throw SandIamException::invalidRequest('参数格式不正确 ' . $key);
+        }
+
+        return trim($value);
+    }
+
+    /** @param array<string,mixed> $body */
+    private function stringField(array $body, string $key): string
+    {
+        $value = $body[$key] ?? null;
+        if (!is_string($value) || trim($value) === '') {
+            throw SandIamException::invalidRequest('缺少必要参数 ' . $key);
+        }
+
+        return trim($value);
+    }
+}

@@ -1,0 +1,257 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Module\SandIam;
+
+/**
+ * SandIAM 产品用户注册、登录、冻结与资料管理。
+ * 密码只经 Argon2id 哈希进 iam_user_credential，绝不写平台后台用户表。
+ */
+final class PasswordUserService
+{
+    public function __construct(
+        private readonly SandIamStore $store,
+        private readonly AccessTokenIssuer $tokens,
+    ) {
+    }
+
+    /** @return array<string, mixed> */
+    public function createTenant(string $code, string $name): array
+    {
+        if (preg_match('/^[a-z][a-z0-9_-]{1,63}$/', $code) !== 1) {
+            throw SandIamException::invalidRequest('租户标识格式不正确');
+        }
+        if ($this->store->tenantByCode($code) !== null) {
+            throw SandIamException::conflict('租户标识已经被使用');
+        }
+
+        return $this->store->createTenant($code, $name);
+    }
+
+    /**
+     * @param list<string> $redirectUris
+     * @return array{application:array<string,mixed>,client_secret:string}
+     */
+    public function createApplication(string $tenantCode, string $name, array $redirectUris, bool $publicClient = false): array
+    {
+        $tenant = $this->requireTenant($tenantCode);
+        foreach ($redirectUris as $uri) {
+            $this->assertRedirectUri($uri);
+        }
+        if ($redirectUris === []) {
+            throw SandIamException::invalidRequest('至少要登记一个回调地址');
+        }
+        $secret = $publicClient ? null : 'siam_secret_' . bin2hex(random_bytes(24));
+        $hash = $secret === null ? null : password_hash($secret, PASSWORD_ARGON2ID);
+        $application = $this->store->createApplication(
+            IamSql::int($tenant['id']),
+            $name,
+            $hash,
+            $redirectUris,
+            true,
+        );
+
+        return ['application' => $application, 'client_secret' => $secret ?? ''];
+    }
+
+    /**
+     * @return array{user:array<string,mixed>}
+     */
+    public function register(string $tenantCode, string $loginName, string $password, string $displayName, ?string $email = null, ?string $phone = null): array
+    {
+        $tenant = $this->requireTenant($tenantCode);
+        $loginName = strtolower(trim($loginName));
+        if (preg_match('/^[a-z0-9][a-z0-9_.-]{2,63}$/', $loginName) !== 1) {
+            throw SandIamException::invalidRequest('登录名格式不正确');
+        }
+        $this->assertPassword($password);
+        if ($this->store->endUserByLogin(IamSql::int($tenant['id']), $loginName) !== null) {
+            throw SandIamException::conflict('这个登录名已经被使用');
+        }
+        $user = $this->store->createEndUser(IamSql::int($tenant['id']), $loginName, $displayName, $email, $phone);
+        $this->store->createPasswordCredential(IamSql::int($user['id']), password_hash($password, PASSWORD_ARGON2ID));
+
+        return ['user' => $this->publicUser($user)];
+    }
+
+    /**
+     * 第一方产品用户登录。它不是平台后台登录，也不写 sand_system_session；
+     * 成功返回 SandIAM 独立 issuer/audience 的访问令牌与 Refresh Token。
+     *
+     * @return array{user:array<string,mixed>,access_token:string,refresh_token:string,token_type:string,expires_in:int}
+     */
+    public function login(string $tenantCode, string $clientId, string $loginName, string $password): array
+    {
+        $tenant = $this->requireTenant($tenantCode);
+        $application = $this->requireApplication($clientId);
+        if (IamSql::int($application['tenant_id']) !== IamSql::int($tenant['id'])) {
+            throw SandIamException::invalidClient();
+        }
+        $user = $this->store->endUserByLogin(IamSql::int($tenant['id']), strtolower(trim($loginName)));
+        if ($user === null || IamSql::str($user['state']) !== 'active') {
+            throw SandIamException::unauthorized('登录名或密码不正确');
+        }
+        $credential = $this->store->passwordCredentialByUser(IamSql::int($user['id']));
+        if ($credential === null || !password_verify($password, IamSql::str($credential['secret_hash']))) {
+            throw SandIamException::unauthorized('登录名或密码不正确');
+        }
+        $this->store->touchPasswordCredential(IamSql::int($credential['id']));
+        $this->store->markEndUserLogin(IamSql::int($user['id']));
+        $family = $this->store->createTokenFamily(
+            IamSql::int($tenant['id']),
+            IamSql::int($application['id']),
+            IamSql::int($user['id']),
+        );
+        $refreshToken = $this->mintRefreshToken();
+        $this->store->createRefreshToken(
+            IamSql::int($family['id']),
+            null,
+            $this->tokenHash($refreshToken),
+            IamSql::int($application['refresh_ttl_seconds']),
+        );
+        $access = $this->tokens->issue(
+            $user,
+            $application,
+            $family,
+            'iam:user',
+            IamSql::int($application['access_ttl_seconds']),
+        );
+
+        return [
+            'user' => $this->publicUser($user),
+            'access_token' => $access['access_token'],
+            'refresh_token' => $refreshToken,
+            'token_type' => 'Bearer',
+            'expires_in' => $access['expires_in'],
+        ];
+    }
+
+    /** @return array{claims:array<string,mixed>,user:array<string,mixed>} */
+    public function authenticateAccessToken(string $token): array
+    {
+        $claims = $this->tokens->verify($token);
+        $user = $this->store->endUserById(IamSql::int($claims['sub'] ?? null));
+        if ($user === null || IamSql::str($user['state']) !== 'active') {
+            throw SandIamException::unauthorized('产品用户不可用');
+        }
+        if (IamSql::int($user['authz_version']) !== IamSql::int($claims['authz_version'] ?? null)) {
+            throw SandIamException::unauthorized('登录状态已失效，请重新登录');
+        }
+
+        return ['claims' => $claims, 'user' => $user];
+    }
+
+    /**
+     * @param array{display_name?: string, email?: ?string, phone?: ?string} $profile
+     * @return array<string,mixed>
+     */
+    public function updateProfile(string $accessToken, array $profile): array
+    {
+        $authenticated = $this->authenticateAccessToken($accessToken);
+        $userId = IamSql::int($authenticated['user']['id']);
+        if (isset($profile['display_name']) && trim((string) $profile['display_name']) === '') {
+            throw SandIamException::invalidRequest('显示名不能为空');
+        }
+        $this->store->updateEndUserProfile($userId, $profile);
+        $user = $this->store->endUserById($userId);
+        if ($user === null) {
+            throw SandIamException::unauthorized('产品用户不可用');
+        }
+
+        return $this->publicUser($user);
+    }
+
+    public function freeze(int $userId, string $reason): void
+    {
+        $this->store->connection()->transactional(function () use ($userId, $reason): void {
+            $this->store->freezeEndUser($userId, $reason);
+            $this->store->revokeUserTokenFamilies($userId, 'user_frozen');
+        });
+    }
+
+    /** @return array<string, mixed> */
+    public function requireApplication(string $clientId): array
+    {
+        $application = $this->store->applicationByClientId($clientId);
+        if ($application === null || IamSql::int($application['status']) !== 1) {
+            throw SandIamException::invalidClient();
+        }
+
+        return $application;
+    }
+
+    /** @param array<string,mixed> $application */
+    public function assertClientSecret(array $application, ?string $secret): void
+    {
+        $hash = $application['client_secret_hash'] ?? null;
+        if ($hash === null) {
+            return;
+        }
+        if (!is_string($secret) || $secret === '' || !password_verify($secret, IamSql::str($hash))) {
+            throw SandIamException::invalidClient();
+        }
+    }
+
+    public function assertRedirectUri(string $uri): void
+    {
+        $parts = parse_url($uri);
+        if (!is_array($parts) || !isset($parts['scheme'], $parts['host']) || isset($parts['fragment'])) {
+            throw SandIamException::invalidRequest('回调地址格式不正确');
+        }
+        $scheme = strtolower(IamSql::str($parts['scheme']));
+        $host = strtolower(IamSql::str($parts['host']));
+        $isLoopbackHttp = $scheme === 'http' && in_array($host, ['localhost', '127.0.0.1', '::1'], true);
+        if ($scheme !== 'https' && !$isLoopbackHttp) {
+            throw SandIamException::invalidRequest('回调地址必须使用 HTTPS');
+        }
+    }
+
+    public function tokenHash(string $token): string
+    {
+        return hash('sha256', $token);
+    }
+
+    public function mintRefreshToken(): string
+    {
+        return 'siam_rt_' . bin2hex(random_bytes(32));
+    }
+
+    /** @return array<string, mixed> */
+    private function requireTenant(string $code): array
+    {
+        $tenant = $this->store->tenantByCode($code);
+        if ($tenant === null || IamSql::int($tenant['status']) !== 1) {
+            throw SandIamException::invalidRequest('租户不存在或已停用');
+        }
+
+        return $tenant;
+    }
+
+    private function assertPassword(string $password): void
+    {
+        if (strlen($password) < 12 || strlen($password) > 128) {
+            throw SandIamException::invalidRequest('密码长度必须是 12 到 128 位');
+        }
+    }
+
+    /**
+     * @param array<string,mixed> $user
+     * @return array<string,mixed>
+     */
+    private function publicUser(array $user): array
+    {
+        return [
+            'id' => (string) IamSql::int($user['id']),
+            'tenant_id' => (string) IamSql::int($user['tenant_id']),
+            'login_name' => IamSql::str($user['login_name']),
+            'display_name' => IamSql::str($user['display_name']),
+            'email' => ($user['email'] ?? null) === null ? null : IamSql::str($user['email']),
+            'phone' => ($user['phone'] ?? null) === null ? null : IamSql::str($user['phone']),
+            'state' => IamSql::str($user['state']),
+        ];
+    }
+}
