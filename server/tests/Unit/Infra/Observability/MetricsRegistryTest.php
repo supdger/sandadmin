@@ -27,6 +27,14 @@ final class MetricsRegistryTest extends TestCase
         self::assertStringContainsString('sandadmin_http_request_duration_seconds_bucket{le="0.01",route="/health/live"} 0', $text);
         self::assertStringContainsString('sandadmin_http_request_duration_seconds_bucket{le="0.05",route="/health/live"} 1', $text);
         self::assertStringContainsString('sandadmin_http_request_duration_seconds_bucket{le="+Inf",route="/health/live"} 1', $text);
+        $first = strpos($text, 'sandadmin_http_request_duration_seconds_bucket{le="0.01",route="/health/live"}');
+        $middle = strpos($text, 'sandadmin_http_request_duration_seconds_bucket{le="0.05",route="/health/live"}');
+        $last = strpos($text, 'sandadmin_http_request_duration_seconds_bucket{le="+Inf",route="/health/live"}');
+        self::assertIsInt($first);
+        self::assertIsInt($middle);
+        self::assertIsInt($last);
+        self::assertLessThan($middle, $first);
+        self::assertLessThan($last, $middle);
         self::assertStringContainsString('sandadmin_worker_memory_bytes{worker_pid="123"} 1024', $text);
         self::assertStringEndsWith("\n", $text);
     }

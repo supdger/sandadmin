@@ -147,8 +147,6 @@ final class MetricsRegistry
         foreach ($types as $name => $type) {
             $output[] = '# TYPE ' . $name . ' ' . $type;
         }
-        sort($lines);
-
         return implode("\n", array_merge($output, $lines)) . "\n";
     }
 
