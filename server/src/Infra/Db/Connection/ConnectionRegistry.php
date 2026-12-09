@@ -16,7 +16,6 @@ use Sandadmin\Infra\Db\Observation\SqlLogObserver;
 use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Db\ProcessDatabase;
-use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Task\TaskExecutor;
 use Sandadmin\Task\TaskHandlerFactory;
@@ -182,7 +181,7 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             ) {
                 throw new ConnectionAccessException('宿主插件执行装配在启动冻结前已被绑定，疑似预绑攻击，拒绝启动');
             }
-            $this->resolvePluginScope(new DbalPluginRegistry($this->host()));
+            $this->resolvePluginScope(new DeferredPluginRegistry($this));
             $this->resolveExecutionCatalog($this->hostExecutionCatalog());
             $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory());
             $this->hostExecutionFrozen = true;

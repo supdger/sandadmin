@@ -23,6 +23,7 @@ use Sandadmin\Infra\Db\Connection\ConnectionDriver;
 use Sandadmin\Infra\Db\Connection\ConnectionOwnerType;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
+use Sandadmin\Infra\Db\Connection\DeferredPluginRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
 use Sandadmin\Infra\Db\Connection\PluginExecutionScope;
@@ -510,6 +511,26 @@ final class ConnectionRegistryTest extends TestCase
         );
         self::assertInstanceOf(\Closure::class, $spoofedNullBind);
         self::assertInstanceOf(PluginExecutionScope::class, $spoofedNullBind->__invoke());
+    }
+
+    public function testStartupFreezeDoesNotResolveDatabaseConfig(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::incompleteDatabaseConfig());
+
+        $registry->freezeHostExecutionAssembly();
+
+        self::assertTrue($registry->hasPluginScope());
+        self::assertInstanceOf(PluginExecutionCatalog::class, $registry->executionCatalog());
+        self::assertInstanceOf(TaskHandlerFactory::class, $registry->taskHandlerFactory());
+    }
+
+    public function testDeferredHostLedgerFailsClosedWhenDatabaseConfigIsIncomplete(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::incompleteDatabaseConfig());
+        $plugins = new DeferredPluginRegistry($registry);
+
+        $this->expectException(ConnectionAccessException::class);
+        $plugins->installedVersion('inventory');
     }
 
     public function testStartupFreezeRejectsPreboundLedgerScope(): void
@@ -1012,6 +1033,25 @@ final class ConnectionRegistryTest extends TestCase
             '--dsn=pgsql://u:p@db.example:5432/app',
             '--connection=default',
         ], $root));
+    }
+
+    /** @return array<string, mixed> */
+    private static function incompleteDatabaseConfig(): array
+    {
+        $config = self::databaseConfig();
+        $connections = $config['connections'] ?? null;
+        if (!is_array($connections)) {
+            throw new \LogicException('测试数据库配置缺少 connections');
+        }
+        $default = $connections['default'] ?? null;
+        if (!is_array($default)) {
+            throw new \LogicException('测试数据库配置缺少 default');
+        }
+        $default['write'] = [];
+        $connections['default'] = $default;
+        $config['connections'] = $connections;
+
+        return $config;
     }
 
     /** @return array<string, mixed> */
