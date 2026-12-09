@@ -44,26 +44,31 @@ final class HttpMetricsTest extends TestCase
         $metrics->observe($request, new Response(500), 0.01);
         $text = $registry->render();
 
-        self::assertStringContainsString('route="sensitive_admin"', $text);
-        self::assertStringContainsString('sandadmin_http_errors_total{method="POST",route="sensitive_admin",worker_pid="' . MetricsRegistry::resolveWorkerPid() . '"} 1', $text);
+        self::assertStringContainsString('route="high-risk"', $text);
+        self::assertStringContainsString('sandadmin_http_errors_total{method="POST",route="high-risk",worker_pid="' . MetricsRegistry::resolveWorkerPid() . '"} 1', $text);
         self::assertStringNotContainsString('password', $text);
+        self::assertStringNotContainsString('sensitive_admin', $text);
     }
 
-    #[DataProvider('sensitiveAdminPaths')]
-    public function testSensitiveAdminRoutesShareGroupLabel(string $path): void
+    #[DataProvider('highRiskPaths')]
+    public function testHighRiskRoutesShareGroupLabel(string $path): void
     {
         $metrics = new HttpMetrics(new MetricsRegistry());
         $request = self::request('GET ' . $path . ' HTTP/1.1');
 
-        self::assertSame('sensitive_admin', $metrics->routeTemplate($request));
+        self::assertSame('high-risk', $metrics->routeTemplate($request));
     }
 
     /** @return list<array{0: string}> */
-    public static function sensitiveAdminPaths(): array
+    public static function highRiskPaths(): array
     {
         return [
+            // 与 BusinessCatalog ToolTier::HighRisk 四项对齐（路径参数取具体值）
+            ['/api/admin/v1/users/export'],
+            ['/api/admin/v1/users/42/reset-password'],
             ['/api/admin/v1/users/42/roles'],
             ['/api/admin/v1/roles/7/permissions'],
+            // 既有认证与安全路径归组不得倒退
             ['/api/admin/v1/auth/mfa/verify'],
             ['/api/admin/v1/sudo/confirm'],
             ['/api/admin/v1/machine-tokens'],
@@ -71,7 +76,23 @@ final class HttpMetricsTest extends TestCase
         ];
     }
 
-    public function testSeparateSensitiveRoutesAggregateIntoOneSeries(): void
+    public function testUsersExportCollapsesIntoHighRiskSeries(): void
+    {
+        $registry = new MetricsRegistry();
+        $metrics = new HttpMetrics($registry);
+        $request = self::request('POST /api/admin/v1/users/export HTTP/1.1');
+        $request->route = new Route(['POST'], '/api/admin/v1/users/export', static function (): void {
+        });
+
+        $metrics->observe($request, new Response(200), 0.01);
+        $text = $registry->render();
+
+        self::assertStringContainsString('route="high-risk"', $text);
+        self::assertStringNotContainsString('users/export', $text);
+        self::assertStringNotContainsString('sensitive_admin', $text);
+    }
+
+    public function testSeparateHighRiskRoutesAggregateIntoOneSeries(): void
     {
         $registry = new MetricsRegistry();
         $metrics = new HttpMetrics($registry);
@@ -80,9 +101,10 @@ final class HttpMetricsTest extends TestCase
         }
         $text = $registry->render();
 
-        self::assertStringContainsString('sandadmin_http_requests_total{method="PUT",route="sensitive_admin",status_class="2xx",worker_pid="' . MetricsRegistry::resolveWorkerPid() . '"} 2', $text);
+        self::assertStringContainsString('sandadmin_http_requests_total{method="PUT",route="high-risk",status_class="2xx",worker_pid="' . MetricsRegistry::resolveWorkerPid() . '"} 2', $text);
         self::assertStringNotContainsString('signing-keys', $text);
         self::assertStringNotContainsString('/roles', $text);
+        self::assertStringNotContainsString('sensitive_admin', $text);
     }
 
     private static function request(string $head): Request
