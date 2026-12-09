@@ -1,0 +1,25 @@
+已完成本机真实环境验收与出数，报告已写入：
+
+`/Users/supdger/agent-work/assistant/local-live-bench-drill-1208/RESULT.md`
+
+关键结果：
+
+- 平滑重载/优雅停机：PASS；`normal_failed=0`、`normal_5xx=0`，SSE hard cutoff `29902 ms`。
+- Redis 断连恢复：PASS；真实 Redis 上 `CLIENT KILL` 后恢复，PHPUnit `OK (1 test, 10 assertions)`。
+- 压测门禁：PASS；`empty` QPS `27801.8`、P95 `775068 μs`、P99 `868973 μs`；`plugin` QPS `10098.75`、P95 `44970 μs`、P99 `79197 μs`；全场景非预期状态率 `0`。
+- 高危路由指标脱敏：PASS，实测 `route="high-risk"`，未泄露原始高危路径或身份标签。
+- task_worker `trace_id`：机制级实测通过；但 `main` 当前没有真实业务 HTTP 入口调用 `TaskDispatcher`，报告中已明确不能宣称业务端到端全覆盖。
+
+记录了 2 个需单独修的实际问题：
+
+1. `accept-graceful-drain.php` 首次 metrics 预检存在 2-worker 命中抖动，首轮曾误报 `FAIL /health/metrics 未导出 HTTP 指标`。
+2. 全新 `composer install` 会改动已跟踪的 `server/webman`、`server/windows.php`，属于构建副作用/仓库卫生问题。
+
+收尾状态：
+
+- `sandadmin` 任务克隆 `git status` 干净，未修改或推送 `main`。
+- 本任务生成的本地 JWT 临时配置已清理。
+- 验收库 `sandadmin_live_accept_1208` 保留用于复核，未擅自删除。
+- `RESULT.md` 末行已是 `=== RUN COMPLETE ===`。
+
+本轮未派发子代理；主代理模型：SWE-2.1 High（`swe-2-1-high`）。
