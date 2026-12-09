@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import { Button, Card, Table, Tabs, Tag, Toast, Typography } from '@douyinfe/semi-ui';
+import { Button, Card, Pagination, Table, Tabs, Tag, Toast, Typography } from '@douyinfe/semi-ui';
 import { IconRefresh } from '@douyinfe/semi-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -14,6 +14,8 @@ import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage } from '@/lib/adminError';
 import { confirmDanger } from '@/lib/confirmAction';
 import { formatDateTime } from '@/lib/format';
+
+const PAGE_SIZE = 20;
 
 function stateColor(state: PluginEcosystemItem['state']): 'green' | 'blue' | 'red' | 'grey' | 'orange' {
   if (state === 'enabled') return 'green';
@@ -36,10 +38,11 @@ export function PluginEcosystemPage() {
   const canEnable = useCan('ops:plugin-ecosystem:enable');
   const canDisable = useCan('ops:plugin-ecosystem:disable');
   const [tab, setTab] = useState('installed');
+  const [installedPage, setInstalledPage] = useState(1);
 
   const installedQuery = useQuery({
-    queryKey: ['ops', 'plugin-ecosystem'],
-    queryFn: () => opsApi.listPluginEcosystem({ page: 1, page_size: 100 }),
+    queryKey: ['ops', 'plugin-ecosystem', installedPage],
+    queryFn: () => opsApi.listPluginEcosystem({ page: installedPage, page_size: PAGE_SIZE }),
     refetchInterval: (query) =>
       (query.state.data?.items ?? []).some((item) => item.state === 'upgrading') ? 3_000 : false,
   });
@@ -202,6 +205,11 @@ export function PluginEcosystemPage() {
               pagination={false}
               empty={<Empty title={t('plugins.installedList')} />}
             />
+            {(installedQuery.data?.total ?? 0) > PAGE_SIZE ? (
+              <div className="mt-3 flex justify-end">
+                <Pagination currentPage={installedPage} pageSize={PAGE_SIZE} total={installedQuery.data?.total ?? 0} showTotal onPageChange={setInstalledPage} />
+              </div>
+            ) : null}
           </Card>
         )
       ) : (

@@ -3,7 +3,7 @@ import { http, HttpResponse } from 'msw';
 
 import type { SandAiConversation, SandAiMessage } from '@/api/v1/ai';
 import { A2UI_CATALOG_ID } from '@/components/a2ui/types';
-import { okV1, requirePermission, v1Base } from './_v1';
+import { okV1, queryPage, requirePermission, v1Base } from './_v1';
 
 const conversations: SandAiConversation[] = [
   {
@@ -32,7 +32,9 @@ export default [
   http.get(`${v1Base}/ai/conversations`, ({ request }) => {
     const auth = requirePermission(request, 'ai:studio:index');
     if ('response' in auth) return auth.response;
-    return okV1({ items: conversations, total: conversations.length, page: 1, page_size: 100 });
+    const { page, page_size } = queryPage(new URL(request.url));
+    const start = (page - 1) * page_size;
+    return okV1({ items: conversations.slice(start, start + page_size), total: conversations.length, page, page_size });
   }),
   http.post(`${v1Base}/ai/conversations`, ({ request }) => {
     const auth = requirePermission(request, 'ai:studio:index');

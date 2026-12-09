@@ -5,6 +5,7 @@ import {
   Card,
   Collapse,
   Empty,
+  Pagination,
   Tag,
   TextArea,
   Toast,
@@ -33,6 +34,7 @@ function toolColor(state: AiToolCall['state']): 'green' | 'blue' | 'red' | 'oran
 }
 
 const EMPTY_SURFACE_MAP: A2uiSurfaceMap = {};
+const CONVERSATION_PAGE_SIZE = 20;
 
 function mergeTool(calls: AiToolCall[], next: AiToolCall): AiToolCall[] {
   const index = calls.findIndex((item) => item.id === next.id);
@@ -49,6 +51,7 @@ export function SandAiStudioPage() {
   const { t } = useTranslation('ai');
   const queryClient = useQueryClient();
   const [chosenId, setChosenId] = useState<string | null>(null);
+  const [conversationPage, setConversationPage] = useState(1);
   const [input, setInput] = useState('');
   const [draft, setDraft] = useState('');
   const [toolCalls, setToolCalls] = useState<AiToolCall[]>([]);
@@ -58,8 +61,8 @@ export function SandAiStudioPage() {
   const canClear = useCan('ai:studio:clear');
 
   const conversations = useQuery({
-    queryKey: ['sand-ai', 'conversations'],
-    queryFn: () => sandAiApi.listConversations({ page: 1, page_size: 100 }),
+    queryKey: ['sand-ai', 'conversations', conversationPage],
+    queryFn: () => sandAiApi.listConversations({ page: conversationPage, page_size: CONVERSATION_PAGE_SIZE }),
   });
 
   const selectedId = chosenId ?? conversations.data?.items[0]?.id ?? null;
@@ -86,6 +89,7 @@ export function SandAiStudioPage() {
   const createConversation = useMutation({
     mutationFn: () => sandAiApi.createConversation({}),
     onSuccess: (conversation) => {
+      setConversationPage(1);
       selectConversation(conversation.id);
       void queryClient.invalidateQueries({ queryKey: ['sand-ai', 'conversations'] });
     },
@@ -295,6 +299,11 @@ export function SandAiStudioPage() {
               ))}
             </div>
           )}
+          {(conversations.data?.total ?? 0) > CONVERSATION_PAGE_SIZE ? (
+            <div className="mt-3 flex justify-center">
+              <Pagination currentPage={conversationPage} pageSize={CONVERSATION_PAGE_SIZE} total={conversations.data?.total ?? 0} onPageChange={setConversationPage} />
+            </div>
+          ) : null}
         </Card>
 
         <Card className="flex min-h-[560px] flex-col">

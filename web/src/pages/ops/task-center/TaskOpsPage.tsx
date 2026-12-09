@@ -52,6 +52,7 @@ export function TaskOpsPage() {
   const [state, setState] = useState<TaskState | 'dead' | ''>('');
   const [type, setType] = useState('');
   const [page, setPage] = useState(1);
+  const [schedulePage, setSchedulePage] = useState(1);
   const [logTask, setLogTask] = useState<OpsTaskRun | null>(null);
 
   const tasksQuery = useQuery({
@@ -69,8 +70,8 @@ export function TaskOpsPage() {
   });
 
   const schedulesQuery = useQuery({
-    queryKey: ['ops', 'schedules'],
-    queryFn: () => opsApi.listSchedules({ page: 1, page_size: 100 }),
+    queryKey: ['ops', 'schedules', schedulePage],
+    queryFn: () => opsApi.listSchedules({ page: schedulePage, page_size: PAGE_SIZE }),
     enabled: tab === 'schedules',
   });
 
@@ -269,6 +270,11 @@ export function TaskOpsPage() {
             pagination={false}
             empty={<Empty title={t('taskCenter.empty')} />}
           />
+          {(schedulesQuery.data?.total ?? 0) > PAGE_SIZE ? (
+            <div className="mt-3 flex justify-end">
+              <Pagination currentPage={schedulePage} pageSize={PAGE_SIZE} total={schedulesQuery.data?.total ?? 0} showTotal onPageChange={setSchedulePage} />
+            </div>
+          ) : null}
         </Card>
       )}
 

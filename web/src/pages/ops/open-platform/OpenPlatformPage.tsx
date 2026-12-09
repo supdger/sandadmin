@@ -5,6 +5,7 @@ import {
   Card,
   Input,
   Modal,
+  Pagination,
   Table,
   Tabs,
   Tag,
@@ -26,6 +27,8 @@ import { adminErrorMessage } from '@/lib/adminError';
 import { confirmDanger } from '@/lib/confirmAction';
 import { formatDateTime } from '@/lib/format';
 
+const PAGE_SIZE = 20;
+
 function lines(value: string): string[] {
   return value
     .split('\n')
@@ -45,18 +48,20 @@ export function OpenPlatformPage() {
   const canRotate = useCan('ops:open-platform:rotate');
   const canRevoke = useCan('ops:open-platform:revoke');
   const [tab, setTab] = useState('keys');
+  const [keyPage, setKeyPage] = useState(1);
+  const [deliveryPage, setDeliveryPage] = useState(1);
   const [issueOpen, setIssueOpen] = useState(false);
   const [name, setName] = useState('');
   const [scopes, setScopes] = useState('');
   const [issued, setIssued] = useState<IssuedApiKey | null>(null);
 
   const keysQuery = useQuery({
-    queryKey: ['ops', 'api-keys'],
-    queryFn: () => opsApi.listApiKeys({ page: 1, page_size: 100 }),
+    queryKey: ['ops', 'api-keys', keyPage],
+    queryFn: () => opsApi.listApiKeys({ page: keyPage, page_size: PAGE_SIZE }),
   });
   const deliveriesQuery = useQuery({
-    queryKey: ['ops', 'webhook-deliveries'],
-    queryFn: () => opsApi.listWebhookDeliveries({ page: 1, page_size: 100 }),
+    queryKey: ['ops', 'webhook-deliveries', deliveryPage],
+    queryFn: () => opsApi.listWebhookDeliveries({ page: deliveryPage, page_size: PAGE_SIZE }),
     enabled: tab === 'deliveries',
     refetchInterval: (query) =>
       (query.state.data?.items ?? []).some((item) => item.state === 'queued' || item.state === 'delivering') ? 3_000 : false,
@@ -228,6 +233,11 @@ export function OpenPlatformPage() {
               pagination={false}
               empty={<Empty title={t('openPlatform.keys')} />}
             />
+            {(keysQuery.data?.total ?? 0) > PAGE_SIZE ? (
+              <div className="mt-3 flex justify-end">
+                <Pagination currentPage={keyPage} pageSize={PAGE_SIZE} total={keysQuery.data?.total ?? 0} showTotal onPageChange={setKeyPage} />
+              </div>
+            ) : null}
           </Card>
         )
       ) : (
@@ -240,6 +250,11 @@ export function OpenPlatformPage() {
             pagination={false}
             empty={<Empty title={t('openPlatform.deliveries')} />}
           />
+          {(deliveriesQuery.data?.total ?? 0) > PAGE_SIZE ? (
+            <div className="mt-3 flex justify-end">
+              <Pagination currentPage={deliveryPage} pageSize={PAGE_SIZE} total={deliveriesQuery.data?.total ?? 0} showTotal onPageChange={setDeliveryPage} />
+            </div>
+          ) : null}
         </Card>
       )}
 

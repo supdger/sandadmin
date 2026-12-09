@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Input,
+  Pagination,
   Select,
   Table,
   Tag,
@@ -66,11 +67,12 @@ export function ConfigTransferPage() {
   const [dictTypes, setDictTypes] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [precheck, setPrecheck] = useState<ImportPrecheck | null>(null);
+  const [exportPage, setExportPage] = useState(1);
   const fileInput = useRef<HTMLInputElement | null>(null);
 
   const exportsQuery = useQuery({
-    queryKey: ['ops', 'config-transfers', 'exports'],
-    queryFn: () => opsApi.listExports({ page: 1, page_size: PAGE_SIZE }),
+    queryKey: ['ops', 'config-transfers', 'exports', exportPage],
+    queryFn: () => opsApi.listExports({ page: exportPage, page_size: PAGE_SIZE }),
     refetchInterval: (query) =>
       (query.state.data?.items ?? []).some((item) => item.state === 'queued' || item.state === 'running') ? 3_000 : false,
   });
@@ -314,14 +316,21 @@ export function ConfigTransferPage() {
         {exportsQuery.isError ? (
           <ErrorState kind="error" error={exportsQuery.error} onRetry={refresh} showHome={false} title={t('transfer.errors.loadFailed')} />
         ) : (
-          <Table
-            columns={exportColumns}
-            dataSource={exportsQuery.data?.items ?? []}
-            rowKey="id"
-            loading={exportsQuery.isPending}
-            pagination={false}
-            empty={<Empty title={t('transfer.diffEmpty')} />}
-          />
+          <>
+            <Table
+              columns={exportColumns}
+              dataSource={exportsQuery.data?.items ?? []}
+              rowKey="id"
+              loading={exportsQuery.isPending}
+              pagination={false}
+              empty={<Empty title={t('transfer.diffEmpty')} />}
+            />
+            {(exportsQuery.data?.total ?? 0) > PAGE_SIZE ? (
+              <div className="mt-3 flex justify-end">
+                <Pagination currentPage={exportPage} pageSize={PAGE_SIZE} total={exportsQuery.data?.total ?? 0} showTotal onPageChange={setExportPage} />
+              </div>
+            ) : null}
+          </>
         )}
       </Card>
     </div>
