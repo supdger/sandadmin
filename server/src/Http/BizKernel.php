@@ -29,6 +29,9 @@ use Sandadmin\Module\Org\UserRepository;
 use Sandadmin\Module\Org\UserService;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
+use Webman\Http\Request;
+use Webman\Http\Response;
+use Webman\Route\Route;
 
 /** 一次请求里用的用户、部门、角色、岗位、选项服务。 */
 final readonly class BizKernel
@@ -113,45 +116,30 @@ final readonly class BizKernel
     }
 
     /**
-     * HTTP 插件调度入口：插件主体只按宿主登记的 method+path+handler 路由绑定反查；
-     * 当前路由真实回调必须与登记处理器完全一致，防止合法键被拿来包装换绑回调。
-     *
-     * @template T
-     * @param mixed $handlerCallback Webman 路由对象持有的原始回调（闭包、数组或静态 callable 形态）
-     * @param callable(PluginConnectionIdentity, ConnectionRegistry): T $work
-     * @return T
+     * HTTP 插件调度入口：method+path+handler 只是宿主生成路由表传入的登记数据；
+     * 处理器解析、实例化与调用全部在此内部完成，调用面没有任何可执行输入槽。
      */
-    public function dispatchPluginHttpRoute(
+    public function dispatchPluginHttp(
         string $method,
         string $path,
         string $handlerKey,
-        mixed $handlerCallback,
-        callable $work,
+        Request $request,
         ?string $requestId = null,
-    ): mixed {
+    ): Response {
         $catalog = $this->executionCatalog ?? PluginExecutionCatalog::empty();
         $pluginCode = $catalog->pluginForHttp($method, $path, $handlerKey);
         if ($pluginCode === null) {
             throw new ConnectionAccessException('插件 HTTP 路由未在宿主注册主体绑定，禁止进入执行上下文');
         }
-        if (!$catalog->matchesHttpCallback($method, $path, $handlerKey, $handlerCallback)) {
-            throw new ConnectionAccessException('插件 HTTP 路由回调与宿主注册处理器不一致，禁止进入执行上下文');
+        $parts = explode('::', $handlerKey, 2);
+        if (count($parts) !== 2) {
+            throw new ConnectionAccessException('插件 HTTP 登记处理器键形状非法');
+        }
+        [$class, $action] = $parts;
+        if (!class_exists($class) || !method_exists($class, $action)) {
+            throw new ConnectionAccessException('插件 HTTP 登记处理器不可解析');
         }
 
-        return $this->dispatchPluginExecution($pluginCode, PluginExecutionEntrypoint::Http, $work, $requestId);
-    }
-
-    /**
-     * @template T
-     * @param callable(PluginConnectionIdentity, ConnectionRegistry): T $handler
-     * @return T
-     */
-    private function dispatchPluginExecution(
-        string $pluginCode,
-        PluginExecutionEntrypoint $entrypoint,
-        callable $handler,
-        ?string $requestId,
-    ): mixed {
         if (!$this->registry instanceof ConnectionRegistry) {
             throw new ConnectionAccessException('HTTP 调度内核未绑定连接注册表，不能签发插件连接身份');
         }
@@ -167,11 +155,9 @@ final readonly class BizKernel
         try {
             return $scope->dispatch(
                 $pluginCode,
-                $entrypoint,
-                static function (PluginConnectionIdentity $identity) use ($handler, $registry): mixed {
-                    $closure = $handler instanceof \Closure ? $handler : \Closure::fromCallable($handler);
-
-                    return $closure->__invoke($identity, $registry);
+                PluginExecutionEntrypoint::Http,
+                static function (PluginConnectionIdentity $identity) use ($class, $action, $request, $registry): Response {
+                    return self::invokeHttpController($class, $action, $request, $identity, $registry);
                 },
             );
         } catch (\Throwable $error) {
@@ -190,6 +176,38 @@ final readonly class BizKernel
                 }
             }
         }
+    }
+
+    /**
+     * 插件控制器动态解析的唯一落点。class/action 必须先完成登记键与存在性核验；
+     * TypePHP 禁动态调用的例外只限这两行，不得扩散到业务代码。
+     *
+     * @param class-string $class
+     */
+    private static function invokeHttpController(
+        string $class,
+        string $action,
+        Request $request,
+        PluginConnectionIdentity $identity,
+        ConnectionRegistry $registry,
+    ): Response {
+        $controller = new $class();
+        $routeParams = [];
+        // webman 的 route 属性文档漏标 null：手工构造或绕过管线时它确实尚未赋值。
+        $properties = get_object_vars($request);
+        $route = $properties['route'] ?? null;
+        if ($route instanceof Route) {
+            $params = $route->param();
+            if (is_array($params)) {
+                $routeParams = array_values($params);
+            }
+        }
+        $response = $controller->$action($request, $identity, $registry, ...$routeParams);
+        if (!$response instanceof Response) {
+            throw new \RuntimeException('插件 HTTP 处理器必须返回 Response');
+        }
+
+        return $response;
     }
 
     // 哨兵块里的身份实现只存在于开发构建，发布打包时整段剔除。

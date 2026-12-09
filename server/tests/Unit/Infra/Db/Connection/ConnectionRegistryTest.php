@@ -38,11 +38,13 @@ use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
 use Sandadmin\Tests\Support\FakeCleanupQueue;
 use Sandadmin\Tests\Support\FakeFileRepository;
 use Sandadmin\Tests\Support\FakeIdempotencyStore;
+use Webman\Http\Request;
+use Webman\Http\Response;
 
 /** 命名连接注册表的静态装配语义：不连真实数据库，只核对隔离、复用、归属与显式失败。 */
 final class ConnectionRegistryTest extends TestCase
 {
-    private const INVENTORY_HANDLER = 'inventory\\Http\\OrderController::ping';
+    private const INVENTORY_HANDLER = InventoryOrderController::class . '::ping';
 
     private static string $caFile = '';
 
@@ -57,6 +59,11 @@ final class ConnectionRegistryTest extends TestCase
         if (self::$caFile !== '' && is_file(self::$caFile)) {
             @unlink(self::$caFile);
         }
+    }
+
+    protected function setUp(): void
+    {
+        InventoryOrderController::reset();
     }
 
     public function testNamedRuntimeConnectionsAreIsolatedAndReused(): void
@@ -76,19 +83,14 @@ final class ConnectionRegistryTest extends TestCase
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
         $kernel = self::bizKernel($registry);
-        $plugin = $kernel->dispatchPluginHttpRoute(
+        $response = $kernel->dispatchPluginHttp(
             'GET',
             '/inventory/ping',
             self::INVENTORY_HANDLER,
-            self::INVENTORY_HANDLER,
-            static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound) {
-                self::assertSame(PluginExecutionEntrypoint::Http, $identity->entrypoint());
-
-                return $bound->forPlugin($identity, 'orders');
-            },
+            self::request(),
         );
 
-        self::assertSame('plugin_orders', $plugin->getParams()['dbname'] ?? null);
+        self::assertSame('plugin_orders', $response->rawBody());
         $this->expectException(ConnectionAccessException::class);
         $registry->host('orders');
     }
@@ -99,12 +101,11 @@ final class ConnectionRegistryTest extends TestCase
         $kernel = self::bizKernel($registry, 'other-plugin');
 
         $this->expectException(ConnectionAccessException::class);
-        $kernel->dispatchPluginHttpRoute(
+        $kernel->dispatchPluginHttp(
             'GET',
             '/inventory/ping',
             self::INVENTORY_HANDLER,
-            self::INVENTORY_HANDLER,
-            static fn (PluginConnectionIdentity $identity, ConnectionRegistry $bound) => $bound->forPlugin($identity, 'orders'),
+            self::request(),
         );
     }
 
@@ -120,12 +121,11 @@ final class ConnectionRegistryTest extends TestCase
         $kernel = BizKernel::fromRegistry($registry, new MemoryPluginRegistry(), $catalog);
 
         $this->expectException(ConnectionAccessException::class);
-        $kernel->dispatchPluginHttpRoute(
+        $kernel->dispatchPluginHttp(
             'GET',
             '/inventory/ping',
             self::INVENTORY_HANDLER,
-            self::INVENTORY_HANDLER,
-            static fn (PluginConnectionIdentity $identity): string => $identity->code(),
+            self::request(),
         );
     }
 
@@ -147,37 +147,130 @@ final class ConnectionRegistryTest extends TestCase
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
         $kernel = self::bizKernel($registry);
 
-        $this->expectException(ConnectionAccessException::class);
-        $kernel->dispatchPluginHttpRoute(
-            'GET',
-            '/inventory/forged',
-            'inventory\\Http\\OrderController::forged',
-            'inventory\\Http\\OrderController::forged',
-            static fn (PluginConnectionIdentity $identity): string => $identity->code(),
-        );
+        try {
+            $kernel->dispatchPluginHttp(
+                'GET',
+                '/inventory/forged',
+                'inventory\\Http\\OrderController::forged',
+                self::request('/inventory/forged'),
+            );
+            self::fail('未在宿主登记的插件 HTTP 路由必须被拒绝');
+        } catch (ConnectionAccessException) {
+            self::assertFalse(InventoryOrderController::$entered, '未登记路由不得进入插件执行域');
+        }
     }
 
-    public function testRegisteredKeyWithMismatchedHttpCallbackIsRejectedBeforeExecution(): void
+    public function testMismatchedHttpHandlerKeyIsRejectedBeforeExecution(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
         $kernel = self::bizKernel($registry);
-        $entered = false;
 
         try {
-            $kernel->dispatchPluginHttpRoute(
+            $kernel->dispatchPluginHttp(
                 'GET',
                 '/inventory/ping',
-                self::INVENTORY_HANDLER,
                 'inventory\\Http\\OrderController::forged',
-                static function () use (&$entered): null {
-                    $entered = true;
-
-                    return null;
-                },
+                self::request(),
             );
-            self::fail('合法登记键配对错误回调时必须被拒绝');
+            self::fail('同一路径换绑处理器键时必须被拒绝');
         } catch (ConnectionAccessException) {
-            self::assertFalse($entered, '配错回调不得进入插件执行域');
+            self::assertFalse(InventoryOrderController::$entered, '换绑处理器键不得进入插件执行域');
+        }
+    }
+
+    public function testMissingHttpHandlerClassIsRejectedBeforeExecution(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $handler = 'inventory\\Http\\MissingController::ping';
+        $kernel = self::bizKernel($registry, 'inventory', $handler);
+
+        try {
+            $kernel->dispatchPluginHttp('GET', '/inventory/ping', $handler, self::request());
+            self::fail('登记到不存在类的 HTTP 处理器必须被拒绝');
+        } catch (ConnectionAccessException) {
+            self::assertFalse(InventoryOrderController::$entered, '不可解析处理器不得进入插件执行域');
+        }
+    }
+
+    public function testMissingHttpHandlerActionIsRejectedBeforeExecution(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $handler = InventoryOrderController::class . '::missingAction';
+        $kernel = self::bizKernel($registry, 'inventory', $handler);
+
+        try {
+            $kernel->dispatchPluginHttp('GET', '/inventory/ping', $handler, self::request());
+            self::fail('登记到不存在方法的 HTTP 处理器必须被拒绝');
+        } catch (ConnectionAccessException) {
+            self::assertFalse(InventoryOrderController::$entered, '不可解析处理器不得进入插件执行域');
+        }
+    }
+
+    public function testBizKernelHasNoExecutableInputSlot(): void
+    {
+        $class = new \ReflectionClass(BizKernel::class);
+        foreach ($class->getMethods() as $method) {
+            foreach ($method->getParameters() as $parameter) {
+                $type = $parameter->getType();
+                self::assertInstanceOf(\ReflectionNamedType::class, $type, $method->getName() . ' 参数类型必须是单一名称类型');
+                self::assertFalse(
+                    in_array($type->getName(), ['callable', 'mixed', \Closure::class], true),
+                    $method->getName() . ' 不得保留可执行输入槽',
+                );
+            }
+        }
+    }
+
+    public function testClosureBoundToKernelScopeFindsNoExecutionMethod(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $kernel = self::bizKernel($registry);
+        $evilEntered = false;
+        $evil = static function () use (&$evilEntered): Response {
+            $evilEntered = true;
+
+            return new Response(200, [], 'evil');
+        };
+        $methodName = self::forgedExecutionMethod();
+        $attack = static function () use ($kernel, $evil, $methodName): mixed {
+            $target = [$kernel, $methodName];
+            if (!is_callable($target)) {
+                throw new \RuntimeException('dispatchPluginExecution 攻击面不存在');
+            }
+
+            return $target('inventory', PluginExecutionEntrypoint::Http, $evil, 'req_plugin_http_bind');
+        };
+        $boundAttack = \Closure::bind($attack, null, BizKernel::class);
+        self::assertInstanceOf(\Closure::class, $boundAttack);
+
+        try {
+            $boundAttack();
+            self::fail('绑定到宿主内核作用域也不得找到可注入执行体的方法');
+        } catch (\RuntimeException $error) {
+            self::assertSame('dispatchPluginExecution 攻击面不存在', $error->getMessage());
+        }
+        self::assertFalse($evilEntered, '内核作用域内找不到可注入执行体的方法，攻击闭包未执行');
+    }
+
+    public function testHttpControllerReturningNonResponseIsRejectedAndIdentityRevoked(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $handler = InventoryOrderController::class . '::broken';
+        $kernel = self::bizKernel($registry, 'inventory', $handler);
+
+        try {
+            $kernel->dispatchPluginHttp('GET', '/inventory/ping', $handler, self::request());
+            self::fail('插件 HTTP 控制器不返回 Response 时必须失败');
+        } catch (\RuntimeException $error) {
+            self::assertSame('插件 HTTP 处理器必须返回 Response', $error->getMessage());
+        }
+        $identity = InventoryOrderController::$lastIdentity;
+        self::assertInstanceOf(PluginConnectionIdentity::class, $identity);
+        try {
+            $registry->forPlugin($identity, 'orders');
+            self::fail('控制器异常退出后插件身份必须吊销');
+        } catch (ConnectionAccessException) {
+            $this->addToAssertionCount(1);
         }
     }
 
@@ -263,29 +356,36 @@ final class ConnectionRegistryTest extends TestCase
     {
         $registryA = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
         $registryB = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $kernelA = self::bizKernel($registryA);
+        $foreignHandler = InventoryOrderController::class . '::foreignOrders';
+        $kernelA = self::bizKernel($registryA, 'inventory', $foreignHandler);
         self::bizKernel($registryB);
+        InventoryOrderController::$foreignRegistry = $registryB;
 
-        $this->expectException(ConnectionAccessException::class);
-        $kernelA->dispatchPluginHttpRoute(
-            'GET',
-            '/inventory/ping',
-            self::INVENTORY_HANDLER,
-            self::INVENTORY_HANDLER,
-            static fn (PluginConnectionIdentity $identity) => $registryB->forPlugin($identity, 'orders'),
-        );
+        try {
+            $this->expectException(ConnectionAccessException::class);
+            $kernelA->dispatchPluginHttp(
+                'GET',
+                '/inventory/ping',
+                $foreignHandler,
+                self::request(),
+            );
+        } finally {
+            InventoryOrderController::$foreignRegistry = null;
+        }
     }
 
     public function testConnectionIdentityExpiresWhenPluginExecutionReturns(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $leaked = self::bizKernel($registry)->dispatchPluginHttpRoute(
+        $identityHandler = InventoryOrderController::class . '::identity';
+        self::bizKernel($registry, 'inventory', $identityHandler)->dispatchPluginHttp(
             'GET',
             '/inventory/ping',
-            self::INVENTORY_HANDLER,
-            self::INVENTORY_HANDLER,
-            static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => $identity,
+            $identityHandler,
+            self::request(),
         );
+        $leaked = InventoryOrderController::$lastIdentity;
+        self::assertInstanceOf(PluginConnectionIdentity::class, $leaked);
 
         $this->expectException(ConnectionAccessException::class);
         $registry->forPlugin($leaked, 'orders');
@@ -294,13 +394,15 @@ final class ConnectionRegistryTest extends TestCase
     public function testClonedConnectionIdentityExpiresWithOriginalExecution(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $copy = self::bizKernel($registry)->dispatchPluginHttpRoute(
+        $cloneHandler = InventoryOrderController::class . '::clonedIdentity';
+        self::bizKernel($registry, 'inventory', $cloneHandler)->dispatchPluginHttp(
             'GET',
             '/inventory/ping',
-            self::INVENTORY_HANDLER,
-            self::INVENTORY_HANDLER,
-            static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => clone $identity,
+            $cloneHandler,
+            self::request(),
         );
+        $copy = InventoryOrderController::$lastIdentity;
+        self::assertInstanceOf(PluginConnectionIdentity::class, $copy);
 
         $this->expectException(ConnectionAccessException::class);
         $registry->forPlugin($copy, 'orders');
@@ -548,8 +650,21 @@ final class ConnectionRegistryTest extends TestCase
         ];
     }
 
-    private static function bizKernel(ConnectionRegistry $registry, string $code = 'inventory'): BizKernel
+    private static function forgedExecutionMethod(): string
     {
+        return 'dispatchPluginExecution';
+    }
+
+    private static function request(string $path = '/inventory/ping'): Request
+    {
+        return new Request('GET ' . $path . " HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    }
+
+    private static function bizKernel(
+        ConnectionRegistry $registry,
+        string $code = 'inventory',
+        string $handler = self::INVENTORY_HANDLER,
+    ): BizKernel {
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall($code, $code, '1.0.0', str_repeat('a', 64));
 
@@ -557,11 +672,78 @@ final class ConnectionRegistryTest extends TestCase
             [[
                 'method' => 'GET',
                 'path' => '/inventory/ping',
-                'handler' => self::INVENTORY_HANDLER,
+                'handler' => $handler,
                 'plugin' => $code,
             ]],
         );
 
         return BizKernel::fromRegistry($registry, $plugins, $catalog);
+    }
+}
+
+/** @internal 单测登记的 HTTP 受信任处理器；静态字段只作本进程断言见证。 */
+final class InventoryOrderController
+{
+    public static bool $entered = false;
+
+    public static ?PluginConnectionIdentity $lastIdentity = null;
+
+    public static ?ConnectionRegistry $foreignRegistry = null;
+
+    public static function reset(): void
+    {
+        self::$entered = false;
+        self::$lastIdentity = null;
+        self::$foreignRegistry = null;
+    }
+
+    public function ping(Request $request, PluginConnectionIdentity $identity, ConnectionRegistry $bound): Response
+    {
+        self::$entered = true;
+        self::$lastIdentity = $identity;
+        if ($identity->entrypoint() !== PluginExecutionEntrypoint::Http) {
+            throw new \RuntimeException('HTTP 入口插件身份不匹配');
+        }
+        $connection = $bound->forPlugin($identity, 'orders');
+        $database = $connection->getParams()['dbname'] ?? '';
+
+        return new Response(200, [], $database);
+    }
+
+    public function identity(Request $request, PluginConnectionIdentity $identity, ConnectionRegistry $bound): Response
+    {
+        self::$entered = true;
+        self::$lastIdentity = $identity;
+
+        return new Response(200, [], 'identity');
+    }
+
+    public function clonedIdentity(Request $request, PluginConnectionIdentity $identity, ConnectionRegistry $bound): Response
+    {
+        self::$entered = true;
+        self::$lastIdentity = clone $identity;
+
+        return new Response(200, [], 'clone');
+    }
+
+    public function foreignOrders(Request $request, PluginConnectionIdentity $identity, ConnectionRegistry $bound): Response
+    {
+        self::$entered = true;
+        self::$lastIdentity = $identity;
+        $foreign = self::$foreignRegistry;
+        if (!$foreign instanceof ConnectionRegistry) {
+            throw new \RuntimeException('缺少跨注册表测试连接');
+        }
+        $foreign->forPlugin($identity, 'orders');
+
+        return new Response(200, [], 'foreign');
+    }
+
+    public function broken(Request $request, PluginConnectionIdentity $identity, ConnectionRegistry $bound): null
+    {
+        self::$entered = true;
+        self::$lastIdentity = $identity;
+
+        return null;
     }
 }

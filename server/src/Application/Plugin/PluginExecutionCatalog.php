@@ -155,35 +155,6 @@ final readonly class PluginExecutionCatalog
         return isset($this->httpRoutes[self::httpRouteKey(strtoupper($method), $path)]);
     }
 
-    /** 当前路由真实回调必须能解析为与登记项完全相同的类方法处理器。 */
-    public function matchesHttpCallback(string $method, string $path, string $handler, mixed $callback): bool
-    {
-        return self::resolveHandlerKey($callback) === $handler
-            && $this->pluginForHttp($method, $path, $handler) !== null;
-    }
-
-    /** 只识别契约允许的类方法回调；闭包、函数名与畸形数组一律不可识别。 */
-    public static function resolveHandlerKey(mixed $callback): ?string
-    {
-        if (is_string($callback)) {
-            return self::isHandlerKey($callback) ? $callback : null;
-        }
-        if (!is_array($callback)) {
-            return null;
-        }
-        $class = $callback[0] ?? null;
-        $action = $callback[1] ?? null;
-        if (is_object($class)) {
-            $class = $class::class;
-        }
-        if (!is_string($class) || !is_string($action)) {
-            return null;
-        }
-        $handler = $class . '::' . $action;
-
-        return self::isHandlerKey($handler) ? $handler : null;
-    }
-
     public function pluginForTask(string $type): ?string
     {
         return $this->taskTypes[$type] ?? null;

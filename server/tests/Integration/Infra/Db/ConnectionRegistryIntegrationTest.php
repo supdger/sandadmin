@@ -29,6 +29,8 @@ use Sandadmin\Task\TaskProgress;
 use Sandadmin\Task\TaskRun;
 use Sandadmin\Task\TaskRuntime;
 use Sandadmin\Task\TaskState;
+use Webman\Http\Request;
+use Webman\Http\Response;
 
 /**
  * 命名注册表真实库行为：双连接交替、逐轮收尾、断线懒重建与请求号绑定。
@@ -36,7 +38,7 @@ use Sandadmin\Task\TaskState;
  */
 final class ConnectionRegistryIntegrationTest extends TestCase
 {
-    private const INVENTORY_HANDLER = 'inventory\\Http\\OrderController::ping';
+    private const INVENTORY_HANDLER = InventoryOrderController::class . '::ping';
 
     protected function setUp(): void
     {
@@ -45,6 +47,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             self::markTestSkipped('需要 SAND_TEST_DB_URL 指向隔离 PostgreSQL 或 MySQL');
         }
         (new RequestScope())->clear();
+        InventoryOrderController::reset();
     }
 
     protected function tearDown(): void
@@ -191,55 +194,40 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             // 1. HTTP 入口：由 BizKernel 绑定当前请求与插件主体
             $bizKernel = BizKernel::fromRegistry($registry, $plugins, $executionCatalog);
             try {
-                $bizKernel->dispatchPluginHttpRoute(
+                $bizKernel->dispatchPluginHttp(
                     'GET',
                     '/inventory/forged',
                     'inventory\\Http\\OrderController::forged',
-                    'inventory\\Http\\OrderController::forged',
-                    static fn (): null => null,
+                    self::request('/inventory/forged'),
                     'req_plugin_http_forge',
                 );
                 self::fail('未在宿主注册的伪造插件 HTTP 主体必须被拒绝');
             } catch (ConnectionAccessException) {
-                $this->addToAssertionCount(1);
+                self::assertFalse(InventoryOrderController::$entered, '未登记 HTTP 路由不得进入插件执行域');
             }
-            $wrongHttpEntered = false;
             try {
-                $bizKernel->dispatchPluginHttpRoute(
+                $bizKernel->dispatchPluginHttp(
                     'GET',
                     '/inventory/ping',
-                    self::INVENTORY_HANDLER,
                     'inventory\\Http\\OrderController::forged',
-                    static function () use (&$wrongHttpEntered): null {
-                        $wrongHttpEntered = true;
-
-                        return null;
-                    },
-                    'req_plugin_http_wrong_callback',
+                    self::request(),
+                    'req_plugin_http_wrong_handler',
                 );
-                self::fail('合法 HTTP 登记键配对错误回调时必须被拒绝');
+                self::fail('同一路径换绑处理器键时必须被拒绝');
             } catch (ConnectionAccessException) {
-                self::assertFalse($wrongHttpEntered, 'HTTP 配错回调不得进入插件执行域');
+                self::assertFalse(InventoryOrderController::$entered, '换绑处理器键不得进入插件执行域');
             }
-            $leakedHttp = $bizKernel->dispatchPluginHttpRoute(
+            $httpResponse = $bizKernel->dispatchPluginHttp(
                 'GET',
                 '/inventory/ping',
                 self::INVENTORY_HANDLER,
-                self::INVENTORY_HANDLER,
-                static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound): PluginConnectionIdentity {
-                    self::assertSame(PluginExecutionEntrypoint::Http, $identity->entrypoint());
-                    self::assertSame('inventory', $identity->code());
-                    $conn = $bound->forPlugin($identity, 'orders');
-                    $pdo = $conn->getNativeConnection();
-                    self::assertInstanceOf(\PDO::class, $pdo);
-                    self::assertStringContainsString('sand_conn_plugin', self::sessionRole($pdo));
-                    $conn->executeStatement("INSERT INTO sand_inventory_probe (id, marker) VALUES (1, 'http-ok')");
-                    self::assertPluginDenied($conn);
-
-                    return $identity;
-                },
+                self::request(),
                 'req_plugin_http_1',
             );
+            self::assertSame(200, $httpResponse->getStatusCode());
+            self::assertSame('ok', $httpResponse->rawBody());
+            $leakedHttp = InventoryOrderController::$lastIdentity;
+            self::assertInstanceOf(PluginConnectionIdentity::class, $leakedHttp);
             try {
                 $registry->forPlugin($leakedHttp, 'orders');
                 self::fail('HTTP 调度退出后插件身份必须失效');
@@ -430,6 +418,11 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         }
     }
 
+    private static function request(string $path = '/inventory/ping'): Request
+    {
+        return new Request('GET ' . $path . " HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    }
+
     private static function registry(?IntegrationSqlObserver $observer, bool $includePlugin = false): ConnectionRegistry
     {
         $url = getenv('SAND_TEST_DB_URL');
@@ -613,6 +606,61 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         self::assertTrue($value === 1 || $value === '1');
 
         return 1;
+    }
+}
+
+/** @internal 集成测试登记的 HTTP 受信任处理器；静态字段只作本进程断言见证。 */
+final class InventoryOrderController
+{
+    public static bool $entered = false;
+
+    public static ?PluginConnectionIdentity $lastIdentity = null;
+
+    public static function reset(): void
+    {
+        self::$entered = false;
+        self::$lastIdentity = null;
+    }
+
+    public function ping(Request $request, PluginConnectionIdentity $identity, ConnectionRegistry $bound): Response
+    {
+        self::$entered = true;
+        self::$lastIdentity = $identity;
+        if ($identity->entrypoint() !== PluginExecutionEntrypoint::Http || $identity->code() !== 'inventory') {
+            throw new \RuntimeException('HTTP 入口插件身份不匹配');
+        }
+        $conn = $bound->forPlugin($identity, 'orders');
+        $pdo = $conn->getNativeConnection();
+        if (!$pdo instanceof \PDO || !str_contains(self::sessionRole($pdo), 'sand_conn_plugin')) {
+            throw new \RuntimeException('HTTP 入口插件连接角色不匹配');
+        }
+        $conn->executeStatement("INSERT INTO sand_inventory_probe (id, marker) VALUES (1, 'http-ok')");
+        self::assertHostWriteDenied($conn);
+
+        return new Response(200, [], 'ok');
+    }
+
+    private static function sessionRole(\PDO $pdo): string
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        $sql = is_string($url) && str_starts_with(strtolower($url), 'mysql://')
+            ? 'SELECT CURRENT_USER()'
+            : 'SELECT session_user';
+        $stmt = $pdo->query($sql);
+
+        return $stmt instanceof \PDOStatement ? (string) $stmt->fetchColumn() : '';
+    }
+
+    private static function assertHostWriteDenied(\Doctrine\DBAL\Connection $conn): void
+    {
+        try {
+            $conn->executeStatement("INSERT INTO sand_tool_conn_probe (id, marker) VALUES (10, 'plugin-must-fail')");
+            throw new \RuntimeException('插件账号不得拥有宿主表写权限');
+        } catch (\Doctrine\DBAL\Exception $error) {
+            if (preg_match('/permission|denied|INSERT command/i', $error->getMessage()) !== 1) {
+                throw $error;
+            }
+        }
     }
 }
 

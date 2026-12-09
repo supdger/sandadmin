@@ -131,12 +131,38 @@ final class PhpEmit
 
     /**
      * 插件自身路由表（写进 <插件包>/config/route.generated.php）。
+     * 不裸注册插件控制器数组：包装闭包只携带登记数据，执行体由宿主内核内部解析。
      * @param list<Operation> $operations 单插件的 operation
      * @param list<string> $sourceLabels
      */
     public static function emitPluginRouteTable(array $operations, array $sourceLabels, string $sourceHash): string
     {
-        return self::emitRoutes($operations, $sourceLabels, $sourceHash);
+        $lines = ['<?php', '', 'declare(strict_types=1);', ''];
+        foreach (SourceHash::headerLines($sourceLabels, $sourceHash) as $line) {
+            $lines[] = '// ' . $line;
+        }
+        $lines[] = '';
+        $lines[] = 'use Sandadmin\\Http\\PluginHttpEntry;';
+        $lines[] = 'use Webman\\Route;';
+        $lines[] = '';
+        $lines[] = '// Config::loadFromDir 会按 *.php 误包本表（只排除基名 route.php）：';
+        $lines[] = '// 那时无 FastRoute collector，直接注册会致命。装载标记只由';
+        $lines[] = '// config/route.php 在 Route::load 回调内定义，缺席即返回空数组、';
+        $lines[] = '// 无害并入配置树。';
+        $lines[] = "if (!defined('SAND_CONTRACT_ROUTE_LOAD')) {";
+        $lines[] = '    return [];';
+        $lines[] = '}';
+        $lines[] = '';
+        foreach ($operations as $op) {
+            $verb = strtolower($op['method']);
+            $lines[] = 'Route::' . $verb . '(' . var_export($op['path'], true)
+                . ', PluginHttpEntry::callback(' . var_export($op['method'], true)
+                . ', ' . var_export($op['path'], true)
+                . ', ' . var_export($op['handler'], true) . '));';
+        }
+        $lines[] = '';
+
+        return implode("\n", $lines);
     }
 
     /**
