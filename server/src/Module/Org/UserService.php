@@ -863,7 +863,7 @@ final class UserService
         $hasSudo = false;
         if ($actor->sessionId !== null) {
             $session = $this->connection->fetchAssociative(
-                'SELECT (sudo_until_time IS NOT NULL AND sudo_until_time > CURRENT_TIMESTAMP) AS has_sudo'
+                'SELECT sudo_scope, (sudo_until_time IS NOT NULL AND sudo_until_time > CURRENT_TIMESTAMP) AS has_sudo_window'
                 . ' FROM sand_system_session'
                 . ' WHERE id = :id AND user_id = :user_id AND revoked_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
                 ['id' => $actor->sessionId, 'user_id' => $actor->userId],
@@ -871,7 +871,8 @@ final class UserService
             if (!is_array($session)) {
                 throw OrgException::unauthenticated();
             }
-            $hasSudo = ($session['has_sudo'] ?? false) === true || OrgSql::int($session['has_sudo'] ?? null) === 1;
+            $sudoWindow = ($session['has_sudo_window'] ?? false) === true || OrgSql::int($session['has_sudo_window'] ?? null) === 1;
+            $hasSudo = $sudoWindow && ($session['sudo_scope'] ?? null) === 'general';
         }
 
         return new OrgActor(

@@ -55,7 +55,7 @@ final readonly class SessionPrincipal implements PrincipalProvider
             }
             $isSuper = ($row['is_super'] ?? false) === true || OrgSql::int($row['is_super'] ?? null) === 1;
             $session = $this->connection->fetchAssociative(
-                'SELECT id, (sudo_until_time IS NOT NULL AND sudo_until_time > CURRENT_TIMESTAMP) AS has_sudo'
+                'SELECT id, sudo_scope, (sudo_until_time IS NOT NULL AND sudo_until_time > CURRENT_TIMESTAMP) AS has_sudo_window'
                 . ' FROM sand_system_session'
                 . ' WHERE token_hash = :hash AND revoked_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
                 ['hash' => hash('sha256', trim($token))],
@@ -63,7 +63,8 @@ final readonly class SessionPrincipal implements PrincipalProvider
             if (!is_array($session) || !is_numeric($session['id'] ?? null)) {
                 return null;
             }
-            $hasSudo = ($session['has_sudo'] ?? false) === true || OrgSql::int($session['has_sudo'] ?? null) === 1;
+            $sudoWindow = ($session['has_sudo_window'] ?? false) === true || OrgSql::int($session['has_sudo_window'] ?? null) === 1;
+            $hasSudo = $sudoWindow && ($session['sudo_scope'] ?? null) === 'general';
 
             return new OrgActor(
                 (int) $principal->id,

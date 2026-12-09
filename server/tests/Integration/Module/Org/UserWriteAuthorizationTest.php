@@ -113,12 +113,42 @@ final class UserWriteAuthorizationTest extends OrgCase
             'credential_version' => 1,
             'expire_time' => (new \DateTimeImmutable('+1 day'))->format('Y-m-d H:i:s'),
             'sudo_until_time' => (new \DateTimeImmutable('+10 minutes'))->format('Y-m-d H:i:s'),
+            'sudo_scope' => 'general',
         ]);
         $sessionId = (int) $this->conn->lastInsertId();
         $sudoActor = new OrgActor($actor->userId, $actor->name, $actor->deptId, true, ['*'], true, $sessionId);
         $this->users()->resetPassword($targetId, 'Reset12345', $sudoActor, 'req-write-sudo-ok', '127.0.0.1', null);
 
         self::assertNotSame($oldHash, OrgSql::str($this->conn->fetchOne('SELECT password_hash FROM sand_system_user WHERE id = ?', [$targetId])));
+    }
+
+    public function testMfaRebindWindowDoesNotCountAsGeneralSudo(): void
+    {
+        [$actor] = $this->fixture([], true);
+        $deptId = $this->addDept('重绑目标部门');
+        $targetId = $this->addUser($deptId, '13713000004', '重绑目标');
+        $this->conn->executeStatement('UPDATE sand_system_user SET is_super = ? WHERE id = ?', [true, $targetId]);
+        $oldHash = OrgSql::str($this->conn->fetchOne('SELECT password_hash FROM sand_system_user WHERE id = ?', [$targetId]));
+        $this->conn->insert('sand_system_session', [
+            'user_id' => $actor->userId,
+            'token_hash' => hash('sha256', bin2hex(random_bytes(32))),
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'credential_version' => 1,
+            'expire_time' => (new \DateTimeImmutable('+1 day'))->format('Y-m-d H:i:s'),
+            'sudo_until_time' => (new \DateTimeImmutable('+3 minutes'))->format('Y-m-d H:i:s'),
+            'sudo_scope' => 'mfa_rebind',
+        ]);
+        $sessionId = (int) $this->conn->lastInsertId();
+        $rebindActor = new OrgActor($actor->userId, $actor->name, $actor->deptId, true, ['*'], true, $sessionId);
+
+        try {
+            $this->users()->resetPassword($targetId, 'Reset12345', $rebindActor, 'req-write-rebind', '127.0.0.1', null);
+            self::fail('mfa_rebind 短窗只能重绑双因素，不能当 general sudo 用');
+        } catch (OrgException $error) {
+            self::assertSame('SUDO_REQUIRED', $error->errorCode);
+        }
+        self::assertSame($oldHash, OrgSql::str($this->conn->fetchOne('SELECT password_hash FROM sand_system_user WHERE id = ?', [$targetId])));
     }
 
     /**
