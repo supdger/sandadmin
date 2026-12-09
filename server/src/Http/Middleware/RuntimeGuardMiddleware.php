@@ -73,6 +73,7 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
             } finally {
                 try {
                     $this->recycle->noteRequest();
+                    $this->recycle->checkMemory();
                 } finally {
                     $this->drain->endRequest($connection);
                 }

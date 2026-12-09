@@ -13,13 +13,22 @@ namespace Sandadmin\Domain\Auth;
  */
 final readonly class RequestContext
 {
+    public readonly string $traceId;
+
     public function __construct(
         public ?AuthenticatedUser $user,
         public string $requestId,
+        string $traceId = '',
+        public readonly ?string $traceState = null,
     ) {
         if ($this->requestId === '') {
             throw new \InvalidArgumentException('request_id 不能为空');
         }
+        $value = $traceId === '' ? bin2hex(random_bytes(16)) : strtolower($traceId);
+        if (strlen($value) !== 32 || !ctype_xdigit($value)) {
+            throw new \InvalidArgumentException('trace_id 必须是 32 位十六进制');
+        }
+        $this->traceId = $value;
     }
 
     public function authzVersion(): int

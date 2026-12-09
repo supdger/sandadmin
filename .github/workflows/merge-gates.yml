@@ -41,7 +41,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: "8.4"
-          extensions: pdo_pgsql, pdo_mysql
+          extensions: pdo_pgsql, pdo_mysql, redis
           tools: composer:v2
           coverage: none
 
@@ -81,7 +81,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: "8.4"
-          extensions: pdo_pgsql, pdo_mysql
+          extensions: pdo_pgsql, pdo_mysql, redis
           tools: composer:v2
           coverage: none
 
@@ -132,7 +132,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: "8.4"
-          extensions: pdo_pgsql, pdo_mysql
+          extensions: pdo_pgsql, pdo_mysql, redis
           tools: composer:v2
           coverage: none
 
@@ -180,6 +180,15 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7.2
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: server
@@ -191,7 +200,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: "8.4"
-          extensions: pdo_pgsql
+          extensions: pdo_pgsql, redis
           tools: composer:v2
           coverage: none
 
@@ -242,6 +251,15 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7.2
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: server
@@ -253,7 +271,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: "8.4"
-          extensions: pdo_mysql
+          extensions: pdo_mysql, redis
           tools: composer:v2
           coverage: none
 

@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Runtime;
 
+use Sandadmin\Infra\Observability\MetricsRegistry;
+use support\Container;
 use Workerman\Worker;
 
 /**
@@ -28,6 +30,8 @@ final class ProcessRecycle
     public function __construct(
         private readonly int $maxRequests,
         private readonly int $memoryWatermarkBytes,
+        private readonly ?MetricsRegistry $metrics = null,
+        private readonly ?WorkerRecycleHistory $history = null,
     ) {
         if ($maxRequests < 0 || $memoryWatermarkBytes < 0) {
             throw new \InvalidArgumentException('回收阈值为 0（不启用）或正数');
@@ -50,6 +54,8 @@ final class ProcessRecycle
         return new self(
             maxRequests: self::nonNegativeInt(self::read('stream.profiles.web.max_requests'), 0),
             memoryWatermarkBytes: $watermark,
+            metrics: self::sharedMetrics(),
+            history: WorkerRecycleHistory::runtimeDefault(),
         );
     }
 
@@ -71,7 +77,10 @@ final class ProcessRecycle
         if ($this->memoryWatermarkBytes <= 0) {
             return;
         }
-        if (memory_get_usage(true) >= $this->memoryWatermarkBytes) {
+        $usage = memory_get_usage(true);
+        $pid = function_exists('posix_getpid') ? posix_getpid() : 0;
+        $this->metrics?->setGauge('sandadmin_worker_memory_bytes', ['worker_pid' => (string) $pid], (float) $usage);
+        if ($usage >= $this->memoryWatermarkBytes) {
             $this->recycle('memory_watermark');
         }
     }
@@ -97,6 +106,20 @@ final class ProcessRecycle
         return intdiv($cap * 4, 5);
     }
 
+    private static function sharedMetrics(): ?MetricsRegistry
+    {
+        if (!class_exists(Container::class)) {
+            return null;
+        }
+        try {
+            $candidate = Container::get(MetricsRegistry::class);
+
+            return $candidate instanceof MetricsRegistry ? $candidate : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     private static function read(string $key, mixed $default = null): mixed
     {
         return function_exists('config') ? config($key, $default) : $default;
@@ -113,7 +136,14 @@ final class ProcessRecycle
             return;
         }
         $this->recycleRequested = true;
-        Worker::log('worker recycle triggered: ' . $reason);
+        $this->history?->note($reason);
+        $this->metrics?->increment('sandadmin_worker_recycle_total', ['reason' => $reason]);
+        Worker::log(json_encode([
+            'event' => 'worker_recycle_triggered',
+            'reason' => $reason,
+            'pid' => getmypid(),
+            'time' => gmdate('c'),
+        ], JSON_UNESCAPED_SLASHES) ?: 'worker recycle triggered');
         posix_kill(posix_getpid(), SIGUSR2);
     }
 

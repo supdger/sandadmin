@@ -33,10 +33,10 @@ final class AuthMiddleware implements MiddlewareInterface
 
     public function process(Request $request, callable $handler): Response
     {
-        $requestId = $this->contexts->ensure($request)->requestId;
+        $anonymous = $this->contexts->ensure($request);
 
         $user = $this->authenticator->authenticate($this->credential($request));
-        $this->contexts->set(new RequestContext($user, $requestId));
+        $this->contexts->set(new RequestContext($user, $anonymous->requestId, $anonymous->traceId));
 
         $response = $handler($request);
         if (!$response instanceof Response) {

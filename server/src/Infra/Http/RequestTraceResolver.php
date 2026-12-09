@@ -39,6 +39,10 @@ final class RequestTraceResolver implements TraceContextResolver
         if (!$request instanceof Request) {
             return null;
         }
+        $context = $this->contextStore()->get();
+        if ($context !== null) {
+            return TraceContext::continueTraceId($context->traceId, $context->requestId, $context->traceState);
+        }
         $traceparent = $this->headerReader()->optional($request, 'traceparent');
         if ($traceparent === null) {
             return null;

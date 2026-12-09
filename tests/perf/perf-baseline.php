@@ -403,6 +403,8 @@ function benchScenarios(): array
         'auth-reject' => ['method' => 'GET', 'path' => '/api/dev/bench/auth', 'headers' => [], 'body' => null, 'expect_status' => 401, 'expect' => 'json-error'],
         'validate-valid' => ['method' => 'POST', 'path' => '/api/dev/bench/validate', 'headers' => $jsonHeaders, 'body' => $validBody, 'expect_status' => 200, 'expect' => 'json-ok'],
         'validate-invalid' => ['method' => 'POST', 'path' => '/api/dev/bench/validate', 'headers' => $jsonHeaders, 'body' => $invalidBody, 'expect_status' => 422, 'expect' => 'json-error'],
+        'write-state' => ['method' => 'POST', 'path' => '/api/dev/bench/write', 'headers' => $jsonHeaders, 'body' => '{}', 'expect_status' => 200, 'expect' => 'json-ok'],
+        'cache-read' => ['method' => 'GET', 'path' => '/api/dev/bench/cache-read', 'headers' => [], 'body' => null, 'expect_status' => 200, 'expect' => 'json-ok'],
         'item' => ['method' => 'GET', 'path' => '/api/dev/bench/items/42', 'headers' => [], 'body' => null, 'expect_status' => 200, 'expect' => 'json-ok'],
         'plugin' => ['method' => 'GET', 'path' => '/core/dev-login/available', 'headers' => [], 'body' => null, 'expect_status' => 200, 'expect' => 'json-available'],
     ];
@@ -639,7 +641,7 @@ function benchFingerprint(array $env): array
 {
     return [
         'machine' => trim((string) shell_exec('uname -m')),
-        'os' => trim((string) shell_exec('sw_vers -productVersion 2>/dev/null')),
+        'os' => PHP_OS_FAMILY . ' ' . trim((string) shell_exec('uname -sr')),
         'php' => PHP_VERSION,
         'php_sapi' => PHP_SAPI,
         'workers' => $env['SANDADMIN_WEB_WORKERS'],
@@ -676,7 +678,7 @@ function renderReport(array $results, ?array $sse, array $micro, array $gate, ar
     $lines = [
         '# SandAdmin 无库性能基线报告',
         '',
-        '本报告由 `tests/perf/perf-baseline.php` 生成。数字只代表本台 macOS 回环环境，不能换算生产容量。',
+        '本报告由 `tests/perf/perf-baseline.php` 生成。数字只代表本机回环环境，不能换算生产容量。',
         '',
         '- 输出目录：`' . $outDir . '`',
         '- worker 数：' . $settings['workers'] . '；单场景时长：' . $settings['duration'] . ' 秒；重复：' . $settings['repeat'] . ' 次；进程回收：框架默认配置（本夹具不改运行时）',

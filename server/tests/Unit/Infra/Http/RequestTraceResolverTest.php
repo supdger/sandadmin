@@ -106,4 +106,22 @@ final class RequestTraceResolverTest extends TestCase
         self::assertNull($resolver->resolve());
         self::assertSame('header-only-1', $resolver->requestId());
     }
+
+    public function testStoredTraceContinuesWhenInboundHeaderIsAbsent(): void
+    {
+        Context::reset(new ArrayObject());
+        try {
+            $contexts = new RequestContextStore();
+            $traceId = str_repeat('e', 32);
+            $contexts->set(new RequestContext(null, 'ctx-req-trace', $traceId, 'vendor=abc'));
+            $trace = $this->resolver($this->request(), $contexts)->resolve();
+
+            self::assertNotNull($trace);
+            self::assertStringStartsWith('00-' . $traceId . '-', $trace->traceparent());
+            self::assertSame('vendor=abc', $trace->tracestate);
+            self::assertSame('ctx-req-trace', $trace->requestId);
+        } finally {
+            Context::destroy();
+        }
+    }
 }

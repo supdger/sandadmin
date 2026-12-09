@@ -10,7 +10,7 @@ namespace Sandadmin\Infra\Db;
 use Doctrine\DBAL\Driver\Connection as ConnectionInterface;
 use Doctrine\DBAL\Driver\PDO\Exception;
 use Doctrine\DBAL\Driver\PDO\Result;
-use Doctrine\DBAL\Driver\PDO\Statement;
+use Doctrine\DBAL\Driver\Statement;
 
 /**
  * DBAL 驱动连接代理：每次调用经 ProcessDatabase 取当前 PDO。
@@ -30,7 +30,7 @@ final class ProcessPdoConnection implements ConnectionInterface
                 throw new \PDOException('数据库预处理失败');
             }
 
-            return new Statement($statement);
+            return new ProcessPdoStatement(new \Doctrine\DBAL\Driver\PDO\Statement($statement), $this->database);
         } catch (\PDOException $error) {
             throw $this->convert($error);
         }
@@ -38,6 +38,7 @@ final class ProcessPdoConnection implements ConnectionInterface
 
     public function query(string $sql): Result
     {
+        $started = microtime(true);
         try {
             $statement = $this->database->pdo()->query($sql);
             if (!$statement instanceof \PDOStatement) {
@@ -47,6 +48,8 @@ final class ProcessPdoConnection implements ConnectionInterface
             return new Result($statement);
         } catch (\PDOException $error) {
             throw $this->convert($error);
+        } finally {
+            $this->database->noteQuery(microtime(true) - $started);
         }
     }
 
@@ -66,6 +69,7 @@ final class ProcessPdoConnection implements ConnectionInterface
 
     public function exec(string $sql): int
     {
+        $started = microtime(true);
         try {
             $result = $this->database->pdo()->exec($sql);
             if ($result === false) {
@@ -75,6 +79,8 @@ final class ProcessPdoConnection implements ConnectionInterface
             return $result;
         } catch (\PDOException $error) {
             throw $this->convert($error);
+        } finally {
+            $this->database->noteQuery(microtime(true) - $started);
         }
     }
 
