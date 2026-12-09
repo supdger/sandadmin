@@ -1,0 +1,51 @@
+已完成并推送。独立复验最终结论：**PASS**。
+
+## 大白话结果
+
+这次相当于给 CI 门禁补了两把锁：
+
+1. 测试里不能再偷偷用 PHPUnit 官方替身方法冒充集成测试；
+2. 豁免名单不能再用数组合并、诱饵类这类写法偷偷加口子；
+3. 推送到 `main` 时，门禁会正确对比“这次推送前”的代码，能识别本次新增的豁免。
+
+中间独立验收曾发现一个更隐蔽的“诱饵豁免名单”绕过方式，我没有放过，已要求返工修掉；第二轮独立验收确认无法再利用该方式绕过。
+
+## 交付状态
+
+- 最终 commit：`81db545de66b156542e296ea6c9959b88be2c7d5`
+- 已普通 fast-forward 推送到 `origin/feat/anti-slacking-ci-gates`
+- 未 force push、未新建 PR、未合并 PR；PR #190 仍保持打开
+- 从 `5c00e473` 到当前 HEAD 的总 diff 只包含 3 个授权文件：
+  - `tools/check-test-integrity.php` [check-test-integrity.php](file:///Users/supdger/agent-work/assistant/fix-pr190-astra-r2-1208/sandadmin/tools/check-test-integrity.php)
+  - `.github/workflows/merge-gates.yml` [merge-gates.yml](file:///Users/supdger/agent-work/assistant/fix-pr190-astra-r2-1208/sandadmin/.github/workflows/merge-gates.yml)
+  - `server/tests/Unit/Tools/TestIntegrityGateTest.php` [TestIntegrityGateTest.php](file:///Users/supdger/agent-work/assistant/fix-pr190-astra-r2-1208/sandadmin/server/tests/Unit/Tools/TestIntegrityGateTest.php)
+- 未触碰 `pet_retail`、进销存、旧 `sand-package` 或封存 SQL。
+- `RESULT.md` 已写好且未提交进仓库：[RESULT.md](file:///Users/supdger/agent-work/assistant/fix-pr190-astra-r2-1208/RESULT.md)
+
+## 验证结果
+
+- `vendor/bin/phpunit --testsuite unit --filter TestIntegrityGateTest`：通过，`28 tests / 42 assertions`
+- `python3 tools/naming_check.py code`：通过，exit 0
+- `bash tools/pre-merge.sh --fast`：通过，exit 0；`1355 tests / 9515 assertions`
+  - 本机 PHP CLI 默认内存限制导致 PHPStan 首次裸跑崩溃；按既有处理方式仅用临时 `PHP_INI_SCAN_DIR` 附加 `memory_limit=1G` 重跑，未修改全局 PHP 配置。
+- 独立探针确认：
+  - 前置诱饵类无法隐藏真实 `ResidentStateRule::ALLOWLIST` 里的恶意豁免；
+  - `array_merge`、`+` 合并、函数调用、变量/常量引用、多个目标类、多个候选等异常结构均 fail-closed；
+  - 注释和字符串里的替身方法不会误报。
+- CI 当前 SHA 上门禁相关检查均为 success；但同一 SHA 的 push 事件里 `pre-merge --fast` 曾有一次失败，独立验收确认原因是既有前端测试 `IconPicker.test.tsx` 的 Semi UI/jsdom 异步 flake，与本次 diff 无关。本切片未改前端，建议另开切片处理这个抖动。
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / MEDIUM / provider 未记录
+- 子 Agent：
+  - `313700d6` = `dv-implementer-sonnet` 请求配置 `swe-2-1-high` → 实际运行模型未在 sessions.db 记录
+  - `e1a9bda3` = `dv-verifier` 请求配置 `swe-2-1-high` → 实际运行模型未在 sessions.db 记录
+  - `ca671ef7` = `dv-implementer` 请求配置 `swe-2-1-high` → 实际运行模型未在 sessions.db 记录
+  - `eb45d630` = `dv-verifier` 请求配置 `swe-2-1-high` → 实际运行模型未在 sessions.db 记录
+
+## 任务记录
+
+- 已修改：门禁脚本、merge-gates workflow、TestIntegrityGate 单测；RESULT.md 写在仓库外
+- 已验证：单测、命名检查、pre-merge fast、独立探针、diff 范围、远端 SHA、PR 状态均已核对
+- 已提交/已部署：已提交并普通推送；未部署（本任务不要求）
+- 未完成：本切片范围无剩余项；仅剩合并后观察真实 main push 端到端行为，以及另行处理无关前端 CI flake
