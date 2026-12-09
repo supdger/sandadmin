@@ -34,6 +34,7 @@ test('只读用户可查看角色成员，但看不到成员变更按钮', async
 
   await expect(page.getByText('角色成员：运营专员').first()).toBeVisible();
   await expect(page.getByText('没有权限')).toHaveCount(0);
+  await expect(page.getByText('添加成员')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '加入角色' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '移除' })).toHaveCount(0);
 });

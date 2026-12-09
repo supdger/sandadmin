@@ -99,5 +99,6 @@ describe('RoleMembersPage', () => {
 
     expect(await screen.findByText('角色成员：运营专员')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '配置权限' })).toBeNull();
+    expect(screen.queryByText('添加成员')).toBeNull();
   });
 });

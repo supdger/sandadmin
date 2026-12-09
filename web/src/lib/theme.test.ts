@@ -48,4 +48,15 @@ describe('theme', () => {
     expect(style.getPropertyValue('--semi-color-primary-active')).toBe('#077341');
     expect(style.getPropertyValue('--semi-color-primary-light-default')).toBe('#e6f7ee');
   });
+
+  it('uses a dark translucent selected color in dark mode and refreshes it on mode switch', () => {
+    setThemeColor('blue');
+    setTheme('dark');
+    expect(document.body.style.getPropertyValue('--semi-color-primary-light-default')).toBe(
+      'rgba(22, 100, 255, 0.2)',
+    );
+
+    setTheme('light');
+    expect(document.body.style.getPropertyValue('--semi-color-primary-light-default')).toBe('#eaf1ff');
+  });
 });

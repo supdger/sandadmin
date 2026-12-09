@@ -303,6 +303,7 @@ describe('AppShell', () => {
     await waitFor(() => expect(nav()).toBeTruthy());
 
     await userEvent.click(await screen.findByText('管理员'));
+    expect(await screen.findByText('修改密码')).toBeInTheDocument();
     await userEvent.click(await screen.findByText('个人中心'));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/profile');

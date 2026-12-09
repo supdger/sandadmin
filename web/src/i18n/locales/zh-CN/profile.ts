@@ -34,6 +34,7 @@ export default {
   },
 
   security: {
+    changePassword: '修改密码',
     passwordLabel: '登录密码',
     passwordValue: '上次修改 {{time}}',
     readOnlyNotice: '这里只展示账号安全状态，当前不能在个人中心修改密码。',

@@ -12,7 +12,6 @@ import { assignUserRoles, getUser, listUsers, type User } from '@/api/v1/users';
 import { AdminErrorNotice } from '@/components/AdminErrorNotice';
 import { ListPage } from '@/components/ListPage';
 import { UserSelect } from '@/components/form/UserSelect';
-import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage } from '@/lib/adminError';
 import { confirmDanger } from '@/lib/confirmAction';
 import { Permission } from '@/components/Permission';
@@ -27,7 +26,6 @@ export function RoleMembersPage() {
   const { roleId = '' } = useParams<{ roleId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const canAssign = useCan('system:user:assign-role');
   const [selectedUserId, setSelectedUserId] = useState<Id>();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -119,23 +117,23 @@ export function RoleMembersPage() {
           </Permission>
         }
         filters={
-          <Card className="w-full" bodyStyle={{ padding: 12 }}>
-            <div className="flex flex-wrap items-center gap-2">
-              <Typography.Text strong size="small">{t('members.addUser')}</Typography.Text>
-              <UserSelect value={selectedUserId} onChange={(value) => setSelectedUserId(typeof value === 'string' ? value : undefined)} enabledOnly />
-              <Permission code="system:user:assign-role">
+          <Permission code="system:user:assign-role">
+            <Card className="w-full" bodyStyle={{ padding: 12 }}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Typography.Text strong size="small">{t('members.addUser')}</Typography.Text>
+                <UserSelect value={selectedUserId} onChange={(value) => setSelectedUserId(typeof value === 'string' ? value : undefined)} enabledOnly />
                 <Button
                   type="primary"
                   theme="solid"
-                  disabled={!selectedUserId || !canAssign}
+                  disabled={!selectedUserId}
                   loading={addMember.isPending}
                   onClick={() => selectedUserId && addMember.mutate(selectedUserId)}
                 >
                   {t('members.add')}
                 </Button>
-              </Permission>
-            </div>
-          </Card>
+              </div>
+            </Card>
+          </Permission>
         }
         columns={columns}
         dataSource={members.data?.items ?? []}
