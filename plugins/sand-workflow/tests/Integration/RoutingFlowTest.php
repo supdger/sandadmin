@@ -100,6 +100,36 @@ final class RoutingFlowTest extends IntegrationTest
         self::assertSame('completed', $engine->findInstance(10, $instanceId)['state']);
     }
 
+    #[DataProvider('drivers')]
+    public function testSharedNestedJoinKeepsExecutionsSeparate(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $ids = $this->publish($engine, $this->sharedNestedFlow(), 'sharednested');
+        $instance = $this->start($engine, $ids['definition_id']);
+        $instanceId = (int) $instance['id'];
+
+        foreach (['left_gate' => 51, 'right_gate' => 52] as $nodeKey => $actorId) {
+            $gate = $this->pendingTaskAt($engine, $instanceId, $nodeKey);
+            $engine->approve(10, (int) $gate['id'], $actorId, '进入内层', 'shared-gate-' . $nodeKey . '-' . $driver);
+        }
+        $inner = [];
+        foreach ($engine->instanceDetail(10, $instanceId)['tasks'] as $task) {
+            if (($task['state'] ?? '') === 'pending' && in_array((string) $task['node_key'], ['inner_a', 'inner_b'], true)) {
+                $inner[] = $task;
+            }
+        }
+        self::assertCount(4, $inner);
+
+        $engine->approve(10, (int) $inner[0]['id'], (int) $inner[0]['assignee_id'], '先到一支', 'shared-one-' . $driver);
+        $engine->approve(10, (int) $inner[2]['id'], (int) $inner[2]['assignee_id'], '另一执行先到', 'shared-two-' . $driver);
+        self::assertSame('running', $engine->findInstance(10, $instanceId)['state']);
+        $engine->approve(10, (int) $inner[1]['id'], (int) $inner[1]['assignee_id'], '第一执行补齐', 'shared-three-' . $driver);
+        self::assertSame('running', $engine->findInstance(10, $instanceId)['state']);
+        $engine->approve(10, (int) $inner[3]['id'], (int) $inner[3]['assignee_id'], '第二执行补齐', 'shared-four-' . $driver);
+        self::assertSame('completed', $engine->findInstance(10, $instanceId)['state']);
+    }
+
     /** @return array<string, mixed> */
     private function conditionFlow(): array
     {
@@ -150,6 +180,26 @@ final class RoutingFlowTest extends IntegrationTest
                 ['id' => 'finance_second', 'type' => 'approve', 'name' => '财务二审', 'assignees' => [31], 'mode' => 'any', 'next' => 'gather'],
                 ['id' => 'people', 'type' => 'approve', 'name' => '人事审批', 'assignees' => [32], 'mode' => 'any', 'next' => 'gather'],
                 ['id' => 'gather', 'type' => 'join', 'name' => '汇聚', 'next' => 'finish'],
+                ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
+            ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function sharedNestedFlow(): array
+    {
+        return [
+            'version' => 1,
+            'nodes' => [
+                ['id' => 'start', 'type' => 'start', 'name' => '开始', 'next' => 'outer_split'],
+                ['id' => 'outer_split', 'type' => 'parallel', 'name' => '外层并行', 'nexts' => ['left_gate', 'right_gate'], 'join' => 'outer_join'],
+                ['id' => 'left_gate', 'type' => 'approve', 'name' => '左入口', 'assignees' => [51], 'mode' => 'any', 'next' => 'inner_split'],
+                ['id' => 'right_gate', 'type' => 'approve', 'name' => '右入口', 'assignees' => [52], 'mode' => 'any', 'next' => 'inner_split'],
+                ['id' => 'inner_split', 'type' => 'parallel', 'name' => '共享内层并行', 'nexts' => ['inner_a', 'inner_b'], 'join' => 'inner_join'],
+                ['id' => 'inner_a', 'type' => 'approve', 'name' => '内层甲', 'assignees' => [53], 'mode' => 'any', 'next' => 'inner_join'],
+                ['id' => 'inner_b', 'type' => 'approve', 'name' => '内层乙', 'assignees' => [54], 'mode' => 'any', 'next' => 'inner_join'],
+                ['id' => 'inner_join', 'type' => 'join', 'name' => '共享内层汇聚', 'next' => 'outer_join'],
+                ['id' => 'outer_join', 'type' => 'join', 'name' => '外层汇聚', 'next' => 'finish'],
                 ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
             ],
         ];

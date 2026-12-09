@@ -813,9 +813,10 @@ final class WorkflowEngine
         }
         $this->store->updateToken($orgId, $tokenId, ['state' => 'arrived'], $time);
         $expected = $this->branchCount($flow, $joinKey);
+        $parentId = $this->asInt($token['parent_id'] ?? 0);
         $arrived = [];
         foreach ($this->store->tokensOf($orgId, $instanceId) as $row) {
-            if (($row['state'] ?? '') === 'arrived' && (string) ($row['join_key'] ?? '') === $joinKey) {
+            if (($row['state'] ?? '') === 'arrived' && (string) ($row['join_key'] ?? '') === $joinKey && $this->asInt($row['parent_id'] ?? 0) === $parentId) {
                 $arrived[(string) $row['branch_key']] = $row;
             }
         }
