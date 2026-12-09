@@ -47,7 +47,6 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         '/api/auth/recovery/password',
         '/api/admin/v1/auth/recovery/password',
         '/api/admin/v1/me/mfa/enrollments/confirm',
-        '/api/auth/sudo',
         '/api/admin/v1/auth/sudo',
     ];
 
@@ -450,8 +449,7 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         return in_array($path, [
             '/api/auth/password/change',
             '/api/admin/v1/auth/password/change',
-            '/api/auth/sudo',
-            '/api/admin/v1/auth/sudo',
+                '/api/admin/v1/auth/sudo',
             '/api/admin/v1/me/mfa/enrollments/confirm',
         ], true);
     }
