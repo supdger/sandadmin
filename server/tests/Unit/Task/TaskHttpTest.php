@@ -231,7 +231,14 @@ final class TaskHttpTest extends TestCase
         return new class implements TaskArtifactResolver {
             public function resolve(TaskRun $task): TaskArtifact
             {
-                return new TaskArtifact(5, 'export.csv', 'text/csv', 128, '/tmp/export.csv');
+                $stream = fopen('php://memory', 'rb+');
+                if ($stream === false) {
+                    throw new \RuntimeException('无法创建测试流');
+                }
+                fwrite($stream, 'export');
+                rewind($stream);
+
+                return new TaskArtifact(5, 'export.csv', 'text/csv', 128, $stream);
             }
         };
     }

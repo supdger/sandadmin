@@ -51,7 +51,7 @@ CLI 与 task_worker 无请求上下文时 processor 静默跳过，不报错。
 | `sandadmin_db_connection_limit` | gauge | 无 | 主库 `max_connections` 配置值 |
 | `sandadmin_task_queue_depth` | gauge | `state`（`queued`/`running`） | `sand_system_task_run` 按状态计数 |
 | `sandadmin_task_oldest_queued_seconds` | gauge | 无 | 最老 queued 任务的等待秒数 |
-| `sandadmin_process_start_time_seconds` | gauge | `worker_id`（`hostname-pid`） | 各 webman 进程（web/task_worker/monitor/log_retention 等）启动 unix 秒；进程重启告警依据 |
+| `sandadmin_process_start_time_seconds` | gauge | `worker_id`（`hostname-pid`） | 各 webman 进程（web/task_worker/monitor/log_retention/upload_session_cleanup 等）启动 unix 秒；进程重启告警依据 |
 | `sandadmin_process_resident_memory_bytes` | gauge | `worker_id` | 各进程 RSS 字节 |
 | `sandadmin_schedule_interval_seconds` | gauge | `schedule` | 各定时任务周期秒数 |
 | `sandadmin_schedule_last_success_timestamp_seconds` | gauge | `schedule` | 各定时任务最近一次成功 `schedule_run` 的 unix 秒 |

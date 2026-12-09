@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
@@ -12,6 +12,11 @@ import { env } from '@/config/env';
 import { clearToken, setToken } from '@/lib/authToken';
 import { server } from '@/mocks/server';
 import { NotificationsPage } from './NotificationsPage';
+
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location-probe">{location.pathname}</output>;
+}
 
 if (typeof globalThis.ResizeObserver === 'undefined') {
   globalThis.ResizeObserver = class {
@@ -35,6 +40,7 @@ function renderPage(entry = '/notifications') {
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[entry]}>
         <NotificationsPage />
+        <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -89,6 +95,44 @@ describe('NotificationsPage', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '全部标为已读' }));
     expect(await screen.findByText('消息都看过了')).toBeInTheDocument();
+  });
+
+
+  it('renders notification text escaped and refuses a backslash escape link', async () => {
+    setToken('mock-admin-token');
+    server.use(
+      http.get(`${base}/notifications`, () =>
+        HttpResponse.json({
+          code: 'OK',
+          data: {
+            items: [
+              {
+                id: 'ntf-evil',
+                kind: 'notification',
+                source_code: 'system.notice',
+                text: '<img src=x onerror=alert(1)>',
+                title: null,
+                announcement_id: null,
+                link: '/files\\..\\evil',
+                read_time: '2026-01-01 00:00:00',
+                create_time: '2026-01-01 00:00:00',
+              },
+            ],
+            total: 1,
+            page: 1,
+            page_size: 20,
+          },
+          request_id: 't',
+        }),
+      ),
+    );
+    renderPage();
+
+    const item = await screen.findByText('<img src=x onerror=alert(1)>');
+    expect(item).toBeInTheDocument();
+    expect(document.querySelector('img[src="x"]')).toBeNull();
+    await userEvent.click(item);
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('/notifications');
   });
 
   it('shows the error state when the list request fails', async () => {

@@ -9,6 +9,7 @@ import {
   getNotifications,
   markAllNotificationsRead,
   markInboxItemRead,
+  notificationLinkTarget,
   type NotificationItem,
 } from '@/api/v1/notifications';
 import { PageHeader } from '@/components/PageHeader';
@@ -81,8 +82,9 @@ export function NotificationsPage() {
         // Read-marking is best-effort; navigation still proceeds.
       }
     }
-    if (item.link) {
-      navigate(item.link);
+    const target = notificationLinkTarget(item.link);
+    if (target !== null) {
+      navigate(target);
     }
   };
 
@@ -139,10 +141,11 @@ export function NotificationsPage() {
             dataSource={items}
             renderItem={(item) => {
               const unread = !item.read_time;
+              const target = notificationLinkTarget(item.link);
               return (
                 <List.Item
                   key={`${item.kind}-${item.id}`}
-                  style={{ cursor: item.link || unread ? 'pointer' : 'default' }}
+                  style={{ cursor: target !== null || unread ? 'pointer' : 'default' }}
                   onClick={() => void handleOpen(item)}
                   extra={
                     <Typography.Text type="tertiary" size="small">

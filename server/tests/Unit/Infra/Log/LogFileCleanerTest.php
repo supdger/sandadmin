@@ -76,6 +76,27 @@ final class LogFileCleanerTest extends TestCase
         self::assertFileExists($this->dir . '/app-2026-1-1.log');
     }
 
+
+    public function testTimedCutoffStillKeepsBoundaryDay(): void
+    {
+        $previousTimezone = date_default_timezone_get();
+        date_default_timezone_set('UTC');
+        try {
+            $this->writeLog('app-2026-10-17.log');  // 31 天前：days=30 过期
+            $this->writeLog('app-2026-10-18.log');  // 边界日：恰好 30 天前，保留
+            $policy = LogRetentionPolicy::fromArray(
+                $this->policyConfig('default', 30, $this->dir . '/app.log'),
+            );
+
+            (new LogFileCleaner())->clean($policy, new DateTimeImmutable('2026-11-17 03:10:00+00:00'));
+
+            self::assertFileDoesNotExist($this->dir . '/app-2026-10-17.log');
+            self::assertFileExists($this->dir . '/app-2026-10-18.log');
+        } finally {
+            date_default_timezone_set($previousTimezone);
+        }
+    }
+
     public function testChannelsUseTheirOwnDays(): void
     {
         $today = new DateTimeImmutable('2026-11-17');

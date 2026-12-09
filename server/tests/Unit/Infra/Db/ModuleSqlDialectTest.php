@@ -275,6 +275,11 @@ final class ModuleSqlDialectTest extends TestCase
             'next_run_time' => null,
         ];
         $connection->method('fetchAssociative')->willReturnOnConsecutiveCalls($row, $row);
+        $connection->method('transactional')->willReturnCallback(
+            static function (callable $callback): mixed {
+                return $callback();
+            },
+        );
         $updates = [];
         $connection->method('executeStatement')->willReturnCallback(
             function (string $sql, array $params = [], array $types = []) use (&$updates): int {

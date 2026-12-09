@@ -87,6 +87,47 @@ final class NotificationHttp
     }
 
     /**
+     * 指定多条本人通知批量已读；空数组、越界编号、重复编号在入库前收敛。
+     *
+     * @param array<array-key, mixed> $body
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public static function markManyRead(
+        NotificationRepository $inbox,
+        ?AnnouncementActor $actor,
+        array $body,
+        ?string $idempotencyKey,
+        string $requestId,
+    ): array {
+        $actor = self::requireActor($actor);
+        self::checkKey($idempotencyKey);
+        $raw = $body['notification_ids'] ?? null;
+        if (!is_array($raw) || $raw === [] || count($raw) > 200) {
+            throw NotificationException::invalid(['notification_ids' => [ErrorText::detail('notification_id_list_invalid')]]);
+        }
+        $ids = [];
+        foreach ($raw as $value) {
+            if (is_int($value)) {
+                $id = $value;
+            } elseif (is_string($value) && preg_match(self::ID_PATTERN, $value) === 1) {
+                $id = (int) $value;
+            } else {
+                throw NotificationException::invalid(['notification_ids' => [ErrorText::detail('notification_id_list_invalid')]]);
+            }
+            if ($id < 1 || $id > 999999999999999999 || in_array($id, $ids, true)) {
+                throw NotificationException::invalid(['notification_ids' => [ErrorText::detail('notification_id_list_invalid')]]);
+            }
+            $ids[] = $id;
+        }
+        if (!$inbox->ownsNotifications($actor->userId, $ids)) {
+            throw NotificationException::notFound();
+        }
+        $count = $inbox->markManyRead($actor->userId, $ids, new \DateTimeImmutable());
+
+        return ApiOutcome::ok(['marked' => $count], $requestId);
+    }
+
+    /**
      * @param array<string, list<string>> $fields
      *
      * @return array{status: int, body: array<string, mixed>}

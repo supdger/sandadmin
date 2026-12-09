@@ -1,6 +1,5 @@
 {
     "server\/app\/controller\/FileController.php": {
-        "'系统出了点问题，请稍后再试'": 8,
         "'请求内容有误，请按提示修改'": 4,
         "'一次只能上传一个文件'": 1,
         "'请使用 file 字段上传文件'": 1,
@@ -15,9 +14,9 @@
         "'存储配置无效'": 1,
         "'无法创建临时文件'": 1,
         "'读取上传内容失败'": 1,
-        "'写入临时文件失败'": 1,
         "'不能上传空文件'": 1,
-        "'无法读取临时文件'": 1
+        "'无法读取临时文件'": 1,
+        "'写入临时文件失败'": 1
     },
     "server\/src\/Application\/File\/FileService.php": {
         "'文件删除失败'": 1
@@ -217,8 +216,7 @@
         "'宿主'": 1
     },
     "server\/src\/Http\/TaskController.php": {
-        "'系统出了点问题，请稍后再试'": 4,
-        "'结果文件已过期或不存在'": 1
+        "'系统出了点问题，请稍后再试'": 4
     },
     "server\/src\/Infra\/Db\/Query\/ListQuery.php": {
         "'page 必须 ≥ 1'": 1,
@@ -238,13 +236,13 @@
     "server\/src\/Infra\/File\/LocalFileStorage.php": {
         "'存储配置无效'": 1,
         "'存储目录不可用'": 2,
+        "'无法分配文件存储键'": 1,
         "'上传内容不是可读流'": 1,
         "'无法读取上传内容'": 1,
         "'文件写入失败'": 1,
         "'无法读取存储'": 1,
         "'文件删除失败'": 1,
-        "'存储键无效'": 1,
-        "'无法分配文件存储键'": 1
+        "'存储键无效'": 1
     },
     "server\/src\/Infra\/Mcp\/Biz\/BizDispatch.php": {
         "'未登记的业务操作'": 1,
@@ -438,10 +436,7 @@
         "'无法打开安装包：'": 1,
         "'安装包超出解压上限：'": 1,
         "'安装包含非法条目：'": 1,
-        "'解压总大小超过上限 '": 3,
         "' 字节（根清单计入同一预算）'": 1,
-        "'zip 条目声明尺寸 '": 2,
-        "' 与实际解压 '": 2,
         "' 字节不符：manifest.json'": 1,
         "'条目数 '": 1,
         "' 超过上限 '": 3,
@@ -476,8 +471,6 @@
         "'暂存目录清理失败需人工核查 '": 1,
         "'清掉中断操作的隔离目录 '": 1,
         "'隔离目录清理失败需人工核查 '": 2,
-        "'清掉已完成操作的遗留备份 '": 1,
-        "'遗留备份清理失败需人工核查 '": 1,
         "'恢复孤儿备份 '": 1,
         "' 到 '": 1,
         "'孤儿备份恢复失败，需人工核查 '": 1,
@@ -590,11 +583,6 @@
         "'任务类型标识不正确'": 1
     },
     "server\/src\/Task\/PdoTaskStore.php": {
-        "'\n                 SET state = \\'running\\', stage = \\'执行中\\',\n                     locked_by = :worker, lease_expire_time = :lease,\n                     attempt = attempt + 1,\n                     start_time = COALESCE(start_time, :now),\n                     update_time = :now2\n                 WHERE public_id = '": 1,
-        "'\n             SET state = \\'failed\\', stage = \\'执行失败\\',\n                 error_code = \\'max_attempts_exceeded\\',\n                 error_message = \\'任务多次执行未成功，已停止重试\\',\n                 finish_time = :now, lease_expire_time = NULL, update_time = :now2\n             WHERE public_id = '": 1,
-        "'任务执行租约已失效'": 3,
-        "'\n             SET state = \\'succeeded\\', stage = \\'已完成\\', progress = 100,\n                 result = '": 1,
-        "'\n             SET state = \\'failed\\', stage = \\'执行失败\\',\n                 error_code = :error_code, error_message = :error_message,\n                 finish_time = :now, lease_expire_time = NULL, update_time = :now2\n             WHERE public_id = '": 1,
         "'任务存储准备语句失败'": 1,
         "'任务数据不是合法 JSON'": 1,
         "'任务记录格式不正确'": 1,
@@ -637,8 +625,7 @@
     "server\/src\/Task\/TaskProgress.php": {
         "'任务进度必须在 0 到 100 之间'": 1,
         "'任务阶段描述不正确'": 1,
-        "'任务执行超时'": 1,
-        "'无法计算任务租约'": 1
+        "'任务执行超时'": 1
     },
     "server\/src\/Task\/TaskWorker.php": {
         "'TaskWorker 需要 Workerman\\\\Timer，请在 webman 进程内启动'": 1

@@ -14,6 +14,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Tests\Support\UserFixture;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Announcement\AnnouncementActor;
+use Sandadmin\Module\Notification\NotificationException;
 use Sandadmin\Module\Notification\NotificationHttp;
 use Sandadmin\Module\Notification\NotificationRepository;
 use Sandadmin\Module\Org\OrgSql;
@@ -28,6 +29,7 @@ final class NotificationWriteTest extends TestCase
     private static Connection $conn;
     private static int $deptId;
     private static int $userId;
+    private static int $otherUserId;
     private NotificationRepository $inbox;
     private AnnouncementActor $actor;
 
@@ -35,7 +37,7 @@ final class NotificationWriteTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            throw new \RuntimeException('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
         self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '1380000070%'");
@@ -43,6 +45,7 @@ final class NotificationWriteTest extends TestCase
         self::$conn->executeStatement("INSERT INTO sand_system_dept (name, status) VALUES ('ckwrite部', 1)");
         self::$deptId = self::toInt(self::$conn->fetchOne("SELECT id FROM sand_system_dept WHERE name = 'ckwrite部'"));
         self::$userId = UserFixture::ensureUser(self::$conn, '13800000701', 'ckwrite本人', 'ckwrite部');
+        self::$otherUserId = UserFixture::ensureUser(self::$conn, '13800000702', 'ckwrite他人', 'ckwrite部');
         self::wipe();
     }
 
@@ -75,7 +78,7 @@ final class NotificationWriteTest extends TestCase
             ['ckwrite%'],
         );
         self::$conn->executeStatement("DELETE FROM sand_system_announcement WHERE title LIKE 'ckwrite%'");
-        self::$conn->executeStatement('DELETE FROM sand_system_notification WHERE user_id = ?', [self::$userId]);
+        self::$conn->executeStatement('DELETE FROM sand_system_notification WHERE user_id IN (?, ?)', [self::$userId, self::$otherUserId]);
     }
 
     private static function toInt(mixed $value): int
@@ -94,6 +97,49 @@ final class NotificationWriteTest extends TestCase
         self::assertNotNull(
             self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$id]),
         );
+    }
+
+    public function testMarkManyReadAcceptsInboxStringIds(): void
+    {
+        $first = NotificationFixture::insertNotification(self::$conn, self::$userId);
+        $second = NotificationFixture::insertNotification(self::$conn, self::$userId);
+
+        $result = NotificationHttp::markManyRead(
+            $this->inbox,
+            $this->actor,
+            ['notification_ids' => [(string) $first, (string) $second]],
+            'key.batch_1',
+            'ckwrite_req_batch',
+        );
+
+        self::assertSame(200, $result['status']);
+        $data = $result['body']['data'] ?? null;
+        self::assertIsArray($data);
+        self::assertSame(2, $data['marked'] ?? null);
+        self::assertNotNull(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$first]));
+        self::assertNotNull(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$second]));
+    }
+
+
+    public function testMarkManyReadRejectsForeignNotification(): void
+    {
+        $own = NotificationFixture::insertNotification(self::$conn, self::$userId);
+        $foreign = NotificationFixture::insertNotification(self::$conn, self::$otherUserId);
+
+        try {
+            NotificationHttp::markManyRead(
+                $this->inbox,
+                $this->actor,
+                ['notification_ids' => [$own, $foreign]],
+                'key.batch_foreign',
+                'ckwrite_req_batch_foreign',
+            );
+            self::fail('批量已读混入他人通知必须拒绝');
+        } catch (NotificationException $error) {
+            self::assertSame(404, $error->status);
+        }
+        self::assertNull(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$own]));
+        self::assertNull(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$foreign]));
     }
 
     public function testMarkAllReadClearsUnread(): void

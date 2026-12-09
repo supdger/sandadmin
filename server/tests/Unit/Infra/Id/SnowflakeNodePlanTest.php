@@ -40,6 +40,23 @@ final class SnowflakeNodePlanTest extends TestCase
         self::assertSame(2, $plan->resolveNodeId(0, 'task_worker', 0));
     }
 
+    public function testExplicitNonIdProcessTakesNoSlot(): void
+    {
+        $plan = SnowflakeNodePlan::fromConfigs([
+            'webman' => ['count' => 2],
+            'task_worker' => ['count' => 1],
+            'log_retention' => ['count' => 1],
+            'scheduler_worker' => ['count' => 1, 'idgen' => false],
+            'upload_session_cleanup' => ['count' => 1, 'idgen' => false],
+        ]);
+
+        self::assertSame(4, $plan->workerTotal);
+        self::assertSame(3, $plan->resolveNodeId(0, 'log_retention', 0));
+        self::assertFalse(SnowflakeNodePlan::usesIdGenerator('scheduler_worker', [
+            'scheduler_worker' => ['count' => 1, 'idgen' => false],
+        ]));
+    }
+
     public function testPluginProcessesGetTrailingSlots(): void
     {
         $plan = SnowflakeNodePlan::fromConfigs(

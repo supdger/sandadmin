@@ -143,6 +143,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: "8.4"
+          extensions: redis
           tools: composer:v2
           coverage: none
 
@@ -205,6 +206,7 @@ jobs:
         postgres_version: ["15", "17"]
     env:
       SAND_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
+      SAND_TEST_REDIS_URL: redis://127.0.0.1:6379/12
     services:
       postgres:
         image: postgres:${{ matrix.postgres_version }}
@@ -256,14 +258,14 @@ jobs:
       # 断言基线表存在，防止“连上空库、全套跳过却显示绿”的假象。
       - name: 断言集成测试库结构就绪
         run: |
-          ready="$(PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=sand_test" -tAc "SELECT to_regclass('sand_system_user')")"
-          if [ "$ready" != "sand_system_user" ]; then
-            echo "PostgreSQL 基线表 sand_system_user 未就绪，integration 不能按跳过口径放行" >&2
+          ready="$(PGPASSWORD=gate_test_pw psql "host=127.0.0.1 port=5432 user=postgres dbname=sand_test" -tAc "SELECT count(*) FROM (VALUES (to_regclass('sand_system_user')), (to_regclass('sand_system_upload_task')), (to_regclass('sand_system_upload_chunk'))) AS ready(name) WHERE name IS NOT NULL")"
+          if [ "$ready" != "3" ]; then
+            echo "PostgreSQL 基线/上传表未就绪，integration 不能按跳过口径放行" >&2
             exit 1
           fi
 
       - name: PHPUnit integration（PostgreSQL ${{ matrix.postgres_version }}）
-        run: vendor/bin/phpunit --testsuite integration --do-not-cache-result
+        run: vendor/bin/phpunit --testsuite integration --exclude-group mysql --do-not-cache-result
 
   # MySQL 数据库集成测试：与 PostgreSQL 档同一链路——服务容器铺库、
   # 统一迁移执行器升级、基线表硬断言后跑同一套 integration。
@@ -276,6 +278,7 @@ jobs:
         mysql_version: ["8.4"]
     env:
       SAND_TEST_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3306/sand_test
+      SAND_TEST_REDIS_URL: redis://127.0.0.1:6379/12
     services:
       mysql:
         image: mysql:${{ matrix.mysql_version }}
@@ -330,12 +333,19 @@ jobs:
           php <<'PHP'
           <?php
           $pdo = new PDO('mysql:host=127.0.0.1;port=3306;dbname=sand_test', 'root', 'gate_test_pw');
-          $ready = (bool) $pdo->query('SHOW TABLES LIKE \'sand_system_user\'')->fetchColumn();
-          if (!$ready) {
-              fwrite(STDERR, "MySQL 基线表 sand_system_user 未就绪，integration 不能按跳过口径放行\n");
+          $ready = 0;
+          foreach (['sand_system_user', 'sand_system_upload_task', 'sand_system_upload_chunk'] as $table) {
+              $statement = $pdo->prepare('SHOW TABLES LIKE ?');
+              $statement->execute([$table]);
+              if ((bool) $statement->fetchColumn()) {
+                  $ready++;
+              }
+          }
+          if ($ready !== 3) {
+              fwrite(STDERR, "MySQL 基线/上传表未就绪，integration 不能按跳过口径放行\n");
               exit(1);
           }
           PHP
 
       - name: PHPUnit integration（MySQL ${{ matrix.mysql_version }}）
-        run: vendor/bin/phpunit --testsuite integration --do-not-cache-result
+        run: vendor/bin/phpunit --testsuite integration --exclude-group postgresql --do-not-cache-result

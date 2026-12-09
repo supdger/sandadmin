@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll } from 'vitest';
 
 import { server } from '@/mocks/server';
 
+
 // Node's built-in `localStorage` global is inert without a backing file and
 // blocks jsdom's from being injected into the test environment. Install a
 // functional in-memory Storage so app code gets real semantics.
@@ -123,7 +124,20 @@ if (typeof globalThis.ResizeObserver !== 'function') {
   });
 }
 
-beforeAll(() => {
+beforeAll(async () => {
+  // Semi Tooltip 的 100ms 定位兜底定时器没有保存 timer id，卸载时无法 clear；
+  // jsdom 没有真实布局会稳定走到这个兜底。动态 import 放在 canvas stub 安装之后，
+  // 避免 Semi 依赖的 lottie 在 stub 前初始化。卸载前让后续兜底 emit 变成 no-op，
+  // 模拟生产浏览器中“组件销毁后不再定位”的正确语义，不把异步异常吞掉。
+  const { default: Tooltip } = await import('@douyinfe/semi-ui/lib/es/tooltip');
+  const tooltipPrototype = Tooltip.prototype as typeof Tooltip.prototype & {
+    cachedLatestTransitionState?: string;
+  };
+  const originalTooltipUnmount = tooltipPrototype.componentWillUnmount;
+  tooltipPrototype.componentWillUnmount = function componentWillUnmount() {
+    this.cachedLatestTransitionState = 'leave';
+    originalTooltipUnmount.call(this);
+  };
   server.listen({ onUnhandledRequest: 'error' });
 });
 

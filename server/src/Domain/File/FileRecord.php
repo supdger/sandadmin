@@ -30,6 +30,28 @@ final readonly class FileRecord
     ) {
     }
 
+    public function withStorageKey(string $storageKey): self
+    {
+        return new self(
+            $this->id,
+            $this->originalName,
+            $this->kind,
+            $this->mediaType,
+            $this->extension,
+            $this->sizeBytes,
+            $this->sha256,
+            $storageKey,
+            $this->visibility,
+            $this->purpose,
+            $this->usageTracked,
+            $this->uploaderId,
+            $this->uploaderName,
+            $this->usageState,
+            $this->usageLabel,
+            $this->createTime,
+        );
+    }
+
     /**
      * FileObject 契约形状；id/uploader_id 序列化为十进制字符串。
      *

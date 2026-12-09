@@ -17,11 +17,12 @@ use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationFile;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
 
 /**
- * 迁移执行器真库验证：空库 → 0001…0007 → 回退到 0003 → 再升级到 0007，
+ * 迁移执行器真库验证：空库 → 全部已发布迁移 → 回退到 0003 → 再升级到最新，
  * 外加失败记账/半成品库拒绝与会话锁冲突拒绝。
  * 需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
  * MySQL 走 migrations/mysql/ 对等迁移目录。测试另建 <库名>_migrunner 临时库
@@ -86,7 +87,7 @@ final class MigrationRunnerTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+            self::fail('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
         }
         $this->conn = DriverManager::getConnection(
             self::dbParams(self::scratchName()),
@@ -107,34 +108,84 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
 
+        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $versions = array_map(
+            static fn (MigrationFile $file): string => $file->version,
+            $catalog->forNamespace('host'),
+        );
+        $afterBaseline = array_values(array_filter(
+            $versions,
+            static fn (string $version): bool => $version > '0003',
+        ));
+        $expectedDown = array_reverse($afterBaseline);
+
         $report = $runner->upgrade();
-        self::assertCount(7, $report['executed']);
+        self::assertCount(count($versions), $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
         self::assertSame('16', $this->varcharLength('sand_system_announcement', 'level'));
         self::assertTrue($this->columnExists('sand_system_schedule', 'suspend_time'));
+        self::assertTrue($this->columnExists('sand_system_task_run', 'lease_token'));
+        self::assertTrue($this->columnExists('sand_system_schedule_run', 'fire_time'));
+        self::assertTrue($this->tableExists('sand_system_upload_task'));
+        self::assertTrue($this->tableExists('sand_system_upload_chunk'));
+        self::assertTrue($this->tableExists('sand_ai_usage'));
+        self::assertTrue($this->tableExists('sand_ai_tool_audit'));
+        self::assertTrue($this->tableExists('sand_ai_confirmation'));
+        self::assertTrue($this->tableExists('sand_ai_org_config'));
+        self::assertTrue($this->tableExists('sand_ai_quota'));
+        self::assertTrue($this->tableExists('sand_ai_quota_lease'));
+        self::assertTrue($this->tableExists('sand_system_config_value'));
+        self::assertTrue($this->tableExists('sand_system_config_event'));
+        self::assertTrue($this->tableExists('sand_system_import_claim'));
+        self::assertTrue($this->tableExists('sand_system_export_task'));
+        self::assertTrue($this->tableExists('sand_open_api_key'));
+        self::assertTrue($this->tableExists('sand_open_webhook_subscription'));
+        self::assertTrue($this->tableExists('sand_open_webhook_delivery'));
+        self::assertTrue($this->tableExists('sand_system_plugin_lifecycle'));
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            ['0007', '0006', '0005', '0004'],
+            $expectedDown,
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));
+        self::assertFalse($this->tableExists('sand_system_upload_task'));
+        self::assertFalse($this->tableExists('sand_system_upload_chunk'));
+        self::assertFalse($this->tableExists('sand_ai_usage'));
+        self::assertFalse($this->tableExists('sand_ai_tool_audit'));
+        self::assertFalse($this->tableExists('sand_ai_confirmation'));
+        self::assertFalse($this->tableExists('sand_ai_org_config'));
+        self::assertFalse($this->tableExists('sand_ai_quota'));
+        self::assertFalse($this->tableExists('sand_ai_quota_lease'));
+        self::assertFalse($this->tableExists('sand_system_config_value'));
+        self::assertFalse($this->tableExists('sand_system_config_event'));
+        self::assertFalse($this->tableExists('sand_system_import_claim'));
+        self::assertFalse($this->tableExists('sand_system_export_task'));
+        self::assertFalse($this->tableExists('sand_open_api_key'));
+        self::assertFalse($this->tableExists('sand_open_webhook_subscription'));
+        self::assertFalse($this->tableExists('sand_open_webhook_delivery'));
+        self::assertFalse($this->tableExists('sand_system_plugin_lifecycle'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'sample_time'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'mem_used_bytes'));
         self::assertFalse($this->columnExists('sand_system_metric_sample', 'cpu_cores'));
         self::assertFalse($this->columnExists('sand_system_schedule', 'suspend_time'));
+        self::assertFalse($this->columnExists('sand_system_task_run', 'lease_token'));
+        self::assertFalse($this->columnExists('sand_system_schedule_run', 'fire_time'));
         self::assertSame('8', $this->varcharLength('sand_system_announcement', 'level'));
 
         $report = $runner->upgrade();
-        self::assertCount(4, $report['executed']);
+        self::assertCount(count($afterBaseline), $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
+        self::assertTrue($this->tableExists('sand_system_upload_task'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
+        self::assertTrue($this->columnExists('sand_system_task_run', 'lease_token'));
+        self::assertTrue($this->columnExists('sand_system_schedule_run', 'fire_time'));
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
-        self::assertCount(7, $status['rows']);
+        self::assertCount(count($versions), $status['rows']);
         foreach ($status['rows'] as $row) {
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);

@@ -84,7 +84,7 @@ final class FileHttpTest extends TestCase
 
     private static function admin(): FileActor
     {
-        return new FileActor(1, ['*']);
+        return new FileActor(1, ['*'], 1);
     }
 
     public function testUploadRequiresActor(): void
@@ -240,6 +240,7 @@ final class FileHttpTest extends TestCase
         self::assertIsArray($file);
         self::assertSame('pic.png', $file['name']);
         self::assertSame('image/png', $file['media_type']);
+        fclose($file['stream']);
         self::assertArrayNotHasKey('body', $outcome);
 
         $keys = ['export' => '1', 'package' => '2', 'plugin' => '3'];

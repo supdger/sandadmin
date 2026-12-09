@@ -140,6 +140,44 @@ final class PackageExecutorTest extends TestCase
         self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
     }
 
+    public function testInstallRejectsSandPluginKernelOutOfRange(): void
+    {
+        $zip = $this->zip('sand-kernel', null, [
+            'sand-plugin.json' => $this->sandPluginDocument(['compatibility' => [
+                'kernel' => '^2.0.0',
+                'php' => '>=8.4.0 <9.0.0',
+                'extensions' => [],
+                'databases' => ['pgsql', 'mysql'],
+            ]]),
+        ]);
+
+        $result = $this->executor()->install($zip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('kernel_api', implode("\n", $result['problems']));
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+    }
+
+    public function testUpgradeRejectsSandPluginDowngrade(): void
+    {
+        $installZip = $this->zip('sand-high', ['version' => '0.2.0'], [
+            'sand-plugin.json' => $this->sandPluginDocument(['version' => '0.2.0']),
+        ]);
+        $installed = $this->executor()->install($installZip, null, allowUnsigned: true);
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        $downgradeZip = $this->zip('sand-low', null, [
+            'sand-plugin.json' => $this->sandPluginDocument(),
+        ]);
+
+        $result = $this->executor()->upgrade($downgradeZip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('必须高于当前版本', implode("\n", $result['problems']));
+        self::assertSame('0.2.0', $this->registry->installedVersion('sand-hello'));
+    }
+
     public function testInstallRejectsUnsupportedDatabase(): void
     {
         $zip = $this->zip('db', ['databases' => ['mysql']]);
@@ -395,7 +433,8 @@ final class PackageExecutorTest extends TestCase
 
     public function testRecoverRestoresOrphanBackupWithoutJournal(): void
     {
-        // 无 journal 的孤儿 backup-<app>-<id>：插件目录缺失 → 按目录名找回 app 挪回去
+        // 无 journal 的孤儿 backup-<app>-<id>：账本仍登记已安装、插件目录缺失 → 挪回去
+        $this->registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'old-digest');
         $work = $this->dir . '/work';
         $plugin = $this->pluginPath('sand-hello');
         $backup = $work . '/backup-sand-hello-uninstall-001122334455';
@@ -408,6 +447,23 @@ final class PackageExecutorTest extends TestCase
         self::assertFileExists($plugin . '/manifest.json');
         self::assertDirectoryDoesNotExist($backup);
         self::assertStringContainsString('孤儿备份', implode("\n", $result['notes']));
+    }
+
+    public function testRecoverPurgesOrphanUninstallBackupWhenRegistryUninstalled(): void
+    {
+        // 成功卸载后 commit 清理失败才会留下这种孤儿；账本已卸载时只能向前清掉
+        $work = $this->dir . '/work';
+        $plugin = $this->pluginPath('sand-hello');
+        $backup = $work . '/backup-sand-hello-uninstall-001122334455';
+        mkdir($backup, 0755, true);
+        file_put_contents($backup . '/manifest.json', PackageKit::fixtureManifest('sand-hello'));
+
+        $result = $this->executor()->recover();
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertDirectoryDoesNotExist($plugin);
+        self::assertDirectoryDoesNotExist($backup);
+        self::assertStringContainsString('已卸载插件的遗留备份', implode("\n", $result['notes']));
     }
 
     public function testRecoverPurgesOrphanBackupWhenPluginDirExists(): void
@@ -852,6 +908,36 @@ final class PackageExecutorTest extends TestCase
     private function pluginPath(string $app): string
     {
         return $this->repoDir . '/server/plugin/' . $app;
+    }
+
+    /** @param array<string, mixed> $overrides */
+    private function sandPluginDocument(array $overrides = []): string
+    {
+        $data = [
+            'schema_version' => 1,
+            'app' => 'sand-hello',
+            'version' => '0.1.0',
+            'license' => 'MIT',
+            'permissions' => [
+                'scopes' => ['sand_hello:page:read'],
+                'paths' => ['read' => ['server', 'web'], 'write' => ['runtime']],
+            ],
+            'requires' => new \stdClass(),
+            'compatibility' => [
+                'kernel' => '>=1.0.0 <2.0.0',
+                'php' => '>=8.4.0 <9.0.0',
+                'extensions' => [],
+                'databases' => ['pgsql', 'mysql'],
+            ],
+            'hooks' => new \stdClass(),
+        ];
+        foreach ($overrides as $key => $value) {
+            $data[$key] = $value;
+        }
+        $encoded = json_encode($data, JSON_UNESCAPED_SLASHES);
+        self::assertIsString($encoded);
+
+        return $encoded;
     }
 
     /**

@@ -82,6 +82,22 @@ final class IdGeneratorGuardTest extends TestCase
         self::assertSame($nodes, array_unique($nodes));
     }
 
+    public function testNonIdProcessDoesNotRequireNodeOrMountGenerator(): void
+    {
+        IdGeneratorGuard::start(
+            ['name' => 'upload_session_cleanup', 'id' => 0],
+            ['node_range' => '0-4', 'node_id' => 4, 'max_clock_backwards_ms' => 10],
+            null,
+            self::PROCESS_CONFIG + [
+                'upload_session_cleanup' => ['count' => 1, 'idgen' => false],
+            ],
+        );
+
+        $this->expectException(SnowflakeConfigException::class);
+        $this->expectExceptionMessageMatches('/未挂载/');
+        SnowflakeRuntime::next();
+    }
+
     public function testWorkersBeyondRangeRejectsStartup(): void
     {
         $this->expectException(SnowflakeConfigException::class);

@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Http\RequestIds;
 use Sandadmin\Infra\Log\RequestScope;
 
@@ -18,9 +19,9 @@ use Sandadmin\Infra\Log\RequestScope;
  *
  * 可观测约定：dispatch 的 request_id/trace_id 非空（显式传入或缺省取
  * RequestScope 绑定）时写入 payload 保留键 `__context`（不属于业务入参，
- * handler 约定不读）；TaskExecutor 认领后绑进日志作用域并附
- * task_id/attempt，「发起请求 → 任务执行」凭 request_id/trace_id 串联，
- * 任务内再派生沿用同一编号。表结构不变。
+ * handler 约定不读）；TaskExecutor 认领后绑进日志作用域并附 task_id/attempt，
+ * 「发起请求 → 任务执行」凭 request_id/trace_id 串联，任务内再派生沿用同一编号。
+ * 表结构不变。
  */
 final class TaskDispatcher
 {
@@ -55,10 +56,28 @@ final class TaskDispatcher
      *        payload.__context.request_id 供执行侧日志串联
      * @param string|null $traceId 发起链路的 trace_id；缺省取当前日志作用域
      */
-    public function dispatch(string $type, array $payload, int $createdBy, ?string $idempotencyKey = null, ?string $requestId = null, ?string $traceId = null): TaskRun
+    public function dispatch(string $type, array $payload, int $createdBy, ?string $idempotencyKey = null, ?string $requestId = null, ?string $traceId = null, ?\DateTimeImmutable $availableTime = null): TaskRun
     {
-        $requestId ??= $this->scopeRequestId();
-        $traceId ??= $this->scopeTraceId();
+        return $this->dispatchEnvelope(new TaskEnvelope(
+            type: $type,
+            payload: $payload,
+            createdBy: $createdBy,
+            idempotencyKey: $idempotencyKey,
+            availableTime: $availableTime,
+            requestId: $requestId,
+            traceId: $traceId,
+        ));
+    }
+
+    /** 按任务信封入队；availableTime 为空表示立即可执行。 */
+    public function dispatchEnvelope(TaskEnvelope $envelope): TaskRun
+    {
+        $type = $envelope->type;
+        $payload = $envelope->payload;
+        $createdBy = $envelope->createdBy;
+        $idempotencyKey = $envelope->idempotencyKey;
+        $requestId = $envelope->requestId ?? $this->scopeRequestId();
+        $traceId = $envelope->traceId ?? $this->scopeTraceId();
         if (preg_match('/^[a-z][a-z0-9_.]{0,63}$/', $type) !== 1) {
             throw new InvalidTaskException('任务类型标识不正确');
         }
@@ -66,11 +85,11 @@ final class TaskDispatcher
             throw new InvalidTaskException('任务发起人不正确');
         }
         $this->assertNoSecrets($payload, 'payload');
-        // __context 是保留键、归 dispatcher 独占：调用方自带的一律丢弃，
-        // 否则 requestId 为空时调用方伪造的 request_id 会绕过格式校验落库。
-        unset($payload[self::CONTEXT_KEY]);
+        // __context/__queue 是保留键、归 dispatcher/store 独占：调用方自带的
+        // 一律丢弃，否则伪造追踪或延迟元数据会绕过校验落库。
+        unset($payload[self::CONTEXT_KEY], $payload[TaskPayloadMeta::KEY]);
         if ($traceId !== null && preg_match('/^[0-9a-f]{32}$/', $traceId) !== 1) {
-            throw new InvalidTaskException('trace_id is invalid');
+            throw new InvalidTaskException(ErrorText::detail('task_trace_id_invalid'));
         }
         $context = [];
         if ($requestId !== null) {
@@ -115,6 +134,8 @@ final class TaskDispatcher
             finishTime: null,
             createTime: $now,
             updateTime: $now,
+            availableTime: $envelope->availableTime,
+            deadLetterTime: null,
         );
         try {
             $this->store->insert($task);
@@ -162,14 +183,6 @@ final class TaskDispatcher
         }
     }
 
-    /** 取 RequestScope 当前绑定的 trace_id；无绑定或格式不合法返回 null。 */
-    private function scopeTraceId(): ?string
-    {
-        $value = $this->scope->fields()['trace_id'] ?? null;
-
-        return is_string($value) && preg_match('/^[0-9a-f]{32}$/', $value) === 1 ? $value : null;
-    }
-
     /**
      * 取 RequestScope 当前绑定的 request_id；无绑定或格式不合法返回 null，
      * 不阻断投递（CLI、无上下文环境投递的任务本就不带关联编号）。
@@ -181,6 +194,14 @@ final class TaskDispatcher
         return is_string($requestId) && preg_match(RequestIds::PATTERN, $requestId) === 1
             ? $requestId
             : null;
+    }
+
+    /** 取 RequestScope 当前绑定的 trace_id；无绑定或格式不合法返回 null。 */
+    private function scopeTraceId(): ?string
+    {
+        $traceId = $this->scope->fields()['trace_id'] ?? null;
+
+        return is_string($traceId) && preg_match('/^[0-9a-f]{32}$/', $traceId) === 1 ? $traceId : null;
     }
 
     private function uuid(): string

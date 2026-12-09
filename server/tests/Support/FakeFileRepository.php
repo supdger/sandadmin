@@ -51,6 +51,17 @@ final class FakeFileRepository implements FileRepository
         return $this->record($id, $entry['draft']);
     }
 
+    public function findByStorageKey(string $storageKey): ?FileRecord
+    {
+        foreach ($this->files as $id => $entry) {
+            if (!$entry['deleted'] && $entry['draft']->storageKey === $storageKey) {
+                return $this->record($id, $entry['draft']);
+            }
+        }
+
+        return null;
+    }
+
     public function search(FileQuery $query): FilePage
     {
         $items = [];
@@ -90,6 +101,44 @@ final class FakeFileRepository implements FileRepository
             return false;
         }
         $this->files[$id]['deleted'] = true;
+
+        return true;
+    }
+
+    public function removeUnreferenced(int $id, string $storageKey): bool
+    {
+        $entry = $this->files[$id] ?? null;
+        if ($entry === null || $entry['deleted'] || $entry['draft']->storageKey !== $storageKey) {
+            return false;
+        }
+        if (($this->usages[$id] ?? []) !== []) {
+            return false;
+        }
+        unset($this->files[$id]);
+
+        return true;
+    }
+
+    public function updateStorageKey(int $id, string $fromKey, string $toKey): bool
+    {
+        $entry = $this->files[$id] ?? null;
+        if ($entry === null || $entry['deleted'] || $entry['draft']->storageKey !== $fromKey) {
+            return false;
+        }
+        $draft = $entry['draft'];
+        $this->files[$id]['draft'] = new FileDraft(
+            originalName: $draft->originalName,
+            kind: $draft->kind,
+            mediaType: $draft->mediaType,
+            extension: $draft->extension,
+            sizeBytes: $draft->sizeBytes,
+            sha256: $draft->sha256,
+            storageKey: $toKey,
+            visibility: $draft->visibility,
+            purpose: $draft->purpose,
+            usageTracked: $draft->usageTracked,
+            uploaderId: $draft->uploaderId,
+        );
 
         return true;
     }

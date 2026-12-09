@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:62c5efb2fb9d9851b523d14345bf335aa7f28dd2ad70ef6558a478528f001fa8
+// 源哈希: sha256:10828685f5b1251dcd45432c811f985a7899b3cc4bc1e0eb498befd6b484dece
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -39,8 +39,15 @@ Route::get('/health/release', [HealthController::class, 'release']);
 Route::get('/health/metrics', [MetricsController::class, 'index']);
 Route::post('/api/admin/v1/files', [FileController::class, 'store']);
 Route::get('/api/admin/v1/files', [FileController::class, 'index']);
+Route::post('/api/admin/v1/file-upload-sessions', [FileController::class, 'storeUploadSession']);
+Route::get('/api/admin/v1/file-upload-sessions/{upload_session_id}', [FileController::class, 'showUploadSession']);
+Route::delete('/api/admin/v1/file-upload-sessions/{upload_session_id}', [FileController::class, 'abortUploadSession']);
+Route::put('/api/admin/v1/file-upload-sessions/{upload_session_id}/chunks/{chunk_index}', [FileController::class, 'writeUploadChunk']);
+Route::post('/api/admin/v1/file-upload-sessions/{upload_session_id}/complete', [FileController::class, 'completeUploadSession']);
 Route::get('/api/admin/v1/files/{file_id}', [FileController::class, 'show']);
 Route::delete('/api/admin/v1/files/{file_id}', [FileController::class, 'destroy']);
+Route::post('/api/admin/v1/files/{file_id}/temporary-url', [FileController::class, 'temporaryUrl']);
+Route::get('/api/admin/v1/file-objects/download', [FileController::class, 'downloadObject']);
 Route::get('/api/admin/v1/files/{file_id}/download', [FileController::class, 'download']);
 Route::post('/api/admin/v1/files/cleanup', [FileController::class, 'cleanup']);
 Route::get('/api/admin/v1/tasks', [TaskController::class, 'index']);
@@ -58,6 +65,7 @@ Route::post('/api/admin/v1/announcements/{announcement_id}/read', [AnnouncementC
 Route::get('/api/admin/v1/announcements/{announcement_id}/read-stats', [AnnouncementController::class, 'readStats']);
 Route::get('/api/admin/v1/notifications/unread-count', [NotificationController::class, 'unreadCount']);
 Route::post('/api/admin/v1/notifications/read-all', [NotificationController::class, 'markAllRead']);
+Route::post('/api/admin/v1/notifications/read', [NotificationController::class, 'markManyRead']);
 Route::get('/api/admin/v1/notifications', [NotificationController::class, 'index']);
 Route::post('/api/admin/v1/notifications/{notification_id}/read', [NotificationController::class, 'markRead']);
 Route::get('/api/admin/v1/lifecycle-requests/{request_id}', [LifecycleController::class, 'show']);
