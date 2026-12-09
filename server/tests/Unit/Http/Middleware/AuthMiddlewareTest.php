@@ -99,6 +99,28 @@ final class AuthMiddlewareTest extends TestCase
         self::assertSame('3', $response->getHeader('X-Authz-Version'));
     }
 
+    public function testPhasedDisabledModeKeepsSessionStorageFailureClosed(): void
+    {
+        $failing = new class implements \Sandadmin\Domain\Auth\Authenticator {
+            public function authenticate(string $token): AuthenticatedUser
+            {
+                throw new \RuntimeException('database down');
+            }
+        };
+        $middleware = new AuthMiddleware($failing, new RequestContextStore(), enforcementEnabled: false);
+        $request = self::request('Cookie: sandadmin_session=' . str_repeat('a', 64) . "\r\n");
+
+        try {
+            $response = $middleware->process($request, static fn (): Response => new Response(204));
+        } finally {
+            Context::destroy();
+        }
+
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame('AUTH_UNAVAILABLE', self::errorCode($response));
+        self::assertSame('5', $response->getHeader('Retry-After'));
+    }
+
     public function testMissingAndInvalidCredentialsThrowBeforeTheHandler(): void
     {
         $stack = HttpStack::create(new MapAuthenticator([]));

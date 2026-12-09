@@ -15,6 +15,7 @@ use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Domain\Exception\AuthUnavailableException;
 use Sandadmin\Domain\Exception\DomainException;
+use Sandadmin\Domain\Exception\SessionExpiredException;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Http\AuthPublicRoutes;
@@ -47,7 +48,12 @@ final class AuthMiddleware implements MiddlewareInterface
     public function process(Request $request, callable $handler): Response
     {
         if (!$this->enforcementEnabled) {
-            $user = $this->authenticateQuietly($request);
+            try {
+                $user = $this->authenticateQuietly($request);
+            } catch (\Throwable $error) {
+                return $this->reject($request, new AuthUnavailableException(previous: $error))
+                    ->withHeader('Retry-After', '5');
+            }
             $response = $this->downstream($request, $handler);
 
             return $user === null ? $response : $response->withHeader('X-Authz-Version', (string) $user->authzVersion);
@@ -75,7 +81,7 @@ final class AuthMiddleware implements MiddlewareInterface
     {
         try {
             return $this->authenticate($request);
-        } catch (\Throwable) {
+        } catch (UnauthenticatedException|SessionExpiredException) {
             return null;
         }
     }
