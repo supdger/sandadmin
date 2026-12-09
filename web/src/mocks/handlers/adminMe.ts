@@ -50,6 +50,11 @@ const MENU_PERMISSION: Record<string, string> = {
   'system:announcement': 'system:announcement:index',
   'system:plugin': 'system:plugin:index',
   'system:update': 'system:update:index',
+  'system:settings': 'system:settings:index',
+  'system:monitor': 'system:monitor:index',
+  'system:login-log': 'system:login-log:index',
+  'system:online-user': 'system:online-user:index',
+  'system:audit-log': 'system:audit-log:index',
   'plugin:sand-hello:home': 'sand_hello:page:read',
 };
 

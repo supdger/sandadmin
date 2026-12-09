@@ -25,6 +25,11 @@ export const PATH_SYSTEM_MENU = '/system/menu';
 export const PATH_SYSTEM_PLUGINS = '/system/plugins';
 export const PATH_SYSTEM_UPDATE = '/system/update';
 export const PATH_SYSTEM_TASKS = '/system/tasks';
+export const PATH_SYSTEM_MONITOR = '/system/monitor';
+export const PATH_SYSTEM_SETTINGS = '/system/settings';
+export const PATH_SYSTEM_LOGIN_LOG = '/system/login-log';
+export const PATH_SYSTEM_ONLINE_USERS = '/system/online-users';
+export const PATH_SYSTEM_AUDIT_LOG = '/system/audit-log';
 
 export const PATH_DATA_DICT = '/data/dict';
 export const PATH_DATA_FILE = '/data/file';

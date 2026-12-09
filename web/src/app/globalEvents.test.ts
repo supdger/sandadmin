@@ -18,6 +18,7 @@ describe('bindGlobalEvents', () => {
     setToken('mock-admin-token');
     const queryClient = new QueryClient();
     queryClient.setQueryData(ME_QUERY_KEY, { id: 'u1' });
+    queryClient.setQueryData(['v1', 'login-logs'], { items: [] });
     const router = fakeRouter('/system/user', '?x=1');
     const unbind = bindGlobalEvents(router, queryClient);
 
@@ -25,6 +26,7 @@ describe('bindGlobalEvents', () => {
 
     expect(getToken()).toBeNull();
     expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeUndefined();
+    expect(queryClient.getQueryData(['v1', 'login-logs'])).toBeUndefined();
     expect(router.navigate).toHaveBeenCalledWith(
       `/login?redirect=${encodeURIComponent('/system/user?x=1')}`,
       { replace: true },

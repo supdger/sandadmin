@@ -5,7 +5,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider, type RouteObject } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n/i18n';
 import { env } from '@/config/env';
@@ -87,7 +87,7 @@ function renderShell(entry = '/') {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { router, nav: () => container.querySelector('.semi-navigation') as HTMLElement };
+  return { router, queryClient, nav: () => container.querySelector('.semi-navigation') as HTMLElement };
 }
 
 describe('AppShell', () => {
@@ -232,7 +232,8 @@ describe('AppShell', () => {
     setToken('mock-admin-token');
     mockMe();
 
-    const { router, nav } = renderShell('/');
+    const { router, queryClient, nav } = renderShell('/');
+    const clearSpy = vi.spyOn(queryClient, 'clear');
     await waitFor(() => expect(nav()).toBeTruthy());
 
     await userEvent.click(await screen.findByText('管理员'));
@@ -242,6 +243,7 @@ describe('AppShell', () => {
       expect(router.state.location.pathname).toBe('/login');
     });
     expect(getToken()).toBeNull();
+    expect(clearSpy).toHaveBeenCalledTimes(1);
   });
 
   it('shows the backend reason when the logout request is rejected', async () => {
@@ -293,7 +295,7 @@ describe('AppShell', () => {
     });
   });
 
-  it('links 个人设置 and 修改密码 from the avatar menu', async () => {
+  it('links 个人中心 and 修改密码 from the avatar menu', async () => {
     setToken('mock-admin-token');
     mockMe();
 
@@ -301,7 +303,7 @@ describe('AppShell', () => {
     await waitFor(() => expect(nav()).toBeTruthy());
 
     await userEvent.click(await screen.findByText('管理员'));
-    await userEvent.click(await screen.findByText('个人设置'));
+    await userEvent.click(await screen.findByText('个人中心'));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/profile');
     });

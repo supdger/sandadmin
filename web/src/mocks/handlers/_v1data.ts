@@ -343,6 +343,37 @@ export const mockPermissionTree: PermissionGroup[] = [
           { code: 'system:update:upload', action: 'upload', label: '上传升级包' },
         ],
       },
+      {
+        menu_key: 'system:login-log',
+        title: '登录日志',
+        actions: [
+          { code: 'system:login-log:index', action: 'index', label: '查看本人' },
+          { code: 'system:login-log:all', action: 'all', label: '查看全部' },
+        ],
+      },
+      {
+        menu_key: 'system:online-user',
+        title: '在线用户',
+        actions: [{ code: 'system:online-user:index', action: 'index', label: '查看' }],
+      },
+      {
+        menu_key: 'system:audit-log',
+        title: '操作审计',
+        actions: [{ code: 'system:audit-log:index', action: 'index', label: '查看' }],
+      },
+      {
+        menu_key: 'system:monitor',
+        title: '服务监控',
+        actions: [{ code: 'system:monitor:index', action: 'index', label: '查看' }],
+      },
+      {
+        menu_key: 'system:settings',
+        title: '外观设置',
+        actions: [
+          { code: 'system:settings:index', action: 'index', label: '查看' },
+          { code: 'system:settings:update', action: 'update', label: '保存' },
+        ],
+      },
     ],
   },
 ];
@@ -405,6 +436,22 @@ export function buildMenuTree(): MenuTree {
           { key: 'system:plugin', type: 'page', title: '插件管理', icon: 'layers', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/plugins' },
           { key: 'system:update', type: 'page', title: '系统更新', icon: 'refresh', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/update' },
           { key: 'system:task', type: 'page', title: '任务中心', icon: 'clock', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/tasks' },
+          { key: 'system:settings', type: 'page', title: '外观设置', icon: 'setting', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/settings' },
+          { key: 'system:monitor', type: 'page', title: '服务监控', icon: 'chart', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/monitor' },
+        ],
+      },
+      {
+        key: 'security',
+        type: 'group',
+        title: '安全中心',
+        icon: 'safe',
+        source: { kind: 'system' },
+        visible: true,
+        locked: { move: false, hide: false },
+        children: [
+          { key: 'system:login-log', type: 'page', title: '登录日志', icon: 'list', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/login-log' },
+          { key: 'system:online-user', type: 'page', title: '在线用户', icon: 'user', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/online-users' },
+          { key: 'system:audit-log', type: 'page', title: '操作审计', icon: 'eye', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/audit-log' },
         ],
       },
       {

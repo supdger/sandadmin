@@ -8,6 +8,7 @@ import {
   Progress,
   Select,
   Table,
+  Tabs,
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
@@ -22,9 +23,10 @@ import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
 import { useUrlQuery, type UrlQueryFields } from '@/hooks/useUrlQuery';
-import { adminErrorMessage } from '@/lib/adminError';
+import { adminErrorMessage, isAdminForbidden } from '@/lib/adminError';
 import { formatDateTime } from '@/lib/format';
 import { saveDownloadedFile } from '@/pages/org/shared/download';
+import { SchedulesPanel } from './SchedulesPanel';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
 import { TaskStateTag } from './TaskStateTag';
 
@@ -35,6 +37,7 @@ const URL_FIELDS: UrlQueryFields = {
   state: {},
   mine: { kind: 'boolean' },
   page: { defaultValue: 1, kind: 'number' },
+  section: {},
 };
 
 const STATE_OPTIONS: TaskState[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
@@ -52,6 +55,7 @@ export function TasksPage() {
   const state = values.state as TaskState | undefined;
   const mine = values.mine === true;
   const page = (values.page as number | undefined) ?? 1;
+  const section = values.section === 'schedules' ? 'schedules' : 'runs';
 
   const [typeInput, setTypeInput] = useState(type);
   const lastPushed = useRef(type);
@@ -82,6 +86,7 @@ export function TasksPage() {
         page,
         page_size: PAGE_SIZE,
       }),
+    enabled: section === 'runs',
   });
   const tasks = useMemo(() => listQuery.data?.items ?? [], [listQuery.data]);
   const total = listQuery.data?.total ?? 0;
@@ -100,6 +105,11 @@ export function TasksPage() {
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['v1', 'tasks'] });
+    void queryClient.invalidateQueries({ queryKey: ['v1', 'schedules'] });
+  };
+
+  const handleSectionChange = (key: string) => {
+    setValues({ section: key === 'schedules' ? 'schedules' : undefined, page: 1 });
   };
 
   const columns: ColumnProps<Task>[] = [
@@ -187,6 +197,15 @@ export function TasksPage() {
         }
       />
 
+      <Tabs activeKey={section} onChange={handleSectionChange} type="button">
+        <Tabs.TabPane itemKey="runs" tab={t('sections.runs')} />
+        <Tabs.TabPane itemKey="schedules" tab={t('sections.schedules')} />
+      </Tabs>
+
+      {section === 'schedules' ? (
+        <SchedulesPanel />
+      ) : (
+        <>
       <div className="flex flex-wrap items-center gap-3">
         <Input
           value={typeInput}
@@ -220,7 +239,7 @@ export function TasksPage() {
         <Table columns={columns} dataSource={[]} loading pagination={false} />
       ) : listQuery.isError && tasks.length === 0 ? (
         <ErrorState
-          kind="error"
+          kind={isAdminForbidden(listQuery.error) ? '403' : 'error'}
           error={listQuery.error}
           onRetry={refresh}
           showHome={false}
@@ -249,6 +268,8 @@ export function TasksPage() {
       )}
 
       <TaskDetailDrawer taskId={detailId} onClose={() => setDetailId(null)} />
+        </>
+      )}
     </div>
   );
 }

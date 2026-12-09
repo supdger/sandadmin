@@ -2,7 +2,7 @@ import { HttpResponse, type HttpHandler } from 'msw';
 import { http } from 'msw';
 
 import type { Task } from '@/api/v1/tasks';
-import { failV1, okV1, queryPage, queryParam, requireUser, v1Base } from './_v1';
+import { failV1, okV1, queryPage, queryParam, requirePermission, v1Base } from './_v1';
 import { authzVersion, mockTasks, pollTask } from './_v1data';
 
 const TASK_CSV_HEADER = 'username,nickname,phone,email,dept_name,status\n';
@@ -13,7 +13,7 @@ function findTask(id: string) {
 
 export default [
   http.get(`${v1Base}/tasks`, ({ request }) => {
-    const auth = requireUser(request);
+    const auth = requirePermission(request, 'system:task:index');
     if ('response' in auth) return auth.response;
     const url = new URL(request.url);
     const type = queryParam(url, 'type');
@@ -34,7 +34,7 @@ export default [
   }),
 
   http.get(`${v1Base}/tasks/:taskId`, ({ request, params }) => {
-    const auth = requireUser(request);
+    const auth = requirePermission(request, 'system:task:index');
     if ('response' in auth) return auth.response;
     const task = findTask(String(params.taskId));
     if (!task) {
@@ -48,7 +48,7 @@ export default [
   }),
 
   http.get(`${v1Base}/tasks/:taskId/download`, ({ request, params }) => {
-    const auth = requireUser(request);
+    const auth = requirePermission(request, 'system:task:index');
     if ('response' in auth) return auth.response;
     const task = findTask(String(params.taskId));
     if (!task) {
