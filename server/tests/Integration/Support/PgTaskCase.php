@@ -22,7 +22,7 @@ use Sandadmin\Task\TaskHandlerCatalog;
 
 /**
  * 需要真实数据库的任务集成测试基类，按 SAND_TEST_DB_URL 的 scheme
- * 支持 pgsql 与 mysql 两方言。未设置、解析失败或连不上时全部跳过；
+ * 支持 pgsql 与 mysql 两方言。未设置、解析失败或连不上时直接判失败；
  * 表结构须已应用 0001 基线迁移，测试自身不建表。
  */
 abstract class PgTaskCase extends TestCase
@@ -69,7 +69,7 @@ abstract class PgTaskCase extends TestCase
     protected function setUp(): void
     {
         if (!self::$available) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向已应用基线迁移的 PostgreSQL 或 MySQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向已应用基线迁移的 PostgreSQL 或 MySQL');
         }
         self::pdo()->exec('DELETE FROM sand_system_task_run');
     }
@@ -96,7 +96,7 @@ abstract class PgTaskCase extends TestCase
     /**
      * @param array<string, mixed> $config
      */
-    protected static function executor(array $config = []): TaskExecutor
+    protected static function executor(array $config = [], ?\Sandadmin\Task\Clock $clock = null): TaskExecutor
     {
         $merged = $config + [
             'lease_seconds' => 60,
@@ -105,8 +105,9 @@ abstract class PgTaskCase extends TestCase
             'default_concurrency' => 4,
             'poll_interval' => 1.0,
             'max_batch' => 10,
+            'retry_jitter_basis_points' => 0,
         ];
-        $clock = new SystemClock();
+        $clock ??= new SystemClock();
         $store = self::store();
 
         return new TaskExecutor(
@@ -176,6 +177,12 @@ abstract class PgTaskCase extends TestCase
      * 只按 SAND_TEST_DB_URL 建一条 PDO 连接，解析与 DSN 生成走
      * DatabaseConfig，不再手写 scheme 判断。
      */
+    /** 双 worker 用例使用独立连接，避免把同一 PDO 的状态误当跨进程并发证明。 */
+    protected static function freshConnection(): ?\PDO
+    {
+        return self::connect();
+    }
+
     private static function connect(): ?\PDO
     {
         $url = getenv('SAND_TEST_DB_URL');

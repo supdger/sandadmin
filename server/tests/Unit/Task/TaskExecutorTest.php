@@ -48,6 +48,7 @@ final class TaskExecutorTest extends TestCase
             'max_attempts' => 3,
             'timeout_seconds' => 300,
             'default_concurrency' => 4,
+            'retry_jitter_basis_points' => 0,
         ];
 
         return new TaskExecutor(
@@ -81,13 +82,36 @@ final class TaskExecutorTest extends TestCase
         self::assertSame($dispatched->publicId, $done->publicId);
     }
 
+    public function testIdempotentDispatchDoesNotRepeatExternalSideEffect(): void
+    {
+        $first = $this->dispatcher->dispatch('effect', [], 7, 'same-effect');
+        $second = $this->dispatcher->dispatch('effect', [], 7, 'same-effect');
+        self::assertSame($first->publicId, $second->publicId);
+        $handler = new class implements TaskHandler {
+            public int $count = 0;
+
+            public function handle(TaskRun $task, TaskProgress $progress): ?array
+            {
+                $this->count++;
+
+                return null;
+            }
+        };
+        $executor = $this->executor(['effect' => $handler]);
+
+        self::assertNotNull($executor->tick());
+        self::assertNull($executor->tick());
+        self::assertSame(1, $handler->count);
+    }
+
     public function testTickFailsUnknownType(): void
     {
         $this->dispatcher->dispatch('missing.handler', [], 7);
         $done = $this->executor()->tick();
         self::assertNotNull($done);
-        self::assertSame(TaskState::Failed, $done->state);
+        self::assertSame(TaskState::Queued, $done->state);
         self::assertSame('unknown_type', $done->errorCode);
+        self::assertNotNull($done->availableTime);
     }
 
     public function testTickFailsThrowingHandler(): void
@@ -102,8 +126,9 @@ final class TaskExecutorTest extends TestCase
             },
         ])->tick();
         self::assertNotNull($done);
-        self::assertSame(TaskState::Failed, $done->state);
+        self::assertSame(TaskState::Queued, $done->state);
         self::assertSame('handler_failed', $done->errorCode);
+        self::assertNotNull($done->availableTime);
     }
 
     public function testTickFailsOnTimeoutDuringProgress(): void
@@ -123,10 +148,11 @@ final class TaskExecutorTest extends TestCase
                 return null;
             }
         };
-        $done = $this->executor(['slow' => $handler], ['timeout_seconds' => 300])->tick();
+        $done = $this->executor(['slow' => $handler], ['timeout_seconds' => 300, 'lease_seconds' => 500])->tick();
         self::assertNotNull($done);
-        self::assertSame(TaskState::Failed, $done->state);
+        self::assertSame(TaskState::Queued, $done->state);
         self::assertSame('timeout', $done->errorCode);
+        self::assertNotNull($done->availableTime);
     }
 
     public function testTickMarksTimeoutWhenHandlerOutlivesDeadline(): void
@@ -144,13 +170,14 @@ final class TaskExecutorTest extends TestCase
                 return null;
             }
         };
-        $done = $this->executor(['slow2' => $handler], ['timeout_seconds' => 300])->tick();
+        $done = $this->executor(['slow2' => $handler], ['timeout_seconds' => 300, 'lease_seconds' => 500])->tick();
         self::assertNotNull($done);
-        self::assertSame(TaskState::Failed, $done->state);
+        self::assertSame(TaskState::Queued, $done->state);
         self::assertSame('timeout', $done->errorCode);
+        self::assertNotNull($done->availableTime);
     }
 
-    public function testFailedTaskStaysTerminal(): void
+    public function testFailedTaskRetriesThenEntersDeadLetterQueue(): void
     {
         $this->dispatcher->dispatch('boom', [], 7);
         $executor = $this->executor([
@@ -162,12 +189,26 @@ final class TaskExecutorTest extends TestCase
             },
         ], ['max_attempts' => 2]);
 
-        $done = $executor->tick();
-        self::assertSame(TaskState::Failed, $done?->state);
-        self::assertSame('handler_failed', $done->errorCode);
-        // failed 是终态：不会被再次认领
-        self::assertNull($executor->tick());
-        self::assertSame(1, $done->attempt);
+        $first = $executor->tick();
+        self::assertSame(TaskState::Queued, $first?->state);
+        self::assertSame(1, $first->attempt);
+        self::assertSame('2026-11-10 00:00:05', $first->availableTime?->format('Y-m-d H:i:s'));
+        // 未到退避点不能重领，防止失败风暴
+        $blocked = $executor->tick();
+        self::assertNull($blocked);
+
+        $this->clock->advance(5);
+        $second = $executor->tick();
+        if (!$second instanceof TaskRun) {
+            self::fail('第二次执行应返回任务');
+        }
+        self::assertSame(TaskState::Failed, $second->state);
+        self::assertSame(2, $second->attempt);
+        self::assertSame('handler_failed', $second->errorCode);
+        self::assertNotNull($second->deadLetterTime);
+        // 死信是终态：不会被再次认领
+        $blocked = $executor->tick();
+        self::assertNull($blocked);
     }
 
     public function testLeaseExpiryAllowsReclaim(): void
@@ -218,7 +259,8 @@ final class TaskExecutorTest extends TestCase
         $second = $this->store->claimNext('w2', $this->clock->now(), $config->claimPolicy());
         self::assertNull($second);
         // 第一个完成后第二个可被认领
-        $this->store->markSucceeded($first->publicId, 'w1', null, $this->clock->now());
+        self::assertNotNull($first->leaseToken);
+        $this->store->markSucceeded($first->publicId, $first->leaseToken, null, $this->clock->now());
         $third = $this->store->claimNext('w2', $this->clock->now(), $config->claimPolicy());
         self::assertNotNull($third);
         self::assertNotSame($first->publicId, $third->publicId);
@@ -247,7 +289,8 @@ final class TaskExecutorTest extends TestCase
         $claimed = $this->store->claimNext('w1', $this->clock->now(), $config->claimPolicy());
         self::assertNotNull($claimed);
         $this->clock->advance(8);
-        $this->store->reportProgress($claimed->publicId, 'w1', '处理中', 50, $this->clock->now(), 10);
+        self::assertNotNull($claimed->leaseToken);
+        $this->store->reportProgress($claimed->publicId, $claimed->leaseToken, '处理中', 50, $this->clock->now(), 10);
         $task = $this->store->findByPublicId($claimed->publicId);
         self::assertSame(50, $task?->progress);
         self::assertSame('处理中', $task->stage);
@@ -271,8 +314,9 @@ final class TaskExecutorTest extends TestCase
             }
         };
         $done = $this->executor(['big' => $handler])->tick();
-        self::assertSame(TaskState::Failed, $done?->state);
+        self::assertSame(TaskState::Queued, $done?->state);
         self::assertSame('invalid_result', $done->errorCode);
+        self::assertNotNull($done->availableTime);
     }
 
     public function testTickBindsRequestScopeDuringHandle(): void

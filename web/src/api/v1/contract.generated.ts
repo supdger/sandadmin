@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:8709c696579fa0fd876e4546d282422ee10a1717069f5e7a238e089e4ebf158b
+// 源哈希: sha256:0ab95ada71755326a090d95a5d744b11ee8796cc4528d7f7b6fb99d2aaf30beb
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -1093,7 +1093,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     method: 'PUT',
     path: '/api/admin/v1/scheduled-tasks/{code}',
     operationId: 'scheduledTasksUpdate',
-    permissionKind: 'authenticated',
+    permissionKind: 'super',
     permissionCodes: [],
     errorCodes: ['TASK_NOT_FOUND', 'TASK_SCHEDULE_INVALID'],
     tags: ['system'],

@@ -12,16 +12,13 @@ namespace Sandadmin\Task;
 use Psr\Log\LoggerInterface;
 use Sandadmin\Http\RequestIds;
 use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Infra\Runtime\ResidentMemoryGuard;
 
 /**
- * 单轮执行：认领一个任务、交给对应处理器、按结果回写终态。
- * 租约、并发上限、重试次数由 TaskClaimPolicy 在认领阶段保证；
- * 超时由 TaskProgress 心跳与执行器兜底双重判定。
- *
- * 可观测：认领后把 payload.__context.request_id（TaskDispatcher 写入的
- * 发起请求编号）连同 task_id、attempt 绑进 RequestScope，本任务期间的
- * Log 记录自动带这三个字段；结束 finally 清空，不串到下一任务。
- * __context 是保留键，handler 约定不读。
+ * 单轮执行：认领一个任务、交给对应处理器、按结果回写成功/重试/死信。
+ * 租约、并发上限、重试次数由 TaskClaimPolicy 在认领阶段保证；失败后的
+ * 延迟可见时间由 RetryPolicy 计算。每个任务收尾强制 sweep 常驻内存，
+ * 上下文、日志作用域、事务或缓存清理失败都会让本次执行失败并重试/入死信。
  */
 final class TaskExecutor
 {
@@ -39,21 +36,43 @@ final class TaskExecutor
         private readonly TaskConfig $config,
         private readonly ?RequestScope $scope = null,
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?ResidentMemoryGuard $memoryGuard = null,
     ) {
     }
 
-    /**
-     * 执行一个任务并返回其最新状态；没有可认领任务时返回 null。
-     */
+    public function workerId(): string
+    {
+        return $this->workerId;
+    }
+
+    /** 只认领不执行；worker 用它支持「停机时已认领但未开始则归还租约」。 */
+    public function claim(): ?TaskRun
+    {
+        return $this->store->claimNext($this->workerId, $this->clock->now(), $this->config->claimPolicy());
+    }
+
+    /** 执行一个任务并返回其最新状态；没有可认领任务时返回 null。 */
     public function tick(): ?TaskRun
     {
-        $now = $this->clock->now();
-        $claimed = $this->store->claimNext($this->workerId, $now, $this->config->claimPolicy());
+        $claimed = $this->claim();
         if ($claimed === null) {
             return null;
         }
+
+        return $this->runClaimed($claimed);
+    }
+
+    /** 执行已认领任务；调用方必须保证该任务租约属于当前 worker。 */
+    public function runClaimed(TaskRun $claimed): ?TaskRun
+    {
         $publicId = $claimed->publicId;
+        $leaseToken = $claimed->leaseToken;
+        if ($leaseToken === null) {
+            throw new TaskStorageException('任务认领缺少租约令牌');
+        }
+        $now = $this->clock->now();
         $scope = $this->scope ?? new RequestScope();
+        $guard = $this->memoryGuard ?? new ResidentMemoryGuard(scope: $scope);
         $scope->bind($this->contextRequestId($claimed->payload), $publicId, $claimed->attempt);
 
         try {
@@ -65,28 +84,39 @@ final class TaskExecutor
                 $this->store,
                 $this->clock,
                 $publicId,
-                $this->workerId,
+                $leaseToken,
                 $this->config->leaseSeconds,
                 $deadline,
             );
             $result = $handler->handle($claimed, $progress);
             $this->assertResult($result);
+            $residues = $guard->sweep();
+            if ($residues !== []) {
+                throw new TaskResidueException($residues);
+            }
             if ($deadline !== null && $this->clock->now() >= $deadline) {
-                $this->store->markFailed($publicId, $this->workerId, 'timeout', '任务执行超时', $this->clock->now());
+                $this->finishFailure($claimed, 'timeout', '任务执行超时');
             } else {
-                $this->store->markSucceeded($publicId, $this->workerId, $result, $this->clock->now());
+                $this->store->markSucceeded($publicId, $leaseToken, $result, $this->clock->now());
             }
         } catch (TaskTimeoutException) {
-            $this->finishFailed($publicId, 'timeout', '任务执行超时');
+            $this->finishFailure($claimed, 'timeout', '任务执行超时');
         } catch (UnknownTaskTypeException) {
-            $this->finishFailed($publicId, 'unknown_type', '任务类型未注册');
+            $this->finishFailure($claimed, 'unknown_type', '任务类型未注册');
+        } catch (TaskResidueException $exception) {
+            $this->report($exception, $publicId);
+            $this->finishFailure($claimed, 'resident_residue', '任务执行环境清理失败');
         } catch (InvalidTaskException) {
-            $this->finishFailed($publicId, 'invalid_result', '任务结果不正确');
+            $this->finishFailure($claimed, 'invalid_result', '任务结果不正确');
         } catch (\Throwable $exception) {
             $this->report($exception, $publicId);
-            $this->finishFailed($publicId, 'handler_failed', '任务执行失败');
+            $this->finishFailure($claimed, 'handler_failed', '任务执行失败');
         } finally {
             $scope->clear();
+            $left = $guard->sweep();
+            if ($left !== []) {
+                $this->report(new TaskResidueException($left), $publicId);
+            }
         }
 
         return $this->store->findByPublicId($publicId);
@@ -130,13 +160,30 @@ final class TaskExecutor
         }
     }
 
-    private function finishFailed(string $publicId, string $errorCode, string $errorMessage): void
+    /** 失败收口：次数未耗尽按指数退避回队，耗尽后进入死信。 */
+    private function finishFailure(TaskRun $claimed, string $errorCode, string $errorMessage): void
     {
+        $now = $this->clock->now();
         try {
-            $this->store->markFailed($publicId, $this->workerId, $errorCode, $errorMessage, $this->clock->now());
+            if ($claimed->attempt < $this->config->maxAttempts) {
+                $seconds = $this->config->retryPolicy()->delaySeconds($claimed->attempt);
+                $retryTime = $now->modify(sprintf('+%d seconds', $seconds));
+                $leaseToken = $claimed->leaseToken;
+                if ($leaseToken === null) {
+                    throw new TaskStorageException('任务认领缺少租约令牌');
+                }
+                $this->store->markRetry($claimed->publicId, $leaseToken, $errorCode, $errorMessage, $now, $retryTime);
+
+                return;
+            }
+            $leaseToken = $claimed->leaseToken;
+            if ($leaseToken === null) {
+                throw new TaskStorageException('任务认领缺少租约令牌');
+            }
+            $this->store->markDead($claimed->publicId, $leaseToken, $errorCode, $errorMessage, $now);
         } catch (TaskStorageException $exception) {
             // 租约已易主：记录已由新认领者接管，不再覆盖
-            $this->report($exception, $publicId);
+            $this->report($exception, $claimed->publicId);
         }
     }
 

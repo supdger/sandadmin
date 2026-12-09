@@ -22,4 +22,11 @@ return [
     'default_concurrency' => 4,
     // 单次 tick 最多连续执行的任务数
     'max_batch' => 10,
+    // 失败重试：指数退避 base*2^(attempt-1)，封顶 retry_max_seconds；
+    // jitter_basis_points 是抖动幅度万分数（2000=±20%），测试可置 0 获得确定时间。
+    'retry_base_seconds' => 5,
+    'retry_max_seconds' => 300,
+    'retry_jitter_basis_points' => 2000,
+    // worker 收到停机/重载信号后等待在途任务的软上限；超时由租约回收兜底
+    'drain_timeout_seconds' => 30,
 ];

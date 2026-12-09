@@ -39,6 +39,8 @@ final class TaskRunFixture
         ?\DateTimeImmutable $finishTime = null,
         ?\DateTimeImmutable $createTime = null,
         array $payload = [],
+        ?\DateTimeImmutable $availableTime = null,
+        ?\DateTimeImmutable $deadLetterTime = null,
     ): TaskRun {
         $now = $createTime ?? new \DateTimeImmutable('2026-11-10 00:00:00', new \DateTimeZone('UTC'));
 
@@ -61,6 +63,8 @@ final class TaskRunFixture
             finishTime: $finishTime,
             createTime: $now,
             updateTime: $now,
+            availableTime: $availableTime,
+            deadLetterTime: $deadLetterTime,
         );
     }
 

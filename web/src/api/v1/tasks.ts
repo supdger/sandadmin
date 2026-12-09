@@ -13,6 +13,8 @@ export interface Task {
   create_time: string;
   start_time: string | null;
   finish_time: string | null;
+  available_time?: string | null;
+  dead_letter_time?: string | null;
 }
 
 export interface TaskListQuery extends AdminQuery {

@@ -205,6 +205,7 @@ jobs:
         postgres_version: ["15", "17"]
     env:
       SAND_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
+      SAND_TEST_REDIS_URL: redis://127.0.0.1:6379/12
     services:
       postgres:
         image: postgres:${{ matrix.postgres_version }}
@@ -215,6 +216,15 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
@@ -229,7 +239,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: "8.4"
-          extensions: pdo_pgsql
+          extensions: pdo_pgsql, redis
           tools: composer:v2
           coverage: none
 
@@ -254,7 +264,7 @@ jobs:
           fi
 
       - name: PHPUnit integration（PostgreSQL ${{ matrix.postgres_version }}）
-        run: vendor/bin/phpunit --testsuite integration --do-not-cache-result
+        run: vendor/bin/phpunit --testsuite integration --exclude-group mysql --do-not-cache-result
 
   # MySQL 数据库集成测试：与 PostgreSQL 档同一链路——服务容器铺库、
   # 统一迁移执行器升级、基线表硬断言后跑同一套 integration。
@@ -267,6 +277,7 @@ jobs:
         mysql_version: ["8.4"]
     env:
       SAND_TEST_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3306/sand_test
+      SAND_TEST_REDIS_URL: redis://127.0.0.1:6379/12
     services:
       mysql:
         image: mysql:${{ matrix.mysql_version }}
@@ -277,6 +288,15 @@ jobs:
           - 3306:3306
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pgate_test_pw"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
@@ -291,7 +311,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: "8.4"
-          extensions: pdo_mysql
+          extensions: pdo_mysql, redis
           tools: composer:v2
           coverage: none
 
@@ -320,4 +340,4 @@ jobs:
           PHP
 
       - name: PHPUnit integration（MySQL ${{ matrix.mysql_version }}）
-        run: vendor/bin/phpunit --testsuite integration --do-not-cache-result
+        run: vendor/bin/phpunit --testsuite integration --exclude-group postgresql --do-not-cache-result

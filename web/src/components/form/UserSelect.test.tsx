@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +11,14 @@ import { UserSelect } from './UserSelect';
 function wrap({ children }: { children: ReactNode }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+async function settleSemiPositioning() {
+  // Semi Tooltip 有 100ms 定位兜底定时器；等它走完再卸载，避免 jsdom 把
+  // 测试结束后的组件内部异步异常误判成未处理异常。
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
 }
 
 describe('UserSelect', () => {
@@ -26,6 +34,7 @@ describe('UserSelect', () => {
     await userEvent.click(container.querySelector('.semi-select') as HTMLElement);
     await userEvent.click(await screen.findByText('张三 · 后端组'));
     expect(onChange).toHaveBeenCalledWith('u-zhangsan');
+    await settleSemiPositioning();
   });
 
   it('keeps a selected value visible when it is not in the result list', async () => {
@@ -48,5 +57,6 @@ describe('UserSelect', () => {
     await userEvent.click(container.querySelector('.semi-select') as HTMLElement);
     await userEvent.click(await screen.findByText('李四 · 前端组'));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith(['u-lisi']));
+    await settleSemiPositioning();
   });
 });

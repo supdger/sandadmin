@@ -157,6 +157,27 @@ final class TaskDispatcherTest extends TestCase
         $this->dispatcher->dispatch('noop', [], 7, null, "bad\nid");
     }
 
+    public function testDispatchDropsCallerProvidedQueueMetadata(): void
+    {
+        $task = $this->dispatcher->dispatch('noop', [
+            '__queue' => ['available_time' => '2000-01-01T00:00:00Z'],
+            'a' => 1,
+        ], 7);
+
+        self::assertArrayNotHasKey('__queue', $task->payload);
+        self::assertSame(1, $task->payload['a'] ?? null);
+    }
+
+    public function testDelayedDispatchKeepsAvailableTimeOutsideBusinessPayload(): void
+    {
+        $available = new \DateTimeImmutable('2026-11-10 00:05:00+00:00');
+        $task = $this->dispatcher->dispatch('noop', ['a' => 1], 7, null, null, $available);
+
+        self::assertSame($available, $task->availableTime);
+        self::assertArrayNotHasKey('__queue', $task->payload);
+        self::assertSame(1, $task->payload['a'] ?? null);
+    }
+
     public function testDispatchDerivesRequestIdFromScope(): void
     {
         $scope = new RequestScope();
