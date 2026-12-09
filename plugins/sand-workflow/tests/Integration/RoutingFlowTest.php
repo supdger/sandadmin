@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace SandWorkflow\Tests\Integration;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use SandWorkflow\Exception\ValidationException;
 use SandWorkflow\Tests\Support\IntegrationTest;
 
 final class RoutingFlowTest extends IntegrationTest
@@ -130,6 +131,37 @@ final class RoutingFlowTest extends IntegrationTest
         self::assertSame('completed', $engine->findInstance(10, $instanceId)['state']);
     }
 
+    #[DataProvider('drivers')]
+    public function testReturnFollowsActualRouteAroundSkippedParallel(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $ids = $this->publish($engine, $this->skippableParallelFlow(), 'skippableparallel');
+        $direct = $this->start($engine, $ids['definition_id'], ['amount' => 1]);
+        $directId = (int) $direct['id'];
+        $directFirst = $this->pendingTaskAt($engine, $directId, 'first');
+        $engine->approve(10, (int) $directFirst['id'], 61, '一审通过', 'skip-first-direct-' . $driver);
+        $second = $this->pendingTaskAt($engine, $directId, 'second');
+        $engine->returnBack(10, (int) $second['id'], 61, 'first', '直接路线退回', 'skip-return-direct-' . $driver);
+        self::assertSame('first', $this->pendingTaskAt($engine, $directId, 'first')['node_key']);
+
+        $through = $this->start($engine, $ids['definition_id'], ['amount' => 1000]);
+        $throughId = (int) $through['id'];
+        $throughFirst = $this->pendingTaskAt($engine, $throughId, 'first');
+        $engine->approve(10, (int) $throughFirst['id'], 61, '一审通过', 'skip-first-through-' . $driver);
+        foreach (['side_a' => 62, 'side_b' => 63] as $nodeKey => $actorId) {
+            $side = $this->pendingTaskAt($engine, $throughId, $nodeKey);
+            $engine->approve(10, (int) $side['id'], $actorId, '支线通过', 'skip-side-' . $nodeKey . '-' . $driver);
+        }
+        $throughSecond = $this->pendingTaskAt($engine, $throughId, 'second');
+        try {
+            $engine->returnBack(10, (int) $throughSecond['id'], 61, 'first', '跨并行退回', 'skip-return-cross-' . $driver);
+            self::fail('穿过并行块后不能退回并行前节点');
+        } catch (ValidationException $error) {
+            self::assertStringContainsString('并行边界', $error->getMessage());
+        }
+    }
+
     /** @return array<string, mixed> */
     private function conditionFlow(): array
     {
@@ -180,6 +212,31 @@ final class RoutingFlowTest extends IntegrationTest
                 ['id' => 'finance_second', 'type' => 'approve', 'name' => '财务二审', 'assignees' => [31], 'mode' => 'any', 'next' => 'gather'],
                 ['id' => 'people', 'type' => 'approve', 'name' => '人事审批', 'assignees' => [32], 'mode' => 'any', 'next' => 'gather'],
                 ['id' => 'gather', 'type' => 'join', 'name' => '汇聚', 'next' => 'finish'],
+                ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
+            ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function skippableParallelFlow(): array
+    {
+        return [
+            'version' => 1,
+            'nodes' => [
+                ['id' => 'start', 'type' => 'start', 'name' => '开始', 'next' => 'first'],
+                ['id' => 'first', 'type' => 'approve', 'name' => '一审', 'assignees' => [61], 'mode' => 'any', 'next' => 'decide'],
+                [
+                    'id' => 'decide',
+                    'type' => 'condition',
+                    'name' => '是否并行',
+                    'branches' => [['when' => ['field' => 'amount', 'op' => 'gte', 'value' => 1000], 'next' => 'split']],
+                    'else_next' => 'second',
+                ],
+                ['id' => 'split', 'type' => 'parallel', 'name' => '并行块', 'nexts' => ['side_a', 'side_b'], 'join' => 'gather'],
+                ['id' => 'side_a', 'type' => 'approve', 'name' => '支线甲', 'assignees' => [62], 'mode' => 'any', 'next' => 'gather'],
+                ['id' => 'side_b', 'type' => 'approve', 'name' => '支线乙', 'assignees' => [63], 'mode' => 'any', 'next' => 'gather'],
+                ['id' => 'gather', 'type' => 'join', 'name' => '并行汇聚', 'next' => 'second'],
+                ['id' => 'second', 'type' => 'approve', 'name' => '二审', 'assignees' => [61], 'mode' => 'any', 'next' => 'finish'],
                 ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
             ],
         ];

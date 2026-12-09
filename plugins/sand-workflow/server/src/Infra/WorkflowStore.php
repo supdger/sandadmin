@@ -14,7 +14,7 @@ final class WorkflowStore
     private const DEFINITION_COLUMNS = 'id, org_id, code, name, description, status, current_version_id, created_by, updated_by, version, create_time, update_time, delete_time';
     private const VERSION_COLUMNS = 'id, org_id, definition_id, revision, schema_json, checksum, request_id, state, published_by, publish_time, create_time, update_time, delete_time';
     private const INSTANCE_COLUMNS = 'id, org_id, definition_id, version_id, title, variables_json, state, business_type, business_id, request_id, started_by, ended_time, version, create_time, update_time, delete_time';
-    private const TOKEN_COLUMNS = 'id, org_id, instance_id, node_key, branch_key, epoch, state, parent_id, join_key, version, create_time, update_time, delete_time';
+    private const TOKEN_COLUMNS = 'id, org_id, instance_id, node_key, branch_key, epoch, state, parent_id, join_key, path_json, version, create_time, update_time, delete_time';
     private const TASK_COLUMNS = 'id, org_id, instance_id, token_id, node_key, node_name, epoch, sign_mode, ratio_percent, assignee_id, seat_key, state, timeout_action, due_time, reminded_time, escalate_to, acted_by, acted_time, comment, create_key, version, create_time, update_time, delete_time';
     private const RECORD_COLUMNS = 'id, org_id, instance_id, task_id, action, actor_id, target_user_id, target_node, comment, request_id, create_time, update_time, delete_time';
 
@@ -170,7 +170,7 @@ final class WorkflowStore
     {
         $sets = [];
         $params = [];
-        foreach (['node_key', 'branch_key', 'epoch', 'state', 'parent_id', 'join_key'] as $field) {
+        foreach (['node_key', 'branch_key', 'epoch', 'state', 'parent_id', 'join_key', 'path_json'] as $field) {
             if (!array_key_exists($field, $patch)) {
                 continue;
             }

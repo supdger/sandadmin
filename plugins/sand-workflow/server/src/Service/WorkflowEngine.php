@@ -219,6 +219,7 @@ final class WorkflowEngine
                     'state' => 'active',
                     'parent_id' => null,
                     'join_key' => null,
+                    'path_json' => $this->encodeJson([$startKey]),
                     'version' => 1,
                     'create_time' => $time,
                     'update_time' => null,
@@ -297,7 +298,11 @@ final class WorkflowEngine
             if (!FlowGraph::pathExists($flow, $targetNode, $currentKey)) {
                 throw new ValidationException('目标节点不是当前节点的前置节点');
             }
-            $this->assertReturnScope($flow, $targetNode, $currentKey);
+            $token = $this->store->findToken($orgId, $this->asInt($taskRow['token_id']));
+            if ($token === null) {
+                throw new NotFoundException('流程游标不存在');
+            }
+            $returnPath = $this->returnPath($flow, $token, $targetNode, $currentKey);
             $time = $this->nowText();
             $this->insertRecord($orgId, $this->asInt($instance['id']), $taskId, 'return', $actorId, null, $targetNode, $comment, $requestId);
             $this->store->updateTask($orgId, $taskId, [
@@ -312,6 +317,7 @@ final class WorkflowEngine
                 'node_key' => $targetNode,
                 'epoch' => $epoch,
                 'state' => 'active',
+                'path_json' => $this->encodeJson($returnPath),
             ], $time);
             $this->writeEvent($orgId, $this->asInt($instance['id']), 'node_returned', 'instance:' . $this->asInt($instance['id']) . ':task:' . $taskId . ':returned', [
                 'from_node' => $currentKey,
@@ -547,7 +553,11 @@ final class WorkflowEngine
         if ($nextKey === '') {
             throw new ValidationException('审批节点缺少后继');
         }
-        $this->store->updateToken($orgId, $tokenId, ['node_key' => $nextKey, 'state' => 'active'], $time);
+        $token = $this->store->findToken($orgId, $tokenId);
+        if ($token === null) {
+            throw new NotFoundException('流程游标不存在');
+        }
+        $this->store->updateToken($orgId, $tokenId, ['node_key' => $nextKey, 'state' => 'active', 'path_json' => $this->pathWith($token, $nextKey)], $time);
         $instanceId = $this->asInt($instance['id']);
         $this->writeEvent($orgId, $instanceId, 'node_completed', 'instance:' . $instanceId . ':token:' . $tokenId . ':node:' . $taskRow['node_key'] . ':completed:' . $taskRow['epoch'], [
             'node_key' => (string) $taskRow['node_key'],
@@ -607,24 +617,58 @@ final class WorkflowEngine
         ]);
     }
 
-    /** @param array<string, mixed> $flow */
-    private function assertReturnScope(array $flow, string $targetNode, string $currentKey): void
+    /** @param array<string, mixed> $flow @param array<string, mixed> $token @return list<string> */
+    private function returnPath(array $flow, array $token, string $targetNode, string $currentKey): array
     {
-        foreach (FlowGraph::nodes($flow) as $parallel) {
-            if (($parallel['type'] ?? '') !== 'parallel') {
-                continue;
+        $path = $this->tokenPath($token);
+        $targetIndex = null;
+        $currentIndex = null;
+        foreach ($path as $index => $nodeKey) {
+            if ($nodeKey === $targetNode) {
+                $targetIndex = $index;
             }
-            $parallelKey = (string) $parallel['id'];
-            $joinKey = (string) ($parallel['join'] ?? '');
-            $crossesSplit = FlowGraph::pathExists($flow, $targetNode, $parallelKey)
-                && FlowGraph::pathExists($flow, $parallelKey, $currentKey);
-            $crossesJoin = $joinKey !== ''
-                && FlowGraph::pathExists($flow, $targetNode, $joinKey)
-                && FlowGraph::pathExists($flow, $joinKey, $currentKey);
-            if ($crossesSplit || $crossesJoin) {
+            if ($nodeKey === $currentKey) {
+                $currentIndex = $index;
+            }
+        }
+        if ($targetIndex === null || $currentIndex === null || $targetIndex >= $currentIndex) {
+            throw new ValidationException('目标节点不在当前执行路径上');
+        }
+        for ($index = $targetIndex + 1; $index <= $currentIndex; $index++) {
+            $node = FlowGraph::node($flow, $path[$index]);
+            if (in_array((string) ($node['type'] ?? ''), ['parallel', 'join'], true)) {
                 throw new ValidationException('不能跨并行边界退回');
             }
         }
+
+        return array_slice($path, 0, $targetIndex + 1);
+    }
+
+    /** @param array<string, mixed> $token @return list<string> */
+    private function tokenPath(array $token): array
+    {
+        $path = $this->decodeJson((string) ($token['path_json'] ?? '[]'));
+        if (!array_is_list($path)) {
+            throw new ValidationException('流程执行路径无法解析');
+        }
+        $nodes = [];
+        foreach ($path as $nodeKey) {
+            if (!is_string($nodeKey)) {
+                throw new ValidationException('流程执行路径无法解析');
+            }
+            $nodes[] = $nodeKey;
+        }
+
+        return $nodes;
+    }
+
+    /** @param array<string, mixed> $token */
+    private function pathWith(array $token, string $nextKey): string
+    {
+        $path = $this->tokenPath($token);
+        $path[] = $nextKey;
+
+        return $this->encodeJson($path);
     }
 
     /** @param array<string, mixed> $instance */
@@ -713,7 +757,7 @@ final class WorkflowEngine
             throw new ValidationException('流程节点缺少后继');
         }
         $time = $this->nowText();
-        $this->store->updateToken($orgId, $this->asInt($token['id']), ['node_key' => $nextKey, 'state' => 'active'], $time);
+        $this->store->updateToken($orgId, $this->asInt($token['id']), ['node_key' => $nextKey, 'state' => 'active', 'path_json' => $this->pathWith($token, $nextKey)], $time);
         $this->writeEvent($orgId, $instanceId, 'node_entered', 'instance:' . $instanceId . ':token:' . $this->asInt($token['id']) . ':node:' . $nextKey . ':entered:' . $token['epoch'], [
             'node_key' => $nextKey,
         ]);
@@ -790,6 +834,7 @@ final class WorkflowEngine
                 'state' => 'active',
                 'parent_id' => $parentId,
                 'join_key' => $joinKey,
+                'path_json' => $this->pathWith($token, (string) $nextKey),
                 'version' => 1,
                 'create_time' => $time,
                 'update_time' => null,
@@ -840,6 +885,7 @@ final class WorkflowEngine
             'state' => 'active',
             'parent_id' => $parent === null || $parent['parent_id'] === null ? null : $this->asInt($parent['parent_id']),
             'join_key' => $parent === null || $parent['join_key'] === null ? null : (string) $parent['join_key'],
+            'path_json' => $this->pathWith($first, $nextKey),
         ], $time);
         $this->writeEvent($orgId, $instanceId, 'node_completed', 'instance:' . $instanceId . ':join:' . $joinKey . ':completed', [
             'node_key' => (string) $node['id'],
@@ -1046,7 +1092,7 @@ final class WorkflowEngine
         throw new ValidationException('流程必须且只能有一个开始节点');
     }
 
-    /** @param array<string, mixed> $value */
+    /** @param array<array-key, mixed> $value */
     private function encodeJson(array $value): string
     {
         if ($value === []) {
@@ -1060,7 +1106,7 @@ final class WorkflowEngine
         return $json;
     }
 
-    /** @return array<string, mixed> */
+    /** @return array<array-key, mixed> */
     private function decodeJson(string $json): array
     {
         $decoded = json_decode($json, true);

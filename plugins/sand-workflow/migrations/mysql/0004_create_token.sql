@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS sand_workflow_token (
   state varchar(20) NOT NULL,
   parent_id bigint,
   join_key varchar(80),
+  path_json text NOT NULL,
   version int NOT NULL DEFAULT 1,
   create_time datetime(6) NOT NULL,
   update_time datetime(6),
