@@ -102,6 +102,17 @@ final readonly class AiRouter
         return new AiUsage($promptTokens, $completionTokens, $highest, $currency);
     }
 
+    /** 串行回退的最坏耗时；用于配额租约覆盖整条候选链。 */
+    public function totalTimeoutMs(string $scene): int
+    {
+        $total = 0;
+        foreach ($this->routes->candidates($scene) as $candidate) {
+            $total += $candidate->timeoutMs;
+        }
+
+        return $total;
+    }
+
     private function attempt(AiProviderInterface $provider, AiRouteCandidate $candidate, AiInvocation $invocation): AiResult
     {
         $spec = $provider->profile();

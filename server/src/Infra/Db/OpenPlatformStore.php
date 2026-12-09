@@ -41,6 +41,36 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
         $this->saveRow('sand_open_api_key', $key->id, $data, ['scopes_json']);
     }
 
+    public function saveActiveKeyChange(ApiKey $expected, ApiKey $next): bool
+    {
+        $dialect = $this->dialect();
+        $params = [
+            'id' => $expected->id,
+            'prefix' => $next->prefix,
+            'secret_hash' => $next->secretHash,
+            'secret_box' => $next->secretBox,
+            'previous_secret_hash' => $next->previousSecretHash,
+            'previous_secret_box' => $next->previousSecretBox,
+            'scopes_json' => self::json($next->scopes),
+            'status' => $next->status,
+            'expire_time' => $this->nullableTime($next->expireTime),
+            'revoke_time' => $this->nullableTime($next->revokeTime),
+            'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
+            'expected_hash' => $expected->secretHash,
+            'expected_previous' => $expected->previousSecretHash ?? '',
+        ];
+        $sql = 'UPDATE ' . $dialect->identifier('sand_open_api_key')
+            . ' SET prefix = :prefix, secret_hash = :secret_hash, secret_box = :secret_box,'
+            . ' previous_secret_hash = :previous_secret_hash, previous_secret_box = :previous_secret_box,'
+            . ' scopes_json = ' . $dialect->jsonParameter(':scopes_json') . ', status = :status,'
+            . ' expire_time = :expire_time, revoke_time = :revoke_time, update_time = :update_time'
+            . ' WHERE id = :id AND status = 1 AND revoke_time IS NULL'
+            . ' AND secret_hash = :expected_hash AND COALESCE(previous_secret_hash, \'\') = :expected_previous';
+        $affected = $this->connection->executeStatement($sql, $params);
+
+        return $affected === 1;
+    }
+
     public function findKey(string $id): ?ApiKey
     {
         $row = $this->connection->createQueryBuilder()
@@ -80,6 +110,28 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
             'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
         ];
         $this->saveRow('sand_open_webhook_subscription', $subscription->id, $data, ['topics_json']);
+    }
+
+    public function resetSubscriptionFailures(string $subscriptionId): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE sand_open_webhook_subscription SET failure_count = 0, update_time = :update_time WHERE id = :id',
+            ['update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))), 'id' => $subscriptionId],
+        );
+    }
+
+    public function incrementSubscriptionFailure(string $subscriptionId, int $disableThreshold): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE sand_open_webhook_subscription SET failure_count = failure_count + 1,'
+            . ' status = CASE WHEN failure_count + 1 >= :threshold THEN 2 ELSE status END, update_time = :update_time'
+            . ' WHERE id = :id',
+            [
+                'threshold' => max(1, $disableThreshold),
+                'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
+                'id' => $subscriptionId,
+            ],
+        );
     }
 
     public function findSubscription(string $id): ?WebhookSubscription
@@ -141,6 +193,31 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
         $this->saveRow('sand_open_webhook_delivery', $delivery->id, $this->deliveryValues($delivery));
     }
 
+    public function saveClaimedDelivery(WebhookDelivery $delivery, \DateTimeImmutable $leaseEnd): bool
+    {
+        $values = $this->deliveryValues($delivery);
+        $values['id'] = $delivery->id;
+        $values['lease_end'] = $this->timeValue($leaseEnd);
+        $affected = $this->connection->executeStatement(
+            'UPDATE sand_open_webhook_delivery SET state = :state, attempt_count = :attempt_count, next_time = :next_time,'
+            . ' response_status = :response_status, error = :error, update_time = :update_time'
+            . ' WHERE id = :id AND attempt_count = :expected_count AND next_time = :lease_end',
+            [
+                'state' => $values['state'],
+                'attempt_count' => $values['attempt_count'],
+                'next_time' => $values['next_time'],
+                'response_status' => $values['response_status'],
+                'error' => $values['error'],
+                'update_time' => $values['update_time'],
+                'id' => $values['id'],
+                'expected_count' => $delivery->attemptCount,
+                'lease_end' => $values['lease_end'],
+            ],
+        );
+
+        return $affected === 1;
+    }
+
     public function findDelivery(string $subscriptionId, string $eventId): ?WebhookDelivery
     {
         $row = $this->connection->createQueryBuilder()
@@ -155,22 +232,45 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
     }
 
     /** @return list<WebhookDelivery> */
-    public function dueDeliveries(\DateTimeImmutable $now, int $limit): array
+    public function claimDueDeliveries(\DateTimeImmutable $now, int $limit, int $leaseSeconds): array
     {
-        $rows = $this->connection->createQueryBuilder()
-            ->select('id', 'subscription_id', 'org_key', 'event_id', 'topic', 'payload', 'state', 'attempt_count', 'next_time', 'response_status', 'error')
-            ->from('sand_open_webhook_delivery')
-            ->where('state = :state')->andWhere('next_time <= :now')
-            ->setParameter('state', 'pending')
-            ->setParameter('now', $this->timeValue($now))
-            ->addOrderBy('next_time', 'ASC')
-            ->setMaxResults(max(1, $limit))
-            ->executeQuery()->iterateAssociative();
-        $items = [];
-        foreach ($rows as $row) {
-            $items[] = $this->deliveryRow($row);
-        }
-        return $items;
+        $leaseEnd = $now->modify('+' . max(1, $leaseSeconds) . ' seconds');
+
+        return $this->connection->transactional(function (Connection $connection) use ($now, $limit, $leaseEnd): array {
+            $builder = $connection->createQueryBuilder()
+                ->select('id', 'subscription_id', 'org_key', 'event_id', 'topic', 'payload', 'state', 'attempt_count', 'next_time', 'response_status', 'error')
+                ->from('sand_open_webhook_delivery')
+                ->where('state = :state')->andWhere('next_time <= :now')
+                ->addOrderBy('next_time', 'ASC')
+                ->setMaxResults(max(1, $limit));
+            $rows = $connection->fetchAllAssociative(
+                $builder->getSQL() . ' FOR UPDATE SKIP LOCKED',
+                ['state' => 'pending', 'now' => $this->timeValue($now)],
+            );
+            $items = [];
+            foreach ($rows as $row) {
+                $delivery = $this->deliveryRow($row);
+                $claimedCount = $delivery->attemptCount + 1;
+                $affected = $connection->executeStatement(
+                    'UPDATE sand_open_webhook_delivery SET attempt_count = :count, next_time = :lease_end, update_time = :update_time'
+                    . ' WHERE id = :id AND state = \'pending\' AND next_time <= :now',
+                    [
+                        'count' => $claimedCount,
+                        'lease_end' => $this->timeValue($leaseEnd),
+                        'update_time' => $this->timeValue(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
+                        'id' => $delivery->id,
+                        'now' => $this->timeValue($now),
+                    ],
+                );
+                if ($affected === 1) {
+                    $delivery->attemptCount = $claimedCount;
+                    $delivery->nextTime = $leaseEnd;
+                    $items[] = $delivery;
+                }
+            }
+
+            return $items;
+        });
     }
 
     /** @return array<string, string|int|null> */

@@ -176,6 +176,99 @@ final class DatabaseAiStoreTest extends TestCase
         }
     }
 
+
+    public function testExpiredLeaseSettlementAndConcurrentReserveNeverExceedCap(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            throw new \RuntimeException('integration 套件必须有 SAND_TEST_DB_URL');
+        }
+        if (!function_exists('pcntl_fork')) {
+            throw new \RuntimeException('并发集成测试必须有 pcntl');
+        }
+        $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        try {
+            $this->createTables($conn);
+            $clock = new FixedClock();
+            $quota = new DatabaseQuotaStore($conn, new SnowflakeGenerator(20, $clock, 10), $clock);
+            $lease = $quota->reserve(1, '2026-11', 60, 0, 100, 0, 1);
+            $conn->executeStatement(
+                'UPDATE sand_ai_quota_lease SET expire_time = :expired WHERE lease_id = :lease',
+                ['expired' => '2000-01-01 00:00:00', 'lease' => $lease->leaseId],
+            );
+            $dir = sys_get_temp_dir() . '/sand-ai-lease-race-' . bin2hex(random_bytes(6));
+            if (!mkdir($dir) && !is_dir($dir)) {
+                throw new \RuntimeException('配额租约竞态临时目录创建失败');
+            }
+            $startFile = $dir . '/start';
+            $conn->close();
+            $pids = [];
+            foreach (['settle', 'reserve'] as $index => $mode) {
+                $pid = pcntl_fork();
+                if ($pid === -1) {
+                    throw new \RuntimeException('配额租约竞态测试 fork 失败');
+                }
+                if ($pid === 0) {
+                    $result = 'error';
+                    try {
+                        $child = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+                        $childClock = new FixedClock();
+                        $childQuota = new DatabaseQuotaStore($child, new SnowflakeGenerator(30 + $index, $childClock, 10), $childClock);
+                        while (!is_file($startFile)) {
+                            usleep(1000);
+                        }
+                        if ($mode === 'settle') {
+                            $childQuota->settle($lease, 60, 0);
+                            $result = 'settle-ok';
+                        } else {
+                            try {
+                                $childQuota->reserve(1, '2026-11', 50, 0, 100, 0, 1);
+                                $result = 'reserve-ok';
+                            } catch (AiException $error) {
+                                $result = $error->errorCode() === 'AI_QUOTA_EXCEEDED' ? 'quota-rejected' : 'error';
+                            }
+                        }
+                        $child->close();
+                    } catch (\Throwable) {
+                        $result = 'error';
+                    }
+                    file_put_contents($dir . '/' . $mode . '.result', $result, LOCK_EX);
+                    exit(0);
+                }
+                $pids[] = $pid;
+            }
+            file_put_contents($startFile, '1', LOCK_EX);
+            foreach ($pids as $pid) {
+                pcntl_waitpid($pid, $status);
+            }
+            $results = [];
+            foreach (['settle', 'reserve'] as $mode) {
+                $file = $dir . '/' . $mode . '.result';
+                $results[$mode] = is_file($file) ? trim((string) file_get_contents($file)) : 'missing';
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+            if (is_file($startFile)) {
+                unlink($startFile);
+            }
+            rmdir($dir);
+            $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+
+            self::assertSame('settle-ok', $results['settle'], implode(',', $results));
+            self::assertSame('quota-rejected', $results['reserve'], implode(',', $results));
+            self::assertSame(60, $this->intValue($conn->fetchOne(
+                'SELECT used_tokens FROM sand_ai_quota WHERE org_id = 1 AND period_month = :period',
+                ['period' => '2026-11'],
+            )));
+        } finally {
+            $this->dropTables($conn);
+            if ($conn->isConnected()) {
+                $conn->close();
+            }
+        }
+    }
+
     public function testConcurrentConfirmationConsumesOnlyOnce(): void
     {
         $url = getenv('SAND_TEST_DB_URL');

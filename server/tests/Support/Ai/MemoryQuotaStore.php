@@ -21,7 +21,9 @@ final class MemoryQuotaStore implements AiQuotaStore
 
     private int $next = 0;
 
-    public function reserve(int $orgId, string $period, int $tokens, int $costMicros, int $tokenLimit, int $costLimit): AiQuotaLease
+    public ?int $lastLeaseSeconds = null;
+
+    public function reserve(int $orgId, string $period, int $tokens, int $costMicros, int $tokenLimit, int $costLimit, int $leaseSeconds = 180): AiQuotaLease
     {
         $key = $this->key($orgId, $period);
         $current = $this->used[$key] ?? ['tokens' => 0, 'cost' => 0];
@@ -30,6 +32,7 @@ final class MemoryQuotaStore implements AiQuotaStore
             throw new AiException('组织 AI 配额不足', 'AI_QUOTA_EXCEEDED');
         }
         $this->next++;
+        $this->lastLeaseSeconds = $leaseSeconds;
         $leaseId = 'lease-' . $this->next;
         $this->leases[$leaseId] = ['org' => $orgId, 'period' => $period, 'tokens' => $tokens, 'cost' => $costMicros];
         $this->used[$key] = ['tokens' => $current['tokens'] + $tokens, 'cost' => $current['cost'] + $costMicros];

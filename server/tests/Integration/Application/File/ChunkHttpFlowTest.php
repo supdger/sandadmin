@@ -172,6 +172,73 @@ final class ChunkHttpFlowTest extends PgFileCase
             ->execute([self::$userId, 'file.upload_completed']);
     }
 
+
+    public function testRealHttpBatchNotificationReadUsesSessionIdentity(): void
+    {
+        $client = new Client([
+            'base_uri' => 'http://' . self::HOST . ':' . self::PORT,
+            'http_errors' => false,
+            'timeout' => 10,
+        ]);
+        $source = 'test.http_batch_' . bin2hex(random_bytes(4));
+        $dialect = SqlDialect::fromPdo(self::pdo());
+        $ids = [];
+        foreach ([self::$userId, self::$userId, self::$otherUserId] as $index => $userId) {
+            $row = $dialect->pdoInsertAndReturn(
+                self::pdo(),
+                'INSERT INTO sand_system_notification (user_id, source_code, text) VALUES (:user_id, :source, :text)',
+                ['user_id' => $userId, 'source' => $source, 'text' => 'HTTP 批量已读' . $index],
+                'sand_system_notification',
+                ['id'],
+            );
+            $ids[] = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
+        }
+        [$first, $second, $foreign] = $ids;
+        $headers = [
+            'Cookie' => SessionCookie::NAME . '=' . self::$token,
+            'X-Requested-With' => 'XMLHttpRequest',
+            'Content-Type' => 'application/json',
+        ];
+        foreach ([[], ['Cookie' => SessionCookie::NAME . '=bogus']] as $badHeaders) {
+            $rejected = $client->post('/api/admin/v1/notifications/read', [
+                'headers' => $badHeaders + ['X-Requested-With' => 'XMLHttpRequest', 'Content-Type' => 'application/json'],
+                'body' => (string) json_encode(['notification_ids' => [$first]], JSON_THROW_ON_ERROR),
+            ]);
+            self::assertSame(401, $rejected->getStatusCode(), (string) $rejected->getBody());
+        }
+
+        $crossUser = $client->post('/api/admin/v1/notifications/read', [
+            'headers' => $headers,
+            'body' => (string) json_encode(['notification_ids' => [$first, $foreign]], JSON_THROW_ON_ERROR),
+        ]);
+        self::assertSame(404, $crossUser->getStatusCode(), (string) $crossUser->getBody());
+        self::assertNull(self::notificationReadTime($first));
+        self::assertNull(self::notificationReadTime($foreign));
+
+        $accepted = $client->post('/api/admin/v1/notifications/read', [
+            'headers' => $headers,
+            'body' => (string) json_encode(['notification_ids' => [$first, $second]], JSON_THROW_ON_ERROR),
+        ]);
+        self::assertSame(200, $accepted->getStatusCode(), (string) $accepted->getBody());
+        $payload = self::data((string) $accepted->getBody());
+        self::assertSame(2, $payload['marked'] ?? null);
+        self::assertNotNull(self::notificationReadTime($first));
+        self::assertNotNull(self::notificationReadTime($second));
+        self::assertNull(self::notificationReadTime($foreign));
+        self::pdo()->prepare('DELETE FROM sand_system_notification WHERE source_code = ?')->execute([$source]);
+    }
+
+    private static function notificationReadTime(int $id): mixed
+    {
+        $statement = self::pdo()->prepare('SELECT read_time FROM sand_system_notification WHERE id = ?');
+        if (!$statement instanceof \PDOStatement) {
+            throw new \RuntimeException('通知读取时间查询预处理失败');
+        }
+        $statement->execute([$id]);
+
+        return $statement->fetchColumn();
+    }
+
     /** @return array<string, mixed> */
     private static function data(string $body): array
     {

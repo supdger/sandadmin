@@ -13,7 +13,7 @@ use Sandadmin\Infra\Db\SqlDialect;
 
 /**
  * 需要真实数据库的文件模块集成测试基类，按 SAND_TEST_DB_URL 的 scheme
- * 支持 pgsql 与 mysql 两方言。未设置、解析失败或连不上时全部跳过；
+ * 支持 pgsql 与 mysql 两方言。未设置、解析失败或连不上时 fail-closed；
  * 表结构须已应用 0001 基线迁移，测试自身不建表。
  */
 abstract class PgFileCase extends TestCase
@@ -63,7 +63,7 @@ abstract class PgFileCase extends TestCase
     protected function setUp(): void
     {
         if (!self::$available) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向已应用基线迁移的 PostgreSQL 或 MySQL');
+            throw new \RuntimeException('需要 SAND_TEST_DB_URL 指向已应用基线迁移的 PostgreSQL 或 MySQL');
         }
         self::pdo()->exec('DELETE FROM sand_system_upload_chunk');
         self::pdo()->exec('DELETE FROM sand_system_upload_task');

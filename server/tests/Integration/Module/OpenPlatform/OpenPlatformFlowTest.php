@@ -20,7 +20,9 @@ use Sandadmin\Module\OpenPlatform\ApiAuthException;
 use Sandadmin\Module\OpenPlatform\ApiKeyService;
 use Sandadmin\Module\OpenPlatform\ApiSignatureVerifier;
 use Sandadmin\Module\OpenPlatform\SignedApiRequest;
+use Sandadmin\Module\OpenPlatform\WebhookDelivery;
 use Sandadmin\Module\OpenPlatform\WebhookDeliveryEngine;
+use Sandadmin\Module\OpenPlatform\WebhookSubscription;
 use Sandadmin\Module\OpenPlatform\WebhookService;
 use Sandadmin\Tests\Integration\Support\OpenPlatformSchema;
 use Sandadmin\Tests\Support\OpenPlatform\OpenPlatformServer;
@@ -159,6 +161,159 @@ final class OpenPlatformFlowTest extends TestCase
         } catch (ApiAuthException $error) {
             self::assertSame('key_revoked', $error->reason);
         }
+    }
+
+
+    public function testConcurrentRotateAndRevokeHaveExactlyOneWinner(): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            throw new \RuntimeException('并发集成测试必须有 pcntl');
+        }
+        $store = new OpenPlatformStore($this->conn);
+        $keys = new TestKeyProvider();
+        $service = new ApiKeyService($store, $keys, function (): string {
+            return (string) $this->nextId++;
+        });
+        $issued = $service->issue('org-a', ['open:read']);
+        $snapshot = $issued->key;
+        $now = new \DateTimeImmutable('@1800000000');
+        $dir = sys_get_temp_dir() . '/sand-open-key-race-' . bin2hex(random_bytes(6));
+        if (!mkdir($dir) && !is_dir($dir)) {
+            throw new \RuntimeException('密钥竞态临时目录创建失败');
+        }
+        $startFile = $dir . '/start';
+        $this->conn->close();
+        $pids = [];
+        foreach (['rotate', 'revoke'] as $mode) {
+            $pid = pcntl_fork();
+            if ($pid === -1) {
+                throw new \RuntimeException('密钥竞态测试 fork 失败');
+            }
+            if ($pid === 0) {
+                $result = 'error';
+                try {
+                    $childConn = self::connect();
+                    $child = new ApiKeyService(new OpenPlatformStore($childConn), $keys, static fn (): string => 'race-child');
+                    while (!is_file($startFile)) {
+                        usleep(1000);
+                    }
+                    if ($mode === 'rotate') {
+                        $child->rotate($snapshot);
+                        $result = 'rotate-ok';
+                    } else {
+                        $child->revoke($snapshot, $now);
+                        $result = 'revoke-ok';
+                    }
+                    $childConn->close();
+                } catch (\RuntimeException) {
+                    $result = 'conflict';
+                } catch (\Throwable) {
+                    $result = 'error';
+                }
+                file_put_contents($dir . '/' . $mode . '.result', $result, LOCK_EX);
+                exit(0);
+            }
+            $pids[] = $pid;
+        }
+        file_put_contents($startFile, '1', LOCK_EX);
+        foreach ($pids as $pid) {
+            pcntl_waitpid($pid, $status);
+        }
+        $results = [];
+        foreach (['rotate', 'revoke'] as $mode) {
+            $file = $dir . '/' . $mode . '.result';
+            $results[$mode] = is_file($file) ? trim((string) file_get_contents($file)) : 'missing';
+            if (is_file($file)) {
+                unlink($file);
+            }
+        }
+        if (is_file($startFile)) {
+            unlink($startFile);
+        }
+        rmdir($dir);
+        $this->conn = self::connect();
+
+        $winners = count(array_filter($results, static fn (string $item): bool => str_ends_with($item, '-ok')));
+        self::assertSame(1, $winners, implode(',', $results));
+        self::assertContains('conflict', $results);
+        $final = (new OpenPlatformStore($this->conn))->findKey($snapshot->id);
+        self::assertNotNull($final);
+        if ($results['revoke'] === 'revoke-ok') {
+            self::assertSame(2, $final->status);
+            self::assertNotNull($final->revokeTime);
+            self::assertNull($final->previousSecretHash, '吊销胜出时轮换不得复活或改写旧副本');
+        } else {
+            self::assertSame(1, $final->status);
+            self::assertNotNull($final->previousSecretHash);
+        }
+    }
+
+
+    public function testConcurrentWebhookClaimsAreAtomicAcrossDatabaseConnections(): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            throw new \RuntimeException('并发集成测试必须有 pcntl');
+        }
+        $store = new OpenPlatformStore($this->conn);
+        $now = new \DateTimeImmutable('@1800000000');
+        $store->saveSubscription(new WebhookSubscription('910100', 'org-a', 'https://example.com/hook', ['order.*'], 'box', 1, 0));
+        $store->addDelivery(new WebhookDelivery('910101', '910100', 'org-a', 'evt-claim', 'order.created', '{}', 'pending', 0, $now));
+        $dir = sys_get_temp_dir() . '/sand-open-claim-' . bin2hex(random_bytes(6));
+        if (!mkdir($dir) && !is_dir($dir)) {
+            throw new \RuntimeException('Webhook 认领竞态临时目录创建失败');
+        }
+        $startFile = $dir . '/start';
+        $this->conn->close();
+        $pids = [];
+        for ($worker = 0; $worker < 4; $worker++) {
+            $pid = pcntl_fork();
+            if ($pid === -1) {
+                throw new \RuntimeException('Webhook 认领竞态测试 fork 失败');
+            }
+            if ($pid === 0) {
+                $result = 'error';
+                try {
+                    $childConn = self::connect();
+                    $childStore = new OpenPlatformStore($childConn);
+                    while (!is_file($startFile)) {
+                        usleep(1000);
+                    }
+                    $result = (string) count($childStore->claimDueDeliveries($now, 10, 60));
+                    $childConn->close();
+                } catch (\Throwable) {
+                    $result = 'error';
+                }
+                file_put_contents($dir . '/' . $worker . '.result', $result, LOCK_EX);
+                exit(0);
+            }
+            $pids[] = $pid;
+        }
+        file_put_contents($startFile, '1', LOCK_EX);
+        foreach ($pids as $pid) {
+            pcntl_waitpid($pid, $status);
+        }
+        $counts = [];
+        for ($worker = 0; $worker < 4; $worker++) {
+            $file = $dir . '/' . $worker . '.result';
+            $counts[] = is_file($file) ? trim((string) file_get_contents($file)) : 'missing';
+            if (is_file($file)) {
+                unlink($file);
+            }
+        }
+        if (is_file($startFile)) {
+            unlink($startFile);
+        }
+        rmdir($dir);
+        $this->conn = self::connect();
+
+        self::assertSame(1, count(array_filter($counts, static fn (string $item): bool => $item === '1')), implode(',', $counts));
+        self::assertSame(3, count(array_filter($counts, static fn (string $item): bool => $item === '0')), implode(',', $counts));
+        $row = $this->conn->fetchAssociative('SELECT attempt_count, next_time FROM sand_open_webhook_delivery WHERE id = 910101');
+        self::assertIsArray($row);
+        self::assertSame(1, self::intValue($row['attempt_count'] ?? null));
+        $nextTime = $row['next_time'] ?? null;
+        self::assertTrue(is_scalar($nextTime));
+        self::assertGreaterThan($now->getTimestamp(), (new \DateTimeImmutable((string) $nextTime))->getTimestamp());
     }
 
     public function testConcurrentNonceIsConsumedOnceAcrossDatabaseConnections(): void

@@ -278,6 +278,39 @@ final class PdoScheduleStoreTest extends PgScheduleCase
         self::assertSame(1, (int) $count);
     }
 
+    public function testOnceScheduleCrashRecoveryWinsOverHistoricalTerminalMarker(): void
+    {
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        self::insertSchedule('host.once-recovery', self::time($now), '{"freq":"once","once_at":"2026-01-01T00:00:00Z","misfire":"fire_once"}');
+        $dialect = \Sandadmin\Infra\Db\SqlDialect::fromPdo(self::pdo());
+        $trigger = $dialect->identifier('trigger');
+        $statement = self::pdo()->prepare(
+            'INSERT INTO sand_system_schedule_run (schedule_code, ' . $trigger . ', start_time, fire_time, finish_time, succeeded)'
+            . ' VALUES (:code, :trigger, :start_time, :fire_time, :finish_time, :succeeded)'
+        );
+        self::assertNotFalse($statement);
+        $statement->execute([
+            'code' => 'host.once-recovery',
+            'trigger' => 'schedule',
+            'start_time' => self::time($now->modify('-2 days')),
+            'fire_time' => self::time($now->modify('-2 days')),
+            'finish_time' => self::time($now->modify('-2 days +1 minute')),
+            'succeeded' => true,
+        ]);
+        self::pdo()->exec("UPDATE sand_system_schedule SET last_run_time = '" . self::time($now->modify('-2 days +1 minute')) . "' WHERE code = 'host.once-recovery'");
+        $store = self::scheduleStore(new MappedScheduleSource([]));
+
+        $first = $store->beginClaim('host.once-recovery', $now, 1);
+        self::assertNotNull($first);
+        $next = self::query("SELECT next_run_time FROM sand_system_schedule WHERE code = 'host.once-recovery'")->fetchColumn();
+        self::assertNull($next === false ? null : $next);
+
+        $second = $store->beginClaim('host.once-recovery', $now->modify('+2 seconds'), 60);
+        self::assertNotNull($second, '单次任务有历史完结记录时也必须接管当前未完成任务');
+        self::assertSame($first->runId, $second->runId);
+        self::assertNotSame($first->claimToken, $second->claimToken);
+    }
+
     public function testDueEntriesLimitsInSqlAndSkipsSingleBrokenRow(): void
     {
         $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');

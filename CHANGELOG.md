@@ -11,7 +11,7 @@
 ### Added
 
 - 新增插件生态清单、SemVer 依赖兼容矩阵、确定性加载顺序与五态生命周期钩子基础能力；新格式 `sand-plugin.json` 提供许可证、最小权限、路径边界、宿主/PHP/扩展/数据库兼容性与生命周期钩子声明，旧格式 `manifest.json` 继续按过渡兼容处理。
-- 附带宿主迁移 0008（release_version 1.1.0，兼容）：新增 `sand_system_plugin_lifecycle` 组织隔离生命周期账本，支撑升级中断后的回滚恢复；升级前仍须备份数据库。
+- 附带宿主迁移 0036（release_version 1.1.0，兼容）：新增 `sand_system_plugin_lifecycle` 组织隔离生命周期账本，支撑升级中断后的回滚恢复；升级前仍须备份数据库。
 
 ## [0.2.4] - 2026-11-16
 

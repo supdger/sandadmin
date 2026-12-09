@@ -119,6 +119,9 @@ final class NotificationHttp
             }
             $ids[] = $id;
         }
+        if (!$inbox->ownsNotifications($actor->userId, $ids)) {
+            throw NotificationException::notFound();
+        }
         $count = $inbox->markManyRead($actor->userId, $ids, new \DateTimeImmutable());
 
         return ApiOutcome::ok(['marked' => $count], $requestId);

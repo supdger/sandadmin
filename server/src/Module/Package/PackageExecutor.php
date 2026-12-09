@@ -24,7 +24,7 @@ use Sandadmin\Infra\File\SafeFs;
  * 显式 allowUnsigned）为 false。buildManifest 是构建清单路径，缺失或
  * 非 development 都按编译制品拒绝。
  */
-final class PackageExecutor implements PluginPackageExecutor
+final class PackageExecutor implements PluginPackageExecutor, PluginPackageRollback
 {
     private const DATA_POLICIES = ['keep', 'export-delete', 'delete'];
 
@@ -386,6 +386,22 @@ final class PackageExecutor implements PluginPackageExecutor
             $this->undoPlace($id, $app, $pluginPath, $registered, $current, $problems);
 
             return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
+        }
+    }
+
+
+    public function rollbackSuccessfulAction(string $app, ?string $version): void
+    {
+        if ($version === null) {
+            $this->registry->recordUninstall($app, false);
+        } else {
+            $manifest = $this->pluginDir . '/' . $app . '/manifest.json';
+            $digest = is_file($manifest) ? hash_file('sha256', $manifest) : false;
+            $this->registry->recordInstall($app, $app, $version, is_string($digest) ? $digest : '');
+        }
+        $report = ContractBuild::collectPlugins($this->repoRoot);
+        if ($report['result'] !== 'ok') {
+            throw new \RuntimeException(ErrorText::detail('plugin_contract_collect_failed'));
         }
     }
 

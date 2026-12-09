@@ -8,11 +8,13 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Notification;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Auth\PdoAuthenticator;
 use Sandadmin\Infra\Db\DbalConnection;
 use Sandadmin\Module\Announcement\AnnouncementActorProvider;
 // SAND-DEV-BEGIN
 use Sandadmin\Module\Announcement\DevAnnouncementActorProvider;
 // SAND-DEV-END
+use Sandadmin\Module\Announcement\SessionAnnouncementActorProvider;
 use Sandadmin\Module\Announcement\UnavailableAnnouncementActorProvider;
 
 /** 消息中心装配。操作人与公告共用开发登录解析。 */
@@ -70,12 +72,27 @@ final readonly class NotificationRuntime
     // 哨兵块里的身份提供方只存在于开发构建，发布打包时整段剔除。
     private static function actorProvider(Connection $connection): AnnouncementActorProvider
     {
+        $session = self::sessionProvider($connection);
         // SAND-DEV-BEGIN
         if (class_exists(DevAnnouncementActorProvider::class)) {
-            return new DevAnnouncementActorProvider($connection);
+            return new DevAnnouncementActorProvider($connection, $session);
         }
         // SAND-DEV-END
 
-        return new UnavailableAnnouncementActorProvider();
+        return $session ?? new UnavailableAnnouncementActorProvider();
+    }
+
+    private static function sessionProvider(Connection $connection): ?SessionAnnouncementActorProvider
+    {
+        try {
+            $pdo = $connection->getNativeConnection();
+            if (!$pdo instanceof \PDO) {
+                return null;
+            }
+
+            return new SessionAnnouncementActorProvider(new PdoAuthenticator($pdo), $connection);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }

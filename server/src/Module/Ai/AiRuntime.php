@@ -114,6 +114,7 @@ final readonly class AiRuntime
                 $estimate->costMicros,
                 $config->periodTokenQuota,
                 $config->costQuotaMicros,
+                (int) ceil($this->router->totalTimeoutMs($trimmed->scene) / 1000) + 30,
             );
             $result = $this->router->invoke($trimmed, $this->recorder);
             $debit = $this->debitAmounts($result->usage, $estimate);

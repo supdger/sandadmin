@@ -104,18 +104,23 @@ final class PdoScheduleStore implements ScheduleStore
                 return null;
             }
             $entry = $this->entry($row);
-            $terminal = $entry->nextRunTime === null && self::timeValue($row['last_run_time'] ?? null) !== null;
-            if (!$entry->enabled || $terminal) {
+            if (!$entry->enabled) {
                 $this->pdo->rollBack();
 
                 return null;
             }
 
-            // 崩溃接管的优先级高于 next_run_time 门槛：认领时已经先把下一次时间
-            // 推前，如果先看门槛，日级任务会等完整一天才恢复昨天中断的实例。
+            // 崩溃接管优先于完结判定与 next_run_time 门槛：单次任务完结标记可能
+            // 已由历史实例落下，但当前实例仍未完成；先看完结标记会把这条实例永久漏掉。
             $unfinished = $this->unfinishedRun($code);
             if ($unfinished !== null) {
                 return $this->reclaimUnfinished($unfinished, $entry, $now, $leaseSeconds);
+            }
+            $terminal = $entry->nextRunTime === null && self::timeValue($row['last_run_time'] ?? null) !== null;
+            if ($terminal) {
+                $this->pdo->rollBack();
+
+                return null;
             }
             if ($entry->nextRunTime !== null && $entry->nextRunTime > $now) {
                 $this->pdo->rollBack();

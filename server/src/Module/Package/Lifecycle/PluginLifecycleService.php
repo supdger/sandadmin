@@ -177,6 +177,7 @@ final class PluginLifecycleService
             if (!$afterReport->ok()) {
                 throw new PluginLifecycleException(ErrorText::detail('plugin_post_hook_failed'), $afterReport->messages());
             }
+            $operation->commit($after);
         } catch (\Throwable $failure) {
             $this->restoreFailure(
                 $orgKey,
@@ -188,7 +189,6 @@ final class PluginLifecycleService
                 $targetVersion,
                 $operation,
                 $operationRan,
-                $before,
                 $failure,
             );
         }
@@ -297,7 +297,6 @@ final class PluginLifecycleService
         ?string $targetVersion,
         PluginLifecycleOperation $operation,
         bool $operationRan,
-        PluginLifecycleEvent $runEvent,
         \Throwable $failure,
     ): never {
         $problems = [ErrorText::detail('operation_failed_prefix') . $failure->getMessage()];
@@ -309,7 +308,7 @@ final class PluginLifecycleService
         $rollback = $this->rollbackEvent($orgKey, $app, $action, $settledState, $original, $targetVersion);
         if ($operationRan) {
             try {
-                $operation->rollback($runEvent, $failure);
+                $operation->rollback($rollback, $failure);
             } catch (\Throwable $rollbackFailure) {
                 $problems[] = ErrorText::detail('operation_rollback_failed_prefix') . $rollbackFailure->getMessage();
             }

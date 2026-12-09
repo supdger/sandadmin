@@ -229,6 +229,10 @@ final class RecordingLifecycleOperation implements PluginLifecycleOperation
     {
         $this->rollbackCount++;
     }
+
+    public function commit(PluginLifecycleEvent $event): void
+    {
+    }
 }
 
 final class FailingSaveStore implements PluginLifecycleStore

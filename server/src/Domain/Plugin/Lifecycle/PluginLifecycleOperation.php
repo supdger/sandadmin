@@ -16,4 +16,7 @@ interface PluginLifecycleOperation
     public function run(PluginLifecycleEvent $event): void;
 
     public function rollback(PluginLifecycleEvent $event, \Throwable $failure): void;
+
+    /** 后置钩子全部通过后收尾；实现必须幂等，清理失败不得改变已成功的状态。 */
+    public function commit(PluginLifecycleEvent $event): void;
 }

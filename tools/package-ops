@@ -27,10 +27,22 @@ declare(strict_types=1);
 //       不接受 memory 账本，也没有无库绕过口。
 
 require __DIR__ . '/../server/vendor/autoload.php';
+require_once __DIR__ . '/package-hook-loader.php';
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Tools\DsnParser;
+use Sandadmin\Infra\Plugin\Lifecycle\DbalStateStore;
+use Sandadmin\Infra\Plugin\Lifecycle\MemoryStateStore;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleAction;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleException;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleRecord;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleStore;
+use Sandadmin\Domain\Plugin\Ecosystem\SandPluginManifestValidator;
+use Sandadmin\Module\Package\Lifecycle\LifecycleHookLoader;
+use Sandadmin\Module\Package\Lifecycle\PackageExecutorOperation;
+use Sandadmin\Module\Package\Lifecycle\PluginHookDispatcher;
+use Sandadmin\Module\Package\Lifecycle\PluginLifecycleService;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
@@ -66,6 +78,80 @@ function openPackageDb(bool $memoryHint): Connection
     $dsn = $map[$scheme] . substr($dbUrl, strlen($scheme));
 
     return DriverManager::getConnection((new DsnParser())->parse($dsn));
+}
+
+
+
+function copyPackageInput(string $zipFile, string $workDir): array
+{
+    if (!is_file($zipFile)) {
+        throw new \RuntimeException('安装包不存在：' . $zipFile);
+    }
+    if (!is_dir($workDir) && !mkdir($workDir, 0700, true) && !is_dir($workDir)) {
+        throw new \RuntimeException('无法创建插件工作目录：' . $workDir);
+    }
+    $directory = $workDir . '/cli-input-' . bin2hex(random_bytes(6));
+    if (!mkdir($directory, 0700, true)) {
+        throw new \RuntimeException('无法创建安装包隔离目录');
+    }
+    $target = $directory . '/package.zip';
+    if (!copy($zipFile, $target)) {
+        throw new \RuntimeException('无法隔离安装包：' . $zipFile);
+    }
+
+    return [$directory, $target];
+}
+
+function removePackageInput(string $directory): void
+{
+    $file = $directory . '/package.zip';
+    if (is_file($file)) {
+        unlink($file);
+    }
+    if (is_dir($directory)) {
+        rmdir($directory);
+    }
+}
+
+function lazyLifecycleStore(Connection $connection): PluginLifecycleStore
+{
+    return new class($connection) implements PluginLifecycleStore {
+        private ?DbalStateStore $inner = null;
+
+        public function __construct(private readonly Connection $connection)
+        {
+        }
+
+        public function acquire(string $orgKey, string $app): void
+        {
+            $this->inner()->acquire($orgKey, $app);
+        }
+
+        public function release(string $orgKey, string $app): void
+        {
+            $this->inner()->release($orgKey, $app);
+        }
+
+        public function find(string $orgKey, string $app): ?PluginLifecycleRecord
+        {
+            return $this->inner()->find($orgKey, $app);
+        }
+
+        public function save(PluginLifecycleRecord $record): void
+        {
+            $this->inner()->save($record);
+        }
+
+        public function delete(string $orgKey, string $app): void
+        {
+            $this->inner()->delete($orgKey, $app);
+        }
+
+        private function inner(): DbalStateStore
+        {
+            return $this->inner ??= new DbalStateStore($this->connection);
+        }
+    };
 }
 
 function makeTrustStore(string $repoRoot, string $trustDir, string $buildManifest): PackageTrustStore
@@ -223,6 +309,8 @@ if ($command === 'check') {
 
 // recover 不碰账本，装/升/卸才需要登记口
 $registry = null;
+$connection = null;
+$memoryRegistry = $command === 'recover' || $options['registry'] === 'memory';
 if ($command === 'recover') {
     $registry = new MemoryPluginRegistry();
 } elseif ($options['registry'] === 'memory') {
@@ -237,7 +325,8 @@ if ($command === 'recover') {
         exit(1);
     }
 } else {
-    $registry = new DbalPluginRegistry(openPackageDb(true));
+    $connection = openPackageDb(true);
+    $registry = new DbalPluginRegistry($connection);
 }
 
 $dbDriver = is_string($options['db']) ? $options['db'] : 'pgsql';
@@ -269,6 +358,14 @@ if ($command === 'recover') {
     exit($result['result'] === 'ok' ? 0 : 1);
 }
 
+$lifecycleStore = $memoryRegistry || !$connection instanceof Connection
+    ? new MemoryStateStore()
+    : lazyLifecycleStore($connection);
+$hookDispatcher = new PluginHookDispatcher();
+$hookLoader = new LifecycleHookLoader();
+$lifecycle = new PluginLifecycleService($lifecycleStore, $hookDispatcher);
+$orgKey = 'default';
+
 if ($command === 'uninstall') {
     $app = $operands[0] ?? null;
     if (!is_string($app)) {
@@ -276,16 +373,183 @@ if ($command === 'uninstall') {
         exit(2);
     }
     $dataPolicy = is_string($options['data']) ? $options['data'] : 'keep';
-    $result = $executor->uninstall($app, $dataPolicy);
+    $operation = new PackageExecutorOperation(
+        $executor,
+        PluginLifecycleAction::Uninstall,
+        dataPolicy: $dataPolicy,
+        pluginDir: $pluginDir,
+        workDir: $workDir,
+    );
+    $current = null;
+    try {
+        $current = $registry->installedVersion($app);
+        if ($current !== null && $lifecycleStore->find($orgKey, $app) === null) {
+            $lifecycleStore->save(new PluginLifecycleRecord($orgKey, $app, \Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleState::Installed, $current));
+        }
+        $manifestFile = $pluginDir . '/' . $app . '/sand-plugin.json';
+        $rawManifest = is_file($manifestFile) ? file_get_contents($manifestFile) : false;
+        if (is_string($rawManifest)) {
+            $parsed = SandPluginManifestValidator::parse($rawManifest);
+            if ($parsed['manifest'] !== null) {
+                $hookLoader->registerDirectory(
+                    $pluginDir . '/' . $app,
+                    $parsed['manifest']->hooks,
+                    PluginLifecycleAction::Uninstall,
+                    $orgKey,
+                    $app,
+                    $hookDispatcher,
+                );
+            }
+        }
+        $lifecycle->uninstall($orgKey, $app, $operation);
+        $result = $operation->lastResult();
+    } catch (PluginLifecycleException $error) {
+        $result = [
+            'result' => 'failed',
+            'app' => $app,
+            'version' => $current,
+            'stage' => 'lifecycle',
+            'problems' => array_merge([$error->getMessage()], $error->problems()),
+            'sha256_verified' => false,
+            'signature_verified' => false,
+            'data_removed' => false,
+            'error_code' => null,
+        ];
+    } catch (\Throwable $error) {
+        $result = [
+            'result' => 'failed',
+            'app' => $app,
+            'version' => $current,
+            'stage' => 'lifecycle',
+            'problems' => [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])],
+            'sha256_verified' => false,
+            'signature_verified' => false,
+            'data_removed' => false,
+            'error_code' => null,
+        ];
+    } finally {
+        $hookLoader->close();
+    }
+    if (!is_array($result)) {
+        $result = [
+            'result' => 'failed',
+            'app' => $app,
+            'version' => $current,
+            'stage' => 'lifecycle',
+            'problems' => [PackageText::message('cli_lifecycle_result_missing')],
+            'sha256_verified' => false,
+            'signature_verified' => false,
+            'data_removed' => false,
+            'error_code' => null,
+        ];
+    }
 } else {
     $zipFile = $operands[0] ?? null;
     if (!is_string($zipFile)) {
         fwrite(STDERR, $usage);
         exit(2);
     }
-    $result = $command === 'install'
-        ? $executor->install($zipFile, $sha256, $signatureFile, $allowUnsigned)
-        : $executor->upgrade($zipFile, $sha256, $signatureFile, $allowUnsigned);
+    try {
+        [$inputDirectory, $packageFile] = copyPackageInput($zipFile, $workDir);
+    } catch (\Throwable $error) {
+        fwrite(STDERR, '  ' . PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()]) . "\n");
+        exit(1);
+    }
+    $signature = PackageSignature::checkPackage($packageFile, $signatureFile, $trustStore->load(), $allowUnsigned);
+    $seen = $signature['problems'] === [] ? PackageArchive::inspect($packageFile, $sha256) : ['manifest' => null, 'sand_manifest' => null, 'payload' => null, 'problems' => $signature['problems'], 'error_code' => null];
+    $manifest = $seen['manifest'];
+    if ($manifest === null) {
+        $result = [
+            'result' => 'failed',
+            'app' => null,
+            'version' => null,
+            'stage' => $signature['problems'] === [] ? 'inspect' : 'signature',
+            'problems' => $seen['problems'],
+            'sha256_verified' => false,
+            'signature_verified' => $signature['verified'],
+            'data_removed' => false,
+            'error_code' => $seen['error_code'],
+        ];
+    } else {
+        $app = $manifest->app;
+        $action = $command === 'install' ? PluginLifecycleAction::Install : PluginLifecycleAction::Upgrade;
+        $operation = new PackageExecutorOperation(
+            $executor,
+            $action,
+            $packageFile,
+            $sha256,
+            $signatureFile,
+            $allowUnsigned,
+            pluginDir: $pluginDir,
+            workDir: $workDir,
+        );
+        try {
+            $current = $registry->installedVersion($app);
+            if ($action === PluginLifecycleAction::Upgrade && $current !== null && $lifecycleStore->find($orgKey, $app) === null) {
+                $lifecycleStore->save(new PluginLifecycleRecord($orgKey, $app, \Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleState::Installed, $current));
+            }
+            if ($seen['sand_manifest'] !== null) {
+                $hookLoader->registerZip(
+                    $packageFile,
+                    (string) $seen['payload'],
+                    $seen['sand_manifest']->hooks,
+                    $action,
+                    $orgKey,
+                    $app,
+                    $hookDispatcher,
+                );
+            }
+            if ($action === PluginLifecycleAction::Install) {
+                $lifecycle->install($orgKey, $app, $manifest->version, $operation);
+            } else {
+                $lifecycle->upgrade($orgKey, $app, $manifest->version, $operation);
+            }
+            $result = $operation->lastResult();
+        } catch (PluginLifecycleException $error) {
+            $result = [
+                'result' => 'failed',
+                'app' => $app,
+                'version' => $manifest->version,
+                'stage' => 'lifecycle',
+                'problems' => array_merge([$error->getMessage()], $error->problems()),
+                'sha256_verified' => false,
+                'signature_verified' => $signature['verified'],
+                'data_removed' => false,
+                'error_code' => null,
+            ];
+        } catch (\Throwable $error) {
+            $result = [
+                'result' => 'failed',
+                'app' => $app,
+                'version' => $manifest->version,
+                'stage' => 'lifecycle',
+                'problems' => [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])],
+                'sha256_verified' => false,
+                'signature_verified' => $signature['verified'],
+                'data_removed' => false,
+                'error_code' => null,
+            ];
+        } finally {
+            $hookLoader->close();
+        }
+        if (!is_array($result)) {
+            $result = [
+                'result' => 'failed',
+                'app' => $app,
+                'version' => $manifest->version,
+                'stage' => 'lifecycle',
+                'problems' => [PackageText::message('cli_lifecycle_result_missing')],
+                'sha256_verified' => false,
+                'signature_verified' => $signature['verified'],
+                'data_removed' => false,
+                'error_code' => null,
+            ];
+        }
+    }
+}
+
+if (isset($inputDirectory) && is_string($inputDirectory)) {
+    removePackageInput($inputDirectory);
 }
 
 foreach ($result['problems'] as $problem) {

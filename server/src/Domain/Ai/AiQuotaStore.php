@@ -18,7 +18,7 @@ interface AiQuotaStore
      *
      * @throws AiException 配额不足或账本不可用
      */
-    public function reserve(int $orgId, string $period, int $tokens, int $costMicros, int $tokenLimit, int $costLimit): AiQuotaLease;
+    public function reserve(int $orgId, string $period, int $tokens, int $costMicros, int $tokenLimit, int $costLimit, int $leaseSeconds = 180): AiQuotaLease;
 
     /** 结算量不得超过 lease 预留量；超出是实现错误，必须 fail-closed。 */
     public function settle(AiQuotaLease $lease, int $consumedTokens, int $consumedCostMicros): void;

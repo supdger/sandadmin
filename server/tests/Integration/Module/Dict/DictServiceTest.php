@@ -12,6 +12,8 @@ use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Dictionary\DbalDictionaryStore;
+use Sandadmin\Module\Dictionary\DictionaryException;
 use Sandadmin\Module\Dict\DictException;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Org\OrgActor;
@@ -38,7 +40,7 @@ final class DictServiceTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            throw new \RuntimeException('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
         self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$actorId = UserFixture::ensureUser(self::$conn, '13900001007', '测试管理员', '字典集成部');
@@ -89,6 +91,36 @@ final class DictServiceTest extends TestCase
         self::$conn->executeStatement("DELETE FROM sand_system_dict_type WHERE name LIKE 'cksvc%' OR code LIKE 'cksvc%'");
         self::$conn->executeStatement("DELETE FROM sand_system_plugin WHERE code LIKE 'cksvc%'");
         self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE request_id LIKE 'cksvc%'");
+    }
+
+
+    public function testItemMutationAdvancesRevisionAndRejectsStaleSnapshot(): void
+    {
+        $type = $this->addType('revision');
+        $typeId = OrgSql::int($type['id'] ?? null);
+        $store = new DbalDictionaryStore(self::$conn);
+        $snapshot = $store->find('cksvc_revision');
+        self::assertNotNull($snapshot);
+
+        $this->dicts->createItem(
+            $typeId,
+            ['label' => '并发新增', 'sort' => 1, 'status' => 1],
+            $this->actor,
+            'cksvc_revision_req',
+            null,
+            null,
+        );
+
+        $reloaded = $store->find('cksvc_revision');
+        self::assertNotNull($reloaded);
+        self::assertSame($snapshot->revision + 1, $reloaded->revision);
+        try {
+            $store->save($snapshot);
+            self::fail('后台新增选项推进版本后，旧快照保存必须被拒绝');
+        } catch (DictionaryException $error) {
+            self::assertSame('revision', $error->field);
+        }
+        self::assertNotNull($store->find('cksvc_revision'));
     }
 
     /** @return array<string, mixed> */

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Announcement;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Auth\PdoAuthenticator;
 use Sandadmin\Infra\Db\DbalConnection;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 
@@ -56,12 +57,27 @@ final readonly class AnnouncementRuntime
     // 哨兵块里的身份提供方只存在于开发构建，发布打包时整段剔除。
     private static function actorProvider(Connection $connection): AnnouncementActorProvider
     {
+        $session = self::sessionProvider($connection);
         // SAND-DEV-BEGIN
         if (class_exists(DevAnnouncementActorProvider::class)) {
-            return new DevAnnouncementActorProvider($connection);
+            return new DevAnnouncementActorProvider($connection, $session);
         }
         // SAND-DEV-END
 
-        return new UnavailableAnnouncementActorProvider();
+        return $session ?? new UnavailableAnnouncementActorProvider();
+    }
+
+    private static function sessionProvider(Connection $connection): ?SessionAnnouncementActorProvider
+    {
+        try {
+            $pdo = $connection->getNativeConnection();
+            if (!$pdo instanceof \PDO) {
+                return null;
+            }
+
+            return new SessionAnnouncementActorProvider(new PdoAuthenticator($pdo), $connection);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }

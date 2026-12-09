@@ -28,6 +28,7 @@ final readonly class WebhookDeliveryEngine
         private int $circuitFailures = 5,
         ?\Closure $jitter = null,
         private ?OutboundAddressGate $gate = null,
+        private int $leaseSeconds = 60,
     ) {
         $this->jitter = $jitter ?? static fn (int $max): int => $max > 0 ? random_int(0, $max) : 0;
     }
@@ -35,30 +36,31 @@ final readonly class WebhookDeliveryEngine
     public function deliverDue(\DateTimeImmutable $now, int $limit = 100): int
     {
         $done = 0;
-        foreach ($this->store->dueDeliveries($now, $limit) as $delivery) {
+        $leaseEnd = $now->modify('+' . max(1, $this->leaseSeconds) . ' seconds');
+        foreach ($this->store->claimDueDeliveries($now, $limit, $this->leaseSeconds) as $delivery) {
             $subscription = $this->store->findSubscription($delivery->subscriptionId);
             if ($subscription === null || $subscription->status !== 1) {
                 $delivery->state = 'cancelled';
                 $delivery->error = ErrorText::detail('webhook_subscription_inactive_or_missing');
-                $this->store->saveDelivery($delivery);
+                $this->store->saveClaimedDelivery($delivery, $leaseEnd);
                 continue;
             }
-            $this->deliverOne($delivery, $subscription, $now);
+            $this->deliverOne($delivery, $subscription, $now, $leaseEnd);
             $done++;
         }
         return $done;
     }
 
-    private function deliverOne(WebhookDelivery $delivery, WebhookSubscription $subscription, \DateTimeImmutable $now): void
+    private function deliverOne(WebhookDelivery $delivery, WebhookSubscription $subscription, \DateTimeImmutable $now, \DateTimeImmutable $leaseEnd): void
     {
-        $delivery->attemptCount++;
         // 每次投递前重新过严格 SSRF 闸门；即使订阅后 DNS 被改坏，也不会打到内网。
         try {
             ($this->gate ?? new OutboundAddressGate())->resolve($subscription->targetUrl);
         } catch (OutboundException $error) {
-            $this->failOrRetry($delivery, $subscription, $now, $error->getMessage());
-            $this->store->saveSubscription($subscription);
-            $this->store->saveDelivery($delivery);
+            $permanent = $this->failOrRetry($delivery, $now, $error->getMessage());
+            if ($this->store->saveClaimedDelivery($delivery, $leaseEnd) && $permanent) {
+                $this->store->incrementSubscriptionFailure($subscription->id, $this->circuitFailures);
+            }
             return;
         }
         $timestamp = (string) $now->getTimestamp();
@@ -79,28 +81,31 @@ final readonly class WebhookDeliveryEngine
                 $delivery->error = null;
                 $subscription->failureCount = 0;
             } else {
-                $this->failOrRetry($delivery, $subscription, $now, 'HTTP ' . $response->status);
+                $permanent = $this->failOrRetry($delivery, $now, 'HTTP ' . $response->status);
             }
         } catch (OutboundException|\RuntimeException $error) {
-            $this->failOrRetry($delivery, $subscription, $now, $error->getMessage());
+            $permanent = $this->failOrRetry($delivery, $now, $error->getMessage());
         }
-        $this->store->saveSubscription($subscription);
-        $this->store->saveDelivery($delivery);
+        if ($this->store->saveClaimedDelivery($delivery, $leaseEnd)) {
+            if (($permanent ?? false) === true) {
+                $this->store->incrementSubscriptionFailure($subscription->id, $this->circuitFailures);
+            } elseif ($delivery->state === 'succeeded') {
+                $this->store->resetSubscriptionFailures($subscription->id);
+            }
+        }
     }
 
-    private function failOrRetry(WebhookDelivery $delivery, WebhookSubscription $subscription, \DateTimeImmutable $now, string $error): void
+    private function failOrRetry(WebhookDelivery $delivery, \DateTimeImmutable $now, string $error): bool
     {
         $delivery->error = mb_substr($error, 0, 240);
         if ($delivery->attemptCount < $this->maxAttempts) {
             $delay = min($this->maxDelayMs, $this->baseDelayMs * (2 ** min(10, $delivery->attemptCount - 1)));
             $delay += ($this->jitter)($this->baseDelayMs);
             $delivery->nextTime = $now->modify('+' . max(1, (int) ceil($delay / 1000)) . ' seconds');
-            return;
+            return false;
         }
         $delivery->state = 'failed';
-        $subscription->failureCount++;
-        if ($subscription->failureCount >= $this->circuitFailures) {
-            $subscription->status = 2;
-        }
+
+        return true;
     }
 }

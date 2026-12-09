@@ -144,7 +144,7 @@ final class FileFlowPgTest extends PgFileCase
     public function testDownloadAuthzAndDeleteFlow(): void
     {
         $service = $this->service();
-        $access = new \Sandadmin\Tests\Support\FakeUsageAccess();
+        $access = new \Sandadmin\Domain\File\UnavailableUsageAccess();
 
         // public 文件：任意登录用户可下
         $pub = FileKit::stream(self::PNG);

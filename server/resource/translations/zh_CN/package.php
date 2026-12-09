@@ -15,6 +15,7 @@ return [
     'cli_signature_verified' => 'Ed25519 已验签',
     'cli_signature_unsigned' => '未签名，allow-unsigned 放行',
     'cli_operation_interrupted' => '操作中断：{{message}}',
+    'cli_lifecycle_result_missing' => '插件生命周期未返回执行结果',
     'cli_db_invalid' => '--db 只认 pgsql|mysql',
     'cli_signature_note_verified' => '（签名已验）',
     'cli_signature_note_unverified' => '（未验签）',

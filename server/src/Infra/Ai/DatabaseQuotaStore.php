@@ -16,13 +16,11 @@ use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Task\Clock;
 
 /**
- * 数据库共享配额账本。配额行做组织+月的串行锁点，未过期 lease 行计入预留；
- * settle 删除 lease 并把实际用量加入已用计数，release 只删除 lease。
+ * 数据库共享配额账本。配额行做组织+月的串行锁点，reserve 先把预留扣进同一计数；
+ * settle 只按“实际减预留”调整差额，release 与崩溃清理退还预留，租约过期也不会重复放行额度。
  */
 final class DatabaseQuotaStore implements AiQuotaStore
 {
-    private const LEASE_SECONDS = 180;
-
     private ?SqlDialect $dialect = null;
 
     public function __construct(
@@ -32,21 +30,20 @@ final class DatabaseQuotaStore implements AiQuotaStore
     ) {
     }
 
-    public function reserve(int $orgId, string $period, int $tokens, int $costMicros, int $tokenLimit, int $costLimit): AiQuotaLease
+    public function reserve(int $orgId, string $period, int $tokens, int $costMicros, int $tokenLimit, int $costLimit, int $leaseSeconds = 180): AiQuotaLease
     {
         $this->assertAmounts($tokens, $costMicros);
         if (preg_match('/^\d{4}-\d{2}$/', $period) !== 1) {
             throw new \InvalidArgumentException('AI 配额周期必须是 YYYY-MM');
         }
 
-        return $this->connection->transactional(function () use ($orgId, $period, $tokens, $costMicros, $tokenLimit, $costLimit): AiQuotaLease {
+        $leaseSeconds = max(1, $leaseSeconds);
+
+        return $this->connection->transactional(function () use ($orgId, $period, $tokens, $costMicros, $tokenLimit, $costLimit, $leaseSeconds): AiQuotaLease {
             $now = $this->clock->now();
             $counter = $this->lockCounter($orgId, $period, $now);
-            $held = $this->heldAmounts($orgId, $period, $now);
-            $usedTokens = $counter['tokens'] + $held['tokens'];
-            $usedCost = $counter['cost'] + $held['cost'];
-            if (($tokenLimit > 0 && $usedTokens + $tokens > $tokenLimit)
-                || ($costLimit > 0 && $usedCost + $costMicros > $costLimit)) {
+            if (($tokenLimit > 0 && $counter['tokens'] + $tokens > $tokenLimit)
+                || ($costLimit > 0 && $counter['cost'] + $costMicros > $costLimit)) {
                 throw new AiException('组织 AI 配额不足', 'AI_QUOTA_EXCEEDED');
             }
             $leaseId = (string) $this->ids->next();
@@ -56,9 +53,21 @@ final class DatabaseQuotaStore implements AiQuotaStore
                 'period_month' => $period,
                 'reserved_tokens' => $tokens,
                 'reserved_cost_micros' => $costMicros,
-                'expire_time' => $this->timeString($now->modify('+' . self::LEASE_SECONDS . ' seconds')),
+                'expire_time' => $this->timeString($now->modify('+' . $leaseSeconds . ' seconds')),
                 'create_time' => $this->timeString($now),
             ]);
+            $this->connection->executeStatement(
+                'UPDATE sand_ai_quota SET used_tokens = used_tokens + :tokens,'
+                . ' used_cost_micros = used_cost_micros + :cost, update_time = :time'
+                . ' WHERE org_id = :org AND period_month = :period',
+                [
+                    'tokens' => $tokens,
+                    'cost' => $costMicros,
+                    'time' => $this->timeString($now),
+                    'org' => $orgId,
+                    'period' => $period,
+                ],
+            );
 
             return new AiQuotaLease($leaseId, $orgId, $period, $tokens, $costMicros);
         });
@@ -74,21 +83,23 @@ final class DatabaseQuotaStore implements AiQuotaStore
             $now = $this->clock->now();
             $this->lockCounter($lease->orgId, $lease->period, $now);
             $row = $this->connection->fetchAssociative(
-                'SELECT lease_id FROM sand_ai_quota_lease'
+                'SELECT reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease'
                 . ' WHERE lease_id = :lease AND org_id = :org AND period_month = :period FOR UPDATE',
                 ['lease' => $lease->leaseId, 'org' => $lease->orgId, 'period' => $lease->period],
             );
             if ($row === false) {
                 throw new AiException('AI 配额预留凭据不存在', 'AI_QUOTA_LEASE');
             }
+            $reservedTokens = $this->intValue($row['reserved_tokens'] ?? null);
+            $reservedCost = $this->intValue($row['reserved_cost_micros'] ?? null);
             $this->connection->delete('sand_ai_quota_lease', ['lease_id' => $lease->leaseId]);
             $this->connection->executeStatement(
                 'UPDATE sand_ai_quota SET used_tokens = used_tokens + :tokens,'
                 . ' used_cost_micros = used_cost_micros + :cost, update_time = :time'
                 . ' WHERE org_id = :org AND period_month = :period',
                 [
-                    'tokens' => $consumedTokens,
-                    'cost' => $consumedCostMicros,
+                    'tokens' => $consumedTokens - $reservedTokens,
+                    'cost' => $consumedCostMicros - $reservedCost,
                     'time' => $this->timeString($now),
                     'org' => $lease->orgId,
                     'period' => $lease->period,
@@ -102,23 +113,77 @@ final class DatabaseQuotaStore implements AiQuotaStore
     public function release(AiQuotaLease $lease): void
     {
         $this->connection->transactional(function () use ($lease): null {
-            $this->lockCounter($lease->orgId, $lease->period, $this->clock->now());
-            $this->connection->executeStatement(
-                'DELETE FROM sand_ai_quota_lease WHERE lease_id = :lease AND org_id = :org AND period_month = :period',
+            $now = $this->clock->now();
+            $this->lockCounter($lease->orgId, $lease->period, $now);
+            $row = $this->connection->fetchAssociative(
+                'SELECT reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease'
+                . ' WHERE lease_id = :lease AND org_id = :org AND period_month = :period FOR UPDATE',
                 ['lease' => $lease->leaseId, 'org' => $lease->orgId, 'period' => $lease->period],
+            );
+            if ($row === false) {
+                return null;
+            }
+            $this->connection->delete('sand_ai_quota_lease', ['lease_id' => $lease->leaseId]);
+            $this->connection->executeStatement(
+                'UPDATE sand_ai_quota SET used_tokens = used_tokens - :tokens,'
+                . ' used_cost_micros = used_cost_micros - :cost, update_time = :time'
+                . ' WHERE org_id = :org AND period_month = :period',
+                [
+                    'tokens' => $this->intValue($row['reserved_tokens'] ?? null),
+                    'cost' => $this->intValue($row['reserved_cost_micros'] ?? null),
+                    'time' => $this->timeString($now),
+                    'org' => $lease->orgId,
+                    'period' => $lease->period,
+                ],
             );
 
             return null;
         });
     }
 
-    /** 清理不再参与预留合计的过期 lease；定时任务可调用，运行层结算不依赖它。 */
+    /** 过期 lease 只可能来自崩溃中断；清理时在同一计数锁内退还未结算预留。 */
     public function pruneExpired(): int
     {
-        return (int) $this->connection->executeStatement(
-            'DELETE FROM sand_ai_quota_lease WHERE expire_time < :now',
-            ['now' => $this->timeString($this->clock->now())],
-        );
+        return $this->connection->transactional(function (): int {
+            $now = $this->clock->now();
+            $rows = $this->connection->fetchAllAssociative(
+                'SELECT lease_id, org_id, period_month, reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease'
+                . ' WHERE expire_time < :now ORDER BY lease_id LIMIT 500',
+                ['now' => $this->timeString($now)],
+            );
+            $count = 0;
+            foreach ($rows as $row) {
+                $orgId = $this->intValue($row['org_id'] ?? null);
+                $period = is_string($row['period_month'] ?? null) ? $row['period_month'] : '';
+                $leaseId = is_string($row['lease_id'] ?? null) ? $row['lease_id'] : '';
+                if ($orgId <= 0 || $period === '' || $leaseId === '') {
+                    continue;
+                }
+                $this->lockCounter($orgId, $period, $now);
+                $deleted = $this->connection->executeStatement(
+                    'DELETE FROM sand_ai_quota_lease WHERE lease_id = :lease',
+                    ['lease' => $leaseId],
+                );
+                if ($deleted !== 1) {
+                    continue;
+                }
+                $this->connection->executeStatement(
+                    'UPDATE sand_ai_quota SET used_tokens = GREATEST(0, used_tokens - :tokens),'
+                    . ' used_cost_micros = GREATEST(0, used_cost_micros - :cost), update_time = :time'
+                    . ' WHERE org_id = :org AND period_month = :period',
+                    [
+                        'tokens' => $this->intValue($row['reserved_tokens'] ?? null),
+                        'cost' => $this->intValue($row['reserved_cost_micros'] ?? null),
+                        'time' => $this->timeString($now),
+                        'org' => $orgId,
+                        'period' => $period,
+                    ],
+                );
+                $count++;
+            }
+
+            return $count;
+        });
     }
 
     /** @return array{tokens: int, cost: int} */
@@ -143,26 +208,6 @@ final class DatabaseQuotaStore implements AiQuotaStore
         return [
             'tokens' => $this->intValue($row['used_tokens'] ?? null),
             'cost' => $this->intValue($row['used_cost_micros'] ?? null),
-        ];
-    }
-
-    /** @return array{tokens: int, cost: int} */
-    private function heldAmounts(int $orgId, string $period, \DateTimeImmutable $now): array
-    {
-        $row = $this->connection->fetchAssociative(
-            'SELECT COALESCE(SUM(reserved_tokens), 0) AS tokens,'
-            . ' COALESCE(SUM(reserved_cost_micros), 0) AS cost'
-            . ' FROM sand_ai_quota_lease'
-            . ' WHERE org_id = :org AND period_month = :period AND expire_time > :now',
-            ['org' => $orgId, 'period' => $period, 'now' => $this->timeString($now)],
-        );
-        if ($row === false) {
-            throw new \RuntimeException('AI 配额预留合计读取失败');
-        }
-
-        return [
-            'tokens' => $this->intValue($row['tokens'] ?? null),
-            'cost' => $this->intValue($row['cost'] ?? null),
         ];
     }
 

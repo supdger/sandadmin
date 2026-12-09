@@ -134,7 +134,7 @@ final class DictService
         try {
             $this->connection->transactional(function () use ($id, $draft, $actor, $before, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
-                    'UPDATE sand_system_dict_type SET name = :name, remark = :remark, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                    'UPDATE sand_system_dict_type SET name = :name, remark = :remark, revision = revision + 1, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                     ['name' => $draft['name'], 'remark' => $draft['remark'], 'by' => $actor->writerId(), 'id' => $id],
                 );
                 $this->audit->record(
@@ -209,6 +209,7 @@ final class DictService
                     ['id'],
                 );
                 $createdId = OrgSql::int($inserted['id'] ?? null);
+                $this->advanceRevision($typeId);
                 $this->audit->record($actor, 'dict', 'create', '添加了选项' . $draft['label'], 'dict_item', (string) $createdId, $draft['label'], $requestId, $ip, $device);
 
                 return $this->item($this->requireItem($createdId));
@@ -249,6 +250,7 @@ final class DictService
                         'id' => $id,
                     ],
                 );
+                $this->advanceRevision($typeId);
                 $this->audit->record(
                     $actor,
                     'dict',
@@ -278,8 +280,9 @@ final class DictService
             throw DictException::invalid([], '系统自带的选项不能删除');
         }
         $label = OrgSql::str($row['label'] ?? null);
-        $this->connection->transactional(function () use ($id, $actor, $label, $requestId, $ip, $device): void {
+        $this->connection->transactional(function () use ($id, $row, $actor, $label, $requestId, $ip, $device): void {
             $this->connection->executeStatement('DELETE FROM sand_system_dict_item WHERE id = ?', [$id]);
+            $this->advanceRevision(OrgSql::int($row['type_id'] ?? 0));
             $this->audit->record($actor, 'dict', 'delete', '删除了选项' . $label, 'dict_item', (string) $id, $label, $requestId, $ip, $device);
         });
     }
@@ -288,11 +291,12 @@ final class DictService
     {
         $row = $this->requireItem($id);
         $label = OrgSql::str($row['label'] ?? null);
-        $this->connection->transactional(function () use ($id, $status, $actor, $label, $requestId, $ip, $device): void {
+        $this->connection->transactional(function () use ($id, $row, $status, $actor, $label, $requestId, $ip, $device): void {
             $this->connection->executeStatement(
                 'UPDATE sand_system_dict_item SET status = :status, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['status' => $status, 'id' => $id],
             );
+            $this->advanceRevision(OrgSql::int($row['type_id'] ?? 0));
             $verb = $status === 2 ? '停用了选项' : '启用了选项';
             $this->audit->record($actor, 'dict', 'update', $verb . $label, 'dict_item', (string) $id, $label, $requestId, $ip, $device);
         });
@@ -311,8 +315,18 @@ final class DictService
                 );
                 $sort++;
             }
+            $this->advanceRevision($typeId);
             $this->audit->record($actor, 'dict', 'update', '调整了选项顺序', 'dict_type', (string) $typeId, '选项顺序', $requestId, $ip, $device);
         });
+    }
+
+
+    private function advanceRevision(int $typeId): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE sand_system_dict_type SET revision = revision + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+            ['id' => $typeId],
+        );
     }
 
     /**

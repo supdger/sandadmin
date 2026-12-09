@@ -63,27 +63,34 @@ final readonly class ApiKeyService
             previousSecretHash: $key->secretHash,
             previousSecretBox: $key->secretBox,
             scopes: $key->scopes,
-            status: $key->status,
+            status: 1,
             expireTime: $key->expireTime,
-            revokeTime: $key->revokeTime,
+            revokeTime: null,
         );
-        $this->store->saveKey($next);
+        $this->saveChange($key, $next);
         return new IssuedApiKey($next, $secret);
     }
 
     /** 双活窗口收口：旧密钥立即失效，当前密钥继续可用。 */
     public function retirePrevious(ApiKey $key): ApiKey
     {
-        $next = new ApiKey($key->id, $key->orgKey, $key->prefix, $key->secretHash, $key->secretBox, null, null, $key->scopes, $key->status, $key->expireTime, $key->revokeTime);
-        $this->store->saveKey($next);
+        $next = new ApiKey($key->id, $key->orgKey, $key->prefix, $key->secretHash, $key->secretBox, null, null, $key->scopes, 1, $key->expireTime, null);
+        $this->saveChange($key, $next);
         return $next;
     }
 
     public function revoke(ApiKey $key, \DateTimeImmutable $now): ApiKey
     {
         $next = new ApiKey($key->id, $key->orgKey, $key->prefix, $key->secretHash, $key->secretBox, $key->previousSecretHash, $key->previousSecretBox, $key->scopes, 2, $key->expireTime, $now);
-        $this->store->saveKey($next);
+        $this->saveChange($key, $next);
         return $next;
+    }
+
+    private function saveChange(ApiKey $expected, ApiKey $next): void
+    {
+        if (!$this->store->saveActiveKeyChange($expected, $next)) {
+            throw new \RuntimeException(ErrorText::detail('api_key_concurrent_change'));
+        }
     }
 
     private static function mintSecret(): string

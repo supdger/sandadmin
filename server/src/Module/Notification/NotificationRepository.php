@@ -160,12 +160,7 @@ final class NotificationRepository implements NotificationDeliveryStore
      */
     public function markManyRead(int $userId, array $notificationIds, \DateTimeImmutable $now): int
     {
-        $ids = [];
-        foreach ($notificationIds as $id) {
-            if ($id > 0 && !in_array($id, $ids, true)) {
-                $ids[] = $id;
-            }
-        }
+        $ids = $this->uniqueIds($notificationIds);
         if ($ids === []) {
             return 0;
         }
@@ -185,6 +180,38 @@ final class NotificationRepository implements NotificationDeliveryStore
         );
 
         return (int) $affectedRows;
+    }
+
+    /** @param list<int> $notificationIds */
+    public function ownsNotifications(int $userId, array $notificationIds): bool
+    {
+        $ids = $this->uniqueIds($notificationIds);
+        if ($ids === []) {
+            return false;
+        }
+        $count = $this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_notification WHERE user_id = :uid AND id IN (:ids)',
+            ['uid' => $userId, 'ids' => $ids],
+            ['uid' => ParameterType::INTEGER, 'ids' => ArrayParameterType::INTEGER],
+        );
+
+        return is_numeric($count) && (int) $count === count($ids);
+    }
+
+    /**
+     * @param list<int> $notificationIds
+     * @return list<int>
+     */
+    private function uniqueIds(array $notificationIds): array
+    {
+        $ids = [];
+        foreach ($notificationIds as $id) {
+            if ($id > 0 && !in_array($id, $ids, true)) {
+                $ids[] = $id;
+            }
+        }
+
+        return $ids;
     }
 
     /**

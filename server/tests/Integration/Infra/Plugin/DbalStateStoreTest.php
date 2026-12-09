@@ -145,4 +145,8 @@ final class FailingLifecycleOperation implements PluginLifecycleOperation
     public function rollback(PluginLifecycleEvent $event, \Throwable $failure): void
     {
     }
+
+    public function commit(PluginLifecycleEvent $event): void
+    {
+    }
 }

@@ -225,10 +225,24 @@ final class AiRuntimeTest extends TestCase
         self::assertSame([], $paid->calls());
     }
 
+    public function testQuotaLeaseCoversSerialFallbackTimeouts(): void
+    {
+        [$runtime, $provider, $quota] = $this->runtime(candidates: [
+            new AiRouteCandidate('primary', timeoutMs: 120000),
+            new AiRouteCandidate('primary', timeoutMs: 120000),
+        ]);
+        $provider->pushResult($this->aiResult(10, 5));
+
+        $runtime->chat(1, 'answer', [new AiMessage(AiRole::User, 'hello')], 20, 'req-ai-lease');
+
+        self::assertSame(270, $quota->lastLeaseSeconds);
+    }
+
     /**
+     * @param list<AiRouteCandidate>|null $candidates
      * @return array{AiRuntime, FakeProvider, MemoryQuotaStore, ArrayContextStore}
      */
-    private function runtime(int $firstQuota = 100, int $secondQuota = 100, string $providerCurrency = 'USD'): array
+    private function runtime(int $firstQuota = 100, int $secondQuota = 100, string $providerCurrency = 'USD', ?array $candidates = null): array
     {
         $provider = new FakeProvider(new AiProviderSpec(
             'primary',
@@ -241,7 +255,7 @@ final class AiRuntimeTest extends TestCase
         ));
         $registry = new AiProviderRegistry();
         $registry->register($provider);
-        $routes = new AiRouteBook(['answer' => [new AiRouteCandidate('primary')]]);
+        $routes = new AiRouteBook(['answer' => $candidates ?? [new AiRouteCandidate('primary')]]);
         $templates = new AiTemplateRegistry();
         $templates->register(new AiTemplate('answer', 1, '你是{{role}}'));
         $quota = new MemoryQuotaStore();
