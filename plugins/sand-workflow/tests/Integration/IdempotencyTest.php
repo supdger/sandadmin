@@ -9,6 +9,7 @@ namespace SandWorkflow\Tests\Integration;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use SandWorkflow\Exception\ConflictException;
+use SandWorkflow\Exception\ValidationException;
 use SandWorkflow\Tests\Support\IntegrationTest;
 
 final class IdempotencyTest extends IntegrationTest
@@ -45,6 +46,27 @@ final class IdempotencyTest extends IntegrationTest
             "SELECT COUNT(*) FROM sand_workflow_record WHERE action = 'approve'",
         ));
     }
+    #[DataProvider('drivers')]
+    public function testPublishRevisionStaysOnPathDefinition(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $ids = $this->publish($engine, $this->simpleFlow('any', [11]), 'scopedflow');
+        $definitionId = $ids['definition_id'];
+
+        try {
+            $engine->publishDefinition(10, 'otherflow', '其他流程', null, $this->simpleFlow('any', [11]), 100, 'wrong-scope-' . $driver, $definitionId);
+            self::fail('路径定义与编码不一致时不能发布');
+        } catch (ValidationException $error) {
+            self::assertStringContainsString('不一致', $error->getMessage());
+        }
+        self::assertSame(0, (int) $connection->fetchOne("SELECT COUNT(*) FROM sand_workflow_definition WHERE code = 'otherflow'"));
+
+        $second = $engine->publishDefinition(10, 'scopedflow', '范围流程', null, $this->simpleFlow('any', [12]), 100, 'right-scope-' . $driver, $definitionId);
+        self::assertSame($definitionId, $second['definition_id']);
+        self::assertSame(2, $second['revision']);
+    }
+
     #[DataProvider('drivers')]
     public function testReusedStartKeyWithDifferentContentConflicts(string $driver): void
     {

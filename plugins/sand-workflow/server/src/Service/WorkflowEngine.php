@@ -46,6 +46,7 @@ final class WorkflowEngine
         array $flow,
         int $actorId,
         string $requestId,
+        ?int $definitionId = null,
     ): array {
         $this->assertPositive($orgId, '组织号');
         $this->assertPositive($actorId, '操作人');
@@ -58,8 +59,16 @@ final class WorkflowEngine
         $time = $this->nowText();
 
         try {
-            return $this->connection->transactional(function () use ($orgId, $code, $name, $description, $schemaJson, $checksum, $actorId, $requestId, $time): array {
-                $definition = $this->store->findDefinitionByCode($orgId, $code);
+            return $this->connection->transactional(function () use ($orgId, $code, $name, $description, $schemaJson, $checksum, $actorId, $requestId, $definitionId, $time): array {
+                $definition = $definitionId === null
+                    ? $this->store->findDefinitionByCode($orgId, $code)
+                    : $this->store->lockDefinition($orgId, $definitionId);
+                if ($definition !== null && (string) $definition['code'] !== $code) {
+                    throw new ValidationException('流程编码与路径中的定义不一致');
+                }
+                if ($definition === null && $definitionId !== null) {
+                    throw new NotFoundException('流程定义不存在');
+                }
                 if ($definition === null) {
                     $definitionId = $this->ids->next();
                     $this->store->insertDefinition([

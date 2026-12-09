@@ -39,6 +39,7 @@ final class DefinitionController
             $flow,
             $this->number($input, 'actor_id'),
             $this->text($input, 'request_id'),
+            isset($input['definition_id']) ? $this->number($input, 'definition_id') : null,
         );
 
         return [
