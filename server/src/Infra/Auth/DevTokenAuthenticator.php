@@ -49,14 +49,16 @@ final readonly class DevTokenAuthenticator
             return null;
         }
         $row = $this->connection->fetchAssociative(
-            'SELECT u.id, u.nickname, u.dept_id, u.authz_version, t.revoked_time, t.scopes,'
+            'SELECT u.id, u.nickname, u.dept_id, u.authz_version, t.credential_version, t.revoked_time, t.scopes,'
             . ' (u.is_super OR EXISTS (SELECT 1 FROM sand_system_user_role ur JOIN sand_system_role r ON r.id = ur.role_id AND r.status = 1 AND r.is_super WHERE ur.user_id = u.id)) AS is_super'
             . ' FROM sand_system_api_token t'
             . ' JOIN sand_system_user u ON u.id = t.user_id AND u.status = 1 AND u.delete_time IS NULL'
             . ' WHERE t.token_hash = :hash AND t.expire_time > CURRENT_TIMESTAMP',
             ['hash' => hash('sha256', $token)],
         );
-        if (!is_array($row) || !is_string($row['scopes'] ?? null)) {
+        if (!is_array($row) || !is_string($row['scopes'] ?? null)
+            || !is_numeric($row['authz_version'] ?? null) || !is_numeric($row['credential_version'] ?? null)
+            || (int) $row['authz_version'] !== (int) $row['credential_version']) {
             return null;
         }
         try {

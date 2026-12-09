@@ -60,14 +60,14 @@ final class LoginGuardHttpTest extends TestCase
             // 不能靠 Bearer 非空另造管理员。
             $available = self::curl('GET', 'http://127.0.0.1:' . $port . '/api/auth/dev-login/available');
             self::assertSame(200, $available['status'], (string) json_encode($available['body']));
-            $availableData = $available['body']['data'] ?? null;
-            self::assertIsArray($availableData);
-            self::assertTrue($availableData['available'] ?? false, (string) json_encode($available['body']));
+            $availableBody = $available['body']['data'] ?? null;
+            self::assertIsArray($availableBody);
+            self::assertTrue($availableBody['available'] ?? false, (string) json_encode($available['body']));
             $login = self::curl('POST', 'http://127.0.0.1:' . $port . '/api/auth/dev-login', '{}', ['Content-Type: application/json']);
             self::assertSame(200, $login['status'], (string) json_encode($login['body']));
-            $loginData = $login['body']['data'] ?? null;
-            self::assertIsArray($loginData);
-            $devToken = $loginData['access_token'] ?? null;
+            $loginBody = $login['body']['data'] ?? null;
+            self::assertIsArray($loginBody);
+            $devToken = $loginBody['access_token'] ?? null;
             self::assertIsString($devToken);
             $legacy = self::curl(
                 'GET',

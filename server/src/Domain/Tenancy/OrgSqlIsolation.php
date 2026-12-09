@@ -107,7 +107,7 @@ final class OrgSqlIsolation
         $direct = self::maskNestedParentheses($sql);
         $references = self::scopedTableReferences($direct, $scopedTables);
         foreach ($references as $reference) {
-            if (!self::referenceHasTrustedOrgPredicate($direct, $reference, count($references))) {
+            if (!self::hasTrustedOrgPredicate($direct, $reference, count($references))) {
                 $violations[] = 'JOIN 或子查询里的每处组织表引用都必须各有一条当前组织等值参数条件';
                 break;
             }
@@ -151,7 +151,7 @@ final class OrgSqlIsolation
     }
 
     /** @param array{table: string, alias: string|null} $reference */
-    private static function referenceHasTrustedOrgPredicate(string $scopeSql, array $reference, int $referenceCount): bool
+    private static function hasTrustedOrgPredicate(string $scopeSql, array $reference, int $referenceCount): bool
     {
         $parameter = '(?:\?|:org_id)';
         $alias = $reference['alias'];

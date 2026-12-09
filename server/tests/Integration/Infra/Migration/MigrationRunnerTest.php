@@ -137,7 +137,7 @@ final class MigrationRunnerTest extends TestCase
         $this->conn()->insert('sand_system_user', [
             'phone' => '13800019999',
             'nickname' => '迁移回退用户',
-            'password_hash' => '$argon2id$v=19$m=65536,t=4,p=1$Z3BMNlJCL3l5cThTU1VSZQ$Ei/ZnPWGw93UuP71us8kdsAHT41Z6jkRRhmoA1gcw8k',
+            'password_hash' => password_hash('migration-reset-password', PASSWORD_ARGON2ID),
             'dept_id' => $deptId,
         ]);
         $resetUserId = (int) $this->conn()->lastInsertId();

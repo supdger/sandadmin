@@ -146,10 +146,10 @@ final class UserService
                 $currentFlags = $this->flagsForRoles($draft['role_ids']);
                 $this->assertGrantableRoles($draft['role_ids'], $currentActor);
                 $this->assertSudo($currentFlags['is_super'], $currentActor);
-                $actorScopeBeforeGrant = $this->scopes->resolveForActor($currentActor);
+                $scopeBeforeGrant = $this->scopes->resolveForActor($currentActor);
                 $createdId = $this->insertUser($draft, $currentFlags['is_super'], $currentFlags['is_admin'], $currentActor->userId);
                 $this->replaceRoles($createdId, $draft['role_ids']);
-                $this->assertPostGrantScopeWithinActor($createdId, $actorScopeBeforeGrant);
+                $this->assertGrantScope($createdId, $scopeBeforeGrant);
                 $this->audit->record(
                     $currentActor,
                     'user',
@@ -227,10 +227,10 @@ final class UserService
                         'id' => $id,
                     ],
                 );
-                $actorScopeBeforeGrant = $this->scopes->resolveForActor($currentActor);
+                $scopeBeforeGrant = $this->scopes->resolveForActor($currentActor);
                 $this->replaceRoles($id, $draft['role_ids']);
-                $this->assertPostGrantScopeWithinActor($id, $actorScopeBeforeGrant);
-                $this->restrictSessionsIfMfaRequired($id);
+                $this->assertGrantScope($id, $scopeBeforeGrant);
+                $this->restrictMfaSessions($id);
                 $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_USER_ROLES_CHANGED);
                 if ($contactChanged) {
                     $this->revokeRecoveryTickets($id);
@@ -602,7 +602,7 @@ final class UserService
             $this->assertSudo($this->isTruthy($current['is_super'] ?? null) || $flags['is_super'], $currentActor);
             $stillEnabled = OrgSql::int($current['status'] ?? 1) === 1;
             $this->guardLastAdmin($id, $stillEnabled && $flags['is_super']);
-            $actorScopeBeforeGrant = $this->scopes->resolveForActor($currentActor);
+            $scopeBeforeGrant = $this->scopes->resolveForActor($currentActor);
             $this->replaceRoles($id, $roleIds);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin,'
@@ -613,8 +613,8 @@ final class UserService
                     'id' => $id,
                 ],
             );
-            $this->assertPostGrantScopeWithinActor($id, $actorScopeBeforeGrant);
-            $this->restrictSessionsIfMfaRequired($id);
+            $this->assertGrantScope($id, $scopeBeforeGrant);
+            $this->restrictMfaSessions($id);
             $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_USER_ROLES_CHANGED);
             $this->audit->record($currentActor, 'user', 'assign-role', '调整了用户' . $nickname . '的角色', 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
@@ -908,7 +908,7 @@ final class UserService
     }
 
     /** 角色赋予管理权限或强制 MFA 后，未绑定账号的旧会话立刻降为受限范围。 */
-    private function restrictSessionsIfMfaRequired(int $userId): void
+    private function restrictMfaSessions(int $userId): void
     {
         $row = $this->connection->fetchAssociative(
             'SELECT u.is_super,'
@@ -993,7 +993,7 @@ final class UserService
      * 授权后的目标有效数据范围必须被操作人自己的有效范围覆盖。
      * 该检查用角色替换前已重验的操作人范围，对照角色替换后同事务内的目标范围；自授与代授扩权都拒绝。
      */
-    private function assertPostGrantScopeWithinActor(int $targetUserId, DataScopeConstraint $actorScope): void
+    private function assertGrantScope(int $targetUserId, DataScopeConstraint $actorScope): void
     {
         $target = $this->requireAlive($targetUserId);
         $targetActor = new OrgActor(

@@ -33,6 +33,15 @@ final class DevPrincipalTest extends OrgCase
         self::assertSame('开发合法', $actor->name);
     }
 
+    public function testDevTokenDiesWhenCredentialVersionMoves(): void
+    {
+        putenv('SAND_DEV_LOGIN=1');
+        [$userId, , $token] = $this->devTokenFixture('开发过期');
+        $this->conn->executeStatement('UPDATE sand_system_user SET authz_version = authz_version + 1 WHERE id = ?', [$userId]);
+
+        self::assertNull((new DevPrincipal($this->conn))->resolve($this->request(['Authorization' => 'Bearer ' . $token])));
+    }
+
     public function testInvalidOrForeignMachineTokenDoesNotResolveDevAdmin(): void
     {
         putenv('SAND_DEV_LOGIN=1');

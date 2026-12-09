@@ -17,8 +17,8 @@ final class FailingAuditSinkTest extends TestCase
 {
     public function testMovedFailureDoubleFailsFirstBatchThenDelegates(): void
     {
-        $inner = new MemoryAuditSinkForFailureTest();
-        $sink = new FailingAuditSinkForUnitTest($inner);
+        $inner = new MemorySink();
+        $sink = new FailOnceSink($inner);
         $event = AuditFixture::event('100000000000000001');
 
         try {
@@ -33,7 +33,7 @@ final class FailingAuditSinkTest extends TestCase
 }
 
 /** 单元测试专用故障注入器；集成测试改用真实数据库会话故障。 */
-final class FailingAuditSinkForUnitTest implements AuditEventSinkInterface
+final class FailOnceSink implements AuditEventSinkInterface
 {
     private bool $failed = false;
 
@@ -52,7 +52,7 @@ final class FailingAuditSinkForUnitTest implements AuditEventSinkInterface
     }
 }
 
-final class MemoryAuditSinkForFailureTest implements AuditEventSinkInterface
+final class MemorySink implements AuditEventSinkInterface
 {
     public int $batches = 0;
 

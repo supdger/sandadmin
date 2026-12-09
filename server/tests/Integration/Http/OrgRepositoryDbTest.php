@@ -20,7 +20,7 @@ use Sandadmin\Module\Org\OrgSql;
 use Webman\Context;
 
 /** 双组织真实数据库读写：仓储只注入当前组织，越组织行不可读也不可写。 */
-final class OrgScopedRepositoryDbTest extends TestCase
+final class OrgRepositoryDbTest extends TestCase
 {
     private const TABLE = 'sand_test_org_scoped_item';
 
