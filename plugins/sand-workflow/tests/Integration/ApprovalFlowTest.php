@@ -137,6 +137,38 @@ final class ApprovalFlowTest extends IntegrationTest
     }
 
     #[DataProvider('drivers')]
+    public function testPreviousAllSignStageDoesNotCompleteNextStage(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $flow = [
+            'version' => 1,
+            'nodes' => [
+                ['id' => 'start', 'type' => 'start', 'name' => '开始', 'next' => 'first'],
+                ['id' => 'first', 'type' => 'approve', 'name' => '一审', 'assignees' => [11, 12], 'mode' => 'all', 'next' => 'second'],
+                ['id' => 'second', 'type' => 'approve', 'name' => '二审', 'assignees' => [13, 14], 'mode' => 'all', 'next' => 'finish'],
+                ['id' => 'finish', 'type' => 'end', 'name' => '结束'],
+            ],
+        ];
+        $ids = $this->publish($engine, $flow, 'stageall');
+        $instance = $this->start($engine, $ids['definition_id']);
+        $instanceId = (int) $instance['id'];
+        foreach ($engine->instanceDetail(10, $instanceId)['tasks'] as $task) {
+            $engine->approve(10, (int) $task['id'], (int) $task['assignee_id'], '一审通过', 'stage-first-' . $task['assignee_id'] . '-' . $driver);
+        }
+        $second = [];
+        foreach ($engine->instanceDetail(10, $instanceId)['tasks'] as $task) {
+            if (($task['state'] ?? '') === 'pending') {
+                $second[] = $task;
+            }
+        }
+        self::assertCount(2, $second);
+        $engine->approve(10, (int) $second[0]['id'], (int) $second[0]['assignee_id'], '二审一人通过', 'stage-second-one-' . $driver);
+        self::assertSame('running', $engine->findInstance(10, $instanceId)['state']);
+        self::assertSame('second', $this->pendingTask($engine, $instanceId)['node_key']);
+    }
+
+    #[DataProvider('drivers')]
     public function testReturnedAllSignRequiresFreshEpochApprovals(string $driver): void
     {
         [$connection, $engine] = $this->engine($driver);

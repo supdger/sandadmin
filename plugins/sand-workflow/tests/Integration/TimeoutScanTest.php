@@ -101,6 +101,24 @@ final class TimeoutScanTest extends IntegrationTest
     }
 
     #[DataProvider('drivers')]
+    public function testSelfEscalationDoesNotStopScan(string $driver): void
+    {
+        [$connection, $engine] = $this->engine($driver);
+        $this->resetDatabase($connection, $driver);
+        $self = $this->publish($engine, $this->simpleFlow('any', [11], ['minutes' => 1, 'action' => 'escalate', 'escalate_to' => 11]), 'selfescalate');
+        $normal = $this->publish($engine, $this->simpleFlow('any', [12], ['minutes' => 1, 'action' => 'escalate', 'escalate_to' => 13]), 'normalescalate');
+        $this->start($engine, $self['definition_id']);
+        $normalInstance = $this->start($engine, $normal['definition_id']);
+        $this->makeDue($connection);
+
+        $result = $engine->scanTimeouts(10);
+
+        self::assertSame(1, $result['escalated']);
+        $tasks = $engine->instanceDetail(10, (int) $normalInstance['id'])['tasks'];
+        self::assertSame('13', (string) $tasks[1]['assignee_id']);
+    }
+
+    #[DataProvider('drivers')]
     public function testAutoApproveCompletesOnce(string $driver): void
     {
         [$connection, $engine] = $this->engine($driver);

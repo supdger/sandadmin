@@ -394,7 +394,7 @@ final class WorkflowEngine
                 }
                 if ($action === 'escalate') {
                     $target = $this->asInt($taskRow['escalate_to'] ?? 0);
-                    if ($target <= 0) {
+                    if ($target <= 0 || $target === $this->asInt($taskRow['assignee_id'])) {
                         return;
                     }
                     $requestId = 'auto-escalate:' . $taskId . ':' . $dueTime;
@@ -530,7 +530,7 @@ final class WorkflowEngine
         $epoch = $this->asInt($taskRow['epoch']);
         $approved = [];
         foreach ($tasks as $row) {
-            if (($row['state'] ?? '') === 'approved' && $this->asInt($row['epoch']) === $epoch) {
+            if (($row['state'] ?? '') === 'approved' && $this->asInt($row['epoch']) === $epoch && (string) $row['node_key'] === (string) $taskRow['node_key']) {
                 $approved[(string) $row['seat_key']] = true;
             }
         }
