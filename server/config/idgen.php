@@ -8,7 +8,7 @@ declare(strict_types=1);
 return [
     // 本部署分到的节点号段（闭区间，0-8191），格式 "起始-结束"。
     // 由部署按分段方案下发，不同部署的号段不得重叠；号段宽度至少容纳
-    // 本机全部发号进程（web/task_worker/monitor/log_retention/插件进程）。
+    // 本机全部发号进程（web/task_worker/monitor/log_retention/upload_session_cleanup/插件进程）。
     'node_range' => env('SAND_IDGEN_NODE_RANGE', ''),
     // 本机节点基值：各发号进程实际节点号为「基值 + 进程槽位」（见 SnowflakeNodePlan），
     // 基值加全部发号进程数减一必须仍在号段内，否则启动自检拒绝启动。

@@ -8,8 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Domain\File;
 
 /**
- * 由请求解析文件操作身份的接缝。会话与权限底座（B2，#56）合入后，
- * 由基于 RequestContext 与权限清单的实现替换默认拒绝实现。
+ * 由请求解析文件操作身份的接缝。生产实现按有效登录会话、角色权限
+ * 与可信请求组织组装；解析失败必须返回空身份，不能回落匿名通过。
  */
 interface FileActorProvider
 {

@@ -79,7 +79,7 @@ final class HealthControllerTest extends TestCase
     {
         $checker = new \Sandadmin\Infra\Health\ReadinessChecker(
             static fn (): bool => true,
-            static fn (): array => ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+            static fn (): array => ['ok' => true, 'applied' => 8, 'pending' => 0, 'current' => '0014', 'expected' => '0014'],
             null,
         );
         $controller = new HealthController(static fn (): string => 'ready-message', null, $checker);
@@ -94,7 +94,7 @@ final class HealthControllerTest extends TestCase
                 'checks' => [
                     'database' => ['status' => 'ok'],
                     'redis' => ['status' => 'disabled'],
-                    'migration' => ['status' => 'ok', 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+                    'migration' => ['status' => 'ok', 'applied' => 8, 'pending' => 0, 'current' => '0014', 'expected' => '0014'],
                 ],
             ],
             json_decode($response->rawBody(), true),
@@ -105,7 +105,7 @@ final class HealthControllerTest extends TestCase
     {
         $checker = new \Sandadmin\Infra\Health\ReadinessChecker(
             static fn (): bool => true,
-            static fn (): array => ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+            static fn (): array => ['ok' => true, 'applied' => 8, 'pending' => 0, 'current' => '0014', 'expected' => '0014'],
             static fn (): bool => false,
         );
         $controller = new HealthController(static fn (): string => 'not-ready-message', null, $checker);

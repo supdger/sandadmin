@@ -22,6 +22,18 @@ export interface NotificationItem {
 
 export type PageNotification = Page<NotificationItem>;
 
+/** 通知链接只允许站内绝对路径，防止浏览器把反斜杠归一化成跳出站外。 */
+export function notificationLinkTarget(link: string | null): string | null {
+  if (link === null) {
+    return null;
+  }
+  const target = link.trim();
+  if (!target.startsWith('/') || target.startsWith('//') || target.includes('\\') || /%5c/i.test(target)) {
+    return null;
+  }
+  return target;
+}
+
 /** GET /me/announcements/popup item — important unread announcement popup. */
 export interface AnnouncementPopupItem {
   id: Id;

@@ -18,6 +18,7 @@ use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Package\PackageOps;
+use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Task\SystemClock;
 
 /** PackageOps 落到两库时的 SQL 形状；不建真实连接，只录下 DBAL 入参。 */
@@ -311,14 +312,7 @@ final class PackageOpsDialectTest extends TestCase
             } else {
                 putenv('SAND_FILE_ROOT=' . $oldRoot);
             }
-            foreach (glob($root . DIRECTORY_SEPARATOR . '*') ?: [] as $file) {
-                if (is_file($file)) {
-                    unlink($file);
-                }
-            }
-            if (is_dir($root)) {
-                rmdir($root);
-            }
+            FileKit::removeTree($root);
         }
         self::assertIsInt($fileId);
 

@@ -33,7 +33,7 @@ final class MysqlMigrationPairingTest extends TestCase
     public function testMysqlDirCoversPublishedVersions(): void
     {
         $mysqlNames = $this->sqlNames(self::DIR . '/mysql');
-        foreach (['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0017', '0018'] as $version) {
+        foreach ($this->publishedVersions() as $version) {
             $found = array_filter(
                 $mysqlNames,
                 static fn (string $name): bool => str_starts_with($name, $version . '_')
@@ -46,7 +46,7 @@ final class MysqlMigrationPairingTest extends TestCase
     public function testMysqlDirLoadsAsCatalog(): void
     {
         $catalog = MigrationCatalog::load(['host' => self::DIR . '/mysql']);
-        self::assertCount(9, $catalog->all());
+        self::assertCount(count($this->publishedVersions()), $catalog->all());
     }
 
     public function testMysqlBaselineIntegerColumnsMirrorPostgresWidthAndAutoIncrement(): void
@@ -235,6 +235,24 @@ final class MysqlMigrationPairingTest extends TestCase
         }
 
         return $columns;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function publishedVersions(): array
+    {
+        $versions = [];
+        foreach ($this->sqlNames(self::DIR) as $name) {
+            if (str_ends_with($name, '.down.sql')) {
+                continue;
+            }
+            if (preg_match('/^(\d{4})_[a-z0-9_]+\.sql$/', $name, $match) === 1) {
+                $versions[] = $match[1];
+            }
+        }
+
+        return $versions;
     }
 
     /**

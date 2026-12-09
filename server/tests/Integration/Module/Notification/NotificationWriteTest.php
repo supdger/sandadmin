@@ -96,6 +96,27 @@ final class NotificationWriteTest extends TestCase
         );
     }
 
+    public function testMarkManyReadAcceptsInboxStringIds(): void
+    {
+        $first = NotificationFixture::insertNotification(self::$conn, self::$userId);
+        $second = NotificationFixture::insertNotification(self::$conn, self::$userId);
+
+        $result = NotificationHttp::markManyRead(
+            $this->inbox,
+            $this->actor,
+            ['notification_ids' => [(string) $first, (string) $second]],
+            'key.batch_1',
+            'ckwrite_req_batch',
+        );
+
+        self::assertSame(200, $result['status']);
+        $data = $result['body']['data'] ?? null;
+        self::assertIsArray($data);
+        self::assertSame(2, $data['marked'] ?? null);
+        self::assertNotNull(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$first]));
+        self::assertNotNull(self::$conn->fetchOne('SELECT read_time FROM sand_system_notification WHERE id = ?', [$second]));
+    }
+
     public function testMarkAllReadClearsUnread(): void
     {
         NotificationFixture::insertNotification(self::$conn, self::$userId);

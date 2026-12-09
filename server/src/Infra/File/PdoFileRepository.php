@@ -105,6 +105,25 @@ final class PdoFileRepository implements FileRepository
         return $this->hydrate($row);
     }
 
+    public function findByStorageKey(string $storageKey): ?FileRecord
+    {
+        try {
+            $statement = $this->pdo->prepare(
+                'SELECT ' . self::FILE_COLUMNS . self::FILE_FROM
+                . ' WHERE f.storage_key = :storage_key AND f.delete_time IS NULL'
+            );
+            $statement->execute(['storage_key' => $storageKey]);
+            $row = $statement->fetch();
+        } catch (\Throwable $error) {
+            throw FileException::internal('文件元数据读取失败', $error);
+        }
+        if (!is_array($row)) {
+            return null;
+        }
+
+        return $this->hydrate($row);
+    }
+
     public function search(FileQuery $query): FilePage
     {
         [$where, $params] = $this->where($query);
@@ -158,6 +177,26 @@ final class PdoFileRepository implements FileRepository
             $statement->execute(['id' => $id]);
         } catch (\Throwable $error) {
             throw FileException::internal('文件删除失败', $error);
+        }
+
+        return $statement->rowCount() > 0;
+    }
+
+    public function updateStorageKey(int $id, string $fromKey, string $toKey): bool
+    {
+        try {
+            $statement = $this->pdo->prepare(
+                'UPDATE sand_system_file'
+                . ' SET storage_key = :to_key, update_time = CURRENT_TIMESTAMP'
+                . ' WHERE id = :id AND storage_key = :from_key AND delete_time IS NULL'
+            );
+            $statement->execute([
+                'id' => $id,
+                'from_key' => $fromKey,
+                'to_key' => $toKey,
+            ]);
+        } catch (\Throwable $error) {
+            throw FileException::internal('文件存储键迁移失败', $error);
         }
 
         return $statement->rowCount() > 0;

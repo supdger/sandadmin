@@ -15,7 +15,9 @@ use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Application\File\UploadService;
 use Sandadmin\Domain\File\FileActor;
 use Sandadmin\Domain\File\FileException;
+use Sandadmin\Domain\File\FileDraft;
 use Sandadmin\Domain\File\FileKind;
+use Sandadmin\Domain\File\FilePurpose;
 use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
@@ -150,8 +152,9 @@ final class FileFlowPgTest extends PgFileCase
         fclose($pub);
         $record = $service->findForManagement($public->id);
         $service->assertDownloadable($record, new FileActor(self::$otherUserId, []), $access);
-        $path = $service->downloadPath($record);
-        self::assertFileExists($path);
+        $stream = $service->downloadStream($record);
+        self::assertNotFalse(stream_get_contents($stream));
+        fclose($stream);
 
         // private 文件：非上传人无 file:index → 403；上传人 → 通过
         $priv = FileKit::stream(self::PNG);
@@ -174,6 +177,37 @@ final class FileFlowPgTest extends PgFileCase
             self::fail('应重放首次删除结果');
         } catch (IdempotentReplay) {
         }
+    }
+
+    public function testLegacyFlatKeyMigratesAfterVerifiedAccess(): void
+    {
+        $flat = hash('sha256', 'legacy-flat-key');
+        $flat = substr($flat, 0, 32);
+        self::assertNotFalse(file_put_contents($this->root . DIRECTORY_SEPARATOR . $flat, 'legacy-flow'));
+        $id = $this->repository->insert(new FileDraft(
+            originalName: 'legacy.txt',
+            kind: FileKind::Document,
+            mediaType: 'text/plain',
+            extension: 'txt',
+            sizeBytes: 11,
+            sha256: hash('sha256', 'legacy-flow'),
+            storageKey: $flat,
+            visibility: FileVisibility::Private,
+            purpose: FilePurpose::Attachment,
+            usageTracked: false,
+            uploaderId: self::$userId,
+        ));
+        $record = $this->repository->findById($id);
+        self::assertNotNull($record);
+
+        $stream = $this->service()->downloadStream($record, 1);
+        self::assertSame('legacy-flow', stream_get_contents($stream));
+        fclose($stream);
+
+        $target = 'org/1/' . $flat;
+        $migrated = $this->repository->findById($id);
+        self::assertSame($target, $migrated?->storageKey);
+        self::assertFileDoesNotExist($this->root . DIRECTORY_SEPARATOR . $flat);
     }
 
     public function testCleanupEnqueuesTaskRunRow(): void

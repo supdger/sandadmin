@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:0ab95ada71755326a090d95a5d744b11ee8796cc4528d7f7b6fb99d2aaf30beb
+// 源哈希: sha256:5b776847be0b380e97508d1a4c5217444d0ba4e8893f70a71af6b0218ad4f06e
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -208,6 +208,51 @@ export const OPERATIONS: readonly ContractOperation[] = [
     tags: ['files'],
   },
   {
+    method: 'POST',
+    path: '/api/admin/v1/file-upload-sessions',
+    operationId: 'fileUploadSessionsStore',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['FILE_TOO_LARGE', 'FILE_TYPE_NOT_ALLOWED'],
+    tags: ['files'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/file-upload-sessions/{upload_session_id}',
+    operationId: 'fileUploadSessionsShow',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['FILE_NOT_FOUND'],
+    tags: ['files'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/file-upload-sessions/{upload_session_id}',
+    operationId: 'fileUploadSessionsAbort',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['FILE_NOT_FOUND'],
+    tags: ['files'],
+  },
+  {
+    method: 'PUT',
+    path: '/api/admin/v1/file-upload-sessions/{upload_session_id}/chunks/{chunk_index}',
+    operationId: 'fileUploadSessionsWriteChunk',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['FILE_NOT_FOUND', 'FILE_TOO_LARGE'],
+    tags: ['files'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/file-upload-sessions/{upload_session_id}/complete',
+    operationId: 'fileUploadSessionsComplete',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['FILE_NOT_FOUND', 'FILE_TYPE_NOT_ALLOWED'],
+    tags: ['files'],
+  },
+  {
     method: 'GET',
     path: '/api/admin/v1/files/{file_id}',
     operationId: 'filesShow',
@@ -223,6 +268,24 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:file:delete'],
     errorCodes: ['FILE_NOT_FOUND', 'IDEMPOTENCY_KEY_REUSED'],
+    tags: ['files'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/files/{file_id}/temporary-url',
+    operationId: 'filesTemporaryUrl',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['FILE_NOT_FOUND'],
+    tags: ['files'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/file-objects/download',
+    operationId: 'fileObjectsDownload',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['FILE_NOT_FOUND', 'PERMISSION_DENIED'],
     tags: ['files'],
   },
   {
@@ -373,6 +436,15 @@ export const OPERATIONS: readonly ContractOperation[] = [
     method: 'POST',
     path: '/api/admin/v1/notifications/read-all',
     operationId: 'notificationsMarkAllRead',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['notifications'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/notifications/read',
+    operationId: 'notificationsMarkManyRead',
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
@@ -1093,7 +1165,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     method: 'PUT',
     path: '/api/admin/v1/scheduled-tasks/{code}',
     operationId: 'scheduledTasksUpdate',
-    permissionKind: 'super',
+    permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['TASK_NOT_FOUND', 'TASK_SCHEDULE_INVALID'],
     tags: ['system'],

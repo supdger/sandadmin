@@ -13,6 +13,7 @@ audit:
     # if the editor dependency or any patch_hash changes.
     - GHSA-6jcc-5g8w-32mx
 patchedDependencies:
+  # jsdom/卸载竞态下 Semi Tooltip 会把 null 交给 isElement；补丁只做空值拒判，不改定位行为。
   '@douyinfe/semi-foundation@2.104.0': patches/@douyinfe__semi-foundation@2.104.0.patch
   '@douyinfe/semi-ui@2.104.0': patches/@douyinfe__semi-ui@2.104.0.patch
   '@wangeditor/core@1.1.19': patches/@wangeditor__core@1.1.19.patch

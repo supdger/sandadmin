@@ -85,4 +85,10 @@ return [
         'count' => 1,
         'constructor' => [],
     ],
+    // Custom process: 每分钟限量回收过期分片上传；失败到下一轮重试。
+    'upload_session_cleanup' => [
+        'handler' => Sandadmin\Infra\File\UploadCleanupWorker::class,
+        'count' => 1,
+        'constructor' => [],
+    ],
 ];
