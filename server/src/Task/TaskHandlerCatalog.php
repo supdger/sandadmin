@@ -19,12 +19,13 @@ use Sandadmin\Task\Handler\NoopTaskHandler;
 final class TaskHandlerCatalog
 {
     /**
+     * @param array<string, TaskHandler> $runtimeHandlers 需要进程连接/存储等运行依赖的处理器
      * @return array<string, TaskHandler>
      */
-    public static function host(): array
+    public static function host(array $runtimeHandlers = []): array
     {
-        return [
+        return array_merge([
             'noop' => new NoopTaskHandler(),
-        ];
+        ], $runtimeHandlers);
     }
 }

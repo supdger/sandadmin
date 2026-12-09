@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Sandadmin\Task;
 
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\File\FileCleanupTaskHandler;
 use Sandadmin\Infra\Runtime\ResidentMemoryGuard;
 
 /**
@@ -72,7 +73,9 @@ final readonly class TaskRuntime
         $config = TaskConfig::fromArray($taskConfig);
         $store = new PdoTaskStore($pdo);
         $clock = new SystemClock();
-        $handlers = new MappedTaskHandlerFactory(TaskHandlerCatalog::host());
+        $handlers = new MappedTaskHandlerFactory(TaskHandlerCatalog::host([
+            'cleanup.files' => new FileCleanupTaskHandler($pdo, self::resolveFileStorageRoot()),
+        ]));
 
         return new self(
             store: $store,
@@ -81,6 +84,21 @@ final readonly class TaskRuntime
             handlers: $handlers,
             config: $config,
         );
+    }
+
+    /** 清理任务只按 config/file.php 的存储根工作；配置缺失时任务失败而非静默跳过。 */
+    private static function resolveFileStorageRoot(): ?string
+    {
+        if (!function_exists('config')) {
+            return null;
+        }
+        $config = config('file');
+        if (!is_array($config)) {
+            return null;
+        }
+        $root = $config['root'] ?? null;
+
+        return is_string($root) ? $root : null;
     }
 
     /**
