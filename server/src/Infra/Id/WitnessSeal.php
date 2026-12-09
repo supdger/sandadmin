@@ -1,0 +1,36 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Infra\Id;
+
+/** witness seal 请求；必须同代次、同目标、同 operation_id、同待确认上界。 */
+final readonly class WitnessSeal
+{
+    public function __construct(
+        public int $generation,
+        public IdNodeTarget $target,
+        public int $nodeId,
+        public int $newUntilMs,
+        public string $operationId,
+    ) {
+        if (strlen($operationId) !== 32 || preg_match('/^[0-9a-f]{32}$/', $operationId) !== 1) {
+            throw new \InvalidArgumentException('见证操作 ID 必须是 16 字节小写十六进制');
+        }
+    }
+
+    /** @return array<string, mixed> */
+    public function payload(): array
+    {
+        return [
+            'generation' => (string) $this->generation,
+            'target' => $this->target->toArray(),
+            'node_id' => (string) $this->nodeId,
+            'new_until_ms' => (string) $this->newUntilMs,
+            'operation_id' => $this->operationId,
+        ];
+    }
+}

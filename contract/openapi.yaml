@@ -250,11 +250,13 @@ paths:
       operationId: healthReady
       summary: 依赖就绪探针
       description: >-
-        数据库、迁移版本与本部署已启用的 Redis 取 AND：全部就绪 200，
-        任一失败或装配不可用 503；未启用 Redis 时该检查明确为 disabled
-        且不参与否决。迁移版本按宿主 host 迁移目录与账本核对，序列、
-        checksum、failed/缺行/未应用都视为未就绪。不鉴权，不返回异常
-        细节、连接串或内部地址。应答不是契约信封。
+        数据库、迁移版本、本部署已启用的 Redis 与当前 worker 的发号许可取
+        AND：全部就绪 200，任一失败或装配不可用 503；未启用 Redis 时该检查
+        明确为 disabled 且不参与否决。迁移版本按宿主 host 迁移目录与账本核对，
+        序列、checksum、failed/缺行/未应用或存在开放迁移意图都视为未就绪。
+        checks.id_generator.status 只暴露 ok/fail，不携带节点令牌、恢复点、
+        DSN、证书或异常文本。不鉴权；响应头固定 no-store，503 附
+        Retry-After: 1。应答不是契约信封。
       tags: [system]
       x-handler: 'Sandadmin\Http\HealthController::ready'
       x-permission: public
