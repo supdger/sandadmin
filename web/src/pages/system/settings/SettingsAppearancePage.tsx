@@ -266,7 +266,7 @@ export function SettingsAppearancePage() {
           </Button>
           <Button
             theme="solid"
-            disabled={!canUpdate || textInvalid || !dirty}
+            disabled={!canUpdate || textInvalid || !dirty || uploadLogo.isPending}
             loading={save.isPending}
             onClick={() => {
               if (draft) save.mutate(draft);

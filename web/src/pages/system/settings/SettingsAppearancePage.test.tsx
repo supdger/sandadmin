@@ -148,6 +148,20 @@ describe('SettingsAppearancePage', () => {
     });
   });
 
+  it('图标还在上传时不能保存', async () => {
+    setToken('mock-admin-token');
+    useInitialAppearance();
+    hoisted.uploadFile.mockImplementation(() => new Promise<FileObject>(() => undefined));
+    const user = userEvent.setup();
+    const { container } = renderPage();
+
+    const nameInput = await screen.findByDisplayValue('SandAdmin');
+    await user.type(nameInput, '改');
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(input, new File(['png'], 'logo.png', { type: 'image/png' }));
+
+    expect(await screen.findByRole('button', { name: '保存' })).toBeDisabled();
+  });
 
   it('接口失败时显示错误态和重试', async () => {
     setToken('mock-admin-token');
