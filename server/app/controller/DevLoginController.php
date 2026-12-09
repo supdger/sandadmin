@@ -14,6 +14,8 @@ use plugin\sandadmin\basic\OpenController;
 use plugin\sandadmin\utils\ForcedPasswordChange;
 use plugin\sandadmin\utils\JwtSecretGuard;
 use Sandadmin\Application\Security\ClientIpResolver;
+use Sandadmin\Http\DevPrincipal;
+use Sandadmin\Infra\Db\DbalConnection;
 use support\exception\PageNotFoundException;
 use support\Request;
 use support\Response;
@@ -50,7 +52,7 @@ final class DevLoginController extends OpenController
         } catch (\Throwable $error) {
             $this->note('开发登录旧账号表不可用，改发本机令牌 ' . $error::class);
 
-            return $this->localToken();
+            return $this->localToken($request);
         }
     }
 
@@ -76,7 +78,7 @@ final class DevLoginController extends OpenController
         }
         $user = SystemUser::where('username', DevLoginGate::DEV_USERNAME)->findOrEmpty();
         if ($user->isEmpty()) {
-            return $this->localToken();
+            return $this->localToken($request);
         }
         if ($user->status === 2) {
             return $this->fail('您已被禁止登录!');
@@ -93,6 +95,11 @@ final class DevLoginController extends OpenController
             'type' => $request->post('type', 'pc'),
             'plat' => 'sandadmin',
         ]);
+        $accessToken = $token['access_token'] ?? null;
+        if (!is_string($accessToken) || $accessToken === '') {
+            throw new \RuntimeException('开发登录令牌签发失败');
+        }
+        $this->principal()->register($accessToken, ClientIpResolver::clientIp($request), $this->device($request));
 
         // 与正常登录同一事件、同一负载键；message 记「开发本机登录」供审计区分
         Event::emit('user.login', [
@@ -114,7 +121,7 @@ final class DevLoginController extends OpenController
      * 纯 1.x 库没有旧账号表时，仍发一枚本机令牌。审计文案与正常开发登录相同。
      * 响应形状与 issueToken 一致（snake_case），本机令牌无 expires_in/refresh_token。
      */
-    private function localToken(): Response
+    private function localToken(Request $request): Response
     {
         try {
             Event::emit('user.login', [
@@ -126,12 +133,36 @@ final class DevLoginController extends OpenController
         } catch (\Throwable $error) {
             $this->note('开发本机登录事件失败 ' . $error::class);
         }
+        try {
+            $issued = $this->principal()->issue(ClientIpResolver::clientIp($request), $this->device($request));
+        } catch (\Throwable $error) {
+            $this->note('开发本机令牌落库失败 ' . $error::class);
+
+            return $this->fail('开发账号不可用');
+        }
 
         return $this->success([
             'token_type' => 'Bearer',
-            'access_token' => bin2hex(random_bytes(16)),
+            'access_token' => $issued['token'],
             'must_change_password' => false,
         ]);
+    }
+
+    private function principal(): DevPrincipal
+    {
+        $database = config('database.connections.pgsql');
+        if (!is_array($database)) {
+            throw new \RuntimeException('数据库配置不可用');
+        }
+
+        return new DevPrincipal(DbalConnection::connection($database));
+    }
+
+    private function device(Request $request): ?string
+    {
+        $agent = $request->header('user-agent');
+
+        return is_string($agent) ? mb_substr($agent, 0, 64) : null;
     }
 
     /** 写到运行日志。error_log 在这个进程里会混进正在返回的响应。 */

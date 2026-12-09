@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:62c5efb2fb9d9851b523d14345bf335aa7f28dd2ad70ef6558a478528f001fa8
+// 源哈希: sha256:24c78678c689db04dfe4eeb6ba06fbe93742b1338d68d8b9d5fb8fe237d945cd
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -22,6 +22,7 @@ use Sandadmin\Http\OrgController;
 use Sandadmin\Http\PackageController;
 use Sandadmin\Http\TaskController;
 use Sandadmin\Http\UpdateProbeController;
+use Sandadmin\Module\SandIam\SandIamController;
 use app\controller\FileController;
 use Webman\Route;
 
@@ -138,3 +139,12 @@ Route::post('/api/admin/v1/system/update/check', [HostReadController::class, 'up
 Route::get('/api/admin/v1/system/update/probe', [UpdateProbeController::class, 'probe']);
 Route::post('/api/admin/v1/system/update/start', [PackageController::class, 'startUpdate']);
 Route::put('/api/admin/v1/scheduled-tasks/{code}', [HostReadController::class, 'scheduledTaskUpdate']);
+Route::post('/api/iam/v1/users/register', [SandIamController::class, 'register']);
+Route::post('/api/iam/v1/auth/login', [SandIamController::class, 'login']);
+Route::get('/api/iam/v1/users/me', [SandIamController::class, 'me']);
+Route::put('/api/iam/v1/users/me', [SandIamController::class, 'updateMe']);
+Route::post('/api/iam/v1/users/me/freeze', [SandIamController::class, 'freezeMe']);
+Route::get('/api/iam/v1/oauth/authorize', [SandIamController::class, 'authorize']);
+Route::post('/api/iam/v1/oauth/token', [SandIamController::class, 'token']);
+Route::get('/.well-known/jwks.json', [SandIamController::class, 'jwks']);
+Route::get('/.well-known/openid-configuration', [SandIamController::class, 'discovery']);

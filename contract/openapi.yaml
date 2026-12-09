@@ -1278,6 +1278,87 @@ paths:
         - {name: code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
 
+  # ── SandIAM 独立产品身份体系（与平台后台 /api/admin/v1 完全隔离）──
+  /api/iam/v1/users/register:
+    post:
+      operationId: iamUsersRegister
+      summary: SandIAM 产品用户注册
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::register'
+      x-permission: public
+      responses: {'201': {description: SandIAM JSON 响应}}
+  /api/iam/v1/auth/login:
+    post:
+      operationId: iamAuthLogin
+      summary: SandIAM 产品用户登录
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::login'
+      x-permission: public
+      responses: {'200': {description: SandIAM 令牌响应}}
+  /api/iam/v1/users/me:
+    get:
+      operationId: iamUsersMe
+      summary: 当前 SandIAM 产品用户
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::me'
+      x-permission: authenticated
+      responses: {'200': {description: SandIAM JSON 响应}}
+    put:
+      operationId: iamUsersUpdateMe
+      summary: 更新当前 SandIAM 产品用户资料
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::updateMe'
+      x-permission: authenticated
+      responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/users/me/freeze:
+    post:
+      operationId: iamUsersFreezeMe
+      summary: 冻结当前 SandIAM 产品用户并吊销令牌家族
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::freezeMe'
+      x-permission: authenticated
+      responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/oauth/authorize:
+    get:
+      operationId: iamOauthAuthorize
+      summary: OAuth Authorization Code + PKCE 授权
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::authorize'
+      x-permission: authenticated
+      parameters:
+        - {name: client_id, in: query, required: true, schema: {type: string}}
+        - {name: redirect_uri, in: query, required: true, schema: {type: string}}
+        - {name: response_type, in: query, required: true, schema: {type: string}}
+        - {name: scope, in: query, required: false, schema: {type: string}}
+        - {name: state, in: query, required: false, schema: {type: string}}
+        - {name: code_challenge, in: query, required: true, schema: {type: string}}
+        - {name: code_challenge_method, in: query, required: true, schema: {type: string}}
+      responses: {'302': {description: 重定向回客户端回调地址}}
+  /api/iam/v1/oauth/token:
+    post:
+      operationId: iamOauthToken
+      summary: OAuth 令牌端点（授权码兑换与 Refresh Token 轮换）
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::token'
+      x-permission: public
+      responses: {'200': {description: OAuth 令牌响应}}
+  /.well-known/jwks.json:
+    get:
+      operationId: iamJwks
+      summary: SandIAM JWKS 公钥发现
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::jwks'
+      x-permission: public
+      responses: {'200': {description: JWKS JSON}}
+  /.well-known/openid-configuration:
+    get:
+      operationId: iamOidcDiscovery
+      summary: SandIAM OIDC Discovery
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::discovery'
+      x-permission: public
+      responses: {'200': {description: OIDC Discovery JSON}}
+
 components:
   schemas:
     Envelope:
