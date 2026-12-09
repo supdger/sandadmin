@@ -16,6 +16,7 @@ use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Package\PackageGate;
 use Sandadmin\Module\Package\PackageOps;
+use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Support\JsonCanonical;
 use Sandadmin\Tests\Support\LifecycleFixture;
 use Sandadmin\Tests\Support\UserFixture;
@@ -462,4 +463,23 @@ final class PackageOpsTest extends TestCase
         // verify 之后再推进才进 done 分支（apply 写 sand_system_setting），
         // 本用例只覆盖阶段阶梯，不走收尾。
     }
+    public function testLegacyNumberingCompatibility(): void
+    {
+        $backup = LegacyIdFixture::enableLeased();
+        try {
+            $this->opsOn();
+            $accepted = $this->ops->install('flow', $this->super, 'legacy-numbering');
+            self::assertSame(200, $accepted['status']);
+            $data = $accepted['body']['data'] ?? null;
+            self::assertIsArray($data);
+            $publicId = $data['request_id'] ?? null;
+            self::assertIsString($publicId);
+            $row = $this->requestRow($publicId);
+            LegacyIdFixture::assertSnowflakeId($row['id'] ?? null);
+            self::assertSame('plugin_install', $row['kind']);
+        } finally {
+            LegacyIdFixture::restoreEnv($backup);
+        }
+    }
+
 }

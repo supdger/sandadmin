@@ -37,6 +37,12 @@ web、task_worker、monitor、log_retention 与插件自定义进程各占一段
 互不冲突。启动自检校验「基值 + 进程总数 − 1」仍在号段内，越界拒启；
 进程不在布局内（拿不到槽位）同样拒启。
 
+一次性 CLI（`bin/task-dispatch.php`、`tools/package-ops`）不在 webman 固定布局内，
+不能复用上述槽位。需要显式雪花的 CLI 使用 `SAND_IDGEN_CLI_NODE_RANGE` 独立小号段；
+该号段必须与 `SAND_IDGEN_NODE_RANGE` 不重叠。CLI 在业务库连接上按节点抢
+PostgreSQL advisory lock 或 MySQL `GET_LOCK`，连接关闭或进程退出即释放；号段占满即拒启，
+绝不靠复用节点或自建同节点实例碰运气。
+
 ## 时钟回拨
 
 回拨量小于 `max_clock_backwards_ms`：阻塞等待时钟追上后继续发号；
