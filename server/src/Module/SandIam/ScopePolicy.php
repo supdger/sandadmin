@@ -136,18 +136,27 @@ final class ScopePolicy
         return implode(' ', $scopes);
     }
 
-    /** @param array<string,mixed> $claims */
-    public static function has(array $claims, string $required): bool
+    /**
+     * @param array<string,mixed> $claims
+     * @return list<string>
+     */
+    public static function claimScopes(array $claims): array
     {
         $scope = $claims['scope'] ?? null;
         if (!is_string($scope) || trim($scope) === '') {
-            return false;
+            return [];
         }
         try {
-            return in_array($required, self::parse($scope), true);
+            return self::parse($scope);
         } catch (SandIamException) {
-            return false;
+            return [];
         }
+    }
+
+    /** @param array<string,mixed> $claims */
+    public static function has(array $claims, string $required): bool
+    {
+        return in_array($required, self::claimScopes($claims), true);
     }
 
     /** @param array<string,mixed> $claims */

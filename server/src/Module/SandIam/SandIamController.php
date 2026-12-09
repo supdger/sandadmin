@@ -119,6 +119,12 @@ final class SandIamController
             $result = $this->runtime()->oauth->authorize($input, $this->requireAuth($request));
 
             return $this->success(302, [], ['Location' => $result['redirect_uri']]);
+        } catch (SandIamException $error) {
+            if ($error->redirectUri !== null) {
+                return $this->redirectFailure($error);
+            }
+
+            return $this->failure($error);
         } catch (\Throwable $error) {
             return $this->failure($error);
         }
@@ -199,6 +205,23 @@ final class SandIamController
         error_log('SandIAM 请求失败 ' . $error::class . ': ' . $error->getMessage());
 
         return $this->deny(500, 'server_error', ErrorText::detail('iam_server_error'));
+    }
+
+    private function redirectFailure(SandIamException $error): Response
+    {
+        $redirectUri = $error->redirectUri;
+        if ($redirectUri === null) {
+            return $this->failure($error);
+        }
+        $query = ['error' => $error->oauthError];
+        if ($error->state !== null) {
+            $query['state'] = $error->state;
+        }
+        $separator = str_contains($redirectUri, '?') ? '&' : '?';
+
+        return $this->success(302, [], [
+            'Location' => $redirectUri . $separator . http_build_query($query, '', '&', PHP_QUERY_RFC3986),
+        ]);
     }
 
     private function deny(int $status, string $error, string $message): Response
