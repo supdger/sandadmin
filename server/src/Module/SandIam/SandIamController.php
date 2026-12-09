@@ -22,7 +22,7 @@ final class SandIamController
 
     public function register(Request $request): Response
     {
-        return $this->respond(function () use ($request): array {
+        try {
             $body = $this->body($request);
             $result = $this->runtime()->users->register(
                 $this->stringField($body, 'tenant_code'),
@@ -33,31 +33,36 @@ final class SandIamController
                 $this->optionalString($body, 'phone'),
             );
 
-            return [201, $result];
-        });
+            return $this->success(201, $result);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
     }
 
     public function login(Request $request): Response
     {
-        return $this->respond(function () use ($request): array {
+        try {
             $body = $this->body($request);
-
-            return [200, $this->runtime()->users->login(
+            $result = $this->runtime()->users->login(
                 $this->stringField($body, 'tenant_code'),
                 $this->stringField($body, 'client_id'),
                 $this->stringField($body, 'login_name'),
                 $this->stringField($body, 'password'),
-            )];
-        });
+            );
+
+            return $this->success(200, $result);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
     }
 
     public function me(Request $request): Response
     {
-        return $this->respond(function () use ($request): array {
+        try {
             $authenticated = $this->runtime()->users->authenticateAccessToken($this->requireAuth($request));
             $user = $authenticated['user'];
 
-            return [200, ['user' => [
+            return $this->success(200, ['user' => [
                 'id' => (string) IamSql::int($user['id']),
                 'tenant_id' => (string) IamSql::int($user['tenant_id']),
                 'login_name' => IamSql::str($user['login_name']),
@@ -65,13 +70,15 @@ final class SandIamController
                 'email' => ($user['email'] ?? null) === null ? null : IamSql::str($user['email']),
                 'phone' => ($user['phone'] ?? null) === null ? null : IamSql::str($user['phone']),
                 'state' => IamSql::str($user['state']),
-            ]]];
-        });
+            ]]);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
     }
 
     public function updateMe(Request $request): Response
     {
-        return $this->respond(function () use ($request): array {
+        try {
             $body = $this->body($request);
             $profile = [];
             if (array_key_exists('display_name', $body)) {
@@ -87,34 +94,41 @@ final class SandIamController
             if (array_key_exists('phone', $body)) {
                 $profile['phone'] = $this->optionalString($body, 'phone');
             }
+            $user = $this->runtime()->users->updateProfile($this->requireAuth($request), $profile);
 
-            return [200, ['user' => $this->runtime()->users->updateProfile($this->requireAuth($request), $profile)]];
-        });
+            return $this->success(200, ['user' => $user]);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
     }
 
     public function freezeMe(Request $request): Response
     {
-        return $this->respond(function () use ($request): array {
+        try {
             $authenticated = $this->runtime()->users->authenticateAccessToken($this->requireAuth($request));
             $this->runtime()->users->freeze(IamSql::int($authenticated['user']['id']), '用户主动冻结');
 
-            return [200, ['frozen' => true]];
-        });
+            return $this->success(200, ['frozen' => true]);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
     }
 
     public function authorize(Request $request): Response
     {
-        return $this->respond(function () use ($request): array {
+        try {
             $input = $this->query($request);
             $result = $this->runtime()->oauth->authorize($input, $this->requireAuth($request));
 
-            return [302, [], ['Location' => $result['redirect_uri']]];
-        });
+            return $this->success(302, [], ['Location' => $result['redirect_uri']]);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
     }
 
     public function token(Request $request): Response
     {
-        return $this->respond(function () use ($request): array {
+        try {
             $input = $this->body($request);
             $authorization = $request->header('authorization');
             if (is_string($authorization) && str_starts_with(strtolower($authorization), 'basic ')) {
@@ -127,25 +141,27 @@ final class SandIamController
             }
             $result = $this->runtime()->oauth->token($input);
 
-            return [200, $result, ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']];
-        });
+            return $this->success(200, $result, ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
     }
 
     public function jwks(Request $request): Response
     {
-        return $this->respond(fn (): array => [
-            200,
-            $this->runtime()->signingKeys->jwks(),
-            ['Cache-Control' => 'public, max-age=300'],
-        ]);
+        try {
+            return $this->success(200, $this->runtime()->signingKeys->jwks(), ['Cache-Control' => 'public, max-age=300']);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
     }
 
     public function discovery(Request $request): Response
     {
-        return $this->respond(function (): array {
+        try {
             $issuer = $this->runtime()->config->issuer;
 
-            return [200, [
+            return $this->success(200, [
                 'issuer' => $issuer,
                 'authorization_endpoint' => $issuer . '/api/iam/v1/oauth/authorize',
                 'token_endpoint' => $issuer . '/api/iam/v1/oauth/token',
@@ -156,28 +172,35 @@ final class SandIamController
                 'id_token_signing_alg_values_supported' => ['RS256'],
                 'code_challenge_methods_supported' => ['S256'],
                 'token_endpoint_auth_methods_supported' => ['client_secret_basic', 'client_secret_post', 'none'],
-            ], ['Cache-Control' => 'public, max-age=300']];
-        });
+            ], ['Cache-Control' => 'public, max-age=300']);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
     }
 
     /**
-     * @param callable(): array{0:int,1:array<string,mixed>,2?:array<string,string>} $work
+     * @param array<string,mixed> $body
+     * @param array<string,string> $headers
      */
-    private function respond(callable $work): Response
+    private function success(int $status, array $body, array $headers = []): Response
     {
-        try {
-            $result = $work();
-            $headers = array_merge(['Content-Type' => 'application/json; charset=utf-8'], $result[2] ?? []);
-            $body = $result[1] === [] && $result[0] === 302 ? '' : (string) json_encode($result[1], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $content = $body === [] && $status === 302 ? '' : (string) json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-            return new Response($result[0], $headers, $body);
-        } catch (SandIamException $error) {
+        return new Response(
+            $status,
+            array_merge(['Content-Type' => 'application/json; charset=utf-8'], $headers),
+            $content,
+        );
+    }
+
+    private function failure(\Throwable $error): Response
+    {
+        if ($error instanceof SandIamException) {
             return $this->deny($error->status, $error->oauthError, $error->getMessage());
-        } catch (\Throwable $error) {
-            error_log('SandIAM 请求失败 ' . $error::class . ': ' . $error->getMessage());
-
-            return $this->deny(500, 'server_error', '系统出了点问题，请稍后再试');
         }
+        error_log('SandIAM 请求失败 ' . $error::class . ': ' . $error->getMessage());
+
+        return $this->deny(500, 'server_error', '系统出了点问题，请稍后再试');
     }
 
     private function deny(int $status, string $error, string $message): Response
