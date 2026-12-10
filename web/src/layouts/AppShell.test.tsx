@@ -116,14 +116,15 @@ describe('AppShell', () => {
     await waitFor(() => expect(nav()).toBeTruthy());
     expect(within(nav()).getByText('工作台')).toBeInTheDocument();
 
-    // The nested items live inside collapsed groups — open both.
+    // 第一批壳只露出本批页面；范围外页面不出现在导航里。
     await userEvent.click(within(nav()).getByText('系统设置'));
-    expect(await within(nav()).findByText('偏好设置')).toBeInTheDocument();
-    // Data-domain pages are real routes now, so the mock advertises them too.
+    expect(await within(nav()).findByText('参数配置')).toBeInTheDocument();
+    expect(within(nav()).getByText('回收站')).toBeInTheDocument();
+    expect(within(nav()).queryByText('偏好设置')).not.toBeInTheDocument();
     await userEvent.click(within(nav()).getByText('数据管理'));
-    expect(await within(nav()).findByText('选项管理')).toBeInTheDocument();
-    expect(within(nav()).getByText('文件管理')).toBeInTheDocument();
-    expect(within(nav()).getByText('公告管理')).toBeInTheDocument();
+    expect(await within(nav()).findByText('数据字典')).toBeInTheDocument();
+    expect(within(nav()).queryByText('文件管理')).not.toBeInTheDocument();
+    expect(within(nav()).queryByText('公告管理')).not.toBeInTheDocument();
 
     expect(screen.getByText('首页内容')).toBeInTheDocument();
     expect(screen.getByText(env.copyright)).toBeInTheDocument();
@@ -219,9 +220,9 @@ describe('AppShell', () => {
 
     // The content area still renders — no white screen.
     expect(await screen.findByText('首页内容')).toBeInTheDocument();
-    expect(await screen.findByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
+    expect(await screen.findByText('系统出了点问题，请稍后再试。')).toBeInTheDocument();
     expect(screen.queryByText('菜单加载失败了')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制查询编号' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() => expect(nav()).toBeTruthy());
@@ -287,13 +288,14 @@ describe('AppShell', () => {
     // Open the bell panel: latest items + mark-all + view-all actions.
     await userEvent.click(screen.getByRole('button', { name: '消息' }));
     expect(await screen.findByText('全部标为已读')).toBeInTheDocument();
+    expect(screen.queryByText(/AI 助手/)).not.toBeInTheDocument();
     await userEvent.click(screen.getByText('查看全部'));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/notifications');
     });
   });
 
-  it('links 个人设置 and 修改密码 from the avatar menu', async () => {
+  it('links 个人中心 from the avatar menu', async () => {
     setToken('mock-admin-token');
     mockMe();
 
@@ -301,48 +303,10 @@ describe('AppShell', () => {
     await waitFor(() => expect(nav()).toBeTruthy());
 
     await userEvent.click(await screen.findByText('管理员'));
-    await userEvent.click(await screen.findByText('个人设置'));
+    await userEvent.click(await screen.findByText('个人中心'));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/profile');
     });
   });
 
-  it('pops an important unread announcement and marks it read on 知道了', async () => {
-    setToken('mock-admin-token');
-    mockMe();
-    let readCalls = 0;
-    server.use(
-      http.get(`${v1}/me/announcements/popup`, () =>
-        HttpResponse.json({ code: 'OK',
-          data: {
-            items: [
-              {
-                id: 'ann-002',
-                title: '新版选项管理上线',
-                content: '<p>选项管理模块已全面升级</p>',
-                level: 'important',
-                published_time: '2026-11-01T10:00:00Z',
-                expire_time: null,
-              },
-            ],
-          },
-          request_id: 'test',
-        }),
-      ),
-      http.post(`${v1}/announcements/ann-002/read`, () => {
-        readCalls += 1;
-        return HttpResponse.json({ code: 'OK', data: { read: true }, request_id: 'test' });
-      }),
-    );
-
-    const { nav } = renderShell('/');
-    await waitFor(() => expect(nav()).toBeTruthy());
-
-    expect(await screen.findByText('新版选项管理上线')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '知道了' }));
-    await waitFor(() => expect(readCalls).toBe(1));
-    await waitFor(() => {
-      expect(screen.queryByText('新版选项管理上线')).not.toBeInTheDocument();
-    });
-  });
 });

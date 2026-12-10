@@ -7,11 +7,8 @@ import { BackToTop } from '@/components/layout/BackToTop';
 import { GlobalMount } from '@/components/layout/GlobalMount';
 import { useGlobalUi } from '@/components/layout/globalUi';
 import { HeaderBar } from '@/components/layout/HeaderBar';
-import { HorizontalMenu } from '@/components/layout/HorizontalMenu';
-import { MixedMenu } from '@/components/layout/MixedMenu';
 import { PageContent } from '@/components/layout/PageContent';
 import { SidebarMenu } from '@/components/layout/SidebarMenu';
-import { useActiveTopMenu } from '@/components/layout/useActiveTopMenu';
 import { WorkTabs } from '@/components/layout/WorkTabs';
 import { GlobalLoading } from '@/components/GlobalLoading';
 import { env } from '@/config/env';
@@ -30,12 +27,11 @@ const siderStyle = {
 } as const;
 
 /**
- * Shell：顶栏、菜单三形态（侧边/顶部/混合）、多标签、全局件的
- * 挂载与布局。菜单树、面包屑、通知、主题等细节都在各自组件里；
- * 这里保留 /me/menus 查询供访问上报与混合布局的一级栏目判断。
+ * 登录后的产品壳固定为左侧菜单 + 顶栏。布局演示和设置入口不作为
+ * 日常使用界面；多页签仍按既有偏好默认关闭。
  */
 export function AppShell() {
-  const { sidebarCollapsed: collapsed, layoutMode } = useLayoutSettings();
+  const { sidebarCollapsed: collapsed } = useLayoutSettings();
   const { tabsEnabled } = useGlobalUi();
 
   const menus = useQuery({
@@ -44,75 +40,33 @@ export function AppShell() {
     staleTime: 60_000,
   });
 
-  // Page-visit reporting feeds the workbench's 最近访问 stats; throttled
-  // inside the hook and fully silent on failure.
+  // 页面访问上报供工作台最近访问统计使用；失败在 hook 内静默处理。
   useVisitReport(menus.data?.items);
 
-  const menuItems = menus.data?.items ?? [];
-  const activeTop = useActiveTopMenu(menuItems);
-  const mixChildren = layoutMode === 'mix' ? (activeTop?.children ?? []) : [];
-  const showMixSider = layoutMode === 'mix' && mixChildren.length > 0;
-
-  const header =
-    layoutMode === 'side' ? (
-      <HeaderBar />
-    ) : (
-      <HeaderBar
-        collapseTrigger={false}
-        hideBreadcrumb
-        leading={
-          <>
-            <AppLogo />
-            {layoutMode === 'top' ? <HorizontalMenu /> : <MixedMenu />}
-          </>
-        }
-      />
-    );
-
-  const contentColumn = (
-    <Layout style={{ backgroundColor: 'var(--semi-color-bg-0)' }}>
-      {tabsEnabled ? <WorkTabs /> : null}
-      <Layout.Content className="p-6">
-        <PageContent />
-      </Layout.Content>
-      <Layout.Footer className="flex items-center justify-center py-4">
-        <Typography.Text type="tertiary" size="small">
-          {env.copyright}
-        </Typography.Text>
-      </Layout.Footer>
-      <BackToTop />
-    </Layout>
-  );
-
   return (
-    <Layout className="min-h-screen">
+    <Layout className="min-h-screen" hasSider>
       <GlobalLoading />
-      {layoutMode === 'side' ? (
-        <Layout.Sider
-          className="flex flex-col"
-          style={{ ...siderStyle, width: collapsed ? SIDER_COLLAPSED_WIDTH : SIDER_WIDTH }}
-        >
-          <AppLogo collapsed={collapsed} />
-          <SidebarMenu />
-        </Layout.Sider>
-      ) : null}
+      <Layout.Sider
+        className="flex flex-col"
+        style={{ ...siderStyle, width: collapsed ? SIDER_COLLAPSED_WIDTH : SIDER_WIDTH }}
+      >
+        <AppLogo collapsed={collapsed} />
+        <SidebarMenu />
+      </Layout.Sider>
 
-      {showMixSider ? (
-        <Layout style={{ backgroundColor: 'var(--semi-color-bg-0)' }}>
-          {header}
-          <Layout>
-            <Layout.Sider className="flex flex-col" style={siderStyle}>
-              <SidebarMenu items={mixChildren} footerCollapse={false} />
-            </Layout.Sider>
-            {contentColumn}
-          </Layout>
-        </Layout>
-      ) : (
-        <Layout style={{ backgroundColor: 'var(--semi-color-bg-0)' }}>
-          {header}
-          {contentColumn}
-        </Layout>
-      )}
+      <Layout style={{ backgroundColor: 'var(--semi-color-bg-0)' }}>
+        <HeaderBar />
+        {tabsEnabled ? <WorkTabs /> : null}
+        <Layout.Content className="p-6">
+          <PageContent />
+        </Layout.Content>
+        <Layout.Footer className="flex items-center justify-center py-4">
+          <Typography.Text type="tertiary" size="small">
+            {env.copyright}
+          </Typography.Text>
+        </Layout.Footer>
+        <BackToTop />
+      </Layout>
 
       <GlobalMount />
       <AnnouncementPopup />

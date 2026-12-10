@@ -120,11 +120,16 @@ function adminBaseUrl(): string {
 
 function buildUrl(path: string, query?: AdminQuery): string {
   const url = joinUrl(adminBaseUrl(), path);
-  if (!query) {
+  const faultQuery: AdminQuery =
+    env.enableMocks && typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mock_fault') === '1'
+      ? { mock_fault: '1' }
+      : {};
+  const mergedQuery = { ...faultQuery, ...query };
+  if (Object.keys(mergedQuery).length === 0) {
     return url;
   }
   const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
+  for (const [key, value] of Object.entries(mergedQuery)) {
     const values = Array.isArray(value) ? value : [value];
     for (const item of values) {
       if (item === null || item === undefined || item === '') {
@@ -159,7 +164,7 @@ function systemError(init: {
   retryAfterMs?: number;
 }): AdminApiError {
   const network = init.code === 'NETWORK_ERROR';
-  return new AdminApiError({
+  const error = new AdminApiError({
     code: init.code ?? 'INTERNAL_ERROR',
     message: i18n.t(network ? 'errors.network.message' : 'errors.system.message'),
     httpStatus: init.httpStatus,
@@ -169,6 +174,11 @@ function systemError(init: {
     system: true,
     retryAfterMs: init.retryAfterMs,
   });
+  // 断网走页面内“检查网络”下一步；真正的系统故障统一弹查询编号弹窗。
+  if (!network) {
+    eventBus.emit('system:error', { requestId: error.requestId });
+  }
+  return error;
 }
 
 function readRetryAfter(res: Response): number | undefined {

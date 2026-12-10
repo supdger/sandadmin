@@ -17,6 +17,8 @@ export type AppEvents = {
   'session:expired': { message: string };
   /** 契约错误码 SUDO_REQUIRED；全局 sudo 弹窗的唯一挂点。 */
   'sudo:required': { error: AdminApiError };
+  /** 传输成功但服务故障/响应不可读；全局系统故障弹窗的唯一挂点。 */
+  'system:error': { requestId?: string };
   /** 主题色、明暗、布局模式变化；图表等需要跟随外观的模块订阅。 */
   'appearance:changed': { kind: AppearanceKind };
 };

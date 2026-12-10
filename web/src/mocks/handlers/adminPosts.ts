@@ -3,7 +3,8 @@ import { http } from 'msw';
 
 import type { Post, PostWrite } from '@/api/v1/posts';
 import { failV1, okV1, queryPage, queryParam, requirePermission, v1Base } from './_v1';
-import { mockPosts, mockUsers } from './_v1data';
+import { addRecycleRecord } from './_recycleData';
+import { mockPosts, mockUsers, persistOrgMock } from './_v1data';
 
 const POST_PERMS = {
   index: 'system:post:index',
@@ -69,6 +70,7 @@ export default [
       create_time: new Date().toISOString(),
     };
     mockPosts.push(post);
+    persistOrgMock();
     return okV1(post, { status: 201 });
   }),
 
@@ -96,6 +98,7 @@ export default [
       sort: body.sort ?? post.sort,
       status: body.status ?? post.status,
     });
+    persistOrgMock();
     return okV1(post);
   }),
 
@@ -107,13 +110,25 @@ export default [
       return failV1(404, 'POST_NOT_FOUND', '要操作的岗位不存在或已被删除');
     }
     // 契约没有定义「岗位在用」错误码——成员仍引用该岗位时删除也成功，
-    // 他们的 post_id 被清成未设置。
+    // 他们的 post_id 被清成未设置；恢复岗位时按 user_ids 还原。
+    const affectedUserIds = mockUsers.filter((user) => user.post_id === post.id).map((user) => user.id);
     for (const user of mockUsers) {
       if (user.post_id === post.id) {
         user.post_id = null;
+        user.post_name = null;
       }
     }
+    const deleted = structuredClone(post);
     mockPosts.splice(mockPosts.indexOf(post), 1);
+    persistOrgMock();
+    addRecycleRecord({
+      id: `recycle-post-${Date.now().toString(36)}`,
+      kind: 'post',
+      title: deleted.name,
+      delete_time: new Date().toISOString(),
+      post: deleted,
+      user_ids: affectedUserIds,
+    });
     return okV1({});
   }),
 ] satisfies HttpHandler[];

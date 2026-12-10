@@ -23,10 +23,13 @@ export default {
       message: '网络好像断了，请检查网络后再试',
     },
     system: {
-      message: '系统出了点问题，请稍后再试',
-      copy: '复制问题信息',
-      copied: '问题信息已复制，可以发给管理员帮忙排查',
-      copyFailed: '复制失败，请手动记下下面的信息',
+      message: '系统出了点问题，请稍后再试。',
+      copy: '复制查询编号',
+      copied: '查询编号已复制',
+      copyFailed: '复制没有成功，请手动记下查询编号',
+      modalTitle: '系统出了点问题',
+      queryCode: '查询编号',
+      tellSupport: '查询编号：{{code}}。把查询编号告诉客服即可。',
       report: {
         time: '时间',
         page: '页面地址',

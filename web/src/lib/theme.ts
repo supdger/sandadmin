@@ -67,6 +67,7 @@ export function applyTheme(mode: ThemeMode): void {
   } else {
     document.body.removeAttribute('theme-mode');
   }
+  applyThemeColor(getStoredColor());
 }
 
 /** 把色板变量写到 body 内联样式：Semi 组件经继承取值，覆盖 :root 定义。 */
@@ -79,7 +80,13 @@ export function applyThemeColor(color: ThemeColor): void {
   style.setProperty('--semi-color-primary', tokens.primary);
   style.setProperty('--semi-color-primary-hover', tokens.hover);
   style.setProperty('--semi-color-primary-active', tokens.active);
-  style.setProperty('--semi-color-primary-light-default', tokens.light);
+  const dark = document.body.hasAttribute('theme-mode');
+  // 深色下不能沿用浅色底，否则选中菜单会变成近白底浅色字。集中在主题入口
+  // 用同一主色派生深色底，不在各页面散写魔法色。
+  style.setProperty(
+    '--semi-color-primary-light-default',
+    dark ? `color-mix(in srgb, ${tokens.primary} 24%, transparent)` : tokens.light,
+  );
 }
 
 export function setTheme(mode: ThemeMode): void {

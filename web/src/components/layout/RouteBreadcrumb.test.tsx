@@ -46,7 +46,7 @@ describe('RouteBreadcrumb', () => {
     renderAt('/system/user');
 
     expect(await screen.findByText('首页')).toBeInTheDocument();
-    const last = await screen.findByText('用户管理');
+    const last = await screen.findByText('账号管理');
     // 末级没有链接节点，只是定位标识。
     expect(last.closest('a')).toBeNull();
   });

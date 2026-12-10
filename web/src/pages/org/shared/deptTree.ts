@@ -8,7 +8,7 @@ export interface DeptTreeOption {
   /** Semi TreeSelect 用 key 识别节点；缺了下拉里不会画出选项。 */
   key: Id;
   label: string;
-  /** 停用部门：表单里置灰不可选，筛选场景仍可用。 */
+  /** TreeSelect 禁选标记；默认随停用部门生成，使用方可按场景解除。 */
   disabled?: boolean;
   children?: DeptTreeOption[];
 }
@@ -57,6 +57,15 @@ export function buildDeptTreeOptions(depts: FlatDeptLike[]): DeptTreeOption[] {
   };
   sortNodes(roots);
   return roots;
+}
+
+/** 返回解除全部禁选标记的新树；原选项树不变。 */
+export function makeDeptNodesSelectable(nodes: DeptTreeOption[]): DeptTreeOption[] {
+  return nodes.map((node) => ({
+    ...node,
+    disabled: undefined,
+    children: node.children?.length ? makeDeptNodesSelectable(node.children) : node.children,
+  }));
 }
 
 /** DeptOption[]（平铺、只含启用）→ 树。 */

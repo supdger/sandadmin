@@ -22,7 +22,9 @@ describe('错误码中文', () => {
     expect(API_ERROR_MESSAGES.TASK_SCHEDULE_INVALID).toBe('执行时间填写不正确');
   });
 
-  it('没登记的码带上编号，不把英文码单独给用户', () => {
-    expect(messageForErrorCode('NOT_A_CODE')).toBe('系统出了点问题，请稍后再试（NOT_A_CODE）');
+  it('没登记的码只给纯中文兜底，不把英文码露给用户', () => {
+    const text = messageForErrorCode('NOT_A_CODE');
+    expect(text).toBe('系统出了点问题，请稍后再试。');
+    expect(text).not.toContain('NOT_A_CODE');
   });
 });

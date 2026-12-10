@@ -1,10 +1,6 @@
-import { useState } from 'react';
-
 import {
   IconChevronDown,
   IconExit,
-  IconLock,
-  IconSetting,
   IconUser,
 } from '@douyinfe/semi-icons';
 import { Avatar, Dropdown, Spin, Toast, Typography } from '@douyinfe/semi-ui';
@@ -12,16 +8,14 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 
 import { logout } from '@/api/auth';
-import { PasswordChangeModal } from '@/components/PasswordChangeModal';
 import { useMe } from '@/hooks/useMe';
 import { apiErrorMessage } from '@/lib/apiClient';
 
-/** 头像下拉：个人设置、改密、偏好、退出。改密弹窗状态收在这里，不进 shell。 */
+/** 头像下拉保留个人中心与退出结构；本批不扩写个人中心第二批内容。 */
 export function UserMenu() {
   const { t } = useTranslation('shell');
   const navigate = useNavigate();
   const me = useMe();
-  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
   const onLogout = async () => {
     try {
@@ -43,27 +37,13 @@ export function UserMenu() {
   }
 
   return (
-    <>
-      <Dropdown
+    <Dropdown
         trigger="click"
         position="bottomRight"
         render={
           <Dropdown.Menu>
             <Dropdown.Item icon={<IconUser />} onClick={() => navigate('/profile')}>
               {t('profile:title')}
-            </Dropdown.Item>
-            <Dropdown.Item
-              icon={<IconLock />}
-              onClick={() => setPasswordModalOpen(true)}
-            >
-              {t('profile:security.changePassword')}
-            </Dropdown.Item>
-            <Dropdown.Divider />
-            <Dropdown.Item
-              icon={<IconSetting />}
-              onClick={() => navigate('/preferences')}
-            >
-              {t('header.preferences')}
             </Dropdown.Item>
             <Dropdown.Divider />
             <Dropdown.Item type="danger" icon={<IconExit />} onClick={() => void onLogout()}>
@@ -85,10 +65,5 @@ export function UserMenu() {
           <IconChevronDown size="small" />
         </div>
       </Dropdown>
-      <PasswordChangeModal
-        visible={passwordModalOpen}
-        onClose={() => setPasswordModalOpen(false)}
-      />
-    </>
   );
 }

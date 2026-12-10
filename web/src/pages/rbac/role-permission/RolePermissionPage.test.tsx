@@ -84,8 +84,8 @@ describe('RolePermissionPage', () => {
     });
     const codes = putBody!.permission_codes as string[];
     expect(codes).toContain('system:user:index');
-    // mock 夹具里 role-ops 的 data_scope=dept。
-    expect(putBody!.data_scope).toBe('dept');
+    // mock 夹具里 role-ops 的 data_scope 已归一成三档。
+    expect(putBody!.data_scope).toBe('dept_and_child');
     expect(typeof putBody!.base_version).toBe('number');
   });
 

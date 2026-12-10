@@ -1,5 +1,5 @@
 import { adminDelete, adminGet, adminPost, adminPut, type AdminQuery } from '@/lib/adminClient';
-import type { Id, UserStatus } from './types';
+import type { Id, Page, UserStatus } from './types';
 
 /** 选项组/选项的查询键根；失效整个前缀即刷新全部字典缓存。 */
 export const DICT_QUERY_KEY = ['dict'] as const;
@@ -17,7 +17,7 @@ export interface DictType {
   code: string;
   remark: string | null;
   is_system: boolean;
-  extension_key: string | null;
+  extension_key?: string | null;
   item_count: number;
   /** 老接口可能不带该字段，缺省时前端按 is_system 推导。 */
   source?: DictTypeSource;
@@ -59,6 +59,12 @@ export interface DictTypesQuery extends AdminQuery {
   keyword?: string;
 }
 
+export interface DictItemsQuery extends AdminQuery {
+  keyword?: string;
+  page?: number;
+  page_size?: number;
+}
+
 export function listDictTypes(query?: DictTypesQuery): Promise<{ items: DictType[] }> {
   return adminGet<{ items: DictType[] }>('/dicts', { query });
 }
@@ -77,6 +83,10 @@ export function updateDictType(typeId: Id, body: DictTypeWrite): Promise<DictTyp
 
 export function deleteDictType(typeId: Id): Promise<unknown> {
   return adminDelete(`/dicts/${encodeURIComponent(typeId)}`);
+}
+
+export function listDictItems(typeId: Id, query?: DictItemsQuery): Promise<Page<DictItem>> {
+  return adminGet<Page<DictItem>>(`/dicts/${encodeURIComponent(typeId)}/items`, { query });
 }
 
 export function createDictItem(typeId: Id, body: DictItemWrite, idempotencyKey?: string): Promise<DictItem> {

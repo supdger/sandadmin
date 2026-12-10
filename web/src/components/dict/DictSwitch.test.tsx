@@ -22,15 +22,15 @@ describe('DictSwitch', () => {
 
   it('maps the switch to the first two dict values by default', async () => {
     const onChange = vi.fn();
-    render(<DictSwitch code="user_state" value="v_item-st-2" onChange={onChange} />, {
+    render(<DictSwitch code="user_state" value="disabled" onChange={onChange} />, {
       wrapper: wrap,
     });
     await waitFor(() => expect(theSwitch()).not.toBeDisabled());
     expect(theSwitch()).not.toBeChecked();
 
     await userEvent.click(theSwitch());
-    // 打开 = 字典第 1 项（正常）。
-    expect(onChange).toHaveBeenCalledWith('v_item-st-1');
+    // 打开 = 字典第 1 项（已启用）。
+    expect(onChange).toHaveBeenCalledWith('enabled');
   });
 
   it('honors explicit on/off values', async () => {

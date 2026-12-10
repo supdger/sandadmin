@@ -1,7 +1,9 @@
 import { http, HttpResponse, type HttpHandler } from 'msw';
 
 import { mockUserForToken, type MockUser } from './auth';
-import { findDept, mockDepts, mockTasks } from './_v1data';
+import { findDept, mockDepts, mockTasks, registerV1Resetter } from './_v1data';
+import { isRecord, nullableString, readStorageJson, removeStorage, replaceArray, writeStorageJson } from './_mockStorage';
+import { addRecycleRecord } from './_recycleData';
 import { failV1, okV1, v1Base } from './_v1';
 
 const base = v1Base;
@@ -54,6 +56,7 @@ interface DictTypeRecord {
   remark: string | null;
   is_system: boolean;
   source?: { kind: 'system' | 'plugin' | 'custom'; plugin_label: string | null };
+  extension_key?: string | null;
 }
 
 interface DictItemRecord {
@@ -111,9 +114,11 @@ const dictItems: DictItemRecord[] = [
   dictItem('item-src-4', 'dict-type-1', '网上搜索', 4, { used: false }),
   dictItem('item-src-5', 'dict-type-1', '展会活动', 5, { used: false, color: '#F77234' }),
   dictItem('item-src-6', 'dict-type-1', '其他', 6, { is_system: true, used: null, status: 'disabled' }),
-  dictItem('item-st-1', 'dict-type-2', '正常', 1, { is_default: true, used: true }),
-  dictItem('item-st-2', 'dict-type-2', '冻结', 2, { used: true, color: '#D83931' }),
-  dictItem('item-st-3', 'dict-type-2', '已注销', 3, { used: false }),
+  // 「用户状态」组的存储值即账号 status 的筛选值：已启用/已停用与现有
+  // enabled/disabled 账号一一对应；已注销只作状态列展示值，不进日常三段。
+  dictItem('item-st-1', 'dict-type-2', '已启用', 1, { is_default: true, used: true, value: 'enabled' }),
+  dictItem('item-st-2', 'dict-type-2', '已停用', 2, { used: true, color: '#D83931', value: 'disabled' }),
+  dictItem('item-st-3', 'dict-type-2', '已注销', 3, { used: false, value: 'cancelled' }),
   dictItem('item-lv-1', 'dict-type-3', '年假', 1, { is_default: true, used: true }),
   dictItem('item-lv-2', 'dict-type-3', '病假', 2, { used: true }),
   dictItem('item-lv-3', 'dict-type-3', '事假', 3, { used: false }),
@@ -128,6 +133,131 @@ const dictItems: DictItemRecord[] = [
   dictItem('item-mb-3', 'dict-type-6', '金卡会员', 3, { used: false, color: '#C7A252' }),
   dictItem('item-mb-4', 'dict-type-6', '钻石会员', 4, { used: null, color: '#7B61FF' }),
 ];
+
+
+const DICT_STORAGE_KEY = 'sandadmin.mock.v1.dict';
+const seedDictTypes = structuredClone(dictTypes);
+const seedDictItems = structuredClone(dictItems);
+
+function isDictTypeRecord(value: unknown): value is DictTypeRecord {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.code === 'string' &&
+    nullableString(value.remark) &&
+    typeof value.is_system === 'boolean'
+  );
+}
+
+function isDictItemRecord(value: unknown): value is DictItemRecord {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    typeof value.type_id === 'string' &&
+    typeof value.label === 'string' &&
+    typeof value.value === 'string' &&
+    nullableString(value.color) &&
+    typeof value.is_default === 'boolean' &&
+    typeof value.is_system === 'boolean' &&
+    typeof value.sort === 'number' &&
+    (value.status === 'enabled' || value.status === 'disabled') &&
+    (typeof value.used === 'boolean' || value.used === null) &&
+    typeof value.create_time === 'string'
+  );
+}
+
+// 「用户状态」种子项的存储值曾与账号 status 对不上（自动生成的 v_*）。
+// 按稳定的种子 id 纠偏持久化下来的旧值；label 可改、id 不变，不靠文案反查。
+const USER_STATE_SEED_VALUES: Record<string, string> = {
+  'item-st-1': 'enabled',
+  'item-st-2': 'disabled',
+  'item-st-3': 'cancelled',
+};
+const USER_STATE_LABEL_VERSION = 2;
+const USER_STATE_LEGACY_LABELS: Record<string, { legacy: string; current: string }> = {
+  'item-st-1': { legacy: '正常', current: '已启用' },
+  'item-st-2': { legacy: '冻结', current: '已停用' },
+};
+
+function normalizeUserStateValues(items: DictItemRecord[]): void {
+  for (const item of items) {
+    const canonical = USER_STATE_SEED_VALUES[item.id];
+    if (canonical && item.type_id === 'dict-type-2' && item.value !== canonical) {
+      item.value = canonical;
+    }
+  }
+}
+
+/** 只迁移上一版出厂文案；用户后来改过的 label 原样保留。 */
+function migrateUserStateLabels(items: DictItemRecord[]): void {
+  for (const item of items) {
+    const labels = USER_STATE_LEGACY_LABELS[item.id];
+    if (labels && item.type_id === 'dict-type-2' && item.label === labels.legacy) {
+      item.label = labels.current;
+    }
+  }
+}
+
+export function hydrateDictMock(): void {
+  const stored = readStorageJson(DICT_STORAGE_KEY);
+  if (!isRecord(stored)) return;
+  const hasTypes = Array.isArray(stored.types) && stored.types.every(isDictTypeRecord);
+  const hasItems = Array.isArray(stored.items) && stored.items.every(isDictItemRecord);
+  if (hasTypes) {
+    replaceArray(dictTypes, stored.types as DictTypeRecord[]);
+  }
+  if (hasItems) {
+    replaceArray(dictItems, stored.items as DictItemRecord[]);
+  }
+  normalizeUserStateValues(dictItems);
+  if (hasTypes && hasItems && stored.user_state_label_version !== USER_STATE_LABEL_VERSION) {
+    migrateUserStateLabels(dictItems);
+    persistDictMock();
+  }
+}
+
+export function persistDictMock(): void {
+  writeStorageJson(DICT_STORAGE_KEY, {
+    types: dictTypes,
+    items: dictItems,
+    user_state_label_version: USER_STATE_LABEL_VERSION,
+  });
+}
+
+export function resetDictMock(): void {
+  removeStorage(DICT_STORAGE_KEY);
+  replaceArray(dictTypes, seedDictTypes);
+  replaceArray(dictItems, seedDictItems);
+}
+
+/** 回收站恢复选项组；同 id 已存在时视为位置被占用。 */
+export function restoreDictTypeRecord(type: DictTypeRecord, items: DictItemRecord[]): boolean {
+  if (findDictType(type.id) || dictItems.some((item) => items.some((saved) => saved.id === item.id))) {
+    return false;
+  }
+  dictTypes.push(structuredClone(type));
+  const restored = structuredClone(items);
+  normalizeUserStateValues(restored);
+  dictItems.push(...restored);
+  persistDictMock();
+  return true;
+}
+
+/** 回收站恢复单个选项；原选项组不在时不假装恢复成功。 */
+export function restoreDictItemRecord(item: DictItemRecord): boolean {
+  if (!findDictType(item.type_id) || findDictItem(item.id)) {
+    return false;
+  }
+  const restored = structuredClone(item);
+  normalizeUserStateValues([restored]);
+  dictItems.push(restored);
+  persistDictMock();
+  return true;
+}
+
+hydrateDictMock();
+registerV1Resetter(resetDictMock);
 
 /** 测试改过「电话咨询」后把它改回，避免后面的用例找不到这一行。 */
 export function restorePhoneConsultItem(): void {
@@ -605,7 +735,33 @@ export default [
       source: { kind: 'custom', plugin_label: null },
     };
     dictTypes.push(created);
+    persistDictMock();
     return okV1(dictTypeView(created));
+  }),
+
+  http.get(`${base}/dicts/:typeId/items`, ({ request, params }) => {
+    const auth = requireUser(request, 'system:dict:index');
+    if ('denied' in auth) return auth.denied;
+    const type = findDictType(String(params.typeId));
+    if (!type) {
+      return failV1(404, 'DICT_TYPE_NOT_FOUND', '这个选项组不存在或已被删除');
+    }
+    const sp = new URL(request.url).searchParams;
+    const keyword = sp.get('keyword')?.trim() ?? '';
+    const page = Math.max(1, Number(sp.get('page') ?? '1') || 1);
+    const pageSize = Math.max(1, Number(sp.get('page_size') ?? '20') || 20);
+    const filtered = dictItems
+      .filter((i) => i.type_id === type.id)
+      .filter((i) => !keyword || i.label.includes(keyword))
+      .sort((a, b) => a.sort - b.sort)
+      .map((i) => ({ ...i }));
+    const start = (page - 1) * pageSize;
+    return okV1({
+      items: filtered.slice(start, start + pageSize),
+      total: filtered.length,
+      page,
+      page_size: pageSize,
+    });
   }),
 
   http.get(`${base}/dicts/:typeId`, ({ request, params }) => {
@@ -641,6 +797,7 @@ export default [
     }
     type.name = name;
     type.remark = body.remark?.trim() || null;
+    persistDictMock();
     return okV1(dictTypeView(type));
   }),
 
@@ -655,11 +812,22 @@ export default [
     if (type.is_system) {
       return failV1(409, 'DICT_TYPE_SYSTEM', '系统自带的选项组不能删除');
     }
+    const deletedType = structuredClone(type);
+    const deletedItems = structuredClone(dictItems.filter((item) => item.type_id === typeId));
     const index = dictTypes.indexOf(type);
     dictTypes.splice(index, 1);
     for (let i = dictItems.length - 1; i >= 0; i -= 1) {
       if (dictItems[i].type_id === typeId) dictItems.splice(i, 1);
     }
+    persistDictMock();
+    addRecycleRecord({
+      id: `recycle-dict-type-${Date.now().toString(36)}`,
+      kind: 'dict_type',
+      title: deletedType.name,
+      delete_time: new Date().toISOString(),
+      dict_type: { ...deletedType, item_count: deletedItems.length },
+      items: deletedItems,
+    });
     return okV1({});
   }),
 
@@ -703,6 +871,7 @@ export default [
     };
     if (created.is_default) clearGroupDefaults(type.id, created.id);
     dictItems.push(created);
+    persistDictMock();
     return okV1({ ...created });
   }),
 
@@ -725,6 +894,7 @@ export default [
       const item = findDictItem(id);
       if (item) item.sort = index + 1;
     });
+    persistDictMock();
     return okV1({});
   }),
 
@@ -740,6 +910,7 @@ export default [
       return failV1(422, 'VALIDATION_FAILED', '状态只能是启用或停用');
     }
     item.status = body.status;
+    persistDictMock();
     return okV1({});
   }),
 
@@ -772,6 +943,7 @@ export default [
     }
     item.is_default = body.is_default === true;
     if (item.is_default) clearGroupDefaults(item.type_id, item.id);
+    persistDictMock();
     return okV1({ ...item });
   }),
 
@@ -786,7 +958,16 @@ export default [
     if (item.is_system) {
       return failV1(409, 'DICT_ITEM_SYSTEM', '系统自带的选项不能删除');
     }
+    const deleted = structuredClone(item);
     dictItems.splice(dictItems.indexOf(item), 1);
+    persistDictMock();
+    addRecycleRecord({
+      id: `recycle-dict-item-${Date.now().toString(36)}`,
+      kind: 'dict_item',
+      title: deleted.label,
+      delete_time: new Date().toISOString(),
+      dict_item: deleted,
+    });
     return okV1({});
   }),
 
