@@ -140,6 +140,44 @@ final class PackageExecutorTest extends TestCase
         self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
     }
 
+    public function testInstallRejectsSandPluginKernelOutOfRange(): void
+    {
+        $zip = $this->zip('sand-kernel', null, [
+            'sand-plugin.json' => $this->sandPluginDocument(['compatibility' => [
+                'kernel' => '^2.0.0',
+                'php' => '>=8.4.0 <9.0.0',
+                'extensions' => [],
+                'databases' => ['pgsql', 'mysql'],
+            ]]),
+        ]);
+
+        $result = $this->executor()->install($zip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('kernel_api', implode("\n", $result['problems']));
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+    }
+
+    public function testUpgradeRejectsSandPluginDowngrade(): void
+    {
+        $installZip = $this->zip('sand-high', ['version' => '0.2.0'], [
+            'sand-plugin.json' => $this->sandPluginDocument(['version' => '0.2.0']),
+        ]);
+        $installed = $this->executor()->install($installZip, null, allowUnsigned: true);
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        $downgradeZip = $this->zip('sand-low', null, [
+            'sand-plugin.json' => $this->sandPluginDocument(),
+        ]);
+
+        $result = $this->executor()->upgrade($downgradeZip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('必须高于当前版本', implode("\n", $result['problems']));
+        self::assertSame('0.2.0', $this->registry->installedVersion('sand-hello'));
+    }
+
     public function testInstallRejectsUnsupportedDatabase(): void
     {
         $zip = $this->zip('db', ['databases' => ['mysql']]);
@@ -852,6 +890,36 @@ final class PackageExecutorTest extends TestCase
     private function pluginPath(string $app): string
     {
         return $this->repoDir . '/server/plugin/' . $app;
+    }
+
+    /** @param array<string, mixed> $overrides */
+    private function sandPluginDocument(array $overrides = []): string
+    {
+        $data = [
+            'schema_version' => 1,
+            'app' => 'sand-hello',
+            'version' => '0.1.0',
+            'license' => 'MIT',
+            'permissions' => [
+                'scopes' => ['sand_hello:page:read'],
+                'paths' => ['read' => ['server', 'web'], 'write' => ['runtime']],
+            ],
+            'requires' => new \stdClass(),
+            'compatibility' => [
+                'kernel' => '>=1.0.0 <2.0.0',
+                'php' => '>=8.4.0 <9.0.0',
+                'extensions' => [],
+                'databases' => ['pgsql', 'mysql'],
+            ],
+            'hooks' => new \stdClass(),
+        ];
+        foreach ($overrides as $key => $value) {
+            $data[$key] = $value;
+        }
+        $encoded = json_encode($data, JSON_UNESCAPED_SLASHES);
+        self::assertIsString($encoded);
+
+        return $encoded;
     }
 
     /**

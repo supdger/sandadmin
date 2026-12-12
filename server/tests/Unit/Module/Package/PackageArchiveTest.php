@@ -681,6 +681,113 @@ final class PackageArchiveTest extends TestCase
         self::assertNull($seen['error_code']);
     }
 
+    public function testValidSandPluginManifestAcceptedAndCopied(): void
+    {
+        $file = $this->zip('sand-plugin-valid');
+        PackageKit::fixtureZip($file, 'sand-hello', null, ['sand-plugin.json' => $this->sandPluginDocument()]);
+
+        $seen = PackageArchive::inspect($file, null);
+        self::assertSame([], $seen['problems']);
+        $manifest = $seen['manifest'];
+        $payload = $seen['payload'];
+        self::assertNotNull($manifest);
+        self::assertNotNull($payload);
+        self::assertSame('sand-hello', $seen['sand_manifest']?->app);
+
+        $target = $this->dir . '/staged-sand-plugin';
+        PackageArchive::unpack($file, $payload, $target, $manifest);
+
+        self::assertFileExists($target . '/sand-plugin.json');
+    }
+
+    public function testInvalidSandPluginManifestRejectedBeforeExtract(): void
+    {
+        $file = $this->zip('sand-plugin-invalid');
+        $bad = $this->sandPluginDocument([
+            'permissions' => [
+                'scopes' => [],
+                'paths' => ['read' => ['server/../../etc'], 'write' => ['runtime']],
+            ],
+        ]);
+        PackageKit::fixtureZip($file, 'sand-hello', null, ['sand-plugin.json' => $bad]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertNull($seen['payload']);
+        self::assertStringContainsString('路径穿越', implode("\n", $seen['problems']));
+    }
+
+    public function testPayloadSandPluginManifestRejected(): void
+    {
+        $file = $this->zip('sand-plugin-payload');
+        PackageKit::fixtureZip($file, 'sand-hello', null, [
+            'plugin/sand-hello/sand-plugin.json' => $this->sandPluginDocument(),
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertNull($seen['sand_manifest']);
+        self::assertStringContainsString('只能放在 zip 根', implode("\n", $seen['problems']));
+    }
+
+    public function testPayloadSandPluginAliasRejected(): void
+    {
+        $file = $this->zip('sand-plugin-payload-alias');
+        PackageKit::fixtureZip($file, 'sand-hello', null, [
+            'plugin/sand-hello/./sand-plugin.json' => $this->sandPluginDocument(),
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertStringContainsString('只能放在 zip 根', implode("\n", $seen['problems']));
+    }
+
+    public function testMismatchedSandPluginIdentityRejected(): void
+    {
+        $file = $this->zip('sand-plugin-mismatch');
+        PackageKit::fixtureZip($file, 'sand-hello', null, [
+            'sand-plugin.json' => $this->sandPluginDocument(['version' => '0.2.0']),
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertStringContainsString('版本不一致', implode("\n", $seen['problems']));
+    }
+
+    /** @param array<string, mixed> $overrides */
+    private function sandPluginDocument(array $overrides = []): string
+    {
+        $data = [
+            'schema_version' => 1,
+            'app' => 'sand-hello',
+            'version' => '0.1.0',
+            'license' => 'MIT',
+            'permissions' => [
+                'scopes' => ['sand_hello:page:read'],
+                'paths' => ['read' => ['server', 'web'], 'write' => ['runtime']],
+            ],
+            'requires' => new \stdClass(),
+            'compatibility' => [
+                'kernel' => '>=1.0.0 <2.0.0',
+                'php' => '>=8.4.0 <9.0.0',
+                'extensions' => [],
+                'databases' => ['pgsql', 'mysql'],
+            ],
+            'hooks' => new \stdClass(),
+        ];
+        foreach ($overrides as $key => $value) {
+            $data[$key] = $value;
+        }
+        $encoded = json_encode($data, JSON_UNESCAPED_SLASHES);
+        self::assertIsString($encoded);
+
+        return $encoded;
+    }
+
     private function helloManifest(): PluginPackageManifest
     {
         $parsed = PluginPackageManifest::parse(PackageKit::fixtureManifest('sand-hello'));
