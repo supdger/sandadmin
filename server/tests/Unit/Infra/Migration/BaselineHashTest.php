@@ -11,7 +11,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * 基线入仓的哈希锁定（C7）：0001–0003 必须与定稿来源逐字节一致，
- * 基线不带回退文件，0004–0007 必须带同名 .down.sql。
+ * 基线不带回退文件，0004–0008 必须带同名 .down.sql。
  */
 final class BaselineHashTest extends TestCase
 {
@@ -50,7 +50,7 @@ final class BaselineHashTest extends TestCase
             if (str_ends_with($name, '.down.sql')) {
                 continue;
             }
-            if (preg_match('/^(000[4567])_/', $name) !== 1) {
+            if (preg_match('/^(000[45678])_/', $name) !== 1) {
                 continue;
             }
             self::assertFileExists(
