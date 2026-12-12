@@ -1,0 +1,208 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Integration\Infra\Cache;
+
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Cache\CacheMaintenanceWorker;
+use Sandadmin\Infra\Cache\CachePrewarmDataset;
+use Sandadmin\Infra\Cache\RedisHealthProbe;
+use Sandadmin\Infra\Cache\DatabaseCacheStore;
+use Sandadmin\Infra\Cache\PreparedCacheKey;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Lock\DatabaseLeaseLock;
+use Sandadmin\Infra\Lock\LockRegistry;
+use Sandadmin\Infra\Lock\LockUnavailable;
+
+/**
+ * 预热激活真库验证：签核白名单、Redis 入口健康、整批复读元数据、
+ * 同版本失败重跑撤旧激活。需要 SAND_TEST_DB_URL 指向含 0009/0010 的临时库。
+ */
+final class CachePrewarmTest extends TestCase
+{
+    private static ?string $url = null;
+
+    private ?Connection $conn = null;
+
+    public static function setUpBeforeClass(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            return;
+        }
+        self::$url = $url;
+    }
+
+    protected function setUp(): void
+    {
+        if (self::$url === null) {
+            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+        }
+        $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse(self::$url));
+        $this->conn->executeStatement('DELETE FROM sand_system_cache');
+        $this->conn->executeStatement('DELETE FROM sand_system_lock');
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->conn instanceof Connection) {
+            $this->conn->close();
+            $this->conn = null;
+        }
+    }
+
+    /** @return array{domain: string, schema_version: string, release_version: string, dataset_digest: string, max_entries: int, max_bytes: int} */
+    private function allowEntry(): array
+    {
+        return [
+            'domain' => 'dict',
+            'schema_version' => 'v1',
+            'release_version' => '1.1.0',
+            'dataset_digest' => 'd1',
+            'max_entries' => 10,
+            'max_bytes' => 1024 * 1024,
+        ];
+    }
+
+    private function dataset(): CachePrewarmDataset
+    {
+        $allow = $this->allowEntry();
+
+        return CachePrewarmDataset::fromAllowlist([$allow], $allow);
+    }
+
+    private function lock(): DatabaseLeaseLock
+    {
+        self::assertNotNull($this->conn);
+
+        return new DatabaseLeaseLock(
+            $this->conn,
+            LockRegistry::fromArray(['host.cache.prewarm' => ['backend' => 'database']]),
+            str_repeat('p', 32),
+        );
+    }
+
+    /** @param list<array{business_key: string, payload: string|null}> $entries */
+    private function runPrewarm(array $entries, bool $redisHealthy = true): void
+    {
+        self::assertNotNull($this->conn);
+        (new CacheMaintenanceWorker())->prewarm(
+            $this->conn,
+            $this->lock(),
+            $this->dataset(),
+            'deploy-test',
+            'core',
+            $entries,
+            new class($redisHealthy) implements RedisHealthProbe {
+                public function __construct(private readonly bool $healthy)
+                {
+                }
+
+                public function isHealthy(): bool
+                {
+                    return $this->healthy;
+                }
+            },
+            300,
+        );
+    }
+
+    private function prepared(): PreparedCacheKey
+    {
+        return PreparedCacheKey::create($this->allowEntry(), 'deploy-test', 'core', 'color:list');
+    }
+
+    /**
+     * @param list<string> $digests
+     * @return array<string, array<string, mixed>>
+     */
+    private function rows(array $digests): array
+    {
+        self::assertNotNull($this->conn);
+
+        return (new DatabaseCacheStore($this->conn))->findRows($digests);
+    }
+
+    public function testUnapprovedDatasetRejectedBeforeConstruction(): void
+    {
+        $candidate = $this->allowEntry();
+        $candidate['dataset_digest'] = 'unapproved';
+
+        $this->expectException(\InvalidArgumentException::class);
+        CachePrewarmDataset::fromAllowlist([$this->allowEntry()], $candidate);
+    }
+
+    public function testSuccessfulPrewarmVerifiesRowsBeforeActivation(): void
+    {
+        $this->runPrewarm([['business_key' => 'color:list', 'payload' => '{"colors":["red"]}']]);
+        $prepared = $this->prepared();
+        $rows = $this->rows([$prepared->key()->digest(), $prepared->activationKey()->digest()]);
+
+        self::assertArrayHasKey(bin2hex($prepared->key()->digest()), $rows);
+        $activation = $rows[bin2hex($prepared->activationKey()->digest())] ?? null;
+        self::assertIsArray($activation, '整批复读通过前不得写激活；通过后必须写激活');
+        $payload = $activation['payload'] ?? null;
+        if (is_resource($payload)) {
+            $payload = stream_get_contents($payload);
+        }
+        self::assertIsString($payload);
+        $meta = json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($meta);
+        self::assertTrue($meta['activated']);
+        self::assertSame('1.1.0', $meta['release_version']);
+        self::assertSame('d1', $meta['dataset_digest']);
+        self::assertSame(1, $meta['key_count']);
+        self::assertIsString($meta['payload_sha256']);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $meta['payload_sha256']);
+    }
+
+    public function testRedisUnhealthyRerunRemovesOldActivationAndWritesNothing(): void
+    {
+        $this->runPrewarm([['business_key' => 'color:list', 'payload' => '{"colors":["red"]}']]);
+        $prepared = $this->prepared();
+        $activationHex = bin2hex($prepared->activationKey()->digest());
+        self::assertArrayHasKey($activationHex, $this->rows([$prepared->activationKey()->digest()]));
+
+        try {
+            $this->runPrewarm([['business_key' => 'color:list', 'payload' => '{"colors":["blue"]}']], false);
+            self::fail('Redis 不健康必须拒绝预热重跑');
+        } catch (LockUnavailable $error) {
+            self::assertSame('redis_unhealthy', $error->reason());
+        }
+
+        self::assertArrayNotHasKey(
+            $activationHex,
+            $this->rows([$prepared->activationKey()->digest()]),
+            '失败重跑严禁残留同版本旧激活记录',
+        );
+    }
+
+    public function testInvalidRerunRemovesOldActivation(): void
+    {
+        $this->runPrewarm([['business_key' => 'color:list', 'payload' => '{"colors":["red"]}']]);
+        $prepared = $this->prepared();
+        $activationHex = bin2hex($prepared->activationKey()->digest());
+
+        try {
+            $this->runPrewarm([
+                ['business_key' => 'color:list', 'payload' => '{"colors":["blue"]}'],
+                ['business_key' => 'color:list', 'payload' => '{"colors":["green"]}'],
+            ]);
+            self::fail('重复业务键必须拒绝预热重跑');
+        } catch (\InvalidArgumentException) {
+            // 预期拒绝
+        }
+
+        self::assertArrayNotHasKey(
+            $activationHex,
+            $this->rows([$prepared->activationKey()->digest()]),
+            '入口校验失败的重跑也必须撤掉同版本旧激活记录',
+        );
+    }
+}
