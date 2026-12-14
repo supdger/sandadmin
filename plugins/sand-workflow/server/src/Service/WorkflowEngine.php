@@ -38,6 +38,27 @@ final class WorkflowEngine
      * @param array<string, mixed> $flow
      * @return array{definition_id: int, version_id: int, revision: int}
      */
+    public function createDefinition(
+        int $orgId,
+        string $code,
+        string $name,
+        ?string $description,
+        array $flow,
+        int $actorId,
+        string $requestId,
+    ): array {
+        $existing = $this->store->findDefinitionByCode($orgId, $code);
+        if ($existing !== null && $this->store->findVersionByRequest($orgId, $this->asInt($existing['id']), $requestId) === null) {
+            throw new ConflictException('流程编码已经存在');
+        }
+
+        return $this->publishDefinition($orgId, $code, $name, $description, $flow, $actorId, $requestId);
+    }
+
+    /**
+     * @param array<string, mixed> $flow
+     * @return array{definition_id: int, version_id: int, revision: int}
+     */
     public function publishDefinition(
         int $orgId,
         string $code,
@@ -128,6 +149,8 @@ final class WorkflowEngine
                     $orgId,
                     $definitionId,
                     $versionId,
+                    $name,
+                    $description,
                     $this->asInt($definition['version']),
                     $actorId,
                     $time,
@@ -139,6 +162,21 @@ final class WorkflowEngine
                 return ['definition_id' => $definitionId, 'version_id' => $versionId, 'revision' => $revision];
             });
         } catch (UniqueConstraintViolationException) {
+            $definition = $this->store->findDefinitionByCode($orgId, $code);
+            if ($definition !== null) {
+                $repeat = $this->store->findVersionByRequest($orgId, $this->asInt($definition['id']), $requestId);
+                if ($repeat !== null) {
+                    if ((string) ($repeat['checksum'] ?? '') !== $checksum) {
+                        throw new ConflictException('同一个幂等键不能发布不同流程内容');
+                    }
+
+                    return [
+                        'definition_id' => $this->asInt($definition['id']),
+                        'version_id' => $this->asInt($repeat['id']),
+                        'revision' => $this->asInt($repeat['revision']),
+                    ];
+                }
+            }
             throw new ConflictException('流程编码或发布幂等键已经存在');
         }
     }
@@ -251,12 +289,122 @@ final class WorkflowEngine
     public function approve(int $orgId, int $taskId, int $actorId, string $comment, string $requestId): void
     {
         $task = $this->mustTask($orgId, $taskId);
-        if ($this->isRepeat($orgId, $requestId, $taskId, 'approve')) {
+        $instanceId = $this->asInt($task['instance_id']);
+        $payloadHash = $this->actionHash($instanceId, $taskId, 'approve', $actorId, null, null, $comment);
+        if ($this->isRepeat($orgId, $requestId, $taskId, 'approve', $payloadHash)) {
             return;
         }
-        $instanceId = $this->asInt($task['instance_id']);
         $this->locked($orgId, $instanceId, function (array $instance) use ($orgId, $taskId, $actorId, $comment, $requestId): void {
             $this->approveInside($orgId, $instance, $taskId, $actorId, $comment, $requestId, false);
+        });
+    }
+
+    public function reject(int $orgId, int $taskId, int $actorId, string $comment, string $requestId): void
+    {
+        $task = $this->mustTask($orgId, $taskId);
+        $instanceId = $this->asInt($task['instance_id']);
+        $payloadHash = $this->actionHash($instanceId, $taskId, 'reject', $actorId, null, null, $comment);
+        if ($this->isRepeat($orgId, $requestId, $taskId, 'reject', $payloadHash)) {
+            return;
+        }
+        $this->locked($orgId, $instanceId, function (array $instance) use ($orgId, $taskId, $actorId, $comment, $requestId): void {
+            $this->assertRunning($instance);
+            $taskRow = $this->mustTask($orgId, $taskId);
+            $this->assertTaskOpen($taskRow, $actorId);
+            $this->assertFreshAction($orgId, $requestId, $taskId, 'reject');
+            $instanceId = $this->asInt($instance['id']);
+            $time = $this->nowText();
+            $this->insertRecord($orgId, $instanceId, $taskId, 'reject', $actorId, null, null, $comment, $requestId);
+            $this->store->updateTask($orgId, $taskId, [
+                'state' => 'rejected',
+                'acted_by' => $actorId,
+                'acted_time' => $time,
+                'comment' => $comment,
+            ], $time);
+            $this->store->closeInstanceTasks($orgId, $instanceId, $actorId, $time);
+            $this->store->closeInstanceTokens($orgId, $instanceId, $time);
+            $this->store->finishInstance($orgId, $instanceId, 'rejected', $time);
+            $this->writeEvent($orgId, $instanceId, 'instance_rejected', 'instance:' . $instanceId . ':rejected', $this->terminalPayload($instance, $actorId, 'rejected'));
+        });
+    }
+
+    /** @param list<int> $targetUserIds */
+    public function addSign(int $orgId, int $taskId, int $actorId, array $targetUserIds, string $comment, string $requestId): void
+    {
+        $targets = [];
+        foreach ($targetUserIds as $targetUserId) {
+            $this->assertPositive($targetUserId, '加签人');
+            if (!in_array($targetUserId, $targets, true)) {
+                $targets[] = $targetUserId;
+            }
+        }
+        if ($targets === []) {
+            throw new ValidationException('加签人不能为空');
+        }
+        if (count($targets) > 20) {
+            throw new ValidationException('一次最多加签二十人');
+        }
+        $task = $this->mustTask($orgId, $taskId);
+        $instanceId = $this->asInt($task['instance_id']);
+        $payloadHash = $this->actionHash($instanceId, $taskId, 'addsign', $actorId, null, null, $comment, ['target_user_ids' => $targets]);
+        if ($this->isRepeat($orgId, $requestId, $taskId, 'addsign', $payloadHash)) {
+            return;
+        }
+        $this->locked($orgId, $instanceId, function (array $instance) use ($orgId, $taskId, $actorId, $targets, $comment, $requestId): void {
+            $this->assertRunning($instance);
+            $taskRow = $this->mustTask($orgId, $taskId);
+            $this->assertTaskOpen($taskRow, $actorId);
+            $this->assertFreshAction($orgId, $requestId, $taskId, 'addsign');
+            $tokenId = $this->asInt($taskRow['token_id']);
+            $existing = [];
+            foreach ($this->store->tasksOfToken($orgId, $tokenId) as $row) {
+                if ($this->asInt($row['epoch']) === $this->asInt($taskRow['epoch'])
+                    && (string) $row['node_key'] === (string) $taskRow['node_key']
+                    && in_array((string) $row['state'], ['pending', 'approved'], true)) {
+                    $existing[$this->asInt($row['assignee_id'])] = true;
+                }
+            }
+            foreach ($targets as $targetUserId) {
+                if (isset($existing[$targetUserId])) {
+                    throw new ConflictException('加签人已经在当前审批节点中');
+                }
+            }
+            $instanceId = $this->asInt($instance['id']);
+            $time = $this->nowText();
+            $this->insertRecord($orgId, $instanceId, $taskId, 'addsign', $actorId, null, null, $comment, $requestId, ['target_user_ids' => $targets]);
+            foreach ($targets as $targetUserId) {
+                $this->store->insertTask([
+                    'id' => $this->ids->next(),
+                    'org_id' => $orgId,
+                    'instance_id' => $instanceId,
+                    'token_id' => $tokenId,
+                    'node_key' => (string) $taskRow['node_key'],
+                    'node_name' => (string) $taskRow['node_name'],
+                    'epoch' => $this->asInt($taskRow['epoch']),
+                    'sign_mode' => (string) $taskRow['sign_mode'],
+                    'ratio_percent' => $taskRow['ratio_percent'] === null ? null : $this->asInt($taskRow['ratio_percent']),
+                    'assignee_id' => $targetUserId,
+                    'seat_key' => 'addsign:' . $taskId . ':' . $targetUserId,
+                    'state' => 'pending',
+                    'timeout_action' => 'none',
+                    'due_time' => null,
+                    'reminded_time' => null,
+                    'escalate_to' => null,
+                    'acted_by' => null,
+                    'acted_time' => null,
+                    'comment' => null,
+                    'create_key' => 'addsign:' . $requestId . ':' . $targetUserId,
+                    'version' => 1,
+                    'create_time' => $time,
+                    'update_time' => null,
+                    'delete_time' => null,
+                ]);
+            }
+            $this->writeEvent($orgId, $instanceId, 'task_addsigned', 'instance:' . $instanceId . ':task:' . $taskId . ':addsign:' . hash('sha256', $requestId), [
+                'task_id' => (string) $taskId,
+                'actor_id' => (string) $actorId,
+                'target_user_ids' => array_map('strval', $targets),
+            ]);
         });
     }
 
@@ -264,10 +412,11 @@ final class WorkflowEngine
     {
         $this->assertPositive($targetUserId, '接收人');
         $task = $this->mustTask($orgId, $taskId);
-        if ($this->isRepeat($orgId, $requestId, $taskId, 'transfer')) {
+        $instanceId = $this->asInt($task['instance_id']);
+        $payloadHash = $this->actionHash($instanceId, $taskId, 'transfer', $actorId, $targetUserId, null, $comment);
+        if ($this->isRepeat($orgId, $requestId, $taskId, 'transfer', $payloadHash)) {
             return;
         }
-        $instanceId = $this->asInt($task['instance_id']);
         $this->locked($orgId, $instanceId, function (array $instance) use ($orgId, $taskId, $actorId, $targetUserId, $comment, $requestId): void {
             $this->assertRunning($instance);
             $taskRow = $this->mustTask($orgId, $taskId);
@@ -280,10 +429,11 @@ final class WorkflowEngine
     {
         $this->assertText($targetNode, 80, '退回节点');
         $task = $this->mustTask($orgId, $taskId);
-        if ($this->isRepeat($orgId, $requestId, $taskId, 'return')) {
+        $instanceId = $this->asInt($task['instance_id']);
+        $payloadHash = $this->actionHash($instanceId, $taskId, 'return', $actorId, null, $targetNode, $comment);
+        if ($this->isRepeat($orgId, $requestId, $taskId, 'return', $payloadHash)) {
             return;
         }
-        $instanceId = $this->asInt($task['instance_id']);
         $this->locked($orgId, $instanceId, function (array $instance) use ($orgId, $taskId, $actorId, $targetNode, $comment, $requestId): void {
             $this->assertRunning($instance);
             $taskRow = $this->mustTask($orgId, $taskId);
@@ -331,7 +481,8 @@ final class WorkflowEngine
 
     public function withdraw(int $orgId, int $instanceId, int $actorId, string $comment, string $requestId): void
     {
-        if ($this->isRepeat($orgId, $requestId, null, 'withdraw')) {
+        $payloadHash = $this->actionHash($instanceId, null, 'withdraw', $actorId, null, null, $comment);
+        if ($this->isRepeat($orgId, $requestId, null, 'withdraw', $payloadHash)) {
             return;
         }
         $this->locked($orgId, $instanceId, function (array $instance) use ($orgId, $actorId, $comment, $requestId): void {
@@ -346,7 +497,8 @@ final class WorkflowEngine
 
     public function terminate(int $orgId, int $instanceId, int $actorId, string $comment, string $requestId): void
     {
-        if ($this->isRepeat($orgId, $requestId, null, 'terminate')) {
+        $payloadHash = $this->actionHash($instanceId, null, 'terminate', $actorId, null, null, $comment);
+        if ($this->isRepeat($orgId, $requestId, null, 'terminate', $payloadHash)) {
             return;
         }
         $this->locked($orgId, $instanceId, function (array $instance) use ($orgId, $actorId, $comment, $requestId): void {
@@ -420,20 +572,200 @@ final class WorkflowEngine
     }
 
     /** @return list<array<string, mixed>> */
-    public function listInstances(int $orgId, int $limit = 50): array
+    public function listInstances(int $orgId, int $limit = 50, ?int $cursor = null, ?string $state = null, ?int $startedBy = null): array
     {
         $this->assertPositive($orgId, '组织号');
+        if ($state !== null && !in_array($state, ['running', 'completed', 'rejected', 'withdrawn', 'terminated'], true)) {
+            throw new ValidationException('流程实例状态非法');
+        }
 
-        return $this->store->instancesOf($orgId, $limit);
+        return $this->store->instancesOf($orgId, $limit, $cursor, $state, $startedBy);
     }
 
     /** @return list<array<string, mixed>> */
-    public function pendingTasks(int $orgId, int $assigneeId, int $limit = 50): array
+    public function pendingTasks(int $orgId, int $assigneeId, int $limit = 50, ?int $cursor = null): array
     {
         $this->assertPositive($orgId, '组织号');
         $this->assertPositive($assigneeId, '审批人');
 
-        return $this->store->pendingTasksOf($orgId, $assigneeId, $limit);
+        return $this->store->pendingTasksOf($orgId, $assigneeId, $limit, $cursor);
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function actedTasks(int $orgId, int $actorId, int $limit = 50, ?int $cursor = null): array
+    {
+        $this->assertPositive($orgId, '组织号');
+        $this->assertPositive($actorId, '审批人');
+
+        return $this->store->actedTasksOf($orgId, $actorId, $limit, $cursor);
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function copiesOf(int $orgId, int $recipientId, int $limit = 50, ?int $cursor = null, bool $unreadOnly = false): array
+    {
+        $this->assertPositive($orgId, '组织号');
+        $this->assertPositive($recipientId, '接收人');
+
+        return $this->store->copiesOfRecipient($orgId, $recipientId, $limit, $cursor, $unreadOnly);
+    }
+
+    public function markCopyRead(int $orgId, int $copyId, int $recipientId): void
+    {
+        $copy = $this->store->findCopy($orgId, $copyId);
+        if ($copy === null) {
+            throw new NotFoundException('抄送记录不存在');
+        }
+        if ($this->asInt($copy['recipient_id']) !== $recipientId) {
+            throw new ForbiddenException('你不能处理这条抄送');
+        }
+        $this->store->markCopyRead($orgId, $copyId, $recipientId, $this->nowText());
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function listDefinitions(int $orgId, int $limit = 50, ?int $cursor = null, string $keyword = '', ?int $status = null): array
+    {
+        $this->assertPositive($orgId, '组织号');
+        if ($status !== null && !in_array($status, [1, 2], true)) {
+            throw new ValidationException('流程定义状态非法');
+        }
+
+        return $this->store->definitionsOf($orgId, $limit, $cursor, trim($keyword), $status);
+    }
+
+    /** @return array{definition: array<string, mixed>, current_version: array<string, mixed>|null} */
+    public function definitionDetail(int $orgId, int $definitionId): array
+    {
+        $definition = $this->mustDefinition($orgId, $definitionId);
+        $currentVersionId = $this->asInt($definition['current_version_id'] ?? 0);
+
+        return [
+            'definition' => $definition,
+            'current_version' => $currentVersionId > 0 ? $this->store->findVersion($orgId, $currentVersionId) : null,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public function updateDefinition(int $orgId, int $definitionId, string $name, ?string $description, int $expectedVersion, int $actorId): array
+    {
+        $this->assertText($name, 120, '流程名称');
+        $this->assertPositive($actorId, '操作人');
+        if ($description !== null && strlen($description) > 500) {
+            throw new ValidationException('流程说明过长');
+        }
+
+        return $this->connection->transactional(function () use ($orgId, $definitionId, $name, $description, $expectedVersion, $actorId): array {
+            $definition = $this->store->lockDefinition($orgId, $definitionId);
+            if ($definition === null) {
+                throw new NotFoundException('流程定义不存在');
+            }
+            if ((string) $definition['name'] === $name && ($definition['description'] ?? null) === $description) {
+                return $definition;
+            }
+            $changed = $this->store->updateDefinition($orgId, $definitionId, [
+                'name' => $name,
+                'description' => $description,
+            ], $expectedVersion, $actorId, $this->nowText());
+            if (!$changed) {
+                throw new ConflictException('流程定义刚被其他人修改，请刷新后重试');
+            }
+            $fresh = $this->store->findDefinition($orgId, $definitionId);
+            if ($fresh === null) {
+                throw new NotFoundException('流程定义不存在');
+            }
+
+            return $fresh;
+        });
+    }
+
+    /** @return array<string, mixed> */
+    public function setDefinitionStatus(int $orgId, int $definitionId, int $status, int $actorId): array
+    {
+        if (!in_array($status, [1, 2], true)) {
+            throw new ValidationException('流程定义状态非法');
+        }
+        $this->assertPositive($actorId, '操作人');
+
+        return $this->connection->transactional(function () use ($orgId, $definitionId, $status, $actorId): array {
+            $definition = $this->store->lockDefinition($orgId, $definitionId);
+            if ($definition === null) {
+                throw new NotFoundException('流程定义不存在');
+            }
+            if ($this->asInt($definition['status']) === $status) {
+                return $definition;
+            }
+            $changed = $this->store->updateDefinition($orgId, $definitionId, ['status' => $status], $this->asInt($definition['version']), $actorId, $this->nowText());
+            if (!$changed) {
+                throw new ConflictException('流程定义刚被其他人修改，请刷新后重试');
+            }
+            $fresh = $this->store->findDefinition($orgId, $definitionId);
+            if ($fresh === null) {
+                throw new NotFoundException('流程定义不存在');
+            }
+
+            return $fresh;
+        });
+    }
+
+    public function deleteDefinition(int $orgId, int $definitionId, int $actorId): void
+    {
+        $this->assertPositive($actorId, '操作人');
+        $this->connection->transactional(function () use ($orgId, $definitionId, $actorId): void {
+            $definition = $this->store->lockDefinition($orgId, $definitionId);
+            if ($definition === null) {
+                throw new NotFoundException('流程定义不存在');
+            }
+            if ($this->store->countRunningDefinitionInstances($orgId, $definitionId) > 0) {
+                throw new ConflictException('还有运行中的流程实例，不能删除流程定义');
+            }
+            if (!$this->store->deleteDefinition($orgId, $definitionId, $actorId, $this->nowText())) {
+                throw new ConflictException('流程定义刚被其他人处理，请刷新后重试');
+            }
+        });
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function listVersions(int $orgId, int $definitionId, int $limit = 50, ?int $cursor = null): array
+    {
+        $this->mustDefinition($orgId, $definitionId);
+
+        return $this->store->versionsOf($orgId, $definitionId, $limit, $cursor);
+    }
+
+    /** @return array{version: array<string, mixed>, flow: array<string, mixed>} */
+    public function versionDetail(int $orgId, int $definitionId, int $versionId): array
+    {
+        $this->mustDefinition($orgId, $definitionId);
+        $version = $this->store->findDefinitionVersion($orgId, $definitionId, $versionId);
+        if ($version === null) {
+            throw new NotFoundException('流程发布版本不存在');
+        }
+
+        return ['version' => $version, 'flow' => $this->decodeJson((string) $version['schema_json'])];
+    }
+
+    public function retireVersion(int $orgId, int $definitionId, int $versionId, int $actorId): void
+    {
+        $this->assertPositive($actorId, '操作人');
+        $this->connection->transactional(function () use ($orgId, $definitionId, $versionId): void {
+            $definition = $this->store->lockDefinition($orgId, $definitionId);
+            if ($definition === null) {
+                throw new NotFoundException('流程定义不存在');
+            }
+            $version = $this->store->findDefinitionVersion($orgId, $definitionId, $versionId);
+            if ($version === null) {
+                throw new NotFoundException('流程发布版本不存在');
+            }
+            if (($version['state'] ?? '') !== 'published') {
+                return;
+            }
+            if ($this->asInt($definition['current_version_id'] ?? 0) === $versionId) {
+                throw new ConflictException('当前启用版本不能停用，请先发布新版本');
+            }
+            if ($this->store->countVersionRunningInstances($orgId, $versionId) > 0) {
+                throw new ConflictException('这个版本还有运行中的流程实例，不能停用');
+            }
+            $this->store->updateVersionState($orgId, $versionId, 'retired', $this->nowText());
+        });
     }
 
     public function transferUserTasks(int $orgId, int $fromUserId, int $toUserId, int $operatorId, string $requestPrefix): int
@@ -470,13 +802,21 @@ final class WorkflowEngine
         return $moved;
     }
 
+    /** @param list<int> $ids @return list<array<string, mixed>> */
+    public function instancesByIds(int $orgId, array $ids): array
+    {
+        $this->assertPositive($orgId, '组织号');
+
+        return $this->store->instancesByIds($orgId, $ids);
+    }
+
     /** @return array<string, mixed>|null */
     public function findInstance(int $orgId, int $instanceId): ?array
     {
         return $this->store->findInstance($orgId, $instanceId);
     }
 
-    /** @return array{instance: array<string, mixed>, tasks: list<array<string, mixed>>, records: list<array<string, mixed>>} */
+    /** @return array{instance: array<string, mixed>, tasks: list<array<string, mixed>>, records: list<array<string, mixed>>, copies: list<array<string, mixed>>, events: list<array<string, mixed>>} */
     public function instanceDetail(int $orgId, int $instanceId): array
     {
         $instance = $this->store->findInstance($orgId, $instanceId);
@@ -488,6 +828,8 @@ final class WorkflowEngine
             'instance' => $instance,
             'tasks' => $this->store->tasksOfInstance($orgId, $instanceId),
             'records' => $this->store->recordsOfInstance($orgId, $instanceId),
+            'copies' => $this->store->copiesOfInstance($orgId, $instanceId),
+            'events' => $this->store->outboxOfInstance($orgId, $instanceId),
         ];
     }
 
@@ -532,17 +874,28 @@ final class WorkflowEngine
         $tasks = $this->store->tasksOfToken($orgId, $this->asInt($taskRow['token_id']));
         $epoch = $this->asInt($taskRow['epoch']);
         $approved = [];
+        $requiredSeats = [];
         foreach ($tasks as $row) {
-            if (($row['state'] ?? '') === 'approved' && $this->asInt($row['epoch']) === $epoch && (string) $row['node_key'] === (string) $taskRow['node_key']) {
+            if ($this->asInt($row['epoch']) !== $epoch || (string) $row['node_key'] !== (string) $taskRow['node_key']) {
+                continue;
+            }
+            if (in_array((string) $row['state'], ['pending', 'approved'], true)) {
+                $requiredSeats[(string) $row['seat_key']] = true;
+            }
+            if (($row['state'] ?? '') === 'approved') {
                 $approved[(string) $row['seat_key']] = true;
             }
         }
+        $required = count($requiredSeats);
+        if ($required === 0) {
+            $required = count($assignees);
+        }
         if ($mode === 'all') {
-            return count($approved) >= count($assignees);
+            return count($approved) >= $required;
         }
         $percent = $this->asInt($taskRow['ratio_percent'] ?? 100);
 
-        return count($approved) * 100 >= $percent * count($assignees);
+        return count($approved) * 100 >= $percent * $required;
     }
 
     /** @param array<string, mixed> $instance @param array<string, mixed> $taskRow @param array<string, mixed> $flow */
@@ -683,9 +1036,7 @@ final class WorkflowEngine
         $this->store->closeInstanceTasks($orgId, $instanceId, $actorId, $time);
         $this->store->closeInstanceTokens($orgId, $instanceId, $time);
         $this->store->finishInstance($orgId, $instanceId, $state, $time);
-        $this->writeEvent($orgId, $instanceId, 'instance_' . $state, 'instance:' . $instanceId . ':' . $state, [
-            'actor_id' => (string) $actorId,
-        ]);
+        $this->writeEvent($orgId, $instanceId, 'instance_' . $state, 'instance:' . $instanceId . ':' . $state, $this->terminalPayload($instance, $actorId, $state));
     }
 
     /** @param array<string, mixed> $flow @param array<array-key, mixed> $variables */
@@ -746,7 +1097,10 @@ final class WorkflowEngine
             }
             if ($open === 0) {
                 $this->store->finishInstance($orgId, $instanceId, 'completed', $time);
-                $this->writeEvent($orgId, $instanceId, 'instance_completed', 'instance:' . $instanceId . ':completed', []);
+                $instance = $this->store->findInstance($orgId, $instanceId);
+                if ($instance !== null) {
+                    $this->writeEvent($orgId, $instanceId, 'instance_completed', 'instance:' . $instanceId . ':completed', $this->terminalPayload($instance, null, 'completed'));
+                }
             }
             return;
         }
@@ -787,11 +1141,14 @@ final class WorkflowEngine
             $dueTime = $this->clock->now()->modify('+' . $this->asInt($timeout['minutes']) . ' minutes')->format('Y-m-d H:i:s.u');
         }
         $time = $this->nowText();
+        $firstTaskId = null;
         foreach ($assignees as $assigneeId) {
             $escalateTo = $timeout !== null && isset($timeout['escalate_to']) ? $this->asInt($timeout['escalate_to']) : null;
             $selfEscalation = $timeoutAction === 'escalate' && $escalateTo === $assigneeId;
+            $taskId = $this->ids->next();
+            $firstTaskId = $firstTaskId ?? $taskId;
             $this->store->insertTask([
-                'id' => $this->ids->next(),
+                'id' => $taskId,
                 'org_id' => $orgId,
                 'instance_id' => $instanceId,
                 'token_id' => $tokenId,
@@ -812,6 +1169,30 @@ final class WorkflowEngine
                 'comment' => null,
                 'create_key' => 'task:' . $tokenId . ':' . $epoch . ':' . (string) $node['id'] . ':' . $assigneeId,
                 'version' => 1,
+                'create_time' => $time,
+                'update_time' => null,
+                'delete_time' => null,
+            ]);
+        }
+        $copyUsers = array_values(array_unique(array_map('intval', (array) ($node['cc'] ?? []))));
+        foreach ($copyUsers as $recipientId) {
+            if ($recipientId <= 0) {
+                continue;
+            }
+            $createKey = 'copy:' . $tokenId . ':' . $epoch . ':' . (string) $node['id'] . ':' . $recipientId;
+            if ($this->store->findCopyByKey($orgId, $createKey) !== null) {
+                continue;
+            }
+            $this->store->insertCopy([
+                'id' => $this->ids->next(),
+                'org_id' => $orgId,
+                'instance_id' => $instanceId,
+                'task_id' => $firstTaskId,
+                'node_key' => (string) $node['id'],
+                'node_name' => (string) $node['name'],
+                'recipient_id' => $recipientId,
+                'read_time' => null,
+                'create_key' => $createKey,
                 'create_time' => $time,
                 'update_time' => null,
                 'delete_time' => null,
@@ -924,6 +1305,39 @@ final class WorkflowEngine
     }
 
     /** @return array<string, mixed> */
+    private function mustDefinition(int $orgId, int $definitionId): array
+    {
+        $this->assertPositive($orgId, '组织号');
+        $this->assertPositive($definitionId, '流程定义号');
+        $definition = $this->store->findDefinition($orgId, $definitionId);
+        if ($definition === null) {
+            throw new NotFoundException('流程定义不存在');
+        }
+
+        return $definition;
+    }
+
+    /** @param array<string, mixed> $instance @return array<string, mixed> */
+    private function terminalPayload(array $instance, ?int $actorId, string $state): array
+    {
+        $payload = [
+            'org_id' => (string) $this->asInt($instance['org_id']),
+            'instance_id' => (string) $this->asInt($instance['id']),
+            'definition_id' => (string) $this->asInt($instance['definition_id']),
+            'version_id' => (string) $this->asInt($instance['version_id']),
+            'business_type' => (string) ($instance['business_type'] ?? ''),
+            'business_id' => (string) ($instance['business_id'] ?? ''),
+            'terminal_state' => $state,
+            'started_by' => (string) $this->asInt($instance['started_by']),
+        ];
+        if ($actorId !== null) {
+            $payload['actor_id'] = (string) $actorId;
+        }
+
+        return $payload;
+    }
+
+    /** @return array<string, mixed> */
     private function mustTask(int $orgId, int $taskId): array
     {
         $this->assertPositive($orgId, '组织号');
@@ -1019,28 +1433,38 @@ final class WorkflowEngine
         return $value;
     }
 
-    private function isRepeat(int $orgId, string $requestId, ?int $taskId, string $action): bool
+    private function isRepeat(int $orgId, string $requestId, ?int $taskId, string $action, string $payloadHash): bool
     {
         $repeat = $this->store->findRecordByRequest($orgId, $requestId);
         if ($repeat === null || ($repeat['action'] ?? '') !== $action) {
             return false;
         }
+        $sameTask = $taskId === null || $this->asInt($repeat['task_id'] ?? 0) === $taskId;
 
-        return $taskId === null || $this->asInt($repeat['task_id'] ?? 0) === $taskId;
+        return $sameTask && hash_equals((string) ($repeat['payload_hash'] ?? ''), $payloadHash);
     }
 
     private function assertFreshAction(int $orgId, string $requestId, ?int $taskId, string $action): void
     {
         $this->assertText($requestId, 128, '幂等键');
-        $repeat = $this->store->findRecordByRequest($orgId, $requestId);
-        if ($repeat === null) {
-            return;
+        if ($this->store->findRecordByRequest($orgId, $requestId) !== null) {
+            throw new ConflictException('同一个幂等键已经用于其他动作或载荷');
         }
-        $sameTask = $taskId === null || $this->asInt($repeat['task_id'] ?? 0) === $taskId;
-        if (($repeat['action'] ?? '') === $action && $sameTask) {
-            throw new ConflictException('这个动作已经按同一幂等键处理过');
-        }
-        throw new ConflictException('同一个幂等键不能用于其他动作');
+    }
+
+    /** @param array<string, mixed> $extra */
+    private function actionHash(int $instanceId, ?int $taskId, string $action, int $actorId, ?int $targetUserId, ?string $targetNode, string $comment, array $extra = []): string
+    {
+        return hash('sha256', $this->encodeJson([
+            'instance_id' => $instanceId,
+            'task_id' => $taskId,
+            'action' => $action,
+            'actor_id' => $actorId,
+            'target_user_id' => $targetUserId,
+            'target_node' => $targetNode,
+            'comment' => $comment,
+            'extra' => $extra,
+        ]));
     }
 
     /** @param array<string, mixed> $payload */
@@ -1068,7 +1492,8 @@ final class WorkflowEngine
         ]);
     }
 
-    private function insertRecord(int $orgId, int $instanceId, ?int $taskId, string $action, int $actorId, ?int $targetUserId, ?string $targetNode, string $comment, string $requestId): void
+    /** @param array<string, mixed> $extra */
+    private function insertRecord(int $orgId, int $instanceId, ?int $taskId, string $action, int $actorId, ?int $targetUserId, ?string $targetNode, string $comment, string $requestId, array $extra = []): void
     {
         if (strlen($comment) > 1000) {
             throw new ValidationException('审批意见过长');
@@ -1085,6 +1510,7 @@ final class WorkflowEngine
             'target_node' => $targetNode,
             'comment' => $comment,
             'request_id' => $requestId,
+            'payload_hash' => $this->actionHash($instanceId, $taskId, $action, $actorId, $targetUserId, $targetNode, $comment, $extra),
             'create_time' => $time,
             'update_time' => null,
             'delete_time' => null,

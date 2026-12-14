@@ -24,6 +24,7 @@ final class MigrationTest extends IntegrationTest
         $connection = $this->connect($driver);
         $this->migrate($connection, $driver, 'up');
         self::assertSame([
+            'sand_workflow_copy',
             'sand_workflow_definition',
             'sand_workflow_instance',
             'sand_workflow_outbox',
@@ -37,6 +38,6 @@ final class MigrationTest extends IntegrationTest
         self::assertSame([], $this->tableNames($connection, $driver));
 
         $this->migrate($connection, $driver, 'up');
-        self::assertCount(7, $this->tableNames($connection, $driver));
+        self::assertCount(8, $this->tableNames($connection, $driver));
     }
 }

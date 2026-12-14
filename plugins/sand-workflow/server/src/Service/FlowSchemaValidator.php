@@ -50,8 +50,12 @@ final class FlowSchemaValidator
         foreach ($flow['nodes'] as $index => $node) {
             if (($node['type'] ?? '') === 'approve') {
                 $node['mode'] = is_string($node['mode'] ?? null) ? $node['mode'] : 'any';
+                $node['assignees'] = array_map('intval', (array) ($node['assignees'] ?? []));
+                $node['cc'] = array_map('intval', (array) ($node['cc'] ?? []));
                 if (!isset($node['timeout'])) {
                     $node['timeout'] = null;
+                } elseif (is_array($node['timeout']) && isset($node['timeout']['escalate_to'])) {
+                    $node['timeout']['escalate_to'] = (int) $node['timeout']['escalate_to'];
                 }
                 $flow['nodes'][$index] = $node;
             }

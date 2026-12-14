@@ -22,6 +22,19 @@ final class FlowSchemaValidatorTest extends TestCase
         self::assertSame('any', $normalized['nodes'][1]['mode']);
     }
 
+    public function testAcceptsNumericStringUserIdsAndNormalizesThem(): void
+    {
+        $flow = $this->validFlow();
+        $flow['nodes'][1]['assignees'] = ['11'];
+        $flow['nodes'][1]['cc'] = ['15'];
+        $flow['nodes'][1]['timeout'] = ['minutes' => 30, 'action' => 'escalate', 'escalate_to' => '19'];
+        $normalized = (new FlowSchemaValidator())->validate($flow);
+
+        self::assertSame([11], $normalized['nodes'][1]['assignees']);
+        self::assertSame([15], $normalized['nodes'][1]['cc']);
+        self::assertSame(19, $normalized['nodes'][1]['timeout']['escalate_to']);
+    }
+
     public function testRejectsCycle(): void
     {
         $flow = $this->validFlow();

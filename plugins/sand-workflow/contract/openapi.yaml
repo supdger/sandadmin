@@ -1,14 +1,20 @@
 openapi: 3.1.0
 info:
   title: SandWorkflow 工作流插件接口
-  version: "0.1"
-  description: 工作流定义、实例、审批任务与流转动作契约片段。
+  version: "0.2"
+  description: |
+    工作流定义、版本、实例、审批任务、抄送和审批终态回调契约片段。
+    所有雪花编号在 JSON 中输出为字符串。列表统一使用 cursor/limit 游标分页。
+    写操作必须携带 Idempotency-Key；同一幂等键重复提交返回首次处理结果，载荷不同返回 409。
+    多组织隔离以宿主可信身份链注入的 X-Org-Id 为准；插件不接受请求体伪造 org_id。
+    审批终态事件先进 sand_workflow_outbox，再异步 POST 给业务插件；业务处理结果不回写审批状态，
+    业务插件按 event_key 幂等去重，并用 X-Sand-Workflow-Signature 验签。
 
 x-error-catalog:
-  SAND_WORKFLOW_NOT_FOUND: {http_status: 404, summary: 流程或任务不存在}
-  SAND_WORKFLOW_FORBIDDEN: {http_status: 403, summary: 你不能处理这条流程或任务}
-  SAND_WORKFLOW_VALIDATION_FAILED: {http_status: 422, summary: 流程内容不符合要求}
-  SAND_WORKFLOW_STATE_CONFLICT: {http_status: 409, summary: 流程刚被其他人处理，请刷新后重试}
+  SAND_WORKFLOW_NOT_FOUND: {http_status: 404, summary: 流程、版本、实例、任务或抄送不存在}
+  SAND_WORKFLOW_FORBIDDEN: {http_status: 403, summary: 缺少可信身份上下文或不能处理这条数据}
+  SAND_WORKFLOW_VALIDATION_FAILED: {http_status: 400, summary: 请求内容或流程定义不符合要求}
+  SAND_WORKFLOW_STATE_CONFLICT: {http_status: 409, summary: 数据刚被其他人处理或幂等键冲突}
 
 x-permission-tree:
   - group_key: workflow
@@ -16,8 +22,12 @@ x-permission-tree:
     menu_key: sand_workflow:definition
     title: 流程定义
     actions:
+      - {action: read, label: 查看}
       - {action: create, label: 新建}
+      - {action: update, label: 修改}
+      - {action: delete, label: 删除}
       - {action: publish, label: 发布}
+      - {action: disable, label: 停用}
   - group_key: workflow
     group_title: 工作流
     menu_key: sand_workflow:instance
@@ -33,106 +43,840 @@ x-permission-tree:
     title: 审批任务
     actions:
       - {action: read, label: 查看}
-      - {action: approve, label: 审批}
+      - {action: approve, label: 同意}
+      - {action: reject, label: 驳回}
       - {action: return, label: 退回}
       - {action: transfer, label: 转审}
+      - {action: addsign, label: 加签}
+  - group_key: workflow
+    group_title: 工作流
+    menu_key: sand_workflow:copy
+    title: 抄送
+    actions:
+      - {action: read, label: 查看}
+  - group_key: workflow
+    group_title: 工作流
+    menu_key: sand_workflow:page
+    title: 工作流工作台
+    actions:
+      - {action: read, label: 查看}
+
+x-connections:
+  - name: sand_workflow
+    connections_per_process: 1
+    ledger: per_connection
+    outbox: business_database
+    outbox_relay: per_connection
+    audit_sink: none
 
 x-sidebar-menus:
   - {key: sand-workflow, title: 工作流, icon: flow-chart, path: /plugin/sand-workflow}
 
+x-terminal-event-contract:
+  version: sand-workflow-terminal-v1
+  delivery: asynchronous-post
+  terminal_states: [completed, rejected, withdrawn, terminated]
+  retry: 投递失败只增加 attempt_count，可安全重试；接收方必须按 event_key 幂等去重
+  headers:
+    X-Sand-Workflow-Signature: sha256=<hex-hmac>
+    X-Sand-Workflow-Timestamp: Unix 秒级时间戳
+    X-Sand-Workflow-Event-Key: 全局唯一事件键
+    X-Sand-Workflow-Key-Id: 签名密钥编号
+  signature_base: '<timestamp>\n<canonical-json-body>'
+  schema:
+    type: object
+    required: [spec_version, event_key, event_type, occurred_time, org_id, instance_id, definition_id, version_id, business_type, business_id, terminal_state, started_by]
+    properties:
+      spec_version: {const: sand-workflow-terminal-v1}
+      event_key: {type: string}
+      event_type: {type: string, enum: [instance_completed, instance_rejected, instance_withdrawn, instance_terminated]}
+      occurred_time: {type: string, format: date-time}
+      org_id: {$ref: '#/components/schemas/SnowflakeId'}
+      instance_id: {$ref: '#/components/schemas/SnowflakeId'}
+      definition_id: {$ref: '#/components/schemas/SnowflakeId'}
+      version_id: {$ref: '#/components/schemas/SnowflakeId'}
+      business_type: {type: string}
+      business_id: {type: string}
+      terminal_state: {type: string, enum: [completed, rejected, withdrawn, terminated]}
+      started_by: {$ref: '#/components/schemas/SnowflakeId'}
+      actor_id: {$ref: '#/components/schemas/SnowflakeId'}
+
 paths:
   /api/admin/v1/plugin/sand-workflow/definitions:
+    get:
+      operationId: listWorkflowDefinitions
+      summary: 查询流程定义列表
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::listDefinitions'
+      x-permission: sand_workflow:definition:read
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_VALIDATION_FAILED]
+      parameters:
+        - {name: cursor, in: query, schema: {type: string, pattern: '^[0-9]+$'}, description: 上一页最后一条编号}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: keyword, in: query, schema: {type: string, maxLength: 80}}
+        - {name: status, in: query, schema: {type: integer, enum: [1, 2]}}
+      responses:
+        '200': {$ref: '#/components/responses/DefinitionPage'}
     post:
       operationId: createWorkflowDefinition
-      summary: 新建并发布流程定义首个版本
+      summary: 新建流程定义并发布首个版本
       tags: [SandWorkflow]
-      x-handler: 'SandWorkflow\Http\DefinitionController::create'
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::createDefinition'
       x-permission: sand_workflow:definition:create
-      x-error-codes: [SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
-      parameters: []
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DefinitionPublishInput'}
+      responses:
+        '200': {$ref: '#/components/responses/DefinitionPublishResult'}
+  /api/admin/v1/plugin/sand-workflow/definitions/{definition_id}:
+    get:
+      operationId: getWorkflowDefinition
+      summary: 查询流程定义详情
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::getDefinition'
+      x-permission: sand_workflow:definition:read
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND]
+      parameters:
+        - {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses:
+        '200': {$ref: '#/components/responses/DefinitionDetail'}
+    put:
+      operationId: updateWorkflowDefinition
+      summary: 修改流程定义基础信息
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::updateDefinition'
+      x-permission: sand_workflow:definition:update
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DefinitionUpdateInput'}
+      responses:
+        '200': {$ref: '#/components/responses/DefinitionRow'}
+    delete:
+      operationId: deleteWorkflowDefinition
+      summary: 删除没有运行中实例的流程定义
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::deleteDefinition'
+      x-permission: sand_workflow:definition:delete
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200': {$ref: '#/components/responses/DeletedResult'}
+  /api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/enable:
+    post:
+      operationId: enableWorkflowDefinition
+      summary: 启用流程定义
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::enableDefinition'
+      x-permission: sand_workflow:definition:update
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200': {$ref: '#/components/responses/DefinitionRow'}
+  /api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/disable:
+    post:
+      operationId: disableWorkflowDefinition
+      summary: 停用流程定义
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::disableDefinition'
+      x-permission: sand_workflow:definition:disable
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200': {$ref: '#/components/responses/DefinitionRow'}
   /api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions:
+    get:
+      operationId: listWorkflowVersions
+      summary: 查询流程发布历史
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::listVersions'
+      x-permission: sand_workflow:definition:read
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND]
+      parameters:
+        - {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: cursor, in: query, schema: {type: string, pattern: '^[0-9]+$'}, description: 上一页最后一条编号}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200': {$ref: '#/components/responses/VersionPage'}
     post:
       operationId: publishWorkflowVersion
       summary: 发布流程定义新版本
       tags: [SandWorkflow]
-      x-handler: 'SandWorkflow\Http\DefinitionController::publish'
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::publishVersion'
       x-permission: sand_workflow:definition:publish
-      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
       parameters:
         - {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionPublishInput'}
+      responses:
+        '200': {$ref: '#/components/responses/DefinitionPublishResult'}
+  /api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions/{version_id}:
+    get:
+      operationId: getWorkflowVersion
+      summary: 查询流程版本内容
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::getVersion'
+      x-permission: sand_workflow:definition:read
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND]
+      parameters:
+        - {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: version_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses:
+        '200': {$ref: '#/components/responses/VersionDetail'}
+  /api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions/{version_id}/disable:
+    post:
+      operationId: disableWorkflowVersion
+      summary: 停用非当前发布版本
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::disableVersion'
+      x-permission: sand_workflow:definition:disable
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: version_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200': {$ref: '#/components/responses/StateResult'}
   /api/admin/v1/plugin/sand-workflow/instances:
     get:
       operationId: listWorkflowInstances
       summary: 查询流程实例列表
       tags: [SandWorkflow]
-      x-handler: 'SandWorkflow\Http\InstanceController::index'
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::listInstances'
       x-permission: sand_workflow:instance:read
-      x-error-codes: [SAND_WORKFLOW_VALIDATION_FAILED]
-      parameters: []
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_VALIDATION_FAILED]
+      parameters:
+        - {name: cursor, in: query, schema: {type: string, pattern: '^[0-9]+$'}, description: 上一页最后一条编号}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: state, in: query, schema: {$ref: '#/components/schemas/InstanceState'}}
+      responses:
+        '200': {$ref: '#/components/responses/InstancePage'}
     post:
       operationId: startWorkflowInstance
       summary: 发起流程实例
       tags: [SandWorkflow]
-      x-handler: 'SandWorkflow\Http\InstanceController::start'
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::startInstance'
       x-permission: sand_workflow:instance:start
-      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
-      parameters: []
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InstanceStartInput'}
+      responses:
+        '200': {$ref: '#/components/responses/InstanceRow'}
+  /api/admin/v1/plugin/sand-workflow/instances/{instance_id}:
+    get:
+      operationId: getWorkflowInstance
+      summary: 查询流程实例详情
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::getInstance'
+      x-permission: sand_workflow:instance:read
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND]
+      parameters:
+        - {name: instance_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses:
+        '200': {$ref: '#/components/responses/InstanceDetail'}
+  /api/admin/v1/plugin/sand-workflow/instances/{instance_id}/timeline:
+    get:
+      operationId: getWorkflowTimeline
+      summary: 查询流程流转轨迹
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::getTimeline'
+      x-permission: sand_workflow:instance:read
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND]
+      parameters:
+        - {name: instance_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses:
+        '200': {$ref: '#/components/responses/TimelineResult'}
   /api/admin/v1/plugin/sand-workflow/instances/{instance_id}/withdrawals:
     post:
       operationId: withdrawWorkflowInstance
       summary: 撤回流程实例
       tags: [SandWorkflow]
-      x-handler: 'SandWorkflow\Http\InstanceController::withdraw'
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::withdrawInstance'
       x-permission: sand_workflow:instance:withdraw
-      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_STATE_CONFLICT]
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_STATE_CONFLICT]
       parameters:
         - {name: instance_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody: {$ref: '#/components/requestBodies/CommentBody'}
+      responses:
+        '200': {$ref: '#/components/responses/StateResult'}
   /api/admin/v1/plugin/sand-workflow/instances/{instance_id}/terminations:
     post:
       operationId: terminateWorkflowInstance
       summary: 终止流程实例
       tags: [SandWorkflow]
-      x-handler: 'SandWorkflow\Http\InstanceController::terminate'
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::terminateInstance'
       x-permission: sand_workflow:instance:terminate
-      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_STATE_CONFLICT]
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_STATE_CONFLICT]
       parameters:
         - {name: instance_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody: {$ref: '#/components/requestBodies/CommentBody'}
+      responses:
+        '200': {$ref: '#/components/responses/StateResult'}
   /api/admin/v1/plugin/sand-workflow/tasks:
     get:
       operationId: listWorkflowTasks
-      summary: 查询当前审批人的待办任务
+      summary: 查询待我审批、我已审批、我发起的、抄送我的
       tags: [SandWorkflow]
-      x-handler: 'SandWorkflow\Http\TaskController::index'
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::listTasks'
       x-permission: sand_workflow:task:read
-      x-error-codes: [SAND_WORKFLOW_VALIDATION_FAILED]
-      parameters: []
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_VALIDATION_FAILED]
+      parameters:
+        - {name: view, in: query, required: true, schema: {type: string, enum: [todo, done, mine, cc]}}
+        - {name: cursor, in: query, schema: {type: string, pattern: '^[0-9]+$'}, description: 上一页最后一条编号}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: state, in: query, schema: {$ref: '#/components/schemas/InstanceState'}}
+        - {name: unread, in: query, schema: {type: boolean}}
+      responses:
+        '200': {$ref: '#/components/responses/TaskPage'}
   /api/admin/v1/plugin/sand-workflow/tasks/{task_id}/approvals:
     post:
       operationId: approveWorkflowTask
-      summary: 通过审批任务
+      summary: 同意审批任务
       tags: [SandWorkflow]
-      x-handler: 'SandWorkflow\Http\TaskController::approve'
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::approveTask'
       x-permission: sand_workflow:task:approve
-      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_STATE_CONFLICT]
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_STATE_CONFLICT]
       parameters:
         - {name: task_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody: {$ref: '#/components/requestBodies/CommentBody'}
+      responses:
+        '200': {$ref: '#/components/responses/StateResult'}
+  /api/admin/v1/plugin/sand-workflow/tasks/{task_id}/rejections:
+    post:
+      operationId: rejectWorkflowTask
+      summary: 驳回审批任务并终结流程
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::rejectTask'
+      x-permission: sand_workflow:task:reject
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: task_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody: {$ref: '#/components/requestBodies/CommentBody'}
+      responses:
+        '200': {$ref: '#/components/responses/StateResult'}
   /api/admin/v1/plugin/sand-workflow/tasks/{task_id}/returns:
     post:
       operationId: returnWorkflowTask
-      summary: 退回审批任务到前置节点
+      summary: 退回指定前置节点
       tags: [SandWorkflow]
-      x-handler: 'SandWorkflow\Http\TaskController::returnBack'
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::returnTask'
       x-permission: sand_workflow:task:return
-      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
       parameters:
         - {name: task_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReturnInput'}
+      responses:
+        '200': {$ref: '#/components/responses/StateResult'}
   /api/admin/v1/plugin/sand-workflow/tasks/{task_id}/transfers:
     post:
       operationId: transferWorkflowTask
       summary: 转审审批任务
       tags: [SandWorkflow]
-      x-handler: 'SandWorkflow\Http\TaskController::transfer'
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::transferTask'
       x-permission: sand_workflow:task:transfer
-      x-error-codes: [SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_STATE_CONFLICT]
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
       parameters:
         - {name: task_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TransferInput'}
+      responses:
+        '200': {$ref: '#/components/responses/StateResult'}
+  /api/admin/v1/plugin/sand-workflow/tasks/{task_id}/add-signs:
+    post:
+      operationId: addWorkflowSign
+      summary: 给当前审批节点加签
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::addSign'
+      x-permission: sand_workflow:task:addsign
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND, SAND_WORKFLOW_VALIDATION_FAILED, SAND_WORKFLOW_STATE_CONFLICT]
+      parameters:
+        - {name: task_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AddSignInput'}
+      responses:
+        '200': {$ref: '#/components/responses/StateResult'}
+  /api/admin/v1/plugin/sand-workflow/copies/{copy_id}/read:
+    post:
+      operationId: readWorkflowCopy
+      summary: 标记抄送已读
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::readCopy'
+      x-permission: sand_workflow:copy:read
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_NOT_FOUND]
+      parameters:
+        - {name: copy_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses:
+        '200': {$ref: '#/components/responses/ReadResult'}
+  /api/admin/v1/plugin/sand-workflow/events/verify:
+    post:
+      operationId: verifyWorkflowEvent
+      summary: 校验审批终态回调签名（业务插件本地验签的等价接口）
+      tags: [SandWorkflow]
+      x-handler: 'plugin\sandworkflow\app\controller\ApiController::verifyEvent'
+      x-permission: sand_workflow:task:read
+      x-error-codes: [SAND_WORKFLOW_FORBIDDEN, SAND_WORKFLOW_VALIDATION_FAILED]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EventVerifyInput'}
+      responses:
+        '200': {$ref: '#/components/responses/EventVerifyResult'}
+
+components:
+  parameters:
+    Cursor: {name: cursor, in: query, schema: {type: string, pattern: '^[0-9]+$'}, description: 上一页最后一条编号}
+    Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+    IdempotencyKey: {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+    DefinitionId: {name: definition_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+    VersionId: {name: version_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+    InstanceId: {name: instance_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+    TaskId: {name: task_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+    CopyId: {name: copy_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+  requestBodies:
+    CommentBody:
+      required: false
+      content:
+        application/json:
+          schema:
+            type: object
+            properties: {comment: {type: string, maxLength: 500}}
+  schemas:
+    SnowflakeId: {type: string, pattern: '^[0-9]+$', description: 64 位雪花编号，JSON 输出字符串}
+    SnowflakeInput:
+      description: 64 位雪花编号输入，数字或数字字符串均可
+      anyOf:
+        - {type: integer, minimum: 1}
+        - {type: string, pattern: '^[1-9][0-9]*$'}
+    InstanceState: {type: string, enum: [running, completed, rejected, withdrawn, terminated]}
+    TaskState: {type: string, enum: [pending, approved, rejected, returned, transferred, cancelled]}
+    VersionState: {type: string, enum: [published, retired]}
+    FlowDefinition:
+      type: object
+      required: [version, nodes]
+      properties:
+        version: {type: integer, const: 1}
+        nodes:
+          type: array
+          minItems: 2
+          items: {$ref: '#/components/schemas/FlowNode'}
+    FlowNode:
+      type: object
+      required: [id, type, name]
+      properties:
+        id: {type: string, maxLength: 80}
+        type: {type: string, enum: [start, approve, condition, parallel, join, end]}
+        name: {type: string, maxLength: 120}
+        next: {type: string}
+        nexts: {type: array, items: {type: string}}
+        join: {type: string}
+        assignees: {type: array, items: {$ref: '#/components/schemas/SnowflakeInput'}}
+        cc: {type: array, items: {$ref: '#/components/schemas/SnowflakeInput'}}
+        mode: {type: string, enum: [any, all, ratio]}
+        ratio_percent: {type: integer, minimum: 1, maximum: 100}
+        branches: {type: array, items: {type: object}}
+        else_next: {type: string}
+    DefinitionPublishInput:
+      type: object
+      required: [code, name, flow]
+      properties:
+        code: {type: string, maxLength: 80}
+        name: {type: string, maxLength: 120}
+        description: {type: string, maxLength: 500}
+        flow: {$ref: '#/components/schemas/FlowDefinition'}
+    VersionPublishInput:
+      type: object
+      required: [flow]
+      properties:
+        name: {type: string, maxLength: 120}
+        description: {type: string, maxLength: 500}
+        flow: {$ref: '#/components/schemas/FlowDefinition'}
+    DefinitionUpdateInput:
+      type: object
+      properties:
+        name: {type: string, maxLength: 120}
+        description: {type: string, maxLength: 500}
+        version: {type: integer, minimum: 1}
+    InstanceStartInput:
+      type: object
+      required: [definition_id, title]
+      properties:
+        definition_id: {$ref: '#/components/schemas/SnowflakeInput'}
+        version_id: {$ref: '#/components/schemas/SnowflakeInput'}
+        title: {type: string, maxLength: 150}
+        business_type: {type: string, maxLength: 64}
+        business_id: {type: string, maxLength: 128}
+        variables: {type: object}
+    ReturnInput:
+      type: object
+      required: [target_node]
+      properties:
+        target_node: {type: string}
+        comment: {type: string, maxLength: 500}
+    TransferInput:
+      type: object
+      required: [target_user_id]
+      properties:
+        target_user_id: {$ref: '#/components/schemas/SnowflakeInput'}
+        comment: {type: string, maxLength: 500}
+    AddSignInput:
+      type: object
+      required: [target_user_ids]
+      properties:
+        target_user_ids:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: {$ref: '#/components/schemas/SnowflakeInput'}
+        comment: {type: string, maxLength: 500}
+    EventVerifyInput:
+      type: object
+      required: [body, headers, secret]
+      properties:
+        body: {type: string, description: 原样回调请求正文}
+        secret: {type: string, description: 业务插件持有的回调密钥}
+        headers:
+          type: object
+          properties:
+            X-Sand-Workflow-Signature: {type: string}
+            X-Sand-Workflow-Timestamp: {type: string}
+    Definition:
+      type: object
+      properties:
+        id: {$ref: '#/components/schemas/SnowflakeId'}
+        org_id: {$ref: '#/components/schemas/SnowflakeId'}
+        code: {type: string}
+        name: {type: string}
+        description: {type: string, nullable: true}
+        status: {type: integer, enum: [1, 2]}
+        current_version_id: {$ref: '#/components/schemas/SnowflakeId'}
+        version: {type: integer}
+        create_time: {type: string}
+        update_time: {type: string, nullable: true}
+    Version:
+      type: object
+      properties:
+        id: {$ref: '#/components/schemas/SnowflakeId'}
+        definition_id: {$ref: '#/components/schemas/SnowflakeId'}
+        revision: {type: integer}
+        state: {$ref: '#/components/schemas/VersionState'}
+        schema_json: {type: string, description: 发布时冻结的流程 JSON 文本}
+        checksum: {type: string}
+        published_by: {$ref: '#/components/schemas/SnowflakeId'}
+        publish_time: {type: string}
+    Instance:
+      type: object
+      properties:
+        id: {$ref: '#/components/schemas/SnowflakeId'}
+        org_id: {$ref: '#/components/schemas/SnowflakeId'}
+        definition_id: {$ref: '#/components/schemas/SnowflakeId'}
+        version_id: {$ref: '#/components/schemas/SnowflakeId'}
+        title: {type: string}
+        state: {$ref: '#/components/schemas/InstanceState'}
+        business_type: {type: string}
+        business_id: {type: string}
+        started_by: {$ref: '#/components/schemas/SnowflakeId'}
+        variables_json: {type: string}
+        create_time: {type: string}
+        ended_time: {type: string, nullable: true}
+    Task:
+      type: object
+      properties:
+        id: {$ref: '#/components/schemas/SnowflakeId'}
+        instance_id: {$ref: '#/components/schemas/SnowflakeId'}
+        token_id: {$ref: '#/components/schemas/SnowflakeId'}
+        node_key: {type: string}
+        node_name: {type: string}
+        epoch: {type: integer}
+        sign_mode: {type: string, enum: [any, all, ratio]}
+        assignee_id: {$ref: '#/components/schemas/SnowflakeId'}
+        state: {$ref: '#/components/schemas/TaskState'}
+        acted_by: {$ref: '#/components/schemas/SnowflakeId'}
+        acted_time: {type: string, nullable: true}
+        comment: {type: string, nullable: true}
+        instance_title: {type: string, description: 审批中心列表补充的实例标题}
+        instance_state: {$ref: '#/components/schemas/InstanceState'}
+        business_type: {type: string}
+        business_id: {type: string}
+        create_time: {type: string}
+    Copy:
+      type: object
+      properties:
+        id: {$ref: '#/components/schemas/SnowflakeId'}
+        instance_id: {$ref: '#/components/schemas/SnowflakeId'}
+        task_id: {$ref: '#/components/schemas/SnowflakeId'}
+        node_key: {type: string}
+        node_name: {type: string}
+        recipient_id: {$ref: '#/components/schemas/SnowflakeId'}
+        read_time: {type: string, nullable: true}
+        instance_title: {type: string, description: 审批中心列表补充的实例标题}
+        instance_state: {$ref: '#/components/schemas/InstanceState'}
+        business_type: {type: string}
+        business_id: {type: string}
+        create_time: {type: string}
+    Record:
+      type: object
+      properties:
+        id: {$ref: '#/components/schemas/SnowflakeId'}
+        instance_id: {$ref: '#/components/schemas/SnowflakeId'}
+        task_id: {$ref: '#/components/schemas/SnowflakeId'}
+        action: {type: string, enum: [approve, reject, return, transfer, addsign, withdraw, terminate, remind, escalate, auto_approve]}
+        actor_id: {$ref: '#/components/schemas/SnowflakeId'}
+        comment: {type: string, nullable: true}
+        create_time: {type: string}
+    Event:
+      type: object
+      properties:
+        id: {$ref: '#/components/schemas/SnowflakeId'}
+        event_type: {type: string}
+        event_key: {type: string}
+        payload_json: {type: string}
+        state: {type: string, enum: [pending, sent, failed]}
+        attempt_count: {type: integer}
+        create_time: {type: string}
+    TimelineEntry:
+      type: object
+      required: [kind, id, node_key, node_name, action, actor_id, comment, create_time]
+      properties:
+        kind: {type: string, enum: [record, task, copy]}
+        id: {$ref: '#/components/schemas/SnowflakeId'}
+        node_key: {type: string}
+        node_name: {type: string}
+        action: {type: string}
+        actor_id: {$ref: '#/components/schemas/SnowflakeId'}
+        comment: {type: string, nullable: true}
+        create_time: {type: string}
+    TaskViewItem:
+      description: view=todo/done 时是任务，view=mine 时是实例，view=cc 时是抄送
+      anyOf:
+        - {$ref: '#/components/schemas/Task'}
+        - {$ref: '#/components/schemas/Instance'}
+        - {$ref: '#/components/schemas/Copy'}
+  responses:
+    DefinitionPage:
+      description: 流程定义分页
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              message: {type: string}
+              request_id: {type: string}
+              data:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Definition'}}
+                  next_cursor: {type: string, nullable: true}
+    DefinitionDetail:
+      description: 流程定义详情
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties:
+                  definition: {$ref: '#/components/schemas/Definition'}
+                  current_version: {$ref: '#/components/schemas/Version'}
+    DefinitionRow:
+      description: 流程定义
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data: {$ref: '#/components/schemas/Definition'}
+    DefinitionPublishResult:
+      description: 发布结果
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties:
+                  definition_id: {$ref: '#/components/schemas/SnowflakeId'}
+                  version_id: {$ref: '#/components/schemas/SnowflakeId'}
+                  revision: {type: integer}
+    VersionPage:
+      description: 流程版本分页
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Version'}}
+                  next_cursor: {type: string, nullable: true}
+    VersionDetail:
+      description: 流程版本内容
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties:
+                  version: {$ref: '#/components/schemas/Version'}
+                  flow: {$ref: '#/components/schemas/FlowDefinition'}
+    InstancePage:
+      description: 流程实例分页
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Instance'}}
+                  next_cursor: {type: string, nullable: true}
+    InstanceRow:
+      description: 流程实例
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data: {$ref: '#/components/schemas/Instance'}
+    InstanceDetail:
+      description: 流程实例详情
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties:
+                  instance: {$ref: '#/components/schemas/Instance'}
+                  tasks: {type: array, items: {$ref: '#/components/schemas/Task'}}
+                  records: {type: array, items: {$ref: '#/components/schemas/Record'}}
+                  copies: {type: array, items: {$ref: '#/components/schemas/Copy'}}
+                  events: {type: array, items: {$ref: '#/components/schemas/Event'}}
+    TimelineResult:
+      description: 流转轨迹
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/TimelineEntry'}}
+    TaskPage:
+      description: 审批中心分页；view=mine 时 items 是实例，其他视图是任务或抄送
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/TaskViewItem'}}
+                  next_cursor: {type: string, nullable: true}
+    StateResult:
+      description: 状态结果
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties: {state: {type: string}}
+    DeletedResult:
+      description: 删除结果
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties: {deleted: {type: boolean}}
+    ReadResult:
+      description: 已读结果
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties: {read: {type: boolean}}
+    EventVerifyResult:
+      description: 验签结果
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {const: OK}
+              data:
+                type: object
+                properties: {valid: {type: boolean}}

@@ -16,7 +16,8 @@ final class WorkflowStore
     private const INSTANCE_COLUMNS = 'id, org_id, definition_id, version_id, title, variables_json, state, business_type, business_id, request_id, started_by, ended_time, version, create_time, update_time, delete_time';
     private const TOKEN_COLUMNS = 'id, org_id, instance_id, node_key, branch_key, epoch, state, parent_id, join_key, path_json, version, create_time, update_time, delete_time';
     private const TASK_COLUMNS = 'id, org_id, instance_id, token_id, node_key, node_name, epoch, sign_mode, ratio_percent, assignee_id, seat_key, state, timeout_action, due_time, reminded_time, escalate_to, acted_by, acted_time, comment, create_key, version, create_time, update_time, delete_time';
-    private const RECORD_COLUMNS = 'id, org_id, instance_id, task_id, action, actor_id, target_user_id, target_node, comment, request_id, create_time, update_time, delete_time';
+    private const RECORD_COLUMNS = 'id, org_id, instance_id, task_id, action, actor_id, target_user_id, target_node, comment, request_id, payload_hash, create_time, update_time, delete_time';
+    private const COPY_COLUMNS = 'id, org_id, instance_id, task_id, node_key, node_name, recipient_id, read_time, create_key, create_time, update_time, delete_time';
 
     public function __construct(private readonly Connection $connection)
     {
@@ -55,6 +56,78 @@ final class WorkflowStore
         );
     }
 
+    /** @return list<array<string, mixed>> */
+    public function definitionsOf(int $orgId, int $limit, ?int $cursor, string $keyword, ?int $status): array
+    {
+        $sql = 'SELECT ' . self::DEFINITION_COLUMNS . ' FROM sand_workflow_definition WHERE org_id = ? AND delete_time IS NULL';
+        $params = [$orgId];
+        if ($cursor !== null && $cursor > 0) {
+            $sql .= ' AND id < ?';
+            $params[] = $cursor;
+        }
+        if ($keyword !== '') {
+            $sql .= ' AND (code LIKE ? OR name LIKE ?)';
+            $like = '%' . str_replace(['%', '_'], ['\\%', '\\_'], $keyword) . '%';
+            $params[] = $like;
+            $params[] = $like;
+        }
+        if ($status !== null) {
+            $sql .= ' AND status = ?';
+            $params[] = $status;
+        }
+        $sql .= ' ORDER BY id DESC LIMIT ' . max(1, $limit);
+
+        return $this->rows($sql, $params);
+    }
+
+    /** @param array<string, mixed> $patch */
+    public function updateDefinition(int $orgId, int $definitionId, array $patch, int $expectedVersion, int $actorId, string $time): bool
+    {
+        $sets = [];
+        $params = [];
+        foreach (['name', 'description', 'status'] as $field) {
+            if (!array_key_exists($field, $patch)) {
+                continue;
+            }
+            $sets[] = $field . ' = ?';
+            $params[] = $patch[$field];
+        }
+        if ($sets === []) {
+            return true;
+        }
+        $params[] = $actorId;
+        $params[] = $time;
+        $params[] = $orgId;
+        $params[] = $definitionId;
+        $params[] = $expectedVersion;
+        $changed = $this->connection->executeStatement(
+            'UPDATE sand_workflow_definition SET ' . implode(', ', $sets) . ', updated_by = ?, version = version + 1, update_time = ?'
+            . ' WHERE org_id = ? AND id = ? AND version = ? AND delete_time IS NULL',
+            $params,
+        );
+
+        return $changed === 1;
+    }
+
+    public function deleteDefinition(int $orgId, int $definitionId, int $actorId, string $time): bool
+    {
+        $changed = $this->connection->executeStatement(
+            'UPDATE sand_workflow_definition SET delete_time = ?, updated_by = ?, version = version + 1, update_time = ?'
+            . ' WHERE org_id = ? AND id = ? AND delete_time IS NULL',
+            [$time, $actorId, $time, $orgId, $definitionId],
+        );
+
+        return $changed === 1;
+    }
+
+    public function countRunningDefinitionInstances(int $orgId, int $definitionId): int
+    {
+        return (int) $this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_workflow_instance WHERE org_id = ? AND definition_id = ? AND state = \'running\' AND delete_time IS NULL',
+            [$orgId, $definitionId],
+        );
+    }
+
     public function nextRevision(int $orgId, int $definitionId): int
     {
         $value = $this->connection->fetchOne(
@@ -80,6 +153,47 @@ final class WorkflowStore
         );
     }
 
+    /** @return list<array<string, mixed>> */
+    public function versionsOf(int $orgId, int $definitionId, int $limit, ?int $cursor): array
+    {
+        $sql = 'SELECT ' . self::VERSION_COLUMNS . ' FROM sand_workflow_version WHERE org_id = ? AND definition_id = ? AND delete_time IS NULL';
+        $params = [$orgId, $definitionId];
+        if ($cursor !== null && $cursor > 0) {
+            $sql .= ' AND id < ?';
+            $params[] = $cursor;
+        }
+        $sql .= ' ORDER BY id DESC LIMIT ' . max(1, $limit);
+
+        return $this->rows($sql, $params);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function findDefinitionVersion(int $orgId, int $definitionId, int $versionId): ?array
+    {
+        return $this->row(
+            'SELECT ' . self::VERSION_COLUMNS . ' FROM sand_workflow_version WHERE org_id = ? AND definition_id = ? AND id = ? AND delete_time IS NULL',
+            [$orgId, $definitionId, $versionId],
+        );
+    }
+
+    public function updateVersionState(int $orgId, int $versionId, string $state, string $time): bool
+    {
+        $changed = $this->connection->executeStatement(
+            'UPDATE sand_workflow_version SET state = ?, update_time = ? WHERE org_id = ? AND id = ? AND delete_time IS NULL',
+            [$state, $time, $orgId, $versionId],
+        );
+
+        return $changed === 1;
+    }
+
+    public function countVersionRunningInstances(int $orgId, int $versionId): int
+    {
+        return (int) $this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_workflow_instance WHERE org_id = ? AND version_id = ? AND state = \'running\' AND delete_time IS NULL',
+            [$orgId, $versionId],
+        );
+    }
+
     /** @return array<string, mixed>|null */
     public function findVersionByRequest(int $orgId, int $definitionId, string $requestId): ?array
     {
@@ -89,12 +203,12 @@ final class WorkflowStore
         );
     }
 
-    public function updateDefinitionVersion(int $orgId, int $definitionId, int $versionId, int $expectedVersion, int $actorId, string $time): bool
+    public function updateDefinitionVersion(int $orgId, int $definitionId, int $versionId, string $name, ?string $description, int $expectedVersion, int $actorId, string $time): bool
     {
         $changed = $this->connection->executeStatement(
-            'UPDATE sand_workflow_definition SET current_version_id = ?, updated_by = ?, version = version + 1, update_time = ?'
+            'UPDATE sand_workflow_definition SET current_version_id = ?, name = ?, description = ?, updated_by = ?, version = version + 1, update_time = ?'
             . ' WHERE org_id = ? AND id = ? AND version = ? AND delete_time IS NULL',
-            [$versionId, $actorId, $time, $orgId, $definitionId, $expectedVersion],
+            [$versionId, $name, $description, $actorId, $time, $orgId, $definitionId, $expectedVersion],
         );
 
         return $changed === 1;
@@ -286,11 +400,46 @@ final class WorkflowStore
     }
 
     /** @return list<array<string, mixed>> */
-    public function pendingTasksOf(int $orgId, int $assigneeId, int $limit): array
+    public function pendingTasksOf(int $orgId, int $assigneeId, int $limit, ?int $cursor = null): array
     {
+        $sql = 'SELECT ' . self::TASK_COLUMNS . ' FROM sand_workflow_task WHERE org_id = ? AND assignee_id = ? AND state = \'pending\' AND delete_time IS NULL';
+        $params = [$orgId, $assigneeId];
+        if ($cursor !== null && $cursor > 0) {
+            $sql .= ' AND id > ?';
+            $params[] = $cursor;
+        }
+        $sql .= ' ORDER BY id LIMIT ' . max(1, $limit);
+
+        return $this->rows($sql, $params);
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function actedTasksOf(int $orgId, int $actorId, int $limit, ?int $cursor = null): array
+    {
+        $sql = 'SELECT ' . self::TASK_COLUMNS . ' FROM sand_workflow_task WHERE org_id = ? AND acted_by = ?'
+            . ' AND state IN (\'approved\', \'rejected\', \'returned\', \'transferred\') AND delete_time IS NULL';
+        $params = [$orgId, $actorId];
+        if ($cursor !== null && $cursor > 0) {
+            $sql .= ' AND id < ?';
+            $params[] = $cursor;
+        }
+        $sql .= ' ORDER BY id DESC LIMIT ' . max(1, $limit);
+
+        return $this->rows($sql, $params);
+    }
+
+    /** @param list<int> $tokenIds @return list<array<string, mixed>> */
+    public function pendingTasksForTokens(int $orgId, array $tokenIds): array
+    {
+        $tokenIds = array_values(array_unique(array_filter($tokenIds, static fn (int $id): bool => $id > 0)));
+        if ($tokenIds === []) {
+            return [];
+        }
+        $marks = implode(', ', array_fill(0, count($tokenIds), '?'));
+
         return $this->rows(
-            'SELECT ' . self::TASK_COLUMNS . ' FROM sand_workflow_task WHERE org_id = ? AND assignee_id = ? AND state = \'pending\' AND delete_time IS NULL ORDER BY id LIMIT ' . max(1, $limit),
-            [$orgId, $assigneeId],
+            'SELECT ' . self::TASK_COLUMNS . ' FROM sand_workflow_task WHERE org_id = ? AND token_id IN (' . $marks . ') AND state = \'pending\' AND delete_time IS NULL ORDER BY id',
+            array_merge([$orgId], $tokenIds),
         );
     }
 
@@ -303,11 +452,39 @@ final class WorkflowStore
     }
 
     /** @return list<array<string, mixed>> */
-    public function instancesOf(int $orgId, int $limit): array
+    public function instancesOf(int $orgId, int $limit, ?int $cursor = null, ?string $state = null, ?int $startedBy = null): array
     {
+        $sql = 'SELECT ' . self::INSTANCE_COLUMNS . ' FROM sand_workflow_instance WHERE org_id = ? AND delete_time IS NULL';
+        $params = [$orgId];
+        if ($cursor !== null && $cursor > 0) {
+            $sql .= ' AND id < ?';
+            $params[] = $cursor;
+        }
+        if ($state !== null && $state !== '') {
+            $sql .= ' AND state = ?';
+            $params[] = $state;
+        }
+        if ($startedBy !== null && $startedBy > 0) {
+            $sql .= ' AND started_by = ?';
+            $params[] = $startedBy;
+        }
+        $sql .= ' ORDER BY id DESC LIMIT ' . max(1, $limit);
+
+        return $this->rows($sql, $params);
+    }
+
+    /** @param list<int> $ids @return list<array<string, mixed>> */
+    public function instancesByIds(int $orgId, array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter($ids, static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+        $marks = implode(', ', array_fill(0, count($ids), '?'));
+
         return $this->rows(
-            'SELECT ' . self::INSTANCE_COLUMNS . ' FROM sand_workflow_instance WHERE org_id = ? AND delete_time IS NULL ORDER BY id DESC LIMIT ' . max(1, $limit),
-            [$orgId],
+            'SELECT ' . self::INSTANCE_COLUMNS . ' FROM sand_workflow_instance WHERE org_id = ? AND id IN (' . $marks . ') AND delete_time IS NULL',
+            array_merge([$orgId], $ids),
         );
     }
 
@@ -336,6 +513,66 @@ final class WorkflowStore
     }
 
     /** @param array<string, mixed> $row */
+    public function insertCopy(array $row): void
+    {
+        $this->connection->insert('sand_workflow_copy', $row);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function findCopy(int $orgId, int $copyId): ?array
+    {
+        return $this->row(
+            'SELECT ' . self::COPY_COLUMNS . ' FROM sand_workflow_copy WHERE org_id = ? AND id = ? AND delete_time IS NULL',
+            [$orgId, $copyId],
+        );
+    }
+
+    /** @return array<string, mixed>|null */
+    public function findCopyByKey(int $orgId, string $createKey): ?array
+    {
+        return $this->row(
+            'SELECT ' . self::COPY_COLUMNS . ' FROM sand_workflow_copy WHERE org_id = ? AND create_key = ? AND delete_time IS NULL',
+            [$orgId, $createKey],
+        );
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function copiesOfRecipient(int $orgId, int $recipientId, int $limit, ?int $cursor = null, bool $unreadOnly = false): array
+    {
+        $sql = 'SELECT ' . self::COPY_COLUMNS . ' FROM sand_workflow_copy WHERE org_id = ? AND recipient_id = ? AND delete_time IS NULL';
+        $params = [$orgId, $recipientId];
+        if ($unreadOnly) {
+            $sql .= ' AND read_time IS NULL';
+        }
+        if ($cursor !== null && $cursor > 0) {
+            $sql .= ' AND id < ?';
+            $params[] = $cursor;
+        }
+        $sql .= ' ORDER BY id DESC LIMIT ' . max(1, $limit);
+
+        return $this->rows($sql, $params);
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function copiesOfInstance(int $orgId, int $instanceId): array
+    {
+        return $this->rows(
+            'SELECT ' . self::COPY_COLUMNS . ' FROM sand_workflow_copy WHERE org_id = ? AND instance_id = ? AND delete_time IS NULL ORDER BY id',
+            [$orgId, $instanceId],
+        );
+    }
+
+    public function markCopyRead(int $orgId, int $copyId, int $recipientId, string $time): bool
+    {
+        $changed = $this->connection->executeStatement(
+            'UPDATE sand_workflow_copy SET read_time = ?, update_time = ? WHERE org_id = ? AND id = ? AND recipient_id = ? AND read_time IS NULL AND delete_time IS NULL',
+            [$time, $time, $orgId, $copyId, $recipientId],
+        );
+
+        return $changed === 1;
+    }
+
+    /** @param array<string, mixed> $row */
     public function insertOutbox(array $row): void
     {
         $this->connection->insert('sand_workflow_outbox', $row);
@@ -354,6 +591,36 @@ final class WorkflowStore
         return (int) $this->connection->fetchOne(
             'SELECT COUNT(*) FROM sand_workflow_outbox WHERE org_id = ? AND instance_id = ?',
             [$orgId, $instanceId],
+        );
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function outboxOfInstance(int $orgId, int $instanceId): array
+    {
+        return $this->rows(
+            'SELECT id, org_id, instance_id, event_key, event_type, payload_json, state, attempt_count, create_time, update_time, delete_time'
+            . ' FROM sand_workflow_outbox WHERE org_id = ? AND instance_id = ? AND delete_time IS NULL ORDER BY id',
+            [$orgId, $instanceId],
+        );
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function pendingTerminalOutbox(int $orgId, int $limit): array
+    {
+        return $this->rows(
+            'SELECT id, org_id, instance_id, event_key, event_type, payload_json, state, attempt_count, create_time, update_time, delete_time'
+            . ' FROM sand_workflow_outbox WHERE org_id = ? AND state IN (\'pending\', \'failed\')'
+          . ' AND event_type IN (\'instance_completed\', \'instance_rejected\', \'instance_withdrawn\', \'instance_terminated\')'
+          . ' AND delete_time IS NULL ORDER BY id LIMIT ' . max(1, $limit),
+            [$orgId],
+        );
+    }
+
+    public function updateOutboxState(int $orgId, int $outboxId, string $state, string $time, bool $countAttempt): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE sand_workflow_outbox SET state = ?, attempt_count = attempt_count + ?, update_time = ? WHERE org_id = ? AND id = ?',
+            [$state, $countAttempt ? 1 : 0, $time, $orgId, $outboxId],
         );
     }
 
