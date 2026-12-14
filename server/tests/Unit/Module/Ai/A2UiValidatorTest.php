@@ -157,4 +157,67 @@ final class A2UiValidatorTest extends TestCase
             }
         }
     }
+
+    public function testCyclicAndTooDeepComponentGraphsAreRejected(): void
+    {
+        $validator = new A2UiValidator();
+        $cyclic = [
+            ['id' => 'one', 'component' => 'Card', 'child' => 'two'],
+            ['id' => 'two', 'component' => 'Card', 'child' => 'one'],
+        ];
+        try {
+            $validator->sanitize(['version' => '1.0', 'createSurface' => ['surfaceId' => 'cycle', 'components' => $cyclic]]);
+            self::fail('循环组件引用必须拒绝');
+        } catch (AiModuleException $error) {
+            self::assertInstanceOf(AiModuleException::class, $error);
+        }
+
+        $deep = [];
+        for ($index = 0; $index < 9; $index++) {
+            $deep[] = ['id' => 'node' . $index, 'component' => 'Card', 'child' => 'node' . ($index + 1)];
+        }
+        $deep[] = ['id' => 'node9', 'component' => 'Text', 'text' => '太深'];
+        $this->expectException(AiModuleException::class);
+        $validator->sanitize(['version' => '1.0', 'createSurface' => ['surfaceId' => 'deep', 'components' => $deep]]);
+    }
+
+    public function testUnsafeCatalogAndPrototypeKeysAreRejected(): void
+    {
+        $validator = new A2UiValidator();
+        try {
+            $validator->sanitize([
+                'version' => '1.0',
+                'createSurface' => ['surfaceId' => 'evil', 'catalogId' => 'javascript:alert(1)'],
+            ]);
+            self::fail('非官方 catalog 必须拒绝');
+        } catch (AiModuleException $error) {
+            self::assertInstanceOf(AiModuleException::class, $error);
+        }
+        try {
+            $validator->sanitize([
+                'version' => '1.0',
+                'updateDataModel' => ['surfaceId' => 'evil', 'path' => '/__proto__/x', 'value' => 1],
+            ]);
+            self::fail('危险数据路径必须拒绝');
+        } catch (AiModuleException $error) {
+            self::assertInstanceOf(AiModuleException::class, $error);
+        }
+        try {
+            $validator->sanitize([
+                'version' => '1.0',
+                'createSurface' => [
+                    'surfaceId' => 'evil',
+                    'components' => [['id' => 'constructor', 'component' => 'Text', 'text' => 'evil']],
+                ],
+            ]);
+            self::fail('危险组件标识必须拒绝');
+        } catch (AiModuleException $error) {
+            self::assertInstanceOf(AiModuleException::class, $error);
+        }
+        $this->expectException(AiModuleException::class);
+        $validator->sanitize([
+            'version' => '1.0',
+            'updateDataModel' => ['surfaceId' => 'evil', 'path' => '/safe', 'value' => ['constructor' => 'evil']],
+        ]);
+    }
 }

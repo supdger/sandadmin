@@ -98,6 +98,10 @@ final readonly class AiBuiltinTools
      */
     private static function openAiTool(string $name, string $description, array $input): array
     {
+        if (($input['properties'] ?? null) === []) {
+            $input['properties'] = new \stdClass();
+        }
+
         return [
             'type' => 'function',
             'function' => [

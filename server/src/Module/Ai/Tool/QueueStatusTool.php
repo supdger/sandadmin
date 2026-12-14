@@ -36,7 +36,7 @@ final readonly class QueueStatusTool implements AiToolHandler
                 $states[$state] = $count;
             }
         }
-        $now = date('Y-m-d H:i:s');
+        $now = gmdate('Y-m-d H:i:s');
         $expired = $this->connection->fetchOne(
             'SELECT COUNT(*) FROM sand_system_task_run WHERE state = :state AND lease_expire_time IS NOT NULL AND lease_expire_time < :now',
             ['state' => 'running', 'now' => $now],
@@ -49,7 +49,7 @@ final readonly class QueueStatusTool implements AiToolHandler
             ['state' => 'failed', 'needle' => '%dead_letter_time%'],
         );
         $recent = $this->connection->fetchAllAssociative(
-            'SELECT id, type, state, progress, error_message, create_time FROM sand_system_task_run'
+            'SELECT public_id, type, state, progress, error_message, create_time FROM sand_system_task_run'
             . ' WHERE state IN (:running, :failed) ORDER BY id DESC LIMIT :lim',
             ['running' => 'running', 'failed' => 'failed', 'lim' => 5],
             ['lim' => \Doctrine\DBAL\ParameterType::INTEGER],
@@ -57,7 +57,7 @@ final readonly class QueueStatusTool implements AiToolHandler
         $items = [];
         foreach ($recent as $row) {
             $items[] = [
-                'id' => is_numeric($row['id'] ?? null) ? (string) $row['id'] : '',
+                'id' => is_string($row['public_id'] ?? null) ? $row['public_id'] : '',
                 'type' => is_string($row['type'] ?? null) ? $row['type'] : '',
                 'state' => is_string($row['state'] ?? null) ? $row['state'] : '',
                 'progress' => is_numeric($row['progress'] ?? null) ? (int) $row['progress'] : 0,

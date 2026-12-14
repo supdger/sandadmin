@@ -71,7 +71,7 @@ final readonly class A2UiValidator
         $clean = ['surfaceId' => $this->identifier($payload['surfaceId'] ?? null)];
         if (array_key_exists('catalogId', $payload)) {
             $catalog = $payload['catalogId'];
-            if (!is_string($catalog) || preg_match('/^[a-z0-9][a-z0-9_.:\/-]{0,127}$/i', $catalog) !== 1) {
+            if ($catalog !== 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json') {
                 throw AiModuleException::invalid(['a2ui' => [ErrorText::detail('ai_a2ui_invalid')]]);
             }
             $clean['catalogId'] = $catalog;
@@ -157,13 +157,19 @@ final readonly class A2UiValidator
             }
             $inputComponent = $this->stringKeyed($component);
             $id = $this->identifier($inputComponent['id'] ?? null);
-            $cleanComponent = $this->component($inputComponent, 1);
+            $cleanComponent = $this->component($inputComponent);
             if (isset($ids[$id])) {
                 throw AiModuleException::invalid(['a2ui' => [ErrorText::detail('ai_a2ui_invalid')]]);
             }
             $ids[$id] = true;
             $clean[] = $cleanComponent;
         }
+        $referencesById = [];
+        foreach ($clean as $component) {
+            $id = is_string($component['id'] ?? null) ? $component['id'] : '';
+            $referencesById[$id] = $this->references($component);
+        }
+        $this->assertComponentGraph($referencesById);
         if ($requireInternalReferences) {
             foreach ($clean as $component) {
                 foreach ($this->references($component) as $reference) {
@@ -182,11 +188,8 @@ final readonly class A2UiValidator
      *
      * @return array<string, mixed>
      */
-    private function component(array $component, int $depth): array
+    private function component(array $component): array
     {
-        if ($depth > self::MAX_DEPTH) {
-            throw AiModuleException::invalid(['a2ui' => [ErrorText::detail('ai_a2ui_invalid')]]);
-        }
         $kind = $component['component'] ?? null;
         if (!is_string($kind) || !array_key_exists($kind, self::COMPONENTS)) {
             throw AiModuleException::invalid(['a2ui' => [ErrorText::detail('ai_a2ui_invalid')]]);
@@ -375,10 +378,45 @@ final readonly class A2UiValidator
         return $references;
     }
 
+    /** @param array<string, list<string>> $referencesById */
+    private function assertComponentGraph(array $referencesById): void
+    {
+        $states = [];
+        foreach (array_keys($referencesById) as $id) {
+            $this->walkComponentGraph($id, $referencesById, $states, 1);
+        }
+    }
+
+    /**
+     * @param array<string, list<string>> $referencesById
+     * @param array<string, string> $states
+     */
+    private function walkComponentGraph(string $id, array $referencesById, array &$states, int $depth): void
+    {
+        if ($depth > self::MAX_DEPTH || ($states[$id] ?? null) === 'visiting') {
+            throw AiModuleException::invalid(['a2ui' => [ErrorText::detail('ai_a2ui_invalid')]]);
+        }
+        if (($states[$id] ?? null) === 'done') {
+            return;
+        }
+        $states[$id] = 'visiting';
+        foreach ($referencesById[$id] ?? [] as $reference) {
+            if (array_key_exists($reference, $referencesById)) {
+                $this->walkComponentGraph($reference, $referencesById, $states, $depth + 1);
+            }
+        }
+        $states[$id] = 'done';
+    }
+
     private function dataPath(mixed $value): string
     {
-        if (!is_string($value) || preg_match('/^\/[a-zA-Z0-9_\/-]{0,200}$/', $value) !== 1) {
+        if (!is_string($value) || preg_match('/^\/[a-zA-Z0-9_\/-]{0,200}$/', $value) !== 1 || str_contains($value, '//')) {
             throw AiModuleException::invalid(['a2ui' => [ErrorText::detail('ai_a2ui_invalid')]]);
+        }
+        foreach (explode('/', trim($value, '/')) as $segment) {
+            if (in_array($segment, ['__proto__', 'prototype', 'constructor'], true)) {
+                throw AiModuleException::invalid(['a2ui' => [ErrorText::detail('ai_a2ui_invalid')]]);
+            }
         }
 
         return $value;
@@ -386,7 +424,7 @@ final readonly class A2UiValidator
 
     private function identifier(mixed $value): string
     {
-        if (!is_string($value) || preg_match('/^[a-zA-Z_][a-zA-Z0-9_.:-]{0,63}$/', $value) !== 1) {
+        if (!is_string($value) || preg_match('/^[a-zA-Z_][a-zA-Z0-9_.:-]{0,63}$/', $value) !== 1 || in_array($value, ['__proto__', 'prototype', 'constructor'], true)) {
             throw AiModuleException::invalid(['a2ui' => [ErrorText::detail('ai_a2ui_invalid')]]);
         }
 
@@ -428,6 +466,9 @@ final readonly class A2UiValidator
         if (is_array($value)) {
             $clean = [];
             foreach ($value as $key => $item) {
+                if (is_string($key) && in_array($key, ['__proto__', 'prototype', 'constructor'], true)) {
+                    throw AiModuleException::invalid(['a2ui' => [ErrorText::detail('ai_a2ui_invalid')]]);
+                }
                 $clean[$key] = $this->scalarTree($item, $depth + 1);
             }
             return $clean;
