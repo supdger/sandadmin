@@ -1,24 +1,41 @@
-// sand-workflow 插件前端契约类型。所有 ID 一律按字符串处理，字段保持 snake_case。
+// sand-workflow 插件前端契约类型。所有 ID 一律按字符串处理，字段保持 snake_case，
+// 形状以后端契约为准（contract/openapi.yaml 与 schema/flow-schema.json）。
 
 export type FlowMode = 'any' | 'all' | 'ratio';
 
+export type FlowOp = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'contains';
+
+export interface FlowCondition {
+  field: string;
+  op: FlowOp;
+  value: unknown;
+}
+
 export interface FlowBranch {
-  /** 条件表达式（如 amount > 1000）。 */
-  condition: string;
+  when: FlowCondition;
   next: string;
+}
+
+export interface FlowTimeout {
+  minutes: number;
+  action: 'remind' | 'escalate' | 'approve';
+  escalate_to?: number;
 }
 
 export interface FlowNode {
   id: string;
   type: 'start' | 'approve' | 'condition' | 'parallel' | 'join' | 'end';
-  name?: string;
+  name: string;
   /** 普通后继（start/approve/join）。 */
   next?: string;
   /** 审批节点：审批人 ID 列表（数值 ID，提交时保持 number[]）。 */
   assignees?: number[];
   mode?: FlowMode;
-  /** mode=ratio 时的通过比例（0-100）。 */
-  ratio?: number;
+  /** mode=ratio 时的通过比例（1-100）。 */
+  ratio_percent?: number;
+  /** 审批节点抄送人 ID 列表。 */
+  cc?: number[];
+  timeout?: FlowTimeout;
   /** 条件节点分支。 */
   branches?: FlowBranch[];
   else_next?: string;
@@ -45,7 +62,7 @@ export interface WorkflowDefinition {
   description: string | null;
   /** 1 启用 / 2 停用（宿主统一 status 语义）。 */
   status: number;
-  latest_version: number | null;
+  current_version_id: string | null;
   create_time: string;
   update_time: string;
 }
@@ -53,53 +70,101 @@ export interface WorkflowDefinition {
 export interface WorkflowVersion {
   id: string;
   definition_id: string;
-  version: number;
-  status: number;
+  revision: number;
+  state: 'published' | 'retired';
+  schema_json?: FlowGraph;
+  checksum?: string;
+  published_by?: string | null;
+  publish_time?: string | null;
+  create_time?: string;
+}
+
+export interface DefinitionDetail {
+  definition: WorkflowDefinition;
+  current_version: WorkflowVersion | null;
+}
+
+export interface VersionDetail {
+  version: WorkflowVersion;
   flow: FlowGraph;
-  create_time: string;
 }
 
 export interface WorkflowInstance {
   id: string;
-  definition_id: string;
-  definition_name: string;
-  version: number;
-  /** running/completed/withdrawn/terminated 等流转状态。 */
+  version_id: string;
+  title: string;
   state: string;
-  starter_id: string;
-  starter_name: string;
+  business_type: string | null;
+  business_id: string | null;
+  started_by: string;
+  variables_json?: Record<string, unknown>;
   create_time: string;
-  update_time: string;
+  ended_time: string | null;
 }
 
 export interface WorkflowTask {
   id: string;
   instance_id: string;
-  definition_id: string;
-  definition_name: string;
-  node_id: string;
+  node_key: string;
   node_name: string;
-  state: string;
+  epoch: number;
+  sign_mode: FlowMode;
   assignee_id: string;
-  assignee_name: string;
-  starter_name: string;
+  state: string;
+  acted_by: string | null;
+  comment: string | null;
+  instance_title: string;
+  instance_state: string;
+  business_type: string | null;
+  business_id: string | null;
   create_time: string;
-  update_time: string;
 }
 
-export interface FlowTimelineEntry {
+export interface WorkflowCopy {
   id: string;
-  node_id: string;
+  instance_id: string;
+  node_key: string;
+  node_name: string;
+  recipient_id: string;
+  read_time: string | null;
+  instance_title: string;
+  instance_state?: string;
+  create_time: string;
+}
+
+export interface WorkflowRecord {
+  id: string;
+  node_key: string;
   node_name: string;
   action: string;
-  operator_name: string;
+  actor_id: string | null;
   comment: string | null;
   create_time: string;
 }
 
-export interface WorkflowInstanceDetail extends WorkflowInstance {
-  flow?: FlowGraph;
-  timeline: FlowTimelineEntry[];
+export interface WorkflowEvent {
+  id: string;
+  event: string;
+  payload_json?: Record<string, unknown> | null;
+  create_time: string;
+}
+
+export interface InstanceDetail {
+  instance: WorkflowInstance;
+  tasks: WorkflowTask[];
+  records: WorkflowRecord[];
+  copies: WorkflowCopy[];
+  events: WorkflowEvent[];
+}
+
+export interface TimelineEntry {
+  id: string;
+  node_key: string;
+  node_name: string;
+  action: string;
+  actor_id: string | null;
+  comment: string | null;
+  create_time: string;
 }
 
 export type TaskView = 'todo' | 'done' | 'mine' | 'cc';

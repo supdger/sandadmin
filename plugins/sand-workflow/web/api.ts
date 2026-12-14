@@ -4,11 +4,15 @@
 import { adminDelete, adminGet, adminPost, adminPut } from '@/lib/adminClient';
 
 import type {
+  DefinitionDetail,
   FlowGraph,
   PageResult,
   TaskView,
+  TimelineEntry,
+  VersionDetail,
+  WorkflowCopy,
   WorkflowDefinition,
-  WorkflowInstanceDetail,
+  WorkflowInstance,
   WorkflowTask,
   WorkflowVersion,
 } from './types';
@@ -35,8 +39,12 @@ export function listDefinitions(query: DefinitionListQuery): Promise<PageResult<
   });
 }
 
-export function getDefinition(id: string): Promise<WorkflowDefinition & { flow?: FlowGraph }> {
+export function getDefinition(id: string): Promise<DefinitionDetail> {
   return adminGet(`${PREFIX}/definitions/${id}`);
+}
+
+export function getVersion(definitionId: string, versionId: string): Promise<VersionDetail> {
+  return adminGet(`${PREFIX}/definitions/${definitionId}/versions/${versionId}`);
 }
 
 export function createDefinition(
@@ -104,14 +112,25 @@ export interface TaskListQuery {
   cursor?: string;
 }
 
-export function listTasks(query: TaskListQuery): Promise<PageResult<WorkflowTask>> {
-  return adminGet<PageResult<WorkflowTask>>(`${PREFIX}/tasks`, {
+/** todo/done 视图返回任务行，mine 返回实例行，cc 返回抄送行。 */
+export type TaskViewItem<T extends TaskView> = T extends 'todo' | 'done'
+  ? WorkflowTask
+  : T extends 'mine'
+    ? WorkflowInstance
+    : WorkflowCopy;
+
+export function listTasks<T extends TaskView>(query: TaskListQuery & { view: T }): Promise<PageResult<TaskViewItem<T>>> {
+  return adminGet<PageResult<TaskViewItem<T>>>(`${PREFIX}/tasks`, {
     query: { view: query.view, state: query.state, cursor: query.cursor },
   });
 }
 
-export function getInstance(id: string): Promise<WorkflowInstanceDetail> {
+export function getInstance(id: string): Promise<import('./types').InstanceDetail> {
   return adminGet(`${PREFIX}/instances/${id}`);
+}
+
+export function getTimeline(id: string): Promise<{ items: TimelineEntry[] }> {
+  return adminGet(`${PREFIX}/instances/${id}/timeline`);
 }
 
 export function approveTask(taskId: string, comment?: string, idempotencyKey?: string): Promise<null> {
@@ -128,7 +147,7 @@ export function rejectTask(taskId: string, comment?: string, idempotencyKey?: st
 
 export function returnTask(
   taskId: string,
-  body: { target_node_id: string; comment?: string },
+  body: { target_node: string; comment?: string },
   idempotencyKey?: string,
 ): Promise<null> {
   return adminPost(`${PREFIX}/tasks/${taskId}/returns`, body, {
@@ -138,7 +157,7 @@ export function returnTask(
 
 export function transferTask(
   taskId: string,
-  body: { assignee_id: number; comment?: string },
+  body: { target_user_id: number; comment?: string },
   idempotencyKey?: string,
 ): Promise<null> {
   return adminPost(`${PREFIX}/tasks/${taskId}/transfers`, body, {
@@ -148,7 +167,7 @@ export function transferTask(
 
 export function addSignTask(
   taskId: string,
-  body: { assignee_ids: number[]; comment?: string },
+  body: { target_user_ids: number[]; comment?: string },
   idempotencyKey?: string,
 ): Promise<null> {
   return adminPost(`${PREFIX}/tasks/${taskId}/add-signs`, body, {

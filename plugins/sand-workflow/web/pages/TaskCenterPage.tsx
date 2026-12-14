@@ -27,12 +27,18 @@ import {
   addSignTask,
   approveTask,
   getInstance,
+  getTimeline,
   listTasks,
   rejectTask,
   returnTask,
   transferTask,
 } from '../api';
-import type { TaskView, WorkflowTask } from '../types';
+import type {
+  TaskView,
+  WorkflowCopy,
+  WorkflowInstance,
+  WorkflowTask,
+} from '../types';
 
 function errorText(error: unknown, fallback: string): string {
   if (isAdminApiError(error) && error.message) {
@@ -62,26 +68,26 @@ function QuickApprovalForm({ task, onClose }: QuickApprovalFormProps) {
   const [addSignAssignees, setAddSignAssignees] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const instanceQuery = useQuery({
-    queryKey: ['sand-workflow', 'instance', task.instance_id],
-    queryFn: () => getInstance(task.instance_id),
+  const timelineQuery = useQuery({
+    queryKey: ['sand-workflow', 'timeline', task.instance_id],
+    queryFn: () => getTimeline(task.instance_id),
     retry: 1,
   });
 
-  // 退回候选：实例流转时间线里出现过的前置节点。
+  // 退回候选：流转时间线里出现过的前置节点。
   const returnOptions = useMemo(() => {
-    const instance = instanceQuery.data;
-    if (!instance) {
+    const items = timelineQuery.data?.items;
+    if (!items) {
       return [];
     }
     const seen = new Map<string, string>();
-    for (const entry of instance.timeline ?? []) {
-      if (entry.node_id !== task.node_id && !seen.has(entry.node_id)) {
-        seen.set(entry.node_id, entry.node_name);
+    for (const entry of items) {
+      if (entry.node_key !== task.node_key && !seen.has(entry.node_key)) {
+        seen.set(entry.node_key, entry.node_name);
       }
     }
     return [...seen.entries()].map(([value, label]) => ({ value, label }));
-  }, [instanceQuery.data, task]);
+  }, [timelineQuery.data, task]);
 
   async function handleSubmit() {
     if (action === 'reject' && !comment.trim()) {
@@ -113,14 +119,14 @@ function QuickApprovalForm({ task, onClose }: QuickApprovalFormProps) {
       } else if (action === 'reject') {
         await rejectTask(task.id, comment.trim());
       } else if (action === 'return') {
-        await returnTask(task.id, { target_node_id: returnTarget, comment: comment.trim() || undefined });
+        await returnTask(task.id, { target_node: returnTarget, comment: comment.trim() || undefined });
       } else if (action === 'transfer') {
         await transferTask(task.id, {
-          assignee_id: Number(transferAssignee.trim()),
+          target_user_id: Number(transferAssignee.trim()),
           comment: comment.trim() || undefined,
         });
       } else {
-        await addSignTask(task.id, { assignee_ids: addSignIds, comment: comment.trim() || undefined });
+        await addSignTask(task.id, { target_user_ids: addSignIds, comment: comment.trim() || undefined });
       }
       Toast.success(t('task.actionSuccess'));
       onClose(true);
@@ -148,9 +154,9 @@ function QuickApprovalForm({ task, onClose }: QuickApprovalFormProps) {
       <Space vertical style={{ width: '100%' }} spacing="medium">
         <Descriptions
           data={[
-            { key: t('task.columnDefinition'), value: task.definition_name },
+            { key: t('task.columnDefinition'), value: task.instance_title },
             { key: t('task.columnNode'), value: task.node_name },
-            { key: t('task.columnStarter'), value: task.starter_name },
+            { key: t('task.columnStarter'), value: task.assignee_id },
           ]}
         />
         <Radio.Group
@@ -233,11 +239,18 @@ function InstanceDrawer({ instanceId, onClose }: InstanceDrawerProps) {
     enabled: instanceId !== null,
     retry: 1,
   });
+  const timelineQuery = useQuery({
+    queryKey: ['sand-workflow', 'timeline', instanceId],
+    queryFn: () => getTimeline(instanceId ?? ''),
+    enabled: instanceId !== null,
+    retry: 1,
+  });
   const detail = detailQuery.data ?? null;
+  const timelineItems = timelineQuery.data?.items ?? [];
 
   return (
     <SideSheet title={t('task.instanceDetail')} visible={instanceId !== null} onCancel={onClose} width={520}>
-      <Spin spinning={detailQuery.isPending}>
+      <Spin spinning={detailQuery.isPending || timelineQuery.isPending}>
         {detailQuery.isError && !detailQuery.isPending ? (
           <Space vertical align="center" style={{ width: '100%', padding: 24 }}>
             <Typography.Text type="danger">{t('task.loadFailed')}</Typography.Text>
@@ -248,17 +261,17 @@ function InstanceDrawer({ instanceId, onClose }: InstanceDrawerProps) {
           <Space vertical style={{ width: '100%' }} spacing="medium">
             <Descriptions
               data={[
-                { key: t('task.columnDefinition'), value: detail.definition_name },
-                { key: t('task.starter'), value: detail.starter_name },
-                { key: t('task.instanceState'), value: detail.state },
-                { key: t('task.startTime'), value: detail.create_time },
+                { key: t('task.columnDefinition'), value: detail.instance.title },
+                { key: t('task.starter'), value: detail.instance.started_by },
+                { key: t('task.instanceState'), value: detail.instance.state },
+                { key: t('task.startTime'), value: detail.instance.create_time },
               ]}
             />
             <Typography.Title heading={6}>{t('task.timeline')}</Typography.Title>
             <Timeline>
-              {(detail.timeline ?? []).map((entry) => (
+              {timelineItems.map((entry) => (
                 <Timeline.Item key={entry.id} time={entry.create_time}>
-                  {`${entry.node_name} · ${entry.operator_name} · ${entry.action}`}
+                  {`${entry.node_name} · ${entry.actor_id ?? '-'} · ${entry.action}`}
                   {entry.comment ? `：${entry.comment}` : ''}
                 </Timeline.Item>
               ))}
@@ -278,6 +291,12 @@ function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
+type ViewRow = WorkflowTask | WorkflowInstance | WorkflowCopy;
+
+function rowInstanceId(row: ViewRow): string {
+  return 'instance_id' in row ? row.instance_id : row.id;
+}
+
 export default function TaskCenterPage() {
   const { t } = useTranslation('plugin-sand-workflow');
   const queryClient = useQueryClient();
@@ -295,7 +314,7 @@ export default function TaskCenterPage() {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
 
-  const items: WorkflowTask[] = listQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  const items = (listQuery.data?.pages.flatMap((page) => page.items) ?? []) as ViewRow[];
 
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: ['sand-workflow', 'tasks'] });
@@ -307,6 +326,62 @@ export default function TaskCenterPage() {
     mine: t('task.viewMine'),
     cc: t('task.viewCc'),
   };
+
+  const isTaskRowView = view === 'todo' || view === 'done';
+
+  const columns = [
+    {
+      title: t('task.columnDefinition'),
+      dataIndex: 'title',
+      render: (_: unknown, row: ViewRow) =>
+        isTaskRowView || view === 'cc'
+          ? (row as WorkflowTask | WorkflowCopy).instance_title
+          : (row as WorkflowInstance).title,
+    },
+    {
+      title: t('task.columnNode'),
+      dataIndex: 'node_name',
+      render: (_: unknown, row: ViewRow) =>
+        view === 'mine' ? '-' : ((row as WorkflowTask | WorkflowCopy).node_name ?? '-'),
+    },
+    {
+      title: t('common.status'),
+      dataIndex: 'state',
+      render: (_: unknown, row: ViewRow) => {
+        const value = view === 'mine' ? (row as WorkflowInstance).state : (row as WorkflowTask).state;
+        return <Tag>{t(`task.state${capitalize(value)}`, value)}</Tag>;
+      },
+    },
+    ...(view === 'cc'
+      ? [
+          {
+            title: t('task.readTime'),
+            dataIndex: 'read_time',
+            render: (_: unknown, row: ViewRow) => {
+              const readTime = (row as WorkflowCopy).read_time;
+              return readTime ?? t('task.unread');
+            },
+          },
+        ]
+      : []),
+    { title: t('task.columnTime'), dataIndex: 'create_time' },
+    {
+      title: t('common.actions'),
+      width: 200,
+      render: (_: unknown, row: ViewRow) => (
+        <Space>
+          {view === 'todo' && canApprove ? (
+            <Button size="small" theme="solid" onClick={() => setApprovalTask(row as WorkflowTask)}>
+              {t('task.quickApprove')}
+            </Button>
+          ) : null}
+          <Button size="small" theme="borderless" onClick={() => setInstanceId(rowInstanceId(row))}>
+            {t('task.detail')}
+          </Button>
+        </Space>
+      ),
+    },
+  ];
 
   return (
     <Card title={t('task.centerTitle')}>
@@ -334,38 +409,7 @@ export default function TaskCenterPage() {
             <Button onClick={() => void listQuery.refetch()}>{t('task.retry')}</Button>
           </Space>
         ) : (
-          <Table
-            dataSource={items}
-            pagination={false}
-            rowKey="id"
-            columns={[
-              { title: t('task.columnDefinition'), dataIndex: 'definition_name' },
-              { title: t('task.columnNode'), dataIndex: 'node_name' },
-              { title: t('task.columnStarter'), dataIndex: 'starter_name' },
-              {
-                title: t('common.status'),
-                dataIndex: 'state',
-                render: (value: string) => <Tag>{t(`task.state${capitalize(value)}`, value)}</Tag>,
-              },
-              { title: t('task.columnTime'), dataIndex: 'create_time' },
-              {
-                title: t('common.actions'),
-                width: 200,
-                render: (_: unknown, record: WorkflowTask) => (
-                  <Space>
-                    {view === 'todo' && canApprove ? (
-                      <Button size="small" theme="solid" onClick={() => setApprovalTask(record)}>
-                        {t('task.quickApprove')}
-                      </Button>
-                    ) : null}
-                    <Button size="small" theme="borderless" onClick={() => setInstanceId(record.instance_id)}>
-                      {t('task.detail')}
-                    </Button>
-                  </Space>
-                ),
-              },
-            ]}
-          />
+          <Table dataSource={items} pagination={false} rowKey="id" columns={columns} />
         )}
       </Spin>
       {listQuery.hasNextPage ? (

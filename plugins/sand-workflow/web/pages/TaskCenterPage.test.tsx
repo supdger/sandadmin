@@ -10,7 +10,6 @@ import i18n from '@/i18n/i18n';
 import { server } from '@/mocks/server';
 
 import zhCN from '../locales/zh-CN';
-
 import TaskCenterPage from './TaskCenterPage';
 
 const BASE = `${env.apiBaseUrl}/admin/v1/plugin/sand-workflow`;
@@ -23,51 +22,64 @@ function makeTask(id: string, overrides?: Record<string, unknown>) {
   return {
     id,
     instance_id: `inst-${id}`,
-    definition_id: 'def-1',
-    definition_name: '请假流程',
-    node_id: 'approve_1',
+    node_key: 'approve_1',
     node_name: '主管审批',
-    state: 'running',
+    epoch: 1,
+    sign_mode: 'any',
     assignee_id: '100',
-    assignee_name: '张三',
-    starter_name: '李四',
+    state: 'running',
+    acted_by: null,
+    comment: null,
+    instance_title: '请假流程-李四',
+    instance_state: 'running',
+    business_type: 'leave',
+    business_id: '88',
     create_time: '2026-12-01 10:00:00',
-    update_time: '2026-12-01 10:00:00',
     ...overrides,
   };
 }
 
-function makeInstance(instanceId: string) {
+function makeTimelineItems() {
+  return [
+    {
+      id: 'tl-1',
+      node_key: 'start',
+      node_name: '发起',
+      action: 'start',
+      actor_id: '200',
+      comment: null,
+      create_time: '2026-12-01 09:00:00',
+    },
+    {
+      id: 'tl-2',
+      node_key: 'approve_0',
+      node_name: '组长审批',
+      action: 'approve',
+      actor_id: '300',
+      comment: '同意',
+      create_time: '2026-12-01 09:30:00',
+    },
+  ];
+}
+
+function makeInstanceDetail(instanceId: string) {
   return {
-    id: instanceId,
-    definition_id: 'def-1',
-    definition_name: '请假流程',
-    version: 1,
-    state: 'running',
-    starter_id: '200',
-    starter_name: '李四',
-    create_time: '2026-12-01 09:00:00',
-    update_time: '2026-12-01 10:00:00',
-    timeline: [
-      {
-        id: 'tl-1',
-        node_id: 'start',
-        node_name: '发起',
-        action: 'start',
-        operator_name: '李四',
-        comment: null,
-        create_time: '2026-12-01 09:00:00',
-      },
-      {
-        id: 'tl-2',
-        node_id: 'approve_0',
-        node_name: '组长审批',
-        action: 'approve',
-        operator_name: '王五',
-        comment: '同意',
-        create_time: '2026-12-01 09:30:00',
-      },
-    ],
+    instance: {
+      id: instanceId,
+      version_id: 'ver-1',
+      title: '请假流程-李四',
+      state: 'running',
+      business_type: 'leave',
+      business_id: '88',
+      started_by: '200',
+      variables_json: {},
+      create_time: '2026-12-01 09:00:00',
+      ended_time: null,
+    },
+    tasks: [],
+    records: [],
+    copies: [],
+    events: [],
   };
 }
 
@@ -117,9 +129,13 @@ describe('TaskCenterPage', () => {
           next_cursor: null,
         });
       }),
+      http.get(`${BASE}/instances/:id/timeline`, ({ request }) => {
+        captured.push({ url: request.url, method: 'GET', body: null, idempotencyKey: null });
+        return ok({ items: makeTimelineItems() });
+      }),
       http.get(`${BASE}/instances/:id`, ({ request, params }) => {
         captured.push({ url: request.url, method: 'GET', body: null, idempotencyKey: null });
-        return ok(makeInstance(String(params.id)));
+        return ok(makeInstanceDetail(String(params.id)));
       }),
     );
     for (const action of ['approvals', 'rejections', 'returns', 'transfers', 'add-signs']) {
@@ -141,7 +157,7 @@ describe('TaskCenterPage', () => {
     renderPage();
     const user = userEvent.setup();
 
-    expect(await screen.findByText('请假流程')).toBeInTheDocument();
+    expect(await screen.findByText('请假流程-李四')).toBeInTheDocument();
     await waitFor(() => {
       expect(captured.some((r) => r.url.includes('view=todo'))).toBe(true);
     });
@@ -185,16 +201,16 @@ describe('TaskCenterPage', () => {
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 
-  it('returns a task to a previous node with target_node_id', async () => {
+  it('returns a task to a previous node with target_node', async () => {
     renderPage();
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole('button', { name: '快捷审批' }));
     await screen.findByPlaceholderText('可填写审批意见');
 
-    // 等实例详情加载出退回候选节点。
+    // 等流转时间线加载出退回候选节点。
     await waitFor(() => {
-      expect(captured.some((r) => r.url.includes('/instances/'))).toBe(true);
+      expect(captured.some((r) => r.url.includes('/timeline'))).toBe(true);
     });
 
     // 切到「退回」动作。
@@ -214,11 +230,11 @@ describe('TaskCenterPage', () => {
     await waitFor(() => {
       const returned = captured.find((r) => r.url.includes('/returns'));
       expect(returned).toBeDefined();
-      expect((returned?.body as { target_node_id?: string }).target_node_id).toBe('approve_0');
+      expect((returned?.body as { target_node?: string }).target_node).toBe('approve_0');
     });
   });
 
-  it('adds sign assignees through the add-sign action', async () => {
+  it('adds sign assignees through the add-sign action with target_user_ids', async () => {
     renderPage();
     const user = userEvent.setup();
 
@@ -235,7 +251,7 @@ describe('TaskCenterPage', () => {
     await waitFor(() => {
       const addSign = captured.find((r) => r.url.includes('/add-signs'));
       expect(addSign).toBeDefined();
-      expect((addSign?.body as { assignee_ids?: number[] }).assignee_ids).toEqual([301, 302]);
+      expect((addSign?.body as { target_user_ids?: number[] }).target_user_ids).toEqual([301, 302]);
       expect(addSign?.idempotencyKey).toBeTruthy();
     });
   });

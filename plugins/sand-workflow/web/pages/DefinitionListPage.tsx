@@ -87,24 +87,24 @@ function VersionsDrawer({ definition, onClose }: VersionsDrawerProps) {
         columns={[
           {
             title: t('definition.versionNumber'),
-            dataIndex: 'version',
-            render: (version: number) => `v${version}`,
+            dataIndex: 'revision',
+            render: (revision: number) => `v${revision}`,
           },
           {
             title: t('common.status'),
-            dataIndex: 'status',
-            render: (status: number) =>
-              status === 1 ? (
-                <Tag color="green">{t('common.statusEnabled')}</Tag>
+            dataIndex: 'state',
+            render: (state: string) =>
+              state === 'published' ? (
+                <Tag color="green">{t('definition.versionStatePublished')}</Tag>
               ) : (
-                <Tag color="grey">{t('common.statusDisabled')}</Tag>
+                <Tag color="grey">{t('definition.versionStateRetired')}</Tag>
               ),
           },
-          { title: t('definition.versionTime'), dataIndex: 'create_time' },
+          { title: t('definition.versionTime'), dataIndex: 'publish_time' },
           {
             title: t('common.actions'),
             render: (_: unknown, record: WorkflowVersion) =>
-              canPublish && record.status === 1 ? (
+              canPublish && record.state === 'published' ? (
                 <Popconfirm
                   title={t('common.confirm')}
                   content={t('definition.versionDisableConfirm')}
@@ -233,8 +233,8 @@ export default function DefinitionListPage() {
             },
             {
               title: t('definition.latestVersion'),
-              dataIndex: 'latest_version',
-              render: (value: number | null) => (value === null ? '-' : `v${value}`),
+              dataIndex: 'current_version_id',
+              render: (value: string | null) => value ?? '-',
             },
             { title: t('definition.createTime'), dataIndex: 'create_time' },
             {
