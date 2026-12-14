@@ -121,7 +121,17 @@ final class PluginCheckerTest extends TestCase
     {
         $root = $this->makePlugin();
         $file = $root . '/migrations/0001_create_record.sql';
-        file_put_contents($file, (string) file_get_contents($file) . "\nINSERT INTO sand_oa_record (id, org_id, title, state) VALUES (1, 1, 'Copy of Program', 'draft');\n");
+        file_put_contents($file, (string) file_get_contents($file) . "\nINSERT INTO sand_oa_record (id, org_id, title, state) VALUES (1, 1, 'x; Copy of Program', 'draft');\n");
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertNotContains('PostgreSQL 迁移含禁止内容 COPY ... PROGRAM：0001_create_record.sql', $problems);
+    }
+
+    public function testAcceptsCopyProgramInsideDollarValue(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/0001_create_record.sql';
+        file_put_contents($file, (string) file_get_contents($file) . "\nINSERT INTO sand_oa_record (id, org_id, title, state) VALUES (1, 1, \$note\$x; Copy of Program\$note\$, 'draft');\n");
         $problems = (new PluginChecker())->check($root);
 
         self::assertNotContains('PostgreSQL 迁移含禁止内容 COPY ... PROGRAM：0001_create_record.sql', $problems);
@@ -142,6 +152,16 @@ final class PluginCheckerTest extends TestCase
         $root = $this->makePlugin();
         $file = $root . '/migrations/0001_create_record.sql';
         file_put_contents($file, (string) file_get_contents($file) . "\nGRANT SELECT ON sand_oa_record TO someone;\n");
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('PostgreSQL 迁移含禁止内容 GRANT：0001_create_record.sql', $problems);
+    }
+
+    public function testFindsGrantAfterLeadingComment(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/0001_create_record.sql';
+        file_put_contents($file, "-- 授权语句被注释挡在前面\nGRANT SELECT ON sand_oa_record TO someone;\n");
         $problems = (new PluginChecker())->check($root);
 
         self::assertContains('PostgreSQL 迁移含禁止内容 GRANT：0001_create_record.sql', $problems);

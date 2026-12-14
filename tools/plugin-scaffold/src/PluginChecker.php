@@ -209,7 +209,8 @@ final class PluginChecker
             $problems[] = $label . ' 迁移无法读取：' . basename($file);
             return;
         }
-        if (preg_match('/\bCREATE\s+(?:(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP|TEMPORARY)\s+|UNLOGGED\s+)?TABLE\b/i', $sql) === 1) {
+        $scanSql = $this->stripSqlLiterals($sql);
+        if (preg_match('/\bCREATE\s+(?:(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP|TEMPORARY)\s+|UNLOGGED\s+)?TABLE\b/i', $scanSql) === 1) {
             if (!preg_match('/\bid\s+bigint\b/i', $sql)) {
                 $problems[] = $label . ' 迁移缺少雪花 bigint 主键列：' . basename($file);
             }
@@ -225,7 +226,7 @@ final class PluginChecker
                 }
             }
         }
-        if (stripos($sql, 'sand_system_') !== false) {
+        if (stripos($scanSql, 'sand_system_') !== false) {
             $problems[] = $label . ' 迁移含禁止内容 sand_system_：' . basename($file);
         }
         foreach ([
@@ -234,10 +235,87 @@ final class PluginChecker
             'COPY ... PROGRAM' => '/(?:^|;)\s*COPY\b[^;]*\bPROGRAM\b/is',
             'LOAD DATA' => '/(?:^|;)\s*LOAD\s+DATA\b/i',
         ] as $needle => $pattern) {
-            if (preg_match($pattern, $sql) === 1) {
+            if (preg_match($pattern, $scanSql) === 1) {
                 $problems[] = $label . ' 迁移含禁止内容 ' . $needle . '：' . basename($file);
             }
         }
+    }
+
+    private function stripSqlLiterals(string $sql): string
+    {
+        $result = '';
+        $length = strlen($sql);
+        $index = 0;
+        while ($index < $length) {
+            $char = $sql[$index];
+            if ($char === "'") {
+                $result .= ' ';
+                $index++;
+                while ($index < $length) {
+                    if ($sql[$index] !== "'") {
+                        $index++;
+                        continue;
+                    }
+                    if ($index + 1 < $length && $sql[$index + 1] === "'") {
+                        $index += 2;
+                        continue;
+                    }
+                    $index++;
+                    break;
+                }
+                continue;
+            }
+            if ($char === '$') {
+                $tagEnd = $index + 1;
+                while ($tagEnd < $length && preg_match('/[A-Za-z0-9_]/', $sql[$tagEnd]) === 1) {
+                    $tagEnd++;
+                }
+                if ($tagEnd < $length && $sql[$tagEnd] === '$') {
+                    $tag = substr($sql, $index, $tagEnd - $index + 1);
+                    $close = strpos($sql, $tag, $tagEnd + 1);
+                    $result .= ' ';
+                    $index = $close === false ? $length : $close + strlen($tag);
+                    continue;
+                }
+            }
+            if ($char === '-' && ($sql[$index + 1] ?? '') === '-') {
+                $index += 2;
+                while ($index < $length && $sql[$index] !== "\n" && $sql[$index] !== "\r") {
+                    $index++;
+                }
+                continue;
+            }
+            if ($char === '#') {
+                $index++;
+                while ($index < $length && $sql[$index] !== "\n" && $sql[$index] !== "\r") {
+                    $index++;
+                }
+                continue;
+            }
+            if ($char === '/' && ($sql[$index + 1] ?? '') === '*') {
+                $result .= ' ';
+                $index += 2;
+                $depth = 1;
+                while ($index < $length && $depth > 0) {
+                    if (substr($sql, $index, 2) === '/*') {
+                        $depth++;
+                        $index += 2;
+                        continue;
+                    }
+                    if (substr($sql, $index, 2) === '*/') {
+                        $depth--;
+                        $index += 2;
+                        continue;
+                    }
+                    $index++;
+                }
+                continue;
+            }
+            $result .= $char;
+            $index++;
+        }
+
+        return $result;
     }
 
     /** @param list<string> $problems */
