@@ -5,14 +5,15 @@ import i18n from '@/i18n/i18n';
 import { getToken } from './authToken';
 import { eventBus } from './eventBus';
 import { getCurrentOrgId } from './orgContext';
+import { resolveRequestCredentialMode } from './requestCredentials';
 import { hasSudoApprovalHandler, requestSudoApproval } from './sudoFlow';
 
 /**
  * 1.x admin 契约（`/api/admin/v1`）客户端。全局联动走 eventBus：
  * request:begin/end 供全局 loading 计数，401 发 session:expired，
- * SUDO_REQUIRED 发 sudo:required。Cookie 会话经
- * `credentials: 'include'`；Bearer 兜底是 FE0 遗留登录流的
- * 过渡（开发 mock 与免登录入口还在用），随 authToken 一起退役。
+ * SUDO_REQUIRED 发 sudo:required。同源 Cookie 会话经
+ * `credentials: 'include'`，跨源不带浏览器凭据；Bearer 兜底是
+ * FE0 遗留登录流的过渡（开发 mock 与免登录入口还在用），随 authToken 一起退役。
  */
 
 const ADMIN_V1_PATH = '/admin/v1';
@@ -251,7 +252,7 @@ async function request<T>(
       res = await fetch(url, {
         method,
         headers,
-        credentials: 'include',
+        credentials: resolveRequestCredentialMode(url),
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: options?.signal,
       });
@@ -374,7 +375,7 @@ async function requestDownload(
       res = await fetch(url, {
         method: 'GET',
         headers,
-        credentials: 'include',
+        credentials: resolveRequestCredentialMode(url),
         signal: options?.signal,
       });
     } catch {
@@ -531,7 +532,7 @@ export function adminUploadWithProgress<T>(
       const xhr = new XMLHttpRequest();
       currentXhr = xhr;
       xhr.open('POST', url);
-      xhr.withCredentials = true;
+      xhr.withCredentials = resolveRequestCredentialMode(url) === 'include';
       xhr.setRequestHeader('Accept', 'application/json');
       xhr.setRequestHeader('Idempotency-Key', idempotencyKey);
       xhr.setRequestHeader(env.csrfHeaderName, env.csrfHeaderValue);
@@ -678,7 +679,7 @@ export async function adminUpload<T>(
       res = await fetch(url, {
         method: 'POST',
         headers,
-        credentials: 'include',
+        credentials: resolveRequestCredentialMode(url),
         body: form,
         signal: options?.signal,
       });

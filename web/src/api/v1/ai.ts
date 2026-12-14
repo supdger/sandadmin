@@ -1,6 +1,7 @@
 import { env } from '@/config/env';
 import { adminGet, adminPost } from '@/lib/adminClient';
 import { getToken } from '@/lib/authToken';
+import { resolveRequestCredentialMode } from '@/lib/requestCredentials';
 import { getCurrentOrgId } from '@/lib/orgContext';
 import { A2uiStreamParser } from '@/components/a2ui/streamParser';
 import type { A2uiEnvelope } from '@/components/a2ui/types';
@@ -89,10 +90,11 @@ export async function streamSandAiMessage(
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  const response = await fetch(adminV1Url(`/ai/conversations/${encodeURIComponent(conversationId)}/messages/stream`), {
+  const streamUrl = adminV1Url(`/ai/conversations/${encodeURIComponent(conversationId)}/messages/stream`);
+  const response = await fetch(streamUrl, {
     method: 'POST',
     headers,
-    credentials: 'include',
+    credentials: resolveRequestCredentialMode(streamUrl),
     body: JSON.stringify({ content }),
     signal: handlers.signal,
   });

@@ -3,6 +3,7 @@ import type { ZodType } from 'zod';
 import { env } from '@/config/env';
 import i18n from '@/i18n/i18n';
 import { getToken } from './authToken';
+import { resolveRequestCredentialMode } from './requestCredentials';
 
 export interface ApiErrorShape {
   code: number;
@@ -122,7 +123,7 @@ async function request<T>(
     res = await fetch(url, {
       method,
       headers,
-      credentials: 'include',
+      credentials: resolveRequestCredentialMode(url),
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
