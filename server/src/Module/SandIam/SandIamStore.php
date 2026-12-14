@@ -166,6 +166,17 @@ final class SandIamStore
         ));
     }
 
+    /** @return array<string, mixed>|null */
+    public function lockEndUser(int $userId): ?array
+    {
+        return IamSql::row($this->connection->fetchAssociative(
+            'SELECT id, tenant_id, login_name, display_name, email, phone, state, frozen_reason, authz_version,'
+            . ' last_login_time, create_time, update_time, delete_time'
+            . ' FROM iam_end_user WHERE id = :id FOR UPDATE',
+            ['id' => $userId],
+        ));
+    }
+
     /** @param array{display_name?: string, email?: ?string, phone?: ?string} $profile */
     public function updateEndUserProfile(int $userId, array $profile): void
     {

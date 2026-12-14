@@ -109,6 +109,7 @@ final class PortalSessionService
     public function revokeConsent(int $userId, int $consentId): void
     {
         $this->store->connection()->transactional(function () use ($userId, $consentId): void {
+            $this->store->lockEndUser($userId);
             $consent = $this->store->revokeUserConsent($consentId, $userId);
             if ($consent === null) {
                 throw SandIamException::invalidRequest(ErrorText::detail('iam_consent_unavailable'));

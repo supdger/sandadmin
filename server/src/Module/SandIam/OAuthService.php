@@ -407,32 +407,34 @@ final class OAuthService
         ) {
             throw SandIamException::invalidGrant(ErrorText::detail('iam_pkce_invalid'));
         }
-        if ($this->store->consumeAuthorizationCode($this->users->tokenHash($code)) === null) {
-            throw SandIamException::invalidGrant(ErrorText::detail('iam_code_replayed'));
-        }
-        $user = $this->store->endUserById(IamSql::int($row['user_id']));
-        if ($user === null || IamSql::str($user['state']) !== 'active') {
-            throw SandIamException::invalidGrant(ErrorText::detail('iam_user_unavailable'));
-        }
-        $scope = ScopePolicy::format(ScopePolicy::parse(IamSql::str($row['scope'])));
-        ScopePolicy::assertAllowed(ScopePolicy::parse($scope), ScopePolicy::applicationScopes($application));
-        $family = $this->store->createTokenFamily(
-            IamSql::int($row['tenant_id']),
-            IamSql::int($application['id']),
-            IamSql::int($user['id']),
-            $scope,
-            IamSql::str($row['auth_time']),
-        );
+        return $this->store->connection()->transactional(function () use ($application, $code, $row): array {
+            $user = $this->store->lockEndUser(IamSql::int($row['user_id']));
+            if ($user === null || IamSql::str($user['state']) !== 'active') {
+                throw SandIamException::invalidGrant(ErrorText::detail('iam_user_unavailable'));
+            }
+            if ($this->store->consumeAuthorizationCode($this->users->tokenHash($code)) === null) {
+                throw SandIamException::invalidGrant(ErrorText::detail('iam_code_replayed'));
+            }
+            $scope = ScopePolicy::format(ScopePolicy::parse(IamSql::str($row['scope'])));
+            ScopePolicy::assertAllowed(ScopePolicy::parse($scope), ScopePolicy::applicationScopes($application));
+            $family = $this->store->createTokenFamily(
+                IamSql::int($row['tenant_id']),
+                IamSql::int($application['id']),
+                IamSql::int($user['id']),
+                $scope,
+                IamSql::str($row['auth_time']),
+            );
 
-        return $this->issueGrant(
-            $user,
-            $application,
-            $family,
-            $scope,
-            IamSql::timeStamp($row['auth_time']),
-            ($row['nonce'] ?? null) === null ? null : IamSql::str($row['nonce']),
-            null,
-        );
+            return $this->issueGrant(
+                $user,
+                $application,
+                $family,
+                $scope,
+                IamSql::timeStamp($row['auth_time']),
+                ($row['nonce'] ?? null) === null ? null : IamSql::str($row['nonce']),
+                null,
+            );
+        });
     }
 
     /**
