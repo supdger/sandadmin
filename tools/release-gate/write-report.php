@@ -6,16 +6,13 @@ declare(strict_types=1);
 // Copyright (c) 2026 青岛沙盒创意网络科技有限公司
 // SPDX-License-Identifier: MIT
 
-/** @return array<string, mixed> */
-function readJson(string $path): array
+/** @return array<string, mixed>|null */
+function readJson(string $path): ?array
 {
-    $text = file_get_contents($path);
+    $text = is_file($path) ? file_get_contents($path) : false;
     $json = is_string($text) ? json_decode($text, true) : null;
-    if (!is_array($json)) {
-        throw new RuntimeException('JSON 读取失败：' . $path);
-    }
 
-    return $json;
+    return is_array($json) ? $json : null;
 }
 
 /** @return list<array{key:string,title:string,status:string}> */
@@ -74,13 +71,15 @@ if ($stepFile === '' || !is_file($stepFile)) {
 }
 
 $steps = readSteps($stepFile);
-$high = readJson($root . '/docs/release/high-standard-report.json');
-$matrix = readJson($root . '/docs/release/security-checklist-matrix.json');
+$highJson = readJson($root . '/docs/release/high-standard-report.json');
+$high = $highJson ?? [];
+$matrixJson = readJson($root . '/docs/release/security-checklist-matrix.json');
+$matrix = $matrixJson ?? [];
 $pending = is_int($matrix['pending_count'] ?? null) ? $matrix['pending_count'] : 0;
 $active = is_int($matrix['active_count'] ?? null) ? $matrix['active_count'] : 0;
 $securityStep = stepStatus($steps, 'security-checklist');
 $matrixStep = stepStatus($steps, 'matrix-export');
-$securityGate = $securityStep !== 'pass' || $matrixStep !== 'pass' ? 'fail' : ($pending > 0 ? 'pending' : 'pass');
+$securityGate = $securityStep !== 'pass' || $matrixStep !== 'pass' || $matrixJson === null ? 'fail' : ($pending > 0 ? 'pending' : 'pass');
 $auditKeys = ['dependency-audit', 'test-integrity', 'naming-check', 'pre-merge'];
 $auditGate = 'pass';
 foreach ($auditKeys as $key) {
@@ -93,7 +92,7 @@ if ($perfGate === 'missing') {
     $perfGate = 'pending';
 }
 $highStep = stepStatus($steps, 'high-standard');
-$highGate = $highStep === 'pass' && ($high['overall'] ?? 'fail') === 'pass' ? 'pass' : 'fail';
+$highGate = $highStep === 'pass' && $highJson !== null && ($high['overall'] ?? 'fail') === 'pass' ? 'pass' : 'fail';
 $gates = [
     ['高标准成熟框架清单机器核验', $highGate, 'tools/release-gate/check-high-standard.php'],
     ['安全稳定审计项闭环', $auditGate, 'composer audit、测试完整性、命名检查、合并前快门禁'],
@@ -139,6 +138,9 @@ $lines = array_merge($lines, [
     '| 核验项 | 结果 | 证据 |',
     '| --- | --- | --- |',
 ]);
+if ($highJson === null) {
+    $lines[] = '| 高标准核验报告 | FAIL | 报告缺失或 JSON 非法，不能引用旧结果 |';
+}
 foreach (($high['checks'] ?? []) as $check) {
     if (!is_array($check)) {
         continue;
@@ -153,6 +155,9 @@ $lines = array_merge($lines, [
     '| 安全项 | 状态 | 证据或缺口 | 激活条件 |',
     '| --- | --- | --- | --- |',
 ]);
+if ($matrixJson === null) {
+    $lines[] = '| 安全能力矩阵 | 未通过 | 矩阵缺失或 JSON 非法，不能引用旧结果 | 重新实跑矩阵导出 |';
+}
 foreach (($matrix['rows'] ?? []) as $row) {
     if (!is_array($row)) {
         continue;
