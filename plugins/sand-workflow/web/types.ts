@@ -72,7 +72,8 @@ export interface WorkflowVersion {
   definition_id: string;
   revision: number;
   state: 'published' | 'retired';
-  schema_json?: FlowGraph;
+  /** 数据库原样返回的 JSON 文本；结构化流程看 VersionDetail.flow。 */
+  schema_json?: string;
   checksum?: string;
   published_by?: string | null;
   publish_time?: string | null;
@@ -94,10 +95,10 @@ export interface WorkflowInstance {
   version_id: string;
   title: string;
   state: string;
-  business_type: string | null;
-  business_id: string | null;
+  business_type: string;
+  business_id: string;
   started_by: string;
-  variables_json?: Record<string, unknown>;
+  variables_json?: string;
   create_time: string;
   ended_time: string | null;
 }
@@ -115,8 +116,8 @@ export interface WorkflowTask {
   comment: string | null;
   instance_title: string;
   instance_state: string;
-  business_type: string | null;
-  business_id: string | null;
+  business_type: string;
+  business_id: string;
   create_time: string;
 }
 
@@ -144,8 +145,8 @@ export interface WorkflowRecord {
 
 export interface WorkflowEvent {
   id: string;
-  event: string;
-  payload_json?: Record<string, unknown> | null;
+  event_type: string;
+  payload_json?: string | null;
   create_time: string;
 }
 
@@ -158,6 +159,7 @@ export interface InstanceDetail {
 }
 
 export interface TimelineEntry {
+  kind: 'record' | 'task' | 'copy';
   id: string;
   node_key: string;
   node_name: string;
@@ -165,6 +167,16 @@ export interface TimelineEntry {
   actor_id: string | null;
   comment: string | null;
   create_time: string;
+}
+
+export interface DefinitionPublishResult {
+  definition_id: string;
+  version_id: string;
+  revision: number;
+}
+
+export interface ActionResult {
+  state: string;
 }
 
 export type TaskView = 'todo' | 'done' | 'mine' | 'cc';

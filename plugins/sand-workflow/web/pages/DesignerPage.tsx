@@ -22,6 +22,7 @@ import { useNavigate, useParams } from 'react-router';
 
 import { useQuery } from '@tanstack/react-query';
 
+import { useCan } from '@/hooks/useCan';
 import { useFormIdempotencyKey } from '@/hooks/useFormIdempotencyKey';
 import { isAdminApiError } from '@/lib/adminClient';
 
@@ -68,6 +69,98 @@ function parseIds(input: string): number[] {
 
 function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+const NODE_WIDTH = 150;
+const NODE_HEIGHT = 78;
+const NODE_GAP_X = 190;
+const NODE_GAP_Y = 100;
+
+function graphTargets(node: FlowNode): string[] {
+  const targets: string[] = [];
+  if (node.next) {
+    targets.push(node.next);
+  }
+  if (node.type === 'condition') {
+    for (const branch of node.branches ?? []) {
+      if (branch.next) {
+        targets.push(branch.next);
+      }
+    }
+    if (node.else_next) {
+      targets.push(node.else_next);
+    }
+  }
+  if (node.type === 'parallel') {
+    targets.push(...(node.nexts ?? []));
+  }
+  return [...new Set(targets)];
+}
+
+interface GraphPosition {
+  node: FlowNode;
+  x: number;
+  y: number;
+}
+
+interface GraphLayout {
+  positions: GraphPosition[];
+  edges: Array<{ from: string; to: string }>;
+  width: number;
+  height: number;
+}
+
+function layoutFlow(nodes: FlowNode[]): GraphLayout {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const source = nodes.find((node) => node.type === 'start') ?? nodes[0];
+  const depths = new Map<string, number>();
+  if (source) {
+    depths.set(source.id, 0);
+  }
+  const maxDepthLimit = Math.max(1, nodes.length);
+  for (let pass = 0; pass <= nodes.length; pass += 1) {
+    for (const node of nodes) {
+      const depth = depths.get(node.id);
+      if (depth === undefined) {
+        continue;
+      }
+      for (const target of graphTargets(node)) {
+        if (!byId.has(target) || depth + 1 > maxDepthLimit) {
+          continue;
+        }
+        depths.set(target, Math.max(depths.get(target) ?? 0, depth + 1));
+      }
+    }
+  }
+  let maxDepth = Math.max(0, ...depths.values());
+  for (const node of nodes) {
+    if (!depths.has(node.id)) {
+      maxDepth += 1;
+      depths.set(node.id, maxDepth);
+    }
+  }
+  const rows = new Map<number, number>();
+  const positions = nodes.map((node) => {
+    const depth = depths.get(node.id) ?? 0;
+    const row = rows.get(depth) ?? 0;
+    rows.set(depth, row + 1);
+    return { node, x: 24 + depth * NODE_GAP_X, y: 24 + row * NODE_GAP_Y };
+  });
+  const rowCount = Math.max(1, ...rows.values());
+  const edges: Array<{ from: string; to: string }> = [];
+  for (const node of nodes) {
+    for (const target of graphTargets(node)) {
+      if (byId.has(target)) {
+        edges.push({ from: node.id, to: target });
+      }
+    }
+  }
+  return {
+    positions,
+    edges,
+    width: Math.max(720, 48 + (maxDepth + 1) * NODE_GAP_X),
+    height: Math.max(220, 48 + rowCount * NODE_GAP_Y),
+  };
 }
 
 /** 简单标签行：Semi 的 label 只在 Form.Field 上有，这里编辑器是受控写法，不用 Form。 */
@@ -244,7 +337,7 @@ function NodeEditor({ node, nodes, onSave, onClose }: NodeEditorProps) {
                         }}
                         optionList={['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'contains'].map((op) => ({
                           value: op,
-                          label: op,
+                          label: t(`designer.op${capitalize(op)}`),
                         }))}
                       />
                       <Input
@@ -344,6 +437,9 @@ function DesignerForm({ definitionId, initial }: DesignerFormProps) {
   const navigate = useNavigate();
   const isEdit = Boolean(definitionId);
   const idempotencyKey = useFormIdempotencyKey(true);
+  const canCreate = useCan('sand_workflow:definition:create');
+  const canPublish = useCan('sand_workflow:definition:publish');
+  const canSubmit = isEdit ? canPublish : canCreate;
 
   const [flow, setFlow] = useState<FlowGraph>(initial.flow);
   const [name, setName] = useState(initial.name);
@@ -355,6 +451,7 @@ function DesignerForm({ definitionId, initial }: DesignerFormProps) {
 
   const issues = useMemo(() => validateFlow(flow), [flow]);
   const nodeById = useMemo(() => new Map(flow.nodes.map((n) => [n.id, n])), [flow]);
+  const graphLayout = useMemo(() => layoutFlow(flow.nodes), [flow.nodes]);
 
   const typeLabel = useCallback(
     (type: FlowNode['type']): string => t(`designer.type${capitalize(type)}`),
@@ -413,28 +510,6 @@ function DesignerForm({ definitionId, initial }: DesignerFormProps) {
     }));
   }
 
-  function successorsOf(node: FlowNode): string[] {
-    const out: string[] = [];
-    if (node.next) {
-      out.push(node.next);
-    }
-    for (const branch of node.branches ?? []) {
-      if (branch.next) {
-        out.push(branch.next);
-      }
-    }
-    if (node.else_next) {
-      out.push(node.else_next);
-    }
-    for (const target of node.nexts ?? []) {
-      out.push(target);
-    }
-    if (node.join) {
-      out.push(node.join);
-    }
-    return [...new Set(out)];
-  }
-
   async function handlePublish() {
     if (!name.trim()) {
       Toast.warning(t('definition.nameRequired'));
@@ -451,7 +526,11 @@ function DesignerForm({ definitionId, initial }: DesignerFormProps) {
     setSaving(true);
     try {
       if (isEdit && definitionId) {
-        await publishVersion(definitionId, { flow }, idempotencyKey);
+        await publishVersion(
+          definitionId,
+          { flow, name: name.trim(), description: description.trim() || undefined },
+          idempotencyKey,
+        );
       } else {
         await createDefinition(
           { name: name.trim(), code: code.trim(), description: description.trim() || undefined, flow },
@@ -484,9 +563,13 @@ function DesignerForm({ definitionId, initial }: DesignerFormProps) {
         headerExtraContent={
           <Space>
             <Button onClick={() => navigate('/plugin/sand-workflow')}>{t('common.back')}</Button>
-            <Button theme="solid" type="primary" loading={saving} onClick={() => void handlePublish()}>
-              {t('common.publish')}
-            </Button>
+            {canSubmit ? (
+              <Button theme="solid" type="primary" loading={saving} onClick={() => void handlePublish()}>
+                {t('common.publish')}
+              </Button>
+            ) : (
+              <Typography.Text type="tertiary">{t('designer.noPermission')}</Typography.Text>
+            )}
           </Space>
         }
       >
@@ -547,46 +630,99 @@ function DesignerForm({ definitionId, initial }: DesignerFormProps) {
             </Dropdown>
           }
         >
-          <Space vertical style={{ width: '100%' }} spacing="medium">
-            {flow.nodes.map((node) => (
-              <div
-                key={node.id}
-                data-testid={`flow-node-${node.id}`}
-                style={{
-                  border: '1px solid var(--semi-color-border)',
-                  borderRadius: 8,
-                  padding: '10px 14px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                }}
-              >
-                <Tag color={TYPE_COLOR[node.type]}>{typeLabel(node.type)}</Tag>
-                <Typography.Text strong>{node.name ?? node.id}</Typography.Text>
-                {node.type === 'approve' ? (
-                  <Typography.Text type="tertiary" size="small">
-                    {(node.assignees ?? []).length > 0
-                      ? `${t('designer.assignees')}: ${(node.assignees ?? []).join(', ')}`
-                      : t('designer.assigneesRequired')}
+          <div style={{ overflowX: 'auto', paddingBottom: 8 }}>
+            <div style={{ position: 'relative', width: graphLayout.width, height: graphLayout.height, minWidth: '100%' }}>
+              <svg width={graphLayout.width} height={graphLayout.height} style={{ position: 'absolute', left: 0, top: 0 }}>
+                <defs>
+                  <marker id="sand-workflow-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                    <path d="M0,0 L8,4 L0,8 z" fill="var(--semi-color-text-2)" />
+                  </marker>
+                </defs>
+                {graphLayout.edges.map((edge) => {
+                  const from = graphLayout.positions.find((position) => position.node.id === edge.from);
+                  const to = graphLayout.positions.find((position) => position.node.id === edge.to);
+                  if (!from || !to) {
+                    return null;
+                  }
+                  const startX = from.x + NODE_WIDTH;
+                  const startY = from.y + NODE_HEIGHT / 2;
+                  const endX = to.x;
+                  const endY = to.y + NODE_HEIGHT / 2;
+                  const middleX = startX + Math.max(24, (endX - startX) / 2);
+                  return (
+                    <path
+                      key={`${edge.from}-${edge.to}`}
+                      d={`M ${startX} ${startY} C ${middleX} ${startY}, ${middleX} ${endY}, ${endX - 4} ${endY}`}
+                      fill="none"
+                      stroke="var(--semi-color-text-2)"
+                      strokeWidth={1.5}
+                      markerEnd="url(#sand-workflow-arrow)"
+                    />
+                  );
+                })}
+              </svg>
+              {graphLayout.positions.map(({ node, x, y }) => (
+                <div
+                  key={node.id}
+                  data-testid={`flow-node-${node.id}`}
+                  onClick={() => setEditingNode(node)}
+                  style={{
+                    position: 'absolute',
+                    left: x,
+                    top: y,
+                    width: NODE_WIDTH,
+                    minHeight: NODE_HEIGHT,
+                    boxSizing: 'border-box',
+                    border: '1px solid var(--semi-color-border)',
+                    borderRadius: 8,
+                    padding: 8,
+                    background: 'var(--semi-color-bg-2)',
+                    cursor: 'pointer',
+                    boxShadow: 'var(--semi-shadow-elevated)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                    <Tag color={TYPE_COLOR[node.type]} size="small">
+                      {typeLabel(node.type)}
+                    </Tag>
+                    {node.type !== 'start' && node.type !== 'end' ? (
+                      <Button
+                        size="small"
+                        type="danger"
+                        theme="borderless"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          removeNode(node.id);
+                        }}
+                      >
+                        {t('designer.deleteNode')}
+                      </Button>
+                    ) : null}
+                  </div>
+                  <Typography.Text strong ellipsis={{ showTooltip: true }} style={{ display: 'block', marginTop: 6 }}>
+                    {node.name ?? node.id}
                   </Typography.Text>
-                ) : null}
-                <span style={{ flex: 1 }} />
-                {successorsOf(node).map((target) => (
-                  <Tag key={target} size="small" color="grey">
-                    → {nodeById.get(target)?.name ?? target}
-                  </Tag>
-                ))}
-                <Button size="small" onClick={() => setEditingNode(node)}>
-                  {t('designer.editNode')}
-                </Button>
-                {node.type !== 'start' && node.type !== 'end' ? (
-                  <Button size="small" type="danger" theme="borderless" onClick={() => removeNode(node.id)}>
-                    {t('designer.deleteNode')}
+                  {node.type === 'approve' ? (
+                    <Typography.Text type="tertiary" size="small" ellipsis={{ showTooltip: true }} style={{ display: 'block' }}>
+                      {(node.assignees ?? []).length > 0
+                        ? `${t('designer.assignees')}: ${(node.assignees ?? []).join(', ')}`
+                        : t('designer.assigneesRequired')}
+                    </Typography.Text>
+                  ) : null}
+                  <Button
+                    size="small"
+                    style={{ marginTop: 4 }}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setEditingNode(node);
+                    }}
+                  >
+                    {t('designer.editNode')}
                   </Button>
-                ) : null}
-              </div>
-            ))}
-          </Space>
+                </div>
+              ))}
+            </div>
+          </div>
         </Card>
 
         {editingNode ? (

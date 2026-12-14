@@ -4,7 +4,9 @@
 import { adminDelete, adminGet, adminPost, adminPut } from '@/lib/adminClient';
 
 import type {
+  ActionResult,
   DefinitionDetail,
+  DefinitionPublishResult,
   FlowGraph,
   PageResult,
   TaskView,
@@ -50,7 +52,7 @@ export function getVersion(definitionId: string, versionId: string): Promise<Ver
 export function createDefinition(
   body: { name: string; code: string; description?: string; flow: FlowGraph },
   idempotencyKey?: string,
-): Promise<WorkflowDefinition> {
+): Promise<DefinitionPublishResult> {
   return adminPost(`${PREFIX}/definitions`, body, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
@@ -72,13 +74,13 @@ export function deleteDefinition(id: string, idempotencyKey?: string): Promise<n
   });
 }
 
-export function enableDefinition(id: string, idempotencyKey?: string): Promise<null> {
+export function enableDefinition(id: string, idempotencyKey?: string): Promise<WorkflowDefinition> {
   return adminPost(`${PREFIX}/definitions/${id}/enable`, undefined, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
 }
 
-export function disableDefinition(id: string, idempotencyKey?: string): Promise<null> {
+export function disableDefinition(id: string, idempotencyKey?: string): Promise<WorkflowDefinition> {
   return adminPost(`${PREFIX}/definitions/${id}/disable`, undefined, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
@@ -92,15 +94,15 @@ export function listVersions(id: string, cursor?: string): Promise<PageResult<Wo
 
 export function publishVersion(
   id: string,
-  body: { flow: FlowGraph },
+  body: { flow: FlowGraph; name?: string; description?: string },
   idempotencyKey?: string,
-): Promise<WorkflowVersion> {
+): Promise<DefinitionPublishResult> {
   return adminPost(`${PREFIX}/definitions/${id}/versions`, body, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
 }
 
-export function disableVersion(id: string, versionId: string, idempotencyKey?: string): Promise<null> {
+export function disableVersion(id: string, versionId: string, idempotencyKey?: string): Promise<{ state: string }> {
   return adminPost(`${PREFIX}/definitions/${id}/versions/${versionId}/disable`, undefined, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
@@ -133,13 +135,13 @@ export function getTimeline(id: string): Promise<{ items: TimelineEntry[] }> {
   return adminGet(`${PREFIX}/instances/${id}/timeline`);
 }
 
-export function approveTask(taskId: string, comment?: string, idempotencyKey?: string): Promise<null> {
+export function approveTask(taskId: string, comment?: string, idempotencyKey?: string): Promise<ActionResult> {
   return adminPost(`${PREFIX}/tasks/${taskId}/approvals`, { comment }, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
 }
 
-export function rejectTask(taskId: string, comment?: string, idempotencyKey?: string): Promise<null> {
+export function rejectTask(taskId: string, comment?: string, idempotencyKey?: string): Promise<ActionResult> {
   return adminPost(`${PREFIX}/tasks/${taskId}/rejections`, { comment }, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
@@ -149,7 +151,7 @@ export function returnTask(
   taskId: string,
   body: { target_node: string; comment?: string },
   idempotencyKey?: string,
-): Promise<null> {
+): Promise<ActionResult> {
   return adminPost(`${PREFIX}/tasks/${taskId}/returns`, body, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
@@ -159,7 +161,7 @@ export function transferTask(
   taskId: string,
   body: { target_user_id: number; comment?: string },
   idempotencyKey?: string,
-): Promise<null> {
+): Promise<ActionResult> {
   return adminPost(`${PREFIX}/tasks/${taskId}/transfers`, body, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
@@ -169,20 +171,26 @@ export function addSignTask(
   taskId: string,
   body: { target_user_ids: number[]; comment?: string },
   idempotencyKey?: string,
-): Promise<null> {
+): Promise<ActionResult> {
   return adminPost(`${PREFIX}/tasks/${taskId}/add-signs`, body, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
 }
 
-export function withdrawInstance(id: string, idempotencyKey?: string): Promise<null> {
+export function withdrawInstance(id: string, idempotencyKey?: string): Promise<ActionResult> {
   return adminPost(`${PREFIX}/instances/${id}/withdrawals`, undefined, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
 }
 
-export function terminateInstance(id: string, idempotencyKey?: string): Promise<null> {
+export function terminateInstance(id: string, idempotencyKey?: string): Promise<ActionResult> {
   return adminPost(`${PREFIX}/instances/${id}/terminations`, undefined, {
+    idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
+  });
+}
+
+export function readCopy(copyId: string, idempotencyKey?: string): Promise<{ read: boolean }> {
+  return adminPost(`${PREFIX}/copies/${copyId}/read`, undefined, {
     idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
   });
 }

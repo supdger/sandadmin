@@ -69,6 +69,21 @@ describe('validateFlow', () => {
     expect(codes).toContain('parallel_join_missing');
   });
 
+  it('flags a parallel branch that bypasses the join node', () => {
+    const graph: FlowGraph = {
+      version: 1,
+      nodes: [
+        { id: 'start', type: 'start', name: '开始', next: 'p1' },
+        { id: 'p1', type: 'parallel', name: '并行', nexts: ['a1', 'a2'], join: 'j1' },
+        { id: 'a1', type: 'approve', name: '审批1', assignees: [1], mode: 'any', next: 'j1' },
+        { id: 'a2', type: 'approve', name: '审批2', assignees: [2], mode: 'any', next: 'end' },
+        { id: 'j1', type: 'join', name: '汇聚', next: 'end' },
+        { id: 'end', type: 'end', name: '结束' },
+      ],
+    };
+    expect(validateFlow(graph).map((issue) => issue.code)).toContain('parallel_branch_unreachable');
+  });
+
   it('accepts parallel split wired to a join node', () => {
     const graph: FlowGraph = {
       version: 1,

@@ -17,6 +17,7 @@ export interface FlowIssue {
     | 'approve_mode_required'
     | 'parallel_nexts_required'
     | 'parallel_join_missing'
+    | 'parallel_branch_unreachable'
     | 'join_without_parallel'
     | 'condition_branch_incomplete'
     | 'duplicate_node_id';
@@ -44,9 +45,6 @@ function successors(node: FlowNode): string[] {
   if (node.type === 'parallel') {
     for (const n of node.nexts ?? []) {
       out.push(n);
-    }
-    if (node.join) {
-      out.push(node.join);
     }
   }
   return out;
@@ -100,6 +98,31 @@ export function validateFlow(flow: FlowGraph): FlowIssue[] {
       }
       if (!node.join || !byId.has(node.join) || byId.get(node.join)?.type !== 'join') {
         issues.push({ code: 'parallel_join_missing', node_id: node.id });
+      } else {
+        for (const branch of node.nexts ?? []) {
+          const pending = [branch];
+          const seen = new Set<string>();
+          let reachesJoin = branch === node.join;
+          while (!reachesJoin && pending.length > 0) {
+            const current = byId.get(pending.pop() as string);
+            if (!current || seen.has(current.id)) {
+              continue;
+            }
+            seen.add(current.id);
+            for (const target of successors(current)) {
+              if (target === node.join) {
+                reachesJoin = true;
+                break;
+              }
+              if (byId.has(target) && !seen.has(target)) {
+                pending.push(target);
+              }
+            }
+          }
+          if (!reachesJoin) {
+            issues.push({ code: 'parallel_branch_unreachable', node_id: node.id, detail: branch });
+          }
+        }
       }
     }
     if (node.type === 'condition') {

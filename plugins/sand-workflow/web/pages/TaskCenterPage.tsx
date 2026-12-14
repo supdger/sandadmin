@@ -29,6 +29,7 @@ import {
   getInstance,
   getTimeline,
   listTasks,
+  readCopy,
   rejectTask,
   returnTask,
   transferTask,
@@ -58,10 +59,21 @@ interface QuickApprovalFormProps {
 function QuickApprovalForm({ task, onClose }: QuickApprovalFormProps) {
   const { t } = useTranslation('plugin-sand-workflow');
   const canApprove = useCan('sand_workflow:task:approve');
+  const canReject = useCan('sand_workflow:task:reject');
+  const canAddSign = useCan('sand_workflow:task:addsign');
   const canReturn = useCan('sand_workflow:task:return');
   const canTransfer = useCan('sand_workflow:task:transfer');
 
-  const [action, setAction] = useState<ActionKind>('approve');
+  const firstAction: ActionKind = canApprove
+    ? 'approve'
+    : canReject
+      ? 'reject'
+      : canReturn
+        ? 'return'
+        : canTransfer
+          ? 'transfer'
+          : 'addSign';
+  const [action, setAction] = useState<ActionKind>(firstAction);
   const [comment, setComment] = useState('');
   const [returnTarget, setReturnTarget] = useState('');
   const [transferAssignee, setTransferAssignee] = useState('');
@@ -139,12 +151,9 @@ function QuickApprovalForm({ task, onClose }: QuickApprovalFormProps) {
 
   const actionOptions = [
     ...(canApprove
-      ? [
-          { value: 'approve', label: t('task.approve') },
-          { value: 'reject', label: t('task.reject') },
-          { value: 'addSign', label: t('task.addSign') },
-        ]
-      : []),
+      ? [{ value: 'approve', label: t('task.approve') }] : []),
+    ...(canReject ? [{ value: 'reject', label: t('task.reject') }] : []),
+    ...(canAddSign ? [{ value: 'addSign', label: t('task.addSign') }] : []),
     ...(canReturn ? [{ value: 'return', label: t('task.returnBack') }] : []),
     ...(canTransfer ? [{ value: 'transfer', label: t('task.transfer') }] : []),
   ];
@@ -156,7 +165,7 @@ function QuickApprovalForm({ task, onClose }: QuickApprovalFormProps) {
           data={[
             { key: t('task.columnDefinition'), value: task.instance_title },
             { key: t('task.columnNode'), value: task.node_name },
-            { key: t('task.columnStarter'), value: task.assignee_id },
+            { key: t('task.assignee'), value: task.assignee_id },
           ]}
         />
         <Radio.Group
@@ -263,7 +272,7 @@ function InstanceDrawer({ instanceId, onClose }: InstanceDrawerProps) {
               data={[
                 { key: t('task.columnDefinition'), value: detail.instance.title },
                 { key: t('task.starter'), value: detail.instance.started_by },
-                { key: t('task.instanceState'), value: detail.instance.state },
+                { key: t('task.instanceState'), value: t(`task.state${translationPart(detail.instance.state)}`, detail.instance.state) },
                 { key: t('task.startTime'), value: detail.instance.create_time },
               ]}
             />
@@ -271,7 +280,7 @@ function InstanceDrawer({ instanceId, onClose }: InstanceDrawerProps) {
             <Timeline>
               {timelineItems.map((entry) => (
                 <Timeline.Item key={entry.id} time={entry.create_time}>
-                  {`${entry.node_name} · ${entry.actor_id ?? '-'} · ${entry.action}`}
+                  {`${entry.node_name} · ${entry.actor_id ?? '-'} · ${t(`task.action${translationPart(entry.action)}`, entry.action)}`}
                   {entry.comment ? `：${entry.comment}` : ''}
                 </Timeline.Item>
               ))}
@@ -285,10 +294,14 @@ function InstanceDrawer({ instanceId, onClose }: InstanceDrawerProps) {
 
 const VIEWS: TaskView[] = ['todo', 'done', 'mine', 'cc'];
 
-const STATE_OPTIONS = ['running', 'approved', 'rejected', 'returned', 'completed', 'withdrawn', 'terminated'];
+const STATE_OPTIONS = ['running', 'completed', 'rejected', 'withdrawn', 'terminated'];
 
 function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+function translationPart(value: string): string {
+  return value.split('_').map(capitalize).join('');
 }
 
 type ViewRow = WorkflowTask | WorkflowInstance | WorkflowCopy;
@@ -301,6 +314,11 @@ export default function TaskCenterPage() {
   const { t } = useTranslation('plugin-sand-workflow');
   const queryClient = useQueryClient();
   const canApprove = useCan('sand_workflow:task:approve');
+  const canReject = useCan('sand_workflow:task:reject');
+  const canAddSign = useCan('sand_workflow:task:addsign');
+  const canReturn = useCan('sand_workflow:task:return');
+  const canTransfer = useCan('sand_workflow:task:transfer');
+  const canAct = canApprove || canReject || canAddSign || canReturn || canTransfer;
 
   const [view, setView] = useState<TaskView>('todo');
   const [state, setState] = useState<string | undefined>(undefined);
@@ -318,6 +336,16 @@ export default function TaskCenterPage() {
 
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: ['sand-workflow', 'tasks'] });
+  }
+
+  async function handleReadCopy(row: WorkflowCopy) {
+    try {
+      await readCopy(row.id);
+      Toast.success(t('task.markReadSuccess'));
+      refresh();
+    } catch (error) {
+      Toast.error(errorText(error, t('common.operateFailed')));
+    }
   }
 
   const viewLabel: Record<TaskView, string> = {
@@ -348,8 +376,13 @@ export default function TaskCenterPage() {
       title: t('common.status'),
       dataIndex: 'state',
       render: (_: unknown, row: ViewRow) => {
-        const value = view === 'mine' ? (row as WorkflowInstance).state : (row as WorkflowTask).state;
-        return <Tag>{t(`task.state${capitalize(value)}`, value)}</Tag>;
+        const value =
+          view === 'mine'
+            ? (row as WorkflowInstance).state
+            : view === 'cc'
+              ? ((row as WorkflowCopy).instance_state ?? '')
+              : (row as WorkflowTask).state;
+        return value === '' ? '-' : <Tag>{t(`task.state${translationPart(value)}`, value)}</Tag>;
       },
     },
     ...(view === 'cc'
@@ -370,9 +403,14 @@ export default function TaskCenterPage() {
       width: 200,
       render: (_: unknown, row: ViewRow) => (
         <Space>
-          {view === 'todo' && canApprove ? (
+          {view === 'todo' && canAct ? (
             <Button size="small" theme="solid" onClick={() => setApprovalTask(row as WorkflowTask)}>
               {t('task.quickApprove')}
+            </Button>
+          ) : null}
+          {view === 'cc' && !(row as WorkflowCopy).read_time ? (
+            <Button size="small" theme="borderless" onClick={() => void handleReadCopy(row as WorkflowCopy)}>
+              {t('task.markRead')}
             </Button>
           ) : null}
           <Button size="small" theme="borderless" onClick={() => setInstanceId(rowInstanceId(row))}>
@@ -385,22 +423,30 @@ export default function TaskCenterPage() {
 
   return (
     <Card title={t('task.centerTitle')}>
-      <Tabs activeKey={view} onChange={(key) => setView(key as TaskView)}>
+      <Tabs
+        activeKey={view}
+        onChange={(key) => {
+          setView(key as TaskView);
+          setState(undefined);
+        }}
+      >
         {VIEWS.map((item) => (
           <Tabs.TabPane key={item} tab={viewLabel[item]} itemKey={item} />
         ))}
       </Tabs>
 
-      <Space style={{ marginBottom: 16 }}>
-        <Select
-          value={state}
-          onChange={(value) => setState(value as string | undefined)}
-          placeholder={t('task.stateFilterPlaceholder')}
-          style={{ width: 180 }}
-          showClear
-          optionList={STATE_OPTIONS.map((value) => ({ value, label: t(`task.state${capitalize(value)}`) }))}
-        />
-      </Space>
+      {view === 'mine' ? (
+        <Space style={{ marginBottom: 16 }}>
+          <Select
+            value={state}
+            onChange={(value) => setState(value as string | undefined)}
+            placeholder={t('task.stateFilterPlaceholder')}
+            style={{ width: 180 }}
+            showClear
+            optionList={STATE_OPTIONS.map((value) => ({ value, label: t(`task.state${translationPart(value)}`) }))}
+          />
+        </Space>
+      ) : null}
 
       <Spin spinning={listQuery.isPending}>
         {listQuery.isError && items.length === 0 ? (

@@ -45,7 +45,7 @@ interface VersionsDrawerProps {
 
 function VersionsDrawer({ definition, onClose }: VersionsDrawerProps) {
   const { t } = useTranslation('plugin-sand-workflow');
-  const canPublish = useCan('sand_workflow:definition:publish');
+  const canDisable = useCan('sand_workflow:definition:disable');
   const queryClient = useQueryClient();
 
   const queryKey = ['sand-workflow', 'versions', definition?.id] as const;
@@ -88,7 +88,7 @@ function VersionsDrawer({ definition, onClose }: VersionsDrawerProps) {
           {
             title: t('definition.versionNumber'),
             dataIndex: 'revision',
-            render: (revision: number) => `v${revision}`,
+            render: (revision: number) => t('definition.versionLabel', { number: revision }),
           },
           {
             title: t('common.status'),
@@ -104,7 +104,7 @@ function VersionsDrawer({ definition, onClose }: VersionsDrawerProps) {
           {
             title: t('common.actions'),
             render: (_: unknown, record: WorkflowVersion) =>
-              canPublish && record.state === 'published' ? (
+              canDisable && record.state === 'published' ? (
                 <Popconfirm
                   title={t('common.confirm')}
                   content={t('definition.versionDisableConfirm')}
@@ -138,6 +138,9 @@ export default function DefinitionListPage() {
   const queryClient = useQueryClient();
   const canCreate = useCan('sand_workflow:definition:create');
   const canPublish = useCan('sand_workflow:definition:publish');
+  const canUpdate = useCan('sand_workflow:definition:update');
+  const canDisable = useCan('sand_workflow:definition:disable');
+  const canDelete = useCan('sand_workflow:definition:delete');
 
   const [keywordInput, setKeywordInput] = useState('');
   const [filters, setFilters] = useState<{ keyword?: string; status?: number }>({});
@@ -254,8 +257,7 @@ export default function DefinitionListPage() {
                   <Button size="small" theme="borderless" onClick={() => setVersionsOf(record)}>
                     {t('definition.versions')}
                   </Button>
-                  {canPublish ? (
-                    record.status === 1 ? (
+                  {record.status === 1 && canDisable ? (
                       <Button
                         size="small"
                         theme="borderless"
@@ -264,18 +266,18 @@ export default function DefinitionListPage() {
                       >
                         {t('common.disable')}
                       </Button>
-                    ) : (
-                      <Button
-                        size="small"
-                        theme="borderless"
-                        type="primary"
-                        onClick={() => void runAction(() => enableDefinition(record.id))}
-                      >
-                        {t('common.enable')}
-                      </Button>
-                    )
+                    ) : null}
+                  {record.status !== 1 && canUpdate ? (
+                    <Button
+                      size="small"
+                      theme="borderless"
+                      type="primary"
+                      onClick={() => void runAction(() => enableDefinition(record.id))}
+                    >
+                      {t('common.enable')}
+                    </Button>
                   ) : null}
-                  {canCreate ? (
+                  {canDelete ? (
                     <Button
                       size="small"
                       theme="borderless"
