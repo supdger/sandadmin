@@ -91,11 +91,74 @@ clear_markers() {
     rm -f "$MARKERS/db-probe" "$MARKERS/phpunit"
 }
 
+run_outer_regression() {
+    local name="$1" log="$2"
+    shift 2
+    if "$@" >"$log" 2>&1; then
+        PASSED=$((PASSED + 1))
+        echo "PASS $name"
+    else
+        FAILED=$((FAILED + 1))
+        echo "FAIL ${name}：外层环境下的回归脚本未通过，日志如下"
+        sed 's/^/  /' "$log"
+    fi
+}
+
+if [ "${PRE_MERGE_DB_CONFIG_TEST_INNER:-}" != "1" ]; then
+    run_outer_regression "pgsql 外层合法完整档下全部用例通过" "$WORK/outer-pgsql.log" \
+        env \
+        PRE_MERGE_DB=pgsql \
+        PRE_MERGE_DB_HOST=127.0.0.1 \
+        PRE_MERGE_DB_PORT=5432 \
+        PRE_MERGE_DB_NAME=sand_test \
+        PRE_MERGE_DB_USER=postgres \
+        PRE_MERGE_DB_PASSWORD= \
+        SAND_TEST_DB_URL='pgsql://postgres@127.0.0.1:5432/sand_test' \
+        SAND_TEST_PGSQL_URL='pgsql://postgres@127.0.0.1:5432/sand_test' \
+        SAND_TEST_MYSQL_URL='mysql://root@127.0.0.1:3306/sand_test' \
+        PRE_MERGE_DB_CONFIG_TEST_INNER=1 \
+        bash "$REPO/tests/pre-merge-db-config-test.sh"
+
+    run_outer_regression "mysql84 外层合法完整档下全部用例通过" "$WORK/outer-mysql84.log" \
+        env \
+        PRE_MERGE_DB=mysql84 \
+        PRE_MERGE_DB_HOST=127.0.0.1 \
+        PRE_MERGE_DB_PORT=3306 \
+        PRE_MERGE_DB_NAME=sand_test \
+        PRE_MERGE_DB_USER=root \
+        PRE_MERGE_DB_PASSWORD= \
+        SAND_TEST_DB_URL='mysql://root@127.0.0.1:3306/sand_test' \
+        SAND_TEST_PGSQL_URL='pgsql://postgres@127.0.0.1:5432/sand_test' \
+        SAND_TEST_MYSQL_URL='mysql://root@127.0.0.1:3306/sand_test' \
+        PRE_MERGE_DB_CONFIG_TEST_INNER=1 \
+        bash "$REPO/tests/pre-merge-db-config-test.sh"
+
+    echo
+    echo "通过 ${PASSED}，失败 ${FAILED}"
+    if [ "$FAILED" -eq 0 ]; then
+        exit 0
+    fi
+    exit 1
+fi
+
+DB_CONFIG_VARS=(
+    PRE_MERGE_DB
+    PRE_MERGE_DB_HOST
+    PRE_MERGE_DB_PORT
+    PRE_MERGE_DB_NAME
+    PRE_MERGE_DB_USER
+    PRE_MERGE_DB_PASSWORD
+    SAND_TEST_DB_URL
+    SAND_TEST_PGSQL_URL
+    SAND_TEST_MYSQL_URL
+)
+
 run_pre_merge() {
     local log="$1"
     shift
     (
         cd "$FIXTURE" || exit 99
+        unset "${DB_CONFIG_VARS[@]}"
         PRE_MERGE_TEST_MARKERS="$MARKERS" \
         SAND_TEST_ONLINE_PLAN=online-plan \
         "$@" bash tools/pre-merge.sh --full
