@@ -50,6 +50,7 @@ final class AiRealtimeIntegrationTest extends TestCase
         $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         $server = null;
         $cleanup = [];
+        $taskPublicId = null;
         try {
             AiTestSchema::reset($conn);
             AiTestSchema::seedOrgs($conn, [1, 2]);
@@ -57,10 +58,7 @@ final class AiRealtimeIntegrationTest extends TestCase
             $clock = new FixedClock();
             $ids = new SnowflakeGenerator(1, $clock, 10);
             $keys = EnvKeyProvider::fromSpec('v1=' . base64_encode(str_repeat('k', 32)), '');
-            $gate = new OutboundAddressGate(
-                ['127.0.0.1', 'localhost'],
-                static fn (string $host): array => $host === 'localhost' ? ['127.0.0.1'] : [],
-            );
+            $gate = new OutboundAddressGate(['127.0.0.1', 'localhost']);
             $factory = AiModuleFactory::fromConnection($conn, $keys, $gate, $ids, $clock);
             [$deptOne, $roleOne, $actorOne] = $this->seedActor($conn, [
                 'ai:provider:index',
@@ -84,7 +82,7 @@ final class AiRealtimeIntegrationTest extends TestCase
             ];
 
             $secret = 'sk-live-123456789abcd';
-            $endpoint = str_replace('127.0.0.1', 'localhost', $server->url);
+            $endpoint = $server->url;
             $provider = $factory->providers->create(1, $actorOne, [
                 'name' => '本地 OpenAI',
                 'driver' => 'openai',
@@ -114,6 +112,7 @@ final class AiRealtimeIntegrationTest extends TestCase
                 'driver' => 'openai',
                 'endpoint' => $endpoint,
                 'model' => 'test-model',
+                'version' => $provider['version'],
                 'status' => 1,
             ]);
             self::assertSame('abcd', $kept['key_last4']);
@@ -124,6 +123,7 @@ final class AiRealtimeIntegrationTest extends TestCase
                 'endpoint' => $endpoint,
                 'model' => 'test-model',
                 'api_key' => 'sk-live-123456789efgh',
+                'version' => $kept['version'],
                 'status' => 1,
             ]);
             self::assertSame('efgh', $rotated['key_last4']);
@@ -133,6 +133,7 @@ final class AiRealtimeIntegrationTest extends TestCase
                 'endpoint' => $endpoint,
                 'model' => 'test-model',
                 'api_key' => $secret,
+                'version' => $rotated['version'],
                 'status' => 2,
             ]);
             self::assertSame(2, $disabled['status']);
@@ -141,6 +142,7 @@ final class AiRealtimeIntegrationTest extends TestCase
                 'driver' => 'openai',
                 'endpoint' => $endpoint,
                 'model' => 'test-model',
+                'version' => $disabled['version'],
             ]);
             self::assertSame(2, $preserved['status'], '编辑未传状态时不能悄悄改回启用');
             $factory->providers->update(1, $actorOne, (int) $provider['id'], [
@@ -149,8 +151,70 @@ final class AiRealtimeIntegrationTest extends TestCase
                 'endpoint' => $endpoint,
                 'model' => 'test-model',
                 'api_key' => $secret,
+                'version' => $preserved['version'],
                 'status' => 1,
             ]);
+            $currentVersion = $factory->providers->require((int) $provider['id'], 1)->version;
+            try {
+                $factory->providers->update(1, $actorOne, (int) $provider['id'], [
+                    'name' => '本地 OpenAI',
+                    'driver' => 'openai',
+                    'endpoint' => $endpoint,
+                    'model' => 'test-model',
+                    'version' => 1,
+                    'status' => 1,
+                ]);
+                self::fail('过期版本必须返回冲突');
+            } catch (AiModuleException $error) {
+                self::assertSame('STALE_VERSION', $error->errorCode);
+            }
+            try {
+                $factory->providers->update(1, $actorOne, (int) $provider['id'], [
+                    'name' => '本地 OpenAI',
+                    'driver' => 'openai',
+                    'endpoint' => 'http://127.0.0.1:1',
+                    'model' => 'test-model',
+                    'version' => $currentVersion,
+                    'status' => 1,
+                ]);
+                self::fail('换上游地址时必须重新提交密钥');
+            } catch (AiModuleException $error) {
+                self::assertSame('VALIDATION_FAILED', $error->errorCode);
+                self::assertArrayHasKey('api_key', $error->fields);
+            }
+            try {
+                $factory->providers->create(1, $actorOne, [
+                    'name' => '公网明文',
+                    'driver' => 'openai',
+                    'endpoint' => 'http://8.8.8.8',
+                    'model' => 'test-model',
+                    'api_key' => $secret,
+                    'status' => 1,
+                ]);
+                self::fail('公网 HTTP 供应商必须拒绝');
+            } catch (AiModuleException $error) {
+                self::assertSame('VALIDATION_FAILED', $error->errorCode);
+                self::assertArrayHasKey('endpoint', $error->fields);
+            }
+            $temporary = $factory->providers->create(1, $actorOne, [
+                'name' => '删除后重建',
+                'driver' => 'openai',
+                'endpoint' => $endpoint,
+                'model' => 'test-model',
+                'api_key' => $secret,
+                'status' => 1,
+            ]);
+            $factory->providers->delete(1, $actorOne, (int) $temporary['id']);
+            $recreated = $factory->providers->create(1, $actorOne, [
+                'name' => '删除后重建',
+                'driver' => 'openai',
+                'endpoint' => $endpoint,
+                'model' => 'test-model',
+                'api_key' => $secret,
+                'status' => 1,
+            ]);
+            self::assertSame('删除后重建', $recreated['name']);
+            $factory->providers->delete(1, $actorOne, (int) $recreated['id']);
             try {
                 $factory->providers->require((int) $provider['id'], 2);
                 self::fail('其他组织不能读取这个供应商');
@@ -216,9 +280,32 @@ final class AiRealtimeIntegrationTest extends TestCase
             self::assertArrayHasKey('database_ok', $direct->output);
             self::assertSame('1.1.0', $direct->output['release_version']);
             self::assertGreaterThan(0, $direct->output['migration_count']);
-            foreach (['audit_log_summary', 'task_queue_status', 'org_role_stats'] as $tool) {
-                $outcome = $factory->sandbox->invoke(new AiToolContext(1, $actorOne, 'req-' . $tool), $tool, []);
-                self::assertTrue($outcome->succeeded(), $tool . ' 必须真实执行且通过输出校验');
+            $taskPublicId = '11111111-2222-4333-8444-555555555555';
+            $conn->insert('sand_system_task_run', [
+                'public_id' => $taskPublicId,
+                'type' => 'demo.ai_regression',
+                'state' => 'running',
+                'progress' => 20,
+                'created_by' => $actorOne,
+                'lease_expire_time' => gmdate('Y-m-d H:i:s', time() + 3600),
+            ]);
+            $previousTimezone = date_default_timezone_get();
+            date_default_timezone_set('Asia/Shanghai');
+            try {
+                foreach (['audit_log_summary', 'task_queue_status', 'org_role_stats'] as $tool) {
+                    $outcome = $factory->sandbox->invoke(new AiToolContext(1, $actorOne, 'req-' . $tool), $tool, []);
+                    self::assertTrue($outcome->succeeded(), $tool . ' 必须真实执行且通过输出校验');
+                    if ($tool === 'task_queue_status') {
+                        self::assertSame(0, $outcome->output['expired_lease_count'], '未到期 UTC 租约不能因本地时区误判过期');
+                        $items = $outcome->output['items'] ?? [];
+                        self::assertIsArray($items);
+                        $firstItem = $items[0] ?? [];
+                        self::assertIsArray($firstItem);
+                        self::assertSame($taskPublicId, $firstItem['id'] ?? null, '任务工具必须返回 public_id');
+                    }
+                }
+            } finally {
+                date_default_timezone_set($previousTimezone);
             }
             try {
                 $factory->conversations->rename(1, $actorTwo, (int) $conversation['id'], ['title' => '越权改名']);
@@ -232,6 +319,19 @@ final class AiRealtimeIntegrationTest extends TestCase
             } catch (AiModuleException $error) {
                 self::assertSame('NOT_FOUND', $error->errorCode);
             }
+            try {
+                $factory->conversations->rename(1, $actorOne, (int) $conversation['id'], ['title' => '过期改名', 'version' => 99]);
+                self::fail('过期会话版本必须返回冲突');
+            } catch (AiModuleException $error) {
+                self::assertSame('STALE_VERSION', $error->errorCode);
+            }
+            $factory->conversations->rename(1, $actorOne, (int) $conversation['id'], [
+                'title' => '系统诊断已改名',
+                'version' => $conversation['version'],
+            ]);
+            $renamedConversation = $factory->conversations->require(1, $actorOne, (int) $conversation['id']);
+            self::assertSame('系统诊断已改名', $renamedConversation['title']);
+            self::assertSame(2, $renamedConversation['version']);
 
             [$frames, $activeAfter] = $this->runStream($factory, $conn, (int) $conversation['id'], $actorOne, '请查询系统健康');
             self::assertStringContainsString('event: tool_start', $frames);
@@ -266,6 +366,15 @@ final class AiRealtimeIntegrationTest extends TestCase
             self::assertStringContainsString('event: done', $rateFrames);
             self::assertSame(0, $rateActive, '上游限流后必须释放流式资源');
 
+            [$missingFrames, $missingActive] = $this->runStream($factory, $conn, (int) $conversation['id'], $actorOne, '缺少结束标记');
+            self::assertStringContainsString('event: error', $missingFrames);
+            self::assertStringContainsString('完整结束标记', $missingFrames);
+            self::assertSame(0, $missingActive, '缺少上游结束标记时必须按失败释放资源');
+            [$oversizeFrames, $oversizeActive] = $this->runStream($factory, $conn, (int) $conversation['id'], $actorOne, '超大事件');
+            self::assertStringContainsString('event: error', $oversizeFrames);
+            self::assertStringContainsString('上游单条事件过大', $oversizeFrames);
+            self::assertSame(0, $oversizeActive, '上游事件超限时必须中止并释放资源');
+
             $disconnectConversation = $factory->conversations->create(1, $actorOne, [
                 'provider_id' => $provider['id'],
                 'title' => '断连验证',
@@ -287,7 +396,7 @@ final class AiRealtimeIntegrationTest extends TestCase
             fclose($disconnectPeer);
 
             $messages = $factory->conversations->messages(1, $actorOne, (int) $conversation['id'], ['limit' => 10]);
-            self::assertCount(4, $messages['items']);
+            self::assertCount(8, $messages['items']);
             $assistant = null;
             $user = null;
             foreach ($messages['items'] as $item) {
@@ -307,6 +416,9 @@ final class AiRealtimeIntegrationTest extends TestCase
             $auditCount = $conn->fetchOne('SELECT COUNT(*) FROM sand_ai_tool_audit');
             self::assertSame(6, is_numeric($auditCount) ? (int) $auditCount : -1);
         } finally {
+            if (is_string($taskPublicId)) {
+                $conn->delete('sand_system_task_run', ['public_id' => $taskPublicId]);
+            }
             foreach ($cleanup as $pair) {
                 [$table, $id] = $pair;
                 if ($id > 0) {

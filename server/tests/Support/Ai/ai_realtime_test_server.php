@@ -47,6 +47,14 @@ if (str_starts_with($path, '/slow/')) {
     sleep(5);
 }
 
+if (str_starts_with($path, '/truncated/')) {
+    header('content-type: text/event-stream');
+    header('content-length: 100');
+    echo "data: partial\n\n";
+    flush();
+    return;
+}
+
 header('content-type: text/event-stream');
 header('cache-control: no-cache');
 while (ob_get_level() > 0) {
@@ -77,6 +85,17 @@ if ($path === '/v1/messages') {
     }
     $send(['type' => 'message_delta', 'usage' => ['output_tokens' => 6]], 'message_delta');
     $send(['type' => 'message_stop'], 'message_stop');
+    return;
+}
+
+if (str_contains($input, '缺少结束标记')) {
+    $send(['choices' => [['delta' => ['content' => '只有半截'], 'finish_reason' => null]]]);
+    return;
+}
+
+if (str_contains($input, '超大事件')) {
+    echo 'data: ' . str_repeat('x', 270000);
+    flush();
     return;
 }
 
