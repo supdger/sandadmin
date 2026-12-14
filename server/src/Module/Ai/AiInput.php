@@ -75,6 +75,24 @@ final class AiInput
         return $status;
     }
 
+    /** @param array<string, mixed> $body */
+    public static function version(array $body): int
+    {
+        $value = $body['version'] ?? null;
+        if (is_int($value)) {
+            $version = $value;
+        } elseif (is_string($value) && preg_match('/^[1-9][0-9]{0,9}$/', $value) === 1) {
+            $version = (int) $value;
+        } else {
+            throw AiModuleException::invalid(['version' => [ErrorText::detail('integer_format_invalid')]]);
+        }
+        if ($version < 1) {
+            throw AiModuleException::invalid(['version' => [ErrorText::detail('integer_format_invalid')]]);
+        }
+
+        return $version;
+    }
+
     /** @param array<string, mixed> $query */
     public static function limit(array $query, int $default = 20): int
     {

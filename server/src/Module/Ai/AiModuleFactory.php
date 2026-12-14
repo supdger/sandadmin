@@ -49,8 +49,17 @@ final readonly class AiModuleFactory
         $clock ??= new SystemClock();
         $ids ??= SnowflakeRuntime::generator();
         $keys ??= EnvKeyProvider::fromEnv();
-        $gate ??= new OutboundAddressGate();
-        $client = new CurlOutboundClient([], $gate);
+        $rawOutbound = function_exists('config') ? config('outbound') : null;
+        $outbound = [];
+        if (is_array($rawOutbound)) {
+            foreach ($rawOutbound as $key => $value) {
+                if (is_string($key)) {
+                    $outbound[$key] = $value;
+                }
+            }
+        }
+        $gate ??= new OutboundAddressGate(self::parseStringList($outbound, 'allow_private_hosts'));
+        $client = new CurlOutboundClient($outbound, $gate);
         $providers = new AiProviderService(new AiProviderRepository($connection, $clock), $keys, $ids, $client, $gate);
         $conversations = new AiConversationService(new AiConversationRepository($connection, $clock), $providers, $ids);
         $registry = new AiToolRegistry();
@@ -81,5 +90,29 @@ final readonly class AiModuleFactory
             $this->gate,
             $ticker ?? new WorkermanTicker(),
         );
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     *
+     * @return list<string>
+     */
+    private static function parseStringList(array $config, string $key): array
+    {
+        $value = $config[$key] ?? null;
+        if (is_string($value)) {
+            $value = explode(',', $value);
+        }
+        if (!is_array($value)) {
+            return [];
+        }
+        $list = [];
+        foreach ($value as $item) {
+            if (is_string($item) && trim($item) !== '') {
+                $list[] = trim($item);
+            }
+        }
+
+        return $list;
     }
 }

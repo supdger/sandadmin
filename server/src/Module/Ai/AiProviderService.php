@@ -66,7 +66,14 @@ final readonly class AiProviderService
     public function update(int $orgId, int $actorId, int $id, array $body): array
     {
         $current = $this->require($id, $orgId);
+        $expectedVersion = AiInput::version($body);
+        if ($expectedVersion !== $current->version) {
+            throw AiModuleException::conflict(ErrorText::detail('ai_provider_concurrent_conflict'));
+        }
         $input = $this->input($body, false, $orgId);
+        if ($input['key_ciphertext'] === null && self::origin($input['endpoint']) !== self::origin($current->endpoint)) {
+            throw AiModuleException::invalid(['api_key' => [ErrorText::detail('ai_api_key_required')]]);
+        }
         if ($this->providers->nameExists($orgId, $input['name'], $id)) {
             throw AiModuleException::invalid(['name' => [ErrorText::detail('ai_provider_name_taken')]]);
         }
@@ -195,12 +202,32 @@ final readonly class AiProviderService
             throw AiModuleException::invalid(['endpoint' => [ErrorText::detail('ai_provider_endpoint_scheme_invalid')]]);
         }
         try {
-            $this->gate->resolve($endpoint);
+            $ips = $this->gate->resolve($endpoint);
         } catch (\Sandadmin\Domain\Http\OutboundException) {
             throw AiModuleException::invalid(['endpoint' => [ErrorText::detail('ai_provider_endpoint_ssrf')]]);
         }
+        if ($scheme === 'http') {
+            foreach ($ips as $ip) {
+                if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
+                    throw AiModuleException::invalid(['endpoint' => [ErrorText::detail('ai_provider_endpoint_scheme_invalid')]]);
+                }
+            }
+        }
 
         return $endpoint;
+    }
+
+    private static function origin(string $endpoint): string
+    {
+        $parts = parse_url($endpoint);
+        if (!is_array($parts) || !is_string($parts['scheme'] ?? null) || !is_string($parts['host'] ?? null)) {
+            return $endpoint;
+        }
+        $scheme = strtolower($parts['scheme']);
+        $host = rtrim(strtolower($parts['host']), '.');
+        $port = isset($parts['port']) ? (int) $parts['port'] : ($scheme === 'https' ? 443 : 80);
+
+        return $scheme . '://' . $host . ':' . $port;
     }
 
     /** @return array<string, string> */

@@ -134,10 +134,12 @@ final readonly class AiProviderRepository
     public function softDelete(AiProviderConfig $config, int $actorId): void
     {
         $now = $this->now();
+        // uk(org_id,name) 不含删除状态；控制符墓碑名不可能由接口输入，用来释放原名称。
+        $tombstone = "\x1Fdeleted\x1F" . $config->id;
         $changed = $this->connection->executeStatement(
-            'UPDATE sand_ai_provider SET delete_time = :delete_time, updated_by = :actor, update_time = :update_time'
+            'UPDATE sand_ai_provider SET name = :name, delete_time = :delete_time, updated_by = :actor, update_time = :update_time'
             . ' WHERE id = :id AND org_id = :org AND delete_time IS NULL',
-            ['delete_time' => $now, 'actor' => $actorId, 'update_time' => $now, 'id' => $config->id, 'org' => $config->orgId],
+            ['name' => $tombstone, 'delete_time' => $now, 'actor' => $actorId, 'update_time' => $now, 'id' => $config->id, 'org' => $config->orgId],
         );
         if ($changed !== 1) {
             throw AiModuleException::notFound();
