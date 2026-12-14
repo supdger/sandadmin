@@ -9,7 +9,6 @@ namespace Sandadmin\Tests\Support;
 
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Webman\Bootstrap;
-use Workerman\Worker;
 
 /**
  * 真实 HTTP 测试的 worker 内发号装配。Webman worker fork 后各自执行，
@@ -17,7 +16,7 @@ use Workerman\Worker;
  */
 final class TestSnowflakeBootstrap implements Bootstrap
 {
-    public static function start(?Worker $worker): void
+    public static function start(mixed $worker): void
     {
         SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
     }

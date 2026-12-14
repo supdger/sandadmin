@@ -263,7 +263,7 @@ final class MigrationRunnerTest extends TestCase
         ));
 
         $report = $runner->upgrade();
-        self::assertCount(11, $report['executed']);
+        self::assertCount(count(self::loadHostVersions()) - 1, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
     }
 

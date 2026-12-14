@@ -11,13 +11,12 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
-use Sandadmin\Infra\Id\SnowflakeRuntime;
-use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Module\SandIam\IamSql;
 use Sandadmin\Module\SandIam\Rs256Jwt;
 use Sandadmin\Module\SandIam\SandIamConfig;
 use Sandadmin\Module\SandIam\SandIamKernel;
 use Sandadmin\Module\SandIam\ScopePolicy;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /** SandIAM 真库测试夹具：随机租户隔离，结构必须由迁移执行器提前铺好。 */
 final class SandiamFixtureFactory
@@ -111,15 +110,7 @@ final class SandiamFixtureFactory
 
     private static function mountGenerator(): void
     {
-        $mounted = true;
-        try {
-            SnowflakeRuntime::generator();
-        } catch (SnowflakeUnavailableException) {
-            $mounted = false;
-        }
-        if (!$mounted) {
-            SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
-        }
+        IntegrationSnowflakeFactory::ensureRuntime();
     }
 
     private static function boot(): void
