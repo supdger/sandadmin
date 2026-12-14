@@ -54,6 +54,24 @@ final class PluginCheckerTest extends TestCase
         self::assertContains('manifest.migrations.sequence 与 MySQL 迁移文件不一致', $problems);
     }
 
+    public function testFindsObjectMigrationSequence(): void
+    {
+        $root = $this->makePlugin();
+        foreach ([$root . '/manifest.json', $root . '/plugin.json'] as $file) {
+            $text = (string) file_get_contents($file);
+            $text = preg_replace(
+                '/"sequence":\s*\[\s*"0001_create_record"\s*\]/s',
+                '"sequence":{"0":"0001_create_record"}',
+                $text,
+            );
+            self::assertIsString($text);
+            file_put_contents($file, $text);
+        }
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('manifest.migrations.sequence 必须是非空 JSON 数组', $problems);
+    }
+
     public function testFindsMissingOrgIndex(): void
     {
         $root = $this->makePlugin();

@@ -160,17 +160,17 @@ final class PluginChecker
     private function manifestMigrationSequence(string $root): array
     {
         $text = file_get_contents($root . '/manifest.json');
-        $manifest = json_decode(is_string($text) ? $text : '', true);
-        if (!is_array($manifest)) {
+        $manifest = json_decode(is_string($text) ? $text : '');
+        if (!$manifest instanceof \stdClass) {
             return ['sequence' => null, 'problems' => []];
         }
-        $migrations = $manifest['migrations'] ?? null;
-        if (!is_array($migrations) || ($migrations['path'] ?? null) !== 'migrations') {
+        $migrations = $manifest->migrations ?? null;
+        if (!$migrations instanceof \stdClass || ($migrations->path ?? null) !== 'migrations') {
             return ['sequence' => null, 'problems' => ['manifest.migrations.path 必须是 migrations']];
         }
-        $sequence = $migrations['sequence'] ?? null;
-        if (!is_array($sequence) || !array_is_list($sequence) || $sequence === []) {
-            return ['sequence' => null, 'problems' => ['manifest.migrations.sequence 必须是非空字符串列表']];
+        $sequence = $migrations->sequence ?? null;
+        if (!is_array($sequence) || $sequence === []) {
+            return ['sequence' => null, 'problems' => ['manifest.migrations.sequence 必须是非空 JSON 数组']];
         }
         $names = [];
         foreach ($sequence as $name) {
