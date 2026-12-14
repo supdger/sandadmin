@@ -359,8 +359,19 @@ function checkPlugins(string $root): array
             if (($apiMin !== null) !== ($apiMax !== null)) {
                 $problems[] = $app . ' versions[' . $at . '] kernel_api_min 与 kernel_api_max 必须成对出现';
             }
-            if ($hasRange && version_compare((string) $apiMin, (string) $apiMax, '>')) {
-                $problems[] = $app . ' versions[' . $at . '] kernel_api_min 大于 kernel_api_max';
+            if ($hasRange) {
+                $semver = '/^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$/';
+                $minValid = preg_match($semver, (string) $apiMin) === 1;
+                $maxValid = preg_match($semver, (string) $apiMax) === 1;
+                if (!$minValid || !$maxValid) {
+                    $problems[] = $app . ' versions[' . $at . '] kernel_api_min/kernel_api_max 不是语义化版本';
+                } else {
+                    $minMajor = explode('.', (string) $apiMin)[0];
+                    $maxMajor = explode('.', (string) $apiMax)[0];
+                    if (version_compare((string) $apiMin, (string) $apiMax, '>') || $minMajor !== $maxMajor) {
+                        $problems[] = $app . ' versions[' . $at . '] kernel_api 区间非法：须 min ≤ max 且不跨主版本';
+                    }
+                }
             }
         }
     }
