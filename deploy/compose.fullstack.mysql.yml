@@ -1,0 +1,31 @@
+# MySQL 8.4 覆盖层；由 tools/dev-stack/up.sh --db=mysql 自动叠加。
+services:
+  app:
+    environment:
+      DB_TYPE: mysql
+      DB_PORT: "3306"
+
+  db:
+    image: ${IMAGE_REGISTRY:-mirror.gcr.io/library}/mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:?set DB_NAME}
+      MYSQL_USER: ${DB_USER:?set DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_bin
+      - --authentication-policy=caching_sha2_password
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$${MYSQL_USER} -p$${MYSQL_PASSWORD} --silent"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+volumes:
+  mysql_data:

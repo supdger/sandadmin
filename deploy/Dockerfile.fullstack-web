@@ -1,0 +1,18 @@
+# syntax=docker/dockerfile:1
+
+# 本地真实全栈前端镜像：Vite 开发服务只做同源代理，MSW 由环境变量强制关闭。
+ARG IMAGE_REGISTRY=mirror.gcr.io/library
+FROM ${IMAGE_REGISTRY}/node:24-bookworm-slim
+
+RUN corepack enable
+WORKDIR /app/web
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+COPY web/patches ./patches
+RUN pnpm install --frozen-lockfile
+COPY web/ ./
+RUN mkdir -p /app/web/node_modules /app/web/src/plugins \
+    && chown -R node:node /app/web
+
+USER node
+EXPOSE 5173
+CMD ["pnpm", "dev", "--host", "0.0.0.0"]

@@ -1,0 +1,13 @@
+.git
+.github
+openspec
+dist
+server
+sandadmin-artd
+tools
+e2e
+docs
+web/node_modules
+web/dist
+**/.env
+**/.env.local

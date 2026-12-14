@@ -78,6 +78,17 @@ rm server/windows.bat
 # 演示模块，源注释自述测试专用，无路由引用
 rm server/src/Module/DemoNote
 
+# ── 零 Mock 本地真实全栈工具链（开发验收专用，不进生产包）────────
+rm deploy/compose.fullstack.yml
+rm deploy/compose.fullstack.mysql.yml
+rm deploy/Dockerfile.fullstack-app
+rm deploy/Dockerfile.fullstack-app.dockerignore
+rm deploy/Dockerfile.fullstack-web
+rm deploy/Dockerfile.fullstack-web.dockerignore
+rm tools/dev-stack
+rm e2e/fullstack
+rm docs/quickstart-real-stack.md
+
 # ── web/ 前端：MSW mock 与测试代码 ───────────────────────────
 rm web/src/mocks
 rm web/src/test

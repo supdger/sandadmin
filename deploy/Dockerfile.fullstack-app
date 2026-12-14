@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1
+
+# 本地真实全栈后端镜像：保留开发构建标记，供 tools/dev-stack 使用；
+# 不是生产镜像，生产部署仍使用 deploy/Dockerfile。
+ARG IMAGE_REGISTRY=mirror.gcr.io/library
+FROM ${IMAGE_REGISTRY}/composer:2 AS composer-bin
+FROM ${IMAGE_REGISTRY}/php:8.4-cli-bookworm
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git unzip socat libpq-dev libonig-dev libzip-dev libpng-dev libjpeg-dev libfreetype6-dev \
+    && docker-php-ext-configure gd --with-freetype --with-jpeg \
+    && docker-php-ext-install pdo_pgsql pdo_mysql pcntl mbstring fileinfo zip gd \
+    && pecl install redis \
+    && docker-php-ext-enable redis \
+    && apt-get purge -y --auto-remove \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 sandadmin \
+    && useradd --system --uid 10001 --gid sandadmin --home /app --shell /usr/sbin/nologin sandadmin
+
+COPY --from=composer-bin /usr/bin/composer /usr/local/bin/composer
+WORKDIR /app
+COPY server/ /app/server/
+COPY contract/ /app/contract/
+COPY tools/dev-stack/ /app/tools/dev-stack/
+
+RUN cd /app/server \
+    && composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist \
+    && mkdir -p /app/server/runtime \
+    && chown -R sandadmin:sandadmin /app/server/runtime /app/tools/dev-stack
+
+WORKDIR /app/server
+USER sandadmin
+EXPOSE 8787 8788
+CMD ["/app/tools/dev-stack/start-app.sh"]
