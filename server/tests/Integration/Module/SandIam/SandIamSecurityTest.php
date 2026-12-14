@@ -892,6 +892,15 @@ final class SandIamSecurityTest extends SandIamCase
         $userinfo = $server->request('GET', '/api/iam/v1/oauth/userinfo', [], $accessToken);
         self::assertSame(200, $userinfo['status'], $userinfo['body']);
         self::assertSame($fixture['login_name'], ($userinfo['json'] ?? [])['preferred_username'] ?? null);
+        $missingUserinfo = $server->request('GET', '/api/iam/v1/oauth/userinfo');
+        self::assertSame(401, $missingUserinfo['status']);
+        self::assertSame('Bearer realm="sandiam"', $missingUserinfo['headers']['www-authenticate'] ?? null);
+        $invalidUserinfo = $server->request('GET', '/api/iam/v1/oauth/userinfo', [], 'not-a-real-token');
+        self::assertSame(401, $invalidUserinfo['status']);
+        self::assertSame(
+            'Bearer realm="sandiam", error="invalid_token"',
+            $invalidUserinfo['headers']['www-authenticate'] ?? null,
+        );
 
         $introspected = $server->requestForm('POST', '/api/iam/v1/oauth/introspect', [
             'client_id' => $fixture['client_id'],

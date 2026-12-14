@@ -321,6 +321,17 @@ final class SandIamController
             $result = $this->runtime()->oauth->userinfo($this->requireAuth($request));
 
             return $this->success(200, $result, ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']);
+        } catch (SandIamException $error) {
+            if ($error->status === 401) {
+                $challenge = 'Bearer realm="sandiam"';
+                if ($error->oauthError === 'invalid_token') {
+                    $challenge .= ', error="invalid_token"';
+                }
+
+                return $this->failure($error, ['WWW-Authenticate' => $challenge]);
+            }
+
+            return $this->failure($error);
         } catch (\Throwable $error) {
             return $this->failure($error);
         }
@@ -460,14 +471,15 @@ final class SandIamController
         );
     }
 
-    private function failure(\Throwable $error): Response
+    /** @param array<string,string> $headers */
+    private function failure(\Throwable $error, array $headers = []): Response
     {
         if ($error instanceof SandIamException) {
-            return $this->deny($error->status, $error->oauthError, $error->getMessage());
+            return $this->deny($error->status, $error->oauthError, $error->getMessage(), $headers);
         }
         error_log('SandIAM 请求失败 ' . $error::class . ': ' . $error->getMessage());
 
-        return $this->deny(500, 'server_error', ErrorText::detail('iam_server_error'));
+        return $this->deny(500, 'server_error', ErrorText::detail('iam_server_error'), $headers);
     }
 
     private function redirectFailure(SandIamException $error): Response
@@ -487,11 +499,12 @@ final class SandIamController
         ]);
     }
 
-    private function deny(int $status, string $error, string $message): Response
+    /** @param array<string,string> $headers */
+    private function deny(int $status, string $error, string $message, array $headers = []): Response
     {
         return new Response(
             $status,
-            ['Content-Type' => 'application/json; charset=utf-8', 'Cache-Control' => 'no-store', 'Pragma' => 'no-cache'],
+            array_merge(['Content-Type' => 'application/json; charset=utf-8', 'Cache-Control' => 'no-store', 'Pragma' => 'no-cache'], $headers),
             (string) json_encode(['error' => $error, 'error_description' => $message], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
         );
     }
