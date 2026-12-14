@@ -8,20 +8,36 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Db;
 
 use PHPUnit\Framework\TestCase;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\ProcessDatabase;
 
-final class DbalConnectionTest extends TestCase
+final class ProcessDatabaseConfigTest extends TestCase
 {
+    private static string $caFile = '';
+
+    public static function setUpBeforeClass(): void
+    {
+        self::$caFile = sys_get_temp_dir() . '/sand-process-db-config-ca-' . getmypid() . '.pem';
+        file_put_contents(self::$caFile, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        if (self::$caFile !== '' && is_file(self::$caFile)) {
+            @unlink(self::$caFile);
+        }
+    }
+
     public function testMysqlDriverSelectedWithoutConnecting(): void
     {
-        $connection = DbalConnection::connection([
+        $connection = (new ProcessDatabase([
             'driver' => 'mysql',
             'host' => 'db.example',
             'port' => 3307,
             'database' => 'app',
             'username' => 'appuser',
             'password' => 'pass',
-        ]);
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
+        ]))->dbal();
         $params = $connection->getParams();
 
         self::assertSame('pdo_mysql', $params['driver'] ?? null);
@@ -34,7 +50,7 @@ final class DbalConnectionTest extends TestCase
 
     public function testMysqlCharsetNotOverwritten(): void
     {
-        $connection = DbalConnection::connection([
+        $connection = (new ProcessDatabase([
             'driver' => 'mysql',
             'host' => 'db.example',
             'port' => 3307,
@@ -42,30 +58,33 @@ final class DbalConnectionTest extends TestCase
             'username' => 'appuser',
             'password' => 'pass',
             'charset' => 'utf8',
-        ]);
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
+        ]))->dbal();
 
         self::assertSame('utf8', $connection->getParams()['charset'] ?? null);
     }
 
     public function testTypeMysqlSelected(): void
     {
-        $connection = DbalConnection::connection([
+        $connection = (new ProcessDatabase([
             'type' => 'mysqli',
             'hostname' => 'db.example',
             'hostport' => 3307,
             'database' => 'app',
             'username' => 'appuser',
             'password' => 'pass',
-        ]);
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
+        ]))->dbal();
 
         self::assertSame('pdo_mysql', $connection->getParams()['driver'] ?? null);
     }
 
     public function testUrlSelectedWithoutConnecting(): void
     {
-        $connection = DbalConnection::connection([
+        $connection = (new ProcessDatabase([
             'url' => 'pdo-mysql://appuser:pass@db.example/app?charset=utf8mb4',
-        ]);
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
+        ]))->dbal();
         $params = $connection->getParams();
 
         self::assertSame('pdo_mysql', $params['driver'] ?? null);
@@ -76,14 +95,15 @@ final class DbalConnectionTest extends TestCase
 
     public function testPgsqlBehaviorKept(): void
     {
-        $connection = DbalConnection::connection([
+        $connection = (new ProcessDatabase([
             'driver' => 'pgsql',
             'host' => 'db.example',
             'port' => 5433,
             'database' => 'app',
             'username' => 'appuser',
             'password' => 'pass',
-        ]);
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
+        ]))->dbal();
         $params = $connection->getParams();
 
         self::assertSame('pdo_pgsql', $params['driver'] ?? null);
@@ -94,10 +114,10 @@ final class DbalConnectionTest extends TestCase
     {
         $this->expectException(\RuntimeException::class);
 
-        DbalConnection::connection([
+        (new ProcessDatabase([
             'driver' => 'mysql',
             'host' => 'db.example',
             'database' => 'app',
-        ]);
+        ]))->dbal();
     }
 }

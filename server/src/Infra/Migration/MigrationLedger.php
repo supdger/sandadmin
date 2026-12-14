@@ -12,14 +12,17 @@ use Sandadmin\Infra\Migration\Exception\MigrationException;
 
 /**
  * 账本 sand_system_schema_migration：每条命名连接一本，命名空间区分宿主与插件归属。
- * (namespace, version) 唯一；一行记录该版本最近一次操作的方向与结果。
- * 基线 0001 内嵌了草稿期旧列结构的同名表（version 主键、无 namespace/status），
- * ensureTable 在执行器批次内把它升级到定稿列结构——基线文件按 C7 逐字节锁定，不改文件。
- * 方言差异（建表 DDL、upsert、information_schema 查询）集中在 MigrationDialect。
+ * 新失败不再写 failed；历史 failed 只读兼容并由一致性检查阻断。
  */
 final class MigrationLedger
 {
-    private const TABLE = 'sand_system_schema_migration';
+    public const TABLE = 'sand_system_schema_migration';
+
+    public const SHAPE_MISSING = 'missing';
+    public const SHAPE_LEGACY = 'legacy';
+    public const SHAPE_CURRENT_CREATED = 'current_created';
+    public const SHAPE_CURRENT_UPGRADED = 'current_upgraded';
+    public const SHAPE_UNKNOWN = 'unknown';
 
     private ?MigrationDialect $dialect = null;
 
@@ -28,20 +31,81 @@ final class MigrationLedger
     }
 
     /**
-     * 保证账本为定稿列结构：不存在则创建；旧形（0001 内嵌）就地升级；形状无法识别则报错。
-     * 必须在执行器批次内、迁移文件执行之后调用（0001 会先建出旧形表，再被本方法升级）；
-     * PG 下与迁移文件同一事务，MySQL 下 DDL 隐式提交、无事务可依赖。
+     * 保证账本为定稿列结构：只在已持久化意图的执行步骤内调用。
      */
     public function ensureTable(): void
     {
-        if (!$this->exists()) {
+        $shape = $this->shape();
+        if ($shape === self::SHAPE_MISSING) {
             $this->createTable();
-            return;
-        }
-        if (!$this->hasColumn('namespace')) {
+            $shape = $this->shape();
+        } elseif ($shape === self::SHAPE_LEGACY) {
             $this->upgradeLegacyShape();
+            $shape = $this->shape();
         }
-        $this->assertShape();
+        if (!in_array($shape, [self::SHAPE_CURRENT_CREATED, self::SHAPE_CURRENT_UPGRADED], true)) {
+            throw new MigrationException(self::TABLE . ' 账本形状未知，拒绝继续迁移');
+        }
+    }
+
+    /**
+     * 识别三个精确指纹的大类：legacy、current_created、current_upgraded。
+     * 缺关键列、同名视图、缺唯一键或半升级形状均归 unknown。
+     */
+    public function shape(): string
+    {
+        if (!$this->exists()) {
+            return self::SHAPE_MISSING;
+        }
+        if (!$this->isBaseTable()) {
+            return self::SHAPE_UNKNOWN;
+        }
+        $columns = $this->columns();
+        $legacyRequired = ['version', 'checksum', 'release_version', 'applied_time', 'execution_ms'];
+        $currentRequired = array_merge(
+            ['id', 'namespace', 'filename', 'direction', 'status', 'applied_by'],
+            $legacyRequired,
+        );
+        foreach ($legacyRequired as $column) {
+            if (!isset($columns[$column])) {
+                return self::SHAPE_UNKNOWN;
+            }
+        }
+        if (!isset($columns['namespace'])) {
+            foreach (['id', 'filename', 'direction', 'status', 'applied_by'] as $column) {
+                if (isset($columns[$column])) {
+                    return self::SHAPE_UNKNOWN;
+                }
+            }
+
+            return $this->hasConstraints([
+                'ck_sand_system_schema_migration_checksum',
+                'ck_sand_system_schema_migration_execution_ms',
+            ]) ? self::SHAPE_LEGACY : self::SHAPE_UNKNOWN;
+        }
+        foreach ($currentRequired as $column) {
+            if (!isset($columns[$column])) {
+                return self::SHAPE_UNKNOWN;
+            }
+        }
+        if (!$this->hasVersionUniqueKey() || !$this->hasIdPrimaryKey()) {
+            return self::SHAPE_UNKNOWN;
+        }
+        if (!$this->hasConstraints([
+            'ck_sand_system_schema_migration_direction',
+            'ck_sand_system_schema_migration_status',
+        ])) {
+            return self::SHAPE_UNKNOWN;
+        }
+        $releaseNullable = strtolower((string) ($columns['release_version']['nullable'])) === 'yes';
+        if (!$releaseNullable && !$this->hasConstraints([
+            'ck_sand_system_schema_migration_checksum',
+            'ck_sand_system_schema_migration_execution_ms',
+        ])) {
+            return self::SHAPE_UNKNOWN;
+        }
+
+        return $releaseNullable ? self::SHAPE_CURRENT_CREATED : self::SHAPE_CURRENT_UPGRADED;
     }
 
     public function exists(): bool
@@ -89,10 +153,22 @@ final class MigrationLedger
         return $result;
     }
 
+    public function rowCount(): int
+    {
+        if (!$this->exists()) {
+            return 0;
+        }
+        $count = $this->conn->fetchOne('SELECT COUNT(*) FROM ' . self::TABLE);
+        if (!is_int($count) && !(is_string($count) && ctype_digit($count))) {
+            throw new MigrationException('账本事行行数读出非整数值');
+        }
+
+        return (int) $count;
+    }
+
     /**
      * 记一行账本：同一 (namespace, version) 只有一行，记最近一次操作。
-     * PG 下与迁移文件在同一事务里调用，记账和结构变更同生死；MySQL 无此保证。
-     * 唯一的例外是 recordFailed——它在失败事务回滚后（或 MySQL 无事务路径上）独立提交。
+     * 正常路径只允许由调用方在与意图结案相同的事务里调用。
      *
      * @param 'up'|'down' $direction
      * @param 'applied'|'failed'|'rolled_back' $status
@@ -106,6 +182,9 @@ final class MigrationLedger
         string $appliedBy,
         int $executionMs,
     ): void {
+        if ($status === 'failed') {
+            throw new MigrationException('新失败只允许记录在迁移意图表，禁止新增 failed 账本行');
+        }
         $this->conn->executeStatement($this->dialect()->ledgerUpsertSql(), [
             'namespace' => $file->namespace,
             'version' => $file->version,
@@ -119,12 +198,7 @@ final class MigrationLedger
         ]);
     }
 
-    /**
-     * 迁移失败后回写 failed：失败事务已回滚，本条独立提交，把半成品库状态钉死在账本上。
-     * 记账本身也失败（如连接已断）时抛出 MigrationException，不再掩盖原始错误。
-     *
-     * @param 'up'|'down' $direction
-     */
+    /** @deprecated 新协议不再新增 failed；保留给只读兼容测试，不得在执行路径调用。 */
     public function recordFailed(
         MigrationFile $file,
         string $direction,
@@ -133,59 +207,202 @@ final class MigrationLedger
         string $appliedBy,
         int $executionMs,
     ): void {
-        try {
-            $this->ensureTable();
-            $this->record($file, $direction, 'failed', $filename, $checksum, $appliedBy, $executionMs);
-        } catch (\Throwable $error) {
-            throw new MigrationException(
-                "迁移 {$filename} 失败，且账本 failed 记账也失败：{$error->getMessage()}",
-                0,
-                $error,
-            );
-        }
+        throw new MigrationException('新协议禁止新增 failed 账本行，失败状态记录迁移意图');
     }
 
-    private function createTable(): void
+    public function createTable(): void
     {
         foreach ($this->dialect()->ledgerCreateStatements() as $statement) {
             $this->conn->executeStatement($statement);
         }
     }
 
-    /**
-     * 0001 内嵌的旧形升级为定稿列结构；语句条数与拆分原因见 MigrationDialect。
-     */
-    private function upgradeLegacyShape(): void
+    public function upgradeLegacyShape(): void
     {
         foreach ($this->dialect()->ledgerLegacyUpgradeStatements() as $statement) {
             $this->conn->executeStatement($statement);
         }
     }
 
-    private function hasColumn(string $column): bool
+    /** @return array<string, array{nullable: string, type: string}> */
+    private function columns(): array
     {
+        $schemaExpr = $this->dialect() === MigrationDialect::Postgres ? 'current_schema()' : 'DATABASE()';
+        $rows = $this->conn->fetchAllAssociative(
+            'SELECT column_name, is_nullable, data_type FROM information_schema.columns'
+            . ' WHERE table_schema = ' . $schemaExpr . ' AND table_name = :table',
+            ['table' => self::TABLE],
+        );
+        $columns = [];
+        foreach ($rows as $rawRow) {
+            $row = [];
+            foreach ($rawRow as $key => $value) {
+                $row[strtolower((string) $key)] = $value;
+            }
+            if (!is_string($row['column_name'])) {
+                continue;
+            }
+            $columns[$row['column_name']] = [
+                'nullable' => is_string($row['is_nullable']) ? $row['is_nullable'] : '',
+                'type' => is_string($row['data_type']) ? $row['data_type'] : '',
+            ];
+        }
+
+        return $columns;
+    }
+
+    private function isBaseTable(): bool
+    {
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            $type = $this->conn->fetchOne(
+                'SELECT table_type FROM information_schema.tables'
+                . ' WHERE table_schema = DATABASE() AND table_name = :table',
+                ['table' => self::TABLE],
+            );
+
+            return $type === 'BASE TABLE';
+        }
+        $kind = $this->conn->fetchOne(
+            'SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace'
+            . ' WHERE n.nspname = current_schema() AND c.relname = :table',
+            ['table' => self::TABLE],
+        );
+
+        return $kind === 'r';
+    }
+
+    private function hasIdPrimaryKey(): bool
+    {
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            $count = $this->conn->fetchOne(
+                "SELECT COUNT(*) FROM information_schema.statistics"
+                . " WHERE table_schema = DATABASE() AND table_name = :table"
+                . " AND index_name = 'PRIMARY' AND column_name = 'id'",
+                ['table' => self::TABLE],
+            );
+
+            return $count === 1 || $count === '1';
+        }
         $count = $this->conn->fetchOne(
-            $this->dialect()->ledgerColumnExistsSql(),
-            ['table' => self::TABLE, 'column' => $column],
+            'SELECT COUNT(*) FROM pg_constraint con'
+            . ' JOIN pg_class c ON c.oid = con.conrelid'
+            . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
+            . " WHERE n.nspname = current_schema() AND c.relname = :table AND con.contype = 'p'"
+            . " AND pg_get_constraintdef(con.oid, true) = 'PRIMARY KEY (id)'",
+            ['table' => self::TABLE],
         );
 
         return $count === 1 || $count === '1';
     }
 
+    /** @param list<string> $requiredNames */
+    private function hasConstraints(array $requiredNames): bool
+    {
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            $rows = $this->conn->fetchAllAssociative(
+                'SELECT cc.constraint_name, tc.enforced FROM information_schema.check_constraints cc'
+                . ' JOIN information_schema.table_constraints tc'
+                . ' ON tc.constraint_catalog = cc.constraint_catalog'
+                . ' AND tc.constraint_schema = cc.constraint_schema'
+                . ' AND tc.constraint_name = cc.constraint_name'
+                . " WHERE tc.constraint_schema = DATABASE() AND tc.table_name = :table AND tc.constraint_type = 'CHECK'",
+                ['table' => self::TABLE],
+            );
+            $found = [];
+            foreach ($rows as $rawRow) {
+                $row = [];
+                foreach ($rawRow as $key => $value) {
+                    $row[strtolower((string) $key)] = $value;
+                }
+                $name = $row['constraint_name'] ?? null;
+                $enforced = $row['enforced'] ?? null;
+                if (is_string($name) && ($enforced === 'YES' || $enforced === '1' || $enforced === 1)) {
+                    $found[$name] = true;
+                }
+            }
+        } else {
+            $rows = $this->conn->fetchAllAssociative(
+                'SELECT con.conname, con.convalidated FROM pg_constraint con'
+                . ' JOIN pg_class c ON c.oid = con.conrelid'
+                . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
+                . " WHERE n.nspname = current_schema() AND c.relname = :table AND con.contype = 'c'",
+                ['table' => self::TABLE],
+            );
+            $found = [];
+            foreach ($rows as $row) {
+                $name = $row['conname'] ?? null;
+                $validated = $row['convalidated'] ?? null;
+                if (is_string($name) && ($validated === true || $validated === 't' || $validated === 1 || $validated === '1')) {
+                    $found[$name] = true;
+                }
+            }
+        }
+        foreach ($requiredNames as $name) {
+            if (!isset($found[$name])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function hasVersionUniqueKey(): bool
+    {
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            $rows = $this->conn->fetchAllAssociative(
+                'SELECT index_name, seq_in_index, column_name FROM information_schema.statistics'
+                . ' WHERE table_schema = DATABASE() AND table_name = :table AND non_unique = 0'
+                . ' ORDER BY index_name, seq_in_index',
+                ['table' => self::TABLE],
+            );
+            foreach ($rows as $rawRow) {
+                $row = [];
+                foreach ($rawRow as $key => $value) {
+                    $row[strtolower((string) $key)] = $value;
+                }
+                if (($row['index_name'] ?? null) === 'uk_sand_system_schema_migration_version'
+                    && ($row['seq_in_index'] ?? null) !== null
+                    && (is_int($row['seq_in_index']) || is_string($row['seq_in_index']))
+                    && (string) $row['seq_in_index'] === '1'
+                    && ($row['column_name'] ?? null) !== 'namespace') {
+                    return false;
+                }
+            }
+            $columns = [];
+            foreach ($rows as $rawRow) {
+                $row = [];
+                foreach ($rawRow as $key => $value) {
+                    $row[strtolower((string) $key)] = $value;
+                }
+                if (($row['index_name'] ?? null) === 'uk_sand_system_schema_migration_version') {
+                    if ((is_int($row['seq_in_index']) || is_string($row['seq_in_index'])) && is_string($row['column_name'])) {
+                        $columns[(int) $row['seq_in_index']] = $row['column_name'];
+                    }
+                }
+            }
+
+            return ($columns[1] ?? null) === 'namespace' && ($columns[2] ?? null) === 'version' && count($columns) === 2;
+        }
+        $definitions = $this->conn->fetchFirstColumn(
+            'SELECT pg_get_constraintdef(con.oid, true) FROM pg_constraint con'
+            . ' JOIN pg_class c ON c.oid = con.conrelid'
+            . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
+            . " WHERE n.nspname = current_schema() AND c.relname = :table AND con.contype = 'u'",
+            ['table' => self::TABLE],
+        );
+        foreach ($definitions as $definition) {
+            if (is_string($definition)
+                && preg_match('/^UNIQUE\s*\(namespace,\s*version\)$/i', $definition) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function dialect(): MigrationDialect
     {
         return $this->dialect ??= MigrationDialect::fromConnection($this->conn);
-    }
-
-    private function assertShape(): void
-    {
-        foreach (['namespace', 'version', 'checksum', 'direction', 'status', 'applied_time'] as $column) {
-            if (!$this->hasColumn($column)) {
-                throw new MigrationException(
-                    self::TABLE . " 缺少 {$column} 列：账本结构无法识别，请人工核对后修正"
-                );
-            }
-        }
     }
 
     private static function str(mixed $value): string

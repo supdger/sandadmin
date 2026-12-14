@@ -9,6 +9,7 @@ namespace Sandadmin\Tests\Integration\Infra\Resilience;
 
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Observability\MetricsRegistry;
 
@@ -20,7 +21,7 @@ final class DatabaseReconnectTest extends TestCase
         $config = self::databaseConfig();
         $normalized = DatabaseConfig::normalize($config);
         $registry = new MetricsRegistry();
-        $database = new ProcessDatabase($config, $registry);
+        $database = new ProcessDatabase($config, DatabaseSession::PURPOSE_RUNTIME, null, 'default', $registry);
         $pdo = $database->pdo();
         self::assertSame(1, self::selectInteger($pdo, 'SELECT 1'));
         self::assertSame(1, self::integerValue($database->dbal()->executeQuery('SELECT 1')->fetchOne()));
