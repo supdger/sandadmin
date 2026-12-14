@@ -220,7 +220,10 @@ final class RateLimitMiddleware implements MiddlewareInterface
         if (in_array($path, self::CAPTCHA_PATHS, true)) {
             return 'captcha';
         }
-        if (str_starts_with($path, '/api/auth/recovery/') || str_starts_with($path, '/api/admin/v1/auth/recovery/')) {
+        if (str_starts_with($path, '/api/auth/recovery/')
+            || str_starts_with($path, '/api/admin/v1/auth/recovery/')
+            || str_starts_with($path, '/api/iam/v1/auth/password-reset/')
+        ) {
             return 'recovery';
         }
 
@@ -279,7 +282,9 @@ final class RateLimitMiddleware implements MiddlewareInterface
      */
     private static function accountOf(Request $request): ?string
     {
-        if (in_array($request->path(), ['/api/iam/v1/auth/login', '/api/iam/v1/auth/portal-login'], true)) {
+        if (in_array($request->path(), ['/api/iam/v1/auth/login', '/api/iam/v1/auth/portal-login'], true)
+            || str_starts_with($request->path(), '/api/iam/v1/auth/password-reset/')
+        ) {
             $account = self::normalizedAccount(self::iamField($request, 'login_name'));
             if ($account === null) {
                 return null;

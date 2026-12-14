@@ -152,6 +152,22 @@ final class RateLimitMiddlewareTest extends TestCase
         self::assertSame('login|account:iam:tenant_portal:portal_user', $this->fakeStore->hits[2]['subject']);
     }
 
+    public function testSandIamPasswordResetCountsRecoveryIpAndTenantScopedAccount(): void
+    {
+        $response = $this->middleware()->process(
+            $this->jsonRequest('/api/iam/v1/auth/password-reset/request', [
+                'tenant_code' => 'tenant_reset',
+                'login_name' => 'Reset_User',
+            ]),
+            $this->pass(),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertCount(3, $this->fakeStore->hits);
+        self::assertSame('recovery|ip:203.0.113.9', $this->fakeStore->hits[1]['subject']);
+        self::assertSame('recovery|account:iam:tenant_reset:reset_user', $this->fakeStore->hits[2]['subject']);
+    }
+
     public function testSandIamJsonLoginIgnoresLegacyAliases(): void
     {
         $response = $this->middleware()->process(
