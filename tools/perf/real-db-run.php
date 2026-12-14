@@ -157,7 +157,7 @@ try {
                     'python3',
                     $root . '/tools/perf/strict_load.py',
                     $baseUrl . $scenario['path'],
-                    '2',
+                    '10',
                     '16',
                     'fixed',
                     (string) $scenario['method'],
