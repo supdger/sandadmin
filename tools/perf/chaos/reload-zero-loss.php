@@ -29,7 +29,7 @@ try {
         . ' ' . $duration . ' ' . $connections;
     $loadPid = chaosCommandAsync($command, $rawFile);
     sleep((int) floor($duration / 2));
-    $reloadCode = realdbCommand(['php', 'start.php', 'reload'], (string) $context['root'] . '/server', $context['env'], (string) $context['out_dir'] . '/reload.log');
+    $reloadCode = realdbCommand(['php', 'start.php', 'reload', '-g'], (string) $context['root'] . '/server', $context['env'], (string) $context['out_dir'] . '/reload.log');
     chaosWaitPid($loadPid, $duration + 15);
     $parsed = json_decode((string) file_get_contents($rawFile), true);
     if (!is_array($parsed)) {
