@@ -10,11 +10,21 @@ namespace Sandadmin\Module\Ai;
 /** SSE 线路增量解析器；只吃字节流，事件以空行定界，data 多行按规范拼接。 */
 final class AiSseParser
 {
+    private const MAX_EVENT_BYTES = 262144;
+
     private string $buffer = '';
+    private bool $overflowed = false;
 
     /** @return list<array{event:string,data:string}> */
     public function feed(string $bytes): array
     {
+        if ($this->overflowed) {
+            return [];
+        }
+        if (str_ends_with($this->buffer, "\r")) {
+            $bytes = "\r" . $bytes;
+            $this->buffer = substr($this->buffer, 0, -1);
+        }
         $this->buffer .= str_replace("\r\n", "\n", $bytes);
         $events = [];
         while (($end = strpos($this->buffer, "\n\n")) !== false) {
@@ -45,7 +55,16 @@ final class AiSseParser
                 $events[] = ['event' => $event, 'data' => implode("\n", $data)];
             }
         }
+        if (strlen($this->buffer) > self::MAX_EVENT_BYTES) {
+            $this->buffer = '';
+            $this->overflowed = true;
+        }
 
         return $events;
+    }
+
+    public function isOverflowed(): bool
+    {
+        return $this->overflowed;
     }
 }

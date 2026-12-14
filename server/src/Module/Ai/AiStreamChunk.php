@@ -39,6 +39,11 @@ final readonly class AiStreamChunk
         return new self('usage', promptTokens: $promptTokens, completionTokens: $completionTokens);
     }
 
+    public static function done(): self
+    {
+        return new self('done');
+    }
+
     public static function error(string $error): self
     {
         return new self('error', error: $error);

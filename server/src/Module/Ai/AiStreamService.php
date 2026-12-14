@@ -57,8 +57,12 @@ final class AiStreamService
         $answer = '';
         $promptTokens = 0;
         $completionTokens = 0;
+        $providerDone = false;
+        $settled = false;
         $timerId = null;
         $connection = null;
+        $abortUpstream = static function (string $kind, string $detail): void {
+        };
         $send = function (string $event, array $data) use ($session): bool {
             $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             if (!is_string($json)) {
@@ -67,7 +71,11 @@ final class AiStreamService
 
             return $session->send(new StreamEvent(null, $event, $json));
         };
-        $finish = function (bool $upstreamFailed = false) use (&$answer, &$promptTokens, &$completionTokens, $session, $send, $conversationId, $orgId, $actorId, $provider, $requestId): void {
+        $finish = function (bool $upstreamFailed = false) use (&$answer, &$promptTokens, &$completionTokens, &$settled, $session, $send, $conversationId, $orgId, $actorId, $provider, $requestId): void {
+            if ($settled) {
+                return;
+            }
+            $settled = true;
             $persisted = true;
             try {
                 $this->conversations->append($orgId, $actorId, $conversationId, [
@@ -91,8 +99,16 @@ final class AiStreamService
             }
             $session->close($persisted && !$upstreamFailed ? StreamCloseReason::Completed : StreamCloseReason::Failed);
         };
-        $onData = function (string $bytes) use ($parser, $decoder, $send, &$answer, &$promptTokens, &$completionTokens, $orgId, $actorId, $requestId): void {
-            foreach ($parser->feed($bytes) as $frame) {
+        $onData = function (string $bytes) use ($parser, $decoder, $send, &$answer, &$promptTokens, &$completionTokens, &$providerDone, &$abortUpstream, $orgId, $actorId, $requestId): void {
+            $frames = $parser->feed($bytes);
+            if ($parser->isOverflowed()) {
+                $abortUpstream->__invoke('transport', 'event_too_large');
+                return;
+            }
+            if ($providerDone) {
+                return;
+            }
+            foreach ($frames as $frame) {
                 foreach ($decoder->feed($frame['event'], $frame['data']) as $chunk) {
                     if ($chunk->kind === 'text') {
                         $answer .= $chunk->text;
@@ -102,6 +118,10 @@ final class AiStreamService
                     if ($chunk->kind === 'usage') {
                         $promptTokens = max($promptTokens, $chunk->promptTokens);
                         $completionTokens = max($completionTokens, $chunk->completionTokens);
+                        continue;
+                    }
+                    if ($chunk->kind === 'done') {
+                        $providerDone = true;
                         continue;
                     }
                     if ($chunk->kind === 'error') {
@@ -138,6 +158,15 @@ final class AiStreamService
             $answer .= ErrorText::detail('ai_upstream_failure_answer');
             $finish->__invoke(true);
         };
+        $onDone = function () use ($send, $finish, &$answer, &$providerDone): void {
+            if ($providerDone) {
+                $finish->__invoke(false);
+                return;
+            }
+            $send->__invoke('error', ['kind' => 'provider', 'message' => self::upstreamMessage('completion_missing', 0), 'status' => 0]);
+            $answer .= ErrorText::detail('ai_upstream_failure_answer');
+            $finish->__invoke(true);
+        };
         try {
             $wire = AiProviderWire::request($provider, $secret, $history, $message);
             $connection = new SseUpstreamConnection(
@@ -147,9 +176,12 @@ final class AiStreamService
                 $wire['body'],
                 $this->gate,
                 $onData,
-                $finish,
+                $onDone,
                 $onError,
             );
+            $abortUpstream = static function (string $kind, string $detail) use ($connection): void {
+                $connection->abort($kind, $detail);
+            };
         } catch (\Throwable $error) {
             error_log('SandAI 上游建流失败 ' . $error::class . ': ' . $error->getMessage());
             $send->__invoke('error', ['kind' => 'transport', 'message' => ErrorText::detail('ai_upstream_connect_failed'), 'status' => 0]);
@@ -174,7 +206,13 @@ final class AiStreamService
             'rate_limited' => ErrorText::detail('ai_upstream_rate_limited'),
             'bad_status' => ErrorText::detail('ai_upstream_bad_status', ['status' => (string) $status]),
             'closed_early' => ErrorText::detail('ai_upstream_closed_early'),
+            'completion_missing' => ErrorText::detail('ai_upstream_completion_missing'),
+            'event_too_large' => ErrorText::detail('ai_upstream_event_too_large'),
+            'body_too_large' => ErrorText::detail('ai_upstream_body_too_large'),
+            'tls_handshake' => ErrorText::detail('ai_upstream_tls_handshake'),
             'headers_too_large' => ErrorText::detail('ai_upstream_headers_too_large'),
+            'chunk_invalid' => ErrorText::detail('ai_upstream_chunk_invalid'),
+            'chunk_size_invalid' => ErrorText::detail('ai_upstream_chunk_size_invalid'),
             default => ErrorText::detail('ai_upstream_response_invalid'),
         };
     }

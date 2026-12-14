@@ -26,6 +26,7 @@ final class SseUpstreamConnection
     private ?int $chunkRemaining = null;
     private bool $finished = false;
     private bool $failed = false;
+    private bool $cryptoDone = false;
     private int $status = 0;
     private readonly float $started;
 
@@ -55,7 +56,7 @@ final class SseUpstreamConnection
         $host = strtolower($parts['host']);
         $port = isset($parts['port']) ? $parts['port'] : ($scheme === 'https' ? 443 : 80);
         $targetHost = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false ? '[' . $ip . ']' : $ip;
-        $transport = $scheme === 'https' ? 'ssl' : 'tcp';
+        $transport = 'tcp';
         $context = stream_context_create([
             'ssl' => [
                 'verify_peer' => true,
@@ -78,6 +79,7 @@ final class SseUpstreamConnection
         }
         stream_set_blocking($socket, false);
         $this->socket = $socket;
+        $this->cryptoDone = $scheme !== 'https';
         $path = is_string($parts['path'] ?? null) ? $parts['path'] : '/';
         if (is_string($parts['query'] ?? null)) {
             $path .= '?' . $parts['query'];
@@ -108,6 +110,17 @@ final class SseUpstreamConnection
         if (!is_resource($socket)) {
             return;
         }
+        if (!$this->cryptoDone) {
+            $enabled = @stream_socket_enable_crypto($socket, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
+            if ($enabled === true) {
+                $this->cryptoDone = true;
+            } elseif ($enabled === false) {
+                $this->error('transport', 'tls_handshake');
+                return;
+            } else {
+                return;
+            }
+        }
         if ($this->writeBuffer !== '') {
             $written = @fwrite($socket, $this->writeBuffer);
             if (is_int($written) && $written > 0) {
@@ -133,7 +146,7 @@ final class SseUpstreamConnection
             return;
         }
         if (feof($socket)) {
-            if (!$this->headersDone) {
+            if (!$this->headersDone || $this->chunked || ($this->contentLength !== null && $this->bodyBytes < $this->contentLength)) {
                 $this->error('transport', 'closed_early');
                 return;
             }
@@ -152,6 +165,11 @@ final class SseUpstreamConnection
     public function active(): bool
     {
         return !$this->finished && !$this->failed && is_resource($this->socket);
+    }
+
+    public function abort(string $kind, string $message): void
+    {
+        $this->error($kind, $message);
     }
 
     private function drain(): void
@@ -197,6 +215,10 @@ final class SseUpstreamConnection
             $bytes = $this->readBuffer;
             $this->readBuffer = '';
             $this->bodyBytes += strlen($bytes);
+            if ($this->bodyBytes > self::MAX_BUFFER_BYTES) {
+                $this->error('transport', 'body_too_large');
+                return;
+            }
             ($this->onData)($bytes);
         }
         if ($this->contentLength !== null && $this->bodyBytes >= $this->contentLength) {
@@ -234,9 +256,19 @@ final class SseUpstreamConnection
                 return;
             }
             $bytes = substr($this->readBuffer, 0, $this->chunkRemaining);
+            $terminator = substr($this->readBuffer, $this->chunkRemaining, 2);
+            if ($terminator !== "\r\n") {
+                $this->error('transport', 'chunk_invalid');
+                return;
+            }
             $this->readBuffer = substr($this->readBuffer, $this->chunkRemaining + 2);
             $this->chunkRemaining = null;
             if ($bytes !== '') {
+                $this->bodyBytes += strlen($bytes);
+                if ($this->bodyBytes > self::MAX_BUFFER_BYTES) {
+                    $this->error('transport', 'body_too_large');
+                    return;
+                }
                 ($this->onData)($bytes);
             }
         }

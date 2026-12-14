@@ -37,7 +37,7 @@ final class ProviderStreamDecoder
     private function openAi(string $data): array
     {
         if (trim($data) === '[DONE]') {
-            return [];
+            return [AiStreamChunk::done()];
         }
         $decoded = json_decode($data, true);
         if (!is_array($decoded)) {
@@ -215,8 +215,14 @@ final class ProviderStreamDecoder
             }
             return [];
         }
-        if ($event === 'message_stop' && ($this->anthropicInputTokens > 0 || $this->anthropicOutputTokens > 0)) {
-            return [AiStreamChunk::usage($this->anthropicInputTokens, $this->anthropicOutputTokens)];
+        if ($event === 'message_stop') {
+            $chunks = [];
+            if ($this->anthropicInputTokens > 0 || $this->anthropicOutputTokens > 0) {
+                $chunks[] = AiStreamChunk::usage($this->anthropicInputTokens, $this->anthropicOutputTokens);
+            }
+            $chunks[] = AiStreamChunk::done();
+
+            return $chunks;
         }
 
         return [];

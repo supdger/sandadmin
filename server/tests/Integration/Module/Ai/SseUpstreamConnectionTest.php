@@ -12,6 +12,7 @@ use Sandadmin\Infra\Http\OutboundAddressGate;
 use Sandadmin\Infra\Http\SseUpstreamConnection;
 use Sandadmin\Module\Ai\AiSseParser;
 use Sandadmin\Module\Ai\ProviderStreamDecoder;
+use Sandadmin\Tests\Support\Ai\BlackholeTcpServer;
 use Sandadmin\Tests\Support\Ai\LocalHttpServer;
 
 /** 本地真实 socket 回环上游；验证非阻塞连接、SSE 分片与完成收尾，不用假替身。 */
@@ -98,6 +99,74 @@ final class SseUpstreamConnectionTest extends TestCase
                 usleep(20000);
             }
             self::assertStringStartsWith('timeout:', $failure, '慢上游必须在超时窗口内收尾');
+        } finally {
+            $server->stop();
+        }
+    }
+
+    public function testTruncatedContentLengthFailsInsteadOfCompleting(): void
+    {
+        $server = LocalHttpServer::start(dirname(__DIR__, 3) . '/Support/Ai/ai_realtime_test_server.php');
+        try {
+            $gate = new OutboundAddressGate(['127.0.0.1']);
+            $done = false;
+            $failure = '';
+            $connection = new SseUpstreamConnection(
+                $server->url . '/truncated/v1/chat/completions',
+                'POST',
+                ['content-type' => 'application/json', 'accept' => 'text/event-stream'],
+                '{}',
+                $gate,
+                static function (): void {
+                },
+                static function () use (&$done): void {
+                    $done = true;
+                },
+                static function (string $kind, string $message) use (&$failure): void {
+                    $failure = $kind . ':' . $message;
+                },
+                3,
+            );
+            for ($round = 0; $round < 300 && !$done && $failure === ''; $round++) {
+                $connection->tick();
+                usleep(10000);
+            }
+            self::assertFalse($done, '截断响应不能按成功完成');
+            self::assertSame('transport:closed_early', $failure);
+        } finally {
+            $server->stop();
+        }
+    }
+
+    public function testTlsHandshakeDoesNotBlockEventLoop(): void
+    {
+        $server = BlackholeTcpServer::start();
+        try {
+            $gate = new OutboundAddressGate(['127.0.0.1']);
+            $failure = '';
+            $started = microtime(true);
+            $connection = new SseUpstreamConnection(
+                'https://127.0.0.1:' . $server->port,
+                'POST',
+                ['content-type' => 'application/json', 'accept' => 'text/event-stream'],
+                '{}',
+                $gate,
+                static function (): void {
+                },
+                static function (): void {
+                },
+                static function (string $kind, string $message) use (&$failure): void {
+                    $failure = $kind . ':' . $message;
+                },
+                1,
+            );
+            $constructorMs = (microtime(true) - $started) * 1000;
+            self::assertLessThan(300, $constructorMs, 'TLS 握手必须在 tick 中推进，不能堵在建连入口');
+            for ($round = 0; $round < 200 && $failure === ''; $round++) {
+                $connection->tick();
+                usleep(10000);
+            }
+            self::assertSame('timeout:timeout', $failure, '不应答的 TLS 上游必须按超时失败');
         } finally {
             $server->stop();
         }

@@ -45,6 +45,9 @@ final class ProviderStreamDecoderTest extends TestCase
         self::assertSame([], $tool->arguments);
         self::assertInstanceOf(AiStreamChunk::class, $usage);
         self::assertSame(3, $usage->promptTokens);
+        $done = $decoder->feed('message', '[DONE]');
+        self::assertCount(1, $done);
+        self::assertSame('done', $done[0]->kind);
     }
 
     public function testAnthropicToolAndUsageEvents(): void
@@ -68,5 +71,6 @@ final class ProviderStreamDecoderTest extends TestCase
         self::assertSame('usage', $chunks[1]->kind);
         self::assertSame(9, $chunks[1]->promptTokens);
         self::assertSame(4, $chunks[1]->completionTokens);
+        self::assertSame('done', $chunks[2]->kind);
     }
 }
