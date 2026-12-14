@@ -183,7 +183,7 @@ final class ModuleSqlDialectTest extends TestCase
     {
         $updates = $this->scheduleUpdates(false);
 
-        self::assertTrue($updates[0]['params']['enabled'] ?? null);
+        self::assertSame(1, $updates[0]['params']['enabled'] ?? null);
         self::assertStringContainsString('schedule = CAST(:schedule AS jsonb)', $updates[1]['sql']);
     }
 

@@ -52,8 +52,8 @@ final class OpsController
             $condition = $where === [] ? '' : ' WHERE ' . implode(' AND ', $where);
             $total = OrgSql::int($kernel->connection->fetchOne('SELECT COUNT(*) FROM sand_system_task_run' . $condition, $params));
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT public_id, type, payload, state, progress, stage, attempt, error_message, create_time, start_time, finish_time FROM sand_system_task_run' . $condition . ' ORDER BY create_time DESC, id DESC LIMIT ? OFFSET ?',
-                array_merge($params, [$pageSize, ($page - 1) * $pageSize]),
+                'SELECT public_id, type, payload, state, progress, stage, attempt, error_message, create_time, start_time, finish_time FROM sand_system_task_run' . $condition . ' ORDER BY create_time DESC, id DESC LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
+                $params,
             );
             $maxAttempts = function_exists('config') ? config('task.max_attempts', 3) : 3;
             $maxAttempts = is_numeric($maxAttempts) ? max(1, (int) $maxAttempts) : 3;
@@ -128,8 +128,7 @@ final class OpsController
             [$page, $pageSize] = $this->pageQuery($request);
             $total = OrgSql::int($kernel->connection->fetchOne('SELECT COUNT(*) FROM sand_system_schedule'));
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT s.code, s.plugin_code, s.enabled, s.schedule, s.last_run_time, s.last_run_succeeded, s.next_run_time, p.name AS plugin_name FROM sand_system_schedule s LEFT JOIN sand_system_plugin p ON p.code = s.plugin_code ORDER BY s.code LIMIT ? OFFSET ?',
-                [$pageSize, ($page - 1) * $pageSize],
+                'SELECT s.code, s.plugin_code, s.enabled, s.schedule, s.last_run_time, s.last_run_succeeded, s.next_run_time, p.name AS plugin_name FROM sand_system_schedule s LEFT JOIN sand_system_plugin p ON p.code = s.plugin_code ORDER BY s.code LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
             );
             $items = [];
             foreach ($rows as $row) {
@@ -259,8 +258,8 @@ final class OpsController
             }
             $total = OrgSql::int($kernel->connection->fetchOne('SELECT COUNT(*) FROM sand_system_config_value WHERE delete_time IS NULL' . $scopeSql, $params));
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT id, scope, owner_key, config_key, value_text, create_time, update_time FROM sand_system_config_value WHERE delete_time IS NULL' . $scopeSql . ' ORDER BY scope, owner_key, config_key LIMIT ? OFFSET ?',
-                array_merge($params, [$pageSize, ($page - 1) * $pageSize]),
+                'SELECT id, scope, owner_key, config_key, value_text, create_time, update_time FROM sand_system_config_value WHERE delete_time IS NULL' . $scopeSql . ' ORDER BY scope, owner_key, config_key LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
+                $params,
             );
             $items = [];
             foreach ($rows as $row) {

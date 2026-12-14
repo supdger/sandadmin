@@ -48,8 +48,8 @@ final class ConfigTransferController
             }
             $total = OrgSql::int($kernel->connection->fetchOne('SELECT COUNT(*) FROM sand_system_export_task' . $where, $params));
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT id, kind, state, file_name, create_time, finish_time, error_message FROM sand_system_export_task' . $where . ' ORDER BY id DESC LIMIT ? OFFSET ?',
-                array_merge($params, [$pageSize, ($page - 1) * $pageSize]),
+                'SELECT id, kind, state, file_name, create_time, finish_time, error_message FROM sand_system_export_task' . $where . ' ORDER BY id DESC LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
+                $params,
             );
             $items = [];
             foreach ($rows as $row) {

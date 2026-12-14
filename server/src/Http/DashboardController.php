@@ -168,8 +168,7 @@ final class DashboardController
             }
             $limit = is_numeric($request->get('limit')) ? min(50, max(1, (int) $request->get('limit'))) : 10;
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT actor_name, action_text, target_label, create_time FROM sand_system_audit_log ORDER BY create_time DESC, id DESC LIMIT ?',
-                [$limit],
+                'SELECT actor_name, action_text, target_label, create_time FROM sand_system_audit_log ORDER BY create_time DESC, id DESC LIMIT ' . $limit,
             );
             $items = [];
             foreach ($rows as $row) {

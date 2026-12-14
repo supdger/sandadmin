@@ -69,12 +69,14 @@ final class CookieAdminFlowTest extends TestCase
             self::assertArrayNotHasKey('access_token', $loginPayload);
             self::assertArrayNotHasKey('session_token', $loginPayload);
             self::assertArrayNotHasKey('token', $loginPayload);
+            self::assertSame(43200, $loginPayload['expires_in'] ?? null);
             $oldCookie = self::cookie($login);
             self::assertNotSame('', $oldCookie);
             $cookieHeader = $login->getHeaderLine('Set-Cookie');
             self::assertStringContainsString('HttpOnly', $cookieHeader);
             self::assertStringContainsString('SameSite=Lax', $cookieHeader);
             self::assertStringContainsString('Path=/', $cookieHeader);
+            self::assertStringContainsString('Max-Age=43200', $cookieHeader);
 
             $meBefore = $client->get('/api/admin/v1/me', ['headers' => $this->headers($oldCookie)]);
             self::assertSame(200, $meBefore->getStatusCode(), (string) $meBefore->getBody());
@@ -224,6 +226,17 @@ final class CookieAdminFlowTest extends TestCase
             ]);
             self::assertSame(404, $crossRead->getStatusCode(), (string) $crossRead->getBody());
 
+            $this->assertPermissionBoundaries($client, $connection, $userId, $suffix);
+
+            $badOriginHeaders = $this->headers($newCookie);
+            $badOriginHeaders['Origin'] = 'https://evil.example.com';
+            $badOrigin = $client->post('/api/admin/v1/auth/refresh', ['headers' => $badOriginHeaders, 'json' => []]);
+            self::assertSame(403, $badOrigin->getStatusCode(), (string) $badOrigin->getBody());
+            $missingMarkerHeaders = $this->headers($newCookie);
+            unset($missingMarkerHeaders['X-Requested-With']);
+            $missingMarker = $client->post('/api/admin/v1/auth/refresh', ['headers' => $missingMarkerHeaders, 'json' => []]);
+            self::assertSame(403, $missingMarker->getStatusCode(), (string) $missingMarker->getBody());
+
             $refresh = $client->post('/api/admin/v1/auth/refresh', ['headers' => $this->headers($newCookie), 'json' => []]);
             self::assertSame(200, $refresh->getStatusCode(), (string) $refresh->getBody());
             $refreshedCookie = self::cookie($refresh);
@@ -234,6 +247,20 @@ final class CookieAdminFlowTest extends TestCase
             $newCookie = $refreshedCookie;
             $afterRefresh = $client->get('/api/admin/v1/me', ['headers' => $this->headers($newCookie)]);
             self::assertSame(200, $afterRefresh->getStatusCode(), (string) $afterRefresh->getBody());
+
+            $dialect = SqlDialect::fromConnection($connection);
+            $connection->executeStatement(
+                'UPDATE sand_system_session SET last_active_time = CURRENT_TIMESTAMP - ' . $dialect->intervalExpression(31, 'minute') . ' WHERE token_hash = ?',
+                [hash('sha256', $newCookie)],
+            );
+            $idleExpired = $client->get('/api/admin/v1/me', ['headers' => $this->headers($newCookie)]);
+            self::assertSame(401, $idleExpired->getStatusCode(), (string) $idleExpired->getBody());
+            $connection->executeStatement(
+                'UPDATE sand_system_session SET last_active_time = CURRENT_TIMESTAMP WHERE token_hash = ?',
+                [hash('sha256', $newCookie)],
+            );
+            $idleRestored = $client->get('/api/admin/v1/me', ['headers' => $this->headers($newCookie)]);
+            self::assertSame(200, $idleRestored->getStatusCode(), (string) $idleRestored->getBody());
 
             $logout = $client->post('/api/admin/v1/auth/logout', ['headers' => $this->headers($newCookie), 'json' => []]);
             self::assertSame(200, $logout->getStatusCode(), (string) $logout->getBody());
@@ -250,6 +277,75 @@ final class CookieAdminFlowTest extends TestCase
             }
             $connection->close();
         }
+    }
+
+    /** 用真实登录和真实角色权限验证：读码不能写，登录日志先看本人授权。 */
+    private function assertPermissionBoundaries(Client $client, Connection $connection, int $createdBy, string $suffix): void
+    {
+        $limitedUserId = UserFixture::ensureUser($connection, '139' . substr(str_pad((string) random_int(0, 99999999), 8, '0', STR_PAD_LEFT), 0, 8), '权限边界用户', '权限边界部门');
+        $limitedUsername = 'limit_' . $suffix;
+        $limitedPassword = 'Aa1Limited' . $suffix;
+        $dialect = SqlDialect::fromConnection($connection);
+        $false = $dialect->booleanValue(false);
+        $connection->update('sand_system_user', [
+            'username' => $limitedUsername,
+            'password_hash' => password_hash($limitedPassword, PASSWORD_ARGON2ID),
+            'password_policy_tier' => 'normal',
+            'must_change_password' => $false,
+            'must_change_reason' => null,
+            'is_super' => $false,
+            'is_admin' => $false,
+            'status' => 1,
+        ], ['id' => $limitedUserId]);
+
+        $roleRow = $dialect->insertAndReturn(
+            $connection,
+            'INSERT INTO sand_system_role (name, code, data_scope, status, created_by) VALUES (:name, :code, :scope, 1, :created_by)',
+            ['name' => '权限边界' . $suffix, 'code' => 'rb_' . $suffix, 'scope' => 'self', 'created_by' => $createdBy],
+            'sand_system_role',
+            ['id'],
+        );
+        $roleId = is_numeric($roleRow['id'] ?? null) ? (int) $roleRow['id'] : 0;
+        self::assertGreaterThan(0, $roleId);
+        $connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'ai:studio:index']);
+        $connection->insert('sand_system_user_role', ['user_id' => $limitedUserId, 'role_id' => $roleId]);
+
+        $login = $client->post('/api/admin/v1/auth/login', [
+            'headers' => $this->headers(),
+            'json' => ['username' => $limitedUsername, 'password' => $limitedPassword],
+        ]);
+        self::assertSame(200, $login->getStatusCode(), (string) $login->getBody());
+        $cookie = self::cookie($login);
+        self::assertNotSame('', $cookie);
+
+        $read = $client->get('/api/admin/v1/ai/conversations', ['headers' => $this->headers($cookie)]);
+        self::assertSame(200, $read->getStatusCode(), (string) $read->getBody());
+        $writeDenied = $client->post('/api/admin/v1/ai/conversations', [
+            'headers' => $this->headers($cookie, null, 'ai-write-denied-' . $suffix),
+            'json' => ['title' => '读码不能写'],
+        ]);
+        self::assertSame(403, $writeDenied->getStatusCode(), (string) $writeDenied->getBody());
+
+        $logsDenied = $client->get('/api/admin/v1/login-logs', ['headers' => $this->headers($cookie)]);
+        self::assertSame(403, $logsDenied->getStatusCode(), (string) $logsDenied->getBody());
+        $connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'system:login-log:index']);
+        $logs = $client->get('/api/admin/v1/login-logs', ['headers' => $this->headers($cookie)]);
+        self::assertSame(200, $logs->getStatusCode(), (string) $logs->getBody());
+        self::assertSame('self', self::data((string) $logs->getBody())['scope'] ?? null);
+
+        $connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'ai:studio:write']);
+        $writeAllowed = $client->post('/api/admin/v1/ai/conversations', [
+            'headers' => $this->headers($cookie, null, 'ai-write-allowed-' . $suffix),
+            'json' => ['title' => '写码可以写'],
+        ]);
+        self::assertSame(200, $writeAllowed->getStatusCode(), (string) $writeAllowed->getBody());
+
+        $connection->executeStatement(
+            'UPDATE sand_system_session SET last_active_time = CURRENT_TIMESTAMP - ' . $dialect->intervalExpression(6, 'minute') . ' WHERE token_hash = ?',
+            [hash('sha256', $cookie)],
+        );
+        $idleExpired = $client->get('/api/admin/v1/ai/conversations', ['headers' => $this->headers($cookie)]);
+        self::assertSame(401, $idleExpired->getStatusCode(), (string) $idleExpired->getBody());
     }
 
     /** @return array{int, int} */
@@ -390,6 +486,7 @@ final class CookieAdminFlowTest extends TestCase
             'SAND_QUOTA_DRIVER' => 'redis',
             'REDIS_PORT' => '9',
             'SAND_SITE_ORIGIN' => 'https://admin.example.com',
+            'SAND_SESSION_NORMAL_IDLE_SECONDS' => '300',
             'SAND_IDGEN_NODE_RANGE' => '0-1023',
             'SAND_IDGEN_NODE_ID' => '0',
             'SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS' => '10',

@@ -12,6 +12,7 @@ use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Application\Security\MfaService;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Auth\SessionCookie;
+use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Infra\Crypto\Crypto;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\ProcessDatabase;
@@ -27,8 +28,6 @@ use Throwable;
 /** 平台后台账号登录、验证码、登出与 legacy 个人偏好入口；不接 SandIAM 产品用户。 */
 final class AuthController
 {
-    private const SESSION_SECONDS = 604800;
-
     public function captcha(Request $request): Response
     {
         return $this->run($request, function (BizKernel $kernel, string $requestId) use ($request): Response {
@@ -122,7 +121,7 @@ final class AuthController
             );
             $response = $this->envelope($request, true, [
                 'token_type' => 'Bearer',
-                'expires_in' => self::SESSION_SECONDS,
+                'expires_in' => SessionPolicy::absoluteSeconds(),
             ], ErrorText::detail('session_refreshed'), $requestId);
             $response->withHeader('Set-Cookie', $this->sessionCookie($newToken));
 
@@ -298,7 +297,7 @@ final class AuthController
     {
         return SessionCookie::NAME . '=' . $token
             . '; Path=' . SessionCookie::PATH
-            . '; Max-Age=' . self::SESSION_SECONDS
+            . '; Max-Age=' . SessionPolicy::absoluteSeconds()
             . '; HttpOnly; SameSite=' . SessionCookie::SAME_SITE
             . ($this->secureCookie() ? '; Secure' : '');
     }

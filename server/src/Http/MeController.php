@@ -10,6 +10,7 @@ namespace Sandadmin\Http;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Auth\SessionCookie;
+use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Infra\Tenancy\OrgMembershipStore;
@@ -269,7 +270,7 @@ final class MeController
 
         return SessionCookie::NAME . '=' . $token
             . '; Path=' . SessionCookie::PATH
-            . '; Max-Age=604800; HttpOnly; SameSite=' . SessionCookie::SAME_SITE
+            . '; Max-Age=' . SessionPolicy::absoluteSeconds() . '; HttpOnly; SameSite=' . SessionCookie::SAME_SITE
             . ($secure ? '; Secure' : '');
     }
 }

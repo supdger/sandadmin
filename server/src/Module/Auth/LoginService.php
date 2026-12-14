@@ -10,6 +10,7 @@ namespace Sandadmin\Module\Auth;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Security\MfaService;
+use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\Security\DatabaseLimitStore;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
@@ -209,8 +210,21 @@ final class LoginService
         }
 
         $this->consumeCaptcha($captchaRow);
+        $verifiedVersion = self::intValue($user['authz_version'] ?? null);
         $token = bin2hex(random_bytes(32));
-        $this->connection->transactional(function () use ($userId, $token, $ip, $device, $username, $userAgent): void {
+        $this->connection->transactional(function () use ($userId, $hash, $verifiedVersion, $token, $ip, $device, $username, $userAgent): void {
+            $locked = $this->connection->fetchAssociative(
+                'SELECT password_hash, status, authz_version FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
+                ['id' => $userId],
+            );
+            $lockedHash = is_array($locked) && is_string($locked['password_hash'] ?? null) ? $locked['password_hash'] : '';
+            if (!is_array($locked)
+                || $lockedHash === ''
+                || !hash_equals($lockedHash, $hash)
+                || self::intValue($locked['status'] ?? null) !== 1
+                || self::intValue($locked['authz_version'] ?? null) !== $verifiedVersion) {
+                throw new AuthLoginException(4002, 'CREDENTIAL_INVALID', ErrorText::forCode(\Sandadmin\Contract\Generated\ErrorCodeRegistry::CREDENTIAL_INVALID), ['password' => [ErrorText::forCode(\Sandadmin\Contract\Generated\ErrorCodeRegistry::CREDENTIAL_INVALID)]]);
+            }
             $this->users->issueSession($userId, $token, $ip, $device);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET last_login_time = CURRENT_TIMESTAMP WHERE id = :id',
@@ -221,7 +235,7 @@ final class LoginService
 
         return [
             'token_type' => 'Bearer',
-            'expires_in' => 7 * 24 * 3600,
+            'expires_in' => SessionPolicy::absoluteSeconds(),
             'must_change_password' => $this->truthy($user['must_change_password'] ?? null),
             'session_token' => $token,
         ];
@@ -243,7 +257,7 @@ final class LoginService
     private function findUser(string $username): ?array
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT id, username, phone, nickname, password_hash, status, must_change_password'
+            'SELECT id, username, phone, nickname, password_hash, status, must_change_password, authz_version'
             . ' FROM sand_system_user'
             . ' WHERE (lower(username) = lower(:account) OR phone = :account) AND delete_time IS NULL'
             . ' LIMIT 1',

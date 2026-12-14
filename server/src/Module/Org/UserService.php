@@ -13,6 +13,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Domain\Auth\DataScopeConstraint;
+use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\Tenancy\OrgMembershipStore;
@@ -304,25 +305,40 @@ final class UserService
     public function changePassword(int $id, string $oldPassword, string $newPassword, ?string $ip = null, ?string $device = null): array
     {
         $this->requireAlive($id);
+        $before = $this->connection->fetchAssociative(
+            'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL',
+            ['id' => $id],
+        );
+        if ($before === false) {
+            throw OrgException::userNotFound();
+        }
+        $currentHash = is_string($before['password_hash'] ?? null) ? $before['password_hash'] : '';
+        $oldPasswordMessage = '当前密码不对，请再输一遍';
+        if ($currentHash === '' || !password_verify($oldPassword, $currentHash)) {
+            throw OrgException::invalid(
+                ['old_password' => [$oldPasswordMessage]],
+                $oldPasswordMessage,
+            );
+        }
+        $policy = new PasswordPolicyService($this->connection);
+        $policy->assertNewPassword($id, $newPassword);
+        $hash = $this->hashPassword($newPassword);
         $token = bin2hex(random_bytes(32));
-        $this->connection->transactional(function () use ($id, $oldPassword, $newPassword, $token, $ip, $device): void {
+        $this->connection->transactional(function () use ($id, $currentHash, $oldPasswordMessage, $hash, $token, $ip, $device, $policy): void {
             $row = $this->connection->fetchAssociative(
-                'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
+                'SELECT password_hash, status FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
                 ['id' => $id],
             );
             if ($row === false) {
                 throw OrgException::userNotFound();
             }
-            $currentHash = is_string($row['password_hash'] ?? null) ? $row['password_hash'] : '';
-            if ($currentHash === '' || !password_verify($oldPassword, $currentHash)) {
+            $lockedHash = is_string($row['password_hash'] ?? null) ? $row['password_hash'] : '';
+            if ($lockedHash === '' || !hash_equals($lockedHash, $currentHash) || OrgSql::int($row['status'] ?? 2) !== 1) {
                 throw OrgException::invalid(
-                    ['old_password' => ['当前密码不对，请再输一遍']],
-                    '当前密码不对，请再输一遍',
+                    ['old_password' => [$oldPasswordMessage]],
+                    $oldPasswordMessage,
                 );
             }
-            $policy = new PasswordPolicyService($this->connection);
-            $policy->assertNewPassword($id, $newPassword);
-            $hash = $this->hashPassword($newPassword);
             $changed = $this->connection->executeStatement(
                 'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = :tier,'
                 . ' must_change_password = false, must_change_reason = NULL, password_changed_time = CURRENT_TIMESTAMP,'
@@ -1330,7 +1346,7 @@ final class UserService
         });
     }
 
-    /** 签发 7 天有效的新会话；ip 取不出合法值时写 0.0.0.0，会话表里不留空。 */
+    /** 签发 12 小时绝对有效的新会话；ip 取不出合法值时写 0.0.0.0，会话表里不留空。 */
     public function issueSession(int $userId, string $token, ?string $ip, ?string $device): void
     {
         $address = $ip !== null && filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : '0.0.0.0';
@@ -1360,7 +1376,7 @@ final class UserService
         $params['credential_version'] = $version;
         $this->connection->executeStatement(
             'INSERT INTO sand_system_session (' . $idColumn . 'user_id, token_hash, auth_method, ip, device_label, access_scope, expire_time, credential_version)'
-            . ' VALUES (' . $idValue . ':user, :hash, \'password\', :ip, :device, :access_scope, CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(7, 'day') . ', :credential_version)',
+            . ' VALUES (' . $idValue . ':user, :hash, \'password\', :ip, :device, :access_scope, CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(SessionPolicy::absoluteSeconds(), 'second') . ', :credential_version)',
             $params,
         );
     }

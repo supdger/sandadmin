@@ -334,9 +334,10 @@ final class SqlDialect
         return 'FOR UPDATE SKIP LOCKED';
     }
 
-    public function booleanValue(bool $value): bool|int
+    public function booleanValue(bool $value): int
     {
-        return $this->isPostgresql() ? $value : ($value ? 1 : 0);
+        // PDO 把 false 绑成空串，PG boolean 会拒绝；0/1 两个库都能正确入布尔列。
+        return $value ? 1 : 0;
     }
 
     /** @return list<string> */

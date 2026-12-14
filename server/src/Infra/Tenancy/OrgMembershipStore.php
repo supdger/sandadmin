@@ -162,8 +162,8 @@ final readonly class OrgMembershipStore
             [$orgId],
         );
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT m.user_id, m.is_default, u.username, u.nickname, u.status AS user_status, d.name AS dept_name, m.create_time FROM sand_system_org_member m INNER JOIN sand_system_user u ON u.id = m.user_id AND u.delete_time IS NULL LEFT JOIN sand_system_dept d ON d.id = u.dept_id WHERE m.org_id = ? AND m.status = 1 ORDER BY m.is_default DESC, m.user_id LIMIT ? OFFSET ?',
-            [$orgId, $pageSize, ($page - 1) * $pageSize],
+            'SELECT m.user_id, m.is_default, u.username, u.nickname, u.status AS user_status, d.name AS dept_name, m.create_time FROM sand_system_org_member m INNER JOIN sand_system_user u ON u.id = m.user_id AND u.delete_time IS NULL LEFT JOIN sand_system_dept d ON d.id = u.dept_id WHERE m.org_id = ? AND m.status = 1 ORDER BY m.is_default DESC, m.user_id LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
+            [$orgId],
         );
         $items = [];
         foreach ($rows as $row) {

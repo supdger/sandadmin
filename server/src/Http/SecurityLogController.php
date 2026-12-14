@@ -29,7 +29,7 @@ final class SecurityLogController
     public function loginLogs(Request $request): Response
     {
         return $this->run($request, function (BizKernel $kernel, Request $request, string $requestId): array {
-            $actor = $this->actor($kernel, $request);
+            $actor = $this->requirePermission($kernel, $request, 'system:login-log:index');
             $all = $actor->can('system:login-log:all');
             [$page, $pageSize] = $this->pageQuery($request);
             $where = [];
@@ -57,8 +57,8 @@ final class SecurityLogController
             $condition = $where === [] ? '' : ' WHERE ' . implode(' AND ', $where);
             $total = OrgSql::int($kernel->connection->fetchOne('SELECT COUNT(*) FROM sand_system_login_log l' . $condition, $params));
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT l.id, l.username_input, u.nickname, l.succeeded, l.reason, l.ip, l.location, l.device_label, l.login_time FROM sand_system_login_log l LEFT JOIN sand_system_user u ON u.id = l.user_id' . $condition . ' ORDER BY l.login_time DESC, l.id DESC LIMIT ? OFFSET ?',
-                array_merge($params, [$pageSize, ($page - 1) * $pageSize]),
+                'SELECT l.id, l.username_input, u.nickname, l.succeeded, l.reason, l.ip, l.location, l.device_label, l.login_time FROM sand_system_login_log l LEFT JOIN sand_system_user u ON u.id = l.user_id' . $condition . ' ORDER BY l.login_time DESC, l.id DESC LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
+                $params,
             );
             $items = [];
             foreach ($rows as $row) {
@@ -147,8 +147,8 @@ final class SecurityLogController
             $condition = $where === [] ? '' : ' WHERE ' . implode(' AND ', $where);
             $total = OrgSql::int($kernel->connection->fetchOne('SELECT COUNT(*) FROM sand_system_audit_log' . $condition, $params));
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT id, actor_name, module, action_text, target_label, succeeded, changes, ip, location, device_label, create_time FROM sand_system_audit_log' . $condition . ' ORDER BY create_time DESC, id DESC LIMIT ? OFFSET ?',
-                array_merge($params, [$pageSize, ($page - 1) * $pageSize]),
+                'SELECT id, actor_name, module, action_text, target_label, succeeded, changes, ip, location, device_label, create_time FROM sand_system_audit_log' . $condition . ' ORDER BY create_time DESC, id DESC LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
+                $params,
             );
             $items = [];
             foreach ($rows as $row) {

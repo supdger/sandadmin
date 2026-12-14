@@ -49,8 +49,8 @@ final class AiStudioController
                 [$orgId, $actor->userId],
             ));
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT id, title, state, message_count, create_time, update_time FROM sand_ai_conversation WHERE org_id = ? AND user_id = ? ORDER BY update_time DESC, id DESC LIMIT ? OFFSET ?',
-                [$orgId, $actor->userId, $pageSize, ($page - 1) * $pageSize],
+                'SELECT id, title, state, message_count, create_time, update_time FROM sand_ai_conversation WHERE org_id = ? AND user_id = ? ORDER BY update_time DESC, id DESC LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
+                [$orgId, $actor->userId],
             );
             $items = [];
             foreach ($rows as $row) {
@@ -64,7 +64,7 @@ final class AiStudioController
     public function createConversation(Request $request): Response
     {
         return $this->run($request, function (BizKernel $kernel, Request $request, string $requestId): array {
-            $actor = $this->requirePermission($kernel, $request, 'ai:studio:index');
+            $actor = $this->requirePermission($kernel, $request, 'ai:studio:write');
             $body = $this->body($request);
             $title = trim(is_string($body['title'] ?? null) ? $body['title'] : '');
             if ($title === '') {
@@ -117,7 +117,7 @@ final class AiStudioController
             if ($kernel === null) {
                 return $this->streamError($requestId, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR));
             }
-            $actor = $this->requirePermission($kernel, $request, 'ai:studio:index');
+            $actor = $this->requirePermission($kernel, $request, 'ai:studio:write');
             $conversation = $this->requireConversation($kernel, $conversation_id, $actor->userId);
             $body = $this->body($request);
             $content = trim(is_string($body['content'] ?? null) ? $body['content'] : '');
@@ -191,7 +191,7 @@ final class AiStudioController
     public function action(Request $request, string $conversation_id): Response
     {
         return $this->run($request, function (BizKernel $kernel, Request $request, string $requestId) use ($conversation_id): array {
-            $actor = $this->requirePermission($kernel, $request, 'ai:studio:index');
+            $actor = $this->requirePermission($kernel, $request, 'ai:studio:write');
             $conversation = $this->requireConversation($kernel, $conversation_id, $actor->userId);
             $body = $this->body($request);
             $name = trim(is_string($body['name'] ?? null) ? $body['name'] : '');

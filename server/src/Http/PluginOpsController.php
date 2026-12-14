@@ -48,8 +48,8 @@ final class PluginOpsController
                 ['installed'],
             ));
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT p.code, p.name, p.version, p.update_time, l.state AS lifecycle_state, l.update_time AS lifecycle_update_time FROM sand_system_plugin p LEFT JOIN sand_system_plugin_lifecycle l ON l.plugin_code = p.code AND l.org_key = ? WHERE p.state = ? ORDER BY p.code LIMIT ? OFFSET ?',
-                [$orgKey, 'installed', $pageSize, ($page - 1) * $pageSize],
+                'SELECT p.code, p.name, p.version, p.update_time, l.state AS lifecycle_state, l.update_time AS lifecycle_update_time FROM sand_system_plugin p LEFT JOIN sand_system_plugin_lifecycle l ON l.plugin_code = p.code AND l.org_key = ? WHERE p.state = ? ORDER BY p.code LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
+                [$orgKey, 'installed'],
             );
             $manifests = $this->manifests($rows);
             $dependents = $this->dependents($manifests);

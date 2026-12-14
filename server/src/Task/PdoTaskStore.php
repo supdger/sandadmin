@@ -11,6 +11,7 @@ namespace Sandadmin\Task;
 
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
 
 /**
  * sand_system_task_run 的 PDO 实现。表结构只由基线迁移创建，
@@ -606,10 +607,11 @@ final class PdoTaskStore implements TaskStore
     {
         try {
             $statement = $this->prepare(
-                'INSERT INTO sand_system_task_log (task_public_id, level, message, create_time) VALUES ('
-                . $this->dialect->uuidParameter(':public_id') . ', :level, :message, :create_time)'
+                'INSERT INTO sand_system_task_log (id, task_public_id, level, message, create_time) VALUES ('
+                . ':id, ' . $this->dialect->uuidParameter(':public_id') . ', :level, :message, :create_time)'
             );
             $statement->execute([
+                'id' => SnowflakeRuntime::next(),
                 'public_id' => $publicId,
                 'level' => $level,
                 'message' => mb_substr($message, 0, 500),

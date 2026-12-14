@@ -4,7 +4,7 @@
 -- 开放平台密钥运维字段：名称供后台识别；最近使用时间为空表示尚未使用。
 
 ALTER TABLE sand_open_api_key
-    ADD COLUMN name varchar(64) NOT NULL DEFAULT '',
-    ADD COLUMN last_used_time timestamptz NULL;
+    ADD COLUMN IF NOT EXISTS name varchar(64) NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS last_used_time timestamptz NULL;
 COMMENT ON COLUMN sand_open_api_key.name IS '后台显示的密钥名称；不用于认证';
 COMMENT ON COLUMN sand_open_api_key.last_used_time IS '最近一次认证成功时间；未使用为 NULL';

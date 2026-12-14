@@ -41,8 +41,8 @@ final class OpenPlatformOpsController
                 [$orgKey],
             ));
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT id, prefix, name, scopes_json, status, previous_secret_hash, expire_time, revoke_time, create_time, last_used_time FROM sand_open_api_key WHERE org_key = ? AND delete_time IS NULL ORDER BY create_time DESC, id DESC LIMIT ? OFFSET ?',
-                [$orgKey, $pageSize, ($page - 1) * $pageSize],
+                'SELECT id, prefix, name, scopes_json, status, previous_secret_hash, expire_time, revoke_time, create_time, last_used_time FROM sand_open_api_key WHERE org_key = ? AND delete_time IS NULL ORDER BY create_time DESC, id DESC LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
+                [$orgKey],
             );
             $items = [];
             foreach ($rows as $row) {
@@ -143,8 +143,8 @@ final class OpenPlatformOpsController
             }
             $total = OrgSql::int($kernel->connection->fetchOne('SELECT COUNT(*) FROM sand_open_webhook_delivery d' . $where, $params));
             $rows = $kernel->connection->fetchAllAssociative(
-                'SELECT d.id, d.subscription_id, d.topic, d.state, d.response_status, d.attempt_count, d.error, d.create_time, d.update_time, s.target_url FROM sand_open_webhook_delivery d LEFT JOIN sand_open_webhook_subscription s ON s.id = d.subscription_id' . $where . ' ORDER BY d.create_time DESC, d.id DESC LIMIT ? OFFSET ?',
-                array_merge($params, [$pageSize, ($page - 1) * $pageSize]),
+                'SELECT d.id, d.subscription_id, d.topic, d.state, d.response_status, d.attempt_count, d.error, d.create_time, d.update_time, s.target_url FROM sand_open_webhook_delivery d LEFT JOIN sand_open_webhook_subscription s ON s.id = d.subscription_id' . $where . ' ORDER BY d.create_time DESC, d.id DESC LIMIT ' . $pageSize . ' OFFSET ' . (($page - 1) * $pageSize),
+                $params,
             );
             $items = [];
             foreach ($rows as $row) {

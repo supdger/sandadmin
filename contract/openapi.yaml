@@ -235,7 +235,8 @@ x-permission-tree:
     menu_key: ai:studio
     title: SandAI 助手
     actions:
-      - {action: index, label: 查看与对话}
+      - {action: index, label: 查看}
+      - {action: write, label: 创建与发消息}
       - {action: clear, label: 清理上下文}
   - group_key: system
     group_title: 系统
@@ -1173,7 +1174,7 @@ paths:
       summary: 创建 SandAI 会话
       tags: [ai]
       x-handler: 'Sandadmin\Http\AiStudioController::createConversation'
-      x-permission: 'ai:studio:index'
+      x-permission: 'ai:studio:write'
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/ai/conversations/{conversation_id}/messages:
     get:
@@ -1193,7 +1194,7 @@ paths:
       description: 成功与失败都以 application/x-ndjson 返回 delta/tool_call/done/error 事件，不使用契约信封。
       tags: [ai]
       x-handler: 'Sandadmin\Http\AiStudioController::streamMessage'
-      x-permission: 'ai:studio:index'
+      x-permission: 'ai:studio:write'
       x-error-codes: [NOT_FOUND]
       parameters:
         - {name: conversation_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
@@ -1215,7 +1216,7 @@ paths:
       summary: 接收 SandAI 卡片动作
       tags: [ai]
       x-handler: 'Sandadmin\Http\AiStudioController::action'
-      x-permission: 'ai:studio:index'
+      x-permission: 'ai:studio:write'
       x-error-codes: [NOT_FOUND]
       parameters:
         - {name: conversation_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
