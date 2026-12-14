@@ -209,7 +209,7 @@ final class PluginChecker
             $problems[] = $label . ' 迁移无法读取：' . basename($file);
             return;
         }
-        if (preg_match('/\bCREATE\s+(?:(?:UNLOGGED|TEMP|TEMPORARY)\s+)?TABLE\b/i', $sql) === 1) {
+        if (preg_match('/\bCREATE\s+(?:(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP|TEMPORARY)\s+|UNLOGGED\s+)?TABLE\b/i', $sql) === 1) {
             if (!preg_match('/\bid\s+bigint\b/i', $sql)) {
                 $problems[] = $label . ' 迁移缺少雪花 bigint 主键列：' . basename($file);
             }
