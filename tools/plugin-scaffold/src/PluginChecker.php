@@ -209,7 +209,7 @@ final class PluginChecker
             $problems[] = $label . ' 迁移无法读取：' . basename($file);
             return;
         }
-        $scanSql = $this->stripSqlLiterals($sql);
+        $scanSql = $this->stripSqlLiterals($sql, $label === 'MySQL');
         if (preg_match('/\bCREATE\s+(?:(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP|TEMPORARY)\s+|UNLOGGED\s+)?TABLE\b/i', $scanSql) === 1) {
             if (!preg_match('/\bid\s+bigint\b/i', $sql)) {
                 $problems[] = $label . ' 迁移缺少雪花 bigint 主键列：' . basename($file);
@@ -241,7 +241,7 @@ final class PluginChecker
         }
     }
 
-    private function stripSqlLiterals(string $sql): string
+    private function stripSqlLiterals(string $sql, bool $stripHashComments): string
     {
         $result = '';
         $length = strlen($sql);
@@ -285,7 +285,7 @@ final class PluginChecker
                 }
                 continue;
             }
-            if ($char === '#') {
+            if ($stripHashComments && $char === '#') {
                 $index++;
                 while ($index < $length && $sql[$index] !== "\n" && $sql[$index] !== "\r") {
                     $index++;
