@@ -247,6 +247,7 @@ final class WebmanTestServer
             'SAND_IDGEN_NODE_ID' => '0',
             'SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS' => '10',
             'SAND_DEV_LOGIN' => '1',
+            'SAND_TEST_SNOWFLAKE_BOOTSTRAP' => '1',
             'APP_ENV' => 'local',
             'APP_DEBUG' => 'false',
             'SANDADMIN_SERVER_LISTEN' => 'http://127.0.0.1:' . $port,
