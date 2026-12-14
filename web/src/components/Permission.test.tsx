@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { ME_QUERY_KEY } from '@/hooks/useMe';
+import { resolveMeQueryKey } from '@/hooks/useMe';
 import { Permission, PermissionBlock } from './Permission';
 
 function userWithPermissions(permissions: string[]) {
@@ -34,7 +34,7 @@ function userWithPermissions(permissions: string[]) {
 
 function renderWithPermissions(permissions: string[], children: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(ME_QUERY_KEY, userWithPermissions(permissions));
+  client.setQueryData(resolveMeQueryKey(), userWithPermissions(permissions));
   function wrap({ children: nested }: { children: ReactNode }) {
     return <QueryClientProvider client={client}>{nested}</QueryClientProvider>;
   }

@@ -6,10 +6,12 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { env } from '@/config/env';
-import { clearToken, getToken } from '@/lib/authToken';
+import { clearToken, getToken, setToken } from '@/lib/authToken';
+import { getCurrentOrgId, setCurrentOrgId } from '@/lib/orgContext';
 import { ok } from '@/mocks/handlers/_shared';
 import { __authMock, MOCK_PASSWORD } from '@/mocks/handlers/auth';
 import { server } from '@/mocks/server';
+import { getTabsState, openTab, resetTabs } from '@/stores/tabs';
 import SecurityLoginPage from './SecurityLoginPage';
 
 function renderLogin() {
@@ -26,12 +28,14 @@ function renderLogin() {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return router;
+  return { router, queryClient };
 }
 
 describe('SecurityLoginPage', () => {
   beforeEach(() => {
     clearToken();
+    setCurrentOrgId(null);
+    resetTabs();
     __authMock.reset();
     __authMock.setDevLoginAvailable(false);
   });
@@ -53,7 +57,7 @@ describe('SecurityLoginPage', () => {
         return ok({ access_token: 'mfa-access-token', must_change_password: false });
       }),
     );
-    const router = renderLogin();
+    const { router } = renderLogin();
     const user = userEvent.setup();
 
     await user.type(await screen.findByPlaceholderText('请输入用户名'), 'admin');
@@ -71,5 +75,32 @@ describe('SecurityLoginPage', () => {
     expect(getToken()).toBe('mfa-access-token');
     expect(bodies).toHaveLength(2);
     expect(bodies[1]).toMatchObject({ mfa_ticket: 'ticket-1', second_factor_code: '654321' });
+  });
+
+  it('换账号登录成功后清空旧账号缓存、组织上下文和工作标签', async () => {
+    server.use(
+      http.post(`${env.apiBaseUrl}/auth/login`, () =>
+        ok({ access_token: 'new-account-token', must_change_password: false }),
+      ),
+    );
+    setToken('old-account-token');
+    setCurrentOrgId('org-old');
+    openTab({ key: '/system/user', path: '/system/user', title: '用户' });
+    const { router, queryClient } = renderLogin();
+    queryClient.setQueryData(['me', 'stale'], { permissions: ['*'] });
+    queryClient.setQueryData(['v1', 'users'], { items: [{ id: 'u-old' }] });
+    const user = userEvent.setup();
+
+    await user.type(await screen.findByPlaceholderText('请输入用户名'), 'viewer');
+    await user.type(screen.getByPlaceholderText('请输入密码'), MOCK_PASSWORD);
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    expect(getToken()).toBe('new-account-token');
+    expect(getCurrentOrgId()).toBeNull();
+    expect(queryClient.getQueryData(['me', 'stale'])).toBeUndefined();
+    expect(queryClient.getQueryData(['v1', 'users'])).toBeUndefined();
+    expect(getTabsState().tabs).toEqual([]);
+    expect(getTabsState().activeKey).toBeNull();
   });
 });

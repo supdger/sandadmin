@@ -8,6 +8,8 @@ import { eventBus } from '@/lib/eventBus';
 import { server } from '@/mocks/server';
 import { ME_QUERY_KEY } from '@/hooks/useMe';
 import { setToken, getToken } from '@/lib/authToken';
+import { getCurrentOrgId, setCurrentOrgId } from '@/lib/orgContext';
+import { getTabsState, openTab, resetTabs } from '@/stores/tabs';
 import { bindGlobalEvents, type NavigateTarget } from './globalEvents';
 
 function fakeRouter(pathname = '/system/user', search = ''): NavigateTarget {
@@ -20,10 +22,14 @@ function fakeRouter(pathname = '/system/user', search = ''): NavigateTarget {
 describe('bindGlobalEvents', () => {
   afterEach(() => {
     resetAuthzVersion();
+    setCurrentOrgId(null);
+    resetTabs();
   });
 
   it('navigates to the login page with the return address on session expiry', () => {
     setToken('mock-admin-token');
+    setCurrentOrgId('org-old');
+    openTab({ key: '/system/user', path: '/system/user', title: '用户' });
     const queryClient = new QueryClient();
     queryClient.setQueryData(ME_QUERY_KEY, { id: 'u1' });
     queryClient.setQueryData(['v1', 'login-logs'], { items: [] });
@@ -35,6 +41,8 @@ describe('bindGlobalEvents', () => {
     expect(getToken()).toBeNull();
     expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeUndefined();
     expect(queryClient.getQueryData(['v1', 'login-logs'])).toBeUndefined();
+    expect(getCurrentOrgId()).toBeNull();
+    expect(getTabsState().tabs).toEqual([]);
     expect(router.navigate).toHaveBeenCalledWith(
       `/login?redirect=${encodeURIComponent('/system/user?x=1')}`,
       { replace: true },

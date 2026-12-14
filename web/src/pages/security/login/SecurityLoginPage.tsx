@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { Banner, Button, Card, Form, Typography } from '@douyinfe/semi-ui';
 import { IconSemiLogo } from '@douyinfe/semi-icons';
 import type { FormApi } from '@douyinfe/semi-ui/lib/es/form';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { z } from 'zod';
@@ -28,6 +29,7 @@ export default function SecurityLoginPage() {
   const { t } = useTranslation('auth');
   const { t: ts } = useTranslation('security');
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const formApi = useRef<FormApi<Record<string, unknown>> | null>(null);
@@ -75,7 +77,7 @@ export default function SecurityLoginPage() {
           : {}),
         ...(mfaTicket !== '' ? { mfa_ticket: mfaTicket } : {}),
         ...(secondFactorCode.trim() !== '' ? { second_factor_code: secondFactorCode.trim() } : {}),
-      });
+      }, queryClient);
       if (res.mfa_required === true && typeof res.mfa_ticket === 'string' && res.mfa_ticket !== '') {
         setMfaTicket(res.mfa_ticket);
         setSecondFactorCode('');

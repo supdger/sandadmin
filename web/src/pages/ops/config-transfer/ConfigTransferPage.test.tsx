@@ -10,7 +10,7 @@ import { http } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
-import { ME_QUERY_KEY } from '@/hooks/useMe';
+import { resolveMeQueryKey } from '@/hooks/useMe';
 import { clearToken, setToken } from '@/lib/authToken';
 import { okV1, v1Base } from '@/mocks/handlers/_v1';
 import { server } from '@/mocks/server';
@@ -18,7 +18,7 @@ import { ConfigTransferPage } from './ConfigTransferPage';
 
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(ME_QUERY_KEY, {
+  queryClient.setQueryData(resolveMeQueryKey(), {
     id: 'u-admin',
     username: 'admin',
     nickname: '管理员',

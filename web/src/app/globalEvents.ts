@@ -4,8 +4,8 @@ import type { QueryClient } from '@tanstack/react-query';
 import { MY_MENUS_QUERY_KEY } from '@/api/v1/me';
 import { ME_QUERY_KEY } from '@/hooks/useMe';
 import { subscribeAuthzVersion } from '@/lib/adminClient';
-import { clearToken } from '@/lib/authToken';
 import { onAppEvent } from '@/lib/eventBus';
+import { clearSessionState } from '@/lib/sessionState';
 import { loginUrl, PATH_LOGIN, PATH_SECURITY_MFA } from '@/routes/paths';
 
 /**
@@ -28,8 +28,7 @@ export interface NavigateTarget {
 export function bindGlobalEvents(router: NavigateTarget, queryClient: QueryClient): () => void {
   const offSession = onAppEvent('session:expired', ({ message }) => {
     const { pathname, search } = router.state.location;
-    clearToken();
-    queryClient.clear();
+    clearSessionState(queryClient);
     if (pathname !== PATH_LOGIN) {
       Toast.warning({ content: message });
       router.navigate(loginUrl(`${pathname}${search}`), { replace: true });

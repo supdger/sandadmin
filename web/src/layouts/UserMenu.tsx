@@ -28,14 +28,12 @@ export function UserMenu() {
 
   const onLogout = async () => {
     try {
-      await logout();
+      await logout(queryClient);
     } catch (e) {
       // The token is cleared locally either way; still surface the backend's
       // reason instead of failing silently.
       Toast.error(apiErrorMessage(e, t('common:errors.system.message')));
     } finally {
-      // 换账号后不能沿用上一账号的查询缓存；清掉再回登录页。
-      queryClient.clear();
       navigate('/login', { replace: true });
     }
   };

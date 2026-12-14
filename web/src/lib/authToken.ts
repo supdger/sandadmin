@@ -2,6 +2,17 @@ import { setCurrentOrgId } from './orgContext';
 
 const STORAGE_KEY = 'sandadmin.token';
 
+let sessionEpoch = 0;
+
+function advanceSessionEpoch(): void {
+  sessionEpoch = (sessionEpoch + 1) % Number.MAX_SAFE_INTEGER;
+}
+
+/** 会话代数随令牌写入/清除递增；查询键消费它，避免跨账号复用身份缓存。 */
+export function getAuthSessionEpoch(): number {
+  return sessionEpoch;
+}
+
 function storage(): Storage | null {
   if (typeof window === 'undefined') {
     return null;
@@ -26,6 +37,7 @@ export function getToken(): string | null {
 // 令牌缺失（含后端响应缺字段导致的 undefined）等价于清令牌；
 // 绝不把 "undefined" 字符串写进 storage。
 export function setToken(token: string | null | undefined): void {
+  advanceSessionEpoch();
   try {
     if (!token) {
       storage()?.removeItem(STORAGE_KEY);
@@ -38,6 +50,7 @@ export function setToken(token: string | null | undefined): void {
 }
 
 export function clearToken(): void {
+  advanceSessionEpoch();
   try {
     storage()?.removeItem(STORAGE_KEY);
   } catch {

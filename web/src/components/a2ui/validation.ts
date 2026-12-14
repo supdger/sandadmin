@@ -11,20 +11,20 @@ const MESSAGE_KEYS = ['createSurface', 'updateComponents', 'updateDataModel', 'd
 
 const COMMON_PROPS = new Set(['id', 'component', '@catalogId', '@accessibility', '@metadata', '@checks']);
 
-const COMPONENT_PROPS: Record<string, Set<string>> = {
-  Card: new Set(['child', 'children', 'title']),
-  Column: new Set(['children', 'align', 'justify', 'weight']),
-  Row: new Set(['children', 'align', 'justify', 'weight']),
-  Text: new Set(['text', 'variant']),
-  Divider: new Set([]),
-  Table: new Set(['columns', 'rows', 'rowKey', 'emptyText']),
-  Form: new Set(['children']),
-  TextField: new Set(['label', 'value', 'placeholder', 'disabled', 'variant']),
-  TextArea: new Set(['label', 'value', 'placeholder', 'disabled', 'rows']),
-  Checkbox: new Set(['label', 'checked', 'disabled']),
-  Select: new Set(['label', 'value', 'options', 'placeholder', 'disabled']),
-  Button: new Set(['child', 'text', 'action', 'variant', 'disabled']),
-};
+const COMPONENT_PROPS = new Map<string, Set<string>>([
+  ['Card', new Set(['child', 'children', 'title'])],
+  ['Column', new Set(['children', 'align', 'justify', 'weight'])],
+  ['Row', new Set(['children', 'align', 'justify', 'weight'])],
+  ['Text', new Set(['text', 'variant'])],
+  ['Divider', new Set([])],
+  ['Table', new Set(['columns', 'rows', 'rowKey', 'emptyText'])],
+  ['Form', new Set(['children'])],
+  ['TextField', new Set(['label', 'value', 'placeholder', 'disabled', 'variant'])],
+  ['TextArea', new Set(['label', 'value', 'placeholder', 'disabled', 'rows'])],
+  ['Checkbox', new Set(['label', 'checked', 'disabled'])],
+  ['Select', new Set(['label', 'value', 'options', 'placeholder', 'disabled'])],
+  ['Button', new Set(['child', 'text', 'action', 'variant', 'disabled'])],
+]);
 
 const IDENTIFIER = /^[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}]*$/u;
 
@@ -176,9 +176,7 @@ function hasUnsafeUrl(value: unknown, depth = 0): boolean {
     return value.some((item) => hasUnsafeUrl(item, depth + 1));
   }
   if (isRecord(value)) {
-    return Object.entries(value).some(
-      ([key, item]) => (key.toLowerCase() === 'url' || key.toLowerCase() === 'href') && hasUnsafeUrl(item, depth + 1),
-    );
+    return Object.values(value).some((item) => hasUnsafeUrl(item, depth + 1));
   }
   return false;
 }
@@ -188,14 +186,14 @@ export function validateA2uiComponent(component: A2uiComponent, surfaceCatalogId
   if (!IDENTIFIER.test(component.id)) {
     errors.push('组件标识不合法');
   }
-  if (!(component.component in COMPONENT_PROPS) || component.component === 'Surface') {
+  if (!COMPONENT_PROPS.has(component.component) || component.component === 'Surface') {
     errors.push(`不允许渲染 ${component.component || '未知'} 组件`);
   }
   const catalogId = typeof component['@catalogId'] === 'string' ? component['@catalogId'] : surfaceCatalogId;
   if (catalogId !== A2UI_CATALOG_ID) {
     errors.push('组件目录不在白名单内');
   }
-  const allowed = COMPONENT_PROPS[component.component];
+  const allowed = COMPONENT_PROPS.get(component.component);
   for (const key of Object.keys(component)) {
     if (isDangerousKey(key)) {
       errors.push(`拦截危险属性 ${key}`);
@@ -213,7 +211,7 @@ export function validateA2uiComponent(component: A2uiComponent, surfaceCatalogId
 }
 
 export function isAllowedComponentName(name: string): boolean {
-  return name in COMPONENT_PROPS;
+  return COMPONENT_PROPS.has(name);
 }
 
 /** Table 行键契约：每行在 rowKey 字段上必须有唯一的非空字符串或数字，缺失或重复会让行状态错乱。 */

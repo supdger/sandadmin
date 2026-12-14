@@ -2,8 +2,10 @@
 // 会话制且返回结构不同（{user, must_change_password, first_setup} 无 token），
 // 登录页改造属 FE0 范围；本文件不得再扩大对旧 client 的依赖。
 // /me 已由 api/v1/me.ts 接管（adminClient + v1 信封）。
+import type { QueryClient } from '@tanstack/react-query';
+
 import { apiGet, apiPost } from '@/lib/apiClient';
-import { clearToken, setToken } from '@/lib/authToken';
+import { clearSessionState, replaceSessionToken } from '@/lib/sessionState';
 
 export interface LoginParams {
   username: string;
@@ -37,9 +39,9 @@ export interface PasswordPolicy {
   historyCheckCount: number;
 }
 
-export async function login(p: LoginParams): Promise<LoginResult> {
+export async function login(p: LoginParams, queryClient?: QueryClient): Promise<LoginResult> {
   const data = await apiPost<LoginResult>('/auth/login', p);
-  setToken(data.access_token);
+  replaceSessionToken(data.access_token, queryClient);
   return data;
 }
 
@@ -54,18 +56,18 @@ export async function getDevLoginAvailable(): Promise<DevLoginAvailability> {
 }
 
 // 成功响应与 login() 同构，复用同一解析与写令牌路径；不可用时后端回 HTTP 404。
-export async function devLogin(): Promise<LoginResult> {
+export async function devLogin(queryClient?: QueryClient): Promise<LoginResult> {
   const data = await apiPost<LoginResult>('/auth/dev-login');
-  setToken(data.access_token);
+  replaceSessionToken(data.access_token, queryClient);
   return data;
 }
 // SAND-DEV-END
 
-export async function logout(): Promise<void> {
+export async function logout(queryClient?: QueryClient): Promise<void> {
   try {
     await apiPost('/auth/logout');
   } finally {
-    clearToken();
+    clearSessionState(queryClient);
   }
 }
 

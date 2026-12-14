@@ -1,5 +1,7 @@
+import type { QueryClient } from '@tanstack/react-query';
+
 import { apiPost } from '@/lib/apiClient';
-import { setToken } from '@/lib/authToken';
+import { replaceSessionToken } from '@/lib/sessionState';
 
 export interface SecurityLoginParams {
   username: string;
@@ -25,10 +27,13 @@ export interface SecurityLoginResult {
   available_methods?: string[];
 }
 
-export async function securityLogin(params: SecurityLoginParams): Promise<SecurityLoginResult> {
+export async function securityLogin(
+  params: SecurityLoginParams,
+  queryClient?: QueryClient,
+): Promise<SecurityLoginResult> {
   const data = await apiPost<SecurityLoginResult>('/auth/login', params);
   if (typeof data.access_token === 'string' && data.access_token !== '') {
-    setToken(data.access_token);
+    replaceSessionToken(data.access_token, queryClient);
   }
   return data;
 }
