@@ -912,6 +912,16 @@ final class SandIamSecurityTest extends SandIamCase
             'token' => $accessToken,
         ]);
         self::assertSame(false, ($inactive['json'] ?? [])['active'] ?? null);
+
+        $sessionToken = rawurldecode(substr($cookie, strlen('__Host-sandiam_session=')));
+        $identity = self::$kernel->portalSessions->authenticate($sessionToken);
+        self::$kernel->portalSessions->offlineSession(
+            IamSql::int($identity['user']['id']),
+            IamSql::int($identity['session']['id']),
+        );
+        $stale = $server->request('GET', $authorizePath, [], null, ['Cookie: ' . $cookie]);
+        self::assertSame(302, $stale['status'], $stale['body']);
+        self::assertStringStartsWith('/portal/login?next=', $stale['headers']['location'] ?? '');
     }
 
     public function testClientManagementRotationScopeTrimAndTenantIsolation(): void

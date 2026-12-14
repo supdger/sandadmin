@@ -126,7 +126,16 @@ final class SandIamController
             if ($portalToken === null) {
                 return $this->success(302, [], ['Location' => '/portal/login?next=' . rawurlencode($request->uri())]);
             }
-            $identity = $this->requireAuthPortal($request);
+            try {
+                $identity = $this->requireAuthPortal($request);
+            } catch (SandIamException $error) {
+                if ($error->status !== 401) {
+                    throw $error;
+                }
+                $response = $this->success(302, [], ['Location' => '/portal/login?next=' . rawurlencode($request->uri())]);
+
+                return $response->withHeader('Set-Cookie', $this->portalCookie('', 0));
+            }
             $result = $this->runtime()->oauth->authorizePortal(
                 $input,
                 $identity['user'],
