@@ -1,0 +1,126 @@
+import { describe, expect, it } from 'vitest';
+
+import type { FlowGraph } from './types';
+import { validateFlow } from './validation';
+
+function validGraph(): FlowGraph {
+  return {
+    version: 1,
+    nodes: [
+      { id: 'start', type: 'start', next: 'a1' },
+      { id: 'a1', type: 'approve', assignees: [1], mode: 'any', next: 'end' },
+      { id: 'end', type: 'end' },
+    ],
+  };
+}
+
+describe('validateFlow', () => {
+  it('passes a minimal valid flow', () => {
+    expect(validateFlow(validGraph())).toEqual([]);
+  });
+
+  it('flags cycles', () => {
+    const graph = validGraph();
+    const a1 = graph.nodes.find((n) => n.id === 'a1');
+    if (a1) {
+      a1.next = 'start';
+    }
+    const codes = validateFlow(graph).map((i) => i.code);
+    expect(codes).toContain('cycle');
+  });
+
+  it('flags self loops as cycles', () => {
+    const graph = validGraph();
+    const a1 = graph.nodes.find((n) => n.id === 'a1');
+    if (a1) {
+      a1.next = 'a1';
+    }
+    const codes = validateFlow(graph).map((i) => i.code);
+    expect(codes).toContain('cycle');
+  });
+
+  it('requires assignees on approve nodes', () => {
+    const graph = validGraph();
+    const a1 = graph.nodes.find((n) => n.id === 'a1');
+    if (a1) {
+      a1.assignees = [];
+    }
+    const codes = validateFlow(graph).map((i) => i.code);
+    expect(codes).toContain('approve_assignees_required');
+  });
+
+  it('flags parallel split without a join node', () => {
+    const graph: FlowGraph = {
+      version: 1,
+      nodes: [
+        { id: 'start', type: 'start', next: 'p1' },
+        {
+          id: 'p1',
+          type: 'parallel',
+          nexts: ['a1', 'a2'],
+        },
+        { id: 'a1', type: 'approve', assignees: [1], mode: 'any', next: 'end' },
+        { id: 'a2', type: 'approve', assignees: [2], mode: 'any', next: 'end' },
+        { id: 'end', type: 'end' },
+      ],
+    };
+    const codes = validateFlow(graph).map((i) => i.code);
+    expect(codes).toContain('parallel_join_missing');
+  });
+
+  it('accepts parallel split wired to a join node', () => {
+    const graph: FlowGraph = {
+      version: 1,
+      nodes: [
+        { id: 'start', type: 'start', next: 'p1' },
+        { id: 'p1', type: 'parallel', nexts: ['a1', 'a2'], join: 'j1' },
+        { id: 'a1', type: 'approve', assignees: [1], mode: 'any', next: 'j1' },
+        { id: 'a2', type: 'approve', assignees: [2], mode: 'any', next: 'j1' },
+        { id: 'j1', type: 'join', next: 'end' },
+        { id: 'end', type: 'end' },
+      ],
+    };
+    expect(validateFlow(graph)).toEqual([]);
+  });
+
+  it('flags missing start, multiple starts and unreachable end', () => {
+    const noStart = validGraph().nodes.filter((n) => n.type !== 'start');
+    expect(validateFlow({ version: 1, nodes: noStart }).map((i) => i.code)).toContain('no_start');
+
+    const multi = validGraph();
+    multi.nodes.push({ id: 'start2', type: 'start' });
+    expect(validateFlow(multi).map((i) => i.code)).toContain('multi_start');
+
+    const unreachable: FlowGraph = {
+      version: 1,
+      nodes: [
+        { id: 'start', type: 'start' },
+        { id: 'end', type: 'end' },
+      ],
+    };
+    expect(validateFlow(unreachable).map((i) => i.code)).toContain('end_unreachable');
+  });
+
+  it('flags references to missing nodes', () => {
+    const graph = validGraph();
+    const a1 = graph.nodes.find((n) => n.id === 'a1');
+    if (a1) {
+      a1.next = 'ghost';
+    }
+    const codes = validateFlow(graph).map((i) => i.code);
+    expect(codes).toContain('missing_ref');
+  });
+
+  it('flags incomplete condition branches', () => {
+    const graph: FlowGraph = {
+      version: 1,
+      nodes: [
+        { id: 'start', type: 'start', next: 'c1' },
+        { id: 'c1', type: 'condition', branches: [{ condition: '', next: 'end' }] },
+        { id: 'end', type: 'end' },
+      ],
+    };
+    const codes = validateFlow(graph).map((i) => i.code);
+    expect(codes).toContain('condition_branch_incomplete');
+  });
+});
