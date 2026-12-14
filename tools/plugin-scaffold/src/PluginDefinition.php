@@ -41,7 +41,11 @@ final readonly class PluginDefinition
         if ($title === '') {
             throw new InvalidArgumentException('插件中文名不能为空');
         }
-        if (mb_strlen($title) > 80 || strpbrk($title, "\"'\\") !== false || preg_match('/[\x00-\x1F\x7F]/', $title) === 1) {
+        $titleLength = preg_match_all('/./us', $title);
+        if ($titleLength === false) {
+            throw new InvalidArgumentException('插件中文名必须是合法 UTF-8');
+        }
+        if ($titleLength > 80 || strpbrk($title, "\"'\\") !== false || preg_match('/[\x00-\x1F\x7F]/', $title) === 1) {
             throw new InvalidArgumentException('插件中文名不能超过 80 字，且不能包含引号、反斜杠或控制字符');
         }
         $stem = substr($app, 5);

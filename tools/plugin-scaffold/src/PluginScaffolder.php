@@ -477,8 +477,9 @@ final class {{RESOURCE_CLASS}}Service
     {
         $this->assertOrg($orgId);
         $title = trim($title);
-        if ($title === '' || mb_strlen($title) > 200) {
-            throw new InvalidArgumentException('标题必填且不能超过 200 字');
+        $titleLength = preg_match_all('/./us', $title);
+        if ($title === '' || $titleLength === false || $titleLength > 200) {
+            throw new InvalidArgumentException('标题必填、必须是合法 UTF-8 且不能超过 200 字');
         }
 
         return $this->repository->insert([
