@@ -19,10 +19,19 @@ interface FileRepository
     /** 未软删的文件（任意 purpose）；不存在或已删返回 null。 */
     public function findById(int $id): ?FileRecord;
 
+    /** 按唯一存储键读取未软删文件；用于分片完成重试的幂等恢复。 */
+    public function findByStorageKey(string $storageKey): ?FileRecord;
+
     public function search(FileQuery $query): FilePage;
 
     /** 置 delete_time；只影响未删除行，返回是否真的更新了一行。 */
     public function softDelete(int $id): bool;
+
+    /** 物理回收未发布且未被引用的文件行；存储键不匹配或已有引用时返回 false。 */
+    public function removeUnreferenced(int $id, string $storageKey): bool;
+
+    /** 条件更新存储键；并发已改成其他键时返回 false，由调用方复核目标键。 */
+    public function updateStorageKey(int $id, string $fromKey, string $toKey): bool;
 
     /** @return list<FileUsage> */
     public function usagesFor(int $fileId): array;

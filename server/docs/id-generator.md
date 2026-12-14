@@ -33,7 +33,7 @@
 偏移 + worker 序号」，槽位由 `SnowflakeNodePlan` 按 webman 启动顺序
 连续分配——`config('process')` 各进程在前，`config('plugin')` 的
 `plugin.{firm}[.{name}].{process}` 进程在后，`enable=false` 不占槽。
-web、task_worker、monitor、log_retention 与插件自定义进程各占一段，
+web、task_worker、monitor、log_retention、upload_session_cleanup 与插件自定义进程各占一段，
 互不冲突。启动自检校验「基值 + 进程总数 − 1」仍在号段内，越界拒启；
 进程不在布局内（拿不到槽位）同样拒启。
 

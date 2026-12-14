@@ -160,6 +160,26 @@ final class PdoFileRepositoryTest extends PgFileCase
         self::assertSame(self::$otherUserId, $page->items[0]->uploaderId);
     }
 
+    public function testRemoveUnreferencedHardDeletesOnlyUnusedRows(): void
+    {
+        $repo = $this->repository();
+        $id = $repo->insert($this->draft(['usageTracked' => true]));
+        $key = 'org/1/' . bin2hex(random_bytes(16));
+        $withUsage = $repo->insert($this->draft(['usageTracked' => true, 'storageKey' => $key]));
+        $repo->addUsage(new FileUsage($withUsage, 'announcement', 'cleanup-guard', '公告附件'));
+
+        $record = $repo->findById($id);
+        self::assertNotNull($record);
+        self::assertTrue($repo->removeUnreferenced($id, $record->storageKey));
+        self::assertFalse($repo->removeUnreferenced($withUsage, $key));
+
+        $countStatement = self::pdo()->query('SELECT COUNT(*) FROM sand_system_file');
+        self::assertInstanceOf(\PDOStatement::class, $countStatement);
+        $count = $countStatement->fetchColumn();
+        self::assertTrue(is_numeric($count));
+        self::assertSame(1, (int) $count);
+    }
+
     public function testUsageCrudAndCascade(): void
     {
         $repo = $this->repository();

@@ -19,7 +19,7 @@ final class TaskProgress
         private readonly TaskStore $store,
         private readonly Clock $clock,
         private readonly string $publicId,
-        private readonly string $workerId,
+        private readonly string $leaseToken,
         private readonly int $leaseSeconds,
         private readonly ?\DateTimeImmutable $deadline,
     ) {
@@ -38,11 +38,6 @@ final class TaskProgress
         if ($this->deadline !== null && $now >= $this->deadline) {
             throw new TaskTimeoutException('任务执行超时');
         }
-        try {
-            $leaseUntil = $now->modify(sprintf('+%d seconds', $this->leaseSeconds));
-        } catch (\DateMalformedStringException) {
-            throw new TaskStorageException('无法计算任务租约');
-        }
-        $this->store->reportProgress($this->publicId, $this->workerId, $stage, $progress, $now, $this->leaseSeconds);
+        $this->store->reportProgress($this->publicId, $this->leaseToken, $stage, $progress, $now, $this->leaseSeconds);
     }
 }

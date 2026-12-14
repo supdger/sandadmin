@@ -183,6 +183,15 @@ final readonly class PluginDictRepository
                 ->setParameter('values', $values, ArrayParameterType::STRING);
         }
         $delete->executeStatement();
+        $this->advanceRevision($typeId);
+    }
+
+    private function advanceRevision(int $typeId): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE ' . self::TYPE_TABLE . ' SET revision = revision + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+            ['id' => $typeId],
+        );
     }
 
     /** @param list<string> $keep 本次清单仍在的 extension_key；空表表示该插件不再声明选项组 */

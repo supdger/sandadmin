@@ -105,6 +105,25 @@ final class PdoFileRepository implements FileRepository
         return $this->hydrate($row);
     }
 
+    public function findByStorageKey(string $storageKey): ?FileRecord
+    {
+        try {
+            $statement = $this->pdo->prepare(
+                'SELECT ' . self::FILE_COLUMNS . self::FILE_FROM
+                . ' WHERE f.storage_key = :storage_key AND f.delete_time IS NULL'
+            );
+            $statement->execute(['storage_key' => $storageKey]);
+            $row = $statement->fetch();
+        } catch (\Throwable $error) {
+            throw FileException::internal('文件元数据读取失败', $error);
+        }
+        if (!is_array($row)) {
+            return null;
+        }
+
+        return $this->hydrate($row);
+    }
+
     public function search(FileQuery $query): FilePage
     {
         [$where, $params] = $this->where($query);
@@ -163,6 +182,46 @@ final class PdoFileRepository implements FileRepository
         return $statement->rowCount() > 0;
     }
 
+    public function removeUnreferenced(int $id, string $storageKey): bool
+    {
+        try {
+            $statement = $this->pdo->prepare(
+                'DELETE FROM sand_system_file'
+                . ' WHERE id = :id AND storage_key = :storage_key AND delete_time IS NULL'
+                . ' AND NOT EXISTS (SELECT 1 FROM sand_system_file_usage WHERE file_id = :usage_file_id)'
+            );
+            $statement->execute([
+                'id' => $id,
+                'storage_key' => $storageKey,
+                'usage_file_id' => $id,
+            ]);
+        } catch (\Throwable $error) {
+            throw FileException::internal('文件元数据回收失败', $error);
+        }
+
+        return $statement->rowCount() > 0;
+    }
+
+    public function updateStorageKey(int $id, string $fromKey, string $toKey): bool
+    {
+        try {
+            $statement = $this->pdo->prepare(
+                'UPDATE sand_system_file'
+                . ' SET storage_key = :to_key, update_time = CURRENT_TIMESTAMP'
+                . ' WHERE id = :id AND storage_key = :from_key AND delete_time IS NULL'
+            );
+            $statement->execute([
+                'id' => $id,
+                'from_key' => $fromKey,
+                'to_key' => $toKey,
+            ]);
+        } catch (\Throwable $error) {
+            throw FileException::internal('文件存储键迁移失败', $error);
+        }
+
+        return $statement->rowCount() > 0;
+    }
+
     public function usagesFor(int $fileId): array
     {
         try {
@@ -190,17 +249,28 @@ final class PdoFileRepository implements FileRepository
     public function addUsage(FileUsage $usage): void
     {
         try {
-            $statement = $this->pdo->prepare(
-                'INSERT INTO sand_system_file_usage (file_id, subject_type, subject_id, label)'
-                . ' VALUES (:file_id, :subject_type, :subject_id, :label) '
-                . $this->dialect->upsertNothingClause(['file_id', 'subject_type', 'subject_id'])
-            );
-            $statement->execute([
-                'file_id' => $usage->fileId,
-                'subject_type' => $usage->subjectType,
-                'subject_id' => $usage->subjectId,
-                'label' => $usage->label,
-            ]);
+            $this->transaction(function () use ($usage): void {
+                $lock = $this->pdo->prepare(
+                    'SELECT id FROM sand_system_file WHERE id = :file_id AND delete_time IS NULL FOR UPDATE'
+                );
+                $lock->execute(['file_id' => $usage->fileId]);
+                if ($lock->fetch() === false) {
+                    throw FileException::notFound();
+                }
+                $statement = $this->pdo->prepare(
+                    'INSERT INTO sand_system_file_usage (file_id, subject_type, subject_id, label)'
+                    . ' VALUES (:file_id, :subject_type, :subject_id, :label) '
+                    . $this->dialect->upsertNothingClause(['file_id', 'subject_type', 'subject_id'])
+                );
+                $statement->execute([
+                    'file_id' => $usage->fileId,
+                    'subject_type' => $usage->subjectType,
+                    'subject_id' => $usage->subjectId,
+                    'label' => $usage->label,
+                ]);
+            });
+        } catch (FileException $error) {
+            throw $error;
         } catch (\Throwable $error) {
             throw FileException::internal('文件引用登记失败', $error);
         }

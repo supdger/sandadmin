@@ -8,11 +8,11 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Id;
 
 /**
- * 本机发号节点布局：把全部会启动的进程按 webman 启动顺序排成连续槽位，
+ * 本机发号节点布局：把全部会启动且需要发号的进程按 webman 启动顺序排成连续槽位，
  * 进程内第 i 个 worker 拿「节点基值 + 槽位偏移 + i」。
  * 进程清单与 worker_start 同口径：config('process') 在前，
  * config('plugin') 的 plugin.{firm}[.{name}].{process} 在后；
- * enable=false 的进程不启动，不占槽位。
+ * enable=false 的进程不启动，不占槽位；显式 idgen=false 的进程不发号，也不占槽位。
  */
 final class SnowflakeNodePlan
 {
@@ -70,11 +70,54 @@ final class SnowflakeNodePlan
     private static function collectWorkerSlots(array $processConfig, array $pluginConfig): array
     {
         $counts = [];
-        foreach ($processConfig as $name => $config) {
+        foreach (self::processConfigs($processConfig, $pluginConfig) as $name => $config) {
+            if (!self::usesGeneratorConfig($config)) {
+                continue;
+            }
             $count = self::countWorkers($config);
             if ($count > 0) {
-                $counts[(string) $name] = $count;
+                $counts[$name] = $count;
             }
+        }
+
+        return $counts;
+    }
+
+    /**
+     * 进程是否需要发号器槽位。只有显式 idgen=false 才不占位；
+     * 未识别进程按需要发号处理，让 resolveNodeId fail-closed。
+     *
+     * @param array<mixed> $processConfig
+     * @param array<mixed> $pluginConfig
+     */
+    public static function usesIdGenerator(string $processName, array $processConfig, array $pluginConfig = []): bool
+    {
+        foreach (self::processConfigs($processConfig, $pluginConfig) as $name => $config) {
+            if ($name === $processName) {
+                return self::usesGeneratorConfig($config);
+            }
+        }
+
+        return true;
+    }
+
+    /** 显式 idgen=false 的进程不发号、不占节点槽位。 */
+    private static function usesGeneratorConfig(mixed $config): bool
+    {
+        return !is_array($config) || ($config['idgen'] ?? true) !== false;
+    }
+
+    /**
+     * 按 webman 启动顺序枚举核心与插件进程配置，键名与 worker_start 同口径。
+     *
+     * @param array<mixed> $processConfig
+     * @param array<mixed> $pluginConfig
+     * @return iterable<string, mixed>
+     */
+    private static function processConfigs(array $processConfig, array $pluginConfig): iterable
+    {
+        foreach ($processConfig as $name => $config) {
+            yield (string) $name => $config;
         }
         foreach ($pluginConfig as $firm => $projects) {
             if (!is_array($projects)) {
@@ -89,24 +132,16 @@ final class SnowflakeNodePlan
                     continue;
                 }
                 foreach ($processes as $processName => $config) {
-                    $count = self::countWorkers($config);
-                    if ($count > 0) {
-                        $counts[sprintf('plugin.%s.%s.%s', (string) $firm, (string) $name, (string) $processName)] = $count;
-                    }
+                    yield sprintf('plugin.%s.%s.%s', (string) $firm, (string) $name, (string) $processName) => $config;
                 }
             }
             $firmProcesses = $projects['process'] ?? [];
             if (is_array($firmProcesses)) {
                 foreach ($firmProcesses as $processName => $config) {
-                    $count = self::countWorkers($config);
-                    if ($count > 0) {
-                        $counts[sprintf('plugin.%s.%s', (string) $firm, (string) $processName)] = $count;
-                    }
+                    yield sprintf('plugin.%s.%s', (string) $firm, (string) $processName) => $config;
                 }
             }
         }
-
-        return $counts;
     }
 
     /** count 缺省按 webman 默认 1 个 worker。 */

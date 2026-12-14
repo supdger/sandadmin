@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:e3075ee8350d75f38e41293fd9dc340c6a1203bddbbf2702f5ae358336be30a7
+// 源哈希: sha256:92275278a367a78dfde9be9d25235f984dba6a091dd32acd2c5667472ed9f6ad
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;
@@ -82,6 +82,51 @@ final class RouteMetadataRegistry
             ],
         ],
         [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/file-upload-sessions',
+            'operation_id' => 'fileUploadSessionsStore',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/file-upload-sessions/{upload_session_id}',
+            'operation_id' => 'fileUploadSessionsShow',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'DELETE',
+            'path' => '/api/admin/v1/file-upload-sessions/{upload_session_id}',
+            'operation_id' => 'fileUploadSessionsAbort',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'PUT',
+            'path' => '/api/admin/v1/file-upload-sessions/{upload_session_id}/chunks/{chunk_index}',
+            'operation_id' => 'fileUploadSessionsWriteChunk',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/file-upload-sessions/{upload_session_id}/complete',
+            'operation_id' => 'fileUploadSessionsComplete',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
             'method' => 'GET',
             'path' => '/api/admin/v1/files/{file_id}',
             'operation_id' => 'filesShow',
@@ -97,6 +142,24 @@ final class RouteMetadataRegistry
             'permission_kind' => 'single',
             'permission_codes' => [
                 'system:file:delete',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/files/{file_id}/temporary-url',
+            'operation_id' => 'filesTemporaryUrl',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/file-objects/download',
+            'operation_id' => 'fileObjectsDownload',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
             ],
         ],
         [
@@ -247,6 +310,15 @@ final class RouteMetadataRegistry
             'method' => 'POST',
             'path' => '/api/admin/v1/notifications/read-all',
             'operation_id' => 'notificationsMarkAllRead',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/notifications/read',
+            'operation_id' => 'notificationsMarkManyRead',
             'permission_kind' => 'authenticated',
             'permission_codes' => [
 
@@ -1076,7 +1148,7 @@ final class RouteMetadataRegistry
             'method' => 'PUT',
             'path' => '/api/admin/v1/scheduled-tasks/{code}',
             'operation_id' => 'scheduledTasksUpdate',
-            'permission_kind' => 'authenticated',
+            'permission_kind' => 'super',
             'permission_codes' => [
 
             ],

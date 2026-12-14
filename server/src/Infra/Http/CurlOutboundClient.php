@@ -300,7 +300,7 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_CONNECTTIMEOUT_MS => $this->connectTimeoutMs,
-            CURLOPT_TIMEOUT_MS => $this->totalTimeoutMs,
+            CURLOPT_TIMEOUT_MS => $request->timeoutMs ?? $this->totalTimeoutMs,
             // 读超时按「停滞」判定：任意方向低于 1B/s 持续 read_timeout 即中止。
             // LOW_SPEED_TIME 只接受整秒，毫秒值向上取整；<=0 时关闭停滞判定。
             CURLOPT_SSL_VERIFYPEER => true,

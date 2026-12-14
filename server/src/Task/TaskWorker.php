@@ -9,35 +9,38 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Workerman\Timer;
 
 /**
  * 任务 worker：webman 自定义进程入口，周期性认领并执行任务。
- * 不创建表结构——sand_system_task_run 由基线迁移负责。
+ * 收到 stop/reload 后停止认领新任务；已在执行的任务继续到安全终点，
+ * 已认领但尚未进入 handler 的任务归还租约。超时强退时不覆盖状态，
+ * 由租约过期回收保证不丢单。
  */
 final class TaskWorker
 {
-    private bool $draining = false;
+    private ?TaskWorkerControl $control = null;
+
+    private ?int $timerId = null;
+
+    private bool $databaseClosed = false;
 
     public function onWorkerStart(object $worker): void
     {
         $this->event('task_worker_start');
-        if (!class_exists(\Workerman\Timer::class)) {
+        if (!class_exists(Timer::class)) {
             throw new TaskStorageException('TaskWorker 需要 Workerman\\Timer，请在 webman 进程内启动');
         }
         $config = $this->config();
-        \Workerman\Timer::add(
+        $control = $this->control();
+        $this->timerId = Timer::add(
             (float) $config->pollInterval,
-            function () use ($config): void {
-                $this->tick($config->maxBatch);
+            function () use ($config, $control): void {
+                $this->tick($config->maxBatch, $control);
             }
         );
-    }
-
-    /** graceful reload/stop：先停认领新任务；当前 tick 是同步执行，信号处理天然等它收尾。 */
-    public function onWorkerReload(object $worker): void
-    {
-        $this->drain('reload');
     }
 
     public function onWorkerStop(object $worker): void
@@ -45,9 +48,19 @@ final class TaskWorker
         $this->drain('stop');
     }
 
-    private function tick(int $maxBatch): void
+    public function onWorkerReload(object $worker): void
     {
-        if ($this->draining) {
+        $this->drain('reload');
+    }
+
+    /** 供测试与 timer 回调共用的单轮入口。 */
+    public function tick(int $maxBatch, ?TaskWorkerControl $control = null): void
+    {
+        $control ??= $this->control();
+        if ($control->isDraining() && !$control->shouldWait()) {
+            $this->cancelTimer();
+            $this->closeDatabase('drain_finish');
+
             return;
         }
         try {
@@ -58,8 +71,27 @@ final class TaskWorker
                 return;
             }
             for ($index = 0; $index < $maxBatch; $index++) {
-                if ($runtime->executor->tick() === null) {
+                if (!$control->canClaim()) {
                     break;
+                }
+                $claimed = $runtime->executor->claim();
+                if ($claimed === null) {
+                    break;
+                }
+                if ($control->isDraining()) {
+                    // stop/reload 与认领竞速：还没进 handler 就不算开始执行，
+                    // 原持锁者主动归还，避免等待整个租约期。
+                    if ($claimed->leaseToken === null) {
+                        throw new TaskStorageException(ErrorText::detail('task_claim_lease_token_missing'));
+                    }
+                    $runtime->store->releaseLease($claimed->publicId, $claimed->leaseToken, (new SystemClock())->now());
+                    break;
+                }
+                $control->beginTask();
+                try {
+                    $runtime->executor->runClaimed($claimed);
+                } finally {
+                    $control->endTask();
                 }
             }
             $database?->assertNoTransaction();
@@ -69,12 +101,23 @@ final class TaskWorker
         }
     }
 
+    /** graceful reload/stop：停止认领新任务；无在途任务时同步收尾数据库连接。 */
     private function drain(string $reason): void
     {
-        if ($this->draining) {
+        $control = $this->control();
+        $control->beginShutdown();
+        if (!$control->shouldWait()) {
+            $this->cancelTimer();
+            $this->closeDatabase($reason);
+        }
+    }
+
+    private function closeDatabase(string $reason): void
+    {
+        if ($this->databaseClosed) {
             return;
         }
-        $this->draining = true;
+        $this->databaseClosed = true;
         $error = null;
         try {
             $database = ProcessDatabase::fromWebman();
@@ -96,11 +139,30 @@ final class TaskWorker
         $pid = getmypid();
         $payload = ['event' => $event, 'pid' => is_int($pid) ? $pid : 0, 'time' => gmdate('c')] + $fields;
         $json = json_encode($payload, JSON_UNESCAPED_SLASHES);
-        if (class_exists(\Workerman\Worker::class)) {
-            \Workerman\Worker::log(is_string($json) ? $json : '{"event":"task_worker_log_error"}');
+        $message = is_string($json) ? $json : '{"event":"task_worker_log_error"}';
+        if (class_exists(\Workerman\Worker::class) && \Workerman\Worker::$logFile !== '') {
+            \Workerman\Worker::log($message);
+
             return;
         }
-        error_log(is_string($json) ? $json : '{"event":"task_worker_log_error"}');
+        error_log($message);
+    }
+
+    private function control(): TaskWorkerControl
+    {
+        if (!$this->control instanceof TaskWorkerControl) {
+            $this->control = new TaskWorkerControl($this->config()->drainTimeoutSeconds);
+        }
+
+        return $this->control;
+    }
+
+    private function cancelTimer(): void
+    {
+        if ($this->timerId !== null && class_exists(Timer::class)) {
+            Timer::del($this->timerId);
+            $this->timerId = null;
+        }
     }
 
     private function config(): TaskConfig

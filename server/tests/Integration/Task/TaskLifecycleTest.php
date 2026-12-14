@@ -46,13 +46,59 @@ final class TaskLifecycleTest extends PgTaskCase
         self::dispatcher()->dispatch('noop', ['password' => 'should-not-store'], self::$userId);
     }
 
-    public function testUnknownTypeFailsAtExecution(): void
+    public function testUnknownTypeRetriesThenEntersDeadLetterQueue(): void
     {
-        $task = self::dispatcher()->dispatch('unregistered.type', [], self::$userId);
-        $done = self::executor()->tick();
-        self::assertNotNull($done);
-        self::assertSame(TaskState::Failed, $done->state);
-        self::assertSame('unknown_type', $done->errorCode);
-        self::assertNotNull($done->finishTime);
+        $clock = new \Sandadmin\Tests\Support\FixedClock();
+        self::dispatcher()->dispatch('unregistered.type', [], self::$userId);
+        $executor = self::executor(['max_attempts' => 2], $clock);
+
+        $first = $executor->tick();
+        self::assertNotNull($first);
+        self::assertSame(TaskState::Queued, $first->state);
+        self::assertSame('unknown_type', $first->errorCode);
+        self::assertNotNull($first->availableTime);
+        $blocked = $executor->tick();
+        self::assertNull($blocked);
+
+        $clock->advance(5);
+        $second = $executor->tick();
+        if (!$second instanceof \Sandadmin\Task\TaskRun) {
+            self::fail('第二次执行应返回任务');
+        }
+        self::assertSame(TaskState::Failed, $second->state);
+        self::assertSame('unknown_type', $second->errorCode);
+        self::assertNotNull($second->finishTime);
+        self::assertNotNull($second->deadLetterTime);
+
+        self::assertTrue(self::store()->replayDead($second->publicId, $clock->now()));
+        $replayed = self::store()->findByPublicId($second->publicId);
+        self::assertSame(TaskState::Queued, $replayed?->state);
+        self::assertSame(0, $replayed->attempt);
+    }
+
+    public function testDelayedTaskWaitsForAvailableTime(): void
+    {
+        $clock = new \Sandadmin\Tests\Support\FixedClock();
+        $dispatcher = self::dispatcher();
+        $task = $dispatcher->dispatch(
+            'noop',
+            [],
+            self::$userId,
+            null,
+            null,
+            null,
+            new \DateTimeImmutable('2026-11-10 00:01:00+00:00'),
+        );
+        $executor = self::executor([], $clock);
+
+        $blocked = $executor->tick();
+        self::assertNull($blocked);
+        $clock->advance(60);
+        $done = $executor->tick();
+        if (!$done instanceof \Sandadmin\Task\TaskRun) {
+            self::fail('延时任务到点后应执行');
+        }
+        self::assertSame($task->publicId, $done->publicId);
+        self::assertSame(TaskState::Succeeded, $done->state);
     }
 }

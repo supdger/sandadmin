@@ -14,6 +14,11 @@ return [
     'max_bytes' => StorageConfig::DEFAULT_MAX_BYTES,
     'allowed_mime_types' => StorageConfig::defaultAllowedMimeTypes(),
     'allowed_extensions' => StorageConfig::defaultAllowedExtensions(),
+    // 本机临时下载 URL 的 HMAC 密钥；生产必须显式配置至少 32 字节随机串。
+    // 留空时存储读写可用，temporaryUrl 明确拒绝，绝不退化成无签名链接。
+    'url_secret' => getenv('SAND_FILE_URL_SECRET') === false
+        ? ($_ENV['SAND_FILE_URL_SECRET'] ?? '')
+        : getenv('SAND_FILE_URL_SECRET'),
     // 同时接流量的部署副本数，由 FileStorageGuard 启动时判定。直接取原始环境串：
     // 未设置保持 null（旧版单机兼容），空串等显式值原样交给 StorageTopology 严格校验，
     // 不经 env() 以免 "null"/"true" 之类字面量被转换成缺省或布尔。

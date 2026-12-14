@@ -379,15 +379,18 @@ final class UserService
         $avatarId = array_key_exists('avatar_file_id', $body)
             ? OrgInput::optionalId($body, 'avatar_file_id')
             : (($before['avatar_file_id'] ?? null) === null ? null : OrgSql::int($before['avatar_file_id']));
-        if ($avatarId !== null) {
-            $found = OrgSql::int($this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_file WHERE id = ?', [$avatarId]));
-            if ($found !== 1) {
-                throw OrgException::invalid(['avatar_file_id' => ['头像文件不存在']]);
-            }
-        }
         $contactChanged = ($before['phone'] ?? null) !== $phone || ($before['email'] ?? null) !== $email;
         try {
             $this->connection->transactional(function () use ($id, $nickname, $phone, $email, $avatarId, $actor, $contactChanged, $requestId, $ip, $device): void {
+                if ($avatarId !== null) {
+                    $found = $this->connection->fetchOne(
+                        'SELECT id FROM sand_system_file WHERE id = ? AND delete_time IS NULL FOR UPDATE',
+                        [$avatarId],
+                    );
+                    if (!is_numeric($found)) {
+                        throw OrgException::invalid(['avatar_file_id' => ['头像文件不存在']]);
+                    }
+                }
                 $this->connection->executeStatement(
                     'UPDATE sand_system_user SET nickname = :nickname, phone = :phone, email = :email,'
                     . ' avatar_file_id = :avatar, contact_version = contact_version + :contact_step,'

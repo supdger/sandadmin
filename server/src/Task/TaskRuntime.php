@@ -10,6 +10,8 @@ declare(strict_types=1);
 namespace Sandadmin\Task;
 
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\File\FileCleanupTaskHandler;
+use Sandadmin\Infra\Runtime\ResidentMemoryGuard;
 
 /**
  * 任务子系统的运行时装配：存储、投递、执行、处理器清单。
@@ -47,6 +49,7 @@ final readonly class TaskRuntime
                 $database->pdo(),
                 is_array($taskConfig) ? $taskConfig : [],
                 self::workerId(),
+                $database,
             );
         } catch (\Throwable $exception) {
             error_log('task 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
@@ -65,20 +68,37 @@ final readonly class TaskRuntime
     /**
      * @param array<array-key, mixed> $taskConfig config/task.php 原始数组
      */
-    public static function fromPdo(\PDO $pdo, array $taskConfig, string $workerId): self
+    public static function fromPdo(\PDO $pdo, array $taskConfig, string $workerId, ?ProcessDatabase $database = null): self
     {
         $config = TaskConfig::fromArray($taskConfig);
         $store = new PdoTaskStore($pdo);
         $clock = new SystemClock();
-        $handlers = new MappedTaskHandlerFactory(TaskHandlerCatalog::host());
+        $handlers = new MappedTaskHandlerFactory(TaskHandlerCatalog::host([
+            'cleanup.files' => new FileCleanupTaskHandler($pdo, self::resolveFileStorageRoot()),
+        ]));
 
         return new self(
             store: $store,
             dispatcher: new TaskDispatcher($store, $clock),
-            executor: new TaskExecutor($store, $handlers, $clock, $workerId, $config, null, self::taskLogger()),
+            executor: new TaskExecutor($store, $handlers, $clock, $workerId, $config, null, self::taskLogger(), new ResidentMemoryGuard(database: $database)),
             handlers: $handlers,
             config: $config,
         );
+    }
+
+    /** 清理任务只按 config/file.php 的存储根工作；配置缺失时任务失败而非静默跳过。 */
+    private static function resolveFileStorageRoot(): ?string
+    {
+        if (!function_exists('config')) {
+            return null;
+        }
+        $config = config('file');
+        if (!is_array($config)) {
+            return null;
+        }
+        $root = $config['root'] ?? null;
+
+        return is_string($root) ? $root : null;
     }
 
     /**

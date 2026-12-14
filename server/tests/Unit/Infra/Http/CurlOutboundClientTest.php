@@ -225,6 +225,20 @@ final class CurlOutboundClientTest extends TestCase
         }
     }
 
+    public function testRequestTimeoutOverridesClientTotalTimeout(): void
+    {
+        $server = $this->server(['delay' => 2.0, 'body' => 'late']);
+        $started = microtime(true);
+        try {
+            $this->client(['total_timeout_ms' => 10000])
+                ->request(new OutboundRequest('GET', $this->url($server), [], null, 1, false, 300));
+            self::fail('单次请求硬超时未生效');
+        } catch (OutboundException $error) {
+            self::assertSame('timeout', $error->kind());
+        }
+        self::assertLessThan(5.0, microtime(true) - $started);
+    }
+
     public function testConnectRefusedIsTransportError(): void
     {
         // 真实 SYN 黑洞在回环环境不可复现，改用必然拒绝的空端口覆盖传输错误路径

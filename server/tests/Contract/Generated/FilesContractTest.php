@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:e3075ee8350d75f38e41293fd9dc340c6a1203bddbbf2702f5ae358336be30a7
+// 源哈希: sha256:92275278a367a78dfde9be9d25235f984dba6a091dd32acd2c5667472ed9f6ad
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -26,8 +26,15 @@ final class FilesContractTest extends TestCase
         return [
             ['filesStore', 'POST', '/api/admin/v1/files'],
             ['filesIndex', 'GET', '/api/admin/v1/files'],
+            ['fileUploadSessionsStore', 'POST', '/api/admin/v1/file-upload-sessions'],
+            ['fileUploadSessionsShow', 'GET', '/api/admin/v1/file-upload-sessions/{upload_session_id}'],
+            ['fileUploadSessionsAbort', 'DELETE', '/api/admin/v1/file-upload-sessions/{upload_session_id}'],
+            ['fileUploadSessionsWriteChunk', 'PUT', '/api/admin/v1/file-upload-sessions/{upload_session_id}/chunks/{chunk_index}'],
+            ['fileUploadSessionsComplete', 'POST', '/api/admin/v1/file-upload-sessions/{upload_session_id}/complete'],
             ['filesShow', 'GET', '/api/admin/v1/files/{file_id}'],
             ['filesDestroy', 'DELETE', '/api/admin/v1/files/{file_id}'],
+            ['filesTemporaryUrl', 'POST', '/api/admin/v1/files/{file_id}/temporary-url'],
+            ['fileObjectsDownload', 'GET', '/api/admin/v1/file-objects/download'],
             ['filesDownload', 'GET', '/api/admin/v1/files/{file_id}/download'],
             ['filesCleanup', 'POST', '/api/admin/v1/files/cleanup'],
         ];
@@ -58,6 +65,7 @@ final class FilesContractTest extends TestCase
             'FILE_TYPE_NOT_ALLOWED',
             'IDEMPOTENCY_KEY_REUSED',
             'FILE_NOT_FOUND',
+            'PERMISSION_DENIED',
         ];
         self::assertSame([], array_diff($codes, ErrorCodeRegistry::ALL),
             '存在未进注册表的错误码');

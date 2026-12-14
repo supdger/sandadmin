@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Tenancy;
 
 use Sandadmin\Http\OrgContextStore;
 use Sandadmin\Infra\File\LocalFileStorage;
+use Sandadmin\Infra\File\TemporaryUrlSigner;
 
 /**
  * 组织文件存储工厂：运行时装配只经这里打开租户存储，
@@ -19,6 +20,7 @@ final readonly class OrgStorageFactory
     public function __construct(
         private string $root,
         private ?OrgContextStore $orgContexts = null,
+        private ?TemporaryUrlSigner $signer = null,
     ) {
     }
 
@@ -27,6 +29,6 @@ final readonly class OrgStorageFactory
         $contexts = $this->orgContexts ?? new OrgContextStore();
         $org = $contexts->requireCurrent()->org();
 
-        return LocalFileStorage::openScoped($this->root, $org, $contexts);
+        return LocalFileStorage::openScoped($this->root, $org, $contexts, $this->signer);
     }
 }

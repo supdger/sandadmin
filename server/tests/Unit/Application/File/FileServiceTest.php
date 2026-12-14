@@ -63,7 +63,7 @@ final class FileServiceTest extends TestCase
 
     private function seedFile(FilePurpose $purpose = FilePurpose::Attachment, FileVisibility $visibility = FileVisibility::Private): int
     {
-        // 先落一个真实对象，保证 downloadPath/remove 的存储侧断言成立
+        // 先落一个真实对象，保证 downloadStream/remove 的存储侧断言成立
         $stream = FileKit::stream('%PDF-1.4 fake');
         $key = $this->storage->writeStream($stream);
         fclose($stream);
@@ -199,7 +199,38 @@ final class FileServiceTest extends TestCase
         }
     }
 
-    public function testDownloadPathMissingObject(): void
+    public function testLegacyFlatKeyMigratesOnlyAfterTrustedOrgAccess(): void
+    {
+        $service = FileKit::service($this->files, $this->storage);
+        $flat = str_repeat('e', 32);
+        self::assertNotFalse(file_put_contents($this->root . DIRECTORY_SEPARATOR . $flat, 'legacy'));
+        $id = $this->files->insert($this->draft($flat));
+        $record = $this->files->findById($id);
+        self::assertNotNull($record);
+
+        $stream = $service->downloadStream($record);
+        self::assertSame('legacy', stream_get_contents($stream));
+        fclose($stream);
+        self::assertFileExists($this->root . DIRECTORY_SEPARATOR . $flat);
+        self::assertSame($flat, $this->files->findById($id)?->storageKey);
+
+        try {
+            $service->downloadStream($record, 2);
+            self::fail('不属于绑定组织的迁移应拒绝');
+        } catch (FileException $error) {
+            self::assertSame(403, $error->status);
+        }
+
+        $stream = $service->downloadStream($record, 1);
+        self::assertSame('legacy', stream_get_contents($stream));
+        fclose($stream);
+        $target = 'org/1/' . $flat;
+        self::assertFileDoesNotExist($this->root . DIRECTORY_SEPARATOR . $flat);
+        self::assertFileExists($this->root . DIRECTORY_SEPARATOR . 'org' . DIRECTORY_SEPARATOR . '1' . DIRECTORY_SEPARATOR . $flat);
+        self::assertSame($target, $this->files->findById($id)?->storageKey);
+    }
+
+    public function testDownloadStreamMissingObject(): void
     {
         $service = FileKit::service($this->files, $this->storage);
         // 元数据在、磁盘对象不在 → FILE_NOT_FOUND
@@ -208,7 +239,7 @@ final class FileServiceTest extends TestCase
         self::assertNotNull($record);
 
         $this->expectException(FileException::class);
-        $service->downloadPath($record);
+        $service->downloadStream($record);
     }
 
     public function testCleanupDelegatesToQueue(): void
