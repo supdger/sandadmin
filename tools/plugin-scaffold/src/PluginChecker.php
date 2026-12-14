@@ -61,8 +61,8 @@ final class PluginChecker
         if (($manifest['license'] ?? null) !== 'MIT') {
             $problems[] = 'manifest.license 必须是 MIT';
         }
-        $manifestObject = json_decode(is_string($manifestText) ? $manifestText : '');
-        $databases = $manifestObject instanceof \stdClass ? ($manifestObject->databases ?? null) : null;
+        $decodedManifest = json_decode(is_string($manifestText) ? $manifestText : '');
+        $databases = $decodedManifest instanceof \stdClass ? ($decodedManifest->databases ?? null) : null;
         if (!is_array($databases) || !in_array('pgsql', $databases, true) || !in_array('mysql', $databases, true)) {
             $problems[] = 'manifest.databases 必须同时声明 pgsql 与 mysql';
         }
@@ -242,20 +242,20 @@ final class PluginChecker
         }
     }
 
-    private function stripSqlLiterals(string $sql, bool $mysql): string
+    private function stripSqlLiterals(string $sql, bool $isMysql): string
     {
         $result = '';
         $length = strlen($sql);
         $index = 0;
         while ($index < $length) {
             $char = $sql[$index];
-            if ($char === "'" || ($mysql && $char === '"')) {
+            if ($char === "'" || ($isMysql && $char === '"')) {
                 $quote = $char;
-                $usesBackslashEscape = $mysql || ($quote === "'" && $index > 0 && in_array($sql[$index - 1], ['E', 'e'], true));
+                $hasBackslashEscape = $isMysql || ($quote === "'" && $index > 0 && in_array($sql[$index - 1], ['E', 'e'], true));
                 $result .= ' ';
                 $index++;
                 while ($index < $length) {
-                    if ($usesBackslashEscape && $sql[$index] === '\\') {
+                    if ($hasBackslashEscape && $sql[$index] === '\\') {
                         $index += 2;
                         continue;
                     }
@@ -292,7 +292,7 @@ final class PluginChecker
                 }
                 continue;
             }
-            if ($mysql && $char === '#') {
+            if ($isMysql && $char === '#') {
                 $index++;
                 while ($index < $length && $sql[$index] !== "\n" && $sql[$index] !== "\r") {
                     $index++;
