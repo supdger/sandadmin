@@ -846,6 +846,17 @@ final class SandIamSecurityTest extends SandIamCase
             'code_challenge_method' => 'S256',
         ];
         $authorizePath = '/api/iam/v1/oauth/authorize?' . http_build_query($authorizeQuery, '', '&', PHP_QUERY_RFC3986);
+        $silentPath = $authorizePath . '&prompt=none';
+        $silentLogin = $server->request('GET', $silentPath);
+        self::assertSame(302, $silentLogin['status'], $silentLogin['body']);
+        $silentLoginLocation = $silentLogin['headers']['location'] ?? '';
+        self::assertStringStartsWith('https://client.example/callback?', $silentLoginLocation);
+        self::assertStringContainsString('error=login_required', $silentLoginLocation);
+        $silentConsent = $server->request('GET', $silentPath, [], null, ['Cookie: ' . $cookie]);
+        self::assertSame(302, $silentConsent['status'], $silentConsent['body']);
+        $silentConsentLocation = $silentConsent['headers']['location'] ?? '';
+        self::assertStringStartsWith('https://client.example/callback?', $silentConsentLocation);
+        self::assertStringContainsString('error=consent_required', $silentConsentLocation);
         $needsConsent = $server->request('GET', $authorizePath, [], null, ['Cookie: ' . $cookie]);
         self::assertSame(302, $needsConsent['status']);
         self::assertStringStartsWith('/portal/authorize?', $needsConsent['headers']['location'] ?? '');

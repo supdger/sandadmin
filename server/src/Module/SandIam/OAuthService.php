@@ -77,6 +77,26 @@ final class OAuthService
     }
 
     /**
+     * prompt=none 不允许打开任何浏览器交互；这里只向已验证白名单回调写标准错误。
+     *
+     * @param array<string,mixed> $input
+     */
+    public function buildInteractionRedirect(array $input, string $error): ?string
+    {
+        if (($this->optionalString($input, 'prompt') ?? '') !== 'none') {
+            return null;
+        }
+        $validated = $this->validateAuthorizeInput($input);
+        $query = ['error' => $error];
+        if ($validated['state'] !== null) {
+            $query['state'] = $validated['state'];
+        }
+        $separator = str_contains($validated['redirect_uri'], '?') ? '&' : '?';
+
+        return $validated['redirect_uri'] . $separator . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /**
      * @param array<string, mixed> $input
      * @param array<string, mixed> $user
      * @return array{client_id:string,name:string,scopes:list<string>,consent_required:bool}

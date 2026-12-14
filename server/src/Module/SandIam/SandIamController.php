@@ -124,6 +124,11 @@ final class SandIamController
             }
             $portalToken = $this->portalToken($request);
             if ($portalToken === null) {
+                $silent = $this->runtime()->oauth->buildInteractionRedirect($input, 'login_required');
+                if ($silent !== null) {
+                    return $this->success(302, [], ['Location' => $silent]);
+                }
+
                 return $this->success(302, [], ['Location' => '/portal/login?next=' . rawurlencode($request->uri())]);
             }
             try {
@@ -131,6 +136,10 @@ final class SandIamController
             } catch (SandIamException $error) {
                 if ($error->status !== 401) {
                     throw $error;
+                }
+                $silent = $this->runtime()->oauth->buildInteractionRedirect($input, 'login_required');
+                if ($silent !== null) {
+                    return $this->success(302, [], ['Location' => $silent]);
                 }
                 $response = $this->success(302, [], ['Location' => '/portal/login?next=' . rawurlencode($request->uri())]);
 
@@ -145,6 +154,9 @@ final class SandIamController
             return $this->success(302, [], ['Location' => $result['redirect_uri']]);
         } catch (SandIamException $error) {
             if ($error->oauthError === 'consent_required') {
+                if (($input['prompt'] ?? null) === 'none' && $error->redirectUri !== null) {
+                    return $this->redirectFailure($error);
+                }
                 $query = $request->queryString();
 
                 return $this->success(302, [], ['Location' => '/portal/authorize' . ($query === '' ? '' : '?' . $query)]);
