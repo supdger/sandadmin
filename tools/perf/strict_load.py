@@ -64,6 +64,8 @@ async def main():
     if cookie:
         headers["Cookie"] = cookie
     async with aiohttp.ClientSession(connector=connector, headers=headers) as session:
+        # aiohttp 3.14 默认重试幂等请求；严格计数必须记录连接层原始失败。
+        session._retry_connection = False
         await asyncio.gather(*(worker(session, url, mixed, method, body, deadline, results) for _ in range(concurrency)))
     statuses = {}
     errors = 0
