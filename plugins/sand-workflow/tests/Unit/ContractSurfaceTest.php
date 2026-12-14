@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace SandWorkflow\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
+use SandWorkflow\OutboxRelay;
+use SandWorkflow\TimeoutScan;
 
 final class ContractSurfaceTest extends TestCase
 {
@@ -31,6 +33,8 @@ final class ContractSurfaceTest extends TestCase
             self::assertStringStartsWith('sand_workflow:', (string) $route['permission']);
         }
         self::assertSame($manifest, json_decode((string) file_get_contents($root . '/plugin.json'), true));
+        self::assertTrue((new \ReflectionMethod(TimeoutScan::class, 'handle'))->isStatic());
+        self::assertTrue((new \ReflectionMethod(OutboxRelay::class, 'handle'))->isStatic());
 
         $routeTable = (string) file_get_contents($root . '/config/route.generated.php');
         self::assertSame(25, substr_count($routeTable, 'Route::'));

@@ -8,16 +8,16 @@ declare(strict_types=1);
 namespace SandWorkflow;
 
 use SandWorkflow\Exception\ValidationException;
+use SandWorkflow\Infra\SnowflakeGenerator;
+use SandWorkflow\Infra\SystemClock;
+use SandWorkflow\Infra\WorkflowRuntime;
+use SandWorkflow\Infra\WorkflowStore;
 use SandWorkflow\Service\WorkflowEngine;
 
 final class TimeoutScan
 {
-    public function __construct(private readonly WorkflowEngine $engine)
-    {
-    }
-
     /** @param array<string, mixed> $parameters @return array{reminded: int, escalated: int, approved: int} */
-    public function handle(array $parameters): array
+    public static function handle(array $parameters): array
     {
         $orgId = isset($parameters['org_id']) && is_numeric($parameters['org_id']) ? (int) $parameters['org_id'] : 0;
         if ($orgId <= 0) {
@@ -25,6 +25,14 @@ final class TimeoutScan
         }
         $limit = isset($parameters['limit']) && is_numeric($parameters['limit']) ? (int) $parameters['limit'] : 100;
 
-        return $this->engine->scanTimeouts($orgId, $limit);
+        $connection = WorkflowRuntime::connectionFromEnvironment();
+        try {
+            $store = new WorkflowStore($connection);
+            $engine = new WorkflowEngine($connection, $store, new SnowflakeGenerator((int) (getenv('SAND_WORKFLOW_NODE_ID') ?: 1)), new SystemClock());
+
+            return $engine->scanTimeouts($orgId, $limit);
+        } finally {
+            $connection->close();
+        }
     }
 }
