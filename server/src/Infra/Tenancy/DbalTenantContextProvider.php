@@ -14,7 +14,7 @@ use Sandadmin\Domain\Tenancy\OrgContextInterface;
 use Sandadmin\Domain\Tenancy\OrgResolutionInput;
 use Sandadmin\Domain\Tenancy\ShardResolverInterface;
 use Sandadmin\Domain\Tenancy\TenantContextProviderInterface;
-use Sandadmin\Infra\Tenancy\DbalOrgMembershipStore;
+use Sandadmin\Infra\Tenancy\OrgMembershipStore;
 
 /** 数据库成员关系驱动的组织 provider；只给当前账号成员资格内的组织，绝不回落到无权组织。 */
 final readonly class DbalTenantContextProvider implements TenantContextProviderInterface
@@ -28,7 +28,7 @@ final readonly class DbalTenantContextProvider implements TenantContextProviderI
         if ($input->userId === null || preg_match('/\A[1-9][0-9]*\z/', $input->userId) !== 1) {
             throw OrgContextException::required();
         }
-        $rows = (new DbalOrgMembershipStore($this->connection))->memberships((int) $input->userId);
+        $rows = (new OrgMembershipStore($this->connection))->memberships((int) $input->userId);
         $usable = [];
         $disabledRequested = false;
         foreach ($rows as $row) {

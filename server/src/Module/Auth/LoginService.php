@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Security\MfaService;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Security\DatabaseLimitStore;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Module\Org\UserService;
 
@@ -31,8 +32,9 @@ final class LoginService
     }
 
     /** @return array{captchaId: string, imageDataUrl: string} */
-    public function createCaptcha(): array
+    public function createCaptcha(string $ip): array
     {
+        $this->assertCaptchaRate($ip, 'create', 30);
         $key = bin2hex(random_bytes(32));
         $centers = [];
         $chars = [];
@@ -73,8 +75,9 @@ final class LoginService
     }
 
     /** @param list<int> $points */
-    public function verifyCaptcha(string $captchaId, array $points): bool
+    public function verifyCaptcha(string $captchaId, array $points, string $ip): bool
     {
+        $this->assertCaptchaRate($ip, 'verify', 60);
         if (preg_match('/\A[0-9a-f]{64}\z/', $captchaId) !== 1 || count($points) !== self::CAPTCHA_COUNT * 2) {
             return false;
         }
@@ -327,6 +330,15 @@ final class LoginService
                 'agent' => mb_substr($userAgent ?? '', 0, 512),
             ],
         );
+    }
+
+    private function assertCaptchaRate(string $ip, string $action, int $limit): void
+    {
+        $subject = trim($ip) !== '' ? trim($ip) : '0.0.0.0';
+        $decision = (new DatabaseLimitStore($this->connection))->hit('ip', 'captcha|' . $action . '|' . $subject, $limit, 300);
+        if (!$decision->allowed) {
+            throw new AuthLoginException(4029, \Sandadmin\Contract\Generated\ErrorCodeRegistry::RATE_LIMITED, ErrorText::forCode(\Sandadmin\Contract\Generated\ErrorCodeRegistry::RATE_LIMITED), [], 429);
+        }
     }
 
     private function normalizedAccount(string $username): string

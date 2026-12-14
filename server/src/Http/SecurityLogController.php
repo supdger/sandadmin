@@ -249,8 +249,8 @@ final class SecurityLogController
         return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
     }
 
-    /** @param callable(BizKernel, Request, string): array{status: int, body: array<string, mixed>} $work */
-    private function run(Request $request, callable $work): Response
+    /** @param \Closure(BizKernel, Request, string): array{status: int, body: array<string, mixed>} $work */
+    private function run(Request $request, \Closure $work): Response
     {
         $requestId = $this->contexts->ensure($request)->requestId;
         try {
@@ -259,7 +259,10 @@ final class SecurityLogController
                 return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId));
             }
 
-            return $this->send($work($kernel, $request, $requestId));
+            /** @var array{status: int, body: array<string, mixed>} $outcome */
+            $outcome = $work->__invoke($kernel, $request, $requestId);
+
+            return $this->send($outcome);
         } catch (OrgException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (Throwable $error) {

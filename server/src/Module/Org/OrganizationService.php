@@ -12,16 +12,16 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\SqlDialect;
-use Sandadmin\Infra\Tenancy\DbalOrgMembershipStore;
+use Sandadmin\Infra\Tenancy\OrgMembershipStore;
 
 /** 平台组织控制面 CRUD 与当前用户组织切换校验。 */
 final class OrganizationService
 {
-    private readonly DbalOrgMembershipStore $memberships;
+    private readonly OrgMembershipStore $memberships;
 
     public function __construct(private readonly Connection $connection)
     {
-        $this->memberships = new DbalOrgMembershipStore($connection);
+        $this->memberships = new OrgMembershipStore($connection);
     }
 
     /**
@@ -49,7 +49,7 @@ final class OrganizationService
         $params['lim'] = $pageSize;
         $params['off'] = ($page - 1) * $pageSize;
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT id, org_key, name, status, create_time, update_time, 0 AS member_count FROM sand_system_org WHERE ' . $condition . ' ORDER BY id LIMIT :lim OFFSET :off',
+            'SELECT id, code AS org_key, name, status, create_time, update_time, 0 AS member_count FROM sand_system_org WHERE ' . $condition . ' ORDER BY id LIMIT :lim OFFSET :off',
             $params,
             ['lim' => ParameterType::INTEGER, 'off' => ParameterType::INTEGER],
         );
@@ -86,13 +86,13 @@ final class OrganizationService
         return $this->connection->transactional(function () use ($name, $userIds): array {
             $inserted = SqlDialect::fromConnection($this->connection)->insertAndReturn(
                 $this->connection,
-                'INSERT INTO sand_system_org (org_key, name, status) VALUES (:org_key, :name, 1)',
+                'INSERT INTO sand_system_org (code, name, status) VALUES (:org_key, :name, 1)',
                 ['org_key' => 'orgtmp_' . bin2hex(random_bytes(8)), 'name' => $name],
                 'sand_system_org',
                 ['id'],
             );
             $orgId = OrgSql::int($inserted['id'] ?? null);
-            $this->connection->executeStatement('UPDATE sand_system_org SET org_key = ? WHERE id = ?', ['org_' . $orgId, $orgId]);
+            $this->connection->executeStatement('UPDATE sand_system_org SET code = ? WHERE id = ?', ['org_' . $orgId, $orgId]);
             foreach ($userIds as $userId) {
                 $this->memberships->addMember($orgId, $userId);
             }
@@ -218,7 +218,7 @@ final class OrganizationService
             throw OrgException::invalid(['org_id' => [ErrorText::detail('field_invalid')]]);
         }
         $row = $this->connection->fetchAssociative(
-            'SELECT id, org_key, name, status, create_time, update_time, 0 AS member_count FROM sand_system_org WHERE id = ? AND delete_time IS NULL',
+            'SELECT id, code AS org_key, name, status, create_time, update_time, 0 AS member_count FROM sand_system_org WHERE id = ? AND delete_time IS NULL',
             [$orgId],
         );
         if (!is_array($row)) {

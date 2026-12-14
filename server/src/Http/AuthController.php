@@ -32,7 +32,7 @@ final class AuthController
     public function captcha(Request $request): Response
     {
         return $this->run($request, function (BizKernel $kernel, string $requestId) use ($request): Response {
-            $data = $this->loginService($kernel)->createCaptcha();
+            $data = $this->loginService($kernel)->createCaptcha(ClientIpResolver::clientIp($request));
 
             return $this->envelope($request, true, $data, 'ok', $requestId);
         });
@@ -54,7 +54,7 @@ final class AuthController
                     }
                 }
             }
-            if (!$this->loginService($kernel)->verifyCaptcha($captchaId, $points)) {
+            if (!$this->loginService($kernel)->verifyCaptcha($captchaId, $points, ClientIpResolver::clientIp($request))) {
                 return $this->envelopeError($request, 4001, 'CAPTCHA_INVALID', ErrorText::detail('captcha_verify_failed'), ['points' => [ErrorText::detail('captcha_verify_failed')]], $requestId, 422);
             }
 
@@ -133,10 +133,12 @@ final class AuthController
     public function logout(Request $request): Response
     {
         return $this->run($request, function (BizKernel $kernel, string $requestId) use ($request): Response {
+            $actor = $kernel->principal->resolve($request);
             $token = $request->cookie(SessionCookie::NAME);
-            if (is_string($token)) {
-                $this->loginService($kernel)->logout($token);
+            if ($actor === null || !is_string($token)) {
+                throw OrgException::unauthenticated();
             }
+            $this->loginService($kernel)->logout($token);
             $response = $this->envelope($request, true, null, ErrorText::detail('logout_success'), $requestId);
             $response->withHeader('Set-Cookie', $this->expiredSessionCookie());
 
@@ -221,8 +223,8 @@ final class AuthController
         return new LoginService($kernel->connection, $kernel->users, $mfa);
     }
 
-    /** @param callable(BizKernel, string): Response $work */
-    private function run(Request $request, callable $work): Response
+    /** @param \Closure(BizKernel, string): Response $work */
+    private function run(Request $request, \Closure $work): Response
     {
         $requestId = (new RequestContextStore())->ensure($request)->requestId;
         try {
@@ -231,7 +233,10 @@ final class AuthController
                 throw new \RuntimeException('security_database_missing');
             }
 
-            return $work(BizKernel::fromConnection($database->dbal()), $requestId);
+            /** @var Response $response */
+            $response = $work->__invoke(BizKernel::fromConnection($database->dbal()), $requestId);
+
+            return $response;
         } catch (AuthLoginException $error) {
             return $this->envelopeError($request, $error->legacyCode, $error->contractCode, $error->getMessage(), $error->fields, $requestId, $error->httpStatus);
         } catch (OrgException $error) {

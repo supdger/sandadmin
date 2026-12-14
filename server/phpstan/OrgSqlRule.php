@@ -128,7 +128,7 @@ final class OrgSqlRule implements Rule
     {
         $file = str_replace('\\', '/', $scope->getFile());
         if (str_ends_with($file, 'src/Domain/Tenancy/OrgSqlIsolation.php')
-            || str_ends_with($file, 'src/Infra/Tenancy/DbalOrgMembershipStore.php')) {
+            || str_ends_with($file, 'src/Infra/Tenancy/OrgMembershipStore.php')) {
             return false;
         }
 

@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:438bec593a2c4282f6b18a7033322e9acea1a4ee028384d3bb04cc79ae7e9591
+// 源哈希: sha256:acd49cb7194c77cffbd83fbe4b61c971b7c67efdac0f7ddea5f0623533e6a009
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -129,8 +129,6 @@ export type PermissionCode =
   | 'ops:plugin-ecosystem:disable'
   | 'ops:plugin-ecosystem:enable'
   | 'ops:plugin-ecosystem:index'
-  | 'ops:task-center:task:index'
-  | 'ops:task-center:task:retry'
   | 'ops:task:index'
   | 'ops:task:retry'
   | 'system:announcement:create'
@@ -674,7 +672,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     method: 'POST',
     path: '/api/auth/logout',
     operationId: 'legacyAuthLogout',
-    permissionKind: 'public',
+    permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
     sudoRequired: false,
@@ -684,7 +682,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     method: 'GET',
     path: '/api/auth/password/policy',
     operationId: 'legacyAuthPasswordPolicy',
-    permissionKind: 'public',
+    permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
     sudoRequired: false,
@@ -704,7 +702,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     method: 'GET',
     path: '/api/me/preferences',
     operationId: 'legacyMePreferences',
-    permissionKind: 'public',
+    permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
     sudoRequired: false,
@@ -714,7 +712,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     method: 'PUT',
     path: '/api/me/preferences',
     operationId: 'legacyMeUpdatePreferences',
-    permissionKind: 'public',
+    permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: ['VALIDATION_FAILED'],
     sudoRequired: false,
@@ -764,7 +762,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     method: 'POST',
     path: '/api/admin/v1/auth/logout',
     operationId: 'authLogout',
-    permissionKind: 'public',
+    permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
     sudoRequired: false,

@@ -15,7 +15,7 @@ use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Domain\Auth\DataScopeConstraint;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
-use Sandadmin\Infra\Tenancy\DbalOrgMembershipStore;
+use Sandadmin\Infra\Tenancy\OrgMembershipStore;
 use Sandadmin\Infra\File\CsvCellCodec;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 
@@ -1262,7 +1262,7 @@ final class UserService
 
         $userId = OrgSql::int($inserted['id'] ?? null);
         (new PasswordPolicyService($this->connection))->recordPassword($userId, $passwordHash);
-        (new DbalOrgMembershipStore($this->connection))->addDefaultMember($userId);
+        (new OrgMembershipStore($this->connection))->addDefaultMember($userId);
 
         return $userId;
     }

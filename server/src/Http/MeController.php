@@ -12,7 +12,7 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Module\Org\OrgException;
-use Sandadmin\Infra\Tenancy\DbalOrgMembershipStore;
+use Sandadmin\Infra\Tenancy\OrgMembershipStore;
 use Sandadmin\Module\Org\OrgSql;
 use support\Request;
 use support\Response;
@@ -40,7 +40,7 @@ final class MeController
             $payload = $kernel->users->showSelf($actor->userId);
             $org = (new OrgContextStore())->requireCurrent()->org();
             $currentOrgId = $org->orgId();
-            $rows = (new DbalOrgMembershipStore($kernel->connection))->memberships($actor->userId);
+            $rows = (new OrgMembershipStore($kernel->connection))->memberships($actor->userId);
             $organizations = [];
             foreach ($rows as $row) {
                 $organizations[] = [

@@ -65,7 +65,7 @@ final class UserFixture
         }
         $dialect ??= SqlDialect::fromConnection($connection);
         $orgId = self::id($connection->fetchOne(
-            "SELECT id FROM sand_system_org WHERE org_key = 'default' AND delete_time IS NULL",
+            "SELECT id FROM sand_system_org WHERE code = 'default' AND delete_time IS NULL",
         ));
         if ($orgId < 1) {
             return;

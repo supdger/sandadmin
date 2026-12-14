@@ -176,7 +176,7 @@ abstract class PgTaskCase extends TestCase
             }
             $id = is_numeric($id) ? (int) $id : 0;
             if ($id > 0) {
-                $orgStatement = $pdo->query("SELECT id FROM sand_system_org WHERE org_key = 'default' AND delete_time IS NULL LIMIT 1");
+                $orgStatement = $pdo->query("SELECT id FROM sand_system_org WHERE code = 'default' AND delete_time IS NULL LIMIT 1");
                 $orgId = $orgStatement instanceof \PDOStatement ? $orgStatement->fetchColumn() : false;
                 if (is_numeric($orgId)) {
                     $member = $pdo->prepare('SELECT user_id FROM sand_system_org_member WHERE org_id = :org AND user_id = :user');

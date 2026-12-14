@@ -5,15 +5,15 @@
 
 CREATE TABLE sand_system_org (
     id          bigint       NOT NULL AUTO_INCREMENT,
-    org_key     varchar(64)  NOT NULL,
+    code        varchar(64)  NOT NULL,
     name        varchar(64)  NOT NULL,
     status      smallint     NOT NULL DEFAULT 1,
     create_time datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_time datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     delete_time datetime     NULL,
     CONSTRAINT pk_sand_system_org PRIMARY KEY (id),
-    CONSTRAINT uk_sand_system_org_key UNIQUE (org_key),
-    CONSTRAINT ck_sand_system_org_key CHECK (org_key REGEXP '^[a-z0-9][a-z0-9_-]{0,63}$'),
+    CONSTRAINT uk_sand_system_org_code UNIQUE (code),
+    CONSTRAINT ck_sand_system_org_code CHECK (code REGEXP '^[a-z0-9][a-z0-9_-]{0,63}$'),
     CONSTRAINT ck_sand_system_org_status CHECK (status IN (1, 2))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -33,9 +33,9 @@ CREATE TABLE sand_system_org_member (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_sand_system_org_member_user ON sand_system_org_member (user_id, is_default, org_id);
 
-INSERT INTO sand_system_org (org_key, name, status) VALUES ('default', '默认组织', 1);
+INSERT INTO sand_system_org (code, name, status) VALUES ('default', '默认组织', 1);
 INSERT INTO sand_system_org_member (org_id, user_id, is_default, status)
 SELECT o.id, u.id, true, 1
 FROM sand_system_org o
 CROSS JOIN sand_system_user u
-WHERE o.org_key = 'default' AND u.delete_time IS NULL;
+WHERE o.code = 'default' AND u.delete_time IS NULL;

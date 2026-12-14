@@ -14,7 +14,7 @@ use Doctrine\DBAL\Connection;
  * 组织成员控制面存储。成员表必须按用户读取全部组织，才能判断默认组织与越权；
  * 它是组织上下文自身的登记册，不是业务数据，PHPStan 组织隔离门禁只豁免本文件。
  */
-final readonly class DbalOrgMembershipStore
+final readonly class OrgMembershipStore
 {
     public function __construct(private Connection $connection)
     {
@@ -26,7 +26,7 @@ final readonly class DbalOrgMembershipStore
     public function memberships(int $userId): array
     {
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT o.id, o.org_key, o.name, o.status AS org_status, m.is_default, m.status AS member_status FROM sand_system_org_member m INNER JOIN sand_system_org o ON o.id = m.org_id AND o.delete_time IS NULL WHERE m.user_id = ? ORDER BY m.is_default DESC, o.id',
+            'SELECT o.id, o.code AS org_key, o.name, o.status AS org_status, m.is_default, m.status AS member_status FROM sand_system_org_member m INNER JOIN sand_system_org o ON o.id = m.org_id AND o.delete_time IS NULL WHERE m.user_id = ? ORDER BY m.is_default DESC, o.id',
             [$userId],
         );
         $out = [];
@@ -53,7 +53,7 @@ final readonly class DbalOrgMembershipStore
     public function addDefaultMember(int $userId): void
     {
         $orgId = $this->connection->fetchOne(
-            "SELECT id FROM sand_system_org WHERE org_key = 'default' AND status = 1 AND delete_time IS NULL",
+            "SELECT id FROM sand_system_org WHERE code = 'default' AND status = 1 AND delete_time IS NULL",
         );
         if (!is_numeric($orgId)) {
             return;

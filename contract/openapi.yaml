@@ -208,11 +208,11 @@ x-permission-tree:
       - {action: import, label: 导入}
   - group_key: ops
     group_title: 运维治理
-    menu_key: ops:task-center
+    menu_key: ops:task
     title: 任务队列与定时调度
     actions:
-      - {action: task:index, label: 查看}
-      - {action: task:retry, label: 死信重试}
+      - {action: index, label: 查看}
+      - {action: retry, label: 死信重试}
   - group_key: ops
     group_title: 运维治理
     menu_key: ops:open-platform
@@ -860,10 +860,10 @@ paths:
     post:
       operationId: legacyAuthLogout
       summary: legacy 登出
-      description: 服务端吊销当前 Cookie 会话并下发过期 Cookie；未登录调用也返回成功。
+      description: 服务端吊销当前 Cookie 会话并下发过期 Cookie。
       tags: [auth]
       x-handler: 'Sandadmin\Http\AuthController::logout'
-      x-permission: public
+      x-permission: authenticated
       responses: {'200': {description: legacy 数字信封}}
   /api/auth/password/policy:
     get:
@@ -871,7 +871,7 @@ paths:
       summary: legacy 当前口令策略与到期状态
       tags: [auth]
       x-handler: 'Sandadmin\Http\AuthController::passwordPolicy'
-      x-permission: public
+      x-permission: authenticated
       responses: {'200': {description: legacy 数字信封}}
   /api/auth/password/force-change:
     post:
@@ -888,14 +888,14 @@ paths:
       summary: legacy 当前个人偏好
       tags: [me]
       x-handler: 'Sandadmin\Http\AuthController::preferences'
-      x-permission: public
+      x-permission: authenticated
       responses: {'200': {description: legacy 数字信封}}
     put:
       operationId: legacyMeUpdatePreferences
       summary: legacy 保存当前个人偏好
       tags: [me]
       x-handler: 'Sandadmin\Http\AuthController::updatePreferences'
-      x-permission: public
+      x-permission: authenticated
       x-error-codes: [VALIDATION_FAILED]
       responses: {'200': {description: legacy 数字信封}}
   /api/admin/v1/auth/captcha:
@@ -938,10 +938,10 @@ paths:
     post:
       operationId: authLogout
       summary: 登出并吊销会话
-      description: 服务端吊销当前 Cookie 会话并下发过期 Cookie；未登录调用也返回成功。
+      description: 服务端吊销当前 Cookie 会话并下发过期 Cookie。
       tags: [auth]
       x-handler: 'Sandadmin\Http\AuthController::logout'
-      x-permission: public
+      x-permission: authenticated
       responses: {'200': {description: 契约信封}}
 
   /api/admin/v1/me/sessions:

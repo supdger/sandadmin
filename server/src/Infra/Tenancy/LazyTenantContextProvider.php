@@ -29,7 +29,11 @@ final class LazyTenantContextProvider implements TenantContextProviderInterface
     {
         if (!$this->inner instanceof TenantContextProviderInterface) {
             $factory = $this->factory;
-            $this->inner = $factory();
+            $inner = $factory->__invoke();
+            if (!$inner instanceof TenantContextProviderInterface) {
+                throw new \LogicException('组织 provider 工厂返回类型非法');
+            }
+            $this->inner = $inner;
         }
 
         return $this->inner->resolveOrg($input);

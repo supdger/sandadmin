@@ -415,11 +415,11 @@ final class DashboardController
                 }
                 $children = $node['children'] ?? [];
                 if (is_array($children)) {
-                    $walk($children);
+                    $walk->__invoke($children);
                 }
             }
         };
-        $walk($kernel->menus->loadTree(null, null)['items']);
+        $walk->__invoke($kernel->menus->loadTree(null, null)['items']);
 
         return $map;
     }
@@ -473,8 +473,8 @@ final class DashboardController
         return substr($value, 0, 10);
     }
 
-    /** @param callable(BizKernel, Request, string): array{status: int, body: array<string, mixed>} $work */
-    private function run(Request $request, callable $work): Response
+    /** @param \Closure(BizKernel, Request, string): array{status: int, body: array<string, mixed>} $work */
+    private function run(Request $request, \Closure $work): Response
     {
         $requestId = $this->contexts->ensure($request)->requestId;
         try {
@@ -483,7 +483,10 @@ final class DashboardController
                 return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
             }
 
-            return $this->send($work($kernel, $request, $requestId));
+            /** @var array{status: int, body: array<string, mixed>} $outcome */
+            $outcome = $work->__invoke($kernel, $request, $requestId);
+
+            return $this->send($outcome);
         } catch (OrgException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (Throwable $error) {

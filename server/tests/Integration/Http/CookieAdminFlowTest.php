@@ -64,11 +64,11 @@ final class CookieAdminFlowTest extends TestCase
             self::assertSame(200, $login->getStatusCode(), (string) $login->getBody());
             $loginBody = self::body((string) $login->getBody());
             self::assertSame('OK', $loginBody['code'] ?? null);
-            $loginData = is_array($loginBody['data'] ?? null) ? $loginBody['data'] : [];
-            self::assertTrue($loginData['must_change_password'] ?? false);
-            self::assertArrayNotHasKey('access_token', $loginData);
-            self::assertArrayNotHasKey('session_token', $loginData);
-            self::assertArrayNotHasKey('token', $loginData);
+            $loginPayload = is_array($loginBody['data'] ?? null) ? $loginBody['data'] : [];
+            self::assertTrue($loginPayload['must_change_password'] ?? false);
+            self::assertArrayNotHasKey('access_token', $loginPayload);
+            self::assertArrayNotHasKey('session_token', $loginPayload);
+            self::assertArrayNotHasKey('token', $loginPayload);
             $oldCookie = self::cookie($login);
             self::assertNotSame('', $oldCookie);
             $cookieHeader = $login->getHeaderLine('Set-Cookie');
@@ -100,8 +100,8 @@ final class CookieAdminFlowTest extends TestCase
             self::assertSame(401, $oldAfter->getStatusCode());
             $me = $client->get('/api/admin/v1/me', ['headers' => $this->headers($newCookie)]);
             self::assertSame(200, $me->getStatusCode(), (string) $me->getBody());
-            $meData = self::data((string) $me->getBody());
-            self::assertSame('1', self::stringValue($meData['current_org_id'] ?? null));
+            $mePayload = self::data((string) $me->getBody());
+            self::assertSame('1', self::stringValue($mePayload['current_org_id'] ?? null));
 
             $connection->insert('sand_system_mfa_credential', [
                 'user_id' => $userId,
@@ -272,14 +272,14 @@ final class CookieAdminFlowTest extends TestCase
         $dialect = SqlDialect::fromConnection($connection);
         $row = $dialect->insertAndReturn(
             $connection,
-            "INSERT INTO sand_system_org (org_key, name, status) VALUES ('pending', '组织上下文测试', 1)",
+            "INSERT INTO sand_system_org (code, name, status) VALUES ('pending', '组织上下文测试', 1)",
             [],
             'sand_system_org',
             ['id'],
         );
         $id = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
         self::assertGreaterThan(0, $id);
-        $connection->executeStatement('UPDATE sand_system_org SET org_key = ?, name = ? WHERE id = ?', ['org_' . $id, '组织' . $id, $id]);
+        $connection->executeStatement('UPDATE sand_system_org SET code = ?, name = ? WHERE id = ?', ['org_' . $id, '组织' . $id, $id]);
 
         return $id;
     }

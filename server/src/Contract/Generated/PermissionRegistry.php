@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:438bec593a2c4282f6b18a7033322e9acea1a4ee028384d3bb04cc79ae7e9591
+// 源哈希: sha256:acd49cb7194c77cffbd83fbe4b61c971b7c67efdac0f7ddea5f0623533e6a009
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;
@@ -32,8 +32,6 @@ final class PermissionRegistry
     public const OPS_PLUGIN_ECOSYSTEM_DISABLE = 'ops:plugin-ecosystem:disable';
     public const OPS_PLUGIN_ECOSYSTEM_ENABLE = 'ops:plugin-ecosystem:enable';
     public const OPS_PLUGIN_ECOSYSTEM_INDEX = 'ops:plugin-ecosystem:index';
-    public const OPS_TASK_CENTER_TASK_INDEX = 'ops:task-center:task:index';
-    public const OPS_TASK_CENTER_TASK_RETRY = 'ops:task-center:task:retry';
     public const OPS_TASK_INDEX = 'ops:task:index';
     public const OPS_TASK_RETRY = 'ops:task:retry';
     public const ANNOUNCEMENT_CREATE = 'system:announcement:create';
@@ -121,7 +119,7 @@ final class PermissionRegistry
     public const SIDEBAR_UPDATE = 'system:update';
 
     /** @var list<string> 契约声明的全部权限码 */
-    public const CODES = ['ai:studio:clear', 'ai:studio:index', 'mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'ops:config-transfer:export', 'ops:config-transfer:import', 'ops:config-transfer:index', 'ops:open-platform:index', 'ops:open-platform:issue', 'ops:open-platform:revoke', 'ops:open-platform:rotate', 'ops:plugin-ecosystem:disable', 'ops:plugin-ecosystem:enable', 'ops:plugin-ecosystem:index', 'ops:task-center:task:index', 'ops:task-center:task:retry', 'ops:task:index', 'ops:task:retry', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:audit-log:index', 'system:config:create', 'system:config:delete', 'system:config:index', 'system:config:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:login-log:all', 'system:login-log:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:monitor:index', 'system:online-user:index', 'system:org:create', 'system:org:delete', 'system:org:index', 'system:org:member:create', 'system:org:member:delete', 'system:org:member:index', 'system:org:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:member:create', 'system:role:member:delete', 'system:role:member:index', 'system:role:permission:update', 'system:role:update', 'system:settings:index', 'system:settings:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-mfa', 'system:user:reset-password', 'system:user:update'];
+    public const CODES = ['ai:studio:clear', 'ai:studio:index', 'mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'ops:config-transfer:export', 'ops:config-transfer:import', 'ops:config-transfer:index', 'ops:open-platform:index', 'ops:open-platform:issue', 'ops:open-platform:revoke', 'ops:open-platform:rotate', 'ops:plugin-ecosystem:disable', 'ops:plugin-ecosystem:enable', 'ops:plugin-ecosystem:index', 'ops:task:index', 'ops:task:retry', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:audit-log:index', 'system:config:create', 'system:config:delete', 'system:config:index', 'system:config:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:login-log:all', 'system:login-log:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:monitor:index', 'system:online-user:index', 'system:org:create', 'system:org:delete', 'system:org:index', 'system:org:member:create', 'system:org:member:delete', 'system:org:member:index', 'system:org:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:member:create', 'system:role:member:delete', 'system:role:member:index', 'system:role:permission:update', 'system:role:update', 'system:settings:index', 'system:settings:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-mfa', 'system:user:reset-password', 'system:user:update'];
 
     /** @var list<string> 管理员高危码（顶掉 UserService::ADMIN_CODES） */
     public const ADMIN_CODES = ['system:user:create', 'system:user:update', 'system:user:reset-password', 'system:user:reset-mfa', 'system:user:assign-role', 'system:role:permission:update'];
@@ -389,15 +387,15 @@ final class PermissionRegistry
         [
             'group_key' => 'ops',
             'group_title' => '运维治理',
-            'menu_key' => 'ops:task-center',
+            'menu_key' => 'ops:task',
             'title' => '任务队列与定时调度',
             'actions' => [
                 [
-                    'action' => 'task:index',
+                    'action' => 'index',
                     'label' => '查看',
                 ],
                 [
-                    'action' => 'task:retry',
+                    'action' => 'retry',
                     'label' => '死信重试',
                 ],
             ],
