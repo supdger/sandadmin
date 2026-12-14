@@ -1,9 +1,9 @@
 import { useState, type FormEvent, type JSX } from 'react';
 
 import { Banner, Button, Input, Typography } from '@douyinfe/semi-ui';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 
-import { confirmPasswordReset, requestPasswordReset } from '@/api/portal';
+import { confirmPasswordReset, requestPasswordReset, safePortalNext } from '@/api/portal';
 import { PortalLayout } from './PortalLayout';
 
 export default function PortalPasswordResetPage(): JSX.Element {
@@ -14,6 +14,9 @@ export default function PortalPasswordResetPage(): JSX.Element {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [searchParams] = useSearchParams();
+  const next = safePortalNext(searchParams.get('next'));
+  const loginPath = `/portal/login${searchParams.get('next') === null ? '' : `?next=${encodeURIComponent(next)}`}`;
 
   const requestTicket = async () => {
     setError(null);
@@ -74,7 +77,7 @@ export default function PortalPasswordResetPage(): JSX.Element {
           重置密码
         </Button>
         <div className="text-center text-sm">
-          <Link to="/portal/login">返回登录</Link>
+          <Link to={loginPath}>返回登录</Link>
         </div>
       </form>
     </PortalLayout>

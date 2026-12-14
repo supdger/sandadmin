@@ -14,6 +14,7 @@ export default function PortalLoginPage(): JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const next = safePortalNext(searchParams.get('next'));
+  const continuation = searchParams.get('next') === null ? '' : `?next=${encodeURIComponent(next)}`;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -52,8 +53,8 @@ export default function PortalLoginPage(): JSX.Element {
           登录
         </Button>
         <div className="flex justify-between text-sm">
-          <Link to="/portal/register">注册账号</Link>
-          <Link to="/portal/password-reset">找回密码</Link>
+          <Link to={`/portal/register${continuation}`}>注册账号</Link>
+          <Link to={`/portal/password-reset${continuation}`}>找回密码</Link>
         </div>
       </form>
     </PortalLayout>

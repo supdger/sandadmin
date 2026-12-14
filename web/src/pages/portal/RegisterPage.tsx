@@ -1,13 +1,14 @@
 import { useState, type FormEvent, type JSX } from 'react';
 
 import { Banner, Button, Input, Typography } from '@douyinfe/semi-ui';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 
-import { portalRegister } from '@/api/portal';
+import { portalRegister, safePortalNext } from '@/api/portal';
 import { PortalLayout } from './PortalLayout';
 
 export default function PortalRegisterPage(): JSX.Element {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [tenantCode, setTenantCode] = useState('');
   const [loginName, setLoginName] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -15,6 +16,8 @@ export default function PortalRegisterPage(): JSX.Element {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const next = safePortalNext(searchParams.get('next'));
+  const loginPath = `/portal/login${searchParams.get('next') === null ? '' : `?next=${encodeURIComponent(next)}`}`;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -28,7 +31,7 @@ export default function PortalRegisterPage(): JSX.Element {
         password,
         ...(email.trim() === '' ? {} : { email: email.trim() }),
       });
-      navigate('/portal/login', { replace: true });
+      navigate(loginPath, { replace: true });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '注册失败，请稍后重试');
     } finally {
@@ -64,7 +67,7 @@ export default function PortalRegisterPage(): JSX.Element {
           注册
         </Button>
         <div className="text-center text-sm">
-          <Link to="/portal/login">已有账号，去登录</Link>
+          <Link to={loginPath}>已有账号，去登录</Link>
         </div>
       </form>
     </PortalLayout>
