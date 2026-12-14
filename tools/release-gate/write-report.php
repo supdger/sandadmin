@@ -79,7 +79,8 @@ $matrix = readJson($root . '/docs/release/security-checklist-matrix.json');
 $pending = is_int($matrix['pending_count'] ?? null) ? $matrix['pending_count'] : 0;
 $active = is_int($matrix['active_count'] ?? null) ? $matrix['active_count'] : 0;
 $securityStep = stepStatus($steps, 'security-checklist');
-$securityGate = $securityStep !== 'pass' ? 'fail' : ($pending > 0 ? 'pending' : 'pass');
+$matrixStep = stepStatus($steps, 'matrix-export');
+$securityGate = $securityStep !== 'pass' || $matrixStep !== 'pass' ? 'fail' : ($pending > 0 ? 'pending' : 'pass');
 $auditKeys = ['dependency-audit', 'test-integrity', 'naming-check', 'pre-merge'];
 $auditGate = 'pass';
 foreach ($auditKeys as $key) {
@@ -91,7 +92,8 @@ $perfGate = stepStatus($steps, 'perf-chaos');
 if ($perfGate === 'missing') {
     $perfGate = 'pending';
 }
-$highGate = ($high['overall'] ?? 'fail') === 'pass' ? 'pass' : 'fail';
+$highStep = stepStatus($steps, 'high-standard');
+$highGate = $highStep === 'pass' && ($high['overall'] ?? 'fail') === 'pass' ? 'pass' : 'fail';
 $gates = [
     ['高标准成熟框架清单机器核验', $highGate, 'tools/release-gate/check-high-standard.php'],
     ['安全稳定审计项闭环', $auditGate, 'composer audit、测试完整性、命名检查、合并前快门禁'],

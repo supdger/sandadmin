@@ -8,6 +8,7 @@ cd "$ROOT" || exit 1
 TMP="$(mktemp -d /tmp/sand-release-gate.XXXXXX)"
 STEPS="$TMP/steps.tsv"
 : > "$STEPS"
+rm -f docs/release/high-standard-report.json docs/release/high-standard-report.md docs/release/security-checklist-matrix.json docs/release/latest-gate-report.md
 
 run_step() {
     local key="$1"
@@ -32,11 +33,10 @@ run_step high-standard "高标准成熟框架清单机器核验" \
 run_step security-checklist "独立安全红线自动化复查" \
     bash -c 'cd server && vendor/bin/phpunit --bootstrap tests/bootstrap.php ../tests/release-gate/SecurityChecklistTest.php'
 
-echo "==> 导出安全能力矩阵"
-if php tools/release-gate/export-security-matrix.php docs/release/security-checklist-matrix.json >"$TMP/matrix.log" 2>&1; then
-    cat "$TMP/matrix.log" | sed 's/^/    /'
-else
-    echo "    矩阵导出失败（日志：$TMP/matrix.log）"
+run_step matrix-export "导出安全能力矩阵" \
+    php tools/release-gate/export-security-matrix.php docs/release/security-checklist-matrix.json
+if [[ -s "$TMP/matrix-export.log" ]]; then
+    sed 's/^/    /' "$TMP/matrix-export.log"
 fi
 
 run_step test-integrity "测试完整性与豁免只减不增" \
