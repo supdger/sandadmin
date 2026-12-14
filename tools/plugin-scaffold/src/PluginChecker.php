@@ -248,19 +248,21 @@ final class PluginChecker
         $index = 0;
         while ($index < $length) {
             $char = $sql[$index];
-            if ($char === "'") {
+            if ($char === "'" || ($mysql && $char === '"')) {
+                $quote = $char;
+                $usesBackslashEscape = $mysql || ($quote === "'" && $index > 0 && in_array($sql[$index - 1], ['E', 'e'], true));
                 $result .= ' ';
                 $index++;
                 while ($index < $length) {
-                    if ($mysql && $sql[$index] === '\\') {
+                    if ($usesBackslashEscape && $sql[$index] === '\\') {
                         $index += 2;
                         continue;
                     }
-                    if ($sql[$index] !== "'") {
+                    if ($sql[$index] !== $quote) {
                         $index++;
                         continue;
                     }
-                    if ($index + 1 < $length && $sql[$index + 1] === "'") {
+                    if ($index + 1 < $length && $sql[$index + 1] === $quote) {
                         $index += 2;
                         continue;
                     }

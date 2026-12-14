@@ -141,6 +141,29 @@ SQL);
         self::assertContains('MySQL 迁移缺少 bigint org_id：0001_create_record.sql', $problems);
     }
 
+    public function testKeepsScanningPostgresAfterEscapeString(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/0001_create_record.sql';
+        file_put_contents($file, <<<'SQL'
+INSERT INTO sand_oa_record (id, org_id, title, state) VALUES (1, 1, E'it\'s seed', 'draft');
+CREATE TABLE sand_oa_extra (id bigint NOT NULL);
+SQL);
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('PostgreSQL 迁移缺少 bigint org_id：0001_create_record.sql', $problems);
+    }
+
+    public function testAcceptsCopyProgramInsideMysqlDoubleQuotedValue(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/mysql/0001_create_record.sql';
+        file_put_contents($file, (string) file_get_contents($file) . "\nINSERT INTO sand_oa_record (id, org_id, title, state) VALUES (1, 1, \"x; Copy of Program\", 'draft');\n");
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertNotContains('MySQL 迁移含禁止内容 COPY ... PROGRAM：0001_create_record.sql', $problems);
+    }
+
     public function testAcceptsCopyProgramInsideQuotedValue(): void
     {
         $root = $this->makePlugin();
