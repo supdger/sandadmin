@@ -25,7 +25,7 @@ def request_url(url, mixed):
         return url
     choice = random.randint(1, 3)
     if choice == 1:
-        return url + "/api/dev/real-bench/items/" + str(random.randint(1, 5000))
+        return url + "/api/dev/real-bench/cache-read?item_id=" + str(random.randint(1, 5000))
     if choice == 2:
         return url + "/api/dev/real-bench/authz"
     return url + "/api/dev/real-bench/org-items?org_id=" + str(random.randint(1, 12)) + "&page=" + str(random.randint(1, 10)) + "&page_size=20"
