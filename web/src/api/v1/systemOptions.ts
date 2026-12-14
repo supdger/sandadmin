@@ -29,14 +29,14 @@ export interface SystemOptionWrite {
   description: string | null;
 }
 
-export interface SystemOptionListQuery extends AdminQuery {
+export interface SystemOptionQuery extends AdminQuery {
   keyword?: string;
   group?: SystemOption['group'];
   page?: number;
   page_size?: number;
 }
 
-export function listSystemOptions(query?: SystemOptionListQuery): Promise<Page<SystemOption>> {
+export function listSystemOptions(query?: SystemOptionQuery): Promise<Page<SystemOption>> {
   return adminGet<Page<SystemOption>>('/settings/options', { query });
 }
 

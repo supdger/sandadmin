@@ -61,11 +61,11 @@ function isCompliantAdminPassword(value: string): boolean {
 }
 
 // 刷新后凭这个键恢复安装进度页。
-const JOB_STORAGE_KEY = 'sandadmin.installJobId';
+const TASK_STORAGE_KEY = 'sandadmin.installTaskId';
 
 function readStoredJobId(): string | null {
   try {
-    return window.localStorage.getItem(JOB_STORAGE_KEY);
+    return window.localStorage.getItem(TASK_STORAGE_KEY);
   } catch {
     return null;
   }
@@ -74,9 +74,9 @@ function readStoredJobId(): string | null {
 function storeJobId(jobId: string | null): void {
   try {
     if (jobId) {
-      window.localStorage.setItem(JOB_STORAGE_KEY, jobId);
+      window.localStorage.setItem(TASK_STORAGE_KEY, jobId);
     } else {
-      window.localStorage.removeItem(JOB_STORAGE_KEY);
+      window.localStorage.removeItem(TASK_STORAGE_KEY);
     }
   } catch {
     // storage unavailable — resume-after-reload just won't work

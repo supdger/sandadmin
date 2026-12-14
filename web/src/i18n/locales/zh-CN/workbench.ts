@@ -115,7 +115,7 @@ export default {
     needHandle: '需要处理',
     openTasks: '去处理任务',
     openMonitor: '查看服务',
-    updatedAt: '自动刷新；更新于 {{time}}',
+    refreshHint: '每 15 秒自动刷新',
   },
 
   activities: {

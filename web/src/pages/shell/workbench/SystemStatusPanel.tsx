@@ -7,7 +7,6 @@ import { Link } from 'react-router';
 import { opsApi } from '@/api/v1/ops';
 import { getServiceMonitor, type ServiceState } from '@/api/v1/serviceMonitor';
 import { useCan } from '@/hooks/useCan';
-import { formatDateTime } from '@/lib/format';
 import { isAdminForbidden } from '@/lib/adminError';
 import { LoadError } from './LoadError';
 
@@ -71,7 +70,6 @@ export function SystemStatusPanel() {
   const tasksLoading = runningTasks.isPending || failedTasks.isPending || deadTasks.isPending;
   const deadTotal = deadTasks.data?.total ?? 0;
   const failedTotal = failedTasks.data?.total ?? 0;
-  const taskUpdatedAt = Math.max(runningTasks.dataUpdatedAt, failedTasks.dataUpdatedAt, deadTasks.dataUpdatedAt);
 
   return (
     <Card
@@ -166,11 +164,9 @@ export function SystemStatusPanel() {
                 </Typography.Title>
               </div>
             </div>
-            {taskUpdatedAt > 0 ? (
-              <Typography.Text type="tertiary" size="small">
-                {t('systemStatus.updatedAt', { time: formatDateTime(new Date(taskUpdatedAt).toISOString()) })}
-              </Typography.Text>
-            ) : null}
+            <Typography.Text type="tertiary" size="small">
+              {t('systemStatus.refreshHint')}
+            </Typography.Text>
           </div>
         ) : null}
       </div>
