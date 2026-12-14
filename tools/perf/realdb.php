@@ -377,6 +377,9 @@ function realdbServerRunning(string $root): bool
 /** @param array<string, string> $env */
 function realdbStartServer(string $root, array $env, string $logFile): void
 {
+    if (is_file($root . '/server/.env')) {
+        realdbFail('检测到 server/.env；它会覆盖压测注入的数据库和 Redis 配置，请使用干净检出运行');
+    }
     if (realdbServerRunning($root)) {
         realdbFail('检测到本检出的 Workerman 已在运行；为避免误停现有服务，压测已拒绝启动');
     }
