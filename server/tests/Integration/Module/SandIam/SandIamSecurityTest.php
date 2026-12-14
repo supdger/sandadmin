@@ -970,7 +970,7 @@ final class SandIamSecurityTest extends SandIamCase
         try {
             self::$kernel->clients->rotateSecret(
                 $fixture['access_token'],
-                IamSql::str(($publicCreated['application'] ?? [])['client_id'] ?? null),
+                IamSql::str($publicCreated['application']['client_id'] ?? null),
             );
             self::fail('公共客户端不得轮换出不存在的密钥');
         } catch (SandIamException $error) {
