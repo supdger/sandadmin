@@ -359,12 +359,44 @@ function realdbWaitHttp(string $url, int $seconds): void
     realdbFail('服务未在 ' . $seconds . ' 秒内就绪：' . $url);
 }
 
+function realdbServerRunning(string $root): bool
+{
+    $pidFile = $root . '/server/runtime/webman.pid';
+    if (!is_file($pidFile)) {
+        return false;
+    }
+    $pid = (int) trim((string) file_get_contents($pidFile));
+    if ($pid <= 0 || !is_dir('/proc/' . $pid)) {
+        return false;
+    }
+    $cmdline = @file_get_contents('/proc/' . $pid . '/cmdline');
+
+    return is_string($cmdline) && (str_contains($cmdline, 'start.php') || str_contains($cmdline, 'WorkerMan'));
+}
+
 /** @param array<string, string> $env */
 function realdbStartServer(string $root, array $env, string $logFile): void
 {
+    if (realdbServerRunning($root)) {
+        realdbFail('检测到本检出的 Workerman 已在运行；为避免误停现有服务，压测已拒绝启动');
+    }
+    $port = (int) ($env['SANDADMIN_SERVER_PORT'] ?? 0);
+    if ($port > 0 && realdbWorkerPids($port) !== []) {
+        realdbFail('端口 ' . $port . ' 已有 webman worker，压测已拒绝启动');
+    }
     $code = realdbCommand(['php', 'start.php', 'start', '-d'], $root . '/server', $env, $logFile);
     if ($code !== 0) {
         realdbFail('Workerman 启动失败，详情见 ' . $logFile);
+    }
+    if ($port > 0) {
+        $deadline = microtime(true) + 5;
+        while (microtime(true) < $deadline) {
+            if (realdbWorkerPids($port) !== []) {
+                return;
+            }
+            usleep(100000);
+        }
+        realdbFail('Workerman 未启动本端口 worker；可能已有实例占用共享 PID 文件，详情见 ' . $logFile);
     }
 }
 
