@@ -355,14 +355,14 @@ export default function TaskCenterPage() {
     cc: t('task.viewCc'),
   };
 
-  const isTaskRowView = view === 'todo' || view === 'done';
+  const hasTaskState = view === 'todo' || view === 'done';
 
   const columns = [
     {
       title: t('task.columnDefinition'),
       dataIndex: 'title',
       render: (_: unknown, row: ViewRow) =>
-        isTaskRowView || view === 'cc'
+        hasTaskState || view === 'cc'
           ? (row as WorkflowTask | WorkflowCopy).instance_title
           : (row as WorkflowInstance).title,
     },

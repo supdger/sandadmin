@@ -83,6 +83,8 @@ rm web/src/mocks
 rm web/src/test
 rm web/src/**/*.test.ts
 rm web/src/**/*.test.tsx
+rm plugins/sand-workflow/web/**/*.test.ts
+rm plugins/sand-workflow/web/**/*.test.tsx
 rm web/public/mockServiceWorker.js
 rm web/e2e
 rm web/playwright.config.ts

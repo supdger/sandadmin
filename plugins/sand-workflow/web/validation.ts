@@ -43,8 +43,8 @@ function successors(node: FlowNode): string[] {
     }
   }
   if (node.type === 'parallel') {
-    for (const n of node.nexts ?? []) {
-      out.push(n);
+    for (const target of node.nexts ?? []) {
+      out.push(target);
     }
   }
   return out;
