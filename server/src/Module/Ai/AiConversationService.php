@@ -69,7 +69,15 @@ final readonly class AiConversationService
         if ($title === null) {
             throw AiModuleException::invalid(['title' => [ErrorText::detail('ai_conversation_title_required')]]);
         }
-        $this->conversations->rename($id, $orgId, $actorId, $title);
+        $conversation = $this->conversations->find($id, $orgId, $actorId);
+        if (!is_array($conversation)) {
+            throw AiModuleException::notFound(ErrorText::detail('ai_conversation_not_found'));
+        }
+        $version = AiInput::version($body);
+        if ($version !== $conversation['version']) {
+            throw AiModuleException::conflict(ErrorText::detail('ai_conversation_concurrent_conflict'));
+        }
+        $this->conversations->rename($id, $orgId, $actorId, $title, $version);
     }
 
     public function delete(int $orgId, int $actorId, int $id): void

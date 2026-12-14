@@ -33,12 +33,14 @@ CREATE TABLE sand_ai_conversation (
     actor_id          bigint       NOT NULL,
     provider_id       bigint       NOT NULL,
     title             varchar(120) NOT NULL,
+    version           integer      NOT NULL DEFAULT 1,
     last_message_time datetime     NULL,
     create_time       datetime     NOT NULL,
     update_time       datetime     NOT NULL,
     delete_time       datetime     NULL,
     CONSTRAINT pk_sand_ai_conversation PRIMARY KEY (id),
-    CONSTRAINT ck_sand_ai_conversation_title CHECK (length(trim(title)) > 0)
+    CONSTRAINT ck_sand_ai_conversation_title CHECK (length(trim(title)) > 0),
+    CONSTRAINT ck_sand_ai_conversation_version CHECK (version >= 1)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='SandAI 多轮会话；按组织与操作人双维度隔离';
 CREATE INDEX ix_sand_ai_conversation_actor_id ON sand_ai_conversation (org_id, actor_id, id);
 

@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:d93504e2c55e32bdcb648cf16f3c72af62cb2db7888325cb41ecf9dfe7bf1294
+// 源哈希: sha256:ca5e1f9ce07bb22c677d48959a516683f021fb673bba19554f93595b285460b7
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -254,7 +254,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'aiConversationsUpdate',
     permissionKind: 'single',
     permissionCodes: ['ai:conversation:update'],
-    errorCodes: ['NOT_FOUND'],
+    errorCodes: ['NOT_FOUND', 'STALE_VERSION'],
     tags: ['ai'],
   },
   {

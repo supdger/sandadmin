@@ -357,7 +357,7 @@ paths:
       tags: [ai]
       x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsUpdate'
       x-permission: ai:conversation:update
-      x-error-codes: [NOT_FOUND]
+      x-error-codes: [NOT_FOUND, STALE_VERSION]
       parameters:
         - {name: conversation_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}

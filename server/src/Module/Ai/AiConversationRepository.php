@@ -38,7 +38,7 @@ final readonly class AiConversationRepository
     public function find(int $id, int $orgId, int $actorId): ?array
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT id, org_id, actor_id, provider_id, title, last_message_time, create_time, update_time'
+            'SELECT id, org_id, actor_id, provider_id, title, version, last_message_time, create_time, update_time'
             . ' FROM sand_ai_conversation WHERE id = :id AND org_id = :org AND actor_id = :actor AND delete_time IS NULL',
             ['id' => $id, 'org' => $orgId, 'actor' => $actorId],
         );
@@ -49,7 +49,7 @@ final readonly class AiConversationRepository
     /** @return list<array<string, mixed>> */
     public function list(int $orgId, int $actorId, int $limit, ?int $cursor): array
     {
-        $sql = 'SELECT id, org_id, actor_id, provider_id, title, last_message_time, create_time, update_time'
+        $sql = 'SELECT id, org_id, actor_id, provider_id, title, version, last_message_time, create_time, update_time'
             . ' FROM sand_ai_conversation WHERE org_id = :org AND actor_id = :actor AND delete_time IS NULL';
         $params = ['org' => $orgId, 'actor' => $actorId, 'lim' => $limit];
         if ($cursor !== null) {
@@ -66,15 +66,15 @@ final readonly class AiConversationRepository
         return $items;
     }
 
-    public function rename(int $id, int $orgId, int $actorId, string $title): void
+    public function rename(int $id, int $orgId, int $actorId, string $title, int $version): void
     {
         $changed = $this->connection->executeStatement(
-            'UPDATE sand_ai_conversation SET title = :title, update_time = :time'
-            . ' WHERE id = :id AND org_id = :org AND actor_id = :actor AND delete_time IS NULL',
-            ['title' => $title, 'time' => $this->now(), 'id' => $id, 'org' => $orgId, 'actor' => $actorId],
+            'UPDATE sand_ai_conversation SET title = :title, version = version + 1, update_time = :time'
+            . ' WHERE id = :id AND org_id = :org AND actor_id = :actor AND version = :version AND delete_time IS NULL',
+            ['title' => $title, 'time' => $this->now(), 'id' => $id, 'org' => $orgId, 'actor' => $actorId, 'version' => $version],
         );
         if ($changed !== 1) {
-            throw AiModuleException::notFound(ErrorText::detail('ai_conversation_not_found'));
+            throw AiModuleException::conflict(ErrorText::detail('ai_conversation_concurrent_conflict'));
         }
     }
 
@@ -182,6 +182,7 @@ final readonly class AiConversationRepository
             'actor_id' => (string) self::int($row['actor_id'] ?? null),
             'provider_id' => (string) self::int($row['provider_id'] ?? null),
             'title' => self::str($row['title'] ?? null),
+            'version' => self::int($row['version'] ?? null),
             'last_message_time' => self::time($row['last_message_time'] ?? null),
             'create_time' => self::time($row['create_time'] ?? null),
             'update_time' => self::time($row['update_time'] ?? null),

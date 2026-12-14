@@ -34,12 +34,14 @@ CREATE TABLE sand_ai_conversation (
     actor_id          bigint        NOT NULL,
     provider_id       bigint        NOT NULL,
     title             varchar(120)  NOT NULL,
+    version           integer       NOT NULL DEFAULT 1,
     last_message_time timestamptz(0) NULL,
     create_time       timestamptz(0) NOT NULL,
     update_time       timestamptz(0) NOT NULL,
     delete_time       timestamptz(0) NULL,
     CONSTRAINT pk_sand_ai_conversation PRIMARY KEY (id),
-    CONSTRAINT ck_sand_ai_conversation_title CHECK (length(btrim(title)) > 0)
+    CONSTRAINT ck_sand_ai_conversation_title CHECK (length(btrim(title)) > 0),
+    CONSTRAINT ck_sand_ai_conversation_version CHECK (version >= 1)
 );
 CREATE INDEX ix_sand_ai_conversation_actor_id ON sand_ai_conversation (org_id, actor_id, id);
 COMMENT ON TABLE sand_ai_conversation IS 'SandAI 多轮会话；按组织与操作人双维度隔离';
