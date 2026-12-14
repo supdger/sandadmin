@@ -656,6 +656,7 @@ function realdbGateThresholds(): array
         'snowflake_batch_write_qps' => 500,
         'org_page_list_qps' => 800,
         'outbox_consume_qps' => 300,
+        'outbox_consume_events_per_second' => 3000,
         'readonly_query_p95_ms' => 50,
         'authz_check_p95_ms' => 80,
         'snowflake_batch_write_p95_ms' => 100,
@@ -716,6 +717,12 @@ function realdbEvaluate(array $scenarios): array
         }
         if ($p95ms > (float) ($thresholds[$name . '_p95_ms'] ?? 0)) {
             $failures[] = $name . ' P95 ' . $p95ms . 'ms 高于红线 ' . $thresholds[$name . '_p95_ms'] . 'ms';
+        }
+        if (isset($thresholds[$name . '_events_per_second'])) {
+            $eventRate = (float) ($row['events_per_second_median'] ?? 0);
+            if ($eventRate < (float) $thresholds[$name . '_events_per_second']) {
+                $failures[] = $name . ' 事件吞吐 ' . $eventRate . '/秒 低于红线 ' . $thresholds[$name . '_events_per_second'] . '/秒';
+            }
         }
         $strict = is_array($row['strict_validation'] ?? null) ? $row['strict_validation'] : [];
         $strictRate = array_key_exists('error_rate', $strict) ? (float) $strict['error_rate'] : (float) ($row['error_rate'] ?? 1.0);
