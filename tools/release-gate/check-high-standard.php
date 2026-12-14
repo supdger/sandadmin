@@ -335,13 +335,26 @@ function checkPlugins(string $root): array
                 $problems[] = $app . ' versions[' . $at . '] 不是对象';
                 continue;
             }
-            foreach (['version', 'tag', 'asset', 'sha256', 'host_min'] as $key) {
+            foreach (['version', 'tag', 'asset', 'sha256'] as $key) {
                 if (!is_string($version[$key] ?? null) || $version[$key] === '') {
                     $problems[] = $app . ' versions[' . $at . '] 缺 ' . $key;
                 }
             }
             if (!is_string($version['sha256'] ?? null) || preg_match('/^[0-9a-f]{64}$/', (string) $version['sha256']) !== 1) {
                 $problems[] = $app . ' versions[' . $at . '].sha256 非法';
+            }
+            $hasHost = is_string($version['host_min'] ?? null) && $version['host_min'] !== '';
+            $apiMin = $version['kernel_api_min'] ?? null;
+            $apiMax = $version['kernel_api_max'] ?? null;
+            $hasRange = is_string($apiMin) && is_string($apiMax) && $apiMin !== '' && $apiMax !== '';
+            if (!$hasHost && !$hasRange) {
+                $problems[] = $app . ' versions[' . $at . '] 缺 host_min 或 kernel_api_min/kernel_api_max 兼容范围';
+            }
+            if (($apiMin !== null) !== ($apiMax !== null)) {
+                $problems[] = $app . ' versions[' . $at . '] kernel_api_min 与 kernel_api_max 必须成对出现';
+            }
+            if ($hasRange && version_compare((string) $apiMin, (string) $apiMax, '>')) {
+                $problems[] = $app . ' versions[' . $at . '] kernel_api_min 大于 kernel_api_max';
             }
         }
     }
