@@ -12,7 +12,7 @@ if (!is_string($path) || !in_array($path, $allowed, true)) {
     return;
 }
 
-$context = stream_context_create(['http' => ['timeout' => 2]]);
+$context = stream_context_create(['http' => ['timeout' => 2, 'ignore_errors' => true]]);
 $body = @file_get_contents('http://127.0.0.1:8787' . $path, false, $context);
 if ($body === false) {
     http_response_code(502);
