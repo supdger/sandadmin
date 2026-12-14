@@ -371,23 +371,32 @@ function checkLicense(string $root): array
 function secretHits(string $root): array
 {
     $dirs = ['server/src', 'server/app', 'server/config', 'web/src'];
-    $hits = [];
+    $files = [];
     foreach ($dirs as $dir) {
         foreach (sourceFiles($root . '/' . $dir) as $file) {
-            $rel = substr($file, strlen($root) + 1);
-            if (str_contains($rel, '.test.') || str_contains($rel, '/__tests__/')) {
+            $files[] = $file;
+        }
+    }
+    foreach (['server/.env.example', 'web/.env.example'] as $example) {
+        if (is_file($root . '/' . $example)) {
+            $files[] = $root . '/' . $example;
+        }
+    }
+    $hits = [];
+    foreach (array_unique($files) as $file) {
+        $rel = substr($file, strlen($root) + 1);
+        if (str_contains($rel, '.test.') || str_contains($rel, '/__tests__/')) {
+            continue;
+        }
+        $lines = explode("\n", readText($file));
+        foreach ($lines as $at => $line) {
+            if (preg_match('/(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[\'\"\]\s]*(?:=>|=|:)\s*([\'\"]?)([^\s\'\"#]*)\1/i', $line, $match) !== 1) {
                 continue;
             }
-            $lines = explode("\n", readText($file));
-            foreach ($lines as $at => $line) {
-                if (preg_match('/(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[\'\"\]\s]*(?:=>|=|:)\s*[\'\"]([^\'\"]*)[\'\"]/i', $line, $match) !== 1) {
-                    continue;
-                }
-                $value = strtolower(trim($match[1]));
-                $weak = ['admin', 'password', '123456', '12345678', 'changeme', 'secret', 'test', 'xxxxxxxxxxxxx'];
-                if (in_array($value, $weak, true) || preg_match('/^x{6,}$/', $value) === 1) {
-                    $hits[] = $rel . ':' . ($at + 1) . ' 命中默认口令/占位密钥';
-                }
+            $value = strtolower(trim($match[2]));
+            $weak = ['admin', 'password', '123456', '12345678', 'changeme', 'change-me', 'secret', 'test', 'xxxxxxxxxxxxx'];
+            if (in_array($value, $weak, true) || preg_match('/^x{6,}$/', $value) === 1) {
+                $hits[] = $rel . ':' . ($at + 1) . ' 命中默认口令/占位密钥';
             }
         }
     }

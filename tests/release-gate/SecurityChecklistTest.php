@@ -63,14 +63,15 @@ final class SecurityChecklistTest extends TestCase
     {
         $hasLogin = self::hasOperation('post', '/api/admin/v1/auth/login') || self::hasOperation('post', '/api/admin/v1/auth/session');
         $hasPrincipal = self::hasPrincipal();
+        $hasAuthenticator = self::hasAuthenticator();
         $hasTenant = interface_exists('Sandadmin\\Domain\\Tenancy\\TenantContextProviderInterface') || is_file(self::ROOT . '/server/src/Domain/Tenancy/TenantContextProviderInterface.php');
         $hasHashChain = self::treeContains(['server/src', 'server/database/migrations'], ['prev_hash', 'hash_chain', 'worm']);
         $hasSandIam = is_dir(self::ROOT . '/server/plugin/sand-iam') || is_dir(self::ROOT . '/server/plugin/sandiam');
 
         return [
-            self::row('login-authentication', '登录认证', $hasLogin && $hasPrincipal, '契约未登记登录建立会话端点，生产身份提供者也未落地', '登录端点、真实口令校验、失败锁定与会话签发进入 main 后自动激活'),
+            self::row('login-authentication', '登录认证', $hasLogin && $hasPrincipal && $hasAuthenticator, '契约未登记登录建立会话端点，生产身份提供者也未落地', '登录端点、真实口令校验、失败锁定与会话签发进入 main 后自动激活'),
             self::row('session-isolation', '会话隔离', $hasPrincipal, '只有请求上下文隔离原语，生产会话身份提供者尚未落地', '生产 Authenticator/PrincipalProvider 与会话存储进入 main 后自动激活'),
-            self::row('permission-boundary', '权限越权防护', $hasPrincipal, '契约与控制器权限检查已在仓，但生产身份提供者尚未落地，不能宣称端到端越权防护通过', '生产身份链与越权矩阵进入 main 后自动激活'),
+            self::row('permission-boundary', '权限越权防护', $hasPrincipal && $hasAuthenticator, '契约与控制器权限检查已在仓，但生产身份提供者尚未落地，不能宣称端到端越权防护通过', '生产身份链与越权矩阵进入 main 后自动激活'),
             self::row('csrf-protection', 'CSRF 防护', true, 'CsrfMiddleware 用真实请求实测跨源写拒绝、同源标记写放行', ''),
             self::row('ssrf-protection', 'SSRF 防护', true, 'OutboundAddressGate 实测私网/回环/非 HTTP 目标拒绝', ''),
             self::row('sql-injection', 'SQL 注入防护', true, '生产源码扫描未见请求输入拼接进 SQL 或 SQL 字符串插值', ''),
@@ -383,6 +384,18 @@ final class SecurityChecklistTest extends TestCase
             }
 
             return true;
+        }
+
+        return false;
+    }
+
+    private static function hasAuthenticator(): bool
+    {
+        foreach (self::phpFiles(self::ROOT . '/server/src') as $file) {
+            $code = (string) file_get_contents($file);
+            if (preg_match('/implements\s+[^\{]*\bAuthenticator\b/', $code) === 1) {
+                return true;
+            }
         }
 
         return false;
