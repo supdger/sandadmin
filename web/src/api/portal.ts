@@ -121,7 +121,7 @@ export function portalLogin(body: {
   login_name: string;
   password: string;
 }): Promise<{ user: PortalUser; expires_in: number }> {
-  return request('POST', '/auth/portal-login', body);
+  return request('POST', '/auth/portal-login', body, { csrf: true });
 }
 
 export function portalLogout(): Promise<{ logged_out: boolean }> {

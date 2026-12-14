@@ -803,11 +803,17 @@ final class SandIamSecurityTest extends SandIamCase
     {
         $fixture = self::fixture();
         $server = WebmanTestServer::shared();
-        $login = $server->request('POST', '/api/iam/v1/auth/portal-login', [
+        $crossSite = $server->request('POST', '/api/iam/v1/auth/portal-login', [
             'tenant_code' => $fixture['tenant_code'],
             'login_name' => $fixture['login_name'],
             'password' => $fixture['password'],
         ]);
+        self::assertSame(403, $crossSite['status'], $crossSite['body']);
+        $login = $server->request('POST', '/api/iam/v1/auth/portal-login', [
+            'tenant_code' => $fixture['tenant_code'],
+            'login_name' => $fixture['login_name'],
+            'password' => $fixture['password'],
+        ], null, ['X-Sandiam-Portal: 1']);
         self::assertSame(200, $login['status'], $login['body']);
         $cookieHeader = $login['headers']['set-cookie'] ?? null;
         self::assertIsString($cookieHeader);

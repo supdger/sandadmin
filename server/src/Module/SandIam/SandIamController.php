@@ -167,6 +167,7 @@ final class SandIamController
     public function portalLogin(Request $request): Response
     {
         try {
+            $this->assertPortalCsrf($request);
             $body = $this->body($request);
             $result = $this->runtime()->portalSessions->login(
                 $this->stringField($body, 'tenant_code'),
