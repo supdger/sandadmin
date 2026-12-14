@@ -44,6 +44,18 @@ final class PluginCheckerTest extends TestCase
         self::assertContains('PostgreSQL 迁移缺少 org_id 索引：0001_create_record.sql', $problems);
     }
 
+    public function testAcceptsIncrementalMigrationWithoutCreateTable(): void
+    {
+        $root = $this->makePlugin();
+        foreach ([$root . '/migrations/0001_create_record.sql', $root . '/migrations/mysql/0001_create_record.sql'] as $file) {
+            file_put_contents($file, "ALTER TABLE sand_oa_record ADD COLUMN note varchar(200);\n");
+        }
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertNotContains('PostgreSQL 迁移缺少雪花 bigint 主键列：0001_create_record.sql', $problems);
+        self::assertNotContains('MySQL 迁移缺少雪花 bigint 主键列：0001_create_record.sql', $problems);
+    }
+
     public function testFindsLegacyPackageReference(): void
     {
         $root = $this->makePlugin();

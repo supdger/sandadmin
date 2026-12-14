@@ -161,18 +161,20 @@ final class PluginChecker
             $problems[] = $label . ' 迁移无法读取：' . basename($file);
             return;
         }
-        if (!preg_match('/\bid\s+bigint\b/i', $sql)) {
-            $problems[] = $label . ' 迁移缺少雪花 bigint 主键列：' . basename($file);
-        }
-        if (!preg_match('/\borg_id\s+bigint\b/i', $sql)) {
-            $problems[] = $label . ' 迁移缺少 bigint org_id：' . basename($file);
-        }
-        if (!preg_match('/(ix_[a-z0-9_]+_org_id|KEY\s+ix_[a-z0-9_]+_org_id)/i', $sql)) {
-            $problems[] = $label . ' 迁移缺少 org_id 索引：' . basename($file);
-        }
-        foreach (['create_time', 'update_time', 'delete_time'] as $field) {
-            if (!str_contains($sql, $field)) {
-                $problems[] = $label . ' 迁移缺少审计字段 ' . $field . '：' . basename($file);
+        if (preg_match('/\bCREATE\s+TABLE\b/i', $sql) === 1) {
+            if (!preg_match('/\bid\s+bigint\b/i', $sql)) {
+                $problems[] = $label . ' 迁移缺少雪花 bigint 主键列：' . basename($file);
+            }
+            if (!preg_match('/\borg_id\s+bigint\b/i', $sql)) {
+                $problems[] = $label . ' 迁移缺少 bigint org_id：' . basename($file);
+            }
+            if (!preg_match('/(ix_[a-z0-9_]+_org_id|KEY\s+ix_[a-z0-9_]+_org_id)/i', $sql)) {
+                $problems[] = $label . ' 迁移缺少 org_id 索引：' . basename($file);
+            }
+            foreach (['create_time', 'update_time', 'delete_time'] as $field) {
+                if (!str_contains($sql, $field)) {
+                    $problems[] = $label . ' 迁移缺少审计字段 ' . $field . '：' . basename($file);
+                }
             }
         }
         foreach (['sand_system_', 'GRANT', 'CREATE FUNCTION', 'COPY ... PROGRAM', 'LOAD DATA'] as $needle) {
