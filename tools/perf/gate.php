@@ -13,6 +13,62 @@ if (PHP_SAPI !== 'cli') {
 }
 require __DIR__ . '/realdb.php';
 
+/** @param array<string, mixed> $result @return list<string> */
+function gateChaosFailures(array $result): array
+{
+    $failures = [];
+    $suite = (string) ($result['suite'] ?? '');
+    $positiveRequests = static function (array $row): bool {
+        return (int) ($row['requests'] ?? 0) > 0;
+    };
+    $hasLostCount = static function (array $row): bool {
+        return is_numeric($row['lost_requests'] ?? null);
+    };
+
+    if ($suite === 'db-pool-backpressure') {
+        $recovery = is_array($result['recovery'] ?? null) ? $result['recovery'] : [];
+        if (($result['backpressure_observed'] ?? false) !== true) {
+            $failures[] = '缺少连接池背压证据';
+        }
+        if (!$positiveRequests($recovery) || !$hasLostCount($recovery)) {
+            $failures[] = '缺少恢复阶段请求证据';
+        }
+        return $failures;
+    }
+    if ($suite === 'redis-disconnect') {
+        if (($result['fallback_observed'] ?? false) !== true || ($result['reconnected'] ?? false) !== true) {
+            $failures[] = '缺少 Redis 降级或重连证据';
+        }
+        if (!$positiveRequests($result) || !$hasLostCount($result)) {
+            $failures[] = '缺少 Redis 演练请求证据';
+        }
+        return $failures;
+    }
+    if ($suite === 'reload-zero-loss') {
+        foreach (['reload_exit_code', 'requests', 'status_5xx', 'client_errors', 'lost_requests'] as $key) {
+            if (!is_numeric($result[$key] ?? null)) {
+                $failures[] = '缺少 reload 证据 ' . $key;
+            }
+        }
+        return $failures;
+    }
+    if ($suite === 'memory-soak') {
+        $memory = is_array($result['memory'] ?? null) ? $result['memory'] : [];
+        foreach (['samples', 'first_total_rss_mb', 'last_total_rss_mb', 'growth_percent'] as $key) {
+            if (!is_numeric($memory[$key] ?? null)) {
+                $failures[] = '缺少内存证据 ' . $key;
+            }
+        }
+        $errors = is_array($result['errors'] ?? null) ? $result['errors'] : [];
+        if (!$positiveRequests($result) || !is_numeric($errors['status'] ?? null)) {
+            $failures[] = '缺少内存演练请求证据';
+        }
+        return $failures;
+    }
+
+    return ['未知演练套件或缺少 suite'];
+}
+
 $paths = array_slice($argv, 1);
 if ($paths === []) {
     fwrite(STDERR, "用法：php tools/perf/gate.php <result.json或目录> [...]\n");
@@ -40,6 +96,9 @@ foreach ($paths as $path) {
     if (array_key_exists('pass', $decoded)) {
         if ($decoded['pass'] !== true) {
             $failures[] = $file . ': 演练 pass=false';
+        }
+        foreach (gateChaosFailures($decoded) as $failure) {
+            $failures[] = $file . ': ' . $failure;
         }
         continue;
     }

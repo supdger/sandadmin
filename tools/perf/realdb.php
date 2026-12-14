@@ -705,10 +705,32 @@ function realdbEvaluate(array $scenarios): array
 {
     $thresholds = realdbGateThresholds();
     $failures = [];
+    $required = ['readonly_query', 'authz_check', 'snowflake_batch_write', 'org_page_list', 'outbox_consume'];
+    foreach ($required as $name) {
+        if (!isset($scenarios[$name]) || !is_array($scenarios[$name])) {
+            $failures[] = $name . ' 结果缺失';
+        }
+    }
     foreach ($scenarios as $name => $row) {
         if (!is_array($row)) {
-            $failures[] = $name . ' 结果缺失';
             continue;
+        }
+        foreach (['qps_median', 'p95_us_median', 'requests'] as $key) {
+            if (!is_numeric($row[$key] ?? null)) {
+                $failures[] = $name . ' 缺少 ' . $key;
+            }
+        }
+        if ((int) ($row['requests'] ?? 0) <= 0) {
+            $failures[] = $name . ' 请求数为空';
+        }
+        $strict = is_array($row['strict_validation'] ?? null) ? $row['strict_validation'] : [];
+        foreach (['requests', 'client_errors', 'status_5xx', 'error_rate'] as $key) {
+            if (!is_numeric($strict[$key] ?? null)) {
+                $failures[] = $name . ' 严格计数缺少 ' . $key;
+            }
+        }
+        if ((int) ($strict['requests'] ?? 0) <= 0) {
+            $failures[] = $name . ' 严格计数请求数为空';
         }
         $qps = (float) ($row['qps_median'] ?? 0);
         $p95ms = ((float) ($row['p95_us_median'] ?? 999999999)) / 1000;
@@ -720,12 +742,17 @@ function realdbEvaluate(array $scenarios): array
         }
         if (isset($thresholds[$name . '_events_per_second'])) {
             $eventRate = (float) ($row['events_per_second_median'] ?? 0);
+            if (!is_numeric($row['events_per_second_median'] ?? null)) {
+                $failures[] = $name . ' 缺少事件吞吐';
+            }
+            if ((int) ($row['consumed_events'] ?? 0) <= 0) {
+                $failures[] = $name . ' 消耗事件数为空';
+            }
             if ($eventRate < (float) $thresholds[$name . '_events_per_second']) {
                 $failures[] = $name . ' 事件吞吐 ' . $eventRate . '/秒 低于红线 ' . $thresholds[$name . '_events_per_second'] . '/秒';
             }
         }
-        $strict = is_array($row['strict_validation'] ?? null) ? $row['strict_validation'] : [];
-        $strictRate = array_key_exists('error_rate', $strict) ? (float) $strict['error_rate'] : (float) ($row['error_rate'] ?? 1.0);
+        $strictRate = array_key_exists('error_rate', $strict) ? (float) $strict['error_rate'] : 1.0;
         if ($strictRate > 0.001) {
             $failures[] = $name . ' 严格计数总错误率超过 0.1%';
         }
