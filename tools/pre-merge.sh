@@ -10,6 +10,7 @@
 #                                         #       + 输入输出三条禁令扫描
 #                                         #       + 出站 HTTP 原语扫描
 #                                         #       + 测试完整性与豁免只减不增
+#                                         #       + 数据库目标 fail-closed 回归
 #                                         #       + dev-only 引用门禁
 #                                         #       + 双库迁移内容门禁
 #                                         #       + TypePHP 禁用写法 diff 扫描
@@ -67,6 +68,11 @@ fail() {
   FAILED=1
 }
 
+fail_closed() {
+  printf 'FAIL: %s\n' "$1" >&2
+  exit 2
+}
+
 if [ "$MODE" = full ]; then
   if [ -z "${PRE_MERGE_DB:-}" ]; then
     cat >&2 <<'EOF'
@@ -75,26 +81,24 @@ if [ "$MODE" = full ]; then
     PRE_MERGE_DB_USER=postgres PRE_MERGE_DB_PASSWORD=<口令> tools/pre-merge.sh --full
 铺库请先在外部用 server/bin/migrate.php 走统一迁移账本。
 EOF
-    fail "PRE_MERGE_DB 未设置"
+    fail_closed "PRE_MERGE_DB 未设置"
   else
     case "$PRE_MERGE_DB" in
       pgsql)   DEF_PORT=5432; DEF_USER=postgres; SCHEME=pgsql ;;
       mysql84) DEF_PORT=3306; DEF_USER=root;     SCHEME=mysql ;;
-      *) fail "PRE_MERGE_DB 只接受 pgsql|mysql84（当前：${PRE_MERGE_DB}）"; SCHEME="" ;;
+      *) fail_closed "PRE_MERGE_DB 只接受 pgsql|mysql84（当前：${PRE_MERGE_DB}）" ;;
     esac
-    if [ -n "$SCHEME" ]; then
-      DB_HOST=${PRE_MERGE_DB_HOST:-127.0.0.1}
-      DB_PORT=${PRE_MERGE_DB_PORT:-$DEF_PORT}
-      DB_NAME=${PRE_MERGE_DB_NAME:-sand_test}
-      DB_USER=${PRE_MERGE_DB_USER:-$DEF_USER}
-      DB_PASS=${PRE_MERGE_DB_PASSWORD:-}
-      RESOLVED_DB_URL="${SCHEME}://${DB_USER}${DB_PASS:+:${DB_PASS}}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
-      if [ -n "${SAND_TEST_DB_URL:-}" ] && [ "$SAND_TEST_DB_URL" != "$RESOLVED_DB_URL" ]; then
-        fail "PRE_MERGE_DB 与 SAND_TEST_DB_URL 指向不同目标，拒绝模糊配置"
-      fi
-      export SAND_TEST_DB_URL="$RESOLVED_DB_URL"
-      echo "SAND_TEST_DB_URL=${SCHEME}://${DB_USER}@${DB_HOST}:${DB_PORT}/${DB_NAME}（口令不回显）"
+    DB_HOST=${PRE_MERGE_DB_HOST:-127.0.0.1}
+    DB_PORT=${PRE_MERGE_DB_PORT:-$DEF_PORT}
+    DB_NAME=${PRE_MERGE_DB_NAME:-sand_test}
+    DB_USER=${PRE_MERGE_DB_USER:-$DEF_USER}
+    DB_PASS=${PRE_MERGE_DB_PASSWORD:-}
+    RESOLVED_DB_URL="${SCHEME}://${DB_USER}${DB_PASS:+:${DB_PASS}}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
+    if [ -n "${SAND_TEST_DB_URL:-}" ] && [ "$SAND_TEST_DB_URL" != "$RESOLVED_DB_URL" ]; then
+      fail_closed "PRE_MERGE_DB 与 SAND_TEST_DB_URL 指向不同目标，拒绝模糊配置"
     fi
+    export SAND_TEST_DB_URL="$RESOLVED_DB_URL"
+    echo "SAND_TEST_DB_URL=${SCHEME}://${DB_USER}@${DB_HOST}:${DB_PORT}/${DB_NAME}（口令不回显）"
   fi
 fi
 
@@ -130,6 +134,10 @@ step "出站 HTTP 原语扫描（唯一豁免 src/Infra/Http/）"
 # ---------- 8. 测试完整性与静态豁免只减不增 ----------
 step "测试完整性与静态豁免只减不增"
 php tools/check-test-integrity.php --base "${PRE_MERGE_BASE:-origin/main}" || fail "check-test-integrity"
+
+# ---------- 8.1 数据库目标 fail-closed 回归 ----------
+step "数据库目标 fail-closed 回归"
+bash tests/pre-merge-db-config-test.sh || fail "pre-merge-db-config-test"
 
 # ---------- 9. dev-only 引用门禁 ----------
 step "dev-only 引用门禁（tools/dev-only-paths.txt）"
