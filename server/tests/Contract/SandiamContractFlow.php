@@ -160,7 +160,7 @@ final class SandiamContractFlow
             'tenant_code' => $fixture['tenant_code'],
             'login_name' => $fixture['login_name'],
             'password' => $fixture['password'],
-        ]);
+        ], null, ['X-Sandiam-Portal: 1']);
 
         Assert::assertSame(200, $response['status'], $response['body']);
         $user = ($response['json'] ?? [])['user'] ?? null;
