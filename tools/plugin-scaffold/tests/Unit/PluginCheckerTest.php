@@ -56,6 +56,24 @@ final class PluginCheckerTest extends TestCase
         self::assertNotContains('MySQL 迁移缺少雪花 bigint 主键列：0001_create_record.sql', $problems);
     }
 
+    public function testAcceptsGrantInsideTableName(): void
+    {
+        $root = $this->makeTempDir();
+        (new PluginScaffolder())->create($root, PluginDefinition::make('sand-oa', '办公自动化', 'access_grant'));
+
+        self::assertSame([], (new PluginChecker())->check($root));
+    }
+
+    public function testFindsGrantStatement(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/0001_create_record.sql';
+        file_put_contents($file, (string) file_get_contents($file) . "\nGRANT SELECT ON sand_oa_record TO someone;\n");
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('PostgreSQL 迁移含禁止内容 GRANT：0001_create_record.sql', $problems);
+    }
+
     public function testFindsLegacyPackageReference(): void
     {
         $root = $this->makePlugin();
