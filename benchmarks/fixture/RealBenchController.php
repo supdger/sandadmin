@@ -117,7 +117,8 @@ final class RealBenchController
     {
         $batchSize = min(100, max(1, (int) $request->get('batch_size', '20')));
         $partitions = max(1, (int) ((string) getenv('SAND_BENCH_PARTITIONS') ?: '1'));
-        $partition = abs(getmypid() % $partitions);
+        $worker = \Webman\App::worker();
+        $partition = ($worker === null ? getmypid() : $worker->id) % $partitions;
         $consumer = 'bench-consumer';
         $connection = $this->connection();
         $ids = [];
