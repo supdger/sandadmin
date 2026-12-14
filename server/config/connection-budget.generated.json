@@ -3,7 +3,7 @@
         "<contract-generated> 本文件由 tools/contract-build 生成，请勿手改；",
         "改了会在契约一致性门禁（tools/contract-build --check）被打回。",
         "源: contract/openapi.yaml",
-        "源哈希: sha256:4ed824a664a509a087bb9fbb4aa3b8fcb1bc1daebf4f06ef5b4b8a646135ac3d",
+        "源哈希: sha256:1dbad8e2fd4480bbd3a4964fd929d1c22043a71d52c181fb19c5776a5f854b30",
         "生成器: contract-build v1"
     ],
     "formula": "total = processes × (host_per_process + plugin_per_process)",

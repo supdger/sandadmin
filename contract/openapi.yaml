@@ -1325,6 +1325,8 @@ paths:
       tags: [sandiam]
       x-handler: 'Sandadmin\Module\SandIam\SandIamController::portalLogin'
       x-permission: public
+      parameters:
+        - {name: X-Sandiam-Portal, in: header, required: true, schema: {type: string, enum: ['1']}}
       responses: {'200': {description: SandIAM 门户登录响应}}
   /api/iam/v1/auth/logout:
     post:
@@ -1333,6 +1335,8 @@ paths:
       tags: [sandiam]
       x-handler: 'Sandadmin\Module\SandIam\SandIamController::logout'
       x-permission: public
+      parameters:
+        - {name: X-Sandiam-Portal, in: header, required: true, schema: {type: string, enum: ['1']}}
       responses: {'200': {description: SandIAM JSON 响应}}
   /api/iam/v1/auth/password-reset/request:
     post:
@@ -1367,6 +1371,7 @@ paths:
       x-permission: authenticated
       parameters:
         - {name: session_id, in: path, required: true, schema: {type: string}}
+        - {name: X-Sandiam-Portal, in: header, required: true, schema: {type: string, enum: ['1']}}
       responses: {'200': {description: SandIAM JSON 响应}}
   /api/iam/v1/users/me/authorized-apps/{consent_id}/revoke:
     post:
@@ -1377,6 +1382,7 @@ paths:
       x-permission: authenticated
       parameters:
         - {name: consent_id, in: path, required: true, schema: {type: string}}
+        - {name: X-Sandiam-Portal, in: header, required: true, schema: {type: string, enum: ['1']}}
       responses: {'200': {description: SandIAM JSON 响应}}
   /api/iam/v1/oauth/consent:
     get:
@@ -1392,6 +1398,8 @@ paths:
       tags: [sandiam]
       x-handler: 'Sandadmin\Module\SandIam\SandIamController::approveConsent'
       x-permission: authenticated
+      parameters:
+        - {name: X-Sandiam-Portal, in: header, required: true, schema: {type: string, enum: ['1']}}
       responses: {'200': {description: SandIAM JSON 响应}}
   /api/iam/v1/oauth/userinfo:
     get:
