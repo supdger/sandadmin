@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:92275278a367a78dfde9be9d25235f984dba6a091dd32acd2c5667472ed9f6ad
+// 源哈希: sha256:40aa6bf1dba1e42ebdd5e9210620fecd828d4b778f8ff05ccfe18522bafda17e
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -31,7 +31,11 @@ final class DashboardContractTest extends TestCase
             ['dashboardCharts', 'GET', '/api/admin/v1/dashboard/charts'],
             ['dashboardActivities', 'GET', '/api/admin/v1/dashboard/activities'],
             ['dashboardNotices', 'GET', '/api/admin/v1/dashboard/notices'],
+            ['dashboardDismissNotice', 'POST', '/api/admin/v1/dashboard/notices/{notice_key}/dismiss'],
+            ['dashboardReportVisits', 'POST', '/api/admin/v1/dashboard/visits'],
             ['dashboardShortcuts', 'GET', '/api/admin/v1/dashboard/shortcuts'],
+            ['dashboardSaveShortcuts', 'PUT', '/api/admin/v1/dashboard/shortcuts'],
+            ['dashboardResetShortcuts', 'DELETE', '/api/admin/v1/dashboard/shortcuts'],
         ];
     }
 

@@ -1,7 +1,7 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
@@ -77,5 +77,40 @@ describe('ClickCaptcha', () => {
 
     expect(await screen.findByText('点选验证暂时不可用，请稍后再试')).toBeInTheDocument();
     expect(screen.queryByText('点的位置不对，已换一张，请重新点选')).not.toBeInTheDocument();
+  });
+
+  it('clears the previous failure notice when a fresh challenge passes', async () => {
+    const failureCopy = '点的位置不对，请换一张重新点选';
+    let verifyCalls = 0;
+    server.use(
+      http.post(`${base}/auth/captcha/verify`, () => {
+        verifyCalls += 1;
+        if (verifyCalls === 1) {
+          return HttpResponse.json({ code: 4004, message: failureCopy, data: null });
+        }
+        return HttpResponse.json({ code: 200, message: 'ok', data: true });
+      }),
+    );
+
+    renderCaptcha();
+
+    await screen.findByTestId('captcha-image');
+    const firstCaptchaId = screen.getByTestId('captcha-image').getAttribute('data-captcha-id');
+    const box = screen.getByTestId('captcha-box');
+    for (let i = 0; i < 3; i += 1) {
+      fireEvent.click(box, { clientX: 40 + i * 30, clientY: 60 });
+    }
+
+    expect(await screen.findByText(failureCopy)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('captcha-image').getAttribute('data-captcha-id')).not.toBe(firstCaptchaId);
+    });
+
+    for (let i = 0; i < 3; i += 1) {
+      fireEvent.click(box, { clientX: 40 + i * 30, clientY: 60 });
+    }
+
+    expect(await screen.findByTestId('captcha-ok')).toBeInTheDocument();
+    expect(screen.queryByText(failureCopy)).not.toBeInTheDocument();
   });
 });

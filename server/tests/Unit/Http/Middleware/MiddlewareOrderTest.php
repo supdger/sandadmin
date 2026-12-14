@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Http\Middleware;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Http\Middleware\AuthMiddleware;
 use Sandadmin\Http\Middleware\CorsMiddleware;
 use Sandadmin\Http\Middleware\CsrfMiddleware;
 use Sandadmin\Http\Middleware\LoginGuardMiddleware;
@@ -34,5 +35,7 @@ final class MiddlewareOrderTest extends TestCase
             self::assertArrayHasKey(CorsMiddleware::class, $positions);
             self::assertLessThan($positions[$middleware], $positions[CorsMiddleware::class]);
         }
+        self::assertArrayHasKey(AuthMiddleware::class, $positions);
+        self::assertLessThan($positions[AuthMiddleware::class], $positions[CsrfMiddleware::class]);
     }
 }

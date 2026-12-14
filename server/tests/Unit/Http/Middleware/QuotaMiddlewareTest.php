@@ -157,6 +157,18 @@ final class QuotaMiddlewareTest extends TestCase
         self::assertSame('5', $response->getHeader('Retry-After'));
     }
 
+    public function testBrokenBackendDoesNotTreatLoginLogsAsLoginRoute(): void
+    {
+        $middleware = $this->middleware();
+        $this->backend->broken = true;
+        $response = $middleware->process(
+            $this->request('GET', '/api/admin/v1/login-logs'),
+            static fn (Request $request): Response => new Response(204),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+    }
+
     public function testRouteDimensionSeparatesConcreteEndpoints(): void
     {
         $middleware = $this->middleware([

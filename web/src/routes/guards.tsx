@@ -9,45 +9,43 @@ import { ErrorState } from '@/components/ErrorState';
 import { Loading } from '@/components/Loading';
 import { hasPermission } from '@/hooks/useCan';
 import { ME_QUERY_KEY, useMe } from '@/hooks/useMe';
-import { clearToken, getToken } from '@/lib/authToken';
+import { clearToken } from '@/lib/authToken';
 import { loginUrl, PATH_FORBIDDEN, PATH_FORCE_CHANGE_PASSWORD, PATH_PROFILE } from './paths';
 
 /**
- * Guard for everything behind the shell: no token → /login (with
+ * Guard for everything behind the shell: ask /me first because the real
+ * session is an HttpOnly Cookie, not localStorage. Failure → /login (with
  * ?redirect=), must_change_password → /force-change-password,
- * must_enroll_mfa → /profile?tab=security; profile failure drops the token
- * and returns to /login.
+ * must_enroll_mfa → /profile?tab=security.
  */
 export function RequireAuth() {
   const location = useLocation();
-  const token = getToken();
   const currentPath = location.pathname + location.search;
 
   const me = useQuery({
     queryKey: ME_QUERY_KEY,
     queryFn: getMe,
-    enabled: Boolean(token),
     retry: false,
   });
   const mfa = useQuery({
     queryKey: MFA_STATUS_QUERY_KEY,
     queryFn: getMfaStatus,
-    enabled: Boolean(token),
+    enabled: me.isSuccess,
     retry: false,
   });
 
-  const authFailed = Boolean(token) && me.isError;
+  const authFailed = me.isError;
   useEffect(() => {
     if (authFailed) {
       clearToken();
     }
   }, [authFailed]);
 
-  if (!token || authFailed) {
+  if (authFailed) {
     return <Navigate to={loginUrl(currentPath)} replace />;
   }
 
-  if (me.isPending || mfa.isPending) {
+  if (me.isPending || !me.isSuccess || mfa.isPending) {
     return <Loading fullPage />;
   }
 

@@ -172,6 +172,18 @@ abstract class PgFileCase extends TestCase
                 $id = $row['id'] ?? null;
             }
             $id = is_numeric($id) ? (int) $id : 0;
+            if ($id > 0) {
+                $orgStatement = $pdo->query("SELECT id FROM sand_system_org WHERE code = 'default' AND delete_time IS NULL LIMIT 1");
+                $orgId = $orgStatement instanceof \PDOStatement ? $orgStatement->fetchColumn() : false;
+                if (is_numeric($orgId)) {
+                    $member = $pdo->prepare('SELECT user_id FROM sand_system_org_member WHERE org_id = :org AND user_id = :user');
+                    $member->execute(['org' => (int) $orgId, 'user' => $id]);
+                    if ($member->fetchColumn() === false) {
+                        $insertMember = $pdo->prepare('INSERT INTO sand_system_org_member (org_id, user_id, is_default, status) VALUES (:org, :user, :is_default, 1)');
+                        $insertMember->execute(['org' => (int) $orgId, 'user' => $id, 'is_default' => $dialect->isMysql() ? 1 : 'true']);
+                    }
+                }
+            }
             if ($label === self::class) {
                 self::$userId = $id;
             } else {

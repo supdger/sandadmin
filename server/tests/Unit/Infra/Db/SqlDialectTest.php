@@ -240,7 +240,8 @@ final class SqlDialectTest extends TestCase
 
         self::assertSame('FOR UPDATE SKIP LOCKED', $postgresql->forUpdateSkipLocked());
         self::assertSame('FOR UPDATE SKIP LOCKED', $mysql->forUpdateSkipLocked());
-        self::assertTrue($postgresql->booleanValue(true));
+        self::assertSame(1, $postgresql->booleanValue(true));
+        self::assertSame(0, $postgresql->booleanValue(false));
         self::assertSame(1, $mysql->booleanValue(true));
         self::assertSame(0, $mysql->booleanValue(false));
         self::assertSame(['SET TIME ZONE UTC'], $postgresql->sessionStatements());

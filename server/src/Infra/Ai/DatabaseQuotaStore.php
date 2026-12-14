@@ -57,16 +57,8 @@ final class DatabaseQuotaStore implements AiQuotaStore
                 'create_time' => $this->timeString($now),
             ]);
             $this->connection->executeStatement(
-                'UPDATE sand_ai_quota SET used_tokens = used_tokens + :tokens,'
-                . ' used_cost_micros = used_cost_micros + :cost, update_time = :time'
-                . ' WHERE org_id = :org AND period_month = :period',
-                [
-                    'tokens' => $tokens,
-                    'cost' => $costMicros,
-                    'time' => $this->timeString($now),
-                    'org' => $orgId,
-                    'period' => $period,
-                ],
+                'UPDATE sand_ai_quota SET used_tokens = used_tokens + ?, used_cost_micros = used_cost_micros + ?, update_time = ? WHERE org_id = ? AND period_month = ?',
+                [$tokens, $costMicros, $this->timeString($now), $orgId, $period],
             );
 
             return new AiQuotaLease($leaseId, $orgId, $period, $tokens, $costMicros);
@@ -83,27 +75,21 @@ final class DatabaseQuotaStore implements AiQuotaStore
             $now = $this->clock->now();
             $this->lockCounter($lease->orgId, $lease->period, $now);
             $row = $this->connection->fetchAssociative(
-                'SELECT reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease'
-                . ' WHERE lease_id = :lease AND org_id = :org AND period_month = :period FOR UPDATE',
-                ['lease' => $lease->leaseId, 'org' => $lease->orgId, 'period' => $lease->period],
+                'SELECT reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease WHERE lease_id = ? AND org_id = ? AND period_month = ? FOR UPDATE',
+                [$lease->leaseId, $lease->orgId, $lease->period],
             );
             if ($row === false) {
                 throw new AiException('AI 配额预留凭据不存在', 'AI_QUOTA_LEASE');
             }
             $reservedTokens = $this->intValue($row['reserved_tokens'] ?? null);
             $reservedCost = $this->intValue($row['reserved_cost_micros'] ?? null);
-            $this->connection->delete('sand_ai_quota_lease', ['lease_id' => $lease->leaseId]);
             $this->connection->executeStatement(
-                'UPDATE sand_ai_quota SET used_tokens = used_tokens + :tokens,'
-                . ' used_cost_micros = used_cost_micros + :cost, update_time = :time'
-                . ' WHERE org_id = :org AND period_month = :period',
-                [
-                    'tokens' => $consumedTokens - $reservedTokens,
-                    'cost' => $consumedCostMicros - $reservedCost,
-                    'time' => $this->timeString($now),
-                    'org' => $lease->orgId,
-                    'period' => $lease->period,
-                ],
+                'DELETE FROM sand_ai_quota_lease WHERE lease_id = ? AND org_id = ?',
+                [$lease->leaseId, $lease->orgId],
+            );
+            $this->connection->executeStatement(
+                'UPDATE sand_ai_quota SET used_tokens = used_tokens + ?, used_cost_micros = used_cost_micros + ?, update_time = ? WHERE org_id = ? AND period_month = ?',
+                [$consumedTokens - $reservedTokens, $consumedCostMicros - $reservedCost, $this->timeString($now), $lease->orgId, $lease->period],
             );
 
             return null;
@@ -116,68 +102,52 @@ final class DatabaseQuotaStore implements AiQuotaStore
             $now = $this->clock->now();
             $this->lockCounter($lease->orgId, $lease->period, $now);
             $row = $this->connection->fetchAssociative(
-                'SELECT reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease'
-                . ' WHERE lease_id = :lease AND org_id = :org AND period_month = :period FOR UPDATE',
-                ['lease' => $lease->leaseId, 'org' => $lease->orgId, 'period' => $lease->period],
+                'SELECT reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease WHERE lease_id = ? AND org_id = ? AND period_month = ? FOR UPDATE',
+                [$lease->leaseId, $lease->orgId, $lease->period],
             );
             if ($row === false) {
                 return null;
             }
-            $this->connection->delete('sand_ai_quota_lease', ['lease_id' => $lease->leaseId]);
             $this->connection->executeStatement(
-                'UPDATE sand_ai_quota SET used_tokens = used_tokens - :tokens,'
-                . ' used_cost_micros = used_cost_micros - :cost, update_time = :time'
-                . ' WHERE org_id = :org AND period_month = :period',
-                [
-                    'tokens' => $this->intValue($row['reserved_tokens'] ?? null),
-                    'cost' => $this->intValue($row['reserved_cost_micros'] ?? null),
-                    'time' => $this->timeString($now),
-                    'org' => $lease->orgId,
-                    'period' => $lease->period,
-                ],
+                'DELETE FROM sand_ai_quota_lease WHERE lease_id = ? AND org_id = ?',
+                [$lease->leaseId, $lease->orgId],
+            );
+            $this->connection->executeStatement(
+                'UPDATE sand_ai_quota SET used_tokens = used_tokens - ?, used_cost_micros = used_cost_micros - ?, update_time = ? WHERE org_id = ? AND period_month = ?',
+                [$this->intValue($row['reserved_tokens'] ?? null), $this->intValue($row['reserved_cost_micros'] ?? null), $this->timeString($now), $lease->orgId, $lease->period],
             );
 
             return null;
         });
     }
 
-    /** 过期 lease 只可能来自崩溃中断；清理时在同一计数锁内退还未结算预留。 */
-    public function pruneExpired(): int
+    /** 过期 lease 只可能来自崩溃中断；清理必须按组织边界逐批退还未结算预留。 */
+    public function pruneExpiredForOrg(int $orgId): int
     {
-        return $this->connection->transactional(function (): int {
+        return $this->connection->transactional(function () use ($orgId): int {
             $now = $this->clock->now();
             $rows = $this->connection->fetchAllAssociative(
-                'SELECT lease_id, org_id, period_month, reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease'
-                . ' WHERE expire_time < :now ORDER BY lease_id LIMIT 500',
-                ['now' => $this->timeString($now)],
+                'SELECT lease_id, period_month, reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease WHERE org_id = ? AND expire_time < ? ORDER BY lease_id LIMIT 500',
+                [$orgId, $this->timeString($now)],
             );
             $count = 0;
             foreach ($rows as $row) {
-                $orgId = $this->intValue($row['org_id'] ?? null);
                 $period = is_string($row['period_month'] ?? null) ? $row['period_month'] : '';
                 $leaseId = is_string($row['lease_id'] ?? null) ? $row['lease_id'] : '';
-                if ($orgId <= 0 || $period === '' || $leaseId === '') {
+                if ($period === '' || $leaseId === '') {
                     continue;
                 }
                 $this->lockCounter($orgId, $period, $now);
                 $deleted = $this->connection->executeStatement(
-                    'DELETE FROM sand_ai_quota_lease WHERE lease_id = :lease',
-                    ['lease' => $leaseId],
+                    'DELETE FROM sand_ai_quota_lease WHERE lease_id = ? AND org_id = ?',
+                    [$leaseId, $orgId],
                 );
                 if ($deleted !== 1) {
                     continue;
                 }
                 $this->connection->executeStatement(
-                    'UPDATE sand_ai_quota SET used_tokens = GREATEST(0, used_tokens - :tokens),'
-                    . ' used_cost_micros = GREATEST(0, used_cost_micros - :cost), update_time = :time'
-                    . ' WHERE org_id = :org AND period_month = :period',
-                    [
-                        'tokens' => $this->intValue($row['reserved_tokens'] ?? null),
-                        'cost' => $this->intValue($row['reserved_cost_micros'] ?? null),
-                        'time' => $this->timeString($now),
-                        'org' => $orgId,
-                        'period' => $period,
-                    ],
+                    'UPDATE sand_ai_quota SET used_tokens = GREATEST(0, used_tokens - ?), used_cost_micros = GREATEST(0, used_cost_micros - ?), update_time = ? WHERE org_id = ? AND period_month = ?',
+                    [$this->intValue($row['reserved_tokens'] ?? null), $this->intValue($row['reserved_cost_micros'] ?? null), $this->timeString($now), $orgId, $period],
                 );
                 $count++;
             }
@@ -190,16 +160,20 @@ final class DatabaseQuotaStore implements AiQuotaStore
     private function lockCounter(int $orgId, string $period, \DateTimeImmutable $now): array
     {
         $time = $this->timeString($now);
-        $this->connection->executeStatement(
-            'INSERT INTO sand_ai_quota (org_id, period_month, used_tokens, used_cost_micros, create_time, update_time)'
-            . ' VALUES (:org, :period, 0, 0, :ctime, :utime) '
-            . $this->dialect()->upsertNothingClause(['org_id', 'period_month']),
-            ['org' => $orgId, 'period' => $period, 'ctime' => $time, 'utime' => $time],
-        );
+        if ($this->dialect()->isMysql()) {
+            $this->connection->executeStatement(
+                'INSERT INTO sand_ai_quota (org_id, period_month, used_tokens, used_cost_micros, create_time, update_time) VALUES (?, ?, 0, 0, ?, ?) ON DUPLICATE KEY UPDATE org_id = org_id',
+                [$orgId, $period, $time, $time],
+            );
+        } else {
+            $this->connection->executeStatement(
+                'INSERT INTO sand_ai_quota (org_id, period_month, used_tokens, used_cost_micros, create_time, update_time) VALUES (?, ?, 0, 0, ?, ?) ON CONFLICT (org_id, period_month) DO NOTHING',
+                [$orgId, $period, $time, $time],
+            );
+        }
         $row = $this->connection->fetchAssociative(
-            'SELECT used_tokens, used_cost_micros FROM sand_ai_quota'
-            . ' WHERE org_id = :org AND period_month = :period FOR UPDATE',
-            ['org' => $orgId, 'period' => $period],
+            'SELECT used_tokens, used_cost_micros FROM sand_ai_quota WHERE org_id = ? AND period_month = ? FOR UPDATE',
+            [$orgId, $period],
         );
         if ($row === false) {
             throw new \RuntimeException('AI 配额计数行创建失败');

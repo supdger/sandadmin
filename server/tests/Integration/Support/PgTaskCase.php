@@ -19,6 +19,7 @@ use Sandadmin\Task\TaskConfig;
 use Sandadmin\Task\TaskDispatcher;
 use Sandadmin\Task\TaskExecutor;
 use Sandadmin\Task\TaskHandlerCatalog;
+use Webman\Context;
 
 /**
  * 需要真实数据库的任务集成测试基类，按 SAND_TEST_DB_URL 的 scheme
@@ -71,7 +72,16 @@ abstract class PgTaskCase extends TestCase
         if (!self::$available) {
             self::fail('需要 SAND_TEST_DB_URL 指向已应用基线迁移的 PostgreSQL 或 MySQL');
         }
+        // 任务执行器要求干净运行上下文；集成套件同进程复用时，HTTP 中间件
+        // 用例留下的请求上下文不能跨用例泄进任务运行时。
+        Context::destroy();
+        Context::reset();
         self::pdo()->exec('DELETE FROM sand_system_task_run');
+    }
+
+    protected function tearDown(): void
+    {
+        Context::destroy();
     }
 
     protected static function pdo(): \PDO
@@ -165,6 +175,18 @@ abstract class PgTaskCase extends TestCase
                 $id = $row['id'] ?? null;
             }
             $id = is_numeric($id) ? (int) $id : 0;
+            if ($id > 0) {
+                $orgStatement = $pdo->query("SELECT id FROM sand_system_org WHERE code = 'default' AND delete_time IS NULL LIMIT 1");
+                $orgId = $orgStatement instanceof \PDOStatement ? $orgStatement->fetchColumn() : false;
+                if (is_numeric($orgId)) {
+                    $member = $pdo->prepare('SELECT user_id FROM sand_system_org_member WHERE org_id = :org AND user_id = :user');
+                    $member->execute(['org' => (int) $orgId, 'user' => $id]);
+                    if ($member->fetchColumn() === false) {
+                        $insertMember = $pdo->prepare('INSERT INTO sand_system_org_member (org_id, user_id, is_default, status) VALUES (:org, :user, :is_default, 1)');
+                        $insertMember->execute(['org' => (int) $orgId, 'user' => $id, 'is_default' => $dialect->isMysql() ? 1 : 'true']);
+                    }
+                }
+            }
             if ($label === self::class) {
                 self::$userId = $id;
             } else {

@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:92275278a367a78dfde9be9d25235f984dba6a091dd32acd2c5667472ed9f6ad
+// 源哈希: sha256:40aa6bf1dba1e42ebdd5e9210620fecd828d4b778f8ff05ccfe18522bafda17e
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -29,6 +29,17 @@ final class AuthContractTest extends TestCase
             ['authRecoverySmsCode', 'POST', '/api/admin/v1/auth/recovery/sms-codes'],
             ['authRecoveryVerification', 'POST', '/api/admin/v1/auth/recovery/verifications'],
             ['authRecoveryPassword', 'POST', '/api/admin/v1/auth/recovery/password'],
+            ['legacyAuthCaptcha', 'GET', '/api/auth/captcha'],
+            ['legacyAuthCaptchaVerify', 'POST', '/api/auth/captcha/verify'],
+            ['legacyAuthLogin', 'POST', '/api/auth/login'],
+            ['legacyAuthLogout', 'POST', '/api/auth/logout'],
+            ['legacyAuthPasswordPolicy', 'GET', '/api/auth/password/policy'],
+            ['legacyAuthForceChangePassword', 'POST', '/api/auth/password/force-change'],
+            ['authCaptcha', 'GET', '/api/admin/v1/auth/captcha'],
+            ['authCaptchaVerify', 'POST', '/api/admin/v1/auth/captcha/verify'],
+            ['authLogin', 'POST', '/api/admin/v1/auth/login'],
+            ['authRefresh', 'POST', '/api/admin/v1/auth/refresh'],
+            ['authLogout', 'POST', '/api/admin/v1/auth/logout'],
         ];
     }
 
@@ -52,6 +63,9 @@ final class AuthContractTest extends TestCase
         $codes = [
             'RECOVERY_UNAVAILABLE',
             'RECOVERY_TOKEN_INVALID',
+            'CAPTCHA_INVALID',
+            'CREDENTIAL_INVALID',
+            'MFA_CODE_INVALID',
         ];
         self::assertSame([], array_diff($codes, ErrorCodeRegistry::ALL),
             '存在未进注册表的错误码');

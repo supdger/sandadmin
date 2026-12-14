@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:92275278a367a78dfde9be9d25235f984dba6a091dd32acd2c5667472ed9f6ad
+// 源哈希: sha256:40aa6bf1dba1e42ebdd5e9210620fecd828d4b778f8ff05ccfe18522bafda17e
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -35,6 +35,15 @@ final class OrgContractTest extends TestCase
             ['usersResetPassword', 'POST', '/api/admin/v1/users/{user_id}/reset-password'],
             ['usersResetMfa', 'DELETE', '/api/admin/v1/users/{user_id}/mfa'],
             ['usersRoles', 'PUT', '/api/admin/v1/users/{user_id}/roles'],
+            ['orgContextSwitch', 'POST', '/api/admin/v1/org/context'],
+            ['orgsIndex', 'GET', '/api/admin/v1/orgs'],
+            ['orgsStore', 'POST', '/api/admin/v1/orgs'],
+            ['orgsShow', 'GET', '/api/admin/v1/orgs/{org_id}'],
+            ['orgsUpdate', 'PUT', '/api/admin/v1/orgs/{org_id}'],
+            ['orgsDestroy', 'DELETE', '/api/admin/v1/orgs/{org_id}'],
+            ['orgMembersIndex', 'GET', '/api/admin/v1/orgs/{org_id}/members'],
+            ['orgMembersStore', 'POST', '/api/admin/v1/orgs/{org_id}/members'],
+            ['orgMembersDestroy', 'DELETE', '/api/admin/v1/orgs/{org_id}/members/{user_id}'],
             ['orgUserOptions', 'GET', '/api/admin/v1/org/user-options'],
             ['orgDeptOptions', 'GET', '/api/admin/v1/org/dept-options'],
             ['deptsTree', 'GET', '/api/admin/v1/depts/tree'],
@@ -51,6 +60,9 @@ final class OrgContractTest extends TestCase
             ['rolesStatus', 'PUT', '/api/admin/v1/roles/{role_id}/status'],
             ['rolesPermissions', 'GET', '/api/admin/v1/roles/{role_id}/permissions'],
             ['rolesSavePermissions', 'PUT', '/api/admin/v1/roles/{role_id}/permissions'],
+            ['roleMembersIndex', 'GET', '/api/admin/v1/roles/{role_id}/members'],
+            ['roleMembersStore', 'POST', '/api/admin/v1/roles/{role_id}/members'],
+            ['roleMembersDestroy', 'DELETE', '/api/admin/v1/roles/{role_id}/members/{user_id}'],
             ['rolesPermissionTree', 'GET', '/api/admin/v1/permission-tree'],
             ['postsIndex', 'GET', '/api/admin/v1/posts'],
             ['postsStore', 'POST', '/api/admin/v1/posts'],
@@ -76,6 +88,13 @@ final class OrgContractTest extends TestCase
             'system:user:reset-password',
             'system:user:reset-mfa',
             'system:user:assign-role',
+            'system:org:index',
+            'system:org:create',
+            'system:org:update',
+            'system:org:delete',
+            'system:org:member:index',
+            'system:org:member:create',
+            'system:org:member:delete',
             'system:dept:index',
             'system:dept:create',
             'system:dept:update',
@@ -85,6 +104,9 @@ final class OrgContractTest extends TestCase
             'system:role:update',
             'system:role:delete',
             'system:role:permission:update',
+            'system:role:member:index',
+            'system:role:member:create',
+            'system:role:member:delete',
             'system:post:index',
             'system:post:create',
             'system:post:update',
@@ -106,6 +128,7 @@ final class OrgContractTest extends TestCase
             'LAST_ADMIN',
             'USER_DISABLE_BLOCKED',
             'SUDO_REQUIRED',
+            'PERMISSION_DENIED',
             'DEPT_NAME_TAKEN',
             'DEPT_NOT_FOUND',
             'DEPT_NOT_EMPTY',

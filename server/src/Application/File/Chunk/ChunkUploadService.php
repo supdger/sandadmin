@@ -311,12 +311,12 @@ final class ChunkUploadService
      * 清理过期会话，并回收所有终态会话仍挂账的分片对象。
      * 分片到账行就是回收清单：对象删除失败时行保留，下一轮调度按同一行重试。
      */
-    public function sweepExpired(\DateTimeImmutable $now, int $limit = 100): int
+    public function sweepExpired(int $orgId, \DateTimeImmutable $now, int $limit = 100): int
     {
         $limit = max(1, min(500, $limit));
         $reclaimed = [];
         $scanned = 0;
-        foreach ($this->sessions->expiredOpen($now, $limit) as $session) {
+        foreach ($this->sessions->expiredOpen($orgId, $now, $limit) as $session) {
             $scanned++;
             try {
                 $this->expire($session);
@@ -331,7 +331,7 @@ final class ChunkUploadService
         }
         $remaining = $limit - $scanned;
         if ($remaining > 0) {
-            foreach ($this->sessions->terminalWithChunks($remaining) as $session) {
+            foreach ($this->sessions->terminalWithChunks($orgId, $remaining) as $session) {
                 if ($this->collectChunks($session)) {
                     $reclaimed[$session->id] = true;
                 }
@@ -362,7 +362,7 @@ final class ChunkUploadService
 
     private function ownedSession(int $orgId, string $sessionId, int $uploaderId): UploadSession
     {
-        $session = $this->sessions->find($sessionId);
+        $session = $this->sessions->find($orgId, $sessionId);
         if (!$session instanceof UploadSession || $session->orgId !== $orgId || $session->uploaderId !== $uploaderId) {
             throw FileException::notFound();
         }
@@ -466,7 +466,7 @@ final class ChunkUploadService
         foreach ($session->chunks as $index => $chunk) {
             try {
                 $this->storage->delete($this->chunkKey($session, $index, $chunk->sha256));
-                $this->sessions->removeChunk($session->id, $index);
+                $this->sessions->removeChunk($session->orgId, $session->id, $index);
             } catch (\Throwable) {
                 $complete = false;
             }

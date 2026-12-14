@@ -10,6 +10,7 @@ namespace Sandadmin\Http;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Auth\DevTokenAuthenticator;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Tenancy\OrgMembershipStore;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use support\Request;
@@ -176,6 +177,7 @@ final class DevPrincipal implements PrincipalProvider
         if ($userId <= 0) {
             throw new \RuntimeException('开发账号创建后未取到编号');
         }
+        (new OrgMembershipStore($this->connection))->addDefaultMember($userId);
 
         return $userId;
     }

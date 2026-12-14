@@ -30,6 +30,13 @@ final class CsrfMiddleware implements MiddlewareInterface
 
     private const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 
+    /** legacy Cookie 会话写入口；跨站表单能打到这些路径，必须与 v1 同链校验。 */
+    private const LEGACY_SESSION_WRITE_PATHS = [
+        '/api/auth/login',
+        '/api/auth/logout',
+        '/api/auth/password/force-change',
+    ];
+
     private readonly CsrfConfig $config;
 
     private readonly JsonErrorResponse $json;
@@ -67,7 +74,8 @@ final class CsrfMiddleware implements MiddlewareInterface
     private static function appliesTo(Request $request): bool
     {
         $path = $request->path();
-        if ($path !== self::V1_ROOT && !str_starts_with($path, self::V1_PREFIX)) {
+        $v1 = $path === self::V1_ROOT || str_starts_with($path, self::V1_PREFIX);
+        if (!$v1 && !in_array($path, self::LEGACY_SESSION_WRITE_PATHS, true)) {
             return false;
         }
 

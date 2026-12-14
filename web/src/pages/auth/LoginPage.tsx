@@ -57,6 +57,7 @@ export default function LoginPage() {
   const [needCaptcha, setNeedCaptcha] = useState(false);
   const [captchaEpoch, setCaptchaEpoch] = useState(0);
   const [verified, setVerified] = useState<VerifiedCaptcha | null>(null);
+  const [mfaTicket, setMfaTicket] = useState<string | null>(null);
   const recoveryQuery = useQuery({
     queryKey: ['recoveryCapability'],
     queryFn: getRecoveryCapability,
@@ -80,6 +81,7 @@ export default function LoginPage() {
   const schema = z.object({
     username: z.string().trim().min(1, t('login.usernamePlaceholder')),
     password: z.string().min(1, t('login.passwordPlaceholder')),
+    second_factor_code: z.string().optional(),
   });
 
   // SAND-DEV-BEGIN
@@ -141,6 +143,12 @@ export default function LoginPage() {
       return;
     }
 
+    const secondFactorCode = parsed.data.second_factor_code?.trim() ?? '';
+    if (mfaTicket !== null && secondFactorCode === '') {
+      formApi.current?.setError('second_factor_code', t('login.mfaRequired'));
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
     try {
@@ -148,9 +156,17 @@ export default function LoginPage() {
         username: parsed.data.username,
         password: parsed.data.password,
         ...(verified
-          ? { captchaId: verified.captchaId, captchaAnswer: verified.points }
+          ? { captchaId: verified.captchaId, captchaAnswer: verified.points, login_ticket: verified.captchaId }
+          : {}),
+        ...(mfaTicket
+          ? { mfa_ticket: mfaTicket, second_factor_code: secondFactorCode }
           : {}),
       });
+      if (res.mfa_required === true && typeof res.mfa_ticket === 'string' && res.mfa_ticket !== '') {
+        setMfaTicket(res.mfa_ticket);
+        return;
+      }
+      setMfaTicket(null);
       if (res.must_change_password) {
         navigate('/force-change-password', { replace: true });
       } else {
@@ -159,6 +175,8 @@ export default function LoginPage() {
     } catch (e) {
       const message = apiErrorMessage(e, t('login.captchaFailed'));
       setError(message);
+      // 服务端对错都会作废一次性 MFA 票据；失败后回到密码第一步。
+      setMfaTicket(null);
       let captchaNeeded = e instanceof ApiError && e.code === CODE_NEED_CAPTCHA;
       // SAND-DEV-BEGIN
       // Dev mode never shows a captcha, no matter how many attempts fail.
@@ -289,6 +307,24 @@ export default function LoginPage() {
                 rules={[{ required: true, message: t('login.passwordPlaceholder') }]}
               />
 
+              {mfaTicket !== null ? (
+                <>
+                  <Banner
+                    type="info"
+                    fullMode={false}
+                    description={t('login.mfaHint')}
+                    style={{ marginBottom: 12 }}
+                    closeIcon={null}
+                  />
+                  <Form.Input
+                    field="second_factor_code"
+                    label={t('login.mfaCode')}
+                    placeholder={t('login.mfaCodePlaceholder')}
+                    rules={[{ required: true, message: t('login.mfaRequired') }]}
+                  />
+                </>
+              ) : null}
+
               {captchaVisible ? (
                 <div className="pb-2">
                   <ClickCaptcha
@@ -328,7 +364,11 @@ export default function LoginPage() {
                     block
                     loading={submitting}
                   >
-                    {submitting ? t('login.submitting') : t('login.submit')}
+                    {submitting
+                      ? t('login.submitting')
+                      : mfaTicket !== null
+                        ? t('login.mfaSubmit')
+                        : t('login.submit')}
                   </Button>
                   {(recoveryQuery.data?.channels.length ?? 0) > 0 ? (
                     <div className="flex justify-end pt-3">

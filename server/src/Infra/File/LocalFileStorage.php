@@ -55,7 +55,7 @@ final class LocalFileStorage implements SecureObjectStorage
     ): self {
         $orgId = $org->orgId();
         if ($orgId === null) {
-            throw FileException::internal('组织上下文缺少组织号');
+            throw FileException::internal(\Sandadmin\Application\Error\ErrorText::detail('org_context_missing_id'));
         }
 
         return self::openBase($root, $orgId, $signer, $downloadPath, $org, $orgContexts);
@@ -162,6 +162,14 @@ final class LocalFileStorage implements SecureObjectStorage
         }
     }
 
+    /** 本地驱动测试与运维诊断用绝对路径；键仍先过当前组织 readableRelative 校验。 */
+    public function localPath(string $key): string
+    {
+        $this->assertActiveScope();
+
+        return $this->safe->resolve($this->readableRelative($key));
+    }
+
     public function exists(string $key): bool
     {
         $this->assertActiveScope();
@@ -253,7 +261,7 @@ final class LocalFileStorage implements SecureObjectStorage
      */
     private function readableRelative(string $key): string
     {
-        if (preg_match('/\A[a-f0-9]{32}\z/', $key) === 1) {
+        if ($this->org === null && preg_match('/\A[a-f0-9]{32}\z/', $key) === 1) {
             return $key;
         }
 

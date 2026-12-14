@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
@@ -20,6 +21,7 @@ use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationFile;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
+use Sandadmin\Infra\Migration\SqlStatementSplitter;
 
 /**
  * 迁移执行器真库验证：空库 → 全部已发布迁移 → 回退到 0003 → 再升级到最新，
@@ -159,6 +161,16 @@ final class MigrationRunnerTest extends TestCase
         self::assertTrue($this->tableExists('sand_open_webhook_subscription'));
         self::assertTrue($this->tableExists('sand_open_webhook_delivery'));
         self::assertTrue($this->tableExists('sand_system_plugin_lifecycle'));
+        self::assertTrue($this->tableExists('sand_system_login_captcha'));
+        self::assertTrue($this->tableExists('sand_system_mfa_login_ticket'));
+        self::assertTrue($this->tableExists('sand_system_task_log'));
+        self::assertTrue($this->tableExists('sand_system_import_batch'));
+        self::assertTrue($this->tableExists('sand_system_org'));
+        self::assertTrue($this->tableExists('sand_system_org_member'));
+        self::assertTrue($this->tableExists('sand_ai_conversation'));
+        self::assertTrue($this->tableExists('sand_ai_message'));
+        self::assertTrue($this->tableExists('sand_ai_tool_call'));
+        self::assertFalse($this->isDbLogId());
 
         // 真实 mfa_reset 吊销记录必须能随 0021 回退：回退先映射到旧约束可表示的
         // password_reset，revoked_time 保留，不能因枚举不兼容让整张会话表回退失败。
@@ -180,6 +192,52 @@ final class MigrationRunnerTest extends TestCase
             'revoked_time' => self::dialect() === MigrationDialect::Mysql ? gmdate('Y-m-d H:i:s') : gmdate('Y-m-d H:i:sP'),
             'revoked_reason' => 'mfa_reset',
         ]);
+
+        $defaultOrgValue = $this->conn()->fetchOne("SELECT id FROM sand_system_org WHERE code = 'default'");
+        $defaultOrgId = is_numeric($defaultOrgValue) ? (int) $defaultOrgValue : 0;
+        self::assertGreaterThan(0, $defaultOrgId);
+        $this->conn()->insert('sand_system_org', ['code' => 'org_migration_guard', 'name' => '迁移守卫组织', 'status' => 1]);
+        $otherOrgId = (int) $this->conn()->lastInsertId();
+        self::assertGreaterThan(0, $otherOrgId);
+        $conversationId = SnowflakeRuntime::next();
+        $this->conn()->insert('sand_ai_conversation', [
+            'id' => $conversationId,
+            'org_id' => $defaultOrgId,
+            'user_id' => $resetUserId,
+            'title' => '迁移组织守卫',
+        ]);
+        $this->conn()->insert('sand_ai_message', [
+            'id' => SnowflakeRuntime::next(),
+            'org_id' => $defaultOrgId,
+            'conversation_id' => $conversationId,
+            'role' => 'user',
+            'content' => '同组织消息',
+        ]);
+        $crossOrgRejected = false;
+        try {
+            $this->conn()->insert('sand_ai_message', [
+                'id' => SnowflakeRuntime::next(),
+                'org_id' => $otherOrgId,
+                'conversation_id' => $conversationId,
+                'role' => 'user',
+                'content' => '跨组织消息',
+            ]);
+        } catch (\Throwable) {
+            $crossOrgRejected = true;
+        }
+        self::assertTrue($crossOrgRejected, '消息 org_id 与会话 org_id 不一致时数据库必须拒绝');
+
+        $captchaRejected = false;
+        try {
+            $this->conn()->executeStatement(
+                'INSERT INTO sand_system_login_captcha (id, captcha_key, centers_json, expire_time, create_time)'
+                . ' VALUES (:id, :key, :centers, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+                ['id' => SnowflakeRuntime::next(), 'key' => str_repeat('a', 64), 'centers' => '[]'],
+            );
+        } catch (\Throwable) {
+            $captchaRejected = true;
+        }
+        self::assertTrue($captchaRejected, '验证码 expire_time 不大于 create_time 时数据库必须拒绝');
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
@@ -203,6 +261,15 @@ final class MigrationRunnerTest extends TestCase
         self::assertFalse($this->tableExists('sand_open_webhook_subscription'));
         self::assertFalse($this->tableExists('sand_open_webhook_delivery'));
         self::assertFalse($this->tableExists('sand_system_plugin_lifecycle'));
+        self::assertFalse($this->tableExists('sand_system_login_captcha'));
+        self::assertFalse($this->tableExists('sand_system_mfa_login_ticket'));
+        self::assertFalse($this->tableExists('sand_system_task_log'));
+        self::assertFalse($this->tableExists('sand_system_import_batch'));
+        self::assertFalse($this->tableExists('sand_system_org'));
+        self::assertFalse($this->tableExists('sand_system_org_member'));
+        self::assertFalse($this->tableExists('sand_ai_conversation'));
+        self::assertFalse($this->tableExists('sand_ai_message'));
+        self::assertFalse($this->tableExists('sand_ai_tool_call'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'sample_time'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'mem_used_bytes'));
         self::assertFalse($this->columnExists('sand_system_metric_sample', 'cpu_cores'));
@@ -250,6 +317,16 @@ final class MigrationRunnerTest extends TestCase
         self::assertTrue($this->tableExists('sand_system_audit_checkpoint'));
         self::assertTrue($this->tableExists('sand_system_audit_outbox'));
         self::assertTrue($this->tableExists('sand_system_audit_outbox_mutex'));
+        self::assertTrue($this->tableExists('sand_system_login_captcha'));
+        self::assertTrue($this->tableExists('sand_system_mfa_login_ticket'));
+        self::assertTrue($this->tableExists('sand_system_task_log'));
+        self::assertTrue($this->tableExists('sand_system_import_batch'));
+        self::assertTrue($this->tableExists('sand_system_org'));
+        self::assertTrue($this->tableExists('sand_system_org_member'));
+        self::assertTrue($this->tableExists('sand_ai_conversation'));
+        self::assertTrue($this->tableExists('sand_ai_message'));
+        self::assertTrue($this->tableExists('sand_ai_tool_call'));
+        self::assertFalse($this->isDbLogId());
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
@@ -258,6 +335,36 @@ final class MigrationRunnerTest extends TestCase
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
         }
+    }
+
+    public function testRecentMigrationFilesAreReentrant(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+
+        $files = [
+            '0037_add_login_challenge_tables',
+            '0038_add_task_run_logs',
+            '0039_add_open_api_key_ops_fields',
+            '0040_add_transfer_task_files',
+            '0041_create_org_membership',
+            '0042_create_ai_conversations',
+        ];
+        foreach ($files as $file) {
+            $this->execSqlFile(self::migrationsDir() . '/' . $file . '.sql');
+        }
+
+        $runner->downgrade('host', '0036');
+        foreach (array_reverse($files) as $file) {
+            $this->execSqlFile(self::migrationsDir() . '/' . $file . '.down.sql');
+        }
+        self::assertFalse($this->tableExists('sand_ai_conversation'));
+        self::assertFalse($this->tableExists('sand_system_login_captcha'));
+
+        $runner->upgrade();
+        self::assertTrue($this->tableExists('sand_ai_conversation'));
+        self::assertTrue($this->tableExists('sand_system_login_captcha'));
     }
 
     public function testFailedMigrationLeavesFailedRowAndBlocksNextRun(): void
@@ -434,6 +541,21 @@ final class MigrationRunnerTest extends TestCase
         $this->conn()->executeStatement('CREATE SCHEMA public');
     }
 
+    private function execSqlFile(string $path): void
+    {
+        $sql = file_get_contents($path);
+        self::assertIsString($sql);
+        foreach (SqlStatementSplitter::split($sql) as $statement) {
+            if (self::dialect() === MigrationDialect::Mysql) {
+                $native = $this->conn()->getNativeConnection();
+                self::assertInstanceOf(\PDO::class, $native);
+                $native->exec($statement);
+                continue;
+            }
+            $this->conn()->executeStatement($statement);
+        }
+    }
+
     private function tableExists(string $table): bool
     {
         if (self::dialect() === MigrationDialect::Mysql) {
@@ -445,6 +567,20 @@ final class MigrationRunnerTest extends TestCase
         }
 
         return is_string($this->conn()->fetchOne('SELECT to_regclass(:t)', ['t' => $table]));
+    }
+
+    private function isDbLogId(): bool
+    {
+        if (self::dialect() === MigrationDialect::Mysql) {
+            [$sql, $params] = $this->columnQuery('EXTRA', 'sand_system_task_log', 'id');
+            $extra = $this->conn()->fetchOne($sql, $params);
+
+            return is_string($extra) && str_contains(strtolower($extra), 'auto_increment');
+        }
+        [$sql, $params] = $this->columnQuery('is_identity', 'sand_system_task_log', 'id');
+        $identity = $this->conn()->fetchOne($sql, $params);
+
+        return is_string($identity) && strtoupper($identity) === 'YES';
     }
 
     private function columnExists(string $table, string $column): bool

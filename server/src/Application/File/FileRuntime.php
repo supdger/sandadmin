@@ -12,11 +12,11 @@ use Sandadmin\Application\File\Chunk\ChunkUploadService;
 use Sandadmin\Domain\File\FileActorProvider;
 use Sandadmin\Domain\File\FileOrgProvider;
 use Sandadmin\Domain\File\SecureObjectStorage;
-use Sandadmin\Domain\File\SingleOrgFileProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Domain\File\UsageAccess;
 use Sandadmin\Infra\Auth\PdoAuthenticator;
 use Sandadmin\Infra\File\DbalFileActorProvider;
+use Sandadmin\Infra\File\OrgContextFileProvider;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\DbalUploadLedger;
 use Sandadmin\Infra\Tenancy\OrgConnectionFactory;
@@ -77,7 +77,7 @@ final readonly class FileRuntime
 
             $sniffer = new FinfoMimeSniffer();
             $copier = new BoundedCopier();
-            $orgs = new SingleOrgFileProvider();
+            $orgs = new OrgContextFileProvider();
             $templates = new NotificationTemplateRegistry();
             $templates->register(UploadCompletionNotifier::template());
             $templates->freeze();

@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:92275278a367a78dfde9be9d25235f984dba6a091dd32acd2c5667472ed9f6ad
+// 源哈希: sha256:40aa6bf1dba1e42ebdd5e9210620fecd828d4b778f8ff05ccfe18522bafda17e
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -24,6 +24,11 @@ final class MeContractTest extends TestCase
     public static function operationProvider(): array
     {
         return [
+            ['legacyMePreferences', 'GET', '/api/me/preferences'],
+            ['legacyMeUpdatePreferences', 'PUT', '/api/me/preferences'],
+            ['meSessions', 'GET', '/api/admin/v1/me/sessions'],
+            ['meDeleteOtherSessions', 'DELETE', '/api/admin/v1/me/sessions'],
+            ['meDeleteSession', 'DELETE', '/api/admin/v1/me/sessions/{session_id}'],
             ['mfaStatus', 'GET', '/api/admin/v1/me/mfa'],
             ['mfaDestroy', 'DELETE', '/api/admin/v1/me/mfa'],
             ['mfaEnrollmentStart', 'POST', '/api/admin/v1/me/mfa/enrollments'],
@@ -57,6 +62,8 @@ final class MeContractTest extends TestCase
     public function testErrorCodesRegistered(): void
     {
         $codes = [
+            'VALIDATION_FAILED',
+            'NOT_FOUND',
             'MFA_NOT_ENABLED',
             'MFA_REQUIRED',
             'MFA_ALREADY_ENABLED',

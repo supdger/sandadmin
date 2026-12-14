@@ -78,7 +78,7 @@ final class OpenPlatformFlowTest extends TestCase
 
         $server = OpenPlatformServer::start('pending');
         try {
-            $gate = new OutboundAddressGate(['127.0.0.1']);
+            $gate = new OutboundAddressGate(['127.0.0.1'], null, ['1024-65535']);
             $webhooks = new WebhookService($store, $keys, $gate, $idGen);
             $made = $webhooks->subscribe('org-a', $server->url . '/receiver', ['order.*']);
             self::assertNotSame($made['secret'], $made['subscription']->secretBox);
@@ -93,6 +93,7 @@ final class OpenPlatformFlowTest extends TestCase
 
             $client = new CurlOutboundClient([
                 'allow_private_hosts' => ['127.0.0.1'],
+                'allowed_ports' => ['1024-65535'],
                 'max_attempts' => 1,
                 'connect_timeout_ms' => 1000,
                 'total_timeout_ms' => 3000,

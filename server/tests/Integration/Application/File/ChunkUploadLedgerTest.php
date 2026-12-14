@@ -59,8 +59,8 @@ final class ChunkUploadLedgerTest extends PgFileCase
         $session = $this->session();
         $firstLedger->insert($session);
 
-        $firstSnapshot = $firstLedger->find($session->id);
-        $secondSnapshot = $secondLedger->find($session->id);
+        $firstSnapshot = $firstLedger->find(1, $session->id);
+        $secondSnapshot = $secondLedger->find(1, $session->id);
         self::assertNotNull($firstSnapshot);
         self::assertNotNull($secondSnapshot);
 
@@ -78,7 +78,7 @@ final class ChunkUploadLedgerTest extends PgFileCase
             self::assertSame('VALIDATION_FAILED', $error->errorCode);
         }
 
-        $stored = $firstLedger->find($session->id);
+        $stored = $firstLedger->find(1, $session->id);
         self::assertNotNull($stored);
         self::assertSame(hash('sha256', 'aaaa'), $stored->chunks[0]->sha256);
     }
@@ -90,8 +90,8 @@ final class ChunkUploadLedgerTest extends PgFileCase
         $session = $this->session();
         $firstLedger->insert($session);
 
-        $firstSnapshot = $firstLedger->find($session->id);
-        $secondSnapshot = $secondLedger->find($session->id);
+        $firstSnapshot = $firstLedger->find(1, $session->id);
+        $secondSnapshot = $secondLedger->find(1, $session->id);
         self::assertNotNull($firstSnapshot);
         self::assertNotNull($secondSnapshot);
 
@@ -103,7 +103,7 @@ final class ChunkUploadLedgerTest extends PgFileCase
             self::assertSame('VALIDATION_FAILED', $error->errorCode);
         }
 
-        $stored = $secondLedger->find($session->id);
+        $stored = $secondLedger->find(1, $session->id);
         self::assertNotNull($stored);
         self::assertSame(UploadSessionState::Aborted, $stored->state);
     }
@@ -151,7 +151,7 @@ final class ChunkUploadLedgerTest extends PgFileCase
         $ledger->save($withChunk->withState(UploadSessionState::Aborted), UploadSessionState::Open);
 
         $pending = array_values(array_filter(
-            $ledger->terminalWithChunks(),
+            $ledger->terminalWithChunks(1),
             static fn (UploadSession $candidate): bool => $candidate->id === $session->id,
         ));
         self::assertCount(1, $pending);
@@ -159,9 +159,9 @@ final class ChunkUploadLedgerTest extends PgFileCase
         self::assertNotNull($candidate);
         self::assertArrayHasKey(0, $candidate->chunks);
 
-        $ledger->removeChunk($session->id, 0);
+        $ledger->removeChunk(1, $session->id, 0);
         $remaining = array_filter(
-            $ledger->terminalWithChunks(),
+            $ledger->terminalWithChunks(1),
             static fn (UploadSession $candidate): bool => $candidate->id === $session->id,
         );
         self::assertSame([], $remaining);

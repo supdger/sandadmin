@@ -26,11 +26,12 @@ final class OrgException extends \RuntimeException
         public readonly string $errorCode,
         string $message,
         public readonly array $fields,
+        ?\Throwable $previous = null,
     ) {
         if (preg_match(self::CODE_PATTERN, $errorCode) !== 1) {
             throw new \InvalidArgumentException('error code 必须是大写蛇形枚举');
         }
-        parent::__construct($message);
+        parent::__construct($message, 0, $previous);
     }
 
     /** @param array<string, list<string>> $fields */
@@ -72,6 +73,21 @@ final class OrgException extends \RuntimeException
     public static function roleNotFound(): self
     {
         return new self(404, ErrorCodeRegistry::NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::NOT_FOUND), []);
+    }
+
+    public static function pluginNotFound(): self
+    {
+        return new self(404, ErrorCodeRegistry::PLUGIN_NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_NOT_FOUND), []);
+    }
+
+    public static function transferBatchNotFound(): self
+    {
+        return new self(404, ErrorCodeRegistry::TRANSFER_BATCH_NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::TRANSFER_BATCH_NOT_FOUND), []);
+    }
+
+    public static function pluginStateInvalid(string $message, \Throwable $previous): self
+    {
+        return new self(409, ErrorCodeRegistry::PLUGIN_STATE_INVALID, $message, [], $previous);
     }
 
     public static function usernameTaken(): self

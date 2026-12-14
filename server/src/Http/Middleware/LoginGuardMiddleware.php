@@ -112,6 +112,7 @@ final class LoginGuardMiddleware implements MiddlewareInterface
             $account = self::bucketedAccount($request->path(), $account);
             $decision = $this->guardInstance()->inspect($account, $ip);
         } catch (\Throwable $error) {
+            error_log('登录保护检查失败 ' . $error::class . ': ' . $error->getMessage());
             return $this->reject($request, 503, ErrorText::detail('login_guard_unavailable'), 5);
         }
         if (!$decision->allowed) {
@@ -133,7 +134,7 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         if ($outcome === 'success' && !$sessionPrincipal && $ticketAccount === null) {
             // 登录成功清零只认服务端新会话反查到的用户。请求体账号只是声明，
             // 攻击者不能用别人的账号名提交自己的正确口令来清掉别人的失败计数。
-            $account = self::bucketedAccount($request->path(), $this->verifiedLoginAccount($response));
+            $account = self::bucketedAccount($request->path(), $this->verifiedLoginAccount($response, self::accountOf($payload)));
         }
         if ($outcome === 'ignore') {
             return $response;
@@ -143,6 +144,7 @@ final class LoginGuardMiddleware implements MiddlewareInterface
             try {
                 $this->guardInstance()->recordFailure($account, $ip);
             } catch (\Throwable $error) {
+                error_log('登录保护失败记账失败 ' . $error::class . ': ' . $error->getMessage());
                 return $this->reject($request, 503, ErrorText::detail('login_guard_unavailable'), 5);
             }
 
@@ -180,7 +182,7 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         $status = $response->getStatusCode();
         $body = json_decode((string) $response->rawBody(), true);
         $body = is_array($body) ? $body : null;
-        if ($this->isSuccess($path, $status, $body)) {
+        if ($this->isSuccess($path, $status, $body, $response)) {
             return 'success';
         }
         // 401 的状态语义本身就是认证失败；403 可能是普通授权拒绝，
@@ -194,9 +196,11 @@ final class LoginGuardMiddleware implements MiddlewareInterface
             && self::hasFailureField($path, $body['fields'] ?? null)) {
             return 'failure';
         }
-        // 0.x /core/login 的失败信封是 HTTP 200 + numeric code 400；
-        // 只在该路由识别这套旧形状，普通 2xx 不会被当成失败或成功。
-        if ($path === '/core/login' && is_array($body) && ($body['code'] ?? null) === 400) {
+        // legacy 登录面用数字业务码表达凭证失败；只在这些路由识别，
+        // 普通数字信封不会被误计入防爆破。
+        if (in_array($path, ['/core/login', '/api/auth/login', '/api/auth/captcha/verify'], true)
+            && is_array($body)
+            && in_array($body['code'] ?? null, [400, 4001, 4002], true)) {
             return 'failure';
         }
 
@@ -204,7 +208,7 @@ final class LoginGuardMiddleware implements MiddlewareInterface
     }
 
     /** @param null|array<array-key, mixed> $body */
-    private function isSuccess(string $path, int $status, ?array $body): bool
+    private function isSuccess(string $path, int $status, ?array $body, Response $response): bool
     {
         if (!in_array($status, [200, 201], true) || !is_array($body)) {
             return false;
@@ -212,7 +216,13 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         if (($body['code'] ?? null) === ErrorCodeRegistry::OK) {
             return true;
         }
-        if ($path !== '/core/login' || ($body['code'] ?? null) !== 200) {
+        if (($body['code'] ?? null) !== 200) {
+            return false;
+        }
+        if (in_array($path, ['/api/auth/login'], true)) {
+            return self::sessionCookieToken($response) !== null;
+        }
+        if ($path !== '/core/login') {
             return false;
         }
         $data = $body['data'] ?? null;
@@ -407,7 +417,7 @@ final class LoginGuardMiddleware implements MiddlewareInterface
     }
 
     /** 从下游登录成功响应里的新会话令牌反查用户；查不到就绝不清零。 */
-    private function verifiedLoginAccount(Response $response): ?string
+    private function verifiedLoginAccount(Response $response, ?string $submittedAccount): ?string
     {
         $body = json_decode((string) $response->rawBody(), true);
         if (!is_array($body)) {
@@ -423,6 +433,9 @@ final class LoginGuardMiddleware implements MiddlewareInterface
                 }
             }
         }
+        if ($token === null) {
+            $token = self::sessionCookieToken($response);
+        }
         if ($token === null || preg_match('/^[0-9a-f]{64}$/', $token) !== 1) {
             return null;
         }
@@ -431,17 +444,50 @@ final class LoginGuardMiddleware implements MiddlewareInterface
             if (!$database instanceof ProcessDatabase) {
                 return null;
             }
-            $userId = $database->dbal()->fetchOne(
-                'SELECT s.user_id FROM sand_system_session s'
+            $row = $database->dbal()->fetchAssociative(
+                'SELECT u.username, u.phone FROM sand_system_session s'
                 . ' JOIN sand_system_user u ON u.id = s.user_id AND u.status = 1 AND u.delete_time IS NULL'
                 . ' WHERE s.token_hash = :hash AND s.revoked_time IS NULL AND s.expire_time > CURRENT_TIMESTAMP',
                 ['hash' => hash('sha256', $token)],
             );
+            if (!is_array($row) || $submittedAccount === null) {
+                return null;
+            }
+            $username = self::accountOf(['username' => $row['username'] ?? '']);
+            $phone = self::accountOf(['username' => $row['phone'] ?? '']);
+            if ($submittedAccount === $username || $submittedAccount === $phone) {
+                return $submittedAccount;
+            }
 
-            return is_numeric($userId) && (int) $userId > 0 ? (string) (int) $userId : null;
+            return null;
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /** 登录成功令牌只经 HttpOnly Cookie 下发；清计数时从响应头反查，正文不再可读。 */
+    private static function sessionCookieToken(Response $response): ?string
+    {
+        $headers = [];
+        foreach (['Set-Cookie', 'set-cookie'] as $name) {
+            $value = $response->getHeader($name);
+            if (is_string($value)) {
+                $headers[] = $value;
+            } elseif (is_array($value)) {
+                foreach ($value as $item) {
+                    if (is_string($item)) {
+                        $headers[] = $item;
+                    }
+                }
+            }
+        }
+        foreach ($headers as $header) {
+            if (preg_match('/(?:^|;)\s*sandadmin_session=([0-9a-f]{64})(?:;|$)/', $header, $match) === 1) {
+                return $match[1];
+            }
+        }
+
+        return null;
     }
 
     private static function usesSessionPrincipal(string $path): bool

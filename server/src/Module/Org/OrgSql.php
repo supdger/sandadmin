@@ -34,6 +34,11 @@ final class OrgSql
             return null;
         }
         try {
+            // MySQL datetime 不带时区；库连接已统一 UTC，不能按宿主默认时区解释，
+            // 否则乐观锁 base_version 回传后会在非 UTC 部署下永远错位。
+            if (preg_match('/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/', $value) === 1) {
+                $value .= '+00:00';
+            }
             return (new \DateTimeImmutable($value))->format(DATE_ATOM);
         } catch (\Exception) {
             return null;

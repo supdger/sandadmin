@@ -207,7 +207,7 @@ final class QuotaMiddleware implements MiddlewareInterface
         if (str_contains($path, '/auth/')
             || str_contains($path, '/mfa/')
             || str_contains($path, '/sudo/')
-            || str_contains($path, '/login')) {
+            || in_array($path, ['/core/login', '/api/auth/login', '/api/admin/v1/auth/login'], true)) {
             return true;
         }
         foreach ($matched as $row) {

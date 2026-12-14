@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\File;
 
 use RuntimeException;
 use Sandadmin\Application\File\FileRuntime;
+use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Throwable;
 use Workerman\Timer;
@@ -44,6 +45,7 @@ final class UploadCleanupWorker
                 return;
             }
             $count = $runtime->chunks->sweepExpired(
+                SingleOrgContext::DEFAULT_ORG_ID,
                 new \DateTimeImmutable('now', new \DateTimeZone('UTC')),
                 self::BATCH_LIMIT,
             );

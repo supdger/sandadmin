@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Infra\Db;
 
 use Illuminate\Database\Connection as IlluminateConnection;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Db\ProcessDatabase;
@@ -25,6 +26,7 @@ use think\db\connector\Pgsql;
  * 进程连接账本的真实 PostgreSQL 行为：同周期复用、断线后下一周期重建、
  * 收尾发现残留事务即回滚并失败。只在 SAND_TEST_DB_URL 指向隔离库时运行。
  */
+#[Group('postgresql')]
 final class ProcessDatabasePgTest extends TestCase
 {
     protected function setUp(): void
