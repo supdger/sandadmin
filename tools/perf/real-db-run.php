@@ -181,6 +181,7 @@ try {
             }
             realdbStopSampler($samplerPid, $sentinel);
             $samplerPid = 0;
+            $samplerSummary = realdbSummarizeSampler($outDir . '/sampler.csv');
             $memoryAfter = realdbWorkerSnapshot($driverPort);
             realdbStopServer($root, $env, $outDir . '/stop.log');
             $started = false;
@@ -194,9 +195,10 @@ try {
                 'memory_before' => $memoryBefore,
                 'memory_after' => $memoryAfter,
                 'sampler' => 'sampler.csv',
+                'sampler_summary' => $samplerSummary,
             ];
             file_put_contents($outDir . '/result.json', json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n");
-            file_put_contents($outDir . '/report.md', realdbRenderReport($scenarioResults, $gate, $driver, ['workers' => $workers], $memoryBefore, $memoryAfter));
+            file_put_contents($outDir . '/report.md', realdbRenderReport($scenarioResults, $gate, $driver, ['workers' => $workers], $memoryBefore, $memoryAfter, $samplerSummary));
             $driverSummaries[$driver] = [
                 'out_dir' => $outDir,
                 'gate_pass' => $gate['pass'],

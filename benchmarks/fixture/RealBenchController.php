@@ -171,7 +171,8 @@ final class RealBenchController
 
     public function readCache(Request $request): Response
     {
-        $key = 'sandbench:read:item:1';
+        $id = self::positiveId((string) $request->get('item_id', '1'));
+        $key = 'sandbench:read:item:' . $id;
         $redisState = 'hit';
         $encoded = null;
         try {
@@ -179,7 +180,7 @@ final class RealBenchController
             if (is_string($value) && $value !== '') {
                 $encoded = $value;
             } else {
-                $row = $this->connection()->fetchAssociative('SELECT id, org_id, code, payload FROM sand_bench_item WHERE id = 1');
+                $row = $this->connection()->fetchAssociative('SELECT id, org_id, code, payload FROM sand_bench_item WHERE id = ?', [$id]);
                 if ($row === false) {
                     return self::jsonError(404, 'BENCH_ITEM_NOT_FOUND', '压测数据不存在');
                 }
@@ -188,7 +189,7 @@ final class RealBenchController
                 $redisState = 'miss';
             }
         } catch (\Throwable) {
-            $row = $this->connection()->fetchAssociative('SELECT id, org_id, code, payload FROM sand_bench_item WHERE id = 1');
+            $row = $this->connection()->fetchAssociative('SELECT id, org_id, code, payload FROM sand_bench_item WHERE id = ?', [$id]);
             if ($row === false) {
                 return self::jsonError(404, 'BENCH_ITEM_NOT_FOUND', '压测数据不存在');
             }

@@ -461,9 +461,9 @@ function realdbScenarios(int $items): array
     return [
         'readonly_query' => [
             'method' => 'GET',
-            'path' => '/api/dev/real-bench/items/1',
+            'path' => '/api/dev/real-bench/cache-read?item_id=1',
             'expect_status' => 200,
-            'lua' => "math.randomseed(os.time())\nfunction request()\n  return wrk.format(\"GET\", \"/api/dev/real-bench/items/\" .. math.random(1, " . $items . "))\nend\n",
+            'lua' => "math.randomseed(os.time())\nfunction request()\n  return wrk.format(\"GET\", \"/api/dev/real-bench/cache-read?item_id=\" .. math.random(1, " . $items . "))\nend\n",
         ],
         'authz_check' => [
             'method' => 'GET',
@@ -629,6 +629,41 @@ function realdbGateThresholds(): array
     ];
 }
 
+/** @return array<string, float|int> */
+function realdbSummarizeSampler(string $file): array
+{
+    $lines = is_file($file) ? file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [];
+    if (!is_array($lines) || count($lines) < 2) {
+        return ['samples' => 0];
+    }
+    array_shift($lines);
+    $cpuValues = [];
+    $rssValues = [];
+    $dbValues = [];
+    $redisValues = [];
+    foreach ($lines as $line) {
+        $row = str_getcsv((string) $line);
+        $rssValues[] = (float) ($row[2] ?? 0);
+        $cpuValues[] = (float) ($row[4] ?? 0);
+        $dbValues[] = (float) ($row[5] ?? 0);
+        $redisValues[] = (float) ($row[6] ?? 0);
+    }
+    $average = static function (array $values): float {
+        return $values === [] ? 0.0 : array_sum($values) / count($values);
+    };
+
+    return [
+        'samples' => count($lines),
+        'cpu_percent_avg' => round($average($cpuValues), 2),
+        'cpu_percent_max' => round(max($cpuValues), 2),
+        'total_rss_mb_max' => round(max($rssValues), 2),
+        'db_connections_avg' => round($average($dbValues), 2),
+        'db_connections_max' => round(max($dbValues), 2),
+        'redis_connections_avg' => round($average($redisValues), 2),
+        'redis_connections_max' => round(max($redisValues), 2),
+    ];
+}
+
 /** @param array<string, mixed> $scenarios @return array<string, mixed> */
 function realdbEvaluate(array $scenarios): array
 {
@@ -660,8 +695,8 @@ function realdbEvaluate(array $scenarios): array
     return ['pass' => $failures === [], 'failures' => $failures, 'thresholds' => $thresholds];
 }
 
-/** @param array<string, mixed> $scenarios @param array<string, mixed> $gate */
-function realdbRenderReport(array $scenarios, array $gate, string $driver, array $environment, array $memoryBefore, array $memoryAfter): string
+/** @param array<string, mixed> $scenarios @param array<string, mixed> $gate @param array<string, float|int> $samplerSummary */
+function realdbRenderReport(array $scenarios, array $gate, string $driver, array $environment, array $memoryBefore, array $memoryAfter, array $samplerSummary): string
 {
     $lines = [
         '# SandAdmin 真实库压测报告（' . $driver . '）',
@@ -674,6 +709,8 @@ function realdbRenderReport(array $scenarios, array $gate, string $driver, array
         '- workers：' . (string) ($environment['workers'] ?? '未知'),
         '- 门禁：' . (($gate['pass'] ?? false) === true ? 'PASS' : 'FAIL'),
         '- worker RSS：压测前合计 ' . (string) ($memoryBefore['total_rss_mb'] ?? 0) . ' MiB，压测后合计 ' . (string) ($memoryAfter['total_rss_mb'] ?? 0) . ' MiB',
+        '- CPU：web worker 合计平均 ' . (string) ($samplerSummary['cpu_percent_avg'] ?? 0) . '%，峰值 ' . (string) ($samplerSummary['cpu_percent_max'] ?? 0) . '%',
+        '- 数据库连接：平均 ' . (string) ($samplerSummary['db_connections_avg'] ?? 0) . '，峰值 ' . (string) ($samplerSummary['db_connections_max'] ?? 0) . '；Redis 连接峰值 ' . (string) ($samplerSummary['redis_connections_max'] ?? 0),
         '',
         '| 场景 | QPS 中位 | 事件/秒中位 | P50 ms | P95 ms | P99 ms | P99.9 ms | 请求数 | wrk传输错误/10万 | 严格错误率 |',
         '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
