@@ -389,6 +389,7 @@ function realdbStartServer(string $root, array $env, string $logFile): void
     }
     $code = realdbCommand(['php', 'start.php', 'start', '-d'], $root . '/server', $env, $logFile);
     if ($code !== 0) {
+        realdbStopOwnedServer($root, $env, $logFile);
         realdbFail('Workerman 启动失败，详情见 ' . $logFile);
     }
     if ($port > 0) {
@@ -399,7 +400,21 @@ function realdbStartServer(string $root, array $env, string $logFile): void
             }
             usleep(100000);
         }
+        realdbStopOwnedServer($root, $env, $logFile);
         realdbFail('Workerman 未启动本端口 worker；可能已有实例占用共享 PID 文件，详情见 ' . $logFile);
+    }
+}
+
+/** @param array<string, string> $env */
+function realdbStopOwnedServer(string $root, array $env, string $logFile): void
+{
+    if (!realdbServerRunning($root)) {
+        return;
+    }
+    realdbCommand(['php', 'start.php', 'stop'], $root . '/server', $env, $logFile);
+    $deadline = microtime(true) + 5;
+    while (microtime(true) < $deadline && realdbServerRunning($root)) {
+        usleep(100000);
     }
 }
 
@@ -425,11 +440,15 @@ function realdbWaitPortFree(int $port, int $seconds): void
 /** @return list<int> */
 function realdbWorkerPids(int $port): array
 {
-    $rows = explode("\n", (string) shell_exec('ps -axo pid=,args= 2>/dev/null'));
     $pids = [];
-    foreach ($rows as $row) {
-        if (preg_match('/^\s*(\d+)\s+WorkerMan: worker process\s+webman\s+http:\/\/127\.0\.0\.1:' . $port . '\b/', $row, $match) === 1) {
-            $pids[] = (int) $match[1];
+    $dirs = glob('/proc/[0-9]*', GLOB_ONLYDIR);
+    if (!is_array($dirs)) {
+        return $pids;
+    }
+    foreach ($dirs as $dir) {
+        $cmdline = @file_get_contents($dir . '/cmdline');
+        if (is_string($cmdline) && preg_match('/^WorkerMan: worker process\s+webman\s+http:\/\/127\.0\.0\.1:' . $port . '\b/', $cmdline) === 1) {
+            $pids[] = (int) basename($dir);
         }
     }
 
