@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Infra\Health;
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Health\ReadinessChecker;
@@ -14,6 +15,7 @@ use Sandadmin\Http\HealthController;
 use support\Request;
 
 /** 隔离 PostgreSQL 上的迁移版本就绪判定；改坏账本形状的用例全程在事务内并回滚。 */
+#[Group('pgsql')]
 final class ReadinessCheckerPgTest extends TestCase
 {
     protected function setUp(): void

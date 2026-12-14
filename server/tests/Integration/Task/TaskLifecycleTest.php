@@ -15,7 +15,7 @@ use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Task\TaskState;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgTaskCase;
-use Sandadmin\Tests\Support\FakeSnowflakeFactory;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /**
  * 投递 → 认领 → 执行 → 回写 的端到端验证（真实数据库，pgsql 与 mysql 双库通用）。
@@ -75,8 +75,7 @@ final class TaskLifecycleTest extends PgTaskCase
             $again = self::dispatcher()->dispatch('noop', ['source' => 'legacy-numbering'], self::$userId, 'legacy-task-numbering');
             self::assertSame($task->publicId, $again->publicId);
         } finally {
-            SnowflakeRuntime::reset();
-            SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
+            IntegrationSnowflakeFactory::remountRuntime();
             LegacyIdFixture::restoreEnv($backup);
         }
     }

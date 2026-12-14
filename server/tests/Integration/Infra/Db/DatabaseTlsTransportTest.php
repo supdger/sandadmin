@@ -22,11 +22,11 @@ final class DatabaseTlsTransportTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url)) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL');
+            self::fail('需要 SAND_TEST_DB_URL');
         }
         $scheme = (string) (parse_url($url, PHP_URL_SCHEME) ?? '');
         if (!in_array($scheme, ['pgsql', 'mysql'], true)) {
-            self::markTestSkipped('未知测试库方言');
+            self::fail('未知测试库方言');
         }
         $this->scheme = $scheme;
     }

@@ -13,7 +13,7 @@ use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
-use Sandadmin\Tests\Support\FakeSnowflakeFactory;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /**
  * PdoCleanupQueue 对 sand_system_task_run 的投递与幂等验证。
@@ -101,8 +101,7 @@ final class PdoCleanupQueueTest extends PgFileCase
             $again = $queue->enqueue(self::$userId, 'legacy-compat-cleanup');
             self::assertSame($accepted['task_id'], $again['task_id']);
         } finally {
-            SnowflakeRuntime::reset();
-            SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
+            IntegrationSnowflakeFactory::remountRuntime();
             LegacyIdFixture::restoreEnv($backup);
         }
     }

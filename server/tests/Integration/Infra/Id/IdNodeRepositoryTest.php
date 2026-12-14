@@ -46,7 +46,7 @@ final class IdNodeRepositoryTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || (!str_starts_with(strtolower($url), 'pgsql://') && !str_starts_with(strtolower($url), 'mysql://'))) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
         $this->conn = self::database()->dbal();
         $this->dialect = IdNodeDialect::fromConnection($this->conn);

@@ -76,7 +76,7 @@ final class MigrationRunnerTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的空 PostgreSQL 或 MySQL 8.4 临时库');
+            self::fail('需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的空 PostgreSQL 或 MySQL 8.4 临时库');
         }
         $this->appEnvBackup = getenv('APP_ENV');
         putenv('APP_ENV=test');
@@ -433,11 +433,8 @@ final class MigrationRunnerTest extends TestCase
     }
 
 
-    public function testMysqlSqlDoneFinalizeRequiresCompleteDmlReceipt(): void
+    public function testSqlDoneFinalizeMatchesDialectReceiptContract(): void
     {
-        if (self::dialect() !== MigrationDialect::Mysql) {
-            self::markTestSkipped('MySQL DML 回执结案矩阵专用');
-        }
         $this->resetSchema();
         $runner = $this->runner();
         $runner->upgrade('0007');
@@ -472,6 +469,20 @@ final class MigrationRunnerTest extends TestCase
             'UPDATE sand_system_migration_attempt SET completed_steps = :steps WHERE id = :id',
             ['steps' => $stepCount, 'id' => $attemptId],
         );
+        if (self::dialect() === MigrationDialect::Postgres) {
+            try {
+                $runner->reconcile($attemptId, 'finalize', 'integration-finalize-evidence');
+                self::fail('PostgreSQL 非基线开放意图没有可独立补记的终态事务证据，finalize 必须拒绝');
+            } catch (MigrationConsistencyException $exception) {
+                self::assertStringContainsString('PostgreSQL 开放意图没有可单独补记账的终态事务证据', $exception->getMessage());
+            }
+            self::assertSame(1, $this->countRows(
+                'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+            ));
+
+            return;
+        }
+
         $runner->reconcile($attemptId, 'finalize', 'integration-finalize-evidence');
         self::assertSame(0, $this->countRows(
             'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
@@ -632,13 +643,36 @@ final class MigrationRunnerTest extends TestCase
         self::assertFalse($this->tableExists('sand_system_schema_migration'));
     }
 
-    public function testPostgresProbeHonorsNarrowControlGrant(): void
+    public function testProbeHonorsDocumentedMinimumIdentityAccess(): void
     {
-        if (self::dialect() !== MigrationDialect::Postgres) {
-            self::markTestSkipped('PostgreSQL pg_control_system 授权矩阵专用');
-        }
         $role = 'mig_probe_' . bin2hex(random_bytes(4));
         $password = 'probe_' . bin2hex(random_bytes(8));
+        $params = self::dbParams(self::scratchName());
+        if (self::dialect() === MigrationDialect::Mysql) {
+            $params['user'] = $role;
+            $params['password'] = $password;
+            $database = $params['dbname'] ?? null;
+            self::assertIsString($database);
+            $probeConn = null;
+            try {
+                $this->conn()->executeStatement("CREATE USER '{$role}'@'%' IDENTIFIED BY '{$password}'");
+                $this->conn()->executeStatement("GRANT SELECT ON `{$database}`.* TO '{$role}'@'%'");
+                $probeConn = DriverManager::getConnection($params);
+                $target = MigrationDownPolicy::probeTarget($probeConn, self::dialect());
+                self::assertSame('mysql', $target['dialect']);
+                self::assertSame($database, $target['database']);
+                self::assertStringStartsWith($role . '@', (string) $target['role']);
+                self::assertNotSame('', (string) $target['server_id']);
+            } finally {
+                if ($probeConn instanceof Connection) {
+                    $probeConn->close();
+                }
+                $this->conn()->executeStatement("DROP USER IF EXISTS '{$role}'@'%'");
+            }
+
+            return;
+        }
+
         $publicProbe = $this->conn()->fetchOne(
             "SELECT has_function_privilege('public', 'pg_control_system()', 'EXECUTE')"
         );
@@ -646,7 +680,6 @@ final class MigrationRunnerTest extends TestCase
         $this->conn()->executeStatement("CREATE ROLE {$role} LOGIN PASSWORD '{$password}'");
         $this->conn()->executeStatement("GRANT USAGE, CREATE ON SCHEMA public TO {$role}");
         $this->conn()->executeStatement('REVOKE EXECUTE ON FUNCTION pg_control_system() FROM PUBLIC');
-        $params = self::dbParams(self::scratchName());
         $params['user'] = $role;
         $params['password'] = $password;
         $probeConn = null;

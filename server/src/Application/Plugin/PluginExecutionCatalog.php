@@ -14,7 +14,7 @@ namespace Sandadmin\Application\Plugin;
  */
 final readonly class PluginExecutionCatalog
 {
-    /** @var array<string, array{handler: string, plugin: string}> */
+    /** @var array<string, array{handler: string, plugin: string, invoker: ?PluginHttpInvokerInterface}> */
     private array $httpRoutes;
 
     /** @var array<string, string> */
@@ -24,7 +24,7 @@ final readonly class PluginExecutionCatalog
     private array $fileUsages;
 
     /**
-     * @param list<array{method: string, path: string, handler: string, plugin: string}> $httpBindings
+     * @param list<array{method: string, path: string, handler: string, plugin: string, invoker?: mixed}> $httpBindings
      * @param array<string, string> $taskBindings 任务类型 => 插件标识
      * @param array<array-key, mixed> $fileUsageBindings 文件用途键 => 宿主登记的 plugin+handler 绑定
      */
@@ -39,19 +39,23 @@ final readonly class PluginExecutionCatalog
             if (!in_array($method, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'], true)
                 || !str_starts_with($path, '/')
                 || !self::isHandlerKey($handler)) {
-                throw new \InvalidArgumentException('插件 HTTP 执行绑定形状非法');
+                throw new \InvalidArgumentException('invalid plugin HTTP execution binding shape');
             }
             $routeKey = self::httpRouteKey($method, $path);
             if (isset($httpRoutes[$routeKey])) {
-                throw new \InvalidArgumentException('插件 HTTP 执行绑定重复');
+                throw new \InvalidArgumentException('duplicate plugin HTTP execution binding');
             }
-            $httpRoutes[$routeKey] = ['handler' => $handler, 'plugin' => $plugin];
+            $invoker = $binding['invoker'] ?? null;
+            if ($invoker !== null && !$invoker instanceof PluginHttpInvokerInterface) {
+                throw new \InvalidArgumentException('invalid plugin HTTP static invoker type');
+            }
+            $httpRoutes[$routeKey] = ['handler' => $handler, 'plugin' => $plugin, 'invoker' => $invoker];
         }
 
         $taskTypes = [];
         foreach ($taskBindings as $type => $plugin) {
             if (preg_match('/^[a-z][a-z0-9_.]{0,63}$/', (string) $type) !== 1) {
-                throw new \InvalidArgumentException('插件任务类型非法');
+                throw new \InvalidArgumentException('invalid plugin task type');
             }
             $taskTypes[(string) $type] = self::pluginCode($plugin, 'task.' . (string) $type);
         }
@@ -77,16 +81,16 @@ final readonly class PluginExecutionCatalog
         $raw = is_file($file) ? file_get_contents($file) : false;
         $decoded = is_string($raw) ? json_decode($raw, true) : null;
         if (!is_array($decoded)) {
-            throw new \RuntimeException('插件路由主体绑定产物缺失或不是合法 JSON');
+            throw new \RuntimeException('plugin route binding artifact is missing or is not valid JSON');
         }
         $rows = $decoded['bindings'] ?? [];
         if (!is_array($rows) || !array_is_list($rows)) {
-            throw new \RuntimeException('插件路由主体绑定产物的 bindings 不是 list');
+            throw new \RuntimeException('plugin route binding artifact bindings must be a list');
         }
         $bindings = [];
         foreach ($rows as $row) {
             if (!is_array($row)) {
-                throw new \RuntimeException('插件路由主体绑定产物行不是 map');
+                throw new \RuntimeException('plugin route binding artifact row must be a map');
             }
             $bindings[] = [
                 'method' => is_string($row['method'] ?? null) ? $row['method'] : '',
@@ -121,7 +125,7 @@ final readonly class PluginExecutionCatalog
     {
         $bindings = $fileConfig['plugin_file_usages'] ?? [];
         if (!is_array($bindings)) {
-            throw new \InvalidArgumentException('宿主插件文件用途绑定表形状非法');
+            throw new \InvalidArgumentException('invalid host plugin file usage binding table shape');
         }
 
         return $bindings;
@@ -164,14 +168,14 @@ final readonly class PluginExecutionCatalog
         $normalized = [];
         foreach ($bindings as $usage => $binding) {
             if (!is_string($usage) || preg_match('/^[a-z][a-z0-9._-]{0,127}$/', $usage) !== 1) {
-                throw new \InvalidArgumentException('插件文件用途键非法');
+                throw new \InvalidArgumentException('invalid plugin file usage key');
             }
             if (!is_array($binding)) {
-                throw new \InvalidArgumentException('插件文件用途绑定形状非法');
+                throw new \InvalidArgumentException('invalid plugin file usage binding shape');
             }
             $handler = $binding['handler'] ?? null;
             if (!is_callable($handler) || (is_object($handler) && !$handler instanceof \Closure)) {
-                throw new \InvalidArgumentException('插件文件用途受信任回调非法');
+                throw new \InvalidArgumentException('invalid trusted plugin file usage callback');
             }
             $normalized[$usage] = [
                 'plugin' => self::pluginCode($binding['plugin'] ?? null, 'file.' . $usage),
@@ -195,6 +199,17 @@ final readonly class PluginExecutionCatalog
     public function hasHttpRoute(string $method, string $path): bool
     {
         return isset($this->httpRoutes[self::httpRouteKey(strtoupper($method), $path)]);
+    }
+
+    /** 已登记路由自带的静态执行器；契约产物装配没有实例时返回 null，由宿主落回生成执行器。 */
+    public function httpInvoker(string $method, string $path, string $handler): ?PluginHttpInvokerInterface
+    {
+        $binding = $this->httpRoutes[self::httpRouteKey(strtoupper($method), $path)] ?? null;
+        if ($binding === null || $binding['handler'] !== $handler) {
+            return null;
+        }
+
+        return $binding['invoker'];
     }
 
     public function pluginForTask(string $type): ?string
@@ -269,7 +284,7 @@ final readonly class PluginExecutionCatalog
     private static function pluginCode(mixed $plugin, string $field): string
     {
         if (!is_string($plugin) || preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/', $plugin) !== 1) {
-            throw new \InvalidArgumentException('插件执行绑定主体非法：' . $field);
+            throw new \InvalidArgumentException('invalid plugin execution binding owner: ' . $field);
         }
 
         return $plugin;

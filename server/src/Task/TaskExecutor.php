@@ -79,7 +79,7 @@ final class TaskExecutor
             );
             if ($handler instanceof PluginTaskHandler) {
                 if (!$this->registry instanceof ConnectionRegistry) {
-                    throw new ConnectionAccessException('插件任务调度缺少宿主连接注册表，不能签发插件连接身份');
+                    throw new ConnectionAccessException('plugin task dispatch lacks the host connection registry');
                 }
                 // 处理器与插件主体绑定以注册表冻结装配为准重新解析，
                 // 执行器本地工厂只用于分支判断，不构成身份签发的依据。

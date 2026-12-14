@@ -124,6 +124,8 @@ final class ContractBuild
             PhpEmit::emitRoutes($hostOps, $sourceLabels, $sourceHash);
         $artifacts['server/config/plugin-routes.generated.json'] =
             PhpEmit::emitPluginRoutes($collection['route_entries'], $routeBindings, $sourceLabels, $sourceHash);
+        $artifacts['server/src/Contract/Generated/PluginHttpInvoker.php'] =
+            PhpEmit::emitPluginHttpInvoker($routeBindings, $sourceLabels, $sourceHash);
         $artifacts['server/config/connection-budget.generated.json'] =
             PhpEmit::emitConnectionBudget($connectionRows, $sourceLabels, $sourceHash);
         $artifacts['server/src/Contract/Generated/PermissionRegistry.php'] =

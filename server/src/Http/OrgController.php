@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Sandadmin\Application\Security\ClientIpResolver;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Module\Dict\DictException;
@@ -379,11 +380,11 @@ final class OrgController
         }
         $raw = trim($raw);
         if (preg_match('/^"([1-9][0-9]{0,18})"$/', $raw, $match) !== 1) {
-            throw OrgException::invalid(['version' => ['If-Match 版本格式不正确']]);
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_format_invalid')]]);
         }
         $digits = $match[1];
         if (strlen($digits) === 19 && strcmp($digits, '9223372036854775807') > 0) {
-            throw OrgException::invalid(['version' => ['If-Match 版本超出允许范围']]);
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_range_invalid')]]);
         }
 
         return (int) $digits;

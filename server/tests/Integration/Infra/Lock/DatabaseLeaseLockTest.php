@@ -43,7 +43,7 @@ final class DatabaseLeaseLockTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+            self::fail('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
         }
         $this->connA = DriverManager::getConnection(DatabaseUrlParser::parse(self::$url));
         $this->connB = DriverManager::getConnection(DatabaseUrlParser::parse(self::$url));

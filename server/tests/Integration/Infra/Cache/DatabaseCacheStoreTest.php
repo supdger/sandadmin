@@ -16,6 +16,7 @@ use Sandadmin\Infra\Cache\DatabaseCacheStore;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /**
  * DB 缓存副本真库验证：预热行读写、到期判定、同键保留 id、二进制大值
@@ -40,10 +41,11 @@ final class DatabaseCacheStoreTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+            self::fail('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
         }
         $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse(self::$url));
         $this->conn->executeStatement('DELETE FROM sand_system_cache');
+        IntegrationSnowflakeFactory::ensureRuntime();
     }
 
     protected function tearDown(): void

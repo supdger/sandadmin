@@ -326,7 +326,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
         }
         $registry = ConnectionRegistry::fromWebman();
         if (!$registry instanceof ConnectionRegistry) {
-            throw new \RuntimeException('数据库限流驱动缺少命名连接注册表');
+            throw new \RuntimeException('database rate-limit driver requires a named connection registry');
         }
 
         return new DatabaseLimitStore($registry->host());

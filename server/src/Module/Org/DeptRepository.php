@@ -119,7 +119,7 @@ final class DeptRepository extends Repository
                 $deptId = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
                 $expectedVersion = is_numeric($row['version'] ?? null) ? (int) $row['version'] : 0;
                 if ($expectedVersion >= PHP_INT_MAX) {
-                    throw new \RuntimeException('部门版本已到上限，不能继续清理负责人');
+                    throw new \RuntimeException('department version is exhausted while clearing leaders');
                 }
                 $affected = $this->connection->executeStatement(
                     'UPDATE sand_system_dept SET leader_id = NULL, version = version + 1, update_time = CURRENT_TIMESTAMP'
@@ -130,7 +130,7 @@ final class DeptRepository extends Repository
                     ],
                 );
                 if ($affected !== 1) {
-                    throw new \RuntimeException('部门负责人清理发生版本冲突');
+                    throw new \RuntimeException('department leader cleanup encountered a version conflict');
                 }
                 $count++;
             }

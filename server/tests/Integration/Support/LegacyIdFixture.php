@@ -101,6 +101,7 @@ final class LegacyIdFixture
         putenv('DB_LEGACY_SNOWFLAKE_TASK_RUN');
         putenv('DB_LEGACY_SNOWFLAKE_DRAIN_FILE=' . $drainFile);
         LegacyIdPolicy::resetForTests();
+        IntegrationSnowflakeFactory::ensureRuntime();
         LegacyIdPolicy::mountPdo($pdo);
         $backup['__drain_file'] = $drainFile;
 

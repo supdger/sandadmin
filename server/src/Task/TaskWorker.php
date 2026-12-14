@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Infra\Db\ProcessDatabase;
+
 
 /**
  * 任务 worker：webman 自定义进程入口，周期性认领并执行任务。

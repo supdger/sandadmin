@@ -36,7 +36,7 @@ use Sandadmin\Module\Package\PackageTrustAudit;
 use Sandadmin\Task\Clock;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
-use Sandadmin\Tests\Support\FakeSnowflakeFactory;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /** 验证 leased 模式下的显式雪花写点与存量自增行兼容。 */
 #[Group('integration')]
@@ -271,11 +271,29 @@ final class LegacyIdWriteTest extends PgFileCase
         }
     }
 
-    public function testMysqlWatermarkReadsFreshAutoIncrementWithWarmCache(): void
+    public function testWatermarkReflectsDialectAutoIncrementSemantics(): void
     {
-        if (!SqlDialect::fromPdo(self::pdo())->isMysql()) {
-            self::markTestSkipped('MySQL information_schema 缓存用例');
+        $dialect = SqlDialect::fromPdo(self::pdo());
+        if ($dialect->isPostgresql()) {
+            $before = LegacyIdWatermark::readPdo(self::pdo())[LegacyIdPolicy::TABLE_SESSION]['next_value'];
+            $id = SnowflakeRuntime::next();
+            $insert = self::pdo()->prepare(
+                'INSERT INTO sand_system_session (id, user_id, token_hash, auth_method, ip, device_label, expire_time)'
+                . ' VALUES (:id, :user_id, :hash, \'password\', \'0.0.0.0\', \'watermark-test\', CURRENT_TIMESTAMP + INTERVAL \'1 day\')'
+            );
+            $insert->execute([
+                'id' => $id,
+                'user_id' => self::$userId,
+                'hash' => hash('sha256', 'watermark-' . bin2hex(random_bytes(8))),
+            ]);
+            $watermark = LegacyIdWatermark::readPdo(self::pdo())[LegacyIdPolicy::TABLE_SESSION];
+            self::assertTrue($watermark['sequence_stable']);
+            self::assertSame($before, $watermark['next_value'], 'PostgreSQL identity 序列不得被显式雪花 id 推进');
+            self::assertGreaterThanOrEqual($id, (int) $watermark['max_id']);
+
+            return;
         }
+
         $current = self::pdo()->query('SELECT @@SESSION.information_schema_stats_expiry');
         self::assertInstanceOf(\PDOStatement::class, $current);
         $original = $current->fetchColumn();
@@ -598,8 +616,7 @@ final class LegacyIdWriteTest extends PgFileCase
             $count->execute(['name' => '冲突占用.pdf']);
             self::assertSame(0, (int) $count->fetchColumn());
         } finally {
-            SnowflakeRuntime::reset();
-            SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
+            IntegrationSnowflakeFactory::remountRuntime();
         }
     }
 

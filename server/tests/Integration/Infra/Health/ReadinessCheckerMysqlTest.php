@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Infra\Health;
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\HealthController;
 use Sandadmin\Infra\Db\ProcessDatabase;
@@ -14,6 +15,7 @@ use Sandadmin\Infra\Health\ReadinessChecker;
 use support\Request;
 
 /** 隔离 MySQL 上的迁移版本与可写状态就绪判定；改坏账本的用例全程在事务内并回滚。 */
+#[Group('mysql')]
 final class ReadinessCheckerMysqlTest extends TestCase
 {
     protected function setUp(): void

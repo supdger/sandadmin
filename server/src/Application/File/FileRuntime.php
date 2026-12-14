@@ -120,14 +120,14 @@ final readonly class FileRuntime
     public function dispatchPluginFileUsage(string $usageKey, callable $handler, ?string $requestId = null): mixed
     {
         if (!$this->registry instanceof ConnectionRegistry) {
-            throw new ConnectionAccessException('文件运行时未绑定连接注册表，不能签发插件连接身份');
+            throw new ConnectionAccessException('file runtime is not bound to a connection registry');
         }
         $registry = $this->registry;
         // 手工装配（未走 fromRegistry）的运行时在此补冻结：本地登记表只是候选，
         // 与已冻结内容不一致当场拒绝，执行域内部只认注册表里的冻结实例。
         $catalog = $registry->resolveExecutionCatalog($this->executionCatalog) ?? PluginExecutionCatalog::empty();
         if (!$catalog->matchesFileUsageHandler($usageKey, $handler)) {
-            throw new ConnectionAccessException('插件文件用途回调与宿主注册处理器不一致，禁止进入执行上下文');
+            throw new ConnectionAccessException('plugin file usage callback does not match the registered host handler');
         }
         $scope = $registry->resolvePluginScope($this->plugins);
         $requestScope = new RequestScope();

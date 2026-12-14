@@ -22,7 +22,7 @@ final readonly class CursorCodec
         ?callable $clock = null,
     ) {
         if (strlen($secret) !== 32) {
-            throw new \InvalidArgumentException('游标 HMAC 密钥必须是 32 字节');
+            throw new \InvalidArgumentException('cursor HMAC key must be 32 bytes');
         }
         $this->clock = $clock === null ? static fn (): int => time() : \Closure::fromCallable($clock);
     }
@@ -31,7 +31,7 @@ final readonly class CursorCodec
     {
         $decoded = base64_decode($encoded, true);
         if (!is_string($decoded)) {
-            throw new \InvalidArgumentException('游标 HMAC 密钥必须是 base64');
+            throw new \InvalidArgumentException('cursor HMAC key must be base64');
         }
 
         return new self($decoded, $clock);
@@ -49,7 +49,7 @@ final readonly class CursorCodec
             'numeric_id' => $position->numericId,
         ], JSON_UNESCAPED_SLASHES);
         if (!is_string($payload)) {
-            throw new \RuntimeException('游标编码失败');
+            throw new \RuntimeException('cursor encoding failed');
         }
         $body = self::base64Url($payload);
         $signature = self::base64Url(hash_hmac('sha256', $body, $this->secret, true));
@@ -60,30 +60,30 @@ final readonly class CursorCodec
     public function decode(string $cursor, CursorScope $scope): CursorPosition
     {
         if ($cursor === '' || strlen($cursor) > self::MAX_LENGTH) {
-            throw new \InvalidArgumentException('游标格式不正确');
+            throw new \InvalidArgumentException('invalid cursor format');
         }
         $parts = explode('.', $cursor);
         if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
-            throw new \InvalidArgumentException('游标格式不正确');
+            throw new \InvalidArgumentException('invalid cursor format');
         }
         [$body, $signature] = $parts;
         $expected = self::base64Url(hash_hmac('sha256', $body, $this->secret, true));
         if (!hash_equals($expected, $signature)) {
-            throw new \InvalidArgumentException('游标签名不正确');
+            throw new \InvalidArgumentException('invalid cursor signature');
         }
         $payloadText = base64_decode(strtr($body, '-_', '+/'), true);
         if (!is_string($payloadText)) {
-            throw new \InvalidArgumentException('游标格式不正确');
+            throw new \InvalidArgumentException('invalid cursor format');
         }
         $payload = json_decode($payloadText, true);
         if (!is_array($payload)) {
-            throw new \InvalidArgumentException('游标格式不正确');
+            throw new \InvalidArgumentException('invalid cursor format');
         }
         if ($scope->cutoffTime instanceof \DateTimeImmutable
             && is_string($payload['cutoff_time'] ?? null)
             && $scope->cutoffTimeText() !== $payload['cutoff_time']
         ) {
-            throw new \InvalidArgumentException('游标截止不能用于当前查询');
+            throw new \InvalidArgumentException('cursor cutoff cannot be used for the current query');
         }
         if (($payload['v'] ?? null) !== self::VERSION
             || !is_int($payload['exp'] ?? null)
@@ -94,13 +94,13 @@ final readonly class CursorCodec
             || !is_int($payload['kind_rank'] ?? null)
             || !is_string($payload['numeric_id'] ?? null)
         ) {
-            throw new \InvalidArgumentException('游标已过期或不能用于当前查询');
+            throw new \InvalidArgumentException('cursor is expired or cannot be used for the current query');
         }
         try {
             $eventTime = new \DateTimeImmutable($payload['event_time']);
             $cutoffTime = new \DateTimeImmutable($payload['cutoff_time']);
         } catch (\Exception $exception) {
-            throw new \InvalidArgumentException('游标时间不正确', 0, $exception);
+            throw new \InvalidArgumentException('invalid cursor time', 0, $exception);
         }
 
         return new CursorPosition($eventTime, $payload['kind_rank'], $payload['numeric_id'], $cutoffTime);

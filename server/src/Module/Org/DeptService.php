@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\Exception\DeptNotEmptyException;
 use Sandadmin\Module\Org\Exception\DeptStaleVersionException;
@@ -125,7 +126,7 @@ final class DeptService
                     throw OrgException::deptNotFound();
                 }
                 if (OrgSql::int($locked['version'] ?? null) >= PHP_INT_MAX) {
-                    throw OrgException::invalid(['version' => ['部门版本已到上限，请先由管理员处理数据版本']]);
+                    throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_exhausted')]]);
                 }
                 if ($draft['parent_id'] === $id) {
                     throw OrgException::invalid(['parent_id' => ['不能把部门挪到它自己下面']]);
@@ -205,7 +206,7 @@ final class DeptService
     public function remove(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?int $expectedVersion = null): void
     {
         if ($expectedVersion === null && $this->requiresDeptVersion()) {
-            throw OrgException::invalid(['version' => ['请带上刚读到的部门版本']]);
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_required')]]);
         }
         $row = $this->requireRow($id);
         $name = OrgSql::str($row['name'] ?? null);
@@ -304,16 +305,16 @@ final class DeptService
         $strict = $this->requiresDeptVersion();
         if (!array_key_exists('version', $body) || $body['version'] === null || $body['version'] === '') {
             if ($strict) {
-                throw OrgException::invalid(['version' => ['请带上刚读到的部门版本']]);
+                throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_required')]]);
             }
             return null;
         }
         $raw = $body['version'];
         if (!is_string($raw) || preg_match('/^[1-9][0-9]{0,18}$/', $raw) !== 1) {
-            throw OrgException::invalid(['version' => ['部门版本格式不正确']]);
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_format_invalid')]]);
         }
         if (strlen($raw) > 19 || (strlen($raw) === 19 && strcmp($raw, '9223372036854775807') > 0)) {
-            throw OrgException::invalid(['version' => ['部门版本超出允许范围']]);
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_range_invalid')]]);
         }
 
         return (int) $raw;

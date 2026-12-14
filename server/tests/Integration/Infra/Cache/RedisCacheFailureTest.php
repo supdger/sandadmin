@@ -27,6 +27,7 @@ use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Lock\LockRegistry;
 use Sandadmin\Infra\Lock\RedisLeaseLock;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /**
  * Redis 故障窗口的缓存行为：在单一真实 Redis 端点上执行「健康期 → 真实停机 → 真实重启恢复」。
@@ -65,13 +66,13 @@ final class RedisCacheFailureTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+            self::fail('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
         }
         $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse(self::$url));
         $this->conn->executeStatement('DELETE FROM sand_system_cache');
         $this->fakeNow = 1000.0;
         if (!is_string(getenv('SAND_TEST_REDIS_URL')) || getenv('SAND_TEST_REDIS_URL') === '') {
-            self::markTestSkipped('需要 SAND_TEST_REDIS_URL 指向隔离 Redis');
+            self::fail('需要 SAND_TEST_REDIS_URL 指向隔离 Redis');
         }
         $this->redisWorkDir = sys_get_temp_dir() . '/sand-redis-fail-' . getmypid() . '-' . bin2hex(random_bytes(4));
         mkdir($this->redisWorkDir, 0o700, true);
@@ -325,6 +326,7 @@ final class RedisCacheFailureTest extends TestCase
     private function seedPrewarmRows(PreparedCacheKey $prepared, string $payload): void
     {
         self::assertNotNull($this->conn);
+        IntegrationSnowflakeFactory::ensureRuntime();
         $store = new DatabaseCacheStore($this->conn);
         $store->storeRows([[
             'id' => SnowflakeRuntime::next(),

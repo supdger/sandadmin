@@ -26,7 +26,7 @@ final class PluginHttpEntry
         return static function (Request $request) use ($method, $path, $handlerKey): Response {
             $kernel = BizKernel::fromWebman();
             if (!$kernel instanceof BizKernel) {
-                throw new ConnectionAccessException('插件 HTTP 路由缺少宿主业务内核');
+                throw new ConnectionAccessException('plugin HTTP route lacks the host business kernel');
             }
             $requestId = (new RequestContextStore())->ensure($request)->requestId;
 

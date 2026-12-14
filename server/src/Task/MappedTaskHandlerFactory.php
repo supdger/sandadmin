@@ -34,10 +34,10 @@ final class MappedTaskHandlerFactory implements TaskHandlerFactory, PluginTaskBi
         }
         foreach ($pluginBindings as $type => $pluginCode) {
             if (!isset($handlers[$type]) || !$handlers[$type] instanceof PluginTaskHandler) {
-                throw new InvalidTaskException('插件任务主体绑定必须指向插件任务处理器');
+                throw new InvalidTaskException('plugin task owner binding must point to a plugin task handler');
             }
             if (preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/', $pluginCode) !== 1) {
-                throw new InvalidTaskException('插件任务主体标识不正确');
+                throw new InvalidTaskException('invalid plugin task owner identifier');
             }
         }
         $this->pluginBindings = $pluginBindings;

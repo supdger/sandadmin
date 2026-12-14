@@ -22,6 +22,7 @@ use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Db\Observation\SqlOutcome;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Application\Plugin\PluginHttpInvokerInterface;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Task\MappedTaskHandlerFactory;
 use Sandadmin\Task\PluginTaskHandler;
@@ -44,7 +45,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || (!str_starts_with(strtolower($url), 'pgsql://') && !str_starts_with(strtolower($url), 'mysql://'))) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向隔离 PostgreSQL 或 MySQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向隔离 PostgreSQL 或 MySQL');
         }
         (new RequestScope())->clear();
         InventoryOrderController::reset();
@@ -168,6 +169,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                 'path' => '/inventory/ping',
                 'handler' => self::INVENTORY_HANDLER,
                 'plugin' => 'inventory',
+                'invoker' => IntegrationInventoryHttpInvoker::instance(),
             ]],
             [],
             ['inventory.files' => ['plugin' => 'inventory', 'handler' => $fileUsageHandler]],
@@ -421,6 +423,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             'path' => '/inventory/ping',
             'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
+            'invoker' => IntegrationInventoryHttpInvoker::instance(),
         ]]);
 
         try {
@@ -678,6 +681,36 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         self::assertTrue($value === 1 || $value === '1');
 
         return 1;
+    }
+}
+
+/** @internal 集成测试插件 HTTP 静态执行器。 */
+final class IntegrationInventoryHttpInvoker implements PluginHttpInvokerInterface
+{
+    private static ?self $instance = null;
+
+    private function __construct()
+    {
+    }
+
+    public static function instance(): self
+    {
+        return self::$instance ??= new self();
+    }
+
+    /** @param list<mixed> $routeParams */
+    public function invoke(
+        string $handlerKey,
+        Request $request,
+        PluginConnectionIdentity $identity,
+        ConnectionRegistry $registry,
+        array $routeParams,
+    ): Response {
+        if ($handlerKey !== InventoryOrderController::class . '::ping') {
+            throw new ConnectionAccessException('集成测试插件 HTTP 处理器未登记');
+        }
+
+        return (new InventoryOrderController())->ping($request, $identity, $registry, ...$routeParams);
     }
 }
 

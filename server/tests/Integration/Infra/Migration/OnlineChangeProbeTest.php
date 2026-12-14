@@ -31,7 +31,7 @@ final class OnlineChangeProbeTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+            self::fail('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
         }
         $this->dir = sys_get_temp_dir() . '/online_change_probe_' . bin2hex(random_bytes(6));
         mkdir($this->dir, 0o700, true);

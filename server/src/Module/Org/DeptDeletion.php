@@ -47,10 +47,10 @@ final readonly class DeptDeletion
         $this->connection->transactional(function () use ($deptId, $expectedVersion): void {
             $locked = $this->depts->lockForUpdate($deptId);
             if ($locked === null) {
-                throw new DeptNotFoundException('部门不存在或已被删除');
+                throw new DeptNotFoundException('department does not exist or has been deleted');
             }
             if ($expectedVersion !== null && $locked->version !== $expectedVersion) {
-                throw new DeptStaleVersionException('这条刚被别人改过，刷新后再改');
+                throw new DeptStaleVersionException('department version changed concurrently');
             }
             $check = $this->buildCheck($deptId);
             if ($check->childCount > 0 && $check->userCount > 0) {
@@ -64,9 +64,9 @@ final readonly class DeptDeletion
             }
             if (!$this->depts->deleteWithVersion($deptId, $locked->version)) {
                 if ($this->depts->find($deptId) === null) {
-                    throw new DeptNotFoundException('部门不存在或已被删除');
+                    throw new DeptNotFoundException('department does not exist or has been deleted');
                 }
-                throw new DeptStaleVersionException('这条刚被别人改过，刷新后再改');
+                throw new DeptStaleVersionException('department version changed concurrently');
             }
             $this->roles->scopeToSelf(array_column($check->affectedRoles, 'id'));
         });
@@ -77,7 +77,7 @@ final readonly class DeptDeletion
     {
         $dept = $this->depts->find($deptId);
         if ($dept === null) {
-            throw new DeptNotFoundException('部门不存在或已被删除');
+            throw new DeptNotFoundException('department does not exist or has been deleted');
         }
 
         return $dept->version;
@@ -88,7 +88,7 @@ final readonly class DeptDeletion
     {
         $dept = $this->depts->find($deptId);
         if ($dept === null) {
-            throw new DeptNotFoundException('部门不存在或已被删除');
+            throw new DeptNotFoundException('department does not exist or has been deleted');
         }
         if ($afterVersionRead instanceof \Closure) {
             $afterVersionRead->__invoke($dept->version);

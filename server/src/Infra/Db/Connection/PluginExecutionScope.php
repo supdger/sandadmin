@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Db\Connection;
 
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Contract\Generated\PluginHttpInvoker;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Task\PluginTaskBindingProvider;
@@ -20,6 +21,7 @@ use Sandadmin\Task\TaskRun;
 use Sandadmin\Task\TaskRuntime;
 use Webman\Http\Request;
 use Webman\Http\Response;
+use Webman\Route\Route;
 
 /**
  * 宿主受信任插件执行边界：唯一有权签发与吊销 PluginConnectionIdentity 的内核对象。
@@ -97,7 +99,9 @@ final class PluginExecutionScope
                 $grant,
             );
 
-            return BizKernel::invokeHttpController($class, $action, $request, $identity, $this->connections);
+            $invoker = $catalog->httpInvoker($method, $path, $handlerKey) ?? new PluginHttpInvoker();
+
+            return $invoker->invoke($handlerKey, $request, $identity, $this->connections, self::routeParams($request));
         } finally {
             $state->revoke();
             $this->activeGrants->detach($grant);
@@ -181,6 +185,20 @@ final class PluginExecutionScope
             $state->revoke();
             $this->activeGrants->detach($grant);
         }
+    }
+
+    /** @return list<mixed> */
+    private static function routeParams(Request $request): array
+    {
+        // webman 的 route 属性文档漏标 null：手工构造或绕过管线时它确实尚未赋值。
+        $properties = get_object_vars($request);
+        $route = $properties['route'] ?? null;
+        if (!$route instanceof Route) {
+            return [];
+        }
+        $params = $route->param();
+
+        return is_array($params) ? array_values($params) : [];
     }
 
     /** 只认本执行域当前登记的对象实例；插件拿不到令牌，外部新建同名类实例也不能通过。 */

@@ -38,7 +38,7 @@ final class NotificationRepository
     public function listInboxCursor(int $userId, ?int $deptId, bool $unreadOnly, int $limit, \DateTimeImmutable $now, string $cursor = ''): CursorPage
     {
         if ($this->cursorCodec === null) {
-            throw new \RuntimeException('游标分页密钥未配置');
+            throw new \RuntimeException('cursor pagination key is not configured');
         }
         $scope = new CursorScope('notifications.index', $userId, $deptId, $unreadOnly, $limit);
         $position = $cursor === '' ? null : $this->cursorCodec->decode($cursor, $scope);
@@ -115,12 +115,12 @@ final class NotificationRepository
     private function normalizeCursorRow(array $row): array
     {
         if (!is_scalar($row['numeric_id'] ?? null) || !is_numeric($row['kind_rank'] ?? null) || !is_scalar($row['text'] ?? null)) {
-            throw new \RuntimeException('消息游标行形状不正确');
+            throw new \RuntimeException('invalid notification cursor row shape');
         }
         $event = $row['event_time'] ?? null;
         if (!$event instanceof \DateTimeImmutable) {
             if (!is_scalar($event)) {
-                throw new \RuntimeException('消息游标时间形状不正确');
+                throw new \RuntimeException('invalid notification cursor time shape');
             }
             $event = $this->parseDbTime((string) $event);
         }

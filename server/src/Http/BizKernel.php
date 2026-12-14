@@ -10,7 +10,6 @@ namespace Sandadmin\Http;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
-use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Infra\Log\RequestScope;
@@ -30,7 +29,6 @@ use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 use Webman\Http\Request;
 use Webman\Http\Response;
-use Webman\Route\Route;
 
 /** 一次请求里用的用户、部门、角色、岗位、选项服务。 */
 final readonly class BizKernel
@@ -137,7 +135,7 @@ final readonly class BizKernel
         ?string $requestId = null,
     ): Response {
         if (!$this->registry instanceof ConnectionRegistry) {
-            throw new ConnectionAccessException('HTTP 调度内核未绑定连接注册表，不能签发插件连接身份');
+            throw new ConnectionAccessException('HTTP dispatch kernel is not bound to a connection registry');
         }
         $registry = $this->registry;
         // 手工装配（未走 fromConnection）的内核在此补冻结：本地登记表只是候选，
@@ -169,40 +167,6 @@ final readonly class BizKernel
                 }
             }
         }
-    }
-
-    /**
-     * 插件控制器动态解析的唯一落点，由插件执行域在签发身份后内部调用。
-     * class/action 必须先完成登记键与存在性核验；TypePHP 禁动态调用的例外只限这两行，
-     * 不得扩散到业务代码。本方法只是执行管道：没有可签发身份就不构成能力。
-     *
-     * @internal 仅供 PluginExecutionScope 在冻结登记表核验通过后调用。
-     * @param class-string $class
-     */
-    public static function invokeHttpController(
-        string $class,
-        string $action,
-        Request $request,
-        PluginConnectionIdentity $identity,
-        ConnectionRegistry $registry,
-    ): Response {
-        $controller = new $class();
-        $routeParams = [];
-        // webman 的 route 属性文档漏标 null：手工构造或绕过管线时它确实尚未赋值。
-        $properties = get_object_vars($request);
-        $route = $properties['route'] ?? null;
-        if ($route instanceof Route) {
-            $params = $route->param();
-            if (is_array($params)) {
-                $routeParams = array_values($params);
-            }
-        }
-        $response = $controller->$action($request, $identity, $registry, ...$routeParams);
-        if (!$response instanceof Response) {
-            throw new \RuntimeException('插件 HTTP 处理器必须返回 Response');
-        }
-
-        return $response;
     }
 
     // 哨兵块里的身份实现只存在于开发构建，发布打包时整段剔除。

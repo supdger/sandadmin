@@ -21,28 +21,34 @@ final class LegacyIdGrantTest extends PgFileCase
 {
     private const ROLE = 'sand_legacy_probe';
 
-    public function testPostgresProbeUsesDocumentedNarrowGrants(): void
+    public function testProbeUsesDocumentedNarrowGrants(): void
     {
-        if (!SqlDialect::fromPdo(self::pdo())->isPostgresql()) {
-            self::markTestSkipped('MySQL 不使用 pg_control_system');
-        }
+        $dialect = SqlDialect::fromPdo(self::pdo());
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $config = DatabaseConfig::normalize(['url' => $url]);
         $this->dropRole();
-        self::pdo()->exec('CREATE ROLE ' . self::ROLE . " LOGIN PASSWORD 'probe_pw'");
-        self::pdo()->exec('GRANT USAGE ON SCHEMA public TO ' . self::ROLE);
-        self::pdo()->exec('GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO ' . self::ROLE);
-        self::pdo()->exec('GRANT SELECT ON sand_system_file, sand_system_session, sand_system_lifecycle_request, sand_system_audit_log, sand_system_idempotency_key, sand_system_task_run TO ' . self::ROLE);
-        self::pdo()->exec('GRANT SELECT ON SEQUENCE sand_system_file_id_seq, sand_system_session_id_seq, sand_system_lifecycle_request_id_seq, sand_system_audit_log_id_seq, sand_system_idempotency_key_id_seq, sand_system_task_run_id_seq TO ' . self::ROLE);
-        self::pdo()->exec('GRANT SELECT, INSERT ON sand_system_setting TO ' . self::ROLE);
+        if ($dialect->isPostgresql()) {
+            self::pdo()->exec('CREATE ROLE ' . self::ROLE . " LOGIN PASSWORD 'probe_pw'");
+            self::pdo()->exec('GRANT USAGE ON SCHEMA public TO ' . self::ROLE);
+            self::pdo()->exec('GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO ' . self::ROLE);
+            self::pdo()->exec('GRANT SELECT ON sand_system_file, sand_system_session, sand_system_lifecycle_request, sand_system_audit_log, sand_system_idempotency_key, sand_system_task_run TO ' . self::ROLE);
+            self::pdo()->exec('GRANT SELECT ON SEQUENCE sand_system_file_id_seq, sand_system_session_id_seq, sand_system_lifecycle_request_id_seq, sand_system_audit_log_id_seq, sand_system_idempotency_key_id_seq, sand_system_task_run_id_seq TO ' . self::ROLE);
+            self::pdo()->exec('GRANT SELECT, INSERT ON sand_system_setting TO ' . self::ROLE);
+        } else {
+            self::pdo()->exec("CREATE USER '" . self::ROLE . "'@'%' IDENTIFIED BY 'probe_pw'");
+            foreach (['sand_system_file', 'sand_system_session', 'sand_system_lifecycle_request', 'sand_system_audit_log', 'sand_system_idempotency_key', 'sand_system_task_run'] as $table) {
+                self::pdo()->exec('GRANT SELECT ON `' . $config['dbname'] . '`.' . $table . " TO '" . self::ROLE . "'@'%'");
+            }
+            self::pdo()->exec('GRANT SELECT, INSERT ON `' . $config['dbname'] . "`.sand_system_setting TO '" . self::ROLE . "'@'%'");
+        }
         try {
-            $url = getenv('SAND_TEST_DB_URL');
-            self::assertIsString($url);
-            $config = DatabaseConfig::normalize(['url' => $url]);
             $probe = new \PDO(DatabaseConfig::buildPdoDsn($config), self::ROLE, 'probe_pw');
             self::assertSame(LegacyIdTarget::digestPdo(self::pdo()), LegacyIdTarget::digestPdo($probe));
             $watermarks = LegacyIdWatermark::readPdo($probe);
             self::assertNotEmpty($watermarks);
             foreach ($watermarks as $row) {
-                self::assertTrue($row['sequence_stable']);
+                self::assertSame($dialect->isPostgresql(), $row['sequence_stable']);
             }
             $probe->beginTransaction();
             try {
@@ -68,6 +74,12 @@ final class LegacyIdGrantTest extends PgFileCase
 
     private function dropRole(): void
     {
+        $dialect = SqlDialect::fromPdo(self::pdo());
+        if ($dialect->isMysql()) {
+            self::pdo()->exec("DROP USER IF EXISTS '" . self::ROLE . "'@'%'");
+
+            return;
+        }
         // 按角色目录判断，避免重复执行用例时残留。
         $statement = self::pdo()->prepare('SELECT 1 FROM pg_roles WHERE rolname = :role');
         $statement->execute(['role' => self::ROLE]);
@@ -80,4 +92,5 @@ final class LegacyIdGrantTest extends PgFileCase
         self::pdo()->exec('REVOKE USAGE ON SCHEMA public FROM ' . self::ROLE);
         self::pdo()->exec('DROP ROLE ' . self::ROLE);
     }
+
 }

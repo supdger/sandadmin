@@ -23,10 +23,8 @@ use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Lock\DatabaseLeaseLock;
 use Sandadmin\Infra\Lock\LockRegistry;
 use Sandadmin\Infra\Lock\LockUnavailable;
-use Sandadmin\Infra\Id\LeasedSnowflake;
-use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
-use Sandadmin\Tests\Support\FakeNodeCommand;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /**
  * 预热激活真库验证：签核白名单、Redis 入口健康、整批复读元数据、
@@ -50,7 +48,7 @@ final class CachePrewarmTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
+            self::fail('需要 SAND_TEST_DB_URL 指向临时 PostgreSQL 或 MySQL 8.4');
         }
         $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse(self::$url));
         $this->conn->executeStatement('DELETE FROM sand_system_cache');
@@ -268,15 +266,7 @@ final class CachePrewarmTest extends TestCase
         if ($pid === 0) {
             try {
                 SnowflakeRuntime::reset();
-                $nodeCommand = new FakeNodeCommand();
-                $window = $nodeCommand->acquire(100);
-                SnowflakeRuntime::mount(new LeasedSnowflake(
-                    new SnowflakeGenerator(100),
-                    $window,
-                    $nodeCommand,
-                    10,
-                    getmypid() ?: 1,
-                ));
+                SnowflakeRuntime::mount(IntegrationSnowflakeFactory::create());
                 $childConn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
                 $childLock = new DatabaseLeaseLock(
                     $childConn,

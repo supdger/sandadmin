@@ -19,7 +19,7 @@ final readonly class CursorScope
         public ?\DateTimeImmutable $cutoffTime = null,
     ) {
         if ($operation === '' || $userId <= 0 || $limit < 1 || $limit > 100) {
-            throw new \InvalidArgumentException('游标范围不合法');
+            throw new \InvalidArgumentException('invalid cursor range');
         }
     }
 
@@ -31,7 +31,7 @@ final readonly class CursorScope
     public function cutoffTimeText(): string
     {
         if (!$this->cutoffTime instanceof \DateTimeImmutable) {
-            throw new \InvalidArgumentException('游标截止缺失');
+            throw new \InvalidArgumentException('cursor cutoff is missing');
         }
 
         return $this->cutoffTime->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
@@ -49,7 +49,7 @@ final readonly class CursorScope
             'cutoff_time' => $cutoffTime ?? $this->cutoffTimeText(),
         ], JSON_UNESCAPED_SLASHES);
         if (!is_string($payload)) {
-            throw new \RuntimeException('游标范围编码失败');
+            throw new \RuntimeException('cursor range encoding failed');
         }
 
         return hash('sha256', $payload);

@@ -278,6 +278,21 @@ final class NotificationRepositoryTest extends TestCase
             ],
         );
 
+        // PostgreSQL 只有在表统计足够接近真实分页负载时才会选择部分发布时间索引；
+        // 单行空表上主键扫一行本来就是更优计划，不能据此验证游标分页索引。
+        for ($seq = 1; $seq <= 160; $seq++) {
+            $time = (new \DateTimeImmutable('2025-12-01T00:00:00+00:00'))->modify('+' . $seq . ' minute')->format(DATE_ATOM);
+            NotificationFixture::insertAnnouncement(self::$conn, [
+                'title' => 'cknotif背景' . $seq,
+                'published_time' => $time,
+                'create_time' => $time,
+                'update_time' => $time,
+            ]);
+        }
+        if (SqlDialect::fromConnection(self::$conn)->isPostgresql()) {
+            self::$conn->executeStatement('ANALYZE sand_system_announcement');
+        }
+
         self::$sqlRecorder->clear();
         $first = $this->inbox->listInboxCursor(self::$userId, null, false, 1, $this->now());
         self::assertSame('announcement', $first->items[0]['kind'] ?? null, '同时同号时公告秩 1 排在通知秩 0 前');

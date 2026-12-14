@@ -17,12 +17,12 @@ final readonly class CursorPosition
         public ?\DateTimeImmutable $cutoffTime = null,
     ) {
         if ($kindRank < 0) {
-            throw new \InvalidArgumentException('kind_rank 不能为负数');
+            throw new \InvalidArgumentException('kind_rank must not be negative');
         }
         if (preg_match('/^[1-9][0-9]{0,18}$/', $numericId) !== 1
             || (strlen($numericId) === 19 && strcmp($numericId, '9223372036854775807') > 0)
         ) {
-            throw new \InvalidArgumentException('numeric_id 必须是 signed bigint 正整数十进制字符串');
+            throw new \InvalidArgumentException('numeric_id must be a positive signed bigint decimal string');
         }
     }
 

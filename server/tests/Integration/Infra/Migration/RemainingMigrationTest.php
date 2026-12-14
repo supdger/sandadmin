@@ -52,7 +52,7 @@ final class RemainingMigrationTest extends TestCase
     protected function setUp(): void
     {
         if (self::$url === null) {
-            self::markTestSkipped('需要 SAND_MIGRATION_TEST_DB_URL 指向预分配隔离 PostgreSQL 或 MySQL 8.4 测试库');
+            self::fail('需要 SAND_MIGRATION_TEST_DB_URL 指向预分配隔离 PostgreSQL 或 MySQL 8.4 测试库');
         }
         $this->appEnvBackup = getenv('APP_ENV');
         putenv('APP_ENV=test');

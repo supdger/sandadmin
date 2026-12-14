@@ -30,6 +30,7 @@ use Sandadmin\Infra\Db\Connection\PluginExecutionScope;
 use Sandadmin\Infra\Db\Connection\PluginIdentityState;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Application\Plugin\PluginHttpInvokerInterface;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\Migration\MigrationCommand;
@@ -316,6 +317,7 @@ final class ConnectionRegistryTest extends TestCase
             'path' => '/inventory/ping',
             'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
+            'invoker' => InventoryPluginHttpInvoker::instance(),
         ]]);
         BizKernel::fromRegistry($registry, null, $copy);
         $withoutCatalog = BizKernel::fromRegistry($registry);
@@ -1197,10 +1199,50 @@ final class ConnectionRegistryTest extends TestCase
                 'path' => '/inventory/ping',
                 'handler' => $handler,
                 'plugin' => $code,
+                'invoker' => InventoryPluginHttpInvoker::instance(),
             ]],
         );
 
         return BizKernel::fromRegistry($registry, $plugins, $catalog);
+    }
+}
+
+/** 单测静态执行器：按登记键显式调用本文件里的真实控制器，不做动态分派。 */
+final class InventoryPluginHttpInvoker implements PluginHttpInvokerInterface
+{
+    private static ?self $instance = null;
+
+    private function __construct()
+    {
+    }
+
+    public static function instance(): self
+    {
+        return self::$instance ??= new self();
+    }
+
+    /** @param list<mixed> $routeParams */
+    public function invoke(
+        string $handlerKey,
+        Request $request,
+        PluginConnectionIdentity $identity,
+        ConnectionRegistry $registry,
+        array $routeParams,
+    ): Response {
+        $controller = new InventoryOrderController();
+        $response = match ($handlerKey) {
+            InventoryOrderController::class . '::ping' => $controller->ping($request, $identity, $registry, ...$routeParams),
+            InventoryOrderController::class . '::identity' => $controller->identity($request, $identity, $registry, ...$routeParams),
+            InventoryOrderController::class . '::clonedIdentity' => $controller->clonedIdentity($request, $identity, $registry, ...$routeParams),
+            InventoryOrderController::class . '::foreignOrders' => $controller->foreignOrders($request, $identity, $registry, ...$routeParams),
+            InventoryOrderController::class . '::broken' => $controller->broken($request, $identity, $registry, ...$routeParams),
+            default => throw new ConnectionAccessException('单测插件 HTTP 处理器未登记'),
+        };
+        if (!$response instanceof Response) {
+            throw new \RuntimeException('插件 HTTP 处理器必须返回 Response');
+        }
+
+        return $response;
     }
 }
 

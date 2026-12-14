@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
@@ -416,7 +417,7 @@ final class UserService
             );
             foreach ($leaderRows as $leaderRow) {
                 if (OrgSql::int($leaderRow['version'] ?? null) >= PHP_INT_MAX) {
-                    throw OrgException::invalid(['version' => ['部门版本已到上限，请先由管理员处理数据版本']]);
+                    throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_exhausted')]]);
                 }
                 $affected = $this->connection->executeStatement(
                     'UPDATE sand_system_dept SET leader_id = NULL, version = version + 1, update_time = CURRENT_TIMESTAMP'
