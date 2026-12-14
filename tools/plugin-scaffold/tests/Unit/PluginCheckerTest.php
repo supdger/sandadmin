@@ -99,6 +99,26 @@ final class PluginCheckerTest extends TestCase
         self::assertSame([], (new PluginChecker())->check($root));
     }
 
+    public function testAcceptsCopyProgramInsideQuotedValue(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/0001_create_record.sql';
+        file_put_contents($file, (string) file_get_contents($file) . "\nINSERT INTO sand_oa_record (id, org_id, title, state) VALUES (1, 1, 'Copy of Program', 'draft');\n");
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertNotContains('PostgreSQL 迁移含禁止内容 COPY ... PROGRAM：0001_create_record.sql', $problems);
+    }
+
+    public function testFindsCopyProgramStatement(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/0001_create_record.sql';
+        file_put_contents($file, (string) file_get_contents($file) . "\nCOPY sand_oa_record FROM PROGRAM 'cat /tmp/input';\n");
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('PostgreSQL 迁移含禁止内容 COPY ... PROGRAM：0001_create_record.sql', $problems);
+    }
+
     public function testFindsGrantStatement(): void
     {
         $root = $this->makePlugin();

@@ -229,10 +229,10 @@ final class PluginChecker
             $problems[] = $label . ' 迁移含禁止内容 sand_system_：' . basename($file);
         }
         foreach ([
-            'GRANT' => '/\bGRANT\b/i',
-            'CREATE FUNCTION' => '/\bCREATE\s+FUNCTION\b/i',
-            'COPY ... PROGRAM' => '/\bCOPY\b[^;]*\bPROGRAM\b/is',
-            'LOAD DATA' => '/\bLOAD\s+DATA\b/i',
+            'GRANT' => '/(?:^|;)\s*GRANT\b/i',
+            'CREATE FUNCTION' => '/(?:^|;)\s*CREATE\s+FUNCTION\b/i',
+            'COPY ... PROGRAM' => '/(?:^|;)\s*COPY\b[^;]*\bPROGRAM\b/is',
+            'LOAD DATA' => '/(?:^|;)\s*LOAD\s+DATA\b/i',
         ] as $needle => $pattern) {
             if (preg_match($pattern, $sql) === 1) {
                 $problems[] = $label . ' 迁移含禁止内容 ' . $needle . '：' . basename($file);
