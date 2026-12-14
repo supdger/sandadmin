@@ -283,7 +283,7 @@ export function RolesPage() {
               size="small"
               type="primary"
               onClick={() =>
-                navigate(`/system/user?role_id=${encodeURIComponent(role.id)}`)
+                navigate(`/system/role/${encodeURIComponent(role.id)}/members`)
               }
             >
               {t('roles.usersCount', { count: role.user_count })}

@@ -1,3 +1,5 @@
+import { setCurrentOrgId } from './orgContext';
+
 const STORAGE_KEY = 'sandadmin.token';
 
 function storage(): Storage | null {
@@ -41,4 +43,6 @@ export function clearToken(): void {
   } catch {
     // storage unavailable — nothing to clear
   }
+  // 组织上下文是会话内状态，退出或会话失效时不能留给下一位登录者。
+  setCurrentOrgId(null);
 }

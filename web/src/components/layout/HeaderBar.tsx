@@ -5,6 +5,7 @@ import { IconButton, Layout } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 
 import { NotificationBell } from '@/layouts/NotificationBell';
+import { OrgSwitcher } from '@/pages/iam/org/OrgSwitcher';
 import { useThemeMode } from '@/layouts/themeMode';
 import { UserMenu } from '@/layouts/UserMenu';
 import { setSidebarCollapsed, useLayoutSettings } from '@/stores/layout';
@@ -42,6 +43,7 @@ export function HeaderBar({
 
   const defaultActions = (
     <>
+      <OrgSwitcher />
       <NotificationBell />
       <IconButton
         theme="borderless"

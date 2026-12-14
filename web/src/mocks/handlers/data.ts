@@ -277,12 +277,11 @@ const MEDIA_BY_KIND: Record<FileRecord['kind'], string> = {
  * 图片类文件统一返回这段真实 PNG 字节（64×64 双色块）。
  * 之前回 SVG 文本却标 image/png，浏览器解码失败，缩略图破图。
  */
-const MOCK_IMAGE_PNG = Uint8Array.from(
-  atob(
-    'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAA+klEQVR4nO3YsQ2DQBAF0a2PptylK3AB7gAKAC6agBETXPik0Wb3Z/vs++p9f//ls/sxxxP+9gCGeMJfHsAST/jTAUzxhB9zPOHHHE/4MccTfszxhF8e4OnxhL89gCGe8JcHsMQT/nQAUzzhxxxP+DHHE37M8YRffoefHk/49gBzPOHbA8zxhG8PMMcTvj3AHE/49gBzPOHbA8zxhG8PMMcTvj3AHE/49gBzPOHbA8zxhG8PMMcTvj3AHE/49gBzPOHbA8zxhG8PMMcTvj3AHE/49gBzPOHbA8zxhG8PMMcT/vV7wAGdvIL+KNETaAAAAABJRU5ErkJggg==',
-  ),
-  (char) => char.charCodeAt(0),
-);
+export const MOCK_IMAGE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAA+klEQVR4nO3YsQ2DQBAF0a2PptylK3AB7gAKAC6agBETXPik0Wb3Z/vs++p9f//ls/sxxxP+9gCGeMJfHsAST/jTAUzxhB9zPOHHHE/4MccTfszxhF8e4OnxhL89gCGe8JcHsMQT/nQAUzzhxxxP+DHHE37M8YRffoefHk/49gBzPOHbA8zxhG8PMMcTvj3AHE/49gBzPOHbA8zxhG8PMMcTvj3AHE/49gBzPOHbA8zxhG8PMMcTvj3AHE/49gBzPOHbA8zxhG8PMMcTvj3AHE/49gBzPOHbA8zxhG8PMMcT/vV7wAGdvIL+KNETaAAAAABJRU5ErkJggg==';
+export const MOCK_IMAGE_PNG_URL = `data:image/png;base64,${MOCK_IMAGE_PNG_BASE64}`;
+
+const MOCK_IMAGE_PNG = Uint8Array.from(atob(MOCK_IMAGE_PNG_BASE64), (char) => char.charCodeAt(0));
 
 function fileRecord(seed: FileSeed, index: number): FileRecord {
   const [uploaderId, uploaderName] = UPLOADERS[seed.uploader % UPLOADERS.length];
@@ -825,18 +824,19 @@ export default [
     if ('denied' in auth) return auth.denied;
     const form = await request.formData();
     const file = form.get('file');
-    if (!(file instanceof File)) {
+    if (!file || typeof file !== 'object' || !('name' in file) || !('size' in file)) {
       return failV1(422, 'VALIDATION_FAILED', '请选择要上传的文件', { file: ['请选择要上传的文件'] });
     }
+    const upload = file as File;
     fileSeq += 1;
     const usage = form.get('usage');
     const visibility = form.get('visibility');
     const created: FileRecord = {
       id: `file-${String(fileSeq).padStart(3, '0')}`,
-      original_name: file.name,
-      kind: kindOfName(file.name),
-      media_type: mediaOfName(file.name, file.type || 'application/octet-stream'),
-      size_bytes: file.size,
+      original_name: upload.name,
+      kind: kindOfName(upload.name),
+      media_type: mediaOfName(upload.name, upload.type || 'application/octet-stream'),
+      size_bytes: upload.size,
       usage_state: typeof usage === 'string' && usage ? 'used' : 'unused',
       usage_label: usageLabelOf(typeof usage === 'string' ? usage : null),
       visibility: visibility === 'public' ? 'public' : 'private',

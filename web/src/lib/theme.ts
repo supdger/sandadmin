@@ -18,15 +18,16 @@ interface ColorTokens {
   hover: string;
   active: string;
   light: string;
+  darkLight: string;
 }
 
 /** 各档主题色的 Semi 变量取值；blue 即 Semi 默认色。 */
 const COLOR_TOKENS: Record<ThemeColor, ColorTokens> = {
-  blue: { primary: '#1664ff', hover: '#4683f9', active: '#074bd9', light: '#eaf1ff' },
-  violet: { primary: '#6941c6', hover: '#855ed8', active: '#4f2d9e', light: '#f1eafd' },
-  green: { primary: '#099250', hover: '#2cb16f', active: '#077341', light: '#e6f7ee' },
-  orange: { primary: '#e8590c', hover: '#f07c36', active: '#c44b05', light: '#fdf0e5' },
-  red: { primary: '#d92d20', hover: '#e35347', active: '#b42318', light: '#fdecea' },
+  blue: { primary: '#1664ff', hover: '#4683f9', active: '#074bd9', light: '#eaf1ff', darkLight: 'rgba(22, 100, 255, 0.2)' },
+  violet: { primary: '#6941c6', hover: '#855ed8', active: '#4f2d9e', light: '#f1eafd', darkLight: 'rgba(105, 65, 198, 0.2)' },
+  green: { primary: '#099250', hover: '#2cb16f', active: '#077341', light: '#e6f7ee', darkLight: 'rgba(9, 146, 80, 0.2)' },
+  orange: { primary: '#e8590c', hover: '#f07c36', active: '#c44b05', light: '#fdf0e5', darkLight: 'rgba(232, 89, 12, 0.2)' },
+  red: { primary: '#d92d20', hover: '#e35347', active: '#b42318', light: '#fdecea', darkLight: 'rgba(217, 45, 32, 0.2)' },
 };
 
 const THEME_PREF_KEY = 'theme';
@@ -79,12 +80,16 @@ export function applyThemeColor(color: ThemeColor): void {
   style.setProperty('--semi-color-primary', tokens.primary);
   style.setProperty('--semi-color-primary-hover', tokens.hover);
   style.setProperty('--semi-color-primary-active', tokens.active);
-  style.setProperty('--semi-color-primary-light-default', tokens.light);
+  style.setProperty(
+    '--semi-color-primary-light-default',
+    document.body.getAttribute('theme-mode') === 'dark' ? tokens.darkLight : tokens.light,
+  );
 }
 
 export function setTheme(mode: ThemeMode): void {
   savePref(THEME_PREF_KEY, mode);
   applyTheme(mode);
+  applyThemeColor(getStoredColor());
 }
 
 export function setThemeColor(color: ThemeColor): void {
@@ -98,6 +103,9 @@ export function initTheme(): void {
   applyTheme(mode);
   applyThemeColor(getStoredColor());
   if (mode === 'auto' && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    window.matchMedia(MEDIA_QUERY).addEventListener('change', () => applyTheme('auto'));
+    window.matchMedia(MEDIA_QUERY).addEventListener('change', () => {
+      applyTheme('auto');
+      applyThemeColor(getStoredColor());
+    });
   }
 }

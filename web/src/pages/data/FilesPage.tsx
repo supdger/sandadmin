@@ -9,6 +9,7 @@ import {
   Input,
   Modal,
   Pagination,
+  Progress,
   Radio,
   Select,
   Skeleton,
@@ -35,14 +36,15 @@ import {
   downloadFile,
   getTask,
   listFiles,
-  uploadFile,
+  uploadFileTask,
   type FileObject,
 } from '@/api/v1/files';
 import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
 import { useCan } from '@/hooks/useCan';
-import { adminErrorMessage } from '@/lib/adminError';
+import { adminErrorMessage, isAdminForbidden } from '@/lib/adminError';
+import { isAdminApiError } from '@/lib/adminClient';
 import { FileThumb } from './FileThumb';
 import { blobObjectUrl, isPdfPreview, openBlobTab, saveBlob } from './fileActions';
 import { formatBytes as formatSize, formatDateTime as formatTime, toDateKey } from './format';
@@ -58,12 +60,14 @@ const VIEW_STORAGE_KEY = 'sand.data.files.view';
 const KIND_OPTIONS = ['image', 'document', 'sheet', 'archive', 'other'] as const;
 const USAGE_OPTIONS = ['used', 'unused', 'unknown'] as const;
 
-type UploadStatus = 'uploading' | 'done' | 'failed';
+type UploadStatus = 'uploading' | 'done' | 'failed' | 'cancelled';
 
 interface UploadItem {
   key: string;
   name: string;
+  file: File;
   status: UploadStatus;
+  progress: number;
   error?: string;
 }
 
@@ -115,6 +119,15 @@ export function FilesPage() {
   const [moreOpenId, setMoreOpenId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
+  const uploadAbortRef = useRef(new Map<string, () => void>());
+
+  useEffect(() => {
+    const tasks = uploadAbortRef.current;
+    return () => {
+      for (const abort of tasks.values()) abort();
+      tasks.clear();
+    };
+  }, []);
 
   // 输入防抖后写回 URL；关键词真正变化时回到第一页。
   const prevKeyword = useRef(debouncedKeyword);
@@ -153,7 +166,7 @@ export function FilesPage() {
     queryFn: () => listFiles(apiParams),
   });
 
-  // 页头「已用」汇总：拉一页足够大的全量做求和（mock 与真实后端 page_size 上限一致）。
+  // 页头「已用」汇总：拉一页足够大的全量做求和（与接口 page_size 上限一致）。
   const space = useQuery({
     queryKey: [...FILES_QUERY_KEY, 'space'],
     queryFn: () => listFiles({ page: 1, page_size: 100 }),
@@ -188,6 +201,43 @@ export function FilesPage() {
 
   /* 上传 */
 
+  const runUpload = (file: File, key: string): Promise<boolean> => {
+    const task = uploadFileTask(file, {
+      onProgress: (progress) => {
+        setUploads((prev) =>
+          prev.map((u) => (u.key === key ? { ...u, progress: progress.percent } : u)),
+        );
+      },
+    });
+    uploadAbortRef.current.set(key, task.abort);
+    return task.promise.then(
+      () => {
+        uploadAbortRef.current.delete(key);
+        setUploads((prev) =>
+          prev.map((u) => (u.key === key ? { ...u, status: 'done' as const, progress: 100, error: undefined } : u)),
+        );
+        invalidateFiles();
+        return true;
+      },
+      (error: unknown) => {
+        uploadAbortRef.current.delete(key);
+        const cancelled = isAdminApiError(error) && error.code === 'UPLOAD_CANCELLED';
+        setUploads((prev) =>
+          prev.map((u) =>
+            u.key === key
+              ? {
+                  ...u,
+                  status: cancelled ? ('cancelled' as const) : ('failed' as const),
+                  error: cancelled ? undefined : adminErrorMessage(error, t('uploadFailed')),
+                }
+              : u,
+          ),
+        );
+        return false;
+      },
+    );
+  };
+
   const startUploads = (fileList: File[]) => {
     const accepted = fileList.filter((file) => {
       if (file.size > MAX_FILE_BYTES) {
@@ -201,34 +251,31 @@ export function FilesPage() {
     const items = accepted.map((file, i) => ({
       key: `${Date.now()}-${i}-${file.name}`,
       name: file.name,
+      file,
       status: 'uploading' as const,
+      progress: 0,
     }));
     setUploads((prev) => [...items, ...prev]);
 
-    void Promise.allSettled(
-      accepted.map((file, i) =>
-        uploadFile(file).then(
-          () => {
-            setUploads((prev) =>
-              prev.map((u) => (u.key === items[i].key ? { ...u, status: 'done' as const } : u)),
-            );
-          },
-          (error: unknown) => {
-            setUploads((prev) =>
-              prev.map((u) =>
-                u.key === items[i].key
-                  ? { ...u, status: 'failed' as const, error: adminErrorMessage(error, t('downloadFailed')) }
-                  : u,
-              ),
-            );
-          },
-        ),
-      ),
-    ).then((results) => {
-      const done = results.filter((r) => r.status === 'fulfilled').length;
+    void Promise.all(accepted.map((file, i) => runUpload(file, items[i].key))).then((results) => {
+      const done = results.filter(Boolean).length;
       if (done > 0) {
         Toast.success(t('uploaded', { count: done }));
-        invalidateFiles();
+      }
+    });
+  };
+
+  const cancelUpload = (key: string) => {
+    uploadAbortRef.current.get(key)?.();
+  };
+
+  const retryUpload = (item: UploadItem) => {
+    setUploads((prev) =>
+      prev.map((u) => (u.key === item.key ? { ...u, status: 'uploading' as const, progress: 0, error: undefined } : u)),
+    );
+    void runUpload(item.file, item.key).then((done) => {
+      if (done) {
+        Toast.success(t('uploaded', { count: 1 }));
       }
     });
   };
@@ -397,7 +444,7 @@ export function FilesPage() {
     setCleanupRunning(true);
     try {
       const accepted = await cleanupFiles();
-      // 轮询任务直到结束；mock 立即成功，真实后端为异步任务。
+      // 轮询任务直到结束；开发环境可能立即成功，真实后端为异步任务。
       for (let i = 0; i < 40; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 800));
         const task = await getTask(accepted.task_id);
@@ -701,15 +748,42 @@ export function FilesPage() {
         <div className="flex flex-col gap-1 rounded-lg border border-[var(--semi-color-border)] p-3">
           {uploads.slice(0, 5).map((u) => (
             <div key={u.key} className="flex items-center gap-2 text-sm">
-              <Typography.Text ellipsis={{ showTooltip: true }} className="min-w-0 flex-1">
+              <Typography.Text ellipsis={{ showTooltip: true }} className="w-48 shrink-0">
                 {u.name}
               </Typography.Text>
+              <div className="min-w-32 flex-1">
+                {u.status === 'uploading' ? (
+                  <Progress percent={u.progress} showInfo size="small" aria-label={t('uploadPanel.progress', { name: u.name })} />
+                ) : null}
+              </div>
               {u.status === 'uploading' ? (
-                <Tag color="blue" size="small">{t('uploadPanel.uploading')}</Tag>
+                <>
+                  <Tag color="blue" size="small">{t('uploadPanel.uploading')}</Tag>
+                  <Button size="small" theme="borderless" onClick={() => cancelUpload(u.key)}>
+                    {t('uploadPanel.cancel')}
+                  </Button>
+                </>
               ) : u.status === 'done' ? (
                 <Tag color="green" size="small">{t('uploadPanel.done')}</Tag>
+              ) : u.status === 'cancelled' ? (
+                <>
+                  <Tag color="grey" size="small">{t('uploadPanel.cancelled')}</Tag>
+                  <Button size="small" theme="borderless" onClick={() => retryUpload(u)}>
+                    {t('uploadPanel.retry')}
+                  </Button>
+                </>
               ) : (
-                <Tag color="red" size="small">{t('uploadPanel.failed')}</Tag>
+                <>
+                  <Tag color="red" size="small">{t('uploadPanel.failed')}</Tag>
+                  {u.error ? (
+                    <Typography.Text type="danger" size="small" ellipsis={{ showTooltip: true }} className="max-w-64">
+                      {u.error}
+                    </Typography.Text>
+                  ) : null}
+                  <Button size="small" theme="borderless" onClick={() => retryUpload(u)}>
+                    {t('uploadPanel.retry')}
+                  </Button>
+                </>
               )}
             </div>
           ))}
@@ -722,7 +796,7 @@ export function FilesPage() {
         </div>
       ) : files.isError ? (
         <div className="rounded-lg border border-[var(--semi-color-border)] p-4">
-          <ErrorState kind="error" error={files.error} onRetry={() => void files.refetch()} showHome={false} />
+          <ErrorState kind={isAdminForbidden(files.error) ? '403' : 'error'} error={files.error} onRetry={() => void files.refetch()} showHome={false} />
         </div>
       ) : view === 'list' ? (
         <Table<FileObject>

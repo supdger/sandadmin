@@ -1,3 +1,4 @@
+import { SudoApprovalModal } from '@/pages/security/components/SudoApprovalModal';
 import { useGlobalUi, closeSettings } from './globalUi';
 import { ScreenLock } from './ScreenLock';
 import { SettingsPanel } from './SettingsPanel';
@@ -11,6 +12,7 @@ export function GlobalMount() {
   return (
     <>
       <SettingsPanel open={settingsOpen} onClose={closeSettings} />
+      <SudoApprovalModal />
       {screenLocked ? <ScreenLock /> : null}
     </>
   );

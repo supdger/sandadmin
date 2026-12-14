@@ -241,6 +241,26 @@ describe('adminClient', () => {
     clearToken();
   });
 
+  it('omits browser credentials on cross-origin bearer fallback requests', async () => {
+    setToken('t-cross');
+    const originalBaseUrl = env.apiBaseUrl;
+    env.apiBaseUrl = 'https://api.example.test/api';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    server.use(
+      http.get('https://api.example.test/api/admin/v1/test/cors', () => ok({})),
+    );
+
+    try {
+      await adminGet('/test/cors');
+      const init = fetchSpy.mock.calls[0]?.[1];
+      expect(init?.credentials).toBe('same-origin');
+    } finally {
+      env.apiBaseUrl = originalBaseUrl;
+      clearToken();
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('notifies authz subscribers only when X-Authz-Version changes', () => {
     resetAuthzVersion();
     const listener = vi.fn();

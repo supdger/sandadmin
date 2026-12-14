@@ -16,7 +16,7 @@ export default {
   checkAgain: '再检查一次',
 
   changesTitle: '你会看到的变化',
-  bundledTitle: '这些插件会一起升级',
+  bundledTitle: '这些插件会一起升级：',
   bundledEmpty: '本次只升级系统本身',
 
   upgrading: '正在升级系统',

@@ -316,7 +316,7 @@ function dashboardSummary(user: MockUser) {
       value: 128,
       unit: '人',
       sub: { text: '本月新增 6 人', tone: 'plain' },
-      link: '/permission/user',
+      link: '/system/user',
       error: null,
     });
   }
@@ -336,7 +336,7 @@ function dashboardSummary(user: MockUser) {
       value: 2340,
       unit: '次',
       sub: { text: '比上月多 12%', tone: 'up' },
-      link: '/plugin/sand-ai/records',
+      link: '/ai/studio',
       error: null,
     });
   }
@@ -346,7 +346,7 @@ function dashboardSummary(user: MockUser) {
       value: 5,
       unit: '件',
       sub: { text: '2 件已超时', tone: 'warning' },
-      link: '/workflow/todo',
+      link: '/todos',
       error: null,
     });
   }
@@ -450,6 +450,9 @@ export default [
       forbid_weak: true,
       forbid_same_as_username: true,
       forbid_same_as_previous: 3,
+      rotation_enabled: true,
+      expire_days: 90,
+      password_expired: false,
     });
   }),
 
@@ -613,7 +616,7 @@ export default [
         level: 'warning',
         text_key: 'pluginUpgrade',
         params: { count: 2 },
-        action: { label_key: 'goUpgrade', link: '/system/plugin' },
+        action: { label_key: 'goUpgrade', link: '/system/plugins' },
       });
     }
     if (!hasPermission(auth.user, 'sand_ai:provider:index')) {
@@ -622,7 +625,7 @@ export default [
         level: 'info',
         text_key: 'aiProviderMissing',
         params: null,
-        action: { label_key: 'goConnect', link: '/plugin/sand-ai/provider' },
+        action: { label_key: 'goConnect', link: '/ai/studio' },
       });
     }
     return okV1({ items });

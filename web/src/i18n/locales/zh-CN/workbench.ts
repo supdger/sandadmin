@@ -38,9 +38,9 @@ export default {
       connect_ai: { title: '连接 AI 服务商', action: '去连接' },
     },
     links: {
-      add_user: '/permission/user',
-      set_roles: '/permission/role',
-      connect_ai: '/plugin/sand-ai/provider',
+      add_user: '/system/user',
+      set_roles: '/system/role',
+      connect_ai: '/ai/studio',
     },
   },
 
@@ -101,6 +101,21 @@ export default {
       login_trend: '人',
       ai_usage: '次',
     },
+  },
+
+  systemStatus: {
+    title: '系统运行状态',
+    services: '基础服务',
+    tasks: '后台任务',
+    running: '正在跑',
+    failed: '失败',
+    dead: '死信',
+    healthy: '运行正常',
+    hasFailed: '有失败任务',
+    needHandle: '需要处理',
+    openTasks: '去处理任务',
+    openMonitor: '查看服务',
+    refreshHint: '每 15 秒自动刷新',
   },
 
   activities: {

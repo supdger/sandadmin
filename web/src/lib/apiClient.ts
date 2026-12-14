@@ -3,6 +3,7 @@ import type { ZodType } from 'zod';
 import { env } from '@/config/env';
 import i18n from '@/i18n/i18n';
 import { getToken } from './authToken';
+import { resolveRequestCredentialMode } from './requestCredentials';
 
 export interface ApiErrorShape {
   code: number;
@@ -109,7 +110,8 @@ async function request<T>(
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  const token = getToken();
+  headers[env.csrfHeaderName] = env.csrfHeaderValue;
+  const token = import.meta.env.DEV ? getToken() : null;
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -121,6 +123,7 @@ async function request<T>(
     res = await fetch(url, {
       method,
       headers,
+      credentials: resolveRequestCredentialMode(url),
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {

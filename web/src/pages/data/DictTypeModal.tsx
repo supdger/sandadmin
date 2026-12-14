@@ -40,7 +40,7 @@ export function DictTypeModal({ visible, type, onClose, onSaved }: DictTypeModal
       Toast.success(
         t(editing ? 'typeModal.saved' : 'confirm.added', { name: saved.name }),
       );
-      await queryClient.invalidateQueries({ queryKey: ['dict'] });
+      void queryClient.invalidateQueries({ queryKey: ['dict'] });
       onSaved(saved);
       onClose();
     },

@@ -14,6 +14,11 @@ export function adminErrorMessage(error: unknown, fallback: string): string {
   return error instanceof AdminApiError ? error.message : fallback;
 }
 
+/** 契约 403：页面用来切换成无权限态，不按普通加载失败展示。 */
+export function isAdminForbidden(error: unknown): boolean {
+  return error instanceof AdminApiError && error.httpStatus === 403;
+}
+
 /**
  * 写操作的错误文案：并发冲突（STALE_VERSION）用产品定死的口径，
  * 其余照旧——业务错误展示后端大白话，系统错误展示统一兜底。

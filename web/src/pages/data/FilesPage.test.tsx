@@ -3,12 +3,17 @@ import '@douyinfe/semi-ui/react19-adapter';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
+import { env } from '@/config/env';
 import { clearToken, setToken } from '@/lib/authToken';
+import { server } from '@/mocks/server';
 import { FilesPage } from './FilesPage';
+
+const base = `${env.apiBaseUrl}/admin/v1`;
 
 // jsdom/vitest 的 URL.createObjectURL 与真实 Blob 不兼容；图片缩略图只需要一个非空地址。
 // jsdom 也没有 matchMedia；「用在哪里/上传人」列只在宽屏（≥1280px）渲染，这里按宽屏处理。
@@ -152,5 +157,78 @@ describe('FilesPage', () => {
     expect(screen.queryAllByRole('button', { name: '更多' })).toHaveLength(0);
     // 但上传仍对登录用户开放。
     expect(screen.getByRole('button', { name: /上传/ })).toBeInTheDocument();
+  });
+
+  it('分页到第二页并显示对应文件', async () => {
+    setToken('mock-admin-token');
+    const fileOf = (index: number) => ({
+      id: `file-page-${index}`,
+      original_name: `分页文件_${index}.txt`,
+      kind: 'document',
+      media_type: 'text/plain',
+      size_bytes: 128,
+      usage_state: 'unused',
+      usage_label: null,
+      visibility: 'private',
+      purpose: 'attachment',
+      uploader_id: 'user-admin',
+      uploader_name: '管理员',
+      create_time: '2026-12-01T10:00:00',
+    });
+    server.use(
+      http.get(`${base}/files`, ({ request }) => {
+        const url = new URL(request.url);
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const pageSize = Number(url.searchParams.get('page_size') ?? '20');
+        const all = Array.from({ length: 21 }, (_, index) => fileOf(index + 1));
+        return HttpResponse.json({
+          code: 'OK',
+          message: '操作成功',
+          data: {
+            items: all.slice((page - 1) * pageSize, page * pageSize),
+            total: all.length,
+            page,
+            page_size: pageSize,
+          },
+          request_id: 'files-page-test',
+        });
+      }),
+    );
+    renderPage();
+
+    expect(await screen.findByText('分页文件_1.txt')).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('Page 2'));
+    expect(await screen.findByText('分页文件_21.txt')).toBeInTheDocument();
+  });
+
+  it('列表接口失败时显示错误态和重试', async () => {
+    setToken('mock-admin-token');
+    server.use(
+      http.get(`${base}/files`, () =>
+        HttpResponse.json(
+          { code: 'INTERNAL_ERROR', message: '读取失败', request_id: 'files-error' },
+          { status: 500 },
+        ),
+      ),
+    );
+    renderPage();
+
+    expect(await screen.findByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
+  });
+
+  it('列表接口 403 时显示无权限态', async () => {
+    setToken('mock-admin-token');
+    server.use(
+      http.get(`${base}/files`, () =>
+        HttpResponse.json(
+          { code: 'PERMISSION_DENIED', message: '没有权限', request_id: 'files-forbidden' },
+          { status: 403 },
+        ),
+      ),
+    );
+    renderPage();
+
+    expect(await screen.findByText('没有权限')).toBeInTheDocument();
   });
 });

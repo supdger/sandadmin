@@ -97,6 +97,8 @@ describe('DictPage', () => {
     expect(await screen.findByText('这个组还没有选项')).toBeInTheDocument();
     // 左栏与右侧标题都会出现组名。
     expect((await screen.findAllByText('回访渠道')).length).toBeGreaterThanOrEqual(2);
+    // 保存成功后弹窗必须真正关掉，不能盖住下一步「添加选项」。
+    await waitFor(() => expect(screen.queryByPlaceholderText('例如：客户来源')).not.toBeInTheDocument());
   });
 
   it('warns before deleting an option that may be in use', async () => {

@@ -1,6 +1,7 @@
 import { Typography } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 
+import { useAppearanceSettings } from '@/hooks/useAppearanceSettings';
 import { useMe } from '@/hooks/useMe';
 
 type GreetingKey = 'morning' | 'noon' | 'afternoon' | 'evening';
@@ -27,6 +28,7 @@ const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 export function GreetingHeader() {
   const { t } = useTranslation('workbench');
   const me = useMe();
+  const appearance = useAppearanceSettings();
   const now = new Date();
   const name = me.data?.nickname || t('greeting.fallbackName');
   const weekday = WEEKDAY_KEYS[now.getDay()];
@@ -37,7 +39,7 @@ export function GreetingHeader() {
         {t(`greeting.${greetingKey(now.getHours())}`, { name })}
       </Typography.Title>
       <Typography.Text type="secondary">
-        {t('greeting.subtitle')} ·{' '}
+        {appearance.data?.welcome_message || t('greeting.subtitle')} ·{' '}
         {t('greeting.date', {
           month: now.getMonth() + 1,
           day: now.getDate(),

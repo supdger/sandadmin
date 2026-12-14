@@ -1,15 +1,25 @@
 import type { HttpHandler } from 'msw';
 import { http } from 'msw';
 
+import type { MeOrgContext, OrgMembership } from '@/api/v1/iam';
 import type { MyMenuNode } from '@/api/v1/me';
-import type { User } from '@/api/v1/users';
 import { okV1, requireUser, v1Base } from './_v1';
 import { flattenDepts, mockDepts, mockMenuTree, mockUsers } from './_v1data';
 
-function principalToUser(principal: { username: string; nickname: string; permissions: string[] }): User {
+const ORGANIZATIONS: OrgMembership[] = [
+  { org_id: 'org-north', org_name: '北区分公司', is_default: true },
+  { org_id: 'org-south', org_name: '南区分公司' },
+];
+
+function principalToUser(principal: { username: string; nickname: string; permissions: string[] }): MeOrgContext {
   const found = mockUsers.find((u) => u.username === principal.username);
   if (found) {
-    return { ...found, permissions: [...principal.permissions] };
+    return {
+      ...found,
+      permissions: [...principal.permissions],
+      current_org_id: 'org-north',
+      organizations: ORGANIZATIONS,
+    };
   }
   return {
     id: `u-${principal.username}`,
@@ -32,6 +42,8 @@ function principalToUser(principal: { username: string; nickname: string; permis
     role_names: [],
     last_login_time: null,
     create_time: '2026-01-01T00:00:00+08:00',
+    current_org_id: 'org-north',
+    organizations: ORGANIZATIONS,
   };
 }
 
@@ -50,6 +62,16 @@ const MENU_PERMISSION: Record<string, string> = {
   'system:announcement': 'system:announcement:index',
   'system:plugin': 'system:plugin:index',
   'system:update': 'system:update:index',
+  'system:settings': 'system:settings:index',
+  'system:monitor': 'system:monitor:index',
+  'system:login-log': 'system:login-log:index',
+  'system:online-user': 'system:online-user:index',
+  'system:audit-log': 'system:audit-log:index',
+  'ops:config-transfer': 'ops:config-transfer:index',
+  'ops:task-center': 'ops:task:index',
+  'ops:open-platform': 'ops:open-platform:index',
+  'ops:plugin-ecosystem': 'ops:plugin-ecosystem:index',
+  'ai:studio': 'ai:studio:index',
   'plugin:sand-hello:home': 'sand_hello:page:read',
 };
 

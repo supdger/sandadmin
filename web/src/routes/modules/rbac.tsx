@@ -1,6 +1,7 @@
 import type { RouteObject } from 'react-router';
 
 import { MenusPage } from '@/pages/rbac/menus/MenusPage';
+import { RoleMembersPage } from '@/pages/rbac/members/RoleMembersPage';
 import { RolePermissionPage } from '@/pages/rbac/role-permission/RolePermissionPage';
 import { RolesPage } from '@/pages/rbac/roles/RolesPage';
 
@@ -11,17 +12,22 @@ const routes: RouteObject[] = [
   {
     path: '/system/role',
     element: <RolesPage />,
-    handle: { title: '角色与权限', permission: 'system:role:index' },
+    handle: { title: 'rbac:roles.title', permission: 'system:role:index' },
   },
   {
     path: '/system/role/:roleId/permission',
     element: <RolePermissionPage />,
-    handle: { title: '设置权限', permission: 'system:role:permission:index' },
+    handle: { title: 'rbac:permission.breadcrumbSet', permission: 'system:role:permission:index' },
+  },
+  {
+    path: '/system/role/:roleId/members',
+    element: <RoleMembersPage />,
+    handle: { title: 'iam:members.routeTitle', permission: ['system:role:index', 'system:user:index'] },
   },
   {
     path: '/system/menu',
     element: <MenusPage />,
-    handle: { title: '菜单管理', permission: 'system:menu:index' },
+    handle: { title: 'rbac:menus.title', permission: 'system:menu:index' },
   },
 ];
 

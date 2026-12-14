@@ -386,6 +386,9 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
                 className={option.className}
                 onClick={option.onClick}
                 onMouseEnter={option.onMouseEnter}
+                role="option"
+                aria-selected={option.selected}
+                aria-disabled={option.disabled}
               >
                 <div>{option.label}</div>
                 {option.remark ? (
