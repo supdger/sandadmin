@@ -170,7 +170,7 @@ final class MigrationRunnerTest extends TestCase
         self::assertTrue($this->tableExists('sand_ai_conversation'));
         self::assertTrue($this->tableExists('sand_ai_message'));
         self::assertTrue($this->tableExists('sand_ai_tool_call'));
-        self::assertFalse($this->taskLogIdIsDatabaseGenerated());
+        self::assertFalse($this->isDbLogId());
 
         // 真实 mfa_reset 吊销记录必须能随 0021 回退：回退先映射到旧约束可表示的
         // password_reset，revoked_time 保留，不能因枚举不兼容让整张会话表回退失败。
@@ -326,7 +326,7 @@ final class MigrationRunnerTest extends TestCase
         self::assertTrue($this->tableExists('sand_ai_conversation'));
         self::assertTrue($this->tableExists('sand_ai_message'));
         self::assertTrue($this->tableExists('sand_ai_tool_call'));
-        self::assertFalse($this->taskLogIdIsDatabaseGenerated());
+        self::assertFalse($this->isDbLogId());
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
@@ -569,7 +569,7 @@ final class MigrationRunnerTest extends TestCase
         return is_string($this->conn()->fetchOne('SELECT to_regclass(:t)', ['t' => $table]));
     }
 
-    private function taskLogIdIsDatabaseGenerated(): bool
+    private function isDbLogId(): bool
     {
         if (self::dialect() === MigrationDialect::Mysql) {
             [$sql, $params] = $this->columnQuery('EXTRA', 'sand_system_task_log', 'id');
