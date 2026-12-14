@@ -169,7 +169,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                 'path' => '/inventory/ping',
                 'handler' => self::INVENTORY_HANDLER,
                 'plugin' => 'inventory',
-                'invoker' => IntegrationInventoryHttpInvoker::instance(),
+                'invoker' => IntegrationHttpInvoker::instance(),
             ]],
             [],
             ['inventory.files' => ['plugin' => 'inventory', 'handler' => $fileUsageHandler]],
@@ -423,7 +423,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             'path' => '/inventory/ping',
             'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
-            'invoker' => IntegrationInventoryHttpInvoker::instance(),
+            'invoker' => IntegrationHttpInvoker::instance(),
         ]]);
 
         try {
@@ -685,7 +685,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
 }
 
 /** @internal 集成测试插件 HTTP 静态执行器。 */
-final class IntegrationInventoryHttpInvoker implements PluginHttpInvokerInterface
+final class IntegrationHttpInvoker implements PluginHttpInvokerInterface
 {
     private static ?self $instance = null;
 

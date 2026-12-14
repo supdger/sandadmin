@@ -317,7 +317,7 @@ final class ConnectionRegistryTest extends TestCase
             'path' => '/inventory/ping',
             'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
-            'invoker' => InventoryPluginHttpInvoker::instance(),
+            'invoker' => InventoryHttpInvoker::instance(),
         ]]);
         BizKernel::fromRegistry($registry, null, $copy);
         $withoutCatalog = BizKernel::fromRegistry($registry);
@@ -1199,7 +1199,7 @@ final class ConnectionRegistryTest extends TestCase
                 'path' => '/inventory/ping',
                 'handler' => $handler,
                 'plugin' => $code,
-                'invoker' => InventoryPluginHttpInvoker::instance(),
+                'invoker' => InventoryHttpInvoker::instance(),
             ]],
         );
 
@@ -1208,7 +1208,7 @@ final class ConnectionRegistryTest extends TestCase
 }
 
 /** 单测静态执行器：按登记键显式调用本文件里的真实控制器，不做动态分派。 */
-final class InventoryPluginHttpInvoker implements PluginHttpInvokerInterface
+final class InventoryHttpInvoker implements PluginHttpInvokerInterface
 {
     private static ?self $instance = null;
 
