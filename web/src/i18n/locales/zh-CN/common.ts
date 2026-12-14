@@ -48,6 +48,7 @@ export default {
       title: '出了点问题',
       description: '服务暂时出了点状况，请稍后再试',
     },
+    uploadCancelled: '上传已取消',
     generic: {
       title: '出了点问题',
       description: '请稍后再试',

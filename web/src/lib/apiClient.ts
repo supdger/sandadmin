@@ -109,7 +109,8 @@ async function request<T>(
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  const token = getToken();
+  headers[env.csrfHeaderName] = env.csrfHeaderValue;
+  const token = import.meta.env.DEV ? getToken() : null;
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -121,6 +122,7 @@ async function request<T>(
     res = await fetch(url, {
       method,
       headers,
+      credentials: 'include',
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {

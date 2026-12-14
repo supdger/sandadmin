@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, Input, Skeleton, Toast, Typography } from '@douyinfe/semi-ui';
+import { Button, Card, Input, Skeleton, Tabs, Toast, Typography } from '@douyinfe/semi-ui';
 
 import { uploadFile } from '@/api/v1/files';
 import {
@@ -14,6 +14,7 @@ import {
 import { ErrorState } from '@/components/ErrorState';
 import { FIELD_NAME_WIDTH } from '@/components/fieldWidth';
 import { PageHeader } from '@/components/PageHeader';
+import { SystemOptionsPanel } from './SystemOptionsPanel';
 import { APPEARANCE_SETTINGS_QUERY_KEY } from '@/hooks/useAppearanceSettings';
 import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage, isAdminForbidden } from '@/lib/adminError';
@@ -51,7 +52,7 @@ function textErrorKey(value: string): 'appearance.textRequired' | 'appearance.te
 }
 
 /** 外观与基础信息设置；读取需要 system:settings:index，保存控件按 update 权限收口。 */
-export function SettingsAppearancePage() {
+function AppearancePanel() {
   const { t } = useTranslation('systemSettings');
   const queryClient = useQueryClient();
   const canUpdate = useCan('system:settings:update');
@@ -130,8 +131,6 @@ export function SettingsAppearancePage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
-
       {query.isError || query.isPaused ? (
         <ErrorState
           kind={isAdminForbidden(query.error) ? '403' : 'error'}
@@ -276,6 +275,23 @@ export function SettingsAppearancePage() {
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** 系统设置入口：外观与基础信息、运行配置项分栏管理。 */
+export function SettingsAppearancePage() {
+  const { t } = useTranslation('systemSettings');
+  const [tab, setTab] = useState('appearance');
+
+  return (
+    <div className="flex flex-col gap-4">
+      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+      <Tabs activeKey={tab} onChange={setTab} type="line">
+        <Tabs.TabPane tab={t('tabs.appearance')} itemKey="appearance" />
+        <Tabs.TabPane tab={t('tabs.options')} itemKey="options" />
+      </Tabs>
+      {tab === 'appearance' ? <AppearancePanel /> : <SystemOptionsPanel />}
     </div>
   );
 }

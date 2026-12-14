@@ -11,7 +11,7 @@ import { hasSudoApprovalHandler, requestSudoApproval } from './sudoFlow';
  * 1.x admin 契约（`/api/admin/v1`）客户端。全局联动走 eventBus：
  * request:begin/end 供全局 loading 计数，401 发 session:expired，
  * SUDO_REQUIRED 发 sudo:required。Cookie 会话经
- * `credentials: 'same-origin'`；Bearer 兜底是 FE0 遗留登录流的
+ * `credentials: 'include'`；Bearer 兜底是 FE0 遗留登录流的
  * 过渡（开发 mock 与免登录入口还在用），随 authToken 一起退役。
  */
 
@@ -141,8 +141,7 @@ function buildUrl(path: string, query?: AdminQuery): string {
   return qs ? `${url}?${qs}` : url;
 }
 
-function trackAuthzVersion(res: Response): void {
-  const version = res.headers.get('x-authz-version');
+function trackAuthzVersionValue(version: string | null): void {
   if (version === null) {
     return;
   }
@@ -152,6 +151,10 @@ function trackAuthzVersion(res: Response): void {
     }
   }
   lastAuthzVersion = version;
+}
+
+function trackAuthzVersion(res: Response): void {
+  trackAuthzVersionValue(res.headers.get('x-authz-version'));
 }
 
 function systemError(init: {
@@ -238,7 +241,7 @@ async function request<T>(
     if (orgId !== null) {
       headers['X-Org-Id'] = orgId;
     }
-    const token = getToken();
+    const token = import.meta.env.DEV ? getToken() : null;
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
@@ -248,7 +251,7 @@ async function request<T>(
       res = await fetch(url, {
         method,
         headers,
-        credentials: 'same-origin',
+        credentials: 'include',
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: options?.signal,
       });
@@ -361,7 +364,7 @@ async function requestDownload(
     if (orgId !== null) {
       headers['X-Org-Id'] = orgId;
     }
-    const token = getToken();
+    const token = import.meta.env.DEV ? getToken() : null;
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
@@ -371,7 +374,7 @@ async function requestDownload(
       res = await fetch(url, {
         method: 'GET',
         headers,
-        credentials: 'same-origin',
+        credentials: 'include',
         signal: options?.signal,
       });
     } catch {
@@ -466,6 +469,186 @@ export function adminDelete<T>(
   return request('DELETE', path, body, options);
 }
 
+
+export interface AdminUploadProgress {
+  loaded: number;
+  total: number;
+  percent: number;
+}
+
+export interface AdminUploadTask<T> {
+  promise: Promise<T>;
+  abort: () => void;
+}
+
+function xhrRetryAfter(xhr: XMLHttpRequest): number | undefined {
+  const value = xhr.getResponseHeader('retry-after');
+  if (value === null) {
+    return undefined;
+  }
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
+}
+
+/**
+ * 带真实上传进度的 multipart 请求。fetch 在浏览器里拿不到可靠的
+ * FormData 上传进度，因此这里用 XMLHttpRequest，并保持与 fetch 封装
+ * 相同的 Cookie、CSRF、幂等键、组织头、信封与 sudo 重放规则。
+ */
+export function adminUploadWithProgress<T>(
+  path: string,
+  form: FormData,
+  onProgress: (progress: AdminUploadProgress) => void,
+  options?: AdminRequestOptions<T>,
+): AdminUploadTask<T> {
+  const url = buildUrl(path, options?.query);
+  const idempotencyKey = options?.idempotencyKey ?? crypto.randomUUID();
+  let currentXhr: XMLHttpRequest | null = null;
+  let aborted = false;
+  eventBus.emit('request:begin', { url, method: 'POST' });
+
+  const rawPromise = new Promise<T>((resolve, reject) => {
+    const finishError = (error: AdminApiError, sudoRetried: boolean): void => {
+      const sudoHandled = error.code === 'SUDO_REQUIRED'
+        && sudoRetried !== true
+        && hasSudoApprovalHandler();
+      if (sudoHandled) {
+        void requestSudoApproval(error).then((approved) => {
+          if (approved && !aborted) {
+            attempt(true);
+            return;
+          }
+          dispatchAdminError(error, { skipSudo: true });
+          reject(error);
+        });
+        return;
+      }
+      dispatchAdminError(error);
+      reject(error);
+    };
+
+    const attempt = (sudoRetried: boolean): void => {
+      const xhr = new XMLHttpRequest();
+      currentXhr = xhr;
+      xhr.open('POST', url);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Accept', 'application/json');
+      xhr.setRequestHeader('Idempotency-Key', idempotencyKey);
+      xhr.setRequestHeader(env.csrfHeaderName, env.csrfHeaderValue);
+      const orgId = getCurrentOrgId();
+      if (orgId !== null) {
+        xhr.setRequestHeader('X-Org-Id', orgId);
+      }
+      const token = import.meta.env.DEV ? getToken() : null;
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      }
+
+      xhr.upload.onprogress = (event) => {
+        if (!event.lengthComputable) {
+          return;
+        }
+        onProgress({
+          loaded: event.loaded,
+          total: event.total,
+          percent: Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100))),
+        });
+      };
+      xhr.onerror = () => {
+        finishError(systemError({ code: 'NETWORK_ERROR', method: 'POST', url, httpStatus: 0 }), sudoRetried);
+      };
+      xhr.onabort = () => {
+        reject(new AdminApiError({
+          code: 'UPLOAD_CANCELLED',
+          message: i18n.t('errors.uploadCancelled'),
+          httpStatus: 0,
+          method: 'POST',
+          url,
+          system: false,
+        }));
+      };
+      xhr.onload = () => {
+        trackAuthzVersionValue(xhr.getResponseHeader('x-authz-version'));
+        const status = xhr.status;
+        const headerRequestId = xhr.getResponseHeader('x-request-id') ?? undefined;
+        const retryAfterMs = xhrRetryAfter(xhr);
+        let payload: unknown = null;
+        if (xhr.responseText) {
+          try {
+            payload = JSON.parse(xhr.responseText);
+          } catch {
+            payload = null;
+          }
+        }
+
+        if (status < 200 || status >= 300) {
+          const errPayload = (payload ?? {}) as ErrorEnvelope;
+          const requestId = errPayload.request_id ?? headerRequestId;
+          if (status >= 500 || typeof errPayload.code !== 'string') {
+            finishError(systemError({
+              code: typeof errPayload.code === 'string' ? errPayload.code : undefined,
+              requestId,
+              method: 'POST',
+              url,
+              httpStatus: status,
+              retryAfterMs,
+            }), sudoRetried);
+            return;
+          }
+          finishError(new AdminApiError({
+            code: errPayload.code,
+            message: errPayload.message || i18n.t('errors.system.message'),
+            fields: errPayload.fields,
+            httpStatus: status,
+            requestId,
+            method: 'POST',
+            url,
+            system: false,
+            retryAfterMs,
+          }), sudoRetried);
+          return;
+        }
+
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload) ||
+          (payload as SuccessEnvelope).code !== 'OK'
+        ) {
+          finishError(systemError({ requestId: headerRequestId, method: 'POST', url, httpStatus: status }), sudoRetried);
+          return;
+        }
+        const envelope = payload as SuccessEnvelope;
+        const data = envelope.data as T;
+        try {
+          resolve(options?.schema ? options.schema.parse(data) : data);
+        } catch {
+          reject(systemError({
+            requestId: envelope.request_id ?? headerRequestId,
+            method: 'POST',
+            url,
+            httpStatus: status,
+          }));
+        }
+      };
+      xhr.send(form);
+    };
+
+    attempt(options?.sudoRetried === true);
+  });
+
+  const promise = rawPromise.finally(() => {
+    eventBus.emit('request:end', { url, method: 'POST' });
+  });
+  return {
+    promise,
+    abort: () => {
+      aborted = true;
+      currentXhr?.abort();
+    },
+  };
+}
+
 /** multipart 上传（如 /files）；FormData 不带手写 Content-Type，浏览器自带 boundary。 */
 export async function adminUpload<T>(
   path: string,
@@ -485,7 +668,7 @@ export async function adminUpload<T>(
     if (orgId !== null) {
       headers['X-Org-Id'] = orgId;
     }
-    const token = getToken();
+    const token = import.meta.env.DEV ? getToken() : null;
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
@@ -495,7 +678,7 @@ export async function adminUpload<T>(
       res = await fetch(url, {
         method: 'POST',
         headers,
-        credentials: 'same-origin',
+        credentials: 'include',
         body: form,
         signal: options?.signal,
       });

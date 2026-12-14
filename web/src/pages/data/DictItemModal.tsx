@@ -93,7 +93,7 @@ export function DictItemModal({
       Toast.success(
         t(editing ? 'itemModal.saved' : 'confirm.added', { name: saved.label }),
       );
-      await queryClient.invalidateQueries({ queryKey: ['dict'] });
+      void queryClient.invalidateQueries({ queryKey: ['dict'] });
       onSaved();
       onClose();
     },

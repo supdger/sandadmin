@@ -32,7 +32,7 @@ export async function dismissAnnouncementPopups(page: Page): Promise<void> {
       : page
           .waitForResponse((response) => response.url().includes('/api/admin/v1/me/announcements/popup'), { timeout: 5_000 })
           .catch(() => null);
-    await gotIt.first().click();
+    await gotIt.first().click({ timeout: 1_000 }).catch(() => null);
     await readResponse;
     await popupRefresh;
     await page.waitForFunction(

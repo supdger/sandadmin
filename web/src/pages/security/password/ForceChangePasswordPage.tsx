@@ -14,7 +14,7 @@ import { Loading } from '@/components/Loading';
 import { env } from '@/config/env';
 import { useMe } from '@/hooks/useMe';
 import { isAdminApiError } from '@/lib/adminClient';
-import { clearToken, getToken, setToken } from '@/lib/authToken';
+import { clearToken } from '@/lib/authToken';
 import { PATH_LOGIN } from '@/routes/paths';
 import { PasswordStrengthMeter } from '../components/PasswordStrengthMeter';
 
@@ -27,7 +27,6 @@ export default function ForceChangePasswordPage() {
   const { t } = useTranslation('security');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const token = getToken();
   const me = useMe();
   const policyQuery = useQuery({ queryKey: PASSWORD_POLICY_QUERY_KEY, queryFn: getPasswordPolicy });
   const formApi = useRef<FormApi<Record<string, unknown>> | null>(null);
@@ -55,9 +54,6 @@ export default function ForceChangePasswordPage() {
       });
   }, [policy, t]);
 
-  if (!token) {
-    return <Navigate to={PATH_LOGIN} replace />;
-  }
   if (me.isPending || policyQuery.isPending) {
     return <Loading fullPage />;
   }
@@ -84,18 +80,18 @@ export default function ForceChangePasswordPage() {
     setSubmitting(true);
     setError(null);
     try {
-      const result = await changePassword({
+      await changePassword({
         old_password: parsed.data.oldPassword,
         new_password: parsed.data.newPassword,
       });
-      if (typeof result.token === 'string' && result.token !== '') {
-        setToken(result.token);
-      } else {
+      // 生产 Cookie 会话已由后端随改密轮换，清掉可能残留的旧 Bearer；
+      // 开发 mock 链仍靠新 Bearer 续会话，所以不能在这里清掉。
+      if (!import.meta.env.DEV) {
         clearToken();
       }
       queryClient.clear();
       Toast.success(t('forceChange.success'));
-      navigate(typeof result.token === 'string' && result.token !== '' ? '/' : PATH_LOGIN, { replace: true });
+      navigate('/', { replace: true });
     } catch (e) {
       setError(isAdminApiError(e) ? e.message : t('common:errors.system.message'));
       if (isAdminApiError(e) && e.fields) {

@@ -20,11 +20,11 @@ export interface AppEnv {
   // SAND-DEV-BEGIN
   /**
    * Passwords for the extra MSW demo accounts (`viewer` = read-only,
-   * `guest` = no permissions). `null` disables that account's login —
-   * keep them in .env.local, never commit real values.
+   * `guest` = no permissions). They exist only in the development mock chain
+   * and are physically stripped from production builds.
    */
-  mockViewerPassword: string | null;
-  mockGuestPassword: string | null;
+  mockViewerPassword: string;
+  mockGuestPassword: string;
   // SAND-DEV-END
 }
 
@@ -57,7 +57,8 @@ export const env: AppEnv = {
   // SAND-DEV-BEGIN
   // Mocks default on in dev, off in production builds.
   enableMocks: readBool(import.meta.env.VITE_ENABLE_MOCKS, import.meta.env.DEV),
-  mockViewerPassword: readString(import.meta.env.VITE_MOCK_VIEWER_PASSWORD, '') || null,
-  mockGuestPassword: readString(import.meta.env.VITE_MOCK_GUEST_PASSWORD, '') || null,
+  // 仅开发 MSW 使用，生产构建连同整个块物理剔除；默认值让测试永不跳过。
+  mockViewerPassword: readString(import.meta.env.VITE_MOCK_VIEWER_PASSWORD, 'Viewer@123456'),
+  mockGuestPassword: readString(import.meta.env.VITE_MOCK_GUEST_PASSWORD, 'Guest@123456'),
   // SAND-DEV-END
 };

@@ -10,6 +10,7 @@ import { GreetingHeader } from './workbench/GreetingHeader';
 import { NoticeBanner } from './workbench/NoticeBanner';
 import { OnboardingCard } from './workbench/OnboardingCard';
 import { ShortcutBar } from './workbench/ShortcutBar';
+import { SystemStatusPanel } from './workbench/SystemStatusPanel';
 import { SummaryCards } from './workbench/SummaryCards';
 import { TodoPanel } from './workbench/TodoPanel';
 import { TrendCharts } from './workbench/TrendCharts';
@@ -85,6 +86,7 @@ export function WorkbenchPage() {
         <>
           <NoticeBanner />
           <SummaryCards />
+          <SystemStatusPanel />
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
             <div className="flex flex-col gap-4 xl:col-span-2">
               <TrendCharts />

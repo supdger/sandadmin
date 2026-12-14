@@ -6,7 +6,7 @@ import { ok } from './_shared';
 const base = env.apiBaseUrl;
 
 export const INSTALLED_STORAGE_KEY = 'mock.installed';
-export const INSTALL_JOB_STORAGE_KEY = 'mock.installJobId';
+export const INSTALL_JOB_STORAGE_KEY = 'sandadmin.installJobId';
 
 let jobSeq = 0;
 

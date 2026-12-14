@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   Button,
@@ -11,7 +11,7 @@ import {
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconPlus, IconSend, IconDelete } from '@douyinfe/semi-icons';
+import { IconPlus, IconSend, IconDelete, IconStop } from '@douyinfe/semi-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
@@ -57,7 +57,9 @@ export function SandAiStudioPage() {
   const [toolCalls, setToolCalls] = useState<AiToolCall[]>([]);
   const [surfaceStore, setSurfaceStore] = useState<Record<string, A2uiSurfaceMap>>({});
   const [sending, setSending] = useState(false);
+  const [streamStopped, setStreamStopped] = useState(false);
   const streamAbort = useRef<AbortController | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const canClear = useCan('ai:studio:clear');
 
   const conversations = useQuery({
@@ -77,6 +79,7 @@ export function SandAiStudioPage() {
   const resetConversationView = () => {
     setDraft('');
     setToolCalls([]);
+    setStreamStopped(false);
     streamAbort.current?.abort();
     setSending(false);
   };
@@ -130,6 +133,8 @@ export function SandAiStudioPage() {
     setInput('');
     setDraft('');
     setToolCalls([]);
+    setStreamStopped(false);
+    let failed = false;
     try {
       await streamSandAiMessage(conversationId, content, {
         signal: controller.signal,
@@ -145,16 +150,28 @@ export function SandAiStudioPage() {
           refreshMessages();
         },
         onError: (message) => {
+          failed = true;
           Toast.error(message || t('sendFailed'));
         },
       });
+      if (failed) {
+        setInput(content);
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
+        setInput(content);
         Toast.error(adminErrorMessage(error, t('sendFailed')));
       }
     } finally {
+      if (controller.signal.aborted) {
+        setStreamStopped(true);
+      }
       setSending(false);
     }
+  };
+
+  const stopStreaming = () => {
+    streamAbort.current?.abort();
   };
 
   const actionMutation = useMutation({
@@ -191,6 +208,12 @@ export function SandAiStudioPage() {
     const linked = new Set(items.map((message) => message.a2ui_surface_id).filter((id): id is string => typeof id === 'string'));
     return Object.values(surfaces).filter((surface) => !linked.has(surface.surfaceId));
   }, [items, surfaces]);
+
+  useEffect(() => {
+    if (typeof messagesEndRef.current?.scrollIntoView === 'function') {
+      messagesEndRef.current.scrollIntoView({ block: 'end' });
+    }
+  }, [items.length, draft, toolCalls.length, orderedSurfaces.length, selectedId]);
 
   const renderToolCalls = (calls: AiToolCall[]) => {
     if (calls.length === 0) {
@@ -309,7 +332,11 @@ export function SandAiStudioPage() {
         <Card className="flex min-h-[560px] flex-col">
           <div className="flex flex-1 flex-col gap-3 overflow-y-auto pb-4">
             {messages.isPending ? (
-              <Typography.Text>{t('streaming')}</Typography.Text>
+              <div className="flex flex-col gap-3">
+                <div className="h-16 w-3/5 animate-pulse rounded-lg bg-[var(--semi-color-fill-1)]" />
+                <div className="ml-auto h-12 w-2/5 animate-pulse rounded-lg bg-[var(--semi-color-fill-1)]" />
+                <div className="h-20 w-4/5 animate-pulse rounded-lg bg-[var(--semi-color-fill-1)]" />
+              </div>
             ) : items.length === 0 && !draft ? (
               <Empty title={t('emptyMessages')} />
             ) : (
@@ -335,10 +362,13 @@ export function SandAiStudioPage() {
                 <div className="max-w-[80%] rounded-lg bg-[var(--semi-color-fill-0)] p-3">
                   <Typography.Text strong size="small">{t('assistant')}</Typography.Text>
                   <Typography.Text style={{ whiteSpace: 'pre-wrap', display: 'block' }}>{draft}</Typography.Text>
-                  <Typography.Text type="tertiary" size="small">{t('streaming')}</Typography.Text>
+                  <Typography.Text type="tertiary" size="small">
+                    {streamStopped ? t('stopped') : t('streaming')}
+                  </Typography.Text>
                 </div>
               </div>
             ) : null}
+            <div ref={messagesEndRef} />
           </div>
 
           <div className="flex items-end gap-2 border-t border-[var(--semi-color-border)] pt-3">
@@ -355,11 +385,16 @@ export function SandAiStudioPage() {
                 }
               }}
             />
+            {sending ? (
+              <Button theme="light" icon={<IconStop />} onClick={stopStreaming}>
+                {t('stop')}
+              </Button>
+            ) : null}
             <Button
               theme="solid"
               icon={<IconSend />}
               loading={sending}
-              disabled={!selectedId || !input.trim()}
+              disabled={!selectedId || !input.trim() || sending}
               onClick={() => void send()}
             >
               {sending ? t('sending') : t('send')}

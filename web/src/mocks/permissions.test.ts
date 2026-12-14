@@ -88,14 +88,14 @@ describe('mock demo account permissions', () => {
     await expect(getPreferences()).rejects.toBeInstanceOf(ApiError);
   });
 
-  it.skipIf(!env.mockViewerPassword)('viewer can log in when the env password is set', async () => {
-    const res = await login({ username: 'viewer', password: env.mockViewerPassword as string });
+  it('viewer can log in with the development password', async () => {
+    const res = await login({ username: 'viewer', password: env.mockViewerPassword });
     expect(res.access_token).toBe('mock-viewer-token');
     await expect(getMe()).resolves.toMatchObject({ username: 'viewer' });
   });
 
-  it.skipIf(!env.mockGuestPassword)('guest can log in when the env password is set', async () => {
-    const res = await login({ username: 'guest', password: env.mockGuestPassword as string });
+  it('guest can log in with the development password', async () => {
+    const res = await login({ username: 'guest', password: env.mockGuestPassword });
     expect(res.access_token).toBe('mock-guest-token');
     await expect(getMe()).resolves.toMatchObject({ username: 'guest', permissions: [] });
   });

@@ -85,14 +85,14 @@ export async function streamSandAiMessage(
   if (orgId !== null) {
     headers['X-Org-Id'] = orgId;
   }
-  const token = getToken();
+  const token = import.meta.env.DEV ? getToken() : null;
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
   const response = await fetch(adminV1Url(`/ai/conversations/${encodeURIComponent(conversationId)}/messages/stream`), {
     method: 'POST',
     headers,
-    credentials: 'same-origin',
+    credentials: 'include',
     body: JSON.stringify({ content }),
     signal: handlers.signal,
   });

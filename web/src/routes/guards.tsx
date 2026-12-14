@@ -4,10 +4,12 @@ import { useQuery } from '@tanstack/react-query';
 import { Navigate, Outlet, useLocation, useMatches } from 'react-router';
 
 import { getMe } from '@/api/v1/me';
+import { ErrorState } from '@/components/ErrorState';
 import { Loading } from '@/components/Loading';
 import { hasPermission } from '@/hooks/useCan';
 import { ME_QUERY_KEY, useMe } from '@/hooks/useMe';
-import { clearToken, getToken } from '@/lib/authToken';
+import { isAdminApiError } from '@/lib/adminClient';
+import { clearToken } from '@/lib/authToken';
 import { loginUrl, PATH_FORBIDDEN, PATH_FORCE_CHANGE_PASSWORD } from './paths';
 
 /**
@@ -15,31 +17,50 @@ import { loginUrl, PATH_FORBIDDEN, PATH_FORCE_CHANGE_PASSWORD } from './paths';
  * ?redirect=), must_change_password → /force-change-password,
  * profile failure drops the token and returns to /login.
  */
+function isSessionExpired(error: unknown): boolean {
+  return isAdminApiError(error) && (
+    error.httpStatus === 401 ||
+    error.code === 'UNAUTHENTICATED' ||
+    error.code === 'SESSION_EXPIRED'
+  );
+}
+
 export function RequireAuth() {
   const location = useLocation();
-  const token = getToken();
   const currentPath = location.pathname + location.search;
 
+  // Cookie 会话对前端不可读；是否有登录态只能以 /me 的服务端判定为准。
+  // 开发链的 Bearer 兜底也走同一条查询，不再先查本地令牌。
   const me = useQuery({
     queryKey: ME_QUERY_KEY,
     queryFn: getMe,
-    enabled: Boolean(token),
     retry: false,
   });
 
-  const authFailed = Boolean(token) && me.isError;
+  const sessionExpired = me.isError && isSessionExpired(me.error);
   useEffect(() => {
-    if (authFailed) {
+    if (sessionExpired) {
       clearToken();
     }
-  }, [authFailed]);
-
-  if (!token || authFailed) {
-    return <Navigate to={loginUrl(currentPath)} replace />;
-  }
+  }, [sessionExpired]);
 
   if (me.isPending) {
     return <Loading fullPage />;
+  }
+
+  if (sessionExpired) {
+    return <Navigate to={loginUrl(currentPath)} replace />;
+  }
+
+  if (me.isError) {
+    return (
+      <ErrorState
+        kind="error"
+        error={me.error}
+        onRetry={() => void me.refetch()}
+        showHome={false}
+      />
+    );
   }
 
   if (me.data?.must_change_password && location.pathname !== PATH_FORCE_CHANGE_PASSWORD) {

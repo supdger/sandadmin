@@ -638,24 +638,28 @@ export function DictPage() {
         </div>
       </div>
 
-      <DictTypeModal
-        key={typeModal.open ? `type-${typeModal.type?.id ?? 'new'}` : 'type-closed'}
-        visible={typeModal.open}
-        type={typeModal.type}
-        onClose={() => setTypeModal({ open: false, type: null })}
-        onSaved={(saved) => {
-          if (!typeModal.type) selectType(saved.id);
-        }}
-      />
-      <DictItemModal
-        key={itemModal.open ? `item-${itemModal.item?.id ?? 'new'}` : 'item-closed'}
-        visible={itemModal.open}
-        typeId={selectedTypeId ?? ''}
-        items={items}
-        item={itemModal.item}
-        onClose={() => setItemModal({ open: false, item: null })}
-        onSaved={() => undefined}
-      />
+      {typeModal.open ? (
+        <DictTypeModal
+          key={`type-${typeModal.type?.id ?? 'new'}`}
+          visible
+          type={typeModal.type}
+          onClose={() => setTypeModal({ open: false, type: null })}
+          onSaved={(saved) => {
+            if (!typeModal.type) selectType(saved.id);
+          }}
+        />
+      ) : null}
+      {itemModal.open ? (
+        <DictItemModal
+          key={`item-${itemModal.item?.id ?? 'new'}`}
+          visible
+          typeId={selectedTypeId ?? ''}
+          items={items}
+          item={itemModal.item}
+          onClose={() => setItemModal({ open: false, item: null })}
+          onSaved={() => undefined}
+        />
+      ) : null}
 
       <Modal
         visible={pendingUsedDelete !== null}

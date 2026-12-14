@@ -824,18 +824,19 @@ export default [
     if ('denied' in auth) return auth.denied;
     const form = await request.formData();
     const file = form.get('file');
-    if (!(file instanceof File)) {
+    if (!file || typeof file !== 'object' || !('name' in file) || !('size' in file)) {
       return failV1(422, 'VALIDATION_FAILED', '请选择要上传的文件', { file: ['请选择要上传的文件'] });
     }
+    const upload = file as File;
     fileSeq += 1;
     const usage = form.get('usage');
     const visibility = form.get('visibility');
     const created: FileRecord = {
       id: `file-${String(fileSeq).padStart(3, '0')}`,
-      original_name: file.name,
-      kind: kindOfName(file.name),
-      media_type: mediaOfName(file.name, file.type || 'application/octet-stream'),
-      size_bytes: file.size,
+      original_name: upload.name,
+      kind: kindOfName(upload.name),
+      media_type: mediaOfName(upload.name, upload.type || 'application/octet-stream'),
+      size_bytes: upload.size,
       usage_state: typeof usage === 'string' && usage ? 'used' : 'unused',
       usage_label: usageLabelOf(typeof usage === 'string' ? usage : null),
       visibility: visibility === 'public' ? 'public' : 'private',

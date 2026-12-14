@@ -60,8 +60,8 @@ function isCompliantAdminPassword(value: string): boolean {
   );
 }
 
-// Mirrors the mock handler's key so a reload can resume the progress view.
-const JOB_STORAGE_KEY = 'mock.installJobId';
+// 刷新后凭这个键恢复安装进度页。
+const JOB_STORAGE_KEY = 'sandadmin.installJobId';
 
 function readStoredJobId(): string | null {
   try {

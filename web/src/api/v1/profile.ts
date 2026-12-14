@@ -79,7 +79,8 @@ export async function changePassword(body: {
   new_password: string;
 }): Promise<PasswordChangeResult> {
   const data = await adminPost<PasswordChangeResult>('/auth/password/change', body);
-  if (typeof data.token === 'string' && data.token !== '') {
+  // Cookie 会话由后端轮换；开发兼容链才接收响应里的 Bearer 兜底。
+  if (import.meta.env.DEV && typeof data.token === 'string' && data.token !== '') {
     setToken(data.token);
   }
   return data;

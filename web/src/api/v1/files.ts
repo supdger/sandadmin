@@ -4,7 +4,9 @@ import {
   adminGet,
   adminPost,
   adminUpload,
+  adminUploadWithProgress,
   type AdminQuery,
+  type AdminUploadTask,
   type DownloadedFile,
 } from '@/lib/adminClient';
 import type { Id, Page, TaskAccepted } from './types';
@@ -42,6 +44,7 @@ export interface FileListQuery extends AdminQuery {
 export interface FileUploadOptions {
   usage?: string;
   visibility?: FileObject['visibility'];
+  onProgress?: (progress: { loaded: number; total: number; percent: number }) => void;
 }
 
 export function listFiles(query?: FileListQuery): Promise<PageFile> {
@@ -52,12 +55,24 @@ export function getFile(fileId: Id): Promise<FileObject> {
   return adminGet<FileObject>(`/files/${encodeURIComponent(fileId)}`);
 }
 
-export function uploadFile(file: File, options?: FileUploadOptions): Promise<FileObject> {
+function fileUploadForm(file: File, options?: FileUploadOptions): FormData {
   const form = new FormData();
   form.append('file', file);
   if (options?.usage) form.append('usage', options.usage);
   if (options?.visibility) form.append('visibility', options.visibility);
-  return adminUpload<FileObject>('/files', form);
+  return form;
+}
+
+export function uploadFile(file: File, options?: FileUploadOptions): Promise<FileObject> {
+  return adminUpload<FileObject>('/files', fileUploadForm(file, options));
+}
+
+/** 可取消且带真实进度回传的上传任务；页面持有 abort 供用户中途取消。 */
+export function uploadFileTask(file: File, options?: FileUploadOptions): AdminUploadTask<FileObject> {
+  const task = adminUploadWithProgress<FileObject>('/files', fileUploadForm(file, options), (progress) => {
+    options?.onProgress?.(progress);
+  });
+  return task;
 }
 
 export function deleteFile(fileId: Id): Promise<unknown> {

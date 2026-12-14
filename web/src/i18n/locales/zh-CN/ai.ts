@@ -22,6 +22,8 @@ export default {
   toolDetail: '查看详情',
   interactiveCard: '交互卡片',
   streaming: '正在生成…',
+  stop: '停止',
+  stopped: '已停止生成',
   actionAccepted: '操作已发给 SandAI',
   actionFailed: '操作没能发给 SandAI',
   cancel: '取消',

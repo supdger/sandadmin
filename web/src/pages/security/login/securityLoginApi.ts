@@ -27,7 +27,8 @@ export interface SecurityLoginResult {
 
 export async function securityLogin(params: SecurityLoginParams): Promise<SecurityLoginResult> {
   const data = await apiPost<SecurityLoginResult>('/auth/login', params);
-  if (typeof data.access_token === 'string' && data.access_token !== '') {
+  // 生产会话以 HttpOnly Cookie 为准；本地开发链仍保留 Bearer 兜底，便于未迁完的旧 mock 联调。
+  if (import.meta.env.DEV && typeof data.access_token === 'string' && data.access_token !== '') {
     setToken(data.access_token);
   }
   return data;

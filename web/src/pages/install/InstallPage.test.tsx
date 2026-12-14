@@ -59,7 +59,7 @@ async function walkToConfirm(adminUsername = 'boss') {
 describe('InstallPage', () => {
   afterEach(() => {
     localStorage.removeItem('mock.installed');
-    localStorage.removeItem('mock.installJobId');
+    localStorage.removeItem('sandadmin.installJobId');
   });
 
   it('shows the already-installed result when status reports installed', async () => {
@@ -103,7 +103,7 @@ describe('InstallPage', () => {
   }, 15000);
 
   it('resumes the progress view when a job id is stored', async () => {
-    localStorage.setItem('mock.installJobId', 'install-42');
+    localStorage.setItem('sandadmin.installJobId', 'install-42');
     renderInstall();
 
     expect(await screen.findByText('正在安装，请稍等…')).toBeInTheDocument();
