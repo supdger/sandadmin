@@ -1,0 +1,82 @@
+{
+    "generated_at": "2026-12-14T08:11:37+00:00",
+    "overall": "fail",
+    "checks": [
+        {
+            "id": "resident-state",
+            "title": "常驻内存无状态污染",
+            "required": true,
+            "status": "pass",
+            "evidence": [
+                "运行守卫、PHPStan 常驻态规则与函数内 static 扫描均通过"
+            ]
+        },
+        {
+            "id": "migration-lock",
+            "title": "双库迁移一致性与 0001-0007 封存",
+            "required": true,
+            "status": "pass",
+            "evidence": [
+                "0001-0007 双库 SHA-256 全部命中锁定值，版本、触达表与回退配对一致"
+            ]
+        },
+        {
+            "id": "id-allocation",
+            "title": "雪花 ID 与自增表边界",
+            "required": true,
+            "status": "fail",
+            "evidence": [
+                "pg sand_system_login_log 仍使用数据库自增而非应用层雪花发号",
+                "pg sand_system_audit_log 仍使用数据库自增而非应用层雪花发号",
+                "pg sand_system_task_run 仍使用数据库自增而非应用层雪花发号",
+                "pg sand_system_schedule_run 仍使用数据库自增而非应用层雪花发号",
+                "pg sand_system_session 仍使用数据库自增而非应用层雪花发号",
+                "mysql sand_system_login_log 仍使用数据库自增而非应用层雪花发号",
+                "mysql sand_system_audit_log 仍使用数据库自增而非应用层雪花发号",
+                "mysql sand_system_task_run 仍使用数据库自增而非应用层雪花发号",
+                "mysql sand_system_schedule_run 仍使用数据库自增而非应用层雪花发号",
+                "mysql sand_system_session 仍使用数据库自增而非应用层雪花发号"
+            ]
+        },
+        {
+            "id": "plugin-contract",
+            "title": "插件清单与生命周期契约",
+            "required": true,
+            "status": "pass",
+            "evidence": [
+                "catalog.json 登记完整，安装/升级/卸载/中断恢复、摘要与签名验证链齐备"
+            ]
+        },
+        {
+            "id": "license-compliance",
+            "title": "MIT 与第三方许可证合规",
+            "required": true,
+            "status": "pass",
+            "evidence": [
+                "根 MIT 许可证、NOTICE 与 composer.lock 许可证准入名单核验通过",
+                "LGPL 组件需随制品保留原始许可证文本：phpmailer/phpmailer(LGPL-2.1-only)、smalot/pdfparser(LGPL-3.0)"
+            ]
+        },
+        {
+            "id": "credential-scan",
+            "title": "无硬编码凭据与默认弱口令",
+            "required": true,
+            "status": "fail",
+            "evidence": [
+                "server/config/plugin/tinywan/storage/app.php:35 命中默认口令/占位密钥",
+                "server/config/plugin/tinywan/storage/app.php:67 命中默认口令/占位密钥",
+                "server/.env.example:12 命中默认口令/占位密钥"
+            ]
+        },
+        {
+            "id": "test-honesty",
+            "title": "测试防造假：0 假替身与 0 静默跳过",
+            "required": true,
+            "status": "fail",
+            "evidence": [
+                "memory-double=1",
+                "test-skip=34"
+            ]
+        }
+    ]
+}
