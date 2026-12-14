@@ -157,6 +157,16 @@ final class PluginCheckerTest extends TestCase
         self::assertContains('PostgreSQL 迁移含禁止内容 GRANT：0001_create_record.sql', $problems);
     }
 
+    public function testFindsCreateOrReplaceFunction(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/0001_create_record.sql';
+        file_put_contents($file, "CREATE OR REPLACE FUNCTION sand_oa_bad() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;\n");
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('PostgreSQL 迁移含禁止内容 CREATE FUNCTION：0001_create_record.sql', $problems);
+    }
+
     public function testFindsGrantAfterLeadingComment(): void
     {
         $root = $this->makePlugin();

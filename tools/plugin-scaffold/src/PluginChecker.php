@@ -231,7 +231,7 @@ final class PluginChecker
         }
         foreach ([
             'GRANT' => '/(?:^|;)\s*GRANT\b/i',
-            'CREATE FUNCTION' => '/(?:^|;)\s*CREATE\s+FUNCTION\b/i',
+            'CREATE FUNCTION' => '/(?:^|;)\s*CREATE\s+(?:OR\s+REPLACE\s+|DEFINER\s*=\s*\S+\s+)?FUNCTION\b/i',
             'COPY ... PROGRAM' => '/(?:^|;)\s*COPY\b[^;]*\bPROGRAM\b/is',
             'LOAD DATA' => '/(?:^|;)\s*LOAD\s+DATA\b/i',
         ] as $needle => $pattern) {
