@@ -1,0 +1,95 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Sandadmin\PluginScaffold\Tests\Unit;
+
+use PHPUnit\Framework\TestCase;
+use Sandadmin\PluginScaffold\PluginChecker;
+use Sandadmin\PluginScaffold\PluginDefinition;
+use Sandadmin\PluginScaffold\PluginScaffolder;
+
+final class PluginCheckerTest extends TestCase
+{
+    public function testFindsMissingDownMigration(): void
+    {
+        $root = $this->makePlugin();
+        unlink($root . '/migrations/0001_create_record.down.sql');
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('PostgreSQL 迁移缺少成对 down：0001_create_record.sql', $problems);
+    }
+
+    public function testFindsMissingOrgIndex(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/0001_create_record.sql';
+        $sql = (string) file_get_contents($file);
+        $sql = str_replace('ix_sand_oa_record_org_id', 'ix_sand_oa_record_scope', $sql);
+        file_put_contents($file, $sql);
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('PostgreSQL 迁移缺少 org_id 索引：0001_create_record.sql', $problems);
+    }
+
+    public function testFindsLegacyPackageReference(): void
+    {
+        $root = $this->makePlugin();
+        file_put_contents($root . '/server/src/Legacy.php', "<?php\n\ndeclare(strict_types=1);\n\n// sand-package\n");
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('存在已下线或禁止引用 sand-package：server/src/Legacy.php', $problems);
+    }
+
+    public function testFindsMissingStrictTypes(): void
+    {
+        $root = $this->makePlugin();
+        file_put_contents($root . '/server/src/Bad.php', "<?php\n\nfinal class Bad\n{\n}\n");
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('PHP 文件缺少 declare(strict_types=1)：server/src/Bad.php', $problems);
+    }
+
+    public function testCliGeneratesAndChecks(): void
+    {
+        $root = sys_get_temp_dir() . '/sand-plugin-cli-test';
+        $this->removeTree($root);
+        $init = dirname(__DIR__, 2) . '/bin/sand-plugin-init';
+        $check = dirname(__DIR__, 2) . '/bin/sand-plugin-check';
+        $initCommand = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($init)
+            . ' ' . escapeshellarg($root) . ' --app=sand-oa --title=办公自动化';
+        exec($initCommand, $output, $code);
+        self::assertSame(0, $code, implode("\n", $output));
+
+        $checkCommand = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($root);
+        exec($checkCommand, $checkOutput, $checkCode);
+        self::assertSame(0, $checkCode, implode("\n", $checkOutput));
+        self::assertStringContainsString('PASS', implode("\n", $checkOutput));
+    }
+
+    private function makePlugin(): string
+    {
+        $root = sys_get_temp_dir() . '/sand-plugin-checker-test';
+        $this->removeTree($root);
+        (new PluginScaffolder())->create($root, PluginDefinition::make('sand-oa', '办公自动化'));
+
+        return $root;
+    }
+
+    private function removeTree(string $root): void
+    {
+        if (!is_dir($root)) {
+            return;
+        }
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($iterator as $file) {
+            if ($file instanceof \SplFileInfo) {
+                $file->isDir() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+            }
+        }
+        rmdir($root);
+    }
+}
