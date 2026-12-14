@@ -53,7 +53,7 @@ php tools/perf/gate.php <故障演练目录>/result.json
 
 ## 一键复跑
 
-前置：PHP 8.4+、Composer 依赖已安装、Docker、wrk、lsof、Python 3（含 aiohttp）。本套件会自己拉取并启动一次性容器，结束时删除容器；不会修改 `server/src`、宿主迁移或 `.env`。
+前置：PHP 8.4+、Composer 依赖已安装、Docker、wrk、lsof、Python 3（含 aiohttp）。必须使用没有 `server/.env` 的干净检出，且同一检出不能已有 Workerman 在跑；否则脚本拒绝启动，避免误测宿主机服务或误停现有进程。本套件会自己拉取并启动一次性容器，结束时删除容器；不会修改 `server/src`、宿主迁移或 `.env`。
 
 ```bash
 # PostgreSQL 15 快速冒烟（每场景 5 秒、1 轮）
@@ -84,7 +84,7 @@ php tools/perf/chaos/run-all.php --driver=pgsql15 --memory-seconds=300
 
 - QPS/RPS：wrk 完成请求数 ÷ 测量时长；多轮取中位数。
 - 延迟：wrk 单轮 P50/P95/P99/P99.9，多轮取各轮分位中位数；报告同时保留原始 JSON。
-- 错误率：门禁使用 `tools/perf/strict_load.py` 的 10 秒严格计数（HTTP 5xx + 客户端异常）÷ 完成请求数；它每笔请求等待结果后才发下一笔，能区分真正丢请求与 keep-alive 空闲关闭。wrk connect/read/write/timeout 仍保留在报告中作连接层抖动证据，但不把无法区分的 keep-alive EOF 直接判为丢请求。
+- 错误率：门禁使用 `tools/perf/strict_load.py` 的 10 秒严格计数（HTTP 5xx + 客户端异常）÷ 完成请求数；它每笔请求等待结果后才发下一笔，并关闭 aiohttp 对幂等请求的自动重试。客户端无法百分之百区分“在途请求被丢”和“keep-alive 空闲关闭竞态”，所以 reload 红线的零客户端异常是故意从严口径。wrk connect/read/write/timeout 仍保留在报告中作连接层抖动证据。
 - Worker 内存曲线：`tools/perf/sampler.php` 每秒记录 web worker 数量、合计 RSS、单进程最大 RSS；不统计 master、monitor、任务进程。
 - CPU：采样器按 `/proc/<pid>/stat` 差分估算 web worker CPU 百分比。
 - 数据库/Redis 连接占用：采样器统计 web worker 到数据库、Redis 端口的 TCP 连接数。PHP 同步驱动模型下不是跨进程共享连接池；这里的“池占用”是每个 worker 自有连接的占用水位。
