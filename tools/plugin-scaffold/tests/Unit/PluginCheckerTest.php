@@ -12,14 +12,14 @@ use Sandadmin\PluginScaffold\PluginScaffolder;
 final class PluginCheckerTest extends TestCase
 {
     /** @var list<string> */
-    private array $tempDirs = [];
+    private array $testDirs = [];
 
     protected function tearDown(): void
     {
-        foreach ($this->tempDirs as $dir) {
+        foreach ($this->testDirs as $dir) {
             $this->removeTree($dir);
         }
-        $this->tempDirs = [];
+        $this->testDirs = [];
         parent::tearDown();
     }
 
@@ -80,7 +80,7 @@ final class PluginCheckerTest extends TestCase
 
     public function testAcceptsGrantInsideTableName(): void
     {
-        $root = $this->makeTempDir();
+        $root = $this->makeTestDir();
         (new PluginScaffolder())->create($root, PluginDefinition::make('sand-oa', '办公自动化', 'access_grant'));
 
         self::assertSame([], (new PluginChecker())->check($root));
@@ -116,7 +116,7 @@ final class PluginCheckerTest extends TestCase
 
     public function testCliGeneratesAndChecks(): void
     {
-        $root = $this->makeTempDir();
+        $root = $this->makeTestDir();
         $init = dirname(__DIR__, 2) . '/bin/sand-plugin-init';
         $check = dirname(__DIR__, 2) . '/bin/sand-plugin-check';
         $initCommand = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($init)
@@ -132,19 +132,19 @@ final class PluginCheckerTest extends TestCase
 
     private function makePlugin(): string
     {
-        $root = $this->makeTempDir();
+        $root = $this->makeTestDir();
         (new PluginScaffolder())->create($root, PluginDefinition::make('sand-oa', '办公自动化'));
 
         return $root;
     }
 
-    private function makeTempDir(): string
+    private function makeTestDir(): string
     {
         $root = sys_get_temp_dir() . '/sand-plugin-scaffold-' . getmypid() . '-' . bin2hex(random_bytes(6));
         if (!mkdir($root, 0700) && !is_dir($root)) {
             self::fail('无法创建测试临时目录');
         }
-        $this->tempDirs[] = $root;
+        $this->testDirs[] = $root;
 
         return $root;
     }
