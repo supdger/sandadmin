@@ -14,6 +14,7 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8787}:8788"
+      - "127.0.0.1:${HTTP_PORT:-5173}:5173"
     environment:
       APP_ENV: local
       APP_DEBUG: "true"
@@ -53,7 +54,7 @@ services:
     networks:
       - backend
     healthcheck:
-      test: ["CMD", "php", "-r", "$$live=@file_get_contents('http://127.0.0.1:8788/health/live'); exit(is_string($$live) ? 0 : 1);"]
+      test: ["CMD", "php", "-r", "$$live=@file_get_contents('http://127.0.0.1:8787/health/live'); exit(is_string($$live) ? 0 : 1);"]
       interval: 5s
       timeout: 3s
       start_period: 15s
@@ -107,21 +108,17 @@ services:
         IMAGE_REGISTRY: ${IMAGE_REGISTRY:-mirror.gcr.io/library}
     image: sandadmin-fullstack-web:dev
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:${HTTP_PORT:-5173}:5173"
+    network_mode: service:app
     environment:
       VITE_ENABLE_MOCKS: "false"
       VITE_API_BASE_URL: /api
-      VITE_API_PROXY: http://app:8788
+      VITE_API_PROXY: http://127.0.0.1:8787
       VITE_CSRF_HEADER_NAME: X-Requested-With
       VITE_CSRF_HEADER_VALUE: XMLHttpRequest
       VITE_DEFAULT_LOCALE: zh-CN
     depends_on:
       app:
-        condition: service_started
-    networks:
-      - backend
-      - edge
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:5173/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
       interval: 5s
@@ -136,4 +133,3 @@ volumes:
 
 networks:
   backend:
-  edge:

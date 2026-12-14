@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# 开发编排专用启动器：Workerman 只监听本机回环，socat 在同一网络命名空间转发容器入口。
-# 这样容器间开发代理到达后端时仍满足后端既有的“真实回环直连”开发登录门禁；
-# 本文件只在 dev-stack 镜像使用，不改变业务源码与生产启动方式。
+# 开发编排专用启动器：同时拉起 Workerman 与只放行健康探针的本机代理。
+# 业务接口仍只由前端开发服务器经真实回环访问，健康代理不转发登录或业务接口。
 set -euo pipefail
 
 php start.php start &
 app_pid=$!
-socat TCP-LISTEN:8788,fork,reuseaddr TCP:127.0.0.1:8787 &
+php -S 0.0.0.0:8788 /app/tools/dev-stack/health-proxy.php &
 proxy_pid=$!
 
 stop_children() {
@@ -14,8 +13,10 @@ stop_children() {
 }
 trap stop_children INT TERM
 
+set +e
 wait -n "$app_pid" "$proxy_pid"
 status=$?
+set -e
 stop_children
 wait "$app_pid" "$proxy_pid" 2>/dev/null || true
 exit "$status"

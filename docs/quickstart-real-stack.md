@@ -68,10 +68,10 @@ MySQL 把 `--db=pgsql` 换成 `--db=mysql`。
 
 ## 单独重灌演示数据
 
-正常启动时脚本已自动灌数。需要手工重灌时：
+正常启动时脚本已自动灌数；已初始化后重复执行会跳过，避免覆盖你后来改过的演示内容。需要手工补灌时：
 
 ```bash
-docker compose --env-file tools/dev-stack/.runtime/fullstack-pgsql.env \
+docker compose --project-name sandadmin-fullstack --env-file tools/dev-stack/.runtime/fullstack-pgsql.env \
   -f deploy/compose.fullstack.yml \
   run --rm --no-deps app php /app/tools/dev-stack/seed-demo.php
 ```
@@ -79,7 +79,7 @@ docker compose --env-file tools/dev-stack/.runtime/fullstack-pgsql.env \
 清空业务表并重建（只保留迁移账本）：
 
 ```bash
-docker compose --env-file tools/dev-stack/.runtime/fullstack-pgsql.env \
+docker compose --project-name sandadmin-fullstack --env-file tools/dev-stack/.runtime/fullstack-pgsql.env \
   -f deploy/compose.fullstack.yml \
   run --rm --no-deps app php /app/tools/dev-stack/seed-demo.php --reset --env=local
 ```
@@ -123,10 +123,10 @@ CHROME_PATH=/path/to/chrome bash e2e/fullstack/run.sh
 脚本任何一步失败都会退出非零，并自动打印 `db`、`redis`、`app`、`web` 最近日志。也可以手工看：
 
 ```bash
-docker compose --env-file tools/dev-stack/.runtime/fullstack-pgsql.env \
+docker compose --project-name sandadmin-fullstack --env-file tools/dev-stack/.runtime/fullstack-pgsql.env \
   -f deploy/compose.fullstack.yml logs --tail=200 db redis app web
 ```
 
-## 开发登录为什么有一个本地转发
+## 开发登录为什么仍能满足本机门禁
 
-后端开发登录门禁要求“真实回环直连”。前后端分容器后，前端代理直接连后端会变成容器网段地址，门禁会正确拒绝。`tools/dev-stack/start-app.sh` 只在开发镜像里让 Workerman 监听 `127.0.0.1:8787`，再用同一容器内的 `socat` 把 `8788` 转进去；后端看到的仍是本机回环连接。这个文件不属于生产启动链，也没有改业务源码。
+后端开发登录门禁要求“真实回环直连”。本编排让 Vite 容器通过标准 Compose 的 `network_mode: service:app` 共用后端网络命名空间，前端代理直接连 `127.0.0.1:8787`；后端看到的是真实本机回环连接，不用伪造来源，也没有改业务源码。外部端口只绑定 `127.0.0.1`。

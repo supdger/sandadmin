@@ -7,7 +7,7 @@ FROM ${IMAGE_REGISTRY}/composer:2 AS composer-bin
 FROM ${IMAGE_REGISTRY}/php:8.4-cli-bookworm
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git unzip socat libpq-dev libonig-dev libzip-dev libpng-dev libjpeg-dev libfreetype6-dev \
+    && apt-get install -y --no-install-recommends git unzip libpq-dev libonig-dev libzip-dev libpng-dev libjpeg-dev libfreetype6-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install pdo_pgsql pdo_mysql pcntl mbstring fileinfo zip gd \
     && pecl install redis \

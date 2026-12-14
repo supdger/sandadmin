@@ -2,13 +2,14 @@ import { expect, request as playwrightRequest, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
 const BACKEND_URL = process.env.FULLSTACK_BACKEND_URL ?? 'http://localhost:8787';
+const FRONTEND_URL = process.env.FULLSTACK_BASE_URL ?? 'http://localhost:5173';
 const TOKEN_KEY = 'sandadmin.token';
 
 let loginRouteStatus = 0;
 let logoutRouteStatus = 0;
 
 async function probeAuthRoutes(): Promise<void> {
-  const api = await playwrightRequest.newContext({ baseURL: BACKEND_URL });
+  const api = await playwrightRequest.newContext({ baseURL: FRONTEND_URL });
   const login = await api.post('/api/auth/login', {
     data: { username: 'admin', password: 'SandDemo#2026' },
     failOnStatusCode: false,
