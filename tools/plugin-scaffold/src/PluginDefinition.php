@@ -45,7 +45,7 @@ final readonly class PluginDefinition
         $stem = substr($app, 5);
         $namespace = 'Sand' . self::pascal($stem);
         $resourceClass = self::pascal($resource);
-        $resourcePlural = str_ends_with($resource, 's') ? $resource : $resource . 's';
+        $resourcePlural = self::pluralPath($resource);
         sort($databases, SORT_STRING);
         $databases = array_values(array_unique($databases));
         foreach ($databases as $database) {
@@ -69,6 +69,27 @@ final readonly class PluginDefinition
             'sand_' . str_replace('-', '_', $stem),
             $databases,
         );
+    }
+
+    private static function pluralPath(string $resource): string
+    {
+        $parts = explode('_', $resource);
+        $last = array_pop($parts);
+        $parts[] = self::pluralWord($last);
+
+        return implode('-', $parts);
+    }
+
+    private static function pluralWord(string $word): string
+    {
+        if (preg_match('/(s|x|z|ch|sh)$/', $word) === 1) {
+            return $word . 'es';
+        }
+        if (preg_match('/[^aeiou]y$/', $word) === 1) {
+            return substr($word, 0, -1) . 'ies';
+        }
+
+        return $word . 's';
     }
 
     private static function pascal(string $slug): string

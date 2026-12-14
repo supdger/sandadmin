@@ -65,6 +65,16 @@ final class PluginScaffolderTest extends TestCase
         PluginDefinition::make('sand-oa', '办公"自动化');
     }
 
+    public function testBuildsHyphenatedPluralResourcePath(): void
+    {
+        $leave = PluginDefinition::make('sand-oa', '办公自动化', 'leave_request');
+        self::assertSame('leave-requests', $leave->resourcePlural);
+        self::assertSame('sand_oa_leave_request', $leave->table);
+
+        $address = PluginDefinition::make('sand-oa', '办公自动化', 'address');
+        self::assertSame('addresses', $address->resourcePlural);
+    }
+
     private function makePlugin(): string
     {
         $root = $this->makeTempDir();
