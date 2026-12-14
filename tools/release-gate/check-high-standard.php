@@ -26,6 +26,20 @@ const LOCKED_MYSQL = [
     '0007_align_metric_sample_columns.sql' => '09fa05922c286e0d6b0f45e862cb1931d35f26da277ed6507844b5b355e9e5b0',
 ];
 
+const LOCKED_DOWN_PG = [
+    '0004_widen_announcement_level.down.sql' => '68c5051c1eefbd231b08c27759cf1495e5a2f52ca2aacd87a054e85085ce38bd',
+    '0005_add_dict_item_ref.down.sql' => 'd88803f02460ac73592102afd4876d53bd59e40d85d89120b050195574c1adaa',
+    '0006_suspend_plugin_override.down.sql' => '27a9a91059f2ea8e0ef6f698430c157bc22a77c6bea48e8123bc984b5765ac61',
+    '0007_align_metric_sample_columns.down.sql' => 'ca4908698ca1804f8272eba5ca21b52040d391a49657b918684f77e42b8b86a8',
+];
+
+const LOCKED_DOWN_MYSQL = [
+    '0004_widen_announcement_level.down.sql' => '440b4885e2ee9c9e992ed861d070bb768218dc7648d826fa3fcb7a7b790b2601',
+    '0005_add_dict_item_ref.down.sql' => '54117f5faa8013e2260ed46b3450681519a39381905ba95c5ce356dfbe51af44',
+    '0006_suspend_plugin_override.down.sql' => '606ff21db46d1f374002dba3c08f075fa164ad1d8d0c9de7d33a6484e379cc84',
+    '0007_align_metric_sample_columns.down.sql' => '54498cf76882c2220223ab122c268feb71fcee0e72dc1356aa73ddc52815b534',
+];
+
 const SNOWFLAKE_TABLES = [
     'sand_system_login_log',
     'sand_system_audit_log',
@@ -190,7 +204,7 @@ function checkMigration(string $root): array
 {
     $pg = $root . '/server/database/migrations';
     $mysql = $root . '/server/database/migrations/mysql';
-    $problems = array_merge(hashMisses($pg, LOCKED_PG), hashMisses($mysql, LOCKED_MYSQL));
+    $problems = array_merge(hashMisses($pg, LOCKED_PG), hashMisses($mysql, LOCKED_MYSQL), hashMisses($pg, LOCKED_DOWN_PG), hashMisses($mysql, LOCKED_DOWN_MYSQL));
     $pgVersions = migrationVersions($pg);
     $myVersions = migrationVersions($mysql);
     if ($pgVersions !== $myVersions) {
@@ -223,7 +237,7 @@ function checkMigration(string $root): array
         '双库迁移一致性与 0001-0007 封存',
         true,
         $problems === [] ? 'pass' : 'fail',
-        $problems === [] ? ['0001-0007 双库 SHA-256 全部命中锁定值，版本、触达表与回退配对一致'] : $problems,
+        $problems === [] ? ['0001-0007 双库主迁移与 0004-0007 回退脚本 SHA-256 全部命中锁定值，版本、触达表与回退配对一致'] : $problems,
     );
 }
 
