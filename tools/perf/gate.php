@@ -33,6 +33,10 @@ function gateChaosFailures(array $result): array
         if (!$positiveRequests($recovery) || !$hasLostCount($recovery)) {
             $failures[] = '缺少恢复阶段请求证据';
         }
+        $recoveryErrors = is_array($recovery['errors'] ?? null) ? $recovery['errors'] : [];
+        if ((int) ($recovery['lost_requests'] ?? 1) !== 0 || (int) ($recoveryErrors['status'] ?? 1) !== 0) {
+            $failures[] = '恢复阶段存在丢请求或 5xx';
+        }
         return $failures;
     }
     if ($suite === 'redis-disconnect') {
@@ -42,6 +46,10 @@ function gateChaosFailures(array $result): array
         if (!$positiveRequests($result) || !$hasLostCount($result)) {
             $failures[] = '缺少 Redis 演练请求证据';
         }
+        $errors = is_array($result['errors'] ?? null) ? $result['errors'] : [];
+        if ((int) ($result['lost_requests'] ?? 1) !== 0 || (int) ($errors['status'] ?? 1) !== 0) {
+            $failures[] = 'Redis 演练存在丢请求或 5xx';
+        }
         return $failures;
     }
     if ($suite === 'reload-zero-loss') {
@@ -49,6 +57,13 @@ function gateChaosFailures(array $result): array
             if (!is_numeric($result[$key] ?? null)) {
                 $failures[] = '缺少 reload 证据 ' . $key;
             }
+        }
+        if (!$positiveRequests($result)) {
+            $failures[] = 'reload 请求数为空';
+        }
+        if ((int) ($result['reload_exit_code'] ?? 1) !== 0 || (int) ($result['status_5xx'] ?? 1) !== 0
+            || (int) ($result['client_errors'] ?? 1) !== 0 || (int) ($result['lost_requests'] ?? 1) !== 0) {
+            $failures[] = 'reload 不满足零 5xx 零丢请求';
         }
         return $failures;
     }
@@ -62,6 +77,13 @@ function gateChaosFailures(array $result): array
         $errors = is_array($result['errors'] ?? null) ? $result['errors'] : [];
         if (!$positiveRequests($result) || !is_numeric($errors['status'] ?? null)) {
             $failures[] = '缺少内存演练请求证据';
+        }
+        $seconds = max(1, (int) ($result['seconds'] ?? 300));
+        if ((int) ($errors['status'] ?? 1) !== 0) {
+            $failures[] = '内存长跑存在 5xx';
+        }
+        if ((float) ($memory['growth_percent'] ?? 999) > 10.0 || (int) ($memory['samples'] ?? 0) < max(2, intdiv($seconds, 2))) {
+            $failures[] = '内存增长或样本数不满足红线';
         }
         return $failures;
     }
