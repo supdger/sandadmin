@@ -8,6 +8,8 @@ use InvalidArgumentException;
 
 final readonly class PluginDefinition
 {
+    private const MAX_TABLE_LENGTH = 53;
+
     /**
      * @param list<string> $databases
      */
@@ -57,6 +59,11 @@ final readonly class PluginDefinition
             throw new InvalidArgumentException('至少声明一种数据库');
         }
 
+        $table = 'sand_' . str_replace('-', '_', $stem) . '_' . $resource;
+        if (strlen($table) > self::MAX_TABLE_LENGTH) {
+            throw new InvalidArgumentException('插件名与资源名组合后的表名过长，索引名会超过数据库 63 字符上限');
+        }
+
         return new self(
             $app,
             $stem,
@@ -65,7 +72,7 @@ final readonly class PluginDefinition
             $resource,
             $resourceClass,
             $resourcePlural,
-            'sand_' . str_replace('-', '_', $stem) . '_' . $resource,
+            $table,
             'sand_' . str_replace('-', '_', $stem),
             $databases,
         );

@@ -75,6 +75,14 @@ final class PluginScaffolderTest extends TestCase
         self::assertSame('addresses', $address->resourcePlural);
     }
 
+    public function testRejectsTableNameWhenIndexWouldExceedLimit(): void
+    {
+        PluginDefinition::make('sand-oa', '办公自动化', str_repeat('a', 45));
+
+        $this->expectException(\InvalidArgumentException::class);
+        PluginDefinition::make('sand-oa', '办公自动化', str_repeat('a', 46));
+    }
+
     private function makePlugin(): string
     {
         $root = $this->makeTempDir();

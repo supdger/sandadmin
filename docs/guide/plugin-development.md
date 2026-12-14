@@ -15,7 +15,7 @@ php tools/plugin-scaffold/bin/sand-plugin-init /tmp/sand-oa \
 
 - `--app`：`sand-` 开头的连字符小写插件标识，例如 `sand-oa`；
 - `--title`：给人看的简体中文名称，不超过 80 字，不能包含引号、反斜杠或控制字符；
-- `--resource`：第一张业务表使用的单数资源名，默认 `record`，可换成 `leave_request` 等小写蛇形名词。
+- `--resource`：第一张业务表使用的单数资源名，默认 `record`，可换成 `leave_request` 等小写蛇形名词；插件名与资源名不能长到让索引名超过数据库 63 字符上限。
 
 生成后立刻检查：
 
