@@ -439,7 +439,7 @@ final class SecurityChecklistTest extends TestCase
         }
         $body = implode('', array_slice($lines, $reflection->getStartLine() - 1, $reflection->getEndLine() - $reflection->getStartLine() + 1));
 
-        return str_contains($body, 'assert') || str_contains($body, 'fail(');
+        return str_contains($body, 'assert') || str_contains($body, 'fail(') || str_contains($body, 'expectException');
     }
 
     /**
