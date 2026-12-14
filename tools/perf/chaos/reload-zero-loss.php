@@ -13,7 +13,7 @@ if (PHP_SAPI !== 'cli') {
 }
 require __DIR__ . '/chaos-lib.php';
 
-$options = realdbOptions($argv, ['driver' => 'pgsql15', 'port' => '19411', 'workers' => '8', 'duration' => '8', 'connections' => '16']);
+$options = realdbOptions($argv, ['driver' => 'pgsql15', 'port' => '19411', 'workers' => '12', 'duration' => '8', 'connections' => '16']);
 $driver = (string) $options['driver'];
 $port = (int) $options['port'];
 $workers = (int) $options['workers'];
