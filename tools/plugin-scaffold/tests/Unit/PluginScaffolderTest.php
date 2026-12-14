@@ -59,6 +59,12 @@ final class PluginScaffolderTest extends TestCase
         (new PluginScaffolder())->create($root, PluginDefinition::make('sand-oa', '办公自动化'));
     }
 
+    public function testRejectsUnsafeTitle(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        PluginDefinition::make('sand-oa', '办公"自动化');
+    }
+
     private function makePlugin(): string
     {
         $root = $this->makeTempDir();
