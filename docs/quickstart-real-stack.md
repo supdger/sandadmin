@@ -22,7 +22,7 @@ bash tools/dev-stack/up.sh --db=pgsql
 3. 启动 PostgreSQL 15 和 Redis，并等待健康检查通过；
 4. 执行正式迁移 `php bin/migrate.php up --recovery-point=fullstack-dev`；
 5. 写入中文企业演示数据；
-6. 启动 Workerman API 与 `VITE_ENABLE_MOCKS=false` 的 Vite 前端；
+6. 启动 Workerman API 与彻底关闭 Mock 的 Vite 前端；
 7. 检查 `/health/live`、`/health/ready` 和登录页，全部通过后才输出地址。
 
 成功后打开：

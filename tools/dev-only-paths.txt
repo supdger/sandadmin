@@ -87,7 +87,6 @@ rm deploy/Dockerfile.fullstack-web
 rm deploy/Dockerfile.fullstack-web.dockerignore
 rm tools/dev-stack
 rm e2e/fullstack
-rm docs/quickstart-real-stack.md
 
 # ── web/ 前端：MSW mock 与测试代码 ───────────────────────────
 rm web/src/mocks
