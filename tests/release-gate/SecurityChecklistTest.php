@@ -53,6 +53,22 @@ final class SecurityChecklistTest extends TestCase
         'error-response',
     ];
 
+    private const PROOF_METHODS = [
+        'login-authentication' => 'testLoginAuthenticationRejectsWrongPasswordAndIssuesSession',
+        'session-isolation' => 'testProductionSessionIsolationRejectsCrossUserTokens',
+        'permission-boundary' => 'testProductionPermissionMatrixDeniesCrossRoleWrites',
+        'csrf-protection' => 'testCsrfRejectsForgedWriteAndAcceptsSiteWrite',
+        'ssrf-protection' => 'testOutboundGateRejectsPrivateAndNonHttpTargets',
+        'sql-injection' => 'testSqlInjectionScanFindsNoInterpolatedInput',
+        'xss-protection' => 'testXssSanitizerAndSecurityHeadersExecute',
+        'sensitive-redaction' => 'testSensitiveFieldsAreRedacted',
+        'organization-isolation' => 'testOrganizationIsolationDeniesCrossOrgAccess',
+        'audit-tamper-proof' => 'testAuditTamperProofDetectsModifiedHistory',
+        'sandiam-isolation' => 'testSandiamBoundaryRejectsCrossSystemCredentials',
+        'rate-limit' => 'testLoginRateLimitBlocksRepeatedFailures',
+        'error-response' => 'testErrorResponseHidesThrowableInternals',
+    ];
+
     /**
      * 机器可读能力矩阵。state=active 表示 main 已落地并由本类实测；
      * state=pending 表示前置能力未合入，activation 写清激活条件。
@@ -104,12 +120,21 @@ final class SecurityChecklistTest extends TestCase
             'error-response' => 'ErrorMiddleware 用真实异常实测内部细节不外泄',
         ];
 
+        $proven = self::hasProof($key);
+        $active = $ready && $proven;
+        $evidence = $pendingEvidence;
+        $next = $activation;
+        if ($ready && !$proven) {
+            $evidence = '能力探测已命中，但缺少 ' . self::PROOF_METHODS[$key] . ' 真实证明测试，不能宣称通过';
+            $next = '补齐该安全项的生产路径证明测试后自动激活';
+        }
+
         return [
             'key' => $key,
             'title' => $title,
-            'state' => $ready ? 'active' : 'pending',
-            'evidence' => $ready ? ($activeEvidence[$key] ?? $pendingEvidence) : $pendingEvidence,
-            'activation' => $ready ? '' : $activation,
+            'state' => $active ? 'active' : 'pending',
+            'evidence' => $active ? ($activeEvidence[$key] ?? $pendingEvidence) : $evidence,
+            'activation' => $active ? '' : $next,
         ];
     }
 
@@ -399,6 +424,22 @@ final class SecurityChecklistTest extends TestCase
         }
 
         return false;
+    }
+
+    private static function hasProof(string $key): bool
+    {
+        $method = self::PROOF_METHODS[$key] ?? '';
+        if ($method === '' || !method_exists(self::class, $method)) {
+            return false;
+        }
+        $reflection = new \ReflectionMethod(self::class, $method);
+        $lines = file(__FILE__);
+        if (!is_array($lines)) {
+            return false;
+        }
+        $body = implode('', array_slice($lines, $reflection->getStartLine() - 1, $reflection->getEndLine() - $reflection->getStartLine() + 1));
+
+        return str_contains($body, 'assert') || str_contains($body, 'fail(');
     }
 
     /**
