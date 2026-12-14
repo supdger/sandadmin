@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Announcement;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Infra\Db\Exception\InvalidQueryException;
@@ -164,18 +165,18 @@ final class AnnouncementHttp
     private static function checkKey(?string $key): void
     {
         if ($key !== null && preg_match(self::IDEMPOTENCY_PATTERN, $key) !== 1) {
-            throw AnnouncementException::invalid(['idempotency_key' => ['幂等键不正确']]);
+            throw AnnouncementException::invalid(['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]]);
         }
     }
 
     private static function id(string $raw): int
     {
         if (preg_match(self::ID_PATTERN, $raw) !== 1) {
-            throw AnnouncementException::invalid(['announcement_id' => ['公告编号不正确']]);
+            throw AnnouncementException::invalid(['announcement_id' => [ErrorText::detail('announcement_id_invalid')]]);
         }
         $id = (int) $raw;
         if ($id <= 0) {
-            throw AnnouncementException::invalid(['announcement_id' => ['公告编号不正确']]);
+            throw AnnouncementException::invalid(['announcement_id' => [ErrorText::detail('announcement_id_invalid')]]);
         }
 
         return $id;

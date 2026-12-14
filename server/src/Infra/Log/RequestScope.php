@@ -27,11 +27,14 @@ final class RequestScope
      * HTTP 请求由 RequestContextStore::ensure 在拿到 request_id 时调用；
      * 任务由 TaskExecutor 在认领任务后调用，执行结束必须 clear()。
      */
-    public function bind(?string $requestId = null, ?string $taskId = null, ?int $attempt = null): void
+    public function bind(?string $requestId = null, ?string $taskId = null, ?int $attempt = null, ?string $traceId = null): void
     {
         $fields = [];
         if (is_string($requestId) && $requestId !== '') {
             $fields['request_id'] = $requestId;
+        }
+        if (is_string($traceId) && $traceId !== '') {
+            $fields['trace_id'] = $traceId;
         }
         if (is_string($taskId) && $taskId !== '') {
             $fields['task_id'] = $taskId;

@@ -9,6 +9,7 @@
 #                                         #       + 危险函数白名单扫描
 #                                         #       + 输入输出三条禁令扫描
 #                                         #       + 出站 HTTP 原语扫描
+#                                         #       + 测试完整性与豁免只减不增
 #                                         #       + dev-only 引用门禁
 #                                         #       + 双库迁移内容门禁
 #                                         #       + TypePHP 禁用写法 diff 扫描
@@ -126,7 +127,11 @@ step "输入输出三条禁令扫描"
 step "出站 HTTP 原语扫描（唯一豁免 src/Infra/Http/）"
 (cd server && php tests/security/scan-outbound-http.php) || fail "scan-outbound-http"
 
-# ---------- 8. dev-only 引用门禁 ----------
+# ---------- 8. 测试完整性与静态豁免只减不增 ----------
+step "测试完整性与静态豁免只减不增"
+php tools/check-test-integrity.php --base "${PRE_MERGE_BASE:-origin/main}" || fail "check-test-integrity"
+
+# ---------- 9. dev-only 引用门禁 ----------
 step "dev-only 引用门禁（tools/dev-only-paths.txt）"
 php tools/check-dev-refs.php || fail "check-dev-refs"
 
@@ -202,6 +207,24 @@ else
   tools/check-baseline-shrink.sh "$BASE" \
     server/phpstan-baseline.neon tools/strict-types-baseline.txt naming-allow.txt \
     || fail "基线只减不增（BASE=${BASE}）"
+
+  if git cat-file -e "$BASE":tools/error-i18n-baseline.json 2>/dev/null; then
+    ERROR_I18N_BASE=$(mktemp)
+    git show "$BASE":tools/error-i18n-baseline.json > "$ERROR_I18N_BASE" \
+      && php tools/check-error-i18n.php --check-baseline-shrink "$ERROR_I18N_BASE" \
+      || fail "error-i18n 基线只减不增（BASE=${BASE}）"
+    rm -f "$ERROR_I18N_BASE"
+  else
+    step "error-i18n 首次登记：对照 ${BASE} 源码扫描只减不增"
+    ERROR_I18N_BASE_TREE=$(mktemp -d)
+    if git archive "$BASE" server | tar -x -C "$ERROR_I18N_BASE_TREE"; then
+      php tools/check-error-i18n.php --check-scan-shrink "$ERROR_I18N_BASE_TREE" \
+        || fail "error-i18n 相对目标分支源码只减不增（BASE=${BASE}）"
+    else
+      fail "无法展开 BASE=${BASE} 的 server 源码用于 error-i18n 对照"
+    fi
+    rm -rf "$ERROR_I18N_BASE_TREE"
+  fi
 fi
 
 # ---------- 15. 前端三道（web/ 存在才跑） ----------

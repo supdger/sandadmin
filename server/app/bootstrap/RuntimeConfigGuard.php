@@ -103,6 +103,7 @@ final class RuntimeConfigGuard implements Bootstrap
             'process' => config('process', []),
             'database' => config('database', []),
             'think-orm' => config('think-orm', []),
+            'observability' => config('observability', []),
         ];
     }
 }

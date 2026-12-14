@@ -158,6 +158,24 @@ final class DevReleaseGateTest extends TestCase
         self::assertSame([], scanDevRefs($files, $manifest, $read));
     }
 
+    public function testScanSkipsAuditMetadataButStillChecksSource(): void
+    {
+        $files = ['tools/error-i18n-baseline.json', 'server/src/Http/Prod.php'];
+        $manifest = ['rm' => [], 'strip' => []];
+        $read = static function (string $path): string {
+            if ($path === 'tools/error-i18n-baseline.json') {
+                return '{"server\/src\/Http\/McpController.php":{"' . "'凭据无效或未配置'" . '":1}}';
+            }
+
+            return "new McpController();\n";
+        };
+
+        self::assertSame(
+            ['server/src/Http/Prod.php:McpController@1'],
+            scanDevRefs($files, $manifest, $read),
+        );
+    }
+
     public function testRealManifestAppliesCleanly(): void
     {
         $root = dirname(__DIR__, 4);

@@ -26,10 +26,10 @@ final class ErrorResponder
             throw new \InvalidArgumentException('request_id 不能为空');
         }
         if ($error instanceof InvalidQueryException) {
-            return new ErrorBody(422, ErrorCodeRegistry::VALIDATION_FAILED, $error->getMessage(), self::fieldMessages($error->fields), $requestId);
+            return new ErrorBody(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), self::queryFieldMessages($error->fields), $requestId);
         }
         if ($error instanceof InvalidExtensionException && self::isScheduleError($error->fields)) {
-            return new ErrorBody(422, ErrorCodeRegistry::TASK_SCHEDULE_INVALID, '执行时间填写不正确', ['schedule' => ['执行时间填写不正确']], $requestId);
+            return new ErrorBody(422, ErrorCodeRegistry::TASK_SCHEDULE_INVALID, ErrorText::forCode(ErrorCodeRegistry::TASK_SCHEDULE_INVALID), ['schedule' => [ErrorText::forCode(ErrorCodeRegistry::TASK_SCHEDULE_INVALID)]], $requestId);
         }
         if ($error instanceof DomainException) {
             if ($error->httpStatus() >= 500) {
@@ -39,7 +39,7 @@ final class ErrorResponder
             return new ErrorBody(
                 $error->httpStatus(),
                 $error->errorCode(),
-                $error->getMessage(),
+                self::domainMessage($error),
                 self::fieldMessages($error->fields()),
                 $requestId,
             );
@@ -47,7 +47,17 @@ final class ErrorResponder
 
         $this->logger->unexpected($error, $requestId);
 
-        return new ErrorBody(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+        return new ErrorBody(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
+    }
+
+    /** 领域异常把错误码放在 message 时，默认文案在响应装配层按码解析。 */
+    private static function domainMessage(DomainException $error): string
+    {
+        if ($error->getMessage() === $error->errorCode()) {
+            return ErrorText::forCode($error->errorCode());
+        }
+
+        return $error->getMessage();
     }
 
     /**
@@ -81,4 +91,41 @@ final class ErrorResponder
 
         return $messages;
     }
+
+    /**
+     * @param array<string, string> $fields 查询层机器码字段错误
+     * @return array<string, list<string>>
+     */
+    private static function queryFieldMessages(array $fields): array
+    {
+        $normalized = [];
+        foreach ($fields as $field => $raw) {
+            $normalized[$field] = [self::queryFieldMessage($raw)];
+        }
+
+        return $normalized;
+    }
+
+    private static function queryFieldMessage(string $raw): string
+    {
+        if (preg_match('/^min:(\d+)$/', $raw, $matches) === 1) {
+            return ErrorText::detail('min_value', ['min' => $matches[1]]);
+        }
+        if (preg_match('/^between:(\d+),(\d+)$/', $raw, $matches) === 1) {
+            return ErrorText::detail('integer_between', ['min' => $matches[1], 'max' => $matches[2]]);
+        }
+        if (preg_match('/^enum:(.+)$/', $raw, $matches) === 1) {
+            return ErrorText::detail('enum_values', ['values' => str_replace(',', ' / ', $matches[1])]);
+        }
+        return match ($raw) {
+            'string' => ErrorText::detail('string_invalid'),
+            'integer' => ErrorText::detail('integer_invalid'),
+            'datetime' => ErrorText::detail('time_format_invalid'),
+            'use_named_params' => ErrorText::detail('dynamic_filter_unsupported'),
+            'like_not_allowed' => ErrorText::detail('like_not_allowed'),
+            'not_allowed' => ErrorText::detail('query_field_not_allowed'),
+            default => ErrorText::detail('field_invalid'),
+        };
+    }
+
 }

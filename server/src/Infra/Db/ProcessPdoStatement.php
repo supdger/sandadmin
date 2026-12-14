@@ -41,10 +41,13 @@ final class ProcessPdoStatement implements StatementInterface
     public function execute(): ResultInterface
     {
         $this->assertCurrentGeneration();
+        $started = microtime(true);
         try {
             $this->statement->execute();
         } catch (PDOException $exception) {
             throw PdoError::note($this->database, $exception);
+        } finally {
+            $this->database->noteQuery(microtime(true) - $started);
         }
 
         return new Result($this->statement);

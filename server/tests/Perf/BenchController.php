@@ -14,6 +14,7 @@ use Sandadmin\Http\JsonSuccessResponse;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgInput;
+use support\Container;
 use support\Request;
 use Webman\Http\Response;
 
@@ -73,6 +74,61 @@ final class BenchController
         return (new JsonSuccessResponse())->fromPayload([
             'item_id' => OrgInput::pathId($item_id, 'item_id'),
         ], $this->requestId());
+    }
+
+    /** 高频写：固定长度 JSON 记录经 flock 覆盖写入本地运行目录，测真实写路径但不制造增长型垃圾。 */
+    public function writeState(Request $request): Response
+    {
+        $dir = runtime_path() . '/bench';
+        if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+            throw new \RuntimeException('压测写目录不可创建');
+        }
+        $file = $dir . '/write-state.json';
+        $handle = fopen($file, 'c+');
+        if ($handle === false) {
+            throw new \RuntimeException('压测写文件不可打开');
+        }
+        try {
+            if (!flock($handle, LOCK_EX)) {
+                throw new \RuntimeException('压测写文件加锁失败');
+            }
+            $raw = stream_get_contents($handle);
+            $row = is_string($raw) && $raw !== '' ? json_decode($raw, true) : [];
+            $count = is_array($row) && is_int($row['count'] ?? null) ? $row['count'] + 1 : 1;
+            rewind($handle);
+            ftruncate($handle, 0);
+            $payload = json_encode(['count' => $count], JSON_THROW_ON_ERROR);
+            if (fwrite($handle, $payload) !== strlen($payload)) {
+                throw new \RuntimeException('压测写文件写入不完整');
+            }
+            fflush($handle);
+            flock($handle, LOCK_UN);
+        } finally {
+            fclose($handle);
+        }
+
+        return (new JsonSuccessResponse())->fromPayload(['count' => $count], $this->requestId());
+    }
+
+    /** 并发读缓存：读 web worker 容器内同一进程级 BenchCache 实例。 */
+    public function cacheRead(Request $request): Response
+    {
+        $cache = null;
+        if (class_exists(Container::class)) {
+            try {
+                $candidate = Container::get(BenchCache::class);
+                $cache = $candidate instanceof BenchCache ? $candidate : null;
+            } catch (\Throwable) {
+                $cache = null;
+            }
+        }
+        $cache ??= new BenchCache();
+        $value = $cache->get('bench-read');
+        if ($value === null) {
+            throw new \RuntimeException('压测缓存未命中');
+        }
+
+        return (new JsonSuccessResponse())->fromPayload(['value' => $value, 'hit' => true], $this->requestId());
     }
 
     private function requestId(): string

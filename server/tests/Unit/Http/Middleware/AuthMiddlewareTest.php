@@ -75,7 +75,8 @@ final class AuthMiddlewareTest extends TestCase
                 $stack->dispatch(self::request($headers), fn (Request $current): Response => $stack->auth->process($current, $handler));
                 self::fail('应当拒绝未认证请求');
             } catch (\Sandadmin\Domain\Exception\UnauthenticatedException $e) {
-                self::assertSame('请先登录', $e->getMessage());
+                self::assertSame('UNAUTHENTICATED', $e->errorCode());
+                self::assertSame('UNAUTHENTICATED', $e->getMessage());
             }
         }
         self::assertFalse($called);

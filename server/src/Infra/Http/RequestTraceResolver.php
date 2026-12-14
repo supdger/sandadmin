@@ -12,13 +12,15 @@ use Sandadmin\Domain\Http\TraceContextResolver;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Http\RequestHeaders;
 use Sandadmin\Http\RequestIds;
+use Sandadmin\Infra\Log\RequestScope;
 use Webman\Http\Request;
 
 /**
  * 默认 TraceContextResolver：从当前 webman 请求读入站 traceparent/tracestate，
  * request id 复用 RequestContextStore 已解析结果（无上下文时按 x-request-id
- * 头走 RequestIds 同一规则）。Task/CLI 无请求上下文时 resolve() 返回 null、
- * requestId() 现生成，调用方自行 generate 新 trace。
+ * 头走 RequestIds 同一规则）。Task/CLI 无请求上下文时先读 RequestScope
+ * 已绑定的任务 trace_id/request_id；无绑定才返回 null/现生成，调用方自行
+ * generate 新 trace。
  */
 final class RequestTraceResolver implements TraceContextResolver
 {
@@ -30,6 +32,7 @@ final class RequestTraceResolver implements TraceContextResolver
         private readonly ?RequestIds $ids = null,
         private readonly ?RequestHeaders $headers = null,
         private readonly ?\Closure $source = null,
+        private readonly ?RequestScope $scope = null,
     ) {
     }
 
@@ -37,7 +40,11 @@ final class RequestTraceResolver implements TraceContextResolver
     {
         $request = $this->currentRequest();
         if (!$request instanceof Request) {
-            return null;
+            return $this->scopedTrace();
+        }
+        $context = $this->contextStore()->get();
+        if ($context !== null) {
+            return TraceContext::continueTraceId($context->traceId, $context->requestId, $context->traceState, $context->traceFlags);
         }
         $traceparent = $this->headerReader()->optional($request, 'traceparent');
         if ($traceparent === null) {
@@ -53,6 +60,10 @@ final class RequestTraceResolver implements TraceContextResolver
         $request = $this->currentRequest();
         if ($request instanceof Request) {
             return $this->resolveRequestId($request);
+        }
+        $scoped = $this->scopedRequestId();
+        if ($scoped !== null) {
+            return $scoped;
         }
 
         return $this->idGenerator()->resolve(null);
@@ -75,6 +86,31 @@ final class RequestTraceResolver implements TraceContextResolver
         }
 
         return $this->idGenerator()->resolve($this->headerReader()->optional($request, 'x-request-id'));
+    }
+
+    private function scopedTrace(): ?TraceContext
+    {
+        $traceId = $this->requestScope()->fields()['trace_id'] ?? null;
+        if (!is_string($traceId) || strlen($traceId) !== 32 || !ctype_xdigit($traceId)) {
+            return null;
+        }
+
+        return TraceContext::continueTraceId($traceId, $this->requestId());
+    }
+
+    private function scopedRequestId(): ?string
+    {
+        $requestId = $this->requestScope()->fields()['request_id'] ?? null;
+        if (!is_string($requestId) || preg_match(RequestIds::PATTERN, $requestId) !== 1) {
+            return null;
+        }
+
+        return $requestId;
+    }
+
+    private function requestScope(): RequestScope
+    {
+        return $this->scope ?? new RequestScope();
     }
 
     private function contextStore(): RequestContextStore

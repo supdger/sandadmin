@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:d455b7e7d5a812e947482c3cff6b6c96f9f47e274d3938c6484f5e9045065ceb
+// 源哈希: sha256:eecbe09f48b14ebc5dd9b8978499912d3dbfd138cd655d08ec6f2c768f5b04c9
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -186,6 +186,15 @@ export const OPERATIONS: readonly ContractOperation[] = [
     method: 'GET',
     path: '/health/release',
     operationId: 'healthRelease',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/health/metrics',
+    operationId: 'metricsIndex',
     permissionKind: 'public',
     permissionCodes: [],
     errorCodes: [],

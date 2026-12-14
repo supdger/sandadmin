@@ -14,7 +14,13 @@ final class WorkermanIdHooks implements IdWorkerHooks
 {
     public function alarm(string $message): void
     {
-        fwrite(STDERR, '[sandadmin] ' . $message . PHP_EOL);
+        if (is_resource(STDERR)) {
+            fwrite(STDERR, '[sandadmin] ' . $message . PHP_EOL);
+            return;
+        }
+        if (class_exists(\Workerman\Worker::class)) {
+            \Workerman\Worker::log('[sandadmin] ' . $message);
+        }
     }
 
     public function addTimer(float $seconds, callable $tick): int

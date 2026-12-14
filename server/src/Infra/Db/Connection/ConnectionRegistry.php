@@ -16,6 +16,7 @@ use Sandadmin\Infra\Db\Observation\SqlLogObserver;
 use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Observability\MetricsRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Task\TaskExecutor;
 use Sandadmin\Task\TaskHandlerFactory;
@@ -59,6 +60,7 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         array $definitions,
         private readonly ConnectionConfigResolver $configs,
         private readonly ?SqlObserverInterface $observer = null,
+        private readonly ?MetricsRegistry $metrics = null,
     ) {
         foreach ($definitions as $definition) {
             $key = $definition->registryKey();
@@ -72,12 +74,13 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
     /**
      * @param array<array-key, mixed> $databaseConfig
      */
-    public static function fromDatabaseConfig(array $databaseConfig, ?SqlObserverInterface $observer = null): self
+    public static function fromDatabaseConfig(array $databaseConfig, ?SqlObserverInterface $observer = null, ?MetricsRegistry $metrics = null): self
     {
         return new self(
             ConnectionDefinitionLoader::definitions($databaseConfig),
             new ConnectionConfigResolver($databaseConfig),
             $observer,
+            $metrics,
         );
     }
 
@@ -369,7 +372,7 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             $config = $this->configs->resolve($configKey);
             self::assertDriverMatches($definition, $config, $key);
             ConnectionTargetGuard::assertMatches($definition, $config, $key);
-            $database = new ProcessDatabase($config, DatabaseSession::PURPOSE_RUNTIME, $this->observer, $key);
+            $database = new ProcessDatabase($config, DatabaseSession::PURPOSE_RUNTIME, $this->observer, $key, $this->metrics);
             $this->databases[$key] = $database;
         }
         return $database;

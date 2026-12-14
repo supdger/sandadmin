@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Org;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 
 /**
@@ -33,54 +34,54 @@ final class OrgException extends \RuntimeException
     }
 
     /** @param array<string, list<string>> $fields */
-    public static function invalid(array $fields, string $message = '请求内容有误，请按提示修改'): self
+    public static function invalid(array $fields, ?string $message = null): self
     {
-        return new self(422, ErrorCodeRegistry::VALIDATION_FAILED, $message, $fields);
+        return new self(422, ErrorCodeRegistry::VALIDATION_FAILED, $message ?? ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), $fields);
     }
 
     public static function unauthenticated(): self
     {
-        return new self(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', []);
+        return new self(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), []);
     }
 
     public static function denied(): self
     {
-        return new self(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作', []);
+        return new self(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::forCode(ErrorCodeRegistry::PERMISSION_DENIED), []);
     }
 
     public static function userNotFound(): self
     {
-        return new self(404, ErrorCodeRegistry::USER_NOT_FOUND, '用户不存在', []);
+        return new self(404, ErrorCodeRegistry::USER_NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::USER_NOT_FOUND), []);
     }
 
     public static function deptNotFound(): self
     {
-        return new self(404, ErrorCodeRegistry::DEPT_NOT_FOUND, '部门不存在', []);
+        return new self(404, ErrorCodeRegistry::DEPT_NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::DEPT_NOT_FOUND), []);
     }
 
     public static function postNotFound(): self
     {
-        return new self(404, ErrorCodeRegistry::POST_NOT_FOUND, '岗位不存在', []);
+        return new self(404, ErrorCodeRegistry::POST_NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::POST_NOT_FOUND), []);
     }
 
     public static function roleNotFound(): self
     {
-        return new self(404, ErrorCodeRegistry::NOT_FOUND, '要找的内容不存在或已被删除', []);
+        return new self(404, ErrorCodeRegistry::NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::NOT_FOUND), []);
     }
 
     public static function usernameTaken(): self
     {
-        return new self(409, ErrorCodeRegistry::USERNAME_TAKEN, '这个账号已经被使用了', ['username' => ['这个账号已经被使用了']]);
+        return new self(409, ErrorCodeRegistry::USERNAME_TAKEN, ErrorText::forCode(ErrorCodeRegistry::USERNAME_TAKEN), ['username' => [ErrorText::forCode(ErrorCodeRegistry::USERNAME_TAKEN)]]);
     }
 
     public static function phoneTaken(): self
     {
-        return new self(422, ErrorCodeRegistry::VALIDATION_FAILED, '这个手机号已经有人用了', ['phone' => ['这个手机号已经有人用了']]);
+        return new self(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::detail('phone_taken'), ['phone' => [ErrorText::detail('phone_taken')]]);
     }
 
     public static function deptNameTaken(): self
     {
-        return new self(409, ErrorCodeRegistry::DEPT_NAME_TAKEN, '同一上级下已经有同名部门了', ['name' => ['同一上级下已经有同名部门了']]);
+        return new self(409, ErrorCodeRegistry::DEPT_NAME_TAKEN, ErrorText::forCode(ErrorCodeRegistry::DEPT_NAME_TAKEN), ['name' => [ErrorText::forCode(ErrorCodeRegistry::DEPT_NAME_TAKEN)]]);
     }
 
     public static function deptNotEmpty(string $message): self
@@ -90,22 +91,22 @@ final class OrgException extends \RuntimeException
 
     public static function postNameTaken(): self
     {
-        return new self(409, ErrorCodeRegistry::POST_NAME_TAKEN, '这个岗位名称已经有人用了', ['name' => ['这个岗位名称已经有人用了']]);
+        return new self(409, ErrorCodeRegistry::POST_NAME_TAKEN, ErrorText::forCode(ErrorCodeRegistry::POST_NAME_TAKEN), ['name' => [ErrorText::forCode(ErrorCodeRegistry::POST_NAME_TAKEN)]]);
     }
 
     public static function roleNameTaken(): self
     {
-        return new self(409, ErrorCodeRegistry::ROLE_NAME_TAKEN, '这个角色名称已经有人用了，请换一个', ['name' => ['这个角色名称已经有人用了，请换一个']]);
+        return new self(409, ErrorCodeRegistry::ROLE_NAME_TAKEN, ErrorText::forCode(ErrorCodeRegistry::ROLE_NAME_TAKEN), ['name' => [ErrorText::forCode(ErrorCodeRegistry::ROLE_NAME_TAKEN)]]);
     }
 
     public static function systemRole(): self
     {
-        return new self(403, ErrorCodeRegistry::SYSTEM_ROLE_READONLY, '系统角色不能修改', []);
+        return new self(403, ErrorCodeRegistry::SYSTEM_ROLE_READONLY, ErrorText::forCode(ErrorCodeRegistry::SYSTEM_ROLE_READONLY), []);
     }
 
     public static function lastAdmin(): self
     {
-        return new self(409, ErrorCodeRegistry::LAST_ADMIN, '系统里至少要留一个能用的超级管理员，请先把另一个人设为超级管理员', []);
+        return new self(409, ErrorCodeRegistry::LAST_ADMIN, ErrorText::forCode(ErrorCodeRegistry::LAST_ADMIN), []);
     }
 
     public static function disableBlocked(string $message): self
@@ -115,26 +116,26 @@ final class OrgException extends \RuntimeException
 
     public static function stale(): self
     {
-        return new self(409, ErrorCodeRegistry::STALE_VERSION, '这条刚被别人改过，刷新后再改', []);
+        return new self(409, ErrorCodeRegistry::STALE_VERSION, ErrorText::forCode(ErrorCodeRegistry::STALE_VERSION), []);
     }
 
     public static function selfLockout(): self
     {
-        return new self(403, ErrorCodeRegistry::SELF_LOCKOUT, '不能移除你自己正在使用的权限', []);
+        return new self(403, ErrorCodeRegistry::SELF_LOCKOUT, ErrorText::forCode(ErrorCodeRegistry::SELF_LOCKOUT), []);
     }
 
     public static function deptRequired(): self
     {
-        return new self(422, ErrorCodeRegistry::DEPT_REQUIRED, '请选择这个角色能查看的部门', ['dept_ids' => ['请选择这个角色能查看的部门']]);
+        return new self(422, ErrorCodeRegistry::DEPT_REQUIRED, ErrorText::forCode(ErrorCodeRegistry::DEPT_REQUIRED), ['dept_ids' => [ErrorText::forCode(ErrorCodeRegistry::DEPT_REQUIRED)]]);
     }
 
     public static function scopeInvalid(): self
     {
-        return new self(422, ErrorCodeRegistry::DATA_SCOPE_INVALID, '数据范围选择不正确', ['data_scope' => ['数据范围选择不正确']]);
+        return new self(422, ErrorCodeRegistry::DATA_SCOPE_INVALID, ErrorText::forCode(ErrorCodeRegistry::DATA_SCOPE_INVALID), ['data_scope' => [ErrorText::forCode(ErrorCodeRegistry::DATA_SCOPE_INVALID)]]);
     }
 
     public static function idempotency(): self
     {
-        return new self(409, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, '相同请求标识被用于不同内容，请刷新后重试', []);
+        return new self(409, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, ErrorText::forCode(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED), []);
     }
 }

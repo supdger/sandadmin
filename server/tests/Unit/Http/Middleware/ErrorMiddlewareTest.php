@@ -24,22 +24,22 @@ final class ErrorMiddlewareTest extends TestCase
         $stack = $this->stack();
         $request = self::request('X-Request-Id: req-12345678');
         $response = $stack->dispatch($request, fn (Request $current): Response => $stack->errors->process($current, static function (Request $request): Response {
-                throw new InvalidQueryException('page_size 超出范围', ['page_size' => '每页条数最多 100']);
+                throw new InvalidQueryException('page_size 超出范围', ['page_size' => 'between:1,100']);
             }));
 
         self::assertSame(422, $response->getStatusCode());
         self::assertSame(
             [
                 'code' => 'VALIDATION_FAILED',
-                'message' => 'page_size 超出范围',
-                'fields' => ['page_size' => ['每页条数最多 100']],
+                'message' => '请求内容有误，请按提示修改',
+                'fields' => ['page_size' => ['必须在 1 到 100 之间']],
                 'request_id' => 'req-12345678',
             ],
             $this->decode($response),
         );
         self::assertSame('req-12345678', $response->getHeader('X-Request-Id'));
         self::assertSame('application/json; charset=utf-8', $response->getHeader('Content-Type'));
-        self::assertStringContainsString('"fields":{"page_size":["每页条数最多 100"]}', $response->rawBody());
+        self::assertStringContainsString('"fields":{"page_size":["必须在 1 到 100 之间"]}', $response->rawBody());
     }
 
     public function testMapsAuthenticationFailuresToContractCodes(): void

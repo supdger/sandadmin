@@ -13,6 +13,7 @@ use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Db\Observation\ObservingDriver;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Infra\Observability\MetricsRegistry;
 use Sandadmin\Infra\Runtime\DatabaseStartupCheck;
 use support\Container;
 
@@ -64,6 +65,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         string $purpose = DatabaseSession::PURPOSE_RUNTIME,
         private readonly ?SqlObserverInterface $sqlObserver = null,
         private readonly string $connectionName = 'default',
+        private readonly ?MetricsRegistry $metrics = null,
     ) {
         try {
             $normalized = DatabaseConfig::normalize($databaseConfig);
@@ -311,12 +313,29 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         return true;
     }
 
+    /** DB 查询只按驱动计数与计时；SQL 文本、参数、租户和用户永不进指标。 */
+    public function noteQuery(float $seconds): void
+    {
+        if (!$this->metrics instanceof MetricsRegistry) {
+            return;
+        }
+        $labels = ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()];
+        $this->metrics->increment('sandadmin_db_queries_total', $labels);
+        $this->metrics->observe('sandadmin_db_query_duration_seconds', max(0.0, $seconds), [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0], $labels);
+        $thresholdMs = function_exists('config') ? config('observability.slow_query_ms', 200) : 200;
+        $threshold = is_int($thresholdMs) && $thresholdMs > 0 ? $thresholdMs / 1000 : 0.2;
+        if ($seconds >= $threshold) {
+            $this->metrics->increment('sandadmin_db_slow_queries_total', $labels);
+        }
+    }
+
     /** 记录底层异常；只有连接类故障才把连接标记为待重建。 */
     public function noteException(\PDOException $error): void
     {
         if (PdoError::isConnectionFailure($error)) {
             $this->broken = true;
         }
+        $this->metrics?->increment('sandadmin_db_errors_total', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()]);
     }
 
     private function ensureConnected(): void
@@ -352,6 +371,8 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
             $this->sqlObserver,
             $this->connectionName,
         );
+        $this->metrics?->increment('sandadmin_db_connects_total', ['driver' => $this->driver]);
+        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 1.0);
         $this->generation++;
         $this->broken = false;
     }
@@ -359,6 +380,10 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
     private function discard(): void
     {
         $hadPhysicalSession = $this->pdo instanceof \PDO;
+        if ($hadPhysicalSession) {
+            $this->metrics?->increment('sandadmin_db_disconnects_total', ['driver' => $this->driver]);
+        }
+        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 0.0);
         $this->pdo = null;
         if ($hadPhysicalSession) {
             $this->generation++;

@@ -38,7 +38,7 @@ final readonly class CorsConfig
             allowedMethods: self::readStrings($cors['allowed_methods'] ?? null, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
             allowedHeaders: self::readStrings(
                 $cors['allowed_headers'] ?? null,
-                ['Content-Type', 'Authorization', 'X-Requested-With', 'Idempotency-Key', 'X-Request-Id'],
+                ['Content-Type', 'Authorization', 'X-Requested-With', 'Idempotency-Key', 'X-Request-Id', 'traceparent', 'tracestate'],
             ),
             maxAge: self::readInt($cors, 'max_age', 600, 0, 86400),
         );

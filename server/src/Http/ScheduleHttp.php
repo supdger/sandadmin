@@ -9,6 +9,7 @@ namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Plugin\ExtensionCatalog;
 use Sandadmin\Domain\Plugin\InvalidExtensionException;
@@ -37,7 +38,7 @@ final class ScheduleHttp
     public function update(string $code, array $body, string $requestId): array
     {
         if ($code === '' || strlen($code) > 128) {
-            return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['code' => ['任务编码不正确']], $requestId);
+            return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['code' => [ErrorText::detail('schedule_code_invalid')]], $requestId);
         }
         try {
             $override = ScheduleOverride::fromArray($body);
@@ -45,15 +46,15 @@ final class ScheduleHttp
             $fields = $error->fields;
             foreach (array_keys($fields) as $field) {
                 if ($field === 'schedule' || str_starts_with($field, 'schedule.')) {
-                    return ApiOutcome::fail(422, ErrorCodeRegistry::TASK_SCHEDULE_INVALID, '执行时间填写不正确', ['schedule' => ['执行时间填写不正确']], $requestId);
+                    return ApiOutcome::fail(422, ErrorCodeRegistry::TASK_SCHEDULE_INVALID, ErrorText::forCode(ErrorCodeRegistry::TASK_SCHEDULE_INVALID), ['schedule' => [ErrorText::forCode(ErrorCodeRegistry::TASK_SCHEDULE_INVALID)]], $requestId);
                 }
             }
 
-            return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['status' => ['状态不正确']], $requestId);
+            return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['status' => [ErrorText::detail('status_invalid')]], $requestId);
         }
         $found = $this->connection->fetchAssociative('SELECT code, plugin_code, enabled, schedule, last_run_time, last_run_succeeded, next_run_time FROM sand_system_schedule WHERE code = ?', [$code]);
         if ($found === false) {
-            return ApiOutcome::fail(404, ErrorCodeRegistry::TASK_NOT_FOUND, '要找的内容不存在或已被删除', [], $requestId);
+            return ApiOutcome::fail(404, ErrorCodeRegistry::TASK_NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::TASK_NOT_FOUND), [], $requestId);
         }
         $dialect = $this->resolveDialect();
         if ($override->enabled !== null) {

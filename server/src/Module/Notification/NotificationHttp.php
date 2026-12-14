@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Notification;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Module\Announcement\AnnouncementActor;
@@ -45,21 +46,21 @@ final class NotificationHttp
         if ($pagination === 'cursor') {
             foreach (['page', 'page_size', 'sort'] as $legacyKey) {
                 if (array_key_exists($legacyKey, $query)) {
-                    return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', [$legacyKey => ['游标分页不能混用旧分页参数']], $requestId);
+                    return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [$legacyKey => [ErrorText::detail('cursor_legacy_param')]], $requestId);
                 }
             }
             $limitRaw = $query['limit'] ?? 20;
             $limit = filter_var($limitRaw, FILTER_VALIDATE_INT);
             if (!is_int($limit) || $limit < 1 || $limit > 100) {
-                return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['limit' => ['limit 必须是 1 到 100 的整数']], $requestId);
+                return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['limit' => [ErrorText::detail('integer_between', ['min' => '1', 'max' => '100'])]], $requestId);
             }
             $cursor = is_string($query['cursor'] ?? null) ? (string) $query['cursor'] : '';
             try {
                 $page = $inbox->listInboxCursor($actor->userId, $actor->deptId, $unreadOnly, $limit, new \DateTimeImmutable('now', new \DateTimeZone('UTC')), $cursor);
             } catch (\InvalidArgumentException) {
-                return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['cursor' => ['分页游标不正确，请回到第一页重新查看']], $requestId);
+                return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['cursor' => [ErrorText::detail('cursor_invalid')]], $requestId);
             } catch (\RuntimeException) {
-                return self::failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, '游标分页还没配置好，请稍后再试', [], $requestId);
+                return self::failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::detail('cursor_not_configured'), [], $requestId);
             }
 
             return ApiOutcome::ok([
@@ -69,7 +70,7 @@ final class NotificationHttp
             ], $requestId);
         }
         if ($pagination !== null && $pagination !== 'offset') {
-            return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['pagination' => ['pagination 只能是 cursor 或 offset']], $requestId);
+            return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['pagination' => [ErrorText::detail('pagination_invalid')]], $requestId);
         }
 
         $pageSize = self::positiveInt($query['page_size'] ?? null, 20);
@@ -77,7 +78,7 @@ final class NotificationHttp
             $pageSize = 100;
         }
         if (($page - 1) * $pageSize > 1000) {
-            return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, '请求内容有误，请按提示修改', ['page' => ['页数太深了，请改用游标分页继续查看']], $requestId);
+            return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['page' => [ErrorText::detail('page_too_deep_use_cursor')]], $requestId);
         }
         $pageResult = $inbox->listInbox(
             $actor->userId,
@@ -142,14 +143,14 @@ final class NotificationHttp
     private static function checkKey(?string $key): void
     {
         if ($key !== null && preg_match(self::IDEMPOTENCY_PATTERN, $key) !== 1) {
-            throw NotificationException::invalid(['idempotency_key' => ['幂等键不正确']]);
+            throw NotificationException::invalid(['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]]);
         }
     }
 
     private static function id(string $raw): int
     {
         if (preg_match(self::ID_PATTERN, $raw) !== 1) {
-            throw NotificationException::invalid(['notification_id' => ['消息编号不正确']]);
+            throw NotificationException::invalid(['notification_id' => [ErrorText::detail('notification_id_invalid')]]);
         }
 
         return (int) $raw;

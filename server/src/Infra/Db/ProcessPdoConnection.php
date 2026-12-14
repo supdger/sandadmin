@@ -42,6 +42,7 @@ final class ProcessPdoConnection implements ConnectionInterface
 
     public function query(string $sql): Result
     {
+        $started = microtime(true);
         try {
             $statement = DatabaseControl::query($this->database->pdo(), $sql);
             if (!$statement instanceof \PDOStatement) {
@@ -51,6 +52,8 @@ final class ProcessPdoConnection implements ConnectionInterface
             return new Result($statement);
         } catch (\PDOException $error) {
             throw $this->convert($error);
+        } finally {
+            $this->database->noteQuery(microtime(true) - $started);
         }
     }
 
@@ -70,6 +73,7 @@ final class ProcessPdoConnection implements ConnectionInterface
 
     public function exec(string $sql): int
     {
+        $started = microtime(true);
         try {
             $result = DatabaseControl::exec($this->database->pdo(), $sql);
             if ($result === false) {
@@ -79,6 +83,8 @@ final class ProcessPdoConnection implements ConnectionInterface
             return $result;
         } catch (\PDOException $error) {
             throw $this->convert($error);
+        } finally {
+            $this->database->noteQuery(microtime(true) - $started);
         }
     }
 
