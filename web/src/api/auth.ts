@@ -10,16 +10,22 @@ export interface LoginParams {
   password: string;
   captchaId?: string;
   captchaAnswer?: number[];
+  login_ticket?: string;
+  mfa_ticket?: string;
+  second_factor_code?: string;
 }
 
-// 后端发牌形状即 tinywan JwtToken::generateToken + must_change_password，
-// 全为 snake_case；前端不做 case 转换。本机令牌兜底无 expires_in/refresh_token。
+// 全为 snake_case；前端不做 case 转换。真实 Cookie 登录不下发 access_token；
+// 字段只为开发入口旧本机令牌保留，正常登录依赖 HttpOnly Cookie。
 export interface LoginResult {
-  token_type: string;
-  access_token: string;
+  token_type?: string;
+  access_token?: string;
   refresh_token?: string;
   expires_in?: number;
   must_change_password: boolean;
+  mfa_required?: boolean;
+  mfa_ticket?: string;
+  available_methods?: string[];
 }
 
 // SAND-DEV-BEGIN

@@ -218,6 +218,7 @@ final class ConfigTransferController
                 throw OrgException::transferBatchNotFound();
             }
             $analysis = $this->analyze($kernel, $decoded, $orgKey);
+            $this->assertImportConfigAllowed($analysis['valid_config'], $actor);
             $kernel->connection->transactional(function () use ($kernel, $analysis, $orgKey, $actor, $batch_id): void {
                 $this->applyConfigRows($kernel, $analysis['valid_config']);
                 $this->applyDictionaryRows($kernel, $analysis['valid_dictionary'], $actor);
@@ -513,6 +514,25 @@ final class ConfigTransferController
         ];
     }
 
+
+    /**
+     * 平台配置写是在导入权限之上的独立授权；组织管理员能导入组织配置，
+     * 不能借文件形状把 platform 配置一起写进去。
+     *
+     * @param list<array{scope: string, owner_key: string, config_key: string, value_text: string}> $rows
+     */
+    private function assertImportConfigAllowed(array $rows, OrgActor $actor): void
+    {
+        foreach ($rows as $row) {
+            if ($row['scope'] !== 'platform') {
+                continue;
+            }
+            if (!$actor->isSuper && !$actor->can('system:config:platform:update')) {
+                throw OrgException::denied();
+            }
+        }
+    }
+
     /** @return array<string, string> */
     private function currentConfig(BizKernel $kernel, string $orgKey): array
     {
@@ -611,7 +631,7 @@ final class ConfigTransferController
             } else {
                 $kernel->connection->executeStatement(
                     'INSERT INTO sand_system_dict_type (code, name, kind, remark, revision, is_system, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                    [$type['code'], $type['name'], $type['kind'], $type['remark'], 1, false, $actor->userId, $actor->userId],
+                    [$type['code'], $type['name'], $type['kind'], $type['remark'], 1, $dialect->booleanValue(false), $actor->userId, $actor->userId],
                 );
                 $typeId = OrgSql::int($kernel->connection->lastInsertId());
             }
@@ -628,7 +648,7 @@ final class ConfigTransferController
             foreach ($row['items'] as $item) {
                 $kernel->connection->executeStatement(
                     'INSERT INTO sand_system_dict_item (type_id, label, value, parent_value, color, is_default, status, sort, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' . $upsert,
-                    [$typeId, $item['label'], $item['value'], $item['parent_value'], $item['color'], $item['is_default'], $item['status'], $item['sort'], $actor->userId, $actor->userId],
+                    [$typeId, $item['label'], $item['value'], $item['parent_value'], $item['color'], $dialect->booleanValue($item['is_default']), $item['status'], $item['sort'], $actor->userId, $actor->userId],
                 );
             }
         }
@@ -763,7 +783,7 @@ final class ConfigTransferController
             return false;
         }
         try {
-            return (new \DateTimeImmutable($raw))->getTimestamp() > time();
+            return (new \DateTimeImmutable($raw, new \DateTimeZone('UTC')))->getTimestamp() > time();
         } catch (\Exception) {
             return false;
         }

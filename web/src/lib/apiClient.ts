@@ -105,7 +105,10 @@ async function request<T>(
   body?: unknown,
   schema?: ZodType<T>,
 ): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    [env.csrfHeaderName]: env.csrfHeaderValue,
+  };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }

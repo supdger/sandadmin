@@ -12,6 +12,10 @@ use Doctrine\DBAL\DriverManager;
 use GuzzleHttp\Client;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Auth\SessionCookie;
+use Sandadmin\Domain\Security\RecoveryCode;
+use Sandadmin\Domain\Security\Totp;
+use Sandadmin\Infra\Crypto\Crypto;
+use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Tests\Support\UserFixture;
@@ -47,6 +51,7 @@ final class CookieAdminFlowTest extends TestCase
                 'is_admin' => true,
                 'status' => 1,
             ], ['id' => $userId]);
+            $connection->executeStatement('DELETE FROM sand_system_auth_throttle');
             [$memberOrgId, $forbiddenOrgId] = $this->seedOrganizations($connection, $userId);
             $memberTargetId = UserFixture::ensureUser($connection, '138' . substr(str_pad((string) random_int(0, 99999999), 8, '0', STR_PAD_LEFT), 0, 8), '组织成员目标', '组织成员部门');
 
@@ -56,6 +61,109 @@ final class CookieAdminFlowTest extends TestCase
             $started = true;
             $this->waitLive($port);
             $client = new Client(['base_uri' => 'http://127.0.0.1:' . $port, 'http_errors' => false, 'timeout' => 10, 'proxy' => ['no' => ['127.0.0.1', 'localhost']]]);
+
+
+            $evilOrigin = $client->post('/api/auth/login', [
+                'headers' => ['Accept' => 'application/json', 'X-Requested-With' => 'XMLHttpRequest', 'Origin' => 'https://evil.example.com'],
+                'json' => ['username' => $username, 'password' => $oldPassword],
+            ]);
+            self::assertSame(403, $evilOrigin->getStatusCode(), (string) $evilOrigin->getBody());
+            self::assertSame('', $evilOrigin->getHeaderLine('Set-Cookie'));
+            $missingLegacyMarker = $client->post('/api/auth/login', [
+                'headers' => ['Accept' => 'application/json', 'Origin' => 'https://admin.example.com'],
+                'json' => ['username' => $username, 'password' => $oldPassword],
+            ]);
+            self::assertSame(403, $missingLegacyMarker->getStatusCode(), (string) $missingLegacyMarker->getBody());
+
+            for ($index = 0; $index < 3; $index++) {
+                $wrongLogin = $client->post('/api/auth/login', [
+                    'headers' => $this->headers(),
+                    'json' => ['username' => $username, 'password' => 'wrong-password'],
+                ]);
+                self::assertSame(401, $wrongLogin->getStatusCode(), (string) $wrongLogin->getBody());
+                self::assertSame(4002, self::body((string) $wrongLogin->getBody())['code'] ?? null);
+            }
+            $withoutCaptcha = $client->post('/api/auth/login', [
+                'headers' => $this->headers(),
+                'json' => ['username' => $username, 'password' => $oldPassword],
+            ]);
+            self::assertSame(401, $withoutCaptcha->getStatusCode(), (string) $withoutCaptcha->getBody());
+            self::assertSame(4001, self::body((string) $withoutCaptcha->getBody())['code'] ?? null);
+
+            $wrongCaptcha = $client->get('/api/auth/captcha', ['headers' => $this->headers()]);
+            self::assertSame(200, $wrongCaptcha->getStatusCode(), (string) $wrongCaptcha->getBody());
+            $wrongCaptchaData = self::body((string) $wrongCaptcha->getBody())['data'] ?? [];
+            self::assertIsArray($wrongCaptchaData);
+            $wrongCaptchaId = $wrongCaptchaData['captchaId'] ?? null;
+            self::assertIsString($wrongCaptchaId);
+            $wrongImageDataUrl = $wrongCaptchaData['imageDataUrl'] ?? null;
+            self::assertIsString($wrongImageDataUrl);
+            self::assertStringStartsWith('data:image/png;base64,', $wrongImageDataUrl);
+            $wrongVerify = $client->post('/api/auth/captcha/verify', [
+                'headers' => $this->headers(),
+                'json' => ['captchaId' => $wrongCaptchaId, 'points' => [0, 0, 0, 0, 0, 0]],
+            ]);
+            self::assertSame(422, $wrongVerify->getStatusCode(), (string) $wrongVerify->getBody());
+            $wrongVerifyAgain = $client->post('/api/auth/captcha/verify', [
+                'headers' => $this->headers(),
+                'json' => ['captchaId' => $wrongCaptchaId, 'points' => [0, 0, 0, 0, 0, 0]],
+            ]);
+            self::assertSame(422, $wrongVerifyAgain->getStatusCode(), (string) $wrongVerifyAgain->getBody());
+
+            $captcha = $client->get('/api/auth/captcha', ['headers' => $this->headers()]);
+            self::assertSame(200, $captcha->getStatusCode(), (string) $captcha->getBody());
+            $captchaData = self::body((string) $captcha->getBody())['data'] ?? [];
+            self::assertIsArray($captchaData);
+            $captchaId = $captchaData['captchaId'] ?? null;
+            self::assertIsString($captchaId);
+            $imageDataUrl = $captchaData['imageDataUrl'] ?? null;
+            self::assertIsString($imageDataUrl);
+            self::assertStringStartsWith('data:image/png;base64,', $imageDataUrl);
+            $rawCenters = $connection->fetchOne('SELECT centers_json FROM sand_system_login_captcha WHERE captcha_key = ?', [$captchaId]);
+            $centers = is_array($rawCenters) ? $rawCenters : (is_string($rawCenters) ? json_decode($rawCenters, true) : null);
+            self::assertIsArray($centers);
+            self::assertCount(6, $centers);
+            $points = [];
+            foreach (array_values($centers) as $point) {
+                if (!is_numeric($point)) {
+                    self::fail('验证码坐标必须是数字');
+                }
+                $points[] = (int) $point;
+            }
+            self::assertGreaterThanOrEqual($points[0], $points[2]);
+            self::assertGreaterThanOrEqual($points[2], $points[4]);
+            $verifiedCaptcha = $client->post('/api/auth/captcha/verify', [
+                'headers' => $this->headers(),
+                'json' => ['captchaId' => $captchaId, 'points' => $points],
+            ]);
+            self::assertSame(200, $verifiedCaptcha->getStatusCode(), (string) $verifiedCaptcha->getBody());
+            $verifiedData = self::body((string) $verifiedCaptcha->getBody())['data'] ?? [];
+            self::assertIsArray($verifiedData);
+            self::assertTrue($verifiedData['verified'] ?? false);
+            self::assertSame($captchaId, $verifiedData['login_ticket'] ?? null);
+            $verifyReplay = $client->post('/api/auth/captcha/verify', [
+                'headers' => $this->headers(),
+                'json' => ['captchaId' => $captchaId, 'points' => $points],
+            ]);
+            self::assertSame(422, $verifyReplay->getStatusCode(), (string) $verifyReplay->getBody());
+
+            $legacyLogin = $client->post('/api/auth/login', [
+                'headers' => $this->headers(),
+                'json' => ['username' => $username, 'password' => $oldPassword, 'login_ticket' => $captchaId],
+            ]);
+            self::assertSame(200, $legacyLogin->getStatusCode(), (string) $legacyLogin->getBody());
+            $legacyLoginBody = self::body((string) $legacyLogin->getBody());
+            self::assertSame(200, $legacyLoginBody['code'] ?? null);
+            $legacyLoginData = is_array($legacyLoginBody['data'] ?? null) ? $legacyLoginBody['data'] : [];
+            self::assertArrayNotHasKey('access_token', $legacyLoginData);
+            self::assertNotSame('', self::cookie($legacyLogin));
+            self::assertSame(0, self::intValue($connection->fetchOne('SELECT COUNT(*) FROM sand_system_login_captcha WHERE captcha_key = ?', [$captchaId])));
+            $accountThrottleHash = hash('sha256', 'login-guard|account|login:' . $username);
+            $pairThrottleHash = hash('sha256', 'login-guard|pair|login:' . $username . '|127.0.0.1');
+            self::assertSame(0, self::intValue($connection->fetchOne(
+                "SELECT COUNT(*) FROM sand_system_auth_throttle WHERE (subject_kind = 'account' AND subject_hash = :accountHash) OR (subject_kind = 'device' AND subject_hash = :pairHash)",
+                ['accountHash' => $accountThrottleHash, 'pairHash' => $pairThrottleHash],
+            )));
 
             $login = $client->post('/api/admin/v1/auth/login', [
                 'headers' => $this->headers(),
@@ -105,11 +213,7 @@ final class CookieAdminFlowTest extends TestCase
             $mePayload = self::data((string) $me->getBody());
             self::assertSame('1', self::stringValue($mePayload['current_org_id'] ?? null));
 
-            $connection->insert('sand_system_mfa_credential', [
-                'user_id' => $userId,
-                'secret_ciphertext' => 'flow-test-ciphertext',
-                'confirmed_time' => gmdate('Y-m-d H:i:s'),
-            ]);
+            self::enableMfa($connection, $userId);
             $connection->executeStatement(
                 "UPDATE sand_system_session SET access_scope = 'general', sudo_scope = 'general', sudo_until_time = ? WHERE user_id = ? AND token_hash = ?",
                 [gmdate('Y-m-d H:i:s', time() + 600), $userId, hash('sha256', $newCookie)],
@@ -310,13 +414,69 @@ final class CookieAdminFlowTest extends TestCase
         $connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'ai:studio:index']);
         $connection->insert('sand_system_user_role', ['user_id' => $limitedUserId, 'role_id' => $roleId]);
 
-        $login = $client->post('/api/admin/v1/auth/login', [
+        // 前半段已经用真实失败请求验证过防爆破；MFA 连贯两步本身需要多次合法登录，
+        // 这里只重置测试计数桶，不改运行中的限流规则。
+        $connection->executeStatement('DELETE FROM sand_system_auth_throttle');
+        $recoveryCode = self::enableMfa($connection, $limitedUserId);
+        $passwordStep = $client->post('/api/admin/v1/auth/login', [
             'headers' => $this->headers(),
             'json' => ['username' => $limitedUsername, 'password' => $limitedPassword],
         ]);
+        self::assertSame(200, $passwordStep->getStatusCode(), (string) $passwordStep->getBody());
+        $passwordStepData = self::data((string) $passwordStep->getBody());
+        self::assertTrue($passwordStepData['mfa_required'] ?? false);
+        self::assertArrayNotHasKey('access_token', $passwordStepData);
+        self::assertSame('', self::cookie($passwordStep));
+        $mfaTicket = $passwordStepData['mfa_ticket'] ?? null;
+        self::assertIsString($mfaTicket);
+
+        $wrongMfa = $client->post('/api/admin/v1/auth/login', [
+            'headers' => $this->headers(),
+            'json' => [
+                'username' => $limitedUsername,
+                'password' => $limitedPassword,
+                'mfa_ticket' => $mfaTicket,
+                'second_factor_code' => '000000',
+            ],
+        ]);
+        self::assertSame(422, $wrongMfa->getStatusCode(), (string) $wrongMfa->getBody());
+        $replayedTicket = $client->post('/api/admin/v1/auth/login', [
+            'headers' => $this->headers(),
+            'json' => [
+                'username' => $limitedUsername,
+                'password' => $limitedPassword,
+                'mfa_ticket' => $mfaTicket,
+                'second_factor_code' => $recoveryCode,
+            ],
+        ]);
+        self::assertSame(422, $replayedTicket->getStatusCode(), (string) $replayedTicket->getBody());
+        self::assertSame('', self::cookie($replayedTicket));
+
+        $secondPasswordStep = $client->post('/api/admin/v1/auth/login', [
+            'headers' => $this->headers(),
+            'json' => ['username' => $limitedUsername, 'password' => $limitedPassword],
+        ]);
+        self::assertSame(200, $secondPasswordStep->getStatusCode(), (string) $secondPasswordStep->getBody());
+        $secondTicket = self::data((string) $secondPasswordStep->getBody())['mfa_ticket'] ?? null;
+        self::assertIsString($secondTicket);
+        self::assertNotSame($mfaTicket, $secondTicket);
+        $login = $client->post('/api/admin/v1/auth/login', [
+            'headers' => $this->headers(),
+            'json' => [
+                'username' => $limitedUsername,
+                'password' => $limitedPassword,
+                'mfa_ticket' => $secondTicket,
+                'second_factor_code' => $recoveryCode,
+            ],
+        ]);
         self::assertSame(200, $login->getStatusCode(), (string) $login->getBody());
+        self::assertArrayNotHasKey('access_token', self::data((string) $login->getBody()));
         $cookie = self::cookie($login);
         self::assertNotSame('', $cookie);
+        self::assertSame(1, self::intValue($connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_mfa_recovery_code WHERE user_id = ? AND used_time IS NOT NULL',
+            [$limitedUserId],
+        )));
 
         $read = $client->get('/api/admin/v1/ai/conversations', ['headers' => $this->headers($cookie)]);
         self::assertSame(200, $read->getStatusCode(), (string) $read->getBody());
@@ -339,6 +499,67 @@ final class CookieAdminFlowTest extends TestCase
             'json' => ['title' => '写码可以写'],
         ]);
         self::assertSame(200, $writeAllowed->getStatusCode(), (string) $writeAllowed->getBody());
+
+        $connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'ops:config-transfer:import']);
+        $connection->executeStatement(
+            "UPDATE sand_system_session SET access_scope = 'general', sudo_scope = 'general', sudo_until_time = ? WHERE token_hash = ?",
+            [gmdate('Y-m-d H:i:s', time() + 600), hash('sha256', $cookie)],
+        );
+        $dictionaryCode = 'flow_dict_' . strtolower($suffix);
+        $platformKey = 'flow.platform_test_' . strtolower($suffix);
+        $transferPayload = json_encode([
+            'format' => 'sandadmin.config-dictionary.v1',
+            'kind' => 'all',
+            'exported_time' => gmdate('Y-m-d\TH:i:s\Z'),
+            'config' => [[
+                'scope' => 'platform',
+                'owner_key' => 'platform',
+                'config_key' => $platformKey,
+                'value_text' => 'blocked',
+            ]],
+            'dictionary' => [[
+                'type' => ['code' => $dictionaryCode, 'name' => '流程字典' . $suffix, 'kind' => 'enum', 'remark' => null],
+                'items' => [[
+                    'label' => '非默认',
+                    'value' => 'off',
+                    'parent_value' => null,
+                    'color' => null,
+                    'is_default' => false,
+                    'status' => 1,
+                    'sort' => 1,
+                ]],
+            ]],
+        ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        $precheck = $client->post('/api/admin/v1/ops/config-transfers/imports/precheck', [
+            'headers' => $this->headers($cookie, null, 'transfer-precheck-' . $suffix),
+            'multipart' => [[
+                'name' => 'file',
+                'contents' => $transferPayload,
+                'filename' => 'import.json',
+            ]],
+        ]);
+        self::assertSame(200, $precheck->getStatusCode(), (string) $precheck->getBody());
+        $batchId = self::data((string) $precheck->getBody())['batch_id'] ?? null;
+        self::assertIsString($batchId);
+        $confirmDenied = $client->post('/api/admin/v1/ops/config-transfers/imports/' . $batchId . '/confirm', [
+            'headers' => $this->headers($cookie, null, 'transfer-confirm-denied-' . $suffix),
+            'json' => [],
+        ]);
+        self::assertSame(403, $confirmDenied->getStatusCode(), (string) $confirmDenied->getBody());
+        self::assertSame(0, self::intValue($connection->fetchOne('SELECT COUNT(*) FROM sand_system_config_value WHERE config_key = ?', [$platformKey])));
+        self::assertSame(0, self::intValue($connection->fetchOne('SELECT COUNT(*) FROM sand_system_dict_type WHERE code = ?', [$dictionaryCode])));
+
+        $connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'system:config:platform:update']);
+        $confirmAllowed = $client->post('/api/admin/v1/ops/config-transfers/imports/' . $batchId . '/confirm', [
+            'headers' => $this->headers($cookie, null, 'transfer-confirm-allowed-' . $suffix),
+            'json' => [],
+        ]);
+        self::assertSame(200, $confirmAllowed->getStatusCode(), (string) $confirmAllowed->getBody());
+        self::assertSame(1, self::intValue($connection->fetchOne('SELECT COUNT(*) FROM sand_system_config_value WHERE config_key = ? AND value_text = ?', [$platformKey, 'blocked'])));
+        self::assertSame(1, self::intValue($connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_dict_item i JOIN sand_system_dict_type t ON t.id = i.type_id WHERE t.code = ? AND i.is_default = false',
+            [$dictionaryCode],
+        )));
 
         $connection->executeStatement(
             'UPDATE sand_system_session SET last_active_time = CURRENT_TIMESTAMP - ' . $dialect->intervalExpression(6, 'minute') . ' WHERE token_hash = ?',
@@ -460,6 +681,27 @@ final class CookieAdminFlowTest extends TestCase
         return $out;
     }
 
+    /** 种入能被服务端真实解密的 TOTP 凭据和一枚恢复码，返回明文恢复码。 */
+    private static function enableMfa(Connection $connection, int $userId): string
+    {
+        $crypto = new Crypto(EnvKeyProvider::fromSpec('v1=' . base64_encode(str_repeat('c', 32)), ''));
+        $dialect = SqlDialect::fromConnection($connection);
+        $connection->insert('sand_system_mfa_credential', [
+            'user_id' => $userId,
+            'secret_ciphertext' => $crypto->encrypt(Totp::generateSecret()),
+            'confirmed_time' => $dialect->formatTime(new \DateTimeImmutable('now', new \DateTimeZone('UTC'))),
+        ]);
+        $recoveryCode = 'ABCD-EFGH-JKLM-NPQR';
+        $digest = RecoveryCode::digest($recoveryCode);
+        self::assertIsString($digest);
+        $connection->insert('sand_system_mfa_recovery_code', [
+            'user_id' => $userId,
+            'code_hash' => $digest,
+        ]);
+
+        return $recoveryCode;
+    }
+
     /**
      * @param array<string, mixed> $params
      * @return array<string, string>
@@ -483,6 +725,8 @@ final class CookieAdminFlowTest extends TestCase
             'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(str_repeat('c', 32)),
             'SAND_RATE_LIMIT_DRIVER' => 'db',
             'SAND_GUARD_DRIVER' => 'db',
+            'SAND_GUARD_FAILURE_THRESHOLD' => '20',
+            'SAND_GUARD_LOCK_THRESHOLD' => '30',
             'SAND_QUOTA_DRIVER' => 'redis',
             'REDIS_PORT' => '9',
             'SAND_SITE_ORIGIN' => 'https://admin.example.com',

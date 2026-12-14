@@ -197,6 +197,15 @@ describe('RequireAuth', () => {
     await screen.findByText('工作台内容');
   });
 
+  it('renders the protected outlet for a cookie-only session without a legacy token', async () => {
+    mockMe({ mustChangePassword: false });
+
+    renderAt('/');
+
+    await screen.findByText('工作台内容');
+    expect(localStorage.getItem('sandadmin.token')).toBeNull();
+  });
+
   it('drops the token and redirects to /login when the profile request fails', async () => {
     setToken('t-dead');
     server.use(

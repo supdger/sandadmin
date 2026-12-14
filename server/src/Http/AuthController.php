@@ -57,7 +57,7 @@ final class AuthController
                 return $this->envelopeError($request, 4001, 'CAPTCHA_INVALID', ErrorText::detail('captcha_verify_failed'), ['points' => [ErrorText::detail('captcha_verify_failed')]], $requestId, 422);
             }
 
-            return $this->envelope($request, true, ['verified' => true], 'ok', $requestId);
+            return $this->envelope($request, true, ['verified' => true, 'login_ticket' => $captchaId], 'ok', $requestId);
         });
     }
 
@@ -68,6 +68,8 @@ final class AuthController
             $username = is_string($body['username'] ?? null) ? $body['username'] : '';
             $password = is_string($body['password'] ?? null) ? $body['password'] : '';
             $captchaId = is_string($body['captchaId'] ?? null) ? $body['captchaId'] : null;
+            $loginTicket = is_string($body['login_ticket'] ?? null) ? $body['login_ticket'] : null;
+            $captchaId ??= $loginTicket;
             $mfaTicket = is_string($body['mfa_ticket'] ?? null) ? $body['mfa_ticket'] : null;
             $secondFactorCode = is_string($body['second_factor_code'] ?? null) ? $body['second_factor_code'] : null;
             $answer = [];

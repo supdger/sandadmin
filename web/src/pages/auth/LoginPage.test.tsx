@@ -117,6 +117,35 @@ describe('LoginPage', () => {
     expect(getToken()).toBe('mock-admin-token');
   });
 
+  it('completes the second factor after the password step', async () => {
+    const router = renderLogin();
+    await submitLogin('mfauser', 'Admin@123456');
+
+    const codeInput = await screen.findByPlaceholderText('请输入验证器验证码或恢复码');
+    const user = userEvent.setup();
+    await user.type(codeInput, '123456');
+    await user.click(screen.getByRole('button', { name: '验证并登录' }));
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/');
+    });
+    expect(getToken()).toBe('mock-mfauser-token');
+  });
+
+  it('returns to the password step when the second factor is wrong', async () => {
+    renderLogin();
+    await submitLogin('mfauser', 'Admin@123456');
+
+    const codeInput = await screen.findByPlaceholderText('请输入验证器验证码或恢复码');
+    const user = userEvent.setup();
+    await user.type(codeInput, '000000');
+    await user.click(screen.getByRole('button', { name: '验证并登录' }));
+
+    expect(await screen.findByText('验证码不正确或已经过期')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '登录' })).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('请输入验证器验证码或恢复码')).not.toBeInTheDocument();
+  });
+
   it('redirects to force-change-password for a user who must change password', async () => {
     const router = renderLogin();
     await submitLogin('newbie', 'Admin@123456');

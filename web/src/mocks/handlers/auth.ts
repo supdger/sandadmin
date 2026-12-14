@@ -26,6 +26,8 @@ export interface MockUser {
    * may not be configured.
    */
   password?: string;
+  /** When true the password step issues a one-time second-factor ticket. */
+  mfaEnabled?: boolean;
   // OpenAPI User fields surfaced by /me for the personal domain.
   phone?: string;
   email?: string | null;
@@ -66,6 +68,23 @@ const USERS: Record<string, MockUser> = {
     role_names: ['超级管理员'],
     is_admin: true,
     is_super: true,
+  },
+  mfauser: {
+    username: 'mfauser',
+    nickname: '双因素用户',
+    mustChangePassword: false,
+    permissions: ['*'],
+    password: MOCK_PASSWORD,
+    mfaEnabled: true,
+    phone: '13800000005',
+    email: 'mfa@example.com',
+    dept_id: 'dept-root',
+    dept_name: '沙盒网络',
+    post_name: null,
+    role_ids: ['role-super'],
+    role_names: ['超级管理员'],
+    is_admin: true,
+    is_super: false,
   },
   newbie: {
     username: 'newbie',
@@ -145,6 +164,8 @@ const DEV_LOGIN_USERNAME = 'admin';
 const failures = new Map<string, number>();
 const lockedUntil = new Map<string, number>();
 const captchas = new Map<string, CaptchaEntry>();
+const mfaTickets = new Map<string, string>();
+let mfaTicketSeq = 0;
 const SEED_TOKENS: ReadonlyArray<readonly [string, MockUser]> = [
   ['mock-admin-token', USERS.admin],
   ['mock-newbie-token', USERS.newbie],
@@ -261,6 +282,8 @@ export default [
       password?: string;
       captchaId?: string;
       captchaAnswer?: number[];
+      mfa_ticket?: string;
+      second_factor_code?: string;
     };
     const username = body.username ?? '';
     const now = Date.now();
@@ -289,6 +312,28 @@ export default [
 
     const user = USERS[username];
     if (user && user.password !== undefined && body.password === user.password) {
+      if (user.mfaEnabled === true) {
+        const ticket = typeof body.mfa_ticket === 'string' ? body.mfa_ticket : '';
+        const code = typeof body.second_factor_code === 'string' ? body.second_factor_code.trim() : '';
+        if (ticket === '' || code === '') {
+          mfaTicketSeq += 1;
+          const nextTicket = `mock-mfa-ticket-${mfaTicketSeq}`;
+          mfaTickets.set(nextTicket, username);
+          return ok({
+            mfa_required: true,
+            mfa_ticket: nextTicket,
+            available_methods: ['totp', 'recovery_code'],
+            must_change_password: user.mustChangePassword,
+          }, '请输入双因素验证码');
+        }
+        if (mfaTickets.get(ticket) !== username) {
+          return fail(4002, '双因素票据已失效，请重新输入密码');
+        }
+        mfaTickets.delete(ticket);
+        if (code !== '123456') {
+          return fail(4002, '验证码不正确或已经过期');
+        }
+      }
       failures.delete(username);
       const token = `mock-${username}-token`;
       tokenToUser.set(token, user);
@@ -422,7 +467,9 @@ export const __authMock = {
     failures.clear();
     lockedUntil.clear();
     captchas.clear();
+    mfaTickets.clear();
     captchaSeq = 0;
+    mfaTicketSeq = 0;
     devLoginAvailable = true;
     // Token rotation (e.g. password change) revokes seed tokens; restore them.
     tokenToUser.clear();
