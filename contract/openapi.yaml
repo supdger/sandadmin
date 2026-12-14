@@ -1318,6 +1318,147 @@ paths:
       x-handler: 'Sandadmin\Module\SandIam\SandIamController::freezeMe'
       x-permission: authenticated
       responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/auth/portal-login:
+    post:
+      operationId: iamAuthPortalLogin
+      summary: SandIAM 独立门户登录并签发门户会话 Cookie
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::portalLogin'
+      x-permission: public
+      responses: {'200': {description: SandIAM 门户登录响应}}
+  /api/iam/v1/auth/logout:
+    post:
+      operationId: iamAuthLogout
+      summary: SandIAM 独立门户退出登录
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::logout'
+      x-permission: public
+      responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/auth/password-reset/request:
+    post:
+      operationId: iamPasswordResetRequest
+      summary: SandIAM 找回密码票据申请
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::passwordResetRequest'
+      x-permission: public
+      responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/auth/password-reset/confirm:
+    post:
+      operationId: iamPasswordResetConfirm
+      summary: SandIAM 找回密码确认并重置
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::passwordResetConfirm'
+      x-permission: public
+      responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/users/me/security:
+    get:
+      operationId: iamUsersSecurityCenter
+      summary: SandIAM 个人安全中心
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::securityCenter'
+      x-permission: authenticated
+      responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/users/me/sessions/{session_id}/offline:
+    post:
+      operationId: iamUsersOfflineSession
+      summary: SandIAM 活跃门户会话下线
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::offlineSession'
+      x-permission: authenticated
+      parameters:
+        - {name: session_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/users/me/authorized-apps/{consent_id}/revoke:
+    post:
+      operationId: iamUsersRevokeConsent
+      summary: 撤销 SandIAM 已授权应用并吊销相关令牌
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::revokeConsent'
+      x-permission: authenticated
+      parameters:
+        - {name: consent_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/oauth/consent:
+    get:
+      operationId: iamOauthConsentStatus
+      summary: 查询 SandIAM 授权确认状态
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::consentStatus'
+      x-permission: authenticated
+      responses: {'200': {description: SandIAM JSON 响应}}
+    post:
+      operationId: iamOauthConsentApprove
+      summary: 确认 SandIAM 应用授权范围
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::approveConsent'
+      x-permission: authenticated
+      responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/oauth/userinfo:
+    get:
+      operationId: iamOauthUserinfo
+      summary: OIDC UserInfo
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::userinfo'
+      x-permission: public
+      responses: {'200': {description: OIDC UserInfo JSON}}
+    post:
+      operationId: iamOauthUserinfoPost
+      summary: OIDC UserInfo（POST）
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::userinfo'
+      x-permission: public
+      responses: {'200': {description: OIDC UserInfo JSON}}
+  /api/iam/v1/oauth/revoke:
+    post:
+      operationId: iamOauthRevoke
+      summary: OAuth RFC7009 令牌撤销
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::revoke'
+      x-permission: public
+      responses: {'200': {description: OAuth 撤销响应}}
+  /api/iam/v1/oauth/introspect:
+    post:
+      operationId: iamOauthIntrospect
+      summary: OAuth RFC7662 令牌内省
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::introspect'
+      x-permission: public
+      responses: {'200': {description: OAuth 内省响应}}
+  /api/iam/v1/clients:
+    get:
+      operationId: iamClientsIndex
+      summary: SandIAM 应用客户端列表
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::clientsIndex'
+      x-permission: authenticated
+      responses: {'200': {description: SandIAM JSON 响应}}
+    post:
+      operationId: iamClientsCreate
+      summary: 创建 SandIAM 应用客户端
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::clientsCreate'
+      x-permission: authenticated
+      responses: {'201': {description: SandIAM JSON 响应}}
+  /api/iam/v1/clients/{client_id}:
+    put:
+      operationId: iamClientsUpdate
+      summary: 更新 SandIAM 应用客户端回调与授权范围
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::clientsUpdate'
+      x-permission: authenticated
+      parameters:
+        - {name: client_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: SandIAM JSON 响应}}
+  /api/iam/v1/clients/{client_id}/secret-rotation:
+    post:
+      operationId: iamClientsRotateSecret
+      summary: 轮换 SandIAM 应用客户端密钥
+      tags: [sandiam]
+      x-handler: 'Sandadmin\Module\SandIam\SandIamController::clientsRotateSecret'
+      x-permission: authenticated
+      parameters:
+        - {name: client_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: SandIAM JSON 响应}}
   /api/iam/v1/oauth/authorize:
     get:
       operationId: iamOauthAuthorize

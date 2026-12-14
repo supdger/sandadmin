@@ -56,6 +56,25 @@ final class SigningKeyService
         ];
     }
 
+    /**
+     * 生成新 active 密钥并把旧 active 转为 retired；旧密钥仍在 JWKS 与验签清单内，
+     * 调用方因此可以先发布新 JWKS，再让旧令牌自然过期，完成平滑轮换。
+     *
+     * @return array{kid:string,private_pem:string,public_pem:string,public_jwk:array<string,mixed>}
+     */
+    public function rotate(): array
+    {
+        return $this->store->connection()->transactional(function (): array {
+            $current = $this->store->activeSigningKey();
+            $created = $this->generate();
+            if ($current !== null && IamSql::str($current['kid']) !== IamSql::str($created['kid'])) {
+                $this->store->retireSigningKey(IamSql::int($current['id']));
+            }
+
+            return $this->material($created);
+        });
+    }
+
     /** @return array{keys:list<array<string,mixed>>} */
     public function jwks(): array
     {

@@ -202,6 +202,14 @@ final class SandIamStore
         );
     }
 
+    public function bumpEndUserAuthz(int $userId): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE iam_end_user SET authz_version = authz_version + 1, update_time = :updated WHERE id = :id',
+            ['updated' => $this->dbTime(), 'id' => $userId],
+        );
+    }
+
     /** @return array<string, mixed> */
     public function createPasswordCredential(int $userId, string $passwordHash): array
     {
@@ -423,6 +431,288 @@ final class SandIamStore
         }
     }
 
+    /**
+     * @param list<string> $redirectUris
+     * @param list<string> $allowedScopes
+     */
+    public function updateApplication(int $applicationId, string $name, array $redirectUris, array $allowedScopes): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE iam_application SET name = :name, redirect_uris = :redirect_uris, allowed_scopes = :allowed_scopes,'
+            . ' version = version + 1, update_time = :time WHERE id = :id',
+            [
+                'name' => $name,
+                'redirect_uris' => $this->jsonEncode($redirectUris),
+                'allowed_scopes' => $this->jsonEncode($allowedScopes),
+                'time' => $this->dbTime(),
+                'id' => $applicationId,
+            ],
+        );
+    }
+
+    public function rotateApplicationSecret(int $applicationId, string $secretHash): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE iam_application SET client_secret_hash = :secret_hash, version = version + 1, update_time = :time WHERE id = :id',
+            ['secret_hash' => $secretHash, 'time' => $this->dbTime(), 'id' => $applicationId],
+        );
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function applicationsByTenant(int $tenantId): array
+    {
+        $rows = [];
+        foreach ($this->connection->iterateAssociative(
+            'SELECT id, tenant_id, name, client_id, client_secret_hash, redirect_uris, allowed_scopes, must_pkce,'
+            . ' access_ttl_seconds, refresh_ttl_seconds, status, version, create_time, update_time, delete_time'
+            . ' FROM iam_application WHERE tenant_id = :tenant_id AND delete_time IS NULL ORDER BY create_time DESC, id DESC',
+            ['tenant_id' => $tenantId],
+        ) as $row) {
+            $rows[] = $row;
+        }
+
+        return $rows;
+    }
+
+    public function updatePasswordCredential(int $credentialId, string $passwordHash): void
+    {
+        $this->connection->update('iam_user_credential', [
+            'secret_hash' => $passwordHash,
+            'update_time' => $this->dbTime(),
+        ], ['id' => $credentialId]);
+    }
+
+    /** @return array<string, mixed> */
+    public function createPortalSession(int $tenantId, int $userId, string $tokenHash, int $ttlSeconds, string $authTime): array
+    {
+        $id = SnowflakeRuntime::next();
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $this->connection->insert('iam_portal_session', [
+            'id' => $id,
+            'tenant_id' => $tenantId,
+            'user_id' => $userId,
+            'token_hash' => $tokenHash,
+            'state' => 'active',
+            'auth_time' => $authTime,
+            'expire_time' => $this->dbTime($now->modify('+' . $ttlSeconds . ' seconds')),
+            'last_seen_time' => $this->dbTime($now),
+            'offline_time' => null,
+            'create_time' => $this->dbTime($now),
+            'update_time' => $this->dbTime($now),
+        ]);
+        $row = $this->portalSessionByHash($tokenHash);
+        if ($row === null) {
+            throw new \RuntimeException('Portal session row missing after create');
+        }
+
+        return $row;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function portalSessionByHash(string $tokenHash): ?array
+    {
+        return IamSql::row($this->connection->fetchAssociative(
+            'SELECT id, tenant_id, user_id, token_hash, state, auth_time, expire_time, last_seen_time, offline_time, create_time, update_time'
+            . ' FROM iam_portal_session WHERE token_hash = :hash',
+            ['hash' => $tokenHash],
+        ));
+    }
+
+    /** @return array<string, mixed>|null */
+    public function portalSessionById(int $sessionId): ?array
+    {
+        return IamSql::row($this->connection->fetchAssociative(
+            'SELECT id, tenant_id, user_id, token_hash, state, auth_time, expire_time, last_seen_time, offline_time, create_time, update_time'
+            . ' FROM iam_portal_session WHERE id = :id',
+            ['id' => $sessionId],
+        ));
+    }
+
+    public function touchPortalSession(int $sessionId): void
+    {
+        $this->connection->update('iam_portal_session', [
+            'last_seen_time' => $this->dbTime(),
+            'update_time' => $this->dbTime(),
+        ], ['id' => $sessionId]);
+    }
+
+    /** 只有 active 行能下线；返回 false 表示已下线或并发请求已处理。 */
+    public function offlinePortalSession(int $sessionId, int $userId): bool
+    {
+        $now = $this->dbTime();
+
+        return $this->connection->executeStatement(
+            'UPDATE iam_portal_session SET state = :state, offline_time = :time, update_time = :time'
+            . ' WHERE id = :id AND user_id = :user_id AND state = :expected',
+            ['state' => 'offline', 'time' => $now, 'id' => $sessionId, 'user_id' => $userId, 'expected' => 'active'],
+        ) === 1;
+    }
+
+    public function offlineUserPortalSessions(int $userId): void
+    {
+        $now = $this->dbTime();
+        $this->connection->executeStatement(
+            'UPDATE iam_portal_session SET state = :state, offline_time = :time, update_time = :time'
+            . ' WHERE user_id = :user_id AND state = :expected',
+            ['state' => 'offline', 'time' => $now, 'user_id' => $userId, 'expected' => 'active'],
+        );
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function activePortalSessions(int $userId): array
+    {
+        $rows = [];
+        foreach ($this->connection->iterateAssociative(
+            'SELECT id, tenant_id, user_id, token_hash, state, auth_time, expire_time, last_seen_time, offline_time, create_time, update_time'
+            . ' FROM iam_portal_session WHERE user_id = :user_id AND state = :state ORDER BY last_seen_time DESC, id DESC',
+            ['user_id' => $userId, 'state' => 'active'],
+        ) as $row) {
+            $rows[] = $row;
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, mixed> */
+    public function createPasswordReset(int $tenantId, int $userId, string $tokenHash, int $ttlSeconds): array
+    {
+        $id = SnowflakeRuntime::next();
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $this->connection->insert('iam_password_reset', [
+            'id' => $id,
+            'tenant_id' => $tenantId,
+            'user_id' => $userId,
+            'token_hash' => $tokenHash,
+            'expire_time' => $this->dbTime($now->modify('+' . $ttlSeconds . ' seconds')),
+            'consumed_time' => null,
+            'create_time' => $this->dbTime($now),
+            'update_time' => $this->dbTime($now),
+        ]);
+        $row = IamSql::row($this->connection->fetchAssociative(
+            'SELECT id, tenant_id, user_id, token_hash, expire_time, consumed_time, create_time, update_time'
+            . ' FROM iam_password_reset WHERE token_hash = :hash',
+            ['hash' => $tokenHash],
+        ));
+        if ($row === null) {
+            throw new \RuntimeException('Password reset row missing after create');
+        }
+
+        return $row;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function consumePasswordReset(string $tokenHash): ?array
+    {
+        $now = $this->dbTime();
+        $changed = $this->connection->executeStatement(
+            'UPDATE iam_password_reset SET consumed_time = :consumed, update_time = :updated'
+            . ' WHERE token_hash = :hash AND consumed_time IS NULL',
+            ['consumed' => $now, 'updated' => $now, 'hash' => $tokenHash],
+        );
+        if ($changed !== 1) {
+            return null;
+        }
+
+        return IamSql::row($this->connection->fetchAssociative(
+            'SELECT id, tenant_id, user_id, token_hash, expire_time, consumed_time, create_time, update_time'
+            . ' FROM iam_password_reset WHERE token_hash = :hash',
+            ['hash' => $tokenHash],
+        ));
+    }
+
+    /** @return array<string, mixed> */
+    public function upsertUserConsent(int $tenantId, int $applicationId, int $userId, string $scope): array
+    {
+        $existing = $this->consentByApplicationUser($applicationId, $userId);
+        $now = $this->dbTime();
+        if ($existing === null) {
+            $id = SnowflakeRuntime::next();
+            $this->connection->insert('iam_user_consent', [
+                'id' => $id,
+                'tenant_id' => $tenantId,
+                'application_id' => $applicationId,
+                'user_id' => $userId,
+                'scope' => $scope,
+                'state' => 'active',
+                'revoke_time' => null,
+                'create_time' => $now,
+                'update_time' => $now,
+            ]);
+        } else {
+            $this->connection->update('iam_user_consent', [
+                'scope' => $scope,
+                'state' => 'active',
+                'revoke_time' => null,
+                'update_time' => $now,
+            ], ['id' => IamSql::int($existing['id'])]);
+        }
+        $row = $this->consentByApplicationUser($applicationId, $userId);
+        if ($row === null) {
+            throw new \RuntimeException('Consent row missing after upsert');
+        }
+
+        return $row;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function consentByApplicationUser(int $applicationId, int $userId): ?array
+    {
+        return IamSql::row($this->connection->fetchAssociative(
+            'SELECT id, tenant_id, application_id, user_id, scope, state, revoke_time, create_time, update_time'
+            . ' FROM iam_user_consent WHERE application_id = :application_id AND user_id = :user_id',
+            ['application_id' => $applicationId, 'user_id' => $userId],
+        ));
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function activeConsentsByUser(int $userId): array
+    {
+        $rows = [];
+        foreach ($this->connection->iterateAssociative(
+            'SELECT c.id, c.tenant_id, c.application_id, c.user_id, c.scope, c.state, c.revoke_time, c.create_time, c.update_time,'
+            . ' a.name AS application_name, a.client_id AS client_id'
+            . ' FROM iam_user_consent c INNER JOIN iam_application a ON a.id = c.application_id'
+            . ' WHERE c.user_id = :user_id AND c.state = :state ORDER BY c.update_time DESC, c.id DESC',
+            ['user_id' => $userId, 'state' => 'active'],
+        ) as $row) {
+            $rows[] = $row;
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string,mixed>|null */
+    public function revokeUserConsent(int $consentId, int $userId): ?array
+    {
+        $consent = IamSql::row($this->connection->fetchAssociative(
+            'SELECT id, tenant_id, application_id, user_id, scope, state, revoke_time, create_time, update_time'
+            . ' FROM iam_user_consent WHERE id = :id AND user_id = :user_id',
+            ['id' => $consentId, 'user_id' => $userId],
+        ));
+        if ($consent === null) {
+            return null;
+        }
+        $now = $this->dbTime();
+        $this->connection->executeStatement(
+            'UPDATE iam_user_consent SET state = :state, revoke_time = :time, update_time = :time'
+            . ' WHERE id = :id AND state = :expected',
+            ['state' => 'revoked', 'time' => $now, 'id' => $consentId, 'expected' => 'active'],
+        );
+
+        return $consent;
+    }
+
+    public function revokeUserApplicationTokenFamilies(int $userId, int $applicationId, string $reason): void
+    {
+        $rows = $this->connection->fetchFirstColumn(
+            'SELECT id FROM iam_token_family WHERE user_id = :user_id AND application_id = :application_id AND state = :state',
+            ['user_id' => $userId, 'application_id' => $applicationId, 'state' => 'active'],
+        );
+        foreach ($rows as $familyId) {
+            $this->revokeTokenFamily(IamSql::int($familyId), $reason);
+        }
+    }
+
     /** @return array<string, mixed>|null */
     public function activeSigningKey(): ?array
     {
@@ -483,6 +773,14 @@ final class SandIamStore
         }
 
         return $row;
+    }
+
+    public function retireSigningKey(int $keyId): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE iam_signing_key SET state = :state, update_time = :time WHERE id = :id AND state = :expected',
+            ['state' => 'retired', 'time' => $this->dbTime(), 'id' => $keyId, 'expected' => 'active'],
+        );
     }
 
     public function dbTime(?\DateTimeImmutable $time = null): string

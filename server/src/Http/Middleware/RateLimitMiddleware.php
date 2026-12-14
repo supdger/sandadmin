@@ -36,6 +36,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
         '/api/auth/login',
         '/api/admin/v1/auth/login',
         '/api/iam/v1/auth/login',
+        '/api/iam/v1/auth/portal-login',
     ];
 
     /** @var list<string> */
@@ -278,7 +279,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
      */
     private static function accountOf(Request $request): ?string
     {
-        if ($request->path() === '/api/iam/v1/auth/login') {
+        if (in_array($request->path(), ['/api/iam/v1/auth/login', '/api/iam/v1/auth/portal-login'], true)) {
             $account = self::normalizedAccount(self::iamField($request, 'login_name'));
             if ($account === null) {
                 return null;

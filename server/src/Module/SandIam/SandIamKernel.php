@@ -19,6 +19,8 @@ final readonly class SandIamKernel
         public SandIamStore $store,
         public PasswordUserService $users,
         public OAuthService $oauth,
+        public PortalSessionService $portalSessions,
+        public ClientAdminService $clients,
         public SigningKeyService $signingKeys,
         public SandIamConfig $config,
     ) {
@@ -33,12 +35,14 @@ final readonly class SandIamKernel
         $store = new SandIamStore($connection);
         $signingKeys = new SigningKeyService($store, $keyProvider ?? EnvKeyProvider::fromEnv());
         $tokens = new AccessTokenIssuer($config, $signingKeys);
-        $users = new PasswordUserService($store, $tokens);
+        $users = new PasswordUserService($store, $tokens, PasswordResetMailer::fromEnv());
 
         return new self(
             $store,
             $users,
             new OAuthService($store, $users, $tokens, $config),
+            new PortalSessionService($store, $users),
+            new ClientAdminService($store, $users),
             $signingKeys,
             $config,
         );

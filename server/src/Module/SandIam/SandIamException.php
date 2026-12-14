@@ -47,6 +47,11 @@ final class SandIamException extends \RuntimeException
         return new self(403, 'insufficient_scope', $message ?? ErrorText::detail('iam_scope_insufficient'));
     }
 
+    public static function invalidToken(?string $message = null): self
+    {
+        return new self(401, 'invalid_token', $message ?? ErrorText::detail('iam_unauthenticated'));
+    }
+
     public static function unauthorized(?string $message = null): self
     {
         return new self(401, 'unauthorized', $message ?? ErrorText::detail('iam_unauthenticated'));

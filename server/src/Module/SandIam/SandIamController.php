@@ -116,10 +116,30 @@ final class SandIamController
     {
         try {
             $input = $this->query($request);
-            $result = $this->runtime()->oauth->authorize($input, $this->requireAuth($request));
+            $bearer = $this->optionalBearer($request);
+            if ($bearer !== null) {
+                $result = $this->runtime()->oauth->authorize($input, $bearer);
+
+                return $this->success(302, [], ['Location' => $result['redirect_uri']]);
+            }
+            $portalToken = $this->portalToken($request);
+            if ($portalToken === null) {
+                return $this->success(302, [], ['Location' => '/portal/login?next=' . rawurlencode($request->uri())]);
+            }
+            $identity = $this->runtime()->portalSessions->authenticate($portalToken);
+            $result = $this->runtime()->oauth->authorizePortal(
+                $input,
+                $identity['user'],
+                IamSql::str($identity['session']['auth_time']),
+            );
 
             return $this->success(302, [], ['Location' => $result['redirect_uri']]);
         } catch (SandIamException $error) {
+            if ($error->oauthError === 'consent_required') {
+                $query = $request->queryString();
+
+                return $this->success(302, [], ['Location' => '/portal/authorize' . ($query === '' ? '' : '?' . $query)]);
+            }
             if ($error->redirectUri !== null) {
                 return $this->redirectFailure($error);
             }
@@ -134,18 +154,247 @@ final class SandIamController
     {
         try {
             $input = $this->body($request);
-            $authorization = $request->header('authorization');
-            if (is_string($authorization) && str_starts_with(strtolower($authorization), 'basic ')) {
-                $decoded = base64_decode(trim(substr($authorization, 6)), true);
-                if ($decoded !== false && str_contains($decoded, ':')) {
-                    [$clientId, $secret] = explode(':', $decoded, 2);
-                    $input['client_id'] = rawurldecode($clientId);
-                    $input['client_secret'] = rawurldecode($secret);
-                }
-            }
+            $this->applyBasicClient($request, $input);
             $result = $this->runtime()->oauth->token($input);
 
             return $this->success(200, $result, ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+
+    public function portalLogin(Request $request): Response
+    {
+        try {
+            $body = $this->body($request);
+            $result = $this->runtime()->portalSessions->login(
+                $this->stringField($body, 'tenant_code'),
+                $this->stringField($body, 'login_name'),
+                $this->stringField($body, 'password'),
+            );
+            $response = $this->success(200, [
+                'user' => $this->portalUser($result['user'], $result['tenant']),
+                'expires_in' => 43200,
+            ], ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']);
+
+            return $response->withHeader('Set-Cookie', $this->portalCookie($result['session_token'], 43200));
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function logout(Request $request): Response
+    {
+        try {
+            $token = $this->portalToken($request);
+            if ($token !== null) {
+                $this->assertPortalCsrf($request);
+                $this->runtime()->portalSessions->logout($token);
+            }
+            $response = $this->success(200, ['logged_out' => true], ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']);
+
+            return $response->withHeader('Set-Cookie', $this->portalCookie('', 0));
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function passwordResetRequest(Request $request): Response
+    {
+        try {
+            $body = $this->body($request);
+            $this->runtime()->users->requestPasswordReset(
+                $this->stringField($body, 'tenant_code'),
+                $this->stringField($body, 'login_name'),
+            );
+
+            return $this->success(200, ['accepted' => true], ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function passwordResetConfirm(Request $request): Response
+    {
+        try {
+            $body = $this->body($request);
+            $this->runtime()->users->resetPassword(
+                $this->stringField($body, 'tenant_code'),
+                $this->stringField($body, 'login_name'),
+                $this->stringField($body, 'reset_token'),
+                $this->stringField($body, 'password'),
+            );
+
+            return $this->success(200, ['reset' => true], ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function securityCenter(Request $request): Response
+    {
+        try {
+            $identity = $this->portalIdentity($request);
+            $result = $this->runtime()->portalSessions->securityCenter(
+                IamSql::int($identity['user']['id']),
+                IamSql::int($identity['session']['id']),
+            );
+            $result['user'] = $this->portalUser($identity['user'], $identity['tenant']);
+
+            return $this->success(200, $result);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function offlineSession(Request $request, string $session_id): Response
+    {
+        try {
+            $this->assertPortalCsrf($request);
+            $identity = $this->portalIdentity($request);
+            $this->runtime()->portalSessions->offlineSession(
+                IamSql::int($identity['user']['id']),
+                IamSql::int($session_id),
+            );
+
+            return $this->success(200, ['offline' => true]);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function revokeConsent(Request $request, string $consent_id): Response
+    {
+        try {
+            $this->assertPortalCsrf($request);
+            $identity = $this->portalIdentity($request);
+            $this->runtime()->portalSessions->revokeConsent(
+                IamSql::int($identity['user']['id']),
+                IamSql::int($consent_id),
+            );
+
+            return $this->success(200, ['revoked' => true]);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function consentStatus(Request $request): Response
+    {
+        try {
+            $identity = $this->portalIdentity($request);
+            $status = $this->runtime()->oauth->consentStatus($this->query($request), $identity['user']);
+
+            return $this->success(200, $status);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function approveConsent(Request $request): Response
+    {
+        try {
+            $this->assertPortalCsrf($request);
+            $identity = $this->portalIdentity($request);
+            $this->runtime()->oauth->approveConsent($this->body($request), $identity['user']);
+
+            return $this->success(200, ['approved' => true]);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function userinfo(Request $request): Response
+    {
+        try {
+            $result = $this->runtime()->oauth->userinfo($this->requireAuth($request));
+
+            return $this->success(200, $result, ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function revoke(Request $request): Response
+    {
+        try {
+            $input = $this->body($request);
+            $this->applyBasicClient($request, $input);
+            $this->runtime()->oauth->revoke($input);
+
+            return new Response(200, ['Content-Type' => 'application/json; charset=utf-8', 'Cache-Control' => 'no-store', 'Pragma' => 'no-cache'], '');
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function introspect(Request $request): Response
+    {
+        try {
+            $input = $this->body($request);
+            $this->applyBasicClient($request, $input);
+            $result = $this->runtime()->oauth->introspect($input);
+
+            return $this->success(200, $result, ['Cache-Control' => 'no-store', 'Pragma' => 'no-cache']);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function clientsIndex(Request $request): Response
+    {
+        try {
+            return $this->success(200, ['clients' => $this->runtime()->clients->list($this->requireAuth($request))]);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function clientsCreate(Request $request): Response
+    {
+        try {
+            $body = $this->body($request);
+            $result = $this->runtime()->clients->create(
+                $this->requireAuth($request),
+                $this->stringField($body, 'tenant_code'),
+                $this->stringField($body, 'name'),
+                $this->stringListField($body, 'redirect_uris'),
+                ($body['public_client'] ?? false) === true,
+                array_key_exists('allowed_scopes', $body) ? $this->stringListField($body, 'allowed_scopes') : null,
+            );
+            $application = $this->publicApplication($result['application']);
+
+            return $this->success(201, ['client' => $application, 'client_secret' => $result['client_secret']]);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function clientsUpdate(Request $request, string $client_id): Response
+    {
+        try {
+            $body = $this->body($request);
+            $client = $this->runtime()->clients->update(
+                $this->requireAuth($request),
+                $client_id,
+                $this->stringField($body, 'name'),
+                $this->stringListField($body, 'redirect_uris'),
+                $this->stringListField($body, 'allowed_scopes'),
+            );
+
+            return $this->success(200, ['client' => $client]);
+        } catch (\Throwable $error) {
+            return $this->failure($error);
+        }
+    }
+
+    public function clientsRotateSecret(Request $request, string $client_id): Response
+    {
+        try {
+            $result = $this->runtime()->clients->rotateSecret($this->requireAuth($request), $client_id);
+
+            return $this->success(200, $result);
         } catch (\Throwable $error) {
             return $this->failure($error);
         }
@@ -169,6 +418,9 @@ final class SandIamController
                 'issuer' => $issuer,
                 'authorization_endpoint' => $issuer . '/api/iam/v1/oauth/authorize',
                 'token_endpoint' => $issuer . '/api/iam/v1/oauth/token',
+                'userinfo_endpoint' => $issuer . '/api/iam/v1/oauth/userinfo',
+                'revocation_endpoint' => $issuer . '/api/iam/v1/oauth/revoke',
+                'introspection_endpoint' => $issuer . '/api/iam/v1/oauth/introspect',
                 'jwks_uri' => $issuer . '/.well-known/jwks.json',
                 'response_types_supported' => ['code'],
                 'grant_types_supported' => ['authorization_code', 'refresh_token'],
@@ -176,6 +428,7 @@ final class SandIamController
                 'id_token_signing_alg_values_supported' => ['RS256'],
                 'code_challenge_methods_supported' => ['S256'],
                 'token_endpoint_auth_methods_supported' => ['client_secret_basic', 'client_secret_post', 'none'],
+                'scopes_supported' => ScopePolicy::SUPPORTED_SCOPES,
             ], ['Cache-Control' => 'public, max-age=300']);
         } catch (\Throwable $error) {
             return $this->failure($error);
@@ -231,6 +484,127 @@ final class SandIamController
             ['Content-Type' => 'application/json; charset=utf-8', 'Cache-Control' => 'no-store', 'Pragma' => 'no-cache'],
             (string) json_encode(['error' => $error, 'error_description' => $message], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
         );
+    }
+
+
+    private function optionalBearer(Request $request): ?string
+    {
+        $header = $request->header('authorization');
+        if (!is_string($header) || !str_starts_with(strtolower($header), 'bearer ')) {
+            return null;
+        }
+        $token = trim(substr($header, 7));
+
+        return $token === '' ? null : $token;
+    }
+
+    private function portalToken(Request $request): ?string
+    {
+        $token = $request->cookie(PortalSessionService::COOKIE_NAME);
+        if (!is_string($token) || trim($token) === '') {
+            return null;
+        }
+
+        return trim($token);
+    }
+
+    /** @return array{user:array<string,mixed>,tenant:array<string,mixed>,session:array<string,mixed>} */
+    private function portalIdentity(Request $request): array
+    {
+        $token = $this->portalToken($request);
+        if ($token === null) {
+            throw SandIamException::unauthorized(ErrorText::detail('iam_login_state_stale'));
+        }
+
+        return $this->runtime()->portalSessions->authenticate($token);
+    }
+
+    private function assertPortalCsrf(Request $request): void
+    {
+        if ($request->header('x-sandiam-portal') !== '1') {
+            throw SandIamException::forbidden(ErrorText::detail('iam_portal_csrf_invalid'));
+        }
+    }
+
+    private function portalCookie(string $token, int $maxAge): string
+    {
+        $parts = [
+            PortalSessionService::COOKIE_NAME . '=' . rawurlencode($token),
+            'Path=/',
+            'Max-Age=' . $maxAge,
+            'HttpOnly',
+            'Secure',
+            'SameSite=Lax',
+        ];
+
+        return implode('; ', $parts);
+    }
+
+    /**
+     * @param array<string,mixed> $user
+     * @param array<string,mixed> $tenant
+     * @return array<string,mixed>
+     */
+    private function portalUser(array $user, array $tenant): array
+    {
+        $result = $this->publicUser($user);
+        $result['tenant_code'] = IamSql::str($tenant['code']);
+
+        return $result;
+    }
+
+    /** @param array<string,mixed> $input */
+    private function applyBasicClient(Request $request, array &$input): void
+    {
+        $authorization = $request->header('authorization');
+        if (!is_string($authorization) || !str_starts_with(strtolower($authorization), 'basic ')) {
+            return;
+        }
+        $decoded = base64_decode(trim(substr($authorization, 6)), true);
+        if ($decoded !== false && str_contains($decoded, ':')) {
+            [$clientId, $secret] = explode(':', $decoded, 2);
+            $input['client_id'] = rawurldecode($clientId);
+            $input['client_secret'] = rawurldecode($secret);
+        }
+    }
+
+    /**
+     * @param array<string,mixed> $user
+     * @return array<string,mixed>
+     */
+    private function publicUser(array $user): array
+    {
+        return [
+            'id' => (string) IamSql::int($user['id']),
+            'tenant_id' => (string) IamSql::int($user['tenant_id']),
+            'login_name' => IamSql::str($user['login_name']),
+            'display_name' => IamSql::str($user['display_name']),
+            'email' => ($user['email'] ?? null) === null ? null : IamSql::str($user['email']),
+            'phone' => ($user['phone'] ?? null) === null ? null : IamSql::str($user['phone']),
+            'state' => IamSql::str($user['state']),
+        ];
+    }
+
+    /**
+     * @param array<string,mixed> $application
+     * @return array<string,mixed>
+     */
+    private function publicApplication(array $application): array
+    {
+        $redirectUris = json_decode(IamSql::str($application['redirect_uris']), true);
+        if (!is_array($redirectUris)) {
+            $redirectUris = [];
+        }
+
+        return [
+            'client_id' => IamSql::str($application['client_id']),
+            'name' => IamSql::str($application['name']),
+            'redirect_uris' => $redirectUris,
+            'allowed_scopes' => ScopePolicy::applicationScopes($application),
+            'must_pkce' => IamSql::bool($application['must_pkce']),
+            'status' => IamSql::int($application['status']),
+            'version' => IamSql::int($application['version']),
+        ];
     }
 
     private function requireAuth(Request $request): string
@@ -314,6 +688,28 @@ final class SandIamController
             if (is_string($key)) {
                 $result[$key] = $value;
             }
+        }
+
+        return $result;
+    }
+
+
+    /**
+     * @param array<string,mixed> $body
+     * @return list<string>
+     */
+    private function stringListField(array $body, string $key): array
+    {
+        $value = $body[$key] ?? null;
+        if (!is_array($value)) {
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_field_required', ['key' => $key]));
+        }
+        $result = [];
+        foreach ($value as $item) {
+            if (!is_string($item) || trim($item) === '') {
+                throw SandIamException::invalidRequest(ErrorText::detail('iam_field_format_invalid', ['key' => $key]));
+            }
+            $result[] = trim($item);
         }
 
         return $result;

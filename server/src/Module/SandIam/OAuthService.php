@@ -24,10 +24,253 @@ final class OAuthService
     }
 
     /**
+     * Bearer 授权码链路保留给第一方程序化客户端；浏览器门户链路走 authorizePortal，
+     * 后者必须经过独立门户会话与授权同意记录。
+     *
      * @param array<string, mixed> $input
      * @return array{redirect_uri:string,code:string,state:?string}
      */
     public function authorize(array $input, string $accessToken): array
+    {
+        $validated = $this->validateAuthorizeInput($input);
+        $authenticated = $this->users->authenticateAccessToken($accessToken);
+        $claims = $authenticated['claims'];
+        ScopePolicy::assertClaim($claims, ScopePolicy::OPENID);
+        if (($claims['client_id'] ?? null) !== $validated['client_id']) {
+            throw SandIamException::forbidden(ErrorText::detail('iam_client_mismatch'));
+        }
+        try {
+            ScopePolicy::assertAllowed($validated['scopes'], ScopePolicy::claimScopes($claims));
+        } catch (SandIamException $error) {
+            if ($error->oauthError === 'invalid_scope') {
+                throw SandIamException::invalidScope($error->getMessage(), $validated['redirect_uri'], $validated['state']);
+            }
+            throw $error;
+        }
+        $authTime = IamSql::str($authenticated['family']['auth_time'] ?? null);
+        if ($authTime === '') {
+            throw SandIamException::unauthorized(ErrorText::detail('iam_login_state_stale'));
+        }
+
+        return $this->finishAuthorize($validated, $authenticated['user'], $authTime);
+    }
+
+    /**
+     * 门户用户明确同意后的授权码签发。调用方必须先经 PortalSessionService 认证。
+     *
+     * @param array<string, mixed> $input
+     * @param array<string, mixed> $user
+     * @return array{redirect_uri:string,code:string,state:?string}
+     */
+    public function authorizePortal(array $input, array $user, string $authTime): array
+    {
+        $validated = $this->validateAuthorizeInput($input);
+        $this->assertPortalConsent(
+            IamSql::int($validated['application']['id']),
+            IamSql::int($user['id']),
+            $validated['scopes'],
+            $validated['redirect_uri'],
+            $validated['state'],
+        );
+
+        return $this->finishAuthorize($validated, $user, $authTime);
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @param array<string, mixed> $user
+     * @return array{client_id:string,name:string,scopes:list<string>,consent_required:bool}
+     */
+    public function consentStatus(array $input, array $user): array
+    {
+        $clientId = $this->requiredString($input, 'client_id');
+        $scope = $this->optionalString($input, 'scope') ?? 'openid profile';
+        $redirectUri = $this->requiredString($input, 'redirect_uri');
+        $application = $this->users->requireApplication($clientId);
+        if (IamSql::int($application['tenant_id']) !== IamSql::int($user['tenant_id'])) {
+            throw SandIamException::forbidden(ErrorText::detail('iam_client_mismatch'));
+        }
+        if (!in_array($redirectUri, $this->redirectUris($application), true)) {
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_redirect_not_whitelisted'));
+        }
+        $scopes = ScopePolicy::parse($scope);
+        if (!in_array(ScopePolicy::OPENID, $scopes, true)) {
+            throw SandIamException::invalidScope(ErrorText::detail('iam_scope_openid_required'));
+        }
+        ScopePolicy::assertAllowed($scopes, ScopePolicy::applicationScopes($application));
+        $consent = $this->store->consentByApplicationUser(IamSql::int($application['id']), IamSql::int($user['id']));
+        $required = true;
+        if ($consent !== null && IamSql::str($consent['state']) === 'active') {
+            $granted = ScopePolicy::parse(IamSql::str($consent['scope']));
+            $required = !$this->scopesCovered($scopes, $granted);
+        }
+
+        return [
+            'client_id' => $clientId,
+            'name' => IamSql::str($application['name']),
+            'scopes' => $scopes,
+            'consent_required' => $required,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @param array<string, mixed> $user
+     */
+    public function approveConsent(array $input, array $user): void
+    {
+        $status = $this->consentStatus($input, $user);
+        $application = $this->users->requireApplication($status['client_id']);
+        $existing = $this->store->consentByApplicationUser(IamSql::int($application['id']), IamSql::int($user['id']));
+        $scopes = $status['scopes'];
+        if ($existing !== null && IamSql::str($existing['state']) === 'active') {
+            foreach (ScopePolicy::parse(IamSql::str($existing['scope'])) as $scope) {
+                if (!in_array($scope, $scopes, true)) {
+                    $scopes[] = $scope;
+                }
+            }
+        }
+        $this->store->upsertUserConsent(
+            IamSql::int($user['tenant_id']),
+            IamSql::int($application['id']),
+            IamSql::int($user['id']),
+            ScopePolicy::format($scopes),
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function token(array $input): array
+    {
+        $clientId = $this->requiredString($input, 'client_id');
+        $application = $this->users->requireApplication($clientId);
+        $secret = $this->optionalString($input, 'client_secret');
+        $this->users->assertClientSecret($application, $secret);
+        $grantType = $this->requiredString($input, 'grant_type');
+
+        return match ($grantType) {
+            'authorization_code' => $this->exchangeCode($application, $input),
+            'refresh_token' => $this->refresh($application, $this->requiredString($input, 'refresh_token')),
+            default => throw SandIamException::invalidRequest(ErrorText::detail('iam_grant_type_unsupported')),
+        };
+    }
+
+    /** @return array<string,mixed> */
+    public function userinfo(string $accessToken): array
+    {
+        try {
+            $authenticated = $this->users->authenticateAccessToken($accessToken);
+        } catch (SandIamException $error) {
+            if ($error->status === 401) {
+                throw SandIamException::invalidToken($error->getMessage());
+            }
+            throw $error;
+        }
+        $user = $authenticated['user'];
+        $claims = $authenticated['claims'];
+        ScopePolicy::assertClaim($claims, ScopePolicy::OPENID);
+        $result = ['sub' => (string) IamSql::int($user['id'])];
+        if (ScopePolicy::has($claims, ScopePolicy::PROFILE)) {
+            $result['name'] = IamSql::str($user['display_name']);
+            $result['preferred_username'] = IamSql::str($user['login_name']);
+        }
+        if (ScopePolicy::has($claims, ScopePolicy::EMAIL) && ($user['email'] ?? null) !== null) {
+            $result['email'] = IamSql::str($user['email']);
+        }
+        if (ScopePolicy::has($claims, ScopePolicy::PHONE) && ($user['phone'] ?? null) !== null) {
+            $result['phone_number'] = IamSql::str($user['phone']);
+        }
+
+        return $result;
+    }
+
+    /** @param array<string,mixed> $input */
+    public function revoke(array $input): void
+    {
+        $application = $this->authenticatedClient($input);
+        $token = $this->requiredString($input, 'token');
+        $refresh = $this->store->refreshTokenByHash($this->users->tokenHash($token));
+        if ($refresh !== null) {
+            $family = $this->store->tokenFamilyById(IamSql::int($refresh['family_id']));
+            if ($family !== null && IamSql::int($family['application_id']) === IamSql::int($application['id'])) {
+                $this->store->revokeTokenFamily(IamSql::int($family['id']), 'token_revoked');
+            }
+
+            return;
+        }
+        try {
+            $authenticated = $this->users->authenticateAccessToken($token);
+        } catch (SandIamException) {
+            return;
+        }
+        if (IamSql::int($authenticated['family']['application_id']) === IamSql::int($application['id'])) {
+            $this->store->revokeTokenFamily(IamSql::int($authenticated['family']['id']), 'token_revoked');
+        }
+    }
+
+    /**
+     * @param array<string,mixed> $input
+     * @return array<string,mixed>
+     */
+    public function introspect(array $input): array
+    {
+        $application = $this->authenticatedClient($input);
+        $token = $this->requiredString($input, 'token');
+        $refresh = $this->store->refreshTokenByHash($this->users->tokenHash($token));
+        if ($refresh !== null) {
+            $family = $this->store->tokenFamilyById(IamSql::int($refresh['family_id']));
+            if ($family === null || IamSql::int($family['application_id']) !== IamSql::int($application['id'])) {
+                return ['active' => false];
+            }
+            $active = IamSql::str($refresh['state']) === 'active'
+                && IamSql::str($family['state']) === 'active'
+                && IamSql::timeStamp($refresh['expire_time']) > time();
+            if (!$active) {
+                return ['active' => false];
+            }
+
+            return [
+                'active' => true,
+                'token_type' => 'refresh_token',
+                'client_id' => IamSql::str($application['client_id']),
+                'sub' => (string) IamSql::int($family['user_id']),
+                'tenant_id' => (string) IamSql::int($family['tenant_id']),
+                'scope' => IamSql::str($family['scope']),
+                'exp' => IamSql::timeStamp($refresh['expire_time']),
+                'family_id' => (string) IamSql::int($family['id']),
+            ];
+        }
+        try {
+            $authenticated = $this->users->authenticateAccessToken($token);
+        } catch (SandIamException) {
+            return ['active' => false];
+        }
+        $claims = $authenticated['claims'];
+        if (($claims['client_id'] ?? null) !== IamSql::str($application['client_id'])) {
+            return ['active' => false];
+        }
+
+        return [
+            'active' => true,
+            'token_type' => 'access_token',
+            'client_id' => IamSql::str($application['client_id']),
+            'sub' => (string) IamSql::int($authenticated['user']['id']),
+            'tenant_id' => (string) IamSql::int($authenticated['user']['tenant_id']),
+            'scope' => IamSql::str($claims['scope'] ?? ''),
+            'exp' => IamSql::int($claims['exp'] ?? null),
+            'iat' => IamSql::int($claims['iat'] ?? null),
+            'jti' => IamSql::str($claims['jti'] ?? ''),
+            'family_id' => (string) IamSql::int($authenticated['family']['id']),
+        ];
+    }
+
+    /**
+     * @param array<string,mixed> $input
+     * @return array{client_id:string,application:array<string,mixed>,redirect_uri:string,scope:string,scopes:list<string>,challenge:string,nonce:?string,state:?string}
+     */
+    private function validateAuthorizeInput(array $input): array
     {
         $clientId = $this->requiredString($input, 'client_id');
         $redirectUri = $this->requiredString($input, 'redirect_uri');
@@ -66,71 +309,55 @@ final class OAuthService
             }
             throw $error;
         }
-        $scope = ScopePolicy::format($requestedScopes);
 
-        $authenticated = $this->users->authenticateAccessToken($accessToken);
-        $claims = $authenticated['claims'];
-        ScopePolicy::assertClaim($claims, ScopePolicy::OPENID);
-        if (($claims['client_id'] ?? null) !== $clientId) {
-            throw SandIamException::forbidden(ErrorText::detail('iam_client_mismatch'));
-        }
-        try {
-            ScopePolicy::assertAllowed($requestedScopes, ScopePolicy::claimScopes($claims));
-        } catch (SandIamException $error) {
-            if ($error->oauthError === 'invalid_scope') {
-                throw SandIamException::invalidScope($error->getMessage(), $redirectUri, $state);
-            }
-            throw $error;
-        }
-        $user = $authenticated['user'];
-        $authTime = IamSql::str($authenticated['family']['auth_time'] ?? null);
+        return [
+            'client_id' => $clientId,
+            'application' => $application,
+            'redirect_uri' => $redirectUri,
+            'scope' => ScopePolicy::format($requestedScopes),
+            'scopes' => $requestedScopes,
+            'challenge' => $challenge,
+            'nonce' => $nonce,
+            'state' => $state,
+        ];
+    }
+
+    /**
+     * @param array{application:array<string,mixed>,redirect_uri:string,scope:string,challenge:string,nonce:?string,state:?string} $validated
+     * @param array<string,mixed> $user
+     * @return array{redirect_uri:string,code:string,state:?string}
+     */
+    private function finishAuthorize(array $validated, array $user, string $authTime): array
+    {
         if ($authTime === '') {
             throw SandIamException::unauthorized(ErrorText::detail('iam_login_state_stale'));
         }
+        $application = $validated['application'];
         $code = 'siam_ac_' . bin2hex(random_bytes(32));
         $this->store->createAuthorizationCode(
             IamSql::int($user['tenant_id']),
             IamSql::int($application['id']),
             IamSql::int($user['id']),
             $this->users->tokenHash($code),
-            $redirectUri,
-            $scope,
-            $challenge,
-            $nonce,
+            $validated['redirect_uri'],
+            $validated['scope'],
+            $validated['challenge'],
+            $validated['nonce'],
             $this->config->codeTtlSeconds,
             $authTime,
         );
 
         $query = ['code' => $code];
-        if ($state !== null) {
-            $query['state'] = $state;
+        if ($validated['state'] !== null) {
+            $query['state'] = $validated['state'];
         }
-        $separator = str_contains($redirectUri, '?') ? '&' : '?';
+        $separator = str_contains($validated['redirect_uri'], '?') ? '&' : '?';
 
         return [
-            'redirect_uri' => $redirectUri . $separator . http_build_query($query, '', '&', PHP_QUERY_RFC3986),
+            'redirect_uri' => $validated['redirect_uri'] . $separator . http_build_query($query, '', '&', PHP_QUERY_RFC3986),
             'code' => $code,
-            'state' => $state,
+            'state' => $validated['state'],
         ];
-    }
-
-    /**
-     * @param array<string, mixed> $input
-     * @return array<string, mixed>
-     */
-    public function token(array $input): array
-    {
-        $clientId = $this->requiredString($input, 'client_id');
-        $application = $this->users->requireApplication($clientId);
-        $secret = $this->optionalString($input, 'client_secret');
-        $this->users->assertClientSecret($application, $secret);
-        $grantType = $this->requiredString($input, 'grant_type');
-
-        return match ($grantType) {
-            'authorization_code' => $this->exchangeCode($application, $input),
-            'refresh_token' => $this->refresh($application, $this->requiredString($input, 'refresh_token')),
-            default => throw SandIamException::invalidRequest(ErrorText::detail('iam_grant_type_unsupported')),
-        };
     }
 
     /**
@@ -302,6 +529,49 @@ final class OAuthService
             ),
             'scope' => $scope,
         ];
+    }
+
+    /**
+     * @param array<string,mixed> $input
+     * @return array<string,mixed>
+     */
+    private function authenticatedClient(array $input): array
+    {
+        $clientId = $this->requiredString($input, 'client_id');
+        $application = $this->users->requireApplication($clientId);
+        $this->users->assertClientSecret($application, $this->optionalString($input, 'client_secret'));
+
+        return $application;
+    }
+
+    /**
+     * @param list<string> $requested
+     * @param list<string> $granted
+     */
+    private function scopesCovered(array $requested, array $granted): bool
+    {
+        foreach ($requested as $scope) {
+            if (!in_array($scope, $granted, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param list<string> $scopes
+     */
+    private function assertPortalConsent(int $applicationId, int $userId, array $scopes, string $redirectUri, ?string $state): void
+    {
+        $consent = $this->store->consentByApplicationUser($applicationId, $userId);
+        if ($consent !== null && IamSql::str($consent['state']) === 'active'
+            && $this->scopesCovered($scopes, ScopePolicy::parse(IamSql::str($consent['scope'])))
+        ) {
+            return;
+        }
+
+        throw new SandIamException(403, 'consent_required', ErrorText::detail('iam_consent_required'), $redirectUri, $state);
     }
 
     /**

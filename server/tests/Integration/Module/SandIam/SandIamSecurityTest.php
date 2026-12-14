@@ -182,6 +182,29 @@ final class SandIamSecurityTest extends SandIamCase
         self::assertSame($fixture['login_name'], IamSql::str($authenticated['user']['login_name']));
     }
 
+    public function testSigningKeyRotationKeepsOldTokensAndPublishesBothKeys(): void
+    {
+        $fixture = self::fixture();
+        $before = self::$kernel->signingKeys->activeMaterial();
+        $rotated = self::$kernel->signingKeys->rotate();
+        self::assertNotSame($before['kid'], $rotated['kid']);
+
+        $authenticated = self::$kernel->users->authenticateAccessToken($fixture['access_token']);
+        self::assertSame($fixture['login_name'], IamSql::str($authenticated['user']['login_name']));
+        $jwks = self::$kernel->signingKeys->jwks();
+        $kids = array_map(static fn (array $jwk): string => IamSql::str($jwk['kid'] ?? null), $jwks['keys']);
+        self::assertContains($before['kid'], $kids);
+        self::assertContains($rotated['kid'], $kids);
+
+        $login = self::$kernel->users->login(
+            $fixture['tenant_code'],
+            $fixture['client_id'],
+            $fixture['login_name'],
+            $fixture['password'],
+        );
+        self::assertSame($rotated['kid'], self::jwtHeader(IamSql::str($login['access_token']))['kid'] ?? null);
+    }
+
     public function testJwksStaysAvailableWhenPrivateKeyCannotUnwrap(): void
     {
         self::$kernel->signingKeys->activeMaterial();
@@ -567,6 +590,460 @@ final class SandIamSecurityTest extends SandIamCase
         self::assertGreaterThan(20.0, $frozenElapsed, '停用账号也必须完成等开销 Argon2id 校验');
     }
 
+
+    public function testConcurrentAuthorizationCodeReplayAcrossTwoConnectionsAllowsOneExchange(): void
+    {
+        $fixture = self::fixture();
+        $pkce = self::pkce();
+        $grant = self::$kernel->oauth->authorize([
+            'client_id' => $fixture['client_id'],
+            'redirect_uri' => 'https://client.example/callback',
+            'response_type' => 'code',
+            'scope' => 'openid profile',
+            'code_challenge' => $pkce['challenge'],
+            'code_challenge_method' => 'S256',
+        ], $fixture['access_token']);
+        $dbUrl = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($dbUrl);
+        $worker = dirname(__DIR__, 3) . '/Support/sandiam-code-exchange-worker.php';
+        self::assertFileExists($worker);
+        $startAt = (string) (microtime(true) + 0.8);
+        $processes = [];
+        $pipeSets = [];
+        $resultFiles = [];
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        for ($index = 0; $index < 2; $index++) {
+            $resultFile = sys_get_temp_dir() . '/sandiam-code-replay-' . bin2hex(random_bytes(8)) . '-' . $index;
+            $resultFiles[] = $resultFile;
+            $pipes = [];
+            $process = proc_open([
+                PHP_BINARY,
+                $worker,
+                $dbUrl,
+                $fixture['client_id'],
+                $fixture['client_secret'],
+                IamSql::str($grant['code']),
+                'https://client.example/callback',
+                $pkce['verifier'],
+                $startAt,
+                $resultFile,
+            ], $descriptors, $pipes);
+            if ($process === false) {
+                self::fail('并发授权码换票进程启动失败');
+            }
+            if (isset($pipes[0])) {
+                fclose($pipes[0]);
+            }
+            $processes[] = $process;
+            $pipeSets[] = $pipes;
+        }
+
+        $statuses = [];
+        foreach ($processes as $index => $process) {
+            foreach ([1, 2] as $pipeIndex) {
+                if (isset($pipeSets[$index][$pipeIndex])) {
+                    fclose($pipeSets[$index][$pipeIndex]);
+                }
+            }
+            $statuses[] = proc_close($process);
+        }
+        sort($statuses);
+        self::assertSame([0, 2], $statuses, '两个独立连接同时重放同一授权码时，必须恰好一个成功、一个被一次性消费拦截');
+        $results = [];
+        foreach ($resultFiles as $resultFile) {
+            self::assertFileExists($resultFile);
+            $content = file_get_contents($resultFile);
+            self::assertIsString($content);
+            $results[] = $content;
+            unlink($resultFile);
+        }
+        sort($results);
+        self::assertSame(['invalid_grant', 'success'], $results);
+    }
+
+    public function testPortalConsentSecurityCenterRevocationAndSessionOffline(): void
+    {
+        $fixture = self::fixture();
+        $platformSessionsBefore = IamSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_session'));
+        $portal = self::$kernel->portalSessions->login($fixture['tenant_code'], $fixture['login_name'], $fixture['password']);
+        self::assertSame(
+            $platformSessionsBefore,
+            IamSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_session')),
+            '门户登录不得写平台后台会话表',
+        );
+        self::assertSame('__Host-sandiam_session', \Sandadmin\Module\SandIam\PortalSessionService::COOKIE_NAME);
+        $identity = self::$kernel->portalSessions->authenticate(IamSql::str($portal['session_token']));
+        $application = self::$kernel->store->applicationByClientId($fixture['client_id']);
+        self::assertNotNull($application);
+        $authorizeInput = [
+            'client_id' => $fixture['client_id'],
+            'redirect_uri' => 'https://client.example/callback',
+            'response_type' => 'code',
+            'scope' => 'openid profile',
+            'code_challenge' => self::pkce()['challenge'],
+            'code_challenge_method' => 'S256',
+        ];
+
+        try {
+            self::$kernel->oauth->authorizePortal(
+                $authorizeInput,
+                $identity['user'],
+                IamSql::str($identity['session']['auth_time']),
+            );
+            self::fail('门户首次授权必须先经过用户确认');
+        } catch (SandIamException $error) {
+            self::assertSame('consent_required', $error->oauthError);
+        }
+
+        self::$kernel->oauth->approveConsent([
+            'client_id' => $fixture['client_id'],
+            'scope' => 'openid profile',
+            'redirect_uri' => 'https://client.example/callback',
+        ], $identity['user']);
+        $grant = self::$kernel->oauth->authorizePortal(
+            $authorizeInput,
+            $identity['user'],
+            IamSql::str($identity['session']['auth_time']),
+        );
+        self::assertStringContainsString('code=', IamSql::str($grant['redirect_uri']));
+
+        $center = self::$kernel->portalSessions->securityCenter(
+            IamSql::int($identity['user']['id']),
+            IamSql::int($identity['session']['id']),
+        );
+        self::assertCount(1, $center['sessions']);
+        self::assertCount(1, $center['authorized_apps']);
+        self::assertTrue((bool) ($center['sessions'][0]['is_current'] ?? false));
+        self::assertSame($fixture['client_id'], $center['authorized_apps'][0]['client_id'] ?? null);
+
+        self::$kernel->portalSessions->revokeConsent(
+            IamSql::int($identity['user']['id']),
+            IamSql::int($center['authorized_apps'][0]['id'] ?? null),
+        );
+        try {
+            self::$kernel->users->authenticateAccessToken($fixture['access_token']);
+            self::fail('撤销授权后，该应用已签发令牌家族必须失效');
+        } catch (SandIamException $error) {
+            self::assertSame('unauthorized', $error->oauthError);
+        }
+
+        $secondPortal = self::$kernel->portalSessions->login($fixture['tenant_code'], $fixture['login_name'], $fixture['password']);
+        $secondIdentity = self::$kernel->portalSessions->authenticate(IamSql::str($secondPortal['session_token']));
+        self::$kernel->portalSessions->offlineSession(
+            IamSql::int($secondIdentity['user']['id']),
+            IamSql::int($secondIdentity['session']['id']),
+        );
+        try {
+            self::$kernel->portalSessions->authenticate(IamSql::str($secondPortal['session_token']));
+            self::fail('下线后的门户会话不得继续使用');
+        } catch (SandIamException $error) {
+            self::assertSame('unauthorized', $error->oauthError);
+        }
+    }
+
+    public function testUserinfoIntrospectionAndRevocationUseOwningClientOnly(): void
+    {
+        $fixture = self::fixture();
+        $token = self::grantAccessToken($fixture, 'openid profile email');
+        $accessToken = IamSql::str($token['access_token']);
+        $refreshToken = IamSql::str($token['refresh_token']);
+        $authenticated = self::$kernel->users->authenticateAccessToken($accessToken);
+
+        $userinfo = self::$kernel->oauth->userinfo($accessToken);
+        self::assertSame((string) IamSql::int($authenticated['user']['id']), $userinfo['sub'] ?? null);
+        self::assertSame($fixture['login_name'], $userinfo['preferred_username'] ?? null);
+        try {
+            self::$kernel->oauth->userinfo('not-a-real-token');
+            self::fail('无效令牌不得通过 UserInfo');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_token', $error->oauthError);
+        }
+
+        $active = self::$kernel->oauth->introspect([
+            'client_id' => $fixture['client_id'],
+            'client_secret' => $fixture['client_secret'],
+            'token' => $accessToken,
+        ]);
+        self::assertTrue((bool) ($active['active'] ?? false));
+        self::assertSame('access_token', $active['token_type'] ?? null);
+        self::assertSame('openid profile email', $active['scope'] ?? null);
+
+        $otherFixture = self::fixture();
+        $crossClient = self::$kernel->oauth->introspect([
+            'client_id' => $otherFixture['client_id'],
+            'client_secret' => $otherFixture['client_secret'],
+            'token' => $accessToken,
+        ]);
+        self::assertFalse((bool) ($crossClient['active'] ?? true), '其他应用不得内省出本应用令牌细节');
+
+        self::$kernel->oauth->revoke([
+            'client_id' => $fixture['client_id'],
+            'client_secret' => $fixture['client_secret'],
+            'token' => $refreshToken,
+        ]);
+        $revoked = self::$kernel->oauth->introspect([
+            'client_id' => $fixture['client_id'],
+            'client_secret' => $fixture['client_secret'],
+            'token' => $refreshToken,
+        ]);
+        self::assertFalse((bool) ($revoked['active'] ?? true));
+        try {
+            self::$kernel->users->authenticateAccessToken($accessToken);
+            self::fail('Refresh Token 撤销必须吊销整条令牌家族');
+        } catch (SandIamException $error) {
+            self::assertSame('unauthorized', $error->oauthError);
+        }
+    }
+
+    public function testPortalAuthorizationCodeFlowOverRealHttpWithFormTokenEndpoint(): void
+    {
+        $fixture = self::fixture();
+        $server = WebmanTestServer::shared();
+        $login = $server->request('POST', '/api/iam/v1/auth/portal-login', [
+            'tenant_code' => $fixture['tenant_code'],
+            'login_name' => $fixture['login_name'],
+            'password' => $fixture['password'],
+        ]);
+        self::assertSame(200, $login['status'], $login['body']);
+        $cookieHeader = $login['headers']['set-cookie'] ?? null;
+        self::assertIsString($cookieHeader);
+        $cookie = explode(';', $cookieHeader, 2)[0];
+        self::assertStringStartsWith('__Host-sandiam_session=', $cookie);
+
+        $pkce = self::pkce();
+        $authorizeQuery = [
+            'client_id' => $fixture['client_id'],
+            'redirect_uri' => 'https://client.example/callback',
+            'response_type' => 'code',
+            'scope' => 'openid profile email',
+            'state' => 'http-flow-state',
+            'nonce' => 'http-flow-nonce',
+            'code_challenge' => $pkce['challenge'],
+            'code_challenge_method' => 'S256',
+        ];
+        $authorizePath = '/api/iam/v1/oauth/authorize?' . http_build_query($authorizeQuery, '', '&', PHP_QUERY_RFC3986);
+        $needsConsent = $server->request('GET', $authorizePath, [], null, ['Cookie: ' . $cookie]);
+        self::assertSame(302, $needsConsent['status']);
+        self::assertStringStartsWith('/portal/authorize?', $needsConsent['headers']['location'] ?? '');
+
+        $approved = $server->request('POST', '/api/iam/v1/oauth/consent', [
+            'client_id' => $fixture['client_id'],
+            'redirect_uri' => 'https://client.example/callback',
+            'scope' => 'openid profile email',
+            'state' => 'http-flow-state',
+        ], null, [
+            'Cookie: ' . $cookie,
+            'X-Sandiam-Portal: 1',
+        ]);
+        self::assertSame(200, $approved['status'], $approved['body']);
+
+        $authorized = $server->request('GET', $authorizePath, [], null, ['Cookie: ' . $cookie]);
+        self::assertSame(302, $authorized['status']);
+        $location = $authorized['headers']['location'] ?? null;
+        self::assertIsString($location);
+        self::assertStringStartsWith('https://client.example/callback?', $location);
+        $parts = parse_url($location);
+        self::assertIsArray($parts);
+        parse_str(IamSql::str($parts['query'] ?? null), $callbackQuery);
+        $code = $callbackQuery['code'] ?? null;
+        self::assertIsString($code);
+        self::assertSame('http-flow-state', $callbackQuery['state'] ?? null);
+
+        $basic = 'Basic ' . base64_encode($fixture['client_id'] . ':' . $fixture['client_secret']);
+        $token = $server->requestForm('POST', '/api/iam/v1/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'code' => $code,
+            'redirect_uri' => 'https://client.example/callback',
+            'code_verifier' => $pkce['verifier'],
+        ], null, ['Authorization: ' . $basic]);
+        self::assertSame(200, $token['status'], $token['body']);
+        $tokenJson = $token['json'];
+        self::assertIsArray($tokenJson);
+        $accessToken = $tokenJson['access_token'] ?? null;
+        $refreshToken = $tokenJson['refresh_token'] ?? null;
+        self::assertIsString($accessToken);
+        self::assertIsString($refreshToken);
+        self::assertSame('http-flow-nonce', self::jwtPayload(IamSql::str($tokenJson['id_token'] ?? null))['nonce'] ?? null);
+
+        $userinfo = $server->request('GET', '/api/iam/v1/oauth/userinfo', [], $accessToken);
+        self::assertSame(200, $userinfo['status'], $userinfo['body']);
+        self::assertSame($fixture['login_name'], ($userinfo['json'] ?? [])['preferred_username'] ?? null);
+
+        $introspected = $server->requestForm('POST', '/api/iam/v1/oauth/introspect', [
+            'client_id' => $fixture['client_id'],
+            'client_secret' => $fixture['client_secret'],
+            'token' => $accessToken,
+        ]);
+        self::assertSame(200, $introspected['status'], $introspected['body']);
+        self::assertSame(true, ($introspected['json'] ?? [])['active'] ?? null);
+
+        $revoked = $server->requestForm('POST', '/api/iam/v1/oauth/revoke', [
+            'token' => $refreshToken,
+        ], null, ['Authorization: ' . $basic]);
+        self::assertSame(200, $revoked['status'], $revoked['body']);
+        self::assertSame('', $revoked['body']);
+        $inactive = $server->requestForm('POST', '/api/iam/v1/oauth/introspect', [
+            'client_id' => $fixture['client_id'],
+            'client_secret' => $fixture['client_secret'],
+            'token' => $accessToken,
+        ]);
+        self::assertSame(false, ($inactive['json'] ?? [])['active'] ?? null);
+    }
+
+    public function testClientManagementRotationScopeTrimAndTenantIsolation(): void
+    {
+        $fixture = self::fixture();
+        $created = self::$kernel->clients->create(
+            $fixture['access_token'],
+            $fixture['tenant_code'],
+            '第二阶段自建应用',
+            ['https://managed.example/callback'],
+            false,
+            ['openid', 'profile'],
+        );
+        $managed = $created['application'];
+        $managedClientId = IamSql::str($managed['client_id']);
+        self::assertSame(['openid', 'profile'], ScopePolicy::applicationScopes($managed));
+
+        try {
+            self::$kernel->clients->create(
+                $fixture['access_token'],
+                $fixture['tenant_code'],
+                '非法回调应用',
+                ['https://managed.example/callback/evil'],
+                false,
+                ['openid', 'profile', 'not-a-real-scope'],
+            );
+            self::fail('客户端管理不得接收白名单外 scope');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_scope', $error->oauthError);
+        }
+
+        $rotated = self::$kernel->clients->rotateSecret($fixture['access_token'], $managedClientId);
+        self::assertNotSame(IamSql::str($created['client_secret']), $rotated['client_secret']);
+        $portal = self::$kernel->portalSessions->login($fixture['tenant_code'], $fixture['login_name'], $fixture['password']);
+        $identity = self::$kernel->portalSessions->authenticate(IamSql::str($portal['session_token']));
+        self::$kernel->oauth->approveConsent([
+            'client_id' => $managedClientId,
+            'scope' => 'openid profile',
+            'redirect_uri' => 'https://managed.example/callback',
+        ], $identity['user']);
+        $pkce = self::pkce();
+        $grant = self::$kernel->oauth->authorizePortal([
+            'client_id' => $managedClientId,
+            'redirect_uri' => 'https://managed.example/callback',
+            'response_type' => 'code',
+            'scope' => 'openid profile',
+            'code_challenge' => $pkce['challenge'],
+            'code_challenge_method' => 'S256',
+        ], $identity['user'], IamSql::str($identity['session']['auth_time']));
+        try {
+            self::$kernel->oauth->token([
+                'client_id' => $managedClientId,
+                'client_secret' => IamSql::str($created['client_secret']),
+                'grant_type' => 'authorization_code',
+                'code' => IamSql::str($grant['code']),
+                'redirect_uri' => 'https://managed.example/callback',
+                'code_verifier' => $pkce['verifier'],
+            ]);
+            self::fail('轮换前的旧客户端密钥必须失效');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_client', $error->oauthError);
+        }
+        $newSecretGrant = self::$kernel->oauth->authorizePortal([
+            'client_id' => $managedClientId,
+            'redirect_uri' => 'https://managed.example/callback',
+            'response_type' => 'code',
+            'scope' => 'openid profile',
+            'code_challenge' => $pkce['challenge'],
+            'code_challenge_method' => 'S256',
+        ], $identity['user'], IamSql::str($identity['session']['auth_time']));
+        $exchanged = self::$kernel->oauth->token([
+            'client_id' => $managedClientId,
+            'client_secret' => IamSql::str($rotated['client_secret']),
+            'grant_type' => 'authorization_code',
+            'code' => IamSql::str($newSecretGrant['code']),
+            'redirect_uri' => 'https://managed.example/callback',
+            'code_verifier' => $pkce['verifier'],
+        ]);
+        self::assertArrayHasKey('access_token', $exchanged);
+
+        $updated = self::$kernel->clients->update(
+            $fixture['access_token'],
+            $managedClientId,
+            '第二阶段自建应用改名',
+            ['https://managed.example/new-callback'],
+            ['openid'],
+        );
+        self::assertSame('第二阶段自建应用改名', $updated['name'] ?? null);
+        try {
+            self::$kernel->oauth->authorize([
+                'client_id' => $managedClientId,
+                'redirect_uri' => 'https://managed.example/callback',
+                'response_type' => 'code',
+                'scope' => 'openid',
+                'code_challenge' => $pkce['challenge'],
+                'code_challenge_method' => 'S256',
+            ], $fixture['access_token']);
+            self::fail('更新白名单后旧回调地址必须被拒绝');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_request', $error->oauthError);
+        }
+
+        $listed = self::$kernel->clients->list($fixture['access_token']);
+        $listedIds = array_map(static fn (array $row): string => IamSql::str($row['client_id'] ?? null), $listed);
+        self::assertContains($managedClientId, $listedIds);
+        $otherFixture = self::fixture();
+        self::assertNotContains($otherFixture['client_id'], $listedIds, '客户端列表不得跨租户泄露');
+        try {
+            self::$kernel->clients->rotateSecret($otherFixture['access_token'], $managedClientId);
+            self::fail('其他租户不得轮换本租户客户端密钥');
+        } catch (SandIamException $error) {
+            self::assertSame(403, $error->status);
+        }
+    }
+
+    public function testPasswordResetIsSingleUseRevokesSessionsAndDoesNotEnumerate(): void
+    {
+        $fixture = self::fixture();
+        $missing = self::$kernel->users->requestPasswordReset($fixture['tenant_code'], 'missing_' . $fixture['login_name']);
+        self::assertFalse((bool) $missing['created']);
+        self::assertNull($missing['reset_token']);
+
+        $portal = self::$kernel->portalSessions->login($fixture['tenant_code'], $fixture['login_name'], $fixture['password']);
+        $reset = self::$kernel->users->requestPasswordReset($fixture['tenant_code'], $fixture['login_name']);
+        self::assertTrue((bool) $reset['created']);
+        $resetToken = $reset['reset_token'];
+        self::assertIsString($resetToken);
+        $nextPassword = 'reset-password-' . bin2hex(random_bytes(5));
+        self::$kernel->users->resetPassword($fixture['tenant_code'], $fixture['login_name'], $resetToken, $nextPassword);
+
+        try {
+            self::$kernel->users->resetPassword($fixture['tenant_code'], $fixture['login_name'], $resetToken, $nextPassword);
+            self::fail('找回密码票据必须一次性消费');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_grant', $error->oauthError);
+        }
+        try {
+            self::$kernel->portalSessions->authenticate(IamSql::str($portal['session_token']));
+            self::fail('重置密码必须下线既有门户会话');
+        } catch (SandIamException $error) {
+            self::assertSame('unauthorized', $error->oauthError);
+        }
+        try {
+            self::$kernel->users->authenticateAccessToken($fixture['access_token']);
+            self::fail('重置密码必须吊销既有令牌家族');
+        } catch (SandIamException $error) {
+            self::assertSame('unauthorized', $error->oauthError);
+        }
+        $login = self::$kernel->users->login($fixture['tenant_code'], $fixture['client_id'], $fixture['login_name'], $nextPassword);
+        self::assertNotEmpty($login['access_token']);
+    }
+
     /**
      * @param array{tenant_code:string,client_id:string,client_secret:string,login_name:string,password:string,access_token:string,refresh_token:string} $fixture
      * @return array<string,mixed>
@@ -601,6 +1078,25 @@ final class SandIamSecurityTest extends SandIamCase
         $length = strlen($json);
 
         return new Request("{$method} {$path} HTTP/1.1\r\nHost: iam.example.test\r\nAuthorization: Bearer {$token}\r\nContent-Type: application/json\r\nContent-Length: {$length}\r\n\r\n{$json}");
+    }
+
+    /** @return array<string,mixed> */
+    private static function jwtHeader(string $token): array
+    {
+        $parts = explode('.', $token);
+        self::assertCount(3, $parts);
+        $raw = base64_decode(strtr($parts[0], '-_', '+/'), true);
+        self::assertIsString($raw);
+        $payload = json_decode($raw, true);
+        self::assertIsArray($payload);
+        $claims = [];
+        foreach ($payload as $key => $value) {
+            if (is_string($key)) {
+                $claims[$key] = $value;
+            }
+        }
+
+        return $claims;
     }
 
     /** @return array<string,mixed> */

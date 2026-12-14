@@ -24,6 +24,7 @@ final class PasswordUserService
     public function __construct(
         private readonly SandIamStore $store,
         private readonly AccessTokenIssuer $tokens,
+        private readonly PasswordResetMailer $passwordResetMailer,
     ) {
     }
 
@@ -94,7 +95,10 @@ final class PasswordUserService
             return $created;
         });
 
-        return ['user' => $this->publicUser($user)];
+        $public = $this->publicUser($user);
+        $public['tenant_code'] = IamSql::str($tenant['code']);
+
+        return ['user' => $public];
     }
 
     /**
@@ -110,19 +114,9 @@ final class PasswordUserService
         if (IamSql::int($application['tenant_id']) !== IamSql::int($tenant['id'])) {
             throw SandIamException::invalidClient();
         }
-        $user = $this->store->endUserByLogin(IamSql::int($tenant['id']), strtolower(trim($loginName)));
-        $userActive = $user !== null && IamSql::str($user['state']) === 'active';
-        $credential = $userActive ? $this->store->passwordCredentialByUser(IamSql::int($user['id'])) : null;
-        $passwordHash = $credential === null
-            ? self::DUMMY_PASSWORD_HASH
-            : IamSql::str($credential['secret_hash']);
-        $passwordMatches = password_verify($password, $passwordHash);
-        if (!$userActive || $credential === null || !$passwordMatches) {
-            throw SandIamException::unauthorized(ErrorText::detail('iam_login_failed'));
-        }
-        $authenticatedAt = $this->store->dbTime();
-        $this->store->touchPasswordCredential(IamSql::int($credential['id']));
-        $this->store->markEndUserLogin(IamSql::int($user['id']), $authenticatedAt);
+        $verified = $this->verifyPasswordLogin($tenantCode, $loginName, $password);
+        $user = $verified['user'];
+        $authenticatedAt = IamSql::str($verified['auth_time']);
         $scopes = ScopePolicy::applicationScopes($application);
         $scope = ScopePolicy::format($scopes);
         $family = $this->store->createTokenFamily(
@@ -154,6 +148,88 @@ final class PasswordUserService
             'token_type' => 'Bearer',
             'expires_in' => $access['expires_in'],
         ];
+    }
+
+    /**
+     * 校验租户、登录名与密码；成功时更新密码凭据使用时间和登录时间。
+     *
+     * @return array{tenant:array<string,mixed>,user:array<string,mixed>,credential:array<string,mixed>,auth_time:string}
+     */
+    public function verifyPasswordLogin(string $tenantCode, string $loginName, string $password): array
+    {
+        $tenant = $this->requireTenant($tenantCode);
+        $user = $this->store->endUserByLogin(IamSql::int($tenant['id']), strtolower(trim($loginName)));
+        $userActive = $user !== null && IamSql::str($user['state']) === 'active';
+        $credential = $userActive ? $this->store->passwordCredentialByUser(IamSql::int($user['id'])) : null;
+        $passwordHash = $credential === null
+            ? self::DUMMY_PASSWORD_HASH
+            : IamSql::str($credential['secret_hash']);
+        $passwordMatches = password_verify($password, $passwordHash);
+        if (!$userActive || $credential === null || !$passwordMatches) {
+            throw SandIamException::unauthorized(ErrorText::detail('iam_login_failed'));
+        }
+        $authenticatedAt = $this->store->dbTime();
+        $this->store->touchPasswordCredential(IamSql::int($credential['id']));
+        $this->store->markEndUserLogin(IamSql::int($user['id']), $authenticatedAt);
+
+        return ['tenant' => $tenant, 'user' => $user, 'credential' => $credential, 'auth_time' => $authenticatedAt];
+    }
+
+    /**
+     * 创建找回密码一次性票据。返回票据只供服务层测试与投递通道使用，HTTP 响应绝不回显。
+     *
+     * @return array{created:bool,reset_token:?string}
+     */
+    public function requestPasswordReset(string $tenantCode, string $loginName): array
+    {
+        $tenant = $this->store->tenantByCode($tenantCode);
+        if ($tenant === null || IamSql::int($tenant['status']) !== 1) {
+            return ['created' => false, 'reset_token' => null];
+        }
+        $user = $this->store->endUserByLogin(IamSql::int($tenant['id']), strtolower(trim($loginName)));
+        if ($user === null || IamSql::str($user['state']) !== 'active') {
+            return ['created' => false, 'reset_token' => null];
+        }
+        $token = 'siam_pr_' . bin2hex(random_bytes(32));
+        $this->store->createPasswordReset(
+            IamSql::int($tenant['id']),
+            IamSql::int($user['id']),
+            $this->tokenHash($token),
+            1800,
+        );
+        if (($user['email'] ?? null) !== null) {
+            $this->passwordResetMailer->send(IamSql::str($user['email']), IamSql::str($user['login_name']), $token);
+        }
+
+        return ['created' => true, 'reset_token' => $token];
+    }
+
+    public function resetPassword(string $tenantCode, string $loginName, string $resetToken, string $password): void
+    {
+        $this->assertPassword($password);
+        $tenant = $this->requireTenant($tenantCode);
+        $user = $this->store->endUserByLogin(IamSql::int($tenant['id']), strtolower(trim($loginName)));
+        if ($user === null || IamSql::str($user['state']) !== 'active') {
+            throw SandIamException::invalidGrant(ErrorText::detail('iam_reset_token_invalid'));
+        }
+        $this->store->connection()->transactional(function () use ($tenant, $user, $resetToken, $password): void {
+            $row = $this->store->consumePasswordReset($this->tokenHash($resetToken));
+            if ($row === null
+                || IamSql::int($row['tenant_id']) !== IamSql::int($tenant['id'])
+                || IamSql::int($row['user_id']) !== IamSql::int($user['id'])
+                || IamSql::timeStamp($row['expire_time']) <= time()
+            ) {
+                throw SandIamException::invalidGrant(ErrorText::detail('iam_reset_token_invalid'));
+            }
+            $credential = $this->store->passwordCredentialByUser(IamSql::int($user['id']));
+            if ($credential === null) {
+                throw SandIamException::invalidGrant(ErrorText::detail('iam_reset_token_invalid'));
+            }
+            $this->store->updatePasswordCredential(IamSql::int($credential['id']), password_hash($password, PASSWORD_ARGON2ID));
+            $this->store->bumpEndUserAuthz(IamSql::int($user['id']));
+            $this->store->revokeUserTokenFamilies(IamSql::int($user['id']), 'password_reset');
+            $this->store->offlineUserPortalSessions(IamSql::int($user['id']));
+        });
     }
 
     /** @return array{claims:array<string,mixed>,user:array<string,mixed>,family:array<string,mixed>} */

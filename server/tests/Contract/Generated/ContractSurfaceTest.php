@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:24c78678c689db04dfe4eeb6ba06fbe93742b1338d68d8b9d5fb8fe237d945cd
+// 源哈希: sha256:4ed824a664a509a087bb9fbb4aa3b8fcb1bc1daebf4f06ef5b4b8a646135ac3d
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -143,6 +143,23 @@ final class ContractSurfaceTest extends TestCase
             'GET /api/iam/v1/users/me',
             'PUT /api/iam/v1/users/me',
             'POST /api/iam/v1/users/me/freeze',
+            'POST /api/iam/v1/auth/portal-login',
+            'POST /api/iam/v1/auth/logout',
+            'POST /api/iam/v1/auth/password-reset/request',
+            'POST /api/iam/v1/auth/password-reset/confirm',
+            'GET /api/iam/v1/users/me/security',
+            'POST /api/iam/v1/users/me/sessions/{session_id}/offline',
+            'POST /api/iam/v1/users/me/authorized-apps/{consent_id}/revoke',
+            'GET /api/iam/v1/oauth/consent',
+            'POST /api/iam/v1/oauth/consent',
+            'GET /api/iam/v1/oauth/userinfo',
+            'POST /api/iam/v1/oauth/userinfo',
+            'POST /api/iam/v1/oauth/revoke',
+            'POST /api/iam/v1/oauth/introspect',
+            'GET /api/iam/v1/clients',
+            'POST /api/iam/v1/clients',
+            'PUT /api/iam/v1/clients/{client_id}',
+            'POST /api/iam/v1/clients/{client_id}/secret-rotation',
             'GET /api/iam/v1/oauth/authorize',
             'POST /api/iam/v1/oauth/token',
             'GET /.well-known/jwks.json',

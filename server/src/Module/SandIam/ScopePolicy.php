@@ -18,6 +18,7 @@ final class ScopePolicy
     public const PHONE = 'phone';
     public const USER_WRITE = 'iam:user:write';
     public const USER_FREEZE = 'iam:user:freeze';
+    public const CLIENT_WRITE = 'iam:client:write';
 
     /** @var list<string> */
     public const SUPPORTED_SCOPES = [
@@ -27,6 +28,7 @@ final class ScopePolicy
         self::PHONE,
         self::USER_WRITE,
         self::USER_FREEZE,
+        self::CLIENT_WRITE,
     ];
 
     /** @var list<string> */

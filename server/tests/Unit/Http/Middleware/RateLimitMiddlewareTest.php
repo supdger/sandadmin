@@ -136,6 +136,22 @@ final class RateLimitMiddlewareTest extends TestCase
         self::assertSame('login|account:iam:tenant_one:end_user', $this->fakeStore->hits[2]['subject']);
     }
 
+    public function testSandIamPortalLoginCountsTenantScopedLoginName(): void
+    {
+        $response = $this->middleware()->process(
+            $this->request('POST', '/api/iam/v1/auth/portal-login', [
+                'tenant_code' => 'tenant_portal',
+                'login_name' => 'Portal_User',
+            ]),
+            $this->pass(),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertCount(3, $this->fakeStore->hits);
+        self::assertSame('login|ip:203.0.113.9', $this->fakeStore->hits[1]['subject']);
+        self::assertSame('login|account:iam:tenant_portal:portal_user', $this->fakeStore->hits[2]['subject']);
+    }
+
     public function testSandIamJsonLoginIgnoresLegacyAliases(): void
     {
         $response = $this->middleware()->process(

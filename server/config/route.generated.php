@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:24c78678c689db04dfe4eeb6ba06fbe93742b1338d68d8b9d5fb8fe237d945cd
+// 源哈希: sha256:4ed824a664a509a087bb9fbb4aa3b8fcb1bc1daebf4f06ef5b4b8a646135ac3d
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -144,6 +144,23 @@ Route::post('/api/iam/v1/auth/login', [SandIamController::class, 'login']);
 Route::get('/api/iam/v1/users/me', [SandIamController::class, 'me']);
 Route::put('/api/iam/v1/users/me', [SandIamController::class, 'updateMe']);
 Route::post('/api/iam/v1/users/me/freeze', [SandIamController::class, 'freezeMe']);
+Route::post('/api/iam/v1/auth/portal-login', [SandIamController::class, 'portalLogin']);
+Route::post('/api/iam/v1/auth/logout', [SandIamController::class, 'logout']);
+Route::post('/api/iam/v1/auth/password-reset/request', [SandIamController::class, 'passwordResetRequest']);
+Route::post('/api/iam/v1/auth/password-reset/confirm', [SandIamController::class, 'passwordResetConfirm']);
+Route::get('/api/iam/v1/users/me/security', [SandIamController::class, 'securityCenter']);
+Route::post('/api/iam/v1/users/me/sessions/{session_id}/offline', [SandIamController::class, 'offlineSession']);
+Route::post('/api/iam/v1/users/me/authorized-apps/{consent_id}/revoke', [SandIamController::class, 'revokeConsent']);
+Route::get('/api/iam/v1/oauth/consent', [SandIamController::class, 'consentStatus']);
+Route::post('/api/iam/v1/oauth/consent', [SandIamController::class, 'approveConsent']);
+Route::get('/api/iam/v1/oauth/userinfo', [SandIamController::class, 'userinfo']);
+Route::post('/api/iam/v1/oauth/userinfo', [SandIamController::class, 'userinfo']);
+Route::post('/api/iam/v1/oauth/revoke', [SandIamController::class, 'revoke']);
+Route::post('/api/iam/v1/oauth/introspect', [SandIamController::class, 'introspect']);
+Route::get('/api/iam/v1/clients', [SandIamController::class, 'clientsIndex']);
+Route::post('/api/iam/v1/clients', [SandIamController::class, 'clientsCreate']);
+Route::put('/api/iam/v1/clients/{client_id}', [SandIamController::class, 'clientsUpdate']);
+Route::post('/api/iam/v1/clients/{client_id}/secret-rotation', [SandIamController::class, 'clientsRotateSecret']);
 Route::get('/api/iam/v1/oauth/authorize', [SandIamController::class, 'authorize']);
 Route::post('/api/iam/v1/oauth/token', [SandIamController::class, 'token']);
 Route::get('/.well-known/jwks.json', [SandIamController::class, 'jwks']);

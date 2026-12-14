@@ -115,6 +115,67 @@ final class WebmanTestServer
         return ['status' => $status, 'body' => $responseBody, 'json' => $json, 'headers' => $responseHeaders];
     }
 
+    /**
+     * 以 OAuth 标准的 application/x-www-form-urlencoded 形状发真实 HTTP 请求。
+     *
+     * @param array<string,string> $fields
+     * @param list<string> $extraHeaders
+     * @return array{status:int,body:string,json:array<string,mixed>|null,headers:array<string,string>}
+     */
+    public function requestForm(string $method, string $path, array $fields, ?string $token = null, array $extraHeaders = []): array
+    {
+        if ($method === '') {
+            throw new \RuntimeException('测试 HTTP 方法不能为空');
+        }
+        $headers = array_merge(['Accept: application/json', 'Content-Type: application/x-www-form-urlencoded'], $extraHeaders);
+        if ($token !== null) {
+            $headers[] = 'Authorization: Bearer ' . $token;
+        }
+        $curl = curl_init('http://127.0.0.1:' . $this->port . $path);
+        if ($curl === false) {
+            throw new \RuntimeException('测试 HTTP 客户端初始化失败');
+        }
+        curl_setopt_array($curl, [
+            CURLOPT_CUSTOMREQUEST => $method,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HEADER => true,
+            CURLOPT_TIMEOUT => 10,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_POSTFIELDS => http_build_query($fields, '', '&', PHP_QUERY_RFC3986),
+        ]);
+        $response = curl_exec($curl);
+        if (!is_string($response)) {
+            $message = curl_error($curl);
+            curl_close($curl);
+            throw new \RuntimeException('测试 HTTP 请求失败：' . $message);
+        }
+        $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        $headerSize = curl_getinfo($curl, CURLINFO_HEADER_SIZE);
+        curl_close($curl);
+        $headerText = substr($response, 0, $headerSize);
+        $responseBody = substr($response, $headerSize);
+        $responseHeaders = [];
+        foreach (explode("\r\n", $headerText) as $line) {
+            $parts = explode(':', $line, 2);
+            if (count($parts) === 2) {
+                $responseHeaders[strtolower(trim($parts[0]))] = trim($parts[1]);
+            }
+        }
+        $decoded = json_decode($responseBody, true);
+        $json = null;
+        if (is_array($decoded)) {
+            $json = [];
+            foreach ($decoded as $key => $value) {
+                if (is_string($key)) {
+                    $json[$key] = $value;
+                }
+            }
+        }
+
+        return ['status' => $status, 'body' => $responseBody, 'json' => $json, 'headers' => $responseHeaders];
+    }
+
     public function stop(): void
     {
         if ($this->stopped) {

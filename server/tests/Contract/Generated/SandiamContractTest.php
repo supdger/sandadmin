@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:24c78678c689db04dfe4eeb6ba06fbe93742b1338d68d8b9d5fb8fe237d945cd
+// 源哈希: sha256:4ed824a664a509a087bb9fbb4aa3b8fcb1bc1daebf4f06ef5b4b8a646135ac3d
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -29,6 +29,23 @@ final class SandiamContractTest extends TestCase
             ['iamUsersMe', 'GET', '/api/iam/v1/users/me'],
             ['iamUsersUpdateMe', 'PUT', '/api/iam/v1/users/me'],
             ['iamUsersFreezeMe', 'POST', '/api/iam/v1/users/me/freeze'],
+            ['iamAuthPortalLogin', 'POST', '/api/iam/v1/auth/portal-login'],
+            ['iamAuthLogout', 'POST', '/api/iam/v1/auth/logout'],
+            ['iamPasswordResetRequest', 'POST', '/api/iam/v1/auth/password-reset/request'],
+            ['iamPasswordResetConfirm', 'POST', '/api/iam/v1/auth/password-reset/confirm'],
+            ['iamUsersSecurityCenter', 'GET', '/api/iam/v1/users/me/security'],
+            ['iamUsersOfflineSession', 'POST', '/api/iam/v1/users/me/sessions/{session_id}/offline'],
+            ['iamUsersRevokeConsent', 'POST', '/api/iam/v1/users/me/authorized-apps/{consent_id}/revoke'],
+            ['iamOauthConsentStatus', 'GET', '/api/iam/v1/oauth/consent'],
+            ['iamOauthConsentApprove', 'POST', '/api/iam/v1/oauth/consent'],
+            ['iamOauthUserinfo', 'GET', '/api/iam/v1/oauth/userinfo'],
+            ['iamOauthUserinfoPost', 'POST', '/api/iam/v1/oauth/userinfo'],
+            ['iamOauthRevoke', 'POST', '/api/iam/v1/oauth/revoke'],
+            ['iamOauthIntrospect', 'POST', '/api/iam/v1/oauth/introspect'],
+            ['iamClientsIndex', 'GET', '/api/iam/v1/clients'],
+            ['iamClientsCreate', 'POST', '/api/iam/v1/clients'],
+            ['iamClientsUpdate', 'PUT', '/api/iam/v1/clients/{client_id}'],
+            ['iamClientsRotateSecret', 'POST', '/api/iam/v1/clients/{client_id}/secret-rotation'],
             ['iamOauthAuthorize', 'GET', '/api/iam/v1/oauth/authorize'],
             ['iamOauthToken', 'POST', '/api/iam/v1/oauth/token'],
             ['iamJwks', 'GET', '/.well-known/jwks.json'],
