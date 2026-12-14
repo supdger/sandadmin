@@ -92,13 +92,13 @@ final class CookieAdminFlowTest extends TestCase
 
             $wrongCaptcha = $client->get('/api/auth/captcha', ['headers' => $this->headers()]);
             self::assertSame(200, $wrongCaptcha->getStatusCode(), (string) $wrongCaptcha->getBody());
-            $wrongCaptchaData = self::body((string) $wrongCaptcha->getBody())['data'] ?? [];
-            self::assertIsArray($wrongCaptchaData);
-            $wrongCaptchaId = $wrongCaptchaData['captchaId'] ?? null;
+            $wrongCaptchaPayload = self::body((string) $wrongCaptcha->getBody())['data'] ?? [];
+            self::assertIsArray($wrongCaptchaPayload);
+            $wrongCaptchaId = $wrongCaptchaPayload['captchaId'] ?? null;
             self::assertIsString($wrongCaptchaId);
-            $wrongImageDataUrl = $wrongCaptchaData['imageDataUrl'] ?? null;
-            self::assertIsString($wrongImageDataUrl);
-            self::assertStringStartsWith('data:image/png;base64,', $wrongImageDataUrl);
+            $wrongImageUrl = $wrongCaptchaPayload['imageDataUrl'] ?? null;
+            self::assertIsString($wrongImageUrl);
+            self::assertStringStartsWith('data:image/png;base64,', $wrongImageUrl);
             $wrongVerify = $client->post('/api/auth/captcha/verify', [
                 'headers' => $this->headers(),
                 'json' => ['captchaId' => $wrongCaptchaId, 'points' => [0, 0, 0, 0, 0, 0]],
@@ -112,11 +112,11 @@ final class CookieAdminFlowTest extends TestCase
 
             $captcha = $client->get('/api/auth/captcha', ['headers' => $this->headers()]);
             self::assertSame(200, $captcha->getStatusCode(), (string) $captcha->getBody());
-            $captchaData = self::body((string) $captcha->getBody())['data'] ?? [];
-            self::assertIsArray($captchaData);
-            $captchaId = $captchaData['captchaId'] ?? null;
+            $captchaPayload = self::body((string) $captcha->getBody())['data'] ?? [];
+            self::assertIsArray($captchaPayload);
+            $captchaId = $captchaPayload['captchaId'] ?? null;
             self::assertIsString($captchaId);
-            $imageDataUrl = $captchaData['imageDataUrl'] ?? null;
+            $imageDataUrl = $captchaPayload['imageDataUrl'] ?? null;
             self::assertIsString($imageDataUrl);
             self::assertStringStartsWith('data:image/png;base64,', $imageDataUrl);
             $rawCenters = $connection->fetchOne('SELECT centers_json FROM sand_system_login_captcha WHERE captcha_key = ?', [$captchaId]);
@@ -137,10 +137,10 @@ final class CookieAdminFlowTest extends TestCase
                 'json' => ['captchaId' => $captchaId, 'points' => $points],
             ]);
             self::assertSame(200, $verifiedCaptcha->getStatusCode(), (string) $verifiedCaptcha->getBody());
-            $verifiedData = self::body((string) $verifiedCaptcha->getBody())['data'] ?? [];
-            self::assertIsArray($verifiedData);
-            self::assertTrue($verifiedData['verified'] ?? false);
-            self::assertSame($captchaId, $verifiedData['login_ticket'] ?? null);
+            $verifiedPayload = self::body((string) $verifiedCaptcha->getBody())['data'] ?? [];
+            self::assertIsArray($verifiedPayload);
+            self::assertTrue($verifiedPayload['verified'] ?? false);
+            self::assertSame($captchaId, $verifiedPayload['login_ticket'] ?? null);
             $verifyReplay = $client->post('/api/auth/captcha/verify', [
                 'headers' => $this->headers(),
                 'json' => ['captchaId' => $captchaId, 'points' => $points],
@@ -154,8 +154,8 @@ final class CookieAdminFlowTest extends TestCase
             self::assertSame(200, $legacyLogin->getStatusCode(), (string) $legacyLogin->getBody());
             $legacyLoginBody = self::body((string) $legacyLogin->getBody());
             self::assertSame(200, $legacyLoginBody['code'] ?? null);
-            $legacyLoginData = is_array($legacyLoginBody['data'] ?? null) ? $legacyLoginBody['data'] : [];
-            self::assertArrayNotHasKey('access_token', $legacyLoginData);
+            $legacyLoginPayload = is_array($legacyLoginBody['data'] ?? null) ? $legacyLoginBody['data'] : [];
+            self::assertArrayNotHasKey('access_token', $legacyLoginPayload);
             self::assertNotSame('', self::cookie($legacyLogin));
             self::assertSame(0, self::intValue($connection->fetchOne('SELECT COUNT(*) FROM sand_system_login_captcha WHERE captcha_key = ?', [$captchaId])));
             $accountThrottleHash = hash('sha256', 'login-guard|account|login:' . $username);
@@ -423,11 +423,11 @@ final class CookieAdminFlowTest extends TestCase
             'json' => ['username' => $limitedUsername, 'password' => $limitedPassword],
         ]);
         self::assertSame(200, $passwordStep->getStatusCode(), (string) $passwordStep->getBody());
-        $passwordStepData = self::data((string) $passwordStep->getBody());
-        self::assertTrue($passwordStepData['mfa_required'] ?? false);
-        self::assertArrayNotHasKey('access_token', $passwordStepData);
+        $passwordStepPayload = self::data((string) $passwordStep->getBody());
+        self::assertTrue($passwordStepPayload['mfa_required'] ?? false);
+        self::assertArrayNotHasKey('access_token', $passwordStepPayload);
         self::assertSame('', self::cookie($passwordStep));
-        $mfaTicket = $passwordStepData['mfa_ticket'] ?? null;
+        $mfaTicket = $passwordStepPayload['mfa_ticket'] ?? null;
         self::assertIsString($mfaTicket);
 
         $wrongMfa = $client->post('/api/admin/v1/auth/login', [

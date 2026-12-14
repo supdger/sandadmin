@@ -179,12 +179,12 @@ final class LoginService
             throw new AuthLoginException(4002, 'CREDENTIAL_INVALID', ErrorText::forCode(\Sandadmin\Contract\Generated\ErrorCodeRegistry::CREDENTIAL_INVALID), ['password' => [ErrorText::forCode(\Sandadmin\Contract\Generated\ErrorCodeRegistry::CREDENTIAL_INVALID)]]);
         }
         $hasMfaPayload = is_string($mfaTicket) && $mfaTicket !== '' && is_string($secondFactorCode) && $secondFactorCode !== '';
-        $mfaTicketUserId = null;
+        $ticketUserId = null;
         if ($hasMfaPayload) {
             // MFA 票据本身就是“密码与验证码已过”的短时效凭据；无论第二因子对错，
             // 先原子作废，后续请求不能拿同一张票反复试码。
-            $mfaTicketUserId = $this->consumeMfaTicket($mfaTicket);
-            if ($mfaTicketUserId === null) {
+            $ticketUserId = $this->consumeMfaTicket($mfaTicket);
+            if ($ticketUserId === null) {
                 $this->writeLoginLog(null, $username, false, 'otp_expired', $ip, $device, $userAgent);
                 throw new AuthLoginException(4002, 'MFA_CODE_INVALID', ErrorText::detail('mfa_login_ticket_expired'), ['code' => [ErrorText::detail('mfa_login_ticket_expired')]], 422);
             }
@@ -193,7 +193,7 @@ final class LoginService
         // captcha_key 通过核验后就是一次性 login_ticket：密码校验前先删除，
         // 无论密码、MFA 成败都不能重用。captchaAnswer 只是旧客户端兼容字段，不参与信任判定。
         $captchaTicketValid = $this->consumeCaptchaTicket($captchaId);
-        if ($requiresCaptcha && !$captchaTicketValid && $mfaTicketUserId === null) {
+        if ($requiresCaptcha && !$captchaTicketValid && $ticketUserId === null) {
             $this->writeLoginLog(null, $username, false, 'captcha_failed', $ip, $device, $userAgent);
             throw new AuthLoginException(4001, 'CAPTCHA_INVALID', ErrorText::detail('captcha_required'), ['captcha' => [ErrorText::detail('captcha_required_field')]]);
         }
@@ -226,7 +226,7 @@ final class LoginService
                     'must_change_password' => $this->truthy($user['must_change_password'] ?? null),
                 ];
             }
-            if ($mfaTicketUserId !== $userId) {
+            if ($ticketUserId !== $userId) {
                 $this->writeLoginLog($userId, $username, false, 'otp_expired', $ip, $device, $userAgent);
                 throw new AuthLoginException(4002, 'MFA_CODE_INVALID', ErrorText::detail('mfa_login_ticket_expired'), ['code' => [ErrorText::detail('mfa_login_ticket_expired')]], 422);
             }
