@@ -210,7 +210,7 @@ final class PluginChecker
             return;
         }
         $scanSql = $this->stripSqlLiterals($sql, $label === 'MySQL');
-        if (preg_match('/\bCREATE\s+(?:(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP|TEMPORARY)\s+|UNLOGGED\s+)?TABLE\b/i', $scanSql) === 1) {
+        if (preg_match('/\bCREATE\s+(?:UNLOGGED\s+)?TABLE\b/i', $scanSql) === 1) {
             if (!preg_match('/\bid\s+bigint\b/i', $sql)) {
                 $problems[] = $label . ' 迁移缺少雪花 bigint 主键列：' . basename($file);
             }

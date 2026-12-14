@@ -109,6 +109,17 @@ final class PluginCheckerTest extends TestCase
         self::assertNotContains('MySQL 迁移缺少雪花 bigint 主键列：0001_create_record.sql', $problems);
     }
 
+    public function testAcceptsTemporaryStagingTable(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/0001_create_record.sql';
+        file_put_contents($file, "CREATE TEMPORARY TABLE sand_oa_stage (id bigint NOT NULL);\n");
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertNotContains('PostgreSQL 迁移缺少 bigint org_id：0001_create_record.sql', $problems);
+        self::assertNotContains('PostgreSQL 迁移缺少审计字段 create_time：0001_create_record.sql', $problems);
+    }
+
     public function testAcceptsGrantInsideTableName(): void
     {
         $root = $this->makeTestDir();
