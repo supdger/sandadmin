@@ -66,6 +66,19 @@ final class PluginCheckerTest extends TestCase
         self::assertContains('PostgreSQL 迁移缺少 org_id 索引：0001_create_record.sql', $problems);
     }
 
+    public function testChecksUnloggedCreateTable(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/0001_create_record.sql';
+        $sql = (string) file_get_contents($file);
+        $sql = str_replace('CREATE TABLE IF NOT EXISTS', 'CREATE UNLOGGED TABLE IF NOT EXISTS', $sql);
+        $sql = str_replace('ix_sand_oa_record_org_id', 'ix_sand_oa_record_scope', $sql);
+        file_put_contents($file, $sql);
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('PostgreSQL 迁移缺少 org_id 索引：0001_create_record.sql', $problems);
+    }
+
     public function testAcceptsIncrementalMigrationWithoutCreateTable(): void
     {
         $root = $this->makePlugin();
