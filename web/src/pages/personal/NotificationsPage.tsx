@@ -1,12 +1,12 @@
 import { useMemo } from 'react';
 
-import { Button, Empty, List, Pagination, Skeleton, Tabs, Tag, Toast, Typography } from '@douyinfe/semi-ui';
+import { Button, Empty, List, Skeleton, Tabs, Tag, Toast, Typography } from '@douyinfe/semi-ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router';
 
 import {
-  getNotifications,
+  getNotificationsCursor,
   markAllNotificationsRead,
   markInboxItemRead,
   type NotificationItem,
@@ -14,7 +14,10 @@ import {
 import { PageHeader } from '@/components/PageHeader';
 import { ErrorState } from '@/components/ErrorState';
 import { adminErrorMessage } from '@/lib/adminError';
+import { isAdminApiError } from '@/lib/adminClient';
 import { formatRelativeTime } from './relativeTime';
+import { CursorPagination } from '@/components/CursorPagination';
+import { useCursorPage } from '@/hooks/useCursorPage';
 
 const PAGE_SIZE = 20;
 const LIST_QUERY_KEY = ['notifications', 'list'] as const;
@@ -31,11 +34,11 @@ export function NotificationsPage() {
   const queryClient = useQueryClient();
 
   const unreadOnly = searchParams.get('tab') === 'unread';
-  const page = Math.max(1, Number(searchParams.get('page')) || 1);
+  const { cursor, canGoPrevious, goNext, goPrevious, goFirst, reset: resetCursor } = useCursorPage();
 
   const listQuery = useQuery({
-    queryKey: [...LIST_QUERY_KEY, unreadOnly, page],
-    queryFn: () => getNotifications({ unread_only: unreadOnly || undefined, page, page_size: PAGE_SIZE }),
+    queryKey: [...LIST_QUERY_KEY, unreadOnly, cursor ?? 'first'],
+    queryFn: () => getNotificationsCursor({ unread_only: unreadOnly || undefined, limit: PAGE_SIZE, cursor }),
   });
 
   const markAll = useMutation({
@@ -64,11 +67,23 @@ export function NotificationsPage() {
 
   const handleTabChange = (key: string) => {
     setParam('tab', key === 'unread' ? 'unread' : null);
-    setParam('page', null);
+    resetCursor();
   };
 
-  const handlePageChange = (nextPage: number) => {
-    setParam('page', nextPage <= 1 ? null : String(nextPage));
+  const handleNextPage = () => {
+    if (data?.next_cursor) {
+      goNext(data.next_cursor);
+      window.scrollTo({ top: 0 });
+    }
+  };
+
+  const handlePreviousPage = () => {
+    goPrevious();
+    window.scrollTo({ top: 0 });
+  };
+
+  const handleFirstPage = () => {
+    goFirst();
     window.scrollTo({ top: 0 });
   };
 
@@ -87,9 +102,9 @@ export function NotificationsPage() {
   };
 
   const data = listQuery.data;
-  const total = data?.total ?? 0;
   const items = useMemo(() => data?.items ?? [], [data]);
   const isUnreadTab = unreadOnly;
+  const cursorInvalid = isAdminApiError(listQuery.error) && Boolean(listQuery.error.fields?.cursor);
 
   return (
     <div className="flex flex-col gap-4">
@@ -122,8 +137,16 @@ export function NotificationsPage() {
       ) : listQuery.isError ? (
         <ErrorState
           kind="error"
-          error={listQuery.error}
-          onRetry={() => void listQuery.refetch()}
+          title={cursorInvalid ? t('page.cursorInvalidTitle') : undefined}
+          description={cursorInvalid ? t('page.cursorInvalidDesc') : undefined}
+          error={cursorInvalid ? undefined : listQuery.error}
+          onRetry={() => {
+            if (cursorInvalid) {
+              resetCursor();
+            } else {
+              void listQuery.refetch();
+            }
+          }}
           showHome={false}
         />
       ) : items.length === 0 ? (
@@ -180,14 +203,17 @@ export function NotificationsPage() {
               );
             }}
           />
-          {total > PAGE_SIZE ? (
-            <Pagination
-              currentPage={page}
-              pageSize={PAGE_SIZE}
-              total={total}
-              onPageChange={handlePageChange}
-            />
-          ) : null}
+          <CursorPagination
+            hasMore={data?.has_more === true}
+            canGoPrevious={canGoPrevious}
+            loading={listQuery.isFetching}
+            onFirst={handleFirstPage}
+            onPrevious={handlePreviousPage}
+            onNext={handleNextPage}
+            firstLabel={t('page.firstPage')}
+            previousLabel={t('page.previousPage')}
+            nextLabel={t('page.nextPage')}
+          />
         </>
       )}
     </div>

@@ -10,133 +10,150 @@ namespace Sandadmin\Tests\Unit\Infra\Id;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Id\SnowflakeConfig;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
+use Sandadmin\Tests\Support\IdTestFactory;
 
-/** 发号器节点配置：号段解析、必填项与越界校验。 */
+/** 节点租约配置：fixed/lease 互斥、必填项、号段、URL 与 TLS 校验。 */
 final class SnowflakeConfigTest extends TestCase
 {
-    public function testArrayFormAccepted(): void
+
+    public function testModesAreMutuallyExclusive(): void
     {
-        $config = SnowflakeConfig::fromArray([
-            'node_range' => [100, 199],
-            'node_id' => 150,
-            'max_clock_backwards_ms' => 10,
-        ]);
-        self::assertSame(150, $config->nodeBase);
+        foreach ([['allocation_mode' => 'lease', 'node_id' => '0'], ['allocation_mode' => 'fixed', 'node_id' => '']] as $override) {
+            $caught = false;
+            try {
+                IdTestFactory::config($override);
+            } catch (SnowflakeConfigException) {
+                $caught = true;
+            }
+            self::assertTrue($caught, 'fixed/lease 互斥配置必须拒绝');
+        }
+    }
+
+    public function testFixedConfigAccepted(): void
+    {
+        $config = IdTestFactory::config();
+        self::assertSame('fixed', $config->allocationMode);
+        self::assertSame(100, $config->nodeBase);
         self::assertSame(100, $config->rangeStart);
-        self::assertSame(199, $config->rangeEnd);
+        self::assertSame(109, $config->rangeEnd);
         self::assertSame(10, $config->maxBackwardsMs);
     }
 
-    public function testStringRangeAccepted(): void
+    public function testLeaseRequiresEmptyNodeId(): void
     {
-        $config = SnowflakeConfig::fromArray([
-            'node_range' => '0-1023',
-            'node_id' => '42',
-            'max_clock_backwards_ms' => '5',
-        ]);
-        self::assertSame(0, $config->rangeStart);
-        self::assertSame(1023, $config->rangeEnd);
-        self::assertSame(42, $config->nodeBase);
+        $config = IdTestFactory::config(['allocation_mode' => 'lease', 'node_id' => '']);
+        self::assertNull($config->nodeBase);
+        $this->expectException(SnowflakeConfigException::class);
+        IdTestFactory::config(['allocation_mode' => 'lease', 'node_id' => '0']);
     }
 
-    public function testNodeOutsideRangeRejected(): void
+    public function testFixedRequiresNodeId(): void
     {
         $this->expectException(SnowflakeConfigException::class);
-        $this->expectExceptionMessageMatches('/不在本部署号段/');
-        SnowflakeConfig::fromArray([
-            'node_range' => '0-1023',
-            'node_id' => 2000,
-            'max_clock_backwards_ms' => 10,
-        ]);
+        IdTestFactory::config(['node_id' => '']);
+    }
+
+    public function testUnknownModeRejected(): void
+    {
+        $this->expectException(SnowflakeConfigException::class);
+        IdTestFactory::config(['allocation_mode' => 'manual']);
     }
 
     public function testMissingThresholdRejected(): void
     {
         $this->expectException(SnowflakeConfigException::class);
-        SnowflakeConfig::fromArray([
-            'node_range' => '0-1023',
-            'node_id' => 1,
-        ]);
+        IdTestFactory::config(['max_clock_backwards_ms' => '']);
     }
 
-    public function testNonPositiveThresholdRejected(): void
+    public function testThresholdAboveContractCapRejected(): void
     {
         $this->expectException(SnowflakeConfigException::class);
-        SnowflakeConfig::fromArray([
-            'node_range' => '0-1023',
-            'node_id' => 1,
-            'max_clock_backwards_ms' => 0,
-        ]);
+        IdTestFactory::config(['max_clock_backwards_ms' => '101']);
     }
 
     public function testInvertedRangeRejected(): void
     {
         $this->expectException(SnowflakeConfigException::class);
-        SnowflakeConfig::fromArray([
-            'node_range' => '500-100',
-            'node_id' => 300,
-            'max_clock_backwards_ms' => 10,
-        ]);
+        IdTestFactory::config(['node_range' => '109-100']);
     }
 
     public function testRangeBeyondNodeMaxRejected(): void
     {
         $this->expectException(SnowflakeConfigException::class);
-        SnowflakeConfig::fromArray([
-            'node_range' => '0-9000',
-            'node_id' => 1,
-            'max_clock_backwards_ms' => 10,
-        ]);
+        IdTestFactory::config(['node_range' => '0-8192']);
     }
 
-    public function testEmptyEnvValuesRejected(): void
+    public function testFixedNodeOutsideRangeRejected(): void
     {
         $this->expectException(SnowflakeConfigException::class);
-        SnowflakeConfig::fromArray([
-            'node_range' => '',
-            'node_id' => '',
-            'max_clock_backwards_ms' => '',
-        ]);
-    }
-
-    public function testEnvZeroNodeBaseAccepted(): void
-    {
-        putenv('SAND_IDGEN_NODE_RANGE=0-1023');
-        putenv('SAND_IDGEN_NODE_ID=0');
-        putenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS=10');
-        try {
-            $configFile = require dirname(__DIR__, 4) . '/config/idgen.php';
-            if (!is_array($configFile)) {
-                self::fail('config/idgen.php 未返回数组');
-            }
-            // env 读到字符串 '0' 时必须原样透传：?: '' 写法会把 '0' 吞成 '' 误报必填缺失。
-            $config = SnowflakeConfig::fromArray($configFile);
-            self::assertSame(0, $config->nodeBase);
-        } finally {
-            putenv('SAND_IDGEN_NODE_RANGE');
-            putenv('SAND_IDGEN_NODE_ID');
-            putenv('SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS');
-        }
-    }
-
-    public function testWorkerTotalWithinRangeAccepted(): void
-    {
-        $config = SnowflakeConfig::fromArray([
-            'node_range' => '0-1023',
-            'node_id' => 1000,
-            'max_clock_backwards_ms' => 10,
-        ], 24);
-        self::assertSame(1000, $config->nodeBase);
+        IdTestFactory::config(['node_id' => '200']);
     }
 
     public function testWorkerTotalBeyondRangeRejected(): void
     {
         $this->expectException(SnowflakeConfigException::class);
-        $this->expectExceptionMessageMatches('/超出号段上限/');
-        SnowflakeConfig::fromArray([
-            'node_range' => '0-1023',
-            'node_id' => 1000,
-            'max_clock_backwards_ms' => 10,
-        ], 25);
+        IdTestFactory::config([], 11);
+    }
+
+    public function testInvalidDomainKeyRejected(): void
+    {
+        $this->expectException(SnowflakeConfigException::class);
+        IdTestFactory::config(['domain_key' => 'Bad_Key']);
+    }
+
+    public function testRegistryMustVerifyTls(): void
+    {
+        $this->expectException(SnowflakeConfigException::class);
+        IdTestFactory::config(['registry_url' => 'pgsql://registry.invalid/sand_test']);
+    }
+
+
+    public function testRegistryRequiresExplicitConnectTimeout(): void
+    {
+        $this->expectException(SnowflakeConfigException::class);
+        $this->expectExceptionMessageMatches('/connect_timeout/');
+        IdTestFactory::config(['registry_url' => 'pgsql://registry.invalid/sand_test?sslmode=verify-full']);
+    }
+
+    public function testWitnessUrlRejectsCredentialsAndQuery(): void
+    {
+        $this->expectException(SnowflakeConfigException::class);
+        IdTestFactory::config(['witness_url' => 'https://u:p@witness.invalid/path?x=1']);
+    }
+
+    public function testWitnessFilesMustBeAbsolute(): void
+    {
+        $this->expectException(SnowflakeConfigException::class);
+        IdTestFactory::config(['witness_ca' => 'ca.pem']);
+    }
+
+    public function testEnvZeroNodeBaseAccepted(): void
+    {
+        $keys = [
+            'SAND_IDGEN_ALLOCATION_MODE' => 'fixed',
+            'SAND_IDGEN_DOMAIN_KEY' => 'test-domain',
+            'SAND_IDGEN_DEPLOYMENT_KEY' => 'test-deployment',
+            'SAND_IDGEN_NODE_RANGE' => '0-1023',
+            'SAND_IDGEN_NODE_ID' => '0',
+            'SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS' => '10',
+            'SAND_IDGEN_REGISTRY_URL' => 'pgsql://registry.invalid/sand_test?sslmode=verify-full&connect_timeout=2',
+            'SAND_IDGEN_WITNESS_URL' => 'https://witness.invalid',
+            'SAND_IDGEN_WITNESS_CA' => '/tmp/ca.pem',
+            'SAND_IDGEN_WITNESS_CERT' => '/tmp/cert.pem',
+            'SAND_IDGEN_WITNESS_KEY' => '/tmp/key.pem',
+        ];
+        foreach ($keys as $key => $value) {
+            putenv($key . '=' . $value);
+        }
+        try {
+            $configFile = require dirname(__DIR__, 4) . '/config/idgen.php';
+            self::assertIsArray($configFile);
+            $config = SnowflakeConfig::fromArray($configFile, 1);
+            self::assertSame(0, $config->nodeBase);
+        } finally {
+            foreach (array_keys($keys) as $key) {
+                putenv($key);
+            }
+        }
     }
 }

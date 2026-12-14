@@ -1,0 +1,35 @@
+{
+  "plan_version": 1,
+  "environment": "test",
+  "database": {
+    "dialect": "pgsql",
+    "identity": "db-host:5432/sand_test",
+    "structure_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "baseline_structure_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "target": {
+    "identity": "db-host:5432/sand_test"
+  },
+  "recovery_point": {
+    "id": "snapshot-2026-12-07",
+    "captured_at": "2026-12-07T12:00:00+08:00"
+  },
+  "candidate": {
+    "path": "0007_align_metric_sample_columns.sql",
+    "sha256": "2e8f50346ea3b47e9be23c222828e79a8945be7a6a532ae99f999efde71234ba"
+  },
+  "changes": [
+    {
+      "table": "sand_tool_probe",
+      "operation": "add_column",
+      "row_estimate": 1000,
+      "table_bytes": 1000000,
+      "index_bytes": 100000,
+      "statistics_source": "catalog",
+      "partitioned": false,
+      "privileges_verified": true,
+      "target_verified": true,
+      "object_matches_baseline": true
+    }
+  ]
+}
