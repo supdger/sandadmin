@@ -53,7 +53,7 @@ php tools/perf/gate.php <故障演练目录>/result.json
 
 ## 一键复跑
 
-前置：PHP 8.4+、Composer 依赖已安装、Docker、wrk、lsof、Python 3（含 aiohttp）。必须使用没有 `server/.env` 的干净检出，且同一检出不能已有 Workerman 在跑；否则脚本拒绝启动，避免误测宿主机服务或误停现有进程。本套件会自己拉取并启动一次性容器，结束时删除容器；不会修改 `server/src`、宿主迁移或 `.env`。
+前置：Linux（采样器依赖 `/proc`）、PHP 8.4+、Composer 依赖已安装、Docker、wrk、lsof、Python 3（含 aiohttp）。必须使用没有 `server/.env` 的干净检出，且同一检出不能已有 Workerman 在跑；否则脚本拒绝启动，避免误测宿主机服务或误停现有进程。本套件会自己拉取并启动一次性容器，结束时删除容器；不会修改 `server/src`、宿主迁移或 `.env`。
 
 ```bash
 # PostgreSQL 15 快速冒烟（每场景 5 秒、1 轮）

@@ -377,6 +377,9 @@ function realdbServerRunning(string $root): bool
 /** @param array<string, string> $env */
 function realdbStartServer(string $root, array $env, string $logFile): void
 {
+    if (PHP_OS_FAMILY !== 'Linux') {
+        realdbFail('真实库压测依赖 Linux /proc 采集 worker、内存和连接证据，当前系统请改用 Linux 容器运行');
+    }
     if (is_file($root . '/server/.env')) {
         realdbFail('检测到 server/.env；它会覆盖压测注入的数据库和 Redis 配置，请使用干净检出运行');
     }
