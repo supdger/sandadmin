@@ -26,7 +26,7 @@ interface UploadSessionStore
         \DateTimeImmutable $now,
     ): void;
 
-    public function find(string $sessionId): ?UploadSession;
+    public function find(int $orgId, string $sessionId): ?UploadSession;
 
     /**
      * 条件保存会话。expectedCurrent 非空时，共享账本当前状态必须仍是它；
@@ -38,11 +38,11 @@ interface UploadSessionStore
     public function inflightBytes(int $orgId, int $uploaderId, \DateTimeImmutable $now): array;
 
     /** @return list<UploadSession> */
-    public function expiredOpen(\DateTimeImmutable $now, int $limit = 100): array;
+    public function expiredOpen(int $orgId, \DateTimeImmutable $now, int $limit = 100): array;
 
     /** @return list<UploadSession> 已进入终态且账本仍留有分片行的会话 */
-    public function terminalWithChunks(int $limit = 100): array;
+    public function terminalWithChunks(int $orgId, int $limit = 100): array;
 
     /** 对象回收成功后删除分片到账行；行保留即代表下一轮仍需回收。 */
-    public function removeChunk(string $sessionId, int $index): void;
+    public function removeChunk(int $orgId, string $sessionId, int $index): void;
 }

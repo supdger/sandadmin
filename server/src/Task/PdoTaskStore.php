@@ -65,6 +65,7 @@ final class PdoTaskStore implements TaskStore
         } catch (\PDOException $exception) {
             $this->throwTranslated($exception);
         }
+        $this->writeLog($task->publicId, 'info', ErrorText::detail('task_stage_queued'), $task->createTime);
     }
 
     public function findByPublicId(string $publicId): ?TaskRun
@@ -102,6 +103,9 @@ final class PdoTaskStore implements TaskStore
                 $this->acquirePostgresqlClaimLock();
                 $claimed = $this->claimInTransaction($workerId, $now, $policy);
                 $this->pdo->commit();
+                if ($claimed instanceof TaskRun) {
+                    $this->writeLog($claimed->publicId, 'info', ErrorText::detail('task_stage_running'), $now);
+                }
 
                 return $claimed;
             } catch (\Throwable $exception) {
@@ -338,6 +342,7 @@ final class PdoTaskStore implements TaskStore
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException(ErrorText::detail('task_lease_expired'));
         }
+        $this->writeLog($publicId, 'debug', $stage, $now);
     }
 
     public function markSucceeded(string $publicId, string $leaseToken, ?array $result, \DateTimeImmutable $now): void
@@ -367,6 +372,7 @@ final class PdoTaskStore implements TaskStore
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException(ErrorText::detail('task_lease_expired'));
         }
+        $this->writeLog($publicId, 'info', ErrorText::detail('task_stage_succeeded'), $now);
     }
 
     public function markFailed(
@@ -412,6 +418,7 @@ final class PdoTaskStore implements TaskStore
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException(ErrorText::detail('task_lease_expired'));
         }
+        $this->writeLog($publicId, 'warning', $errorMessage, $now);
     }
 
     public function markDead(
@@ -446,6 +453,7 @@ final class PdoTaskStore implements TaskStore
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException(ErrorText::detail('task_lease_expired'));
         }
+        $this->writeLog($publicId, 'error', $errorMessage, $now);
     }
 
     public function releaseLease(string $publicId, string $leaseToken, \DateTimeImmutable $now): void
@@ -470,6 +478,7 @@ final class PdoTaskStore implements TaskStore
         if ($statement->rowCount() !== 1) {
             throw new TaskStorageException(ErrorText::detail('task_lease_expired'));
         }
+        $this->writeLog($publicId, 'info', ErrorText::detail('task_stage_queued'), $now);
     }
 
     public function searchDead(int $page, int $pageSize): TaskPage
@@ -506,7 +515,12 @@ final class PdoTaskStore implements TaskStore
             'public_id' => $publicId,
         ]);
 
-        return $statement->rowCount() === 1;
+        $replayed = $statement->rowCount() === 1;
+        if ($replayed) {
+            $this->writeLog($publicId, 'info', ErrorText::detail('task_stage_queued'), $now);
+        }
+
+        return $replayed;
     }
 
     public function replayDeadMany(array $publicIds, \DateTimeImmutable $now): int
@@ -586,6 +600,24 @@ final class PdoTaskStore implements TaskStore
         }
 
         return 'JSON_UNQUOTE(JSON_EXTRACT(payload, \'$.\\"__queue\\".available_time\'))';
+    }
+
+    private function writeLog(string $publicId, string $level, string $message, \DateTimeImmutable $now): void
+    {
+        try {
+            $statement = $this->prepare(
+                'INSERT INTO sand_system_task_log (task_public_id, level, message, create_time) VALUES ('
+                . $this->dialect->uuidParameter(':public_id') . ', :level, :message, :create_time)'
+            );
+            $statement->execute([
+                'public_id' => $publicId,
+                'level' => $level,
+                'message' => mb_substr($message, 0, 500),
+                'create_time' => $this->time($now),
+            ]);
+        } catch (\Throwable) {
+            // 运行日志不能反过来改变任务结果；表不存在或暂断时由业务行保留最终状态。
+        }
     }
 
     private function prepare(string $sql): \PDOStatement

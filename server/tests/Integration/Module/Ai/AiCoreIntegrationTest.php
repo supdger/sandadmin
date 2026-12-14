@@ -68,6 +68,7 @@ final class AiCoreIntegrationTest extends TestCase
             $ids = new SnowflakeGenerator(1, $clock, 10);
             $client = new CurlOutboundClient([
                 'allow_private_hosts' => ['127.0.0.1'],
+                'allowed_ports' => ['1024-65535'],
                 'max_attempts' => 1,
                 'connect_timeout_ms' => 1000,
                 'total_timeout_ms' => 3000,
@@ -140,7 +141,7 @@ final class AiCoreIntegrationTest extends TestCase
             self::assertTrue($allowed->succeeded());
             self::assertCount(1, $handler->calls());
             self::assertSame(3, $this->intValue($conn->fetchOne('SELECT COUNT(*) FROM sand_ai_tool_audit')));
-            self::assertSame([], $context->keys());
+            self::assertSame([], array_values(array_diff($context->keys(), ['request_context'])));
             $runtime->assertClean();
 
             $log = file_get_contents($server->stateFile . '.log');

@@ -12,6 +12,7 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Module\Dict\DictException;
 use Sandadmin\Module\Org\DisableCheckAccess;
+use Sandadmin\Module\Org\OrganizationService;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgInput;
@@ -28,6 +29,65 @@ final class OrgController
     public function __construct(?RequestContextStore $contexts = null)
     {
         $this->contexts = $contexts ?? new RequestContextStore();
+    }
+
+    public function orgsIndex(Request $request): Response
+    {
+        return $this->run($request, 'system:org:index', fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($this->organizations($kernel)->search($this->query($request)), $requestId));
+    }
+
+    public function orgsStore(Request $request): Response
+    {
+        return $this->run($request, 'system:org:create', fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($this->organizations($kernel)->create($this->body($request), $actor->userId), $requestId));
+    }
+
+    public function orgsShow(Request $request, string $org_id): Response
+    {
+        return $this->run($request, 'system:org:index', fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($this->organizations($kernel)->show(OrgInput::pathId($org_id, 'org_id')), $requestId));
+    }
+
+    public function orgsUpdate(Request $request, string $org_id): Response
+    {
+        return $this->run($request, 'system:org:update', fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($this->organizations($kernel)->update(OrgInput::pathId($org_id, 'org_id'), $this->body($request)), $requestId));
+    }
+
+    public function orgsDestroy(Request $request, string $org_id): Response
+    {
+        return $this->run($request, 'system:org:delete', function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($org_id): array {
+            $this->organizations($kernel)->remove(OrgInput::pathId($org_id, 'org_id'));
+
+            return ApiOutcome::ok(new \stdClass(), $requestId);
+        });
+    }
+
+    public function organizationMembers(Request $request, string $org_id): Response
+    {
+        return $this->run($request, 'system:org:member:index', fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($this->organizations($kernel)->members(OrgInput::pathId($org_id, 'org_id'), $this->query($request)), $requestId));
+    }
+
+    public function organizationMembersStore(Request $request, string $org_id): Response
+    {
+        return $this->run($request, 'system:org:member:create', fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($this->organizations($kernel)->addMember(OrgInput::pathId($org_id, 'org_id'), $this->body($request)), $requestId));
+    }
+
+    public function organizationMembersDestroy(Request $request, string $org_id, string $user_id): Response
+    {
+        return $this->run($request, 'system:org:member:delete', function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($org_id, $user_id): array {
+            $this->organizations($kernel)->removeMember(OrgInput::pathId($org_id, 'org_id'), OrgInput::pathId($user_id, 'user_id'));
+
+            return ApiOutcome::ok(new \stdClass(), $requestId);
+        });
+    }
+
+    public function switchOrgContext(Request $request): Response
+    {
+        return $this->runAuth($request, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
+            $orgId = OrgInput::requiredId($this->body($request), 'org_id');
+            $payload = $this->organizations($kernel)->switchableOrg($actor->userId, $orgId);
+            $kernel->users->updatePreferences($actor->userId, ['current_org_id' => (string) $orgId]);
+
+            return ApiOutcome::ok($payload, $requestId);
+        });
     }
 
     public function usersIndex(Request $request): Response
@@ -218,6 +278,42 @@ final class OrgController
         return $this->run($request, PermissionRegistry::ROLE_PERMISSION_UPDATE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->roles->savePermissions(OrgInput::pathId($role_id, 'role_id'), $this->body($request), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request)), $requestId));
     }
 
+    public function roleMembers(Request $request, string $role_id): Response
+    {
+        return $this->run($request, 'system:role:member:index', function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($role_id): array {
+            $roleId = OrgInput::pathId($role_id, 'role_id');
+            $kernel->roles->show($roleId);
+            $query = $this->query($request);
+            $query['role_id'] = $roleId;
+
+            return ApiOutcome::ok($kernel->users->search($query, $actor), $requestId);
+        });
+    }
+
+    public function roleMembersStore(Request $request, string $role_id): Response
+    {
+        return $this->run($request, 'system:role:member:create', function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($role_id): array {
+            $roleId = OrgInput::pathId($role_id, 'role_id');
+            $kernel->roles->show($roleId);
+            $userId = OrgInput::requiredId($this->body($request), 'user_id');
+            $kernel->users->addRole($userId, $roleId, $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), 'system:role:member:create');
+
+            return ApiOutcome::ok($kernel->users->show($userId, $actor), $requestId);
+        });
+    }
+
+    public function roleMembersDestroy(Request $request, string $role_id, string $user_id): Response
+    {
+        return $this->run($request, 'system:role:member:delete', function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($role_id, $user_id): array {
+            $roleId = OrgInput::pathId($role_id, 'role_id');
+            $kernel->roles->show($roleId);
+            $userId = OrgInput::pathId($user_id, 'user_id');
+            $kernel->users->removeRole($userId, $roleId, $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), 'system:role:member:delete');
+
+            return ApiOutcome::ok(new \stdClass(), $requestId);
+        });
+    }
+
     public function permissionTree(Request $request): Response
     {
         return $this->run($request, PermissionRegistry::ROLE_INDEX, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->roles->permissionTree(), $requestId));
@@ -309,6 +405,11 @@ final class OrgController
         }
 
         return $actor;
+    }
+
+    private function organizations(BizKernel $kernel): OrganizationService
+    {
+        return new OrganizationService($kernel->connection);
     }
 
     /** @return array<string, mixed> */

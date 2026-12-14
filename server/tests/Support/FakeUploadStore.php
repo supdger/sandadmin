@@ -38,9 +38,11 @@ final class FakeUploadStore implements UploadSessionStore
         $this->insert($session);
     }
 
-    public function find(string $sessionId): ?UploadSession
+    public function find(int $orgId, string $sessionId): ?UploadSession
     {
-        return $this->sessions[$sessionId] ?? null;
+        $session = $this->sessions[$sessionId] ?? null;
+
+        return $session instanceof UploadSession && $session->orgId === $orgId ? $session : null;
     }
 
     public function save(UploadSession $session, ?UploadSessionState $expectedCurrent = null): void
@@ -75,11 +77,11 @@ final class FakeUploadStore implements UploadSessionStore
         return ['user' => $user, 'org' => $org];
     }
 
-    public function terminalWithChunks(int $limit = 100): array
+    public function terminalWithChunks(int $orgId, int $limit = 100): array
     {
         $terminal = [];
         foreach ($this->sessions as $session) {
-            if ($session->state !== UploadSessionState::Open && $session->chunks !== []) {
+            if ($session->orgId === $orgId && $session->state !== UploadSessionState::Open && $session->chunks !== []) {
                 $terminal[] = $session;
                 if (count($terminal) >= max(1, min(500, $limit))) {
                     break;
@@ -90,10 +92,10 @@ final class FakeUploadStore implements UploadSessionStore
         return $terminal;
     }
 
-    public function removeChunk(string $sessionId, int $index): void
+    public function removeChunk(int $orgId, string $sessionId, int $index): void
     {
         $session = $this->sessions[$sessionId] ?? null;
-        if (!$session instanceof UploadSession) {
+        if (!$session instanceof UploadSession || $session->orgId !== $orgId) {
             return;
         }
         $chunks = $session->chunks;
@@ -119,11 +121,11 @@ final class FakeUploadStore implements UploadSessionStore
     }
 
     /** @return list<UploadSession> */
-    public function expiredOpen(\DateTimeImmutable $now, int $limit = 100): array
+    public function expiredOpen(int $orgId, \DateTimeImmutable $now, int $limit = 100): array
     {
         $expired = [];
         foreach ($this->sessions as $session) {
-            if ($session->state === UploadSessionState::Open && $session->isExpired($now)) {
+            if ($session->orgId === $orgId && $session->state === UploadSessionState::Open && $session->isExpired($now)) {
                 $expired[] = $session;
                 if (count($expired) >= $limit) {
                     break;

@@ -5,13 +5,15 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:92275278a367a78dfde9be9d25235f984dba6a091dd32acd2c5667472ed9f6ad
+// 源哈希: sha256:438bec593a2c4282f6b18a7033322e9acea1a4ee028384d3bb04cc79ae7e9591
 // 生成器: contract-build v1
 
 // 错误码默认文案（domain=error）。key 是错误码小写蛇形。
 return [
     'announcement_not_found' => '公告不存在或对你不可见',
     'auth_unavailable' => '认证服务暂时不可用，请稍后再试',
+    'captcha_invalid' => '请先完成人机验证',
+    'credential_invalid' => '用户名或密码不正确',
     'csrf_rejected' => '请求未通过来源安全校验',
     'data_scope_invalid' => '数据范围选择不正确',
     'dept_name_taken' => '同一上级下已经有同名部门了',
@@ -61,6 +63,7 @@ return [
     'plugin_not_installed' => '这个插件还没安装',
     'plugin_operation_forbidden' => '只有超级管理员能安装和升级；编译版拒绝',
     'plugin_package_invalid' => '这个文件不是能用的安装包，请检查后再试',
+    'plugin_state_invalid' => '插件当前状态不允许这个操作',
     'plugin_version_incompatible' => '不能装比现在更旧的版本',
     'post_name_taken' => '这个岗位名称已经有人用了',
     'post_not_found' => '岗位不存在',
@@ -83,6 +86,7 @@ return [
     'task_run_not_downloadable' => '结果文件已过期或不存在',
     'task_run_not_found' => '任务不存在或已过期',
     'task_schedule_invalid' => '执行时间填写不正确',
+    'transfer_batch_not_found' => '预检批次不存在或已过期',
     'unauthenticated' => '请先登录',
     'update_not_available' => '没有可升级项或已是最新',
     'username_taken' => '这个账号已经被使用了',

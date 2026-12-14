@@ -423,6 +423,9 @@ final class LoginGuardMiddleware implements MiddlewareInterface
                 }
             }
         }
+        if ($token === null) {
+            $token = self::sessionCookieToken($response);
+        }
         if ($token === null || preg_match('/^[0-9a-f]{64}$/', $token) !== 1) {
             return null;
         }
@@ -442,6 +445,31 @@ final class LoginGuardMiddleware implements MiddlewareInterface
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /** 登录成功令牌只经 HttpOnly Cookie 下发；清计数时从响应头反查，正文不再可读。 */
+    private static function sessionCookieToken(Response $response): ?string
+    {
+        $headers = [];
+        foreach (['Set-Cookie', 'set-cookie'] as $name) {
+            $value = $response->getHeader($name);
+            if (is_string($value)) {
+                $headers[] = $value;
+            } elseif (is_array($value)) {
+                foreach ($value as $item) {
+                    if (is_string($item)) {
+                        $headers[] = $item;
+                    }
+                }
+            }
+        }
+        foreach ($headers as $header) {
+            if (preg_match('/(?:^|;)\s*sandadmin_session=([0-9a-f]{64})(?:;|$)/', $header, $match) === 1) {
+                return $match[1];
+            }
+        }
+
+        return null;
     }
 
     private static function usesSessionPrincipal(string $path): bool

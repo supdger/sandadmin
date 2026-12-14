@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:92275278a367a78dfde9be9d25235f984dba6a091dd32acd2c5667472ed9f6ad
+// 源哈希: sha256:438bec593a2c4282f6b18a7033322e9acea1a4ee028384d3bb04cc79ae7e9591
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;
@@ -398,6 +398,150 @@ final class RouteMetadataRegistry
         ],
         [
             'method' => 'GET',
+            'path' => '/api/auth/captcha',
+            'operation_id' => 'legacyAuthCaptcha',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/auth/captcha/verify',
+            'operation_id' => 'legacyAuthCaptchaVerify',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/auth/login',
+            'operation_id' => 'legacyAuthLogin',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/auth/logout',
+            'operation_id' => 'legacyAuthLogout',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/auth/password/policy',
+            'operation_id' => 'legacyAuthPasswordPolicy',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/auth/password/force-change',
+            'operation_id' => 'legacyAuthForceChangePassword',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/me/preferences',
+            'operation_id' => 'legacyMePreferences',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'PUT',
+            'path' => '/api/me/preferences',
+            'operation_id' => 'legacyMeUpdatePreferences',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/auth/captcha',
+            'operation_id' => 'authCaptcha',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/auth/captcha/verify',
+            'operation_id' => 'authCaptchaVerify',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/auth/login',
+            'operation_id' => 'authLogin',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/auth/refresh',
+            'operation_id' => 'authRefresh',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/auth/logout',
+            'operation_id' => 'authLogout',
+            'permission_kind' => 'public',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/me/sessions',
+            'operation_id' => 'meSessions',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'DELETE',
+            'path' => '/api/admin/v1/me/sessions',
+            'operation_id' => 'meDeleteOtherSessions',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'DELETE',
+            'path' => '/api/admin/v1/me/sessions/{session_id}',
+            'operation_id' => 'meDeleteSession',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'GET',
             'path' => '/api/admin/v1/me/mfa',
             'operation_id' => 'mfaStatus',
             'permission_kind' => 'authenticated',
@@ -578,6 +722,348 @@ final class RouteMetadataRegistry
         ],
         [
             'method' => 'GET',
+            'path' => '/api/admin/v1/ai/conversations',
+            'operation_id' => 'aiConversationsIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ai:studio:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ai/conversations',
+            'operation_id' => 'aiConversationCreate',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ai:studio:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/ai/conversations/{conversation_id}/messages',
+            'operation_id' => 'aiConversationMessages',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ai:studio:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ai/conversations/{conversation_id}/messages/stream',
+            'operation_id' => 'aiConversationMessageStream',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ai:studio:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ai/conversations/{conversation_id}/context/clear',
+            'operation_id' => 'aiConversationContextClear',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ai:studio:clear',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ai/conversations/{conversation_id}/actions',
+            'operation_id' => 'aiConversationAction',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ai:studio:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/ops/config-transfers/exports',
+            'operation_id' => 'opsConfigTransferExportsIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:config-transfer:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ops/config-transfers/exports',
+            'operation_id' => 'opsConfigTransferExportCreate',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:config-transfer:export',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/ops/config-transfers/exports/{task_id}/download',
+            'operation_id' => 'opsConfigTransferExportDownload',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:config-transfer:export',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ops/config-transfers/imports/precheck',
+            'operation_id' => 'opsConfigTransferImportPrecheck',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:config-transfer:import',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ops/config-transfers/imports/{batch_id}/confirm',
+            'operation_id' => 'opsConfigTransferImportConfirm',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:config-transfer:import',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/ops/plugins/installed',
+            'operation_id' => 'opsPluginsInstalledIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:plugin-ecosystem:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/ops/plugins/dependency-matrix',
+            'operation_id' => 'opsPluginDependencyMatrix',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:plugin-ecosystem:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ops/plugins/{code}/enable',
+            'operation_id' => 'opsPluginEnable',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:plugin-ecosystem:enable',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ops/plugins/{code}/disable',
+            'operation_id' => 'opsPluginDisable',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:plugin-ecosystem:disable',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/ops/open-platform/api-keys',
+            'operation_id' => 'opsOpenApiKeysIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:open-platform:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ops/open-platform/api-keys',
+            'operation_id' => 'opsOpenApiKeyIssue',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:open-platform:issue',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ops/open-platform/api-keys/{key_id}/rotate',
+            'operation_id' => 'opsOpenApiKeyRotate',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:open-platform:rotate',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ops/open-platform/api-keys/{key_id}/revoke',
+            'operation_id' => 'opsOpenApiKeyRevoke',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:open-platform:revoke',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/ops/open-platform/webhook-deliveries',
+            'operation_id' => 'opsWebhookDeliveriesIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:open-platform:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/ops/task-runs',
+            'operation_id' => 'opsTaskRunsIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:task:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/ops/task-runs/{task_id}/logs',
+            'operation_id' => 'opsTaskRunLogs',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:task:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/ops/task-runs/{task_id}/retry',
+            'operation_id' => 'opsTaskRunRetry',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:task:retry',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/ops/schedules',
+            'operation_id' => 'opsSchedulesIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:task:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/schedules',
+            'operation_id' => 'schedulesIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:task:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/schedules/{code}/runs',
+            'operation_id' => 'scheduleRunsIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'ops:task:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/service-monitor',
+            'operation_id' => 'serviceMonitorShow',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:monitor:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/system/configs',
+            'operation_id' => 'systemConfigsIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:config:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/system/configs',
+            'operation_id' => 'systemConfigsStore',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:config:create',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/system/configs/{config_id}',
+            'operation_id' => 'systemConfigsShow',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:config:index',
+            ],
+        ],
+        [
+            'method' => 'PUT',
+            'path' => '/api/admin/v1/system/configs/{config_id}',
+            'operation_id' => 'systemConfigsUpdate',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:config:update',
+            ],
+        ],
+        [
+            'method' => 'DELETE',
+            'path' => '/api/admin/v1/system/configs/{config_id}',
+            'operation_id' => 'systemConfigsDestroy',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:config:delete',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/settings/appearance',
+            'operation_id' => 'appearanceSettingsShow',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:settings:index',
+            ],
+        ],
+        [
+            'method' => 'PUT',
+            'path' => '/api/admin/v1/settings/appearance',
+            'operation_id' => 'appearanceSettingsSave',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:settings:update',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/login-logs',
+            'operation_id' => 'loginLogsIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:login-log:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/online-users',
+            'operation_id' => 'onlineUsersIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:online-user:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/audit-logs',
+            'operation_id' => 'auditLogsIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:audit-log:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/audit-logs/module-options',
+            'operation_id' => 'auditLogModuleOptions',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:audit-log:index',
+            ],
+        ],
+        [
+            'method' => 'GET',
             'path' => '/api/admin/v1/dashboard/onboarding',
             'operation_id' => 'dashboardOnboarding',
             'permission_kind' => 'authenticated',
@@ -640,9 +1126,45 @@ final class RouteMetadataRegistry
             ],
         ],
         [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/dashboard/notices/{notice_key}/dismiss',
+            'operation_id' => 'dashboardDismissNotice',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/dashboard/visits',
+            'operation_id' => 'dashboardReportVisits',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
             'method' => 'GET',
             'path' => '/api/admin/v1/dashboard/shortcuts',
             'operation_id' => 'dashboardShortcuts',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'PUT',
+            'path' => '/api/admin/v1/dashboard/shortcuts',
+            'operation_id' => 'dashboardSaveShortcuts',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'DELETE',
+            'path' => '/api/admin/v1/dashboard/shortcuts',
+            'operation_id' => 'dashboardResetShortcuts',
             'permission_kind' => 'authenticated',
             'permission_codes' => [
 
@@ -746,6 +1268,87 @@ final class RouteMetadataRegistry
             'permission_kind' => 'single',
             'permission_codes' => [
                 'system:user:assign-role',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/org/context',
+            'operation_id' => 'orgContextSwitch',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/orgs',
+            'operation_id' => 'orgsIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:org:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/orgs',
+            'operation_id' => 'orgsStore',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:org:create',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/orgs/{org_id}',
+            'operation_id' => 'orgsShow',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:org:index',
+            ],
+        ],
+        [
+            'method' => 'PUT',
+            'path' => '/api/admin/v1/orgs/{org_id}',
+            'operation_id' => 'orgsUpdate',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:org:update',
+            ],
+        ],
+        [
+            'method' => 'DELETE',
+            'path' => '/api/admin/v1/orgs/{org_id}',
+            'operation_id' => 'orgsDestroy',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:org:delete',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/orgs/{org_id}/members',
+            'operation_id' => 'orgMembersIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:org:member:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/orgs/{org_id}/members',
+            'operation_id' => 'orgMembersStore',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:org:member:create',
+            ],
+        ],
+        [
+            'method' => 'DELETE',
+            'path' => '/api/admin/v1/orgs/{org_id}/members/{user_id}',
+            'operation_id' => 'orgMembersDestroy',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:org:member:delete',
             ],
         ],
         [
@@ -890,6 +1493,33 @@ final class RouteMetadataRegistry
             'permission_kind' => 'single',
             'permission_codes' => [
                 'system:role:permission:update',
+            ],
+        ],
+        [
+            'method' => 'GET',
+            'path' => '/api/admin/v1/roles/{role_id}/members',
+            'operation_id' => 'roleMembersIndex',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:role:member:index',
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/roles/{role_id}/members',
+            'operation_id' => 'roleMembersStore',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:role:member:create',
+            ],
+        ],
+        [
+            'method' => 'DELETE',
+            'path' => '/api/admin/v1/roles/{role_id}/members/{user_id}',
+            'operation_id' => 'roleMembersDestroy',
+            'permission_kind' => 'single',
+            'permission_codes' => [
+                'system:role:member:delete',
             ],
         ],
         [
@@ -1112,6 +1742,15 @@ final class RouteMetadataRegistry
             'method' => 'GET',
             'path' => '/api/admin/v1/system/update/status',
             'operation_id' => 'systemUpdateStatus',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [
+
+            ],
+        ],
+        [
+            'method' => 'POST',
+            'path' => '/api/admin/v1/system/update/upload',
+            'operation_id' => 'systemUpdatePackageUpload',
             'permission_kind' => 'authenticated',
             'permission_codes' => [
 

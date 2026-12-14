@@ -212,7 +212,7 @@ final class ChunkUploadServiceTest extends TestCase
         fclose($stream);
 
         $later = $now->modify('+61 seconds');
-        self::assertSame(1, $service->sweepExpired($later));
+        self::assertSame(1, $service->sweepExpired(1, $later));
         $zeroPart = substr($content, 0, 32);
         $zeroKey = 'org/1/uploads/' . $session->id . '/chunks/000000-' . substr(hash('sha256', $zeroPart), 0, 16);
         self::assertFalse($this->storage->exists($zeroKey));
@@ -237,13 +237,13 @@ final class ChunkUploadServiceTest extends TestCase
         self::assertTrue(mkdir($chunkPath));
 
         $later = $now->modify('+61 seconds');
-        self::assertSame(1, $service->sweepExpired($later));
+        self::assertSame(1, $service->sweepExpired(1, $later));
         self::assertDirectoryExists($chunkPath);
         self::assertNotSame([], $service->session(1, $session->id, 7)->chunks);
 
         self::assertTrue(rmdir($chunkPath));
         self::assertNotFalse(file_put_contents($chunkPath, $part));
-        self::assertSame(1, $service->sweepExpired($later));
+        self::assertSame(1, $service->sweepExpired(1, $later));
         self::assertFileDoesNotExist($chunkPath);
         self::assertSame([], $service->session(1, $session->id, 7)->chunks);
     }
@@ -317,14 +317,14 @@ final class ChunkUploadServiceTest extends TestCase
                 $this->inner->insertWithinQuota($session, $userInflightBytes, $orgInflightBytes, $now);
             }
 
-            public function find(string $sessionId): ?UploadSession
+            public function find(int $orgId, string $sessionId): ?UploadSession
             {
-                return $this->inner->find($sessionId);
+                return $this->inner->find($orgId, $sessionId);
             }
 
             public function save(UploadSession $session, ?UploadSessionState $expectedCurrent = null): void
             {
-                $current = $this->inner->find($session->id);
+                $current = $this->inner->find($session->orgId, $session->id);
                 if ($session->state === UploadSessionState::Completed && $current instanceof UploadSession && $current->state === UploadSessionState::Open) {
                     $this->inner->save($current->withState(UploadSessionState::Aborted), UploadSessionState::Open);
                 }
@@ -336,19 +336,19 @@ final class ChunkUploadServiceTest extends TestCase
                 return $this->inner->inflightBytes($orgId, $uploaderId, $now);
             }
 
-            public function expiredOpen(\DateTimeImmutable $now, int $limit = 100): array
+            public function expiredOpen(int $orgId, \DateTimeImmutable $now, int $limit = 100): array
             {
-                return $this->inner->expiredOpen($now, $limit);
+                return $this->inner->expiredOpen($orgId, $now, $limit);
             }
 
-            public function terminalWithChunks(int $limit = 100): array
+            public function terminalWithChunks(int $orgId, int $limit = 100): array
             {
-                return $this->inner->terminalWithChunks($limit);
+                return $this->inner->terminalWithChunks($orgId, $limit);
             }
 
-            public function removeChunk(string $sessionId, int $index): void
+            public function removeChunk(int $orgId, string $sessionId, int $index): void
             {
-                $this->inner->removeChunk($sessionId, $index);
+                $this->inner->removeChunk($orgId, $sessionId, $index);
             }
         };
         $service = new ChunkUploadService(

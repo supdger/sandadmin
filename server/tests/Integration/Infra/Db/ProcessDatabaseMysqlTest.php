@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Infra\Db;
 
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\Middleware\RuntimeGuardMiddleware;
 use Sandadmin\Http\RequestContextStore;
@@ -22,6 +23,7 @@ use Webman\Http\Request;
 use Webman\Http\Response;
 
 /** 进程连接账本的真实 MySQL 行为：MySQL 使用 MySQL 驱动，不复用 PostgreSQL 方言接缝。 */
+#[Group('mysql')]
 final class ProcessDatabaseMysqlTest extends TestCase
 {
     protected function setUp(): void

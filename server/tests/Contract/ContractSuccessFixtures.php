@@ -19,6 +19,7 @@ use Sandadmin\Domain\Security\Totp;
 use Sandadmin\Infra\Crypto\Crypto;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Tests\Support\UserFixture;
 
 /**
  * 找回密码契约成功路径的真实 HTTP 夹具。contract 快档无数据库时明确跳过；
@@ -324,7 +325,10 @@ final class ContractSuccessFixtures
             'status' => 1,
         ]);
 
-        return ['username' => $username, 'user_id' => OrgSql::int($db->lastInsertId())];
+        $userId = OrgSql::int($db->lastInsertId());
+        UserFixture::ensureDefaultMembership($db, $userId);
+
+        return ['username' => $username, 'user_id' => $userId];
     }
 
     private static function processRecoveryRequests(): void

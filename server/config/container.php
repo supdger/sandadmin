@@ -17,10 +17,9 @@ declare(strict_types=1);
 
 $container = new Webman\Container;
 
-// 第三步分步启用：完整验证码 + Cookie 登录链在后续 PR 落地前，先不让
-// 新会话/sudo 门禁拦截 FE0 Bearer 前端。类构造默认仍是启用，后续登录 PR
-// 把这处装配改回启用并删除本说明。
-$sessionGateEnabled = false;
+// 验证码、HttpOnly Cookie 登录签发、强制改密轮换与登出吊销已闭环；
+// 会话、组织与 sudo 门禁按生产口径启用。
+$sessionGateEnabled = true;
 
 // 进程级数据库连接账本：config/container.php 在 worker 启动后才装载，
 // 容器实例不跨进程共享；对象只在首次取库时按活动驱动建立本进程连接。
@@ -36,13 +35,20 @@ $definitions = [
 
         return new Sandadmin\Infra\Observability\CacheMetrics($registry);
     },
-    // 组织上下文注入口：宿主固定单组织；产品侧多组织发行版在同一接缝换绑
-    // TenantContextProviderInterface 与 ShardResolverInterface，业务与插件不得自造第二套组织上下文。
-    Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class => static function (): Sandadmin\Domain\Tenancy\TenantContextProviderInterface {
-        return new Sandadmin\Domain\Tenancy\SingleOrgContextProvider();
+    // 组织上下文注入口：宿主按平台后台账号成员关系解析组织；
+    // 逻辑分片按组织隔离，当前版本物理连接统一落默认库。
+    Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Tenancy\TenantContextProviderInterface {
+        return new Sandadmin\Infra\Tenancy\LazyTenantContextProvider(static function () use ($container): Sandadmin\Domain\Tenancy\TenantContextProviderInterface {
+            $database = $container->get(Sandadmin\Infra\Db\ProcessDatabase::class);
+            if (!$database instanceof Sandadmin\Infra\Db\ProcessDatabase) {
+                throw new RuntimeException('组织上下文数据库账本未绑定');
+            }
+
+            return new Sandadmin\Infra\Tenancy\DbalTenantContextProvider($database->dbal());
+        });
     },
     Sandadmin\Domain\Tenancy\ShardResolverInterface::class => static function (): Sandadmin\Domain\Tenancy\ShardResolverInterface {
-        return new Sandadmin\Domain\Tenancy\DefaultShardResolver();
+        return new Sandadmin\Domain\Tenancy\OrgShardResolver();
     },
     Sandadmin\Http\Middleware\OrgContextMiddleware::class => static function (Psr\Container\ContainerInterface $container) use ($sessionGateEnabled): Sandadmin\Http\Middleware\OrgContextMiddleware {
         $provider = $container->get(Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class);

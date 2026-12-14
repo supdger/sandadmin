@@ -53,7 +53,34 @@ final class UserFixture
             $userId = self::id($row['id'] ?? null);
         }
 
+        self::ensureDefaultMembership($connection, $userId, $dialect);
+
         return $userId;
+    }
+
+    public static function ensureDefaultMembership(Connection $connection, int $userId, ?SqlDialect $dialect = null): void
+    {
+        if ($userId < 1) {
+            return;
+        }
+        $dialect ??= SqlDialect::fromConnection($connection);
+        $orgId = self::id($connection->fetchOne(
+            "SELECT id FROM sand_system_org WHERE org_key = 'default' AND delete_time IS NULL",
+        ));
+        if ($orgId < 1) {
+            return;
+        }
+        $exists = self::id($connection->fetchOne(
+            'SELECT user_id FROM sand_system_org_member WHERE org_id = ? AND user_id = ?',
+            [$orgId, $userId],
+        ));
+        if ($exists > 0) {
+            return;
+        }
+        $connection->executeStatement(
+            'INSERT INTO sand_system_org_member (org_id, user_id, is_default, status) VALUES (?, ?, ?, ?)',
+            [$orgId, $userId, $dialect->isMysql() ? 1 : 'true', 1],
+        );
     }
 
     private static function id(mixed $value): int

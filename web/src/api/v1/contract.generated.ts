@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:92275278a367a78dfde9be9d25235f984dba6a091dd32acd2c5667472ed9f6ad
+// 源哈希: sha256:438bec593a2c4282f6b18a7033322e9acea1a4ee028384d3bb04cc79ae7e9591
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -26,6 +26,8 @@ export type ApiEnvelope<T = unknown> = ApiSuccess<T> | ApiFailure
 export type ErrorCode =
   | 'ANNOUNCEMENT_NOT_FOUND'
   | 'AUTH_UNAVAILABLE'
+  | 'CAPTCHA_INVALID'
+  | 'CREDENTIAL_INVALID'
   | 'CSRF_REJECTED'
   | 'DATA_SCOPE_INVALID'
   | 'DEPT_NAME_TAKEN'
@@ -75,6 +77,7 @@ export type ErrorCode =
   | 'PLUGIN_NOT_INSTALLED'
   | 'PLUGIN_OPERATION_FORBIDDEN'
   | 'PLUGIN_PACKAGE_INVALID'
+  | 'PLUGIN_STATE_INVALID'
   | 'PLUGIN_VERSION_INCOMPATIBLE'
   | 'POST_NAME_TAKEN'
   | 'POST_NOT_FOUND'
@@ -97,6 +100,7 @@ export type ErrorCode =
   | 'TASK_RUN_NOT_DOWNLOADABLE'
   | 'TASK_RUN_NOT_FOUND'
   | 'TASK_SCHEDULE_INVALID'
+  | 'TRANSFER_BATCH_NOT_FOUND'
   | 'UNAUTHENTICATED'
   | 'UPDATE_NOT_AVAILABLE'
   | 'USERNAME_TAKEN'
@@ -109,16 +113,37 @@ export const SUCCESS_CODE = 'OK' as const
 
 /** 契约声明的权限码全集 */
 export type PermissionCode =
+  | 'ai:studio:clear'
+  | 'ai:studio:index'
   | 'mcp:dev:errors'
   | 'mcp:dev:gate'
   | 'mcp:dev:phpunit'
   | 'mcp:dev:routes'
+  | 'ops:config-transfer:export'
+  | 'ops:config-transfer:import'
+  | 'ops:config-transfer:index'
+  | 'ops:open-platform:index'
+  | 'ops:open-platform:issue'
+  | 'ops:open-platform:revoke'
+  | 'ops:open-platform:rotate'
+  | 'ops:plugin-ecosystem:disable'
+  | 'ops:plugin-ecosystem:enable'
+  | 'ops:plugin-ecosystem:index'
+  | 'ops:task-center:task:index'
+  | 'ops:task-center:task:retry'
+  | 'ops:task:index'
+  | 'ops:task:retry'
   | 'system:announcement:create'
   | 'system:announcement:delete'
   | 'system:announcement:index'
   | 'system:announcement:publish'
   | 'system:announcement:revoke'
   | 'system:announcement:update'
+  | 'system:audit-log:index'
+  | 'system:config:create'
+  | 'system:config:delete'
+  | 'system:config:index'
+  | 'system:config:update'
   | 'system:dept:create'
   | 'system:dept:delete'
   | 'system:dept:index'
@@ -130,11 +155,22 @@ export type PermissionCode =
   | 'system:file:cleanup'
   | 'system:file:delete'
   | 'system:file:index'
+  | 'system:login-log:all'
+  | 'system:login-log:index'
   | 'system:menu:create'
   | 'system:menu:delete'
   | 'system:menu:index'
   | 'system:menu:reset'
   | 'system:menu:update'
+  | 'system:monitor:index'
+  | 'system:online-user:index'
+  | 'system:org:create'
+  | 'system:org:delete'
+  | 'system:org:index'
+  | 'system:org:member:create'
+  | 'system:org:member:delete'
+  | 'system:org:member:index'
+  | 'system:org:update'
   | 'system:plugin:index'
   | 'system:post:create'
   | 'system:post:delete'
@@ -143,8 +179,13 @@ export type PermissionCode =
   | 'system:role:create'
   | 'system:role:delete'
   | 'system:role:index'
+  | 'system:role:member:create'
+  | 'system:role:member:delete'
+  | 'system:role:member:index'
   | 'system:role:permission:update'
   | 'system:role:update'
+  | 'system:settings:index'
+  | 'system:settings:update'
   | 'system:task:index'
   | 'system:update:index'
   | 'system:user:assign-role'
@@ -601,6 +642,166 @@ export const OPERATIONS: readonly ContractOperation[] = [
   },
   {
     method: 'GET',
+    path: '/api/auth/captcha',
+    operationId: 'legacyAuthCaptcha',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/auth/captcha/verify',
+    operationId: 'legacyAuthCaptchaVerify',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['CAPTCHA_INVALID'],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/auth/login',
+    operationId: 'legacyAuthLogin',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['CAPTCHA_INVALID', 'CREDENTIAL_INVALID', 'MFA_CODE_INVALID'],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/auth/logout',
+    operationId: 'legacyAuthLogout',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'GET',
+    path: '/api/auth/password/policy',
+    operationId: 'legacyAuthPasswordPolicy',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/auth/password/force-change',
+    operationId: 'legacyAuthForceChangePassword',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'GET',
+    path: '/api/me/preferences',
+    operationId: 'legacyMePreferences',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['me'],
+  },
+  {
+    method: 'PUT',
+    path: '/api/me/preferences',
+    operationId: 'legacyMeUpdatePreferences',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['VALIDATION_FAILED'],
+    sudoRequired: false,
+    tags: ['me'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/auth/captcha',
+    operationId: 'authCaptcha',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/captcha/verify',
+    operationId: 'authCaptchaVerify',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['CAPTCHA_INVALID'],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/login',
+    operationId: 'authLogin',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['CAPTCHA_INVALID', 'CREDENTIAL_INVALID', 'MFA_CODE_INVALID'],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/refresh',
+    operationId: 'authRefresh',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/logout',
+    operationId: 'authLogout',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['auth'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/me/sessions',
+    operationId: 'meSessions',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['me'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/me/sessions',
+    operationId: 'meDeleteOtherSessions',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['me'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/me/sessions/{session_id}',
+    operationId: 'meDeleteSession',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['me'],
+  },
+  {
+    method: 'GET',
     path: '/api/admin/v1/me/mfa',
     operationId: 'mfaStatus',
     permissionKind: 'authenticated',
@@ -801,6 +1002,386 @@ export const OPERATIONS: readonly ContractOperation[] = [
   },
   {
     method: 'GET',
+    path: '/api/admin/v1/ai/conversations',
+    operationId: 'aiConversationsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['ai:studio:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['ai'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ai/conversations',
+    operationId: 'aiConversationCreate',
+    permissionKind: 'single',
+    permissionCodes: ['ai:studio:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['ai'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ai/conversations/{conversation_id}/messages',
+    operationId: 'aiConversationMessages',
+    permissionKind: 'single',
+    permissionCodes: ['ai:studio:index'],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['ai'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ai/conversations/{conversation_id}/messages/stream',
+    operationId: 'aiConversationMessageStream',
+    permissionKind: 'single',
+    permissionCodes: ['ai:studio:index'],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['ai'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ai/conversations/{conversation_id}/context/clear',
+    operationId: 'aiConversationContextClear',
+    permissionKind: 'single',
+    permissionCodes: ['ai:studio:clear'],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['ai'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ai/conversations/{conversation_id}/actions',
+    operationId: 'aiConversationAction',
+    permissionKind: 'single',
+    permissionCodes: ['ai:studio:index'],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['ai'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ops/config-transfers/exports',
+    operationId: 'opsConfigTransferExportsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['ops:config-transfer:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ops/config-transfers/exports',
+    operationId: 'opsConfigTransferExportCreate',
+    permissionKind: 'single',
+    permissionCodes: ['ops:config-transfer:export'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ops/config-transfers/exports/{task_id}/download',
+    operationId: 'opsConfigTransferExportDownload',
+    permissionKind: 'single',
+    permissionCodes: ['ops:config-transfer:export'],
+    errorCodes: ['TRANSFER_BATCH_NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ops/config-transfers/imports/precheck',
+    operationId: 'opsConfigTransferImportPrecheck',
+    permissionKind: 'single',
+    permissionCodes: ['ops:config-transfer:import'],
+    errorCodes: [],
+    sudoRequired: true,
+    tags: ['ops'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ops/config-transfers/imports/{batch_id}/confirm',
+    operationId: 'opsConfigTransferImportConfirm',
+    permissionKind: 'single',
+    permissionCodes: ['ops:config-transfer:import'],
+    errorCodes: ['TRANSFER_BATCH_NOT_FOUND'],
+    sudoRequired: true,
+    tags: ['ops'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ops/plugins/installed',
+    operationId: 'opsPluginsInstalledIndex',
+    permissionKind: 'single',
+    permissionCodes: ['ops:plugin-ecosystem:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ops/plugins/dependency-matrix',
+    operationId: 'opsPluginDependencyMatrix',
+    permissionKind: 'single',
+    permissionCodes: ['ops:plugin-ecosystem:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ops/plugins/{code}/enable',
+    operationId: 'opsPluginEnable',
+    permissionKind: 'single',
+    permissionCodes: ['ops:plugin-ecosystem:enable'],
+    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_STATE_INVALID'],
+    sudoRequired: true,
+    tags: ['ops'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ops/plugins/{code}/disable',
+    operationId: 'opsPluginDisable',
+    permissionKind: 'single',
+    permissionCodes: ['ops:plugin-ecosystem:disable'],
+    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_STATE_INVALID'],
+    sudoRequired: true,
+    tags: ['ops'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ops/open-platform/api-keys',
+    operationId: 'opsOpenApiKeysIndex',
+    permissionKind: 'single',
+    permissionCodes: ['ops:open-platform:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ops/open-platform/api-keys',
+    operationId: 'opsOpenApiKeyIssue',
+    permissionKind: 'single',
+    permissionCodes: ['ops:open-platform:issue'],
+    errorCodes: [],
+    sudoRequired: true,
+    tags: ['ops'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ops/open-platform/api-keys/{key_id}/rotate',
+    operationId: 'opsOpenApiKeyRotate',
+    permissionKind: 'single',
+    permissionCodes: ['ops:open-platform:rotate'],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: true,
+    tags: ['ops'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ops/open-platform/api-keys/{key_id}/revoke',
+    operationId: 'opsOpenApiKeyRevoke',
+    permissionKind: 'single',
+    permissionCodes: ['ops:open-platform:revoke'],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: true,
+    tags: ['ops'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ops/open-platform/webhook-deliveries',
+    operationId: 'opsWebhookDeliveriesIndex',
+    permissionKind: 'single',
+    permissionCodes: ['ops:open-platform:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ops/task-runs',
+    operationId: 'opsTaskRunsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['ops:task:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ops/task-runs/{task_id}/logs',
+    operationId: 'opsTaskRunLogs',
+    permissionKind: 'single',
+    permissionCodes: ['ops:task:index'],
+    errorCodes: ['TASK_RUN_NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ops/task-runs/{task_id}/retry',
+    operationId: 'opsTaskRunRetry',
+    permissionKind: 'single',
+    permissionCodes: ['ops:task:retry'],
+    errorCodes: ['TASK_RUN_NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ops/schedules',
+    operationId: 'opsSchedulesIndex',
+    permissionKind: 'single',
+    permissionCodes: ['ops:task:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['ops'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/schedules',
+    operationId: 'schedulesIndex',
+    permissionKind: 'single',
+    permissionCodes: ['ops:task:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/schedules/{code}/runs',
+    operationId: 'scheduleRunsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['ops:task:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/service-monitor',
+    operationId: 'serviceMonitorShow',
+    permissionKind: 'single',
+    permissionCodes: ['system:monitor:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/system/configs',
+    operationId: 'systemConfigsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:config:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['system'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/system/configs',
+    operationId: 'systemConfigsStore',
+    permissionKind: 'single',
+    permissionCodes: ['system:config:create'],
+    errorCodes: ['PERMISSION_DENIED'],
+    sudoRequired: true,
+    tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/system/configs/{config_id}',
+    operationId: 'systemConfigsShow',
+    permissionKind: 'single',
+    permissionCodes: ['system:config:index'],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['system'],
+  },
+  {
+    method: 'PUT',
+    path: '/api/admin/v1/system/configs/{config_id}',
+    operationId: 'systemConfigsUpdate',
+    permissionKind: 'single',
+    permissionCodes: ['system:config:update'],
+    errorCodes: ['NOT_FOUND', 'STALE_VERSION', 'PERMISSION_DENIED'],
+    sudoRequired: true,
+    tags: ['system'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/system/configs/{config_id}',
+    operationId: 'systemConfigsDestroy',
+    permissionKind: 'single',
+    permissionCodes: ['system:config:delete'],
+    errorCodes: ['NOT_FOUND', 'PERMISSION_DENIED'],
+    sudoRequired: true,
+    tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/settings/appearance',
+    operationId: 'appearanceSettingsShow',
+    permissionKind: 'single',
+    permissionCodes: ['system:settings:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['system'],
+  },
+  {
+    method: 'PUT',
+    path: '/api/admin/v1/settings/appearance',
+    operationId: 'appearanceSettingsSave',
+    permissionKind: 'single',
+    permissionCodes: ['system:settings:update'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/login-logs',
+    operationId: 'loginLogsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:login-log:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['security'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/online-users',
+    operationId: 'onlineUsersIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:online-user:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['security'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/audit-logs',
+    operationId: 'auditLogsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:audit-log:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['security'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/audit-logs/module-options',
+    operationId: 'auditLogModuleOptions',
+    permissionKind: 'single',
+    permissionCodes: ['system:audit-log:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['security'],
+  },
+  {
+    method: 'GET',
     path: '/api/admin/v1/dashboard/onboarding',
     operationId: 'dashboardOnboarding',
     permissionKind: 'authenticated',
@@ -870,9 +1451,49 @@ export const OPERATIONS: readonly ContractOperation[] = [
     tags: ['dashboard'],
   },
   {
+    method: 'POST',
+    path: '/api/admin/v1/dashboard/notices/{notice_key}/dismiss',
+    operationId: 'dashboardDismissNotice',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['dashboard'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/dashboard/visits',
+    operationId: 'dashboardReportVisits',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['dashboard'],
+  },
+  {
     method: 'GET',
     path: '/api/admin/v1/dashboard/shortcuts',
     operationId: 'dashboardShortcuts',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['dashboard'],
+  },
+  {
+    method: 'PUT',
+    path: '/api/admin/v1/dashboard/shortcuts',
+    operationId: 'dashboardSaveShortcuts',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['dashboard'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/dashboard/shortcuts',
+    operationId: 'dashboardResetShortcuts',
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
@@ -986,6 +1607,96 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:user:assign-role'],
     errorCodes: ['USER_NOT_FOUND', 'NOT_FOUND'],
+    sudoRequired: true,
+    tags: ['org'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/org/context',
+    operationId: 'orgContextSwitch',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['PERMISSION_DENIED'],
+    sudoRequired: false,
+    tags: ['org'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/orgs',
+    operationId: 'orgsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:org:index'],
+    errorCodes: [],
+    sudoRequired: false,
+    tags: ['org'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/orgs',
+    operationId: 'orgsStore',
+    permissionKind: 'single',
+    permissionCodes: ['system:org:create'],
+    errorCodes: ['USER_NOT_FOUND'],
+    sudoRequired: true,
+    tags: ['org'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/orgs/{org_id}',
+    operationId: 'orgsShow',
+    permissionKind: 'single',
+    permissionCodes: ['system:org:index'],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['org'],
+  },
+  {
+    method: 'PUT',
+    path: '/api/admin/v1/orgs/{org_id}',
+    operationId: 'orgsUpdate',
+    permissionKind: 'single',
+    permissionCodes: ['system:org:update'],
+    errorCodes: ['NOT_FOUND', 'STALE_VERSION'],
+    sudoRequired: true,
+    tags: ['org'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/orgs/{org_id}',
+    operationId: 'orgsDestroy',
+    permissionKind: 'single',
+    permissionCodes: ['system:org:delete'],
+    errorCodes: ['NOT_FOUND', 'PERMISSION_DENIED'],
+    sudoRequired: true,
+    tags: ['org'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/orgs/{org_id}/members',
+    operationId: 'orgMembersIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:org:member:index'],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['org'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/orgs/{org_id}/members',
+    operationId: 'orgMembersStore',
+    permissionKind: 'single',
+    permissionCodes: ['system:org:member:create'],
+    errorCodes: ['NOT_FOUND', 'USER_NOT_FOUND'],
+    sudoRequired: true,
+    tags: ['org'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/orgs/{org_id}/members/{user_id}',
+    operationId: 'orgMembersDestroy',
+    permissionKind: 'single',
+    permissionCodes: ['system:org:member:delete'],
+    errorCodes: ['NOT_FOUND', 'USER_NOT_FOUND'],
     sudoRequired: true,
     tags: ['org'],
   },
@@ -1146,6 +1857,36 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['system:role:permission:update'],
     errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'SELF_LOCKOUT', 'STALE_VERSION'],
+    sudoRequired: true,
+    tags: ['org'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/roles/{role_id}/members',
+    operationId: 'roleMembersIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:role:member:index'],
+    errorCodes: ['NOT_FOUND'],
+    sudoRequired: false,
+    tags: ['org'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/roles/{role_id}/members',
+    operationId: 'roleMembersStore',
+    permissionKind: 'single',
+    permissionCodes: ['system:role:member:create'],
+    errorCodes: ['NOT_FOUND', 'USER_NOT_FOUND'],
+    sudoRequired: true,
+    tags: ['org'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/roles/{role_id}/members/{user_id}',
+    operationId: 'roleMembersDestroy',
+    permissionKind: 'single',
+    permissionCodes: ['system:role:member:delete'],
+    errorCodes: ['NOT_FOUND', 'USER_NOT_FOUND', 'LAST_ADMIN'],
     sudoRequired: true,
     tags: ['org'],
   },
@@ -1397,6 +2138,16 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: [],
     sudoRequired: false,
+    tags: ['system'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/system/update/upload',
+    operationId: 'systemUpdatePackageUpload',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['PLUGIN_PACKAGE_INVALID'],
+    sudoRequired: true,
     tags: ['system'],
   },
   {

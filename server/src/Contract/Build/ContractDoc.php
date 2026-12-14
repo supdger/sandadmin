@@ -77,6 +77,10 @@ final class ContractDoc
     private const HEALTH_PREFIX = '/health/';
     // MCP 是宿主独占的机器协议端点，不是 v1 资源面；只允许 host 契约声明这一条精确路径。
     private const MCP_PATH = '/api/admin/mcp';
+    // 既有登录页仍走 legacy /api/auth 与个人偏好路径；它们只是迁移期兼容入口，
+    // 只允许宿主契约声明，统一在服务端桥接到同一真实实现。
+    private const LEGACY_AUTH_PREFIX = '/api/auth/';
+    private const LEGACY_PREFERENCES_PATH = '/api/me/preferences';
     private const CONNECTION_NAME_PATTERN = '/^[a-z][a-z0-9_]{0,63}$/';
     // 宿主连接键（config/database.php 的 default/pgsql/mysql）不许被插件命名连接占用
     private const HOST_CONNECTION_NAMES = ['default', 'pgsql', 'mysql'];
@@ -330,7 +334,9 @@ final class ContractDoc
             $routePath = (string) $path;
             $isHealthPath = $source === 'host' && str_starts_with($routePath, self::HEALTH_PREFIX);
             $isMcpPath = $source === 'host' && $routePath === self::MCP_PATH;
-            if (!str_starts_with($routePath, self::V1_PREFIX) && !$isHealthPath && !$isMcpPath) {
+            $isLegacyPath = $source === 'host'
+                && (str_starts_with($routePath, self::LEGACY_AUTH_PREFIX) || $routePath === self::LEGACY_PREFERENCES_PATH);
+            if (!str_starts_with($routePath, self::V1_PREFIX) && !$isHealthPath && !$isMcpPath && !$isLegacyPath) {
                 $problems[] = "{$source}: 路径 {$routePath} 不在许可的宿主/插件前缀下";
                 continue;
             }

@@ -15,6 +15,11 @@ use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\File\FileException;
+use Sandadmin\Domain\File\ObjectKey;
+use Sandadmin\Domain\Tenancy\DatabaseOrgContext;
+use Sandadmin\Domain\Tenancy\ShardResolverInterface;
+use Sandadmin\Domain\Tenancy\SingleRequestContext;
+use Sandadmin\Http\OrgContextStore;
 use support\Request;
 use support\Response;
 use Webman\Http\UploadFile;
@@ -183,6 +188,30 @@ final class FileController
     public function downloadObject(Request $request): Response
     {
         $requestId = $this->requestId($request);
+        $orgContexts = new OrgContextStore();
+        $temporaryOrg = null;
+        if (!$orgContexts->has()) {
+            // 免登录签名链接不经过组织中间件；对象键内嵌的组织号是签名的一部分，
+            // 这里只用它打开同组织存储，后面的 HMAC 校验仍决定链接是否有效。
+            $key = $request->get('key');
+            if (is_string($key) && $key !== '') {
+                try {
+                    $orgId = ObjectKey::parse($key)->orgId;
+                    $requestedOrg = $request->header('x-org-id');
+                    if (is_string($requestedOrg) && trim($requestedOrg) !== '') {
+                        $requestedOrg = trim($requestedOrg);
+                        if (preg_match('/\A[1-9][0-9]{0,18}\z/', $requestedOrg) !== 1 || (int) $requestedOrg !== $orgId) {
+                            return $this->failure(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::detail('download_link_expired_or_signature_invalid'), [], $requestId);
+                        }
+                    }
+                    $orgKey = $orgId === 1 ? ShardResolverInterface::DEFAULT_SHARD_KEY : 'org_' . $orgId;
+                    $temporaryOrg = new SingleRequestContext(new DatabaseOrgContext($orgId, $orgKey), $requestId);
+                    $orgContexts->set($temporaryOrg);
+                } catch (\InvalidArgumentException) {
+                    $temporaryOrg = null;
+                }
+            }
+        }
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
@@ -209,6 +238,11 @@ final class FileController
             return $this->respondJson($outcome, $requestId);
         } catch (\Throwable $error) {
             return $this->unexpected($error, $requestId);
+        } finally {
+            if ($temporaryOrg instanceof SingleRequestContext) {
+                $temporaryOrg->clear();
+                $orgContexts->clear();
+            }
         }
     }
 

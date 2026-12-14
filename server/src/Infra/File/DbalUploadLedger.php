@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\File;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Domain\File\UploadChunk;
@@ -23,9 +24,6 @@ use Sandadmin\Infra\Id\SnowflakeRuntime;
  */
 final readonly class DbalUploadLedger implements UploadSessionStore
 {
-    private const TASK_COLUMNS = 'session_key, org_id, original_name, extension, size_bytes,'
-        . ' chunk_size, chunk_count, sha256, state, uploader_id, visibility, storage_key, file_id, create_time, expire_time';
-
     private SqlDialect $dialect;
 
     public function __construct(private Connection $connection)
@@ -91,12 +89,12 @@ final readonly class DbalUploadLedger implements UploadSessionStore
         }
     }
 
-    public function find(string $sessionId): ?UploadSession
+    public function find(int $orgId, string $sessionId): ?UploadSession
     {
         try {
             $row = $this->connection->fetchAssociative(
-                'SELECT ' . self::TASK_COLUMNS . ' FROM sand_system_upload_task WHERE session_key = ?',
-                [$sessionId],
+                'SELECT session_key, org_id, original_name, extension, size_bytes, chunk_size, chunk_count, sha256, state, uploader_id, visibility, storage_key, file_id, create_time, expire_time FROM sand_system_upload_task WHERE session_key = ? AND org_id = ?',
+                [$sessionId, $orgId],
             );
         } catch (\Throwable $error) {
             throw FileException::internal('上传会话读取失败', $error);
@@ -113,8 +111,8 @@ final readonly class DbalUploadLedger implements UploadSessionStore
         try {
             $this->connection->transactional(function (Connection $connection) use ($session, $expectedCurrent): void {
                 $row = $connection->fetchAssociative(
-                    'SELECT state FROM sand_system_upload_task WHERE session_key = ? FOR UPDATE',
-                    [$session->id],
+                    'SELECT state FROM sand_system_upload_task WHERE session_key = ? AND org_id = ? FOR UPDATE',
+                    [$session->id, $session->orgId],
                 );
                 if (!is_array($row)) {
                     throw FileException::notFound();
@@ -147,7 +145,7 @@ final readonly class DbalUploadLedger implements UploadSessionStore
                         ? $this->dialect->formatTime($now)
                         : null,
                     'expire_time' => $this->dialect->formatTime($session->expireTime),
-                ], ['session_key' => $session->id]);
+                ], ['session_key' => $session->id, 'org_id' => $session->orgId]);
                 foreach ($session->chunks as $chunk) {
                     $this->saveChunk($connection, $session->id, $chunk);
                 }
@@ -176,15 +174,14 @@ final readonly class DbalUploadLedger implements UploadSessionStore
     }
 
     /** @return list<UploadSession> */
-    public function expiredOpen(\DateTimeImmutable $now, int $limit = 100): array
+    public function expiredOpen(int $orgId, \DateTimeImmutable $now, int $limit = 100): array
     {
         $limit = max(1, min(500, $limit));
         try {
             $rows = $this->connection->fetchAllAssociative(
-                'SELECT ' . self::TASK_COLUMNS . ' FROM sand_system_upload_task'
-                . " WHERE state = 'open' AND expire_time <= ?"
-                . ' ORDER BY expire_time, session_key LIMIT ' . $limit,
-                [$this->dialect->formatTime($now)],
+                "SELECT session_key, org_id, original_name, extension, size_bytes, chunk_size, chunk_count, sha256, state, uploader_id, visibility, storage_key, file_id, create_time, expire_time FROM sand_system_upload_task WHERE org_id = ? AND state = 'open' AND expire_time <= ? ORDER BY expire_time, session_key LIMIT ?",
+                [$orgId, $this->dialect->formatTime($now), $limit],
+                [2 => ParameterType::INTEGER],
             );
         } catch (\Throwable $error) {
             throw FileException::internal('过期上传会话读取失败', $error);
@@ -199,17 +196,14 @@ final readonly class DbalUploadLedger implements UploadSessionStore
     }
 
     /** @return list<UploadSession> */
-    public function terminalWithChunks(int $limit = 100): array
+    public function terminalWithChunks(int $orgId, int $limit = 100): array
     {
         $limit = max(1, min(500, $limit));
         try {
             $rows = $this->connection->fetchAllAssociative(
-                'SELECT ' . self::TASK_COLUMNS . ' FROM sand_system_upload_task'
-                . " WHERE state IN ('completed', 'aborted', 'expired')"
-                . ' AND EXISTS ('
-                . 'SELECT 1 FROM sand_system_upload_chunk'
-                . ' WHERE sand_system_upload_chunk.session_key = sand_system_upload_task.session_key'
-                . ') ORDER BY expire_time, session_key LIMIT ' . $limit,
+                "SELECT session_key, org_id, original_name, extension, size_bytes, chunk_size, chunk_count, sha256, state, uploader_id, visibility, storage_key, file_id, create_time, expire_time FROM sand_system_upload_task WHERE org_id = ? AND state IN ('completed', 'aborted', 'expired') AND EXISTS (SELECT 1 FROM sand_system_upload_chunk WHERE sand_system_upload_chunk.session_key = sand_system_upload_task.session_key) ORDER BY expire_time, session_key LIMIT ?",
+                [$orgId, $limit],
+                [1 => ParameterType::INTEGER],
             );
         } catch (\Throwable $error) {
             throw FileException::internal('待回收上传分片读取失败', $error);
@@ -223,9 +217,16 @@ final readonly class DbalUploadLedger implements UploadSessionStore
         return $sessions;
     }
 
-    public function removeChunk(string $sessionId, int $index): void
+    public function removeChunk(int $orgId, string $sessionId, int $index): void
     {
         try {
+            $owned = $this->connection->fetchOne(
+                'SELECT 1 FROM sand_system_upload_task WHERE session_key = ? AND org_id = ?',
+                [$sessionId, $orgId],
+            );
+            if (!is_numeric($owned)) {
+                return;
+            }
             $this->connection->delete('sand_system_upload_chunk', [
                 'session_key' => $sessionId,
                 'chunk_index' => $index,
@@ -324,13 +325,17 @@ final readonly class DbalUploadLedger implements UploadSessionStore
 
     private function saveChunk(Connection $connection, string $sessionId, UploadChunk $chunk): void
     {
-        $connection->executeStatement(
-            'INSERT INTO sand_system_upload_chunk ('
-            . ' session_key, chunk_index, size_bytes, sha256, create_time, update_time'
-            . ' ) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) '
-            . $this->dialect->upsertNothingClause(['session_key', 'chunk_index']),
-            [$sessionId, $chunk->index, $chunk->sizeBytes, $chunk->sha256],
-        );
+        if ($this->dialect->isMysql()) {
+            $connection->executeStatement(
+                'INSERT INTO sand_system_upload_chunk (session_key, chunk_index, size_bytes, sha256, create_time, update_time) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON DUPLICATE KEY UPDATE session_key = session_key',
+                [$sessionId, $chunk->index, $chunk->sizeBytes, $chunk->sha256],
+            );
+        } else {
+            $connection->executeStatement(
+                'INSERT INTO sand_system_upload_chunk (session_key, chunk_index, size_bytes, sha256, create_time, update_time) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON CONFLICT (session_key, chunk_index) DO NOTHING',
+                [$sessionId, $chunk->index, $chunk->sizeBytes, $chunk->sha256],
+            );
+        }
         $row = $connection->fetchAssociative(
             'SELECT size_bytes, sha256 FROM sand_system_upload_chunk WHERE session_key = ? AND chunk_index = ?',
             [$sessionId, $chunk->index],

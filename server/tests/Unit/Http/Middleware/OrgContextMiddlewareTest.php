@@ -468,34 +468,23 @@ final class OrgContextMiddlewareTest extends TestCase
         $container = require dirname(__DIR__, 4) . '/config/container.php';
 
         self::assertInstanceOf(\Psr\Container\ContainerInterface::class, $container);
-        self::assertInstanceOf(\Sandadmin\Domain\Tenancy\SingleOrgContextProvider::class, $container->get(\Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class));
+        self::assertInstanceOf(\Sandadmin\Infra\Tenancy\LazyTenantContextProvider::class, $container->get(\Sandadmin\Domain\Tenancy\TenantContextProviderInterface::class));
         self::assertInstanceOf(OrgContextMiddleware::class, $container->get(OrgContextMiddleware::class));
     }
 
-    public function testContainerKeepsSessionGatesPausedDuringPhasedRollout(): void
+    public function testContainerEnablesSessionGatesAfterCookieLoginRollout(): void
     {
         $container = require dirname(__DIR__, 4) . '/config/container.php';
         self::assertInstanceOf(\Psr\Container\ContainerInterface::class, $container);
         $auth = $container->get(\Sandadmin\Http\Middleware\AuthMiddleware::class);
-        $sudo = $container->get(\Sandadmin\Http\Middleware\SudoMiddleware::class);
         $org = $container->get(OrgContextMiddleware::class);
         self::assertInstanceOf(\Sandadmin\Http\Middleware\AuthMiddleware::class, $auth);
-        self::assertInstanceOf(\Sandadmin\Http\Middleware\SudoMiddleware::class, $sudo);
         self::assertInstanceOf(OrgContextMiddleware::class, $org);
 
-        Context::reset();
-        try {
-            $request = self::request(['Authorization' => 'Bearer legacy-token']);
-            $authResponse = $auth->process($request, static fn (): Response => new Response(204));
-            $sudoResponse = $sudo->process($request, static fn (): Response => new Response(204));
-            $orgResponse = $org->process($request, static fn (): Response => new Response(204));
-        } finally {
-            Context::destroy();
-        }
-
-        self::assertSame(204, $authResponse->getStatusCode());
-        self::assertSame(204, $sudoResponse->getStatusCode());
-        self::assertSame(204, $orgResponse->getStatusCode());
+        // 启用期 sudo 不能再退回无库放行；测试环境没有装配数据库时，
+        // 容器必须在启动边界直接拒配，而不是等请求路径才暴露假通过。
+        $this->expectException(\RuntimeException::class);
+        $container->get(\Sandadmin\Http\Middleware\SudoMiddleware::class);
     }
 
     public function testContainerRebindingCarriesProviderAndShardResolver(): void

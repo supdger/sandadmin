@@ -28,6 +28,8 @@ x-error-catalog:
   MFA_ALREADY_ENABLED: {http_status: 409, summary: 双因素已经开启，请先重置后再绑定}
   MFA_NOT_ENABLED:     {http_status: 409, summary: 双因素还没有开启}
   MFA_CODE_INVALID:    {http_status: 422, summary: 验证码不正确或已经过期}
+  CAPTCHA_INVALID:     {http_status: 422, summary: 请先完成人机验证}
+  CREDENTIAL_INVALID:  {http_status: 401, summary: 用户名或密码不正确}
   MFA_ENROLLMENT_REQUIRED: {http_status: 403, summary: 请先完成双因素绑定}
   SUDO_REQUIRED:       {http_status: 403, summary: 需要再次验证后才能继续, common: true, note: x-sudo 路由前置中间件发出}
   SUDO_VERIFICATION_FAILED: {http_status: 403, summary: 再验证没有通过，请重新输入}
@@ -62,6 +64,7 @@ x-error-catalog:
   DICT_ITEM_TAKEN:     {http_status: 409, summary: 这个选项已经存在了}
   TASK_NOT_FOUND:      {http_status: 404, summary: 要找的内容不存在或已被删除}
   TASK_RUN_NOT_FOUND:  {http_status: 404, summary: 任务不存在或已过期}
+  TRANSFER_BATCH_NOT_FOUND: {http_status: 404, summary: 预检批次不存在或已过期}
   TASK_RUN_NOT_DOWNLOADABLE: {http_status: 409, summary: 结果文件已过期或不存在}
   TASK_SCHEDULE_INVALID: {http_status: 422, summary: 执行时间填写不正确}
   LIFECYCLE_REQUEST_NOT_FOUND: {http_status: 404, summary: 申请不存在或无权查看}
@@ -70,6 +73,7 @@ x-error-catalog:
   PLUGIN_NOT_INSTALLED: {http_status: 409, summary: 这个插件还没安装}
   PLUGIN_VERSION_INCOMPATIBLE: {http_status: 409, summary: 不能装比现在更旧的版本}
   PLUGIN_BUSY:         {http_status: 409, summary: 已有别的安装或升级在进行}
+  PLUGIN_STATE_INVALID: {http_status: 409, summary: 插件当前状态不允许这个操作}
   PLUGIN_PACKAGE_INVALID: {http_status: 422, summary: 这个文件不是能用的安装包，请检查后再试}
   PLUGIN_MIGRATIONS_FORBIDDEN: {http_status: 422, summary: 这个安装包带数据库迁移，迁移执行器上线前不能安装或升级}
   PLUGIN_CONTRACT_CONFLICT: {http_status: 409, summary: 插件契约与现有声明冲突，本次安装或升级没有生效}
@@ -106,6 +110,18 @@ x-permissions:
 
 # ── 权限树（顶掉 RoleService::MENUS；menu_key:action 拼成权限码）
 x-permission-tree:
+  - group_key: org
+    group_title: 组织与用户
+    menu_key: system:org
+    title: 组织管理
+    actions:
+      - {action: index, label: 查看}
+      - {action: create, label: 添加}
+      - {action: update, label: 编辑}
+      - {action: delete, label: 删除}
+      - {action: member:index, label: 查看成员}
+      - {action: member:create, label: 添加成员}
+      - {action: member:delete, label: 移除成员}
   - group_key: org
     group_title: 组织与用户
     menu_key: system:user
@@ -147,6 +163,80 @@ x-permission-tree:
       - {action: update, label: 编辑}
       - {action: delete, label: 删除}
       - {action: permission:update, label: 设置权限}
+      - {action: member:index, label: 查看成员}
+      - {action: member:create, label: 添加成员}
+      - {action: member:delete, label: 移除成员}
+  - group_key: system
+    group_title: 系统
+    menu_key: system:login-log
+    title: 登录日志
+    actions:
+      - {action: index, label: 查看本人}
+      - {action: all, label: 查看全部}
+  - group_key: system
+    group_title: 系统
+    menu_key: system:online-user
+    title: 在线用户
+    actions:
+      - {action: index, label: 查看}
+  - group_key: system
+    group_title: 系统
+    menu_key: system:audit-log
+    title: 操作审计
+    actions:
+      - {action: index, label: 查看}
+  - group_key: system
+    group_title: 系统
+    menu_key: system:monitor
+    title: 服务监控
+    actions:
+      - {action: index, label: 查看}
+  - group_key: system
+    group_title: 系统
+    menu_key: system:settings
+    title: 外观设置
+    actions:
+      - {action: index, label: 查看}
+      - {action: update, label: 保存}
+  - group_key: ops
+    group_title: 运维治理
+    menu_key: ops:config-transfer
+    title: 配置导入导出
+    actions:
+      - {action: index, label: 查看}
+      - {action: export, label: 导出}
+      - {action: import, label: 导入}
+  - group_key: ops
+    group_title: 运维治理
+    menu_key: ops:task-center
+    title: 任务队列与定时调度
+    actions:
+      - {action: task:index, label: 查看}
+      - {action: task:retry, label: 死信重试}
+  - group_key: ops
+    group_title: 运维治理
+    menu_key: ops:open-platform
+    title: 开放平台密钥与 Webhook
+    actions:
+      - {action: index, label: 查看}
+      - {action: issue, label: 签发密钥}
+      - {action: rotate, label: 轮换密钥}
+      - {action: revoke, label: 吊销密钥}
+  - group_key: ops
+    group_title: 运维治理
+    menu_key: ops:plugin-ecosystem
+    title: 插件生态治理
+    actions:
+      - {action: index, label: 查看}
+      - {action: enable, label: 启用}
+      - {action: disable, label: 停用}
+  - group_key: ai
+    group_title: SandAI
+    menu_key: ai:studio
+    title: SandAI 助手
+    actions:
+      - {action: index, label: 查看与对话}
+      - {action: clear, label: 清理上下文}
   - group_key: system
     group_title: 系统
     menu_key: system:menu
@@ -189,6 +279,16 @@ x-sidebar-menus:
   - {key: system:dict,         title: 选项管理, icon: dict,    path: /data/dict}
   - {key: system:announcement, title: 公告管理, icon: notice,  path: /data/notice}
   - {key: system:menu,         title: 菜单管理, icon: menu,    path: /system/menu}
+  - {key: system:login-log,    title: 登录日志, icon: list,    path: /system/login-log}
+  - {key: system:online-user,  title: 在线用户, icon: user,    path: /system/online-users}
+  - {key: system:audit-log,    title: 操作审计, icon: eye,     path: /system/audit-log}
+  - {key: system:monitor,      title: 服务监控, icon: monitor, path: /system/monitor}
+  - {key: system:settings,     title: 外观设置, icon: setting, path: /system/settings}
+  - {key: ai:studio,           title: SandAI 助手, icon: ai,    path: /ai/studio}
+  - {key: ops:config-transfer, title: 配置导入导出, icon: swap, path: /ops/config-transfer}
+  - {key: ops:task-center,     title: 任务队列与定时调度, icon: clock, path: /ops/task-center}
+  - {key: ops:open-platform,   title: 开放平台密钥与 Webhook, icon: key, path: /ops/open-platform}
+  - {key: ops:plugin-ecosystem, title: 插件生态治理, icon: layers, path: /ops/plugin-ecosystem}
   - {key: system:plugin,       title: 插件管理, icon: plugin,  path: /system/plugins}
   - {key: system:update,       title: 系统更新, icon: refresh, path: /system/update}
 
@@ -727,6 +827,149 @@ paths:
       responses: {'200': {description: 契约信封}}
 
   # ── 当前登录人 ──
+  # ── 登录会话与人机验证（legacy /api/auth 与 v1 共用同一服务端实现）──
+  /api/auth/captcha:
+    get:
+      operationId: legacyAuthCaptcha
+      summary: legacy 点选验证码
+      description: 前端登录页现用入口；应答沿用 legacy 数字信封，验证码图片为 data URL。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::captcha'
+      x-permission: public
+      responses: {'200': {description: legacy 数字信封}}
+  /api/auth/captcha/verify:
+    post:
+      operationId: legacyAuthCaptchaVerify
+      summary: legacy 校验点选验证码
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::verifyCaptcha'
+      x-permission: public
+      x-error-codes: [CAPTCHA_INVALID]
+      responses: {'200': {description: legacy 数字信封}}
+  /api/auth/login:
+    post:
+      operationId: legacyAuthLogin
+      summary: legacy 登录
+      description: 平台后台账号登录；成功只通过 HttpOnly Cookie 下发会话，响应正文不含可读令牌。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::login'
+      x-permission: public
+      x-error-codes: [CAPTCHA_INVALID, CREDENTIAL_INVALID, MFA_CODE_INVALID]
+      responses: {'200': {description: legacy 数字信封}}
+  /api/auth/logout:
+    post:
+      operationId: legacyAuthLogout
+      summary: legacy 登出
+      description: 服务端吊销当前 Cookie 会话并下发过期 Cookie；未登录调用也返回成功。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::logout'
+      x-permission: public
+      responses: {'200': {description: legacy 数字信封}}
+  /api/auth/password/policy:
+    get:
+      operationId: legacyAuthPasswordPolicy
+      summary: legacy 当前口令策略与到期状态
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::passwordPolicy'
+      x-permission: public
+      responses: {'200': {description: legacy 数字信封}}
+  /api/auth/password/force-change:
+    post:
+      operationId: legacyAuthForceChangePassword
+      summary: legacy 强制改密
+      description: 服务端在同一事务内清除 must_change_password 标记并轮换会话；新会话只走 HttpOnly Cookie。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::forceChangePassword'
+      x-permission: public
+      responses: {'200': {description: legacy 数字信封}}
+  /api/me/preferences:
+    get:
+      operationId: legacyMePreferences
+      summary: legacy 当前个人偏好
+      tags: [me]
+      x-handler: 'Sandadmin\Http\AuthController::preferences'
+      x-permission: public
+      responses: {'200': {description: legacy 数字信封}}
+    put:
+      operationId: legacyMeUpdatePreferences
+      summary: legacy 保存当前个人偏好
+      tags: [me]
+      x-handler: 'Sandadmin\Http\AuthController::updatePreferences'
+      x-permission: public
+      x-error-codes: [VALIDATION_FAILED]
+      responses: {'200': {description: legacy 数字信封}}
+  /api/admin/v1/auth/captcha:
+    get:
+      operationId: authCaptcha
+      summary: 点选验证码
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::captcha'
+      x-permission: public
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/captcha/verify:
+    post:
+      operationId: authCaptchaVerify
+      summary: 校验点选验证码
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::verifyCaptcha'
+      x-permission: public
+      x-error-codes: [CAPTCHA_INVALID]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/login:
+    post:
+      operationId: authLogin
+      summary: 登录并签发 Cookie 会话
+      description: 平台后台账号登录；成功只通过 HttpOnly、SameSite=Lax、按环境 Secure 的 Cookie 下发会话，响应正文不含可读令牌。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::login'
+      x-permission: public
+      x-error-codes: [CAPTCHA_INVALID, CREDENTIAL_INVALID, MFA_CODE_INVALID]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/refresh:
+    post:
+      operationId: authRefresh
+      summary: 刷新登录会话
+      description: 服务端在同一事务内吊销当前 Cookie 会话并签发新 HttpOnly Cookie；响应体不回令牌。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::refresh'
+      x-permission: public
+      responses: {'200': {description: v1 信封}}
+  /api/admin/v1/auth/logout:
+    post:
+      operationId: authLogout
+      summary: 登出并吊销会话
+      description: 服务端吊销当前 Cookie 会话并下发过期 Cookie；未登录调用也返回成功。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::logout'
+      x-permission: public
+      responses: {'200': {description: 契约信封}}
+
+  /api/admin/v1/me/sessions:
+    get:
+      operationId: meSessions
+      summary: 当前登录人的登录设备列表
+      tags: [me]
+      x-handler: 'Sandadmin\Http\MeController::sessions'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+    delete:
+      operationId: meDeleteOtherSessions
+      summary: 退出除当前设备外的全部登录设备
+      tags: [me]
+      x-handler: 'Sandadmin\Http\MeController::deleteOtherSessions'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/me/sessions/{session_id}:
+    delete:
+      operationId: meDeleteSession
+      summary: 退出指定登录设备
+      tags: [me]
+      x-handler: 'Sandadmin\Http\MeController::deleteSession'
+      x-permission: authenticated
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: session_id, in: path, required: true, schema: {type: string, pattern: '^\\d+$'}}
+      responses: {'200': {description: 契约信封}}
   /api/admin/v1/me/mfa:
     get:
       operationId: mfaStatus
@@ -917,6 +1160,363 @@ paths:
       responses: {'200': {description: 契约信封}}
 
   # ── 工作台 ──
+  /api/admin/v1/ai/conversations:
+    get:
+      operationId: aiConversationsIndex
+      summary: SandAI 会话列表
+      tags: [ai]
+      x-handler: 'Sandadmin\Http\AiStudioController::conversations'
+      x-permission: 'ai:studio:index'
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: aiConversationCreate
+      summary: 创建 SandAI 会话
+      tags: [ai]
+      x-handler: 'Sandadmin\Http\AiStudioController::createConversation'
+      x-permission: 'ai:studio:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ai/conversations/{conversation_id}/messages:
+    get:
+      operationId: aiConversationMessages
+      summary: SandAI 会话消息列表
+      tags: [ai]
+      x-handler: 'Sandadmin\Http\AiStudioController::messages'
+      x-permission: 'ai:studio:index'
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: conversation_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ai/conversations/{conversation_id}/messages/stream:
+    post:
+      operationId: aiConversationMessageStream
+      summary: 发送 SandAI 消息并读取流式回复
+      description: 成功与失败都以 application/x-ndjson 返回 delta/tool_call/done/error 事件，不使用契约信封。
+      tags: [ai]
+      x-handler: 'Sandadmin\Http\AiStudioController::streamMessage'
+      x-permission: 'ai:studio:index'
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: conversation_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses: {'200': {description: NDJSON 流}}
+  /api/admin/v1/ai/conversations/{conversation_id}/context/clear:
+    post:
+      operationId: aiConversationContextClear
+      summary: 清理 SandAI 会话上下文
+      tags: [ai]
+      x-handler: 'Sandadmin\Http\AiStudioController::clearContext'
+      x-permission: 'ai:studio:clear'
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: conversation_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ai/conversations/{conversation_id}/actions:
+    post:
+      operationId: aiConversationAction
+      summary: 接收 SandAI 卡片动作
+      tags: [ai]
+      x-handler: 'Sandadmin\Http\AiStudioController::action'
+      x-permission: 'ai:studio:index'
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: conversation_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/config-transfers/exports:
+    get:
+      operationId: opsConfigTransferExportsIndex
+      summary: 配置字典导入导出任务列表
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\ConfigTransferController::exports'
+      x-permission: 'ops:config-transfer:index'
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: opsConfigTransferExportCreate
+      summary: 创建配置字典导出
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\ConfigTransferController::createExport'
+      x-permission: 'ops:config-transfer:export'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/config-transfers/exports/{task_id}/download:
+    get:
+      operationId: opsConfigTransferExportDownload
+      summary: 下载配置字典导出文件
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\ConfigTransferController::downloadExport'
+      x-permission: 'ops:config-transfer:export'
+      x-error-codes: [TRANSFER_BATCH_NOT_FOUND]
+      parameters:
+        - {name: task_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses: {'200': {description: 导出文件}}
+  /api/admin/v1/ops/config-transfers/imports/precheck:
+    post:
+      operationId: opsConfigTransferImportPrecheck
+      summary: 配置字典导入预检
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\ConfigTransferController::precheckImport'
+      x-permission: 'ops:config-transfer:import'
+      x-sudo: true
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/config-transfers/imports/{batch_id}/confirm:
+    post:
+      operationId: opsConfigTransferImportConfirm
+      summary: 确认配置字典导入
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\ConfigTransferController::confirmImport'
+      x-permission: 'ops:config-transfer:import'
+      x-sudo: true
+      x-error-codes: [TRANSFER_BATCH_NOT_FOUND]
+      parameters:
+        - {name: batch_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/plugins/installed:
+    get:
+      operationId: opsPluginsInstalledIndex
+      summary: 已安装插件生态列表
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\PluginOpsController::installed'
+      x-permission: 'ops:plugin-ecosystem:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/plugins/dependency-matrix:
+    get:
+      operationId: opsPluginDependencyMatrix
+      summary: 插件兼容与依赖矩阵
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\PluginOpsController::dependencyMatrix'
+      x-permission: 'ops:plugin-ecosystem:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/plugins/{code}/enable:
+    post:
+      operationId: opsPluginEnable
+      summary: 启用插件
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\PluginOpsController::enable'
+      x-permission: 'ops:plugin-ecosystem:enable'
+      x-sudo: true
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_STATE_INVALID]
+      parameters:
+        - {name: code, in: path, required: true, schema: {type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/plugins/{code}/disable:
+    post:
+      operationId: opsPluginDisable
+      summary: 停用插件
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\PluginOpsController::disable'
+      x-permission: 'ops:plugin-ecosystem:disable'
+      x-sudo: true
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_STATE_INVALID]
+      parameters:
+        - {name: code, in: path, required: true, schema: {type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/open-platform/api-keys:
+    get:
+      operationId: opsOpenApiKeysIndex
+      summary: 开放平台密钥列表
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\OpenPlatformOpsController::apiKeys'
+      x-permission: 'ops:open-platform:index'
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: opsOpenApiKeyIssue
+      summary: 签发开放平台密钥
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\OpenPlatformOpsController::issueApiKey'
+      x-permission: 'ops:open-platform:issue'
+      x-sudo: true
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/open-platform/api-keys/{key_id}/rotate:
+    post:
+      operationId: opsOpenApiKeyRotate
+      summary: 轮换开放平台密钥
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\OpenPlatformOpsController::rotateApiKey'
+      x-permission: 'ops:open-platform:rotate'
+      x-sudo: true
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: key_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/open-platform/api-keys/{key_id}/revoke:
+    post:
+      operationId: opsOpenApiKeyRevoke
+      summary: 吊销开放平台密钥
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\OpenPlatformOpsController::revokeApiKey'
+      x-permission: 'ops:open-platform:revoke'
+      x-sudo: true
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: key_id, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/open-platform/webhook-deliveries:
+    get:
+      operationId: opsWebhookDeliveriesIndex
+      summary: Webhook 投递列表
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\OpenPlatformOpsController::webhookDeliveries'
+      x-permission: 'ops:open-platform:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/task-runs:
+    get:
+      operationId: opsTaskRunsIndex
+      summary: 异步任务运行列表
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\OpsController::taskRuns'
+      x-permission: 'ops:task:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/task-runs/{task_id}/logs:
+    get:
+      operationId: opsTaskRunLogs
+      summary: 异步任务运行日志
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\OpsController::taskLogs'
+      x-permission: 'ops:task:index'
+      x-error-codes: [TASK_RUN_NOT_FOUND]
+      parameters:
+        - {name: task_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/task-runs/{task_id}/retry:
+    post:
+      operationId: opsTaskRunRetry
+      summary: 重试死信任务
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\OpsController::retryTask'
+      x-permission: 'ops:task:retry'
+      x-error-codes: [TASK_RUN_NOT_FOUND]
+      parameters:
+        - {name: task_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ops/schedules:
+    get:
+      operationId: opsSchedulesIndex
+      summary: 定时调度运维列表
+      tags: [ops]
+      x-handler: 'Sandadmin\Http\OpsController::opsSchedules'
+      x-permission: 'ops:task:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/schedules:
+    get:
+      operationId: schedulesIndex
+      summary: 定时任务列表
+      tags: [system]
+      x-handler: 'Sandadmin\Http\OpsController::schedules'
+      x-permission: 'ops:task:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/schedules/{code}/runs:
+    get:
+      operationId: scheduleRunsIndex
+      summary: 定时任务执行记录
+      tags: [system]
+      x-handler: 'Sandadmin\Http\OpsController::scheduleRuns'
+      x-permission: 'ops:task:index'
+      parameters:
+        - {name: code, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9_.:-]{1,128}$'}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/service-monitor:
+    get:
+      operationId: serviceMonitorShow
+      summary: 服务运行状态
+      tags: [system]
+      x-handler: 'Sandadmin\Http\OpsController::serviceMonitor'
+      x-permission: 'system:monitor:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/system/configs:
+    get:
+      operationId: systemConfigsIndex
+      summary: 系统配置列表
+      description: 平台配置对所有有权限的管理员可见；组织配置只按当前 X-Org-Id 对应 owner_key 返回，跨组织不可读。
+      tags: [system]
+      x-handler: 'Sandadmin\Http\OpsController::systemConfigs'
+      x-permission: system:config:index
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: systemConfigsStore
+      summary: 新建系统配置
+      tags: [system]
+      x-handler: 'Sandadmin\Http\OpsController::systemConfigStore'
+      x-permission: system:config:create
+      x-sudo: true
+      x-error-codes: [PERMISSION_DENIED]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/system/configs/{config_id}:
+    get:
+      operationId: systemConfigsShow
+      summary: 系统配置详情
+      tags: [system]
+      x-handler: 'Sandadmin\Http\OpsController::systemConfigShow'
+      x-permission: system:config:index
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: config_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    put:
+      operationId: systemConfigsUpdate
+      summary: 编辑系统配置
+      tags: [system]
+      x-handler: 'Sandadmin\Http\OpsController::systemConfigUpdate'
+      x-permission: system:config:update
+      x-sudo: true
+      x-error-codes: [NOT_FOUND, STALE_VERSION, PERMISSION_DENIED]
+      parameters:
+        - {name: config_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    delete:
+      operationId: systemConfigsDestroy
+      summary: 删除系统配置
+      tags: [system]
+      x-handler: 'Sandadmin\Http\OpsController::systemConfigDestroy'
+      x-permission: system:config:delete
+      x-sudo: true
+      x-error-codes: [NOT_FOUND, PERMISSION_DENIED]
+      parameters:
+        - {name: config_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/settings/appearance:
+    get:
+      operationId: appearanceSettingsShow
+      summary: 读取外观设置
+      tags: [system]
+      x-handler: 'Sandadmin\Http\OpsController::appearance'
+      x-permission: 'system:settings:index'
+      responses: {'200': {description: 契约信封}}
+    put:
+      operationId: appearanceSettingsSave
+      summary: 保存外观设置
+      tags: [system]
+      x-handler: 'Sandadmin\Http\OpsController::saveAppearance'
+      x-permission: 'system:settings:update'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/login-logs:
+    get:
+      operationId: loginLogsIndex
+      summary: 登录日志列表
+      tags: [security]
+      x-handler: 'Sandadmin\Http\SecurityLogController::loginLogs'
+      x-permission: 'system:login-log:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/online-users:
+    get:
+      operationId: onlineUsersIndex
+      summary: 当前在线用户
+      tags: [security]
+      x-handler: 'Sandadmin\Http\SecurityLogController::onlineUsers'
+      x-permission: 'system:online-user:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/audit-logs:
+    get:
+      operationId: auditLogsIndex
+      summary: 操作审计列表
+      tags: [security]
+      x-handler: 'Sandadmin\Http\SecurityLogController::auditLogs'
+      x-permission: 'system:audit-log:index'
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/audit-logs/module-options:
+    get:
+      operationId: auditLogModuleOptions
+      summary: 操作审计功能选项
+      tags: [security]
+      x-handler: 'Sandadmin\Http\SecurityLogController::auditModuleOptions'
+      x-permission: 'system:audit-log:index'
+      responses: {'200': {description: 契约信封}}
   /api/admin/v1/dashboard/onboarding:
     get:
       operationId: dashboardOnboarding
@@ -973,12 +1573,44 @@ paths:
       x-handler: 'Sandadmin\Http\DashboardController::notices'
       x-permission: authenticated
       responses: {'200': {description: 契约信封}}
+  /api/admin/v1/dashboard/notices/{notice_key}/dismiss:
+    post:
+      operationId: dashboardDismissNotice
+      summary: 关闭一条工作台提示
+      tags: [dashboard]
+      x-handler: 'Sandadmin\Http\DashboardController::dismissNotice'
+      x-permission: authenticated
+      parameters:
+        - {name: notice_key, in: path, required: true, schema: {type: string, pattern: '^[a-z0-9-]{1,64}$'}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/dashboard/visits:
+    post:
+      operationId: dashboardReportVisits
+      summary: 上报页面访问用于自动快捷入口
+      tags: [dashboard]
+      x-handler: 'Sandadmin\Http\DashboardController::reportVisits'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
   /api/admin/v1/dashboard/shortcuts:
     get:
       operationId: dashboardShortcuts
       summary: 快捷入口
       tags: [dashboard]
       x-handler: 'Sandadmin\Http\DashboardController::shortcuts'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+    put:
+      operationId: dashboardSaveShortcuts
+      summary: 保存手动快捷入口
+      tags: [dashboard]
+      x-handler: 'Sandadmin\Http\DashboardController::saveShortcuts'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+    delete:
+      operationId: dashboardResetShortcuts
+      summary: 恢复自动快捷入口
+      tags: [dashboard]
+      x-handler: 'Sandadmin\Http\DashboardController::resetShortcuts'
       x-permission: authenticated
       responses: {'200': {description: 契约信封}}
 
@@ -1102,6 +1734,101 @@ paths:
       x-sudo: true
       x-error-codes: [USER_NOT_FOUND, NOT_FOUND]
       parameters:
+        - {name: user_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/org/context:
+    post:
+      operationId: orgContextSwitch
+      summary: 切换当前组织上下文
+      description: 校验当前账号的目标组织成员资格并把选择写入个人偏好；后续请求仍以 X-Org-Id 为每次请求的显式上下文。
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::switchOrgContext'
+      x-permission: authenticated
+      x-error-codes: [PERMISSION_DENIED]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/orgs:
+    get:
+      operationId: orgsIndex
+      summary: 组织列表
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::orgsIndex'
+      x-permission: system:org:index
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: orgsStore
+      summary: 新建组织
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::orgsStore'
+      x-permission: system:org:create
+      x-sudo: true
+      x-error-codes: [USER_NOT_FOUND]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/orgs/{org_id}:
+    get:
+      operationId: orgsShow
+      summary: 组织详情
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::orgsShow'
+      x-permission: system:org:index
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: org_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    put:
+      operationId: orgsUpdate
+      summary: 编辑组织
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::orgsUpdate'
+      x-permission: system:org:update
+      x-sudo: true
+      x-error-codes: [NOT_FOUND, STALE_VERSION]
+      parameters:
+        - {name: org_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    delete:
+      operationId: orgsDestroy
+      summary: 删除组织
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::orgsDestroy'
+      x-permission: system:org:delete
+      x-sudo: true
+      x-error-codes: [NOT_FOUND, PERMISSION_DENIED]
+      parameters:
+        - {name: org_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/orgs/{org_id}/members:
+    get:
+      operationId: orgMembersIndex
+      summary: 组织成员列表
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::organizationMembers'
+      x-permission: system:org:member:index
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: org_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: orgMembersStore
+      summary: 添加组织成员
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::organizationMembersStore'
+      x-permission: system:org:member:create
+      x-sudo: true
+      x-error-codes: [NOT_FOUND, USER_NOT_FOUND]
+      parameters:
+        - {name: org_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/orgs/{org_id}/members/{user_id}:
+    delete:
+      operationId: orgMembersDestroy
+      summary: 移除组织成员
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::organizationMembersDestroy'
+      x-permission: system:org:member:delete
+      x-sudo: true
+      x-error-codes: [NOT_FOUND, USER_NOT_FOUND]
+      parameters:
+        - {name: org_id, in: path, required: true, schema: {type: string}}
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/org/user-options:
@@ -1264,6 +1991,41 @@ paths:
       x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, SELF_LOCKOUT, STALE_VERSION]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/roles/{role_id}/members:
+    get:
+      operationId: roleMembersIndex
+      summary: 角色成员列表
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::roleMembers'
+      x-permission: system:role:member:index
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: role_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: roleMembersStore
+      summary: 添加角色成员
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::roleMembersStore'
+      x-permission: system:role:member:create
+      x-sudo: true
+      x-error-codes: [NOT_FOUND, USER_NOT_FOUND]
+      parameters:
+        - {name: role_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/roles/{role_id}/members/{user_id}:
+    delete:
+      operationId: roleMembersDestroy
+      summary: 移除角色成员
+      tags: [org]
+      x-handler: 'Sandadmin\Http\OrgController::roleMembersDestroy'
+      x-permission: system:role:member:delete
+      x-sudo: true
+      x-error-codes: [NOT_FOUND, USER_NOT_FOUND, LAST_ADMIN]
+      parameters:
+        - {name: role_id, in: path, required: true, schema: {type: string}}
+        - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/permission-tree:
     get:
@@ -1511,6 +2273,16 @@ paths:
       tags: [system]
       x-handler: 'Sandadmin\Http\HostReadController::updateStatus'
       x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/system/update/upload:
+    post:
+      operationId: systemUpdatePackageUpload
+      summary: 上传系统更新离线包
+      tags: [system]
+      x-handler: 'Sandadmin\Http\PackageController::upload'
+      x-permission: authenticated
+      x-sudo: true
+      x-error-codes: [PLUGIN_PACKAGE_INVALID]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/system/update/check:
     post:

@@ -15,6 +15,7 @@ use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Domain\Auth\DataScopeConstraint;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Tenancy\DbalOrgMembershipStore;
 use Sandadmin\Infra\File\CsvCellCodec;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 
@@ -361,6 +362,97 @@ final class UserService
      *
      * @return array<string, mixed>
      */
+    /** @return array<string, mixed> */
+    public function preferences(int $id): array
+    {
+        $this->requireAlive($id);
+        $row = $this->connection->fetchAssociative(
+            'SELECT theme, density, tabs_enabled, sider_open, locale, extra FROM sand_system_user_preference WHERE user_id = ?',
+            [$id],
+        );
+        if (!is_array($row)) {
+            return ['theme' => 'auto'];
+        }
+        $extra = $row['extra'] ?? null;
+        $decoded = is_array($extra) ? $extra : (is_string($extra) && trim($extra) !== '' ? json_decode($extra, true) : []);
+        $preferences = [];
+        if (is_array($decoded) && !array_is_list($decoded)) {
+            foreach ($decoded as $key => $value) {
+                if (is_string($key)) {
+                    $preferences[$key] = $value;
+                }
+            }
+        }
+        $preferences['theme'] = $this->preferenceThemeOut($row['theme'] ?? null);
+        $preferences['density'] = is_string($row['density'] ?? null) ? $row['density'] : 'standard';
+        $preferences['tabs_enabled'] = $this->truthy($row['tabs_enabled'] ?? null);
+        $preferences['sider_open'] = $this->truthy($row['sider_open'] ?? true);
+        $preferences['locale'] = is_string($row['locale'] ?? null) ? $row['locale'] : 'zh-CN';
+
+        return $preferences;
+    }
+
+    /** @param array<string, mixed> $body */
+    public function updatePreferences(int $id, array $body): null
+    {
+        $this->requireAlive($id);
+        $next = array_merge($this->preferences($id), $body);
+        $theme = $this->preferenceThemeIn($next['theme'] ?? 'auto');
+        $density = is_string($next['density'] ?? null) ? $next['density'] : 'standard';
+        if (!in_array($density, ['standard', 'compact'], true)) {
+            throw OrgException::invalid(['density' => [\Sandadmin\Application\Error\ErrorText::detail('density_invalid')]], \Sandadmin\Application\Error\ErrorText::detail('density_invalid'));
+        }
+        $locale = is_string($next['locale'] ?? null) ? $next['locale'] : 'zh-CN';
+        if (mb_strlen($locale) > 16) {
+            throw OrgException::invalid(['locale' => [\Sandadmin\Application\Error\ErrorText::detail('locale_invalid')]], \Sandadmin\Application\Error\ErrorText::detail('locale_invalid'));
+        }
+        $extra = $next;
+        unset($extra['theme'], $extra['density'], $extra['tabs_enabled'], $extra['sider_open'], $extra['locale']);
+        $encoded = json_encode($extra, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        if (strlen($encoded) > 8192) {
+            throw OrgException::invalid(['preferences' => [\Sandadmin\Application\Error\ErrorText::detail('preferences_too_long')]], \Sandadmin\Application\Error\ErrorText::detail('preferences_too_long'));
+        }
+        $mysql = $this->dialect()->isMysql();
+        $tabs = $this->truthy($next['tabs_enabled'] ?? false) ? ($mysql ? 1 : 'true') : ($mysql ? 0 : 'false');
+        $sider = $this->truthy($next['sider_open'] ?? true) ? ($mysql ? 1 : 'true') : ($mysql ? 0 : 'false');
+        if ($mysql) {
+            $this->connection->executeStatement(
+                'INSERT INTO sand_system_user_preference (user_id, theme, density, tabs_enabled, sider_open, locale, extra) VALUES (?, ?, ?, ?, ?, ?, ?) AS new ON DUPLICATE KEY UPDATE theme = new.theme, density = new.density, tabs_enabled = new.tabs_enabled, sider_open = new.sider_open, locale = new.locale, extra = new.extra, update_time = CURRENT_TIMESTAMP',
+                [$id, $theme, $density, $tabs, $sider, $locale, $encoded],
+            );
+
+            return null;
+        }
+        $this->connection->executeStatement(
+            'INSERT INTO sand_system_user_preference (user_id, theme, density, tabs_enabled, sider_open, locale, extra) VALUES (?, ?, ?, ?, ?, ?, CAST(? AS jsonb)) ON CONFLICT (user_id) DO UPDATE SET theme = EXCLUDED.theme, density = EXCLUDED.density, tabs_enabled = EXCLUDED.tabs_enabled, sider_open = EXCLUDED.sider_open, locale = EXCLUDED.locale, extra = EXCLUDED.extra, update_time = CURRENT_TIMESTAMP',
+            [$id, $theme, $density, $tabs, $sider, $locale, $encoded],
+        );
+
+        return null;
+    }
+
+    private function preferenceThemeOut(mixed $theme): string
+    {
+        return $theme === 'light' || $theme === 'dark' ? $theme : 'auto';
+    }
+
+    private function preferenceThemeIn(mixed $theme): string
+    {
+        if ($theme === 'light' || $theme === 'dark') {
+            return $theme;
+        }
+        if ($theme === 'auto' || $theme === 'system' || $theme === null) {
+            return 'system';
+        }
+
+        throw OrgException::invalid(['theme' => [\Sandadmin\Application\Error\ErrorText::detail('theme_invalid')]], \Sandadmin\Application\Error\ErrorText::detail('theme_invalid'));
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     *
+     * @return array<string, mixed>
+     */
     public function updateProfile(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
     {
         $before = $this->requireAlive($id);
@@ -620,6 +712,81 @@ final class UserService
             $this->restrictMfaSessions($id);
             $this->versions->bumpUsers([$id], AuthzVersionService::CAUSE_USER_ROLES_CHANGED);
             $this->audit->record($currentActor, 'user', 'assign-role', '调整了用户' . $nickname . '的角色', 'user', (string) $id, $nickname, $requestId, $ip, $device);
+        });
+    }
+
+    /** 角色成员原子加入：事务内重读成员关系，不用列表快照覆盖并发变更。 */
+    public function addRole(int $userId, int $roleId, OrgActor $actor, string $requestId, ?string $ip, ?string $device, string $permission): void
+    {
+        $this->changeRoleMembership($userId, $roleId, true, $actor, $requestId, $ip, $device, $permission);
+    }
+
+    /** 角色成员原子移除：事务内重读成员关系，并保留最后超管护栏。 */
+    public function removeRole(int $userId, int $roleId, OrgActor $actor, string $requestId, ?string $ip, ?string $device, string $permission): void
+    {
+        $this->changeRoleMembership($userId, $roleId, false, $actor, $requestId, $ip, $device, $permission);
+    }
+
+    private function changeRoleMembership(int $userId, int $roleId, bool $add, OrgActor $actor, string $requestId, ?string $ip, ?string $device, string $permission): void
+    {
+        if ($userId < 1 || $roleId < 1) {
+            throw OrgException::invalid(['user_id' => [\Sandadmin\Application\Error\ErrorText::detail('id_invalid')]]);
+        }
+        $this->connection->transactional(function () use ($userId, $roleId, $add, $actor, $requestId, $ip, $device, $permission): void {
+            $this->lockRoles();
+            $this->assertRefs(null, null, [$roleId], true);
+            $currentActor = $this->revalidateActor($userId, $actor, $permission);
+            $current = $this->requireAlive($userId);
+            $this->assertVisible($current, $currentActor);
+            $roleIds = [];
+            foreach ($this->connection->iterateColumn('SELECT role_id FROM sand_system_user_role WHERE user_id = ? ORDER BY role_id', [$userId]) as $value) {
+                if (is_numeric($value)) {
+                    $roleIds[] = (int) $value;
+                }
+            }
+            $hasRole = in_array($roleId, $roleIds, true);
+            if ($add && $hasRole) {
+                return;
+            }
+            if (!$add && !$hasRole) {
+                return;
+            }
+            if ($add) {
+                $this->assertGrantableRoles([$roleId], $currentActor);
+                $roleIds[] = $roleId;
+            } else {
+                $roleIds = array_values(array_filter($roleIds, static fn (int $id): bool => $id !== $roleId));
+            }
+            $flags = $this->flagsForRoles($roleIds);
+            $this->assertSudo($this->isTruthy($current['is_super'] ?? null) || $flags['is_super'], $currentActor);
+            $stillEnabled = OrgSql::int($current['status'] ?? 1) === 1;
+            $this->guardLastAdmin($userId, $stillEnabled && $flags['is_super']);
+            $scopeBeforeGrant = $this->scopes->resolveForActor($currentActor);
+            $this->replaceRoles($userId, $roleIds);
+            $this->connection->executeStatement(
+                'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                [
+                    'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
+                    'is_admin' => (int) $this->dialect()->booleanValue($flags['is_admin']),
+                    'id' => $userId,
+                ],
+            );
+            $this->assertGrantScope($userId, $scopeBeforeGrant);
+            $this->restrictMfaSessions($userId);
+            $this->versions->bumpUsers([$userId], AuthzVersionService::CAUSE_USER_ROLES_CHANGED);
+            $nickname = OrgSql::str($current['nickname'] ?? null);
+            $this->audit->record(
+                $currentActor,
+                'role',
+                $add ? 'member-add' : 'member-remove',
+                ($add ? '把用户' : '把用户') . $nickname . ($add ? '加入角色' : '移出角色'),
+                'user',
+                (string) $userId,
+                $nickname,
+                $requestId,
+                $ip,
+                $device,
+            );
         });
     }
 
@@ -1095,6 +1262,7 @@ final class UserService
 
         $userId = OrgSql::int($inserted['id'] ?? null);
         (new PasswordPolicyService($this->connection))->recordPassword($userId, $passwordHash);
+        (new DbalOrgMembershipStore($this->connection))->addDefaultMember($userId);
 
         return $userId;
     }
@@ -1143,8 +1311,27 @@ final class UserService
         );
     }
 
+    /** 当前会话滑动续期：同事务先吊销旧令牌再签发新令牌，避免两个有效令牌并存。 */
+    public function rotateSession(int $userId, string $oldToken, string $newToken, ?string $ip, ?string $device): void
+    {
+        if (preg_match('/\A[0-9a-f]{64}\z/', $oldToken) !== 1 || preg_match('/\A[0-9a-f]{64}\z/', $newToken) !== 1) {
+            throw OrgException::unauthenticated();
+        }
+        $this->connection->transactional(function () use ($userId, $oldToken, $newToken, $ip, $device): void {
+            $updated = $this->connection->executeStatement(
+                "UPDATE sand_system_session SET revoked_time = CURRENT_TIMESTAMP, revoked_reason = 'logout'"
+                . ' WHERE user_id = :user AND token_hash = :hash AND revoked_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
+                ['user' => $userId, 'hash' => hash('sha256', $oldToken)],
+            );
+            if ($updated !== 1) {
+                throw OrgException::unauthenticated();
+            }
+            $this->issueSession($userId, $newToken, $ip, $device);
+        });
+    }
+
     /** 签发 7 天有效的新会话；ip 取不出合法值时写 0.0.0.0，会话表里不留空。 */
-    private function issueSession(int $userId, string $token, ?string $ip, ?string $device): void
+    public function issueSession(int $userId, string $token, ?string $ip, ?string $device): void
     {
         $address = $ip !== null && filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : '0.0.0.0';
         $dialect = $this->dialect();
@@ -1490,6 +1677,6 @@ final class UserService
 
             return $id > 0 ? $id : null;
         }
-        throw OrgException::invalid([$key => ['编号不正确']]);
+        throw OrgException::invalid([$key => [\Sandadmin\Application\Error\ErrorText::detail('id_invalid')]]);
     }
 }

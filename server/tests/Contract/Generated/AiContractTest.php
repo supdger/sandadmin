@@ -1,0 +1,70 @@
+<?php
+
+declare(strict_types=1);
+
+// <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
+// 改了会在契约一致性门禁（tools/contract-build --check）被打回。
+// 源: contract/openapi.yaml
+// 源哈希: sha256:438bec593a2c4282f6b18a7033322e9acea1a4ee028384d3bb04cc79ae7e9591
+// 生成器: contract-build v1
+
+namespace Sandadmin\Tests\Contract\Generated;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Tests\Contract\ContractAssertions;
+use Sandadmin\Tests\Contract\ContractSuccessFixtures;
+
+/** 机械断言：路由注册、权限声明、错误码登记必跑；成功路径不假绿。 */
+final class AiContractTest extends TestCase
+{
+    /** @return list<array{0: string, 1: string, 2: string}> */
+    public static function operationProvider(): array
+    {
+        return [
+            ['aiConversationsIndex', 'GET', '/api/admin/v1/ai/conversations'],
+            ['aiConversationCreate', 'POST', '/api/admin/v1/ai/conversations'],
+            ['aiConversationMessages', 'GET', '/api/admin/v1/ai/conversations/{conversation_id}/messages'],
+            ['aiConversationMessageStream', 'POST', '/api/admin/v1/ai/conversations/{conversation_id}/messages/stream'],
+            ['aiConversationContextClear', 'POST', '/api/admin/v1/ai/conversations/{conversation_id}/context/clear'],
+            ['aiConversationAction', 'POST', '/api/admin/v1/ai/conversations/{conversation_id}/actions'],
+        ];
+    }
+
+    #[DataProvider('operationProvider')]
+    public function testRoutesRegistered(string $operationId, string $method, string $path): void
+    {
+        ContractAssertions::assertRouteRegistered($method, $path, $operationId);
+    }
+
+    public function testPermissionsDeclared(): void
+    {
+        $codes = [
+            'ai:studio:index',
+            'ai:studio:clear',
+        ];
+        // array_diff 断言在空清单时也产生断言（防 risky）
+        self::assertSame([], array_diff($codes, PermissionRegistry::CODES),
+            '存在未进注册表的权限码');
+    }
+
+    public function testErrorCodesRegistered(): void
+    {
+        $codes = [
+            'NOT_FOUND',
+        ];
+        self::assertSame([], array_diff($codes, ErrorCodeRegistry::ALL),
+            '存在未进注册表的错误码');
+    }
+
+    #[DataProvider('operationProvider')]
+    public function testSuccessPath(string $operationId, string $method, string $path): void
+    {
+        if (!ContractSuccessFixtures::has($operationId)) {
+            self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+        }
+        ContractSuccessFixtures::run($operationId);
+    }
+}

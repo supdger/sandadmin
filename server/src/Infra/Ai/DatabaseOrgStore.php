@@ -21,9 +21,8 @@ final readonly class DatabaseOrgStore implements AiOrgStore
     public function get(int $orgId): ?AiOrgConfig
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT org_id, enabled, total_context_tokens, reserve_output_tokens, period_token_quota, cost_quota_micros, cost_currency'
-            . ' FROM sand_ai_org_config WHERE org_id = :org AND delete_time IS NULL',
-            ['org' => $orgId],
+            'SELECT org_id, enabled, total_context_tokens, reserve_output_tokens, period_token_quota, cost_quota_micros, cost_currency FROM sand_ai_org_config WHERE org_id = ? AND delete_time IS NULL',
+            [$orgId],
         );
         if ($row === false) {
             return null;
