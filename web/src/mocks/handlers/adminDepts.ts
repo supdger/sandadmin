@@ -141,6 +141,7 @@ export default [
       sort: body.sort ?? 0,
       status: body.status ?? 'enabled',
       user_count: 0,
+      version: '1',
       update_time: new Date().toISOString(),
       children: [],
     };
@@ -165,8 +166,13 @@ export default [
       return failV1(404, 'DEPT_NOT_FOUND', '要操作的部门不存在或已被删除');
     }
     const body = (await request.json()) as DeptWrite;
-    // 乐观锁：base_version 必须与当前 update_time 一致，否则按并发冲突拦下。
-    if (body.base_version !== undefined && body.base_version !== dept.update_time) {
+    // 乐观锁：新协议按 version 判定；兼容窗仍认旧 base_version。
+    if (body.version !== undefined && body.version !== dept.version) {
+      return failV1(409, 'STALE_VERSION', '部门已被他人修改，请刷新后重试', {
+        version: ['部门已被他人修改，请刷新后重试'],
+      });
+    }
+    if (body.version === undefined && body.base_version !== undefined && body.base_version !== dept.update_time) {
       return failV1(409, 'STALE_VERSION', '部门已被他人修改，请刷新后重试', {
         base_version: ['部门已被他人修改，请刷新后重试'],
       });
@@ -212,6 +218,7 @@ export default [
       phone: 'phone' in body ? (body.phone ?? null) : dept.phone,
       sort: body.sort ?? dept.sort,
       status: body.status ?? dept.status,
+      version: String(Number(dept.version) + 1),
       update_time: new Date().toISOString(),
     });
     insertDept(mockDepts, dept);
@@ -228,6 +235,7 @@ export default [
     return okV1({
       user_count: dept.user_count,
       child_count: dept.children.length,
+      version: dept.version,
       affected_roles: rolesOnlyOnDept(dept.id).map((role) => ({ id: role.id, name: role.name })),
     });
   }),
@@ -238,6 +246,10 @@ export default [
     const dept = findDept(String(params.deptId));
     if (!dept) {
       return failV1(404, 'DEPT_NOT_FOUND', '要操作的部门不存在或已被删除');
+    }
+    const expected = request.headers.get('if-match');
+    if (expected !== `"${dept.version}"`) {
+      return failV1(409, 'STALE_VERSION', '部门已被他人修改，请刷新后重试');
     }
     if (dept.children.length > 0 || dept.user_count > 0) {
       return failV1(409, 'DEPT_NOT_EMPTY', '部门下还有子部门或成员，不能删除');

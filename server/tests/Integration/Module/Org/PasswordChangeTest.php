@@ -13,10 +13,18 @@ use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\UserService;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /** 自己改密码：旧口令不对拒绝，对了才换哈希；改完全部会话作废并补发新令牌。 */
 final class PasswordChangeTest extends OrgCase
 {
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        IntegrationSnowflakeFactory::ensureRuntime();
+    }
+
     public function testWrongOldPasswordStaysOnTheFormField(): void
     {
         $service = $this->service();

@@ -1,0 +1,1081 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Infra\Migration;
+
+use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Migration\Exception\MigrationException;
+
+/**
+ * 结构清单与差异核验。清单是随制品分发的只读期望，不在运行时从目标库学习；
+ * 导出器和执行器共用同一套规范化探针，保证候选清单与线上核验口径一致。
+ */
+final class MigrationSchema
+{
+    /** @param array<string, mixed> $document */
+    private function __construct(
+        private readonly array $document,
+        private readonly string $rawBytes,
+        private readonly MigrationDialect $dialect,
+    ) {
+    }
+
+    public static function fromFile(string $path, ?MigrationDialect $dialect = null): self
+    {
+        $raw = file_get_contents($path);
+        if ($raw === false) {
+            throw new MigrationException("结构清单不可读：{$path}");
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            throw new MigrationException("结构清单不是合法 JSON：{$path}");
+        }
+        $dialectValue = $decoded['dialect'] ?? null;
+        $fileDialect = is_string($dialectValue) ? MigrationDialect::tryFrom($dialectValue) : null;
+        if (($decoded['format_version'] ?? null) !== 1
+            || !$fileDialect instanceof MigrationDialect
+            || ($dialect instanceof MigrationDialect && $fileDialect !== $dialect)
+            || !isset($decoded['namespaces']) || !is_array($decoded['namespaces'])) {
+            throw new MigrationException('结构清单格式、方言或命名空间根键不符合 format_version=1');
+        }
+        $dialect = $fileDialect;
+
+        $document = [];
+        foreach ($decoded as $key => $value) {
+            if (!is_string($key)) {
+                throw new MigrationException('结构清单根键必须是字符串');
+            }
+            $document[$key] = $value;
+        }
+
+        return new self($document, $raw, $dialect);
+    }
+
+    /** @param array<string, mixed> $document */
+    public static function fromDocument(array $document): self
+    {
+        $dialectValue = $document['dialect'] ?? null;
+        if (!is_string($dialectValue)) {
+            throw new MigrationException('结构清单缺少 dialect');
+        }
+        $dialect = MigrationDialect::tryFrom($dialectValue);
+        if (!$dialect instanceof MigrationDialect) {
+            throw new MigrationException('结构清单 dialect 不受支持');
+        }
+
+        return new self($document, self::encodeCanonical($document), $dialect);
+    }
+
+    public function manifestHash(): string
+    {
+        return hash('sha256', $this->rawBytes);
+    }
+
+    public function dialect(): MigrationDialect
+    {
+        return $this->dialect;
+    }
+
+    /** @return array<string, mixed> */
+    public function document(): array
+    {
+        return $this->document;
+    }
+
+    /**
+     * 校验目录文件与清单摘要、覆盖版本、步骤清单及逐项审定标记。
+     *
+     * @return list<string> 问题清单；空数组表示可作为执行依据
+     */
+    public function catalogProblems(MigrationCatalog $catalog): array
+    {
+        $problems = [];
+        $namespaces = $this->document['namespaces'] ?? null;
+        if (!is_array($namespaces)) {
+            return ['结构清单 namespaces 不是对象'];
+        }
+        foreach ($catalog->all() as $file) {
+            $namespace = $namespaces[$file->namespace] ?? null;
+            if (!is_array($namespace)) {
+                $problems[] = "结构清单缺少命名空间 {$file->namespace}";
+                continue;
+            }
+            $managedObjects = $namespace['managed_objects'] ?? null;
+            if (!is_array($managedObjects) || $managedObjects === []) {
+                $problems[] = "结构清单缺少 {$file->namespace} 的受管对象清单";
+            }
+            $versions = $namespace['versions'] ?? null;
+            if (!is_array($versions) || !isset($versions[$file->version]) || !is_array($versions[$file->version])) {
+                $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的期望结构";
+            } elseif (($versions[$file->version]['complete'] ?? false) !== true) {
+                $problems[] = "结构清单 {$file->namespace}/{$file->version} 未经参考库审定";
+            }
+            $files = $namespace['files'] ?? null;
+            $entry = is_array($files) ? ($files[$file->version] ?? null) : null;
+            if (!is_array($entry)) {
+                $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的文件摘要";
+                continue;
+            }
+            $up = $entry['up'] ?? null;
+            if (!is_array($up)
+                || ($up['name'] ?? null) !== $file->name
+                || ($up['sha256'] ?? null) !== $file->checksum) {
+                $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 up 文件摘要不符";
+            } elseif (!is_array($up['steps'] ?? null) || self::canonicalize($up['steps']) !== self::canonicalize(self::stepsForSql($file->sql(), $file->version, 'up', $this->dialect))) {
+                $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 up 步骤清单不符";
+            }
+            $down = $entry['down'] ?? null;
+            if ($file->hasDown()) {
+                if (!is_array($down)
+                    || ($down['name'] ?? null) !== $file->downName
+                    || ($down['sha256'] ?? null) !== $file->downChecksum()) {
+                    $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 down 文件摘要不符";
+                } elseif (!is_array($down['steps'] ?? null) || self::canonicalize($down['steps']) !== self::canonicalize(self::stepsForSql($file->downSql(), $file->version, 'down', $this->dialect))) {
+                    $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 down 步骤清单不符";
+                }
+                $downTerminal = $namespace['down_terminal'] ?? null;
+                if (!is_array($downTerminal) || ($downTerminal[$file->version] ?? null) !== self::previousVersion($file->version)) {
+                    $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的期望 down 终态";
+                }
+            } elseif ($down !== null) {
+                $problems[] = "结构清单 {$file->namespace}/{$file->version} 登记了不存在的 down 文件";
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
+     * @return array<string, mixed> 对象路径 => 规范化对象
+     */
+    public function expectedObjects(string $namespace, string $version): array
+    {
+        $namespaces = $this->document['namespaces'] ?? null;
+        if (!is_array($namespaces)) {
+            throw new MigrationException('结构清单 namespaces 不是对象');
+        }
+        $namespaceEntry = $namespaces[$namespace] ?? null;
+        if (!is_array($namespaceEntry)) {
+            throw new MigrationException("结构清单缺少命名空间 {$namespace}");
+        }
+        $versions = $namespaceEntry['versions'] ?? null;
+        $entry = is_array($versions) ? ($versions[$version] ?? null) : null;
+        if (!is_array($entry) || ($entry['complete'] ?? false) !== true || !isset($entry['objects']) || !is_array($entry['objects'])) {
+            throw new MigrationException("结构清单缺少已审定的 {$namespace}/{$version} 期望结构");
+        }
+        $objects = [];
+        foreach ($entry['objects'] as $key => $object) {
+            if (is_string($key) && !self::isControlObjectKey($key)) {
+                $objects[$key] = $object;
+            }
+        }
+
+        return $objects;
+    }
+
+    /**
+     * 受管对象全集：用于发现「未来版本对象提前存在」与未登记的宿主对象。
+     *
+     * @return list<string>
+     */
+    public function managedObjectKeys(string $namespace): array
+    {
+        $namespaces = $this->document['namespaces'] ?? null;
+        $entry = is_array($namespaces) ? ($namespaces[$namespace] ?? null) : null;
+        if (!is_array($entry)) {
+            return [];
+        }
+        $managed = $entry['managed_objects'] ?? null;
+        if (is_array($managed) && $managed !== []) {
+            $keys = [];
+            foreach ($managed as $key) {
+                if (is_string($key) && !self::isControlObjectKey($key)) {
+                    $keys[] = $key;
+                }
+            }
+
+            return array_values(array_unique($keys));
+        }
+        $keys = [];
+        $versions = $entry['versions'] ?? null;
+        if (is_array($versions)) {
+            foreach ($versions as $versionEntry) {
+                if (!is_array($versionEntry) || !isset($versionEntry['objects']) || !is_array($versionEntry['objects'])) {
+                    continue;
+                }
+                foreach (array_keys($versionEntry['objects']) as $key) {
+                    if (is_string($key) && !self::isControlObjectKey($key)) {
+                        $keys[] = $key;
+                    }
+                }
+            }
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * 递归比较规范化结构。数组保留语义顺序；对象路径精确到属性，返回值 code 恒为 4。
+     *
+     * @param array<string|int, mixed> $expected
+     * @param array<string|int, mixed> $actual
+     * @return list<array{path: string, code: int, expected: mixed, actual: mixed}>
+     */
+    public static function diff(array $expected, array $actual, string $basePath = ''): array
+    {
+        $differences = [];
+        self::diffValue($expected, $actual, $basePath, $differences);
+
+        return $differences;
+    }
+
+    /**
+     * 以与导出器相同的规范化器读取当前库结构。该结果只在内存中比对，不写回清单。
+     *
+     * @return array<string, mixed>
+     */
+    public static function probeObjects(Connection $conn, MigrationDialect $dialect): array
+    {
+        return $dialect === MigrationDialect::Postgres
+            ? self::probePostgres($conn)
+            : self::probeMysql($conn);
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     */
+    public static function encodeCanonical(array $document): string
+    {
+        $normalized = self::canonicalize($document);
+        $json = json_encode($normalized, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+        if (!is_string($json)) {
+            throw new MigrationException('结构清单 JSON 编码失败');
+        }
+
+        return $json . "\n";
+    }
+
+    /**
+     * 旧调用只保留显式受管键；控制表始终不参与业务结构契约比对。
+     *
+     * @param array<string, mixed> $objects
+     * @param list<string> $managedKeys
+     * @return array<string, mixed>
+     */
+    public static function filterManagedObjects(array $objects, array $managedKeys): array
+    {
+        $result = [];
+        foreach ($managedKeys as $key) {
+            if (array_key_exists($key, $objects) && !self::isControlObjectKey($key)) {
+                $result[$key] = $objects[$key];
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * 选出本次边界必须纳入比对的对象：受管对象、未登记 sand_system_* 对象，
+     * 以及通过外键指向受管对象的未登记对象。完全无关的业务对象可共存。
+     *
+     * @param array<string, mixed> $objects
+     * @param list<string> $managedKeys
+     * @return array<string, mixed>
+     */
+    public static function filterRelevantObjects(array $objects, array $managedKeys): array
+    {
+        $managed = [];
+        foreach ($managedKeys as $key) {
+            $managed[$key] = true;
+        }
+        $managedTables = [];
+        foreach ($managedKeys as $key) {
+            if (str_starts_with($key, 'table:')) {
+                $managedTables[self::tableNameFromKey($key)] = true;
+            }
+        }
+        $result = [];
+        foreach ($objects as $key => $object) {
+            if (self::isControlObjectKey($key)) {
+                continue;
+            }
+            $include = isset($managed[$key]);
+            if (!$include && str_starts_with($key, 'table:')) {
+                $table = self::tableNameFromKey($key);
+                if (preg_match('/^sand_system_[a-z0-9_]+$/', $table) === 1) {
+                    $include = true;
+                }
+                if (!$include && is_array($object) && isset($object['constraints']) && is_array($object['constraints'])) {
+                    foreach ($object['constraints'] as $constraint) {
+                        if (!is_array($constraint) || ($constraint['type'] ?? null) !== 'foreign_key') {
+                            continue;
+                        }
+                        $referenced = $constraint['referenced_table'] ?? null;
+                        if (is_string($referenced) && isset($managedTables[$referenced])) {
+                            $include = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!$include && str_starts_with($key, 'sequence:')) {
+                $owner = is_array($object) ? ($object['owned_by_table'] ?? null) : null;
+                $include = is_string($owner) && isset($managedTables[$owner]);
+            }
+            if ($include) {
+                $result[$key] = $object;
+            }
+        }
+
+        return self::canonicalObjectMap($result);
+    }
+
+    /**
+     * 生成文件步骤清单。每步记录顺序、类型与规范化语句摘要；历史 0007 的
+     * MySQL UPDATE 是唯一允许的数据步骤，其它显式事务、动态 SQL、会话切换均拒绝。
+     *
+     * @param 'up'|'down' $direction
+     * @return list<array{seq: int, kind: string, sha256: string}>
+     */
+    public static function stepsForSql(string $sql, string $version, string $direction, MigrationDialect $dialect): array
+    {
+        $steps = [];
+        foreach (SqlStatementSplitter::split($sql) as $index => $statement) {
+            $steps[] = [
+                'seq' => $index + 1,
+                'kind' => self::statementKind($statement, $version, $direction, $dialect),
+                'sha256' => hash('sha256', self::normalizeStatementBytes($statement)),
+            ];
+        }
+
+        return $steps;
+    }
+
+    /** @param 'up'|'down' $direction */
+    private static function statementKind(string $statement, string $version, string $direction, MigrationDialect $dialect): string
+    {
+        $normalized = self::stripLeadingComments($statement);
+        $upper = strtoupper(preg_replace('/\s+/', ' ', trim($normalized)) ?? trim($normalized));
+        if (preg_match('/^(BEGIN|START\s+TRANSACTION|COMMIT|ROLLBACK|USE\s|SET\s+SESSION|LOAD\s|EXECUTE\s|DO\s|CALL\s)/', $upper) === 1) {
+            throw new MigrationException('迁移 SQL 包含禁止的事务、会话切换或动态执行语句');
+        }
+        if (preg_match('/^CREATE\s+(UNLOGGED\s+)?TABLE\b/', $upper) === 1) {
+            return 'create_table';
+        }
+        if (preg_match('/^ALTER\s+TABLE\b/', $upper) === 1) {
+            return 'alter_table';
+        }
+        if (preg_match('/^CREATE\s+(UNIQUE\s+)?INDEX\b/', $upper) === 1) {
+            return 'create_index';
+        }
+        if (preg_match('/^COMMENT\s+ON\s+(TABLE|COLUMN|INDEX)\b/', $upper) === 1) {
+            return 'comment';
+        }
+        if (preg_match('/^DROP\s+TABLE\b/', $upper) === 1) {
+            return 'drop_table';
+        }
+        if (preg_match('/^DROP\s+INDEX\b/', $upper) === 1) {
+            return 'drop_index';
+        }
+        if ($dialect === MigrationDialect::Mysql
+            && $version === '0007'
+            && preg_match('/^UPDATE\s+sand_system_metric_sample\b/i', $normalized) === 1) {
+            return $direction === 'up' ? 'data_update_up' : 'data_update_down';
+        }
+
+        throw new MigrationException('迁移 SQL 包含未编目或不支持的语句类型：' . substr($upper, 0, 48));
+    }
+
+    private static function stripLeadingComments(string $statement): string
+    {
+        $remaining = ltrim($statement);
+        while (true) {
+            if (str_starts_with($remaining, '--')) {
+                $newline = strpos($remaining, "\n");
+                if ($newline === false) {
+                    return '';
+                }
+                $remaining = ltrim(substr($remaining, $newline + 1));
+                continue;
+            }
+            if (str_starts_with($remaining, '#')) {
+                $newline = strpos($remaining, "\n");
+                if ($newline === false) {
+                    return '';
+                }
+                $remaining = ltrim(substr($remaining, $newline + 1));
+                continue;
+            }
+            if (str_starts_with($remaining, '/*')) {
+                $end = strpos($remaining, '*/');
+                if ($end === false) {
+                    return '';
+                }
+                $remaining = ltrim(substr($remaining, $end + 2));
+                continue;
+            }
+
+            return $remaining;
+        }
+    }
+
+    private static function normalizeStatementBytes(string $statement): string
+    {
+        return trim($statement);
+    }
+
+    /** @return array<string, mixed> */
+    private static function probePostgres(Connection $conn): array
+    {
+        $objects = [];
+        $tables = $conn->fetchAllAssociative(
+            'SELECT n.nspname AS schema_name, c.relname AS table_name, c.relkind, c.relpersistence,'
+            . " obj_description(c.oid, 'pg_class') AS table_comment"
+            . ' FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace'
+            . " WHERE n.nspname = 'public' AND c.relkind IN ('r','p') ORDER BY c.relname"
+        );
+        foreach ($tables as $row) {
+            $schema = self::text($row, 'schema_name');
+            $table = self::text($row, 'table_name');
+            $objects['table:' . $schema . '.' . $table] = [
+                'type' => 'table',
+                'relation_kind' => self::text($row, 'relkind'),
+                'persistence' => self::text($row, 'relpersistence'),
+                'comment' => self::nullableText($row, 'table_comment'),
+                'columns' => [],
+                'constraints' => [],
+                'indexes' => [],
+                'triggers' => [],
+            ];
+        }
+
+        self::probePostgresColumns($conn, $objects);
+        self::probePostgresConstraints($conn, $objects);
+        self::probePostgresIndexes($conn, $objects);
+        self::probePostgresTriggers($conn, $objects);
+        self::probePostgresSequences($conn, $objects);
+
+        return self::canonicalObjectMap($objects);
+    }
+
+    /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
+    private static function probePostgresColumns(Connection $conn, array &$objects): void
+    {
+        $rows = $conn->fetchAllAssociative(
+            'SELECT n.nspname AS schema_name, c.relname AS table_name, a.attname AS column_name,'
+            . ' format_type(a.atttypid, a.atttypmod) AS formatted_type, a.attnotnull,'
+            . ' a.attidentity, a.attgenerated, pg_get_expr(ad.adbin, ad.adrelid) AS column_default,'
+            . ' coll.collname AS collation_name, col_description(c.oid, a.attnum) AS column_comment'
+            . ' FROM pg_attribute a'
+            . ' JOIN pg_class c ON c.oid = a.attrelid'
+            . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
+            . ' JOIN pg_type t ON t.oid = a.atttypid'
+            . ' LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum'
+            . ' LEFT JOIN pg_collation coll ON coll.oid = a.attcollation'
+            . " WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped"
+            . ' ORDER BY c.relname, a.attnum'
+        );
+        foreach ($rows as $row) {
+            $key = 'table:' . self::text($row, 'schema_name') . '.' . self::text($row, 'table_name');
+            if (!isset($objects[$key])) {
+                continue;
+            }
+            $default = self::nullableText($row, 'column_default');
+            $objects[$key]['columns'][self::text($row, 'column_name')] = [
+                'type' => self::normalizeExpression(self::text($row, 'formatted_type')),
+                'nullable' => !self::truthy($row['attnotnull'] ?? null),
+                'default' => $default === null ? null : self::normalizeExpression($default),
+                'identity' => self::text($row, 'attidentity'),
+                'generated' => self::text($row, 'attgenerated'),
+                'collation' => self::nullableText($row, 'collation_name'),
+                'comment' => self::nullableText($row, 'column_comment'),
+            ];
+        }
+    }
+
+    /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
+    private static function probePostgresConstraints(Connection $conn, array &$objects): void
+    {
+        $rows = $conn->fetchAllAssociative(
+            'SELECT n.nspname AS schema_name, c.relname AS table_name, con.conname, con.contype,'
+            . ' pg_get_constraintdef(con.oid, true) AS definition, con.convalidated,'
+            . ' con.condeferrable, con.condeferred,'
+            . ' CASE WHEN con.confrelid = 0 THEN NULL ELSE con.confrelid::regclass::text END AS referenced_table'
+            . ' FROM pg_constraint con'
+            . ' JOIN pg_class c ON c.oid = con.conrelid'
+            . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
+            . " WHERE n.nspname = 'public' AND con.contype <> 'n' ORDER BY c.relname, con.conname"
+        );
+        foreach ($rows as $row) {
+            $key = 'table:' . self::text($row, 'schema_name') . '.' . self::text($row, 'table_name');
+            if (!isset($objects[$key])) {
+                continue;
+            }
+            $type = match (self::text($row, 'contype')) {
+                'p' => 'primary_key',
+                'u' => 'unique',
+                'f' => 'foreign_key',
+                'c' => 'check',
+                default => 'other',
+            };
+            $referenced = self::nullableText($row, 'referenced_table');
+            $objects[$key]['constraints'][self::text($row, 'conname')] = [
+                'type' => $type,
+                'definition' => self::normalizeExpression(self::text($row, 'definition')),
+                'validated' => self::truthy($row['convalidated'] ?? null),
+                'deferrable' => self::truthy($row['condeferrable'] ?? null),
+                'initially_deferred' => self::truthy($row['condeferred'] ?? null),
+                'referenced_table' => $referenced === null ? null : self::stripSchemaName($referenced),
+            ];
+        }
+    }
+
+    /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
+    private static function probePostgresIndexes(Connection $conn, array &$objects): void
+    {
+        $rows = $conn->fetchAllAssociative(
+            'SELECT tn.nspname AS schema_name, t.relname AS table_name, i.relname AS index_name,'
+            . ' am.amname AS method, ix.indisunique, ix.indisprimary, ix.indisvalid, ix.indisready,'
+            . ' pg_get_indexdef(ix.indexrelid) AS definition,'
+            . ' pg_get_expr(ix.indpred, ix.indrelid) AS predicate'
+            . ' FROM pg_index ix'
+            . ' JOIN pg_class i ON i.oid = ix.indexrelid'
+            . ' JOIN pg_class t ON t.oid = ix.indrelid'
+            . ' JOIN pg_namespace tn ON tn.oid = t.relnamespace'
+            . ' JOIN pg_am am ON am.oid = i.relam'
+            . " WHERE tn.nspname = 'public' ORDER BY t.relname, i.relname"
+        );
+        foreach ($rows as $row) {
+            $key = 'table:' . self::text($row, 'schema_name') . '.' . self::text($row, 'table_name');
+            if (!isset($objects[$key])) {
+                continue;
+            }
+            $objects[$key]['indexes'][self::text($row, 'index_name')] = [
+                'method' => self::text($row, 'method'),
+                'unique' => self::truthy($row['indisunique'] ?? null),
+                'primary' => self::truthy($row['indisprimary'] ?? null),
+                'valid' => self::truthy($row['indisvalid'] ?? null),
+                'ready' => self::truthy($row['indisready'] ?? null),
+                'definition' => self::normalizeExpression(self::text($row, 'definition')),
+                'predicate' => self::nullableText($row, 'predicate') === null
+                    ? null
+                    : self::normalizeExpression((string) self::nullableText($row, 'predicate')),
+            ];
+        }
+    }
+
+    /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
+    private static function probePostgresTriggers(Connection $conn, array &$objects): void
+    {
+        $rows = $conn->fetchAllAssociative(
+            'SELECT n.nspname AS schema_name, c.relname AS table_name, t.tgname,'
+            . ' pg_get_triggerdef(t.oid, true) AS definition, t.tgenabled'
+            . ' FROM pg_trigger t'
+            . ' JOIN pg_class c ON c.oid = t.tgrelid'
+            . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
+            . " WHERE n.nspname = 'public' AND NOT t.tgisinternal ORDER BY c.relname, t.tgname"
+        );
+        foreach ($rows as $row) {
+            $key = 'table:' . self::text($row, 'schema_name') . '.' . self::text($row, 'table_name');
+            if (!isset($objects[$key])) {
+                continue;
+            }
+            $objects[$key]['triggers'][self::text($row, 'tgname')] = [
+                'enabled' => self::text($row, 'tgenabled'),
+                'definition' => self::normalizeExpression(self::text($row, 'definition')),
+            ];
+        }
+    }
+
+    /** @param array<string, mixed> $objects */
+    private static function probePostgresSequences(Connection $conn, array &$objects): void
+    {
+        $rows = $conn->fetchAllAssociative(
+            'SELECT n.nspname AS schema_name, c.relname AS sequence_name,'
+            . ' s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle,'
+            . ' owned.relname AS owned_by_table, ownedattr.attname AS owned_by_column'
+            . ' FROM pg_class c'
+            . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
+            . ' JOIN pg_sequence s ON s.seqrelid = c.oid'
+            . " LEFT JOIN pg_depend dep ON dep.objid = c.oid AND dep.deptype IN ('a', 'i')"
+            . ' LEFT JOIN pg_class owned ON owned.oid = dep.refobjid'
+            . ' LEFT JOIN pg_attribute ownedattr ON ownedattr.attrelid = dep.refobjid AND ownedattr.attnum = dep.refobjsubid'
+            . " WHERE n.nspname = 'public' AND c.relkind = 'S' ORDER BY c.relname"
+        );
+        foreach ($rows as $row) {
+            $objects['sequence:' . self::text($row, 'schema_name') . '.' . self::text($row, 'sequence_name')] = [
+                'type' => 'sequence',
+                'start' => self::integerString($row['seqstart'] ?? null),
+                'increment' => self::integerString($row['seqincrement'] ?? null),
+                'min' => self::integerString($row['seqmin'] ?? null),
+                'max' => self::integerString($row['seqmax'] ?? null),
+                'cache' => self::integerString($row['seqcache'] ?? null),
+                'cycle' => self::truthy($row['seqcycle'] ?? null),
+                'owned_by_table' => self::nullableText($row, 'owned_by_table'),
+                'owned_by_column' => self::nullableText($row, 'owned_by_column'),
+            ];
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private static function probeMysql(Connection $conn): array
+    {
+        $objects = [];
+        $tables = $conn->fetchAllAssociative(
+            'SELECT table_name, engine, table_collation, table_comment'
+            . ' FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = :type ORDER BY table_name',
+            ['type' => 'BASE TABLE'],
+        );
+        $tables = self::lowerKeyRows($tables);
+        foreach ($tables as $row) {
+            $table = self::text($row, 'table_name');
+            $objects['table:mysql.' . $table] = [
+                'type' => 'table',
+                'engine' => self::nullableText($row, 'engine'),
+                'collation' => self::nullableText($row, 'table_collation'),
+                'comment' => self::nullableText($row, 'table_comment'),
+                'columns' => [],
+                'constraints' => [],
+                'indexes' => [],
+                'triggers' => [],
+            ];
+        }
+
+        self::probeMysqlColumns($conn, $objects);
+        self::probeMysqlConstraints($conn, $objects);
+        self::probeMysqlIndexes($conn, $objects);
+        self::probeMysqlTriggers($conn, $objects);
+
+        return self::canonicalObjectMap($objects);
+    }
+
+    /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
+    private static function probeMysqlColumns(Connection $conn, array &$objects): void
+    {
+        $rows = $conn->fetchAllAssociative(
+            'SELECT table_name, column_name, column_type, is_nullable, column_default, extra,'
+            . ' collation_name, generation_expression, column_comment'
+            . ' FROM information_schema.columns WHERE table_schema = DATABASE()'
+            . ' ORDER BY table_name, ordinal_position'
+        );
+        $rows = self::lowerKeyRows($rows);
+        foreach ($rows as $row) {
+            $key = 'table:mysql.' . self::text($row, 'table_name');
+            if (!isset($objects[$key])) {
+                continue;
+            }
+            $objects[$key]['columns'][self::text($row, 'column_name')] = [
+                'type' => strtolower(self::text($row, 'column_type')),
+                'nullable' => self::text($row, 'is_nullable') === 'YES',
+                'default' => self::scalarText($row['column_default'] ?? null),
+                'extra' => strtolower(self::text($row, 'extra')),
+                'collation' => self::nullableText($row, 'collation_name'),
+                'generation' => self::scalarText($row['generation_expression'] ?? null),
+                'comment' => self::nullableText($row, 'column_comment'),
+            ];
+        }
+    }
+
+    /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
+    private static function probeMysqlConstraints(Connection $conn, array &$objects): void
+    {
+        $constraints = $conn->fetchAllAssociative(
+            'SELECT constraint_name, table_name, constraint_type, enforced'
+            . ' FROM information_schema.table_constraints WHERE table_schema = DATABASE()'
+            . ' ORDER BY table_name, constraint_name'
+        );
+        $constraints = self::lowerKeyRows($constraints);
+        foreach ($constraints as $row) {
+            $tableKey = 'table:mysql.' . self::text($row, 'table_name');
+            if (!isset($objects[$tableKey])) {
+                continue;
+            }
+            $type = strtolower(self::text($row, 'constraint_type'));
+            $type = match ($type) {
+                'primary key' => 'primary_key',
+                'foreign key' => 'foreign_key',
+                default => $type,
+            };
+            $objects[$tableKey]['constraints'][self::text($row, 'constraint_name')] = [
+                'type' => $type,
+                'enforced' => self::text($row, 'enforced') === 'YES',
+                'columns' => [],
+                'referenced_table' => null,
+                'referenced_columns' => [],
+                'update_rule' => null,
+                'delete_rule' => null,
+                'check_clause' => null,
+            ];
+        }
+        $keyRows = $conn->fetchAllAssociative(
+            'SELECT constraint_name, table_name, column_name, ordinal_position,'
+            . ' referenced_table_name, referenced_column_name'
+            . ' FROM information_schema.key_column_usage WHERE table_schema = DATABASE()'
+            . ' ORDER BY table_name, constraint_name, ordinal_position'
+        );
+        $keyRows = self::lowerKeyRows($keyRows);
+        foreach ($keyRows as $row) {
+            $tableKey = 'table:mysql.' . self::text($row, 'table_name');
+            $name = self::text($row, 'constraint_name');
+            if (!isset($objects[$tableKey]['constraints'][$name])) {
+                continue;
+            }
+            $constraint = $objects[$tableKey]['constraints'][$name];
+            if (!is_array($constraint)) {
+                continue;
+            }
+            $columns = $constraint['columns'] ?? [];
+            if (is_array($columns)) {
+                $columns[] = self::text($row, 'column_name');
+                $constraint['columns'] = $columns;
+            }
+            $referencedTable = self::nullableText($row, 'referenced_table_name');
+            $referencedColumn = self::nullableText($row, 'referenced_column_name');
+            if ($referencedTable !== null) {
+                $constraint['referenced_table'] = $referencedTable;
+            }
+            if ($referencedColumn !== null) {
+                $referencedColumns = $constraint['referenced_columns'] ?? [];
+                if (is_array($referencedColumns)) {
+                    $referencedColumns[] = $referencedColumn;
+                    $constraint['referenced_columns'] = $referencedColumns;
+                }
+            }
+            $objects[$tableKey]['constraints'][$name] = $constraint;
+        }
+        $references = $conn->fetchAllAssociative(
+            'SELECT constraint_name, table_name, update_rule, delete_rule'
+            . ' FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE()'
+        );
+        $references = self::lowerKeyRows($references);
+        foreach ($references as $row) {
+            $tableKey = 'table:mysql.' . self::text($row, 'table_name');
+            $name = self::text($row, 'constraint_name');
+            if (!isset($objects[$tableKey]['constraints'][$name])) {
+                continue;
+            }
+            $constraint = $objects[$tableKey]['constraints'][$name];
+            if (!is_array($constraint)) {
+                continue;
+            }
+            $constraint['update_rule'] = self::nullableText($row, 'update_rule');
+            $constraint['delete_rule'] = self::nullableText($row, 'delete_rule');
+            $objects[$tableKey]['constraints'][$name] = $constraint;
+        }
+        $checks = $conn->fetchAllAssociative(
+            'SELECT cc.constraint_name, tc.table_name, cc.check_clause'
+            . ' FROM information_schema.check_constraints cc'
+            . ' JOIN information_schema.table_constraints tc'
+            . '  ON tc.constraint_schema = cc.constraint_schema AND tc.constraint_name = cc.constraint_name'
+            . ' WHERE cc.constraint_schema = DATABASE()'
+        );
+        $checks = self::lowerKeyRows($checks);
+        foreach ($checks as $row) {
+            $tableKey = 'table:mysql.' . self::text($row, 'table_name');
+            $name = self::text($row, 'constraint_name');
+            if (!isset($objects[$tableKey]['constraints'][$name])) {
+                continue;
+            }
+            $constraint = $objects[$tableKey]['constraints'][$name];
+            if (!is_array($constraint)) {
+                continue;
+            }
+            $constraint['check_clause'] = self::normalizeExpression(self::text($row, 'check_clause'));
+            $objects[$tableKey]['constraints'][$name] = $constraint;
+        }
+    }
+
+    /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
+    private static function probeMysqlIndexes(Connection $conn, array &$objects): void
+    {
+        $rows = $conn->fetchAllAssociative(
+            'SELECT table_name, index_name, non_unique, seq_in_index, column_name, expression,'
+            . ' collation, sub_part, index_type, is_visible'
+            . ' FROM information_schema.statistics WHERE table_schema = DATABASE()'
+            . ' ORDER BY table_name, index_name, seq_in_index'
+        );
+        $rows = self::lowerKeyRows($rows);
+        foreach ($rows as $row) {
+            $tableKey = 'table:mysql.' . self::text($row, 'table_name');
+            if (!isset($objects[$tableKey])) {
+                continue;
+            }
+            $name = self::text($row, 'index_name');
+            if (!isset($objects[$tableKey]['indexes'][$name])) {
+                $objects[$tableKey]['indexes'][$name] = [
+                    'type' => strtolower(self::text($row, 'index_type')),
+                    'unique' => !self::truthy($row['non_unique'] ?? null),
+                    'visible' => self::text($row, 'is_visible') === 'YES',
+                    'keys' => [],
+                ];
+            }
+            $index = $objects[$tableKey]['indexes'][$name];
+            if (!is_array($index)) {
+                continue;
+            }
+            $keys = $index['keys'] ?? [];
+            if (!is_array($keys)) {
+                continue;
+            }
+            $keys[] = [
+                'column' => self::nullableText($row, 'column_name'),
+                'expression' => self::scalarText($row['expression'] ?? null),
+                'direction' => self::nullableText($row, 'collation'),
+                'prefix_length' => self::nullableIntString($row['sub_part'] ?? null),
+            ];
+            $index['keys'] = $keys;
+            $objects[$tableKey]['indexes'][$name] = $index;
+        }
+    }
+
+    /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
+    private static function probeMysqlTriggers(Connection $conn, array &$objects): void
+    {
+        $rows = $conn->fetchAllAssociative(
+            'SELECT trigger_name, event_object_table, action_timing, event_manipulation, action_statement'
+            . ' FROM information_schema.triggers WHERE trigger_schema = DATABASE()'
+            . ' ORDER BY event_object_table, trigger_name'
+        );
+        $rows = self::lowerKeyRows($rows);
+        foreach ($rows as $row) {
+            $tableKey = 'table:mysql.' . self::text($row, 'event_object_table');
+            if (!isset($objects[$tableKey])) {
+                continue;
+            }
+            $objects[$tableKey]['triggers'][self::text($row, 'trigger_name')] = [
+                'timing' => self::text($row, 'action_timing'),
+                'event' => self::text($row, 'event_manipulation'),
+                'statement' => self::normalizeExpression(self::text($row, 'action_statement')),
+            ];
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $objects
+     * @return array<string, mixed>
+     */
+    private static function canonicalObjectMap(array $objects): array
+    {
+        $normalized = self::canonicalize($objects);
+        if (!is_array($normalized)) {
+            throw new MigrationException('结构规范化结果不是对象');
+        }
+        $result = [];
+        foreach ($normalized as $key => $value) {
+            if (is_string($key)) {
+                $result[$key] = $value;
+            }
+        }
+
+        return $result;
+    }
+
+    /** @param list<array{path: string, code: int, expected: mixed, actual: mixed}> $differences */
+    private static function diffValue(mixed $expected, mixed $actual, string $path, array &$differences): void
+    {
+        if (!is_array($expected) || !is_array($actual)) {
+            if ($expected !== $actual) {
+                $differences[] = ['path' => $path, 'code' => 4, 'expected' => $expected, 'actual' => $actual];
+            }
+
+            return;
+        }
+        $isExpectedSequence = array_is_list($expected) && $expected !== [];
+        $isObservedSequence = array_is_list($actual) && $actual !== [];
+        if ($expected === [] && $actual !== []) {
+            $isExpectedSequence = $isObservedSequence;
+        }
+        if ($actual === [] && $expected !== []) {
+            $isObservedSequence = $isExpectedSequence;
+        }
+        if ($isExpectedSequence !== $isObservedSequence) {
+            $differences[] = ['path' => $path, 'code' => 4, 'expected' => $expected, 'actual' => $actual];
+
+            return;
+        }
+        if ($isExpectedSequence) {
+            if (count($expected) !== count($actual)) {
+                $differences[] = ['path' => $path, 'code' => 4, 'expected' => count($expected), 'actual' => count($actual)];
+            }
+            $count = min(count($expected), count($actual));
+            for ($index = 0; $index < $count; ++$index) {
+                self::diffValue($expected[$index], $actual[$index], $path . '/' . $index, $differences);
+            }
+
+            return;
+        }
+        $keys = array_keys($expected + $actual);
+        usort($keys, static fn (string|int $left, string|int $right): int => strcmp((string) $left, (string) $right));
+        foreach ($keys as $key) {
+            if (!array_key_exists($key, $expected) || !array_key_exists($key, $actual)) {
+                $differences[] = [
+                    'path' => $path . '/' . self::escapePath((string) $key),
+                    'code' => 4,
+                    'expected' => $expected[$key] ?? null,
+                    'actual' => $actual[$key] ?? null,
+                ];
+                continue;
+            }
+            self::diffValue(
+                $expected[$key],
+                $actual[$key],
+                $path . '/' . self::escapePath((string) $key),
+                $differences,
+            );
+        }
+    }
+
+    private static function escapePath(string $key): string
+    {
+        return str_replace(['~', '/'], ['~0', '~1'], $key);
+    }
+
+    private static function isControlObjectKey(string $key): bool
+    {
+        return preg_match(
+            '/^(table|sequence):[^.]*\.' . preg_quote(MigrationLedger::TABLE, '/') . '(_id_seq)?$'
+                . '|^(table|sequence):[^.]*\.' . preg_quote(MigrationJournal::TABLE, '/') . '$/',
+            $key,
+        ) === 1;
+    }
+
+    private static function tableNameFromKey(string $key): string
+    {
+        $pos = strrpos($key, '.');
+        if ($pos === false) {
+            return $key;
+        }
+
+        return substr($key, $pos + 1);
+    }
+
+    private static function stripSchemaName(string $relation): string
+    {
+        $pos = strrpos($relation, '.');
+        if ($pos === false) {
+            return $relation;
+        }
+
+        return substr($relation, $pos + 1);
+    }
+
+    private static function previousVersion(string $version): string
+    {
+        return str_pad((string) ((int) $version - 1), 4, '0', STR_PAD_LEFT);
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function text(array $row, string $key): string
+    {
+        $value = $row[$key] ?? null;
+        if (!is_string($value) && !is_int($value)) {
+            throw new MigrationException("结构探针 {$key} 读出非字符串值");
+        }
+
+        return (string) $value;
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function nullableText(array $row, string $key): ?string
+    {
+        return self::scalarText($row[$key] ?? null);
+    }
+
+    private static function scalarText(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+        if (is_string($value)) {
+            return $value === '' ? null : $value;
+        }
+        if (is_int($value) || is_float($value)) {
+            return (string) $value;
+        }
+        if (is_bool($value)) {
+            return $value ? '1' : '0';
+        }
+
+        return null;
+    }
+
+    private static function integerString(mixed $value): string
+    {
+        if (!is_int($value) && !(is_string($value) && preg_match('/^-?\d+$/', $value) === 1)) {
+            throw new MigrationException('结构探针整数字段读出非整数值');
+        }
+
+        return (string) $value;
+    }
+
+    private static function nullableIntString(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+        if (!is_int($value) && !(is_string($value) && preg_match('/^-?\d+$/', $value) === 1)) {
+            return null;
+        }
+
+        return (string) $value;
+    }
+
+    private static function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
+    }
+
+
+    /**
+     * MySQL PDO 在部分平台把 information_schema 列名返回成大写；统一转小写，
+     * PG 驱动的原生小写键不受影响。
+     *
+     * @param list<array<string, mixed>> $rows
+     * @return list<array<string, mixed>>
+     */
+    private static function lowerKeyRows(array $rows): array
+    {
+        $normalized = [];
+        foreach ($rows as $row) {
+            $item = [];
+            foreach ($row as $key => $value) {
+                $item[strtolower((string) $key)] = $value;
+            }
+            $normalized[] = $item;
+        }
+
+        return $normalized;
+    }
+
+    private static function normalizeExpression(string $expression): string
+    {
+        $expression = preg_replace('/\s+/', ' ', trim($expression)) ?? trim($expression);
+        // PostgreSQL 对同一 CHECK 会按原始类型解析路径输出不同但等价的 varchar/text 强制转换；
+        // 结构指纹按语义规范化掉这类字符串类型转换，避免 down 净结构被 deparsing 噪音误判。
+        $expression = preg_replace('/::character varying(?:::text)?/i', '', $expression) ?? $expression;
+        $expression = preg_replace('/::text(?:\[\])?/i', '', $expression) ?? $expression;
+        $expression = preg_replace('/\(\s+/', '(', $expression) ?? $expression;
+
+        return preg_replace('/\s+\)/', ')', $expression) ?? $expression;
+    }
+
+    /** @return mixed */
+    private static function canonicalize(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+        foreach ($value as $key => $item) {
+            $value[$key] = self::canonicalize($item);
+        }
+        if (!array_is_list($value)) {
+            ksort($value, SORT_STRING);
+        }
+
+        return $value;
+    }
+}
