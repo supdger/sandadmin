@@ -104,7 +104,8 @@ export function validateFlow(flow: FlowGraph): FlowIssue[] {
     }
     if (node.type === 'condition') {
       const branches = node.branches ?? [];
-      const incomplete = branches.length === 0 || branches.some((b) => !b.condition || !b.next);
+      const incomplete =
+        branches.length === 0 || branches.some((b) => !b.when?.field || !b.when?.op || !b.next);
       if (incomplete || !node.else_next) {
         issues.push({ code: 'condition_branch_incomplete', node_id: node.id });
       }

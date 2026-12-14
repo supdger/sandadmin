@@ -25,8 +25,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useFormIdempotencyKey } from '@/hooks/useFormIdempotencyKey';
 import { isAdminApiError } from '@/lib/adminClient';
 
-import { createDefinition, getDefinition, publishVersion } from '../api';
-import type { FlowGraph, FlowMode, FlowNode } from '../types';
+import { createDefinition, getDefinition, getVersion, publishVersion } from '../api';
+import type { FlowBranch, FlowGraph, FlowMode, FlowNode } from '../types';
 import { validateFlow, type FlowIssue } from '../validation';
 
 const NODE_TYPES: FlowNode['type'][] = ['start', 'approve', 'condition', 'parallel', 'join', 'end'];
@@ -154,6 +154,13 @@ function NodeEditor({ node, nodes, onSave, onClose }: NodeEditorProps) {
               onChange={(value) => patch({ assignees: parseIds(value) })}
             />
           </Field>
+          <Field label={t('designer.cc')}>
+            <Input
+              placeholder={t('designer.ccPlaceholder')}
+              value={(draft.cc ?? []).join(',')}
+              onChange={(value) => patch({ cc: parseIds(value) })}
+            />
+          </Field>
           <Field label={t('designer.mode')}>
             <Select
               style={{ width: '100%' }}
@@ -172,8 +179,8 @@ function NodeEditor({ node, nodes, onSave, onClose }: NodeEditorProps) {
                 style={{ width: '100%' }}
                 min={1}
                 max={100}
-                value={draft.ratio ?? 100}
-                onChange={(value) => patch({ ratio: typeof value === 'number' ? value : 100 })}
+                value={draft.ratio_percent ?? 100}
+                onChange={(value) => patch({ ratio_percent: typeof value === 'number' ? value : 100 })}
               />
             </Field>
           ) : null}
@@ -210,15 +217,54 @@ function NodeEditor({ node, nodes, onSave, onClose }: NodeEditorProps) {
               {(draft.branches ?? []).map((branch, index) => (
                 <Card key={index} style={{ marginBottom: 8 }}>
                   <Space vertical style={{ width: '100%' }}>
-                    <Input
-                      placeholder={t('designer.branchCondition')}
-                      value={branch.condition}
-                      onChange={(value) => {
-                        const branches = [...(draft.branches ?? [])];
-                        branches[index] = { ...branches[index], condition: value };
-                        patch({ branches });
-                      }}
-                    />
+                    <Space>
+                      <Input
+                        placeholder={t('designer.branchField')}
+                        style={{ width: 130 }}
+                        value={branch.when?.field ?? ''}
+                        onChange={(value) => {
+                          const branches = [...(draft.branches ?? [])];
+                          branches[index] = {
+                            ...branches[index],
+                            when: { ...branches[index].when, field: value },
+                          };
+                          patch({ branches });
+                        }}
+                      />
+                      <Select
+                        style={{ width: 90 }}
+                        value={branch.when?.op ?? 'eq'}
+                        onChange={(value) => {
+                          const branches = [...(draft.branches ?? [])];
+                          branches[index] = {
+                            ...branches[index],
+                            when: { ...branches[index].when, op: value as FlowBranch['when']['op'] },
+                          };
+                          patch({ branches });
+                        }}
+                        optionList={['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'contains'].map((op) => ({
+                          value: op,
+                          label: op,
+                        }))}
+                      />
+                      <Input
+                        placeholder={t('designer.branchValue')}
+                        style={{ width: 110 }}
+                        value={branch.when?.value === undefined || branch.when?.value === null ? '' : String(branch.when.value)}
+                        onChange={(value) => {
+                          const branches = [...(draft.branches ?? [])];
+                          const numeric = Number(value);
+                          branches[index] = {
+                            ...branches[index],
+                            when: {
+                              ...branches[index].when,
+                              value: value !== '' && Number.isFinite(numeric) ? numeric : value,
+                            },
+                          };
+                          patch({ branches });
+                        }}
+                      />
+                    </Space>
                     <Select
                       style={{ width: '100%' }}
                       placeholder={t('designer.branchNext')}
@@ -246,7 +292,9 @@ function NodeEditor({ node, nodes, onSave, onClose }: NodeEditorProps) {
               ))}
               <Button
                 size="small"
-                onClick={() => patch({ branches: [...(draft.branches ?? []), { condition: '', next: '' }] })}
+                onClick={() =>
+                  patch({ branches: [...(draft.branches ?? []), { when: { field: '', op: 'eq', value: '' }, next: '' }] })
+                }
               >
                 {t('designer.addBranch')}
               </Button>
@@ -557,6 +605,44 @@ function DesignerForm({ definitionId, initial }: DesignerFormProps) {
   );
 }
 
+interface DesignerLoaderProps {
+  definitionId: string;
+  definition: { name: string; code: string; description: string | null };
+  currentVersionId: string | null;
+}
+
+function DesignerLoader({ definitionId, definition, currentVersionId }: DesignerLoaderProps) {
+  const versionQuery = useQuery({
+    queryKey: ['sand-workflow', 'version', definitionId, currentVersionId],
+    queryFn: () => getVersion(definitionId, currentVersionId ?? ''),
+    enabled: currentVersionId !== null,
+    retry: 1,
+  });
+
+  if (currentVersionId !== null && versionQuery.isPending) {
+    return (
+      <div style={{ padding: 48, textAlign: 'center' }}>
+        <Spin size="large" />
+      </div>
+    );
+  }
+  const flow =
+    versionQuery.data && Array.isArray(versionQuery.data.flow?.nodes) && versionQuery.data.flow.nodes.length > 0
+      ? { version: 1 as const, nodes: versionQuery.data.flow.nodes }
+      : emptyGraph();
+  return (
+    <DesignerForm
+      definitionId={definitionId}
+      initial={{
+        name: definition.name,
+        code: definition.code,
+        description: definition.description ?? '',
+        flow,
+      }}
+    />
+  );
+}
+
 export default function DesignerPage() {
   const { t } = useTranslation('plugin-sand-workflow');
   const { definitionId } = useParams<{ definitionId: string }>();
@@ -585,21 +671,13 @@ export default function DesignerPage() {
       </Card>
     );
   }
-  const detail = detailQuery.data;
-  const flow =
-    detail.flow && Array.isArray(detail.flow.nodes) && detail.flow.nodes.length > 0
-      ? { version: 1 as const, nodes: detail.flow.nodes }
-      : emptyGraph();
+  const { definition, current_version: currentVersion } = detailQuery.data;
   return (
-    <DesignerForm
-      key={detail.id}
+    <DesignerLoader
+      key={definition.id}
       definitionId={definitionId}
-      initial={{
-        name: detail.name,
-        code: detail.code,
-        description: detail.description ?? '',
-        flow,
-      }}
+      definition={definition}
+      currentVersionId={currentVersion?.id ?? null}
     />
   );
 }

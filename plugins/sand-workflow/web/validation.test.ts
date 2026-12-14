@@ -7,9 +7,9 @@ function validGraph(): FlowGraph {
   return {
     version: 1,
     nodes: [
-      { id: 'start', type: 'start', next: 'a1' },
-      { id: 'a1', type: 'approve', assignees: [1], mode: 'any', next: 'end' },
-      { id: 'end', type: 'end' },
+      { id: 'start', type: 'start', name: '开始', next: 'a1' },
+      { id: 'a1', type: 'approve', name: '审批', assignees: [1], mode: 'any', next: 'end' },
+      { id: 'end', type: 'end', name: '结束' },
     ],
   };
 }
@@ -53,15 +53,16 @@ describe('validateFlow', () => {
     const graph: FlowGraph = {
       version: 1,
       nodes: [
-        { id: 'start', type: 'start', next: 'p1' },
+        { id: 'start', type: 'start', name: '开始', next: 'p1' },
         {
           id: 'p1',
           type: 'parallel',
+          name: '并行',
           nexts: ['a1', 'a2'],
         },
-        { id: 'a1', type: 'approve', assignees: [1], mode: 'any', next: 'end' },
-        { id: 'a2', type: 'approve', assignees: [2], mode: 'any', next: 'end' },
-        { id: 'end', type: 'end' },
+        { id: 'a1', type: 'approve', name: '审批', assignees: [1], mode: 'any', next: 'end' },
+        { id: 'a2', type: 'approve', name: '审批2', assignees: [2], mode: 'any', next: 'end' },
+        { id: 'end', type: 'end', name: '结束' },
       ],
     };
     const codes = validateFlow(graph).map((i) => i.code);
@@ -72,12 +73,12 @@ describe('validateFlow', () => {
     const graph: FlowGraph = {
       version: 1,
       nodes: [
-        { id: 'start', type: 'start', next: 'p1' },
-        { id: 'p1', type: 'parallel', nexts: ['a1', 'a2'], join: 'j1' },
-        { id: 'a1', type: 'approve', assignees: [1], mode: 'any', next: 'j1' },
-        { id: 'a2', type: 'approve', assignees: [2], mode: 'any', next: 'j1' },
-        { id: 'j1', type: 'join', next: 'end' },
-        { id: 'end', type: 'end' },
+        { id: 'start', type: 'start', name: '开始', next: 'p1' },
+        { id: 'p1', type: 'parallel', name: '并行', nexts: ['a1', 'a2'], join: 'j1' },
+        { id: 'a1', type: 'approve', name: '审批1', assignees: [1], mode: 'any', next: 'j1' },
+        { id: 'a2', type: 'approve', name: '审批2', assignees: [2], mode: 'any', next: 'j1' },
+        { id: 'j1', type: 'join', name: '汇聚', next: 'end' },
+        { id: 'end', type: 'end', name: '结束' },
       ],
     };
     expect(validateFlow(graph)).toEqual([]);
@@ -88,14 +89,14 @@ describe('validateFlow', () => {
     expect(validateFlow({ version: 1, nodes: noStart }).map((i) => i.code)).toContain('no_start');
 
     const multi = validGraph();
-    multi.nodes.push({ id: 'start2', type: 'start' });
+    multi.nodes.push({ id: 'start2', type: 'start', name: '开始2' });
     expect(validateFlow(multi).map((i) => i.code)).toContain('multi_start');
 
     const unreachable: FlowGraph = {
       version: 1,
       nodes: [
-        { id: 'start', type: 'start' },
-        { id: 'end', type: 'end' },
+        { id: 'start', type: 'start', name: '开始' },
+        { id: 'end', type: 'end', name: '结束' },
       ],
     };
     expect(validateFlow(unreachable).map((i) => i.code)).toContain('end_unreachable');
@@ -115,9 +116,9 @@ describe('validateFlow', () => {
     const graph: FlowGraph = {
       version: 1,
       nodes: [
-        { id: 'start', type: 'start', next: 'c1' },
-        { id: 'c1', type: 'condition', branches: [{ condition: '', next: 'end' }] },
-        { id: 'end', type: 'end' },
+        { id: 'start', type: 'start', name: '开始', next: 'c1' },
+        { id: 'c1', type: 'condition', name: '条件', branches: [{ when: { field: '', op: 'eq', value: 1 }, next: 'end' }] },
+        { id: 'end', type: 'end', name: '结束' },
       ],
     };
     const codes = validateFlow(graph).map((i) => i.code);
