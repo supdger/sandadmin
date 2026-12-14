@@ -140,6 +140,50 @@ final class PluginChecker
         if ($pgNames !== [] && $mysqlNames !== [] && $pgNames !== $mysqlNames) {
             $problems[] = 'PostgreSQL 与 MySQL 迁移文件序列不一致';
         }
+        $sequenceResult = $this->manifestMigrationSequence($root);
+        foreach ($sequenceResult['problems'] as $problem) {
+            $problems[] = $problem;
+        }
+        $sequence = $sequenceResult['sequence'];
+        if ($sequence !== null) {
+            $declared = array_map(static fn (string $name): string => $name . '.sql', $sequence);
+            if ($pgNames !== $declared) {
+                $problems[] = 'manifest.migrations.sequence 与 PostgreSQL 迁移文件不一致';
+            }
+            if ($mysqlNames !== $declared) {
+                $problems[] = 'manifest.migrations.sequence 与 MySQL 迁移文件不一致';
+            }
+        }
+    }
+
+    /** @return array{sequence: ?list<string>, problems: list<string>} */
+    private function manifestMigrationSequence(string $root): array
+    {
+        $text = file_get_contents($root . '/manifest.json');
+        $manifest = json_decode(is_string($text) ? $text : '', true);
+        if (!is_array($manifest)) {
+            return ['sequence' => null, 'problems' => []];
+        }
+        $migrations = $manifest['migrations'] ?? null;
+        if (!is_array($migrations) || ($migrations['path'] ?? null) !== 'migrations') {
+            return ['sequence' => null, 'problems' => ['manifest.migrations.path 必须是 migrations']];
+        }
+        $sequence = $migrations['sequence'] ?? null;
+        if (!is_array($sequence) || !array_is_list($sequence) || $sequence === []) {
+            return ['sequence' => null, 'problems' => ['manifest.migrations.sequence 必须是非空字符串列表']];
+        }
+        $names = [];
+        foreach ($sequence as $name) {
+            if (!is_string($name) || preg_match('/^\d{4}_[a-z0-9_]+$/', $name) !== 1) {
+                return ['sequence' => null, 'problems' => ['manifest.migrations.sequence 含非法迁移名']];
+            }
+            $names[] = $name;
+        }
+        if (count(array_unique($names)) !== count($names)) {
+            return ['sequence' => null, 'problems' => ['manifest.migrations.sequence 含重复迁移名']];
+        }
+
+        return ['sequence' => $names, 'problems' => []];
     }
 
     /** @return array<string, string> */

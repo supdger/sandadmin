@@ -41,6 +41,19 @@ final class PluginCheckerTest extends TestCase
         self::assertContains('PostgreSQL 回退迁移缺少成对 up：0001_create_record.down.sql', $problems);
     }
 
+    public function testFindsStaleManifestMigrationSequence(): void
+    {
+        $root = $this->makePlugin();
+        foreach ([$root . '/migrations', $root . '/migrations/mysql'] as $dir) {
+            rename($dir . '/0001_create_record.sql', $dir . '/0002_create_record.sql');
+            rename($dir . '/0001_create_record.down.sql', $dir . '/0002_create_record.down.sql');
+        }
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('manifest.migrations.sequence 与 PostgreSQL 迁移文件不一致', $problems);
+        self::assertContains('manifest.migrations.sequence 与 MySQL 迁移文件不一致', $problems);
+    }
+
     public function testFindsMissingOrgIndex(): void
     {
         $root = $this->makePlugin();
