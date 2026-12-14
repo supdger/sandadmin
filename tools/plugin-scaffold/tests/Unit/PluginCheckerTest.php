@@ -32,6 +32,15 @@ final class PluginCheckerTest extends TestCase
         self::assertContains('PostgreSQL 迁移缺少成对 down：0001_create_record.sql', $problems);
     }
 
+    public function testFindsOrphanDownMigration(): void
+    {
+        $root = $this->makePlugin();
+        unlink($root . '/migrations/0001_create_record.sql');
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('PostgreSQL 回退迁移缺少成对 up：0001_create_record.down.sql', $problems);
+    }
+
     public function testFindsMissingOrgIndex(): void
     {
         $root = $this->makePlugin();

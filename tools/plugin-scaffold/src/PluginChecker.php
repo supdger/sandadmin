@@ -120,6 +120,10 @@ final class PluginChecker
             [$label, $set] = $pair;
             foreach ($set as $name => $file) {
                 if (str_ends_with($name, '.down.sql')) {
+                    $up = substr($file, 0, -9) . '.sql';
+                    if (!is_file($up)) {
+                        $problems[] = $label . ' 回退迁移缺少成对 up：' . $name;
+                    }
                     continue;
                 }
                 $down = substr($file, 0, -4) . '.down.sql';
