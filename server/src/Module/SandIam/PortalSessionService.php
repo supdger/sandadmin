@@ -113,6 +113,7 @@ final class PortalSessionService
             if ($consent === null) {
                 throw SandIamException::invalidRequest(ErrorText::detail('iam_consent_unavailable'));
             }
+            $this->store->consumeApplicationCodes($userId, IamSql::int($consent['application_id']));
             $this->store->revokeUserApplicationFamilies($userId, IamSql::int($consent['application_id']), 'consent_revoked');
         });
     }

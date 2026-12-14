@@ -227,6 +227,7 @@ final class PasswordUserService
             }
             $this->store->updatePasswordCredential(IamSql::int($credential['id']), password_hash($password, PASSWORD_ARGON2ID));
             $this->store->bumpEndUserAuthz(IamSql::int($user['id']));
+            $this->store->consumeUserCodes(IamSql::int($user['id']));
             $this->store->revokeUserTokenFamilies(IamSql::int($user['id']), 'password_reset');
             $this->store->offlineUserPortalSessions(IamSql::int($user['id']));
         });

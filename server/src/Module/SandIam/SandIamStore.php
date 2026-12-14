@@ -322,6 +322,26 @@ final class SandIamStore
         return $this->authorizationCodeByHash($codeHash);
     }
 
+    public function consumeUserCodes(int $userId): void
+    {
+        $now = $this->dbTime();
+        $this->connection->executeStatement(
+            'UPDATE iam_authorization_code SET consumed_time = :consumed, update_time = :updated'
+            . ' WHERE user_id = :user AND consumed_time IS NULL',
+            ['consumed' => $now, 'updated' => $now, 'user' => $userId],
+        );
+    }
+
+    public function consumeApplicationCodes(int $userId, int $applicationId): void
+    {
+        $now = $this->dbTime();
+        $this->connection->executeStatement(
+            'UPDATE iam_authorization_code SET consumed_time = :consumed, update_time = :updated'
+            . ' WHERE user_id = :user AND application_id = :application AND consumed_time IS NULL',
+            ['consumed' => $now, 'updated' => $now, 'user' => $userId, 'application' => $applicationId],
+        );
+    }
+
     /** @return array<string, mixed> */
     public function createTokenFamily(int $tenantId, int $applicationId, int $userId, string $scope, string $authTime): array
     {

@@ -679,12 +679,13 @@ final class SandIamSecurityTest extends SandIamCase
         $identity = self::$kernel->portalSessions->authenticate(IamSql::str($portal['session_token']));
         $application = self::$kernel->store->applicationByClientId($fixture['client_id']);
         self::assertNotNull($application);
+        $pkce = self::pkce();
         $authorizeInput = [
             'client_id' => $fixture['client_id'],
             'redirect_uri' => 'https://client.example/callback',
             'response_type' => 'code',
             'scope' => 'openid profile',
-            'code_challenge' => self::pkce()['challenge'],
+            'code_challenge' => $pkce['challenge'],
             'code_challenge_method' => 'S256',
         ];
 
@@ -724,6 +725,19 @@ final class SandIamSecurityTest extends SandIamCase
             IamSql::int($identity['user']['id']),
             IamSql::int($center['authorized_apps'][0]['id'] ?? null),
         );
+        try {
+            self::$kernel->oauth->token([
+                'client_id' => $fixture['client_id'],
+                'client_secret' => $fixture['client_secret'],
+                'grant_type' => 'authorization_code',
+                'code' => IamSql::str($grant['code']),
+                'redirect_uri' => 'https://client.example/callback',
+                'code_verifier' => $pkce['verifier'],
+            ]);
+            self::fail('撤销授权后，未交换授权码不得继续换新令牌家族');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_grant', $error->oauthError);
+        }
         try {
             self::$kernel->users->authenticateAccessToken($fixture['access_token']);
             self::fail('撤销授权后，该应用已签发令牌家族必须失效');
@@ -1021,6 +1035,15 @@ final class SandIamSecurityTest extends SandIamCase
         self::assertNull($missing['reset_token']);
 
         $portal = self::$kernel->portalSessions->login($fixture['tenant_code'], $fixture['login_name'], $fixture['password']);
+        $pkce = self::pkce();
+        $outstanding = self::$kernel->oauth->authorize([
+            'client_id' => $fixture['client_id'],
+            'redirect_uri' => 'https://client.example/callback',
+            'response_type' => 'code',
+            'scope' => 'openid profile',
+            'code_challenge' => $pkce['challenge'],
+            'code_challenge_method' => 'S256',
+        ], $fixture['access_token']);
         $reset = self::$kernel->users->requestPasswordReset($fixture['tenant_code'], $fixture['login_name']);
         self::assertTrue((bool) $reset['created']);
         $resetToken = $reset['reset_token'];
@@ -1028,6 +1051,19 @@ final class SandIamSecurityTest extends SandIamCase
         $nextPassword = 'reset-password-' . bin2hex(random_bytes(5));
         self::$kernel->users->resetPassword($fixture['tenant_code'], $fixture['login_name'], $resetToken, $nextPassword);
 
+        try {
+            self::$kernel->oauth->token([
+                'client_id' => $fixture['client_id'],
+                'client_secret' => $fixture['client_secret'],
+                'grant_type' => 'authorization_code',
+                'code' => IamSql::str($outstanding['code']),
+                'redirect_uri' => 'https://client.example/callback',
+                'code_verifier' => $pkce['verifier'],
+            ]);
+            self::fail('重置密码后，未交换授权码不得继续换新令牌家族');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_grant', $error->oauthError);
+        }
         try {
             self::$kernel->users->resetPassword($fixture['tenant_code'], $fixture['login_name'], $resetToken, $nextPassword);
             self::fail('找回密码票据必须一次性消费');
