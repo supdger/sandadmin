@@ -60,7 +60,7 @@ final class AiCoreIntegrationTest extends TestCase
         $roleId = 0;
         $actorId = 0;
         try {
-            AiTestSchema::recreate($conn);
+            AiTestSchema::reset($conn);
             AiTestSchema::seedOrgs($conn, [1, 2]);
             [$deptId, $roleId, $actorId] = $this->seedActor($conn);
             $server = LocalHttpServer::start(dirname(__DIR__, 3) . '/Support/Ai/openai_test_server.php');
@@ -162,7 +162,7 @@ final class AiCoreIntegrationTest extends TestCase
             if ($deptId > 0) {
                 $conn->delete('sand_system_dept', ['id' => $deptId]);
             }
-            AiTestSchema::drop($conn);
+            AiTestSchema::reset($conn);
             if ($server instanceof LocalHttpServer) {
                 $server->stop();
             }

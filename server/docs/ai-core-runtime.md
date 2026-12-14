@@ -281,5 +281,17 @@ CREATE INDEX ix_sand_ai_quota_lease_expire_time ON sand_ai_quota_lease (expire_t
 ## 8. 明确不做的事
 
 - 本文不授权执行生产建库或迁移。
-- 当前核心运行层不新增 HTTP 管理接口、不新增前端页面、不接入真实供应商密钥。
+- 0033 核心运行层本身不新增 HTTP 管理接口、不新增前端页面、不接入真实供应商密钥；0037 起的真实接入口径见下节。
 - 工具审计不是业务审计日志的替代品；需要进入统一审计检索时，由上层把 `AiToolEvent` 再映射到审计 sink。
+
+## 9. 真实供应商、会话与 SSE 配置口径（0037）
+
+SandAI 后台配置入口使用 `/api/admin/v1/ai/providers` 与 `/api/admin/v1/ai/conversations`。`driver=openai` 覆盖 OpenAI 兼容接口（含 DeepSeek、OpenRouter），`driver=anthropic` 使用 Anthropic Messages API。`endpoint` 可以填供应商根地址或带 `/v1` 的地址，系统统一补全到 `/v1/models`、`/v1/chat/completions` 或 `/v1/messages`。
+
+API Key 只以宿主 `SAND_CRYPTO_KEY` 信封加密密文落入 `sand_ai_provider.key_ciphertext`，并绑定组织号；接口只返回 `has_key` 与 `key_last4`。密钥不进入日志、审计、异常、SSE 帧或工具结果。更换密钥时在编辑请求中重新提交 `api_key`；不提交该字段则保留原密文。
+
+出站地址先过 SSRF 闸门：只允许 `http/https`，禁止环回、私网、链路本地、组播、保留与云元数据地址；连接时钉住已解析 IP，TLS 仍按原主机名校验证书。测试连接返回真实延迟与中文原因，不把上游响应原文或密钥回显给前端。
+
+会话与消息落 `sand_ai_conversation`、`sand_ai_message`，雪花编号在接口统一输出字符串；所有读改同时带 `org_id` 与操作人 `actor_id`。当前宿主仍是单组织部署，后台入口使用 `SingleOrgContext::DEFAULT_ORG_ID`；仓储与服务已经按组织字段隔离，未来多组织身份落地时不得放宽这层查询。SSE 对话帧为 `delta`、`tool_start`、`tool_result`、`a2ui`、`error`、`done`。A2UI 只放行 v1.0 官方信封与 Card/Column/Row/List/Text/Divider/Button 白名单子集，未知组件、未知字段、内联危险文本和危险协议一律拒绝。
+
+内置只读工具为 `system_health`、`audit_log_summary`、`task_queue_status`、`org_role_stats`。每次调用仍走 `AiToolSandbox`：组织归属、真实权限码、输入输出 Schema、脱敏与审计一项不绕过。对应权限码分别是 `ai:health:index`、`ai:audit:index`、`ai:task:index`、`ai:org:index`。
