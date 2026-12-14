@@ -13,13 +13,12 @@ import { Loading } from '@/components/Loading';
 import { env } from '@/config/env';
 import { useMe } from '@/hooks/useMe';
 import { isAdminApiError } from '@/lib/adminClient';
-import { clearToken, getToken } from '@/lib/authToken';
+import { clearToken } from '@/lib/authToken';
 
 export default function ForceChangePasswordPage() {
   const { t } = useTranslation('auth');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const token = getToken();
   const me = useMe();
   const policyQuery = useQuery({ queryKey: ['passwordPolicy'], queryFn: getPasswordRule });
   const formApi = useRef<FormApi<Record<string, unknown>> | null>(null);
@@ -46,9 +45,6 @@ export default function ForceChangePasswordPage() {
       });
   }, [policy, t]);
 
-  if (!token) {
-    return <Navigate to="/login" replace />;
-  }
   if (me.isPending || policyQuery.isPending) {
     return <Loading fullPage />;
   }
@@ -79,7 +75,7 @@ export default function ForceChangePasswordPage() {
       Toast.success(t('forceChange.success'));
       clearToken();
       queryClient.clear();
-      navigate('/login', { replace: true });
+      navigate('/', { replace: true });
     } catch (e) {
       setError(isAdminApiError(e) ? e.message : t('common:errors.system.message'));
       if (isAdminApiError(e) && e.fields) {

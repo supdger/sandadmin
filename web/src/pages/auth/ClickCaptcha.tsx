@@ -17,10 +17,9 @@ export interface ClickCaptchaProps {
 }
 
 /**
- * Self-hosted click-to-select captcha ("自研极简点选验证码"): the mock
- * backend returns an inline SVG with scattered characters and keeps the
- * expected centers; the user clicks them in order and the points are
- * verified server-side. No third-party service is involved.
+ * Self-hosted click-to-select captcha ("自研极简点选验证码"): the backend
+ * returns a raster image with scattered characters; the user clicks them in
+ * order and the points are verified server-side. No third-party service is involved.
  */
 export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
   const { t } = useTranslation('auth');
@@ -68,6 +67,8 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
           setVerifying(false);
           if (ok) {
             setPassed(true);
+            setFailed(false);
+            setFailMessage(null);
             onVerified(captcha.captchaId, next);
           } else {
             setFailed(true);

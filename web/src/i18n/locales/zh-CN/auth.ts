@@ -89,6 +89,6 @@ export default {
     required: '这一项必填',
     mismatch: '两次输入的密码不一样',
     submit: '确认修改',
-    success: '密码已修改，请用新密码重新登录',
+    success: '密码已修改',
   },
 } as const;
