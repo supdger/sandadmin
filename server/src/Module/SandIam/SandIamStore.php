@@ -702,7 +702,7 @@ final class SandIamStore
         return $consent;
     }
 
-    public function revokeUserApplicationTokenFamilies(int $userId, int $applicationId, string $reason): void
+    public function revokeUserApplicationFamilies(int $userId, int $applicationId, string $reason): void
     {
         $rows = $this->connection->fetchFirstColumn(
             'SELECT id FROM iam_token_family WHERE user_id = :user_id AND application_id = :application_id AND state = :state',

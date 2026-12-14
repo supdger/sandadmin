@@ -126,7 +126,7 @@ final class SandIamController
             if ($portalToken === null) {
                 return $this->success(302, [], ['Location' => '/portal/login?next=' . rawurlencode($request->uri())]);
             }
-            $identity = $this->runtime()->portalSessions->authenticate($portalToken);
+            $identity = $this->requireAuthPortal($request);
             $result = $this->runtime()->oauth->authorizePortal(
                 $input,
                 $identity['user'],
@@ -235,7 +235,7 @@ final class SandIamController
     public function securityCenter(Request $request): Response
     {
         try {
-            $identity = $this->portalIdentity($request);
+            $identity = $this->requireAuthPortal($request);
             $result = $this->runtime()->portalSessions->securityCenter(
                 IamSql::int($identity['user']['id']),
                 IamSql::int($identity['session']['id']),
@@ -252,7 +252,7 @@ final class SandIamController
     {
         try {
             $this->assertPortalCsrf($request);
-            $identity = $this->portalIdentity($request);
+            $identity = $this->requireAuthPortal($request);
             $this->runtime()->portalSessions->offlineSession(
                 IamSql::int($identity['user']['id']),
                 IamSql::int($session_id),
@@ -268,7 +268,7 @@ final class SandIamController
     {
         try {
             $this->assertPortalCsrf($request);
-            $identity = $this->portalIdentity($request);
+            $identity = $this->requireAuthPortal($request);
             $this->runtime()->portalSessions->revokeConsent(
                 IamSql::int($identity['user']['id']),
                 IamSql::int($consent_id),
@@ -283,7 +283,7 @@ final class SandIamController
     public function consentStatus(Request $request): Response
     {
         try {
-            $identity = $this->portalIdentity($request);
+            $identity = $this->requireAuthPortal($request);
             $status = $this->runtime()->oauth->consentStatus($this->query($request), $identity['user']);
 
             return $this->success(200, $status);
@@ -296,7 +296,7 @@ final class SandIamController
     {
         try {
             $this->assertPortalCsrf($request);
-            $identity = $this->portalIdentity($request);
+            $identity = $this->requireAuthPortal($request);
             $this->runtime()->oauth->approveConsent($this->body($request), $identity['user']);
 
             return $this->success(200, ['approved' => true]);
@@ -509,7 +509,7 @@ final class SandIamController
     }
 
     /** @return array{user:array<string,mixed>,tenant:array<string,mixed>,session:array<string,mixed>} */
-    private function portalIdentity(Request $request): array
+    private function requireAuthPortal(Request $request): array
     {
         $token = $this->portalToken($request);
         if ($token === null) {

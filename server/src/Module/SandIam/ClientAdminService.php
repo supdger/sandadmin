@@ -64,9 +64,9 @@ final class ClientAdminService
         }
         $normalized = ScopePolicy::normalize($scopes);
         $this->store->updateApplication(IamSql::int($application['id']), $name, $redirectUris, $normalized);
-        $updated = $this->users->requireApplication($clientId);
+        $current = $this->users->requireApplication($clientId);
 
-        return $this->publicApplication($updated);
+        return $this->publicApplication($current);
     }
 
     /** @return array{client_id:string,client_secret:string} */

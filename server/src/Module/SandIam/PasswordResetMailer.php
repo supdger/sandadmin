@@ -83,8 +83,7 @@ final readonly class PasswordResetMailer
     /** @return array{password_reset_subject:string,password_reset_body:string} */
     private static function mailText(): array
     {
-        $file = dirname(__DIR__, 3) . '/resource/translations/zh_CN/iam_mail.php';
-        $text = require $file;
+        $text = require dirname(__DIR__, 3) . '/resource/translations/zh_CN/iam_mail.php';
         if (!is_array($text)
             || !is_string($text['password_reset_subject'] ?? null)
             || !is_string($text['password_reset_body'] ?? null)

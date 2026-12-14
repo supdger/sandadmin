@@ -954,7 +954,7 @@ final class SandIamSecurityTest extends SandIamCase
         } catch (SandIamException $error) {
             self::assertSame('invalid_client', $error->oauthError);
         }
-        $newSecretGrant = self::$kernel->oauth->authorizePortal([
+        $rotatedGrant = self::$kernel->oauth->authorizePortal([
             'client_id' => $managedClientId,
             'redirect_uri' => 'https://managed.example/callback',
             'response_type' => 'code',
@@ -966,20 +966,20 @@ final class SandIamSecurityTest extends SandIamCase
             'client_id' => $managedClientId,
             'client_secret' => IamSql::str($rotated['client_secret']),
             'grant_type' => 'authorization_code',
-            'code' => IamSql::str($newSecretGrant['code']),
+            'code' => IamSql::str($rotatedGrant['code']),
             'redirect_uri' => 'https://managed.example/callback',
             'code_verifier' => $pkce['verifier'],
         ]);
         self::assertArrayHasKey('access_token', $exchanged);
 
-        $updated = self::$kernel->clients->update(
+        $changed = self::$kernel->clients->update(
             $fixture['access_token'],
             $managedClientId,
             '第二阶段自建应用改名',
             ['https://managed.example/new-callback'],
             ['openid'],
         );
-        self::assertSame('第二阶段自建应用改名', $updated['name'] ?? null);
+        self::assertSame('第二阶段自建应用改名', $changed['name'] ?? null);
         try {
             self::$kernel->oauth->authorize([
                 'client_id' => $managedClientId,
