@@ -15,7 +15,7 @@ declare(strict_types=1);
  * @license   http://www.opensource.org/licenses/mit-license.php MIT License
  */
 
-return [
+$bootstraps = [
     // 必须最先执行：生产环境开启 debug 时拒绝启动（安全 P0-F4）。
     app\bootstrap\ProductionDebugGuard::class,
     // 契约生成物与源一致性守卫：不一致 fail-closed 拒启。
@@ -37,3 +37,20 @@ return [
     support\bootstrap\Session::class,
     Webman\ThinkOrm\ThinkOrm::class,
 ];
+
+// SAND-DEV-BEGIN
+// 真实 HTTP 测试在 worker fork 后装配进程内发号器；生产制品整段剔除。
+$appEnv = getenv('APP_ENV');
+if (
+    defined('SAND_DEV_BUILD')
+    && SAND_DEV_BUILD
+    && getenv('SAND_TEST_SNOWFLAKE_BOOTSTRAP') === '1'
+    && is_string($appEnv)
+    && in_array(strtolower(trim($appEnv)), ['local', 'test'], true)
+    && class_exists(\Sandadmin\Tests\Support\TestSnowflakeBootstrap::class)
+) {
+    $bootstraps[] = \Sandadmin\Tests\Support\TestSnowflakeBootstrap::class;
+}
+// SAND-DEV-END
+
+return $bootstraps;

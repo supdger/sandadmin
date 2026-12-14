@@ -92,6 +92,7 @@ rm sandadmin-artd/src/utils/devSurface.ts
 rm sandadmin-artd/src/**/*.test.ts
 
 # ── 含哨兵块的生产文件（剔除块后随包发布）─────────────────────
+strip server/config/bootstrap.php
 strip server/config/route.php
 strip server/support/bootstrap.php
 strip server/src/Http/BizKernel.php

@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:eecbe09f48b14ebc5dd9b8978499912d3dbfd138cd655d08ec6f2c768f5b04c9
+// 源哈希: sha256:ee70fc78a65865aa1b29bcdeee77ae989469235241ffb897e18115dd4e332af7
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -138,6 +138,32 @@ final class ContractSurfaceTest extends TestCase
             'GET /api/admin/v1/system/update/probe',
             'POST /api/admin/v1/system/update/start',
             'PUT /api/admin/v1/scheduled-tasks/{code}',
+            'POST /api/iam/v1/users/register',
+            'POST /api/iam/v1/auth/login',
+            'GET /api/iam/v1/users/me',
+            'PUT /api/iam/v1/users/me',
+            'POST /api/iam/v1/users/me/freeze',
+            'POST /api/iam/v1/auth/portal-login',
+            'POST /api/iam/v1/auth/logout',
+            'POST /api/iam/v1/auth/password-reset/request',
+            'POST /api/iam/v1/auth/password-reset/confirm',
+            'GET /api/iam/v1/users/me/security',
+            'POST /api/iam/v1/users/me/sessions/{session_id}/offline',
+            'POST /api/iam/v1/users/me/authorized-apps/{consent_id}/revoke',
+            'GET /api/iam/v1/oauth/consent',
+            'POST /api/iam/v1/oauth/consent',
+            'GET /api/iam/v1/oauth/userinfo',
+            'POST /api/iam/v1/oauth/userinfo',
+            'POST /api/iam/v1/oauth/revoke',
+            'POST /api/iam/v1/oauth/introspect',
+            'GET /api/iam/v1/clients',
+            'POST /api/iam/v1/clients',
+            'PUT /api/iam/v1/clients/{client_id}',
+            'POST /api/iam/v1/clients/{client_id}/secret-rotation',
+            'GET /api/iam/v1/oauth/authorize',
+            'POST /api/iam/v1/oauth/token',
+            'GET /.well-known/jwks.json',
+            'GET /.well-known/openid-configuration',
         ];
         $actual = ContractAssertions::listGeneratedRoutes();
         foreach ($expected as $route) {

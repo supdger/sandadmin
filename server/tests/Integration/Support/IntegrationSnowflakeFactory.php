@@ -89,13 +89,18 @@ final class IntegrationSnowflakeFactory
         return $generator;
     }
 
-    /** 当前租约仍可用就复用；只在缺失或已熔断时重新领取。 */
+    /** 本工厂领取的租约仍可用就复用；缺失、外来许可或已熔断时重新领取。 */
     public static function ensureRuntime(): LeasedSnowflake
     {
         if (SnowflakeRuntime::hasGenerator()) {
             try {
                 $generator = SnowflakeRuntime::generator();
-                $remainingMs = $generator->window()->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
+                if ($generator !== self::$active) {
+                    return self::remountRuntime();
+                }
+                $monoRemainingMs = $generator->window()->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
+                $wallRemainingMs = $generator->window()->endMs - (int) floor(microtime(true) * 1000);
+                $remainingMs = min($monoRemainingMs, $wallRemainingMs);
                 if (!$generator->stopped() && $remainingMs > 0) {
                     if (!$generator->isReady() || $remainingMs < 5_000) {
                         $generator->renew();
