@@ -59,7 +59,7 @@ EOF
   chmod 600 "$ENV_FILE"
 fi
 
-COMPOSE=(docker compose --env-file "$ENV_FILE" -f "$ROOT_DIR/deploy/compose.fullstack.yml")
+COMPOSE=(docker compose --project-name sandadmin-fullstack --env-file "$ENV_FILE" -f "$ROOT_DIR/deploy/compose.fullstack.yml")
 if [[ "$DB_TYPE" == "mysql" ]]; then
   COMPOSE+=( -f "$ROOT_DIR/deploy/compose.fullstack.mysql.yml" )
 fi

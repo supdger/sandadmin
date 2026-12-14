@@ -103,8 +103,8 @@ if [[ -f "$STATE_FILE" ]] && [[ "$(cat "$STATE_FILE")" != "$DB_TYPE" ]] && [[ "$
   exit 1
 fi
 
-COMPOSE=(docker compose --env-file "$ENV_FILE" -f "$ROOT_DIR/deploy/compose.fullstack.yml")
-COMPOSE_FILES_TEXT="-f deploy/compose.fullstack.yml"
+COMPOSE=(docker compose --project-name sandadmin-fullstack --env-file "$ENV_FILE" -f "$ROOT_DIR/deploy/compose.fullstack.yml")
+COMPOSE_FILES_TEXT="--project-name sandadmin-fullstack -f deploy/compose.fullstack.yml"
 if [[ "$DB_TYPE" == "mysql" ]]; then
   COMPOSE+=( -f "$ROOT_DIR/deploy/compose.fullstack.mysql.yml" )
   COMPOSE_FILES_TEXT="$COMPOSE_FILES_TEXT -f deploy/compose.fullstack.mysql.yml"
