@@ -74,6 +74,9 @@ final class ClientAdminService
     {
         $authenticated = $this->requireClientWriter($accessToken);
         $application = $this->requireOwnedApplication($authenticated, $clientId);
+        if (($application['client_secret_hash'] ?? null) === null) {
+            throw SandIamException::invalidRequest(ErrorText::detail('iam_public_secret_forbidden'));
+        }
         $secret = 'siam_secret_' . bin2hex(random_bytes(24));
         $this->store->rotateApplicationSecret(IamSql::int($application['id']), password_hash($secret, PASSWORD_ARGON2ID));
 

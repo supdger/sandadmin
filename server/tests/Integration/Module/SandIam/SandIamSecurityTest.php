@@ -929,6 +929,24 @@ final class SandIamSecurityTest extends SandIamCase
         $managedClientId = IamSql::str($managed['client_id']);
         self::assertSame(['openid', 'profile'], ScopePolicy::applicationScopes($managed));
 
+        $publicCreated = self::$kernel->clients->create(
+            $fixture['access_token'],
+            $fixture['tenant_code'],
+            '第二阶段公共应用',
+            ['https://public.example/callback'],
+            true,
+            ['openid'],
+        );
+        try {
+            self::$kernel->clients->rotateSecret(
+                $fixture['access_token'],
+                IamSql::str(($publicCreated['application'] ?? [])['client_id'] ?? null),
+            );
+            self::fail('公共客户端不得轮换出不存在的密钥');
+        } catch (SandIamException $error) {
+            self::assertSame('invalid_request', $error->oauthError);
+        }
+
         try {
             self::$kernel->clients->create(
                 $fixture['access_token'],

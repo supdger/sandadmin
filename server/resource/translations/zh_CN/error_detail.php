@@ -68,6 +68,7 @@ return [
     'iam_pkce_invalid' => 'PKCE 校验失败',
     'iam_pkce_required' => '必须使用 S256 PKCE',
     'iam_portal_csrf_invalid' => '门户请求未通过安全校验',
+    'iam_public_secret_forbidden' => '公共客户端没有密钥，不能轮换密钥',
     'iam_redirect_https_required' => '回调地址必须使用 HTTPS',
     'iam_redirect_invalid' => '回调地址格式不正确',
     'iam_redirect_not_whitelisted' => '回调地址不在白名单内',
