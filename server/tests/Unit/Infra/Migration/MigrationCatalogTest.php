@@ -79,6 +79,41 @@ final class MigrationCatalogTest extends TestCase
         MigrationCatalog::load(['host' => self::FIXTURE_DIR . '/nope']);
     }
 
+
+    public function testRequiresContinuousVersions(): void
+    {
+        $dir = $this->scratchDir();
+        file_put_contents($dir . '/0001_create_alpha.sql', 'SELECT 1;');
+        file_put_contents($dir . '/0003_add_beta.sql', 'SELECT 1;');
+        file_put_contents($dir . '/0003_add_beta.down.sql', 'SELECT 1;');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('必须从 0001 连续');
+        MigrationCatalog::load(['host' => $dir]);
+    }
+
+    public function testHistoricalHostBaselineIsOnlyMissingDownException(): void
+    {
+        $dir = $this->scratchDir();
+        foreach (['0001', '0002', '0003'] as $version) {
+            file_put_contents($dir . '/' . $version . '_base_' . $version . '.sql', 'SELECT 1;');
+        }
+        file_put_contents($dir . '/0004_add_beta.sql', 'SELECT 1;');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('只有宿主已发布 0001–0003 允许无 down');
+        MigrationCatalog::load(['host' => $dir]);
+    }
+
+    public function testNonHostNamespaceCannotUseHistoricalException(): void
+    {
+        $dir = $this->scratchDir();
+        file_put_contents($dir . '/0001_create_alpha.sql', 'SELECT 1;');
+
+        $this->expectException(\InvalidArgumentException::class);
+        MigrationCatalog::load(['plugin' => $dir]);
+    }
+
     private function scratchDir(): string
     {
         $dir = sys_get_temp_dir() . '/sand_migration_test_' . bin2hex(random_bytes(6));

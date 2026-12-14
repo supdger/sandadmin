@@ -10,7 +10,8 @@ namespace Sandadmin\Infra\Db;
 use Doctrine\DBAL\Driver\Connection as ConnectionInterface;
 use Doctrine\DBAL\Driver\PDO\Exception;
 use Doctrine\DBAL\Driver\PDO\Result;
-use Doctrine\DBAL\Driver\Statement;
+use Doctrine\DBAL\Driver\Statement as StatementInterface;
+use Sandadmin\Infra\Db\Observation\ObservingPdoStatement;
 
 /**
  * DBAL 驱动连接代理：每次调用经 ProcessDatabase 取当前 PDO。
@@ -22,15 +23,18 @@ final class ProcessPdoConnection implements ConnectionInterface
     {
     }
 
-    public function prepare(string $sql): Statement
+    public function prepare(string $sql): StatementInterface
     {
         try {
             $statement = $this->database->pdo()->prepare($sql);
+            if ($statement instanceof ObservingPdoStatement || $statement instanceof SlowPdoStatement) {
+                $statement->suppressObservation();
+            }
             if (!$statement instanceof \PDOStatement) {
                 throw new \PDOException('数据库预处理失败');
             }
 
-            return new ProcessPdoStatement(new \Doctrine\DBAL\Driver\PDO\Statement($statement), $this->database);
+            return new ProcessPdoStatement($statement, $this->database, $this->database->generation());
         } catch (\PDOException $error) {
             throw $this->convert($error);
         }
@@ -40,7 +44,7 @@ final class ProcessPdoConnection implements ConnectionInterface
     {
         $started = microtime(true);
         try {
-            $statement = $this->database->pdo()->query($sql);
+            $statement = DatabaseControl::query($this->database->pdo(), $sql);
             if (!$statement instanceof \PDOStatement) {
                 throw new \PDOException('数据库查询失败');
             }
@@ -71,7 +75,7 @@ final class ProcessPdoConnection implements ConnectionInterface
     {
         $started = microtime(true);
         try {
-            $result = $this->database->pdo()->exec($sql);
+            $result = DatabaseControl::exec($this->database->pdo(), $sql);
             if ($result === false) {
                 throw new \PDOException('数据库执行失败');
             }

@@ -3,11 +3,12 @@
         "<contract-generated> 本文件由 tools/contract-build 生成，请勿手改；",
         "改了会在契约一致性门禁（tools/contract-build --check）被打回。",
         "源: contract/openapi.yaml",
-        "源哈希: sha256:1dbad8e2fd4480bbd3a4964fd929d1c22043a71d52c181fb19c5776a5f854b30",
+        "源哈希: sha256:ee70fc78a65865aa1b29bcdeee77ae989469235241ffb897e18115dd4e332af7",
         "生成器: contract-build v1"
     ],
     "routes": [
         "plugin/sandadmin/config/route.php",
         "plugin/sandpackage/config/route.php"
-    ]
+    ],
+    "bindings": []
 }

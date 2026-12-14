@@ -111,13 +111,15 @@ final class PhpEmit
      * 会被 TypePHP 门禁判动态加载，纯数据文件不需要任何豁免。
      * _comment 逐行嵌入与其他产物相同的头行，parseHeader 的正则照样命中。
      * @param list<string> $entries
+     * @param list<array{plugin: string, method: string, path: string, handler: string}> $bindings
      * @param list<string> $sourceLabels
      */
-    public static function emitPluginRoutes(array $entries, array $sourceLabels, string $sourceHash): string
+    public static function emitPluginRoutes(array $entries, array $bindings, array $sourceLabels, string $sourceHash): string
     {
         $manifest = [
             '_comment' => SourceHash::headerLines($sourceLabels, $sourceHash),
             'routes' => $entries,
+            'bindings' => $bindings,
         ];
         $encoded = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($encoded === false) {
@@ -128,13 +130,109 @@ final class PhpEmit
     }
 
     /**
+     * 插件 HTTP 静态执行器。每个登记处理器在生成代码里显式 new、显式调用，
+     * 宿主运行期不存在动态类实例化或动态方法调用。
+     * @param list<array{plugin: string, method: string, path: string, handler: string}> $bindings
+     * @param list<string> $sourceLabels
+     */
+    public static function emitPluginHttpInvoker(array $bindings, array $sourceLabels, string $sourceHash): string
+    {
+        $handlers = [];
+        foreach ($bindings as $binding) {
+            $handler = $binding['handler'];
+            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*$/', $handler) !== 1) {
+                throw new \RuntimeException('插件 HTTP 处理器键不是可静态生成的类方法：' . $handler);
+            }
+            $handlers[$handler] = true;
+        }
+        ksort($handlers);
+
+        $lines = ['<?php', '', 'declare(strict_types=1);', ''];
+        foreach (SourceHash::headerLines($sourceLabels, $sourceHash) as $line) {
+            $lines[] = '// ' . $line;
+        }
+        $lines[] = '';
+        $lines[] = 'namespace Sandadmin\Contract\Generated;';
+        $lines[] = '';
+        $lines[] = 'use Sandadmin\Application\Plugin\PluginHttpInvokerInterface;';
+        $lines[] = 'use Sandadmin\Infra\Db\Connection\ConnectionAccessException;';
+        $lines[] = 'use Sandadmin\Infra\Db\Connection\ConnectionRegistry;';
+        $lines[] = 'use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;';
+        $lines[] = 'use Webman\Http\Request;';
+        $lines[] = 'use Webman\Http\Response;';
+        $lines[] = '';
+        $lines[] = '/** 契约产物静态执行器：只覆盖生成时登记过的插件 HTTP 处理器。 */';
+        $lines[] = 'final class PluginHttpInvoker implements PluginHttpInvokerInterface';
+        $lines[] = '{';
+        $lines[] = '    /** @param list<mixed> $routeParams */';
+        $lines[] = '    public function invoke(';
+        $lines[] = '        string $handlerKey,';
+        $lines[] = '        Request $request,';
+        $lines[] = '        PluginConnectionIdentity $identity,';
+        $lines[] = '        ConnectionRegistry $registry,';
+        $lines[] = '        array $routeParams,';
+        $lines[] = '    ): Response {';
+        $lines[] = '        switch ($handlerKey) {';
+        foreach (array_keys($handlers) as $handler) {
+            [$class, $method] = explode('::', $handler, 2);
+            $lines[] = '            case ' . var_export($handler, true) . ':';
+            $lines[] = '                return self::response((new ' . chr(92) . $class . '())->' . $method . '($request, $identity, $registry, ...$routeParams));';
+        }
+        $lines[] = '            default:';
+        $lines[] = "                throw new ConnectionAccessException('插件 HTTP 处理器未纳入契约静态执行器');";
+        $lines[] = '        }';
+        $lines[] = '    }';
+        if ($handlers !== []) {
+            $lines[] = '';
+            $lines[] = '    private static function response(mixed $response): Response';
+            $lines[] = '    {';
+            $lines[] = '        if (!$response instanceof Response) {';
+            $lines[] = "            throw new \RuntimeException('插件 HTTP 处理器必须返回 Response');";
+            $lines[] = '        }';
+            $lines[] = '';
+            $lines[] = '        return $response;';
+            $lines[] = '    }';
+        }
+        $lines[] = '}';
+        $lines[] = '';
+
+        return implode("\n", $lines);
+    }
+
+    /**
      * 插件自身路由表（写进 <插件包>/config/route.generated.php）。
+     * 不裸注册插件控制器数组：包装闭包只携带登记数据，执行体由宿主内核内部解析。
      * @param list<Operation> $operations 单插件的 operation
      * @param list<string> $sourceLabels
      */
     public static function emitPluginRouteTable(array $operations, array $sourceLabels, string $sourceHash): string
     {
-        return self::emitRoutes($operations, $sourceLabels, $sourceHash);
+        $lines = ['<?php', '', 'declare(strict_types=1);', ''];
+        foreach (SourceHash::headerLines($sourceLabels, $sourceHash) as $line) {
+            $lines[] = '// ' . $line;
+        }
+        $lines[] = '';
+        $lines[] = 'use Sandadmin\\Http\\PluginHttpEntry;';
+        $lines[] = 'use Webman\\Route;';
+        $lines[] = '';
+        $lines[] = '// Config::loadFromDir 会按 *.php 误包本表（只排除基名 route.php）：';
+        $lines[] = '// 那时无 FastRoute collector，直接注册会致命。装载标记只由';
+        $lines[] = '// config/route.php 在 Route::load 回调内定义，缺席即返回空数组、';
+        $lines[] = '// 无害并入配置树。';
+        $lines[] = "if (!defined('SAND_CONTRACT_ROUTE_LOAD')) {";
+        $lines[] = '    return [];';
+        $lines[] = '}';
+        $lines[] = '';
+        foreach ($operations as $op) {
+            $verb = strtolower($op['method']);
+            $lines[] = 'Route::' . $verb . '(' . var_export($op['path'], true)
+                . ', PluginHttpEntry::callback(' . var_export($op['method'], true)
+                . ', ' . var_export($op['path'], true)
+                . ', ' . var_export($op['handler'], true) . '));';
+        }
+        $lines[] = '';
+
+        return implode("\n", $lines);
     }
 
     /**

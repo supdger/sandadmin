@@ -65,6 +65,16 @@ if ($timezone = config('app.default_timezone')) {
     date_default_timezone_set($timezone);
 }
 
+// 宿主插件执行装配的启动期强制冻结。loadAllConfig 已经 include 过插件 config
+// （可执行 PHP），后面的插件 autoload files/bootstrap 也是执行点，所以安全不依赖
+// 「冻结前没有插件代码跑过」，而依赖首次 freeze 对任何预绑（账本/登记表/工厂）
+// 一律 fail-closed 拒启；冻结完成后进程内任何代码都无法再替换执行面。
+// 装配全部取自宿主权威来源（契约产物、宿主 file 配置、内核账本），冻结只建对象
+// 不触库；缺配置、预绑证据或冻结失败都不捕获，worker 当场拒启。
+support\Container::instance()
+    ->get(Sandadmin\Infra\Db\Connection\ConnectionRegistry::class)
+    ->freezeHostExecutionAssembly();
+
 foreach (config('autoload.files', []) as $file) {
     include_once $file;
 }
