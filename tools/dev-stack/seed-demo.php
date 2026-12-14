@@ -20,6 +20,8 @@ use Sandadmin\Infra\Db\SqlDialect;
  */
 final class DemoSeed
 {
+    private const MARKER_KEY = 'dev.seed_demo_completed';
+
     private readonly SqlDialect $dialect;
 
     /** @var array<string, int> */
@@ -51,6 +53,7 @@ final class DemoSeed
             $this->seedAnnouncements();
             $this->seedTasks();
             $this->seedInstallation();
+            $this->markSeeded();
 
             return [
                 'users' => count($this->userIds),
@@ -61,6 +64,16 @@ final class DemoSeed
                 'tasks' => 1,
             ];
         });
+    }
+
+    public function alreadySeeded(): bool
+    {
+        $keySql = $this->dialect->identifier('key');
+
+        return $this->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_setting WHERE ' . $keySql . ' = :key',
+            ['key' => self::MARKER_KEY],
+        ) > 0;
     }
 
     public function reset(): void
@@ -83,6 +96,16 @@ final class DemoSeed
         } finally {
             $this->connection->executeStatement('SET FOREIGN_KEY_CHECKS = 1');
         }
+    }
+
+    private function markSeeded(): void
+    {
+        $keySql = $this->dialect->identifier('key');
+        $this->connection->executeStatement(
+            'INSERT INTO sand_system_setting (' . $keySql . ', value, group_code) VALUES (:key, '
+            . $this->dialect->jsonParameter(':value') . ', :group_code)',
+            ['key' => self::MARKER_KEY, 'value' => json_encode(['completed' => true], JSON_THROW_ON_ERROR), 'group_code' => 'dev'],
+        );
     }
 
     private function seedDepts(): void
@@ -731,6 +754,10 @@ try {
     if (($options['reset'] ?? false) === true) {
         $seed->reset();
         echo "PASS 演示库已按 {$options['env']} 标识清空（迁移账本保留）\n";
+    }
+    if (($options['reset'] ?? false) !== true && $seed->alreadySeeded()) {
+        echo "PASS 演示数据已初始化，本次跳过；如需重建请显式使用 --reset --env=local\n";
+        exit(0);
     }
     $summary = $seed->seed();
     echo 'PASS 中文演示数据已就绪：'
