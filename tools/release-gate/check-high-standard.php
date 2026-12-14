@@ -359,6 +359,9 @@ function checkPlugins(string $root): array
             if (($apiMin !== null) !== ($apiMax !== null)) {
                 $problems[] = $app . ' versions[' . $at . '] kernel_api_min 与 kernel_api_max 必须成对出现';
             }
+            if (($apiMin !== null || $apiMax !== null) && !$hasRange) {
+                $problems[] = $app . ' versions[' . $at . '] kernel_api_min/kernel_api_max 必须是非空字符串';
+            }
             if ($hasRange) {
                 $semver = '/^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$/';
                 $minValid = preg_match($semver, (string) $apiMin) === 1;
