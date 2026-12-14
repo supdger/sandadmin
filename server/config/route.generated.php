@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:10828685f5b1251dcd45432c811f985a7899b3cc4bc1e0eb498befd6b484dece
+// 源哈希: sha256:ca5e1f9ce07bb22c677d48959a516683f021fb673bba19554f93595b285460b7
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -22,6 +22,7 @@ use Sandadmin\Http\OrgController;
 use Sandadmin\Http\PackageController;
 use Sandadmin\Http\TaskController;
 use Sandadmin\Http\UpdateProbeController;
+use Sandadmin\Module\Ai\AiAdminController;
 use app\controller\FileController;
 use Webman\Route;
 
@@ -33,6 +34,17 @@ if (!defined('SAND_CONTRACT_ROUTE_LOAD')) {
     return [];
 }
 
+Route::get('/api/admin/v1/ai/providers', [AiAdminController::class, 'providersIndex']);
+Route::post('/api/admin/v1/ai/providers', [AiAdminController::class, 'providersStore']);
+Route::put('/api/admin/v1/ai/providers/{provider_id}', [AiAdminController::class, 'providersUpdate']);
+Route::delete('/api/admin/v1/ai/providers/{provider_id}', [AiAdminController::class, 'providersDestroy']);
+Route::post('/api/admin/v1/ai/providers/{provider_id}/test', [AiAdminController::class, 'providersTest']);
+Route::get('/api/admin/v1/ai/conversations', [AiAdminController::class, 'conversationsIndex']);
+Route::post('/api/admin/v1/ai/conversations', [AiAdminController::class, 'conversationsStore']);
+Route::post('/api/admin/v1/ai/conversations/stream', [AiAdminController::class, 'conversationsStream']);
+Route::put('/api/admin/v1/ai/conversations/{conversation_id}', [AiAdminController::class, 'conversationsUpdate']);
+Route::delete('/api/admin/v1/ai/conversations/{conversation_id}', [AiAdminController::class, 'conversationsDestroy']);
+Route::get('/api/admin/v1/ai/conversations/{conversation_id}/messages', [AiAdminController::class, 'conversationsMessages']);
 Route::get('/health/live', [HealthController::class, 'live']);
 Route::get('/health/ready', [HealthController::class, 'ready']);
 Route::get('/health/release', [HealthController::class, 'release']);

@@ -25,7 +25,7 @@ use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Tests\Support\FixedClock;
 
-/** 候选表的真实库验证；测试自行建临时表并在收尾删除，不执行仓库迁移。 */
+/** 真实迁移表验证；测试只清理数据，不复刻或删除仓库迁移创建的表结构。 */
 final class DatabaseAiStoreTest extends TestCase
 {
     private const TABLES = [
@@ -45,7 +45,7 @@ final class DatabaseAiStoreTest extends TestCase
         }
         $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         try {
-            $this->createTables($conn);
+            $this->resetTables($conn);
             $clock = new FixedClock();
             $ids = new SnowflakeGenerator(1, $clock, 10);
             $usage = new DatabaseUsageRecorder($conn, $ids, $clock);
@@ -105,7 +105,7 @@ final class DatabaseAiStoreTest extends TestCase
             )));
             self::assertSame(0, $this->intValue($conn->fetchOne('SELECT COUNT(*) FROM sand_ai_quota_lease')));
         } finally {
-            $this->dropTables($conn);
+            $this->resetTables($conn);
             $conn->close();
         }
     }
@@ -121,7 +121,7 @@ final class DatabaseAiStoreTest extends TestCase
         }
         $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         try {
-            $this->createTables($conn);
+            $this->resetTables($conn);
             $conn->close();
             $startFile = sys_get_temp_dir() . '/sand-ai-quota-' . bin2hex(random_bytes(6));
             $children = [];
@@ -171,7 +171,7 @@ final class DatabaseAiStoreTest extends TestCase
             self::assertSame(2, $rejected);
             self::assertSame(2, $this->intValue($conn->fetchOne('SELECT COUNT(*) FROM sand_ai_quota_lease')));
         } finally {
-            $this->dropTables($conn);
+            $this->resetTables($conn);
             $conn->close();
         }
     }
@@ -188,7 +188,7 @@ final class DatabaseAiStoreTest extends TestCase
         }
         $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         try {
-            $this->createTables($conn);
+            $this->resetTables($conn);
             $clock = new FixedClock();
             $quota = new DatabaseQuotaStore($conn, new SnowflakeGenerator(20, $clock, 10), $clock);
             $lease = $quota->reserve(1, '2026-11', 60, 0, 100, 0, 1);
@@ -262,7 +262,7 @@ final class DatabaseAiStoreTest extends TestCase
                 ['period' => '2026-11'],
             )));
         } finally {
-            $this->dropTables($conn);
+            $this->resetTables($conn);
             if ($conn->isConnected()) {
                 $conn->close();
             }
@@ -280,7 +280,7 @@ final class DatabaseAiStoreTest extends TestCase
         }
         $conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         try {
-            $this->createTables($conn);
+            $this->resetTables($conn);
             $clock = new FixedClock();
             $nonce = hash('sha256', 'nonce-concurrent-ai');
             (new DatabaseConfirmationStore($conn, $clock))->put($nonce, $clock->now()->getTimestamp() + 100);
@@ -329,7 +329,7 @@ final class DatabaseAiStoreTest extends TestCase
             self::assertSame(1, $success);
             self::assertSame(1, $rejected);
         } finally {
-            $this->dropTables($conn);
+            $this->resetTables($conn);
             $conn->close();
         }
     }
@@ -351,84 +351,10 @@ final class DatabaseAiStoreTest extends TestCase
         }
     }
 
-    private function createTables(Connection $conn): void
-    {
-        $this->dropTables($conn);
-        $driver = (string) ($conn->getParams()['driver'] ?? '');
-        $time = $driver === 'pdo_mysql' ? 'datetime' : 'timestamptz';
-        $bool = $driver === 'pdo_mysql' ? 'tinyint(1)' : 'boolean';
-        $conn->executeStatement("CREATE TABLE sand_ai_usage (
-            id bigint PRIMARY KEY,
-            org_id bigint NOT NULL,
-            scene varchar(64) NOT NULL,
-            operation varchar(16) NOT NULL,
-            provider varchar(64) NOT NULL,
-            model varchar(128) NOT NULL,
-            prompt_tokens bigint NOT NULL,
-            completion_tokens bigint NOT NULL,
-            cost_micros bigint NOT NULL,
-            currency char(3) NOT NULL,
-            latency_ms integer NOT NULL,
-            succeeded {$bool} NOT NULL,
-            failure_kind varchar(32) NULL,
-            request_id varchar(128) NOT NULL,
-            create_time {$time} NOT NULL
-        )");
-        $conn->executeStatement("CREATE TABLE sand_ai_tool_audit (
-            id bigint PRIMARY KEY,
-            org_id bigint NOT NULL,
-            actor_id bigint NOT NULL,
-            request_id varchar(128) NOT NULL,
-            tool varchar(64) NOT NULL,
-            tier varchar(16) NOT NULL,
-            state varchar(16) NOT NULL,
-            error_code varchar(64) NULL,
-            input_digest char(64) NOT NULL,
-            output_digest char(64) NOT NULL,
-            latency_ms integer NOT NULL,
-            create_time {$time} NOT NULL
-        )");
-        $conn->executeStatement("CREATE TABLE sand_ai_confirmation (
-            nonce_hash char(64) PRIMARY KEY,
-            expire_time {$time} NOT NULL,
-            create_time {$time} NOT NULL
-        )");
-        $conn->executeStatement("CREATE TABLE sand_ai_org_config (
-            org_id bigint PRIMARY KEY,
-            enabled {$bool} NOT NULL,
-            total_context_tokens integer NOT NULL,
-            reserve_output_tokens integer NOT NULL,
-            period_token_quota bigint NOT NULL,
-            cost_quota_micros bigint NOT NULL,
-            cost_currency char(3) NOT NULL,
-            create_time {$time} NOT NULL,
-            update_time {$time} NOT NULL,
-            delete_time {$time} NULL
-        )");
-        $conn->executeStatement("CREATE TABLE sand_ai_quota (
-            org_id bigint NOT NULL,
-            period_month varchar(7) NOT NULL,
-            used_tokens bigint NOT NULL,
-            used_cost_micros bigint NOT NULL,
-            create_time {$time} NOT NULL,
-            update_time {$time} NOT NULL,
-            PRIMARY KEY (org_id, period_month)
-        )");
-        $conn->executeStatement("CREATE TABLE sand_ai_quota_lease (
-            lease_id varchar(32) PRIMARY KEY,
-            org_id bigint NOT NULL,
-            period_month varchar(7) NOT NULL,
-            reserved_tokens bigint NOT NULL,
-            reserved_cost_micros bigint NOT NULL,
-            expire_time {$time} NOT NULL,
-            create_time {$time} NOT NULL
-        )");
-    }
-
-    private function dropTables(Connection $conn): void
+    private function resetTables(Connection $conn): void
     {
         foreach (self::TABLES as $table) {
-            $conn->executeStatement('DROP TABLE IF EXISTS ' . $table);
+            $conn->executeStatement('DELETE FROM ' . $table);
         }
     }
 
