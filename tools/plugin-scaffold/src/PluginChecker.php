@@ -241,7 +241,7 @@ final class PluginChecker
         }
     }
 
-    private function stripSqlLiterals(string $sql, bool $stripHashComments): string
+    private function stripSqlLiterals(string $sql, bool $mysql): string
     {
         $result = '';
         $length = strlen($sql);
@@ -252,6 +252,10 @@ final class PluginChecker
                 $result .= ' ';
                 $index++;
                 while ($index < $length) {
+                    if ($mysql && $sql[$index] === '\\') {
+                        $index += 2;
+                        continue;
+                    }
                     if ($sql[$index] !== "'") {
                         $index++;
                         continue;
@@ -285,7 +289,7 @@ final class PluginChecker
                 }
                 continue;
             }
-            if ($stripHashComments && $char === '#') {
+            if ($mysql && $char === '#') {
                 $index++;
                 while ($index < $length && $sql[$index] !== "\n" && $sql[$index] !== "\r") {
                     $index++;

@@ -117,6 +117,19 @@ final class PluginCheckerTest extends TestCase
         self::assertSame([], (new PluginChecker())->check($root));
     }
 
+    public function testKeepsScanningMysqlAfterEscapedApostrophe(): void
+    {
+        $root = $this->makePlugin();
+        $file = $root . '/migrations/mysql/0001_create_record.sql';
+        file_put_contents($file, <<<'SQL'
+INSERT INTO sand_oa_record (id, org_id, title, state) VALUES (1, 1, 'it\'s seed', 'draft');
+CREATE TABLE sand_oa_extra (id bigint NOT NULL);
+SQL);
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('MySQL 迁移缺少 bigint org_id：0001_create_record.sql', $problems);
+    }
+
     public function testAcceptsCopyProgramInsideQuotedValue(): void
     {
         $root = $this->makePlugin();
