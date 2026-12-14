@@ -61,7 +61,8 @@ final class PluginChecker
         if (($manifest['license'] ?? null) !== 'MIT') {
             $problems[] = 'manifest.license 必须是 MIT';
         }
-        $databases = $manifest['databases'] ?? null;
+        $manifestObject = json_decode(is_string($manifestText) ? $manifestText : '');
+        $databases = $manifestObject instanceof \stdClass ? ($manifestObject->databases ?? null) : null;
         if (!is_array($databases) || !in_array('pgsql', $databases, true) || !in_array('mysql', $databases, true)) {
             $problems[] = 'manifest.databases 必须同时声明 pgsql 与 mysql';
         }

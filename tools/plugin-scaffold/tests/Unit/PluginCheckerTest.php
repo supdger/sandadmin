@@ -72,6 +72,19 @@ final class PluginCheckerTest extends TestCase
         self::assertContains('manifest.migrations.sequence 必须是非空 JSON 数组', $problems);
     }
 
+    public function testFindsObjectDatabases(): void
+    {
+        $root = $this->makePlugin();
+        foreach ([$root . '/manifest.json', $root . '/plugin.json'] as $file) {
+            $text = (string) file_get_contents($file);
+            $text = str_replace('"databases": ["mysql","pgsql"],', '"databases": {"0":"mysql","1":"pgsql"},', $text);
+            file_put_contents($file, $text);
+        }
+        $problems = (new PluginChecker())->check($root);
+
+        self::assertContains('manifest.databases 必须同时声明 pgsql 与 mysql', $problems);
+    }
+
     public function testFindsMissingOrgIndex(): void
     {
         $root = $this->makePlugin();
