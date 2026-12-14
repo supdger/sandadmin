@@ -239,7 +239,7 @@ final class WebmanTestServer
             'DB_USER' => urldecode(is_string($parts['user'] ?? null) ? $parts['user'] : ''),
             'DB_PASSWORD' => urldecode(is_string($parts['pass'] ?? null) ? $parts['pass'] : ''),
             'DB_PREFIX' => '',
-            'DB_CHARSET' => 'utf8',
+            'DB_CHARSET' => 'utf8mb4',
             'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(str_repeat('k', 32)),
             'SAND_IAM_ISSUER' => 'https://iam.example.test',
             'SAND_IAM_AUDIENCE' => 'sandiam',
