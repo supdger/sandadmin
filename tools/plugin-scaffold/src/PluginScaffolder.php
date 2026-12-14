@@ -40,11 +40,16 @@ final class PluginScaffolder
     /** @return array<string, string> */
     public function buildTemplates(PluginDefinition $plugin): array
     {
+        $titleJson = json_encode($plugin->title, JSON_UNESCAPED_UNICODE);
+        if (!is_string($titleJson)) {
+            throw new RuntimeException('插件中文名 JSON 编码失败');
+        }
         $replace = [
             '{{APP}}' => $plugin->app,
             '{{STEM}}' => $plugin->stem,
             '{{NAMESPACE}}' => $plugin->namespace,
             '{{TITLE}}' => $plugin->title,
+            '{{TITLE_JSON}}' => $titleJson,
             '{{RESOURCE}}' => $plugin->resource,
             '{{RESOURCE_CLASS}}' => $plugin->resourceClass,
             '{{RESOURCE_PLURAL}}' => $plugin->resourcePlural,
@@ -93,7 +98,7 @@ final class PluginScaffolder
     {
       "key": "home",
       "path": "/plugin/{{APP}}",
-      "title": "{{TITLE}}",
+      "title": {{TITLE_JSON}},
       "title_key": "menu.home",
       "permission": "{{PERMISSION_DOMAIN}}:{{RESOURCE}}:read",
       "sort": 100
@@ -284,7 +289,7 @@ JSON,
             'contract/openapi.yaml' => <<<'YAML'
 openapi: 3.1.0
 info:
-  title: {{TITLE}}
+  title: {{TITLE_JSON}}
   version: 0.1.0
 paths:
   /api/admin/v1/plugin/{{APP}}/{{RESOURCE_PLURAL}}:

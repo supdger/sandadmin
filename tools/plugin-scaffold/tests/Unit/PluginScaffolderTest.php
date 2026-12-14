@@ -65,6 +65,20 @@ final class PluginScaffolderTest extends TestCase
         PluginDefinition::make('sand-oa', '办公"自动化');
     }
 
+    public function testEscapesYamlAndJsonTitle(): void
+    {
+        $templates = (new PluginScaffolder())->buildTemplates(PluginDefinition::make('sand-oa', '办公: 自动化 # 一号'));
+
+        self::assertStringContainsString('title: "办公: 自动化 # 一号"', $templates['contract/openapi.yaml']);
+        $manifest = json_decode($templates['manifest.json'], true);
+        self::assertIsArray($manifest);
+        $menus = $manifest['menus'] ?? null;
+        self::assertIsArray($menus);
+        $menu = $menus[0] ?? null;
+        self::assertIsArray($menu);
+        self::assertSame('办公: 自动化 # 一号', $menu['title']);
+    }
+
     public function testBuildsHyphenatedPluralResourcePath(): void
     {
         $leave = PluginDefinition::make('sand-oa', '办公自动化', 'leave_request');
