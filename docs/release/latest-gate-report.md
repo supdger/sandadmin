@@ -1,6 +1,6 @@
 # 发版四道关最新核验报告
 
-- 生成时间：2026-12-14T08:13:02+00:00
+- 生成时间：2026-12-14T08:28:29+00:00
 - 总结论：不能发版
 - 安全能力矩阵：已落地实测 6 项，待前置合入 7 项
 
@@ -19,6 +19,7 @@
 | --- | --- |
 | 高标准成熟框架清单机器核验 | 未通过 |
 | 独立安全红线自动化复查 | 通过 |
+| 导出安全能力矩阵 | 通过 |
 | 测试完整性与豁免只减不增 | 通过 |
 | 命名规范机器检查 | 通过 |
 | Composer 锁定依赖安全审计 | 通过 |
@@ -30,7 +31,7 @@
 | 核验项 | 结果 | 证据 |
 | --- | --- | --- |
 | 常驻内存无状态污染 | PASS | 运行守卫、PHPStan 常驻态规则与函数内 static 扫描均通过 |
-| 双库迁移一致性与 0001-0007 封存 | PASS | 0001-0007 双库 SHA-256 全部命中锁定值，版本、触达表与回退配对一致 |
+| 双库迁移一致性与 0001-0007 封存 | PASS | 0001-0007 双库主迁移与 0004-0007 回退脚本 SHA-256 全部命中锁定值，版本、触达表与回退配对一致 |
 | 雪花 ID 与自增表边界 | FAIL | pg sand_system_login_log 仍使用数据库自增而非应用层雪花发号<br>pg sand_system_audit_log 仍使用数据库自增而非应用层雪花发号<br>pg sand_system_task_run 仍使用数据库自增而非应用层雪花发号<br>pg sand_system_schedule_run 仍使用数据库自增而非应用层雪花发号<br>pg sand_system_session 仍使用数据库自增而非应用层雪花发号<br>mysql sand_system_login_log 仍使用数据库自增而非应用层雪花发号<br>mysql sand_system_audit_log 仍使用数据库自增而非应用层雪花发号<br>mysql sand_system_task_run 仍使用数据库自增而非应用层雪花发号<br>mysql sand_system_schedule_run 仍使用数据库自增而非应用层雪花发号<br>mysql sand_system_session 仍使用数据库自增而非应用层雪花发号 |
 | 插件清单与生命周期契约 | PASS | catalog.json 登记完整，安装/升级/卸载/中断恢复、摘要与签名验证链齐备 |
 | MIT 与第三方许可证合规 | PASS | 根 MIT 许可证、NOTICE 与 composer.lock 许可证准入名单核验通过<br>LGPL 组件需随制品保留原始许可证文本：phpmailer/phpmailer(LGPL-2.1-only)、smalot/pdfparser(LGPL-3.0) |
