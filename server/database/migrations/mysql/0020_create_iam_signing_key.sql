@@ -4,7 +4,7 @@
 -- MySQL DDL 多数隐式提交，不能依赖单事务整体回滚；失败按执行器半成品库纪律处理。
 -- 语义差异：jsonb/timestamptz 对应 json/datetime；二级索引在 CREATE TABLE 后登记。
 
-CREATE TABLE IF NOT EXISTS iam_signing_key (
+CREATE TABLE iam_signing_key (
     id                    bigint      NOT NULL,
     kid                   varchar(64) NOT NULL,
     algorithm             varchar(16) NOT NULL,
@@ -18,6 +18,3 @@ CREATE TABLE IF NOT EXISTS iam_signing_key (
     CONSTRAINT ck_iam_signing_key_algorithm CHECK (algorithm = 'RS256'),
     CONSTRAINT ck_iam_signing_key_state CHECK (state IN ('active', 'retired'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='SandIAM 令牌签名密钥；私钥只存主密钥包裹密文';
-
-
-CREATE INDEX ix_iam_signing_key_state ON iam_signing_key (state);

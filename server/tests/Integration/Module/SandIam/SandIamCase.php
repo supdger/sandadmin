@@ -15,7 +15,7 @@ use Sandadmin\Tests\Support\SandiamFixtureFactory;
 
 /**
  * SandIAM 真库集成测试基类：每个用例用随机租户编码隔离，
- * 不重建结构、不用替身、不跳过；库必须已应用 0001-0012 与 0013-0024。
+ * 不重建结构、不用替身、不跳过；库必须已应用 0001-0012 与 0013-0069。
  */
 abstract class SandIamCase extends TestCase
 {

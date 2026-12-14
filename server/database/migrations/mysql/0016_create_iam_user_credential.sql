@@ -4,7 +4,7 @@
 -- MySQL DDL 多数隐式提交，不能依赖单事务整体回滚；失败按执行器半成品库纪律处理。
 -- 语义差异：jsonb/timestamptz 对应 json/datetime；二级索引在 CREATE TABLE 后登记。
 
-CREATE TABLE IF NOT EXISTS iam_user_credential (
+CREATE TABLE iam_user_credential (
     id             bigint       NOT NULL,
     user_id        bigint       NOT NULL,
     credential_type varchar(24) NOT NULL,
@@ -17,9 +17,5 @@ CREATE TABLE IF NOT EXISTS iam_user_credential (
     delete_time    datetime     NULL,
     CONSTRAINT pk_iam_user_credential PRIMARY KEY (id),
     CONSTRAINT uk_iam_user_credential_user_type_label UNIQUE (user_id, credential_type, label),
-    CONSTRAINT ck_iam_user_credential_type CHECK (credential_type IN ('password')),
-    CONSTRAINT fk_iam_user_credential_user FOREIGN KEY (user_id) REFERENCES iam_end_user (id) ON DELETE CASCADE
+    CONSTRAINT ck_iam_user_credential_type CHECK (credential_type IN ('password'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='SandIAM 产品用户凭据绑定；密码只存 Argon2id 哈希';
-
-
-CREATE INDEX ix_iam_user_credential_user_id ON iam_user_credential (user_id);

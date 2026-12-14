@@ -3,7 +3,7 @@
 -- 目标数据库：PostgreSQL 15+；由迁移执行器在一个事务里执行，本文件不写事务语句，失败整体回滚。
 -- SandIAM 独立产品身份体系第一阶段：iam_* 表与平台后台 sand_system_* 完全隔离。
 
-CREATE TABLE IF NOT EXISTS iam_tenant (
+CREATE TABLE iam_tenant (
     id           bigint        NOT NULL,
     code         varchar(64)   NOT NULL,
     name         varchar(128)  NOT NULL,

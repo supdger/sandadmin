@@ -4,7 +4,7 @@
 -- MySQL DDL 多数隐式提交，不能依赖单事务整体回滚；失败按执行器半成品库纪律处理。
 -- 语义差异：jsonb/timestamptz 对应 json/datetime；二级索引在 CREATE TABLE 后登记。
 
-CREATE TABLE IF NOT EXISTS iam_end_user (
+CREATE TABLE iam_end_user (
     id              bigint       NOT NULL,
     tenant_id       bigint       NOT NULL,
     login_name      varchar(64)  NOT NULL,
@@ -22,9 +22,5 @@ CREATE TABLE IF NOT EXISTS iam_end_user (
     CONSTRAINT uk_iam_end_user_tenant_login UNIQUE (tenant_id, login_name),
     CONSTRAINT ck_iam_end_user_login_name CHECK (login_name REGEXP '^[a-z0-9][a-z0-9_.-]{2,63}$'),
     CONSTRAINT ck_iam_end_user_state CHECK (state IN ('active', 'frozen')),
-    CONSTRAINT ck_iam_end_user_frozen_link CHECK ((state = 'frozen') = (frozen_reason IS NOT NULL)),
-    CONSTRAINT fk_iam_end_user_tenant FOREIGN KEY (tenant_id) REFERENCES iam_tenant (id) ON DELETE RESTRICT
+    CONSTRAINT ck_iam_end_user_frozen_link CHECK ((state = 'frozen') = (frozen_reason IS NOT NULL))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='SandIAM 产品用户；与平台后台账号完全隔离';
-
-
-CREATE INDEX ix_iam_end_user_tenant_id ON iam_end_user (tenant_id);

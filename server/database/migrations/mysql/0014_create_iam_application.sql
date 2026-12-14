@@ -4,7 +4,7 @@
 -- MySQL DDL 多数隐式提交，不能依赖单事务整体回滚；失败按执行器半成品库纪律处理。
 -- 语义差异：jsonb/timestamptz 对应 json/datetime；二级索引在 CREATE TABLE 后登记。
 
-CREATE TABLE IF NOT EXISTS iam_application (
+CREATE TABLE iam_application (
     id                  bigint       NOT NULL,
     tenant_id           bigint       NOT NULL,
     name                varchar(128) NOT NULL,
@@ -25,9 +25,5 @@ CREATE TABLE IF NOT EXISTS iam_application (
     CONSTRAINT ck_iam_application_access_ttl CHECK (access_ttl_seconds BETWEEN 60 AND 3600),
     CONSTRAINT ck_iam_application_refresh_ttl CHECK (refresh_ttl_seconds BETWEEN 300 AND 7776000),
     CONSTRAINT ck_iam_application_status CHECK (status IN (1, 2)),
-    CONSTRAINT ck_iam_application_version CHECK (version >= 1),
-    CONSTRAINT fk_iam_application_tenant FOREIGN KEY (tenant_id) REFERENCES iam_tenant (id) ON DELETE RESTRICT
+    CONSTRAINT ck_iam_application_version CHECK (version >= 1)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='SandIAM 应用与客户端凭据；secret 只存哈希';
-
-
-CREATE INDEX ix_iam_application_tenant_id ON iam_application (tenant_id);

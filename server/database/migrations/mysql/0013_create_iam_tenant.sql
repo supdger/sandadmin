@@ -4,7 +4,7 @@
 -- MySQL DDL 多数隐式提交，不能依赖单事务整体回滚；失败按执行器半成品库纪律处理。
 -- 语义差异：jsonb/timestamptz 对应 json/datetime；二级索引在 CREATE TABLE 后登记。
 
-CREATE TABLE IF NOT EXISTS iam_tenant (
+CREATE TABLE iam_tenant (
     id           bigint       NOT NULL,
     code         varchar(64)  NOT NULL,
     name         varchar(128) NOT NULL,

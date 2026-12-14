@@ -3,7 +3,7 @@
 -- 目标数据库：PostgreSQL 15+；由迁移执行器在一个事务里执行，本文件不写事务语句，失败整体回滚。
 -- SandIAM 独立产品身份体系第一阶段：iam_* 表与平台后台 sand_system_* 完全隔离。
 
-CREATE TABLE IF NOT EXISTS iam_application (
+CREATE TABLE iam_application (
     id                  bigint        NOT NULL,
     tenant_id           bigint        NOT NULL,
     name                varchar(128)  NOT NULL,
@@ -24,10 +24,8 @@ CREATE TABLE IF NOT EXISTS iam_application (
     CONSTRAINT ck_iam_application_access_ttl CHECK (access_ttl_seconds BETWEEN 60 AND 3600),
     CONSTRAINT ck_iam_application_refresh_ttl CHECK (refresh_ttl_seconds BETWEEN 300 AND 7776000),
     CONSTRAINT ck_iam_application_status CHECK (status IN (1, 2)),
-    CONSTRAINT ck_iam_application_version CHECK (version >= 1),
-    CONSTRAINT fk_iam_application_tenant FOREIGN KEY (tenant_id) REFERENCES iam_tenant (id) ON DELETE RESTRICT
+    CONSTRAINT ck_iam_application_version CHECK (version >= 1)
 );
 COMMENT ON TABLE iam_application IS 'SandIAM 应用与客户端凭据；secret 只存哈希';
 COMMENT ON COLUMN iam_application.redirect_uris IS '回调 URI 精确白名单 JSON 数组';
 COMMENT ON COLUMN iam_application.must_pkce IS '授权码流程是否强制 PKCE；第一阶段默认强制';
-CREATE INDEX IF NOT EXISTS ix_iam_application_tenant_id ON iam_application (tenant_id);

@@ -8,12 +8,11 @@ declare(strict_types=1);
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
-use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Module\SandIam\SandIamConfig;
 use Sandadmin\Module\SandIam\SandIamException;
 use Sandadmin\Module\SandIam\SandIamKernel;
-use Sandadmin\Task\SystemClock;
+use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
@@ -27,7 +26,7 @@ while (microtime(true) < $start) {
     usleep(500);
 }
 $connection = DriverManager::getConnection(DatabaseUrlParser::parse($dbUrl));
-SnowflakeRuntime::mount(new SnowflakeGenerator(1023, new SystemClock(), 10));
+SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
 $kernel = SandIamKernel::fromConnection(
     $connection,
     EnvKeyProvider::fromSpec('v1=' . base64_encode(str_repeat('k', 32)), ''),

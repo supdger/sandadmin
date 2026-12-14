@@ -4,7 +4,7 @@
 -- MySQL DDL 多数隐式提交，不能依赖单事务整体回滚；失败按执行器半成品库纪律处理。
 -- 语义差异：jsonb/timestamptz 对应 json/datetime；二级索引在 CREATE TABLE 后登记。
 
-CREATE TABLE IF NOT EXISTS iam_refresh_token (
+CREATE TABLE iam_refresh_token (
     id            bigint      NOT NULL,
     family_id     bigint      NOT NULL,
     parent_id     bigint      NULL,
@@ -18,12 +18,5 @@ CREATE TABLE IF NOT EXISTS iam_refresh_token (
     CONSTRAINT pk_iam_refresh_token PRIMARY KEY (id),
     CONSTRAINT uk_iam_refresh_token_hash UNIQUE (token_hash),
     CONSTRAINT ck_iam_refresh_token_hash CHECK (token_hash REGEXP '^[0-9a-f]{64}$'),
-    CONSTRAINT ck_iam_refresh_token_state CHECK (state IN ('active', 'rotated', 'revoked')),
-    CONSTRAINT fk_iam_refresh_token_family FOREIGN KEY (family_id) REFERENCES iam_token_family (id) ON DELETE CASCADE,
-    CONSTRAINT fk_iam_refresh_token_parent FOREIGN KEY (parent_id) REFERENCES iam_refresh_token (id) ON DELETE SET NULL
+    CONSTRAINT ck_iam_refresh_token_state CHECK (state IN ('active', 'rotated', 'revoked'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='SandIAM Refresh Token；只存哈希并支持轮换';
-
-
-CREATE INDEX ix_iam_refresh_token_family_id ON iam_refresh_token (family_id);
-CREATE INDEX ix_iam_refresh_token_state ON iam_refresh_token (state);
-CREATE INDEX ix_iam_refresh_token_expire_time ON iam_refresh_token (expire_time);
