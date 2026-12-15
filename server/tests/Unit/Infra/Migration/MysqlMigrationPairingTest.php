@@ -11,7 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 
 /**
- * MySQL 对等迁移文件配对：migrations/mysql/ 与 PG 根部 0001–0008
+ * MySQL 对等迁移文件配对：migrations/mysql/ 与 PG 根部全部迁移
  * 文件名（含 .down.sql）一一对应，且目录能被清单扫描接受。只读文件，不改 SQL。
  */
 final class MysqlMigrationPairingTest extends TestCase
@@ -33,7 +33,11 @@ final class MysqlMigrationPairingTest extends TestCase
     public function testMysqlDirCoversAllReleasedVersions(): void
     {
         $mysqlNames = $this->sqlNames(self::DIR . '/mysql');
-        foreach (['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011'] as $version) {
+        $versions = array_map(
+            static fn (\Sandadmin\Infra\Migration\MigrationFile $file): string => $file->version,
+            MigrationCatalog::load(['host' => self::DIR])->forNamespace('host'),
+        );
+        foreach ($versions as $version) {
             $found = array_filter(
                 $mysqlNames,
                 static fn (string $name): bool => str_starts_with($name, $version . '_')
@@ -45,8 +49,9 @@ final class MysqlMigrationPairingTest extends TestCase
 
     public function testMysqlDirLoadsAsCatalog(): void
     {
-        $catalog = MigrationCatalog::load(['host' => self::DIR . '/mysql']);
-        self::assertCount(12, $catalog->all());
+        $postgresCatalog = MigrationCatalog::load(['host' => self::DIR]);
+        $mysqlCatalog = MigrationCatalog::load(['host' => self::DIR . '/mysql']);
+        self::assertCount(count($postgresCatalog->all()), $mysqlCatalog->all());
     }
 
     public function testMysqlBaselineIntegerColumnsMirrorPostgresWidthAndAutoIncrement(): void

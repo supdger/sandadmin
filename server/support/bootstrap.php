@@ -57,6 +57,11 @@ require_once __DIR__ . '/gssencmode.php';
 // 开发构建标记：源码检出带 .sand-dev-build 空文件，生产制品打包时剔除；
 // 必须在 Route::load 与 bootstrap 守卫之前定义，dev 链（免登录路由等）据此整体不挂。
 defined('SAND_DEV_BUILD') || define('SAND_DEV_BUILD', is_file(base_path() . '/.sand-dev-build'));
+if (SAND_DEV_BUILD && is_string(getenv('SAND_TEST_DB_URL')) && class_exists(Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory::class)) {
+    // 真库 HTTP 测试进程不是生产部署，不能配置外部 witness；worker 内改用
+    // 测试专用文件见证租约，让开发登录的 MySQL 显式雪花写点仍走真实许可链。
+    Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory::ensureRuntime();
+}
 // SAND-DEV-END
 
 Config::clear();

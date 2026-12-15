@@ -35,6 +35,22 @@ final class RateLimitMiddlewareTest extends TestCase
         };
     }
 
+    /** @param array<string, string> $body */
+    private function jsonRequest(string $path, array $body): Request
+    {
+        $json = json_encode($body, JSON_THROW_ON_ERROR);
+        $buffer = 'POST ' . $path . " HTTP/1.1\r\nHost: localhost\r\n"
+            . "Content-Type: application/json\r\n"
+            . 'Content-Length: ' . strlen($json) . "\r\n\r\n" . $json;
+
+        return new class($buffer) extends Request {
+            public function getRemoteIp(): string
+            {
+                return '203.0.113.9';
+            }
+        };
+    }
+
     private function store(): RateLimitStore
     {
         $this->fakeStore = new FakeLimitStore();
@@ -101,6 +117,39 @@ final class RateLimitMiddlewareTest extends TestCase
         self::assertSame('login|ip:203.0.113.9', $this->fakeStore->hits[1]['subject']);
         self::assertSame('account', $this->fakeStore->hits[2]['kind']);
         self::assertSame('login|account:admin', $this->fakeStore->hits[2]['subject']);
+    }
+
+    public function testSandIamLoginCountsIpAndTenantScopedLoginName(): void
+    {
+        $response = $this->middleware()->process(
+            $this->request('POST', '/api/iam/v1/auth/login', [
+                'tenant_code' => 'tenant_one',
+                'login_name' => 'End_User',
+                'username' => 'decoy',
+            ]),
+            $this->pass(),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertCount(3, $this->fakeStore->hits);
+        self::assertSame('login|ip:203.0.113.9', $this->fakeStore->hits[1]['subject']);
+        self::assertSame('login|account:iam:tenant_one:end_user', $this->fakeStore->hits[2]['subject']);
+    }
+
+    public function testSandIamJsonLoginIgnoresLegacyAliases(): void
+    {
+        $response = $this->middleware()->process(
+            $this->jsonRequest('/api/iam/v1/auth/login', [
+                'tenant_code' => 'tenant_two',
+                'login_name' => 'real_user',
+                'username' => 'decoy',
+                'account' => 'another_decoy',
+            ]),
+            $this->pass(),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertSame('login|account:iam:tenant_two:real_user', $this->fakeStore->hits[2]['subject']);
     }
 
     public function testCaptchaCountsEndpointSeparately(): void

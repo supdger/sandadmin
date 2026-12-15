@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:eecbe09f48b14ebc5dd9b8978499912d3dbfd138cd655d08ec6f2c768f5b04c9
+// 源哈希: sha256:f393a7a9ad443be1887c15a4fb4297799a7932a882f1fc515ed7480fd73f0264
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -138,6 +138,15 @@ final class ContractSurfaceTest extends TestCase
             'GET /api/admin/v1/system/update/probe',
             'POST /api/admin/v1/system/update/start',
             'PUT /api/admin/v1/scheduled-tasks/{code}',
+            'POST /api/iam/v1/users/register',
+            'POST /api/iam/v1/auth/login',
+            'GET /api/iam/v1/users/me',
+            'PUT /api/iam/v1/users/me',
+            'POST /api/iam/v1/users/me/freeze',
+            'GET /api/iam/v1/oauth/authorize',
+            'POST /api/iam/v1/oauth/token',
+            'GET /.well-known/jwks.json',
+            'GET /.well-known/openid-configuration',
         ];
         $actual = ContractAssertions::listGeneratedRoutes();
         foreach ($expected as $route) {
