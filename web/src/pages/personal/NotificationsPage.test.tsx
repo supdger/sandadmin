@@ -206,16 +206,15 @@ describe('NotificationsPage', () => {
     server.use(
       http.get(`${base}/notifications`, ({ request }) => {
         const url = new URL(request.url);
-        const page = Number(url.searchParams.get('page') ?? '1');
+        const cursor = url.searchParams.get('cursor');
         const all = Array.from({ length: 21 }, (_, index) => itemOf(index + 1));
         return HttpResponse.json({
           code: 'OK',
           message: '操作成功',
           data: {
-            items: all.slice((page - 1) * 20, page * 20),
-            total: all.length,
-            page,
-            page_size: 20,
+            items: cursor === 'cursor-2' ? all.slice(20) : all.slice(0, 20),
+            next_cursor: cursor === 'cursor-2' ? null : 'cursor-2',
+            has_more: cursor !== 'cursor-2',
           },
           request_id: 'notifications-page-test',
         });
@@ -224,7 +223,7 @@ describe('NotificationsPage', () => {
     renderPage();
 
     expect(await screen.findByText('分页消息 1')).toBeInTheDocument();
-    await userEvent.click(screen.getByLabelText('Page 2'));
+    await userEvent.click(screen.getByRole('button', { name: '下一页' }));
     expect(await screen.findByText('分页消息 21')).toBeInTheDocument();
   });
 
