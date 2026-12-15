@@ -1,0 +1,56 @@
+我已确认 `sh-demo` 不是空目录：它是一个旧的 `brain` Git 仓库，当前有大量已删除/待处理文件记录。我不会清理或回滚它，会在其中新建独立的 `sandadmin/` 子目录做全新安装，最后只在根目录新增/更新交付文档。
+
+上游检查结果：`main` 已含 `web/` React 前端和基础文件上传接口，但缺少真实全栈种子/安装工具、安全统一闭合、插件脚手架和 SandWorkflow 插件前端/后端；`feat/step3-security-unified-1208`、`feat/plugin-scaffold-and-docs-1213`、`feat/plugin-sand-workflow-phase2-1213`、`feat/system-file-notify`、`feat/web-security-tenancy-pages-1208` 的 GitHub 检查当前全绿。`feat/fullstack-real-boot-and-seed-1214` 对安装演示很关键，但 PG15 集成检查当前是红的，我会把它作为“演示辅助分支”单独标明，不冒充全绿。
+
+已完成本轮 SandAdmin 1.x 全新安装模拟与复核。任务板 7/7 完成，100%。
+
+## 结果
+
+交付文件：
+
+- [RESULT.md](file:///Users/code/htdocs/shenghai/sh-demo/RESULT.md)
+- [1x-install-bugs.md](file:///Users/code/htdocs/shenghai/sh-demo/1x-install-bugs.md)
+- 浏览器验证截图：[after-dev-login.png](file:///Users/code/htdocs/shenghai/sh-demo/output/playwright/after-dev-login.png)
+
+当前服务仍保持运行：
+
+- 前端：`http://127.0.0.1:5174/login`
+- 后端：`http://127.0.0.1:18787`
+- `/health/live`：HTTP 200
+- `/health/ready`：HTTP 503，原因是 `id_generator=fail`
+
+已验证通过：
+
+- MySQL 8.4 本机实例可用，迁移 `0001`–`0051` 全部 applied，种子数据落库。
+- 前端零 Mock 经 Vite 代理连接后端。
+- 开发模式“一键进入”可用，浏览器已进入后台 `/profile?tab=security`。
+- `/api/admin/v1/me`、菜单树、onboarding、未读通知、公告接口均可用。
+- `web` typecheck、HTTP 静态契约测试、PHPStan 均已通过。
+
+未通过/阻断项：
+
+- 真实 `/api/auth/login`、`/api/auth/logout` 路由不存在。
+- 1.x `/api/admin/v1/files` 使用有效 dev token 仍返回 401；根因是当前分支文件运行时仍装配 `UnavailableFileActorProvider`。
+- SandWorkflow API 路由不存在，插件未注册/迁移。
+- 旧 `/core/login` 与旧 `/core/system/uploadFile` 也分别因 legacy schema 期望 `password`、`delete_time` 等字段而失败。
+- 共记录 15 条安装/集成问题到 `1x-install-bugs.md`。
+
+复核结果：
+
+- `RESULT.md` 首段正好 5 行，末行精确为 `=== RUN COMPLETE ===`。
+- 两份交付文档引用的证据文件全部存在。
+- 已扫描交付文档与日志：未发现数据库密码、真实 token、JWT 形状字符串或演示账号密码明文。
+- 未触碰 `pet_retail`、进销存、旧 `sand-package`；未推送远端、未修改上游主干。
+- 本地演示分支包含本地合并提交；交付文档未提交到 Git。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / medium
+- 子 Agent：未使用
+
+## 任务记录
+
+- 已修改：`/Users/code/htdocs/shenghai/sh-demo/RESULT.md`、`1x-install-bugs.md`、`install-logs/`、`output/playwright/`；`sandadmin/` 为本轮新建独立克隆与本地演示分支。
+- 已验证：迁移状态、种子计数、后端健康端点、前端页面与代理、dev-login、真实登录缺失、文件上传 401、legacy 登录/上传失败、文档证据引用与密钥扫描。
+- 已提交/已部署：本地分支有合并提交；未推送、未部署。
+- 未完成：无本轮任务剩余项；是否停止当前前后端服务需要你另行确认。
