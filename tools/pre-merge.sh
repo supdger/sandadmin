@@ -10,7 +10,9 @@
 #                                         #       + 输入输出三条禁令扫描
 #                                         #       + 出站 HTTP 原语扫描
 #                                         #       + 测试完整性与豁免只减不增
+#                                         #       + 数据库目标 fail-closed 回归
 #                                         #       + dev-only 引用门禁
+#                                         #       + 双库迁移内容门禁
 #                                         #       + TypePHP 禁用写法 diff 扫描
 #                                         #       + strict types + PHPStan + deptrac
 #                                         #       + 命名自查 + 基线只减不增
@@ -25,24 +27,18 @@
 #   PRE_MERGE_DB=pgsql tools/pre-merge.sh --full
 #
 # 数据库由环境变量配置（本脚本不启动容器、不建库）：
-#   PRE_MERGE_DB            --full 必填：pgsql | mysql80 | mysql84
+#   PRE_MERGE_DB            --full 必填：pgsql | mysql84（MySQL 最低 8.4 LTS）
 #   PRE_MERGE_DB_HOST       默认 127.0.0.1
-#   PRE_MERGE_DB_PORT       默认按库种：pgsql=5432，mysql80=3306，mysql84=3306
+#   PRE_MERGE_DB_PORT       默认按库种：pgsql=5432，mysql84=3306
 #   PRE_MERGE_DB_NAME       默认 sand_test
-#   PRE_MERGE_DB_USER       默认 postgres（pgsql）/ root（mysql*）
+#   PRE_MERGE_DB_USER       默认 postgres（pgsql）/ root（mysql84）
 #   PRE_MERGE_DB_PASSWORD   默认空
-#   PRE_MERGE_SCHEMA_DIR    可选：指向一目录 .sql，按文件名序应用到目标库
-#                           （pgsql 走 psql，mysql* 走 mysql 客户端），用于
-#                           在专用测试库上铺基线；应用失败即判失败。
 #   PRE_MERGE_BASE          命名 diff 检查的对照 ref，默认 origin/main。
 #
-# 现状提醒：集成测试的 SAND_TEST_DB_URL 只认 pgsql://，mysql* 档位下
-# 数据库用例会如实报错（方言层未落地，CI 同档位标记为已知失败）；
-# pgsql 指向空库同样报错而非跳过——先用 PRE_MERGE_SCHEMA_DIR 铺基线
-# （0001–0003 基线迁移尚未随仓发布，需从基线产物目录取）。
+# 现状提醒：本脚本不直接执行目录 SQL。铺库必须先在外部用统一迁移执行器
+# server/bin/migrate.php 走账本；空库、半成品库或账本不一致会让集成测试如实失败。
 #
-# 依赖：php + composer（server/vendor 已装）、python3、pnpm（web/ 存在时）、
-#       psql 或 mysql 客户端（仅在配了 PRE_MERGE_SCHEMA_DIR 时需要）。
+# 依赖：php + composer（server/vendor 已装）、python3、pnpm（web/ 存在时）。
 
 set -uo pipefail
 
@@ -71,6 +67,40 @@ fail() {
   printf 'FAIL: %s\n' "$1" >&2
   FAILED=1
 }
+
+fail_closed() {
+  printf 'FAIL: %s\n' "$1" >&2
+  exit 2
+}
+
+if [ "$MODE" = full ]; then
+  if [ -z "${PRE_MERGE_DB:-}" ]; then
+    cat >&2 <<'EOF'
+未配置数据库：设 PRE_MERGE_DB=pgsql|mysql84 后重跑。
+例：PRE_MERGE_DB=pgsql PRE_MERGE_DB_PORT=15432 \
+    PRE_MERGE_DB_USER=postgres PRE_MERGE_DB_PASSWORD=<口令> tools/pre-merge.sh --full
+铺库请先在外部用 server/bin/migrate.php 走统一迁移账本。
+EOF
+    fail_closed "PRE_MERGE_DB 未设置"
+  else
+    case "$PRE_MERGE_DB" in
+      pgsql)   DEF_PORT=5432; DEF_USER=postgres; SCHEME=pgsql ;;
+      mysql84) DEF_PORT=3306; DEF_USER=root;     SCHEME=mysql ;;
+      *) fail_closed "PRE_MERGE_DB 只接受 pgsql|mysql84（当前：${PRE_MERGE_DB}）" ;;
+    esac
+    DB_HOST=${PRE_MERGE_DB_HOST:-127.0.0.1}
+    DB_PORT=${PRE_MERGE_DB_PORT:-$DEF_PORT}
+    DB_NAME=${PRE_MERGE_DB_NAME:-sand_test}
+    DB_USER=${PRE_MERGE_DB_USER:-$DEF_USER}
+    DB_PASS=${PRE_MERGE_DB_PASSWORD:-}
+    RESOLVED_DB_URL="${SCHEME}://${DB_USER}${DB_PASS:+:${DB_PASS}}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
+    if [ -n "${SAND_TEST_DB_URL:-}" ] && [ "$SAND_TEST_DB_URL" != "$RESOLVED_DB_URL" ]; then
+      fail_closed "PRE_MERGE_DB 与 SAND_TEST_DB_URL 指向不同目标，拒绝模糊配置"
+    fi
+    export SAND_TEST_DB_URL="$RESOLVED_DB_URL"
+    echo "SAND_TEST_DB_URL=${SCHEME}://${DB_USER}@${DB_HOST}:${DB_PORT}/${DB_NAME}（口令不回显）"
+  fi
+fi
 
 # ---------- 1. PHP 语法检查 ----------
 step "PHP 语法检查（server/src app config）"
@@ -105,9 +135,29 @@ step "出站 HTTP 原语扫描（唯一豁免 src/Infra/Http/）"
 step "测试完整性与静态豁免只减不增"
 php tools/check-test-integrity.php --base "${PRE_MERGE_BASE:-origin/main}" || fail "check-test-integrity"
 
+# ---------- 8.1 数据库目标 fail-closed 回归 ----------
+step "数据库目标 fail-closed 回归"
+bash tests/pre-merge-db-config-test.sh || fail "pre-merge-db-config-test"
+
 # ---------- 9. dev-only 引用门禁 ----------
 step "dev-only 引用门禁（tools/dev-only-paths.txt）"
 php tools/check-dev-refs.php || fail "check-dev-refs"
+
+# ---------- 9. 双库迁移内容门禁 ----------
+step "双库迁移内容门禁（连续序号、配对、冻结摘要、结构单元、外键同型）"
+php tools/check-db-schema.php || fail "check-db-schema"
+if [ -n "${SAND_TEST_ONLINE_PLAN:-}" ]; then
+  step "大表在线变更预检（SAND_TEST_ONLINE_PLAN 指定的测试计划）"
+  ONLINE_PLAN_ARGS=(--plan="$SAND_TEST_ONLINE_PLAN")
+  if [ "$MODE" = full ]; then
+    if [ -z "${SAND_TEST_DB_URL:-}" ]; then
+      fail "check-db-change --full 缺少已解析的唯一数据库目标 SAND_TEST_DB_URL"
+    else
+      ONLINE_PLAN_ARGS+=(--probe)
+    fi
+  fi
+  APP_ENV=test php tools/check-db-change.php "${ONLINE_PLAN_ARGS[@]}" || fail "check-db-change"
+fi
 
 # ---------- 10. TypePHP 禁用写法扫描（diff 模式） ----------
 # 存量 --all 全量会报既有可变调用/动态 include（36 条，整改是另一项工作），
@@ -124,7 +174,7 @@ step "PHPStan level max"
 if [ ! -x server/vendor/bin/phpstan ]; then
   fail "server/vendor 未安装，先跑 cd server && composer install"
 else
-  (cd server && vendor/bin/phpstan analyse --no-progress) || fail "phpstan"
+  (cd server && vendor/bin/phpstan analyse --no-progress --memory-limit=512M) || fail "phpstan"
 fi
 
 # ---------- 13. deptrac 依赖方向 ----------
@@ -208,50 +258,8 @@ if [ "$MODE" = fast ]; then
   fi
 else
 step "PHPUnit（--full 全套，需配库）"
-if [ -z "${PRE_MERGE_DB:-}" ]; then
-  cat >&2 <<'EOF'
-未配置数据库：设 PRE_MERGE_DB=pgsql|mysql80|mysql84 后重跑。
-例：PRE_MERGE_DB=pgsql PRE_MERGE_DB_PORT=15432 \
-    PRE_MERGE_DB_USER=postgres PRE_MERGE_DB_PASSWORD=<口令> tools/pre-merge.sh
-可选 PRE_MERGE_SCHEMA_DIR 先铺基线再测。
-EOF
-  fail "PRE_MERGE_DB 未设置"
-else
-  case "$PRE_MERGE_DB" in
-    pgsql)   DEF_PORT=5432; DEF_USER=postgres; SCHEME=pgsql ;;
-    mysql80) DEF_PORT=3306; DEF_USER=root;     SCHEME=mysql ;;
-    mysql84) DEF_PORT=3306; DEF_USER=root;     SCHEME=mysql ;;
-    *) fail "PRE_MERGE_DB 只接受 pgsql|mysql80|mysql84（当前：${PRE_MERGE_DB}）"; SCHEME="" ;;
-  esac
-  if [ -n "$SCHEME" ]; then
-    DB_HOST=${PRE_MERGE_DB_HOST:-127.0.0.1}
-    DB_PORT=${PRE_MERGE_DB_PORT:-$DEF_PORT}
-    DB_NAME=${PRE_MERGE_DB_NAME:-sand_test}
-    DB_USER=${PRE_MERGE_DB_USER:-$DEF_USER}
-    DB_PASS=${PRE_MERGE_DB_PASSWORD:-}
-    export SAND_TEST_DB_URL="${SCHEME}://${DB_USER}${DB_PASS:+:${DB_PASS}}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
-    echo "SAND_TEST_DB_URL=${SCHEME}://${DB_USER}@${DB_HOST}:${DB_PORT}/${DB_NAME}（口令不回显）"
-
-    if [ -n "${PRE_MERGE_SCHEMA_DIR:-}" ]; then
-      if [ ! -d "$PRE_MERGE_SCHEMA_DIR" ]; then
-        fail "PRE_MERGE_SCHEMA_DIR 不是目录：$PRE_MERGE_SCHEMA_DIR"
-      else
-        if [ "$SCHEME" = pgsql ]; then
-          CLIENT=(env "PGPASSWORD=$DB_PASS" psql -v ON_ERROR_STOP=1
-                  -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME")
-        else
-          CLIENT=(mysql --protocol=tcp -h "$DB_HOST" -P "$DB_PORT"
-                  -u "$DB_USER" ${DB_PASS:+-p"$DB_PASS"} "$DB_NAME")
-        fi
-        for f in "$PRE_MERGE_SCHEMA_DIR"/*.sql; do
-          echo "应用 $f"
-          "${CLIENT[@]}" < "$f" || fail "迁移应用失败：$f"
-        done
-      fi
-    fi
-
-    (cd server && vendor/bin/phpunit) || fail "phpunit"
-  fi
+if [ -n "${SAND_TEST_DB_URL:-}" ]; then
+  (cd server && vendor/bin/phpunit) || fail "phpunit"
 fi
 
 # 自跑 phpunit --coverage-clover 算改动行覆盖率，不依赖上面的全套运行；

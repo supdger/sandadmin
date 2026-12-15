@@ -34,6 +34,36 @@ final class PdoScheduleStore implements ScheduleStore
         $this->dialect = SqlDialect::fromPdo($pdo);
     }
 
+    /**
+     * 宿主内置调度定义在代码中，数据库行只是启停与时间覆盖状态；
+     * 迁移不写种子数据，调度运行时装配时幂等补齐缺失行。
+     *
+     * @param list<string> $codes
+     */
+    public function ensureSchedules(array $codes): void
+    {
+        if ($codes === []) {
+            return;
+        }
+        static $ensured = [];
+        $key = spl_object_id($this->pdo) . ':' . implode(',', $codes);
+        if (isset($ensured[$key])) {
+            return;
+        }
+        $mysql = $this->dialect->isMysql();
+        $sql = $mysql
+            ? 'INSERT IGNORE INTO ' . self::SCHEDULE_TABLE . ' (code, plugin_code, enabled, schedule, next_run_time) VALUES (:code, NULL, :enabled, NULL, NULL)'
+            : 'INSERT INTO ' . self::SCHEDULE_TABLE . ' (code, plugin_code, enabled, schedule, next_run_time) VALUES (:code, NULL, :enabled, NULL, NULL) ON CONFLICT (code) DO NOTHING';
+        foreach ($codes as $code) {
+            $statement = $this->prepare($sql);
+            $statement->execute([
+                'code' => $code,
+                'enabled' => $this->dialect->booleanValue(true),
+            ]);
+        }
+        $ensured[$key] = true;
+    }
+
     public function dueEntries(\DateTimeImmutable $now, int $limit): array
     {
         if ($limit < 1) {

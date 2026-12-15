@@ -15,7 +15,6 @@ use Sandadmin\Domain\File\UploadSession;
 use Sandadmin\Domain\File\UploadSessionState;
 use Sandadmin\Domain\File\UploadSessionStore;
 use Sandadmin\Infra\Db\SqlDialect;
-use Sandadmin\Infra\Id\SnowflakeRuntime;
 
 /**
  * sand_system_upload_task / sand_system_upload_chunk 的共享持久化实现。
@@ -238,7 +237,6 @@ final readonly class DbalUploadLedger implements UploadSessionStore
     private function insertRow(Connection $connection, UploadSession $session): void
     {
         $connection->insert('sand_system_upload_task', [
-            'id' => SnowflakeRuntime::next(),
             'session_key' => $session->id,
             'org_id' => $session->orgId,
             'original_name' => $session->originalName,

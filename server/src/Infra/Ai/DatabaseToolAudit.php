@@ -8,10 +8,10 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Ai;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Ai\AiIdIssuer;
 use Sandadmin\Domain\Ai\AiToolAudit;
 use Sandadmin\Domain\Ai\AiToolEvent;
 use Sandadmin\Infra\Db\SqlDialect;
-use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Task\Clock;
 
 /** 候选表 sand_ai_tool_audit 的持久化审计写入器；只落摘要，不落工具原始秘密。 */
@@ -21,7 +21,7 @@ final class DatabaseToolAudit implements AiToolAudit
 
     public function __construct(
         private readonly Connection $connection,
-        private readonly SnowflakeGenerator $ids,
+        private readonly AiIdIssuer $ids,
         private readonly Clock $clock,
     ) {
     }

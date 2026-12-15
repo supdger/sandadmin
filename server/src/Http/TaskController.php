@@ -11,7 +11,7 @@ namespace Sandadmin\Http;
 
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 // SAND-DEV-BEGIN
 use Sandadmin\Task\DevTaskActorProvider;
 // SAND-DEV-END
@@ -141,12 +141,8 @@ final class TaskController
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
-            return null;
-        }
         try {
-            return DbalConnection::connection($database);
+            return ConnectionRegistry::fromWebman()?->host();
         } catch (Throwable) {
             return null;
         }

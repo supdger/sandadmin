@@ -22,6 +22,7 @@ use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Task\StoredExportResolver;
 use Sandadmin\Task\TaskRun;
 use Sandadmin\Task\TaskState;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 use Sandadmin\Tests\Support\FixedClock;
 
 /**
@@ -106,6 +107,7 @@ final class OrgFlowTest extends TestCase
 
     protected function setUp(): void
     {
+        IntegrationSnowflakeFactory::ensureRuntime();
         self::wipe();
         $this->actor = new OrgActor(0, '测试账号', null, true, ['*']);
     }

@@ -1,0 +1,49 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Infra\Db\Connection;
+
+use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\PluginRegistry;
+
+/**
+ * 启动冻结用的宿主插件账本：构造时不解析数据库配置；每次账本读写才经
+ * 命名连接注册表取宿主写连接并委托 DBAL 账本。配置缺失或连接故障在首次
+ * 真实读写时原样失败，不在冻结期触库。
+ */
+final class DeferredPluginRegistry implements PluginRegistry
+{
+    public function __construct(private readonly ConnectionRegistry $connections)
+    {
+    }
+
+    public function installedVersion(string $app): ?string
+    {
+        return $this->hostLedger()->installedVersion($app);
+    }
+
+    /** @return array<string, string> */
+    public function installedVersions(): array
+    {
+        return $this->hostLedger()->installedVersions();
+    }
+
+    public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
+    {
+        $this->hostLedger()->recordInstall($app, $name, $version, $manifestSha256);
+    }
+
+    public function recordUninstall(string $app, bool $purge): void
+    {
+        $this->hostLedger()->recordUninstall($app, $purge);
+    }
+
+    private function hostLedger(): DbalPluginRegistry
+    {
+        return new DbalPluginRegistry($this->connections->host());
+    }
+}

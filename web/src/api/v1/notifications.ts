@@ -34,6 +34,12 @@ export function notificationLinkTarget(link: string | null): string | null {
   return target;
 }
 
+export interface CursorNotificationPage {
+  items: NotificationItem[];
+  next_cursor: string | null;
+  has_more: boolean;
+}
+
 /** GET /me/announcements/popup item — important unread announcement popup. */
 export interface AnnouncementPopupItem {
   id: Id;
@@ -53,10 +59,17 @@ export interface NotificationQuery extends AdminQuery {
   unread_only?: boolean;
   page?: number;
   page_size?: number;
+  pagination?: 'cursor' | 'offset';
+  limit?: number;
+  cursor?: string;
 }
 
 export function getNotifications(query: NotificationQuery = {}): Promise<PageNotification> {
   return adminGet<PageNotification>('/notifications', { query });
+}
+
+export function getNotificationsCursor(query: NotificationQuery = {}): Promise<CursorNotificationPage> {
+  return adminGet<CursorNotificationPage>('/notifications', { query: { ...query, pagination: 'cursor' } });
 }
 
 export function getUnreadCount(): Promise<{ count: number }> {

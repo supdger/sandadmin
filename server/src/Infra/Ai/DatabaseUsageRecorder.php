@@ -8,10 +8,10 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Ai;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Ai\AiIdIssuer;
 use Sandadmin\Domain\Ai\AiUsageRecord;
 use Sandadmin\Domain\Ai\AiUsageRecorder;
 use Sandadmin\Infra\Db\SqlDialect;
-use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Task\Clock;
 
 /** 候选表 sand_ai_usage 的持久化计量记录器；表结构见 server/docs/ai-core-runtime.md。 */
@@ -21,7 +21,7 @@ final class DatabaseUsageRecorder implements AiUsageRecorder
 
     public function __construct(
         private readonly Connection $connection,
-        private readonly SnowflakeGenerator $ids,
+        private readonly AiIdIssuer $ids,
         private readonly Clock $clock,
     ) {
     }

@@ -9,14 +9,19 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\File\FileCleanupTaskHandler;
 use Sandadmin\Infra\Runtime\ResidentMemoryGuard;
+use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\PluginRegistry;
 
 /**
  * 任务子系统的运行时装配：存储、投递、执行、处理器清单。
- * 数据库连接由调用方注入（webman 进程经共享连接入口，CLI 经
- * TaskConnection 解析 .env），本类不感知连接来源。
+ * 数据库连接由调用方注入（webman 与 CLI 都经命名连接注册表的对应作用域），
+ * 本类不感知配置解析来源。
  */
 final readonly class TaskRuntime
 {
@@ -26,30 +31,30 @@ final readonly class TaskRuntime
         public TaskExecutor $executor,
         public TaskHandlerFactory $handlers,
         public TaskConfig $config,
+        public ?ProcessDatabase $database = null,
+        public ?ConnectionLifecycleInterface $lifecycle = null,
     ) {
     }
 
     /**
-     * webman 进程入口：经 ProcessDatabase 复用本进程连接；CLI 仍走
-     * TaskConnection 的一次性连接。
+     * webman 进程入口：经命名连接注册表复用本进程宿主写连接。
      */
     public static function fromWebman(): ?self
     {
         if (!function_exists('config')) {
             return null;
         }
-        $database = ProcessDatabase::fromWebman();
-        if (!$database instanceof ProcessDatabase) {
+        $registry = ConnectionRegistry::fromWebman();
+        if (!$registry instanceof ConnectionRegistry) {
             return null;
         }
         $taskConfig = config('task');
 
         try {
-            return self::fromPdo(
-                $database->pdo(),
+            return self::fromRegistry(
+                $registry,
                 is_array($taskConfig) ? $taskConfig : [],
                 self::workerId(),
-                $database,
             );
         } catch (\Throwable $exception) {
             error_log('task 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
@@ -66,23 +71,88 @@ final readonly class TaskRuntime
     }
 
     /**
+     * 经宿主连接注册表装配任务运行时，同时绑定受信任插件任务调度域。
+     *
      * @param array<array-key, mixed> $taskConfig config/task.php 原始数组
      */
-    public static function fromPdo(\PDO $pdo, array $taskConfig, string $workerId, ?ProcessDatabase $database = null): self
-    {
+    public static function fromRegistry(
+        ConnectionRegistry $registry,
+        array $taskConfig,
+        string $workerId,
+        ?TaskHandlerFactory $handlers = null,
+        ?PluginRegistry $plugins = null,
+    ): self {
+        $database = $registry->hostDatabase();
+        $resolvedPlugins = $plugins;
+        if ($resolvedPlugins === null && !$registry->hasPluginScope()) {
+            $resolvedPlugins = new DbalPluginRegistry($database->dbal());
+        }
+        $registry->resolvePluginScope($resolvedPlugins);
+        $config = TaskConfig::fromArray($taskConfig);
+        $store = new PdoTaskStore($database->pdo());
+        $clock = new SystemClock();
+        $resolvedHandlers = $handlers ?? self::hostHandlerFactory();
+        // 任务 worker 与 HTTP 进程每轮都重新装配运行时：默认工厂在进程内 memoize 复用，
+        // 重复装配拿到同一实例才能通过注册表的首次绑定冻结；注入另一份工厂实例当场拒绝。
+        $registry->resolveTaskHandlerFactory($resolvedHandlers);
+
+        return new self(
+            store: $store,
+            dispatcher: new TaskDispatcher($store, $clock),
+            executor: new TaskExecutor(
+                store: $store,
+                handlers: $resolvedHandlers,
+                clock: $clock,
+                workerId: $workerId,
+                config: $config,
+                logger: self::taskLogger(),
+                memoryGuard: new ResidentMemoryGuard(database: $database),
+                lifecycle: $registry,
+                registry: $registry,
+                plugins: $resolvedPlugins,
+            ),
+            handlers: $resolvedHandlers,
+            config: $config,
+            database: $database,
+            lifecycle: $registry,
+        );
+    }
+
+    /**
+     * @param array<array-key, mixed> $taskConfig config/task.php 原始数组
+     */
+    public static function fromPdo(
+        \PDO $pdo,
+        array $taskConfig,
+        string $workerId,
+        ?ProcessDatabase $database = null,
+        ?ConnectionLifecycleInterface $lifecycle = null,
+    ): self {
         $config = TaskConfig::fromArray($taskConfig);
         $store = new PdoTaskStore($pdo);
         $clock = new SystemClock();
         $handlers = new MappedTaskHandlerFactory(TaskHandlerCatalog::host([
             'cleanup.files' => new FileCleanupTaskHandler($pdo, self::resolveFileStorageRoot()),
         ]));
+        $resolvedLifecycle = $lifecycle ?? $database;
 
         return new self(
             store: $store,
             dispatcher: new TaskDispatcher($store, $clock),
-            executor: new TaskExecutor($store, $handlers, $clock, $workerId, $config, null, self::taskLogger(), new ResidentMemoryGuard(database: $database)),
+            executor: new TaskExecutor(
+                store: $store,
+                handlers: $handlers,
+                clock: $clock,
+                workerId: $workerId,
+                config: $config,
+                logger: self::taskLogger(),
+                memoryGuard: new ResidentMemoryGuard(database: $database),
+                lifecycle: $resolvedLifecycle,
+            ),
             handlers: $handlers,
             config: $config,
+            database: $database,
+            lifecycle: $resolvedLifecycle,
         );
     }
 
@@ -99,6 +169,36 @@ final readonly class TaskRuntime
         $root = $config['root'] ?? null;
 
         return is_string($root) ? $root : null;
+    }
+
+    private static function fileCleanupHandler(): TaskHandler
+    {
+        $registry = ConnectionRegistry::fromWebman();
+        if (!$registry instanceof ConnectionRegistry) {
+            throw new TaskStorageException(ErrorText::detail('task_connection_registry_required'));
+        }
+
+        return new FileCleanupTaskHandler($registry->hostDatabase()->pdo(), self::resolveFileStorageRoot());
+    }
+
+    /**
+     * 宿主默认任务工厂在进程内 memoize：worker 与 HTTP 进程每轮重复装配拿到同一实例，
+     * 注册表的任务处理器冻结才有稳定的同一对象可认；插件任务处理器将来经扩展位
+     * 合并时也必须走进程内单例装配，否则冻结语义会当场拒绝后来的不同实例。
+     * cleanup.files 的连接依赖延迟到首次执行，避免注册表启动冻结与连接装配互相成环。
+     *
+     * @internal 除运行时装配外，仅供连接注册表启动期强制冻结取同一份宿主装配。
+     */
+    public static function hostHandlerFactory(): TaskHandlerFactory
+    {
+        static $factory = null;
+        if (!$factory instanceof TaskHandlerFactory) {
+            $factory = new MappedTaskHandlerFactory(TaskHandlerCatalog::host([
+                'cleanup.files' => new DeferredTaskHandler(self::fileCleanupHandler(...)),
+            ]));
+        }
+
+        return $factory;
     }
 
     /**

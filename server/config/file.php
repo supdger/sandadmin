@@ -19,6 +19,9 @@ return [
     'url_secret' => getenv('SAND_FILE_URL_SECRET') === false
         ? ($_ENV['SAND_FILE_URL_SECRET'] ?? '')
         : getenv('SAND_FILE_URL_SECRET'),
+    // 宿主登记的插件文件用途绑定表，形状为 usage => ['plugin' => 插件标识, 'handler' => 受信任回调]。
+    // 回调只能由宿主装配显式写入；空表表示当前没有获准进入文件执行域的插件用途。
+    'plugin_file_usages' => [],
     // 同时接流量的部署副本数，由 FileStorageGuard 启动时判定。直接取原始环境串：
     // 未设置保持 null（旧版单机兼容），空串等显式值原样交给 StorageTopology 严格校验，
     // 不经 env() 以免 "null"/"true" 之类字面量被转换成缺省或布尔。

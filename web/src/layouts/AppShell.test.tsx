@@ -282,7 +282,7 @@ describe('AppShell', () => {
 
     // Bell with unread badge (mock returns 20 notifications + 3 announcements).
     expect(await screen.findByRole('button', { name: '消息' })).toBeInTheDocument();
-    expect(await screen.findByText('25')).toBeInTheDocument();
+    expect(await screen.findByText('26')).toBeInTheDocument();
 
     // Open the bell panel: latest items + mark-all + view-all actions.
     await userEvent.click(screen.getByRole('button', { name: '消息' }));

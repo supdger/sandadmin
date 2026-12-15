@@ -19,6 +19,7 @@ final class ReadinessCheckerTest extends TestCase
             static fn (): bool => true,
             static fn (): array => ['ok' => true, 'applied' => 8, 'pending' => 0, 'current' => '0014', 'expected' => '0014'],
             null,
+            static fn (): bool => true,
         );
         $report = $checker->check();
 

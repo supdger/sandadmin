@@ -54,6 +54,12 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
 
     private readonly string $proxy;
 
+    private readonly ?string $tlsCaFile;
+
+    private readonly ?string $tlsCertFile;
+
+    private readonly ?string $tlsKeyFile;
+
     /**
      * @param array<string, mixed> $config outbound.php 配置数组，键缺失回落默认值
      * @param null|\Closure(int): void $sleeper 重试退避睡眠替身（微秒入参），测试注入
@@ -86,6 +92,9 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         // 非空字符串必须来自仓库配置并作为 CURLOPT_PROXY 值，'' 同样显式禁用代理。
         $proxy = $config['proxy'] ?? '';
         $this->proxy = is_string($proxy) ? $proxy : '';
+        $this->tlsCaFile = self::pathOption($config, 'tls_ca_file');
+        $this->tlsCertFile = self::pathOption($config, 'tls_cert_file');
+        $this->tlsKeyFile = self::pathOption($config, 'tls_key_file');
     }
 
     /**
@@ -186,6 +195,15 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
             $options[CURLOPT_LOW_SPEED_LIMIT] = 1;
             $options[CURLOPT_LOW_SPEED_TIME] = max(1, (int) ceil($this->readTimeoutMs / 1000));
         }
+        if ($this->tlsCaFile !== null) {
+            $options[CURLOPT_CAINFO] = $this->tlsCaFile;
+        }
+        if ($this->tlsCertFile !== null) {
+            $options[CURLOPT_SSLCERT] = $this->tlsCertFile;
+        }
+        if ($this->tlsKeyFile !== null) {
+            $options[CURLOPT_SSLKEY] = $this->tlsKeyFile;
+        }
         if ($request->body !== null) {
             $options[CURLOPT_POSTFIELDS] = $request->body;
         }
@@ -221,6 +239,14 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         }
 
         return new OutboundResponse($status, $headers, $body);
+    }
+
+    /** @param array<string, mixed> $config */
+    private static function pathOption(array $config, string $key): ?string
+    {
+        $value = $config[$key] ?? null;
+
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     /** @return list<string> "Name: value" 形式的请求头，调用方显式头覆盖追踪默认头 */

@@ -12,16 +12,19 @@ namespace Sandadmin\Task;
 use Psr\Log\LoggerInterface;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Http\RequestIds;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
+use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Infra\Runtime\ResidentMemoryGuard;
+use Sandadmin\Module\Package\PluginRegistry;
 
 /**
  * 单轮执行：认领一个任务、交给对应处理器、按结果回写成功/重试/死信。
  * 租约、并发上限、重试次数由 TaskClaimPolicy 在认领阶段保证；失败后的
- * 延迟可见时间由 RetryPolicy 计算。每个任务收尾强制 sweep 常驻内存，
- * 上下文、日志作用域、事务或缓存清理失败都会让本次执行失败并重试/入死信。
- * 认领后把 payload.__context.request_id/trace_id 连同 task_id、attempt 绑进
- * RequestScope，结束 finally 清空，不串到下一任务。
+ * 延迟可见时间由 RetryPolicy 计算。每个任务收尾强制 sweep 常驻内存并
+ * 断言命名连接无事务残留；上下文、日志作用域、事务或缓存清理失败都会
+ * 让本次执行失败并重试/入死信。
  */
 final class TaskExecutor
 {
@@ -40,6 +43,9 @@ final class TaskExecutor
         private readonly ?RequestScope $scope = null,
         private readonly ?LoggerInterface $logger = null,
         private readonly ?ResidentMemoryGuard $memoryGuard = null,
+        private readonly ?ConnectionLifecycleInterface $lifecycle = null,
+        private readonly ?ConnectionRegistry $registry = null,
+        private readonly ?PluginRegistry $plugins = null,
     ) {
     }
 
@@ -51,6 +57,8 @@ final class TaskExecutor
     /** 只认领不执行；worker 用它支持「停机时已认领但未开始则归还租约」。 */
     public function claim(): ?TaskRun
     {
+        $this->lifecycle?->beginUse();
+
         return $this->store->claimNext($this->workerId, $this->clock->now(), $this->config->claimPolicy());
     }
 
@@ -96,9 +104,21 @@ final class TaskExecutor
                 $this->config->leaseSeconds,
                 $deadline,
             );
-            $result = $handler->handle($claimed, $progress);
+            if ($handler instanceof PluginTaskHandler) {
+                if (!$this->registry instanceof ConnectionRegistry) {
+                    throw new ConnectionAccessException('plugin task dispatch lacks the host connection registry');
+                }
+                // 处理器与插件主体绑定以注册表冻结装配为准重新解析，
+                // 执行器本地工厂只用于分支判断，不构成身份签发的依据。
+                $pluginScope = $this->registry->resolvePluginScope($this->plugins);
+                $result = $pluginScope->dispatchTask($claimed->type, $claimed, $progress);
+            } else {
+                $result = $handler->handle($claimed, $progress);
+            }
             $this->assertResult($result);
             $residues = $guard->sweep();
+            // 成功回写前先断言 handler 没留事务；残留会在 catch 中按失败回写。
+            $this->lifecycle?->assertNoTransactions();
             if ($residues !== []) {
                 throw new TaskResidueException($residues);
             }
@@ -185,20 +205,22 @@ final class TaskExecutor
     {
         $now = $this->clock->now();
         try {
-            if ($claimed->attempt < $this->config->maxAttempts) {
-                $seconds = $this->config->retryPolicy()->delaySeconds($claimed->attempt);
-                $retryTime = $now->modify(sprintf('+%d seconds', $seconds));
-                $leaseToken = $claimed->leaseToken;
-                if ($leaseToken === null) {
-                    throw new TaskStorageException(ErrorText::detail('task_claim_lease_token_missing'));
-                }
-                $this->store->markRetry($claimed->publicId, $leaseToken, $errorCode, $errorMessage, $now, $retryTime);
-
-                return;
-            }
+            // handler 失败后也必须先回滚残留事务，终态回写不得混进业务事务。
+            $this->lifecycle?->assertNoTransactions();
+        } catch (\Throwable $error) {
+            $this->report($error, $claimed->publicId);
+        }
+        try {
             $leaseToken = $claimed->leaseToken;
             if ($leaseToken === null) {
                 throw new TaskStorageException(ErrorText::detail('task_claim_lease_token_missing'));
+            }
+            if ($claimed->attempt < $this->config->maxAttempts) {
+                $seconds = $this->config->retryPolicy()->delaySeconds($claimed->attempt);
+                $retryTime = $now->modify(sprintf('+%d seconds', $seconds));
+                $this->store->markRetry($claimed->publicId, $leaseToken, $errorCode, $errorMessage, $now, $retryTime);
+
+                return;
             }
             $this->store->markDead($claimed->publicId, $leaseToken, $errorCode, $errorMessage, $now);
         } catch (TaskStorageException $exception) {

@@ -1,6 +1,6 @@
 # 开放平台安全子系统存储契约
 
-状态：表结构已落入正式迁移 `0035_add_open_platform_security`（PostgreSQL 与 MySQL 双库同名配对，均带 `.down.sql`）。本文 DDL 是该迁移的结构说明，改动表结构必须另出后续迁移并同步更新本文。目标数据库：PostgreSQL 15+ 与 MySQL 8.4 LTS+。
+状态：表结构已落入正式迁移 `0048`–`0055`（PostgreSQL 与 MySQL 双库同名配对，均带 `.down.sql`）。本文 DDL 是这些迁移的结构说明，改动表结构必须另出后续迁移并同步更新本文。目标数据库：PostgreSQL 15+ 与 MySQL 8.4 LTS+。
 
 ## 密钥落库口径
 

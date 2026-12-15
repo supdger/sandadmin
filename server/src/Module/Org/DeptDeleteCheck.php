@@ -19,16 +19,18 @@ final readonly class DeptDeleteCheck implements \JsonSerializable
         public int $userCount,
         public int $childCount,
         public array $affectedRoles,
+        public int $version,
     ) {
     }
 
-    /** @return array{user_count: int, child_count: int, affected_roles: list<array{id: int, name: string}>} */
+    /** @return array{user_count: int, child_count: int, affected_roles: list<array{id: int, name: string}>, version: string} */
     public function jsonSerialize(): array
     {
         return [
             'user_count' => $this->userCount,
             'child_count' => $this->childCount,
             'affected_roles' => $this->affectedRoles,
+            'version' => (string) $this->version,
         ];
     }
 }

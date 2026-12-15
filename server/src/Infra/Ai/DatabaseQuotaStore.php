@@ -8,11 +8,11 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Ai;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Ai\AiIdIssuer;
 use Sandadmin\Domain\Ai\AiException;
 use Sandadmin\Domain\Ai\AiQuotaLease;
 use Sandadmin\Domain\Ai\AiQuotaStore;
 use Sandadmin\Infra\Db\SqlDialect;
-use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Task\Clock;
 
 /**
@@ -25,7 +25,7 @@ final class DatabaseQuotaStore implements AiQuotaStore
 
     public function __construct(
         private readonly Connection $connection,
-        private readonly SnowflakeGenerator $ids,
+        private readonly AiIdIssuer $ids,
         private readonly Clock $clock,
     ) {
     }

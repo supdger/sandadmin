@@ -1,6 +1,6 @@
 # 配置中心、数据字典与流式导入导出契约
 
-状态：本文件是运行契约。结构已经落入正式迁移 `0034_add_config_dictionary_transfer`（PostgreSQL 与 MySQL 双库同名配对，编号按终审要求避开 0008–0016）；`sand_system_dict_type` 与 `sand_system_dict_item` 的新增列由该迁移提供，DBAL 适配器遇到缺列必须直接失败，禁止降级成静默缺省。
+状态：本文件是运行契约。结构已经落入正式迁移 `0036`–`0047`（PostgreSQL 与 MySQL 双库同名配对）；`sand_system_dict_type` 与 `sand_system_dict_item` 的新增列由这些迁移提供，DBAL 适配器遇到缺列必须直接失败，禁止降级成静默缺省。
 
 ## 范围
 

@@ -60,6 +60,7 @@ final readonly class ScheduleRuntime
     ): self {
         $config = ScheduleConfig::fromArray($scheduleConfig);
         $store = new PdoScheduleStore($pdo, new MappedScheduleSource($definitions));
+        $store->ensureSchedules(array_keys($definitions));
         $engine = new ScheduleEngine(
             $store,
             new MappedScheduleHandlerFactory($handlers),

@@ -96,6 +96,93 @@ final class StartupConfigValidatorTest extends TestCase
         StartupConfigValidator::assertValid($config);
     }
 
+
+    public function testRejectsDatabaseProxyOrPoolConnectionMode(): void
+    {
+        $config = self::config();
+        $config['database'] = self::databaseConfig('dev');
+        $config['database']['connections']['pgsql']['connection_mode'] = 'transaction';
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('direct');
+        StartupConfigValidator::assertValid($config);
+    }
+
+    public function testRejectsProductionInsecureDatabaseTransport(): void
+    {
+        $config = self::config();
+        $config['database'] = self::databaseConfig('production');
+        $config['database']['connections']['pgsql']['tls'] = ['mode' => 'disable', 'ca' => '', 'cert' => '', 'key' => ''];
+        $config['database']['connections']['pgsql']['allow_insecure_transport'] = true;
+        $config['database']['connections']['pgsql']['insecure_transport_ref'] = 'audit-123';
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('生产环境禁止');
+        StartupConfigValidator::assertValid($config);
+    }
+
+    public function testRejectsLegacyThinkOrmBreakReconnect(): void
+    {
+        $config = self::config();
+        $config['think-orm'] = [
+            'connections' => [
+                'pgsql' => ['break_reconnect' => true],
+            ],
+        ];
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('break_reconnect');
+        StartupConfigValidator::assertValid($config);
+    }
+
+    public function testRejectsConfiguredLegacyThinkOrmInProduction(): void
+    {
+        $ca = sys_get_temp_dir() . '/sandadmin-validator-ca-' . bin2hex(random_bytes(4)) . '.pem';
+        file_put_contents($ca, "fixture\n");
+        chmod($ca, 0600);
+        $config = self::config();
+        $config['database'] = self::databaseConfig('production');
+        $config['database']['connections']['pgsql']['host'] = 'db.internal';
+        $config['database']['connections']['pgsql']['tls'] = ['mode' => 'verify-full', 'ca' => $ca, 'cert' => '', 'key' => ''];
+        $config['think-orm'] = [
+            'connections' => [
+                'pgsql' => [
+                    'break_reconnect' => false,
+                    'hostname' => 'db.internal',
+                    'database' => 'app',
+                    'username' => 'user',
+                ],
+            ],
+        ];
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('旧 ORM');
+        StartupConfigValidator::assertValid($config);
+    }
+
+    /** @return array{default: string, connections: array{pgsql: array<string, mixed>}} */
+    private static function databaseConfig(string $appEnvironment): array
+    {
+        return [
+            'default' => 'pgsql',
+            'connections' => [
+                'pgsql' => [
+                    'driver' => 'pgsql',
+                    'host' => '127.0.0.1',
+                    'port' => 5432,
+                    'database' => 'app',
+                    'username' => 'user',
+                    'password' => 'pass',
+                    'connect_timeout' => 2,
+                    'charset' => 'utf8',
+                    'app_env' => $appEnvironment,
+                    'connection_mode' => 'direct',
+                    'tls' => ['mode' => '', 'ca' => '', 'cert' => '', 'key' => ''],
+                ],
+            ],
+        ];
+    }
+
     /**
      * @return array{
      *     runtime: array<string, mixed>,

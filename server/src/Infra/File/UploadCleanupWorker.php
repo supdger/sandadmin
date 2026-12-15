@@ -9,7 +9,7 @@ namespace Sandadmin\Infra\File;
 
 use RuntimeException;
 use Sandadmin\Application\File\FileRuntime;
-use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Throwable;
 use Workerman\Timer;
 
@@ -37,20 +37,21 @@ final class UploadCleanupWorker
     private function sweep(): void
     {
         try {
-            $database = ProcessDatabase::fromWebman();
-            $database?->beginUse();
+            $registry = ConnectionRegistry::fromWebman();
+            $registry?->beginUse();
             $runtime = FileRuntime::fromWebman();
-            if ($runtime === null) {
+            $chunks = $runtime?->chunks;
+            if ($chunks === null) {
                 return;
             }
-            $count = $runtime->chunks->sweepExpired(
+            $count = $chunks->sweepExpired(
                 new \DateTimeImmutable('now', new \DateTimeZone('UTC')),
                 self::BATCH_LIMIT,
             );
             if ($count > 0) {
                 error_log('upload session cleanup swept ' . $count);
             }
-            $database?->assertNoTransaction();
+            $registry?->assertNoTransactions();
         } catch (Throwable $error) {
             error_log('upload_cleanup sweep 异常 ' . $error::class . ': ' . $error->getMessage());
         }
