@@ -36,6 +36,24 @@ function ControlledCanvas() {
   );
 }
 
+function SavedCanvas() {
+  const [value, setValue] = useState(plan());
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setValue((current) => ({ ...current, version: current.version + 1 }))}
+      >
+        模拟保存
+      </button>
+      <FloorPlanCanvas
+        value={value}
+        onChange={(layout, bindings) => setValue({ ...value, layout, bindings })}
+      />
+    </>
+  );
+}
+
 function RestoredCanvas() {
   const [value, setValue] = useState(plan());
   return (
@@ -106,6 +124,28 @@ describe('FloorPlanCanvas', () => {
     expect(screen.getByTestId('vertex-v5')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '取消绘制' }));
 
+    expect(screen.queryByTestId('vertex-v5')).not.toBeInTheDocument();
+  });
+
+  it('保存只递增版本时保留未完成草稿，仍可取消并移除草稿顶点', () => {
+    vi.spyOn(SVGElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 500,
+      width: 1000,
+      height: 500,
+      toJSON: () => ({}),
+    } as DOMRect);
+    render(<SavedCanvas />);
+
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 200, clientY: 100 });
+    fireEvent.click(screen.getByRole('button', { name: '模拟保存' }));
+
+    expect(screen.getByRole('button', { name: '取消绘制' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '取消绘制' }));
     expect(screen.queryByTestId('vertex-v5')).not.toBeInTheDocument();
   });
 

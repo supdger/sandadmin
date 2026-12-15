@@ -76,9 +76,16 @@ export function FloorPlanCanvas({
   const vertexDragMoved = useRef(false);
   if (planVersion !== value.version) {
     setPlanVersion(value.version);
-    setSelectedKeys([]);
-    setDraftKeys([]);
-    setDraftCreatedKeys([]);
+    const vertexKeys = new Set(layout.vertices.map((vertex) => vertex.key));
+    const referencedVertexKeys = new Set(layout.regions.flatMap((region) => region.vertex_keys));
+    const regionKeys = new Set(layout.regions.map((region) => region.key));
+    const canContinueDraft = draftKeys.length > 0
+      && draftKeys.every((key) => vertexKeys.has(key) && !referencedVertexKeys.has(key));
+    if (!canContinueDraft) {
+      setDraftKeys([]);
+      setDraftCreatedKeys([]);
+    }
+    setSelectedKeys(selectedKeys.filter((key) => regionKeys.has(key)));
     setSplitKeys([]);
     setDragVertexKey(null);
     setKeptRoomId('');
