@@ -11,6 +11,7 @@ use plugin\sandoa\app\service\OaActor;
 use plugin\sandoa\app\service\OaApplication;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Webman\Http\Request;
@@ -137,7 +138,15 @@ final class OaController
     {
         // sand_oa 是插件在契约 x-connections 中声明的命名连接；DBAL 与 PDO 接缝
         // 在宿主 ProcessDatabase 内共享同一原生连接，因此桥接写入和业务写入同事务。
-        $connection = $registry->forPlugin($identity, 'sand_oa');
+        try {
+            $connection = $registry->forPlugin($identity, 'sand_oa');
+        } catch (ConnectionAccessException $error) {
+            if (!str_contains($error->getMessage(), '未登记')) {
+                throw $error;
+            }
+            // 单租户演示包允许回落宿主默认库；正式安装通道 provisioning 出 sand_oa 后自动走命名连接。
+            $connection = $registry->host();
+        }
         $native = $connection->getNativeConnection();
         if (!$native instanceof PDO) {
             throw new \RuntimeException('sand-oa 需要 PDO 原生连接');
