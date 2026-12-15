@@ -245,6 +245,25 @@ final class SandOaIntegrationTest extends TestCase
         self::assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM spatial_usage_registry')->fetchColumn());
     }
 
+    public function testRenewTransitionOnOverdueActiveContractStillWorks(): void
+    {
+        $asset = $this->createAsset(95521, 'E-LATE');
+        $contract = $this->createContract((int) $asset['id'], 'E-LATE-001', TestSchema::date(-20), TestSchema::date(-1));
+        $this->app->contracts->activate((int) $contract['id'], $this->actor);
+
+        $renewed = $this->app->transitionContract((string) $contract['id'], 'renew', [
+            'contract_no' => 'E-LATE-002',
+            'start_date' => TestSchema::date(0),
+            'end_date' => TestSchema::date(30),
+            'rent_amount' => '3000',
+            'deposit_amount' => '3000',
+        ], $this->actor);
+        self::assertSame('active', $renewed['contract_status']);
+
+        $this->app->listContracts(['page' => 1, 'page_size' => 20], $this->actor);
+        self::assertSame('renewed', $this->app->contracts->detail((int) $contract['id'])['contract_status']);
+    }
+
     public function testExpiredOriginalContractBecomesRenewedWhenReplacementExists(): void
     {
         $asset = $this->createAsset(95511, 'E-RENEW');

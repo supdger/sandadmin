@@ -142,7 +142,9 @@ final class OaApplication
     public function transitionContract(string $id, string $action, array $body, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:contract:transition');
-        $this->closeExpired();
+        if ($action !== 'renew') {
+            $this->closeExpired();
+        }
         $contractId = $this->id($id);
         $result = match ($action) {
             'activate' => $this->contracts->activate($contractId, $actor),
