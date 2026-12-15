@@ -110,6 +110,7 @@ jobs:
     name: phpunit
     runs-on: ubuntu-latest
     env:
+      APP_ENV: test
       SAND_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
     services:
       postgres:
