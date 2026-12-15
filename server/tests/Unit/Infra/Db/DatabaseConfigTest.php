@@ -69,7 +69,7 @@ final class DatabaseConfigTest extends TestCase
     public function testUrlSuppliesConnectionParams(): void
     {
         $config = DatabaseConfig::normalize([
-            'url' => 'postgresql://appuser:pass@db.example:5433/app?sslmode=require',
+            'url' => 'postgresql://appuser:pass@db.example:5433/app?sslmode=verify-full',
         ]);
 
         self::assertSame('pdo_pgsql', $config['driver']);
@@ -77,7 +77,7 @@ final class DatabaseConfigTest extends TestCase
         self::assertSame(5433, $config['port']);
         self::assertSame('app', $config['dbname']);
         self::assertSame('appuser', $config['user']);
-        self::assertSame('require', $config['options']['sslmode']);
+        self::assertSame('verify-full', $config['options']['sslmode']);
         self::assertSame(
             'pgsql:host=db.example;port=5433;dbname=app',
             DatabaseConfig::buildPdoDsn($config),
@@ -123,10 +123,24 @@ final class DatabaseConfigTest extends TestCase
         self::assertSame(3306, $config['port']);
     }
 
-    public function testExplicitConfigOverridesUrl(): void
+    public function testExplicitConfigConflictingWithUrlIsRejected(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        DatabaseConfig::normalize([
+            'url' => 'mysql://urluser:urlpass@urlhost:3306/urldb',
+            'host' => 'db.example',
+            'port' => 3309,
+            'database' => 'app',
+            'username' => 'appuser',
+            'password' => 'pass',
+        ]);
+    }
+
+    public function testExplicitConfigMatchingUrlIsAccepted(): void
     {
         $config = DatabaseConfig::normalize([
-            'url' => 'mysql://urluser:urlpass@urlhost:3306/urldb',
+            'url' => 'mysql://appuser:pass@db.example:3309/app',
             'host' => 'db.example',
             'port' => 3309,
             'database' => 'app',

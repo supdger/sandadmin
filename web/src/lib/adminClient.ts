@@ -32,6 +32,8 @@ export interface AdminRequestOptions<T> {
   signal?: AbortSignal;
   /** 内部重放标记；业务调用方不得传入。 */
   sudoRetried?: boolean;
+  /** 调用方额外请求头（如 If-Match）；不覆盖客户端安全基线头。 */
+  headers?: Record<string, string>;
 }
 
 export interface DownloadedFile {
@@ -226,7 +228,7 @@ async function request<T>(
   const idempotencyKey = method === 'GET' ? null : options?.idempotencyKey ?? crypto.randomUUID();
   eventBus.emit('request:begin', { url, method });
   try {
-    const headers: Record<string, string> = { Accept: 'application/json' };
+    const headers: Record<string, string> = { Accept: 'application/json', ...(options?.headers ?? {}) };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';

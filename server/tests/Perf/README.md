@@ -12,7 +12,7 @@
 cd server
 composer install
 ulimit -n 10240
-php ../tests/perf/perf-baseline.php --quick
+php ../tools/bench/run.php --quick
 ```
 
 快速档默认：1 个 web worker、4 个 wrk 线程、64 连接、每场景 5 秒、每场景 1 次，并跑 SSE 长连接验证。跳过 SSE 可加 `--skip-sse`。
@@ -22,7 +22,7 @@ php ../tests/perf/perf-baseline.php --quick
 更接近基线的一轮示例：
 
 ```bash
-php ../tests/perf/perf-baseline.php --duration=10 --repeat=3 --workers=4 --threads=4
+php ../tools/bench/run.php --duration=10 --repeat=3 --workers=4 --threads=4
 ```
 
 可选参数：`--port=19101`、`--workers=4`、`--threads=4`、`--duration=10`、`--repeat=3`。输出在 `server/runtime/bench/<UTC时间>-<提交号>/`，包含：
@@ -49,6 +49,8 @@ php ../tests/perf/perf-baseline.php --duration=10 --repeat=3 --workers=4 --threa
 | `auth-reject` | 同上但无 Cookie | 鉴权拒绝与契约错误壳成本 | 不含暴力破解、限流或审计写入 |
 | `validate-valid` | `POST /api/dev/bench/validate` | JSON body 解码、`OrgInput` 输入收敛、成功契约壳 | 不代表全框架统一 validator 已存在 |
 | `validate-invalid` | 同上但字段非法 | 校验失败、422 契约错误壳 | 不代表表单渲染或前端交互 |
+| `write-state` | `POST /api/dev/bench/write` | 高频写接口：flock 保护的固定长度 JSON 状态覆盖写入本地运行目录 | 不是数据库写吞吐，也不代表持久化队列或对象存储 |
+| `cache-read` | `GET /api/dev/bench/cache-read` | 并发读取 web worker 进程内缓存命中路径 | 不是 Redis/Memcached 网络缓存吞吐 |
 | `item` | `GET /api/dev/bench/items/42` | 带路径参数的显式路由分发 | 不含业务查询 |
 | `plugin` | `GET /core/dev-login/available` | 已安装插件路由分发到旧插件控制器的真实成本 | 不把旧插件实现当成 1.x 内核成本 |
 | SSE | `GET /api/dev/stream/sse` + `ping` | HTTP 场景结束后改用独立单 web worker 实例，验证 50 路慢上游长连接挂住时普通快请求是否退化 | 不是 300 路、30 分钟或 24 小时浸泡验收；多 worker 总数不是这个开发探针的口径 |
@@ -87,7 +89,7 @@ web 进程按 `server/config/stream.php` 的框架默认值 `max_requests=10000`
 
 Kratos 未出现在上述 The Benchmarker 数据集中。公开可复核的另一组数字是 `zhufuyi/microservices_framework_benchmark`：Kratos 2.7.2，k6，50 并发，100 万请求，HTTP QPS 17085.13，中位延迟 2.01 ms，P95 8.68 ms，失败 0%；环境为 R7 6800H/16G 宿主机压 CentOS 8 虚拟机（8 核/4G）。来源：https://github.com/zhufuyi/microservices_framework_benchmark/blob/main/kratos/result.md 。这组测法、机器和并发模型与 The Benchmarker 不同，不能与上表直接横比；其原文输出未给 P99。
 
-这些公开数字都是最小 HTTP 工作负载参照，不是 SandAdmin 业务容量承诺。本机 macOS 回环实测只能用于同机、同版本、同参数下的回归对比，不能换算生产容量、用户数或云主机规格。
+这些公开数字都是最小 HTTP 工作负载参照，不是 SandAdmin 业务容量承诺。本机回环实测只能用于同机、同版本、同参数下的回归对比，不能换算生产容量、用户数或云主机规格。
 
 ## 结果解读规则
 

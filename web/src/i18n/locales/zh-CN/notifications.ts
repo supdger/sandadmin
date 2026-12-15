@@ -27,6 +27,11 @@ export default {
     emptyUnread: '消息都看过了',
     emptyUnreadDesc: '有新提醒时，会先出现在未读里',
     announcementTag: '公告',
+    firstPage: '首页',
+    previousPage: '上一页',
+    nextPage: '下一页',
+    cursorInvalidTitle: '这一页打不开了',
+    cursorInvalidDesc: '分页位置已过期或不正确，请回到第一页重新查看',
   },
 
   announcement: {

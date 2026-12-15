@@ -48,6 +48,22 @@ final class RequestContextMiddlewareTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
         self::assertSame('req-pass1234', $seen);
         self::assertSame('req-pass1234', $this->scope->fields()['request_id'] ?? null);
+        self::assertSame('req-pass1234', self::header($response, 'X-Request-Id'));
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', self::header($response, 'X-Trace-Id'));
+        self::assertSame(self::header($response, 'X-Trace-Id'), $this->scope->fields()['trace_id'] ?? null);
+    }
+
+    public function testContinuesInboundTraceparent(): void
+    {
+        $contexts = new RequestContextStore(scope: $this->scope);
+        $traceparent = '00-0123456789abcdef0123456789abcdef-1234567890abcdef-01';
+        $response = (new RequestContextMiddleware($contexts))->process(
+            self::request(['traceparent' => $traceparent]),
+            static fn (Request $request): Response => new Response(200, [], 'ok'),
+        );
+
+        self::assertSame('0123456789abcdef0123456789abcdef', self::header($response, 'X-Trace-Id'));
+        self::assertSame('0123456789abcdef0123456789abcdef', $this->scope->fields()['trace_id'] ?? null);
     }
 
     public function testRejectsNonResponseFromHandler(): void
@@ -57,6 +73,16 @@ final class RequestContextMiddlewareTest extends TestCase
             self::request(),
             static fn (Request $request): mixed => 'not-a-response',
         );
+    }
+
+    private static function header(Response $response, string $name): string
+    {
+        $value = $response->getHeader($name);
+        if (!is_string($value)) {
+            throw new \RuntimeException('响应头缺失：' . $name);
+        }
+
+        return $value;
     }
 
     /**

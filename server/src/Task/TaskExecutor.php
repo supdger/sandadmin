@@ -11,16 +11,20 @@ namespace Sandadmin\Task;
 
 use Psr\Log\LoggerInterface;
 use Sandadmin\Http\RequestIds;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
+use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Module\Package\PluginRegistry;
 
 /**
  * 单轮执行：认领一个任务、交给对应处理器、按结果回写终态。
  * 租约、并发上限、重试次数由 TaskClaimPolicy 在认领阶段保证；
  * 超时由 TaskProgress 心跳与执行器兜底双重判定。
  *
- * 可观测：认领后把 payload.__context.request_id（TaskDispatcher 写入的
- * 发起请求编号）连同 task_id、attempt 绑进 RequestScope，本任务期间的
- * Log 记录自动带这三个字段；结束 finally 清空，不串到下一任务。
+ * 可观测：认领后把 payload.__context.request_id/trace_id（TaskDispatcher
+ * 写入的发起链路编号）连同 task_id、attempt 绑进 RequestScope，本任务期间的
+ * Log 记录自动带这些字段；结束 finally 清空，不串到下一任务。
  * __context 是保留键，handler 约定不读。
  */
 final class TaskExecutor
@@ -39,6 +43,9 @@ final class TaskExecutor
         private readonly TaskConfig $config,
         private readonly ?RequestScope $scope = null,
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?ConnectionLifecycleInterface $lifecycle = null,
+        private readonly ?ConnectionRegistry $registry = null,
+        private readonly ?PluginRegistry $plugins = null,
     ) {
     }
 
@@ -47,6 +54,7 @@ final class TaskExecutor
      */
     public function tick(): ?TaskRun
     {
+        $this->lifecycle?->beginUse();
         $now = $this->clock->now();
         $claimed = $this->store->claimNext($this->workerId, $now, $this->config->claimPolicy());
         if ($claimed === null) {
@@ -54,7 +62,7 @@ final class TaskExecutor
         }
         $publicId = $claimed->publicId;
         $scope = $this->scope ?? new RequestScope();
-        $scope->bind($this->contextRequestId($claimed->payload), $publicId, $claimed->attempt);
+        $scope->bind($this->contextRequestId($claimed->payload), $publicId, $claimed->attempt, $this->contextTraceId($claimed->payload));
 
         try {
             $handler = $this->handlers->forType($claimed->type);
@@ -69,8 +77,20 @@ final class TaskExecutor
                 $this->config->leaseSeconds,
                 $deadline,
             );
-            $result = $handler->handle($claimed, $progress);
+            if ($handler instanceof PluginTaskHandler) {
+                if (!$this->registry instanceof ConnectionRegistry) {
+                    throw new ConnectionAccessException('plugin task dispatch lacks the host connection registry');
+                }
+                // 处理器与插件主体绑定以注册表冻结装配为准重新解析，
+                // 执行器本地工厂只用于分支判断，不构成身份签发的依据。
+                $pluginScope = $this->registry->resolvePluginScope($this->plugins);
+                $result = $pluginScope->dispatchTask($claimed->type, $claimed, $progress);
+            } else {
+                $result = $handler->handle($claimed, $progress);
+            }
             $this->assertResult($result);
+            // 成功回写前先断言 handler 没留事务；残留会在 catch 中按失败回写。
+            $this->lifecycle?->assertNoTransactions();
             if ($deadline !== null && $this->clock->now() >= $deadline) {
                 $this->store->markFailed($publicId, $this->workerId, 'timeout', '任务执行超时', $this->clock->now());
             } else {
@@ -112,6 +132,18 @@ final class TaskExecutor
         return $requestId;
     }
 
+    /** @param array<string, mixed> $payload */
+    private function contextTraceId(array $payload): ?string
+    {
+        $context = $payload[self::CONTEXT_KEY] ?? null;
+        if (!is_array($context)) {
+            return null;
+        }
+        $traceId = $context['trace_id'] ?? null;
+
+        return is_string($traceId) && preg_match('/^[0-9a-f]{32}$/', $traceId) === 1 ? $traceId : null;
+    }
+
     /**
      * @param array<string, mixed>|null $result
      */
@@ -132,6 +164,12 @@ final class TaskExecutor
 
     private function finishFailed(string $publicId, string $errorCode, string $errorMessage): void
     {
+        try {
+            // handler 失败后也必须先回滚残留事务，终态回写不得混进业务事务。
+            $this->lifecycle?->assertNoTransactions();
+        } catch (\Throwable $error) {
+            $this->report($error, $publicId);
+        }
         try {
             $this->store->markFailed($publicId, $this->workerId, $errorCode, $errorMessage, $this->clock->now());
         } catch (TaskStorageException $exception) {

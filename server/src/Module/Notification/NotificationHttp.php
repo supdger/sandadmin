@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Notification;
 
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Module\Announcement\AnnouncementActor;
 
@@ -38,13 +39,47 @@ final class NotificationHttp
     {
         $actor = self::requireActor($actor);
         $page = self::positiveInt($query['page'] ?? null, 1);
+        $unreadOnly = ($query['unread_only'] ?? null) === true
+            || ($query['unread_only'] ?? null) === 'true'
+            || ($query['unread_only'] ?? null) === '1';
+        $pagination = is_string($query['pagination'] ?? null) ? strtolower((string) $query['pagination']) : null;
+        if ($pagination === 'cursor') {
+            foreach (['page', 'page_size', 'sort'] as $legacyKey) {
+                if (array_key_exists($legacyKey, $query)) {
+                    return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [$legacyKey => [ErrorText::detail('cursor_legacy_param')]], $requestId);
+                }
+            }
+            $limitRaw = $query['limit'] ?? 20;
+            $limit = filter_var($limitRaw, FILTER_VALIDATE_INT);
+            if (!is_int($limit) || $limit < 1 || $limit > 100) {
+                return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['limit' => [ErrorText::detail('integer_between', ['min' => '1', 'max' => '100'])]], $requestId);
+            }
+            $cursor = is_string($query['cursor'] ?? null) ? (string) $query['cursor'] : '';
+            try {
+                $page = $inbox->listInboxCursor($actor->userId, $actor->deptId, $unreadOnly, $limit, new \DateTimeImmutable('now', new \DateTimeZone('UTC')), $cursor);
+            } catch (\InvalidArgumentException) {
+                return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['cursor' => [ErrorText::detail('cursor_invalid')]], $requestId);
+            } catch (\RuntimeException) {
+                return self::failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::detail('cursor_not_configured'), [], $requestId);
+            }
+
+            return ApiOutcome::ok([
+                'items' => $page->items,
+                'next_cursor' => $page->nextCursor,
+                'has_more' => $page->hasMore,
+            ], $requestId);
+        }
+        if ($pagination !== null && $pagination !== 'offset') {
+            return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['pagination' => [ErrorText::detail('pagination_invalid')]], $requestId);
+        }
+
         $pageSize = self::positiveInt($query['page_size'] ?? null, 20);
         if ($pageSize > 100) {
             $pageSize = 100;
         }
-        $unreadOnly = ($query['unread_only'] ?? null) === true
-            || ($query['unread_only'] ?? null) === 'true'
-            || ($query['unread_only'] ?? null) === '1';
+        if (($page - 1) * $pageSize > 1000) {
+            return self::failure(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['page' => [ErrorText::detail('page_too_deep_use_cursor')]], $requestId);
+        }
         $pageResult = $inbox->listInbox(
             $actor->userId,
             $actor->deptId,

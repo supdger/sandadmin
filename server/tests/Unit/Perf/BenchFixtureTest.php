@@ -56,6 +56,27 @@ final class BenchFixtureTest extends TestCase
         self::assertArrayHasKey('user_id', $decoded['fields']);
     }
 
+    public function testWriteAndCacheEndpointsHaveRealStateAndHitShape(): void
+    {
+        $controller = new BenchController();
+        $write = $controller->writeState(self::request('POST', '/api/dev/bench/write', '{}'));
+        self::assertSame(200, $write->getStatusCode());
+        $writeRow = json_decode((string) $write->rawBody(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($writeRow);
+        $writeState = $writeRow['data'] ?? null;
+        self::assertIsArray($writeState);
+        self::assertGreaterThan(0, $writeState['count'] ?? 0);
+
+        $cache = $controller->cacheRead(self::request('GET', '/api/dev/bench/cache-read'));
+        self::assertSame(200, $cache->getStatusCode());
+        $cacheRow = json_decode((string) $cache->rawBody(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($cacheRow);
+        $cacheEntry = $cacheRow['data'] ?? null;
+        self::assertIsArray($cacheEntry);
+        self::assertSame('cached', $cacheEntry['value'] ?? null);
+        self::assertTrue($cacheEntry['hit'] ?? false);
+    }
+
     public function testAuthMiddlewareUsesRealCookiePathAndRejectsMissingCredential(): void
     {
         $stack = HttpStack::create(new \Sandadmin\Tests\Support\MapAuthenticator([]));

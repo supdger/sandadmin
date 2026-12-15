@@ -61,6 +61,22 @@ final readonly class TraceContext
         );
     }
 
+    /** 沿用当前请求已确定的 trace-id 并更换 parent-id，供出站调用继续同一条链路。 */
+    public static function continueTraceId(string $traceId, string $requestId, ?string $tracestate = null, string $traceFlags = '01'): self
+    {
+        self::assertRequestId($requestId);
+        $normalized = strtolower($traceId);
+        if (!self::isHex($normalized, 32) || $normalized === str_repeat('0', 32)) {
+            throw new \InvalidArgumentException('trace_id 非法');
+        }
+        $flags = strtolower($traceFlags);
+        if (!self::isHex($flags, 2)) {
+            throw new \InvalidArgumentException('trace_flags must be two hex characters');
+        }
+
+        return new self('00', $normalized, self::randomHex(8), $flags, self::sanitizeTracestate($tracestate), $requestId);
+    }
+
     /** 出站 traceparent 头值，格式 00-<trace-id>-<parent-id>-<flags>。 */
     public function traceparent(): string
     {

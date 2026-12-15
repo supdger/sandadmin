@@ -8,7 +8,13 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Db;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
+use Sandadmin\Infra\Db\Observation\ObservingDriver;
+use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
+use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Infra\Observability\MetricsRegistry;
+use Sandadmin\Infra\Runtime\DatabaseStartupCheck;
 use support\Container;
 
 /**
@@ -17,7 +23,7 @@ use support\Container;
  * 建好连接再被 fork 继承。每个请求/任务周期开始调用 beginUse()，第一次取
  * 连接时探活；断线当前操作仍失败，下一次取连接时重建，不假装失败中的事务可继续。
  */
-final class ProcessDatabase
+final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSessionGeneration
 {
     /** @var 'pdo_mysql'|'pdo_pgsql' */
     private readonly string $driver;
@@ -34,10 +40,12 @@ final class ProcessDatabase
 
     private readonly string $charset;
 
-    /** @var array<string, mixed> */
-    private readonly array $urlOptions;
+    /** @var array<array-key, mixed> */
+    private readonly array $databaseConfig;
 
-    private readonly int $connectTimeout;
+    private readonly string $purpose;
+
+    private int $generation = 0;
 
     private ?\PDO $pdo = null;
 
@@ -47,14 +55,33 @@ final class ProcessDatabase
 
     private bool $verified = false;
 
-    /** @param array<array-key, mixed> $databaseConfig 活动数据库连接配置形状 */
-    public function __construct(array $databaseConfig)
-    {
+    /**
+     * @param array<array-key, mixed> $databaseConfig 活动数据库连接配置形状
+     * @param string $purpose 连接用途：runtime 或 migration
+     * @param string $connectionName 观测日志里的有界逻辑连接键，不是 DSN 或凭据
+     */
+    public function __construct(
+        array $databaseConfig,
+        string $purpose = DatabaseSession::PURPOSE_RUNTIME,
+        private readonly ?SqlObserverInterface $sqlObserver = null,
+        private readonly string $connectionName = 'default',
+        private readonly ?MetricsRegistry $metrics = null,
+    ) {
         try {
             $normalized = DatabaseConfig::normalize($databaseConfig);
         } catch (\InvalidArgumentException $exception) {
             throw new \RuntimeException($exception->getMessage(), 0, $exception);
         }
+        try {
+            DatabaseTransport::fromConfig($databaseConfig);
+        } catch (\InvalidArgumentException $exception) {
+            throw new \RuntimeException($exception->getMessage(), 0, $exception);
+        }
+        if (!in_array($purpose, DatabaseSession::purposes(), true)) {
+            throw new \RuntimeException('数据库会话用途非法');
+        }
+        $this->databaseConfig = $databaseConfig;
+        $this->purpose = $purpose;
         $this->driver = $normalized['driver'];
         $this->host = $normalized['host'];
         $this->port = $normalized['port'];
@@ -62,8 +89,6 @@ final class ProcessDatabase
         $this->username = $normalized['user'];
         $this->password = $normalized['password'];
         $this->charset = $normalized['charset'];
-        $this->urlOptions = $normalized['options'];
-        $this->connectTimeout = self::readConnectTimeout($databaseConfig, $normalized['options']);
     }
 
     /**
@@ -140,21 +165,10 @@ final class ProcessDatabase
         }
     }
 
-    /**
-     * @param array<array-key, mixed> $databaseConfig
-     * @param array<string, mixed> $urlOptions
-     */
-    private static function readConnectTimeout(array $databaseConfig, array $urlOptions): int
+    /** @return 'pdo_mysql'|'pdo_pgsql' */
+    public function driver(): string
     {
-        $value = $databaseConfig['connect_timeout'] ?? $urlOptions['connect_timeout'] ?? 2;
-        if (is_int($value) && $value > 0) {
-            return $value;
-        }
-        if (is_string($value) && preg_match('/^\d+$/', $value) === 1 && (int) $value > 0) {
-            return (int) $value;
-        }
-
-        return 2;
+        return $this->driver;
     }
 
     public function isMysql(): bool
@@ -170,6 +184,30 @@ final class ProcessDatabase
     /** 新请求/新任务周期开始：只重置探活标记，不触发连接，/health/live 因此不依赖数据库。 */
     public function beginUse(): void
     {
+        $this->verified = false;
+    }
+
+    /** 物理连接代次：每次丢弃或重建都会变化，预编译语句据此作废旧代次。 */
+    public function generation(): int
+    {
+        return $this->generation;
+    }
+
+    /** 执行单元或进程收尾时显式关闭物理连接；DBAL 外壳仍是稳定代理对象。 */
+    public function close(): void
+    {
+        $this->rollbackDbal();
+        $pdo = $this->pdo;
+        if ($pdo instanceof \PDO) {
+            try {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+            } catch (\PDOException $error) {
+                $this->noteException($error);
+            }
+        }
+        $this->discard();
         $this->verified = false;
     }
 
@@ -194,6 +232,9 @@ final class ProcessDatabase
                 'pdo_mysql' => new ProcessMysqlDriver($this),
                 'pdo_pgsql' => new ProcessPgsqlDriver($this),
             };
+            if ($this->sqlObserver instanceof SqlObserverInterface) {
+                $driver = new ObservingDriver($driver, $this->sqlObserver, $this->connectionName, new RequestScope());
+            }
             $this->dbal = new Connection([
                 'driver' => $this->driver,
                 'host' => $this->host,
@@ -206,6 +247,12 @@ final class ProcessDatabase
         }
 
         return $this->dbal;
+    }
+
+    /** 注册表统一收尾口径；单连接旧接缝仍调用 assertNoTransaction。 */
+    public function assertNoTransactions(): void
+    {
+        $this->assertNoTransaction();
     }
 
     /** 执行单元收尾断言；发现残留事务先尽力回滚，再让当前请求/任务失败。 */
@@ -266,12 +313,29 @@ final class ProcessDatabase
         return true;
     }
 
+    /** DB 查询只按驱动计数与计时；SQL 文本、参数、租户和用户永不进指标。 */
+    public function noteQuery(float $seconds): void
+    {
+        if (!$this->metrics instanceof MetricsRegistry) {
+            return;
+        }
+        $labels = ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()];
+        $this->metrics->increment('sandadmin_db_queries_total', $labels);
+        $this->metrics->observe('sandadmin_db_query_duration_seconds', max(0.0, $seconds), [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0], $labels);
+        $thresholdMs = function_exists('config') ? config('observability.slow_query_ms', 200) : 200;
+        $threshold = is_int($thresholdMs) && $thresholdMs > 0 ? $thresholdMs / 1000 : 0.2;
+        if ($seconds >= $threshold) {
+            $this->metrics->increment('sandadmin_db_slow_queries_total', $labels);
+        }
+    }
+
     /** 记录底层异常；只有连接类故障才把连接标记为待重建。 */
     public function noteException(\PDOException $error): void
     {
         if (PdoError::isConnectionFailure($error)) {
             $this->broken = true;
         }
+        $this->metrics?->increment('sandadmin_db_errors_total', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()]);
     }
 
     private function ensureConnected(): void
@@ -283,7 +347,7 @@ final class ProcessDatabase
             return;
         }
         try {
-            $statement = $this->pdo->query('SELECT 1');
+            $statement = DatabaseControl::query($this->pdo, 'SELECT 1');
             if ($statement === false) {
                 throw new \PDOException('数据库探活失败');
             }
@@ -300,53 +364,30 @@ final class ProcessDatabase
     private function connect(): void
     {
         $this->discard();
-        $options = [
-            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
-            \PDO::ATTR_EMULATE_PREPARES => false,
-        ];
-        $config = [
-            'driver' => $this->driver,
-            'host' => $this->host,
-            'port' => $this->port,
-            'dbname' => $this->database,
-            'user' => $this->username,
-            'password' => $this->password,
-            'charset' => $this->charset,
-            'options' => [],
-        ];
-        $dsn = DatabaseConfig::buildPdoDsn($config);
-        if ($this->isPostgresql()) {
-            foreach (['application_name', 'gssencmode', 'sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'sslcrl'] as $key) {
-                $value = $this->urlOptions[$key] ?? null;
-                if (is_string($value) && $value !== '') {
-                    $dsn .= ';' . $key . '=' . $value;
-                }
-            }
-            $dsn .= ';connect_timeout=' . $this->connectTimeout;
-            // PHP 最低版本已是 8.4，使用按驱动拆分的 PDO 子类常量。
-            $options[\Pdo\Pgsql::ATTR_DISABLE_PREPARES] = true;
-        } else {
-            $options[\PDO::ATTR_TIMEOUT] = $this->connectTimeout;
-        }
-        $this->pdo = new \PDO(
-            $dsn,
-            $this->username,
-            $this->password,
-            $options,
+        $this->pdo = DatabaseStartupCheck::connect(
+            $this->databaseConfig,
+            $this->purpose,
+            $this,
+            $this->sqlObserver,
+            $this->connectionName,
         );
-        if ($this->isPostgresql() && $this->charset !== '') {
-            if (preg_match('/^[A-Za-z0-9_\-]+$/', $this->charset) !== 1) {
-                throw new \RuntimeException('PostgreSQL 字符集配置非法');
-            }
-            $this->pdo->exec('SET NAMES ' . $this->pdo->quote($this->charset));
-        }
+        $this->metrics?->increment('sandadmin_db_connects_total', ['driver' => $this->driver]);
+        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 1.0);
+        $this->generation++;
         $this->broken = false;
     }
 
     private function discard(): void
     {
+        $hadPhysicalSession = $this->pdo instanceof \PDO;
+        if ($hadPhysicalSession) {
+            $this->metrics?->increment('sandadmin_db_disconnects_total', ['driver' => $this->driver]);
+        }
+        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 0.0);
         $this->pdo = null;
+        if ($hadPhysicalSession) {
+            $this->generation++;
+        }
         // DBAL 包装经代理跟随当前 PDO，不能因重建物理连接就拆散对象关系；
         // 事务嵌套计数由 assertNoTransaction() 按 DBAL 自己的回滚语义清理。
         $this->broken = false;
