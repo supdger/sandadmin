@@ -36,6 +36,31 @@ function ControlledCanvas() {
   );
 }
 
+function RestoredCanvas() {
+  const [value, setValue] = useState(plan());
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setValue((current) => ({
+          ...current,
+          version: current.version + 1,
+          layout: {
+            vertices: current.layout.vertices,
+            regions: [{ key: 'r1', vertex_keys: ['v1', 'v2', 'v5'] }],
+          },
+        }))}
+      >
+        模拟恢复
+      </button>
+      <FloorPlanCanvas
+        value={value}
+        onChange={(layout, bindings) => setValue({ ...value, layout, bindings })}
+      />
+    </>
+  );
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -82,6 +107,28 @@ describe('FloorPlanCanvas', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消绘制' }));
 
     expect(screen.queryByTestId('vertex-v5')).not.toBeInTheDocument();
+  });
+
+  it('版本切换后清空草稿状态，取消绘制不会误删恢复后的顶点', () => {
+    vi.spyOn(SVGElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 500,
+      width: 1000,
+      height: 500,
+      toJSON: () => ({}),
+    } as DOMRect);
+    render(<RestoredCanvas />);
+
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 200, clientY: 100 });
+    expect(screen.getByTestId('vertex-v5')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '模拟恢复' }));
+
+    expect(screen.getByRole('button', { name: '取消绘制' })).toBeDisabled();
+    expect(screen.getByTestId('vertex-v5')).toBeInTheDocument();
   });
 
   it('未圈选房间只提供绑定入口，不提供房间增删改表单', () => {
