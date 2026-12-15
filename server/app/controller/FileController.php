@@ -9,12 +9,15 @@ namespace app\controller;
 
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\File\Chunk\ChunkUploadHttp;
+use Sandadmin\Application\File\Chunk\ChunkUploadService;
 use Sandadmin\Application\File\FileHttp;
 use Sandadmin\Application\File\FileObjectHttp;
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\File\FileException;
+use Sandadmin\Domain\File\FileOrgProvider;
+use Sandadmin\Domain\File\SecureObjectStorage;
 use support\Request;
 use support\Response;
 use Webman\Http\UploadFile;
@@ -188,13 +191,18 @@ final class FileController
             if ($runtime === null) {
                 return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
-            $orgId = $runtime->orgs->orgId($request);
+            $orgs = $runtime->orgs;
+            $objects = $runtime->objects;
+            if (!$orgs instanceof FileOrgProvider || !$objects instanceof SecureObjectStorage) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
+            }
+            $orgId = $orgs->orgId($request);
             if ($orgId === null) {
                 return $this->failure(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::forCode(ErrorCodeRegistry::PERMISSION_DENIED), [], $requestId);
             }
             $query = $request->get();
             $outcome = FileObjectHttp::download(
-                $runtime->objects,
+                $objects,
                 $runtime->urlSigner,
                 $runtime->files,
                 $orgId,
@@ -244,10 +252,14 @@ final class FileController
             if ($runtime === null) {
                 return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
+            $chunks = $runtime->chunks;
+            if (!$chunks instanceof ChunkUploadService) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
+            }
 
             return $this->respondJson(
                 ChunkUploadHttp::begin(
-                    $runtime->chunks,
+                    $chunks,
                     $runtime->actors->actor($request),
                     $this->jsonBody($request),
                     $requestId,
@@ -267,9 +279,13 @@ final class FileController
             if ($runtime === null) {
                 return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
+            $chunks = $runtime->chunks;
+            if (!$chunks instanceof ChunkUploadService) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
+            }
 
             return $this->respondJson(
-                ChunkUploadHttp::show($runtime->chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
+                ChunkUploadHttp::show($chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
                 $requestId,
             );
         } catch (\Throwable $error) {
@@ -285,6 +301,10 @@ final class FileController
             if ($runtime === null) {
                 return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
+            $chunks = $runtime->chunks;
+            if (!$chunks instanceof ChunkUploadService) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
+            }
             $stream = fopen('php://temp/maxmemory:1048576', 'wb+');
             if ($stream === false) {
                 return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
@@ -298,7 +318,7 @@ final class FileController
 
                 return $this->respondJson(
                     ChunkUploadHttp::writeChunk(
-                        $runtime->chunks,
+                        $chunks,
                         $runtime->actors->actor($request),
                         $upload_session_id,
                         $chunk_index,
@@ -324,9 +344,13 @@ final class FileController
             if ($runtime === null) {
                 return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
+            $chunks = $runtime->chunks;
+            if (!$chunks instanceof ChunkUploadService) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
+            }
 
             return $this->respondJson(
-                ChunkUploadHttp::complete($runtime->chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
+                ChunkUploadHttp::complete($chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
                 $requestId,
             );
         } catch (\Throwable $error) {
@@ -342,9 +366,13 @@ final class FileController
             if ($runtime === null) {
                 return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
             }
+            $chunks = $runtime->chunks;
+            if (!$chunks instanceof ChunkUploadService) {
+                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
+            }
 
             return $this->respondJson(
-                ChunkUploadHttp::abort($runtime->chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
+                ChunkUploadHttp::abort($chunks, $runtime->actors->actor($request), $upload_session_id, $requestId),
                 $requestId,
             );
         } catch (\Throwable $error) {

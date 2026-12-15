@@ -96,6 +96,7 @@ final class RawSqlRule implements Rule
             || str_contains($file, '/src/Infra/Migration/')
             || str_contains($file, '/src/Infra/File/Pdo')
             || str_contains($file, '/src/Infra/Idempotency/Pdo')
-            || str_ends_with($file, '/src/Task/PdoTaskStore.php');
+            || str_ends_with($file, '/src/Task/PdoTaskStore.php')
+            || str_ends_with($file, '/src/Schedule/PdoScheduleStore.php');
     }
 }

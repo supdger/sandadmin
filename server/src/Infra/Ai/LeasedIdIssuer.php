@@ -11,7 +11,7 @@ use Sandadmin\Domain\Ai\AiIdIssuer;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 
 /** 生产 AI 发号口：只允许当前进程已挂载的租约发号器出号。 */
-final class RuntimeAiIdIssuer implements AiIdIssuer
+final class LeasedIdIssuer implements AiIdIssuer
 {
     public function next(): int
     {

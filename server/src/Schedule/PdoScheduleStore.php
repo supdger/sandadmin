@@ -45,6 +45,7 @@ final class PdoScheduleStore implements ScheduleStore
         if ($codes === []) {
             return;
         }
+        /** @var array<string, bool> $ensured */
         static $ensured = [];
         $key = spl_object_id($this->pdo) . ':' . implode(',', $codes);
         if (isset($ensured[$key])) {

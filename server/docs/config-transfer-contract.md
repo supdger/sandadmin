@@ -48,10 +48,10 @@
 - 游标必须单调前进；空结果只输出表头；批次边界不重复、不漏行。
 - `ExportTaskStore` 的读取与列表必须带组织条件；跨组织标识按不存在处理，不返回越权错误细节。列表按 id 倒序并强制 1 到 500 条上限，避免常驻进程一次装入无限任务清单。
 
-## 正式迁移 0034（PostgreSQL 15+）
+## PostgreSQL 逻辑结构（正式迁移 0036–0047）
 
 ```sql
--- 正式增量迁移 0034。
+-- 逻辑结构汇总；可执行迁移按单结构单元拆分为 0036–0047。
 ALTER TABLE sand_system_dict_type
     ADD COLUMN kind varchar(8) NOT NULL DEFAULT 'enum';
 ALTER TABLE sand_system_dict_type
@@ -140,10 +140,10 @@ ALTER TABLE sand_system_dict_type DROP COLUMN IF EXISTS revision;
 ALTER TABLE sand_system_dict_type DROP COLUMN IF EXISTS kind;
 ```
 
-## 正式迁移 0034（MySQL 8.4 LTS+）
+## MySQL 逻辑结构（正式迁移 0036–0047）
 
 ```sql
--- 正式增量迁移 0034。
+-- 逻辑结构汇总；可执行迁移按单结构单元拆分为 0036–0047。
 ALTER TABLE sand_system_dict_type
     ADD COLUMN kind varchar(8) NOT NULL DEFAULT 'enum' AFTER name,
     ADD COLUMN revision bigint NOT NULL DEFAULT 1 AFTER kind,
@@ -233,7 +233,7 @@ ALTER TABLE sand_system_dict_type DROP COLUMN kind;
 | D4 | 单请求内存目标是当前批次加当前记录，不接受整文件缓存。 |
 | D5 | 幂等依赖数据库唯一约束，不依赖进程内锁。 |
 | D6 | 失败优先 fail-closed，配置缺列、密文损坏、组织不一致都中止。 |
-| D7 | 正式迁移不改已发布底座文件，0017 起号避开 0008–0016。 |
+| D7 | 正式迁移不改已发布底座文件，0036–0047 接在已发布 0001–0012 与前置业务迁移之后。 |
 | H1 | Workerman 优势落在常驻内存配置缓存与秒级版本失效。 |
 | H2 | 长进程对象可清空，`MemoryConfigCache::clear` 清空全部数组。 |
 | H3 | 流式 reader 不保留历史记录，仅保留当前字段、当前对象和一个回退字符。 |

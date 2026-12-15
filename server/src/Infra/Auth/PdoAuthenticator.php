@@ -31,11 +31,7 @@ final readonly class PdoAuthenticator implements Authenticator
         }
         $hash = hash('sha256', $token);
         $statement = $this->pdo->prepare(
-            'SELECT u.id, u.authz_version'
-            . ' FROM sand_system_session s'
-            . ' JOIN sand_system_user u ON u.id = s.user_id'
-            . ' WHERE s.token_hash = :hash AND s.revoked_time IS NULL AND s.expire_time > CURRENT_TIMESTAMP'
-            . ' AND u.status = 1 AND u.delete_time IS NULL'
+            'SELECT u.id, u.authz_version FROM sand_system_session s JOIN sand_system_user u ON u.id = s.user_id WHERE s.token_hash = :hash AND s.revoked_time IS NULL AND s.expire_time > CURRENT_TIMESTAMP AND u.status = 1 AND u.delete_time IS NULL'
         );
         $statement->execute(['hash' => $hash]);
         $row = $statement->fetch();

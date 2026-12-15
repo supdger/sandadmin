@@ -9,7 +9,7 @@ namespace Sandadmin\Tests\Support\Ai;
 
 use Sandadmin\Domain\Ai\AiIdIssuer;
 
-final class FixedAiIdIssuer implements AiIdIssuer
+final class FixedIdIssuer implements AiIdIssuer
 {
     private int $current;
 

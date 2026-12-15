@@ -87,17 +87,12 @@ final class FileCleanupTaskHandler implements TaskHandler
     private function loadCandidates(\DateTimeImmutable $cutoff, int $limit): array
     {
         $statement = $this->pdo->prepare(
-            'SELECT f.id, f.storage_key FROM sand_system_file f'
-            . " WHERE f.purpose = 'attachment' AND f.delete_time IS NULL AND f.usage_tracked = :tracked"
-            . ' AND f.create_time <= :cutoff'
-            . ' AND NOT EXISTS (SELECT 1 FROM sand_system_file_usage u WHERE u.file_id = f.id)'
-            . ' AND NOT EXISTS (SELECT 1 FROM sand_system_user avatar_owner WHERE avatar_owner.avatar_file_id = f.id)'
-            . ' ORDER BY f.id LIMIT ' . max(1, $limit)
+            "SELECT f.id, f.storage_key FROM sand_system_file f WHERE f.purpose = 'attachment' AND f.delete_time IS NULL AND f.usage_tracked = :tracked AND f.create_time <= :cutoff AND NOT EXISTS (SELECT 1 FROM sand_system_file_usage u WHERE u.file_id = f.id) AND NOT EXISTS (SELECT 1 FROM sand_system_user avatar_owner WHERE avatar_owner.avatar_file_id = f.id) ORDER BY f.id LIMIT :row_limit"
         );
-        $statement->execute([
-            'tracked' => $this->dialect->booleanValue(true),
-            'cutoff' => $this->dialect->formatTime($cutoff),
-        ]);
+        $statement->bindValue('tracked', $this->dialect->booleanValue(true));
+        $statement->bindValue('cutoff', $this->dialect->formatTime($cutoff));
+        $statement->bindValue('row_limit', max(1, $limit), \PDO::PARAM_INT);
+        $statement->execute();
         $rows = $statement->fetchAll();
         $candidates = [];
         foreach ($rows as $row) {
@@ -118,10 +113,7 @@ final class FileCleanupTaskHandler implements TaskHandler
     {
         $now = $this->dialect->formatTime(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
         $statement = $this->pdo->prepare(
-            'UPDATE sand_system_file SET delete_time = :delete_time, update_time = :update_time'
-            . ' WHERE id = :id AND delete_time IS NULL'
-            . ' AND NOT EXISTS (SELECT 1 FROM sand_system_file_usage u WHERE u.file_id = sand_system_file.id)'
-            . ' AND NOT EXISTS (SELECT 1 FROM sand_system_user avatar_owner WHERE avatar_owner.avatar_file_id = sand_system_file.id)'
+            'UPDATE sand_system_file SET delete_time = :delete_time, update_time = :update_time WHERE id = :id AND delete_time IS NULL AND NOT EXISTS (SELECT 1 FROM sand_system_file_usage u WHERE u.file_id = sand_system_file.id) AND NOT EXISTS (SELECT 1 FROM sand_system_user avatar_owner WHERE avatar_owner.avatar_file_id = sand_system_file.id)'
         );
         $statement->execute(['delete_time' => $now, 'update_time' => $now, 'id' => $id]);
 

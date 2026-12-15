@@ -42,7 +42,7 @@ use Sandadmin\Module\Ai\AiRuntime;
 use Sandadmin\Tests\Integration\Support\AiTestSchema;
 use Sandadmin\Tests\Support\Ai\EchoToolHandler;
 use Sandadmin\Tests\Support\Ai\LocalHttpServer;
-use Sandadmin\Tests\Support\Ai\FixedAiIdIssuer;
+use Sandadmin\Tests\Support\Ai\FixedIdIssuer;
 use Sandadmin\Tests\Support\FixedClock;
 
 /** 真实双库、真实本地 HTTP 与真实权限表的安全链路集成验证。 */
@@ -65,7 +65,7 @@ final class AiCoreIntegrationTest extends TestCase
             [$deptId, $roleId, $actorId] = $this->seedActor($conn);
             $server = LocalHttpServer::start(dirname(__DIR__, 3) . '/Support/Ai/openai_test_server.php');
             $clock = new FixedClock();
-            $ids = new FixedAiIdIssuer(1000);
+            $ids = new FixedIdIssuer(1000);
             $client = new CurlOutboundClient([
                 'allow_private_hosts' => ['127.0.0.1'],
                 'max_attempts' => 1,

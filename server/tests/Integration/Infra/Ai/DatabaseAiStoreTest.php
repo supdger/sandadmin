@@ -22,7 +22,7 @@ use Sandadmin\Infra\Ai\DatabaseQuotaStore;
 use Sandadmin\Infra\Ai\DatabaseToolAudit;
 use Sandadmin\Infra\Ai\DatabaseUsageRecorder;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
-use Sandadmin\Tests\Support\Ai\FixedAiIdIssuer;
+use Sandadmin\Tests\Support\Ai\FixedIdIssuer;
 use Sandadmin\Tests\Support\FixedClock;
 
 /** 候选表的真实库验证；测试自行建临时表并在收尾删除，不执行仓库迁移。 */
@@ -47,7 +47,7 @@ final class DatabaseAiStoreTest extends TestCase
         try {
             $this->createTables($conn);
             $clock = new FixedClock();
-            $ids = new FixedAiIdIssuer(1000);
+            $ids = new FixedIdIssuer(1000);
             $usage = new DatabaseUsageRecorder($conn, $ids, $clock);
             $audit = new DatabaseToolAudit($conn, $ids, $clock);
             $confirmations = new DatabaseConfirmationStore($conn, $clock);
@@ -134,7 +134,7 @@ final class DatabaseAiStoreTest extends TestCase
                     try {
                         $child = DriverManager::getConnection(DatabaseUrlParser::parse($url));
                         $clock = new FixedClock();
-                        $quota = new DatabaseQuotaStore($child, new FixedAiIdIssuer(1000 + ($worker * 1000)), $clock);
+                        $quota = new DatabaseQuotaStore($child, new FixedIdIssuer(1000 + ($worker * 1000)), $clock);
                         while (!is_file($startFile)) {
                             usleep(1000);
                         }
@@ -190,7 +190,7 @@ final class DatabaseAiStoreTest extends TestCase
         try {
             $this->createTables($conn);
             $clock = new FixedClock();
-            $quota = new DatabaseQuotaStore($conn, new FixedAiIdIssuer(20000), $clock);
+            $quota = new DatabaseQuotaStore($conn, new FixedIdIssuer(20000), $clock);
             $lease = $quota->reserve(1, '2026-11', 60, 0, 100, 0, 1);
             $conn->executeStatement(
                 'UPDATE sand_ai_quota_lease SET expire_time = :expired WHERE lease_id = :lease',
@@ -213,7 +213,7 @@ final class DatabaseAiStoreTest extends TestCase
                     try {
                         $child = DriverManager::getConnection(DatabaseUrlParser::parse($url));
                         $childClock = new FixedClock();
-                        $childQuota = new DatabaseQuotaStore($child, new FixedAiIdIssuer(30000 + ($index * 1000)), $childClock);
+                        $childQuota = new DatabaseQuotaStore($child, new FixedIdIssuer(30000 + ($index * 1000)), $childClock);
                         while (!is_file($startFile)) {
                             usleep(1000);
                         }
