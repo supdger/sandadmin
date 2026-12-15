@@ -94,7 +94,8 @@ entry_hash = SHA256(canonical_json({
 `previous_hash` 环环相扣、payload 可 canonical 解码、重算哈希相等、链头序号等于
 末条序号、链头哈希等于末条哈希，并逐字段比对查询/展示副本列（kind/action/summary/
 actor/org/trace/ip/resource/succeeded/error_code/changes/metadata/event_time）与 payload
-一致。校验成功后把 `(chain_key, chain_seq, chain_hash)` 写入独立的可信检查点存储；
+一致。同一一致快照里不得存在高于当前链头序号的事件；链头异常回退而更高序号事件
+仍保留时必须判违规。校验成功后把 `(chain_key, chain_seq, chain_hash)` 写入独立的可信检查点存储；
 之后发现链头低于检查点、检查点位置哈希不一致或整链被替换，都必须判违规。中间改一行、
 删一行、尾部截断、换掉链头、只改展示副本都会被检出。
 该机制检测“入库后篡改”，不替代数据库账号最小权限、备份和 WORM/外部归档；高风险部署

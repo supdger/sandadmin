@@ -88,7 +88,9 @@ final class RoleWriteAuthorizationTest extends OrgCase
 
     public function testSavePermissionsAllowsGrantWithinActorLimits(): void
     {
-        [$actor, $targetRoleId] = $this->fixture(['system:role:permission:update', 'system:user:index'], 'dept');
+        [$actor, $targetRoleId, $deptId] = $this->fixture(['system:role:permission:update', 'system:user:index'], 'dept');
+        $holderId = $this->addUser($deptId, '13714000003', '范围内持有人');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $holderId, 'role_id' => $targetRoleId]);
         $staleActor = new OrgActor($actor->userId, $actor->name, $actor->deptId, false, ['system:role:permission:update']);
         $baseVersion = $this->baseVersion($targetRoleId);
 
@@ -99,7 +101,7 @@ final class RoleWriteAuthorizationTest extends OrgCase
             'base_version' => $baseVersion,
         ], $staleActor, 'req-role-grant-ok', '127.0.0.1', null);
 
-        self::assertSame(0, $result['affected_users']);
+        self::assertSame(1, $result['affected_users']);
         self::assertSame('dept', $this->conn->fetchOne('SELECT data_scope FROM sand_system_role WHERE id = ?', [$targetRoleId]));
         self::assertSame(1, OrgSql::int($this->conn->fetchOne(
             'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id = ? AND permission_code = ?',
@@ -107,9 +109,54 @@ final class RoleWriteAuthorizationTest extends OrgCase
         )));
     }
 
+    public function testSavePermissionsRejectsExistingHolderOutsideActorScope(): void
+    {
+        [$actor, $targetRoleId] = $this->fixture(['system:role:permission:update', 'system:user:index'], 'dept_and_child');
+        $outsideDeptId = $this->addDept('范围外持有人部门');
+        $holderId = $this->addUser($outsideDeptId, '13714000002', '范围外持有人');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $holderId, 'role_id' => $targetRoleId]);
+        $baseVersion = $this->baseVersion($targetRoleId);
+
+        try {
+            $this->roles()->savePermissions($targetRoleId, [
+                'data_scope' => 'dept_and_child',
+                'dept_ids' => [],
+                'permission_codes' => ['system:user:index'],
+                'base_version' => $baseVersion,
+            ], $actor, 'req-role-holder-scope', '127.0.0.1', null);
+            self::fail('角色已有持有人的实际数据范围也不能越过操作人');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame('self', $this->conn->fetchOne('SELECT data_scope FROM sand_system_role WHERE id = ?', [$targetRoleId]));
+    }
+
+    public function testSavePermissionsAllowsSuperByExistingRule(): void
+    {
+        $deptId = $this->addDept('超管授权部门');
+        $actorId = $this->addUser($deptId, '13714000004', '超管操作人');
+        $this->conn->executeStatement('UPDATE sand_system_user SET is_super = ? WHERE id = ?', [true, $actorId]);
+        $targetRoleId = $this->addRole('超管授权目标', 'self');
+        $baseVersion = $this->baseVersion($targetRoleId);
+        $actor = new OrgActor($actorId, '超管操作人', $deptId, true, ['*']);
+
+        $this->roles()->savePermissions($targetRoleId, [
+            'data_scope' => 'all',
+            'dept_ids' => [],
+            'permission_codes' => ['system:user:delete'],
+            'base_version' => $baseVersion,
+        ], $actor, 'req-role-grant-super', '127.0.0.1', null);
+
+        self::assertSame('all', $this->conn->fetchOne('SELECT data_scope FROM sand_system_role WHERE id = ?', [$targetRoleId]));
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id = ? AND permission_code = ?',
+            [$targetRoleId, 'system:user:delete'],
+        )));
+    }
+
     public function testCopyRoleRejectsGrantOutsideActorLimits(): void
     {
-        [$actor, , $deptId] = $this->fixture(['system:role:permission:update', 'system:user:index'], 'dept');
+        [$actor, , $deptId] = $this->fixture(['system:role:create', 'system:user:index'], 'dept');
         unset($deptId);
         $sourceRoleId = $this->addRole('复制越权源', 'all');
         $this->conn->insert('sand_system_role_permission', ['role_id' => $sourceRoleId, 'permission_code' => 'system:user:index']);
@@ -123,6 +170,24 @@ final class RoleWriteAuthorizationTest extends OrgCase
         self::assertSame(0, OrgSql::int($this->conn->fetchOne(
             'SELECT COUNT(*) FROM sand_system_role WHERE name = ?',
             ['复制越权副本'],
+        )));
+    }
+
+    public function testCopyRoleRejectsPermissionOutsideActorPermissionSet(): void
+    {
+        [$actor] = $this->fixture(['system:role:create', 'system:user:index'], 'all');
+        $sourceRoleId = $this->addRole('复制权限越权源', 'self');
+        $this->conn->insert('sand_system_role_permission', ['role_id' => $sourceRoleId, 'permission_code' => 'system:user:delete']);
+
+        try {
+            $this->roles()->copy($sourceRoleId, ['name' => '复制权限越权副本'], $actor, 'req-role-copy-code-denied', '127.0.0.1', null);
+            self::fail('复制不能绕过角色权限上限');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_role WHERE name = ?',
+            ['复制权限越权副本'],
         )));
     }
 

@@ -11,6 +11,7 @@ use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Domain\Auth\DataScopeConstraint;
 use Sandadmin\Infra\Db\SqlDialect;
 
 /** 角色、数据范围和权限码。系统角色拒绝改、停、删。 */
@@ -239,20 +240,22 @@ final class RoleService
      */
     public function copy(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
     {
-        $source = $this->requireRow($id);
+        $this->requireRow($id);
         $name = OrgInput::requiredText($body, 'name');
         if (mb_strlen($name) > 20) {
             throw OrgException::invalid(['name' => ['名称最多 20 个字']]);
         }
         try {
-            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.copy.' . $id, $body, function () use ($id, $source, $name, $actor, $requestId, $ip, $device): array {
+            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.copy.' . $id, $body, function () use ($id, $name, $actor, $requestId, $ip, $device): array {
                 $this->lockAllRoles();
-                $currentActor = $this->freshActor($actor);
+                $currentActor = $this->freshActor($actor, PermissionRegistry::ROLE_CREATE);
+                $currentSource = $this->requireRow($id);
+                $sourceScope = OrgSql::str($currentSource['data_scope'] ?? 'self');
                 $this->assertGrantablePermissions($this->permissionCodesForRole($id), $currentActor);
                 $this->assertGrantableScope(
-                    OrgSql::str($source['data_scope'] ?? 'self'),
+                    $sourceScope,
                     $this->deptIdsForRole($id),
-                    $currentActor,
+                    $this->scopes->resolveForActor($currentActor),
                 );
                 $copiedRow = $this->dialect()->insertAndReturn(
                     $this->connection,
@@ -261,8 +264,8 @@ final class RoleService
                     [
                         'name' => $name,
                         'code' => 'role_' . bin2hex(random_bytes(8)),
-                        'remark' => $source['remark'] ?? null,
-                        'scope' => OrgSql::str($source['data_scope'] ?? 'self'),
+                        'remark' => $currentSource['remark'] ?? null,
+                        'scope' => $sourceScope,
                         'by' => $currentActor->writerId(),
                     ],
                     'sand_system_role',
@@ -374,7 +377,7 @@ final class RoleService
         $affected = 0;
         $this->connection->transactional(function () use ($id, $baseVersion, $scope, $deptIds, $codes, $actor, $name, $requestId, $ip, $device, &$affected): void {
             $this->lockAllRoles();
-            $currentActor = $this->freshActor($actor);
+            $currentActor = $this->freshActor($actor, PermissionRegistry::ROLE_PERMISSION_UPDATE);
             $current = $this->requireRow($id);
             $this->assertWritable($current);
             if ($baseVersion !== OrgSql::int($current['authz_version'] ?? 0)) {
@@ -382,7 +385,8 @@ final class RoleService
             }
             $this->guardSelfLockout($id, $codes, $currentActor);
             $this->assertGrantablePermissions($codes, $currentActor);
-            $this->assertGrantableScope($scope, $deptIds, $currentActor);
+            $actorScope = $this->scopes->resolveForActor($currentActor);
+            $this->assertGrantableScope($scope, $deptIds, $actorScope);
             $this->connection->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$id]);
             foreach ($codes as $code) {
                 $this->connection->insert('sand_system_role_permission', ['role_id' => $id, 'permission_code' => $code]);
@@ -395,6 +399,7 @@ final class RoleService
                 'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['scope' => $scope, 'id' => $id],
             );
+            $this->assertHolderScopeCeiling($id, $actorScope);
             $this->refreshMfaPolicy($id);
             $affected = $this->versions->bumpRoleHolders([$id], AuthzVersionService::CAUSE_DATA_SCOPE_CHANGED);
             $this->audit->record($currentActor, 'role', 'update', '保存了角色' . $name . '的权限', 'role', (string) $id, $name, $requestId, $ip, $device);
@@ -444,7 +449,7 @@ final class RoleService
             $effectiveAdmin = $this->truthy($row['is_super'] ?? null) || $this->truthy($row['effective_admin'] ?? null);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET is_admin = :is_admin, update_time = CURRENT_TIMESTAMP WHERE id = :id',
-                ['is_admin' => $this->dialect()->booleanValue($effectiveAdmin), 'id' => $userId],
+                ['is_admin' => (int) $this->dialect()->booleanValue($effectiveAdmin), 'id' => $userId],
             );
             if (($effectiveAdmin || $this->truthy($row['role_requires_mfa'] ?? null)) && !$this->truthy($row['has_mfa'] ?? null)) {
                 $this->connection->executeStatement(
@@ -538,7 +543,7 @@ final class RoleService
     }
 
     /** 重新读取操作人本人、角色与权限码；调用前必须先锁角色与本人用户行。 */
-    private function freshActor(OrgActor $actor): OrgActor
+    private function freshActor(OrgActor $actor, string $permission): OrgActor
     {
         $this->lockUser($actor->userId);
         $row = $this->connection->fetchAssociative(
@@ -564,7 +569,7 @@ final class RoleService
             $hasSudo = $sudoWindow && ($session['sudo_scope'] ?? null) === 'general';
         }
 
-        return new OrgActor(
+        $current = new OrgActor(
             $actor->userId,
             OrgSql::str($row['nickname'] ?? null),
             ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']),
@@ -573,6 +578,11 @@ final class RoleService
             $hasSudo,
             $actor->sessionId,
         );
+        if (!$current->can($permission)) {
+            throw OrgException::denied();
+        }
+
+        return $current;
     }
 
     /** @return list<string> */
@@ -756,12 +766,8 @@ final class RoleService
     }
 
     /** @param list<int> $deptIds 角色授出的数据范围不得宽于操作人当前有效范围。 */
-    private function assertGrantableScope(string $scope, array $deptIds, OrgActor $actor): void
+    private function assertGrantableScope(string $scope, array $deptIds, DataScopeConstraint $actorScope): void
     {
-        if ($actor->isSuper) {
-            return;
-        }
-        $actorScope = $this->scopes->resolveForActor($actor);
         if ($actorScope->unrestricted) {
             return;
         }
@@ -788,6 +794,54 @@ final class RoleService
         foreach ($deptIds as $deptId) {
             if (!$actorScope->allowsDept($deptId)) {
                 throw OrgException::denied();
+            }
+        }
+    }
+
+    /** 角色已有持有者在授权后的有效数据范围也必须被操作人授权前范围覆盖。 */
+    private function assertHolderScopeCeiling(int $roleId, DataScopeConstraint $actorScope): void
+    {
+        if ($actorScope->unrestricted) {
+            return;
+        }
+        foreach ($this->connection->iterateAssociative(
+            'SELECT u.id, u.nickname, u.dept_id, u.is_super FROM sand_system_user_role ur'
+            . ' JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL'
+            . ' WHERE ur.role_id = ? ORDER BY u.id',
+            [$roleId],
+        ) as $row) {
+            $userId = OrgSql::int($row['id'] ?? null);
+            if ($userId <= 0) {
+                continue;
+            }
+            $targetDeptId = ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']);
+            $targetActor = new OrgActor(
+                $userId,
+                OrgSql::str($row['nickname'] ?? null),
+                $targetDeptId,
+                $this->truthy($row['is_super'] ?? null),
+                [],
+            );
+            $targetScope = $this->scopes->resolveForActor($targetActor);
+            if ($targetScope->unrestricted) {
+                throw OrgException::denied();
+            }
+            if ($targetScope->selfUserId !== null && !$actorScope->allowsUser($userId, $targetDeptId)) {
+                throw OrgException::denied();
+            }
+            $deptIds = $targetScope->deptTreeIds;
+            foreach ($targetScope->customDeptIds as $deptId) {
+                if (!in_array($deptId, $deptIds, true)) {
+                    $deptIds[] = $deptId;
+                }
+            }
+            if ($targetScope->ownDeptId !== null && !in_array($targetScope->ownDeptId, $deptIds, true)) {
+                $deptIds[] = $targetScope->ownDeptId;
+            }
+            foreach ($deptIds as $deptId) {
+                if (!$actorScope->allowsDept($deptId)) {
+                    throw OrgException::denied();
+                }
             }
         }
     }
