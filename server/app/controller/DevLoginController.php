@@ -15,7 +15,7 @@ use plugin\sandadmin\utils\ForcedPasswordChange;
 use plugin\sandadmin\utils\JwtSecretGuard;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Http\DevPrincipal;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use support\exception\PageNotFoundException;
 use support\Request;
 use support\Response;
@@ -150,12 +150,12 @@ final class DevLoginController extends OpenController
 
     private function principal(): DevPrincipal
     {
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
+        $registry = ConnectionRegistry::fromWebman();
+        if (!$registry instanceof ConnectionRegistry) {
             throw new \RuntimeException('数据库配置不可用');
         }
 
-        return new DevPrincipal(DbalConnection::connection($database));
+        return new DevPrincipal($registry->host());
     }
 
     private function device(Request $request): ?string

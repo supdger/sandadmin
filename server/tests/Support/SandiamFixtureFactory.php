@@ -11,12 +11,12 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
-use Sandadmin\Infra\Id\SnowflakeConfigException;
-use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Module\SandIam\IamSql;
 use Sandadmin\Module\SandIam\Rs256Jwt;
 use Sandadmin\Module\SandIam\SandIamConfig;
 use Sandadmin\Module\SandIam\SandIamKernel;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 use Sandadmin\Module\SandIam\ScopePolicy;
 
 /** SandIAM 真库测试夹具：随机租户隔离，结构必须由迁移执行器提前铺好。 */
@@ -65,7 +65,9 @@ final class SandiamFixtureFactory
         $tenantCode = 'tenant_' . $suffix;
         $loginName = 'user_' . $suffix;
         $password = 'correct-password-' . $suffix;
+        self::mountGenerator();
         $kernel->users->createTenant($tenantCode, '集成测试租户');
+        self::mountGenerator();
         $created = $kernel->users->createApplication(
             $tenantCode,
             '集成测试应用',
@@ -74,7 +76,9 @@ final class SandiamFixtureFactory
             ScopePolicy::FIRST_PARTY_SCOPES,
         );
         $application = $created['application'];
+        self::mountGenerator();
         $kernel->users->register($tenantCode, $loginName, $password, '集成测试用户');
+        self::mountGenerator();
         $login = $kernel->users->login(
             $tenantCode,
             IamSql::str($application['client_id']),
@@ -111,14 +115,18 @@ final class SandiamFixtureFactory
 
     private static function mountGenerator(): void
     {
-        $mounted = true;
-        try {
-            SnowflakeRuntime::generator();
-        } catch (SnowflakeConfigException) {
-            $mounted = false;
+        $generator = IntegrationSnowflakeFactory::ensureRuntime();
+        $windowRemainingMs = $generator->window()->endMs - (int) floor(microtime(true) * 1000);
+        $leaseRemainingMs = $generator->window()->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
+        if ($generator->isReady() && $windowRemainingMs > 9_000 && $leaseRemainingMs > 5_000) {
+            return;
         }
-        if (!$mounted) {
-            SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
+        try {
+            // 测试进程没有生产 worker 的续租定时器；窗口不足时主动续租，
+            // 避免密码哈希等慢操作跨过十秒编码窗口。
+            $generator->renew();
+        } catch (SnowflakeUnavailableException) {
+            IntegrationSnowflakeFactory::remountRuntime();
         }
     }
 

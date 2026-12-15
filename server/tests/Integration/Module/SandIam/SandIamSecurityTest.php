@@ -15,6 +15,7 @@ use Sandadmin\Module\SandIam\SandIamController;
 use Sandadmin\Module\SandIam\SandIamException;
 use Sandadmin\Module\SandIam\SandIamKernel;
 use Sandadmin\Module\SandIam\ScopePolicy;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 use Sandadmin\Tests\Support\WebmanTestServer;
 use support\Request;
 
@@ -264,6 +265,7 @@ final class SandIamSecurityTest extends SandIamCase
     public function testDisabledPlatformAdminCannotReceiveDevSession(): void
     {
         $principal = new DevPrincipal(self::$conn);
+        IntegrationSnowflakeFactory::remountRuntime();
         $issued = $principal->issue('127.0.0.1', 'scope-test');
         $adminId = IamSql::int($issued['user']['id']);
         $sessionCount = IamSql::int(self::$conn->fetchOne(
