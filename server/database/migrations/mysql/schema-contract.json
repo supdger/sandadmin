@@ -1368,12 +1368,12 @@
                     },
                     "up": {
                         "name": "0026_create_audit_outbox.sql",
-                        "sha256": "0ab337dc470741249019db53041e90490a299932938603db3f300b777b7c9ecb",
+                        "sha256": "0edc9b87f2ece7276f25d77c01c9934e77723d7471b03b773ef1efdc32df74d7",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "0c153d263e37ec0a7cc386823a3c105fc5fdb58dc3185e33467c59649a770e2f"
+                                "sha256": "bf10172c55b6a4391d3493a5373e7669b076cbcdee60bfe96562c66cc1de8c0f"
                             }
                         ]
                     }
@@ -221081,6 +221081,16 @@
                                     "type": "check",
                                     "update_rule": null
                                 },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
                                 "ck_sand_system_audit_outbox_payload_size": {
                                     "check_clause": "(length(`payload`) <= 131072)",
                                     "columns": [],
@@ -231155,6 +231165,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -241312,6 +241332,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -251494,6 +251524,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -261685,6 +261725,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -271895,6 +271945,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -282123,6 +282183,16 @@
                                     "type": "check",
                                     "update_rule": null
                                 },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
                                 "ck_sand_system_audit_outbox_payload_size": {
                                     "check_clause": "(length(`payload`) <= 131072)",
                                     "columns": [],
@@ -292325,6 +292395,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -302553,6 +302633,16 @@
                                     "type": "check",
                                     "update_rule": null
                                 },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
                                 "ck_sand_system_audit_outbox_payload_size": {
                                     "check_clause": "(length(`payload`) <= 131072)",
                                     "columns": [],
@@ -312755,6 +312845,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -322975,6 +323075,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -333473,6 +333583,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -343996,6 +344116,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -354532,6 +354662,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -365115,6 +365255,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -375918,6 +376068,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -386746,6 +386906,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -397587,6 +397757,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -408539,6 +408719,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -419541,6 +419731,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -430562,6 +430762,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -441608,6 +441818,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -452667,6 +452887,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -463751,6 +463981,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,
@@ -474856,6 +475096,16 @@
                                     "type": "check",
                                     "update_rule": null
                                 },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
                                 "ck_sand_system_audit_outbox_payload_size": {
                                     "check_clause": "(length(`payload`) <= 131072)",
                                     "columns": [],
@@ -485945,6 +486195,16 @@
                                 },
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "check_clause": "(`attempts` >= 0)",
+                                    "columns": [],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "update_rule": null
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "check_clause": "((json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) is not null) and (cast(json_unquote(json_extract(`payload`,_utf8mb4\\'$.id\\')) as unsigned) = `id`))",
                                     "columns": [],
                                     "delete_rule": null,
                                     "enforced": true,

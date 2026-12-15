@@ -80,7 +80,7 @@ final class LoginGuardHttpTest extends TestCase
             self::assertSame(200, $legacy['status'], (string) json_encode($legacy['body']));
             self::assertSame('OK', $legacy['body']['code'] ?? null);
 
-            // 分步启用只放开缺失凭证；已有有效 Cookie 会话仍要进入安全设置身份链。
+            // 有效 Cookie 会话必须进入安全设置身份链。
             $mfa = self::curl(
                 'GET',
                 'http://127.0.0.1:' . $port . '/api/admin/v1/me/mfa',
@@ -90,8 +90,7 @@ final class LoginGuardHttpTest extends TestCase
             self::assertSame(200, $mfa['status'], (string) json_encode($mfa['body']));
             self::assertSame('OK', $mfa['body']['code'] ?? null);
 
-            // 同一真实 HTTP 进程里，有效会话即使没有 sudo 窗口也不能写高危资料；
-            // 这只约束 Cookie 会话，不回头拦截 FE0 Bearer。
+            // 同一真实 HTTP 进程里，有效会话即使没有 sudo 窗口也不能写高危资料。
             $profileGate = self::curl(
                 'PUT',
                 'http://127.0.0.1:' . $port . '/api/admin/v1/me/profile',
@@ -104,6 +103,16 @@ final class LoginGuardHttpTest extends TestCase
             );
             self::assertSame(403, $profileGate['status'], (string) json_encode($profileGate['body']));
             self::assertSame('SUDO_REQUIRED', $profileGate['body']['code'] ?? null);
+
+            // 高危写缺失会话身份必须在认证层 fail-closed，不能穿透到业务处理器。
+            $anonymousGate = self::curl(
+                'PUT',
+                'http://127.0.0.1:' . $port . '/api/admin/v1/me/profile',
+                '{}',
+                ['Content-Type: application/json', 'X-Requested-With: XMLHttpRequest'],
+            );
+            self::assertSame(401, $anonymousGate['status'], (string) json_encode($anonymousGate['body']));
+            self::assertSame('UNAUTHENTICATED', $anonymousGate['body']['code'] ?? null);
 
             $wrong = $this->passwordRequest($port, $passwordSession, 'wrong-password', 'Aa1!' . bin2hex(random_bytes(6)));
             self::assertSame(422, $wrong['status']);

@@ -472,30 +472,46 @@ final class OrgContextMiddlewareTest extends TestCase
         self::assertInstanceOf(OrgContextMiddleware::class, $container->get(OrgContextMiddleware::class));
     }
 
-    public function testContainerKeepsSessionGatesPausedDuringPhasedRollout(): void
+    public function testContainerSessionGatesFailClosedWithoutIdentity(): void
     {
         $container = require dirname(__DIR__, 4) . '/config/container.php';
         self::assertInstanceOf(\Psr\Container\ContainerInterface::class, $container);
         $auth = $container->get(\Sandadmin\Http\Middleware\AuthMiddleware::class);
-        $sudo = $container->get(\Sandadmin\Http\Middleware\SudoMiddleware::class);
         $org = $container->get(OrgContextMiddleware::class);
         self::assertInstanceOf(\Sandadmin\Http\Middleware\AuthMiddleware::class, $auth);
-        self::assertInstanceOf(\Sandadmin\Http\Middleware\SudoMiddleware::class, $sudo);
         self::assertInstanceOf(OrgContextMiddleware::class, $org);
 
+        try {
+            $container->get(\Sandadmin\Http\Middleware\SudoMiddleware::class);
+            self::fail('无认证库时容器不得静默装配可放行的 sudo 门禁');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('sudo', $error->getMessage());
+        }
+
         Context::reset();
+        $authDownstream = false;
         try {
             $request = self::request(['Authorization' => 'Bearer legacy-token']);
-            $authResponse = $auth->process($request, static fn (): Response => new Response(204));
-            $sudoResponse = $sudo->process($request, static fn (): Response => new Response(204));
-            $orgResponse = $org->process($request, static fn (): Response => new Response(204));
+            $authResponse = $auth->process($request, static function () use (&$authDownstream): Response {
+                $authDownstream = true;
+
+                return new Response(204);
+            });
         } finally {
             Context::destroy();
         }
 
-        self::assertSame(204, $authResponse->getStatusCode());
-        self::assertSame(204, $sudoResponse->getStatusCode());
-        self::assertSame(204, $orgResponse->getStatusCode());
+        self::assertSame(401, $authResponse->getStatusCode());
+        self::assertFalse($authDownstream);
+
+        Context::reset();
+        try {
+            $org->process(self::request(), static fn (): Response => new Response(204));
+            self::fail('组织门禁缺少会话身份时必须拒绝');
+        } catch (\Sandadmin\Domain\Exception\UnauthenticatedException) {
+        } finally {
+            Context::destroy();
+        }
     }
 
     public function testContainerRebindingCarriesProviderAndShardResolver(): void

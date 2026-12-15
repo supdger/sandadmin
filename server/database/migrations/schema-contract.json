@@ -1683,12 +1683,12 @@
                     },
                     "up": {
                         "name": "0026_create_audit_outbox.sql",
-                        "sha256": "288ad2d22752b96ad1ccd23e47445c21de954019a1a9e6c58d9ae36c3460a748",
+                        "sha256": "af30920396178623614de8018d13814dcbe9d298b883499e6ab0b702f2c6a9a8",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "348ba664f9645689c2eb96cbba45bd3fbadde8cc82ccdba3b4b13520024a5bda"
+                                "sha256": "63d5543aa12c6453725d3f0f9a7dbc8a779d4fa8547f0dd22f0952df9127661c"
                             },
                             {
                                 "kind": "comment",
@@ -174197,6 +174197,14 @@
                                     "type": "check",
                                     "validated": true
                                 },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
                                 "ck_sand_system_audit_outbox_payload_size": {
                                     "deferrable": false,
                                     "definition": "CHECK (octet_length(payload) <= 131072)",
@@ -182176,6 +182184,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -190225,6 +190241,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -198283,6 +198307,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -206350,6 +206382,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -214434,6 +214474,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -222531,6 +222579,14 @@
                                     "type": "check",
                                     "validated": true
                                 },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
                                 "ck_sand_system_audit_outbox_payload_size": {
                                     "deferrable": false,
                                     "definition": "CHECK (octet_length(payload) <= 131072)",
@@ -230610,6 +230666,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -238707,6 +238771,14 @@
                                     "type": "check",
                                     "validated": true
                                 },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
                                 "ck_sand_system_audit_outbox_payload_size": {
                                     "deferrable": false,
                                     "definition": "CHECK (octet_length(payload) <= 131072)",
@@ -246786,6 +246858,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -254878,6 +254958,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -263197,6 +263285,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -271525,6 +271621,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -279862,6 +279966,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -288238,6 +288350,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -296791,6 +296911,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -305353,6 +305481,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -313924,6 +314060,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -322577,6 +322721,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -331248,6 +331400,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -339928,6 +340088,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -348617,6 +348785,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -357315,6 +357491,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -366022,6 +366206,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",
@@ -374743,6 +374935,14 @@
                                     "type": "check",
                                     "validated": true
                                 },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
                                 "ck_sand_system_audit_outbox_payload_size": {
                                     "deferrable": false,
                                     "definition": "CHECK (octet_length(payload) <= 131072)",
@@ -383454,6 +383654,14 @@
                                 "ck_sand_system_audit_outbox_attempts": {
                                     "deferrable": false,
                                     "definition": "CHECK (attempts >= 0)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "check",
+                                    "validated": true
+                                },
+                                "ck_sand_system_audit_outbox_payload_event_id": {
+                                    "deferrable": false,
+                                    "definition": "CHECK ((payload::jsonb ->> 'id') IS NOT NULL AND ((payload::jsonb ->> 'id')::bigint) = id)",
                                     "initially_deferred": false,
                                     "referenced_table": null,
                                     "type": "check",

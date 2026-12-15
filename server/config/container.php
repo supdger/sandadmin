@@ -19,10 +19,8 @@ declare(strict_types=1);
 
 $container = new Webman\Container;
 
-// 第三步分步启用：完整验证码 + Cookie 登录链在后续 PR 落地前，先不让
-// 新会话/sudo 门禁拦截 FE0 Bearer 前端。类构造默认仍是启用，后续登录 PR
-// 把这处装配改回启用并删除本说明。
-$sessionGateEnabled = false;
+// 会话、组织与 sudo 高危门禁必须同开同关；生产装配只允许 fail-closed。
+$sessionGateEnabled = true;
 
 // 进程级数据库连接账本：config/container.php 在 worker 启动后才装载，
 // 容器实例不跨进程共享；对象只在首次取库时按活动驱动建立本进程连接。
@@ -157,8 +155,8 @@ $definitions = [
             orgProvider: $provider,
         );
     },
-    Sandadmin\Http\Middleware\SudoMiddleware::class => static function () use ($sessionGateEnabled): Sandadmin\Http\Middleware\SudoMiddleware {
-        return new Sandadmin\Http\Middleware\SudoMiddleware(enforcementEnabled: $sessionGateEnabled);
+    Sandadmin\Http\Middleware\SudoMiddleware::class => static function (): Sandadmin\Http\Middleware\SudoMiddleware {
+        return new Sandadmin\Http\Middleware\SudoMiddleware();
     },
 ];
 

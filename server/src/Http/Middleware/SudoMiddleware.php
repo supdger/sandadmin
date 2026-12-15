@@ -28,7 +28,7 @@ use Webman\MiddlewareInterface;
  */
 final class SudoMiddleware implements MiddlewareInterface
 {
-    private readonly ?SudoStore $store;
+    private readonly SudoStore $store;
 
     private readonly SecurityClock $clock;
 
@@ -40,13 +40,12 @@ final class SudoMiddleware implements MiddlewareInterface
         ?SudoStore $store = null,
         ?SecurityClock $clock = null,
         ?RequestContextStore $contexts = null,
-        private readonly bool $enforcementEnabled = true,
     ) {
         if ($store === null) {
             $database = ProcessDatabase::fromWebman();
             if ($database instanceof ProcessDatabase) {
                 $store = new DbalSudoStore($database);
-            } elseif ($enforcementEnabled) {
+            } else {
                 throw new \RuntimeException(ErrorText::detail('sudo_database_missing'));
             }
         }
@@ -60,19 +59,10 @@ final class SudoMiddleware implements MiddlewareInterface
     {
         $requestId = $this->contexts->ensure($request)->requestId;
         $user = $this->contexts->get()?->user;
-        // 分步启用期只放行没有 Cookie 会话身份的旧前端；一旦请求已带有效
-        // 会话，高危路由仍必须按当前会话查 sudo 窗口。
-        if (!$this->enforcementEnabled && $user === null) {
-            return $this->downstream($request, $handler);
-        }
         if ($user === null || !ctype_digit($user->id) || $user->sessionId === null) {
             return $this->reject($requestId, 401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED));
         }
-        $store = $this->store;
-        if ($store === null) {
-            throw new \RuntimeException(ErrorText::detail('sudo_database_missing'));
-        }
-        if (!$store->isSudoActive((int) $user->id, $user->sessionId, $this->clock->now())) {
+        if (!$this->store->isSudoActive((int) $user->id, $user->sessionId, $this->clock->now())) {
             $required = new SudoRequiredException();
 
             return $this->reject($requestId, $required->httpStatus(), $required->errorCode(), $required->getMessage());

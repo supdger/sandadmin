@@ -21,6 +21,7 @@ use Sandadmin\Domain\Audit\AuditFlushException;
 use Sandadmin\Domain\Audit\AuditRecorder;
 use Sandadmin\Domain\Audit\AuditRedactionPipeline;
 use Sandadmin\Infra\Audit\AuditFlushWorker;
+use Sandadmin\Infra\Audit\AuditStorageException;
 use Sandadmin\Infra\Audit\DbalCheckpointStore;
 use Sandadmin\Infra\Audit\DbalAuditOutbox;
 use Sandadmin\Infra\Audit\DbalAuditStore;
@@ -289,6 +290,67 @@ final class AuditRuntimeIntegrationTest extends TestCase
             self::assertSame(1, $head->sequence);
         } finally {
             $retryConn->close();
+        }
+    }
+
+    public function testOutboxRejectsFirstDeliveryWhenPayloadEventIdDiffers(): void
+    {
+        $rowId = '100000000000000101';
+        $payload = AuditFixture::event($rowId)->canonicalPayload();
+        $payload['id'] = '100000000000000102';
+        $driver = $this->conn->getParams()['driver'] ?? '';
+        $isMysql = $driver === 'pdo_mysql';
+        if (!$isMysql && $driver !== 'pdo_pgsql') {
+            self::fail('审计集成测试只支持 PostgreSQL/MySQL');
+        }
+        $dropSql = 'ALTER TABLE sand_system_audit_outbox DROP CONSTRAINT ck_sand_system_audit_outbox_payload_event_id';
+        $addSql = 'ALTER TABLE sand_system_audit_outbox ADD CONSTRAINT ck_sand_system_audit_outbox_payload_event_id CHECK ('
+            . ($isMysql
+                ? "JSON_UNQUOTE(JSON_EXTRACT(payload, '$.id')) IS NOT NULL AND CAST(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.id')) AS UNSIGNED) = id"
+                : "(payload::jsonb ->> 'id') IS NOT NULL AND (payload::jsonb ->> 'id')::bigint = id")
+            . ')';
+
+        try {
+            $this->conn->insert('sand_system_audit_outbox', [
+                'id' => (int) $rowId,
+                'payload' => AuditCanonicalJson::encode($payload),
+                'attempts' => 0,
+            ]);
+            self::fail('数据库约束必须先拒绝行号与载荷事件号不一致的出箱行');
+        } catch (\Doctrine\DBAL\Exception) {
+        }
+
+        $this->conn->executeStatement($dropSql);
+        try {
+            $this->conn->insert('sand_system_audit_outbox', [
+                'id' => (int) $rowId,
+                'payload' => AuditCanonicalJson::encode($payload),
+                'attempts' => 0,
+            ]);
+            $outbox = new DbalAuditOutbox(
+                fn (): Connection => $this->conn,
+                new DbalAuditStore($this->conn),
+                10,
+                100,
+                1024 * 1024,
+            );
+
+            try {
+                $outbox->flush();
+                self::fail('行号与载荷事件号不一致时首次投递必须拒绝确认');
+            } catch (AuditStorageException $error) {
+                self::assertStringContainsString('不一致', $error->getMessage());
+            }
+
+            self::assertSame(1, $outbox->pendingCount());
+            self::assertNull($this->conn->fetchOne('SELECT deliver_time FROM sand_system_audit_outbox WHERE id = ?', [(int) $rowId]));
+            self::assertSame(0, self::eventCount($this->conn));
+        } finally {
+            try {
+                $this->conn->executeStatement('DELETE FROM sand_system_audit_outbox WHERE id = ?', [(int) $rowId]);
+            } finally {
+                $this->conn->executeStatement($addSql);
+            }
         }
     }
 

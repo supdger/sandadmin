@@ -116,8 +116,13 @@ final class DbalAuditOutbox implements AuditEventQueueInterface
                 if (!is_numeric($row['id'] ?? null) || !is_string($row['payload'] ?? null)) {
                     throw new AuditStorageException('审计出箱行字段形状非法');
                 }
-                $events[] = self::decodeEvent($row['payload']);
-                $ids[] = (string) (int) $row['id'];
+                $rowId = (int) $row['id'];
+                $event = self::decodeEvent($row['payload']);
+                if ((int) $event->id !== $rowId) {
+                    throw new AuditStorageException('审计出箱行号与载荷事件号不一致，拒绝投递确认 id=' . $rowId);
+                }
+                $events[] = $event;
+                $ids[] = (string) $rowId;
             }
             try {
                 $this->sink->appendBatch($events);
