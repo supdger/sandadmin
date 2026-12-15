@@ -462,7 +462,7 @@ export function FloorPlanCanvas({
                   </select>
                 )}
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <Button size="small" disabled={selectedKeys.length < 2 || (mergeRoomIds.length > 1 && !keptRoomId)} onClick={mergeSelected}>合并选中区域</Button>
+                  <Button size="small" disabled={selectedKeys.length < 2 || (mergeRoomIds.length > 1 && !mergeRoomIds.includes(keptRoomId))} onClick={mergeSelected}>合并选中区域</Button>
                   <Button size="small" disabled={!selectedKey || splitKeys.length !== 2} onClick={splitSelected}>按两顶点拆分</Button>
                   <Button size="small" type="danger" disabled={selectedKeys.length !== 1} onClick={removeSelected}>删除图形</Button>
                 </div>
