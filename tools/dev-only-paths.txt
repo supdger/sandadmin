@@ -91,6 +91,11 @@ rm web/playwright.config.ts
 rm sandadmin-artd/src/utils/devSurface.ts
 rm sandadmin-artd/src/**/*.test.ts
 
+# ── 插件源码内测试：宿主生产发布包不携带 ─────────────────────
+rm plugins/sand-oa/tests
+rm plugins/sand-oa/plugin-web/**/*.test.ts
+rm plugins/sand-oa/plugin-web/**/*.test.tsx
+
 # ── 含哨兵块的生产文件（剔除块后随包发布）─────────────────────
 strip server/config/route.php
 strip server/support/bootstrap.php
