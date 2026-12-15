@@ -3,11 +3,14 @@ import '@douyinfe/semi-ui/react19-adapter';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
+import { env } from '@/config/env';
 import { clearToken, setToken } from '@/lib/authToken';
+import { server } from '@/mocks/server';
 import { DeptsPage } from './DeptsPage';
 
 function renderPage(initialEntry = '/system/dept') {
@@ -72,6 +75,36 @@ describe('DeptsPage', () => {
         'true',
       );
     });
+  });
+
+  it('submitsVersionAndPreservesDraftOnConflict', async () => {
+    setToken('mock-admin-token');
+    let captured: unknown = null;
+    server.use(
+      http.put(`${env.apiBaseUrl}/admin/v1/depts/:deptId`, async ({ request }) => {
+        captured = await request.json();
+        return HttpResponse.json(
+          { code: 'STALE_VERSION', message: '这条刚被别人改过，刷新后再改', fields: {}, request_id: 't' },
+          { status: 409 },
+        );
+      }),
+    );
+    renderPage();
+
+    const cell = await screen.findByText('技术部');
+    const row = cell.closest('tr');
+    expect(row).not.toBeNull();
+    await userEvent.click(within(row as HTMLElement).getByRole('button', { name: '编辑' }));
+    expect(await screen.findByText('上级部门')).toBeInTheDocument();
+    const nameInput = screen.getByLabelText('部门名称');
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, '技术部草稿');
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    expect((await screen.findAllByText('刚被别人改过。你的修改还保留着，请刷新最新内容后再决定怎么改')).length).toBeGreaterThan(0);
+    expect(screen.getByText('上级部门')).toBeInTheDocument();
+    expect(screen.getByLabelText('部门名称')).toHaveValue('技术部草稿');
+    expect(captured).toMatchObject({ name: '技术部草稿', version: '1' });
   });
 
   it('hides write controls for view-only accounts', async () => {

@@ -15,7 +15,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
+use Sandadmin\Infra\Id\LeasedSnowflake;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Tests\Support\FakeNodeCommand;
+use Sandadmin\Tests\Support\FakeSnowflakeFactory;
+use Sandadmin\Tests\Support\IdTestFactory;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Task\SystemClock;
@@ -30,10 +34,26 @@ final class PackageOpsDialectTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['SAND_PACKAGE_OPS'] as $name) {
+        foreach ([
+            'SAND_PACKAGE_OPS',
+            'DB_LEGACY_SNOWFLAKE_MODE',
+            'DB_LEGACY_SNOWFLAKE_FLOOR',
+            'DB_LEGACY_SNOWFLAKE_EVIDENCE',
+            'DB_LEGACY_SNOWFLAKE_TABLES',
+            'DB_LEGACY_SNOWFLAKE_TASK_RUN',
+            'DB_LEGACY_SNOWFLAKE_DRAIN_FILE',
+        ] as $name) {
             $this->envBackup[$name] = getenv($name);
         }
         putenv('SAND_PACKAGE_OPS=1');
+        putenv('DB_LEGACY_SNOWFLAKE_MODE');
+        putenv('DB_LEGACY_SNOWFLAKE_FLOOR');
+        putenv('DB_LEGACY_SNOWFLAKE_EVIDENCE');
+        putenv('DB_LEGACY_SNOWFLAKE_TABLES');
+        putenv('DB_LEGACY_SNOWFLAKE_TASK_RUN');
+        putenv('DB_LEGACY_SNOWFLAKE_DRAIN_FILE');
+        \Sandadmin\Infra\Id\LegacyIdPolicy::resetForTests();
+        SnowflakeRuntime::reset();
     }
 
     protected function tearDown(): void
@@ -46,6 +66,7 @@ final class PackageOpsDialectTest extends TestCase
             }
         }
         SnowflakeRuntime::reset();
+        SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
     }
 
     public function testInstallPostgresqlUsesDialectInsert(): void
@@ -239,7 +260,7 @@ final class PackageOpsDialectTest extends TestCase
 
     public function testStorePackageMysqlUsesSnowflakeId(): void
     {
-        SnowflakeRuntime::mount(new SnowflakeGenerator(1, new SystemClock(), 10));
+        SnowflakeRuntime::mount(new LeasedSnowflake(new SnowflakeGenerator(1), IdTestFactory::window(1), new FakeNodeCommand(), 10, getmypid() ?: 1));
         $connection = $this->mockConnection(true);
         $insert = null;
         $connection->expects($this->once())

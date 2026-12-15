@@ -13,7 +13,8 @@ export interface Dept {
   sort: number;
   status: UserStatus;
   user_count: number;
-  /** 乐观锁版本：编辑提交时按原值回传 base_version。 */
+  /** 乐观锁版本：编辑提交时按原值回传 version。 */
+  version: string;
   update_time: string;
   children: Dept[];
 }
@@ -25,7 +26,9 @@ export interface DeptWrite {
   phone?: string | null;
   sort?: number;
   status?: UserStatus;
-  /** 编辑读到的 update_time 原样回传；不一致返回 409 STALE_VERSION。 */
+  /** 编辑读到的部门版本原样回传；不一致返回 409 STALE_VERSION。 */
+  version?: string;
+  /** 兼容窗内旧协议；新请求不再发送。 */
   base_version?: string;
 }
 
@@ -39,6 +42,8 @@ export interface DeptDeleteCheck {
   user_count: number;
   child_count: number;
   affected_roles: { id: Id; name: string }[];
+  /** 删除确认必须回传的当前部门版本。 */
+  version: string;
 }
 
 function deptPath(deptId: Id): string {
@@ -61,6 +66,8 @@ export function deptDeleteCheck(deptId: Id): Promise<DeptDeleteCheck> {
   return adminGet<DeptDeleteCheck>(`${deptPath(deptId)}/delete-check`);
 }
 
-export function deleteDept(deptId: Id): Promise<EmptyResult> {
-  return adminDelete<EmptyResult>(deptPath(deptId));
+export function deleteDept(deptId: Id, version?: string): Promise<EmptyResult> {
+  return adminDelete<EmptyResult>(deptPath(deptId), undefined, version === undefined ? undefined : {
+    headers: { 'If-Match': `"${version}"` },
+  });
 }

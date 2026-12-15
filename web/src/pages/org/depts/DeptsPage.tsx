@@ -182,7 +182,7 @@ export function DeptsPage() {
         phone: dept.phone,
         sort: newSort,
         status: dept.status,
-        base_version: dept.update_time,
+        version: dept.version,
       });
       const moved = targetParentId !== prevParentId;
       Toast.success({
@@ -236,7 +236,7 @@ export function DeptsPage() {
         phone: dept.phone,
         sort,
         status: dept.status,
-        base_version: dept.update_time,
+        version: dept.version,
       });
       Toast.success(t('depts.form.undoDone'));
       invalidateDepts();
@@ -269,7 +269,7 @@ export function DeptsPage() {
             phone: dept.phone,
             sort: dept.sort,
             status: next,
-            base_version: dept.update_time,
+            version: dept.version,
           });
           Toast.success(
             isDisable
@@ -354,7 +354,7 @@ export function DeptsPage() {
       okType: 'danger',
       onOk: async () => {
         try {
-          await deleteDept(dept.id);
+          await deleteDept(dept.id, check.version);
           Toast.success(t('depts.danger.doneDelete', { name: dept.name }));
           invalidateDepts();
         } catch (error) {

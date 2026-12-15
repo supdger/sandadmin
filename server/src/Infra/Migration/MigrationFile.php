@@ -8,13 +8,11 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Migration;
 
 /**
- * 一份迁移文件的元数据：命名空间、4 位序号版本、文件 sha256、
- * 头注里的 release_version，以及同名 <basename>.down.sql 回退文件配对。
+ * 一份迁移文件的元数据与不可变字节：目录加载时一次性读入，
+ * 执行期只允许使用这份内存字节，避免计划校验后文件被替换。
  */
 final class MigrationFile
 {
-    private ?string $downChecksum = null;
-
     private function __construct(
         public readonly string $namespace,
         public readonly string $version,
@@ -24,6 +22,9 @@ final class MigrationFile
         public readonly ?string $releaseVersion,
         public readonly ?string $downPath,
         public readonly ?string $downName,
+        private readonly string $sqlBytes,
+        private readonly ?string $downSqlBytes,
+        private readonly ?string $downChecksumValue,
     ) {
     }
 
@@ -36,6 +37,9 @@ final class MigrationFile
             || str_ends_with($name, '.down.sql')) {
             throw new \InvalidArgumentException("迁移文件名不合规范：{$name}");
         }
+        if ($match[1] === '0000') {
+            throw new \InvalidArgumentException('迁移版本 0000 保留为空结构边界，不允许作为文件版本');
+        }
         $path = $dir . '/' . $name;
         $content = file_get_contents($path);
         if ($content === false) {
@@ -47,9 +51,17 @@ final class MigrationFile
         }
         $downName = substr($name, 0, -4) . '.down.sql';
         $downPath = $dir . '/' . $downName;
+        $downBytes = null;
+        $downChecksum = null;
         if (!is_file($downPath)) {
             $downName = null;
             $downPath = null;
+        } else {
+            $downBytes = file_get_contents($downPath);
+            if ($downBytes === false) {
+                throw new \InvalidArgumentException("回退文件不可读：{$downPath}");
+            }
+            $downChecksum = hash('sha256', $downBytes);
         }
 
         return new self(
@@ -61,25 +73,29 @@ final class MigrationFile
             $releaseVersion,
             $downPath,
             $downName,
+            $content,
+            $downBytes,
+            $downChecksum,
         );
     }
 
     public function hasDown(): bool
     {
-        return $this->downPath !== null;
+        return $this->downSqlBytes !== null;
     }
 
-    /**
-     * @throws \InvalidArgumentException 文件不可读时
-     */
     public function sql(): string
     {
-        $content = file_get_contents($this->path);
-        if ($content === false) {
-            throw new \InvalidArgumentException("迁移文件不可读：{$this->path}");
+        return $this->sqlBytes;
+    }
+
+    public function downSql(): string
+    {
+        if ($this->downSqlBytes === null) {
+            throw new \LogicException("迁移 {$this->name} 没有回退文件");
         }
 
-        return $content;
+        return $this->downSqlBytes;
     }
 
     /**
@@ -87,17 +103,10 @@ final class MigrationFile
      */
     public function downChecksum(): string
     {
-        if ($this->downChecksum !== null) {
-            return $this->downChecksum;
-        }
-        if ($this->downPath === null) {
+        if ($this->downChecksumValue === null) {
             throw new \LogicException("迁移 {$this->name} 没有回退文件");
         }
-        $content = file_get_contents($this->downPath);
-        if ($content === false) {
-            throw new \InvalidArgumentException("回退文件不可读：{$this->downPath}");
-        }
 
-        return $this->downChecksum = hash('sha256', $content);
+        return $this->downChecksumValue;
     }
 }
