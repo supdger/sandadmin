@@ -70,10 +70,11 @@ final class LeaseStatusService
     /** @param array<string, mixed> $asset */
     public function automaticStatus(array $asset, ?\DateTimeImmutable $now = null): string
     {
-        $today = $now instanceof \DateTimeImmutable ? $now->format('Y-m-d') : BusinessClock::today();
+        $businessNow = $now instanceof \DateTimeImmutable ? $now->setTimezone(new \DateTimeZone('Asia/Shanghai')) : null;
+        $today = $businessNow instanceof \DateTimeImmutable ? $businessNow->format('Y-m-d') : BusinessClock::today();
         $contracts = $this->repository->activeContractsForAsset((int) $asset['id'], $today);
 
-        return $this->calculator->automatic($asset, $contracts, $now);
+        return $this->calculator->automatic($asset, $contracts, $businessNow);
     }
 
     /** @param array<string, mixed> $asset @return array<string, mixed> */

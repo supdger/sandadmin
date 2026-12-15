@@ -293,10 +293,10 @@ final class OaRepository
         $statement->execute([$releasedAt, $releasedAt, $contractId]);
     }
 
-    public function updateOpenItemDates(int $contractId, string $startDate, string $endDate, string $updatedAt): void
+    public function updateOpenItemDates(int $contractId, string $startDate, string $endDate, string $updateTime): void
     {
         $statement = $this->pdo->prepare('UPDATE oa_contract_assets SET item_start_date = ?, item_end_date = ?, update_time = ? WHERE contract_id = ? AND released_at IS NULL AND delete_time IS NULL');
-        $statement->execute([$startDate, $endDate, $updatedAt, $contractId]);
+        $statement->execute([$startDate, $endDate, $updateTime, $contractId]);
     }
 
     public function hasActiveChildContract(int $contractId): bool

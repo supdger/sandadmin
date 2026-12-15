@@ -23,7 +23,7 @@ final class LeaseStatusCalculator
             return 'self_use';
         }
         $now ??= new \DateTimeImmutable('today', new \DateTimeZone('Asia/Shanghai'));
-        $today = $now->setTime(0, 0);
+        $today = $now->setTimezone(new \DateTimeZone('Asia/Shanghai'))->setTime(0, 0);
         foreach ($activeContracts as $contract) {
             $start = $this->date($contract['start_date'] ?? null);
             $end = $this->date($contract['end_date'] ?? null);
