@@ -1,0 +1,77 @@
+�部按钮与中文校验文案。
+
+收到规则更新，我继续按既定铁律执行：只协调与派发，不触碰 brain6/pet_retail/进销存；先核对两个后台子代理的状态，再安排返工后的独立复验。
+
+修复包已连续运行较久。我先做一次只读进度核对（不接管实现）：确认是否已改源文件、是否已重启 8791、是否已有浏览器验证产物，以判断是正常长任务还是卡住。
+
+只读核对显示修复包并非卡住：焦点陷阱 hook、三个弹窗、集团表格与中文校验都已有改动，`output/ux-fix-20261215/` 已产生多尺寸截图和验证 JSON，8791/5174 仍在监听。我继续等待子代理交回完整报告，再派独立复验。
+
+集中返工报告已交回且证据完整。下一步我派“未参与实现”的关键前端验收代理复验全量口径；同时我先核对 Semi MCP 记录是否已经落盘，避免最后 RESULT.md 漏证。
+
+最终验收代理已经运行较长时间但尚未落任何证据文件；我不会把它的沉默当作通过。再等一个窗口后，如果仍无产物，我会改派一个更窄的独立验收包，并要求它先写心跳/进度文件，避免验收过程不可观测。
+
+最终浏览器成品验收已经通过，但两个独立工程验收都因同一组命名硬门禁失败而判不通过。这里涉及表名/时间字段的数据库迁移返工，超出了本轮“续跑核验”授权且上轮已明确不能静默返工；我先核对失败清单边界，再给你明确决策点。
+
+你取消了决策弹窗；按现有授权边界，我不会擅自做数据库表/字段迁移。接下来按“功能验收通过、命名硬门禁未授权返工”的真实状态写 RESULT.md，明确这不是全量规范通过。
+
+RESULT.md 已写入并核验末行精确无误。最后我按规则查询本轮会话/子代理实际模型记录；查不到的部分会明确写“未记录”，不用档案名冒充实际模型。
+
+本轮已收尾，`RESULT.md` 已全面重写为本轮 sand-spatial 交付记录，末行已核验精确为 `=== RUN COMPLETE ===`：[RESULT.md](file:///Users/code/htdocs/shenghai/sh-demo/RESULT.md)
+
+## 最终结论
+
+**功能与浏览器验收通过；命名规范硬门禁未通过，不能宣称全量规范通过或可上线。**
+
+已完成：
+
+- 8791 真实 HTTP + MySQL 冒烟通过：founder/project/building/unit/floor/room/usage 全链路，占用房间删除被 `409 + SAND_SPATIAL_STATE_CONFLICT + usage_registry_blocked` 正确拦截。
+- 集团管理、空间层级工作台、树形表格双视图已实现。
+- `http://127.1:5174` 真实浏览器独立验收通过：
+  - 三视口无横向失控裁切；
+  - 集团表格可横向滚到右侧列；
+  - 批量初始化不再因 127/localhost Origin 不一致 403；
+  - SVG 父子虚线端点贴合；
+  - 三个弹窗 Tab/Shift+Tab 焦点不穿透。
+- 前端 `typecheck/lint/test/build` 全部 exit 0；测试为 567 passed / 2 skipped。
+- 空间插件 PHP 源副本与 runtime 副本均 `9 tests / 25 assertions` 通过；宿主关键测试通过。
+- Semi MCP 记录已补齐并诚实标注：初版实现阶段 Devin MCP 权限被拒绝，后续才通过本机官方 `@douyinfe/semi-mcp@1.22` stdio 成功补查 14 个组件和 Table 树形代码块。
+
+关键证据：
+
+- 浏览器验收报告：[browser-acceptance-report.md](file:///Users/code/htdocs/shenghai/sh-demo/output/final-browser-20261215/browser-acceptance-report.md)
+- 工程验收报告：[engineering-report.md](file:///Users/code/htdocs/shenghai/sh-demo/output/final-engineering-20261215/engineering-report.md)
+- Semi MCP 记录：[semi-mcp-calls.md](file:///Users/code/htdocs/shenghai/sh-demo/output/semi-mcp-calls.md)
+- 截图目录：`/Users/code/htdocs/shenghai/sh-demo/output/final-browser-20261215/screenshots/`
+
+## 仍需老板决策的事项
+
+命名硬门禁 FAIL 未修：
+
+- `spatial_*` 表名不符合 `sand_<域>_*`
+- `created_at/updated_at/deleted_at` 不符合 `create_time/update_time/delete_time`
+- 两个 PHP 方法名超词数
+- 相关 API/前端字段也联动使用旧命名
+
+修正它需要数据库表/字段迁移、API 契约、前端和测试联动返工。因为你取消了决策弹窗，而数据迁移必须单独授权，我没有擅自执行 schema 迁移。
+
+其他遗留：
+
+- `/health/live` 200；`/health/ready` 仍 503，原因是既有 `id_generator=fail`。
+- build 只有 chunk/eval/MDX 非阻断警告。
+- MFA 恢复码曾出现在验收代理终端输出；本地持久化文本扫描未发现明文，但云端记录不可删除，建议重置该演示账号恢复码。
+- 未提交、未推送、未部署。
+- 未触碰 brain6、pet_retail、进销存；未操作 8787/3006。
+
+进度口径：本轮 3 个必完清单均已执行并留证；适用 FLOW 关口约 3/4（75%），卡在正式规范验收；无独立票据板，本任务协调清单 6/6 已完成。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / Medium / provider 未记录
+- 子 Agent：`dv-scout`、`dv-implementer`、`dv-implementer-sonnet`、`dv-executor`、`dv-verifier`、`dv-verifier-swe` 共 18 个实例；sessions.db 实际记录全部为 SWE-2.1 High。实例 ID：`3fd899cf`、`0e1fc15e`、`d54440d2`、`bedb11c9`、`8ade5d1b`、`e9150925`、`aa92439e`、`4766cec7`、`ac513515`、`85790b49`、`4ff1a30f`、`916e885c`、`91ba6d6d`、`ed1d1c25`、`b1e898c7`、`6c4bcff1`、`047bc5ba`、`457d3545`
+
+## 任务记录
+
+- 已修改：`sandadmin/plugins/sand-spatial/**`、三处前端/后端同步副本、`sandadmin/server/.env` 的 `SAND_SITE_ORIGIN`、`RESULT.md`、Semi MCP 记录与验收证据文件
+- 已验证：8791 冒烟、真实浏览器验收、`pnpm typecheck/lint/test/build`、PHP 插件测试、宿主关键测试、副本 diff、端口与 `/health/live`
+- 已提交/已部署：否
+- 未完成：命名规范 schema 对齐返工（需单独授权）、`/health/ready` 既有 `id_generator=fail`、演示账号 MFA 恢复码建议重置
