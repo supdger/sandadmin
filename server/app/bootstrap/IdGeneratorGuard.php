@@ -213,13 +213,29 @@ final class IdGeneratorGuard implements Bootstrap
             );
             [$processName, $workerId] = self::workerIdentity($worker);
             $nodeId = $plan->resolveNodeId(0, $processName, $workerId);
-            $command = new \Sandadmin\Infra\Id\LocalDevIdNodeCommand();
-            self::mount($command, $command->acquire($nodeId), 10, $hooks);
+            $command = new \Sandadmin\Infra\Id\DevNodeCommand();
+            self::mountDev($command, $command->acquire($nodeId));
         } catch (SnowflakeConfigException|SnowflakeUnavailableException $error) {
             self::rejectStartup($worker, $hooks, $error);
         } catch (\Throwable $error) {
             self::rejectStartup($worker, $hooks, new SnowflakeConfigException('单机开发发号器初始化失败，启动拒绝', 0, $error), '单机开发发号器初始化失败');
         }
+    }
+
+    /** 单机开发许可没有外部租约可续或可释放；进程退出时许可随内存消失。 */
+    private static function mountDev(\Sandadmin\Infra\Id\DevNodeCommand $command, LeaseWindow $window): void
+    {
+        $pid = getmypid();
+        if (!is_int($pid)) {
+            throw new SnowflakeConfigException('无法确认当前 worker 进程号，启动拒绝');
+        }
+        SnowflakeRuntime::mount(new LeasedSnowflake(
+            new SnowflakeGenerator($window->nodeId),
+            $window,
+            $command,
+            10,
+            $pid,
+        ));
     }
     // SAND-DEV-END
 

@@ -208,8 +208,8 @@ final class IdGeneratorGuardTest extends TestCase
 
             self::assertTrue(SnowflakeRuntime::isReady());
             self::assertSame(2, SnowflakeRuntime::generator()->window()->nodeId);
-            self::assertSame(1, $hooks->timers);
-            self::assertSame(1, $hooks->shutdowns);
+            self::assertSame(0, $hooks->timers);
+            self::assertSame(0, $hooks->shutdowns);
         } finally {
             if ($old === false) {
                 putenv('SANDADMIN_INSTANCES');

@@ -11,7 +11,7 @@ namespace Sandadmin\Infra\Id;
  * 单机开发构建的进程内租约命令。它不访问网络或数据库，只在源码开发构建、
  * 非生产且声明单实例时由启动守卫装配；生产发布包整文件剔除。
  */
-final class LocalDevIdNodeCommand extends IdNodeCommand
+final class DevNodeCommand extends IdNodeCommand
 {
     public function __construct()
     {

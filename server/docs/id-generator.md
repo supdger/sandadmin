@@ -68,8 +68,9 @@ witness `seal` 推进。任一提交或 seal 结果不明，本 token 立即熔�
 回显，回包丢失或结果未知时本地许可绝不激活。
 
 每个 worker fork 后由 `IdGeneratorGuard` 装配专用主库连接与 witness 客户端，
-启动成功只登记一个 3 秒续租定时器和一个正常退出回调。正常退出先本地 `stop()`
-再按 owner/token 条件释放；强杀不释放，等数据库到期点收回。`/health/ready`
+fixed/lease 启动成功只登记一个 3 秒续租定时器和一个正常退出回调。正常退出先本地 `stop()`
+再按 owner/token 条件释放；强杀不释放，等数据库到期点收回。单机开发兜底没有外部租约，
+不登记续租或释放回调，进程退出时许可随内存消失。`/health/ready`
 额外以 `checks.id_generator.status=ok/fail` 聚合当前 worker 的本地许可状态，
 不输出恢复点、凭据、token 或异常细节。
 

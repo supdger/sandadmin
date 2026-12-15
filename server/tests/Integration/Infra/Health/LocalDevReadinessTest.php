@@ -13,8 +13,6 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\HealthController;
 use Sandadmin\Infra\Health\ReadinessChecker;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
-use Sandadmin\Tests\Support\FakeSnowflakeFactory;
-use Sandadmin\Tests\Support\FakeWorkerHooks;
 use support\Request;
 
 /** 单机开源开发构建：空白发号配置经启动兜底后，真实就绪探针读取本进程许可并回 200。 */
@@ -28,9 +26,15 @@ final class LocalDevReadinessTest extends TestCase
 
     protected function tearDown(): void
     {
-        putenv('SANDADMIN_INSTANCES');
+        // 还原一个真实单机开发许可，后续集成用例仍可取号；不挂内存替身。
+        putenv('SANDADMIN_INSTANCES=1');
         SnowflakeRuntime::reset();
-        SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
+        IdGeneratorGuard::start(
+            ['name' => 'webman', 'id' => 0],
+            ['allocation_mode' => ''],
+            ['webman' => ['count' => 1]],
+        );
+        putenv('SANDADMIN_INSTANCES');
     }
 
     public function testReadyEndpointReturns200AfterSingleInstanceLocalDevMount(): void
@@ -40,8 +44,6 @@ final class LocalDevReadinessTest extends TestCase
             ['name' => 'webman', 'id' => 0],
             ['allocation_mode' => ''],
             ['webman' => ['count' => 1]],
-            null,
-            new FakeWorkerHooks(),
         );
         $checker = new ReadinessChecker(
             static fn (): bool => true,
