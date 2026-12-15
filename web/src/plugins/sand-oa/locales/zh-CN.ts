@@ -85,11 +85,12 @@ export default {
     transitioned: '合同状态已更新',
     renewTitle: '续租合同',
     reasonTitle: '填写原因',
-    partialRooms: '只退 selected 房间；不选则整份退租',
+    partialRooms: '只退所选房间；不选则整份退租',
   },
   validation: {
     required: '请填写必填项',
     assetsRequired: '请至少选择一个房间资产',
     reasonRequired: '请填写原因',
+    nodeInvalid: '空间节点 ID 必须是 19 位以内数字',
   },
 };

@@ -10,7 +10,7 @@ interface AssetFormValues {
   asset_code?: string;
   asset_name?: string;
   asset_type?: string;
-  spatial_node_id?: number;
+  spatial_node_id?: string;
   area?: number;
   is_self_use?: boolean;
   remark?: string;
@@ -39,7 +39,7 @@ export function AssetFormModal({ visible, asset, onClose, onSaved }: AssetFormMo
       asset_code: asset?.asset_code ?? '',
       asset_name: asset?.asset_name ?? '',
       asset_type: asset?.asset_type ?? 'room',
-      spatial_node_id: asset?.spatial_node_id ? Number(asset.spatial_node_id) : undefined,
+      spatial_node_id: asset?.spatial_node_id ?? '',
       area: asset?.area ? Number(asset.area) : undefined,
       is_self_use: asset?.is_self_use ?? false,
       remark: asset?.remark ?? '',
@@ -53,7 +53,7 @@ export function AssetFormModal({ visible, asset, onClose, onSaved }: AssetFormMo
         asset_code: (values.asset_code ?? '').trim(),
         asset_name: (values.asset_name ?? '').trim(),
         asset_type: values.asset_type ?? 'room',
-        spatial_node_id: values.spatial_node_id ? String(values.spatial_node_id) : null,
+        spatial_node_id: values.spatial_node_id?.trim() ? values.spatial_node_id.trim() : null,
         area: values.area === undefined || values.area === null ? null : String(values.area),
         is_self_use: values.is_self_use === true,
         remark: values.remark?.trim() || null,
@@ -106,7 +106,7 @@ export function AssetFormModal({ visible, asset, onClose, onSaved }: AssetFormMo
           ]}
           rules={[{ required: true, message: t('validation.required') }]}
         />
-        <Form.InputNumber field="spatial_node_id" label={t('asset.node')} min={1} precision={0} />
+        <Form.Input field="spatial_node_id" label={t('asset.node')} rules={[{ pattern: /^\d{1,19}$/, message: t('validation.nodeInvalid') }]} maxLength={19} showClear />
         <Form.InputNumber field="area" label={t('asset.area')} min={0} precision={2} />
         <Form.Switch field="is_self_use" label={t('asset.selfUse')} />
         <Form.TextArea field="remark" label={t('asset.remark')} maxLength={500} autosize={{ minRows: 2, maxRows: 4 }} />
