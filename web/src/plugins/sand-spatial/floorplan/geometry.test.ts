@@ -87,6 +87,24 @@ describe('floorplan geometry', () => {
     expect((first ? regionArea(first, split) : 0) + (second ? regionArea(second, split) : 0)).toBeCloseTo(0.5);
   });
 
+  it('穿过凹形缺口的拆分线会被拒绝', () => {
+    const uShape: FloorPlanLayout = {
+      vertices: [
+        { key: 'v1', x: 0, y: 0 },
+        { key: 'v2', x: 1, y: 0 },
+        { key: 'v3', x: 1, y: 1 },
+        { key: 'v4', x: 0.7, y: 1 },
+        { key: 'v5', x: 0.7, y: 0.4 },
+        { key: 'v6', x: 0.3, y: 0.4 },
+        { key: 'v7', x: 0.3, y: 1 },
+        { key: 'v8', x: 0, y: 1 },
+      ],
+      regions: [{ key: 'r1', vertex_keys: ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8'] }],
+    };
+
+    expect(() => splitRegionByChord(uShape, 'r1', 'v4', 'v7', 'r1', 'r2')).toThrow('区域内部');
+  });
+
   it('roomStatusMap 四种状态都有固定颜色和中文标签', () => {
     expect(roomStatusPresentation('leased')).toMatchObject({ label: '在租' });
     expect(roomStatusPresentation('expiring')).toMatchObject({ label: '即将到期' });

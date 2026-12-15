@@ -212,6 +212,101 @@ export function mergeRegions(
   };
 }
 
+const GEOMETRY_EPSILON = 0.000000001;
+
+function crossLength(start: Point, end: Point, point: Point): number {
+  return (end.x - start.x) * (point.y - start.y) - (end.y - start.y) * (point.x - start.x);
+}
+
+function pointOnSegment(point: Point, start: Point, end: Point): boolean {
+  return Math.abs(crossLength(start, end, point)) <= GEOMETRY_EPSILON
+    && point.x >= Math.min(start.x, end.x) - GEOMETRY_EPSILON
+    && point.x <= Math.max(start.x, end.x) + GEOMETRY_EPSILON
+    && point.y >= Math.min(start.y, end.y) - GEOMETRY_EPSILON
+    && point.y <= Math.max(start.y, end.y) + GEOMETRY_EPSILON;
+}
+
+function pointInPolygon(point: Point, polygon: Point[]): boolean {
+  let inside = false;
+  for (let index = 0; index < polygon.length; index += 1) {
+    const start = polygon[index];
+    const end = polygon[(index + 1) % polygon.length];
+    if (pointOnSegment(point, start, end)) {
+      return true;
+    }
+    if ((start.y > point.y) !== (end.y > point.y)) {
+      const crossX = start.x + ((point.y - start.y) / (end.y - start.y)) * (end.x - start.x);
+      if (point.x < crossX) {
+        inside = !inside;
+      }
+    }
+  }
+  return inside;
+}
+
+function segmentIntersection(start: Point, end: Point, edgeStart: Point, edgeEnd: Point): Point | null {
+  const denominator = (end.x - start.x) * (edgeEnd.y - edgeStart.y) - (end.y - start.y) * (edgeEnd.x - edgeStart.x);
+  if (Math.abs(denominator) <= GEOMETRY_EPSILON) {
+    return null;
+  }
+  const first = ((edgeStart.x - start.x) * (edgeEnd.y - edgeStart.y) - (edgeStart.y - start.y) * (edgeEnd.x - edgeStart.x)) / denominator;
+  const second = ((edgeStart.x - start.x) * (end.y - start.y) - (edgeStart.y - start.y) * (end.x - start.x)) / denominator;
+  if (
+    first < -GEOMETRY_EPSILON || first > 1 + GEOMETRY_EPSILON
+    || second < -GEOMETRY_EPSILON || second > 1 + GEOMETRY_EPSILON
+  ) {
+    return null;
+  }
+  return {
+    x: start.x + first * (end.x - start.x),
+    y: start.y + first * (end.y - start.y),
+  };
+}
+
+function segmentsCollinearlyOverlap(start: Point, end: Point, edgeStart: Point, edgeEnd: Point): boolean {
+  if (Math.abs(crossLength(start, end, edgeStart)) > GEOMETRY_EPSILON || Math.abs(crossLength(start, end, edgeEnd)) > GEOMETRY_EPSILON) {
+    return false;
+  }
+  const lengthSquared = (end.x - start.x) ** 2 + (end.y - start.y) ** 2;
+  if (lengthSquared <= GEOMETRY_EPSILON) {
+    return true;
+  }
+  const parameter = (point: Point) => ((point.x - start.x) * (end.x - start.x) + (point.y - start.y) * (end.y - start.y)) / lengthSquared;
+  const first = parameter(edgeStart);
+  const second = parameter(edgeEnd);
+  const overlapStart = Math.max(0, Math.min(first, second));
+  const overlapEnd = Math.min(1, Math.max(first, second));
+  return overlapEnd - overlapStart > GEOMETRY_EPSILON;
+}
+
+function assertChordInsidePolygon(points: Point[], firstIndex: number, secondIndex: number): void {
+  const start = points[firstIndex];
+  const end = points[secondIndex];
+  const count = points.length;
+  for (let index = 0; index < count; index += 1) {
+    const edgeStart = points[index];
+    const edgeEnd = points[(index + 1) % count];
+    if (segmentsCollinearlyOverlap(start, end, edgeStart, edgeEnd)) {
+      throw new Error('拆分线必须穿过区域内部，不能贴着边墙');
+    }
+    const intersection = segmentIntersection(start, end, edgeStart, edgeEnd);
+    if (!intersection) {
+      continue;
+    }
+    const atStart = distance(intersection, start) <= GEOMETRY_EPSILON;
+    const atEnd = distance(intersection, end) <= GEOMETRY_EPSILON;
+    const startEdge = index === firstIndex || index === (firstIndex + count - 1) % count;
+    const endEdge = index === secondIndex || index === (secondIndex + count - 1) % count;
+    if ((!atStart && !atEnd) || (atStart && !startEdge) || (atEnd && !endEdge)) {
+      throw new Error('拆分线不能穿出区域后再穿回来');
+    }
+  }
+  const midpoint = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+  if (!pointInPolygon(midpoint, points)) {
+    throw new Error('拆分线必须穿过区域内部');
+  }
+}
+
 /** 沿两个已有顶点之间的弦拆分区域，两条链各自至少有三个顶点。 */
 export function splitRegionByChord(
   layout: FloorPlanLayout,
@@ -230,6 +325,7 @@ export function splitRegionByChord(
   if (firstIndex < 0 || secondIndex < 0 || firstIndex === secondIndex) {
     throw new Error('拆分顶点必须在同一区域内且不能相同');
   }
+  assertChordInsidePolygon(regionPoints(region, layout), firstIndex, secondIndex);
   const chain = (start: number, end: number): string[] => {
     const keys = [region.vertex_keys[start]];
     let cursor = start;
