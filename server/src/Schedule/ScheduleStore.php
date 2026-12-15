@@ -21,6 +21,11 @@ interface ScheduleStore
     public function beginClaim(string $code, \DateTimeImmutable $now, int $leaseSeconds): ?ScheduleClaimedRun;
 
     /**
+     * 按认领令牌给未完成实例续租；令牌不匹配、已有终态或当前租约已过期时拒绝。
+     */
+    public function renewClaim(ScheduleClaimedRun $claim, \DateTimeImmutable $now, int $leaseSeconds): bool;
+
+    /**
      * 条件完成执行结果：同一个短事务内回写执行记录与调度最近结果；
      * 认领令牌不匹配、租约过期或已有终态时整体拒绝。
      */

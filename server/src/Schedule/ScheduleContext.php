@@ -16,6 +16,13 @@ final readonly class ScheduleContext
         public string $code,
         public \DateTimeImmutable $fireTime,
         public int $runId,
+        private ?ScheduleHeartbeat $heartbeat = null,
     ) {
+    }
+
+    /** 长耗时处理器在循环或阶段边界续租；租约已过期/易主时立即抛错中止。 */
+    public function heartbeat(): void
+    {
+        $this->heartbeat?->renew();
     }
 }

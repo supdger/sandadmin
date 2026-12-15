@@ -630,6 +630,7 @@ paths:
       tags: [notifications]
       x-handler: 'Sandadmin\Http\NotificationController::markManyRead'
       x-permission: authenticated
+      x-error-codes: [NOT_FOUND]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/notifications:
     get:

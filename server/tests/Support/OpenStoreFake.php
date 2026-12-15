@@ -99,6 +99,27 @@ final class OpenStoreFake implements ApiKeyStore, WebhookStore
         $this->deliveries[$delivery->id] = $delivery;
     }
 
+    public function renewClaimedDelivery(
+        WebhookDelivery $delivery,
+        \DateTimeImmutable $leaseEnd,
+        \DateTimeImmutable $now,
+        int $leaseSeconds,
+        int $renewBeforeSeconds,
+    ): ?\DateTimeImmutable {
+        $current = $this->deliveries[$delivery->id] ?? null;
+        if ($current === null || $current->state !== 'pending' || $current->attemptCount !== $delivery->attemptCount || $current->nextTime != $leaseEnd || $leaseEnd <= $now) {
+            return null;
+        }
+        if ($leaseEnd->getTimestamp() - $now->getTimestamp() > max(1, $renewBeforeSeconds)) {
+            return $leaseEnd;
+        }
+        $renewedLeaseEnd = $now->modify('+' . max(1, $leaseSeconds) . ' seconds');
+        $current->nextTime = $renewedLeaseEnd;
+        $delivery->nextTime = $renewedLeaseEnd;
+
+        return $renewedLeaseEnd;
+    }
+
     public function saveClaimedDelivery(WebhookDelivery $delivery, \DateTimeImmutable $leaseEnd): bool
     {
         $current = $this->deliveries[$delivery->id] ?? null;

@@ -122,5 +122,6 @@ final class ChunkUploadHttpTest extends TestCase
 
         $other = ChunkUploadHttp::show($service, new FileActor(8, [], 1), $sessionId, 'req-1');
         self::assertSame(404, $other['status']);
+        self::assertSame('文件不存在', $other['body']['message']);
     }
 }

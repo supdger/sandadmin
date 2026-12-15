@@ -92,6 +92,9 @@ final class RawSqlRule implements Rule
 
         // Infra 是方言/连接适配集中区；遗留 PDO 仓储在那里用 SqlDialect
         // 组合固定 SQL 与具名参数。业务 Module/Http/app 无此豁免。
+        // PdoTaskStore 与 PdoScheduleStore 同属既有队列/调度的底层 PDO 边界：
+        // 它们需要同一事务内的行锁、条件接管与双库方言原子语句，无法用普通 DBAL
+        // 查询构造器保持语义，豁免按同一口径保留，不向业务层扩散。
         return str_contains($file, '/src/Infra/Db/')
             || str_contains($file, '/src/Infra/Migration/')
             || str_contains($file, '/src/Infra/File/Pdo')

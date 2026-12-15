@@ -113,7 +113,7 @@ final class AiCoreIntegrationTest extends TestCase
                 null,
                 $handler,
             ));
-            $issuer = new AiConfirmationIssuer(str_repeat('s', 32), new DatabaseConfirmationStore($conn, $clock), $clock);
+            $issuer = new AiConfirmationIssuer(str_repeat('s', 32), new DatabaseConfirmationStore($conn, $ids, $clock), $clock);
             $sandbox = new AiToolSandbox(
                 $tools,
                 new DatabasePermissionProbe($conn),

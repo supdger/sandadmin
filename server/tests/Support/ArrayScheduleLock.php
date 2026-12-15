@@ -33,11 +33,21 @@ final class ArrayScheduleLock implements ScheduleLock
             ) {
             }
 
+            public function renew(int $ttlSeconds): bool
+            {
+                return $this->lock->renewToken($this->key, $this->token, $ttlSeconds);
+            }
+
             public function release(): void
             {
                 $this->lock->releaseToken($this->key, $this->token);
             }
         };
+    }
+
+    public function renewToken(string $key, string $token, int $ttlSeconds): bool
+    {
+        return ($this->held[$key] ?? null) === $token && $ttlSeconds > 0;
     }
 
     public function releaseToken(string $key, string $token): void

@@ -3,7 +3,7 @@
 -- 目标数据库：MySQL 8.4+；MySQL DDL 多数隐式提交，失败按执行器半成品库纪律处理。
 
 CREATE TABLE sand_system_plugin_lifecycle (
-    id               bigint NOT NULL AUTO_INCREMENT,
+    id               int unsigned NOT NULL AUTO_INCREMENT,
     org_key          varchar(64) NOT NULL,
     plugin_code      varchar(64) NOT NULL,
     state            varchar(16) NOT NULL,

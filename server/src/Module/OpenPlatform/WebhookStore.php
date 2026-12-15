@@ -21,6 +21,15 @@ interface WebhookStore
 
     public function saveDelivery(WebhookDelivery $delivery): void;
 
+    /** 投递前原子复核认领持有权；临近过期时续租，失效返回 null。 */
+    public function renewClaimedDelivery(
+        WebhookDelivery $delivery,
+        \DateTimeImmutable $leaseEnd,
+        \DateTimeImmutable $now,
+        int $leaseSeconds,
+        int $renewBeforeSeconds,
+    ): ?\DateTimeImmutable;
+
     /** 只在认领计数与租约到期时间未被其他 worker 推进时保存结果。 */
     public function saveClaimedDelivery(WebhookDelivery $delivery, \DateTimeImmutable $leaseEnd): bool;
 

@@ -10,6 +10,8 @@ use Sandadmin\Domain\Http\OutboundException;
 use Sandadmin\Domain\Http\OutboundHttpClientInterface;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Infra\Http\OutboundAddressGate;
+use Sandadmin\Task\Clock;
+use Sandadmin\Task\SystemClock;
 
 /** Webhook 投递引擎：签名、指数退避、连续失败熔断停用；调度睡眠由 next_time 承载，不占 web 进程。 */
 final readonly class WebhookDeliveryEngine
@@ -29,6 +31,7 @@ final readonly class WebhookDeliveryEngine
         ?\Closure $jitter = null,
         private ?OutboundAddressGate $gate = null,
         private int $leaseSeconds = 60,
+        private ?Clock $clock = null,
     ) {
         $this->jitter = $jitter ?? static fn (int $max): int => $max > 0 ? random_int(0, $max) : 0;
     }
@@ -36,32 +39,49 @@ final readonly class WebhookDeliveryEngine
     public function deliverDue(\DateTimeImmutable $now, int $limit = 100): int
     {
         $done = 0;
-        $leaseEnd = $now->modify('+' . max(1, $this->leaseSeconds) . ' seconds');
         foreach ($this->store->claimDueDeliveries($now, $limit, $this->leaseSeconds) as $delivery) {
+            $leaseEnd = $this->store->renewClaimedDelivery(
+                $delivery,
+                $delivery->nextTime,
+                $this->clockNow(),
+                $this->leaseSeconds,
+                max(1, intdiv(max(1, $this->leaseSeconds), 3)),
+            );
+            if (!$leaseEnd instanceof \DateTimeImmutable) {
+                break;
+            }
             $subscription = $this->store->findSubscription($delivery->subscriptionId);
             if ($subscription === null || $subscription->status !== 1) {
                 $delivery->state = 'cancelled';
                 $delivery->error = ErrorText::detail('webhook_subscription_inactive_or_missing');
-                $this->store->saveClaimedDelivery($delivery, $leaseEnd);
+                if (!$this->store->saveClaimedDelivery($delivery, $leaseEnd)) {
+                    break;
+                }
                 continue;
             }
-            $this->deliverOne($delivery, $subscription, $now, $leaseEnd);
+            if (!$this->deliverOne($delivery, $subscription, $now, $leaseEnd)) {
+                break;
+            }
             $done++;
         }
         return $done;
     }
 
-    private function deliverOne(WebhookDelivery $delivery, WebhookSubscription $subscription, \DateTimeImmutable $now, \DateTimeImmutable $leaseEnd): void
+    private function deliverOne(WebhookDelivery $delivery, WebhookSubscription $subscription, \DateTimeImmutable $now, \DateTimeImmutable $leaseEnd): bool
     {
         // 每次投递前重新过严格 SSRF 闸门；即使订阅后 DNS 被改坏，也不会打到内网。
         try {
             ($this->gate ?? new OutboundAddressGate())->resolve($subscription->targetUrl);
         } catch (OutboundException $error) {
             $permanent = $this->failOrRetry($delivery, $now, $error->getMessage());
-            if ($this->store->saveClaimedDelivery($delivery, $leaseEnd) && $permanent) {
+            if (!$this->store->saveClaimedDelivery($delivery, $leaseEnd)) {
+                return false;
+            }
+            if ($permanent) {
                 $this->store->incrementSubscriptionFailure($subscription->id, $this->circuitFailures);
             }
-            return;
+
+            return true;
         }
         $timestamp = (string) $now->getTimestamp();
         $secret = $this->keys->unwrapKey($subscription->secretBox, $subscription->orgKey);
@@ -86,13 +106,21 @@ final readonly class WebhookDeliveryEngine
         } catch (OutboundException|\RuntimeException $error) {
             $permanent = $this->failOrRetry($delivery, $now, $error->getMessage());
         }
-        if ($this->store->saveClaimedDelivery($delivery, $leaseEnd)) {
-            if (($permanent ?? false) === true) {
-                $this->store->incrementSubscriptionFailure($subscription->id, $this->circuitFailures);
-            } elseif ($delivery->state === 'succeeded') {
-                $this->store->resetSubscriptionFailures($subscription->id);
-            }
+        if (!$this->store->saveClaimedDelivery($delivery, $leaseEnd)) {
+            return false;
         }
+        if (($permanent ?? false) === true) {
+            $this->store->incrementSubscriptionFailure($subscription->id, $this->circuitFailures);
+        } elseif ($delivery->state === 'succeeded') {
+            $this->store->resetSubscriptionFailures($subscription->id);
+        }
+
+        return true;
+    }
+
+    private function clockNow(): \DateTimeImmutable
+    {
+        return $this->clock?->now() ?? (new SystemClock())->now();
     }
 
     private function failOrRetry(WebhookDelivery $delivery, \DateTimeImmutable $now, string $error): bool

@@ -29,6 +29,13 @@ end
 return 0
 LUA;
 
+    private const RENEW_SCRIPT = <<<'LUA'
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+return 0
+LUA;
+
     /** @var null|\Closure(string, int, string, string, string): mixed */
     private readonly ?\Closure $evalLua;
 
@@ -55,6 +62,16 @@ LUA;
         }
 
         return new RedisScheduleLease($this, $this->key($key), $token);
+    }
+
+    public function renewToken(string $key, string $token, int $ttlSeconds): bool
+    {
+        if ($ttlSeconds < 1) {
+            throw new InvalidScheduleException('调度锁 TTL 必须是正整数秒');
+        }
+        $reply = $this->runScript(self::RENEW_SCRIPT, $key, $token, (string) ($ttlSeconds * 1000));
+
+        return is_numeric($reply) && (int) $reply === 1;
     }
 
     public function releaseToken(string $key, string $token): void

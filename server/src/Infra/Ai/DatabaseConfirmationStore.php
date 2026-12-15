@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Ai;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Domain\Ai\AiConfirmationStore;
+use Sandadmin\Domain\Ai\AiIdIssuer;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Task\Clock;
 
@@ -19,15 +20,16 @@ final class DatabaseConfirmationStore implements AiConfirmationStore
 
     public function __construct(
         private readonly Connection $connection,
+        private readonly AiIdIssuer $ids,
         private readonly Clock $clock,
-    )
-    {
+    ) {
     }
 
     public function put(string $nonceHash, int $expiresAt): void
     {
         $this->assertHash($nonceHash);
         $this->connection->insert('sand_ai_confirmation', [
+            'id' => $this->ids->next(),
             'nonce_hash' => $nonceHash,
             'expire_time' => $this->timeString($expiresAt),
             'create_time' => $this->timeString($this->clock->now()->getTimestamp()),

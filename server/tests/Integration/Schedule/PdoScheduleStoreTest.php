@@ -220,6 +220,29 @@ final class PdoScheduleStoreTest extends PgScheduleCase
 
 
 
+    public function testRenewClaimRefreshesDatabaseLeaseAndExpiredWriteIsRejected(): void
+    {
+        $now = new \DateTimeImmutable('2026-01-01 00:00:00+00:00');
+        self::insertSchedule('host.renew', self::time($now));
+        $store = self::scheduleStore(new MappedScheduleSource([
+            'host.renew' => ScheduleSpec::cron('* * * * *'),
+        ]));
+        $claim = $store->beginClaim('host.renew', $now, 10);
+        self::assertNotNull($claim);
+
+        self::assertTrue($store->renewClaim($claim, $now->modify('+8 seconds'), 10));
+        $leaseEnd = self::query('SELECT lease_expire_time FROM sand_system_schedule_run')->fetchColumn();
+        self::assertIsString($leaseEnd);
+        self::assertSame('2026-01-01 00:00:18', (new \DateTimeImmutable($leaseEnd, new \DateTimeZone('UTC')))->format('Y-m-d H:i:s'));
+
+        self::assertFalse($store->renewClaim($claim, $now->modify('+19 seconds'), 10));
+        try {
+            $store->finishRun($claim, true, $now->modify('+19 seconds'), null, null);
+            self::fail('过期调度租约不得回写');
+        } catch (\Sandadmin\Schedule\InvalidScheduleException) {
+        }
+    }
+
     public function testExpiredUnfinishedDailyRunIsPolledBeforeNextOccurrence(): void
     {
         $fire = new \DateTimeImmutable('2026-01-01 03:20:00+00:00');

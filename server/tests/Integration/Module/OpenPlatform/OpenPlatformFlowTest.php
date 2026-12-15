@@ -269,6 +269,36 @@ final class OpenPlatformFlowTest extends TestCase
         self::assertSame(5, $current->failureCount);
     }
 
+    public function testWebhookLeaseRenewalIsAtomicAndExpiredClaimIsRejected(): void
+    {
+        $store = new OpenPlatformStore($this->conn);
+        $now = new \DateTimeImmutable('@1800000000');
+        $store->saveSubscription(new WebhookSubscription('910120', 'org-a', 'https://example.com/hook', ['order.*'], 'box', 1, 0));
+        $store->addDelivery(new WebhookDelivery('910121', '910120', 'org-a', 'evt-renew', 'order.created', '{}', 'pending', 0, $now));
+        $claimed = $store->claimDueDeliveries($now, 10, 60);
+        self::assertCount(1, $claimed);
+        $delivery = $claimed[0];
+
+        $renewalTime = $now->modify('+45 seconds');
+        $renewed = $store->renewClaimedDelivery($delivery, $delivery->nextTime, $renewalTime, 60, 20);
+        self::assertNotNull($renewed);
+        self::assertSame($now->modify('+105 seconds')->getTimestamp(), $renewed->getTimestamp());
+        self::assertSame($renewed->getTimestamp(), $delivery->nextTime->getTimestamp());
+        $storedNext = $this->conn->fetchOne('SELECT next_time FROM sand_open_webhook_delivery WHERE id = 910121');
+        self::assertTrue(is_scalar($storedNext));
+        self::assertSame($renewed->getTimestamp(), (new \DateTimeImmutable((string) $storedNext))->getTimestamp());
+
+        self::assertNull($store->renewClaimedDelivery($delivery, $delivery->nextTime, $now->modify('+106 seconds'), 60, 20));
+
+        // 一秒租约在认领同一秒续期时新值与旧值相同；MySQL affected-rows=0 也不得误判丢锁。
+        $store->addDelivery(new WebhookDelivery('910122', '910120', 'org-a', 'evt-same-lease', 'order.created', '{}', 'pending', 0, $now));
+        $shortClaimed = $store->claimDueDeliveries($now, 10, 1);
+        self::assertCount(1, $shortClaimed);
+        $shortHeld = $store->renewClaimedDelivery($shortClaimed[0], $shortClaimed[0]->nextTime, $now, 1, 1);
+        self::assertNotNull($shortHeld);
+        self::assertSame($now->modify('+1 second')->getTimestamp(), $shortHeld->getTimestamp());
+    }
+
     public function testConcurrentWebhookClaimsAreAtomicAcrossDatabaseConnections(): void
     {
         if (!function_exists('pcntl_fork')) {

@@ -171,6 +171,51 @@ final class ScheduleEngineTest extends TestCase
         self::assertNull($this->store->entries['host.once']->nextRunTime);
     }
 
+    public function testRenewClaimRefreshesLeaseAndExpiredWriteIsRejected(): void
+    {
+        $this->addEntry('host.lease', ScheduleSpec::cron('* * * * *'));
+        $claim = $this->store->beginClaim('host.lease', $this->clock->now(), 10);
+        self::assertNotNull($claim);
+
+        $this->clock->advance(8);
+        self::assertTrue($this->store->renewClaim($claim, $this->clock->now(), 10));
+        self::assertSame('2026-01-01 00:00:18', $this->store->runs[0]['lease_expire_time']?->format('Y-m-d H:i:s'));
+        $this->store->finishRun($claim, true, $this->clock->now(), null, null);
+        self::assertTrue($this->store->runs[0]['succeeded']);
+
+        $this->addEntry('host.expired', ScheduleSpec::cron('* * * * *'));
+        $expired = $this->store->beginClaim('host.expired', $this->clock->now(), 10);
+        self::assertNotNull($expired);
+        $this->clock->advance(11);
+        self::assertFalse($this->store->renewClaim($expired, $this->clock->now(), 10));
+        $this->expectException(\Sandadmin\Schedule\InvalidScheduleException::class);
+        $this->store->finishRun($expired, true, $this->clock->now(), null, null);
+    }
+
+    public function testCooperativeHeartbeatKeepsLongRunWritable(): void
+    {
+        $this->addEntry('host.long', ScheduleSpec::cron('* * * * *'));
+        $clock = $this->clock;
+        $handler = new class($clock) implements ScheduleHandler {
+            public function __construct(private FixedClock $clock)
+            {
+            }
+
+            public function handle(ScheduleContext $context): void
+            {
+                $this->clock->advance(8);
+                $context->heartbeat();
+                $this->clock->advance(8);
+                $context->heartbeat();
+            }
+        };
+        $engine = $this->engine(['host.long' => $handler], new ScheduleConfig(maxCatchup: 10, lockTtlSeconds: 10));
+
+        self::assertSame(1, $engine->tick());
+        self::assertCount(1, $this->store->runs);
+        self::assertTrue($this->store->runs[0]['succeeded']);
+    }
+
     /** @param array<string, ScheduleHandler> $handlers */
     private function engine(array $handlers, ?ScheduleConfig $config = null): ScheduleEngine
     {

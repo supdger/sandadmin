@@ -13,6 +13,7 @@ use Sandadmin\Domain\Http\OutboundResponse;
 use Sandadmin\Infra\Http\OutboundAddressGate;
 use Sandadmin\Module\OpenPlatform\WebhookDeliveryEngine;
 use Sandadmin\Module\OpenPlatform\WebhookService;
+use Sandadmin\Tests\Support\FixedClock;
 use Sandadmin\Tests\Support\OpenStoreFake;
 use Sandadmin\Tests\Support\TestKeyProvider;
 
@@ -115,6 +116,61 @@ final class WebhookServiceTest extends TestCase
         $subscription = array_values($this->store->subscriptions)[0];
         self::assertSame(2, $subscription->failureCount);
         self::assertSame(2, $subscription->status);
+    }
+
+    public function testNearExpiryLeaseIsRenewedBeforeDelivery(): void
+    {
+        $this->service->subscribe('org-a', 'https://good.example/a', ['order.*']);
+        $this->service->publish('org-a', 'evt-renew', 'order.created', '{"id":1}', $this->now);
+        $clock = new FixedClock('2027-01-15 08:00:00');
+        $clock->advance(45);
+        $client = new FakeOutboundClient([new OutboundResponse(200, [], '{}')]);
+        $engine = new WebhookDeliveryEngine(
+            $this->store,
+            $this->keys,
+            $client,
+            3,
+            1000,
+            60000,
+            2,
+            static fn (int $max): int => 0,
+            new OutboundAddressGate([], static fn (string $host): array => ['93.184.216.34']),
+            clock: $clock,
+        );
+
+        self::assertSame(1, $engine->deliverDue($this->now));
+        $delivery = array_values($this->store->deliveries)[0];
+        self::assertSame('succeeded', $delivery->state);
+        self::assertSame(1800000105, $delivery->nextTime->getTimestamp());
+    }
+
+    public function testExpiredLeaseStopsBatchBeforeAnyDelivery(): void
+    {
+        $this->service->subscribe('org-a', 'https://good.example/a', ['order.*']);
+        foreach (['evt-expired-1', 'evt-expired-2'] as $eventId) {
+            $this->service->publish('org-a', $eventId, 'order.created', '{"id":1}', $this->now);
+        }
+        $clock = new FixedClock('2027-01-15 08:00:00');
+        $clock->advance(61);
+        $client = new FakeOutboundClient([new OutboundResponse(200, [], '{}'), new OutboundResponse(200, [], '{}')]);
+        $engine = new WebhookDeliveryEngine(
+            $this->store,
+            $this->keys,
+            $client,
+            3,
+            1000,
+            60000,
+            2,
+            static fn (int $max): int => 0,
+            new OutboundAddressGate([], static fn (string $host): array => ['93.184.216.34']),
+            clock: $clock,
+        );
+
+        self::assertSame(0, $engine->deliverDue($this->now));
+        self::assertSame([], $client->requests);
+        foreach (array_values($this->store->deliveries) as $delivery) {
+            self::assertSame('pending', $delivery->state);
+        }
     }
 }
 

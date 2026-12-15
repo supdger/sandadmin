@@ -85,7 +85,7 @@ final class FileObjectHttp
                 ],
             ];
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, FileErrorMessage::resolve($error), $error->fields, $requestId);
         }
     }
 

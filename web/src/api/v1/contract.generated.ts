@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:97a1578e1a53d63944c96a679b224f40c7686e7b82a0bce73cebd3cd77f0a3e0
+// 源哈希: sha256:1de7dd1a19095a9d82f29d1b7c0d8035c4a9f007364d030cb2db95990a7a98b0
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -458,7 +458,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'notificationsMarkManyRead',
     permissionKind: 'authenticated',
     permissionCodes: [],
-    errorCodes: [],
+    errorCodes: ['NOT_FOUND'],
     tags: ['notifications'],
   },
   {

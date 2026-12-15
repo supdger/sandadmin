@@ -62,7 +62,7 @@ final class ScheduleEngine
                     break;
                 }
                 $activeClaim = $claim;
-                if (!$this->executeClaim($claim)) {
+                if (!$this->executeClaim($claim, $lease)) {
                     break;
                 }
                 $activeClaim = null;
@@ -83,13 +83,15 @@ final class ScheduleEngine
     }
 
     /** 执行一个已认领实例；上下文清理与残留检查固定放在 finally，异常也不能漏。 */
-    private function executeClaim(ScheduleClaimedRun $claim): bool
+    private function executeClaim(ScheduleClaimedRun $claim, ScheduleLease $lease): bool
     {
         $errorCode = null;
         $errorMessage = null;
         try {
+            $heartbeat = new ScheduleHeartbeat($this->store, $claim, $lease, $this->clock, $this->config->lockTtlSeconds);
             $handler = $this->handlers->forCode($claim->entry->code);
-            $handler->handle(new ScheduleContext($claim->entry->code, $claim->fireTime, $claim->runId));
+            $handler->handle(new ScheduleContext($claim->entry->code, $claim->fireTime, $claim->runId, $heartbeat));
+            $heartbeat->renew();
         } catch (UnknownScheduleException) {
             $errorCode = 'unknown_schedule';
             $errorMessage = '调度处理器未登记';

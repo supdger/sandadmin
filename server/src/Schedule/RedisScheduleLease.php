@@ -20,6 +20,20 @@ final class RedisScheduleLease implements ScheduleLease
     ) {
     }
 
+    public function renew(int $ttlSeconds): bool
+    {
+        if ($this->released) {
+            return false;
+        }
+        try {
+            return $this->lock->renewToken($this->key, $this->token, $ttlSeconds);
+        } catch (\Throwable $exception) {
+            error_log('schedule lock renew 异常 ' . $exception::class . ': ' . $exception->getMessage());
+
+            return false;
+        }
+    }
+
     public function release(): void
     {
         if ($this->released) {

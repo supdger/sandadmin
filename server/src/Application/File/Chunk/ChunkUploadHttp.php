@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Application\File\Chunk;
 
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\File\FileErrorMessage;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\File\FileActor;
 use Sandadmin\Domain\File\FileException;
@@ -281,6 +282,6 @@ final class ChunkUploadHttp
     /** @return array{status: int, body: array<string, mixed>} */
     private static function fileFailure(FileException $error, string $requestId): array
     {
-        return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+        return ApiOutcome::fail($error->status, $error->errorCode, FileErrorMessage::resolve($error), $error->fields, $requestId);
     }
 }

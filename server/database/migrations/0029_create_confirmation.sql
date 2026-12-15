@@ -3,8 +3,10 @@
 -- 目标数据库：PostgreSQL 15+；由迁移执行器在一个事务里执行，本文件不写事务语句，失败整体回滚。
 
 CREATE TABLE sand_ai_confirmation (
-    nonce_hash  char(64)       NOT NULL,
+    id          bigint        NOT NULL,
+    nonce_hash  char(64)      NOT NULL,
     expire_time timestamptz(0) NOT NULL,
     create_time timestamptz(0) NOT NULL,
-    CONSTRAINT pk_sand_ai_confirmation PRIMARY KEY (nonce_hash)
+    CONSTRAINT pk_sand_ai_confirmation PRIMARY KEY (id),
+    CONSTRAINT uk_sand_ai_confirmation_nonce_hash UNIQUE (nonce_hash)
 );

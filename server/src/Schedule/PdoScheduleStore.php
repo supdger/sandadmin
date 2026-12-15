@@ -191,6 +191,52 @@ final class PdoScheduleStore implements ScheduleStore
         }
     }
 
+    public function renewClaim(ScheduleClaimedRun $claim, \DateTimeImmutable $now, int $leaseSeconds): bool
+    {
+        if ($leaseSeconds < 1) {
+            throw new InvalidScheduleException('调度认领租约必须是正整数秒');
+        }
+        $this->pdo->beginTransaction();
+        try {
+            // MySQL 对“值未变化”的 UPDATE 返回 0；续租必须先锁行验明持有人，
+            // 再写新租约，不能把 rowCount 当作所有权判断。
+            $held = $this->prepare(
+                'SELECT id FROM ' . self::RUN_TABLE . '
+                 WHERE id = :id AND schedule_code = :schedule_code
+                   AND claim_token = :claim_token AND finish_time IS NULL
+                   AND lease_expire_time IS NOT NULL AND lease_expire_time > :lease_now
+                 FOR UPDATE'
+            );
+            $held->bindValue(':id', $claim->runId, PDO::PARAM_INT);
+            $held->bindValue(':schedule_code', $claim->entry->code);
+            $held->bindValue(':claim_token', $claim->claimToken);
+            $held->bindValue(':lease_now', $this->dialect->formatTime($now));
+            $held->execute();
+            if (!is_array($held->fetch(PDO::FETCH_ASSOC))) {
+                $this->pdo->rollBack();
+
+                return false;
+            }
+
+            $statement = $this->prepare(
+                'UPDATE ' . self::RUN_TABLE . '
+                 SET lease_expire_time = :lease_expire_time
+                 WHERE id = :id'
+            );
+            $statement->bindValue(':lease_expire_time', $this->dialect->formatTime($this->leaseUntil($now, $leaseSeconds)));
+            $statement->bindValue(':id', $claim->runId, PDO::PARAM_INT);
+            $statement->execute();
+            $this->pdo->commit();
+
+            return true;
+        } catch (\Throwable $exception) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
     public function finishRun(
         ScheduleClaimedRun $claim,
         bool $succeeded,

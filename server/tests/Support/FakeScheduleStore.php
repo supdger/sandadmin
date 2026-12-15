@@ -96,6 +96,24 @@ final class FakeScheduleStore implements ScheduleStore
         return new ScheduleClaimedRun($entry, $token, $id, $fireTime);
     }
 
+    public function renewClaim(ScheduleClaimedRun $claim, \DateTimeImmutable $now, int $leaseSeconds): bool
+    {
+        foreach ($this->runs as $index => $run) {
+            if ($run['id'] !== $claim->runId || $run['schedule_code'] !== $claim->entry->code) {
+                continue;
+            }
+            if ($run['claim_token'] !== $claim->claimToken || $run['finish_time'] !== null || $run['lease_expire_time'] === null || $run['lease_expire_time'] <= $now) {
+                return false;
+            }
+            $run['lease_expire_time'] = $this->leaseUntil($now, $leaseSeconds);
+            $this->runs[$index] = $run;
+
+            return true;
+        }
+
+        return false;
+    }
+
     public function finishRun(
         ScheduleClaimedRun $claim,
         bool $succeeded,

@@ -193,6 +193,67 @@ final class OpenPlatformStore implements ApiKeyStore, WebhookStore
         $this->saveRow('sand_open_webhook_delivery', $delivery->id, $this->deliveryValues($delivery));
     }
 
+    public function renewClaimedDelivery(
+        WebhookDelivery $delivery,
+        \DateTimeImmutable $leaseEnd,
+        \DateTimeImmutable $now,
+        int $leaseSeconds,
+        int $renewBeforeSeconds,
+    ): ?\DateTimeImmutable {
+        if ($leaseEnd <= $now) {
+            return null;
+        }
+        $leaseEndText = $this->timeValue($leaseEnd);
+        $nowText = $this->timeValue($now);
+        if ($leaseEnd->getTimestamp() - $now->getTimestamp() > max(1, $renewBeforeSeconds)) {
+            $held = $this->connection->fetchOne(
+                'SELECT id FROM sand_open_webhook_delivery'
+                . ' WHERE id = :id AND state = \'pending\' AND attempt_count = :attempt_count'
+                . ' AND next_time = :lease_end AND next_time > :now',
+                [
+                    'id' => $delivery->id,
+                    'attempt_count' => $delivery->attemptCount,
+                    'lease_end' => $leaseEndText,
+                    'now' => $nowText,
+                ],
+            );
+
+            return $held === false ? null : $leaseEnd;
+        }
+
+        $renewedLeaseEnd = $now->modify('+' . max(1, $leaseSeconds) . ' seconds');
+        $renewed = $this->connection->transactional(function (Connection $connection) use ($delivery, $leaseEndText, $nowText, $renewedLeaseEnd): ?\DateTimeImmutable {
+            $held = $connection->fetchOne(
+                'SELECT id FROM sand_open_webhook_delivery'
+                . ' WHERE id = :id AND state = \'pending\' AND attempt_count = :attempt_count'
+                . ' AND next_time = :lease_end AND next_time > :now FOR UPDATE',
+                [
+                    'id' => $delivery->id,
+                    'attempt_count' => $delivery->attemptCount,
+                    'lease_end' => $leaseEndText,
+                    'now' => $nowText,
+                ],
+            );
+            if ($held === false) {
+                return null;
+            }
+            // MySQL 对值未变化的 UPDATE 返回 0；行锁内的条件复核已经证明持有权。
+            $connection->executeStatement(
+                'UPDATE sand_open_webhook_delivery SET next_time = :new_lease_end, update_time = :update_time WHERE id = :id',
+                [
+                    'new_lease_end' => $this->timeValue($renewedLeaseEnd),
+                    'update_time' => $nowText,
+                    'id' => $delivery->id,
+                ],
+            );
+            $delivery->nextTime = $renewedLeaseEnd;
+
+            return $renewedLeaseEnd;
+        });
+
+        return $renewed;
+    }
+
     public function saveClaimedDelivery(WebhookDelivery $delivery, \DateTimeImmutable $leaseEnd): bool
     {
         $values = $this->deliveryValues($delivery);

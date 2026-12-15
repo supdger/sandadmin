@@ -48,7 +48,7 @@ final class DatabaseQuotaStore implements AiQuotaStore
             }
             $leaseId = (string) $this->ids->next();
             $this->connection->insert('sand_ai_quota_lease', [
-                'lease_id' => $leaseId,
+                'id' => (int) $leaseId,
                 'org_id' => $orgId,
                 'period_month' => $period,
                 'reserved_tokens' => $tokens,
@@ -84,7 +84,7 @@ final class DatabaseQuotaStore implements AiQuotaStore
             $this->lockCounter($lease->orgId, $lease->period, $now);
             $row = $this->connection->fetchAssociative(
                 'SELECT reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease'
-                . ' WHERE lease_id = :lease AND org_id = :org AND period_month = :period FOR UPDATE',
+                . ' WHERE id = :lease AND org_id = :org AND period_month = :period FOR UPDATE',
                 ['lease' => $lease->leaseId, 'org' => $lease->orgId, 'period' => $lease->period],
             );
             if ($row === false) {
@@ -92,7 +92,7 @@ final class DatabaseQuotaStore implements AiQuotaStore
             }
             $reservedTokens = $this->intValue($row['reserved_tokens'] ?? null);
             $reservedCost = $this->intValue($row['reserved_cost_micros'] ?? null);
-            $this->connection->delete('sand_ai_quota_lease', ['lease_id' => $lease->leaseId]);
+            $this->connection->delete('sand_ai_quota_lease', ['id' => (int) $lease->leaseId]);
             $this->connection->executeStatement(
                 'UPDATE sand_ai_quota SET used_tokens = used_tokens + :tokens,'
                 . ' used_cost_micros = used_cost_micros + :cost, update_time = :time'
@@ -117,13 +117,13 @@ final class DatabaseQuotaStore implements AiQuotaStore
             $this->lockCounter($lease->orgId, $lease->period, $now);
             $row = $this->connection->fetchAssociative(
                 'SELECT reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease'
-                . ' WHERE lease_id = :lease AND org_id = :org AND period_month = :period FOR UPDATE',
+                . ' WHERE id = :lease AND org_id = :org AND period_month = :period FOR UPDATE',
                 ['lease' => $lease->leaseId, 'org' => $lease->orgId, 'period' => $lease->period],
             );
             if ($row === false) {
                 return null;
             }
-            $this->connection->delete('sand_ai_quota_lease', ['lease_id' => $lease->leaseId]);
+            $this->connection->delete('sand_ai_quota_lease', ['id' => (int) $lease->leaseId]);
             $this->connection->executeStatement(
                 'UPDATE sand_ai_quota SET used_tokens = used_tokens - :tokens,'
                 . ' used_cost_micros = used_cost_micros - :cost, update_time = :time'
@@ -147,21 +147,21 @@ final class DatabaseQuotaStore implements AiQuotaStore
         return $this->connection->transactional(function (): int {
             $now = $this->clock->now();
             $rows = $this->connection->fetchAllAssociative(
-                'SELECT lease_id, org_id, period_month, reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease'
-                . ' WHERE expire_time < :now ORDER BY lease_id LIMIT 500',
+                'SELECT id, org_id, period_month, reserved_tokens, reserved_cost_micros FROM sand_ai_quota_lease'
+                . ' WHERE expire_time < :now ORDER BY id LIMIT 500',
                 ['now' => $this->timeString($now)],
             );
             $count = 0;
             foreach ($rows as $row) {
                 $orgId = $this->intValue($row['org_id'] ?? null);
                 $period = is_string($row['period_month'] ?? null) ? $row['period_month'] : '';
-                $leaseId = is_string($row['lease_id'] ?? null) ? $row['lease_id'] : '';
+                $leaseId = is_numeric($row['id'] ?? null) ? (string) $row['id'] : '';
                 if ($orgId <= 0 || $period === '' || $leaseId === '') {
                     continue;
                 }
                 $this->lockCounter($orgId, $period, $now);
                 $deleted = $this->connection->executeStatement(
-                    'DELETE FROM sand_ai_quota_lease WHERE lease_id = :lease',
+                    'DELETE FROM sand_ai_quota_lease WHERE id = :lease',
                     ['lease' => $leaseId],
                 );
                 if ($deleted !== 1) {
@@ -191,10 +191,10 @@ final class DatabaseQuotaStore implements AiQuotaStore
     {
         $time = $this->timeString($now);
         $this->connection->executeStatement(
-            'INSERT INTO sand_ai_quota (org_id, period_month, used_tokens, used_cost_micros, create_time, update_time)'
-            . ' VALUES (:org, :period, 0, 0, :ctime, :utime) '
+            'INSERT INTO sand_ai_quota (id, org_id, period_month, used_tokens, used_cost_micros, create_time, update_time)'
+            . ' VALUES (:id, :org, :period, 0, 0, :ctime, :utime) '
             . $this->dialect()->upsertNothingClause(['org_id', 'period_month']),
-            ['org' => $orgId, 'period' => $period, 'ctime' => $time, 'utime' => $time],
+            ['id' => $this->ids->next(), 'org' => $orgId, 'period' => $period, 'ctime' => $time, 'utime' => $time],
         );
         $row = $this->connection->fetchAssociative(
             'SELECT used_tokens, used_cost_micros FROM sand_ai_quota'
