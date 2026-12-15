@@ -28,6 +28,7 @@ use Sandadmin\Http\PrincipalFactory;
 use Sandadmin\Http\SessionPrincipalProvider;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
+use Sandadmin\Task\PrincipalTaskActorProvider;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 use Sandadmin\Tests\Support\FileKit;
 use support\Request;
@@ -116,6 +117,9 @@ final class FileFlowPgTest extends PgFileCase
             $actor = $provider->actor($request);
             self::assertNotNull($actor);
             self::assertSame(self::$userId, $actor->userId);
+            $taskActor = (new PrincipalTaskActorProvider(new SessionPrincipalProvider($database->dbal())))->actor($request);
+            self::assertNotNull($taskActor);
+            self::assertSame(self::$userId, $taskActor->userId);
 
             $stream = FileKit::stream(self::PNG . 'session');
             $outcome = FileHttp::upload($this->uploads(), $actor, $stream, null, 'floor-plan.png', 'private', null, null, 'req-session-upload');
