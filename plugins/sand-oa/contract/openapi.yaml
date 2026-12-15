@@ -1,0 +1,187 @@
+openapi: 3.1.0
+info:
+  title: sand-oa 物业资产与合同演示插件
+  version: "0.1"
+  description: 后台单租户演示版；批量房态接口供 sand-spatial 平面图调用。
+
+x-error-catalog:
+  OA_ASSET_NODE_BOUND: {http_status: 409, summary: 这个空间节点已经绑定了其他资产}
+  OA_ASSET_CODE_TAKEN: {http_status: 409, summary: 资产编号已经存在}
+  OA_ASSET_REBIND_FORBIDDEN: {http_status: 409, summary: 房间资产绑定后不能随意改绑}
+  OA_ASSET_HAS_ACTIVE_CONTRACT: {http_status: 409, summary: 资产还有生效合同，不能删除}
+  OA_ASSET_LEASE_OVERLAP: {http_status: 409, summary: 同一房间在重叠租期内不能重复出租}
+  OA_CONTRACT_NO_TAKEN: {http_status: 409, summary: 合同编号已经存在}
+  OA_CONTRACT_NOT_DRAFT: {http_status: 409, summary: 只有草稿合同能这样操作}
+  OA_CONTRACT_STATE_INVALID: {http_status: 409, summary: 合同当前状态不能这样操作}
+  OA_CONTRACT_ASSET_REQUIRED: {http_status: 409, summary: 合同至少关联一个房间资产}
+
+x-connections:
+  - name: sand_oa
+    connections_per_process: 1
+    ledger: per_connection
+    outbox: none
+    audit_sink: none
+
+x-permissions:
+  - {code: sand_oa:asset:index, title: 物业资产列表}
+  - {code: sand_oa:asset:create, title: 新增物业资产}
+  - {code: sand_oa:asset:update, title: 编辑物业资产}
+  - {code: sand_oa:asset:delete, title: 删除物业资产}
+  - {code: sand_oa:contract:index, title: 租赁合同列表}
+  - {code: sand_oa:contract:create, title: 新增租赁合同}
+  - {code: sand_oa:contract:update, title: 编辑租赁合同}
+  - {code: sand_oa:contract:delete, title: 删除租赁合同}
+  - {code: sand_oa:lease_status:override, title: 手动调整租赁状态}
+  - {code: sand_oa:contract:transition, title: 合同状态流转}
+  - {code: sand_oa:room_status:read, title: 批量查询房间租赁状态}
+
+x-permission-tree:
+  - group_key: property_oa
+    group_title: 物业 OA
+    menu_key: sand_oa:asset
+    title: 物业资产台账
+    actions:
+      - {action: index, label: 查看}
+      - {action: create, label: 新增}
+      - {action: update, label: 编辑}
+      - {action: delete, label: 删除}
+  - group_key: property_oa
+    group_title: 物业 OA
+    menu_key: sand_oa:contract
+    title: 租赁合同管理
+    actions:
+      - {action: index, label: 查看}
+      - {action: create, label: 新增}
+      - {action: update, label: 编辑}
+      - {action: delete, label: 删除}
+
+paths:
+  /api/plugins/sand-oa/v1/assets:
+    get:
+      operationId: sandOaAssetsIndex
+      summary: 物业资产列表
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::assets'
+      x-permission: sand_oa:asset:index
+      x-error-codes: []
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: sandOaAssetsCreate
+      summary: 新增物业资产
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::createAsset'
+      x-permission: sand_oa:asset:create
+      x-error-codes: [OA_ASSET_NODE_BOUND, OA_ASSET_CODE_TAKEN]
+      responses: {'200': {description: 契约信封}}
+  /api/plugins/sand-oa/v1/assets/{asset_id}:
+    put:
+      operationId: sandOaAssetsUpdate
+      summary: 编辑物业资产
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::updateAsset'
+      x-permission: sand_oa:asset:update
+      x-error-codes: [NOT_FOUND, OA_ASSET_NODE_BOUND, OA_ASSET_REBIND_FORBIDDEN]
+      parameters:
+        - {name: asset_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    delete:
+      operationId: sandOaAssetsDelete
+      summary: 删除物业资产
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::deleteAsset'
+      x-permission: sand_oa:asset:delete
+      x-error-codes: [NOT_FOUND, OA_ASSET_HAS_ACTIVE_CONTRACT]
+      parameters:
+        - {name: asset_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/plugins/sand-oa/v1/assets/{asset_id}/lease-status:
+    post:
+      operationId: sandOaLeaseStatusOverride
+      summary: 手动调整或恢复租赁状态
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::overrideLeaseStatus'
+      x-permission: sand_oa:lease_status:override
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: asset_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/plugins/sand-oa/v1/assets/{asset_id}/lease-status-logs:
+    get:
+      operationId: sandOaLeaseStatusLogs
+      summary: 资产租赁状态变更记录
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::assetLogs'
+      x-permission: sand_oa:asset:index
+      x-error-codes: []
+      parameters:
+        - {name: asset_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/plugins/sand-oa/v1/contracts:
+    get:
+      operationId: sandOaContractsIndex
+      summary: 租赁合同列表
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::contracts'
+      x-permission: sand_oa:contract:index
+      x-error-codes: []
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: sandOaContractsCreate
+      summary: 新增租赁合同
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::createContract'
+      x-permission: sand_oa:contract:create
+      x-error-codes: [OA_CONTRACT_NO_TAKEN]
+      responses: {'200': {description: 契约信封}}
+  /api/plugins/sand-oa/v1/contracts/{contract_id}:
+    get:
+      operationId: sandOaContractsShow
+      summary: 租赁合同详情
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::contractDetail'
+      x-permission: sand_oa:contract:index
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: contract_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    put:
+      operationId: sandOaContractsUpdate
+      summary: 编辑租赁合同
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::updateContract'
+      x-permission: sand_oa:contract:update
+      x-error-codes: [NOT_FOUND, OA_CONTRACT_NOT_DRAFT]
+      parameters:
+        - {name: contract_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    delete:
+      operationId: sandOaContractsDelete
+      summary: 删除租赁合同
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::deleteContract'
+      x-permission: sand_oa:contract:delete
+      x-error-codes: [NOT_FOUND, OA_CONTRACT_NOT_DRAFT]
+      parameters:
+        - {name: contract_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/plugins/sand-oa/v1/contracts/{contract_id}/transitions/{action}:
+    post:
+      operationId: sandOaContractsTransition
+      summary: 合同生效、续租、提前退租或终止
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::transitionContract'
+      x-permission: sand_oa:contract:transition
+      x-error-codes: [NOT_FOUND, OA_CONTRACT_STATE_INVALID, OA_ASSET_LEASE_OVERLAP]
+      parameters:
+        - {name: contract_id, in: path, required: true, schema: {type: string}}
+        - {name: action, in: path, required: true, schema: {type: string, enum: [activate, renew, early-terminate, terminate]}}
+      responses: {'200': {description: 契约信封}}
+  /api/plugins/sand-oa/v1/room-lease-status:
+    post:
+      operationId: sandOaRoomLeaseStatus
+      summary: 按空间节点批量查询房间租赁状态
+      tags: [sand-oa]
+      x-handler: 'plugin\sandoa\app\controller\OaController::roomLeaseStatus'
+      x-permission: sand_oa:room_status:read
+      x-error-codes: []
+      responses: {'200': {description: 契约信封}}

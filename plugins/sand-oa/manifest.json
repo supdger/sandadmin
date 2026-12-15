@@ -1,0 +1,55 @@
+{
+  "app": "sand-oa",
+  "version": "0.1.0",
+  "kernel_api_min": "1.0.0",
+  "kernel_api_max": "1.9.9",
+  "databases": ["mysql"],
+  "database_requirements": {
+    "mysql": ">=8.4"
+  },
+  "requires": {
+    "sand-spatial": ">=0.1.0"
+  },
+  "frontend": {
+    "entry": "plugin-web/sand-oa",
+    "route_prefix": "/plugin/sand-oa"
+  },
+  "migrations": {
+    "path": "migrations",
+    "sequence": [
+      "0001_create_oa_assets.sql",
+      "0002_create_oa_contracts.sql",
+      "0003_create_oa_contract_assets.sql",
+      "0004_create_oa_lease_status_logs.sql"
+    ]
+  },
+  "menus": [
+    {
+      "key": "property-oa",
+      "path": "/plugin/sand-oa",
+      "title": "物业 OA",
+      "icon": "apps",
+      "permission": "sand_oa:asset:index",
+      "children": [
+        {
+          "key": "assets",
+          "path": "/plugin/sand-oa/assets",
+          "title": "物业资产台账",
+          "permission": "sand_oa:asset:index",
+          "sort": 1
+        },
+        {
+          "key": "contracts",
+          "path": "/plugin/sand-oa/contracts",
+          "title": "租赁合同管理",
+          "permission": "sand_oa:contract:index",
+          "sort": 2
+        }
+      ]
+    }
+  ],
+  "locales": {
+    "backend": "resource/translations",
+    "frontend": "plugin-web/sand-oa/locales"
+  }
+}

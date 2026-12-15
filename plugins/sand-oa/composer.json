@@ -1,0 +1,22 @@
+{
+  "name": "supdger/sand-oa",
+  "description": "SandAdmin sand-oa property asset and lease contract demo plugin",
+  "type": "library",
+  "license": "MIT",
+  "require": {
+    "php": ">=8.4"
+  },
+  "autoload": {
+    "psr-4": {
+      "plugin\\sandoa\\app\\": "app/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "plugin\\sandoa\\tests\\": "tests/"
+    }
+  },
+  "config": {
+    "platform-check": false
+  }
+}
