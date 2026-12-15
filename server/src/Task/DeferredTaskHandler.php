@@ -20,6 +20,7 @@ final class DeferredTaskHandler implements TaskHandler
 
     private ?TaskHandler $inner = null;
 
+    /** @param \Closure(): TaskHandler $factory */
     public function __construct(\Closure $factory)
     {
         $this->factory = $factory;
