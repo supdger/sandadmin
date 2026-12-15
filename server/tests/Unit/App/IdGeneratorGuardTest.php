@@ -11,6 +11,7 @@ use app\bootstrap\IdGeneratorGuard;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 use Sandadmin\Tests\Support\FakeWorkerHooks;
 use Sandadmin\Tests\Support\FakeNodeCommand;
@@ -89,6 +90,27 @@ final class IdGeneratorGuardTest extends TestCase
             $nodes[] = SnowflakeRuntime::generator()->window()->nodeId;
         }
         self::assertSame($nodes, array_unique($nodes));
+    }
+
+    public function testNonIdProcessDoesNotRequireNodeOrMountGenerator(): void
+    {
+        $hooks = new FakeWorkerHooks();
+        IdGeneratorGuard::start(
+            ['name' => 'upload_session_cleanup', 'id' => 0],
+            ['node_range' => '0-4', 'node_id' => 4, 'max_clock_backwards_ms' => 10],
+            self::PROCESS_CONFIG + [
+                'upload_session_cleanup' => ['count' => 1, 'idgen' => false],
+            ],
+            null,
+            $hooks,
+            new FakeNodeCommand(),
+        );
+        self::assertSame(0, $hooks->timers);
+        self::assertSame(0, $hooks->shutdowns);
+
+        $this->expectException(SnowflakeUnavailableException::class);
+        $this->expectExceptionMessageMatches('/未挂载/');
+        SnowflakeRuntime::next();
     }
 
     public function testLeaseModeUsesDynamicAcquire(): void

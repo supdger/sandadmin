@@ -16,8 +16,7 @@ use Sandadmin\Domain\Plugin\OptionItem;
 use Sandadmin\Infra\Plugin\PluginDictRepository;
 
 /**
- * 只在 PostgreSQL 上跑（RETURNING、FK CASCADE、timestamptz），
- * 设置 SAND_TEST_DB_URL 才执行；要求库内已应用 0001 基线 + 0002 extension_key。
+ * 需要 SAND_TEST_DB_URL；库内必须已应用 0001 基线 + 0002 extension_key。
  * 用例间共享库，每个用例清空字典两表。
  */
 final class PluginDictRepositoryTest extends TestCase
@@ -29,7 +28,7 @@ final class PluginDictRepositoryTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            throw new \RuntimeException('需要 SAND_TEST_DB_URL 指向 PostgreSQL 或 MySQL');
         }
         $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         // 删组即级联删选项
@@ -54,7 +53,7 @@ final class PluginDictRepositoryTest extends TestCase
     private function typeRow(string $extensionKey): ?array
     {
         $row = $this->conn->fetchAssociative(
-            'SELECT id, code, name, remark, is_system, extension_key FROM '
+            'SELECT id, code, name, remark, is_system, extension_key, revision FROM '
             . PluginDictRepository::TYPE_TABLE . ' WHERE extension_key = ?',
             [$extensionKey],
         );
@@ -120,6 +119,7 @@ final class PluginDictRepositoryTest extends TestCase
         self::assertSame('状态', $type['name']);
         self::assertTrue(self::rowBool($type, 'is_system'));
         $typeId = self::rowInt($type, 'id');
+        $firstRevision = self::rowInt($type, 'revision');
 
         $items = $this->itemRows($typeId);
         self::assertCount(2, $items);
@@ -139,6 +139,7 @@ final class PluginDictRepositoryTest extends TestCase
         self::assertNotNull($type);
         self::assertSame($typeId, self::rowInt($type, 'id'));
         self::assertSame('状态新', $type['name']);
+        self::assertSame($firstRevision + 1, self::rowInt($type, 'revision'));
         self::assertSame(
             1,
             $this->countRows(

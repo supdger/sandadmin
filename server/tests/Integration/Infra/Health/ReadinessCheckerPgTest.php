@@ -11,6 +11,7 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Health\ReadinessChecker;
+use Sandadmin\Infra\Migration\MigrationFile;
 use Sandadmin\Http\HealthController;
 use support\Request;
 
@@ -22,7 +23,7 @@ final class ReadinessCheckerPgTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || !str_starts_with(strtolower($url), 'pgsql://')) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
     }
 

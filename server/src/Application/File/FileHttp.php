@@ -79,13 +79,14 @@ final class FileHttp
                 $usage,
                 $actor->userId,
                 $idempotencyKey,
+                $actor->requireOrgId(),
             );
 
             return self::success($record->toApi(), $requestId);
         } catch (IdempotentReplay $replay) {
             return self::success($replay->response, $requestId);
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, FileErrorMessage::resolve($error), $error->fields, $requestId);
         }
     }
 
@@ -118,7 +119,7 @@ final class FileHttp
                 'page_size' => $page->pageSize,
             ], $requestId);
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, FileErrorMessage::resolve($error), $error->fields, $requestId);
         }
     }
 
@@ -142,7 +143,7 @@ final class FileHttp
         try {
             return self::success($files->findForManagement($id)->toApi(), $requestId);
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, FileErrorMessage::resolve($error), $error->fields, $requestId);
         }
     }
 
@@ -179,14 +180,14 @@ final class FileHttp
         } catch (IdempotentReplay $replay) {
             return self::success($replay->response, $requestId);
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, FileErrorMessage::resolve($error), $error->fields, $requestId);
         }
     }
 
     /**
      * GET /files/{file_id}/download
      *
-     * @return array{status: int, body?: array<string, mixed>, file?: array{path: string, name: string, media_type: string}}
+     * @return array{status: int, body?: array<string, mixed>, file?: array{stream: resource, name: string, media_type: string}}
      */
     public static function download(FileService $files, UsageAccess $access, ?FileActor $actor, string $fileId, string $requestId): array
     {
@@ -201,18 +202,46 @@ final class FileHttp
             // 下载分流：只服务 purpose=attachment，export/package/plugin 按 FILE_NOT_FOUND
             $record = $files->findForManagement($id);
             $files->assertDownloadable($record, $actor, $access);
-            $path = $files->downloadPath($record);
+            $stream = $files->downloadStream($record, $actor->requireOrgId());
 
             return [
                 'status' => 200,
                 'file' => [
-                    'path' => $path,
+                    'stream' => $stream,
                     'name' => $record->originalName,
                     'media_type' => $record->mediaType,
                 ],
             ];
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, FileErrorMessage::resolve($error), $error->fields, $requestId);
+        }
+    }
+
+    /**
+     * POST /files/{file_id}/temporary-url：生成 5 分钟有效的签名下载地址。
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public static function temporaryUrl(FileService $files, UsageAccess $access, ?FileActor $actor, string $fileId, string $requestId): array
+    {
+        if ($actor === null) {
+            return self::failure(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), [], $requestId);
+        }
+        $id = self::fileId($fileId);
+        if ($id === null) {
+            return self::failure(400, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), ['file_id' => [ErrorText::detail('file_id_invalid')]], $requestId);
+        }
+        try {
+            $record = $files->findForManagement($id);
+            $files->assertDownloadable($record, $actor, $access);
+            $expiresAt = new \DateTimeImmutable('+300 seconds', new \DateTimeZone('UTC'));
+
+            return self::success([
+                'url' => $files->temporaryUrl($record, $expiresAt, $actor->requireOrgId()),
+                'expires_at' => $expiresAt->format('Y-m-d\TH:i:sP'),
+            ], $requestId);
+        } catch (FileException $error) {
+            return self::failure($error->status, $error->errorCode, FileErrorMessage::resolve($error), $error->fields, $requestId);
         }
     }
 
@@ -240,7 +269,7 @@ final class FileHttp
         try {
             return self::success($files->cleanup($actor->userId, $idempotencyKey), $requestId);
         } catch (FileException $error) {
-            return self::failure($error->status, $error->errorCode, self::resolveFileMessage($error), $error->fields, $requestId);
+            return self::failure($error->status, $error->errorCode, FileErrorMessage::resolve($error), $error->fields, $requestId);
         }
     }
 
@@ -424,16 +453,6 @@ final class FileHttp
 
             return null;
         }
-    }
-
-    /** 领域异常不带默认文案时，在响应装配层按错误码解析。 */
-    private static function resolveFileMessage(FileException $error): string
-    {
-        if ($error->errorCode === ErrorCodeRegistry::INTERNAL_ERROR || $error->getMessage() === '') {
-            return ErrorText::forCode($error->errorCode);
-        }
-
-        return $error->getMessage();
     }
 
     /**

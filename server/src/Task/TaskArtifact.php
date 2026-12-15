@@ -10,16 +10,17 @@ declare(strict_types=1);
 namespace Sandadmin\Task;
 
 /**
- * 任务产物文件的本机定位。path 只在服务端内部使用，不对外暴露存储布局。
+ * 任务产物文件的已核验只读流。流只在服务端内部使用，不对外暴露存储布局。
  */
 final readonly class TaskArtifact
 {
+    /** @param resource $stream */
     public function __construct(
         public int $fileId,
         public string $name,
         public string $mediaType,
         public int $sizeBytes,
-        public string $path,
+        public mixed $stream,
     ) {
     }
 }

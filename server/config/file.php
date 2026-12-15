@@ -14,6 +14,11 @@ return [
     'max_bytes' => StorageConfig::DEFAULT_MAX_BYTES,
     'allowed_mime_types' => StorageConfig::defaultAllowedMimeTypes(),
     'allowed_extensions' => StorageConfig::defaultAllowedExtensions(),
+    // 本机临时下载 URL 的 HMAC 密钥；生产必须显式配置至少 32 字节随机串。
+    // 留空时存储读写可用，temporaryUrl 明确拒绝，绝不退化成无签名链接。
+    'url_secret' => getenv('SAND_FILE_URL_SECRET') === false
+        ? ($_ENV['SAND_FILE_URL_SECRET'] ?? '')
+        : getenv('SAND_FILE_URL_SECRET'),
     // 宿主登记的插件文件用途绑定表，形状为 usage => ['plugin' => 插件标识, 'handler' => 受信任回调]。
     // 回调只能由宿主装配显式写入；空表表示当前没有获准进入文件执行域的插件用途。
     'plugin_file_usages' => [],

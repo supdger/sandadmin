@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Application\File;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Application\File\FileErrorMessage;
 use Sandadmin\Application\File\FileHttp;
 use Sandadmin\Application\File\UploadService;
 use Sandadmin\Domain\File\FileActor;
@@ -84,7 +85,7 @@ final class FileHttpTest extends TestCase
 
     private static function admin(): FileActor
     {
-        return new FileActor(1, ['*']);
+        return new FileActor(1, ['*'], 1);
     }
 
     public function testUploadRequiresActor(): void
@@ -190,17 +191,24 @@ final class FileHttpTest extends TestCase
     }
 
 
+    public function testTemporaryUrlMissingFileHasChineseMessage(): void
+    {
+        $outcome = FileHttp::temporaryUrl($this->service(), new FakeUsageAccess(), self::admin(), '424242', 'req-temp-url');
+
+        self::assertSame(404, $outcome['status']);
+        self::assertSame('FILE_NOT_FOUND', $outcome['body']['code']);
+        self::assertSame('文件不存在', $outcome['body']['message']);
+    }
+
     public function testResponseAssemblyKeepsCustomFileMessage(): void
     {
-        $method = new \ReflectionMethod(FileHttp::class, 'resolveFileMessage');
-
         self::assertSame(
             '自定义文件提示',
-            $method->invoke(null, FileException::invalid(['file' => ['字段提示']], '自定义文件提示')),
+            FileErrorMessage::resolve(FileException::invalid(['file' => ['字段提示']], '自定义文件提示')),
         );
         self::assertSame(
             '请求内容有误，请按提示修改',
-            $method->invoke(null, FileException::invalid(['file' => ['字段提示']])),
+            FileErrorMessage::resolve(FileException::invalid(['file' => ['字段提示']])),
         );
     }
 
@@ -240,6 +248,7 @@ final class FileHttpTest extends TestCase
         self::assertIsArray($file);
         self::assertSame('pic.png', $file['name']);
         self::assertSame('image/png', $file['media_type']);
+        fclose($file['stream']);
         self::assertArrayNotHasKey('body', $outcome);
 
         $keys = ['export' => '1', 'package' => '2', 'plugin' => '3'];

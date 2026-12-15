@@ -13,6 +13,11 @@ function wrap({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
+function flushSemiPopover(): Promise<void> {
+  // jsdom 无布局，Semi 浮层首次定位靠 100ms 安全网定时器；测试结束前耗尽它，避免卸载后回火。
+  return new Promise((resolve) => setTimeout(resolve, 120));
+}
+
 describe('DictSelect', () => {
   beforeEach(() => setToken('mock-admin-token'));
 
@@ -28,7 +33,8 @@ describe('DictSelect', () => {
     );
     await userEvent.click(container.querySelector('.semi-select') as HTMLElement);
     await userEvent.click(await screen.findByText('冻结'));
-    expect(onChange).toHaveBeenCalledWith('v_item-st-2');
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith('v_item-st-2'));
+    await flushSemiPopover();
   });
 
   it('shows the controlled value label', async () => {
@@ -48,5 +54,6 @@ describe('DictSelect', () => {
     await userEvent.click(container.querySelector('.semi-select') as HTMLElement);
     await userEvent.click(await screen.findByText('已注销'));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith(['v_item-st-3']));
+    await flushSemiPopover();
   });
 });

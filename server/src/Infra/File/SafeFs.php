@@ -78,6 +78,42 @@ final class SafeFs
         return $path;
     }
 
+    /**
+     * 安全打开根内普通文件。先打开取得固定句柄，再用句柄 fstat 与路径 lstat
+     * 核对同一 dev+ino，并复核逐级链接；路径在打开后被替换也不会影响返回句柄。
+     *
+     * @return resource
+     */
+    public function openRead(string $relative): mixed
+    {
+        $path = $this->resolve($relative);
+        $stream = @fopen($path, 'rb');
+        if ($stream === false) {
+            throw SafeFsException::of(SafeFsException::READ_FAILED, '文件不存在或不可读：' . $path);
+        }
+        try {
+            $opened = fstat($stream);
+            $onDisk = lstat($path);
+            $this->resolve($relative);
+            if ($opened === false || $onDisk === false
+                || ($opened['mode'] & 0170000) !== 0100000
+                || $opened['dev'] !== $onDisk['dev']
+                || $opened['ino'] !== $onDisk['ino']
+            ) {
+                throw SafeFsException::of(SafeFsException::SYMLINK, '读取目标在打开后未通过同一文件核验：' . $path);
+            }
+        } catch (\Throwable $error) {
+            fclose($stream);
+            if ($error instanceof SafeFsException) {
+                throw $error;
+            }
+
+            throw SafeFsException::of(SafeFsException::READ_FAILED, '文件安全核验失败：' . $path, $error);
+        }
+
+        return $stream;
+    }
+
     /** 存在性/类型判断：file|dir，不存在为 null；路径任一级是链接时 resolve 已先拒。 */
     public function kind(string $relative): ?string
     {
@@ -154,9 +190,7 @@ final class SafeFs
                         '实际写出字节将超过上限 ' . $maxBytes . '，流式硬切断中止',
                     );
                 }
-                if (fwrite($out, $chunk) === false) {
-                    throw SafeFsException::of(SafeFsException::WRITE_FAILED, '写入临时文件失败：' . $staging);
-                }
+                $this->writeAll($out, $chunk, $staging);
                 $bytes += strlen($chunk);
             }
         } catch (\Throwable $error) {
@@ -169,6 +203,15 @@ final class SafeFs
             throw SafeFsException::of(SafeFsException::WRITE_FAILED, '写入临时文件失败' . $note, $error);
         }
         fclose($out);
+        clearstatcache(true, $staging);
+        $diskBytes = filesize($staging);
+        if ($diskBytes !== $bytes) {
+            $note = $this->discardStaging($staging);
+            throw SafeFsException::of(
+                SafeFsException::WRITE_FAILED,
+                '临时文件实际落盘长度不符（预期 ' . $bytes . '，实际 ' . var_export($diskBytes, true) . '）：' . $staging . $note,
+            );
+        }
         // temp 与目标同目录即同设备，rename 不会跨设备；仍显式报错不降级复制
         if (!rename($staging, $target)) {
             $note = $this->discardStaging($staging);
@@ -469,6 +512,24 @@ final class SafeFs
         }
         if (!rmdir($path)) {
             $failures[] = '无法删除目录：' . $path;
+        }
+    }
+
+    /**
+     * fwrite 允许短写；循环写完整块，再按累计长度与磁盘 filesize 双重复核。
+     *
+     * @param resource $target
+     */
+    private function writeAll(mixed $target, string $bytes, string $staging): void
+    {
+        $offset = 0;
+        $length = strlen($bytes);
+        while ($offset < $length) {
+            $written = fwrite($target, substr($bytes, $offset));
+            if ($written === false || $written === 0) {
+                throw SafeFsException::of(SafeFsException::WRITE_FAILED, '写入临时文件失败：' . $staging);
+            }
+            $offset += $written;
         }
     }
 

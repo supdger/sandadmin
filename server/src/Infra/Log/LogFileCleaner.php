@@ -52,7 +52,12 @@ final class LogFileCleaner
         $base = preg_quote(pathinfo($target['path'], PATHINFO_FILENAME), '/');
         $ext = preg_quote(pathinfo($target['path'], PATHINFO_EXTENSION), '/');
         $pattern = '/^' . $base . '-(\d{4}-\d{2}-\d{2})\.' . $ext . '$/';
-        $cutoff = $today->sub(new DateInterval('P' . $target['days'] . 'D'));
+        // 滚动文件名只携带本地日历日；传入的执行时刻必须先归一到同一日历的零点，
+        // 否则 03:10 的清理会把“恰好 retention 天前”的边界日误判成过期。
+        $day = $today
+            ->setTimezone(new \DateTimeZone(date_default_timezone_get()))
+            ->setTime(0, 0);
+        $cutoff = $day->sub(new DateInterval('P' . $target['days'] . 'D'));
         $entries = scandir($dir);
         if ($entries === false) {
             return $row;

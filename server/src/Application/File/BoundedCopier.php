@@ -45,9 +45,7 @@ final class BoundedCopier
                     throw FileException::tooLarge();
                 }
                 hash_update($hash, $chunk);
-                if (fwrite($spool, $chunk) === false) {
-                    throw FileException::internal('写入临时文件失败');
-                }
+                $this->writeAll($spool, $chunk);
             }
         } catch (\Throwable $error) {
             fclose($spool);
@@ -63,5 +61,23 @@ final class BoundedCopier
         }
 
         return new PendingStream($spool, $written, hash_final($hash));
+    }
+
+    /**
+     * fwrite 允许短写；循环到整段写完，避免临时文件比哈希输入少字节。
+     *
+     * @param resource $target
+     */
+    private function writeAll(mixed $target, string $bytes): void
+    {
+        $offset = 0;
+        $length = strlen($bytes);
+        while ($offset < $length) {
+            $written = fwrite($target, substr($bytes, $offset));
+            if ($written === false || $written === 0) {
+                throw FileException::internal('写入临时文件失败');
+            }
+            $offset += $written;
+        }
     }
 }

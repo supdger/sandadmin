@@ -12,6 +12,8 @@ return [
     'domain_key' => env('SAND_IDGEN_DOMAIN_KEY', ''),
     'deployment_key' => env('SAND_IDGEN_DEPLOYMENT_KEY', ''),
     // 本部署分到的节点号段（闭区间，0-8191），格式 "起始-结束"。
+    // 由部署按分段方案下发，不同部署的号段不得重叠；号段宽度至少容纳
+    // 本机全部发号进程（web/task_worker/monitor/log_retention/插件进程；scheduler_worker 与 upload_session_cleanup 不发号不占槽位）。
     'node_range' => env('SAND_IDGEN_NODE_RANGE', ''),
     // fixed 模式的本机节点基值；lease 模式必须留空，包含字符串 0 也拒绝。
     'node_id' => env('SAND_IDGEN_NODE_ID', ''),

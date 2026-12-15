@@ -37,6 +37,7 @@
 号段仍用于防拿错配置。fixed 沿用 `SnowflakeNodePlan` 的「基值 + 进程槽位
 偏移 + worker 序号」；lease 不进入固定槽位布局，worker 启动时在登记范围内
 按节点号升序最多扫描一遍。两种模式都只读取已登记行，worker 不创建表、不补行。
+显式 `idgen=false` 的进程（如 `scheduler_worker`、`upload_session_cleanup`）不发号、不占槽位。
 
 `sand_system_id_node` 每节点永久一行，记录 owner、32 字节随机 token、数据库
 租约到期点和已提交窗口上界。token 只留在进程内存，不进雪花 ID、日志或调试输出。

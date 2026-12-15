@@ -1,0 +1,5 @@
+-- sandadmin 1.x 宿主 · 迁移 0050 回退
+-- 迁移版本（release_version）：1.1.0；兼容标记：compatible
+-- 目标数据库：MySQL 8.4+；MySQL DDL 多数隐式提交，失败按执行器半成品库纪律处理。
+
+DROP INDEX ix_sand_open_api_key_prefix ON sand_open_api_key;

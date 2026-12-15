@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Notification;
 
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Infra\Db\Query\CursorCodec;
@@ -21,7 +22,7 @@ use Sandadmin\Infra\Db\SqlDialect;
  *
  * @phpstan-type CursorRow array{numeric_id: string, kind_rank: int, source_code: ?string, text: string, title: ?string, announcement_id: ?string, link: ?string, read_time: ?string, event_time: \DateTimeImmutable, pinned: bool}
  */
-final class NotificationRepository
+final class NotificationRepository implements NotificationDeliveryStore
 {
     public function __construct(
         private readonly Connection $connection,
@@ -264,6 +265,96 @@ final class NotificationRepository
                 $params,
             );
         });
+    }
+
+    /**
+     * 模板投递批量落库。同一事务写入，任一失败整体回滚；
+     * text/link 已由模板引擎安全渲染，本层不再二次加工。
+     */
+    public function insertMany(array $userIds, string $sourceCode, string $text, ?string $link): int
+    {
+        $ids = [];
+        foreach ($userIds as $userId) {
+            if ($userId > 0 && !in_array($userId, $ids, true)) {
+                $ids[] = $userId;
+            }
+        }
+        if ($ids === []) {
+            return 0;
+        }
+        $this->connection->transactional(function (Connection $connection) use ($ids, $sourceCode, $text, $link): void {
+            foreach ($ids as $userId) {
+                $connection->insert('sand_system_notification', [
+                    'user_id' => $userId,
+                    'source_code' => $sourceCode,
+                    'text' => $text,
+                    'link' => $link,
+                ]);
+            }
+        });
+
+        return count($ids);
+    }
+
+    /**
+     * 指定多条本人通知批量已读；返回实际新标记条数。
+     *
+     * @param list<int> $notificationIds
+     */
+    public function markManyRead(int $userId, array $notificationIds, \DateTimeImmutable $now): int
+    {
+        $ids = $this->uniqueIds($notificationIds);
+        if ($ids === []) {
+            return 0;
+        }
+        $affectedRows = $this->connection->executeStatement(
+            'UPDATE sand_system_notification SET read_time = :time'
+            . ' WHERE user_id = :uid AND read_time IS NULL AND id IN (:ids)',
+            [
+                'time' => $this->resolveDialect()->formatTime($now),
+                'uid' => $userId,
+                'ids' => $ids,
+            ],
+            [
+                'time' => ParameterType::STRING,
+                'uid' => ParameterType::INTEGER,
+                'ids' => ArrayParameterType::INTEGER,
+            ],
+        );
+
+        return (int) $affectedRows;
+    }
+
+    /** @param list<int> $notificationIds */
+    public function ownsNotifications(int $userId, array $notificationIds): bool
+    {
+        $ids = $this->uniqueIds($notificationIds);
+        if ($ids === []) {
+            return false;
+        }
+        $count = $this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_notification WHERE user_id = :uid AND id IN (:ids)',
+            ['uid' => $userId, 'ids' => $ids],
+            ['uid' => ParameterType::INTEGER, 'ids' => ArrayParameterType::INTEGER],
+        );
+
+        return is_numeric($count) && (int) $count === count($ids);
+    }
+
+    /**
+     * @param list<int> $notificationIds
+     * @return list<int>
+     */
+    private function uniqueIds(array $notificationIds): array
+    {
+        $ids = [];
+        foreach ($notificationIds as $id) {
+            if ($id > 0 && !in_array($id, $ids, true)) {
+                $ids[] = $id;
+            }
+        }
+
+        return $ids;
     }
 
     /**

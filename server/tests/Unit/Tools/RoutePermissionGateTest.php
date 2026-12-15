@@ -78,6 +78,18 @@ final class RoutePermissionGateTest extends TestCase
         self::assertTrue(hasReleaseProbeCall($source));
     }
 
+    public function testSignedObjectDownloadCarriesPublicGuardEvidence(): void
+    {
+        $root = dirname(__DIR__, 4);
+        $controller = file_get_contents($root . '/server/app/controller/FileController.php');
+        $handler = file_get_contents($root . '/server/src/Application/File/FileObjectHttp.php');
+        self::assertIsString($controller);
+        self::assertIsString($handler);
+        self::assertTrue(hasSignedDownloadEvidence($controller . "
+" . $handler));
+        self::assertFalse(hasSignedDownloadEvidence('$signer->verify($key, $expires, $signature, $now);'));
+    }
+
     public function testHealthControllerReadyCarriesProbeEvidence(): void
     {
         $source = file_get_contents(dirname(__DIR__, 4) . '/server/src/Http/HealthController.php');

@@ -18,6 +18,7 @@ final class SafeFsException extends \RuntimeException
     public const SYMLINK = 'SAFEFS_SYMLINK';
     public const ENCODING_BYPASS = 'SAFEFS_ENCODING_BYPASS';
     public const WRITE_FAILED = 'SAFEFS_WRITE_FAILED';
+    public const READ_FAILED = 'SAFEFS_READ_FAILED';
     public const MOVE_FAILED = 'SAFEFS_MOVE_FAILED';
     public const REMOVE_FAILED = 'SAFEFS_REMOVE_FAILED';
     public const MKDIR_FAILED = 'SAFEFS_MKDIR_FAILED';

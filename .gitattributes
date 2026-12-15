@@ -16,3 +16,13 @@
 /.agents/ export-ignore
 # .sand-dev-build 不在 export-ignore：发布包剔除口径以 tools/dev-only-paths.txt
 # 清单为唯一权威，导出后由 strip-dev.php 物理删除并复检，避免双重口径漂移
+
+# 机械生成产物只展示行数，不参与 Devin Review 的 diff 体量计算。
+/server/config/*.generated.* linguist-generated
+/server/src/Contract/Generated/** linguist-generated
+/server/tests/Contract/Generated/** linguist-generated
+/server/resource/translations/zh_CN/error.php linguist-generated
+/server/plugin/*/config/route.generated.php linguist-generated
+/server/plugin/*/config/route.php linguist-generated
+/web/src/api/v1/contract.generated.ts linguist-generated
+/web/pnpm-lock.yaml linguist-generated

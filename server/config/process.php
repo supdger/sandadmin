@@ -79,6 +79,22 @@ return [
         'count' => 1,
         'constructor' => [],
     ],
+    // Custom process: 扫描 sand_system_schedule 到期调度；cron、漏触发与锁参数在 config/schedule.php。
+    // 不发号不占 idgen 槽位，保持既有部署的节点号段布局不变。
+    'scheduler_worker' => [
+        'handler' => Sandadmin\Schedule\ScheduleWorker::class,
+        'count' => 1,
+        'idgen' => false,
+        'constructor' => [],
+    ],
+    // Custom process: 每分钟限量回收过期分片上传；失败到下一轮重试。
+    // 不发号不占 idgen 槽位，保持既有部署的节点号段布局不变。
+    'upload_session_cleanup' => [
+        'handler' => Sandadmin\Infra\File\UploadCleanupWorker::class,
+        'count' => 1,
+        'idgen' => false,
+        'constructor' => [],
+    ],
     // Custom process: 缓存 TTL 清理与白名单预热维护。每 60s 持
     // host.cache.cleanup 数据库租约分批硬删过期缓存行（每批独立事务
     // 并执行 fencing 核验）；预热仅在显式授权清单存在且 Redis 健康时进行。

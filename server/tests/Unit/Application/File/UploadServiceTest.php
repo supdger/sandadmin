@@ -61,7 +61,7 @@ final class UploadServiceTest extends TestCase
         self::assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $record->sha256);
         self::assertTrue($storage->exists($record->storageKey));
         // 对象键是随机串，不含原始文件名
-        self::assertMatchesRegularExpression('/\A[a-f0-9]{32}\z/', $record->storageKey);
+        self::assertMatchesRegularExpression('/\Aorg\/1\/[a-f0-9]{32}\z/', $record->storageKey);
     }
 
     public function testUploadPdfClassifiedDocument(): void
@@ -186,7 +186,7 @@ final class UploadServiceTest extends TestCase
         $uploads->upload($first, null, 'a.png', FileVisibility::Private, null, 5, 'key-2');
         fclose($first);
 
-        $second = FileKit::stream(self::PDF);
+        $second = FileKit::stream(self::PNG . 'changed');
         try {
             $uploads->upload($second, null, 'a.png', FileVisibility::Private, null, 5, 'key-2');
             self::fail('同键不同内容应报 409');

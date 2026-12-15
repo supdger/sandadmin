@@ -7,10 +7,11 @@ declare(strict_types=1);
 
 namespace app\bootstrap;
 
+use Sandadmin\Infra\Http\CurlOutboundClient;
 use Sandadmin\Infra\Id\HttpIdWindowWitness;
-use Sandadmin\Infra\Id\IdWorkerHooks;
 use Sandadmin\Infra\Id\IdNodeCommand;
 use Sandadmin\Infra\Id\IdNodeStoreFactory;
+use Sandadmin\Infra\Id\IdWorkerHooks;
 use Sandadmin\Infra\Id\LeasedSnowflake;
 use Sandadmin\Infra\Id\SnowflakeConfig;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
@@ -19,7 +20,6 @@ use Sandadmin\Infra\Id\SnowflakeNodePlan;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Infra\Id\WorkermanIdHooks;
-use Sandadmin\Infra\Http\CurlOutboundClient;
 use Webman\Bootstrap;
 
 /**
@@ -45,18 +45,20 @@ final class IdGeneratorGuard implements Bootstrap
         ?IdNodeCommand $command = null,
     ): void {
         $hooks ??= new WorkermanIdHooks();
+        $processes = $processConfig ?? self::processConfig();
+        $plugins = $pluginConfig ?? self::pluginConfig();
+        [$processName, $workerId] = self::workerIdentity($worker);
+        if (!SnowflakeNodePlan::usesIdGenerator($processName, $processes, $plugins)) {
+            return;
+        }
         $rawIdgen = $idgenConfig ?? self::idgenConfig();
         if (($rawIdgen['allocation_mode'] ?? '') === '') {
             // 未选择 fixed/lease 即发号能力未启用；Runtime::next 仍 fail-closed。
             return;
         }
         try {
-            $plan = SnowflakeNodePlan::fromConfigs(
-                $processConfig ?? self::processConfig(),
-                $pluginConfig ?? self::pluginConfig(),
-            );
+            $plan = SnowflakeNodePlan::fromConfigs($processes, $plugins);
             $config = SnowflakeConfig::fromArray($rawIdgen, $plan->workerTotal);
-            [$processName, $workerId] = self::workerIdentity($worker);
             $nodeId = null;
             if ($config->allocationMode === 'fixed') {
                 if ($config->nodeBase === null) {

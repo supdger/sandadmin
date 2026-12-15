@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Announcement;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Auth\PdoAuthenticator;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 
@@ -31,10 +32,10 @@ final readonly class AnnouncementRuntime
                 return null;
             }
             $connection = $registry->host();
+            $pdo = self::nativePdo($connection);
             $repository = new AnnouncementRepository($connection);
             $idempotency = null;
             try {
-                $pdo = $connection->getNativeConnection();
                 if ($pdo instanceof \PDO) {
                     $idempotency = new PdoIdempotencyStore($pdo);
                 }
@@ -44,7 +45,7 @@ final readonly class AnnouncementRuntime
 
             return new self(
                 new AnnouncementService($repository, new AnnouncementAuditWriter($connection), $idempotency),
-                self::actorProvider($connection),
+                self::actorProvider($connection, $pdo),
             );
         } catch (\Throwable $exception) {
             error_log('公告运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
@@ -53,15 +54,29 @@ final readonly class AnnouncementRuntime
         }
     }
 
-    // 哨兵块里的身份提供方只存在于开发构建，发布打包时整段剔除。
-    private static function actorProvider(Connection $connection): AnnouncementActorProvider
+    private static function nativePdo(Connection $connection): ?\PDO
     {
+        try {
+            $native = $connection->getNativeConnection();
+
+            return $native instanceof \PDO ? $native : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    // 哨兵块里的开发身份优先链只存在于开发构建，发布打包时整段剔除。
+    private static function actorProvider(Connection $connection, ?\PDO $pdo): AnnouncementActorProvider
+    {
+        $session = $pdo instanceof \PDO
+            ? new SessionAnnouncementActorProvider(new PdoAuthenticator($pdo), $connection)
+            : new UnavailableAnnouncementActorProvider();
         // SAND-DEV-BEGIN
         if (class_exists(DevAnnouncementActorProvider::class)) {
-            return new DevAnnouncementActorProvider($connection);
+            return new DevAnnouncementActorProvider($connection, $session);
         }
         // SAND-DEV-END
 
-        return new UnavailableAnnouncementActorProvider();
+        return $session;
     }
 }

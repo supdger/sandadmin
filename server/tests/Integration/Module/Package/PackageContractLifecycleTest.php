@@ -10,10 +10,13 @@ namespace Sandadmin\Tests\Integration\Module\Package;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Plugin\Lifecycle\DbalStateStore;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleState;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageOps;
 
 /**
@@ -47,7 +50,7 @@ final class PackageContractLifecycleTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || $url === '') {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            throw new \RuntimeException('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
         self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$kernel = BizKernel::fromConnection(self::$conn);
@@ -132,6 +135,46 @@ final class PackageContractLifecycleTest extends TestCase
                 $this->assertIsString($list);
                 $this->assertStringContainsString('plugin/sand-hello/config/route.php', $list);
                 $this->assertFileExists($repo . '/server/plugin/sand-hello/config/route.generated.php');
+            });
+        } finally {
+            self::removeTree($repo);
+        }
+    }
+
+    public function testWebApplyAndCliLedgerStayConsistent(): void
+    {
+        $repo = $this->makeRepo();
+        try {
+            self::copyTree(self::fixtureDir('sand-hello'), $repo . '/server/plugin/sand-hello');
+            $this->withPackageOpsEnabled(function () use ($repo): void {
+                $owner = $this->ownerActor('13700088003', 'pkgledger', '账本人');
+                $ops = new PackageOps(self::$conn, $repo);
+                $registry = new DbalPluginRegistry(self::$conn);
+                $lifecycle = new DbalStateStore(self::$conn);
+
+                $install = $ops->install('flow', $owner, 'req-pkg-ledger-install');
+                $this->advanceToEnd($ops, $this->requestId($install));
+                $this->assertSame('1.0.0', $registry->installedVersion('flow'));
+                $record = $lifecycle->find('default', 'flow');
+                $this->assertNotNull($record);
+                $this->assertSame(PluginLifecycleState::Installed, $record->state);
+                $this->assertSame('1.0.0', $record->version);
+
+                $upgrade = $ops->upgrade('flow', $owner, 'req-pkg-ledger-upgrade');
+                $this->advanceToEnd($ops, $this->requestId($upgrade));
+                $this->assertSame('1.1.0', $registry->installedVersion('flow'));
+                $record = $lifecycle->find('default', 'flow');
+                $this->assertNotNull($record);
+                $this->assertSame(PluginLifecycleState::Installed, $record->state);
+                $this->assertSame('1.1.0', $record->version);
+
+                $uninstall = $ops->uninstall('flow', false, $owner, 'req-pkg-ledger-uninstall');
+                $this->advanceToEnd($ops, $this->requestId($uninstall));
+                $this->assertNull($registry->installedVersion('flow'));
+                $record = $lifecycle->find('default', 'flow');
+                $this->assertNotNull($record);
+                $this->assertSame(PluginLifecycleState::Uninstalled, $record->state);
+                $this->assertNull($record->version);
             });
         } finally {
             self::removeTree($repo);
@@ -281,6 +324,7 @@ final class PackageContractLifecycleTest extends TestCase
             . " (SELECT id FROM sand_system_user WHERE phone LIKE '13700088%')",
         );
         self::$conn->executeStatement("DELETE FROM sand_system_plugin WHERE code = 'flow'");
+        self::$conn->executeStatement("DELETE FROM sand_system_plugin_lifecycle WHERE plugin_code = 'flow'");
         self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE actor_name LIKE '契约%'");
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '13700088%'");
         self::$conn->executeStatement("DELETE FROM sand_system_role WHERE name LIKE '契约测%'");

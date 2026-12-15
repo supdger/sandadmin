@@ -59,8 +59,12 @@ final class HostReadController
             if ($kernel === null) {
                 return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
             }
-            if ($kernel->principal->resolve($request) === null) {
+            $actor = $kernel->principal->resolve($request);
+            if ($actor === null) {
                 throw OrgException::unauthenticated();
+            }
+            if (!$actor->isSuper) {
+                throw OrgException::denied();
             }
             $body = $request->post();
             $payload = is_array($body) ? $this->stringKeys($body) : [];

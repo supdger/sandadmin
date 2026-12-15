@@ -222,6 +222,20 @@ final class CurlOutboundClientTest extends TestCase
         }
     }
 
+    public function testRequestTimeoutOverridesClientTotalTimeout(): void
+    {
+        $server = $this->server(['delay' => 2.0, 'body' => 'late']);
+        $started = microtime(true);
+        try {
+            $this->client(['total_timeout_ms' => 10000])
+                ->request(new OutboundRequest('GET', $this->url($server), [], null, 1, false, 300));
+            self::fail('单次请求硬超时未生效');
+        } catch (OutboundException $error) {
+            self::assertSame('timeout', $error->kind());
+        }
+        self::assertLessThan(5.0, microtime(true) - $started);
+    }
+
     public function testConnectRefusedIsTransportError(): void
     {
         // 真实 SYN 黑洞在回环环境不可复现，改用必然拒绝的空端口覆盖传输错误路径
@@ -362,27 +376,18 @@ final class CurlOutboundClientTest extends TestCase
         self::assertSame(0, $target->requestCount());
     }
 
-    public function testEmptyProxyDisablesEnvironmentProxy(): void
+    public function testDefaultProxyDisablesEnvironmentProxy(): void
     {
-        // 环境变量代理指向死端口：proxy='' 必须显式禁用，否则回环探测等
-        // 场景会被代理转发出去（SSRF/语义回归）
+        // 环境变量代理指向死端口：缺省必须显式禁用，防止代理绕过 DNS 钉住与 SSRF 闸门。
         putenv('http_proxy=http://127.0.0.1:9');
         putenv('no_proxy=');
         try {
             $server = $this->server();
-            $response = $this->client(['proxy' => ''])
+            $response = $this->client()
                 ->request(new OutboundRequest('GET', $this->url($server)));
 
             self::assertSame(200, $response->status);
             self::assertSame(1, $server->requestCount());
-
-            // 对照：不设 proxy 时 curl 读环境变量代理，死代理应产生传输错误
-            try {
-                $this->client()->request(new OutboundRequest('GET', $this->url($server)));
-                self::fail('环境变量代理未按 curl 默认生效');
-            } catch (OutboundException $error) {
-                self::assertSame('transport', $error->kind());
-            }
         } finally {
             putenv('http_proxy');
             putenv('no_proxy');

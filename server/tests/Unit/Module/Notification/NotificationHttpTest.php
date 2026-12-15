@@ -99,6 +99,19 @@ final class NotificationHttpTest extends TestCase
         }
     }
 
+    public function testMarkManyReadValidatesIdsBeforeRepository(): void
+    {
+        foreach ([[], ['abc'], ['01'], [0], [1, 1], ['1', '1'], array_fill(0, 201, 1)] as $bad) {
+            try {
+                NotificationHttp::markManyRead($this->inbox(), $this->actor(), ['notification_ids' => $bad], null, 'req-batch');
+                self::fail('非法编号清单应抛校验异常');
+            } catch (NotificationException $e) {
+                self::assertSame(400, $e->status);
+                self::assertArrayHasKey('notification_ids', $e->fields);
+            }
+        }
+    }
+
     public function testCursorModeReports503WhenKeyMissing(): void
     {
         // 缺密钥的仓储在触碰连接前就抛 RuntimeException；这里用懒连接证明该分支不发起任何真实连接。

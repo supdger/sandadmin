@@ -14,18 +14,24 @@ use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Infra\Plugin\Lifecycle\DbalStateStore;
 use Sandadmin\Infra\Plugin\PluginResidue;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleRecord;
+use Sandadmin\Domain\Plugin\Lifecycle\PluginLifecycleState;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\UserExportFile;
 
 /**
- * 插件与系统升级的网页入口。只登记元数据和生命周期，不执行上传内容，不 include 任何安装包。
- * 编译制品（生产）一律拒绝。官方目录里的条目也只是名称和版本，没有可执行代码。
+ * 插件与系统升级的网页入口，也是插件安装登记写账的唯一内核。只登记元数据和生命周期，
+ * 不执行上传内容，不 include 任何安装包。编译制品（生产）一律拒绝。
+ * 官方目录里的条目也只是名称和版本，没有可执行代码。
  */
 final class PackageOps
 {
     private const EXECUTOR = 'package-ops';
+
+    private const ORG_KEY = 'default';
 
     /** 收尾前要重跑契约收集的申请种类；system_upgrade 不带插件片段，不参与。 */
     private const PLUGIN_KINDS = ['plugin_install', 'plugin_upgrade', 'plugin_uninstall', 'plugin_upgrade_batch'];
@@ -541,15 +547,7 @@ final class PackageOps
         if ($kind === 'plugin_uninstall') {
             $purge = ($row['purge_data'] ?? null) === true || ($row['purge_data'] ?? null) === 1
                 || ($row['purge_data'] ?? null) === 't' || ($row['purge_data'] ?? null) === '1';
-            if ($purge) {
-                $this->connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
-            } else {
-                $this->connection->executeStatement(
-                    'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP WHERE code = ?',
-                    [$code],
-                );
-                (new PluginResidue($this->connection))->suspend($code, new \DateTimeImmutable());
-            }
+            $this->recordPluginUninstall($code, $purge);
 
             return;
         }
@@ -557,9 +555,11 @@ final class PackageOps
             foreach (self::CATALOG as $entry) {
                 $current = $this->installedVersion($entry['code']);
                 if ($current !== null && $current !== $entry['latest_version']) {
-                    $this->connection->executeStatement(
-                        'UPDATE sand_system_plugin SET version = :version, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                        ['version' => $entry['latest_version'], 'code' => $entry['code']],
+                    $this->recordPluginInstall(
+                        $entry['code'],
+                        $entry['name'],
+                        $entry['latest_version'],
+                        hash('sha256', $entry['code'] . '-' . $entry['latest_version']),
                     );
                 }
             }
@@ -572,30 +572,76 @@ final class PackageOps
         }
         $version = is_string($row['to_version'] ?? null) ? $row['to_version'] : $entry['version'];
         $sha = hash('sha256', $code . '-' . $version);
-        // 不删数据的卸载只把 state 改成 uninstalled，行还在。再装必须更新这行，
-        // 否则唯一约束会挡住插入，扩展位覆盖也会被级联删掉。
-        $kept = $this->connection->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$code]);
-        if ($kept === false && $kind === 'plugin_install') {
-            $this->connection->executeStatement(
-                'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
-                . ' VALUES (:code, :name, :version, :host, :sha, \'installed\')',
-                [
-                    'code' => $code,
-                    'name' => $entry['name'],
-                    'version' => $version,
-                    'host' => '^1.1',
-                    'sha' => $sha,
-                ],
-            );
-        } else {
-            $this->connection->executeStatement(
-                'UPDATE sand_system_plugin SET version = :version, state = \'installed\', uninstall_time = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                ['version' => $version, 'code' => $code],
-            );
-        }
-        if ($kind === 'plugin_install') {
-            (new PluginResidue($this->connection))->resume($code, new \DateTimeImmutable());
-        }
+        $this->recordPluginInstall($code, $entry['name'], $version, $sha);
+    }
+
+    /**
+     * 插件安装/升级账本的唯一写入口：sand_system_plugin 与五态生命周期
+     * 在同一事务里落账，网页通道和 CLI 通道不允许各写一套。
+     */
+    public function recordPluginInstall(string $code, string $name, string $version, string $manifestSha256): void
+    {
+        $this->connection->transactional(function (Connection $connection) use ($code, $name, $version, $manifestSha256): void {
+            $kept = $connection->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$code]);
+            if ($kept === false) {
+                $connection->executeStatement(
+                    'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
+                    . ' VALUES (:code, :name, :version, :host, :sha, \'installed\')',
+                    [
+                        'code' => $code,
+                        'name' => $name,
+                        'version' => $version,
+                        'host' => '^1.1',
+                        'sha' => $manifestSha256,
+                    ],
+                );
+            } else {
+                $connection->executeStatement(
+                    'UPDATE sand_system_plugin SET name = :name, version = :version, manifest_sha256 = :sha,'
+                    . ' state = \'installed\', uninstall_time = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
+                    [
+                        'name' => $name,
+                        'version' => $version,
+                        'sha' => $manifestSha256,
+                        'code' => $code,
+                    ],
+                );
+            }
+            (new PluginResidue($connection))->resume($code, new \DateTimeImmutable());
+
+            $store = new DbalStateStore($connection);
+            $existing = $store->find(self::ORG_KEY, $code);
+            $state = PluginLifecycleState::Installed;
+            if ($existing instanceof PluginLifecycleRecord) {
+                if ($existing->state === PluginLifecycleState::Upgrading) {
+                    // CLI 升级事务先把 upgrading 与回滚元数据落账；注册表写只跟包操作进度，
+                    // 不能提前抹掉暂态，最终稳定态由生命周期服务收尾或 recover 决策。
+                    return;
+                }
+                if (in_array($existing->state, [PluginLifecycleState::Enabled, PluginLifecycleState::Disabled, PluginLifecycleState::Installed], true)) {
+                    $state = $existing->state;
+                }
+            }
+            $store->save(new PluginLifecycleRecord(self::ORG_KEY, $code, $state, $version));
+        });
+    }
+
+    /** 插件卸载账本的唯一写入口；purge 只清安装登记，不抹掉五态生命周期的卸载事实。 */
+    public function recordPluginUninstall(string $code, bool $purge): void
+    {
+        $this->connection->transactional(function (Connection $connection) use ($code, $purge): void {
+            if ($purge) {
+                $connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
+            } else {
+                $connection->executeStatement(
+                    'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP,'
+                    . ' update_time = CURRENT_TIMESTAMP WHERE code = ?',
+                    [$code],
+                );
+                (new PluginResidue($connection))->suspend($code, new \DateTimeImmutable());
+            }
+            (new DbalStateStore($connection))->save(PluginLifecycleRecord::uninstalled(self::ORG_KEY, $code));
+        });
     }
 
     /** @return array{done: bool, stage: string, stage_key: string|null, progress: int} */

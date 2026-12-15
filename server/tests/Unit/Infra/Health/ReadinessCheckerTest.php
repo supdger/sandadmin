@@ -17,7 +17,7 @@ final class ReadinessCheckerTest extends TestCase
     {
         $checker = new ReadinessChecker(
             static fn (): bool => true,
-            static fn (): array => ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+            static fn (): array => ['ok' => true, 'applied' => 8, 'pending' => 0, 'current' => '0014', 'expected' => '0014'],
             null,
             static fn (): bool => true,
         );
@@ -26,14 +26,14 @@ final class ReadinessCheckerTest extends TestCase
         self::assertTrue($report->ready());
         self::assertNull($report->redis);
         self::assertSame('disabled', $report->checks()['redis']['status']);
-        self::assertSame('0007', $report->currentMigration);
+        self::assertSame('0014', $report->currentMigration);
     }
 
     public function testRedisFailureRejectsReadinessWhenEnabled(): void
     {
         $checker = new ReadinessChecker(
             static fn (): bool => true,
-            static fn (): array => ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'],
+            static fn (): array => ['ok' => true, 'applied' => 8, 'pending' => 0, 'current' => '0014', 'expected' => '0014'],
             static fn (): bool => false,
         );
         $report = $checker->check();
@@ -46,7 +46,7 @@ final class ReadinessCheckerTest extends TestCase
     {
         $checker = new ReadinessChecker(
             static fn (): bool => true,
-            static fn (): array => ['ok' => false, 'applied' => 6, 'pending' => 1, 'current' => '0006', 'expected' => '0007'],
+            static fn (): array => ['ok' => false, 'applied' => 7, 'pending' => 1, 'current' => '0007', 'expected' => '0014'],
             null,
         );
         $report = $checker->check();
@@ -64,7 +64,7 @@ final class ReadinessCheckerTest extends TestCase
             static function () use (&$migrationCalled): array {
                 $migrationCalled = true;
 
-                return ['ok' => true, 'applied' => 7, 'pending' => 0, 'current' => '0007', 'expected' => '0007'];
+                return ['ok' => true, 'applied' => 8, 'pending' => 0, 'current' => '0014', 'expected' => '0014'];
             },
             null,
         );

@@ -13,6 +13,10 @@ describe('IconPicker', () => {
     await userEvent.click(screen.getByRole('button', { name: '选择图标' }));
     const listbox = await screen.findByRole('listbox');
     expect(listbox.querySelectorAll('[role="option"]').length).toBeGreaterThan(10);
+    await userEvent.click(screen.getByRole('button', { name: '选择图标' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    });
   });
 
   it('搜索过滤后点选回调图标名并收起', async () => {
@@ -33,6 +37,10 @@ describe('IconPicker', () => {
     await userEvent.click(screen.getByRole('button', { name: '选择图标' }));
     await userEvent.type(await screen.findByPlaceholderText('搜索图标'), 'zzz-none');
     expect(await screen.findByText('没有匹配的图标')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '选择图标' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    });
   });
 
   it('已选可清除为 null', async () => {

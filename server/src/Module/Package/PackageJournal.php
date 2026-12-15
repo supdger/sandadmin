@@ -91,49 +91,131 @@ final class PackageJournal
      */
     public function rollback(string $id): ?string
     {
+        $result = $this->rollbackResult($id);
+
+        return $result['note'] ?? null;
+    }
+
+    /**
+     * 结构化回滚结果：ok=false 时 journal 保留，下一次 recover 可重试；
+     * 只有文件系统回到可解释状态才删除 journal，避免失败后丢现场。
+     *
+     * @return ?array{note: string, ok: bool}
+     */
+    public function rollbackResult(string $id, ?string $expectedPluginVersion = null): ?array
+    {
         $data = $this->read($id);
         if ($data === null) {
             return null;
         }
         $notes = [];
+        $ok = true;
         $staged = $data['staged'];
         $backup = $data['backup'];
         $plugin = $data['plugin'];
         if (is_string($staged) && is_dir($staged)) {
-            $this->removeGuarded($staged, [$this->workDir], $notes, '清掉暂存目录 ' . $staged);
+            $ok = $this->removeGuarded($staged, [$this->workDir], $notes, '清掉暂存目录 ' . $staged);
         }
-        if ($data['kind'] === 'uninstall') {
+        if ($data['kind'] !== 'uninstall' && in_array('completed', $data['steps'], true)) {
+            // completed 先于备份清理落账：看到它就说明新版落位、登记与契约收集
+            // 都已成功，遗留 backup 只是未收尾垃圾，绝不能再把旧版挪回去。
+            if (is_string($backup) && is_dir($backup)) {
+                $ok = $this->removeGuarded($backup, [$this->workDir], $notes, PackageText::message('package_completed_backup_cleanup', ['path' => $backup])) && $ok;
+            }
+        } elseif ($data['kind'] === 'uninstall') {
             if (in_array('purged', $data['steps'], true)) {
                 // 卸载已收尾，无文件遗留
             } elseif (in_array('unregistered', $data['steps'], true)) {
                 // 账本已记卸载，只能向前把遗留备份删完
                 if (is_string($backup) && is_dir($backup)) {
-                    $this->removeGuarded($backup, [$this->workDir], $notes, '清掉已卸载插件的遗留备份 ' . $backup);
+                    $ok = $this->removeGuarded($backup, [$this->workDir], $notes, '清掉已卸载插件的遗留备份 ' . $backup) && $ok;
                 }
             } elseif (is_string($backup) && is_dir($backup) && is_string($plugin)) {
-                // 账本还没记卸载，目录挪回去
-                $restored = !is_dir($plugin) && self::ensureParent($plugin) && $this->moveGuarded($backup, $plugin, $notes);
-                if ($restored) {
+                if (is_dir($plugin)) {
+                    $notes[] = PackageText::message('package_uninstall_backup_conflict', ['path' => $plugin]);
+                    $ok = false;
+                } elseif (self::ensureParent($plugin) && $this->moveGuarded($backup, $plugin, $notes)) {
                     $notes[] = '恢复插件目录 ' . $plugin;
                 } else {
                     $notes[] = '无法恢复插件目录 ' . $plugin;
+                    $ok = false;
                 }
             }
         } else {
-            if (in_array('placed', $data['steps'], true) && is_string($plugin) && is_dir($plugin)) {
-                $this->removeGuarded($plugin, $this->pluginRoots($plugin), $notes, '删除未完成的插件目录 ' . $plugin);
-            }
-            if (is_string($backup) && is_dir($backup) && is_string($plugin) && !is_dir($plugin)) {
-                if (self::ensureParent($plugin) && $this->moveGuarded($backup, $plugin, $notes)) {
-                    $notes[] = '恢复旧版插件目录 ' . $plugin;
-                } else {
-                    $notes[] = '无法恢复旧版插件目录 ' . $plugin;
+            $upgradeBackupExists = $data['kind'] === 'upgrade' && is_string($backup) && is_dir($backup);
+            $pluginVersion = is_string($plugin) ? self::pluginVersion($plugin) : null;
+            $alreadyRestored = $data['kind'] === 'upgrade'
+                && !$upgradeBackupExists
+                && $expectedPluginVersion !== null
+                && $pluginVersion === $expectedPluginVersion;
+            $upgradeBackupMissing = $data['kind'] === 'upgrade'
+                && in_array('placed', $data['steps'], true)
+                && !$upgradeBackupExists
+                && !$alreadyRestored;
+            if ($upgradeBackupMissing) {
+                // 无 backup 的 upgrade 不能靠删除 plugin 回滚：那只会把仅剩版本也毁掉。
+                // 版本能证明已回旧版时才幂等收尾，其余一律留 journal 给人工/下次恢复。
+                $notes[] = PackageText::message('package_upgrade_backup_missing', ['path' => is_string($plugin) ? $plugin : '']);
+                $ok = false;
+            } elseif (!$alreadyRestored) {
+                $clearPlaced = in_array('placed', $data['steps'], true) || $upgradeBackupExists;
+                if ($clearPlaced && is_string($plugin) && is_dir($plugin)) {
+                    $ok = $this->removeGuarded($plugin, $this->pluginRoots($plugin), $notes, '删除未完成的插件目录 ' . $plugin) && $ok;
+                }
+                if (is_string($backup) && is_dir($backup) && is_string($plugin)) {
+                    if (is_dir($plugin)) {
+                        $notes[] = PackageText::message('package_upgrade_backup_conflict', ['path' => $plugin]);
+                        $ok = false;
+                    } elseif (self::ensureParent($plugin) && $this->moveGuarded($backup, $plugin, $notes)) {
+                        $notes[] = '恢复旧版插件目录 ' . $plugin;
+                    } else {
+                        $notes[] = '无法恢复旧版插件目录 ' . $plugin;
+                        $ok = false;
+                    }
                 }
             }
         }
-        $this->finish($id);
+        if ($ok) {
+            $this->finish($id);
+        }
 
-        return $notes === [] ? 'journal ' . $id . ' 无文件遗留' : implode('；', $notes);
+        return [
+            'note' => $notes === [] ? 'journal ' . $id . ' 无文件遗留' : implode('；', $notes),
+            'ok' => $ok,
+        ];
+    }
+
+    /**
+     * 未完结 journal 的结构化清单，供生命周期恢复按插件逐条对齐。
+     * 解析不了的文件不列入，仍由 recoverPending 原样上报。
+     *
+     * @return list<array{id: string, kind: string, app: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string}>
+     */
+    public function pending(): array
+    {
+        $files = glob($this->workDir . '/*.json');
+        if ($files === false) {
+            return [];
+        }
+        $pending = [];
+        foreach ($files as $file) {
+            $id = basename($file, '.json');
+            $data = $this->read($id);
+            if ($data === null) {
+                continue;
+            }
+            $pending[] = [
+                'id' => $id,
+                'kind' => $data['kind'],
+                'app' => $data['app'],
+                'steps' => $data['steps'],
+                'staged' => $data['staged'],
+                'backup' => $data['backup'],
+                'plugin' => $data['plugin'],
+            ];
+        }
+
+        return $pending;
     }
 
     /**
@@ -169,13 +251,17 @@ final class PackageJournal
      * @param list<string> $notes
      * @param list<string> $roots
      */
-    private function removeGuarded(string $path, array $roots, array &$notes, string $doneNote): void
+    private function removeGuarded(string $path, array $roots, array &$notes, string $doneNote): bool
     {
         try {
             SafeFs::removeTreeGuarded($path, $roots);
             $notes[] = $doneNote;
+
+            return true;
         } catch (\Throwable $error) {
             $notes[] = '清理失败需人工核查 ' . $path . '：' . $error->getMessage();
+
+            return false;
         }
     }
 
@@ -207,6 +293,15 @@ final class PackageJournal
     private function pluginRoots(string $plugin): array
     {
         return [$this->pluginDir ?? dirname($plugin)];
+    }
+
+    private static function pluginVersion(string $plugin): ?string
+    {
+        $raw = is_file($plugin . '/manifest.json') ? file_get_contents($plugin . '/manifest.json') : false;
+        $data = is_string($raw) ? json_decode($raw, true) : null;
+        $version = is_array($data) ? ($data['version'] ?? null) : null;
+
+        return is_string($version) && $version !== '' ? $version : null;
     }
 
     private static function ensureParent(string $dir): bool

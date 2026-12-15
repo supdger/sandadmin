@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:eecbe09f48b14ebc5dd9b8978499912d3dbfd138cd655d08ec6f2c768f5b04c9
+// 源哈希: sha256:1de7dd1a19095a9d82f29d1b7c0d8035c4a9f007364d030cb2db95990a7a98b0
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -39,8 +39,15 @@ final class ContractSurfaceTest extends TestCase
             'GET /health/metrics',
             'POST /api/admin/v1/files',
             'GET /api/admin/v1/files',
+            'POST /api/admin/v1/file-upload-sessions',
+            'GET /api/admin/v1/file-upload-sessions/{upload_session_id}',
+            'DELETE /api/admin/v1/file-upload-sessions/{upload_session_id}',
+            'PUT /api/admin/v1/file-upload-sessions/{upload_session_id}/chunks/{chunk_index}',
+            'POST /api/admin/v1/file-upload-sessions/{upload_session_id}/complete',
             'GET /api/admin/v1/files/{file_id}',
             'DELETE /api/admin/v1/files/{file_id}',
+            'POST /api/admin/v1/files/{file_id}/temporary-url',
+            'GET /api/admin/v1/file-objects/download',
             'GET /api/admin/v1/files/{file_id}/download',
             'POST /api/admin/v1/files/cleanup',
             'GET /api/admin/v1/tasks',
@@ -58,6 +65,7 @@ final class ContractSurfaceTest extends TestCase
             'GET /api/admin/v1/announcements/{announcement_id}/read-stats',
             'GET /api/admin/v1/notifications/unread-count',
             'POST /api/admin/v1/notifications/read-all',
+            'POST /api/admin/v1/notifications/read',
             'GET /api/admin/v1/notifications',
             'POST /api/admin/v1/notifications/{notification_id}/read',
             'GET /api/admin/v1/lifecycle-requests/{request_id}',
