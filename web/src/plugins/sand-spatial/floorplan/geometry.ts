@@ -28,7 +28,7 @@ export function snapToVertex(
   let bestDistance = threshold;
   for (const vertex of vertices) {
     const current = distance(point, vertex);
-    if (current <= bestDistance) {
+    if (current <= threshold && (best === null || current < bestDistance)) {
       best = vertex;
       bestDistance = current;
     }

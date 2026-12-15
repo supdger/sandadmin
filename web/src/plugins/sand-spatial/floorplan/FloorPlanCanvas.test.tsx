@@ -182,6 +182,40 @@ describe('FloorPlanCanvas', () => {
     expect(screen.queryByTestId('vertex-v5')).not.toBeInTheDocument();
   });
 
+  it('等距吸附时优先扩展草稿，不误触发闭合', () => {
+    vi.spyOn(SVGElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 500,
+      width: 1000,
+      height: 500,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const closePlan = plan();
+    closePlan.layout = {
+      vertices: [
+        { key: 'v1', x: 0, y: 0 },
+        { key: 'v2', x: 0.02, y: 0 },
+      ],
+      regions: [],
+    };
+    closePlan.bindings = [];
+    const onChange = vi.fn();
+    render(<FloorPlanCanvas value={closePlan} onChange={onChange} />);
+
+    fireEvent.click(screen.getByTestId('vertex-v1'));
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 600, clientY: 100 });
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 600, clientY: 300 });
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 10, clientY: 0 });
+    fireEvent.click(screen.getByRole('button', { name: '完成区域' }));
+
+    const nextLayout = onChange.mock.calls[0][0] as FloorPlanLayout;
+    expect(nextLayout.regions[0]?.vertex_keys).toEqual(['v1', 'v3', 'v4', 'v2']);
+  });
+
   it('草稿已引用的共享顶点被删后，完成区域仍会带回该顶点', () => {
     vi.spyOn(SVGElement.prototype, 'getBoundingClientRect').mockReturnValue({
       x: 0,
@@ -216,10 +250,10 @@ describe('FloorPlanCanvas', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除图形' }));
     fireEvent.click(screen.getByRole('button', { name: '完成区域' }));
 
-    const finalLayout = onChange.mock.calls[onChange.mock.calls.length - 1][0] as FloorPlanLayout;
-    const finished = finalLayout.regions.find((region) => region.vertex_keys.includes('v5'));
+    const completedLayout = onChange.mock.calls[onChange.mock.calls.length - 1][0] as FloorPlanLayout;
+    const finished = completedLayout.regions.find((region) => region.vertex_keys.includes('v5'));
     expect(finished?.vertex_keys).toEqual(['v1', 'v5', 'v6']);
-    expect(finalLayout.vertices.some((vertex) => vertex.key === 'v1')).toBe(true);
+    expect(completedLayout.vertices.some((vertex) => vertex.key === 'v1')).toBe(true);
   });
 
   it('恢复时通过重置键清空草稿，取消绘制不会误删快照顶点', () => {

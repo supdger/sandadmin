@@ -134,7 +134,12 @@ export function FloorPlanCanvas({
   }
 
   function placePoint(point: Point): void {
-    const snapped = snapToVertex(point, [...layout.vertices, ...draftVertices]);
+    const startKey = draftVertices[0]?.key;
+    const snapCandidates = [...layout.vertices, ...missingDraftVertices];
+    const snapped = snapToVertex(point, [
+      ...snapCandidates.filter((vertex) => vertex.key !== startKey),
+      ...snapCandidates.filter((vertex) => vertex.key === startKey),
+    ]);
     if (snapped) {
       addDraftVertex(snapped);
       return;
