@@ -22,7 +22,7 @@ export function subscribeAuthSessionEpoch(listener: () => void): () => void {
 }
 
 /** 401 只在请求发出后的会话代数仍是当前代数时生效。 */
-export function isAuthSessionEpochCurrent(epoch: number): boolean {
+export function isCurrentAuthEpoch(epoch: number): boolean {
   return epoch === sessionEpoch;
 }
 

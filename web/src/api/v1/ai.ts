@@ -1,6 +1,6 @@
 import { env } from '@/config/env';
 import { adminGet, adminPost } from '@/lib/adminClient';
-import { getAuthSessionEpoch, getToken, isAuthSessionEpochCurrent } from '@/lib/authToken';
+import { getAuthSessionEpoch, getToken, isCurrentAuthEpoch } from '@/lib/authToken';
 import { eventBus } from '@/lib/eventBus';
 import { getCurrentOrgId } from '@/lib/orgContext';
 import { A2uiStreamParser } from '@/components/a2ui/streamParser';
@@ -100,7 +100,7 @@ export async function streamSandAiMessage(
   });
   if (!response.ok || !response.body) {
     const message = (await errorMessageFrom(response)) ?? '';
-    if (response.status === 401 && isAuthSessionEpochCurrent(requestEpoch)) {
+    if (response.status === 401 && isCurrentAuthEpoch(requestEpoch)) {
       eventBus.emit('session:expired', { message });
     }
     handlers.onError?.(message);

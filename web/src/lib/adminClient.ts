@@ -2,7 +2,7 @@ import type { ZodType } from 'zod';
 
 import { env } from '@/config/env';
 import i18n from '@/i18n/i18n';
-import { getAuthSessionEpoch, getToken, isAuthSessionEpochCurrent } from './authToken';
+import { getAuthSessionEpoch, getToken, isCurrentAuthEpoch } from './authToken';
 import { eventBus } from './eventBus';
 import { getCurrentOrgEpoch, getCurrentOrgId } from './orgContext';
 import { hasSudoApprovalHandler, requestSudoApproval } from './sudoFlow';
@@ -131,7 +131,7 @@ function captureAuthContextSnapshot(): AuthContextSnapshot {
 }
 
 function isSameAuthContext(snapshot: AuthContextSnapshot): boolean {
-  return isAuthSessionEpochCurrent(snapshot.epoch)
+  return isCurrentAuthEpoch(snapshot.epoch)
     && getToken() === snapshot.token
     && getCurrentOrgId() === snapshot.orgId
     && getCurrentOrgEpoch() === snapshot.orgEpoch;
@@ -222,7 +222,7 @@ function dispatchAdminError(
 ): void {
   if (
     (error.httpStatus === 401 || SESSION_EXPIRED_CODES.has(error.code))
-    && isAuthSessionEpochCurrent(options.sessionEpoch)
+    && isCurrentAuthEpoch(options.sessionEpoch)
   ) {
     eventBus.emit('session:expired', { message: error.message });
   }
