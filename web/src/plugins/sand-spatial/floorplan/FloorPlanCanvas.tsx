@@ -63,7 +63,6 @@ export function FloorPlanCanvas({
   const layout = value.layout;
   const bindings = value.bindings;
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const [draftKeys, setDraftKeys] = useState<string[]>([]);
   const [draftVertices, setDraftVertices] = useState<PlanVertex[]>([]);
   const [splitKeys, setSplitKeys] = useState<string[]>([]);
   const [mode, setMode] = useState<CanvasMode>('draw');
@@ -77,9 +76,13 @@ export function FloorPlanCanvas({
   const aspectRatio = value.aspect_ratio && value.aspect_ratio > 0 ? value.aspect_ratio : 1.6;
   const canvasHeight = CANVAS_WIDTH / aspectRatio;
   const verticesByKey = useMemo(
-    () => new Map([...layout.vertices, ...draftVertices].map((vertex) => [vertex.key, vertex])),
+    () => new Map([...draftVertices, ...layout.vertices].map((vertex) => [vertex.key, vertex])),
     [layout.vertices, draftVertices],
   );
+  const missingDraftVertices = useMemo(() => {
+    const layoutVertexKeys = new Set(layout.vertices.map((vertex) => vertex.key));
+    return draftVertices.filter((vertex) => !layoutVertexKeys.has(vertex.key));
+  }, [layout.vertices, draftVertices]);
   const bindingByRegion = useMemo(
     () => new Map(bindings.map((binding) => [binding.region_key, binding])),
     [bindings],
@@ -99,6 +102,7 @@ export function FloorPlanCanvas({
     ),
   ];
   const keptRoomChoice = mergeRoomIds.includes(keptRoomId) ? keptRoomId : '';
+  const draftKeys = draftVertices.map((vertex) => vertex.key);
 
   function commit(nextLayout: FloorPlanLayout, nextBindings = bindings): void {
     const regionByKey = new Map(nextLayout.regions.map((region) => [region.key, region]));
@@ -119,25 +123,24 @@ export function FloorPlanCanvas({
     });
   }
 
-  function addDraftVertex(vertexKey: string): void {
-    if (draftKeys[0] === vertexKey && draftKeys.length >= 3) {
+  function addDraftVertex(vertex: PlanVertex): void {
+    if (draftVertices[0]?.key === vertex.key && draftVertices.length >= 3) {
       finishRegion();
       return;
     }
-    if (!draftKeys.includes(vertexKey)) {
-      setDraftKeys([...draftKeys, vertexKey]);
+    if (!draftVertices.some((item) => item.key === vertex.key)) {
+      setDraftVertices([...draftVertices, vertex]);
     }
   }
 
   function placePoint(point: Point): void {
     const snapped = snapToVertex(point, [...layout.vertices, ...draftVertices]);
     if (snapped) {
-      addDraftVertex(snapped.key);
+      addDraftVertex(snapped);
       return;
     }
     const key = `v${keyNumber([...layout.vertices, ...draftVertices].map((vertex) => vertex.key), 'v')}`;
     setDraftVertices([...draftVertices, { key, x: point.x, y: point.y }]);
-    setDraftKeys([...draftKeys, key]);
   }
 
   function finishRegion(): void {
@@ -147,16 +150,14 @@ export function FloorPlanCanvas({
     const key = `r${keyNumber(layout.regions.map((region) => region.key), 'r')}`;
     commit({
       ...layout,
-      vertices: [...layout.vertices, ...draftVertices],
+      vertices: [...layout.vertices, ...missingDraftVertices],
       regions: [...layout.regions, { key, vertex_keys: draftKeys }],
     });
-    setDraftKeys([]);
     setDraftVertices([]);
     setSelectedKeys([key]);
   }
 
   function cancelDraft(): void {
-    setDraftKeys([]);
     setDraftVertices([]);
   }
 
@@ -204,7 +205,10 @@ export function FloorPlanCanvas({
       return;
     }
     if (mode === 'draw') {
-      addDraftVertex(vertexKey);
+      const vertex = verticesByKey.get(vertexKey);
+      if (vertex) {
+        addDraftVertex(vertex);
+      }
       return;
     }
     if (mode === 'split') {
@@ -412,7 +416,7 @@ export function FloorPlanCanvas({
                 strokeDasharray="8 6"
               />
             )}
-            {[...layout.vertices, ...draftVertices].map((vertex) => (
+            {[...layout.vertices, ...missingDraftVertices].map((vertex) => (
               <circle
                 key={vertex.key}
                 data-testid={`vertex-${vertex.key}`}

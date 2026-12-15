@@ -182,6 +182,46 @@ describe('FloorPlanCanvas', () => {
     expect(screen.queryByTestId('vertex-v5')).not.toBeInTheDocument();
   });
 
+  it('草稿已引用的共享顶点被删后，完成区域仍会带回该顶点', () => {
+    vi.spyOn(SVGElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 500,
+      width: 1000,
+      height: 500,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const onChange = vi.fn();
+    function DeletingCanvas() {
+      const [value, setValue] = useState(plan());
+      return (
+        <FloorPlanCanvas
+          value={value}
+          onChange={(layout, bindings) => {
+            onChange(layout, bindings);
+            setValue((current) => ({ ...current, layout, bindings }));
+          }}
+        />
+      );
+    }
+    render(<DeletingCanvas />);
+
+    fireEvent.click(screen.getByTestId('vertex-v1'));
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 200, clientY: 100 });
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 400, clientY: 100 });
+    fireEvent.click(screen.getByTestId('region-r1'));
+    fireEvent.click(screen.getByRole('button', { name: '删除图形' }));
+    fireEvent.click(screen.getByRole('button', { name: '完成区域' }));
+
+    const finalLayout = onChange.mock.calls[onChange.mock.calls.length - 1][0] as FloorPlanLayout;
+    const finished = finalLayout.regions.find((region) => region.vertex_keys.includes('v5'));
+    expect(finished?.vertex_keys).toEqual(['v1', 'v5', 'v6']);
+    expect(finalLayout.vertices.some((vertex) => vertex.key === 'v1')).toBe(true);
+  });
+
   it('恢复时通过重置键清空草稿，取消绘制不会误删快照顶点', () => {
     vi.spyOn(SVGElement.prototype, 'getBoundingClientRect').mockReturnValue({
       x: 0,
