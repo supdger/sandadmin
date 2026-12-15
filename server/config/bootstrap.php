@@ -40,7 +40,7 @@ $bootstraps = [
 
 // 只有集成 HTTP 用例显式打开时才挂测试租约装配；类在 autoload-dev，生产包不会引入。
 if (env('SAND_TEST_INTEGRATION_IDGEN', '') === '1') {
-    $bootstraps[] = Sandadmin\Tests\Integration\Support\IntegrationIdGeneratorBootstrap::class;
+    $bootstraps[] = Sandadmin\Tests\Integration\Support\IntegrationIdBootstrap::class;
 }
 
 return $bootstraps;

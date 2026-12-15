@@ -14,7 +14,7 @@ use Webman\Bootstrap;
  * 集成 HTTP 进程的发号器装配：显式测试开关打开时，每个 worker 用真实登记库
  * 与文件持久化见证领取租约；生产配置不引用本类，缺少租约仍按原门禁拒启。
  */
-final class IntegrationIdGeneratorBootstrap implements Bootstrap
+final class IntegrationIdBootstrap implements Bootstrap
 {
     public static function start(mixed $worker): void
     {
