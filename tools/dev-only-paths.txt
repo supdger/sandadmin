@@ -25,6 +25,7 @@ rm server/src/Infra/DevBuild.php
 rm server/app/support/DevLoginGate.php
 rm server/app/controller/DevLoginController.php
 rm server/src/Http/DevPrincipal.php
+rm server/src/Infra/Id/LocalDevIdNodeCommand.php
 rm server/src/Task/DevTaskActorProvider.php
 rm server/src/Module/Announcement/DevAnnouncementActorProvider.php
 rm server/src/Module/Lifecycle/DevLifecycleActorProvider.php
@@ -94,7 +95,8 @@ rm sandadmin-artd/src/**/*.test.ts
 # ── 含哨兵块的生产文件（剔除块后随包发布）─────────────────────
 strip server/config/route.php
 strip server/support/bootstrap.php
-strip server/src/Http/BizKernel.php
+strip server/app/bootstrap/IdGeneratorGuard.php
+strip server/src/Http/PrincipalFactory.php
 strip server/src/Http/TaskController.php
 strip server/src/Module/Announcement/AnnouncementRuntime.php
 strip server/src/Module/Notification/NotificationRuntime.php

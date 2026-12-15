@@ -64,6 +64,21 @@ final class UploadServiceTest extends TestCase
         self::assertMatchesRegularExpression('/\A[a-f0-9]{32}\z/', $record->storageKey);
     }
 
+    public function testUploadSvgStoresImageObject(): void
+    {
+        $storage = FileKit::storage($this->root);
+        $uploads = FileKit::uploads($storage, $this->files);
+        $stream = FileKit::stream('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>');
+
+        $record = $uploads->upload($stream, null, 'floor-plan.svg', FileVisibility::Private, null, 42);
+        fclose($stream);
+
+        self::assertSame(FileKind::Image, $record->kind);
+        self::assertSame('image/svg+xml', $record->mediaType);
+        self::assertSame('svg', $record->extension);
+        self::assertTrue($storage->exists($record->storageKey));
+    }
+
     public function testUploadPdfClassifiedDocument(): void
     {
         $storage = FileKit::storage($this->root);

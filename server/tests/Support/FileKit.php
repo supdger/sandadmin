@@ -64,11 +64,12 @@ final class FileKit
             allowedMimeTypes: [
                 'image/png',
                 'image/jpeg',
+                'image/svg+xml',
                 'application/pdf',
                 'text/plain',
                 'application/zip',
             ],
-            allowedExtensions: ['png', 'jpg', 'jpeg', 'pdf', 'txt', 'zip'],
+            allowedExtensions: ['png', 'jpg', 'jpeg', 'svg', 'pdf', 'txt', 'zip'],
         );
     }
 

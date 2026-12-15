@@ -81,6 +81,7 @@ final readonly class StorageConfig
             'image/png',
             'image/gif',
             'image/webp',
+            'image/svg+xml',
             'application/pdf',
             'text/plain',
             'application/zip',
@@ -93,7 +94,7 @@ final readonly class StorageConfig
     public static function defaultAllowedExtensions(): array
     {
         return [
-            'jpg', 'jpeg', 'png', 'gif', 'webp',
+            'jpg', 'jpeg', 'png', 'gif', 'webp', 'svg',
             'pdf', 'txt', 'csv', 'md',
             'zip', 'xlsx', 'docx',
         ];

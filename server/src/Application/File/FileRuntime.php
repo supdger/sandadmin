@@ -8,7 +8,6 @@ declare(strict_types=1);
 namespace Sandadmin\Application\File;
 
 use Sandadmin\Domain\File\FileActorProvider;
-use Sandadmin\Domain\File\UnavailableFileActorProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Domain\File\UsageAccess;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
@@ -20,6 +19,7 @@ use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\File\PdoFileRepository;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
+use Sandadmin\Http\PrincipalFactory;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
@@ -27,7 +27,7 @@ use Sandadmin\Module\Package\PluginRegistry;
 /**
  * 文件子系统的运行时装配：配置、存储、仓储、服务与各接缝实现。
  * 数据库连接由命名连接注册表按进程复用；仓储当前的 PDO 接缝不改写。
- * 鉴权身份与引用方鉴权在底座（#56/#59）合入前使用默认拒绝实现。
+ * 鉴权身份由内核会话/开发构建身份链解析；引用方鉴权仍默认拒绝。
  */
 final readonly class FileRuntime
 {
@@ -103,7 +103,7 @@ final readonly class FileRuntime
             files: $service,
             usages: new UsageService($repository),
             usageAccess: new UnavailableUsageAccess(),
-            actors: new UnavailableFileActorProvider(),
+            actors: new PrincipalFileActorProvider(PrincipalFactory::create($database->dbal())),
             registry: $registry,
             plugins: $resolvedPlugins,
             executionCatalog: $executionCatalog,

@@ -20,8 +20,13 @@
 
 ## 节点租约、号段与独立见证
 
-配置 `config/idgen.php`，全部必填、缺失或非法时启动自检拒绝启动。`fixed`
-与 `lease` 精确互斥，没有本地、从库或缺省回退：
+配置 `config/idgen.php`。生产 `fixed`/`lease` 全部必填、缺失或非法时启动自检拒绝启动，
+两种模式精确互斥，没有本地、从库或缺省回退。唯一例外只服务开源源码开发：
+开发构建标记存在、`APP_ENV` 非生产、`SANDADMIN_INSTANCES=1` 且全部
+`SAND_IDGEN_*` 键留空时，`IdGeneratorGuard` 用进程内单机开发许可按既有
+`SnowflakeNodePlan` 给每个 worker 分配不同节点；它不访问登记库或 witness、
+生产发布包整段剔除。任一 `SAND_IDGEN_*` 键有值、声明多实例或处于生产环境时
+不启用该例外，仍按 fixed/lease 红线 fail-closed：
 
 | 配置键 | 环境变量 | 说明 |
 | --- | --- | --- |
