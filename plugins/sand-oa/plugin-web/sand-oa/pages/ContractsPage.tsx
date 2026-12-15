@@ -126,11 +126,12 @@ export default function ContractsPage() {
       title: t('contract.assets'),
       render: (_: unknown, record: OaContract) => (
         <Space wrap spacing="tight">
-          {(record.assets ?? []).filter((asset) => !asset.released_at).map((asset) => {
+          {(record.assets ?? []).map((asset) => {
             const lease = statusByAsset.get(asset.asset_id);
+            const released = asset.released_at !== null;
             return (
-              <Tag key={asset.id} size="small" color={lease === 'leased' ? 'blue' : lease === 'expiring' ? 'orange' : 'green'}>
-                {(asset.asset_code ?? asset.asset_id)}{lease ? ` · ${t(`status.${lease}`)}` : ''}
+              <Tag key={asset.id} size="small" color={released ? 'grey' : lease === 'leased' ? 'blue' : lease === 'expiring' ? 'orange' : 'green'}>
+                {(asset.asset_code ?? asset.asset_id)}{released ? ` · ${t('contract.released')}` : lease ? ` · ${t(`status.${lease}`)}` : ''}
               </Tag>
             );
           })}

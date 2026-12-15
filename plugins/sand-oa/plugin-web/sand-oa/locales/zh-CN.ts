@@ -86,6 +86,7 @@ export default {
     renewTitle: '续租合同',
     reasonTitle: '填写原因',
     partialRooms: '只退所选房间；不选则整份退租',
+    released: '已释放',
   },
   validation: {
     required: '请填写必填项',
