@@ -207,7 +207,9 @@ final class IdGeneratorGuardTest extends TestCase
             );
 
             self::assertTrue(SnowflakeRuntime::isReady());
-            self::assertSame(2, SnowflakeRuntime::generator()->window()->nodeId);
+            $window = SnowflakeRuntime::generator()->window();
+            self::assertSame(2, $window->nodeId);
+            self::assertSame($window->wallAnchorMs, $window->monoAnchorMs);
             self::assertSame(0, $hooks->timers);
             self::assertSame(0, $hooks->shutdowns);
         } finally {

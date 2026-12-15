@@ -20,7 +20,9 @@ final class DevNodeCommand extends IdNodeCommand
     public function acquire(int $nodeId): LeaseWindow
     {
         $wall = (int) floor(microtime(true) * 1000);
-        $mono = intdiv(hrtime(true), 1_000_000);
+        // 本机开发许可没有外部租约截止；锚点与挂载时钟同用墙钟，避免 Linux 挂起后
+        // 单调钟不计休眠时间而把开发 worker 永久熔断。
+        $mono = $wall;
         $target = new IdNodeTarget('mysql', 'local-dev', 'local', 'local', '127.0.0.1', 1);
 
         return new LeaseWindow(

@@ -229,12 +229,17 @@ final class IdGeneratorGuard implements Bootstrap
         if (!is_int($pid)) {
             throw new SnowflakeConfigException('无法确认当前 worker 进程号，启动拒绝');
         }
+        // 单机开发许可没有外部租约截止；这里单调钟与墙钟同轨，只为保留统一
+        // LeasedSnowflake 外壳。Linux 挂起后真单调钟不计休眠，会把本机开发 worker 误熔断。
+        $wallClock = static fn (): int => (int) floor(microtime(true) * 1000);
         SnowflakeRuntime::mount(new LeasedSnowflake(
             new SnowflakeGenerator($window->nodeId),
             $window,
             $command,
             10,
             $pid,
+            $wallClock,
+            $wallClock,
         ));
     }
     // SAND-DEV-END
