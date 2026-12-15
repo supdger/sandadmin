@@ -13,7 +13,6 @@ const routes: RouteObject[] = [
 
 const sandOa: PluginModule = {
   code: 'sand-oa',
-  permission: 'sand_oa:asset:index',
   routes,
   locales: { 'zh-CN': zhCN },
 };
