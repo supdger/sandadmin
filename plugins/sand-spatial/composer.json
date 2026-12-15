@@ -1,0 +1,23 @@
+{
+  "name": "sandadmin/sand-spatial",
+  "description": "SandAdmin spatial plugin floorplan module.",
+  "type": "library",
+  "license": "MIT",
+  "require": {
+    "php": ">=8.4",
+    "doctrine/dbal": "^4.2"
+  },
+  "autoload": {
+    "psr-4": {
+      "SandSpatial\\Floorplan\\": "floorplan/server/src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "SandSpatial\\Floorplan\\Tests\\": "floorplan/tests/"
+    }
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^11.5"
+  }
+}

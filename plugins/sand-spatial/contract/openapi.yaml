@@ -1,0 +1,131 @@
+openapi: 3.1.0
+info:
+  title: SandSpatial Floorplan API
+  version: 0.1.0
+  description: 楼层 SVG 平面图、房间区域绑定与最近二十版历史契约。所有雪花编号在 JSON 中输出为字符串。
+
+x-error-catalog:
+  SPATIAL_FLOOR_PLAN_NOT_FOUND: {http_status: 404, summary: 楼层平面图或历史版本不存在}
+  SPATIAL_FLOOR_PLAN_VALIDATION_FAILED: {http_status: 400, summary: 布局、绑定或请求内容不符合要求}
+  SPATIAL_FLOOR_PLAN_VERSION_CONFLICT: {http_status: 409, summary: 平面图版本冲突，需要刷新后重试}
+
+x-permission-tree:
+  - group_key: spatial
+    group_title: 空间资产
+    menu_key: sand_spatial:floor_plan
+    title: 楼层平面图
+    actions:
+      - {action: read, label: 查看}
+      - {action: update, label: 编辑}
+
+x-sidebar-menus:
+  - {key: sand-spatial-floorplan, title: 楼层平面图, icon: map, path: /plugin/sand-spatial/floorplan}
+
+paths:
+  /api/plugins/sand-spatial/v1/floors/{floorNodeId}/plan:
+    get:
+      operationId: getFloorPlan
+      x-permission: sand_spatial:floor_plan:read
+      x-handler: plugin\sandspatial\app\controller\FloorPlanController::show
+      x-error-codes: [SPATIAL_FLOOR_PLAN_VALIDATION_FAILED]
+      parameters:
+        - name: floorNodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9]+$'
+      responses:
+        '200':
+          description: 当前楼层平面图
+    put:
+      operationId: saveFloorPlan
+      x-permission: sand_spatial:floor_plan:update
+      x-handler: plugin\sandspatial\app\controller\FloorPlanController::save
+      x-error-codes: [SPATIAL_FLOOR_PLAN_VALIDATION_FAILED, SPATIAL_FLOOR_PLAN_VERSION_CONFLICT]
+      parameters:
+        - name: floorNodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9]+$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, layout, bindings]
+              properties:
+                expected_version:
+                  type: integer
+                  minimum: 0
+                bg_file_id:
+                  type: [string, 'null']
+                bg_image_url:
+                  type: [string, 'null']
+                aspect_ratio:
+                  type: [number, 'null']
+                layout:
+                  type: object
+                bindings:
+                  type: array
+                  items:
+                    type: object
+      responses:
+        '200':
+          description: 保存后的楼层平面图
+        '409':
+          description: 版本冲突
+  /api/plugins/sand-spatial/v1/floors/{floorNodeId}/plan/revisions:
+    get:
+      operationId: listFloorPlanRevisions
+      x-permission: sand_spatial:floor_plan:read
+      x-handler: plugin\sandspatial\app\controller\FloorPlanController::revisions
+      x-error-codes: [SPATIAL_FLOOR_PLAN_VALIDATION_FAILED]
+      parameters:
+        - name: floorNodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9]+$'
+      responses:
+        '200':
+          description: 最近二十版历史
+  /api/plugins/sand-spatial/v1/floors/{floorNodeId}/plan/revisions/{revisionId}/restore:
+    post:
+      operationId: restoreFloorPlanRevision
+      x-permission: sand_spatial:floor_plan:update
+      x-handler: plugin\sandspatial\app\controller\FloorPlanController::restore
+      x-error-codes: [SPATIAL_FLOOR_PLAN_NOT_FOUND, SPATIAL_FLOOR_PLAN_VALIDATION_FAILED, SPATIAL_FLOOR_PLAN_VERSION_CONFLICT]
+      parameters:
+        - name: floorNodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9]+$'
+        - name: revisionId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9]+$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version:
+                  type: integer
+                  minimum: 1
+      responses:
+        '200':
+          description: 恢复后的楼层平面图
+        '409':
+          description: 版本冲突

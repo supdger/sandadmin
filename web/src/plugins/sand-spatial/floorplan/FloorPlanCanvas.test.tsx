@@ -1,0 +1,64 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+
+import FloorPlanCanvas from './FloorPlanCanvas';
+import type { FloorPlan } from './types';
+
+function plan(): FloorPlan {
+  return {
+    id: '1',
+    floor_node_id: '11',
+    bg_file_id: null,
+    bg_image_url: null,
+    aspect_ratio: 2,
+    version: 1,
+    layout: {
+      vertices: [
+        { key: 'v1', x: 0, y: 0 },
+        { key: 'v2', x: 1, y: 0 },
+        { key: 'v3', x: 1, y: 1 },
+        { key: 'v4', x: 0, y: 1 },
+      ],
+      regions: [{ key: 'r1', vertex_keys: ['v1', 'v2', 'v3', 'v4'] }],
+    },
+    bindings: [{ region_key: 'r1', room_node_id: '101', area_ratio: 1 }],
+  };
+}
+
+describe('FloorPlanCanvas', () => {
+  it('按 roomStatusMap 给区域上色并显示状态标签', () => {
+    render(
+      <FloorPlanCanvas
+        value={plan()}
+        rooms={[{ room_node_id: '101', name: '101 室' }]}
+        roomStatusMap={{ '101': { status: 'expiring' } }}
+      />,
+    );
+
+    expect(screen.getByTestId('region-r1')).toHaveAttribute('fill', '#f59e0b');
+    expect(screen.getByText('即将到期')).toBeInTheDocument();
+  });
+
+  it('点击已绑定区域时触发外部 onRoomClick 回调', () => {
+    const onRoomClick = vi.fn();
+    render(<FloorPlanCanvas value={plan()} onRoomClick={onRoomClick} />);
+
+    fireEvent.click(screen.getByTestId('region-r1'));
+
+    expect(onRoomClick).toHaveBeenCalledWith('101');
+  });
+
+  it('未圈选房间只提供绑定入口，不提供房间增删改表单', () => {
+    render(
+      <FloorPlanCanvas
+        value={{ ...plan(), bindings: [] }}
+        rooms={[{ room_node_id: '102', name: '102 室' }]}
+      />,
+    );
+
+    expect(screen.getByText('102 室')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '绑定' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '新建房间' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '修改房间' })).not.toBeInTheDocument();
+  });
+});

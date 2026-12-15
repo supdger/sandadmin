@@ -1,0 +1,71 @@
+{
+  "app": "sand-spatial",
+  "title": "SandSpatial 空间资产",
+  "version": "0.1.0",
+  "license": "MIT",
+  "kernel_api_min": "1.0.0",
+  "kernel_api_max": "1.999.999",
+  "databases": ["pgsql", "mysql"],
+  "php": ">=8.4",
+  "namespace": "SandSpatial\\Floorplan\\",
+  "source_dir": "floorplan/server/src",
+  "table_prefix": "spatial_floor_plan",
+  "migrations": {
+    "namespace": "sand-spatial-floorplan",
+    "directories": {
+      "pgsql": "floorplan/migrations/pgsql",
+      "mysql": "floorplan/migrations/mysql"
+    }
+  },
+  "contract": "contract/openapi.yaml",
+  "menus": [
+    {
+      "key": "floorplan",
+      "path": "/plugin/sand-spatial/floorplan",
+      "title": "楼层平面图",
+      "title_key": "menu.floorplan",
+      "icon": "map",
+      "permission": "sand_spatial:floor_plan:read",
+      "sort": 10
+    }
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/plugins/sand-spatial/v1/floors/{floorNodeId}/plan",
+      "handler": "plugin\\sandspatial\\app\\controller\\FloorPlanController::show",
+      "permission": "sand_spatial:floor_plan:read"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/plugins/sand-spatial/v1/floors/{floorNodeId}/plan",
+      "handler": "plugin\\sandspatial\\app\\controller\\FloorPlanController::save",
+      "permission": "sand_spatial:floor_plan:update"
+    },
+    {
+      "method": "GET",
+      "path": "/api/plugins/sand-spatial/v1/floors/{floorNodeId}/plan/revisions",
+      "handler": "plugin\\sandspatial\\app\\controller\\FloorPlanController::revisions",
+      "permission": "sand_spatial:floor_plan:read"
+    },
+    {
+      "method": "POST",
+      "path": "/api/plugins/sand-spatial/v1/floors/{floorNodeId}/plan/revisions/{revisionId}/restore",
+      "handler": "plugin\\sandspatial\\app\\controller\\FloorPlanController::restore",
+      "permission": "sand_spatial:floor_plan:update"
+    }
+  ],
+  "permissions": [
+    "sand_spatial:floor_plan:read",
+    "sand_spatial:floor_plan:update"
+  ],
+  "lifecycle": {
+    "install": {"migration_namespace": "sand-spatial-floorplan"},
+    "upgrade": {"migration_namespace": "sand-spatial-floorplan"}
+  },
+  "frontend": {
+    "source_dir": "web",
+    "entry": "index.tsx",
+    "permission": "sand_spatial:floor_plan:read"
+  }
+}
