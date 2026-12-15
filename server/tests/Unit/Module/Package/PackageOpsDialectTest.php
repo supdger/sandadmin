@@ -247,16 +247,28 @@ final class PackageOpsDialectTest extends TestCase
     public function testApplyUninstallReadsMysqlBooleanOne(): void
     {
         $connection = $this->mockConnection(true);
-        $connection->expects($this->once())
-            ->method('executeStatement')
-            ->with('DELETE FROM sand_system_plugin WHERE code = ?', ['flow'])
-            ->willReturn(1);
+        $statements = [];
+        $connection->method('executeStatement')
+            ->willReturnCallback(function (string $sql, array $params) use (&$statements): int {
+                $statements[] = ['sql' => $sql, 'params' => $params];
+
+                return 1;
+            });
 
         self::invokePrivate(
             new PackageOps($connection),
             'apply',
             [['kind' => 'plugin_uninstall', 'target_code' => 'flow', 'purge_data' => 1]],
         );
+
+        $found = false;
+        foreach ($statements as $statement) {
+            if ($statement['sql'] === 'DELETE FROM sand_system_plugin WHERE code = ?'
+                && $statement['params'] === ['flow']) {
+                $found = true;
+            }
+        }
+        self::assertTrue($found, '卸载申请没有按 purge_data=1 删除安装登记');
     }
 
     public function testStorePackageMysqlUsesSnowflakeId(): void
@@ -311,6 +323,9 @@ final class PackageOpsDialectTest extends TestCase
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriver')->willReturn($mysql ? new MysqlDriver() : new PostgresqlDriver());
         $connection->method('getParams')->willReturn(['serverVersion' => $mysql ? '8.4.0' : '15.0']);
+        $connection->method('transactional')->willReturnCallback(
+            static fn (callable $work): mixed => $work($connection),
+        );
 
         return $connection;
     }

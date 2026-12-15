@@ -14,6 +14,7 @@ use Sandadmin\Domain\File\UploadChunk;
 use Sandadmin\Domain\File\UploadSession;
 use Sandadmin\Domain\File\UploadSessionState;
 use Sandadmin\Domain\File\UploadSessionStore;
+use Sandadmin\Domain\Id\SnowflakeIssuer;
 use Sandadmin\Infra\Db\SqlDialect;
 
 /**
@@ -27,8 +28,10 @@ final readonly class DbalUploadLedger implements UploadSessionStore
 
     private SqlDialect $dialect;
 
-    public function __construct(private Connection $connection)
-    {
+    public function __construct(
+        private Connection $connection,
+        private SnowflakeIssuer $ids,
+    ) {
         $this->dialect = SqlDialect::fromConnection($connection);
     }
 
@@ -237,6 +240,7 @@ final readonly class DbalUploadLedger implements UploadSessionStore
     private function insertRow(Connection $connection, UploadSession $session): void
     {
         $connection->insert('sand_system_upload_task', [
+            'id' => $this->ids->next(),
             'session_key' => $session->id,
             'org_id' => $session->orgId,
             'original_name' => $session->originalName,
@@ -324,10 +328,10 @@ final readonly class DbalUploadLedger implements UploadSessionStore
     {
         $connection->executeStatement(
             'INSERT INTO sand_system_upload_chunk ('
-            . ' session_key, chunk_index, size_bytes, sha256, create_time, update_time'
-            . ' ) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) '
+            . ' id, session_key, chunk_index, size_bytes, sha256, create_time, update_time'
+            . ' ) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) '
             . $this->dialect->upsertNothingClause(['session_key', 'chunk_index']),
-            [$sessionId, $chunk->index, $chunk->sizeBytes, $chunk->sha256],
+            [$this->ids->next(), $sessionId, $chunk->index, $chunk->sizeBytes, $chunk->sha256],
         );
         $row = $connection->fetchAssociative(
             'SELECT size_bytes, sha256 FROM sand_system_upload_chunk WHERE session_key = ? AND chunk_index = ?',

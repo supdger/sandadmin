@@ -15,6 +15,7 @@ use Sandadmin\Infra\Config\DbalConfigStore;
 use Sandadmin\Infra\Crypto\Crypto;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Id\LeasedSnowflakeIssuer;
 use Sandadmin\Infra\Dictionary\DbalDictionaryStore;
 use Sandadmin\Infra\Transfer\DbalDedupeStore;
 use Sandadmin\Infra\Transfer\DbalTaskStore;
@@ -28,6 +29,7 @@ use Sandadmin\Module\Dictionary\DictEntry;
 use Sandadmin\Module\Dictionary\DictKind;
 use Sandadmin\Module\Transfer\ExportState;
 use Sandadmin\Module\Transfer\ExportTask;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /** 0017 迁移结构的真双库适配器验证；测试库必须由统一迁移执行器铺开。 */
 final class DbalStoreTest extends TestCase
@@ -37,6 +39,7 @@ final class DbalStoreTest extends TestCase
     protected function setUp(): void
     {
         $this->connection = self::connect();
+        IntegrationSnowflakeFactory::ensureRuntime();
         foreach (['sand_system_config_event', 'sand_system_config_value', 'sand_system_import_claim', 'sand_system_export_task'] as $table) {
             $this->connection->executeStatement('DELETE FROM ' . $table);
         }
@@ -52,7 +55,7 @@ final class DbalStoreTest extends TestCase
 
     public function testConfigStoreLayersSecretsAndRevisions(): void
     {
-        $store = new DbalConfigStore($this->connection);
+        $store = new DbalConfigStore($this->connection, new LeasedSnowflakeIssuer());
         $key = 'v1=' . base64_encode(str_repeat('k', 32));
         $cipher = new CryptoConfigCipher(new Crypto(EnvKeyProvider::fromSpec($key, '')));
         $center = new ConfigCenter([
@@ -109,7 +112,7 @@ final class DbalStoreTest extends TestCase
 
     public function testDedupeAndTaskStoresKeepOrgIsolation(): void
     {
-        $dedupe = new DbalDedupeStore($this->connection);
+        $dedupe = new DbalDedupeStore($this->connection, new LeasedSnowflakeIssuer());
         $hash = hash('sha256', 'same-row');
         self::assertTrue($dedupe->claim('org-a', 'users', $hash));
         self::assertFalse($dedupe->claim('org-a', 'users', $hash));
@@ -170,7 +173,8 @@ final class DbalStoreTest extends TestCase
     /** @return int 成功认领次数 */
     private static function claimRounds(Connection $connection, int $rounds): int
     {
-        $store = new DbalDedupeStore($connection);
+        IntegrationSnowflakeFactory::ensureRuntime();
+        $store = new DbalDedupeStore($connection, new LeasedSnowflakeIssuer());
         $count = 0;
         for ($index = 0; $index < $rounds; $index++) {
             $hash = hash('sha256', 'race-row-' . $index);

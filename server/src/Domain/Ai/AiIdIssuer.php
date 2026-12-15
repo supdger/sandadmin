@@ -7,8 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Domain\Ai;
 
+use Sandadmin\Domain\Id\SnowflakeIssuer;
+
 /** AI 账本主键发号口；生产实现必须接宿主受租约约束发号器。 */
-interface AiIdIssuer
+interface AiIdIssuer extends SnowflakeIssuer
 {
-    public function next(): int;
 }

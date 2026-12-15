@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Transfer;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Id\SnowflakeIssuer;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Transfer\ImportDedupeStore;
 
@@ -16,21 +17,24 @@ final class DbalDedupeStore implements ImportDedupeStore
 {
     private ?SqlDialect $dialect = null;
 
-    public function __construct(private readonly Connection $connection)
-    {
+    public function __construct(
+        private readonly Connection $connection,
+        private readonly SnowflakeIssuer $ids,
+    ) {
     }
 
     public function claim(string $orgKey, string $kind, string $hash): bool
     {
         $token = bin2hex(random_bytes(32));
         $params = [
+            'id' => $this->ids->next(),
             'org_key' => $orgKey,
             'kind' => $kind,
             'claim_hash' => $hash,
             'claim_token' => $token,
         ];
-        $sql = 'INSERT INTO sand_system_import_claim (org_key, kind, claim_hash, claim_token)'
-            . ' VALUES (:org_key, :kind, :claim_hash, :claim_token) '
+        $sql = 'INSERT INTO sand_system_import_claim (id, org_key, kind, claim_hash, claim_token)'
+            . ' VALUES (:id, :org_key, :kind, :claim_hash, :claim_token) '
             . $this->dialect()->upsertNothingClause(['org_key', 'kind', 'claim_hash']);
         $this->connection->executeStatement($sql, $params);
         $found = $this->connection->fetchOne(

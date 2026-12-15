@@ -27,6 +27,7 @@ use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\File\PdoFileRepository;
 use Sandadmin\Infra\File\TemporaryUrlSigner;
+use Sandadmin\Infra\Id\LeasedSnowflakeIssuer;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Module\Notification\DbalRecipientResolver;
@@ -140,7 +141,7 @@ final readonly class FileRuntime
             actors: new DbalFileActorProvider(new PdoAuthenticator($pdo), $dbal, $orgs),
             chunks: new ChunkUploadService(
                 $storage,
-                new DbalUploadLedger($dbal),
+                new DbalUploadLedger($dbal, new LeasedSnowflakeIssuer()),
                 $repository,
                 new ChunkUploadPolicy(
                     maxBytes: $config->maxBytes,

@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Id\LeasedSnowflakeIssuer;
 use Sandadmin\Infra\Transfer\CsvExportCodec;
 use Sandadmin\Infra\Transfer\DbalDedupeStore;
 use Sandadmin\Infra\Transfer\DbalExportSource;
@@ -29,6 +30,7 @@ use Sandadmin\Module\Transfer\ImportQuota;
 use Sandadmin\Module\Transfer\ImportSchema;
 use Sandadmin\Module\Transfer\StreamInput;
 use Sandadmin\Module\Transfer\StreamOutput;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 final class TransferIntegrationTest extends TestCase
 {
@@ -41,6 +43,7 @@ final class TransferIntegrationTest extends TestCase
             self::fail('导入导出集成测试必须提供 SAND_TEST_DB_URL');
         }
         $this->connection = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        IntegrationSnowflakeFactory::ensureRuntime();
         $this->connection->executeStatement('DELETE FROM sand_system_import_claim');
         $this->connection->executeStatement('DROP TABLE IF EXISTS sand_test_import_row');
         $this->connection->executeStatement(
@@ -152,7 +155,7 @@ final class TransferIntegrationTest extends TestCase
 
     private function engine(TransferRowWriter $rowWriter): ImportEngine
     {
-        return new ImportEngine($this->schema(), new DbalDedupeStore($this->connection));
+        return new ImportEngine($this->schema(), new DbalDedupeStore($this->connection, new LeasedSnowflakeIssuer()));
     }
 
     private function schema(): ImportSchema

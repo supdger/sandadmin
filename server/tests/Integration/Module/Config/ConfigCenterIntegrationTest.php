@@ -15,11 +15,13 @@ use Sandadmin\Infra\Config\DbalConfigStore;
 use Sandadmin\Infra\Crypto\Crypto;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Id\LeasedSnowflakeIssuer;
 use Sandadmin\Module\Config\ConfigCenter;
 use Sandadmin\Module\Config\ConfigHotReload;
 use Sandadmin\Module\Config\ConfigRule;
 use Sandadmin\Module\Config\ConfigType;
 use Sandadmin\Module\Config\MemoryConfigCache;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 final class ConfigCenterIntegrationTest extends TestCase
 {
@@ -32,6 +34,7 @@ final class ConfigCenterIntegrationTest extends TestCase
             self::fail('配置中心集成测试必须提供 SAND_TEST_DB_URL');
         }
         $this->connection = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        IntegrationSnowflakeFactory::ensureRuntime();
         $this->connection->executeStatement('DELETE FROM sand_system_config_event');
         $this->connection->executeStatement('DELETE FROM sand_system_config_value');
     }
@@ -45,7 +48,7 @@ final class ConfigCenterIntegrationTest extends TestCase
 
     public function testCenterStoreCacheAndHotReloadWorkTogether(): void
     {
-        $store = new DbalConfigStore($this->connection);
+        $store = new DbalConfigStore($this->connection, new LeasedSnowflakeIssuer());
         $key = 'v1=' . base64_encode(str_repeat('k', 32));
         $cipher = new CryptoConfigCipher(new Crypto(EnvKeyProvider::fromSpec($key, '')));
         $center = new ConfigCenter([

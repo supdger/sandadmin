@@ -17,6 +17,8 @@ use Sandadmin\Domain\File\UploadSession;
 use Sandadmin\Domain\File\UploadSessionState;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\File\DbalUploadLedger;
+use Sandadmin\Infra\Id\LeasedSnowflakeIssuer;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 
 /**
@@ -40,6 +42,7 @@ final class ChunkUploadLedgerTest extends PgFileCase
         $params = DatabaseUrlParser::parse($url);
         $this->first = DriverManager::getConnection($params);
         $this->second = DriverManager::getConnection($params);
+        IntegrationSnowflakeFactory::ensureRuntime();
     }
 
     protected function tearDown(): void
@@ -54,8 +57,8 @@ final class ChunkUploadLedgerTest extends PgFileCase
 
     public function testConflictingChunkAcrossTwoConnectionsIsRejected(): void
     {
-        $firstLedger = new DbalUploadLedger($this->first);
-        $secondLedger = new DbalUploadLedger($this->second);
+        $firstLedger = new DbalUploadLedger($this->first, new LeasedSnowflakeIssuer());
+        $secondLedger = new DbalUploadLedger($this->second, new LeasedSnowflakeIssuer());
         $session = $this->session();
         $firstLedger->insert($session);
 
@@ -85,8 +88,8 @@ final class ChunkUploadLedgerTest extends PgFileCase
 
     public function testTerminalStateAcrossTwoConnectionsCannotBeOverwritten(): void
     {
-        $firstLedger = new DbalUploadLedger($this->first);
-        $secondLedger = new DbalUploadLedger($this->second);
+        $firstLedger = new DbalUploadLedger($this->first, new LeasedSnowflakeIssuer());
+        $secondLedger = new DbalUploadLedger($this->second, new LeasedSnowflakeIssuer());
         $session = $this->session();
         $firstLedger->insert($session);
 
@@ -110,7 +113,7 @@ final class ChunkUploadLedgerTest extends PgFileCase
 
     public function testInflightBytesAreCountedByUserAndOrganization(): void
     {
-        $ledger = new DbalUploadLedger($this->first);
+        $ledger = new DbalUploadLedger($this->first, new LeasedSnowflakeIssuer());
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $own = $this->session(sizeBytes: 100, uploaderId: self::$userId);
         $other = $this->session(sizeBytes: 200, uploaderId: self::$otherUserId);
@@ -123,7 +126,7 @@ final class ChunkUploadLedgerTest extends PgFileCase
 
     public function testInsertWithinQuotaRechecksUserAndOrgTotalsInsideLedger(): void
     {
-        $ledger = new DbalUploadLedger($this->first);
+        $ledger = new DbalUploadLedger($this->first, new LeasedSnowflakeIssuer());
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $ledger->insertWithinQuota($this->session(sizeBytes: 100), 150, 150, $now);
 
@@ -143,7 +146,7 @@ final class ChunkUploadLedgerTest extends PgFileCase
 
     public function testTerminalChunkRowsAreCleanupRetryQueue(): void
     {
-        $ledger = new DbalUploadLedger($this->first);
+        $ledger = new DbalUploadLedger($this->first, new LeasedSnowflakeIssuer());
         $session = $this->session();
         $ledger->insert($session);
         $withChunk = $session->withChunk(new UploadChunk(0, 4, hash('sha256', 'aaaa')));

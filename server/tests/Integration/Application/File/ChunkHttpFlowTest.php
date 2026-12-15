@@ -334,6 +334,7 @@ final class ChunkHttpFlowTest extends PgFileCase
         $environment['SANDADMIN_WEB_WORKERS'] = '1';
         $environment['SANDADMIN_TASK_WORKERS'] = '1';
         $environment['SAND_FILE_URL_SECRET'] = str_repeat('http-flow-secret-', 3);
+        $environment['SAND_TEST_INTEGRATION_IDGEN'] = '1';
         $environment['SAND_IDGEN_NODE_RANGE'] = '0-1023';
         $environment['SAND_IDGEN_NODE_ID'] = '0';
         $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';

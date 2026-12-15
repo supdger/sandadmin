@@ -8,15 +8,10 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Contract\KernelApi\KernelApiVersion;
-use Sandadmin\Infra\Plugin\PluginResidue;
 
 /**
- * sand_system_plugin 的 DBAL 账本。SQL 口径与 PackageOps::apply 一致：
- * 行存在就更新否则插入，state 只写 installed/uninstalled；
- * host_constraint 记安装时宿主的 kernel_api 版本。
- * 不删数据的卸载同步 suspend 定时任务与扩展位覆盖，安装（含重装
- * 与失败回滚的账本恢复）同步 resume——与网页通道共用同一残留口径。
+ * sand_system_plugin 的 CLI 读取账本。写账全部委托 PackageOps 的唯一内核，
+ * 让安装登记、五态生命周期与残留任务在同一事务里落账；本类不再复制网页通道 SQL。
  */
 final class DbalPluginRegistry implements PluginRegistry
 {
@@ -52,51 +47,11 @@ final class DbalPluginRegistry implements PluginRegistry
 
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
-        $this->connection->transactional(function (Connection $connection) use ($app, $name, $version, $manifestSha256): void {
-            $kept = $connection->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$app]);
-            if ($kept === false) {
-                $connection->executeStatement(
-                    'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
-                    . ' VALUES (:code, :name, :version, :host, :sha, \'installed\')',
-                    [
-                        'code' => $app,
-                        'name' => $name,
-                        'version' => $version,
-                        'host' => KernelApiVersion::CURRENT,
-                        'sha' => $manifestSha256,
-                    ],
-                );
-            } else {
-                // 不删数据的卸载留 uninstalled 行，再装只更新，不插新行
-                $connection->executeStatement(
-                    'UPDATE sand_system_plugin SET name = :name, version = :version, manifest_sha256 = :sha,'
-                    . ' state = \'installed\', uninstall_time = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                    [
-                        'name' => $name,
-                        'version' => $version,
-                        'sha' => $manifestSha256,
-                        'code' => $app,
-                    ],
-                );
-            }
-            (new PluginResidue($connection))->resume($app, new \DateTimeImmutable());
-        });
+        (new PackageOps($this->connection))->recordPluginInstall($app, $name, $version, $manifestSha256);
     }
 
     public function recordUninstall(string $app, bool $purge): void
     {
-        if ($purge) {
-            $this->connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$app]);
-
-            return;
-        }
-        $this->connection->transactional(function (Connection $connection) use ($app): void {
-            $connection->executeStatement(
-                'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP,'
-                . ' update_time = CURRENT_TIMESTAMP WHERE code = ?',
-                [$app],
-            );
-            (new PluginResidue($connection))->suspend($app, new \DateTimeImmutable());
-        });
+        (new PackageOps($this->connection))->recordPluginUninstall($app, $purge);
     }
 }

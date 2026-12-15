@@ -419,6 +419,34 @@ paths:
       x-handler: 'app\controller\FileController::downloadObject'
       x-permission: public
       x-error-codes: [FILE_NOT_FOUND, PERMISSION_DENIED]
+      parameters:
+        - name: key
+          in: query
+          required: true
+          description: 组织隔离对象键，形如 org/<组织号>/<对象路径>。
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 240
+            pattern: '^org/[1-9][0-9]{0,18}/[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})*$'
+        - name: expires
+          in: query
+          required: true
+          description: 签名过期时间，Unix 秒级时间戳。
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 999999999999999999
+        - name: signature
+          in: query
+          required: true
+          description: 下载链接 HMAC-SHA256 签名，base64url 无填充编码。
+          schema:
+            type: string
+            minLength: 43
+            maxLength: 43
+            pattern: '^[A-Za-z0-9_-]{43}$'
       responses: {'200': {description: 文件二进制流；失败仍为 JSON 信封}}
   /api/admin/v1/files/{file_id}/download:
     get:

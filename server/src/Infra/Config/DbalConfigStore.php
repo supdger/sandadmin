@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Config;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Id\SnowflakeIssuer;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Config\ConfigScope;
 use Sandadmin\Module\Config\ConfigStore;
@@ -17,8 +18,10 @@ final class DbalConfigStore implements ConfigStore
 {
     private ?SqlDialect $dialect = null;
 
-    public function __construct(private readonly Connection $connection)
-    {
+    public function __construct(
+        private readonly Connection $connection,
+        private readonly SnowflakeIssuer $ids,
+    ) {
     }
 
     public function read(ConfigScope $scope, string $key): ?string
@@ -73,9 +76,9 @@ final class DbalConfigStore implements ConfigStore
     private function insertEvent(ConfigScope $scope, string $key, string $action): void
     {
         $this->connection->executeStatement(
-            'INSERT INTO sand_system_config_event (scope, owner_key, config_key, action)'
-            . ' VALUES (:scope, :owner_key, :config_key, :action)',
-            $this->params($scope, $key) + ['action' => $action],
+            'INSERT INTO sand_system_config_event (id, scope, owner_key, config_key, action)'
+            . ' VALUES (:id, :scope, :owner_key, :config_key, :action)',
+            $this->params($scope, $key) + ['id' => $this->ids->next(), 'action' => $action],
         );
     }
 

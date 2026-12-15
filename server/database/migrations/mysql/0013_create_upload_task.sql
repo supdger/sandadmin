@@ -3,7 +3,7 @@
 -- 目标数据库：MySQL 8.4+；MySQL DDL 多数隐式提交，失败按执行器半成品库纪律处理。
 
 CREATE TABLE sand_system_upload_task (
-    id             bigint       NOT NULL AUTO_INCREMENT,
+    id             bigint       NOT NULL,
     session_key    char(32)     NOT NULL,                -- 服务端生成的 32 位十六进制会话键
     org_id         bigint       NOT NULL,                -- 组织边界；对象键统一 org/<org_id>/ 前缀
     original_name  varchar(255) NOT NULL,
@@ -38,4 +38,4 @@ CREATE TABLE sand_system_upload_task (
         CHECK ((state = 'completed' AND complete_time IS NOT NULL AND file_id IS NOT NULL AND storage_key IS NOT NULL)
             OR (state <> 'completed'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
-  COMMENT='分片上传会话账本；终态只允许条件转换写入，过期清理由调度执行';
+  COMMENT='分片上传会话账本；id 使用应用雪花编号，终态只允许条件转换写入，过期清理由调度执行';
