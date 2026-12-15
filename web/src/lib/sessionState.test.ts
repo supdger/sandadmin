@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ME_QUERY_KEY } from '@/hooks/useMe';
 import { getCurrentOrgId, setCurrentOrgId } from './orgContext';
@@ -44,5 +44,24 @@ describe('sessionState', () => {
     expect(getCurrentOrgId()).toBeNull();
     expect(queryClient.getQueryData(['v1', 'roles'])).toBeUndefined();
     expect(getTabsState().tabs).toEqual([]);
+  });
+
+
+  it('换号原子覆写共享令牌，不先删除旧令牌', () => {
+    const removeSpy = vi.spyOn(Storage.prototype, 'removeItem');
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem');
+    setToken('old-token');
+    removeSpy.mockClear();
+    setSpy.mockClear();
+
+    replaceSessionToken('new-token', new QueryClient());
+
+    const tokenRemoveCalls = removeSpy.mock.calls.filter(([key]) => key === 'sandadmin.token');
+    const tokenSetCalls = setSpy.mock.calls.filter(([key]) => key === 'sandadmin.token');
+    expect(tokenRemoveCalls).toEqual([]);
+    expect(tokenSetCalls).toEqual([['sandadmin.token', 'new-token']]);
+    expect(getToken()).toBe('new-token');
+    removeSpy.mockRestore();
+    setSpy.mockRestore();
   });
 });

@@ -2,7 +2,7 @@ import type { ZodType } from 'zod';
 
 import { env } from '@/config/env';
 import i18n from '@/i18n/i18n';
-import { getAuthSessionEpoch, getToken, isCurrentAuthEpoch } from './authToken';
+import { getAuthSessionEpoch, getToken, isCurrentAuthEpoch, reconcileSessionExpiry } from './authToken';
 import { eventBus } from './eventBus';
 import { getCurrentOrgEpoch, getCurrentOrgId } from './orgContext';
 import { hasSudoApprovalHandler, requestSudoApproval } from './sudoFlow';
@@ -218,13 +218,12 @@ const SESSION_EXPIRED_CODES = new Set(['UNAUTHENTICATED', 'SESSION_EXPIRED']);
  */
 function dispatchAdminError(
   error: AdminApiError,
-  options: { skipSudo?: boolean; sessionEpoch: number },
+  options: { skipSudo?: boolean; authSnapshot: AuthContextSnapshot },
 ): void {
   if (
     (error.httpStatus === 401 || SESSION_EXPIRED_CODES.has(error.code))
-    && isCurrentAuthEpoch(options.sessionEpoch)
   ) {
-    eventBus.emit('session:expired', { message: error.message });
+    reconcileSessionExpiry(options.authSnapshot.epoch, options.authSnapshot.token, error.message);
   }
   if (error.code === 'SUDO_REQUIRED' && options?.skipSudo !== true) {
     eventBus.emit('sudo:required', { error });
@@ -266,13 +265,11 @@ async function request<T>(
     if (idempotencyKey !== null) {
       headers['Idempotency-Key'] = idempotencyKey;
     }
-    const orgId = getCurrentOrgId();
-    if (orgId !== null) {
-      headers['X-Org-Id'] = orgId;
+    if (authSnapshot.orgId !== null) {
+      headers['X-Org-Id'] = authSnapshot.orgId;
     }
-    const token = getToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    if (authSnapshot.token) {
+      headers.Authorization = `Bearer ${authSnapshot.token}`;
     }
 
     let res: Response;
@@ -322,7 +319,7 @@ async function request<T>(
           httpStatus: status,
           retryAfterMs,
         });
-        dispatchAdminError(error, { sessionEpoch: authSnapshot.epoch });
+        dispatchAdminError(error, { authSnapshot });
         throw error;
       }
       const error = new AdminApiError({
@@ -352,7 +349,7 @@ async function request<T>(
       }
       dispatchAdminError(error, {
         skipSudo: sudoHandled || (error.code === 'SUDO_REQUIRED' && !isSameAuthContext(authSnapshot)),
-        sessionEpoch: authSnapshot.epoch,
+        authSnapshot,
       });
       throw error;
     }
@@ -394,13 +391,11 @@ async function requestDownload(
   try {
     const headers: Record<string, string> = { Accept: '*/*' };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
-    const orgId = getCurrentOrgId();
-    if (orgId !== null) {
-      headers['X-Org-Id'] = orgId;
+    if (authSnapshot.orgId !== null) {
+      headers['X-Org-Id'] = authSnapshot.orgId;
     }
-    const token = getToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    if (authSnapshot.token) {
+      headers.Authorization = `Bearer ${authSnapshot.token}`;
     }
 
     let res: Response;
@@ -431,7 +426,7 @@ async function requestDownload(
       const requestId = payload?.request_id ?? res.headers.get('x-request-id') ?? undefined;
       if (status >= 500 || !payload || typeof payload.code !== 'string') {
         const error = systemError({ requestId, method: 'GET', url, httpStatus: status, retryAfterMs });
-        dispatchAdminError(error, { sessionEpoch: authSnapshot.epoch });
+        dispatchAdminError(error, { authSnapshot });
         throw error;
       }
       const error = new AdminApiError({
@@ -457,7 +452,7 @@ async function requestDownload(
       }
       dispatchAdminError(error, {
         skipSudo: sudoHandled || (error.code === 'SUDO_REQUIRED' && !isSameAuthContext(authSnapshot)),
-        sessionEpoch: authSnapshot.epoch,
+        authSnapshot,
       });
       throw error;
     }
@@ -523,13 +518,11 @@ export async function adminUpload<T>(
       'Idempotency-Key': idempotencyKey,
     };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
-    const orgId = getCurrentOrgId();
-    if (orgId !== null) {
-      headers['X-Org-Id'] = orgId;
+    if (authSnapshot.orgId !== null) {
+      headers['X-Org-Id'] = authSnapshot.orgId;
     }
-    const token = getToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    if (authSnapshot.token) {
+      headers.Authorization = `Bearer ${authSnapshot.token}`;
     }
 
     let res: Response;
@@ -569,7 +562,7 @@ export async function adminUpload<T>(
           httpStatus: status,
           retryAfterMs,
         });
-        dispatchAdminError(error, { sessionEpoch: authSnapshot.epoch });
+        dispatchAdminError(error, { authSnapshot });
         throw error;
       }
       const error = new AdminApiError({
@@ -599,7 +592,7 @@ export async function adminUpload<T>(
       }
       dispatchAdminError(error, {
         skipSudo: sudoHandled || (error.code === 'SUDO_REQUIRED' && !isSameAuthContext(authSnapshot)),
-        sessionEpoch: authSnapshot.epoch,
+        authSnapshot,
       });
       throw error;
     }

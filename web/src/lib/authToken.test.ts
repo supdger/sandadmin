@@ -33,4 +33,10 @@ describe('authToken', () => {
     window.localStorage.setItem('sandadmin.token', 'undefined');
     expect(getToken()).toBeNull();
   });
+
+
+  it('treats an empty string in storage as no token', () => {
+    window.localStorage.setItem('sandadmin.token', '');
+    expect(getToken()).toBeNull();
+  });
 });

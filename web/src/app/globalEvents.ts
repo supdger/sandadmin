@@ -5,7 +5,7 @@ import { MY_MENUS_QUERY_KEY } from '@/api/v1/me';
 import { ME_QUERY_KEY } from '@/hooks/useMe';
 import { subscribeAuthzVersion } from '@/lib/adminClient';
 import { onAppEvent } from '@/lib/eventBus';
-import { clearToken } from '@/lib/authToken';
+import { clearToken, getToken } from '@/lib/authToken';
 import { clearSessionCacheState, clearSessionState } from '@/lib/sessionState';
 import { loginUrl, PATH_LOGIN, PATH_SECURITY_MFA } from '@/routes/paths';
 
@@ -36,10 +36,12 @@ export function bindGlobalEvents(router: NavigateTarget, queryClient: QueryClien
       router.navigate(loginUrl(`${pathname}${search}`), { replace: true });
     }
   });
-  const offTokenChanged = onAppEvent('session:token-changed', ({ hasToken }) => {
+  const offTokenChanged = onAppEvent('session:token-changed', () => {
     const { pathname, search } = router.state.location;
+    // storage 事件可能是滞后快照，能否登出只认此刻共享存储里的最新令牌。
+    const latestToken = getToken();
     clearSessionCacheState(queryClient);
-    if (!hasToken) {
+    if (latestToken === null) {
       clearToken();
       if (pathname !== PATH_LOGIN) {
         router.navigate(loginUrl(`${pathname}${search}`), { replace: true });

@@ -23,8 +23,8 @@ export function clearSessionState(queryClient: QueryClient = appQueryClient): vo
   clearSessionCacheState(queryClient);
 }
 
-/** 先清旧账号本地态再写新令牌，避免受保护页面读到上一账号缓存。 */
+/** 清旧账号本地态后直接原子覆写新令牌，避免跨标签页先看到一条令牌删除事件。 */
 export function replaceSessionToken(token: string, queryClient?: QueryClient): void {
-  clearSessionState(queryClient);
+  clearSessionCacheState(queryClient);
   setToken(token);
 }

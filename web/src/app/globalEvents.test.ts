@@ -79,6 +79,7 @@ describe('bindGlobalEvents', () => {
     const unbind = bindGlobalEvents(router, queryClient);
     const epochBefore = getAuthSessionEpoch();
 
+    window.localStorage.removeItem('sandadmin.token');
     window.dispatchEvent(new StorageEvent('storage', {
       key: 'sandadmin.token',
       oldValue: 'old-token',
@@ -117,6 +118,34 @@ describe('bindGlobalEvents', () => {
     }));
 
     expect(getAuthSessionEpoch()).toBeGreaterThan(epochBefore);
+    expect(getToken()).toBe('new-token');
+    expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeUndefined();
+    expect(getCurrentOrgId()).toBeNull();
+    expect(getTabsState().tabs).toEqual([]);
+    expect(router.navigate).not.toHaveBeenCalled();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ME_QUERY_KEY });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: MY_MENUS_QUERY_KEY });
+    unbind();
+  });
+
+
+  it('滞后的令牌删除事件不会反向清掉已写入的新令牌', () => {
+    setToken('old-token');
+    setCurrentOrgId('org-old');
+    openTab({ key: '/system/user', path: '/system/user', title: '用户' });
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(ME_QUERY_KEY, { id: 'u-old', permissions: ['*'] });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const router = fakeRouter('/system/user');
+    const unbind = bindGlobalEvents(router, queryClient);
+
+    window.localStorage.setItem('sandadmin.token', 'new-token');
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: 'sandadmin.token',
+      oldValue: 'old-token',
+      newValue: null,
+    }));
+
     expect(getToken()).toBe('new-token');
     expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeUndefined();
     expect(getCurrentOrgId()).toBeNull();

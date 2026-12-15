@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env } from '@/config/env';
 import { bindGlobalEvents } from '@/app/globalEvents';
 import { ME_QUERY_KEY } from '@/hooks/useMe';
-import { clearToken, getToken, setToken } from '@/lib/authToken';
+import { clearToken, getAuthSessionEpoch, getToken, setToken } from '@/lib/authToken';
 import { onAppEvent } from '@/lib/eventBus';
 import { getCurrentOrgId, setCurrentOrgId } from '@/lib/orgContext';
 import { server } from '@/mocks/server';
@@ -77,5 +77,39 @@ describe('streamSandAiMessage', () => {
     expect(onError).toHaveBeenCalledWith('旧账号会话已过期');
     expect(getToken()).toBe('new-token');
     unsubscribe();
+  });
+
+
+  it('共享令牌已换但 storage 事件未到时，流式迟到 401 不删新令牌', async () => {
+    let releaseResponse!: () => void;
+    const responseGate = new Promise<void>((resolve) => {
+      releaseResponse = resolve;
+    });
+    server.use(
+      http.post(streamUrl, async () => {
+        await responseGate;
+        return HttpResponse.json({ message: '旧账号会话已过期' }, { status: 401 });
+      }),
+    );
+    const expiredHandler = vi.fn();
+    const tokenChangedHandler = vi.fn();
+    const offExpired = onAppEvent('session:expired', expiredHandler);
+    const offTokenChanged = onAppEvent('session:token-changed', tokenChangedHandler);
+    const onError = vi.fn();
+
+    setToken('old-token');
+    const epochBefore = getAuthSessionEpoch();
+    const pending = streamSandAiMessage('c-1', '你好', { onError });
+    window.localStorage.setItem('sandadmin.token', 'new-token');
+    expect(getAuthSessionEpoch()).toBe(epochBefore);
+    releaseResponse();
+    await pending;
+
+    expect(expiredHandler).not.toHaveBeenCalled();
+    expect(tokenChangedHandler).toHaveBeenCalledWith({ hasToken: true });
+    expect(onError).toHaveBeenCalledWith('旧账号会话已过期');
+    expect(getToken()).toBe('new-token');
+    offExpired();
+    offTokenChanged();
   });
 });
