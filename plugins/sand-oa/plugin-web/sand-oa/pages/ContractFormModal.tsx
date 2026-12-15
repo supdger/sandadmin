@@ -33,7 +33,16 @@ export function ContractFormModal({ visible, contract, onClose, onSaved }: Contr
   const isEdit = contract !== null;
   const assetsQuery = useQuery({
     queryKey: ['sand-oa', 'asset-options'],
-    queryFn: () => listOaAssets({ asset_type: 'room', page: 1, page_size: 100 }),
+    queryFn: async () => {
+      const first = await listOaAssets({ asset_type: 'room', page: 1, page_size: 100 });
+      const items = [...first.items];
+      const pages = Math.ceil(first.total / first.page_size);
+      for (let page = 2; page <= pages; page += 1) {
+        const next = await listOaAssets({ asset_type: 'room', page, page_size: 100 });
+        items.push(...next.items);
+      }
+      return { ...first, items };
+    },
   });
 
   useEffect(() => {
@@ -124,7 +133,7 @@ export function ContractFormModal({ visible, contract, onClose, onSaved }: Contr
           multiple
           filter
           rules={[{ required: true, message: t('validation.assetsRequired') }]}
-          optionList={(assetsQuery.data?.items ?? []).map((asset) => ({
+          optionList={(assetsQuery.data?.items ?? []).filter((asset) => asset.spatial_node_id !== null).map((asset) => ({
             value: asset.id,
             label: `${asset.asset_code} · ${asset.asset_name}`,
           }))}
