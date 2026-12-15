@@ -16,7 +16,15 @@ use SandSpatial\Floorplan\Exception\NotFoundException;
 use SandSpatial\Floorplan\Exception\ValidationException;
 use SandSpatial\Floorplan\Infra\FloorPlanStore;
 
-/** 楼层平面图整层原子保存与历史版本服务。 */
+/**
+ * 楼层平面图整层原子保存与历史版本服务。
+ *
+ * @phpstan-type FloorPlanLayoutArray array{vertices: list<array{key:string,x:float,y:float}>, regions: list<array{key:string,vertex_keys:list<string>}>}
+ * @phpstan-type FloorPlanBindingArray array{id:string,floor_plan_id:string,floor_node_id:string,region_key:string,room_node_id:string,area_ratio:float|null}
+ * @phpstan-type FloorPlanArray array{id:string|null,floor_node_id:string,bg_file_id:string|null,bg_image_url:string|null,aspect_ratio:float|null,version:int,layout:FloorPlanLayoutArray,bindings:list<FloorPlanBindingArray>,update_time:string|null}
+ * @phpstan-type RevisionBindingArray array{region_key:string,room_node_id:string,area_ratio:float|null}
+ * @phpstan-type FloorPlanRevisionArray array{id:string,floor_plan_id:string,version:int,bg_image_url:string|null,layout:FloorPlanLayoutArray,bindings:list<RevisionBindingArray>,saved_by:string,create_time:string}
+ */
 final class FloorPlanService
 {
     public const HISTORY_KEEP = 20;
@@ -30,7 +38,7 @@ final class FloorPlanService
     ) {
     }
 
-    /** @return array<string, mixed> */
+    /** @return FloorPlanArray */
     public function plan(int $floorNodeId): array
     {
         $plan = $this->store->findPlan($floorNodeId);
@@ -54,7 +62,7 @@ final class FloorPlanService
     /**
      * @param array<string, mixed> $layoutInput
      * @param list<array<string, mixed>> $bindingInput
-     * @return array<string, mixed>
+     * @return FloorPlanArray
      */
     public function save(
         int $floorNodeId,
@@ -73,7 +81,7 @@ final class FloorPlanService
         $now = $this->clock->now();
 
         try {
-            /** @var array<string, mixed> $result */
+            /** @var FloorPlanArray $result */
             $result = $this->connection->transactional(function () use (
                 $floorNodeId,
                 $expectedVersion,
@@ -151,7 +159,7 @@ final class FloorPlanService
         }
     }
 
-    /** @return list<array<string, mixed>> */
+    /** @return list<FloorPlanRevisionArray> */
     public function revisions(int $floorNodeId): array
     {
         $plan = $this->store->findPlan($floorNodeId);
@@ -167,12 +175,12 @@ final class FloorPlanService
         return $out;
     }
 
-    /** @return array<string, mixed> */
+    /** @return FloorPlanArray */
     public function restore(int $floorNodeId, int $revisionId, int $expectedVersion, string $savedBy): array
     {
         $now = $this->clock->now();
         try {
-            /** @var array<string, mixed> $result */
+            /** @var FloorPlanArray $result */
             $result = $this->connection->transactional(function () use ($floorNodeId, $revisionId, $expectedVersion, $savedBy, $now): array {
                 $existing = $this->store->findPlan($floorNodeId);
                 if ($existing === null) {
@@ -264,11 +272,11 @@ final class FloorPlanService
 
     /**
      * @param array<string, mixed> $plan
-     * @return array<string, mixed>
+     * @return FloorPlanArray
      */
     private function presentPlan(array $plan): array
     {
-        $layout = json_decode(self::stringValue($plan['layout_json']), true);
+        $layout = $this->validator->layoutFromJson(self::stringValue($plan['layout_json']));
         $bindings = [];
         foreach ($this->store->bindingsOf(self::intValue($plan['id'])) as $row) {
             $bindings[] = [
@@ -288,7 +296,7 @@ final class FloorPlanService
             'bg_image_url' => self::nullableString($plan['bg_image_url']),
             'aspect_ratio' => self::floatOrNull($plan['aspect_ratio']),
             'version' => self::intValue($plan['version']),
-            'layout' => is_array($layout) ? $layout : ['vertices' => [], 'regions' => []],
+            'layout' => $layout,
             'bindings' => $bindings,
             'update_time' => self::stringValue($plan['update_time']),
         ];
@@ -296,24 +304,19 @@ final class FloorPlanService
 
     /**
      * @param array<string, mixed> $row
-     * @return array<string, mixed>
+     * @return FloorPlanRevisionArray
      */
     private function presentRevision(array $row): array
     {
-        $layout = json_decode(self::stringValue($row['layout_json']), true);
-        $decodedBindings = json_decode(self::stringValue($row['bindings_json']), true);
+        $layout = $this->validator->layoutFromJson(self::stringValue($row['layout_json']));
+        $storedBindings = $this->validator->bindingsFromJson(self::stringValue($row['bindings_json']), $layout);
         $bindings = [];
-        if (is_array($decodedBindings)) {
-            foreach ($decodedBindings as $binding) {
-                if (!is_array($binding)) {
-                    continue;
-                }
-                $bindings[] = [
-                    'region_key' => self::stringValue($binding['region_key'] ?? ''),
-                    'room_node_id' => self::stringValue($binding['room_node_id'] ?? ''),
-                    'area_ratio' => self::floatOrNull($binding['area_ratio'] ?? null),
-                ];
-            }
+        foreach ($storedBindings as $binding) {
+            $bindings[] = [
+                'region_key' => $binding['region_key'],
+                'room_node_id' => (string) $binding['room_node_id'],
+                'area_ratio' => $binding['area_ratio'],
+            ];
         }
 
         return [
@@ -321,7 +324,7 @@ final class FloorPlanService
             'floor_plan_id' => self::stringValue($row['floor_plan_id']),
             'version' => self::intValue($row['version']),
             'bg_image_url' => self::nullableString($row['bg_image_url']),
-            'layout' => is_array($layout) ? $layout : ['vertices' => [], 'regions' => []],
+            'layout' => $layout,
             'bindings' => $bindings,
             'saved_by' => self::stringValue($row['saved_by']),
             'create_time' => self::stringValue($row['create_time']),

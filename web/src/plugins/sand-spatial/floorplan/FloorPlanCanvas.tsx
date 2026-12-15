@@ -8,6 +8,7 @@ import {
   moveSharedVertex,
   normalizePoint,
   pruneUnusedVertices,
+  regionArea,
   regionCentroid,
   regionPoints,
   roomStatusPresentation,
@@ -97,7 +98,12 @@ export function FloorPlanCanvas({
   ];
 
   function commit(nextLayout: FloorPlanLayout, nextBindings = bindings): void {
-    onChange?.(nextLayout, nextBindings);
+    const regionByKey = new Map(nextLayout.regions.map((region) => [region.key, region]));
+    const measuredBindings = nextBindings.map((binding) => {
+      const region = regionByKey.get(binding.region_key);
+      return region ? { ...binding, area_ratio: regionArea(region, nextLayout) } : binding;
+    });
+    onChange?.(nextLayout, measuredBindings);
   }
 
   function svgPoint(event: ReactMouseEvent<SVGSVGElement>): Point {

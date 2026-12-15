@@ -135,7 +135,7 @@ final class FloorPlanController
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
-    /** @param array<string, string> $fields */
+    /** @param array<string, list<string>> $fields */
     private function failure(int $status, string $code, string $message, array $fields, string $requestId): Response
     {
         return new Response($status, ['Content-Type' => 'application/json; charset=utf-8'], json_encode([

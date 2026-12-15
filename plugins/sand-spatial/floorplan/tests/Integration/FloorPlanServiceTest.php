@@ -78,7 +78,7 @@ final class FloorPlanServiceTest extends PlanTestCase
         self::assertSame('101', $saved['bindings'][0]['room_node_id']);
         self::assertSame(
             0,
-            (int) $this->connection->fetchOne('SELECT COUNT(*) FROM spatial_floor_plan_bindings WHERE room_node_id = 102'),
+            $this->countRows('SELECT COUNT(*) FROM spatial_floor_plan_bindings WHERE room_node_id = 102'),
         );
     }
 
@@ -95,7 +95,7 @@ final class FloorPlanServiceTest extends PlanTestCase
         self::assertCount(FloorPlanService::HISTORY_KEEP, $revisions);
         self::assertSame(25, $revisions[0]['version']);
         self::assertSame(6, $revisions[19]['version']);
-        self::assertSame(20, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM spatial_floor_plan_revisions'));
+        self::assertSame(20, $this->countRows('SELECT COUNT(*) FROM spatial_floor_plan_revisions'));
     }
 
     public function testRestoreCreatesNewVersionWithSnapshotContent(): void
@@ -124,5 +124,17 @@ final class FloorPlanServiceTest extends PlanTestCase
 
         $this->expectException(ConflictException::class);
         $this->service->restore(11, (int) $revision['id'], 1, '9');
+    }
+
+    private function countRows(string $sql): int
+    {
+        $value = $this->connection->fetchOne($sql);
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value) && ctype_digit($value)) {
+            return (int) $value;
+        }
+        throw new \RuntimeException('统计查询结果不是整数');
     }
 }

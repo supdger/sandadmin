@@ -38,7 +38,7 @@ abstract class PlanTestCase extends TestCase
         parent::tearDown();
     }
 
-    /** @return array<string, mixed> */
+    /** @return array{vertices: list<array{key:string,x:float,y:float}>, regions: list<array{key:string,vertex_keys:list<string>}>} */
     protected function layout(string $regionKey = 'r1'): array
     {
         return [
@@ -54,7 +54,7 @@ abstract class PlanTestCase extends TestCase
         ];
     }
 
-    /** @return array<string, mixed> */
+    /** @return array{vertices: list<array{key:string,x:float,y:float}>, regions: list<array{key:string,vertex_keys:list<string>}>} */
     protected function twoRegionLayout(): array
     {
         return [
@@ -73,7 +73,7 @@ abstract class PlanTestCase extends TestCase
         ];
     }
 
-    /** @return list<array<string, mixed>> */
+    /** @return list<array{region_key:string,room_node_id:int,area_ratio:int}> */
     protected function bindings(string $regionKey = 'r1', int $roomNodeId = 101): array
     {
         return [['region_key' => $regionKey, 'room_node_id' => $roomNodeId, 'area_ratio' => 1]];

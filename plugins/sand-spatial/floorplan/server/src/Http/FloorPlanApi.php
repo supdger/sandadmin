@@ -123,6 +123,9 @@ final class FloorPlanApi
         if (!is_string($value) || strlen($value) > 2048 || str_contains($value, "\0")) {
             throw new ValidationException('底图地址格式不正确', [$field => '长度不能超过 2048']);
         }
+        if (!str_starts_with($value, '/') && !preg_match('/^https?:\/\//i', $value)) {
+            throw new ValidationException('底图地址必须是站内路径或 HTTP/HTTPS 地址', [$field => '必须是站内路径或 HTTP/HTTPS 地址']);
+        }
 
         return $value;
     }

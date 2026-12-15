@@ -9,13 +9,22 @@ namespace SandSpatial\Floorplan\Exception;
 
 class FloorPlanException extends \RuntimeException
 {
-    /** @param array<string, string> $fields */
-    public function __construct(
-        public readonly string $errorCode,
-        string $message,
-        public readonly int $status,
-        public readonly array $fields = [],
-    ) {
+    public readonly string $errorCode;
+    public readonly int $status;
+
+    /** @var array<string, list<string>> */
+    public readonly array $fields;
+
+    /** @param array<string, string|list<string>> $fields */
+    public function __construct(string $errorCode, string $message, int $status, array $fields = [])
+    {
         parent::__construct($message);
+        $this->errorCode = $errorCode;
+        $this->status = $status;
+        $normalized = [];
+        foreach ($fields as $field => $messages) {
+            $normalized[$field] = is_string($messages) ? [$messages] : $messages;
+        }
+        $this->fields = $normalized;
     }
 }

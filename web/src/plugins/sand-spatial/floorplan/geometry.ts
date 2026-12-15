@@ -197,9 +197,8 @@ export function mergeRegions(
   if (keptRoomId && !boundRoomIds.includes(keptRoomId)) {
     throw new Error('保留房间不在被合并区域内');
   }
-  const ratioSum = selectedBindings.reduce((sum, binding) => sum + (binding.area_ratio ?? 0), 0);
   const mergedBinding = keptRoomId
-    ? [{ region_key: targetKey, room_node_id: keptRoomId, area_ratio: Math.min(1, ratioSum || 1) }]
+    ? [{ region_key: targetKey, room_node_id: keptRoomId, area_ratio: regionArea(mergedRegion, nextLayout) }]
     : [];
   const unboundRoomIds = boundRoomIds.filter((roomId) => roomId !== keptRoomId);
 

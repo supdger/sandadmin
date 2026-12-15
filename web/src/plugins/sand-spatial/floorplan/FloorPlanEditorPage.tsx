@@ -223,7 +223,7 @@ export default function FloorPlanEditorPage({
           <Input
             style={{ width: 300 }}
             value={draft.bg_image_url ?? ''}
-            onChange={(value) => updateDraft({ bg_image_url: value || null })}
+            onChange={(value) => updateDraft({ bg_image_url: value || null, bg_file_id: null })}
             placeholder="也可以直接填写底图 URL"
           />
           <label>
