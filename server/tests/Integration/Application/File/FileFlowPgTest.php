@@ -26,6 +26,7 @@ use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\PdoFileRepository;
 use Sandadmin\Http\PrincipalFactory;
+use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Http\SessionPrincipalProvider;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
@@ -53,6 +54,7 @@ final class FileFlowPgTest extends PgFileCase
     protected function setUp(): void
     {
         parent::setUp();
+        (new RequestContextStore())->clear();
         $this->root = FileKit::scratchRoot();
         $this->storage = FileKit::storage($this->root);
         $this->repository = new PdoFileRepository(self::pdo());
@@ -61,6 +63,7 @@ final class FileFlowPgTest extends PgFileCase
 
     protected function tearDown(): void
     {
+        (new RequestContextStore())->clear();
         FileKit::removeTree($this->root);
     }
 
@@ -118,6 +121,7 @@ final class FileFlowPgTest extends PgFileCase
             $actor = $provider->actor($request);
             self::assertNotNull($actor);
             self::assertSame(self::$userId, $actor->userId);
+            self::assertSame((string) self::$userId, (new RequestContextStore())->get()?->user?->id);
             $taskActor = (new PrincipalTaskActorProvider(new SessionPrincipalProvider($database->dbal())))->actor($request);
             self::assertNotNull($taskActor);
             self::assertSame(self::$userId, $taskActor->userId);

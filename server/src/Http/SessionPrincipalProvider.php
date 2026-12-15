@@ -8,17 +8,31 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Domain\Auth\AuthenticatedUser;
+use Sandadmin\Domain\Auth\Authenticator;
+use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Auth\SessionCookie;
-use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Domain\Exception\SessionExpiredException;
+use Sandadmin\Domain\Exception\UnauthenticatedException;
+use Sandadmin\Infra\Auth\SessionAuthenticator;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use support\Request;
 
-/** 从服务端会话表解析当前后台操作人；令牌只认 HttpOnly 会话 Cookie。 */
+/** 从 RequestContext 或共享数据库会话校验器解析当前后台操作人。 */
 final readonly class SessionPrincipalProvider implements PrincipalProvider
 {
-    public function __construct(private Connection $connection)
-    {
+    private Authenticator $authenticator;
+
+    private RequestContextStore $contexts;
+
+    public function __construct(
+        private Connection $connection,
+        ?Authenticator $authenticator = null,
+        ?RequestContextStore $contexts = null,
+    ) {
+        $this->authenticator = $authenticator ?? new SessionAuthenticator($connection);
+        $this->contexts = $contexts ?? new RequestContextStore();
     }
 
     public function resolve(object $request): ?OrgActor
@@ -26,42 +40,22 @@ final readonly class SessionPrincipalProvider implements PrincipalProvider
         if (!$request instanceof Request) {
             return null;
         }
-        $token = $request->cookie(SessionCookie::NAME);
-        if (!is_string($token) || preg_match('/^[a-f0-9]{64}$/', $token) !== 1) {
+        $user = $this->user($request);
+        if (!$user instanceof AuthenticatedUser) {
             return null;
         }
-
-        $dialect = SqlDialect::fromConnection($this->connection);
-        $adminIdle = $dialect->intervalExpression(30, 'minutes');
-        $normalIdle = $dialect->intervalExpression(120, 'minutes');
-        $absoluteLife = $dialect->intervalExpression(12, 'hours');
+        $userId = (int) $user->id;
+        if ($userId < 1) {
+            return null;
+        }
         $row = $this->connection->fetchAssociative(
-            'SELECT u.id, u.nickname, u.dept_id, u.is_super'
-            . ' FROM sand_system_session s'
-            . ' INNER JOIN sand_system_user u ON u.id = s.user_id'
-            . ' WHERE s.token_hash = :token_hash'
-            . ' AND s.revoked_time IS NULL'
-            . ' AND s.expire_time > CURRENT_TIMESTAMP'
-            . ' AND s.create_time > CURRENT_TIMESTAMP - ' . $absoluteLife
-            . ' AND ('
-            . ' ((u.is_super OR u.is_admin) AND s.last_active_time > CURRENT_TIMESTAMP - ' . $adminIdle . ')'
-            . ' OR (NOT (u.is_super OR u.is_admin) AND s.last_active_time > CURRENT_TIMESTAMP - ' . $normalIdle . ')'
-            . ' )'
-            . ' AND u.status = 1'
-            . ' AND u.delete_time IS NULL'
+            'SELECT id, nickname, dept_id, is_super'
+            . ' FROM sand_system_user'
+            . ' WHERE id = :user_id AND status = 1 AND delete_time IS NULL'
             . ' LIMIT 1',
-            ['token_hash' => hash('sha256', $token)],
+            ['user_id' => $userId],
         );
         if (!is_array($row)) {
-            return null;
-        }
-        $this->connection->executeStatement(
-            'UPDATE sand_system_session SET last_active_time = CURRENT_TIMESTAMP'
-            . ' WHERE token_hash = :token_hash AND revoked_time IS NULL',
-            ['token_hash' => hash('sha256', $token)],
-        );
-        $userId = OrgSql::int($row['id'] ?? null);
-        if ($userId < 1) {
             return null;
         }
         $isSuper = self::truthy($row['is_super'] ?? null);
@@ -73,6 +67,32 @@ final readonly class SessionPrincipalProvider implements PrincipalProvider
             $isSuper,
             $isSuper ? ['*'] : $this->permissions($userId),
         );
+    }
+
+    private function user(Request $request): ?AuthenticatedUser
+    {
+        $context = $this->contexts->ensure($request);
+        if ($context->user instanceof AuthenticatedUser) {
+            return $context->user;
+        }
+        $token = $request->cookie(SessionCookie::NAME);
+        if (!is_string($token)) {
+            return null;
+        }
+        try {
+            $user = $this->authenticator->authenticate(trim($token));
+        } catch (UnauthenticatedException|SessionExpiredException) {
+            return null;
+        }
+        $this->contexts->set(new RequestContext(
+            $user,
+            $context->requestId,
+            $context->traceId,
+            $context->traceState,
+            $context->traceFlags,
+        ));
+
+        return $user;
     }
 
     /** @return list<string> */
