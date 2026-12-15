@@ -171,23 +171,30 @@ final class LeaseStatusService
             $today = BusinessClock::today();
             $contracts = $this->repository->dueActiveContracts($today);
             $now = gmdate('Y-m-d H:i:s');
+            $closed = 0;
             foreach ($contracts as $contract) {
-                $items = $this->repository->contractItems((int) $contract['id']);
-                $this->repository->releaseOpenItems((int) $contract['id'], $now);
-                $closedStatus = $this->repository->hasActiveChildContract((int) $contract['id']) ? 'renewed' : 'expired';
-                $this->repository->updateContract((int) $contract['id'], [
+                $contractId = (int) $contract['id'];
+                $locked = $this->repository->findContract($contractId, true);
+                if (!is_array($locked) || ($locked['contract_status'] ?? '') !== 'active' || (string) $locked['end_date'] >= $today) {
+                    continue;
+                }
+                $items = $this->repository->contractItems($contractId);
+                $this->repository->releaseOpenItems($contractId, $now);
+                $closedStatus = $this->repository->hasActiveChildContract($contractId) ? 'renewed' : 'expired';
+                $this->repository->updateContract($contractId, [
                     'contract_status' => $closedStatus,
                     'update_time' => $now,
                 ]);
+                $closed++;
                 foreach ($items as $item) {
                     $nodeId = (int) ($item['spatial_node_id'] ?? 0);
                     if ($nodeId > 0) {
-                        $this->spatialBridge->release($this->repository->pdo(), $nodeId, 'oa_contract', (int) $contract['id']);
+                        $this->spatialBridge->release($this->repository->pdo(), $nodeId, 'oa_contract', $contractId);
                     }
                     $this->repository->insertLog([
                         'id' => $this->ids->next(),
                         'asset_id' => (int) $item['asset_id'],
-                        'contract_id' => (int) $contract['id'],
+                        'contract_id' => $contractId,
                         'action' => 'auto_expire',
                         'old_status' => 'active',
                         'new_status' => $closedStatus,
@@ -200,7 +207,7 @@ final class LeaseStatusService
                 }
             }
 
-            return count($contracts);
+            return $closed;
         });
     }
 

@@ -289,6 +289,7 @@ final class SandOaIntegrationTest extends TestCase
         $this->app->contracts->activate((int) $contract['id'], $this->actor);
 
         self::assertSame(1, $this->app->leaseStatuses->closeExpired());
+        self::assertSame(0, $this->app->leaseStatuses->closeExpired());
         self::assertSame('expired', $this->app->contracts->detail((int) $contract['id'])['contract_status']);
         $batch = $this->app->leaseStatuses->batchBySpatialNodes([95501]);
         self::assertSame('vacant', $batch[0]['lease_status']);
@@ -296,6 +297,7 @@ final class SandOaIntegrationTest extends TestCase
         self::assertSame(1, $released);
         $logs = $this->app->leaseStatuses->logs((int) $asset['id']);
         self::assertSame('auto_expire', $logs[0]['action']);
+        self::assertSame(1, count(array_filter($logs, static fn(array $row): bool => $row['action'] === 'auto_expire')));
     }
 
     public function testMigrationDownAndReupgrade(): void
