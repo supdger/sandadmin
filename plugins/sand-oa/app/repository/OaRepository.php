@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace plugin\sandoa\app\repository;
 
 use PDO;
+use plugin\sandoa\app\support\BusinessClock;
 
 /** oa_* 表仓储：字段名单点白名单，所有输入都走参数绑定。 */
 final class OaRepository
@@ -292,6 +293,20 @@ final class OaRepository
         $statement->execute([$releasedAt, $releasedAt, $contractId]);
     }
 
+    public function updateOpenItemDates(int $contractId, string $startDate, string $endDate, string $updatedAt): void
+    {
+        $statement = $this->pdo->prepare('UPDATE oa_contract_assets SET item_start_date = ?, item_end_date = ?, update_time = ? WHERE contract_id = ? AND released_at IS NULL AND delete_time IS NULL');
+        $statement->execute([$startDate, $endDate, $updatedAt, $contractId]);
+    }
+
+    public function hasActiveChildContract(int $contractId): bool
+    {
+        $statement = $this->pdo->prepare("SELECT id FROM oa_contracts WHERE parent_contract_id = ? AND contract_status = 'active' AND delete_time IS NULL LIMIT 1");
+        $statement->execute([$contractId]);
+
+        return $statement->fetch(PDO::FETCH_ASSOC) !== false;
+    }
+
     /** @return list<array<string, mixed>> */
     public function assetsBySpatialNodes(array $nodeIds): array
     {
@@ -341,8 +356,8 @@ final class OaRepository
             $params[] = (string) $filters['asset_type'];
         }
         if (is_string($filters['lease_status'] ?? null) && (string) $filters['lease_status'] !== '') {
-            $today = gmdate('Y-m-d');
-            $boundary = gmdate('Y-m-d', strtotime('+30 days'));
+            $today = BusinessClock::today();
+            $boundary = BusinessClock::dateOffset(30);
             $activeExists = 'EXISTS (SELECT 1 FROM oa_contract_assets ai'
                 . ' INNER JOIN oa_contracts ac ON ac.id = ai.contract_id AND ac.delete_time IS NULL'
                 . ' WHERE ai.asset_id = oa_assets.id AND ai.delete_time IS NULL AND ai.released_at IS NULL'

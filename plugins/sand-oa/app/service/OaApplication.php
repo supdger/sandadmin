@@ -33,6 +33,7 @@ final class OaApplication
     public function listAssets(array $query, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:asset:index');
+        $this->closeExpired();
         $page = $this->assets->search($query);
         $page['items'] = array_map(fn(array $row): array => $this->assetApi($row), $page['items']);
 
@@ -43,6 +44,7 @@ final class OaApplication
     public function createAsset(array $body, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:asset:create');
+        $this->closeExpired();
 
         return $this->assetApi($this->assets->create($body, $actor));
     }
@@ -51,6 +53,7 @@ final class OaApplication
     public function updateAsset(string $id, array $body, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:asset:update');
+        $this->closeExpired();
 
         return $this->assetApi($this->assets->update($this->id($id), $body, $actor));
     }
@@ -58,6 +61,7 @@ final class OaApplication
     public function deleteAsset(string $id, OaActor $actor): object
     {
         $this->require($actor, 'sand_oa:asset:delete');
+        $this->closeExpired();
         $this->assets->delete($this->id($id), $actor);
 
         return new \stdClass();
@@ -67,6 +71,7 @@ final class OaApplication
     public function overrideLeaseStatus(string $id, array $body, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:lease_status:override');
+        $this->closeExpired();
         $status = $body['lease_status'] ?? null;
         if ($status === '') {
             $status = null;
@@ -82,6 +87,7 @@ final class OaApplication
     public function assetLogs(string $id, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:asset:index');
+        $this->closeExpired();
         $logs = array_map(fn(array $row): array => $this->logApi($row), $this->leaseStatuses->logs($this->id($id)));
 
         return ['items' => $logs];
@@ -91,6 +97,7 @@ final class OaApplication
     public function listContracts(array $query, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:contract:index');
+        $this->closeExpired();
         $page = $this->contracts->search($query);
         $page['items'] = array_map(fn(array $row): array => $this->contractApi($row), $page['items']);
 
@@ -100,6 +107,7 @@ final class OaApplication
     public function getContract(string $id, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:contract:index');
+        $this->closeExpired();
 
         return $this->contractApi($this->contracts->detail($this->id($id)));
     }
@@ -108,6 +116,7 @@ final class OaApplication
     public function createContract(array $body, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:contract:create');
+        $this->closeExpired();
 
         return $this->contractApi($this->contracts->create($body, $actor));
     }
@@ -116,6 +125,7 @@ final class OaApplication
     public function updateContract(string $id, array $body, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:contract:update');
+        $this->closeExpired();
 
         return $this->contractApi($this->contracts->update($this->id($id), $body, $actor));
     }
@@ -123,6 +133,7 @@ final class OaApplication
     public function deleteContract(string $id, OaActor $actor): object
     {
         $this->require($actor, 'sand_oa:contract:delete');
+        $this->closeExpired();
         $this->contracts->delete($this->id($id), $actor);
 
         return new \stdClass();
@@ -131,6 +142,7 @@ final class OaApplication
     public function transitionContract(string $id, string $action, array $body, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:contract:transition');
+        $this->closeExpired();
         $contractId = $this->id($id);
         $result = match ($action) {
             'activate' => $this->contracts->activate($contractId, $actor),
@@ -152,6 +164,7 @@ final class OaApplication
     public function roomLeaseStatus(array $body, OaActor $actor): array
     {
         $this->require($actor, 'sand_oa:room_status:read');
+        $this->closeExpired();
         $raw = $body['spatial_node_ids'] ?? [];
         if (!is_array($raw)) {
             throw OaException::invalid(['spatial_node_ids' => ['请传入空间节点 ID 数组']]);
@@ -230,6 +243,11 @@ final class OaApplication
         }
 
         return (int) $raw;
+    }
+
+    private function closeExpired(): void
+    {
+        $this->leaseStatuses->closeExpired();
     }
 
     private function require(OaActor $actor, string $permission): void

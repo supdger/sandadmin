@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace plugin\sandoa\tests;
 
 use PDO;
+use plugin\sandoa\app\support\BusinessClock;
 
 final class TestSchema
 {
@@ -72,6 +73,6 @@ final class TestSchema
 
     public static function date(int $days): string
     {
-        return gmdate('Y-m-d', strtotime(($days >= 0 ? '+' : '') . $days . ' days'));
+        return BusinessClock::dateOffset($days);
     }
 }

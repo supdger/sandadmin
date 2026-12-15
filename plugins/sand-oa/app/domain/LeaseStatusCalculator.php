@@ -22,7 +22,7 @@ final class LeaseStatusCalculator
         if (($asset['is_self_use'] ?? false) === true || ($asset['is_self_use'] ?? 0) === 1 || ($asset['is_self_use'] ?? '0') === '1') {
             return 'self_use';
         }
-        $now ??= new \DateTimeImmutable('today');
+        $now ??= new \DateTimeImmutable('today', new \DateTimeZone('Asia/Shanghai'));
         $today = $now->setTime(0, 0);
         foreach ($activeContracts as $contract) {
             $start = $this->date($contract['start_date'] ?? null);
@@ -67,7 +67,7 @@ final class LeaseStatusCalculator
         if (!is_string($value) || $value === '') {
             return null;
         }
-        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', substr($value, 0, 10));
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', substr($value, 0, 10), new \DateTimeZone('Asia/Shanghai'));
 
         return $date instanceof \DateTimeImmutable ? $date : null;
     }

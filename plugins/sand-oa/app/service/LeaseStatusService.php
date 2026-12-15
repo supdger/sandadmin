@@ -8,6 +8,7 @@ use plugin\sandoa\app\contract\SpatialUsageBridgeInterface;
 use plugin\sandoa\app\domain\LeaseStatusCalculator;
 use plugin\sandoa\app\exception\OaException;
 use plugin\sandoa\app\repository\OaRepository;
+use plugin\sandoa\app\support\BusinessClock;
 use plugin\sandoa\app\support\SnowflakeIdGenerator;
 
 final class LeaseStatusService
@@ -69,7 +70,7 @@ final class LeaseStatusService
     /** @param array<string, mixed> $asset */
     public function automaticStatus(array $asset, ?\DateTimeImmutable $now = null): string
     {
-        $today = ($now ?? new \DateTimeImmutable('today'))->format('Y-m-d');
+        $today = $now instanceof \DateTimeImmutable ? $now->format('Y-m-d') : BusinessClock::today();
         $contracts = $this->repository->activeContractsForAsset((int) $asset['id'], $today);
 
         return $this->calculator->automatic($asset, $contracts, $now);
@@ -101,7 +102,7 @@ final class LeaseStatusService
                 $byNode[$node] = $asset;
             }
         }
-        $today = gmdate('Y-m-d');
+        $today = BusinessClock::today();
         $assetIds = array_map(static fn(array $asset): int => (int) $asset['id'], $assets);
         $contracts = $this->repository->activeContractsForAssets($assetIds, $today);
         $contractsByAsset = [];
@@ -166,14 +167,15 @@ final class LeaseStatusService
     public function closeExpired(string $operator = 'system'): int
     {
         return OaTransaction::run($this->repository->pdo(), function () use ($operator): int {
-            $today = gmdate('Y-m-d');
+            $today = BusinessClock::today();
             $contracts = $this->repository->dueActiveContracts($today);
             $now = gmdate('Y-m-d H:i:s');
             foreach ($contracts as $contract) {
                 $items = $this->repository->contractItems((int) $contract['id']);
                 $this->repository->releaseOpenItems((int) $contract['id'], $now);
+                $closedStatus = $this->repository->hasActiveChildContract((int) $contract['id']) ? 'renewed' : 'expired';
                 $this->repository->updateContract((int) $contract['id'], [
-                    'contract_status' => 'expired',
+                    'contract_status' => $closedStatus,
                     'update_time' => $now,
                 ]);
                 foreach ($items as $item) {
@@ -187,7 +189,7 @@ final class LeaseStatusService
                         'contract_id' => (int) $contract['id'],
                         'action' => 'auto_expire',
                         'old_status' => 'active',
-                        'new_status' => 'expired',
+                        'new_status' => $closedStatus,
                         'reason' => '合同到期自动结案',
                         'operator' => $operator,
                         'create_time' => $now,

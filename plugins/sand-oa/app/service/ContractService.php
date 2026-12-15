@@ -94,6 +94,8 @@ final class ContractService
                     $this->repository->releaseContractItem((int) $item['id'], $now);
                 }
                 $this->insertItems($id, $assets, $data['start_date'], $data['end_date'], $now);
+            } else {
+                $this->repository->updateOpenItemDates($id, $data['start_date'], $data['end_date'], $now);
             }
 
             return $this->detail($id);
@@ -126,6 +128,7 @@ final class ContractService
             }
             $assetIds = array_map(static fn(array $row): int => (int) $row['asset_id'], $items);
             $this->repository->lockAssets($assetIds);
+            $this->validAssets($assetIds);
             foreach ($items as $item) {
                 $overlaps = $this->repository->overlappingActiveItems(
                     (int) $item['asset_id'],
@@ -211,12 +214,9 @@ final class ContractService
             ]);
             $assets = $this->validAssets($assetIds);
             $this->insertItems($newId, $assets, $data['start_date'], $data['end_date'], $now);
-            $this->repository->updateContract($id, ['contract_status' => 'renewed', 'update_time' => $now]);
             foreach ($items as $item) {
-                $this->spatialBridge->release($this->repository->pdo(), (int) $item['spatial_node_id'], 'oa_contract', $id);
                 $this->spatialBridge->register($this->repository->pdo(), (int) $item['spatial_node_id'], 'oa_contract', $newId, 'block_all');
-                $this->repository->releaseContractItem((int) $item['id'], $now);
-                $this->writeLog((int) $item['asset_id'], $id, 'renew', 'active', 'renewed', '合同续租', $actor->name, $now);
+                $this->writeLog((int) $item['asset_id'], $id, 'renew', 'active', 'active', '已创建续租合同，原合同继续占房到租期结束', $actor->name, $now);
                 $this->writeLog((int) $item['asset_id'], $newId, 'renew', null, 'active', '续租合同生效', $actor->name, $now);
             }
 

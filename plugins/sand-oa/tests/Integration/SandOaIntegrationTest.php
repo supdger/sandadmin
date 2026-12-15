@@ -132,10 +132,21 @@ final class SandOaIntegrationTest extends TestCase
         ], $this->actor);
         self::assertSame('active', $renewed['contract_status']);
         self::assertSame((string) $contract['id'], (string) $renewed['parent_contract_id']);
-        self::assertSame('renewed', $this->app->contracts->detail((int) $contract['id'])['contract_status']);
+        self::assertSame('active', $this->app->contracts->detail((int) $contract['id'])['contract_status']);
+
+        $intruder = $this->createContract((int) $asset['id'], 'D-001-X', TestSchema::date(0), TestSchema::date(4));
+        try {
+            $this->app->contracts->activate((int) $intruder['id'], $this->actor);
+            self::fail('原合同租期内不应该能再出租');
+        } catch (OaException $error) {
+            self::assertSame('OA_ASSET_LEASE_OVERLAP', $error->errorCode);
+        }
 
         $terminated = $this->app->contracts->earlyTerminate((int) $renewed['id'], [], '租户提前退租', $this->actor);
         self::assertSame('early_terminated', $terminated['contract_status']);
+        $batch = $this->app->leaseStatuses->batchBySpatialNodes([94001]);
+        self::assertSame('expiring', $batch[0]['lease_status']);
+        $this->app->contracts->earlyTerminate((int) $contract['id'], [], '原合同也提前退租', $this->actor);
         $batch = $this->app->leaseStatuses->batchBySpatialNodes([94001]);
         self::assertSame('vacant', $batch[0]['lease_status']);
 
@@ -144,6 +155,50 @@ final class SandOaIntegrationTest extends TestCase
         self::assertContains('activate', $actions);
         self::assertContains('renew', $actions);
         self::assertContains('early_terminate', $actions);
+    }
+
+    public function testDraftDateEditUpdatesRoomReservationDates(): void
+    {
+        $asset = $this->createAsset(94101, 'D-DATE');
+        $active = $this->createContract((int) $asset['id'], 'DATE-ACTIVE', TestSchema::date(20), TestSchema::date(25));
+        $this->app->contracts->activate((int) $active['id'], $this->actor);
+        $draft = $this->createContract((int) $asset['id'], 'DATE-DRAFT', TestSchema::date(0), TestSchema::date(10));
+        $this->app->contracts->update((int) $draft['id'], [
+            'start_date' => TestSchema::date(20),
+            'end_date' => TestSchema::date(30),
+        ], $this->actor);
+
+        $this->expectException(OaException::class);
+        $this->expectExceptionMessage('重叠租期');
+        $this->app->contracts->activate((int) $draft['id'], $this->actor);
+    }
+
+    public function testDeletedRoomCannotActivateDraftContract(): void
+    {
+        $asset = $this->createAsset(94111, 'D-DELETED');
+        $contract = $this->createContract((int) $asset['id'], 'DELETE-DRAFT', TestSchema::date(0), TestSchema::date(10));
+        $now = gmdate('Y-m-d H:i:s');
+        $statement = $this->pdo->prepare('UPDATE oa_assets SET delete_time = ?, update_time = ? WHERE id = ?');
+        $statement->execute([$now, $now, (int) $asset['id']]);
+
+        try {
+            $this->app->contracts->activate((int) $contract['id'], $this->actor);
+            self::fail('已删除资产不应该能随合同生效');
+        } catch (OaException $error) {
+            self::assertSame(['有房间资产不存在'], $error->fields['asset_ids'] ?? []);
+        }
+    }
+
+    public function testApplicationEntryClosesExpiredContractBeforeUse(): void
+    {
+        $asset = $this->createAsset(94121, 'D-LAZY');
+        $contract = $this->createContract((int) $asset['id'], 'LAZY-EXP', TestSchema::date(-20), TestSchema::date(-1));
+        $this->app->contracts->activate((int) $contract['id'], $this->actor);
+
+        $this->app->listContracts(['page' => 1, 'page_size' => 20], $this->actor);
+        self::assertSame('expired', $this->app->contracts->detail((int) $contract['id'])['contract_status']);
+        $released = (int) $this->pdo->query("SELECT COUNT(*) FROM spatial_usage_registry WHERE resource_type = 'oa_contract' AND released_at IS NOT NULL")->fetchColumn();
+        self::assertSame(1, $released);
     }
 
     public function testPartialEarlyTerminateKeepsContractActive(): void
@@ -188,6 +243,24 @@ final class SandOaIntegrationTest extends TestCase
         self::assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM oa_contract_assets')->fetchColumn());
         self::assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM oa_lease_status_logs')->fetchColumn());
         self::assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM spatial_usage_registry')->fetchColumn());
+    }
+
+    public function testExpiredOriginalContractBecomesRenewedWhenReplacementExists(): void
+    {
+        $asset = $this->createAsset(95511, 'E-RENEW');
+        $contract = $this->createContract((int) $asset['id'], 'E-RENEW-001', TestSchema::date(-20), TestSchema::date(-1));
+        $this->app->contracts->activate((int) $contract['id'], $this->actor);
+        $renewed = $this->app->contracts->renew((int) $contract['id'], [
+            'contract_no' => 'E-RENEW-002',
+            'start_date' => TestSchema::date(0),
+            'end_date' => TestSchema::date(30),
+            'rent_amount' => '3000',
+            'deposit_amount' => '3000',
+        ], $this->actor);
+        self::assertSame('active', $renewed['contract_status']);
+
+        self::assertSame(1, $this->app->leaseStatuses->closeExpired());
+        self::assertSame('renewed', $this->app->contracts->detail((int) $contract['id'])['contract_status']);
     }
 
     public function testAutoExpireReleasesSpatialContractRowsAndWritesLog(): void
