@@ -97,6 +97,7 @@ export function FloorPlanCanvas({
         .map((binding) => binding.room_node_id),
     ),
   ];
+  const effectiveKeptRoomId = mergeRoomIds.includes(keptRoomId) ? keptRoomId : '';
 
   function commit(nextLayout: FloorPlanLayout, nextBindings = bindings): void {
     const regionByKey = new Map(nextLayout.regions.map((region) => [region.key, region]));
@@ -276,9 +277,10 @@ export function FloorPlanCanvas({
 
   function mergeSelected(): void {
     try {
-      const merged = mergeRegions(layout, bindings, selectedKeys, keptRoomId || undefined);
+      const merged = mergeRegions(layout, bindings, selectedKeys, effectiveKeptRoomId || undefined);
       commit(merged.layout, merged.bindings);
       setSelectedKeys([selectedKeys[0]]);
+      setKeptRoomId('');
       setError('');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '合并失败');
@@ -467,7 +469,7 @@ export function FloorPlanCanvas({
                   <select
                     aria-label="选择合并后保留的房间"
                     className="mt-2 w-full rounded border border-slate-200 px-2 py-1"
-                    value={keptRoomId}
+                    value={effectiveKeptRoomId}
                     onChange={(event) => setKeptRoomId(event.target.value)}
                   >
                     <option value="">选择合并后保留的房间</option>
@@ -477,7 +479,7 @@ export function FloorPlanCanvas({
                   </select>
                 )}
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <Button size="small" disabled={selectedKeys.length < 2 || (mergeRoomIds.length > 1 && !mergeRoomIds.includes(keptRoomId))} onClick={mergeSelected}>合并选中区域</Button>
+                  <Button size="small" disabled={selectedKeys.length < 2 || (mergeRoomIds.length > 1 && !effectiveKeptRoomId)} onClick={mergeSelected}>合并选中区域</Button>
                   <Button size="small" disabled={!selectedKey || splitKeys.length !== 2} onClick={splitSelected}>按两顶点拆分</Button>
                   <Button size="small" type="danger" disabled={selectedKeys.length !== 1} onClick={removeSelected}>删除图形</Button>
                 </div>
