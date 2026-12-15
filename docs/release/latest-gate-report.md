@@ -1,6 +1,6 @@
 # 发版四道关最新核验报告
 
-- 生成时间：2026-12-14T08:39:13+00:00
+- 生成时间：2026-12-15T05:05:10+00:00
 - 总结论：不能发版
 - 安全能力矩阵：已落地实测 6 项，待前置合入 7 项
 
@@ -30,13 +30,13 @@
 
 | 核验项 | 结果 | 证据 |
 | --- | --- | --- |
-| 常驻内存无状态污染 | PASS | 运行守卫、PHPStan 常驻态规则与函数内 static 扫描均通过 |
+| 常驻内存无状态污染 | FAIL | server/src/Task/TaskRuntime.php 含函数内 static 变量 |
 | 双库迁移一致性与 0001-0007 封存 | PASS | 0001-0007 双库主迁移与 0004-0007 回退脚本 SHA-256 全部命中锁定值，版本、触达表与回退配对一致 |
 | 雪花 ID 与自增表边界 | FAIL | pg sand_system_login_log 仍使用数据库自增而非应用层雪花发号<br>pg sand_system_audit_log 仍使用数据库自增而非应用层雪花发号<br>pg sand_system_task_run 仍使用数据库自增而非应用层雪花发号<br>pg sand_system_schedule_run 仍使用数据库自增而非应用层雪花发号<br>pg sand_system_session 仍使用数据库自增而非应用层雪花发号<br>mysql sand_system_login_log 仍使用数据库自增而非应用层雪花发号<br>mysql sand_system_audit_log 仍使用数据库自增而非应用层雪花发号<br>mysql sand_system_task_run 仍使用数据库自增而非应用层雪花发号<br>mysql sand_system_schedule_run 仍使用数据库自增而非应用层雪花发号<br>mysql sand_system_session 仍使用数据库自增而非应用层雪花发号 |
 | 插件清单与生命周期契约 | PASS | catalog.json 登记完整，安装/升级/卸载/中断恢复、摘要与签名验证链齐备 |
 | MIT 与第三方许可证合规 | PASS | 根 MIT 许可证、NOTICE 与 composer.lock 许可证准入名单核验通过<br>LGPL 组件需随制品保留原始许可证文本：phpmailer/phpmailer(LGPL-2.1-only)、smalot/pdfparser(LGPL-3.0) |
 | 无硬编码凭据与默认弱口令 | FAIL | server/config/plugin/tinywan/storage/app.php:35 命中默认口令/占位密钥<br>server/config/plugin/tinywan/storage/app.php:67 命中默认口令/占位密钥<br>server/.env.example:12 命中默认口令/占位密钥 |
-| 测试防造假：0 假替身与 0 静默跳过 | FAIL | memory-double=1<br>test-skip=34 |
+| 测试防造假：0 假替身与 0 静默跳过 | FAIL | memory-double=1<br>test-skip=33 |
 
 ## 独立安全清单能力矩阵
 
@@ -47,7 +47,7 @@
 | 权限越权防护 | 待前置 PR 合入后自动激活 | 契约与控制器权限检查已在仓，但生产身份提供者尚未落地，不能宣称端到端越权防护通过 | 生产身份链与越权矩阵进入 main 后自动激活 |
 | CSRF 防护 | 已落地实测通过 | CsrfMiddleware 用真实请求实测跨源写拒绝、同源标记写放行 |  |
 | SSRF 防护 | 已落地实测通过 | OutboundAddressGate 实测私网/回环/非 HTTP 目标拒绝 |  |
-| SQL 注入防护 | 已落地实测通过 | 生产源码扫描未见请求输入拼接进 SQL 或 SQL 字符串插值 |  |
+| SQL 注入防护 | 已落地实测通过 | 生产源码扫描未见请求输入拼接进 SQL；内部方言插值均为固定字面量 |  |
 | XSS 防护 | 已落地实测通过 | ContentSanitizer 与安全响应头中间件真实执行通过 |  |
 | 敏感字段脱敏 | 已落地实测通过 | AuditChangeRedactor 对口令、密钥、用户个人信息实测脱敏 |  |
 | 多组织隔离 | 待前置 PR 合入后自动激活 | 框架当前只有单组织上下文，跨组织越权矩阵尚无生产入口 | TenantContextProvider 与双组织越权矩阵随 SandIAM/多组织前置 PR 合入后自动激活 |

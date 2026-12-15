@@ -1,14 +1,14 @@
 {
-    "generated_at": "2026-12-14T08:37:24+00:00",
+    "generated_at": "2026-12-15T05:03:36+00:00",
     "overall": "fail",
     "checks": [
         {
             "id": "resident-state",
             "title": "常驻内存无状态污染",
             "required": true,
-            "status": "pass",
+            "status": "fail",
             "evidence": [
-                "运行守卫、PHPStan 常驻态规则与函数内 static 扫描均通过"
+                "server/src/Task/TaskRuntime.php 含函数内 static 变量"
             ]
         },
         {
@@ -75,7 +75,7 @@
             "status": "fail",
             "evidence": [
                 "memory-double=1",
-                "test-skip=34"
+                "test-skip=33"
             ]
         }
     ]

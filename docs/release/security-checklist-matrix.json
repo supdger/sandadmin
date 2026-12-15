@@ -1,5 +1,5 @@
 {
-    "generated_at": "2026-12-14T08:37:25+00:00",
+    "generated_at": "2026-12-15T05:03:36+00:00",
     "active_count": 6,
     "pending_count": 7,
     "rows": [
@@ -42,7 +42,7 @@
             "key": "sql-injection",
             "title": "SQL 注入防护",
             "state": "active",
-            "evidence": "生产源码扫描未见请求输入拼接进 SQL 或 SQL 字符串插值",
+            "evidence": "生产源码扫描未见请求输入拼接进 SQL；内部方言插值均为固定字面量",
             "activation": ""
         },
         {
