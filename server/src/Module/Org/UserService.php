@@ -197,6 +197,12 @@ final class UserService
                     ],
                 );
                 $this->replaceRoles($id, $draft['role_ids']);
+                if ($rolesChanged) {
+                    $this->connection->executeStatement(
+                        'UPDATE sand_system_user SET authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                        ['id' => $id],
+                    );
+                }
                 if ($draft['status'] === 2) {
                     $this->revokeSessions($id, 'user_disabled');
                 } elseif ($rolesChanged) {

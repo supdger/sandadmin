@@ -12,6 +12,7 @@ use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgIdempotency;
+use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\RoleService;
 use Sandadmin\Module\Org\UserService;
 use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
@@ -37,6 +38,7 @@ final class RoleSessionRevocationTest extends OrgCase
         $this->users()->assignRoles($userId, [$roleId], $this->actor(), 'req-assign-role', '127.0.0.1', 'phpunit');
 
         self::assertSame('kicked', $this->revokedReason($userId, 'assign-target-token'));
+        self::assertSame(2, $this->authzVersion($userId));
         self::assertNull($this->revokedReason($otherId, 'assign-other-token'));
     }
 
@@ -57,6 +59,7 @@ final class RoleSessionRevocationTest extends OrgCase
         ], $this->actor(), 'req-update-role', '127.0.0.1', 'phpunit');
 
         self::assertSame('kicked', $this->revokedReason($userId, 'update-role-token'));
+        self::assertSame(2, $this->authzVersion($userId));
 
         $this->addSession($userId, 'update-profile-token');
         $this->users()->update($userId, [
@@ -67,6 +70,7 @@ final class RoleSessionRevocationTest extends OrgCase
         ], $this->actor(), 'req-update-profile', '127.0.0.1', 'phpunit');
 
         self::assertNull($this->revokedReason($userId, 'update-profile-token'));
+        self::assertSame(2, $this->authzVersion($userId));
     }
 
     public function testSavePermissionsRevokesHolderSessions(): void
@@ -87,7 +91,23 @@ final class RoleSessionRevocationTest extends OrgCase
 
         self::assertSame(1, $result['affected_users']);
         self::assertSame('kicked', $this->revokedReason($userId, 'permission-target-token'));
+        self::assertSame(2, $this->authzVersion($userId));
         self::assertNull($this->revokedReason($otherId, 'permission-other-token'));
+        self::assertSame(1, $this->authzVersion($otherId));
+    }
+
+    public function testSetStatusRevokesHolderSessions(): void
+    {
+        $deptId = $this->addDept('角色启停部门');
+        $userId = $this->addUser($deptId, '13800018006', '启停持有人');
+        $roleId = $this->addRole('启停角色', 'self');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
+        $this->addSession($userId, 'status-target-token');
+
+        $this->roles()->setStatus($roleId, 2, $this->actor(), 'req-role-disable', '127.0.0.1', 'phpunit');
+
+        self::assertSame('kicked', $this->revokedReason($userId, 'status-target-token'));
+        self::assertSame(2, $this->authzVersion($userId));
     }
 
     private function users(): UserService
@@ -123,5 +143,13 @@ final class RoleSessionRevocationTest extends OrgCase
         );
 
         return is_string($reason) ? $reason : null;
+    }
+
+    private function authzVersion(int $userId): int
+    {
+        return OrgSql::int($this->conn->fetchOne(
+            'SELECT authz_version FROM sand_system_user WHERE id = ?',
+            [$userId],
+        ));
     }
 }

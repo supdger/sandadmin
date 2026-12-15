@@ -274,11 +274,15 @@ final class RoleService
         $row = $this->requireRow($id);
         $this->assertWritable($row);
         $name = OrgSql::str($row['name'] ?? null);
-        $this->connection->transactional(function () use ($id, $status, $actor, $name, $requestId, $ip, $device): void {
+        $statusChanged = $status !== OrgSql::int($row['status'] ?? 1);
+        $this->connection->transactional(function () use ($id, $status, $actor, $name, $statusChanged, $requestId, $ip, $device): void {
             $this->connection->executeStatement(
                 'UPDATE sand_system_role SET status = :status, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['status' => $status, 'id' => $id],
             );
+            if ($statusChanged) {
+                $this->revokeHolderSessions($id);
+            }
             $verb = $status === 2 ? '停用了角色' : '启用了角色';
             $this->audit->record($actor, 'role', 'update', $verb . $name, 'role', (string) $id, $name, $requestId, $ip, $device);
         });
@@ -523,6 +527,11 @@ final class RoleService
 
     private function revokeHolderSessions(int $roleId): void
     {
+        $this->connection->executeStatement(
+            'UPDATE sand_system_user SET authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP'
+            . ' WHERE delete_time IS NULL AND id IN (SELECT user_id FROM sand_system_user_role WHERE role_id = :id)',
+            ['id' => $roleId],
+        );
         $this->connection->executeStatement(
             'UPDATE sand_system_session SET revoked_time = CURRENT_TIMESTAMP, revoked_reason = \'kicked\''
             . ' WHERE revoked_time IS NULL AND user_id IN (SELECT user_id FROM sand_system_user_role WHERE role_id = :id)',
