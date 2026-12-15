@@ -9,6 +9,7 @@ namespace SandSpatial\Floorplan\Tests\Integration;
 
 use SandSpatial\Floorplan\Exception\ConflictException;
 use SandSpatial\Floorplan\Exception\ValidationException;
+use SandSpatial\Floorplan\Http\FloorPlanApi;
 use SandSpatial\Floorplan\Service\FloorPlanService;
 use SandSpatial\Floorplan\Tests\Support\PlanTestCase;
 
@@ -26,6 +27,17 @@ final class FloorPlanServiceTest extends PlanTestCase
         self::assertCount(1, $revisions);
         self::assertSame(1, $revisions[0]['version']);
         self::assertSame('101', $revisions[0]['bindings'][0]['room_node_id']);
+    }
+
+    public function testSaveRejectsMissingBindingsInsteadOfClearingThem(): void
+    {
+        $api = new FloorPlanApi($this->service);
+
+        $this->expectException(ValidationException::class);
+        $api->savePlan('11', [
+            'expected_version' => 0,
+            'layout' => $this->layout(),
+        ], '7');
     }
 
     public function testStaleExpectedVersionReturnsConflict(): void

@@ -43,7 +43,10 @@ final class FloorPlanApi
             }
             $normalizedLayout[$key] = $value;
         }
-        $bindings = $body['bindings'] ?? [];
+        if (!array_key_exists('bindings', $body)) {
+            throw new ValidationException('请求缺少绑定列表', ['bindings' => '必须显式传入，清空绑定请传空数组']);
+        }
+        $bindings = $body['bindings'];
         if (!is_array($bindings) || !array_is_list($bindings)) {
             throw new ValidationException('绑定列表必须是数组', ['bindings' => '必须是列表']);
         }
