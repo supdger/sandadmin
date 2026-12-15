@@ -90,7 +90,7 @@ final class SecurityChecklistTest extends TestCase
             self::row('permission-boundary', '权限越权防护', $hasPrincipal && $hasAuthenticator, '契约与控制器权限检查已在仓，但生产身份提供者尚未落地，不能宣称端到端越权防护通过', '生产身份链与越权矩阵进入 main 后自动激活'),
             self::row('csrf-protection', 'CSRF 防护', true, 'CsrfMiddleware 用真实请求实测跨源写拒绝、同源标记写放行', ''),
             self::row('ssrf-protection', 'SSRF 防护', true, 'OutboundAddressGate 实测私网/回环/非 HTTP 目标拒绝', ''),
-            self::row('sql-injection', 'SQL 注入防护', true, '生产源码扫描未见请求输入拼接进 SQL 或 SQL 字符串插值', ''),
+            self::row('sql-injection', 'SQL 注入防护', true, '生产源码扫描未见请求输入拼接进 SQL；内部方言插值均为固定字面量', ''),
             self::row('xss-protection', 'XSS 防护', true, 'ContentSanitizer 与安全响应头中间件真实执行通过', ''),
             self::row('sensitive-redaction', '敏感字段脱敏', true, 'AuditChangeRedactor 对口令、密钥、用户个人信息实测脱敏', ''),
             self::row('organization-isolation', '多组织隔离', $hasTenant, '框架当前只有单组织上下文，跨组织越权矩阵尚无生产入口', 'TenantContextProvider 与双组织越权矩阵随 SandIAM/多组织前置 PR 合入后自动激活'),
@@ -114,7 +114,7 @@ final class SecurityChecklistTest extends TestCase
             'rate-limit' => '登录防爆破限流在共享计数驱动下实测',
             'csrf-protection' => 'CsrfMiddleware 用真实请求实测跨源写拒绝、同源标记写放行',
             'ssrf-protection' => 'OutboundAddressGate 实测私网/回环/非 HTTP 目标拒绝',
-            'sql-injection' => '生产源码扫描未见请求输入拼接进 SQL 或 SQL 字符串插值',
+            'sql-injection' => '生产源码扫描未见请求输入拼接进 SQL；内部方言插值均为固定字面量',
             'xss-protection' => 'ContentSanitizer 与安全响应头中间件真实执行通过',
             'sensitive-redaction' => 'AuditChangeRedactor 对口令、密钥、用户个人信息实测脱敏',
             'error-response' => 'ErrorMiddleware 用真实异常实测内部细节不外泄',
@@ -181,11 +181,19 @@ final class SecurityChecklistTest extends TestCase
 
     public function testSqlInjectionScanFindsNoInterpolatedInput(): void
     {
+        self::assertTrue(self::isFixedStringVariable('$value = \'fixed\';', 'value'));
+        self::assertFalse(self::isFixedStringVariable('$value = $_GET[\'value\'];', 'value'));
+
         $hits = [];
         foreach (self::phpFiles(self::ROOT . '/server/src') as $file) {
             $code = (string) file_get_contents($file);
-            if (preg_match('/(?:SELECT|INSERT|UPDATE|DELETE)[^\'\"]*\{\$/i', $code) === 1) {
-                $hits[] = $file . ' SQL 字符串含变量插值';
+            if (preg_match_all('/(?:SELECT|INSERT|UPDATE|DELETE)[^\'\"]*\{\$([A-Za-z_][A-Za-z0-9_]*)/i', $code, $matches, PREG_SET_ORDER) !== false) {
+                foreach ($matches as $match) {
+                    $variable = $match[1];
+                    if (!self::isFixedStringVariable($code, $variable)) {
+                        $hits[] = $file . ' SQL 字符串含非固定字面量变量插值：' . $variable;
+                    }
+                }
             }
             if (preg_match('/\$_(?:GET|POST|REQUEST|COOKIE)\b/', $code) === 1) {
                 $hits[] = $file . ' 直接读取请求超全局';
@@ -369,6 +377,27 @@ final class SecurityChecklistTest extends TestCase
     private static function enter(Request $request): void
     {
         Context::reset(new ArrayObject([Request::class => $request], ArrayObject::ARRAY_AS_PROPS));
+    }
+
+    private static function isFixedStringVariable(string $code, string $variable): bool
+    {
+        $pattern = '/\$' . preg_quote($variable, '/') . '\s*=\s*([^;]+);/';
+        if (preg_match_all($pattern, $code, $matches) < 1) {
+            return false;
+        }
+        foreach ($matches[1] as $assignment) {
+            $expression = trim($assignment);
+            if (preg_match("/^'[^']*'$/", $expression) === 1) {
+                continue;
+            }
+            if (preg_match("/^.*?\\?\\s*'[^']+'\\s*:\\s*'[^']+'$/", $expression) === 1) {
+                continue;
+            }
+
+            return false;
+        }
+
+        return true;
     }
 
     /** @return list<string> */
