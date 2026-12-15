@@ -13,6 +13,7 @@ final readonly class AuthenticatedUser
     public function __construct(
         public string $id,
         public int $authzVersion,
+        public ?int $sessionId = null,
     ) {
         if ($this->id === '') {
             throw new \InvalidArgumentException('用户标识不能为空');
@@ -20,6 +21,9 @@ final readonly class AuthenticatedUser
         // sand_system_user.authz_version 默认 1 并随权限变更自增，从 1 起
         if ($this->authzVersion < 1) {
             throw new \InvalidArgumentException('authz version 必须 ≥ 1');
+        }
+        if ($this->sessionId !== null && $this->sessionId <= 0) {
+            throw new \InvalidArgumentException('会话编号必须大于 0');
         }
     }
 }

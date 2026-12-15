@@ -12,11 +12,22 @@ use Sandadmin\Tests\Perf\BenchAuthenticator;
 use Sandadmin\Tests\Perf\BenchAuthMiddleware;
 use Sandadmin\Tests\Perf\BenchController;
 use Sandadmin\Tests\Support\HttpStack;
+use Webman\Context;
 use Webman\Http\Request;
 use Webman\Http\Response;
 
 final class BenchFixtureTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        Context::reset();
+    }
+
+    protected function tearDown(): void
+    {
+        Context::destroy();
+    }
+
     public function testEmptyAndJsonEndpointsAreDeterministic(): void
     {
         $controller = new BenchController();

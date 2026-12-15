@@ -107,6 +107,7 @@ final class TsEmit
         $lines[] = '  permissionKind: PermissionKind';
         $lines[] = '  permissionCodes: readonly PermissionCode[]';
         $lines[] = '  errorCodes: readonly ErrorCode[]';
+        $lines[] = '  sudoRequired: boolean';
         $lines[] = '  tags: readonly string[]';
         $lines[] = '}';
         $lines[] = '';
@@ -123,6 +124,7 @@ final class TsEmit
             $lines[] = '    permissionKind: ' . self::tsString($op['permission_kind']) . ',';
             $lines[] = '    permissionCodes: ' . $permCodesLit . ',';
             $lines[] = '    errorCodes: ' . $errCodesLit . ',';
+            $lines[] = '    sudoRequired: ' . ($op['sudo_required'] ? 'true' : 'false') . ',';
             $lines[] = '    tags: ' . $tagsLit . ',';
             $lines[] = '  },';
         }

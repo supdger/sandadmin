@@ -15,6 +15,7 @@ use Sandadmin\Http\HealthController;
 use support\Request;
 
 /** 隔离 PostgreSQL 上的迁移版本就绪判定；改坏账本形状的用例全程在事务内并回滚。 */
+#[Group('postgresql')]
 #[Group('pgsql')]
 final class ReadinessCheckerPgTest extends TestCase
 {
@@ -22,7 +23,7 @@ final class ReadinessCheckerPgTest extends TestCase
     {
         $url = getenv('SAND_TEST_DB_URL');
         if (!is_string($url) || !str_starts_with(strtolower($url), 'pgsql://')) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向 PostgreSQL');
         }
     }
 

@@ -84,6 +84,11 @@ final class AuditChangeRedactorTest extends TestCase
             'sms_code',
             'captcha_answer',
             'recovery_code',
+            'recovery_codes',
+            'totp_code',
+            'verification_code',
+            'second_factor_code',
+            'otpauth_url',
         ];
         foreach (['user', 'dept', 'announcement', 'plugin'] as $module) {
             foreach ($secretKeys as $key) {

@@ -129,6 +129,7 @@ final class IdGeneratorGuard implements Bootstrap
         $target = $store->targetIdentity();
         $host = parse_url($config->witnessUrl, PHP_URL_HOST);
         $allowPrivate = is_string($host) && $host !== '' ? [$host] : [];
+        $witnessPort = parse_url($config->witnessUrl, PHP_URL_PORT);
         $client = CurlOutboundClient::fromConfig([
             'connect_timeout_ms' => 100,
             'read_timeout_ms' => 250,
@@ -136,6 +137,9 @@ final class IdGeneratorGuard implements Bootstrap
             'max_attempts' => 1,
             'retry_statuses' => [],
             'allow_private_hosts' => $allowPrivate,
+            'allowed_ports' => [is_int($witnessPort) ? $witnessPort : 443],
+            // 发号见证是启动控制面，不能把可用性再托付给 Redis 熔断后端。
+            'circuit' => ['enabled' => false],
             'tls_ca_file' => $config->witnessCa,
             'tls_cert_file' => $config->witnessCert,
             'tls_key_file' => $config->witnessKey,

@@ -1,0 +1,5 @@
+-- sandadmin 1.x 宿主 · 迁移 0027 回退
+-- 迁移版本（release_version）：1.1.0；兼容标记：compatible
+-- 目标数据库：PostgreSQL 15+；由统一迁移执行器执行，本文件不写事务或会话控制语句。
+
+DROP TABLE IF EXISTS sand_system_audit_outbox_mutex;

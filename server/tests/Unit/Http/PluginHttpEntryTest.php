@@ -123,6 +123,7 @@ final class PluginHttpEntryTest extends TestCase
             'handler' => self::HANDLER,
             'permission_kind' => 'public',
             'permission_codes' => [],
+            'sudo_required' => false,
             'error_codes' => [],
             'mcp' => null,
             'parameters' => [],

@@ -148,7 +148,7 @@ def main():
             if family == socket.AF_INET:
                 raise
             continue
-        listener.listen(32)
+        listener.listen(128)
         listeners.append(listener)
     while True:
         readable, _, _ = select.select(listeners, [], [])

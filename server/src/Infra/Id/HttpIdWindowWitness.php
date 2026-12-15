@@ -160,8 +160,8 @@ final class HttpIdWindowWitness implements IdWindowWitness
                 1,
                 false,
             ));
-        } catch (OutboundException) {
-            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '见证端响应结果不明');
+        } catch (OutboundException $error) {
+            throw new SnowflakeUnavailableException(SnowflakeUnavailableReason::WitnessUnknown, '见证端响应结果不明', $error);
         }
 
         return $this->payloadFor($response);

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Http;
 
+use InvalidArgumentException;
 use Sandadmin\Domain\Http\OutboundException;
 
 /**
@@ -16,15 +17,25 @@ use Sandadmin\Domain\Http\OutboundException;
  */
 final class OutboundAddressGate
 {
+    /** @var list<array{min: int, max: int}> */
+    private readonly array $allowedPortRanges;
+
     /**
      * @param list<string> $allowedHosts 精确 host 或 *.后缀，大小写不敏感
      * @param null|\Closure(string): array<array-key, string> $resolver 测试注入的 DNS 替身；
      *        缺省走 dns_get_record(A+AAAA)，解析不到再退 gethostbynamel
+     * @param list<int|string> $allowedPorts 端口或闭区间（如 443、'1024-65535'），空表全拒
      */
     public function __construct(
         private readonly array $allowedHosts = [],
         private readonly ?\Closure $resolver = null,
+        array $allowedPorts = [80, 443],
     ) {
+        $ranges = [];
+        foreach ($allowedPorts as $rule) {
+            $ranges[] = self::parsePortRange($rule);
+        }
+        $this->allowedPortRanges = $ranges;
     }
 
     /**
@@ -48,9 +59,12 @@ final class OutboundAddressGate
             throw new OutboundException('出站 URL 缺少主机名', 'ssrf');
         }
         $host = self::normalizeHost($host);
-        $port = $parts['port'] ?? null;
-        if ($port !== null && $port < 1) {
+        $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
+        if ($port < 1) {
             throw new OutboundException('出站 URL 端口非法', 'ssrf');
+        }
+        if (!$this->portAllowed($port)) {
+            throw new OutboundException('出站端口不在白名单：' . $port, 'ssrf');
         }
 
         $ips = $this->resolveHost($host);
@@ -65,6 +79,38 @@ final class OutboundAddressGate
         }
 
         return $ips;
+    }
+
+
+    /** @return array{min: int, max: int} */
+    private static function parsePortRange(int|string $rule): array
+    {
+        if (is_int($rule)) {
+            $min = $max = $rule;
+        } elseif (preg_match('/^(\d{1,5})$/', trim($rule), $match) === 1) {
+            $min = $max = (int) $match[1];
+        } elseif (preg_match('/^(\d{1,5})-(\d{1,5})$/', trim($rule), $match) === 1) {
+            $min = (int) $match[1];
+            $max = (int) $match[2];
+        } else {
+            throw new InvalidArgumentException('出站端口白名单条目非法：' . (string) $rule);
+        }
+        if ($min < 1 || $max > 65535 || $min > $max) {
+            throw new InvalidArgumentException('出站端口白名单范围非法：' . (string) $rule);
+        }
+
+        return ['min' => $min, 'max' => $max];
+    }
+
+    private function portAllowed(int $port): bool
+    {
+        foreach ($this->allowedPortRanges as $range) {
+            if ($port >= $range['min'] && $port <= $range['max']) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** IPv6 字面量带方括号（parse_url 原样返回），去掉后再判定与白名单匹配。 */
@@ -210,9 +256,9 @@ final class OutboundAddressGate
     private static function isNonPublicV6(string $packed): bool
     {
         $zeros = str_repeat("\0", 16);
-        // :: 与 ::1 及 ::/96 兼容地址：前 12 字节全零时按末 4 字节走 IPv4 规则
+        // ::/96 是未指定、回环与已废弃 IPv4-compatible 区，不是可路由公网地址。
         if (substr($packed, 0, 12) === str_repeat("\0", 12)) {
-            return self::isNonPublicV4(substr($packed, 12));
+            return true;
         }
         // ::ffff:a.b.c.d IPv4 映射地址先解映射再按 IPv4 规则判
         if (substr($packed, 0, 10) === str_repeat("\0", 10) && substr($packed, 10, 2) === "\xff\xff") {
@@ -220,6 +266,24 @@ final class OutboundAddressGate
         }
         $first = ord($packed[0]);
         $second = ord($packed[1]);
+        // NAT64 well-known prefix 64:ff9b::/96：末 4 字节嵌入 IPv4，按嵌入地址判
+        if ($first === 0x00 && $second === 0x64 && ord($packed[2]) === 0xFF && ord($packed[3]) === 0x9B
+            && substr($packed, 4, 8) === str_repeat("\0", 8)) {
+            return self::isNonPublicV4(substr($packed, 12));
+        }
+        // NAT64 local-use 64:ff9b:1::/48 非全局路由，整段拒绝
+        if ($first === 0x00 && $second === 0x64 && ord($packed[2]) === 0xFF && ord($packed[3]) === 0x9B
+            && ord($packed[4]) === 0x00 && ord($packed[5]) === 0x01) {
+            return true;
+        }
+        // 6to4 2002::/16：第 3-6 字节嵌入 IPv4；Teredo 2001::/32：末 4 字节按位取反嵌入外部 IPv4
+        if ($first === 0x20 && $second === 0x02 && self::isNonPublicV4(substr($packed, 2, 4))) {
+            return true;
+        }
+        if ($first === 0x20 && $second === 0x01 && ord($packed[2]) === 0x00 && ord($packed[3]) === 0x00
+            && self::isNonPublicV4(substr($packed, 12) ^ "\xff\xff\xff\xff")) {
+            return true;
+        }
         if ($first === 0xFF) {
             return true; // ff00::/8 组播
         }
@@ -229,8 +293,26 @@ final class OutboundAddressGate
         if ($first === 0xFE && ($second & 0xC0) === 0x80) {
             return true; // fe80::/10 链路本地
         }
-        // 2001:db8::/32 文档保留段
-        return $first === 0x20 && $second === 0x01
-            && ord($packed[2]) === 0x0D && ord($packed[3]) === 0xB8;
+        if ($first === 0xFE && ($second & 0xC0) === 0xC0) {
+            return true; // fec0::/10 已废弃站点本地
+        }
+        // 100::/64 discard-only；这一段不是全球可达公网地址。
+        if ($first === 0x01 && $second === 0x00 && substr($packed, 2, 6) === str_repeat("\0", 6)) {
+            return true;
+        }
+        // 2001::/23 是 IETF 特殊用途保留区（Teredo、benchmarking
+        // 2001:2::/48 等）；判断第 17-23 位，不能把整个 2001::/16
+        // 全球单播段误杀。文档段 2001:db8::/32 与 3fff::/20 也永远不是公网。
+        if ($first === 0x20 && $second === 0x01 && (ord($packed[2]) & 0xFE) === 0) {
+            return true;
+        }
+        if ($first === 0x20 && $second === 0x01 && ord($packed[2]) === 0x0D && ord($packed[3]) === 0xB8) {
+            return true;
+        }
+        if ($first === 0x3F && $second === 0xFF && (ord($packed[2]) & 0xF0) === 0) {
+            return true;
+        }
+
+        return false;
     }
 }

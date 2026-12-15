@@ -30,7 +30,10 @@ $commandRunner = static function (array $command, ?string $cwd): array {
         && str_ends_with($command[1], '/start.php')
         && $command[2] === 'reload'
         && $command[3] === '-g';
-    if (!$isPsChildren && !$isPsCommand && !$isReload) {
+    $isProcessManifest = count($command) === 2
+        && $command[0] === PHP_BINARY
+        && str_ends_with($command[1], '/bin/process-manifest.php');
+    if (!$isPsChildren && !$isPsCommand && !$isReload && !$isProcessManifest) {
         return ['exit_code' => 127, 'stdout' => '', 'stderr' => 'command shape rejected'];
     }
 

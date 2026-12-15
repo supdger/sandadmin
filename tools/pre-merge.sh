@@ -135,15 +135,19 @@ step "出站 HTTP 原语扫描（唯一豁免 src/Infra/Http/）"
 step "测试完整性与静态豁免只减不增"
 php tools/check-test-integrity.php --base "${PRE_MERGE_BASE:-origin/main}" || fail "check-test-integrity"
 
-# ---------- 8.1 数据库目标 fail-closed 回归 ----------
+# ---------- 9. 出网 TLS 禁用写法扫描 ----------
+step "出网 TLS 禁用写法扫描（R61：verify/VERIFYPEER/VERIFYHOST 零命中）"
+(cd server && php tests/security/scan-outbound-tls.php) || fail "scan-outbound-tls"
+
+# ---------- 9.1 数据库目标 fail-closed 回归 ----------
 step "数据库目标 fail-closed 回归"
 bash tests/pre-merge-db-config-test.sh || fail "pre-merge-db-config-test"
 
-# ---------- 9. dev-only 引用门禁 ----------
+# ---------- 10. dev-only 引用门禁 ----------
 step "dev-only 引用门禁（tools/dev-only-paths.txt）"
 php tools/check-dev-refs.php || fail "check-dev-refs"
 
-# ---------- 9. 双库迁移内容门禁 ----------
+# ---------- 10.1 双库迁移内容门禁 ----------
 step "双库迁移内容门禁（连续序号、配对、冻结摘要、结构单元、外键同型）"
 php tools/check-db-schema.php || fail "check-db-schema"
 if [ -n "${SAND_TEST_ONLINE_PLAN:-}" ]; then
@@ -159,17 +163,17 @@ if [ -n "${SAND_TEST_ONLINE_PLAN:-}" ]; then
   APP_ENV=test php tools/check-db-change.php "${ONLINE_PLAN_ARGS[@]}" || fail "check-db-change"
 fi
 
-# ---------- 10. TypePHP 禁用写法扫描（diff 模式） ----------
+# ---------- 11. TypePHP 禁用写法扫描（diff 模式） ----------
 # 存量 --all 全量会报既有可变调用/动态 include（36 条，整改是另一项工作），
 # 门禁先卡增量：只查未提交改动与相对 main 差异里新增的行（typephp.md「改到哪合规到哪」）。
 step "TypePHP 禁用写法扫描（diff 模式）"
 php tools/typephp_check.php || fail "typephp_check"
 
-# ---------- 11. strict types 与禁用写法 ----------
+# ---------- 12. strict types 与禁用写法 ----------
 step "strict types 与禁用写法"
 tools/check-strict-types.sh || fail "check-strict-types"
 
-# ---------- 12. PHPStan level max ----------
+# ---------- 13. PHPStan level max ----------
 step "PHPStan level max"
 if [ ! -x server/vendor/bin/phpstan ]; then
   fail "server/vendor 未安装，先跑 cd server && composer install"
@@ -177,7 +181,7 @@ else
   (cd server && vendor/bin/phpstan analyse --no-progress --memory-limit=512M) || fail "phpstan"
 fi
 
-# ---------- 13. deptrac 依赖方向 ----------
+# ---------- 14. deptrac 依赖方向 ----------
 step "deptrac 依赖方向（内核不依赖插件层）"
 if [ ! -x server/vendor/bin/deptrac ]; then
   fail "deptrac 未安装，先跑 cd server && composer install"
@@ -187,7 +191,7 @@ else
   (cd server && vendor/bin/deptrac analyse --config-file=deptrac.yaml) || fail "deptrac"
 fi
 
-# ---------- 14. 命名自查（diff 口径） ----------
+# ---------- 15. 命名自查（diff 口径） ----------
 step "命名自查（diff：${PRE_MERGE_BASE:-origin/main}...HEAD）"
 BASE=${PRE_MERGE_BASE:-origin/main}
 if ! git rev-parse --verify "$BASE" >/dev/null 2>&1; then
@@ -235,7 +239,7 @@ else
   fi
 fi
 
-# ---------- 15. 前端三道（web/ 存在才跑） ----------
+# ---------- 16. 前端三道（web/ 存在才跑） ----------
 if [ -d web ]; then
   step "前端：pnpm install --frozen-lockfile"
   (cd web && pnpm install --frozen-lockfile) || fail "pnpm install"
@@ -247,7 +251,7 @@ if [ -d web ]; then
   (cd web && pnpm test) || fail "vitest"
 fi
 
-# ---------- 16. PHPUnit ----------
+# ---------- 17. PHPUnit ----------
 if [ "$MODE" = fast ]; then
   # 快档只跑 unit 套件：不需要数据库，三库矩阵/集成用例归 --full。
   step "PHPUnit unit 套件（--fast，无需数据库）"
@@ -268,7 +272,7 @@ step "改动行覆盖率门禁（tools/test-gate.json）"
 php tools/check-diff-coverage.php || fail "check-diff-coverage"
 fi
 
-# ---------- 17. TypePHP 可选编译验证（--typephp 才跑） ----------
+# ---------- 18. TypePHP 可选编译验证（--typephp 才跑） ----------
 if [ "$TYPEPHP" = "1" ]; then
   step "TypePHP 可选编译验证"
   # 查找顺序：TYPEPHP_BIN 环境变量 → PATH 里的 typephp → ~/agent-work/grokbot/webman-typephp 下可执行文件

@@ -12,6 +12,7 @@ use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\BizKernel;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Package\PackageOps;
@@ -65,7 +66,19 @@ final class PackageContractLifecycleTest extends TestCase
     protected function setUp(): void
     {
         self::wipe();
-        $this->actor = new OrgActor(0, '契约测试号', null, true, ['*']);
+        self::$conn->insert('sand_system_dept', ['name' => '契约测操作部门', 'status' => 1]);
+        $deptId = (int) self::$conn->lastInsertId();
+        $dialect = SqlDialect::fromConnection(self::$conn);
+        self::$conn->insert('sand_system_user', [
+            'phone' => '13700088999',
+            'nickname' => '契约测试号',
+            'password_hash' => 'argon2id$test',
+            'dept_id' => $deptId,
+            'is_super' => $dialect->booleanValue(true),
+            'is_admin' => $dialect->booleanValue(true),
+            'status' => 1,
+        ]);
+        $this->actor = new OrgActor((int) self::$conn->lastInsertId(), '契约测试号', $deptId, true, ['*']);
     }
 
     public function testContractConflictFailsInstallAndRollsBack(): void
@@ -177,6 +190,7 @@ final class PackageContractLifecycleTest extends TestCase
             'dept_id' => $dept['id'],
             'role_ids' => [$role['id']],
         ], $this->actor, 'req-' . $username . '-u', '127.0.0.1', null);
+        self::$conn->executeStatement('UPDATE sand_system_user SET is_super = ?, is_admin = ? WHERE id = ?', [true, true, OrgSql::int($user['id'])]);
 
         return new OrgActor(OrgSql::int($user['id']), $nickname, null, true, ['*']);
     }

@@ -1,0 +1,6 @@
+-- sandadmin 1.x 宿主 · 迁移 0029
+-- 迁移版本（release_version）：1.1.0；兼容标记：compatible
+-- 目标数据库：MySQL 8.4 LTS+；由统一迁移执行器执行，本文件不写事务或会话控制语句。
+
+ALTER TABLE sand_system_session
+    ADD COLUMN sudo_scope varchar(16) NULL COMMENT 'sudo 窗口范围；general 可走高危门禁，mfa_rebind 只允许短时重绑双因素';

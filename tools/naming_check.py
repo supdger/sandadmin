@@ -206,8 +206,12 @@ def check_sql(paths, allow):
             for item in split_top(table_body(sql, m.end() - 1)):
                 for found in re.finditer(named, item, re.I):
                     check_constraint(table, found.group(1), kinds[found.group(2).upper()], allow)
+                inline_index = re.match(r"(?:(UNIQUE)\s+)?(?:KEY|INDEX)\s+\"?(\w+)\"?\s*\(", item, re.I)
+                if inline_index:
+                    check_constraint(table, inline_index.group(2), "uk" if inline_index.group(1) else "ix", allow)
+                    continue
                 column = re.match(r"\"?(\w+)\"?\s+(.*)", item, re.S)
-                if column and not re.match(r"(CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE|LIKE)\b", item, re.I):
+                if column and not re.match(r"(CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE|LIKE|KEY|INDEX)\b", item, re.I):
                     check_column(table, column.group(1), column.group(2).lower(), allow)
         for m in re.finditer(alter, sql, re.I | re.S):
             for found in re.finditer(r"ADD\s+" + named, m.group(2), re.I):

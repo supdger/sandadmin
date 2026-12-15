@@ -65,11 +65,24 @@ return [
             ]
         ]
     ],
+    // Custom process: 审计持久出箱专用 relay。固定 1 个进程即 1 条空闲轮询连接预算；
+    // HTTP worker 不再各自轮询共享队列。
+    'audit_relay' => [
+        'handler' => Sandadmin\Infra\Audit\AuditRelayWorker::class,
+        'count' => 1,
+        'constructor' => [],
+    ],
     // Custom process: 认领 sand_system_task_run 中可执行的任务并回写进度；
     // 轮询、租约、并发等参数统一在 config/task.php。
     'task_worker' => [
         'handler' => Sandadmin\Task\TaskWorker::class,
         'count' => max(1, (int) env('SANDADMIN_TASK_WORKERS', 1)),
+        'constructor' => [],
+    ],
+    // Custom process: 找回密码邮件/短信专用投递进程，阻塞网络 I/O 不进 HTTP worker。
+    'recovery_delivery' => [
+        'handler' => Sandadmin\Module\Auth\RecoveryDeliveryWorker::class,
+        'count' => max(1, (int) env('SANDADMIN_RECOVERY_DELIVERY_WORKERS', 1)),
         'constructor' => [],
     ],
     // Custom process: 按 config/log.php 各通道 retention 每日清理过期日志

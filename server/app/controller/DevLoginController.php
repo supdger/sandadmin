@@ -12,12 +12,12 @@ use plugin\sandadmin\app\model\system\SystemOperLog;
 use plugin\sandadmin\app\model\system\SystemUser;
 use plugin\sandadmin\basic\OpenController;
 use plugin\sandadmin\utils\ForcedPasswordChange;
-use plugin\sandadmin\utils\JwtSecretGuard;
 use Sandadmin\Application\Security\ClientIpResolver;
+use Sandadmin\Http\DevPrincipal;
+use Sandadmin\Infra\Db\ProcessDatabase;
 use support\exception\PageNotFoundException;
 use support\Request;
 use support\Response;
-use Tinywan\Jwt\JwtToken;
 use Webman\Event\Event;
 
 /**
@@ -69,45 +69,26 @@ final class DevLoginController extends OpenController
     /** 与 SystemUserLogic::login 校验密码通过后的发牌流程保持一致 */
     private function issueToken(Request $request): Response
     {
-        try {
-            JwtSecretGuard::assertRuntimeConfig();
-        } catch (\RuntimeException $exception) {
-            return $this->fail($exception->getMessage());
-        }
         $user = SystemUser::where('username', DevLoginGate::DEV_USERNAME)->findOrEmpty();
-        if ($user->isEmpty()) {
-            return $this->localToken();
+        if (!$user->isEmpty()) {
+            if ($user->status === 2) {
+                return $this->fail('您已被禁止登录!');
+            }
+            $user->login_time = date('Y-m-d H:i:s');
+            $user->login_ip = ClientIpResolver::clientIp($request);
+            $user->save();
+            Event::emit('user.login', [
+                'username' => $user->username,
+                'status' => 1,
+                'message' => '开发本机登录',
+                'admin_id' => $user->id,
+            ]);
+            $this->recordOperLog($request, (string) $user->username);
         }
-        if ($user->status === 2) {
-            return $this->fail('您已被禁止登录!');
-        }
-        $user->login_time = date('Y-m-d H:i:s');
-        $user->login_ip = ClientIpResolver::clientIp($request);
-        $user->save();
 
-        $accessExp = config('plugin.sandadmin.saithink.access_exp', 3 * 3600);
-        $token = JwtToken::generateToken([
-            'access_exp' => $accessExp,
-            'id' => $user->id,
-            'username' => $user->username,
-            'type' => $request->post('type', 'pc'),
-            'plat' => 'sandadmin',
-        ]);
-
-        // 与正常登录同一事件、同一负载键；message 记「开发本机登录」供审计区分
-        Event::emit('user.login', [
-            'username' => $user->username,
-            'status' => 1,
-            'message' => '开发本机登录',
-            'admin_id' => $user->id,
-        ]);
-        $this->recordOperLog($request, (string) $user->username);
-
-        // 旧库没有该列时视为未置位；前端据此跳转强制改密页
-        $token['must_change_password'] =
-            (int) ($user->toArray()[ForcedPasswordChange::COLUMN] ?? 0) === 1;
-
-        return $this->success($token);
+        // 无论旧账号表是否存在，都签发同一类数据库可验的本机令牌，
+        // 业务侧只认服务端存储核验结果，不再认 Bearer 非空这个事实本身。
+        return $this->localToken();
     }
 
     /**
@@ -127,9 +108,34 @@ final class DevLoginController extends OpenController
             $this->note('开发本机登录事件失败 ' . $error::class);
         }
 
+        // 开发登录本身是公开端点，请求还没有绑定组织上下文；系统账号与开发令牌
+        // 属于宿主控制面，使用同一进程数据库连接，而不是伪造一个业务组织。
+        $database = ProcessDatabase::fromWebman();
+        if (!$database instanceof ProcessDatabase) {
+            throw new \RuntimeException('开发登录数据库不可用');
+        }
+        $connection = $database->dbal();
+        $user = (new DevPrincipal($connection))->ensureDevUser();
+        if (!is_array($user)) {
+            throw new \RuntimeException('开发登录账号不可用');
+        }
+        $token = bin2hex(random_bytes(32));
+        $userId = (int) ($user['id'] ?? 0);
+        $version = $connection->fetchOne('SELECT authz_version FROM sand_system_user WHERE id = ?', [$userId]);
+        $connection->insert('sand_system_api_token', [
+            'user_id' => $userId,
+            'token_hash' => hash('sha256', $token),
+            'name' => 'dev-login',
+            'scopes' => json_encode(['DEV-LOGIN'], JSON_THROW_ON_ERROR),
+            'permissions' => '[]',
+            'credential_version' => is_numeric($version) ? (int) $version : 1,
+            'expire_time' => gmdate('Y-m-d H:i:s', time() + 8 * 3600),
+        ]);
+
         return $this->success([
             'token_type' => 'Bearer',
-            'access_token' => bin2hex(random_bytes(16)),
+            'access_token' => $token,
+            'expires_in' => 8 * 3600,
             'must_change_password' => false,
         ]);
     }

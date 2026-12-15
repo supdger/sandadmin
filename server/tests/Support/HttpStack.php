@@ -10,7 +10,10 @@ namespace Sandadmin\Tests\Support;
 use ArrayObject;
 use Sandadmin\Application\Error\ErrorResponder;
 use Sandadmin\Domain\Auth\Authenticator;
+use Sandadmin\Http\AuthPublicRoutes;
 use Sandadmin\Http\JsonErrorResponse;
+use Sandadmin\Domain\Tenancy\SingleOrgContextProvider;
+use Sandadmin\Domain\Tenancy\TenantContextProviderInterface;
 use Sandadmin\Http\Middleware\AuthMiddleware;
 use Sandadmin\Http\Middleware\ErrorMiddleware;
 use Sandadmin\Http\Middleware\RuntimeGuardMiddleware;
@@ -32,14 +35,14 @@ final class HttpStack
     ) {
     }
 
-    public static function create(Authenticator $authenticator): self
+    public static function create(Authenticator $authenticator, ?AuthPublicRoutes $publicRoutes = null, ?TenantContextProviderInterface $orgProvider = null): self
     {
         $logger = new RecordingErrorLogger();
         $contexts = new RequestContextStore();
 
         return new self(
             new ErrorMiddleware(new ErrorResponder($logger), new JsonErrorResponse(), $contexts),
-            new AuthMiddleware($authenticator, $contexts),
+            new AuthMiddleware($authenticator, $contexts, $publicRoutes, orgProvider: $orgProvider ?? new SingleOrgContextProvider()),
             // 测试里回收阈值置 0：不触发 worker 信号，只保留残留断言
             new RuntimeGuardMiddleware($contexts, new ProcessRecycle(0, 0)),
             $contexts,

@@ -249,6 +249,18 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         return $this->dbal;
     }
 
+    /** 审计等安全写入用独立物理连接，绝不复用请求事务所在连接。 */
+    public function independent(): self
+    {
+        return new self(
+            $this->databaseConfig,
+            $this->purpose,
+            $this->sqlObserver,
+            $this->connectionName . ':independent',
+            $this->metrics,
+        );
+    }
+
     /** 注册表统一收尾口径；单连接旧接缝仍调用 assertNoTransaction。 */
     public function assertNoTransactions(): void
     {

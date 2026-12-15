@@ -7,12 +7,21 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { IconPicker } from './IconPicker';
 
+// aria-expanded 是浮层定位完成后的状态；提前卸载会让 Semi 的补时定时器访问空触发节点。
+async function waitForOpened(trigger: HTMLElement) {
+  await waitFor(() => {
+    expect(trigger.parentElement).toHaveAttribute('aria-expanded', 'true');
+  });
+}
+
 describe('IconPicker', () => {
   it('未选时显示占位，点开后列出图标候选', async () => {
     render(<IconPicker />);
-    await userEvent.click(screen.getByRole('button', { name: '选择图标' }));
+    const trigger = screen.getByRole('button', { name: '选择图标' });
+    await userEvent.click(trigger);
     const listbox = await screen.findByRole('listbox');
     expect(listbox.querySelectorAll('[role="option"]').length).toBeGreaterThan(10);
+    await waitForOpened(trigger);
   });
 
   it('搜索过滤后点选回调图标名并收起', async () => {
@@ -30,9 +39,11 @@ describe('IconPicker', () => {
 
   it('无匹配时显示空态', async () => {
     render(<IconPicker />);
-    await userEvent.click(screen.getByRole('button', { name: '选择图标' }));
+    const trigger = screen.getByRole('button', { name: '选择图标' });
+    await userEvent.click(trigger);
     await userEvent.type(await screen.findByPlaceholderText('搜索图标'), 'zzz-none');
     expect(await screen.findByText('没有匹配的图标')).toBeInTheDocument();
+    await waitForOpened(trigger);
   });
 
   it('已选可清除为 null', async () => {

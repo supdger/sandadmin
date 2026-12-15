@@ -7,12 +7,14 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Infra\Http;
 
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Http\OutboundException;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Domain\Http\TraceContextResolver;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 use Sandadmin\Infra\Http\RequestTraceResolver;
+use Sandadmin\Infra\Resilience\MemoryCircuitBackend;
 use Sandadmin\Tests\Support\FakeHttpServer;
 use Webman\Http\Request;
 
@@ -54,7 +56,7 @@ final class CurlOutboundClientTest extends TestCase
     }
 
     /** @param array<string, mixed> $config */
-    private function client(array $config = [], ?TraceContextResolver $traces = null): CurlOutboundClient
+    private function client(array $config = [], ?TraceContextResolver $traces = null, ?MemoryCircuitBackend $memoryCircuitBackend = null): CurlOutboundClient
     {
         return new CurlOutboundClient(array_merge([
             'connect_timeout_ms' => 1000,
@@ -66,9 +68,10 @@ final class CurlOutboundClientTest extends TestCase
             'max_body_bytes' => 1024 * 1024,
             'retry_statuses' => [502, 503, 504],
             'allow_private_hosts' => ['127.0.0.1'],
+            'allowed_ports' => ['1024-65535'],
         ], $config), null, $traces, function (int $us): void {
             $this->sleeps[] = $us;
-        }, static fn (int $max): int => 0);
+        }, static fn (int $max): int => 0, $memoryCircuitBackend);
     }
 
     public function testGetReturnsStatusHeadersBody(): void
@@ -336,6 +339,7 @@ final class CurlOutboundClientTest extends TestCase
             'total_timeout_ms' => 10000,
             'max_attempts' => 1,
             'allow_private_hosts' => ['localhost'],
+            'allowed_ports' => ['1024-65535'],
         ]);
         $response = $client->request(new OutboundRequest('GET', 'http://localhost:' . $server->port . '/'));
 
@@ -343,49 +347,118 @@ final class CurlOutboundClientTest extends TestCase
         self::assertSame('via-localhost', $response->body);
     }
 
-    public function testProxyAddressRoutesThroughProxy(): void
+    public function testProxyAddressRejected(): void
     {
-        // 假代理收到 absolute-form 请求行即证明 CURLOPT_PROXY 生效；
-        // 目标服务器应零请求（流量全部进代理）
-        $proxy = $this->server();
-        $target = $this->server(['body' => 'direct']);
-        $client = $this->client(['proxy' => 'http://127.0.0.1:' . $proxy->port]);
-        $response = $client->request(new OutboundRequest('GET', $this->url($target, '/via-proxy')));
-
-        self::assertSame(200, $response->status);
-        $requests = $proxy->requests();
-        self::assertCount(1, $requests);
-        self::assertStringContainsString(
-            'GET http://127.0.0.1:' . $target->port . '/via-proxy HTTP/1.1',
-            $requests[0]['head'],
-        );
-        self::assertSame(0, $target->requestCount());
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('不支持代理');
+        $this->client(['proxy' => 'http://127.0.0.1:8080']);
     }
 
-    public function testEmptyProxyDisablesEnvironmentProxy(): void
+    public function testCircuitFastFailsRealDownstreamAfterFailures(): void
     {
-        // 环境变量代理指向死端口：proxy='' 必须显式禁用，否则回环探测等
-        // 场景会被代理转发出去（SSRF/语义回归）
+        $server = $this->server(['status' => 500]);
+        $client = $this->client(['circuit' => [
+            'enabled' => true,
+            'driver' => 'memory',
+            'failure_percent' => 50,
+            'slow_percent' => 100,
+            'slow_ms' => 1000,
+            'minimum_calls' => 2,
+            'window_size' => 10,
+            'open_ms' => 1000,
+            'half_open_permits' => 1,
+        ]]);
+        $statuses = [];
+        $statuses[] = $client->request(new OutboundRequest('GET', $this->url($server)))->status;
+        $statuses[] = $client->request(new OutboundRequest('GET', $this->url($server)))->status;
+        self::assertSame([500, 500], $statuses);
+
+        try {
+            $client->request(new OutboundRequest('GET', $this->url($server)));
+            self::fail('熔断打开后未快速失败');
+        } catch (OutboundException $error) {
+            self::assertSame('circuit_open', $error->kind());
+        }
+        self::assertSame(2, $server->requestCount(), '熔断打开后不得再打到真实下游');
+    }
+
+    public function testMemoryCircuitHistorySurvivesSeparatelyConstructedClients(): void
+    {
+        $server = $this->server(['status' => 500]);
+        $config = ['circuit' => [
+            'enabled' => true,
+            'driver' => 'memory',
+            'failure_percent' => 50,
+            'slow_percent' => 100,
+            'slow_ms' => 1000,
+            'minimum_calls' => 2,
+            'window_size' => 10,
+            'open_ms' => 1000,
+            'half_open_permits' => 1,
+        ]];
+        $backend = new MemoryCircuitBackend();
+        $first = $this->client($config, null, $backend);
+        $first->request(new OutboundRequest('GET', $this->url($server)));
+        $first->request(new OutboundRequest('GET', $this->url($server)));
+
+        // 第二个客户端代表下一次请求重新构造的短命出站客户端；
+        // 生产装配共享容器单例，这里显式注入同一份状态等价验证。
+        $second = $this->client($config, null, $backend);
+        try {
+            $second->request(new OutboundRequest('GET', $this->url($server)));
+            self::fail('独立构造的客户端未共享内存熔断历史');
+        } catch (OutboundException $error) {
+            self::assertSame('circuit_open', $error->kind());
+        }
+        self::assertSame(2, $server->requestCount());
+    }
+
+    public function testCircuitHalfOpenProbeReclosesRealDownstream(): void
+    {
+        $server = $this->server(['status' => [500, 500, 200, 200]]);
+        $client = $this->client(['circuit' => [
+            'enabled' => true,
+            'driver' => 'memory',
+            'failure_percent' => 50,
+            'slow_percent' => 100,
+            'slow_ms' => 1000,
+            'minimum_calls' => 2,
+            'window_size' => 10,
+            'open_ms' => 120,
+            'half_open_permits' => 1,
+        ]]);
+        $client->request(new OutboundRequest('GET', $this->url($server)));
+        $client->request(new OutboundRequest('GET', $this->url($server)));
+        try {
+            $client->request(new OutboundRequest('GET', $this->url($server)));
+            self::fail('熔断打开后未快速失败');
+        } catch (OutboundException $error) {
+            self::assertSame('circuit_open', $error->kind());
+        }
+
+        usleep(160000);
+        $statuses = [];
+        $statuses[] = $client->request(new OutboundRequest('GET', $this->url($server)))->status;
+        $statuses[] = $client->request(new OutboundRequest('GET', $this->url($server)))->status;
+        self::assertSame([200, 200], $statuses);
+        self::assertSame(4, $server->requestCount(), '两次失败、一次半开探测与闭合后调用都应到达真实下游');
+    }
+
+    public function testEnvironmentProxyAlwaysDisabled(): void
+    {
+        // 死环境代理若生效会让回环探测失败；统一入口必须始终显式禁用以保护 SSRF 钉住
         putenv('http_proxy=http://127.0.0.1:9');
         putenv('no_proxy=');
         try {
             $server = $this->server();
-            $response = $this->client(['proxy' => ''])
-                ->request(new OutboundRequest('GET', $this->url($server)));
+            $response = $this->client()->request(new OutboundRequest('GET', $this->url($server)));
 
             self::assertSame(200, $response->status);
             self::assertSame(1, $server->requestCount());
-
-            // 对照：不设 proxy 时 curl 读环境变量代理，死代理应产生传输错误
-            try {
-                $this->client()->request(new OutboundRequest('GET', $this->url($server)));
-                self::fail('环境变量代理未按 curl 默认生效');
-            } catch (OutboundException $error) {
-                self::assertSame('transport', $error->kind());
-            }
         } finally {
             putenv('http_proxy');
             putenv('no_proxy');
         }
     }
+
 }

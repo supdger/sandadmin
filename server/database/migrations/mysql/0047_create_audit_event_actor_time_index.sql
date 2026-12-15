@@ -1,0 +1,5 @@
+-- sandadmin 1.x 宿主 · 迁移 0047
+-- 迁移版本（release_version）：1.1.0；兼容标记：compatible
+-- 目标数据库：MySQL 8.4 LTS+；由统一迁移执行器执行，本文件不写事务或会话控制语句。
+
+CREATE INDEX ix_sand_system_audit_event_actor_time ON sand_system_audit_event (actor_type, actor_id, event_time DESC);

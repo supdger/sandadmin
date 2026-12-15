@@ -59,6 +59,7 @@ function errorI18nSurfaceFiles(string $root): array
 
     // 目录/工具目录文案不是接口错误信封；dev 登录是 PR121 收口中的核心登录面，本门禁不混入。
     // TaskCli 只给 server/bin 的 CLI 装配返回错误，最终写 STDERR，不进接口或 MCP 应答面。
+    // 审计配置与启动预检也只在进程启动时写 STDERR/抛启动错误，不属于接口应答面。
     $files = array_values(array_filter(array_unique($files), static function (string $file): bool {
         return !str_ends_with($file, 'BusinessCatalog.php')
             && !str_ends_with($file, 'Dev' . 'Catalog.php')
@@ -72,6 +73,8 @@ function errorI18nSurfaceFiles(string $root): array
             && !str_ends_with($file, 'Dev' . 'AnnouncementActorProvider.php')
             && !str_ends_with($file, 'Dev' . 'LifecycleActorProvider.php')
             && !str_ends_with($file, 'TaskCli.php')
+            && !str_ends_with($file, 'Audit' . 'Config.php')
+            && !str_ends_with($file, 'Audit' . 'StartPreflight.php')
             && !str_contains($file, '/Generated/');
     }));
     sort($files, SORT_STRING);

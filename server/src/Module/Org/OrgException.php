@@ -49,6 +49,11 @@ final class OrgException extends \RuntimeException
         return new self(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::forCode(ErrorCodeRegistry::PERMISSION_DENIED), []);
     }
 
+    public static function sudoRequired(): self
+    {
+        return new self(403, ErrorCodeRegistry::SUDO_REQUIRED, ErrorText::detail('sudo_operation_required'), []);
+    }
+
     public static function userNotFound(): self
     {
         return new self(404, ErrorCodeRegistry::USER_NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::USER_NOT_FOUND), []);

@@ -28,6 +28,9 @@ final class CurlProbeTransport implements ProbeTransport
 
     private ?OutboundHttpClientInterface $client;
 
+    /** @var array<int, OutboundHttpClientInterface> */
+    private array $clients = [];
+
     public function __construct(?OutboundHttpClientInterface $client = null)
     {
         $this->client = $client;
@@ -40,11 +43,12 @@ final class CurlProbeTransport implements ProbeTransport
      */
     public function get(string $url, array $headers): array
     {
-        if (!self::isLoopbackUrl($url)) {
+        $parts = self::loopbackParts($url);
+        if ($parts === null) {
             throw new \InvalidArgumentException('探测目标不是本机回环地址，已拒绝发起请求');
         }
         try {
-            $response = $this->outbound()->request(new OutboundRequest('GET', $url, $headers));
+            $response = $this->outbound($parts['port'])->request(new OutboundRequest('GET', $url, $headers));
         } catch (OutboundException $error) {
             throw new \RuntimeException('回环请求失败：' . $error->getMessage(), 0, $error);
         }
@@ -52,14 +56,21 @@ final class CurlProbeTransport implements ProbeTransport
         return ['status' => $response->status, 'body' => $response->body];
     }
 
-    private function outbound(): OutboundHttpClientInterface
+    private function outbound(int $port): OutboundHttpClientInterface
     {
-        return $this->client ??= CurlOutboundClient::fromConfig([
+        if ($this->client !== null) {
+            return $this->client;
+        }
+
+        return $this->clients[$port] ??= CurlOutboundClient::fromConfig([
             'connect_timeout_ms' => self::CONNECT_TIMEOUT_MS,
             'read_timeout_ms' => self::TOTAL_TIMEOUT_MS,
             'total_timeout_ms' => self::TOTAL_TIMEOUT_MS,
             'max_attempts' => 1,
             'allow_private_hosts' => self::ALLOWED_HOSTS,
+            'allowed_ports' => [$port],
+            // 回环自检不是外部下游：即使 Redis 不可用，也不能让离线更新检查误报。
+            'circuit' => ['enabled' => false],
             // 禁用代理：回环探测绝不允许被环境变量代理转发到外部
             'proxy' => '',
         ]);
@@ -67,16 +78,26 @@ final class CurlProbeTransport implements ProbeTransport
 
     public static function isLoopbackUrl(string $url): bool
     {
+        return self::loopbackParts($url) !== null;
+    }
+
+    /** @return array{scheme:string,host:string,port:int}|null */
+    private static function loopbackParts(string $url): ?array
+    {
         $parts = parse_url($url);
         if (!is_array($parts) || !is_string($parts['scheme'] ?? null) || !is_string($parts['host'] ?? null)) {
-            return false;
+            return null;
         }
         $scheme = strtolower($parts['scheme']);
         if ($scheme !== 'http' && $scheme !== 'https') {
-            return false;
+            return null;
+        }
+        $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
+        if ($port < 1 || !self::isLoopbackHost($parts['host'])) {
+            return null;
         }
 
-        return self::isLoopbackHost($parts['host']);
+        return ['scheme' => $scheme, 'host' => $parts['host'], 'port' => $port];
     }
 
     private static function isLoopbackHost(string $host): bool

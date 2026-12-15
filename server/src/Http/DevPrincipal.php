@@ -7,8 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
-use app\support\DevLoginGate;
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Auth\DevTokenAuthenticator;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
@@ -16,8 +16,10 @@ use support\Request;
 
 /**
  * 开发本机登录之后的操作人。
- * 只在 SAND_DEV_LOGIN、回环地址、没有转发头、并且请求带了令牌时生效。
- * 令牌内容不解析：开发登录端点本身已经过同一道门，这里只确认「带了令牌」。
+ * 开发令牌只在 SAND_DEV_LOGIN、回环地址、没有转发头时生效；
+ * 未走开发令牌时仍回落到真实会话身份，不能让开发构建丢掉浏览器登录链。
+ * 令牌必须与开发登录端点落库的 api_token 记录逐字对应；验票通过后
+ * 返回该令牌绑定账号，不用 Bearer 的存在本身另造管理员。
  */
 final class DevPrincipal implements PrincipalProvider
 {
@@ -30,29 +32,63 @@ final class DevPrincipal implements PrincipalProvider
         if (!$request instanceof Request) {
             return null;
         }
-        if (!DevLoginGate::allowed($request)) {
-            return null;
-        }
         $header = $request->header('authorization');
-        if (!is_string($header) || !str_starts_with(strtolower($header), 'bearer ')) {
-            return null;
+        $token = is_string($header) && str_starts_with(strtolower($header), 'bearer ')
+            ? trim(substr($header, 7))
+            : '';
+        $sessionActor = SessionPrincipal::fromConnection($this->connection)->resolve($request);
+        if ($sessionActor !== null) {
+            // 已认证浏览器会话优先，混带 Bearer 不能把人替换成开发管理员。
+            return $sessionActor;
         }
-        $token = trim(substr($header, 7));
-        if ($token === '') {
-            return null;
-        }
-        $row = $this->ensure();
-        if ($row === null) {
-            return null;
+        $row = (new DevTokenAuthenticator($this->connection))->verifiedRow($request, $token);
+        if ($row !== null) {
+            $userId = OrgSql::int($row['id'] ?? null);
+            $isSuper = ($row['is_super'] ?? null) === true || ($row['is_super'] ?? null) === 1 || ($row['is_super'] ?? null) === '1' || ($row['is_super'] ?? null) === 't';
+            return new OrgActor(
+                $userId,
+                OrgSql::str($row['nickname'] ?? '开发账号'),
+                ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']),
+                $isSuper,
+                $this->permissionsFor($userId, $isSuper),
+            );
         }
 
-        return new OrgActor(
-            OrgSql::int($row['id'] ?? null),
-            OrgSql::str($row['nickname'] ?? '开发账号'),
-            ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']),
-            true,
-            ['*'],
+        return null;
+    }
+
+
+    /** @return list<string> */
+    private function permissionsFor(int $userId, bool $isSuper): array
+    {
+        if ($isSuper) {
+            return ['*'];
+        }
+        $rows = $this->connection->fetchFirstColumn(
+            'SELECT DISTINCT rp.permission_code FROM sand_system_user_role ur'
+            . ' JOIN sand_system_role r ON r.id = ur.role_id AND r.status = 1'
+            . ' JOIN sand_system_role_permission rp ON rp.role_id = r.id'
+            . ' WHERE ur.user_id = ? ORDER BY rp.permission_code',
+            [$userId],
         );
+        $permissions = [];
+        foreach ($rows as $row) {
+            if (is_string($row) && $row !== '') {
+                $permissions[] = $row;
+            }
+        }
+
+        return $permissions;
+    }
+
+    /**
+     * 开发登录签发端共用同一套账号准备逻辑。
+     *
+     * @return array<string, mixed>|null
+     */
+    public function ensureDevUser(): ?array
+    {
+        return $this->ensure();
     }
 
     /** @return array<string, mixed>|null */

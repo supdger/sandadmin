@@ -16,3 +16,11 @@
 /.agents/ export-ignore
 # .sand-dev-build 不在 export-ignore：发布包剔除口径以 tools/dev-only-paths.txt
 # 清单为唯一权威，导出后由 strip-dev.php 物理删除并复检，避免双重口径漂移
+
+# 契约机械产物只由 tools/contract-build 维护；标记后评审工具跳过逐行展开。
+/server/config/*.generated.json linguist-generated
+/server/config/route.generated.php linguist-generated
+/server/resource/translations/zh_CN/error.php linguist-generated
+/server/src/Contract/Generated/** linguist-generated
+/server/tests/Contract/Generated/** linguist-generated
+/web/src/api/v1/contract.generated.ts linguist-generated

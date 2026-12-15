@@ -95,9 +95,11 @@ final class IntegrationSnowflakeFactory
         if (SnowflakeRuntime::hasGenerator()) {
             try {
                 $generator = SnowflakeRuntime::generator();
-                $remainingMs = $generator->window()->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
+                $window = $generator->window();
+                $remainingMs = $window->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
+                $windowRemainingMs = $window->endMs - (int) floor(microtime(true) * 1000);
                 if (!$generator->stopped() && $remainingMs > 0) {
-                    if (!$generator->isReady() || $remainingMs < 5_000) {
+                    if (!$generator->isReady() || $remainingMs < 5_000 || $windowRemainingMs < 8_000) {
                         $generator->renew();
                     }
                     if ($generator->isReady()) {

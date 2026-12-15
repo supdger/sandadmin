@@ -28,7 +28,7 @@ use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
 
 /**
- * 迁移执行器真库验证：空库 → 0001…0012 → 回退到 0003 → 再升级到 0012，
+ * 迁移执行器真库验证：空库 → 0001…0051 → 回退到 0003 → 再升级到 0051，
  * 外加失败记账/半成品库拒绝与会话锁冲突拒绝。
  * 需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的独立空 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
  * MySQL 走 migrations/mysql/ 对等迁移目录。测试另建 <库名>_migrunner 临时库
@@ -101,17 +101,55 @@ final class MigrationRunnerTest extends TestCase
         $runner = $this->runner();
 
         $report = $runner->upgrade();
-        self::assertCount(12, $report['executed']);
+        self::assertCount(51, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
         self::assertTrue($this->tableExists('sand_system_id_node'));
         self::assertSame('16', $this->varcharLength('sand_system_announcement', 'level'));
         self::assertTrue($this->columnExists('sand_system_schedule', 'suspend_time'));
+        self::assertTrue($this->columnExists('sand_system_session', 'credential_version'));
+        self::assertTrue($this->tableExists('sand_system_api_token'));
+        self::assertTrue($this->columnExists('sand_system_session', 'sudo_until_time'));
+        self::assertTrue($this->columnExists('sand_system_session', 'access_scope'));
+        self::assertTrue($this->columnExists('sand_system_role', 'must_enroll_mfa'));
+        self::assertTrue($this->tableExists('sand_system_mfa_credential'));
+        self::assertTrue($this->columnExists('sand_system_mfa_credential', 'credential_version'));
+        self::assertTrue($this->tableExists('sand_system_mfa_recovery_code'));
+        self::assertTrue($this->tableExists('sand_system_recovery_ticket'));
+        self::assertTrue($this->tableExists('sand_system_password_history'));
+        self::assertTrue($this->tableExists('sand_system_audit_event'));
+        self::assertTrue($this->tableExists('sand_system_audit_chain_head'));
+        self::assertTrue($this->tableExists('sand_system_audit_checkpoint'));
+        self::assertTrue($this->tableExists('sand_system_audit_outbox'));
+        self::assertTrue($this->tableExists('sand_system_audit_outbox_mutex'));
+
+        // 回退只验证结构；带旧枚举本就能表示的吊销记录应原样保留。
+        $this->conn()->insert('sand_system_dept', ['name' => '迁移回退部']);
+        $deptId = (int) $this->conn()->lastInsertId();
+        $this->conn()->insert('sand_system_user', [
+            'phone' => '13800019999',
+            'nickname' => '迁移回退用户',
+            'password_hash' => password_hash('migration-reset-password', PASSWORD_ARGON2ID),
+            'dept_id' => $deptId,
+        ]);
+        $resetUserId = (int) $this->conn()->lastInsertId();
+        $this->conn()->insert('sand_system_session', [
+            'user_id' => $resetUserId,
+            'token_hash' => hash('sha256', 'migration-mfa-reset-session'),
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => self::dialect() === MigrationDialect::Mysql ? gmdate('Y-m-d H:i:s', time() + 3600) : gmdate('Y-m-d H:i:sP', time() + 3600),
+            'revoked_time' => self::dialect() === MigrationDialect::Mysql ? gmdate('Y-m-d H:i:s') : gmdate('Y-m-d H:i:sP'),
+            'revoked_reason' => 'password_reset',
+        ]);
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            ['0012', '0011', '0010', '0009', '0008', '0007', '0006', '0005', '0004'],
+            array_map(
+                static fn (int $number): string => str_pad((string) $number, 4, '0', STR_PAD_LEFT),
+                range(51, 4, -1),
+            ),
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));
@@ -121,17 +159,49 @@ final class MigrationRunnerTest extends TestCase
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'mem_used_bytes'));
         self::assertFalse($this->columnExists('sand_system_metric_sample', 'cpu_cores'));
         self::assertFalse($this->columnExists('sand_system_schedule', 'suspend_time'));
+        self::assertFalse($this->tableExists('sand_system_audit_event'));
+        self::assertFalse($this->tableExists('sand_system_audit_outbox'));
         self::assertSame('8', $this->varcharLength('sand_system_announcement', 'level'));
+        self::assertFalse($this->columnExists('sand_system_session', 'credential_version'));
+        self::assertFalse($this->tableExists('sand_system_api_token'));
+        self::assertFalse($this->columnExists('sand_system_session', 'sudo_until_time'));
+        self::assertFalse($this->columnExists('sand_system_session', 'access_scope'));
+        self::assertFalse($this->columnExists('sand_system_role', 'must_enroll_mfa'));
+        self::assertFalse($this->tableExists('sand_system_mfa_credential'));
+        self::assertFalse($this->tableExists('sand_system_mfa_recovery_code'));
+        self::assertFalse($this->tableExists('sand_system_recovery_ticket'));
+        self::assertFalse($this->tableExists('sand_system_password_history'));
+        $mapped = $this->conn()->fetchAssociative(
+            'SELECT revoked_time, revoked_reason FROM sand_system_session WHERE token_hash = ?',
+            [hash('sha256', 'migration-mfa-reset-session')],
+        );
+        self::assertIsArray($mapped);
+        self::assertSame('password_reset', $mapped['revoked_reason']);
+        self::assertNotNull($mapped['revoked_time']);
 
         $report = $runner->upgrade();
-        self::assertCount(9, $report['executed']);
+        self::assertCount(48, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
         self::assertTrue($this->tableExists('sand_system_id_node'));
+        self::assertTrue($this->columnExists('sand_system_session', 'credential_version'));
+        self::assertTrue($this->tableExists('sand_system_api_token'));
+        self::assertTrue($this->columnExists('sand_system_session', 'sudo_until_time'));
+        self::assertTrue($this->columnExists('sand_system_session', 'access_scope'));
+        self::assertTrue($this->columnExists('sand_system_role', 'must_enroll_mfa'));
+        self::assertTrue($this->tableExists('sand_system_mfa_credential'));
+        self::assertTrue($this->tableExists('sand_system_mfa_recovery_code'));
+        self::assertTrue($this->tableExists('sand_system_recovery_ticket'));
+        self::assertTrue($this->tableExists('sand_system_password_history'));
+        self::assertTrue($this->tableExists('sand_system_audit_event'));
+        self::assertTrue($this->tableExists('sand_system_audit_chain_head'));
+        self::assertTrue($this->tableExists('sand_system_audit_checkpoint'));
+        self::assertTrue($this->tableExists('sand_system_audit_outbox'));
+        self::assertTrue($this->tableExists('sand_system_audit_outbox_mutex'));
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
-        self::assertCount(12, $status['rows']);
+        self::assertCount(51, $status['rows']);
         foreach ($status['rows'] as $row) {
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
@@ -261,7 +331,7 @@ final class MigrationRunnerTest extends TestCase
         ));
 
         $report = $runner->upgrade();
-        self::assertCount(11, $report['executed']);
+        self::assertCount(50, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
     }
 
@@ -546,10 +616,13 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
         $runner->upgrade();
-        // 先正常回退 0012–0009 让 0008 成为最新 applied，再把 0008 down 单独暴露给消费者阻断场景
+        // 先正常回退 0051–0009 让 0008 成为最新 applied，再把 0008 down 单独暴露给消费者阻断场景
         $rollback = $runner->downgrade('host', '0008');
         self::assertSame(
-            ['0012', '0011', '0010', '0009'],
+            array_map(
+                static fn (int $number): string => str_pad((string) $number, 4, '0', STR_PAD_LEFT),
+                range(51, 9, -1),
+            ),
             array_map(static fn (array $item): string => $item['version'], $rollback['executed']),
         );
         $consumer = DriverManager::getConnection(self::dbParams(self::scratchName()));
@@ -636,7 +709,7 @@ final class MigrationRunnerTest extends TestCase
         $status = $this->runner()->status();
         $after = MigrationSchema::probeObjects($this->conn(), self::dialect());
 
-        self::assertCount(12, $status['pending']);
+        self::assertCount(51, $status['pending']);
         self::assertSame([], $status['open_attempts']);
         self::assertSame($before, $after);
         self::assertFalse($this->tableExists('sand_system_migration_attempt'));

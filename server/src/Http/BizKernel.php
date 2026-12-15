@@ -8,11 +8,13 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
-use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Infra\Tenancy\OrgConnectionFactory;
+use Sandadmin\Infra\Tenancy\OrgScopedRepository;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Menu\MenuService;
 use Sandadmin\Module\Org\DeptDeletion;
@@ -48,9 +50,21 @@ final readonly class BizKernel
     ) {
     }
 
+    /** @param list<string> $scopedTables 含 org_id 的表名；组织参数由仓储统一注入 */
+    public function orgRepository(array $scopedTables): OrgScopedRepository
+    {
+        $org = (new OrgContextStore())->requireCurrent()->org();
+
+        return new OrgScopedRepository($this->connection, $org, $scopedTables);
+    }
+
     public static function fromWebman(): ?self
     {
         if (!function_exists('config')) {
+            return null;
+        }
+        $orgConnections = OrgConnectionFactory::fromWebman();
+        if (!$orgConnections instanceof OrgConnectionFactory) {
             return null;
         }
         try {
@@ -66,6 +80,7 @@ final readonly class BizKernel
                 PluginExecutionCatalog::fromDefaultFile(
                     PluginExecutionCatalog::resolveFileUsages(is_array($fileConfig) ? $fileConfig : []),
                 ),
+                $orgConnections,
             );
         } catch (\Throwable $error) {
             error_log('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
@@ -78,13 +93,15 @@ final readonly class BizKernel
         ConnectionRegistry $registry,
         ?PluginRegistry $plugins = null,
         ?PluginExecutionCatalog $executionCatalog = null,
+        ?OrgConnectionFactory $orgConnections = null,
     ): self {
-        $connection = $registry->host();
+        $hostConnection = $registry->host();
         $resolvedPlugins = $plugins;
         if ($resolvedPlugins === null && !$registry->hasPluginScope()) {
-            $resolvedPlugins = new DbalPluginRegistry($connection);
+            $resolvedPlugins = new DbalPluginRegistry($hostConnection);
         }
         $registry->resolvePluginScope($resolvedPlugins);
+        $connection = $orgConnections instanceof OrgConnectionFactory ? $orgConnections->requireDbal() : $hostConnection;
 
         return self::fromConnection($connection, $registry, $resolvedPlugins, $executionCatalog);
     }
@@ -178,6 +195,6 @@ final readonly class BizKernel
         }
         // SAND-DEV-END
 
-        return new UnavailablePrincipalProvider();
+        return SessionPrincipal::fromConnection($connection);
     }
 }

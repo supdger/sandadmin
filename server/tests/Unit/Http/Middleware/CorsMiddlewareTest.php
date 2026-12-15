@@ -70,6 +70,7 @@ final class CorsMiddlewareTest extends TestCase
         self::assertIsString($allowHeaders);
         self::assertStringContainsString('X-Requested-With', $allowHeaders);
         self::assertStringContainsString('Authorization', $allowHeaders);
+        self::assertStringContainsString('X-Org-Id', $allowHeaders);
     }
 
     public function testPreflightMergesCustomMarkerName(): void
@@ -170,6 +171,7 @@ final class CorsMiddlewareTest extends TestCase
 
         self::assertContains('Idempotency-Key', $headers);
         self::assertContains('X-Request-Id', $headers);
+        self::assertContains('X-Org-Id', $headers);
         self::assertContains('Authorization', $headers);
     }
 

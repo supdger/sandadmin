@@ -10,7 +10,7 @@ namespace Sandadmin\Domain\Http;
 use RuntimeException;
 
 /**
- * 出站 HTTP 内部失败：SSRF 拦截、传输错误、超时。
+ * 出站 HTTP 内部失败：SSRF 拦截、传输错误、超时、熔断快速失败。
  * 属基础设施异常，不映射 openapi 错误码，由调用方决定如何呈现。
  */
 final class OutboundException extends RuntimeException
@@ -23,7 +23,7 @@ final class OutboundException extends RuntimeException
         parent::__construct($message, 0, $previous);
     }
 
-    /** 失败类别：ssrf / transport / timeout，供调用方分支与日志归类。 */
+    /** 失败类别：ssrf / transport / timeout / circuit_open，供调用方分支与日志归类。 */
     public function kind(): string
     {
         return $this->kind;

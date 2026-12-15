@@ -80,6 +80,16 @@ final class MigrationCatalogTest extends TestCase
     }
 
 
+    public function testPublishedSecurityTrainLoadsAsContinuousHostMigrations(): void
+    {
+        $catalog = MigrationCatalog::load(['host' => __DIR__ . '/../../../../database/migrations']);
+        $versions = array_map(static fn (MigrationFile $file): string => $file->version, $catalog->all());
+
+        self::assertContains('0020', $versions);
+        self::assertContains('0051', $versions);
+        self::assertCount(51, $versions);
+    }
+
     public function testRequiresContinuousVersions(): void
     {
         $dir = $this->scratchDir();

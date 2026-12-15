@@ -11,6 +11,7 @@ use Sandadmin\Module\Org\DeptDeletion;
 use Sandadmin\Module\Org\Exception\DeptNotEmptyException;
 use Sandadmin\Module\Org\Exception\DeptNotFoundException;
 use Sandadmin\Module\Org\Exception\DeptStaleVersionException;
+use Sandadmin\Module\Org\OrgSql;
 
 /** 删除部门联动（J7）：预检口径、同事务复检、受影响角色降级。需要 SAND_TEST_DB_URL（见 OrgCase）。 */
 final class DeptDeletionTest extends OrgCase
@@ -70,6 +71,10 @@ final class DeptDeletionTest extends OrgCase
         $multiRole = $this->addRole('跨部门角色', 'custom');
         $this->scopeRoleTo($multiRole, $deptId);
         $this->scopeRoleTo($multiRole, $otherDeptId);
+        $holderId = $this->addUser($otherDeptId, '13800000049');
+        $multiHolderId = $this->addUser($otherDeptId, '13800000050');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $holderId, 'role_id' => $soleRole]);
+        $this->conn->insert('sand_system_user_role', ['user_id' => $multiHolderId, 'role_id' => $multiRole]);
 
         $this->deletion->delete($deptId);
 
@@ -85,6 +90,13 @@ final class DeptDeletionTest extends OrgCase
         self::assertNotNull($multi);
         self::assertSame('custom', $multi->dataScope);
         self::assertSame(1, $multi->authzVersion);
+
+        $holder = $this->fetchRow('sand_system_user', $holderId);
+        self::assertNotNull($holder);
+        self::assertSame(2, OrgSql::int($holder['authz_version'] ?? null));
+        $multiHolder = $this->fetchRow('sand_system_user', $multiHolderId);
+        self::assertNotNull($multiHolder);
+        self::assertSame(2, OrgSql::int($multiHolder['authz_version'] ?? null));
     }
 
     public function testDeleteWithUsersThrowsAndKeepsDept(): void

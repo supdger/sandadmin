@@ -16,6 +16,7 @@ use Sandadmin\Module\Org\DeptRepository;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /** 部门 version 乐观锁真库验证：正确版本递增、旧版本 409、负责人清理也推进版本。 */
 final class DeptVersionTest extends TestCase
@@ -47,7 +48,17 @@ final class DeptVersionTest extends TestCase
     protected function setUp(): void
     {
         self::wipe();
-        $this->actor = new OrgActor(0, '版本测试员', null, true, ['*']);
+        IntegrationSnowflakeFactory::ensureRuntime();
+        self::$conn->insert('sand_system_dept', ['name' => '版本测试部']);
+        $deptId = (int) self::$conn->lastInsertId();
+        self::$conn->insert('sand_system_user', [
+            'phone' => '13700000001',
+            'nickname' => '版本测试员',
+            'password_hash' => password_hash('version-actor-pass', PASSWORD_ARGON2ID),
+            'dept_id' => $deptId,
+            'is_super' => true,
+        ]);
+        $this->actor = new OrgActor((int) self::$conn->lastInsertId(), '版本测试员', $deptId, true, ['*']);
     }
 
     public function testConcurrentUpdateAndDeleteUseVersionPredicate(): void
@@ -252,9 +263,9 @@ final class DeptVersionTest extends TestCase
     private static function wipe(): void
     {
         self::$conn->executeStatement("DELETE FROM sand_system_task_run WHERE created_by IN (SELECT id FROM sand_system_user WHERE phone LIKE '137000099%')");
-        self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '137000099%'");
+        self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '137000099%' OR phone = '13700000001'");
         self::$conn->executeStatement("DELETE FROM sand_system_role WHERE name LIKE '版测%'");
-        $patterns = "name LIKE '版测%' OR name LIKE '版测交错%' OR name LIKE '版测非空%' OR name LIKE '严格%'";
+        $patterns = "name LIKE '版测%' OR name LIKE '版测交错%' OR name LIKE '版测非空%' OR name LIKE '严格%' OR name = '版本测试部'";
         self::$conn->executeStatement('DELETE FROM sand_system_dept WHERE parent_id IS NOT NULL AND (' . $patterns . ')');
         self::$conn->executeStatement('DELETE FROM sand_system_dept WHERE ' . $patterns);
         self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE actor_name = '版本测试员'");

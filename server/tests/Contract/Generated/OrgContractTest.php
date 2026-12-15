@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:eecbe09f48b14ebc5dd9b8978499912d3dbfd138cd655d08ec6f2c768f5b04c9
+// 源哈希: sha256:39b0172b4c1f2ae9a184a0027a5a31dffe7d64d60283fac4825d4a09302ee559
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -15,6 +15,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Tests\Contract\ContractAssertions;
+use Sandadmin\Tests\Contract\ContractSuccessFixtures;
 
 /** 机械断言：路由注册、权限声明、错误码登记必跑；成功路径不假绿。 */
 final class OrgContractTest extends TestCase
@@ -32,6 +33,7 @@ final class OrgContractTest extends TestCase
             ['usersStatus', 'PUT', '/api/admin/v1/users/{user_id}/status'],
             ['usersDisableCheck', 'GET', '/api/admin/v1/users/{user_id}/disable-check'],
             ['usersResetPassword', 'POST', '/api/admin/v1/users/{user_id}/reset-password'],
+            ['usersResetMfa', 'DELETE', '/api/admin/v1/users/{user_id}/mfa'],
             ['usersRoles', 'PUT', '/api/admin/v1/users/{user_id}/roles'],
             ['orgUserOptions', 'GET', '/api/admin/v1/org/user-options'],
             ['orgDeptOptions', 'GET', '/api/admin/v1/org/dept-options'],
@@ -72,6 +74,7 @@ final class OrgContractTest extends TestCase
             'system:user:update',
             'system:user:delete',
             'system:user:reset-password',
+            'system:user:reset-mfa',
             'system:user:assign-role',
             'system:dept:index',
             'system:dept:create',
@@ -102,6 +105,7 @@ final class OrgContractTest extends TestCase
             'STALE_VERSION',
             'LAST_ADMIN',
             'USER_DISABLE_BLOCKED',
+            'SUDO_REQUIRED',
             'DEPT_NAME_TAKEN',
             'DEPT_NOT_FOUND',
             'DEPT_NOT_EMPTY',
@@ -120,6 +124,9 @@ final class OrgContractTest extends TestCase
     #[DataProvider('operationProvider')]
     public function testSuccessPath(string $operationId, string $method, string $path): void
     {
-        self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+        if (!ContractSuccessFixtures::has($operationId)) {
+            self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+        }
+        ContractSuccessFixtures::run($operationId);
     }
 }

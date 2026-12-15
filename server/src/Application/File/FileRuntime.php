@@ -7,27 +7,30 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\File;
 
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Domain\File\FileActorProvider;
 use Sandadmin\Domain\File\UnavailableFileActorProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Domain\File\UsageAccess;
+use Sandadmin\Http\OrgContextStore;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
-use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\File\PdoFileRepository;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Infra\Tenancy\OrgConnectionFactory;
+use Sandadmin\Infra\Tenancy\OrgStorageFactory;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 
 /**
  * 文件子系统的运行时装配：配置、存储、仓储、服务与各接缝实现。
  * 数据库连接由命名连接注册表按进程复用；仓储当前的 PDO 接缝不改写。
- * 鉴权身份与引用方鉴权在底座（#56/#59）合入前使用默认拒绝实现。
+ * 有活动组织上下文时，文件存储与仓储连接继续按组织接缝隔离。
  */
 final readonly class FileRuntime
 {
@@ -50,7 +53,8 @@ final readonly class FileRuntime
         }
         $fileConfig = config('file');
         $registry = ConnectionRegistry::fromWebman();
-        if (!is_array($fileConfig) || !$registry instanceof ConnectionRegistry) {
+        $orgConnections = OrgConnectionFactory::fromWebman();
+        if (!is_array($fileConfig) || !$registry instanceof ConnectionRegistry || !$orgConnections instanceof OrgConnectionFactory) {
             return null;
         }
         try {
@@ -59,6 +63,7 @@ final readonly class FileRuntime
                 $fileConfig,
                 null,
                 PluginExecutionCatalog::fromDefaultFile(PluginExecutionCatalog::resolveFileUsages($fileConfig)),
+                $orgConnections,
             );
         } catch (\Throwable $exception) {
             error_log('file 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
@@ -75,17 +80,19 @@ final readonly class FileRuntime
         array $fileConfig,
         ?PluginRegistry $plugins = null,
         ?PluginExecutionCatalog $executionCatalog = null,
+        ?OrgConnectionFactory $orgConnections = null,
     ): self {
         $config = StorageConfig::fromArray(self::stringKeyed($fileConfig));
-        $database = $registry->hostDatabase();
+        $hostDatabase = $registry->hostDatabase();
         $resolvedPlugins = $plugins;
         if ($resolvedPlugins === null && !$registry->hasPluginScope()) {
-            $resolvedPlugins = new DbalPluginRegistry($database->dbal());
+            $resolvedPlugins = new DbalPluginRegistry($hostDatabase->dbal());
         }
         $registry->resolvePluginScope($resolvedPlugins);
         $executionCatalog = $registry->resolveExecutionCatalog($executionCatalog);
+        $database = $orgConnections instanceof OrgConnectionFactory ? $orgConnections->requireDatabase() : $hostDatabase;
         $pdo = $database->pdo();
-        $storage = LocalFileStorage::open($config->root);
+        $storage = self::openStorage($config->root);
         $repository = new PdoFileRepository($pdo);
         $cleanup = new PdoCleanupQueue($pdo);
         $idempotency = new PdoIdempotencyStore($pdo);
@@ -155,6 +162,20 @@ final readonly class FileRuntime
                 }
             }
         }
+    }
+
+    /**
+     * HTTP 请求必须有组织上下文并落到组织存储；宿主 CLI/插件调度没有请求组织时，
+     * 仍按宿主根目录装配，是否允许写文件由对应入口自己的鉴权与用途登记裁决。
+     */
+    private static function openStorage(string $root): LocalFileStorage
+    {
+        $contexts = new OrgContextStore();
+        if ($contexts->has()) {
+            return (new OrgStorageFactory($root, $contexts))->openForCurrentRequest();
+        }
+
+        return LocalFileStorage::open($root);
     }
 
     /**

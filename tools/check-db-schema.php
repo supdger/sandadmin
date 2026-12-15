@@ -297,7 +297,7 @@ function dbgateColumnTypeSplit(string $definition): ?array
         'timestamptz(?:\s*\(\s*\d+\s*\))?', 'timestamp(?:\s*\(\s*\d+\s*\))?(?:\s+with\s+time\s+zone)?', 'datetime(?:\s*\(\s*\d+\s*\))?',
         'numeric\s*\(\s*\d+\s*,\s*\d+\s*\)', 'decimal\s*\(\s*\d+\s*,\s*\d+\s*\)',
         'character\s+varying\s*\(\s*\d+\s*\)', 'varchar\s*\(\s*\d+\s*\)', 'char\s*\(\s*\d+\s*\)', 'varbinary\s*\(\s*\d+\s*\)',
-        'bigint|mediumint|smallint|tinyint|integer|int|boolean|bool|uuid|inet|jsonb|json|bytea|blob|binary\s*\(\s*\d+\s*\)|float|double|real|text|date|time(?:\s*\(\s*\d+\s*\))?',
+        'bigint|mediumint|smallint|tinyint|integer|int|boolean|bool|uuid|inet|jsonb|json|bytea|blob|binary\s*\(\s*\d+\s*\)|float|double|real|mediumtext|longtext|text|date|time(?:\s*\(\s*\d+\s*\))?',
     ];
     foreach ($patterns as $pattern) {
         if (preg_match('/^(' . $pattern . ')(\s+unsigned)?(?=\s|$)(.*)$/is', $rest, $typeMatch) === 1) {

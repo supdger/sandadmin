@@ -12,6 +12,15 @@ use Workerman\Worker;
 
 class Http extends App
 {
+    /** 父类签名未声明类型，子类保持宽签名；运行入口实际只传 Workerman Worker。 */
+    public function onWorkerStart($worker): void
+    {
+        parent::onWorkerStart($worker);
+        if (!$worker instanceof Worker) {
+            throw new \RuntimeException('web worker 类型非法');
+        }
+    }
+
     public function onWorkerReload(Worker $worker): void
     {
         $this->startDrainSafely($worker);
