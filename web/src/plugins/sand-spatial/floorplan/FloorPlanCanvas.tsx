@@ -72,25 +72,7 @@ export function FloorPlanCanvas({
   const [panStart, setPanStart] = useState<{ pointer: Point; pan: Point } | null>(null);
   const [keptRoomId, setKeptRoomId] = useState('');
   const [error, setError] = useState('');
-  const [planVersion, setPlanVersion] = useState(value.version);
   const vertexDragMoved = useRef(false);
-  if (planVersion !== value.version) {
-    setPlanVersion(value.version);
-    const vertexKeys = new Set(layout.vertices.map((vertex) => vertex.key));
-    const referencedVertexKeys = new Set(layout.regions.flatMap((region) => region.vertex_keys));
-    const regionKeys = new Set(layout.regions.map((region) => region.key));
-    const canContinueDraft = draftKeys.length > 0
-      && draftKeys.every((key) => vertexKeys.has(key) && !referencedVertexKeys.has(key));
-    if (!canContinueDraft) {
-      setDraftKeys([]);
-      setDraftCreatedKeys([]);
-    }
-    setSelectedKeys(selectedKeys.filter((key) => regionKeys.has(key)));
-    setSplitKeys([]);
-    setDragVertexKey(null);
-    setKeptRoomId('');
-    setError('');
-  }
   const aspectRatio = value.aspect_ratio && value.aspect_ratio > 0 ? value.aspect_ratio : 1.6;
   const canvasHeight = CANVAS_WIDTH / aspectRatio;
   const verticesByKey = useMemo(

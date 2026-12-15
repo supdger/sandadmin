@@ -56,22 +56,27 @@ function SavedCanvas() {
 
 function RestoredCanvas() {
   const [value, setValue] = useState(plan());
+  const [resetKey, setResetKey] = useState(0);
   return (
     <>
       <button
         type="button"
-        onClick={() => setValue((current) => ({
-          ...current,
-          version: current.version + 1,
-          layout: {
-            vertices: current.layout.vertices,
-            regions: [{ key: 'r1', vertex_keys: ['v1', 'v2', 'v5'] }],
-          },
-        }))}
+        onClick={() => {
+          setValue((current) => ({
+            ...current,
+            version: current.version + 1,
+            layout: {
+              vertices: current.layout.vertices,
+              regions: [{ key: 'r1', vertex_keys: ['v1', 'v2', 'v3', 'v4'] }],
+            },
+          }));
+          setResetKey((current) => current + 1);
+        }}
       >
         模拟恢复
       </button>
       <FloorPlanCanvas
+        key={resetKey}
         value={value}
         onChange={(layout, bindings) => setValue({ ...value, layout, bindings })}
       />
@@ -149,7 +154,7 @@ describe('FloorPlanCanvas', () => {
     expect(screen.queryByTestId('vertex-v5')).not.toBeInTheDocument();
   });
 
-  it('版本切换后清空草稿状态，取消绘制不会误删恢复后的顶点', () => {
+  it('恢复时通过重置键清空草稿，取消绘制不会误删快照顶点', () => {
     vi.spyOn(SVGElement.prototype, 'getBoundingClientRect').mockReturnValue({
       x: 0,
       y: 0,

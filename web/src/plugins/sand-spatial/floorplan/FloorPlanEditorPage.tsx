@@ -74,6 +74,7 @@ export default function FloorPlanEditorPage({
   const [uploading, setUploading] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [preview, setPreview] = useState<FloorPlanRevision | null>(null);
+  const [canvasResetKey, setCanvasResetKey] = useState(0);
 
   const planQuery = useQuery({
     queryKey: ['sand-spatial-floor-plan', floorNodeId],
@@ -118,6 +119,7 @@ export default function FloorPlanEditorPage({
     const result = await planQuery.refetch();
     if (result.data) {
       setDraft(result.data);
+      setCanvasResetKey((value) => value + 1);
     }
   }
 
@@ -172,6 +174,7 @@ export default function FloorPlanEditorPage({
     try {
       const restored = await restoreFloorPlanRevision(floorNodeId, revision.id, draft.version);
       setDraft(restored);
+      setCanvasResetKey((value) => value + 1);
       setPreview(null);
       await queryClient.invalidateQueries({ queryKey: ['sand-spatial-floor-plan', floorNodeId] });
       await queryClient.invalidateQueries({ queryKey: ['sand-spatial-floor-plan-revisions', floorNodeId] });
@@ -249,6 +252,7 @@ export default function FloorPlanEditorPage({
       </Card>
 
       <FloorPlanCanvas
+        key={`${draft.floor_node_id}:${canvasResetKey}`}
         value={draft}
         rooms={rooms}
         roomStatusMap={roomStatusMap}
