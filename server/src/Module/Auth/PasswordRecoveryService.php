@@ -438,6 +438,10 @@ final class PasswordRecoveryService
             return false;
         }
         $forUpdate = stripos($this->connection->getDriver()::class, 'sqlite') === false ? ' FOR UPDATE' : '';
+        $this->connection->executeStatement(
+            'INSERT INTO sand_system_recovery_outbox_mutex (scope) VALUES (:scope) ' . $dialect->upsertNothingClause(['scope']),
+            ['scope' => 'global'],
+        );
         $mutex = $this->connection->fetchAssociative(
             'SELECT scope FROM sand_system_recovery_outbox_mutex WHERE scope = :scope' . $forUpdate,
             ['scope' => 'global'],

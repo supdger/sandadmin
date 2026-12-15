@@ -13,6 +13,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Tests\Support\IdgenTestServer;
 use Sandadmin\Tests\Support\UserFixture;
 
 /**
@@ -50,7 +51,8 @@ final class LoginGuardHttpTest extends TestCase
             ], ['id' => $userId]);
             $connection->executeStatement('DELETE FROM sand_system_auth_throttle');
             $passwordSession = self::addSession($connection, $userId);
-            $environment = $this->serverEnvironment($params, $port, $channelPort);
+            $scheme = ($params['driver'] ?? '') === 'pdo_mysql' ? 'mysql' : 'pgsql';
+            $environment = array_merge($this->serverEnvironment($params, $port, $channelPort), IdgenTestServer::environment($scheme));
             [$startCode, $startOutput] = self::shell($server, $environment, 'php start.php start', true);
             self::assertSame(0, $startCode, $startOutput);
             $started = true;

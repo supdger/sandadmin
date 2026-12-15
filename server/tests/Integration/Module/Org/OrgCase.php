@@ -15,6 +15,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Org\DeptRepository;
 use Sandadmin\Module\Org\RoleRepository;
 use Sandadmin\Module\Org\UserRepository;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /**
  * Org 模块集成测试基类：依赖基线迁移建好的 sand_system_user/dept/role/role_dept。
@@ -36,6 +37,7 @@ abstract class OrgCase extends TestCase
         }
         $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         $this->resetTables();
+        IntegrationSnowflakeFactory::ensureRuntime();
         $this->depts = new DeptRepository($this->conn);
         $this->users = new UserRepository($this->conn);
         $this->roles = new RoleRepository($this->conn);

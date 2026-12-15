@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
-import { afterAll, afterEach, beforeAll } from 'vitest';
+import { afterAll, afterEach, beforeAll, vi } from 'vitest';
 
 import { server } from '@/mocks/server';
 import { __securityMock } from '@/mocks/handlers/security';
@@ -129,12 +129,11 @@ beforeAll(() => {
 });
 
 afterEach(async () => {
-  // jsdom 无布局，Semi 浮层靠 100ms 补时定时器完成首次定位；若仍有浮层开着，
-  // 先让补时链路在挂载状态下耗尽，再 cleanup，避免卸载后访问空触发节点。
+  // Semi 浮层在 jsdom 无布局时最多等 100ms 安全定时器才完成插入定位；
+  // 先耗尽该定时器再卸载，避免卸载后回调读到空 trigger 而产生间歇 unhandled error。
+  vi.useRealTimers();
   if (document.querySelector('.semi-portal-inner') !== null) {
-    await new Promise((resolve) => {
-      window.setTimeout(resolve, 150);
-    });
+    await new Promise((resolve) => setTimeout(resolve, 120));
   }
   cleanup();
   server.resetHandlers();

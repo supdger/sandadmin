@@ -117,7 +117,7 @@ export function DeptFormSheet({ visible, mode, dept, tree, onClose, onSaved }: D
         ? await updateDept(dept.id, {
             ...body,
             sort: dept.sort,
-            base_version: dept.update_time,
+            version: dept.version,
           })
         : await createDept(body, submitKey);
       Toast.success(t(isEdit ? 'depts.form.saved' : 'depts.form.added', { name: saved.name }));
@@ -135,11 +135,10 @@ export function DeptFormSheet({ visible, mode, dept, tree, onClose, onSaved }: D
         } else if (phoneErr) {
           formApiRef.current?.setError('phone', phoneErr);
         } else if (error.code === 'STALE_VERSION') {
-          // 编辑期间被别人改过：刷新成最新数据并关掉抽屉，避免覆盖提交。
-          Toast.warning(t('depts.staleVersion'));
+          // 编辑期间被别人改过：保留当前草稿，后台刷新树；是否放弃草稿由用户决定。
+          Toast.warning(t('depts.form.staleKeepDraft'));
+          setSubmitError(t('depts.form.staleKeepDraft'));
           void queryClient.invalidateQueries({ queryKey: ['v1', 'depts'] });
-          onSaved();
-          onClose();
         } else {
           setSubmitError(adminErrorMessage(error, t('common:errors.system.message')));
         }

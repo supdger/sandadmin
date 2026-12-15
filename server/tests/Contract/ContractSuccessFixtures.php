@@ -19,6 +19,8 @@ use Sandadmin\Domain\Security\Totp;
 use Sandadmin\Infra\Crypto\Crypto;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
+use Sandadmin\Tests\Support\IdgenTestServer;
 
 /**
  * 找回密码契约成功路径的真实 HTTP 夹具。contract 快档无数据库时明确跳过；
@@ -329,6 +331,7 @@ final class ContractSuccessFixtures
 
     private static function processRecoveryRequests(): void
     {
+        IntegrationSnowflakeFactory::ensureRuntime();
         $connection = self::db();
         (new RecoveryDeliveryWorker([], new RecoveryQueueCipher(self::QUEUE_KEY), $connection))->processRequests($connection, 100);
     }
@@ -469,6 +472,7 @@ final class ContractSuccessFixtures
             'SAND_RECOVERY_SMS_ENDPOINT' => 'https://127.0.0.1:9/sms',
             'SAND_RECOVERY_SMS_BEARER_TOKEN' => 'contract-token',
         ];
+        $env = array_merge($env, IdgenTestServer::environment($scheme));
         $prefix = '';
         foreach ($env as $name => $value) {
             $prefix .= $name . '=' . escapeshellarg($value) . ' ';

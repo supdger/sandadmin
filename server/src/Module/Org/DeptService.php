@@ -8,8 +8,10 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\Exception\DeptNotEmptyException;
+use Sandadmin\Module\Org\Exception\DeptStaleVersionException;
 use Sandadmin\Module\Org\Exception\DeptNotFoundException;
 
 /** 部门树的查询、改名、挪动和删除。删除非空仍走 DeptDeletion。 */
@@ -39,7 +41,7 @@ final class DeptService
     public function tree(?string $keyword, ?int $status): array
     {
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT d.id, d.parent_id, d.name, d.leader_id, d.phone, d.sort, d.status, d.update_time,'
+            'SELECT d.id, d.parent_id, d.name, d.leader_id, d.phone, d.sort, d.status, d.update_time, d.version,'
             . ' CASE WHEN u.id IS NULL OR u.delete_time IS NOT NULL THEN NULL ELSE u.nickname END AS leader_name,'
             . ' CASE WHEN u.id IS NULL OR u.delete_time IS NOT NULL THEN NULL'
             . '      WHEN u.status = 2 THEN \'disabled\' ELSE \'enabled\' END AS leader_status,'
@@ -115,22 +117,27 @@ final class DeptService
     public function update(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
     {
         $before = $this->requireRow($id);
-        $base = $this->readBaseVersion($body);
+        $hasNewVersion = array_key_exists('version', $body) && $body['version'] !== null && $body['version'] !== '';
+        $expectedVersion = $this->readExpectedVersion($body);
+        $base = $hasNewVersion ? null : $this->readBaseVersion($body);
         $draft = $this->draft($body);
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
-        if ($draft['parent_id'] === $id) {
-            throw OrgException::invalid(['parent_id' => ['不能把部门挪到它自己下面']]);
-        }
-        $this->assertParent($draft['parent_id']);
-        $this->assertNotDescendant($id, $draft['parent_id']);
-        $this->assertLeader($draft['leader_id']);
         try {
-            $this->connection->transactional(function () use ($id, $base, $draft, $actor, $before, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $base, $expectedVersion, $draft, $actor, $requestId, $ip, $device): void {
                 // 并发移动共用部门表行锁串行点；锁内重读父链后再防环、再算影响面，
                 // 不能用事务外的旧树决定版本递增对象。
                 $this->lockDeptRows();
-                $current = $this->requireRow($id);
-                $currentParentId = ($current['parent_id'] ?? null) === null ? null : OrgSql::int($current['parent_id']);
+                $locked = $this->connection->fetchAssociative('SELECT id, parent_id, name, status, version FROM sand_system_dept WHERE id = :id', ['id' => $id]);
+                if ($locked === false) {
+                    throw OrgException::deptNotFound();
+                }
+                if (OrgSql::int($locked['version'] ?? null) >= PHP_INT_MAX) {
+                    throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_exhausted')]]);
+                }
+                if ($draft['parent_id'] === $id) {
+                    throw OrgException::invalid(['parent_id' => ['不能把部门挪到它自己下面']]);
+                }
+                $currentParentId = ($locked['parent_id'] ?? null) === null ? null : OrgSql::int($locked['parent_id']);
                 $moveChangesTree = $currentParentId !== $draft['parent_id'];
                 $this->assertParent($draft['parent_id']);
                 $this->assertNotDescendant($id, $draft['parent_id']);
@@ -139,7 +146,7 @@ final class DeptService
                     ? array_merge($this->deptAndAncestors($id), $this->deptAndAncestors($currentParentId), $this->deptAndAncestors($draft['parent_id']))
                     : [];
                 $sql = 'UPDATE sand_system_dept SET parent_id = :parent_id, name = :name, leader_id = :leader_id,'
-                    . ' phone = :phone, sort = :sort, status = :status, updated_by = :by, update_time = CURRENT_TIMESTAMP'
+                    . ' phone = :phone, sort = :sort, status = :status, updated_by = :by, update_time = CURRENT_TIMESTAMP, version = version + 1'
                     . ' WHERE id = :id';
                 $params = [
                     'parent_id' => $draft['parent_id'],
@@ -151,8 +158,13 @@ final class DeptService
                     'by' => $actor->writerId(),
                     'id' => $id,
                 ];
-                $sql .= ' AND update_time = :base_version';
-                $params['base_version'] = $base;
+                if ($expectedVersion !== null) {
+                    $sql .= ' AND version = :expected_version';
+                    $params['expected_version'] = $expectedVersion;
+                } elseif ($base !== null) {
+                    $sql .= ' AND update_time = :base_version';
+                    $params['base_version'] = $base;
+                }
                 $affected = $this->connection->executeStatement($sql, $params);
                 if ($affected !== 1) {
                     throw OrgException::stale();
@@ -171,7 +183,7 @@ final class DeptService
                     $requestId,
                     $ip,
                     $device,
-                    ['name' => ['before' => OrgSql::str($before['name'] ?? null), 'after' => $draft['name']]],
+                    ['name' => ['before' => OrgSql::str($locked['name'] ?? null), 'after' => $draft['name']]],
                 );
             });
         } catch (\Throwable $error) {
@@ -181,11 +193,14 @@ final class DeptService
         return $this->one($id);
     }
 
-    /** @return array{user_count: int, child_count: int, affected_roles: list<array{id: string, name: string}>} */
-    public function deleteCheck(int $id): array
+    /**
+     * @param (\Closure(int): void)|null $afterVersionRead 首次取得预检版本后、返回前触发的同步钩子（仅用于双连接并发交错测试）
+     * @return array{user_count: int, child_count: int, affected_roles: list<array{id: string, name: string}>, version: string}
+     */
+    public function deleteCheck(int $id, ?\Closure $afterVersionRead = null): array
     {
         try {
-            $check = $this->deletion->check($id);
+            $check = $this->deletion->check($id, $afterVersionRead);
         } catch (DeptNotFoundException) {
             throw OrgException::deptNotFound();
         }
@@ -198,15 +213,21 @@ final class DeptService
             'user_count' => $check->userCount,
             'child_count' => $check->childCount,
             'affected_roles' => $roles,
+            'version' => (string) $check->version,
         ];
     }
 
-    public function remove(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    public function remove(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?int $expectedVersion = null): void
     {
+        if ($expectedVersion === null && $this->requiresDeptVersion()) {
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_required')]]);
+        }
         $row = $this->requireRow($id);
         $name = OrgSql::str($row['name'] ?? null);
         try {
-            $this->deletion->delete($id);
+            $this->deletion->delete($id, $expectedVersion);
+        } catch (DeptStaleVersionException) {
+            throw OrgException::stale();
         } catch (DeptNotFoundException) {
             throw OrgException::deptNotFound();
         } catch (DeptNotEmptyException $error) {
@@ -292,6 +313,41 @@ final class DeptService
     {
         $forUpdate = stripos($this->connection->getDriver()::class, 'sqlite') === false ? ' FOR UPDATE' : '';
         $this->connection->fetchFirstColumn('SELECT id FROM sand_system_dept ORDER BY id' . $forUpdate);
+    }
+
+    /**
+     * version 是严格十进制字符串；新旧字段同时出现时只采用 version。
+     * 兼容窗内没有 version 才接受旧 base_version，DB_REQUIRE_DEPT_VERSION=true 时新版字段缺失按 422 拒绝。
+     *
+     * @param array<string, mixed> $body
+     */
+    private function readExpectedVersion(array $body): ?int
+    {
+        $strict = $this->requiresDeptVersion();
+        if (!array_key_exists('version', $body) || $body['version'] === null || $body['version'] === '') {
+            if ($strict) {
+                throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_required')]]);
+            }
+            return null;
+        }
+        $raw = $body['version'];
+        if (!is_string($raw) || preg_match('/^[1-9][0-9]{0,18}$/', $raw) !== 1) {
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_format_invalid')]]);
+        }
+        if (strlen($raw) > 19 || (strlen($raw) === 19 && strcmp($raw, '9223372036854775807') > 0)) {
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_range_invalid')]]);
+        }
+
+        return (int) $raw;
+    }
+
+    private function requiresDeptVersion(): bool
+    {
+        $value = function_exists('env') ? env('DB_REQUIRE_DEPT_VERSION', 'false') : getenv('DB_REQUIRE_DEPT_VERSION');
+
+        $text = is_scalar($value) ? (string) $value : 'false';
+
+        return in_array(strtolower($text), ['1', 'true', 'yes', 'on'], true);
     }
 
     private function assertParent(?int $parentId): void
@@ -445,6 +501,7 @@ final class DeptService
             'sort' => OrgSql::int($row['sort'] ?? 0),
             'status' => OrgSql::statusName(OrgSql::int($row['status'] ?? 1)),
             'user_count' => OrgSql::int($row['user_count'] ?? 0),
+            'version' => (string) OrgSql::int($row['version'] ?? 1),
             'update_time' => OrgSql::time($row['update_time'] ?? null) ?? '',
             'children' => [],
         ];

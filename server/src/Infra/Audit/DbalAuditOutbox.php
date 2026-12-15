@@ -16,6 +16,7 @@ use Sandadmin\Domain\Audit\AuditEvent;
 use Sandadmin\Domain\Audit\AuditEventQueueInterface;
 use Sandadmin\Domain\Audit\AuditEventSinkInterface;
 use Sandadmin\Domain\Audit\AuditFlushException;
+use Sandadmin\Infra\Db\SqlDialect;
 
 /**
  * 数据库持久审计出箱。append 先把已脱敏 canonical payload 同步写入 outbox；
@@ -159,6 +160,11 @@ final class DbalAuditOutbox implements AuditEventQueueInterface
     private function lockBudget(Connection $connection): void
     {
         $platform = $connection->getDatabasePlatform();
+        $dialect = SqlDialect::fromConnection($connection);
+        $connection->executeStatement(
+            'INSERT INTO ' . self::MUTEX_TABLE . ' (scope) VALUES (?) ' . $dialect->upsertNothingClause(['scope']),
+            [self::MUTEX_SCOPE],
+        );
         $sql = 'SELECT scope FROM ' . self::MUTEX_TABLE . ' WHERE scope = ?';
         if ($platform instanceof AbstractMySQLPlatform || $platform instanceof PostgreSQLPlatform) {
             $sql .= ' FOR UPDATE';

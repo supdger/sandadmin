@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Sandadmin\Application\Security\ClientIpResolver;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Module\Dict\DictException;
@@ -158,7 +159,7 @@ final class OrgController
     public function deptsDestroy(Request $request, string $dept_id): Response
     {
         return $this->run($request, PermissionRegistry::DEPT_DELETE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($dept_id): array {
-            $kernel->depts->remove(OrgInput::pathId($dept_id, 'dept_id'), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $kernel->depts->remove(OrgInput::pathId($dept_id, 'dept_id'), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), $this->expectedDeptVersion($request));
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -361,6 +362,25 @@ final class OrgController
         }
 
         return OrgInput::optionalId($this->query($request), 'replacement_role_id');
+    }
+
+    /** If-Match 必须是带引号的十进制版本；严格模式缺失/格式错在服务层按 422 拒绝。 */
+    private function expectedDeptVersion(Request $request): ?int
+    {
+        $raw = $request->header('if-match');
+        if (!is_string($raw) || trim($raw) === '') {
+            return null;
+        }
+        $raw = trim($raw);
+        if (preg_match('/^"([1-9][0-9]{0,18})"$/', $raw, $match) !== 1) {
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_format_invalid')]]);
+        }
+        $digits = $match[1];
+        if (strlen($digits) === 19 && strcmp($digits, '9223372036854775807') > 0) {
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_range_invalid')]]);
+        }
+
+        return (int) $digits;
     }
 
     private function idempotencyKey(Request $request): ?string

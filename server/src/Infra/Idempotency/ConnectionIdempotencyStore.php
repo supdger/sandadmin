@@ -12,6 +12,7 @@ use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Sandadmin\Domain\Idempotency\IdempotencyConflict;
 use Sandadmin\Domain\Idempotency\IdempotencyStore;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 
 /**
  * 用业务同一条 DBAL 连接写 sand_system_idempotency_key。
@@ -23,6 +24,8 @@ use Sandadmin\Infra\Db\SqlDialect;
 final class ConnectionIdempotencyStore implements IdempotencyStore
 {
     private ?SqlDialect $dialect = null;
+
+    private ?LegacyIdPolicy $idPolicy = null;
 
     public function __construct(
         private readonly Connection $connection,
@@ -73,25 +76,38 @@ final class ConnectionIdempotencyStore implements IdempotencyStore
         }
         try {
             $keyColumn = $this->dialect()->identifier('key');
+            $params = [
+                'user_id' => $userId,
+                'key' => $key,
+                'request_hash' => $requestHash,
+                'response' => $encoded,
+            ];
+            $idColumn = '';
+            $idValue = '';
+            if ($this->resolveIdPolicy()->useExplicitId(LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY, 'Sandadmin\\Infra\\Idempotency\\ConnectionIdempotencyStore::record')) {
+                $params['id'] = $this->resolveIdPolicy()->nextFor(LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY, 'Sandadmin\\Infra\\Idempotency\\ConnectionIdempotencyStore::record');
+                $idColumn = 'id, ';
+                $idValue = ':id, ';
+            }
             $this->connection->executeStatement(
                 'INSERT INTO sand_system_idempotency_key ('
-                . ' user_id, ' . $keyColumn . ', request_hash, response, expire_time'
+                . ' ' . $idColumn . 'user_id, ' . $keyColumn . ', request_hash, response, expire_time'
                 . ' ) VALUES ('
-                . ' :user_id, :key, :request_hash, ' . $this->dialect()->jsonParameter(':response') . ','
+                . ' ' . $idValue . ':user_id, :key, :request_hash, ' . $this->dialect()->jsonParameter(':response') . ','
                 . ' CURRENT_TIMESTAMP + ' . $this->dialect()->intervalExpression($this->retentionHours, 'hour')
                 . ' )',
-                [
-                    'user_id' => $userId,
-                    'key' => $key,
-                    'request_hash' => $requestHash,
-                    'response' => $encoded,
-                ],
+                $params,
             );
         } catch (UniqueConstraintViolationException $error) {
             throw new IdempotencyConflict('幂等键已被占用', 0, $error);
         } catch (\Throwable $error) {
             throw new \RuntimeException('幂等记录写入失败', 0, $error);
         }
+    }
+
+    private function resolveIdPolicy(): LegacyIdPolicy
+    {
+        return $this->idPolicy ??= LegacyIdPolicy::current();
     }
 
     private function dialect(): SqlDialect

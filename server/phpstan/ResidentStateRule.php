@@ -42,6 +42,7 @@ final class ResidentStateRule implements Rule
         'Sandadmin\\Infra\\Id\\SnowflakeRuntime' => [
             'generator' => '启动期挂载一次的发号器实例',
         ],
+        // 许可敏感材料与存量编号策略走对象/许可生命周期托管，不属于静态豁免。
         // 流式监督器：每进程一份的活动会话注册表，口径按进程计（J-5）
         'Sandadmin\\Application\\Stream\\StreamRuntime' => [
             'supervisors' => '进程级流式监督器注册表',

@@ -7,9 +7,19 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Db;
 
+use Doctrine\DBAL\Driver\PDO\Exception;
+
 /** PDO 异常分类：只把连接类故障标成可重建连接，约束/语法错误不误判重连。 */
 final class PdoError
 {
+    /** 记录连接故障并转换成 DBAL 驱动异常；异常消息不追加 DSN 或凭据。 */
+    public static function note(ProcessDatabase $database, \PDOException $error): Exception
+    {
+        $database->noteException($error);
+
+        return Exception::new($error);
+    }
+
     public static function isConnectionFailure(\PDOException $error): bool
     {
         $state = self::sqlState($error);

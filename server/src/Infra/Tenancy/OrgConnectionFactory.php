@@ -12,6 +12,7 @@ use Sandadmin\Domain\Tenancy\OrgContextInterface;
 use Sandadmin\Domain\Tenancy\ShardResolverInterface;
 use Sandadmin\Domain\Tenancy\DefaultShardResolver;
 use Sandadmin\Http\OrgContextStore;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use support\Container;
 
@@ -34,6 +35,7 @@ final class OrgConnectionFactory
         private readonly ShardResolverInterface $shards = new DefaultShardResolver(),
         private readonly ?OrgContextStore $orgContexts = null,
         private readonly ?ProcessDatabase $defaultDatabase = null,
+        private readonly ?ConnectionRegistry $registry = null,
     ) {
     }
 
@@ -82,7 +84,7 @@ final class OrgConnectionFactory
             }
         }
 
-        return new self($namedConnections, $default, $shards ?? new DefaultShardResolver(), $orgContexts, $defaultDatabase);
+        return new self($namedConnections, $default, $shards ?? new DefaultShardResolver(), $orgContexts, $defaultDatabase, ConnectionRegistry::fromWebman());
     }
 
     public function requireDbal(): Connection
@@ -107,6 +109,9 @@ final class OrgConnectionFactory
         }
         if ($connectionName === ShardResolverInterface::DEFAULT_CONNECTION && $this->defaultDatabase instanceof ProcessDatabase) {
             return $this->defaultDatabase;
+        }
+        if ($this->registry instanceof ConnectionRegistry) {
+            return $this->registry->hostDatabase($connectionName);
         }
         $existing = $this->databases[$connectionName] ?? null;
         if ($existing instanceof ProcessDatabase) {

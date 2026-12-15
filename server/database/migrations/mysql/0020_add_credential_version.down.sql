@@ -1,9 +1,6 @@
 -- sandadmin 1.x 宿主 · 迁移 0020 回退
--- 目标数据库：MySQL 8.4+；MySQL DDL 多数隐式提交，不能依赖单事务整体回滚。
--- 删除机器令牌表并去掉会话 credential_version。机器令牌明文本就不可恢复；
--- 回退后旧会话只剩用户当前版本口径，数据恢复靠升级前备份。
+-- 迁移版本（release_version）：1.1.0；兼容标记：compatible
+-- 目标数据库：MySQL 8.4 LTS+；由统一迁移执行器执行，本文件不写事务或会话控制语句。
+-- 结构单元：add_credential_version；由第三步安全迁移按数据库底座一文件一结构单元口径拆分。
 
-DROP TABLE sand_system_api_token;
-
-ALTER TABLE sand_system_session DROP CHECK ck_sand_system_session_credential_version;
 ALTER TABLE sand_system_session DROP COLUMN credential_version;
