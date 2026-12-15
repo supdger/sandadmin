@@ -99,6 +99,8 @@ final class RoleService
         $draft = $this->draft($body);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
+                $this->lockAllRoles();
+                $currentActor = $this->freshActor($actor, PermissionRegistry::ROLE_CREATE);
                 $inserted = $this->dialect()->insertAndReturn(
                     $this->connection,
                     'INSERT INTO sand_system_role (name, code, remark, status, created_by, updated_by)'
@@ -108,13 +110,13 @@ final class RoleService
                         'code' => 'role_' . bin2hex(random_bytes(8)),
                         'remark' => $draft['remark'],
                         'status' => $draft['status'],
-                        'by' => $actor->writerId(),
+                        'by' => $currentActor->writerId(),
                     ],
                     'sand_system_role',
                     ['id'],
                 );
                 $createdId = OrgSql::int($inserted['id'] ?? null);
-                $this->audit->record($actor, 'role', 'create', '添加了角色' . $draft['name'], 'role', (string) $createdId, $draft['name'], $requestId, $ip, $device);
+                $this->audit->record($currentActor, 'role', 'create', '添加了角色' . $draft['name'], 'role', (string) $createdId, $draft['name'], $requestId, $ip, $device);
 
                 return $this->show($createdId);
             });
@@ -136,16 +138,21 @@ final class RoleService
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         try {
             $this->connection->transactional(function () use ($id, $draft, $actor, $before, $requestId, $ip, $device): void {
-                $this->lockRoles([$id]);
-                $this->assertWritable($this->requireRow($id));
+                $this->lockAllRoles();
+                $currentActor = $this->freshActor($actor, PermissionRegistry::ROLE_UPDATE);
+                $current = $this->requireRow($id);
+                $this->assertWritable($current);
+                $actorScope = $this->scopes->resolveForActor($currentActor);
+                $this->assertRoleDefinitionCeiling($current, $currentActor, $actorScope);
                 $this->connection->executeStatement(
                     'UPDATE sand_system_role SET name = :name, remark = :remark, status = :status, authz_version = authz_version + 1, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
-                    ['name' => $draft['name'], 'remark' => $draft['remark'], 'status' => $draft['status'], 'by' => $actor->writerId(), 'id' => $id],
+                    ['name' => $draft['name'], 'remark' => $draft['remark'], 'status' => $draft['status'], 'by' => $currentActor->writerId(), 'id' => $id],
                 );
+                $this->assertHolderScopeCeiling($id, $actorScope);
                 $this->refreshMfaPolicy($id);
                 $this->versions->bumpRoleHolders([$id], AuthzVersionService::CAUSE_ROLE_CHANGED);
                 $this->audit->record(
-                    $actor,
+                    $currentActor,
                     'role',
                     'update',
                     '保存了角色' . $draft['name'],
@@ -185,12 +192,12 @@ final class RoleService
         $moved = 0;
         $replacementName = null;
         $this->connection->transactional(function () use ($id, $replacementRoleId, $actor, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
-            $lockIds = [$id];
-            if ($replacementRoleId !== null && $replacementRoleId > 0) {
-                $lockIds[] = $replacementRoleId;
-            }
-            $this->lockRoles($lockIds);
-            $this->assertWritable($this->requireRow($id));
+            $this->lockAllRoles();
+            $currentActor = $this->freshActor($actor, PermissionRegistry::ROLE_DELETE);
+            $current = $this->requireRow($id);
+            $this->assertWritable($current);
+            $actorScope = $this->scopes->resolveForActor($currentActor);
+            $this->assertRoleDefinitionCeiling($current, $currentActor, $actorScope);
             $holders = $this->connection->fetchFirstColumn(
                 'SELECT ur.user_id FROM sand_system_user_role ur'
                 . ' JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL'
@@ -214,6 +221,7 @@ final class RoleService
                     );
                 }
                 $replacement = $this->requireRow($replacementRoleId);
+                $this->assertRoleDefinitionCeiling($replacement, $currentActor, $actorScope);
                 $replacementName = OrgSql::str($replacement['name'] ?? null);
                 $this->connection->executeStatement(
                     'INSERT INTO sand_system_user_role (user_id, role_id)'
@@ -223,11 +231,12 @@ final class RoleService
                     . ' AND NOT EXISTS (SELECT 1 FROM sand_system_user_role held WHERE held.user_id = ur.user_id AND held.role_id = :new_id)',
                     ['new_id' => $replacementRoleId, 'old_id' => $id],
                 );
+                $this->assertHolderScopeCeiling($replacementRoleId, $actorScope);
             }
             $this->versions->bumpUsers($userIds, AuthzVersionService::CAUSE_ROLE_CHANGED);
             $this->connection->executeStatement('DELETE FROM sand_system_role WHERE id = ?', [$id]);
             $detail = $replacementName === null ? '删除了角色' . $name : '删除了角色' . $name . '，' . $moved . '个人换成了' . $replacementName;
-            $this->audit->record($actor, 'role', 'delete', $detail, 'role', (string) $id, $name, $requestId, $ip, $device);
+            $this->audit->record($currentActor, 'role', 'delete', $detail, 'role', (string) $id, $name, $requestId, $ip, $device);
         });
 
         return ['moved_count' => $moved, 'replacement_role_name' => $replacementName];
@@ -251,12 +260,7 @@ final class RoleService
                 $currentActor = $this->freshActor($actor, PermissionRegistry::ROLE_CREATE);
                 $currentSource = $this->requireRow($id);
                 $sourceScope = OrgSql::str($currentSource['data_scope'] ?? 'self');
-                $this->assertGrantablePermissions($this->permissionCodesForRole($id), $currentActor);
-                $this->assertGrantableScope(
-                    $sourceScope,
-                    $this->deptIdsForRole($id),
-                    $this->scopes->resolveForActor($currentActor),
-                );
+                $this->assertRoleDefinitionCeiling($currentSource, $currentActor, $this->scopes->resolveForActor($currentActor));
                 $copiedRow = $this->dialect()->insertAndReturn(
                     $this->connection,
                     'INSERT INTO sand_system_role (name, code, remark, data_scope, status, created_by, updated_by)'
@@ -297,16 +301,21 @@ final class RoleService
         $this->assertWritable($row);
         $name = OrgSql::str($row['name'] ?? null);
         $this->connection->transactional(function () use ($id, $status, $actor, $name, $requestId, $ip, $device): void {
-            $this->lockRoles([$id]);
-            $this->assertWritable($this->requireRow($id));
+            $this->lockAllRoles();
+            $currentActor = $this->freshActor($actor, PermissionRegistry::ROLE_UPDATE);
+            $current = $this->requireRow($id);
+            $this->assertWritable($current);
+            $actorScope = $this->scopes->resolveForActor($currentActor);
+            $this->assertRoleDefinitionCeiling($current, $currentActor, $actorScope);
             $this->connection->executeStatement(
                 'UPDATE sand_system_role SET status = :status, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['status' => $status, 'id' => $id],
             );
+            $this->assertHolderScopeCeiling($id, $actorScope);
             $this->refreshMfaPolicy($id);
             $this->versions->bumpRoleHolders([$id], AuthzVersionService::CAUSE_ROLE_CHANGED);
             $verb = $status === 2 ? '停用了角色' : '启用了角色';
-            $this->audit->record($actor, 'role', 'update', $verb . $name, 'role', (string) $id, $name, $requestId, $ip, $device);
+            $this->audit->record($currentActor, 'role', 'update', $verb . $name, 'role', (string) $id, $name, $requestId, $ip, $device);
         });
     }
 
@@ -590,6 +599,7 @@ final class RoleService
     {
         $rows = $this->connection->fetchFirstColumn(
             'SELECT DISTINCT rp.permission_code FROM sand_system_role_permission rp'
+            . ' JOIN sand_system_role r ON r.id = rp.role_id AND r.status = 1'
             . ' JOIN sand_system_user_role ur ON ur.role_id = rp.role_id WHERE ur.user_id = ?',
             [$userId],
         );
@@ -601,26 +611,6 @@ final class RoleService
         }
 
         return $codes;
-    }
-
-    /** @param list<int> $roleIds 写事务先按编号固定顺序锁角色行，再做版本与可写性重验。 */
-    private function lockRoles(array $roleIds): void
-    {
-        $ids = [];
-        foreach ($roleIds as $roleId) {
-            if ($roleId > 0 && !in_array($roleId, $ids, true)) {
-                $ids[] = $roleId;
-            }
-        }
-        if ($ids === []) {
-            return;
-        }
-        sort($ids);
-        $this->connection->fetchFirstColumn(
-            'SELECT id FROM sand_system_role WHERE id IN (:ids) ORDER BY id' . $this->forUpdate(),
-            ['ids' => $ids],
-            ['ids' => \Doctrine\DBAL\ArrayParameterType::INTEGER],
-        );
     }
 
     private function forUpdate(): string
@@ -796,6 +786,26 @@ final class RoleService
                 throw OrgException::denied();
             }
         }
+    }
+
+    /**
+     * 角色本身已含的权限码、超管归属与数据范围必须先落在操作人授权上限内。
+     * 对禁用的动态范围角色，持有者结果在启用后的写入路径再复核。
+     *
+     * @param array<string, mixed> $row
+     */
+    private function assertRoleDefinitionCeiling(array $row, OrgActor $actor, DataScopeConstraint $actorScope): void
+    {
+        $roleId = OrgSql::int($row['id'] ?? null);
+        if (!$actor->isSuper && $this->truthy($row['is_super'] ?? null)) {
+            throw OrgException::denied();
+        }
+        $this->assertGrantablePermissions($this->permissionCodesForRole($roleId), $actor);
+        $this->assertGrantableScope(
+            OrgSql::str($row['data_scope'] ?? 'self'),
+            $this->deptIdsForRole($roleId),
+            $actorScope,
+        );
     }
 
     /** 角色已有持有者在授权后的有效数据范围也必须被操作人授权前范围覆盖。 */

@@ -154,6 +154,99 @@ final class RoleWriteAuthorizationTest extends OrgCase
         )));
     }
 
+    public function testSavePermissionsRejectsPermissionFromDisabledActorRole(): void
+    {
+        [$actor, $targetRoleId] = $this->fixture(['system:role:permission:update'], 'dept');
+        $actorRoleId = OrgSql::int($this->conn->fetchOne('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$actor->userId]));
+        $this->conn->executeStatement('UPDATE sand_system_role SET status = 2 WHERE id = ?', [$actorRoleId]);
+        $baseVersion = $this->baseVersion($targetRoleId);
+
+        try {
+            $this->roles()->savePermissions($targetRoleId, [
+                'data_scope' => 'self',
+                'dept_ids' => [],
+                'permission_codes' => ['system:role:permission:update'],
+                'base_version' => $baseVersion,
+            ], $actor, 'req-role-disabled-actor-role', '127.0.0.1', null);
+            self::fail('停用角色里的权限不能继续算作操作人当前持有权限');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id = ?',
+            [$targetRoleId],
+        )));
+    }
+
+    public function testUpdateRejectsExistingRoleGrantOutsideActorPermissionSet(): void
+    {
+        [$actor, $targetRoleId] = $this->fixture(['system:role:update'], 'dept');
+        $this->conn->insert('sand_system_role_permission', ['role_id' => $targetRoleId, 'permission_code' => 'system:user:delete']);
+
+        try {
+            $this->roles()->update($targetRoleId, ['name' => '越权角色改名'], $actor, 'req-role-update-denied', '127.0.0.1', null);
+            self::fail('受限操作人不能编辑已超出自己权限集的角色');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame('角色授权目标', $this->conn->fetchOne('SELECT name FROM sand_system_role WHERE id = ?', [$targetRoleId]));
+    }
+
+    public function testSetStatusRejectsEnablingRoleOutsideActorScope(): void
+    {
+        [$actor, $targetRoleId] = $this->fixture(['system:role:update'], 'dept');
+        $this->conn->executeStatement('UPDATE sand_system_role SET data_scope = ?, status = 2 WHERE id = ?', ['all', $targetRoleId]);
+
+        try {
+            $this->roles()->setStatus($targetRoleId, 1, $actor, 'req-role-enable-denied', '127.0.0.1', null);
+            self::fail('受限操作人不能启用数据范围超过自己的角色');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame(2, OrgSql::int($this->conn->fetchOne('SELECT status FROM sand_system_role WHERE id = ?', [$targetRoleId])));
+    }
+
+    public function testRemoveRejectsReplacementRoleOutsideActorPermissionSet(): void
+    {
+        [$actor, $targetRoleId, $deptId] = $this->fixture(['system:role:delete'], 'dept');
+        $holderId = $this->addUser($deptId, '13714000005', '待换角持有人');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $holderId, 'role_id' => $targetRoleId]);
+        $replacementRoleId = $this->addRole('越权替换角色', 'self');
+        $this->conn->insert('sand_system_role_permission', ['role_id' => $replacementRoleId, 'permission_code' => 'system:user:delete']);
+
+        try {
+            $this->roles()->remove($targetRoleId, $replacementRoleId, $actor, 'req-role-remove-denied', '127.0.0.1', null);
+            self::fail('删除角色时不能把持有人换进超出操作人权限集的替换角色');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_role WHERE id = ?', [$targetRoleId])));
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user_role WHERE user_id = ? AND role_id = ?',
+            [$holderId, $replacementRoleId],
+        )));
+    }
+
+    public function testRemoveRejectsReplacementRoleOutsideActorScope(): void
+    {
+        [$actor, $targetRoleId, $deptId] = $this->fixture(['system:role:delete'], 'dept');
+        $holderId = $this->addUser($deptId, '13714000006', '待换角范围持有人');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $holderId, 'role_id' => $targetRoleId]);
+        $replacementRoleId = $this->addRole('越权范围替换角色', 'all');
+
+        try {
+            $this->roles()->remove($targetRoleId, $replacementRoleId, $actor, 'req-role-remove-scope-denied', '127.0.0.1', null);
+            self::fail('删除角色时不能把持有人换进数据范围超出操作人的替换角色');
+        } catch (OrgException $error) {
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_role WHERE id = ?', [$targetRoleId])));
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user_role WHERE user_id = ? AND role_id = ?',
+            [$holderId, $replacementRoleId],
+        )));
+    }
+
     public function testCopyRoleRejectsGrantOutsideActorLimits(): void
     {
         [$actor, , $deptId] = $this->fixture(['system:role:create', 'system:user:index'], 'dept');

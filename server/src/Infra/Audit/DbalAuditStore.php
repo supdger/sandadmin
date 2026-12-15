@@ -154,6 +154,20 @@ final readonly class DbalAuditStore implements AuditEventSinkInterface, AuditCha
         return $records;
     }
 
+    public function hasChainEventAfter(string $chainKey, int $sequence): bool
+    {
+        if ($sequence < 0) {
+            throw new \InvalidArgumentException('审计链序号不能为负数');
+        }
+        $found = $this->connection->fetchOne(
+            'SELECT chain_seq FROM ' . self::EVENT_TABLE . ' WHERE chain_key = ? AND chain_seq > ? ORDER BY chain_seq ASC LIMIT 1',
+            [$chainKey, $sequence],
+            [ParameterType::STRING, ParameterType::INTEGER],
+        );
+
+        return $found !== false;
+    }
+
     public function chainHead(string $chainKey): AuditChainHead
     {
         $row = $this->connection->fetchAssociative(

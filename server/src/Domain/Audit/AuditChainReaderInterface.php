@@ -20,4 +20,7 @@ interface AuditChainReaderInterface
 
     /** 当前链头高水位；校验时先读它，之后只验证不超过该序号的一致性快照。 */
     public function chainHead(string $chainKey): AuditChainHead;
+
+    /** 同一读取快照内是否存在高于指定序号的链事件；该检查不得被展示副本列过滤。 */
+    public function hasChainEventAfter(string $chainKey, int $sequence): bool;
 }

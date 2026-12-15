@@ -44,6 +44,18 @@ final class MemoryChainReader implements AuditChainReaderInterface, AuditConsist
         return $records;
     }
 
+    public function hasChainEventAfter(string $chainKey, int $sequence): bool
+    {
+        unset($chainKey);
+        foreach ($this->records as $record) {
+            if ($record->sequence > $sequence) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function chainHead(string $chainKey): AuditChainHead
     {
         unset($chainKey);
