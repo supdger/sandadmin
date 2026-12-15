@@ -10,7 +10,7 @@ namespace Sandadmin\Module\SandIam;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Domain\Crypto\KeyProviderInterface;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
-use Sandadmin\Infra\Db\DbalConnection;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 
 /** SandIAM 一次请求内的服务装配；不放请求态，不碰平台后台身份链。 */
 final readonly class SandIamKernel
@@ -49,12 +49,13 @@ final readonly class SandIamKernel
         if (!function_exists('config')) {
             return null;
         }
-        $database = config('database.connections.pgsql');
-        if (!is_array($database)) {
-            return null;
-        }
         try {
-            return self::fromConnection(DbalConnection::connection($database));
+            $registry = ConnectionRegistry::fromWebman();
+            if (!$registry instanceof ConnectionRegistry) {
+                return null;
+            }
+
+            return self::fromConnection($registry->host());
         } catch (\Throwable $error) {
             error_log('SandIAM 初始化失败 ' . $error::class . ': ' . $error->getMessage());
 

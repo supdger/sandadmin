@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
-import { afterAll, afterEach, beforeAll } from 'vitest';
+import { afterAll, afterEach, beforeAll, vi } from 'vitest';
 
 import { server } from '@/mocks/server';
 
@@ -127,7 +127,13 @@ beforeAll(() => {
   server.listen({ onUnhandledRequest: 'error' });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Semi 浮层在 jsdom 无布局时最多等 100ms 安全定时器才完成插入定位；
+  // 先耗尽该定时器再卸载，避免卸载后回调读到空 trigger 而产生间歇 unhandled error。
+  vi.useRealTimers();
+  if (document.querySelector('.semi-portal-inner') !== null) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
   cleanup();
   server.resetHandlers();
 });

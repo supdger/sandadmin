@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:24c78678c689db04dfe4eeb6ba06fbe93742b1338d68d8b9d5fb8fe237d945cd
+// 源哈希: sha256:f393a7a9ad443be1887c15a4fb4297799a7932a882f1fc515ed7480fd73f0264
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -27,6 +27,7 @@ export type ErrorCode =
   | 'ANNOUNCEMENT_NOT_FOUND'
   | 'CSRF_REJECTED'
   | 'DATA_SCOPE_INVALID'
+  | 'DEPENDENCY_UNAVAILABLE'
   | 'DEPT_NAME_TAKEN'
   | 'DEPT_NOT_EMPTY'
   | 'DEPT_NOT_FOUND'
@@ -87,7 +88,8 @@ export type ErrorCode =
   | 'USERNAME_TAKEN'
   | 'USER_DISABLE_BLOCKED'
   | 'USER_NOT_FOUND'
-  | 'VALIDATION_FAILED';
+  | 'VALIDATION_FAILED'
+  | 'WRITE_OUTCOME_UNKNOWN';
 
 /** 成功码：与后端 ErrorCodeRegistry::OK 一致 */
 export const SUCCESS_CODE = 'OK' as const

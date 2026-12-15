@@ -12,14 +12,12 @@ use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
-use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Module\SandIam\IamSql;
 use Sandadmin\Module\SandIam\Rs256Jwt;
 use Sandadmin\Module\SandIam\SandIamConfig;
 use Sandadmin\Module\SandIam\SandIamKernel;
 use Sandadmin\Module\SandIam\ScopePolicy;
-use Sandadmin\Task\SystemClock;
 
 /** SandIAM 真库测试夹具：随机租户隔离，结构必须由迁移执行器提前铺好。 */
 final class SandiamFixtureFactory
@@ -120,7 +118,7 @@ final class SandiamFixtureFactory
             $mounted = false;
         }
         if (!$mounted) {
-            SnowflakeRuntime::mount(new SnowflakeGenerator(1023, new SystemClock(), 10));
+            SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
         }
     }
 

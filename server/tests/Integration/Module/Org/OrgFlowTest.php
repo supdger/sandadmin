@@ -22,6 +22,7 @@ use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Task\StoredExportResolver;
 use Sandadmin\Task\TaskRun;
 use Sandadmin\Task\TaskState;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /**
  * 用户、部门、角色、岗位、选项的写后回读，以及定时任务时间错误码。
@@ -105,6 +106,7 @@ final class OrgFlowTest extends TestCase
 
     protected function setUp(): void
     {
+        IntegrationSnowflakeFactory::ensureRuntime();
         self::wipe();
         $this->actor = new OrgActor(0, '测试账号', null, true, ['*']);
     }
