@@ -11,7 +11,6 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
-use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Module\SandIam\IamSql;
 use Sandadmin\Module\SandIam\Rs256Jwt;
 use Sandadmin\Module\SandIam\SandIamConfig;
@@ -115,19 +114,7 @@ final class SandiamFixtureFactory
 
     private static function mountGenerator(): void
     {
-        $generator = IntegrationSnowflakeFactory::ensureRuntime();
-        $windowRemainingMs = $generator->window()->endMs - (int) floor(microtime(true) * 1000);
-        $leaseRemainingMs = $generator->window()->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
-        if ($generator->isReady() && $windowRemainingMs > 9_000 && $leaseRemainingMs > 5_000) {
-            return;
-        }
-        try {
-            // 测试进程没有生产 worker 的续租定时器；窗口不足时主动续租，
-            // 避免密码哈希等慢操作跨过十秒编码窗口。
-            $generator->renew();
-        } catch (SnowflakeUnavailableException) {
-            IntegrationSnowflakeFactory::remountRuntime();
-        }
+        IntegrationSnowflakeFactory::renewRuntime();
     }
 
     private static function boot(): void

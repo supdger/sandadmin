@@ -13,6 +13,7 @@ use Sandadmin\Infra\Id\IdNodeCommand;
 use Sandadmin\Infra\Id\IdNodeRepository;
 use Sandadmin\Infra\Id\IdNodeTarget;
 use Sandadmin\Infra\Id\LeasedSnowflake;
+use Sandadmin\Infra\Id\SnowflakeConfig;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
@@ -61,8 +62,19 @@ final class IntegrationSnowflakeFactory
         $window = null;
         for ($nodeId = self::RANGE_START; $nodeId <= self::RANGE_END; $nodeId++) {
             try {
-                $window = $command->acquire($nodeId);
-                break;
+                $candidate = $command->acquire($nodeId);
+                $wallNowMs = (int) floor(microtime(true) * 1000);
+                if ($candidate->startMs <= $wallNowMs + SnowflakeConfig::NEXT_WAIT_MS) {
+                    $window = $candidate;
+                    break;
+                }
+                // 复用节点时水位可能留到上一个十秒窗口尽头；测试不能把一个
+                // 长时间不可发号的许可当可用结果，释放后改扫未用节点。
+                try {
+                    $command->release($candidate);
+                } catch (\Throwable) {
+                    // 未激活候选的释放失败不遮蔽后续节点扫描。
+                }
             } catch (SnowflakeUnavailableException $error) {
                 if (!in_array($error->reason, [SnowflakeUnavailableReason::NodeBusy, SnowflakeUnavailableReason::WindowExhausted], true)) {
                     throw $error;
@@ -110,6 +122,29 @@ final class IntegrationSnowflakeFactory
         }
 
         return self::remountRuntime();
+    }
+
+
+    /** 测试进程没有续租定时器；发号前调用，窗口或租约不足时当场续租。 */
+    public static function renewRuntime(): LeasedSnowflake
+    {
+        $generator = self::ensureRuntime();
+        $wallNowMs = (int) floor(microtime(true) * 1000);
+        $windowRemainingMs = $generator->window()->endMs - $wallNowMs;
+        $leaseRemainingMs = $generator->window()->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
+        if ($generator->isReady() && $windowRemainingMs > 9_000 && $leaseRemainingMs > 5_000) {
+            return $generator;
+        }
+        if ($generator->window()->startMs > $wallNowMs + SnowflakeConfig::NEXT_WAIT_MS) {
+            return self::remountRuntime();
+        }
+        try {
+            $generator->renew();
+        } catch (SnowflakeUnavailableException) {
+            return self::remountRuntime();
+        }
+
+        return $generator;
     }
 
     /** 当前许可不可用时先释放旧租约再重领，避免长套件中的空闲租约污染后续用例。 */

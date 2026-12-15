@@ -265,7 +265,7 @@ final class SandIamSecurityTest extends SandIamCase
     public function testDisabledPlatformAdminCannotReceiveDevSession(): void
     {
         $principal = new DevPrincipal(self::$conn);
-        IntegrationSnowflakeFactory::remountRuntime();
+        IntegrationSnowflakeFactory::renewRuntime();
         $issued = $principal->issue('127.0.0.1', 'scope-test');
         $adminId = IamSql::int($issued['user']['id']);
         $sessionCount = IamSql::int(self::$conn->fetchOne(
