@@ -12,6 +12,7 @@ use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Audit\AuditChainCheckpoint;
 use Sandadmin\Domain\Audit\AuditChainVerifier;
+use Sandadmin\Domain\Audit\AuditChainViolationException;
 use Sandadmin\Infra\Audit\AuditStorageException;
 use Sandadmin\Infra\Audit\DbalCheckpointStore;
 use Sandadmin\Infra\Audit\DbalAuditStore;
@@ -193,5 +194,20 @@ final class DbalAuditStoreTest extends TestCase
         self::assertSame([2, 3], array_map(static fn ($record): int => $record->sequence, $secondPage));
 
         (new AuditChainVerifier())->verify($this->store, 'org:1', new DbalCheckpointStore($this->connection), 1);
+    }
+
+    public function testVerifierRejectsEventsAboveRolledBackHead(): void
+    {
+        $this->store->appendBatch([
+            AuditFixture::event('100000000000000001'),
+            AuditFixture::event('100000000000000002'),
+        ]);
+        $firstHash = $this->connection->fetchOne('SELECT entry_hash FROM sand_system_audit_event WHERE chain_seq = 1');
+        self::assertIsString($firstHash);
+        $this->connection->update('sand_system_audit_chain_head', ['head_seq' => 1, 'head_hash' => $firstHash], ['chain_key' => 'org:1']);
+
+        $this->expectException(AuditChainViolationException::class);
+        $this->expectExceptionMessage('高于当前链头');
+        (new AuditChainVerifier())->verify($this->store, 'org:1', new DbalCheckpointStore($this->connection));
     }
 }

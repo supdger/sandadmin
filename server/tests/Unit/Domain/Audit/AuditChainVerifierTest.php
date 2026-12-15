@@ -148,7 +148,7 @@ final class AuditChainVerifierTest extends TestCase
     {
         [$records] = self::chain(3);
         $highWaterHead = new AuditChainHead('org:1', 2, $records[1]->entryHash);
-        $reader = new MemoryChainReader($records, $highWaterHead);
+        $reader = new MemoryChainReader(array_slice($records, 0, 2), $highWaterHead);
         $checkpoints = new MemoryCheckpointStore();
 
         $verified = (new AuditChainVerifier())->verify($reader, 'org:1', $checkpoints, 1);
@@ -158,6 +158,17 @@ final class AuditChainVerifierTest extends TestCase
         self::assertNotNull($checkpoint);
         self::assertSame(2, $checkpoint->sequence);
         self::assertSame($records[1]->entryHash, $checkpoint->hash);
+    }
+
+    public function testEventsAboveHeadAreRejectedInSameSnapshot(): void
+    {
+        [$records] = self::chain(3);
+        $rolledBackHead = new AuditChainHead('org:1', 2, $records[1]->entryHash);
+        $reader = new MemoryChainReader($records, $rolledBackHead);
+
+        $this->expectException(AuditChainViolationException::class);
+        $this->expectExceptionMessage('高于当前链头');
+        (new AuditChainVerifier())->verify($reader, 'org:1', new MemoryCheckpointStore(), 1);
     }
 
     public function testHeadBelowTrustedCheckpointIsRejected(): void

@@ -541,6 +541,22 @@ final class AuditRuntimeIntegrationTest extends TestCase
         (new AuditChainVerifier())->verify($store, 'org:1', $checkpoints);
     }
 
+    public function testVerifierDetectsEventsAboveRolledBackHeadOnRealDatabase(): void
+    {
+        $store = new DbalAuditStore($this->conn);
+        $store->appendBatch([
+            AuditFixture::event('100000000000000001'),
+            AuditFixture::event('100000000000000002'),
+        ]);
+        $firstHash = $this->conn->fetchOne('SELECT entry_hash FROM sand_system_audit_event WHERE chain_seq = 1');
+        self::assertIsString($firstHash);
+        $this->conn->update('sand_system_audit_chain_head', ['head_seq' => 1, 'head_hash' => $firstHash], ['chain_key' => 'org:1']);
+
+        $this->expectException(AuditChainViolationException::class);
+        $this->expectExceptionMessage('高于当前链头');
+        (new AuditChainVerifier())->verify($store, 'org:1', new DbalCheckpointStore($this->conn));
+    }
+
     private static function dropAuditSession(Connection $admin, Connection $audit): void
     {
         $driver = $admin->getParams()['driver'] ?? '';

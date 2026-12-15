@@ -90,6 +90,9 @@ final readonly class AuditChainVerifier
         if (!$checkpointMatched) {
             throw new AuditChainViolationException('审计链缺少可信检查点位置，存在截断或替换');
         }
+        if ($reader->chainRecords($chainKey, $head->sequence, null, 1) !== []) {
+            throw new AuditChainViolationException('审计链存在高于当前链头序号的事件，链头可能异常回退');
+        }
         return $head;
     }
 

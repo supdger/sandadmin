@@ -99,6 +99,7 @@ final class RoleConcurrencyTest extends OrgCase
     {
         $deptId = $this->addDept('并发部门');
         $actorId = $this->addUser($deptId, '13712000001', '并发操作人');
+        $this->conn->executeStatement('UPDATE sand_system_user SET is_super = ? WHERE id = ?', [true, $actorId]);
         $roleId = $this->addRole('并发角色', 'self');
 
         return [new OrgActor($actorId, '并发操作人', $deptId, true, ['*']), $roleId];
