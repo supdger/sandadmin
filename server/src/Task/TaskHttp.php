@@ -131,13 +131,22 @@ final class TaskHttp
      */
     public static function task(TaskRun $task): array
     {
+        $result = $task->result;
+        if ($result !== null) {
+            $fileId = $result['file_id'] ?? null;
+            if (is_int($fileId) || (is_string($fileId) && ctype_digit($fileId))) {
+                // bigint 发号后必须按十进制字符串出参，避免 JavaScript JSON number 丢精度。
+                $result['file_id'] = (string) $fileId;
+            }
+        }
+
         return [
             'id' => $task->publicId,
             'type' => $task->type,
             'state' => $task->state->value,
             'progress' => $task->progress,
             'stage' => $task->stage,
-            'result' => $task->result === null ? null : self::jsonObject($task->result),
+            'result' => $result === null ? null : self::jsonObject($result),
             'error' => $task->errorCode === null && $task->errorMessage === null
                 ? null
                 : [

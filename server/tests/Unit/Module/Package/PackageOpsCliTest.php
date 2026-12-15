@@ -82,6 +82,48 @@ final class PackageOpsCliTest extends TestCase
         }
     }
 
+    public function testRepoRootEnvSuppliesDatabaseForSelectedCheckout(): void
+    {
+        $root = sys_get_temp_dir() . '/sand-package-ops-' . bin2hex(random_bytes(6));
+        if (!mkdir($root . '/checkout/server', 0700, true)) {
+            self::fail('无法创建临时测试目录');
+        }
+        try {
+            file_put_contents(
+                $root . '/checkout/server/.env',
+                "SAND_DB_URL=oracle://deploy:s3cr3t-word@db.internal:1521/app\n",
+            );
+            $script = PackageKit::repoRoot() . '/tools/package-ops';
+            $command = 'env -u SAND_DB_URL -u DB_TYPE -u DB_HOST -u DB_PORT -u DB_NAME -u DB_USER -u DB_PASSWORD '
+                . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+                . ' trust-add deploy-local /tmp/no-key.pub --repo-root ' . escapeshellarg($root . '/checkout') . ' 2>&1';
+
+            exec($command, $output, $code);
+
+            $stderr = implode("\n", $output);
+            self::assertSame(2, $code, $stderr);
+            self::assertStringContainsString('协议不支持：oracle', $stderr);
+        } finally {
+            FileKit::removeTree($root);
+        }
+    }
+
+    public function testHostDbTypeHyphenAndCaseAreNormalized(): void
+    {
+        $script = PackageKit::repoRoot() . '/tools/package-ops';
+        $command = 'env -u SAND_DB_URL DB_TYPE=pdo-pgsql DB_HOST=127.0.0.1 DB_PORT=1 DB_NAME=package_ops_test DB_USER=package_ops_test DB_PASSWORD=p4ckage-secret '
+            . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+            . ' trust-add deploy-local /tmp/no-key.pub 2>&1';
+
+        exec($command, $output, $code);
+
+        $stderr = implode("\n", $output);
+        self::assertSame(1, $code, $stderr);
+        self::assertStringContainsString('操作中断：', $stderr);
+        self::assertStringNotContainsString('协议不支持', $stderr);
+        self::assertStringNotContainsString('p4ckage-secret', $stderr);
+    }
+
     public function testPubkeyOptionIsRetired(): void
     {
         $script = PackageKit::repoRoot() . '/tools/package-ops';
