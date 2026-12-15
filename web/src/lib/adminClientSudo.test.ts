@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { env } from '@/config/env';
 import { server } from '@/mocks/server';
-import { adminPost } from './adminClient';
+import { adminDownload, adminPost, adminUpload } from './adminClient';
 import { clearToken, setToken } from './authToken';
 import { setCurrentOrgId } from './orgContext';
 import { registerSudoApprovalHandler, resetSudoApproval } from './sudoFlow';
@@ -119,6 +119,110 @@ describe('adminClient sudo 自动续发', () => {
     const unregister = registerSudoApprovalHandler(() => Promise.resolve(false));
 
     const error = await adminPost('/test/sudo-cancel', {}).catch((cause: unknown) => cause);
+
+    expect(calls).toBe(1);
+    expect(error).toMatchObject({ code: 'SUDO_REQUIRED' });
+    unregister();
+  });
+
+  it('上传分支验证通过后带同一个幂等键重放原请求', async () => {
+    let calls = 0;
+    const idempotencyKeys: Array<string | null> = [];
+    server.use(
+      http.post(`${base}/test/upload-sudo-retry`, ({ request }) => {
+        calls += 1;
+        idempotencyKeys.push(request.headers.get('idempotency-key'));
+        return calls === 1 ? sudoRequired() : ok({ uploaded: true });
+      }),
+    );
+    const unregister = registerSudoApprovalHandler(() => Promise.resolve(true));
+
+    await expect(adminUpload<{ uploaded: boolean }>('/test/upload-sudo-retry', new FormData()))
+      .resolves.toEqual({ uploaded: true });
+
+    expect(calls).toBe(2);
+    expect(idempotencyKeys[0]).not.toBeNull();
+    expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
+    unregister();
+  });
+
+  it('上传分支 sudo 验证期间会话代数前进时不重放原请求', async () => {
+    let calls = 0;
+    server.use(
+      http.post(`${base}/test/upload-sudo-epoch`, () => {
+        calls += 1;
+        return sudoRequired();
+      }),
+    );
+    let approvalRequested = false;
+    let approve: (approved: boolean) => void = () => undefined;
+    const unregister = registerSudoApprovalHandler(() => {
+      approvalRequested = true;
+      return new Promise<boolean>((resolve) => {
+        approve = resolve;
+      });
+    });
+
+    setToken('token-a');
+    const pending = adminUpload('/test/upload-sudo-epoch', new FormData()).catch((cause: unknown) => cause);
+    await vi.waitFor(() => expect(approvalRequested).toBe(true));
+    setToken('token-a');
+    approve(true);
+    const error = await pending;
+
+    expect(calls).toBe(1);
+    expect(error).toMatchObject({ code: 'SUDO_REQUIRED' });
+    unregister();
+  });
+
+  it('下载分支验证通过后重放原请求并返回文件', async () => {
+    let calls = 0;
+    server.use(
+      http.get(`${base}/test/download-sudo-retry`, () => {
+        calls += 1;
+        return calls === 1
+          ? sudoRequired()
+          : new HttpResponse('file-body', {
+              headers: {
+                'content-type': 'application/octet-stream',
+                'content-disposition': 'attachment; filename="result.bin"',
+              },
+            });
+      }),
+    );
+    const unregister = registerSudoApprovalHandler(() => Promise.resolve(true));
+
+    const file = await adminDownload('/test/download-sudo-retry');
+
+    expect(calls).toBe(2);
+    expect(file.fileName).toBe('result.bin');
+    expect(await file.blob.text()).toBe('file-body');
+    unregister();
+  });
+
+  it('下载分支 sudo 验证期间会话代数前进时不重放原请求', async () => {
+    let calls = 0;
+    server.use(
+      http.get(`${base}/test/download-sudo-epoch`, () => {
+        calls += 1;
+        return sudoRequired();
+      }),
+    );
+    let approvalRequested = false;
+    let approve: (approved: boolean) => void = () => undefined;
+    const unregister = registerSudoApprovalHandler(() => {
+      approvalRequested = true;
+      return new Promise<boolean>((resolve) => {
+        approve = resolve;
+      });
+    });
+
+    setToken('token-a');
+    const pending = adminDownload('/test/download-sudo-epoch').catch((cause: unknown) => cause);
+    await vi.waitFor(() => expect(approvalRequested).toBe(true));
+    setToken('token-a');
+    approve(true);
+    const error = await pending;
 
     expect(calls).toBe(1);
     expect(error).toMatchObject({ code: 'SUDO_REQUIRED' });

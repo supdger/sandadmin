@@ -156,6 +156,45 @@ describe('bindGlobalEvents', () => {
     unbind();
   });
 
+  it('空令牌读取与另一标签页写入交错时不调用 removeItem 删新令牌', () => {
+    setCurrentOrgId('org-old');
+    openTab({ key: '/system/user', path: '/system/user', title: '用户' });
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(ME_QUERY_KEY, { id: 'u-old', permissions: ['*'] });
+    const router = fakeRouter('/system/user');
+    const unbind = bindGlobalEvents(router, queryClient);
+    window.localStorage.setItem('sandadmin.token', 'new-token');
+
+    const originalGetItem = Storage.prototype.getItem;
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(
+      function getItem(this: Storage, key: string) {
+        return key === 'sandadmin.token' ? null : originalGetItem.call(this, key);
+      },
+    );
+    const removeSpy = vi.spyOn(Storage.prototype, 'removeItem');
+    removeSpy.mockClear();
+
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: 'sandadmin.token',
+      oldValue: 'old-token',
+      newValue: null,
+    }));
+
+    getSpy.mockRestore();
+    const tokenRemoveCalls = removeSpy.mock.calls.filter(([key]) => key === 'sandadmin.token');
+    expect(tokenRemoveCalls).toEqual([]);
+    expect(getToken()).toBe('new-token');
+    expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeUndefined();
+    expect(getCurrentOrgId()).toBeNull();
+    expect(getTabsState().tabs).toEqual([]);
+    expect(router.navigate).toHaveBeenCalledWith(
+      `/login?redirect=${encodeURIComponent('/system/user')}`,
+      { replace: true },
+    );
+    removeSpy.mockRestore();
+    unbind();
+  });
+
   it('权限版本变化后平滑失效用户和菜单缓存', async () => {
     resetAuthzVersion();
     const base = `${env.apiBaseUrl}/admin/v1`;

@@ -5,6 +5,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 
 import { apiGet, apiPost } from '@/lib/apiClient';
+import { getAuthSessionEpoch, getToken, isCurrentAuthEpoch } from '@/lib/authToken';
 import { clearSessionState, replaceSessionToken } from '@/lib/sessionState';
 
 export interface LoginParams {
@@ -64,10 +65,15 @@ export async function devLogin(queryClient?: QueryClient): Promise<LoginResult> 
 // SAND-DEV-END
 
 export async function logout(queryClient?: QueryClient): Promise<void> {
+  const sessionEpoch = getAuthSessionEpoch();
+  const sessionToken = getToken();
   try {
     await apiPost('/auth/logout');
   } finally {
-    clearSessionState(queryClient);
+    // 请求在途期间可能已有另一账号登录；迟到响应只能清理发起时的那一代会话。
+    if (isCurrentAuthEpoch(sessionEpoch) && getToken() === sessionToken) {
+      clearSessionState(queryClient);
+    }
   }
 }
 

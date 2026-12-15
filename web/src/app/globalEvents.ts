@@ -5,7 +5,7 @@ import { MY_MENUS_QUERY_KEY } from '@/api/v1/me';
 import { ME_QUERY_KEY } from '@/hooks/useMe';
 import { subscribeAuthzVersion } from '@/lib/adminClient';
 import { onAppEvent } from '@/lib/eventBus';
-import { clearToken, getToken } from '@/lib/authToken';
+import { getToken } from '@/lib/authToken';
 import { clearSessionCacheState, clearSessionState } from '@/lib/sessionState';
 import { loginUrl, PATH_LOGIN, PATH_SECURITY_MFA } from '@/routes/paths';
 
@@ -42,7 +42,8 @@ export function bindGlobalEvents(router: NavigateTarget, queryClient: QueryClien
     const latestToken = getToken();
     clearSessionCacheState(queryClient);
     if (latestToken === null) {
-      clearToken();
+      // 空令牌通知只清理本页内存态；共享存储已为空，不能再 removeItem，
+      // 否则另一标签页在读取后刚写入的新令牌会被这条滞后事件误删。
       if (pathname !== PATH_LOGIN) {
         router.navigate(loginUrl(`${pathname}${search}`), { replace: true });
       }
