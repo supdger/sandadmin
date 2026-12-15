@@ -63,6 +63,7 @@ export function FloorPlanCanvas({
   const bindings = value.bindings;
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [draftKeys, setDraftKeys] = useState<string[]>([]);
+  const [draftCreatedKeys, setDraftCreatedKeys] = useState<string[]>([]);
   const [splitKeys, setSplitKeys] = useState<string[]>([]);
   const [mode, setMode] = useState<CanvasMode>('draw');
   const [zoom, setZoom] = useState(1);
@@ -139,6 +140,7 @@ export function FloorPlanCanvas({
     };
     commit(nextLayout);
     setDraftKeys([...draftKeys, key]);
+    setDraftCreatedKeys([...draftCreatedKeys, key]);
   }
 
   function finishRegion(): void {
@@ -148,7 +150,20 @@ export function FloorPlanCanvas({
     const key = `r${keyNumber(layout.regions.map((region) => region.key), 'r')}`;
     commit({ ...layout, regions: [...layout.regions, { key, vertex_keys: draftKeys }] });
     setDraftKeys([]);
+    setDraftCreatedKeys([]);
     setSelectedKeys([key]);
+  }
+
+  function cancelDraft(): void {
+    const createdKeys = new Set(draftCreatedKeys);
+    if (createdKeys.size > 0) {
+      commit({
+        ...layout,
+        vertices: layout.vertices.filter((vertex) => !createdKeys.has(vertex.key)),
+      });
+    }
+    setDraftKeys([]);
+    setDraftCreatedKeys([]);
   }
 
   function handleCanvasMouseDown(event: ReactMouseEvent<SVGSVGElement>): void {
@@ -326,7 +341,7 @@ export function FloorPlanCanvas({
           {!readOnly && (
             <>
               <Button size="small" theme="solid" disabled={draftKeys.length < 3} onClick={finishRegion}>完成区域</Button>
-              <Button size="small" disabled={draftKeys.length === 0} onClick={() => setDraftKeys([])}>取消绘制</Button>
+              <Button size="small" disabled={draftKeys.length === 0} onClick={cancelDraft}>取消绘制</Button>
             </>
           )}
           <Typography.Text size="small">{Math.round(zoom * 100)}%</Typography.Text>

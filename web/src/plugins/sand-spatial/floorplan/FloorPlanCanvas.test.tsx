@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import FloorPlanCanvas from './FloorPlanCanvas';
 import type { FloorPlan } from './types';
@@ -25,6 +26,20 @@ function plan(): FloorPlan {
   };
 }
 
+function ControlledCanvas() {
+  const [value, setValue] = useState(plan());
+  return (
+    <FloorPlanCanvas
+      value={value}
+      onChange={(layout, bindings) => setValue({ ...value, layout, bindings })}
+    />
+  );
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('FloorPlanCanvas', () => {
   it('按 roomStatusMap 给区域上色并显示状态标签', () => {
     render(
@@ -46,6 +61,27 @@ describe('FloorPlanCanvas', () => {
     fireEvent.click(screen.getByTestId('region-r1'));
 
     expect(onRoomClick).toHaveBeenCalledWith('101');
+  });
+
+  it('取消绘制会移除本次新增的草稿顶点', () => {
+    vi.spyOn(SVGElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 500,
+      width: 1000,
+      height: 500,
+      toJSON: () => ({}),
+    } as DOMRect);
+    render(<ControlledCanvas />);
+
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 200, clientY: 100 });
+    expect(screen.getByTestId('vertex-v5')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消绘制' }));
+
+    expect(screen.queryByTestId('vertex-v5')).not.toBeInTheDocument();
   });
 
   it('未圈选房间只提供绑定入口，不提供房间增删改表单', () => {
