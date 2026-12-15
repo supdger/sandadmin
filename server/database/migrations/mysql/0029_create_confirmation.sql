@@ -7,4 +7,4 @@ CREATE TABLE sand_ai_confirmation (
     expire_time datetime NOT NULL,
     create_time datetime NOT NULL,
     CONSTRAINT pk_sand_ai_confirmation PRIMARY KEY (nonce_hash)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

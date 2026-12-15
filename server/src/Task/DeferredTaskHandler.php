@@ -20,10 +20,9 @@ final class DeferredTaskHandler implements TaskHandler
 
     private ?TaskHandler $inner = null;
 
-    /** @param callable(): TaskHandler $factory */
-    public function __construct(callable $factory)
+    public function __construct(\Closure $factory)
     {
-        $this->factory = $factory(...);
+        $this->factory = $factory;
     }
 
     public function handle(TaskRun $task, TaskProgress $progress): ?array

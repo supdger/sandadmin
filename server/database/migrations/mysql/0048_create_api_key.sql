@@ -18,4 +18,4 @@ CREATE TABLE sand_open_api_key (
   update_time datetime(6) NULL,
   delete_time datetime(6) NULL,
   CONSTRAINT ck_sand_open_api_key_status CHECK (status IN (1, 2))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='开放平台 API Key';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='开放平台 API Key';

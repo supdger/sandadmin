@@ -14,4 +14,4 @@ CREATE TABLE sand_open_webhook_subscription (
   update_time datetime(6) NULL,
   delete_time datetime(6) NULL,
   CONSTRAINT ck_sand_open_webhook_subscription_status CHECK (status IN (1, 2))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Webhook 订阅';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Webhook 订阅';

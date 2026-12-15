@@ -12,4 +12,4 @@ CREATE TABLE sand_ai_quota (
     CONSTRAINT pk_sand_ai_quota PRIMARY KEY (org_id, period_month),
     CONSTRAINT ck_sand_ai_quota_amounts CHECK (used_tokens >= 0 AND used_cost_micros >= 0),
     CONSTRAINT ck_sand_ai_quota_period CHECK (period_month REGEXP '^[0-9]{4}-[0-9]{2}$')
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

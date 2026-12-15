@@ -17,4 +17,4 @@ CREATE TABLE sand_ai_org_config (
     CONSTRAINT ck_sand_ai_org_config_budget CHECK (total_context_tokens > 0 AND reserve_output_tokens > 0 AND total_context_tokens > reserve_output_tokens),
     CONSTRAINT ck_sand_ai_org_config_quota CHECK (period_token_quota >= 0 AND cost_quota_micros >= 0),
     CONSTRAINT ck_sand_ai_org_config_currency CHECK (cost_currency REGEXP '^[A-Z]{3}$')
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

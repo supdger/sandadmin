@@ -19,4 +19,4 @@ CREATE TABLE sand_ai_tool_audit (
     CONSTRAINT ck_sand_ai_tool_audit_tier CHECK (tier IN ('read', 'write', 'high_risk')),
     CONSTRAINT ck_sand_ai_tool_audit_state CHECK (state IN ('succeeded', 'failed', 'rejected')),
     CONSTRAINT ck_sand_ai_tool_audit_latency CHECK (latency_ms >= 0)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

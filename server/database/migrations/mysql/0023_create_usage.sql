@@ -22,4 +22,4 @@ CREATE TABLE sand_ai_usage (
     CONSTRAINT ck_sand_ai_usage_operation CHECK (operation IN ('chat', 'completion', 'structured')),
     CONSTRAINT ck_sand_ai_usage_failure_kind CHECK (failure_kind IS NULL OR failure_kind IN ('timeout', 'transport', 'rate_limited', 'provider', 'contract', 'unsupported')),
     CONSTRAINT ck_sand_ai_usage_amounts CHECK (prompt_tokens >= 0 AND completion_tokens >= 0 AND cost_micros >= 0 AND latency_ms >= 0)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

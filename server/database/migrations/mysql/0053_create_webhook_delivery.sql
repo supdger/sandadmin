@@ -18,4 +18,4 @@ CREATE TABLE sand_open_webhook_delivery (
   update_time datetime(6) NULL,
   CONSTRAINT uk_sand_open_webhook_delivery_event UNIQUE (subscription_id, event_id),
   CONSTRAINT ck_sand_open_webhook_delivery_state CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled'))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Webhook 投递记录';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Webhook 投递记录';

@@ -13,4 +13,4 @@ CREATE TABLE sand_ai_quota_lease (
     CONSTRAINT pk_sand_ai_quota_lease PRIMARY KEY (lease_id),
     CONSTRAINT ck_sand_ai_quota_lease_amounts CHECK (reserved_tokens >= 0 AND reserved_cost_micros >= 0),
     CONSTRAINT ck_sand_ai_quota_lease_period CHECK (period_month REGEXP '^[0-9]{4}-[0-9]{2}$')
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

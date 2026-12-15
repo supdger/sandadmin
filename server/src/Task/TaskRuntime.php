@@ -194,7 +194,7 @@ final readonly class TaskRuntime
         static $factory = null;
         if (!$factory instanceof TaskHandlerFactory) {
             $factory = new MappedTaskHandlerFactory(TaskHandlerCatalog::host([
-                'cleanup.files' => new DeferredTaskHandler(self::fileCleanupHandler(...)),
+                'cleanup.files' => new DeferredTaskHandler(static fn (): TaskHandler => self::fileCleanupHandler()),
             ]));
         }
 
