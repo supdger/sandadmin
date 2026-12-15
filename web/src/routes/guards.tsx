@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 import { Navigate, Outlet, useLocation, useMatches } from 'react-router';
@@ -7,7 +7,7 @@ import { getMe } from '@/api/v1/me';
 import { Loading } from '@/components/Loading';
 import { hasPermission } from '@/hooks/useCan';
 import { resolveMeQueryKey, useMe } from '@/hooks/useMe';
-import { clearToken, getToken } from '@/lib/authToken';
+import { clearToken, getAuthSessionEpoch, getToken, subscribeAuthSessionEpoch } from '@/lib/authToken';
 import { loginUrl, PATH_FORBIDDEN, PATH_FORCE_CHANGE_PASSWORD } from './paths';
 
 /**
@@ -17,11 +17,12 @@ import { loginUrl, PATH_FORBIDDEN, PATH_FORCE_CHANGE_PASSWORD } from './paths';
  */
 export function RequireAuth() {
   const location = useLocation();
+  const sessionEpoch = useSyncExternalStore(subscribeAuthSessionEpoch, getAuthSessionEpoch);
   const token = getToken();
   const currentPath = location.pathname + location.search;
 
   const me = useQuery({
-    queryKey: resolveMeQueryKey(),
+    queryKey: resolveMeQueryKey(sessionEpoch),
     queryFn: getMe,
     enabled: Boolean(token),
     retry: false,

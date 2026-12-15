@@ -15,6 +15,8 @@ export type AppEvents = {
   'request:end': { url: string; method: string };
   /** 401/会话失效类错误；路由层订阅后跳登录页（带回来地址）。 */
   'session:expired': { message: string };
+  /** 其他标签页写入或清除认证令牌；当前标签页同步清本地会话态。 */
+  'session:token-changed': { hasToken: boolean };
   /** 契约错误码 SUDO_REQUIRED；全局 sudo 弹窗的唯一挂点。 */
   'sudo:required': { error: AdminApiError };
   /** 服务端要求先完成双因素绑定；路由层转到安全中心绑定流程。 */

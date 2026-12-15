@@ -3,6 +3,7 @@
 const STORAGE_KEY = 'sandadmin.current_org_id';
 
 let currentOrgId: string | null = null;
+let currentOrgEpoch = 0;
 let loaded = false;
 
 function readStored(): string | null {
@@ -25,9 +26,17 @@ export function getCurrentOrgId(): string | null {
   return currentOrgId;
 }
 
+export function getCurrentOrgEpoch(): number {
+  return currentOrgEpoch;
+}
+
 export function setCurrentOrgId(orgId: string | null): void {
+  const previous = getCurrentOrgId();
   const next = orgId === null || orgId.trim() === '' ? null : orgId;
   currentOrgId = next;
+  if (next !== previous) {
+    currentOrgEpoch = (currentOrgEpoch + 1) % Number.MAX_SAFE_INTEGER;
+  }
   loaded = true;
   if (typeof window === 'undefined') {
     return;
@@ -46,5 +55,6 @@ export function setCurrentOrgId(orgId: string | null): void {
 /** 测试钩子：用例间清理模块缓存。 */
 export function resetCurrentOrgId(): void {
   currentOrgId = null;
+  currentOrgEpoch = (currentOrgEpoch + 1) % Number.MAX_SAFE_INTEGER;
   loaded = false;
 }

@@ -1,11 +1,29 @@
+import { eventBus } from './eventBus';
 import { setCurrentOrgId } from './orgContext';
 
 const STORAGE_KEY = 'sandadmin.token';
 
 let sessionEpoch = 0;
+const sessionEpochListeners = new Set<() => void>();
 
 function advanceSessionEpoch(): void {
   sessionEpoch = (sessionEpoch + 1) % Number.MAX_SAFE_INTEGER;
+  for (const listener of sessionEpochListeners) {
+    listener();
+  }
+}
+
+/** React 用 useSyncExternalStore 订阅；令牌变化导致的代数推进会触发重新渲染。 */
+export function subscribeAuthSessionEpoch(listener: () => void): () => void {
+  sessionEpochListeners.add(listener);
+  return () => {
+    sessionEpochListeners.delete(listener);
+  };
+}
+
+/** 401 只在请求发出后的会话代数仍是当前代数时生效。 */
+export function isAuthSessionEpochCurrent(epoch: number): boolean {
+  return epoch === sessionEpoch;
 }
 
 /** 会话代数随令牌写入/清除递增；查询键消费它，避免跨账号复用身份缓存。 */
@@ -37,20 +55,19 @@ export function getToken(): string | null {
 // 令牌缺失（含后端响应缺字段导致的 undefined）等价于清令牌；
 // 绝不把 "undefined" 字符串写进 storage。
 export function setToken(token: string | null | undefined): void {
-  advanceSessionEpoch();
   try {
     if (!token) {
       storage()?.removeItem(STORAGE_KEY);
-      return;
+    } else {
+      storage()?.setItem(STORAGE_KEY, token);
     }
-    storage()?.setItem(STORAGE_KEY, token);
   } catch {
     // storage unavailable — token lives in memory of the caller only
   }
+  advanceSessionEpoch();
 }
 
 export function clearToken(): void {
-  advanceSessionEpoch();
   try {
     storage()?.removeItem(STORAGE_KEY);
   } catch {
@@ -58,4 +75,21 @@ export function clearToken(): void {
   }
   // 组织上下文是会话内状态，退出或会话失效时不能留给下一位登录者。
   setCurrentOrgId(null);
+  advanceSessionEpoch();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key !== STORAGE_KEY && event.key !== null) {
+      return;
+    }
+    if (event.key === STORAGE_KEY && event.oldValue === event.newValue) {
+      return;
+    }
+    const nextValue = event.key === STORAGE_KEY ? event.newValue : null;
+    eventBus.emit('session:token-changed', {
+      hasToken: nextValue !== null && nextValue !== '' && nextValue !== 'undefined',
+    });
+    advanceSessionEpoch();
+  });
 }

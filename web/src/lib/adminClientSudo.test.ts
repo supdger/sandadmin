@@ -1,9 +1,11 @@
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { env } from '@/config/env';
 import { server } from '@/mocks/server';
 import { adminPost } from './adminClient';
+import { clearToken, setToken } from './authToken';
+import { setCurrentOrgId } from './orgContext';
 import { registerSudoApprovalHandler, resetSudoApproval } from './sudoFlow';
 
 const base = `${env.apiBaseUrl}/admin/v1`;
@@ -22,6 +24,8 @@ function sudoRequired() {
 describe('adminClient sudo 自动续发', () => {
   afterEach(() => {
     resetSudoApproval();
+    clearToken();
+    setCurrentOrgId(null);
   });
 
   it('验证通过后带同一个幂等键重放原请求', async () => {
@@ -41,6 +45,66 @@ describe('adminClient sudo 自动续发', () => {
     expect(calls).toBe(2);
     expect(idempotencyKeys[0]).not.toBeNull();
     expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
+    unregister();
+  });
+
+  it('A 触发 sudo 后切到 B 时不重放 A 的请求', async () => {
+    let calls = 0;
+    server.use(
+      http.post(`${base}/test/sudo-switch-account`, () => {
+        calls += 1;
+        return sudoRequired();
+      }),
+    );
+    let approvalRequested = false;
+    let approve: (approved: boolean) => void = () => undefined;
+    const unregister = registerSudoApprovalHandler(() => {
+      approvalRequested = true;
+      return new Promise<boolean>((resolve) => {
+        approve = resolve;
+      });
+    });
+
+    setToken('token-a');
+    const pending = adminPost('/test/sudo-switch-account', { value: 1 }).catch((cause: unknown) => cause);
+    await vi.waitFor(() => expect(approvalRequested).toBe(true));
+    setToken('token-b');
+    approve(true);
+    const error = await pending;
+
+    expect(calls).toBe(1);
+    expect(error).toMatchObject({ code: 'SUDO_REQUIRED' });
+    unregister();
+  });
+
+  it('sudo 验证期间切换组织时不重放原请求', async () => {
+    let calls = 0;
+    server.use(
+      http.post(`${base}/test/sudo-switch-org`, () => {
+        calls += 1;
+        return sudoRequired();
+      }),
+    );
+    let approvalRequested = false;
+    let approve: (approved: boolean) => void = () => undefined;
+    const unregister = registerSudoApprovalHandler(() => {
+      approvalRequested = true;
+      return new Promise<boolean>((resolve) => {
+        approve = resolve;
+      });
+    });
+
+    setToken('token-a');
+    setCurrentOrgId('org-a');
+    const pending = adminPost('/test/sudo-switch-org', { value: 1 }).catch((cause: unknown) => cause);
+    await vi.waitFor(() => expect(approvalRequested).toBe(true));
+    setCurrentOrgId('org-b');
+    setCurrentOrgId('org-a');
+    approve(true);
+    const error = await pending;
+
+    expect(calls).toBe(1);
+    expect(error).toMatchObject({ code: 'SUDO_REQUIRED' });
     unregister();
   });
 

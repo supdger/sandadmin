@@ -1,6 +1,7 @@
 import { env } from '@/config/env';
 import { adminGet, adminPost } from '@/lib/adminClient';
-import { getToken } from '@/lib/authToken';
+import { getAuthSessionEpoch, getToken, isAuthSessionEpochCurrent } from '@/lib/authToken';
+import { eventBus } from '@/lib/eventBus';
 import { getCurrentOrgId } from '@/lib/orgContext';
 import { A2uiStreamParser } from '@/components/a2ui/streamParser';
 import type { A2uiEnvelope } from '@/components/a2ui/types';
@@ -89,6 +90,7 @@ export async function streamSandAiMessage(
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
+  const requestEpoch = getAuthSessionEpoch();
   const response = await fetch(adminV1Url(`/ai/conversations/${encodeURIComponent(conversationId)}/messages/stream`), {
     method: 'POST',
     headers,
@@ -97,7 +99,11 @@ export async function streamSandAiMessage(
     signal: handlers.signal,
   });
   if (!response.ok || !response.body) {
-    handlers.onError?.((await errorMessageFrom(response)) ?? '');
+    const message = (await errorMessageFrom(response)) ?? '';
+    if (response.status === 401 && isAuthSessionEpochCurrent(requestEpoch)) {
+      eventBus.emit('session:expired', { message });
+    }
+    handlers.onError?.(message);
     return;
   }
 

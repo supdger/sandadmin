@@ -1,8 +1,9 @@
+import { useSyncExternalStore } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 
 import { getMe } from '@/api/v1/me';
 import type { User } from '@/api/v1/users';
-import { getAuthSessionEpoch } from '@/lib/authToken';
+import { getAuthSessionEpoch, subscribeAuthSessionEpoch } from '@/lib/authToken';
 
 export const ME_QUERY_KEY = ['me'] as const;
 
@@ -12,5 +13,6 @@ export function resolveMeQueryKey(epoch = getAuthSessionEpoch()) {
 }
 
 export function useMe(): UseQueryResult<User> {
-  return useQuery({ queryKey: resolveMeQueryKey(), queryFn: getMe, staleTime: 60_000, retry: 1 });
+  const epoch = useSyncExternalStore(subscribeAuthSessionEpoch, getAuthSessionEpoch);
+  return useQuery({ queryKey: resolveMeQueryKey(epoch), queryFn: getMe, staleTime: 60_000, retry: 1 });
 }

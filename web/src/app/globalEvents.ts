@@ -5,7 +5,8 @@ import { MY_MENUS_QUERY_KEY } from '@/api/v1/me';
 import { ME_QUERY_KEY } from '@/hooks/useMe';
 import { subscribeAuthzVersion } from '@/lib/adminClient';
 import { onAppEvent } from '@/lib/eventBus';
-import { clearSessionState } from '@/lib/sessionState';
+import { clearToken } from '@/lib/authToken';
+import { clearSessionCacheState, clearSessionState } from '@/lib/sessionState';
 import { loginUrl, PATH_LOGIN, PATH_SECURITY_MFA } from '@/routes/paths';
 
 /**
@@ -15,6 +16,7 @@ import { loginUrl, PATH_LOGIN, PATH_SECURITY_MFA } from '@/routes/paths';
  *
  * - session:expired → 清会话缓存，跳登录页（带回来地址），
  *   提示用服务端 message，前端不自己编。
+ * - session:token-changed → 同步清理其他标签页换号/登出留下的本地态。
  * - mfa:enrollment-required → 转安全中心强制绑定流程。
  * - X-Authz-Version 变化 → 失效用户与菜单缓存，让权限平滑刷新。
  */
@@ -34,6 +36,19 @@ export function bindGlobalEvents(router: NavigateTarget, queryClient: QueryClien
       router.navigate(loginUrl(`${pathname}${search}`), { replace: true });
     }
   });
+  const offTokenChanged = onAppEvent('session:token-changed', ({ hasToken }) => {
+    const { pathname, search } = router.state.location;
+    clearSessionCacheState(queryClient);
+    if (!hasToken) {
+      clearToken();
+      if (pathname !== PATH_LOGIN) {
+        router.navigate(loginUrl(`${pathname}${search}`), { replace: true });
+      }
+      return;
+    }
+    void queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY });
+    void queryClient.invalidateQueries({ queryKey: MY_MENUS_QUERY_KEY });
+  });
   const offMfa = onAppEvent('mfa:enrollment-required', ({ message }) => {
     if (router.state.location.pathname !== PATH_SECURITY_MFA) {
       Toast.warning({ content: message });
@@ -46,6 +61,7 @@ export function bindGlobalEvents(router: NavigateTarget, queryClient: QueryClien
   });
   return () => {
     offSession();
+    offTokenChanged();
     offMfa();
     offAuthz();
   };

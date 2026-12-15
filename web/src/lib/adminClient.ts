@@ -2,9 +2,9 @@ import type { ZodType } from 'zod';
 
 import { env } from '@/config/env';
 import i18n from '@/i18n/i18n';
-import { getToken } from './authToken';
+import { getAuthSessionEpoch, getToken, isAuthSessionEpochCurrent } from './authToken';
 import { eventBus } from './eventBus';
-import { getCurrentOrgId } from './orgContext';
+import { getCurrentOrgEpoch, getCurrentOrgId } from './orgContext';
 import { hasSudoApprovalHandler, requestSudoApproval } from './sudoFlow';
 
 /**
@@ -114,6 +114,29 @@ export function resetAuthzVersion(): void {
   authzListeners.clear();
 }
 
+interface AuthContextSnapshot {
+  epoch: number;
+  token: string | null;
+  orgId: string | null;
+  orgEpoch: number;
+}
+
+function captureAuthContextSnapshot(): AuthContextSnapshot {
+  return {
+    epoch: getAuthSessionEpoch(),
+    token: getToken(),
+    orgId: getCurrentOrgId(),
+    orgEpoch: getCurrentOrgEpoch(),
+  };
+}
+
+function isSameAuthContext(snapshot: AuthContextSnapshot): boolean {
+  return isAuthSessionEpochCurrent(snapshot.epoch)
+    && getToken() === snapshot.token
+    && getCurrentOrgId() === snapshot.orgId
+    && getCurrentOrgEpoch() === snapshot.orgEpoch;
+}
+
 function joinUrl(base: string, path: string): string {
   const b = base.replace(/\/+$/, '');
   const suffix = path.startsWith('/') ? path : `/${path}`;
@@ -193,8 +216,14 @@ const SESSION_EXPIRED_CODES = new Set(['UNAUTHENTICATED', 'SESSION_EXPIRED']);
  * 把该全局动作的错误发到事件总线；业务错误照常抛给调用方。
  * 503+Retry-After 不在此列——它是要重试的临时故障，不当登出。
  */
-function dispatchAdminError(error: AdminApiError, options?: { skipSudo?: boolean }): void {
-  if (error.httpStatus === 401 || SESSION_EXPIRED_CODES.has(error.code)) {
+function dispatchAdminError(
+  error: AdminApiError,
+  options: { skipSudo?: boolean; sessionEpoch: number },
+): void {
+  if (
+    (error.httpStatus === 401 || SESSION_EXPIRED_CODES.has(error.code))
+    && isAuthSessionEpochCurrent(options.sessionEpoch)
+  ) {
     eventBus.emit('session:expired', { message: error.message });
   }
   if (error.code === 'SUDO_REQUIRED' && options?.skipSudo !== true) {
@@ -225,6 +254,7 @@ async function request<T>(
   options?: AdminRequestOptions<T>,
 ): Promise<T> {
   const url = buildUrl(path, options?.query);
+  const authSnapshot = captureAuthContextSnapshot();
   const idempotencyKey = method === 'GET' ? null : options?.idempotencyKey ?? crypto.randomUUID();
   eventBus.emit('request:begin', { url, method });
   try {
@@ -292,7 +322,7 @@ async function request<T>(
           httpStatus: status,
           retryAfterMs,
         });
-        dispatchAdminError(error);
+        dispatchAdminError(error, { sessionEpoch: authSnapshot.epoch });
         throw error;
       }
       const error = new AdminApiError({
@@ -308,10 +338,11 @@ async function request<T>(
       });
       const sudoHandled = error.code === 'SUDO_REQUIRED'
         && options?.sudoRetried !== true
-        && hasSudoApprovalHandler();
+        && hasSudoApprovalHandler()
+        && isSameAuthContext(authSnapshot);
       if (sudoHandled) {
         const approved = await requestSudoApproval(error);
-        if (approved) {
+        if (approved && isSameAuthContext(authSnapshot)) {
           return await request(method, path, body, {
             ...options,
             idempotencyKey: idempotencyKey ?? undefined,
@@ -319,7 +350,10 @@ async function request<T>(
           });
         }
       }
-      dispatchAdminError(error, { skipSudo: sudoHandled });
+      dispatchAdminError(error, {
+        skipSudo: sudoHandled || (error.code === 'SUDO_REQUIRED' && !isSameAuthContext(authSnapshot)),
+        sessionEpoch: authSnapshot.epoch,
+      });
       throw error;
     }
 
@@ -355,6 +389,7 @@ async function requestDownload(
   options?: AdminRequestOptions<Blob>,
 ): Promise<DownloadedFile> {
   const url = buildUrl(path, options?.query);
+  const authSnapshot = captureAuthContextSnapshot();
   eventBus.emit('request:begin', { url, method: 'GET' });
   try {
     const headers: Record<string, string> = { Accept: '*/*' };
@@ -396,7 +431,7 @@ async function requestDownload(
       const requestId = payload?.request_id ?? res.headers.get('x-request-id') ?? undefined;
       if (status >= 500 || !payload || typeof payload.code !== 'string') {
         const error = systemError({ requestId, method: 'GET', url, httpStatus: status, retryAfterMs });
-        dispatchAdminError(error);
+        dispatchAdminError(error, { sessionEpoch: authSnapshot.epoch });
         throw error;
       }
       const error = new AdminApiError({
@@ -412,14 +447,18 @@ async function requestDownload(
       });
       const sudoHandled = error.code === 'SUDO_REQUIRED'
         && options?.sudoRetried !== true
-        && hasSudoApprovalHandler();
+        && hasSudoApprovalHandler()
+        && isSameAuthContext(authSnapshot);
       if (sudoHandled) {
         const approved = await requestSudoApproval(error);
-        if (approved) {
+        if (approved && isSameAuthContext(authSnapshot)) {
           return await requestDownload(path, { ...options, sudoRetried: true });
         }
       }
-      dispatchAdminError(error, { skipSudo: sudoHandled });
+      dispatchAdminError(error, {
+        skipSudo: sudoHandled || (error.code === 'SUDO_REQUIRED' && !isSameAuthContext(authSnapshot)),
+        sessionEpoch: authSnapshot.epoch,
+      });
       throw error;
     }
 
@@ -475,6 +514,7 @@ export async function adminUpload<T>(
   options?: AdminRequestOptions<T>,
 ): Promise<T> {
   const url = buildUrl(path, options?.query);
+  const authSnapshot = captureAuthContextSnapshot();
   const idempotencyKey = options?.idempotencyKey ?? crypto.randomUUID();
   eventBus.emit('request:begin', { url, method: 'POST' });
   try {
@@ -529,7 +569,7 @@ export async function adminUpload<T>(
           httpStatus: status,
           retryAfterMs,
         });
-        dispatchAdminError(error);
+        dispatchAdminError(error, { sessionEpoch: authSnapshot.epoch });
         throw error;
       }
       const error = new AdminApiError({
@@ -545,10 +585,11 @@ export async function adminUpload<T>(
       });
       const sudoHandled = error.code === 'SUDO_REQUIRED'
         && options?.sudoRetried !== true
-        && hasSudoApprovalHandler();
+        && hasSudoApprovalHandler()
+        && isSameAuthContext(authSnapshot);
       if (sudoHandled) {
         const approved = await requestSudoApproval(error);
-        if (approved) {
+        if (approved && isSameAuthContext(authSnapshot)) {
           return await adminUpload(path, form, {
             ...options,
             idempotencyKey,
@@ -556,7 +597,10 @@ export async function adminUpload<T>(
           });
         }
       }
-      dispatchAdminError(error, { skipSudo: sudoHandled });
+      dispatchAdminError(error, {
+        skipSudo: sudoHandled || (error.code === 'SUDO_REQUIRED' && !isSameAuthContext(authSnapshot)),
+        sessionEpoch: authSnapshot.epoch,
+      });
       throw error;
     }
 
