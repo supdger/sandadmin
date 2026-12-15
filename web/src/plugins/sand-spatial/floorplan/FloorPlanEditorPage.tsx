@@ -6,6 +6,7 @@ import { useNavigate, useParams } from 'react-router';
 
 import { uploadFile } from '@/api/v1/files';
 import { env } from '@/config/env';
+import { useCan } from '@/hooks/useCan';
 
 import {
   FloorPlanError,
@@ -66,6 +67,7 @@ export default function FloorPlanEditorPage({
   const floorNodeId = params.floorNodeId ?? '';
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const canUpdate = useCan('sand_spatial:floor_plan:update');
   const [floorInput, setFloorInput] = useState('1');
   const [draft, setDraft] = useState<FloorPlan | null>(null);
   const [saving, setSaving] = useState(false);
@@ -120,7 +122,7 @@ export default function FloorPlanEditorPage({
   }
 
   async function save(): Promise<void> {
-    if (!draft) {
+    if (!draft || !canUpdate) {
       return;
     }
     setSaving(true);
@@ -164,7 +166,7 @@ export default function FloorPlanEditorPage({
   }
 
   async function restore(revision: FloorPlanRevision): Promise<void> {
-    if (!draft) {
+    if (!draft || !canUpdate) {
       return;
     }
     try {
@@ -210,7 +212,7 @@ export default function FloorPlanEditorPage({
               className="mt-1 block text-sm"
               type="file"
               accept="image/*"
-              disabled={uploading}
+              disabled={uploading || !canUpdate}
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 if (file) {
@@ -223,6 +225,7 @@ export default function FloorPlanEditorPage({
           <Input
             style={{ width: 300 }}
             value={draft.bg_image_url ?? ''}
+            disabled={!canUpdate}
             onChange={(value) => updateDraft({ bg_image_url: value || null, bg_file_id: null })}
             placeholder="也可以直接填写底图 URL"
           />
@@ -235,11 +238,13 @@ export default function FloorPlanEditorPage({
               min="0.1"
               step="0.1"
               value={draft.aspect_ratio ?? 1.6}
+              disabled={!canUpdate}
               onChange={(event) => updateDraft({ aspect_ratio: Number(event.target.value) || 1.6 })}
             />
           </label>
-          <Button theme="solid" loading={saving} onClick={() => void save()}>保存整层</Button>
+          <Button theme="solid" loading={saving} disabled={!canUpdate} onClick={() => void save()}>保存整层</Button>
           <Button onClick={() => setHistoryOpen(true)}>历史版本</Button>
+          {!canUpdate && <Typography.Text size="small" type="tertiary">当前账号只有查看权限</Typography.Text>}
         </div>
       </Card>
 
@@ -249,6 +254,7 @@ export default function FloorPlanEditorPage({
         roomStatusMap={roomStatusMap}
         onRoomClick={onRoomClick}
         onChange={handleCanvasChange}
+        readOnly={!canUpdate}
       />
 
       <SideSheet title="最近 20 版历史" visible={historyOpen} onCancel={() => { setHistoryOpen(false); setPreview(null); }} width={520}>
@@ -261,7 +267,7 @@ export default function FloorPlanEditorPage({
                 <Typography.Text strong>第 {revision.version} 版</Typography.Text>
                 <Space>
                   <Button size="small" onClick={() => setPreview(preview?.id === revision.id ? null : revision)}>预览</Button>
-                  <Button size="small" theme="solid" onClick={() => void restore(revision)}>恢复</Button>
+                  <Button size="small" theme="solid" disabled={!canUpdate} onClick={() => void restore(revision)}>恢复</Button>
                 </Space>
               </div>
               <Typography.Text size="small" type="tertiary">{revision.create_time} · 保存人 {revision.saved_by}</Typography.Text>
