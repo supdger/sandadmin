@@ -9,6 +9,7 @@ namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Domain\Auth\SessionCookie;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use support\Request;
@@ -30,6 +31,10 @@ final readonly class SessionPrincipalProvider implements PrincipalProvider
             return null;
         }
 
+        $dialect = SqlDialect::fromConnection($this->connection);
+        $adminIdle = $dialect->intervalExpression(30, 'minutes');
+        $normalIdle = $dialect->intervalExpression(120, 'minutes');
+        $absoluteLife = $dialect->intervalExpression(12, 'hours');
         $row = $this->connection->fetchAssociative(
             'SELECT u.id, u.nickname, u.dept_id, u.is_super'
             . ' FROM sand_system_session s'
@@ -37,6 +42,11 @@ final readonly class SessionPrincipalProvider implements PrincipalProvider
             . ' WHERE s.token_hash = :token_hash'
             . ' AND s.revoked_time IS NULL'
             . ' AND s.expire_time > CURRENT_TIMESTAMP'
+            . ' AND s.create_time > CURRENT_TIMESTAMP - ' . $absoluteLife
+            . ' AND ('
+            . ' ((u.is_super OR u.is_admin) AND s.last_active_time > CURRENT_TIMESTAMP - ' . $adminIdle . ')'
+            . ' OR (NOT (u.is_super OR u.is_admin) AND s.last_active_time > CURRENT_TIMESTAMP - ' . $normalIdle . ')'
+            . ' )'
             . ' AND u.status = 1'
             . ' AND u.delete_time IS NULL'
             . ' LIMIT 1',
@@ -45,6 +55,11 @@ final readonly class SessionPrincipalProvider implements PrincipalProvider
         if (!is_array($row)) {
             return null;
         }
+        $this->connection->executeStatement(
+            'UPDATE sand_system_session SET last_active_time = CURRENT_TIMESTAMP'
+            . ' WHERE token_hash = :token_hash AND revoked_time IS NULL',
+            ['token_hash' => hash('sha256', $token)],
+        );
         $userId = OrgSql::int($row['id'] ?? null);
         if ($userId < 1) {
             return null;

@@ -23,6 +23,7 @@ use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\PdoFileRepository;
 use Sandadmin\Http\PrincipalFactory;
 use Sandadmin\Http\SessionPrincipalProvider;
@@ -158,6 +159,40 @@ final class FileFlowPgTest extends PgFileCase
             self::assertSame(401, $outcome['status']);
             self::assertSame('UNAUTHENTICATED', $outcome['body']['code'] ?? null);
         } finally {
+            $database->close();
+        }
+    }
+
+    public function testIdleSessionDoesNotResolveActor(): void
+    {
+        $token = bin2hex(random_bytes(32));
+        $hash = hash('sha256', $token);
+        self::pdo()->prepare(
+            'INSERT INTO sand_system_session (user_id, token_hash, auth_method, ip, expire_time)'
+            . ' VALUES (:user_id, :token_hash, :auth_method, :ip, :expire_time)'
+        )->execute([
+            'user_id' => self::$userId,
+            'token_hash' => $hash,
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => date('Y-m-d H:i:s', time() + 6 * 3600),
+        ]);
+        $dialect = SqlDialect::fromPdo(self::pdo());
+        self::pdo()->prepare(
+            'UPDATE sand_system_session SET last_active_time = CURRENT_TIMESTAMP - ' . $dialect->intervalExpression(3, 'hours')
+            . ' WHERE token_hash = :token_hash'
+        )->execute(['token_hash' => $hash]);
+        $database = $this->database();
+        try {
+            $request = new Request(
+                "POST /api/admin/v1/files HTTP/1.1\r\nHost: example.test\r\nCookie: "
+                . SessionCookie::NAME . '=' . $token . "\r\n\r\n"
+            );
+            $provider = new PrincipalFileActorProvider(new SessionPrincipalProvider($database->dbal()));
+
+            self::assertNull($provider->actor($request));
+        } finally {
+            self::pdo()->prepare('DELETE FROM sand_system_session WHERE token_hash = :token_hash')->execute(['token_hash' => $hash]);
             $database->close();
         }
     }
