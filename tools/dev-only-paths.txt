@@ -97,7 +97,6 @@ strip server/config/route.php
 strip server/support/bootstrap.php
 strip server/app/bootstrap/IdGeneratorGuard.php
 strip server/src/Http/PrincipalFactory.php
-strip server/src/Http/TaskController.php
 strip server/src/Module/Announcement/AnnouncementRuntime.php
 strip server/src/Module/Notification/NotificationRuntime.php
 strip server/src/Module/Lifecycle/LifecycleRuntime.php
