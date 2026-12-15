@@ -187,6 +187,8 @@ final class LoginGuardHttpTest extends TestCase
             // 回环更新探测需要另一个 worker 应答：同步自调用在单 worker 拓扑必然占满唯一进程。
             'SANDADMIN_WEB_WORKERS' => '2',
             'SANDADMIN_TASK_WORKERS' => '0',
+            // 1.x 集成库不含 legacy crontab 表；测试宿主只保留新任务 worker。
+            'SANDADMIN_CRONTAB_ENABLED' => 'false',
             'SANDADMIN_INSTANCES' => '1',
             'APP_ENV' => 'dev',
             'APP_DEBUG' => 'true',

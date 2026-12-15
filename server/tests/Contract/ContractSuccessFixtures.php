@@ -459,6 +459,8 @@ final class ContractSuccessFixtures
             'SANDADMIN_CHANNEL_PORT' => (string) ($port + 1),
             'SANDADMIN_WEB_WORKERS' => '1',
             'SANDADMIN_TASK_WORKERS' => '1',
+            // 1.x 集成库不含 legacy crontab 表；测试宿主只保留新任务 worker。
+            'SANDADMIN_CRONTAB_ENABLED' => 'false',
             'SAND_IDGEN_NODE_RANGE' => '0-1023',
             'SAND_IDGEN_NODE_ID' => '0',
             'SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS' => '10',

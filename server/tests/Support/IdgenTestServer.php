@@ -61,6 +61,9 @@ final class IdgenTestServer
             'SAND_IDGEN_WITNESS_KEY' => $key,
         ];
         self::registerRange($values, $target);
+        // 发号装配对象与 DBAL 驱动互相引用；趁 TLS 后端仍健康立即收环，
+        // 避免空闲连接在后续无关测试里被垃圾回收并触发 SSL 收尾告警。
+        gc_collect_cycles();
         self::$environments[$scheme] = $values;
 
         return $values;
