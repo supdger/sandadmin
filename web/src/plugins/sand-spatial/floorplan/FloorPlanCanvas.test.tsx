@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import FloorPlanCanvas from './FloorPlanCanvas';
-import type { FloorPlan } from './types';
+import type { FloorPlan, FloorPlanLayout } from './types';
 
 function plan(): FloorPlan {
   return {
@@ -66,7 +66,7 @@ function RestoredCanvas() {
             ...current,
             version: current.version + 1,
             layout: {
-              vertices: current.layout.vertices,
+              vertices: [...current.layout.vertices, { key: 'v5', x: 0.2, y: 0.2 }],
               regions: [{ key: 'r1', vertex_keys: ['v1', 'v2', 'v3', 'v4'] }],
             },
           }));
@@ -130,6 +130,34 @@ describe('FloorPlanCanvas', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消绘制' }));
 
     expect(screen.queryByTestId('vertex-v5')).not.toBeInTheDocument();
+  });
+
+  it('未完成区域的顶点只留在画布草稿里，完成时才提交布局', () => {
+    vi.spyOn(SVGElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 500,
+      width: 1000,
+      height: 500,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const onChange = vi.fn();
+    render(<FloorPlanCanvas value={plan()} onChange={onChange} />);
+
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 200, clientY: 100 });
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 400, clientY: 100 });
+    fireEvent.click(screen.getByTestId('floor-plan-canvas'), { clientX: 200, clientY: 200 });
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '完成区域' }));
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const nextLayout = onChange.mock.calls[0][0] as FloorPlanLayout;
+    expect(nextLayout.vertices).toHaveLength(7);
+    expect(nextLayout.regions.find((region) => region.key === 'r2')?.vertex_keys).toEqual(['v5', 'v6', 'v7']);
   });
 
   it('保存只递增版本时保留未完成草稿，仍可取消并移除草稿顶点', () => {
