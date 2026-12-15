@@ -100,16 +100,18 @@ final class FloorPlanServiceTest extends PlanTestCase
 
     public function testRestoreCreatesNewVersionWithSnapshotContent(): void
     {
-        $first = $this->service->save(11, 0, null, '/old.png', 1.0, $this->layout(), $this->bindings(), '7');
+        $first = $this->service->save(11, 0, 501, '/old.png', 1.5, $this->layout(), $this->bindings(), '7');
         $secondLayout = $this->layout();
         $secondLayout['vertices'][1]['x'] = 0.4;
-        $this->service->save(11, $first['version'], null, '/new.png', 1.0, $secondLayout, $this->bindings(), '8');
+        $this->service->save(11, $first['version'], 502, '/new.png', 1.2, $secondLayout, $this->bindings(), '8');
         $revision = $this->service->revisions(11)[1];
 
         $restored = $this->service->restore(11, (int) $revision['id'], 2, '9');
 
         self::assertSame(3, $restored['version']);
+        self::assertSame('501', $restored['bg_file_id']);
         self::assertSame('/old.png', $restored['bg_image_url']);
+        self::assertSame(1.5, $restored['aspect_ratio']);
         self::assertSame(0.5, $restored['layout']['vertices'][1]['x']);
         $revisions = $this->service->revisions(11);
         self::assertSame(3, $revisions[0]['version']);

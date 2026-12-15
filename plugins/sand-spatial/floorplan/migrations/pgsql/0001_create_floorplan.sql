@@ -57,14 +57,17 @@ CREATE TABLE spatial_floor_plan_revisions (
     id bigint NOT NULL PRIMARY KEY,
     floor_plan_id bigint NOT NULL,
     version int NOT NULL,
+    bg_file_id bigint,
     bg_image_url text,
+    aspect_ratio numeric(12, 6),
     layout_json jsonb NOT NULL,
     bindings_json jsonb NOT NULL,
     saved_by varchar(64) NOT NULL,
     create_time timestamptz(3) NOT NULL,
     CONSTRAINT fk_spatial_floor_plan_revisions_plan FOREIGN KEY (floor_plan_id) REFERENCES spatial_floor_plans (id),
     CONSTRAINT uk_spatial_floor_plan_revisions_plan_version UNIQUE (floor_plan_id, version),
-    CONSTRAINT ck_spatial_floor_plan_revisions_version CHECK (version >= 1)
+    CONSTRAINT ck_spatial_floor_plan_revisions_version CHECK (version >= 1),
+    CONSTRAINT ck_spatial_floor_plan_revisions_aspect_ratio CHECK (aspect_ratio IS NULL OR aspect_ratio > 0)
 );
 
 CREATE INDEX ix_spatial_floor_plan_revisions_plan ON spatial_floor_plan_revisions (floor_plan_id, version DESC);

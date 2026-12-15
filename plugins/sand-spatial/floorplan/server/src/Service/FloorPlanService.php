@@ -23,7 +23,7 @@ use SandSpatial\Floorplan\Infra\FloorPlanStore;
  * @phpstan-type FloorPlanBindingArray array{id:string,floor_plan_id:string,floor_node_id:string,region_key:string,room_node_id:string,area_ratio:float|null}
  * @phpstan-type FloorPlanArray array{id:string|null,floor_node_id:string,bg_file_id:string|null,bg_image_url:string|null,aspect_ratio:float|null,version:int,layout:FloorPlanLayoutArray,bindings:list<FloorPlanBindingArray>,update_time:string|null}
  * @phpstan-type RevisionBindingArray array{region_key:string,room_node_id:string,area_ratio:float|null}
- * @phpstan-type FloorPlanRevisionArray array{id:string,floor_plan_id:string,version:int,bg_image_url:string|null,layout:FloorPlanLayoutArray,bindings:list<RevisionBindingArray>,saved_by:string,create_time:string}
+ * @phpstan-type FloorPlanRevisionArray array{id:string,floor_plan_id:string,version:int,bg_file_id:string|null,bg_image_url:string|null,aspect_ratio:float|null,layout:FloorPlanLayoutArray,bindings:list<RevisionBindingArray>,saved_by:string,create_time:string}
  */
 final class FloorPlanService
 {
@@ -137,7 +137,9 @@ final class FloorPlanService
                     'id' => $this->ids->next(),
                     'floor_plan_id' => $planId,
                     'version' => $version,
+                    'bg_file_id' => $bgFileId,
                     'bg_image_url' => $bgImageUrl,
+                    'aspect_ratio' => $aspectRatio,
                     'layout_json' => $layoutJson,
                     'bindings_json' => $bindingsJson,
                     'saved_by' => $savedBy,
@@ -199,9 +201,9 @@ final class FloorPlanService
                 $bindings = $this->validator->bindingsFromJson(self::stringValue($revision['bindings_json']), $layout);
                 $this->assertRoomsAvailable($bindings, $planId);
                 $isPlanChanged = $this->store->updatePlan($planId, $expectedVersion, [
-                    'bg_file_id' => $existing['bg_file_id'],
+                    'bg_file_id' => $revision['bg_file_id'],
                     'bg_image_url' => $revision['bg_image_url'],
-                    'aspect_ratio' => $existing['aspect_ratio'],
+                    'aspect_ratio' => $revision['aspect_ratio'],
                     'layout_json' => $revision['layout_json'],
                 ], $now);
                 if (!$isPlanChanged) {
@@ -213,7 +215,9 @@ final class FloorPlanService
                     'id' => $this->ids->next(),
                     'floor_plan_id' => $planId,
                     'version' => $restoredVersion,
+                    'bg_file_id' => $revision['bg_file_id'],
                     'bg_image_url' => $revision['bg_image_url'],
+                    'aspect_ratio' => $revision['aspect_ratio'],
                     'layout_json' => $revision['layout_json'],
                     'bindings_json' => $revision['bindings_json'],
                     'saved_by' => $savedBy,
@@ -323,7 +327,9 @@ final class FloorPlanService
             'id' => self::stringValue($row['id']),
             'floor_plan_id' => self::stringValue($row['floor_plan_id']),
             'version' => self::intValue($row['version']),
+            'bg_file_id' => self::nullableString($row['bg_file_id']),
             'bg_image_url' => self::nullableString($row['bg_image_url']),
+            'aspect_ratio' => self::floatOrNull($row['aspect_ratio']),
             'layout' => $layout,
             'bindings' => $bindings,
             'saved_by' => self::stringValue($row['saved_by']),

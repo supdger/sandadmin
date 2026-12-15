@@ -39,7 +39,9 @@ export interface FloorPlanRevision {
   id: string;
   floor_plan_id: string;
   version: number;
+  bg_file_id: string | null;
   bg_image_url: string | null;
+  aspect_ratio: number | null;
   layout: FloorPlanLayout;
   bindings: Array<{
     region_key: string;

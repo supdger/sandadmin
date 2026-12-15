@@ -14,7 +14,7 @@ final class FloorPlanStore
 {
     private const PLAN_COLUMNS = 'id, floor_node_id, bg_file_id, bg_image_url, aspect_ratio, version, layout_json, create_time, update_time';
     private const BINDING_COLUMNS = 'id, floor_plan_id, floor_node_id, region_key, room_node_id, area_ratio, create_time, update_time';
-    private const REVISION_COLUMNS = 'id, floor_plan_id, version, bg_image_url, layout_json, bindings_json, saved_by, create_time';
+    private const REVISION_COLUMNS = 'id, floor_plan_id, version, bg_file_id, bg_image_url, aspect_ratio, layout_json, bindings_json, saved_by, create_time';
 
     public function __construct(private readonly Connection $connection)
     {
