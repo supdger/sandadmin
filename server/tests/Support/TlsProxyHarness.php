@@ -49,14 +49,14 @@ final class TlsProxyHarness
     /** @return TlsConfig */
     public static function configForCertificate(string $scheme, string $certificate): array
     {
-        return self::proxiedConfig(self::fixture($scheme), $certificate);
+        return self::endpointConfig(self::fixture($scheme), $certificate);
     }
 
     /** @return TlsConfig */
     public static function plaintextEndpointConfig(string $scheme): array
     {
         $fixture = self::fixture($scheme);
-        return self::proxiedConfig($fixture, 'plain');
+        return self::endpointConfig($fixture, 'plain');
     }
 
     /** @param array<string, mixed> $config */
@@ -109,8 +109,8 @@ final class TlsProxyHarness
             throw new \RuntimeException('测试 TLS 证书生成失败');
         }
         $base = self::startTlsServer($scheme, $directory);
-        // 坏证书代理在上游重新加密到 TLS 后端，明文端点则转发到明文后端：若客户端
-        // 错误地接受坏证书或明文，登录会真的完成，测试才能证明拒绝来自客户端门禁。
+        // good 直连 TLS 后端；坏证书代理在上游重新加密，明文端点转发到明文后端。
+        // 若客户端错误地接受坏证书或明文，登录会真的完成，测试才能证明拒绝来自客户端门禁。
         $plain = [
             'driver' => $scheme === 'pgsql' ? 'pdo_pgsql' : 'pdo_mysql',
             'host' => (string) ($parts['host'] ?? '127.0.0.1'),
@@ -120,13 +120,13 @@ final class TlsProxyHarness
             'password' => rawurldecode((string) ($parts['pass'] ?? '')),
             'connect_timeout' => 2,
         ];
-        foreach (['good', 'wronghost', 'expired'] as $certificate) {
+        foreach (['wronghost', 'expired'] as $certificate) {
             self::startProxy($scheme, $base['host'], $base['port'], $directory, $certificate);
         }
         self::startProxy($scheme . '-plain', $plain['host'], $plain['port'], $directory, 'plain', 'good', $base['port']);
         $fixture = ['directory' => $directory, 'base' => $base, 'plain' => $plain];
         if ($scheme === 'pgsql') {
-            self::assertProxiedPostgresMajor(self::proxiedConfig($fixture, 'good'));
+            self::assertTlsPostgresMajor(self::endpointConfig($fixture, 'good'));
         }
         $fixtures[$scheme] = $fixture;
 
@@ -137,12 +137,14 @@ final class TlsProxyHarness
      * @param TlsFixture $fixture
      * @return TlsConfig
      */
-    private static function proxiedConfig(array $fixture, string $certificate): array
+    private static function endpointConfig(array $fixture, string $certificate): array
     {
         $config = $certificate === 'plain' ? $fixture['plain'] : $fixture['base'];
         // 统一走 127.0.0.1：证书 SAN 只含 IPv4 回环，localhost 会先试 ::1 引入无关拒绝噪声。
         $config['host'] = '127.0.0.1';
-        $config['port'] = self::proxyPort($fixture['base']['port'], $certificate);
+        if ($certificate !== 'good') {
+            $config['port'] = self::proxyPort($fixture['base']['port'], $certificate);
+        }
         $config['app_env'] = 'test';
         $config['tls'] = [
             'mode' => 'verify-full',
@@ -234,13 +236,13 @@ final class TlsProxyHarness
      * 即使设置了 SAND_TLS_PG_IMAGE 覆盖镜像，也必须以代理会话实测主版本对账，
      * 无法确认或与当前 PG 作业主版本不一致时显式失败。
      *
-     * @param TlsConfig $proxiedGoodConfig
+     * @param TlsConfig $tlsGoodConfig
      */
-    private static function assertProxiedPostgresMajor(array $proxiedGoodConfig): void
+    private static function assertTlsPostgresMajor(array $tlsGoodConfig): void
     {
         $expectedMajor = self::expectedPostgresMajor();
         try {
-            $pdo = DatabaseStartupCheck::connect($proxiedGoodConfig, DatabaseSession::PURPOSE_RUNTIME);
+            $pdo = DatabaseStartupCheck::connect($tlsGoodConfig, DatabaseSession::PURPOSE_RUNTIME);
             $stmt = $pdo->query('SHOW server_version_num');
             $verNum = $stmt instanceof \PDOStatement ? (int) $stmt->fetchColumn() : 0;
         } catch (\Throwable $error) {
@@ -311,7 +313,7 @@ final class TlsProxyHarness
      */
     private static function tlsServerConfig(array $fixture): array
     {
-        return self::proxiedConfig($fixture, 'good');
+        return self::endpointConfig($fixture, 'good');
     }
 
     /**

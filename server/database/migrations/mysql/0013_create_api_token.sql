@@ -1,6 +1,5 @@
 -- sandadmin 1.x 宿主 · 迁移 0013
 -- 迁移版本（release_version）：1.1.0；兼容标记：compatible
 -- 目标数据库：MySQL 8.4 LTS+；由统一迁移执行器执行，本文件不写事务或会话控制语句。
--- 结构单元：create_api_token；由第三步安全迁移按数据库底座一文件一结构单元口径拆分。
 
 CREATE TABLE sand_system_api_token ( id bigint NOT NULL AUTO_INCREMENT, user_id bigint NOT NULL, token_hash char(64) NOT NULL, name varchar(64) NOT NULL, scopes json NOT NULL, permissions json NOT NULL, credential_version int NOT NULL, create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP, expire_time datetime NOT NULL, revoked_time datetime NULL, CONSTRAINT pk_sand_system_api_token PRIMARY KEY (id), CONSTRAINT uk_sand_system_api_token_token_hash UNIQUE (token_hash), CONSTRAINT ck_sand_system_api_token_token_hash CHECK (REGEXP_LIKE(token_hash, '^[0-9a-f]{64}$')), CONSTRAINT ck_sand_system_api_token_scopes CHECK (JSON_TYPE(scopes) = 'ARRAY'), CONSTRAINT ck_sand_system_api_token_permissions CHECK (JSON_TYPE(permissions) = 'ARRAY'), CONSTRAINT ck_sand_system_api_token_credential_version CHECK (credential_version > 0), CONSTRAINT ck_sand_system_api_token_expire CHECK (expire_time > create_time), CONSTRAINT fk_sand_system_api_token_user FOREIGN KEY (user_id) REFERENCES sand_system_user (id) ON DELETE CASCADE , KEY ix_sand_system_api_token_user_fk (user_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='机器令牌；只存令牌 SHA-256、scope 与权限码白名单';

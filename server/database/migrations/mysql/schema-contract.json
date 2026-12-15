@@ -1045,23 +1045,23 @@
                 "0013": {
                     "down": {
                         "name": "0013_create_api_token.down.sql",
-                        "sha256": "f4e818080f63cb3716cfbb4a55d50b6565b33ce9ab57f67db6f13fd1d4b00e93",
+                        "sha256": "2551fc63831a8ac8510ab548b469729b49a3aba5bd2f968746f78b8e5341849f",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "d96b992f76eff5fad4aed158fa040bd11de7f8c34cc60750dbf74f6c6f95feda"
+                                "sha256": "189ec57707e62cccc0f923f22d6305cd87ed7769afaa0049ee14799cb6e8e7d9"
                             }
                         ]
                     },
                     "up": {
                         "name": "0013_create_api_token.sql",
-                        "sha256": "4a4e9b96cc4d6196fdf71f1e4bd47d7cb2a0a59eae86d58a628ca1cd06b11e7e",
+                        "sha256": "a9474047339d0421b742959585dc776bb011a373131697e36ac74d9e4c3322c6",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "337d786ddd8d8fb3067503e3fd560eb9665a3c2f967f4e8d39e1732c52fe0bcd"
+                                "sha256": "6561eb0d9d7c778aaf4f3e8b949b4f15dbfaad69f87ee9ae2c31196e72a87ef0"
                             }
                         ]
                     }
@@ -1069,23 +1069,23 @@
                 "0014": {
                     "down": {
                         "name": "0014_create_api_token_user_active_index.down.sql",
-                        "sha256": "ef92f528490f468e978d85971d53ddd21a0baa350d548e943a13c73fe3ff9627",
+                        "sha256": "359d58c3a9d5b60ed03aa291c2c549f3f697a6d6b18e0f385617288fe6d61d93",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "89d55b864dd4b4fbfafe890b44e923629efe7a5fdd3cede978e6e9cea684cbb0"
+                                "sha256": "9a3f695083600902d721e1d4ba0b7fb2741d79d6ea06506d65600921a9653cae"
                             }
                         ]
                     },
                     "up": {
                         "name": "0014_create_api_token_user_active_index.sql",
-                        "sha256": "25ba17cd5abfcf742ceeca34c40822347a80518cbb57cb62922e0f06bd898eae",
+                        "sha256": "2e887681225216d8ab517e460b7c1af5fd5d68481f866ba91e5144a324f825fe",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "40924e56c8f5d616df0cde25c617d26a8fa53c0491154ef9e8bbd0686296498a"
+                                "sha256": "ccb356d653a2bb640fc965ca2596d5c1d71011963eee6c1ebab3d0214600aba8"
                             }
                         ]
                     }
@@ -1093,23 +1093,23 @@
                 "0015": {
                     "down": {
                         "name": "0015_create_api_token_expire_time_index.down.sql",
-                        "sha256": "1ffe9adcf01d10353652e7a7683e06b66d2f75b03049c5c347a24be1a5c796d2",
+                        "sha256": "a63c4832c142677200230ea90843d010c9f87bcd7910c01471d05738d7572514",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "ae8e787371c167d2dfc8c1fe79311e3cdee8d690de57db847718f13d496d4d6a"
+                                "sha256": "ba2558bdf45ec598450f4b18f35defd262fe0d0cdabdffb2429bbd24f23ac077"
                             }
                         ]
                     },
                     "up": {
                         "name": "0015_create_api_token_expire_time_index.sql",
-                        "sha256": "dc1f0643ec7148ce4b3196e298c7327cec2e8e4e4c523c65f4009dce42b3c2ba",
+                        "sha256": "221ee5910a08dca03543e4c67b70c9d6e6d127d8b7853f80690f4ba8fe4d5381",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "a2cfd98e2f69071fad1dc7a2dae0f29340119e3a7609c9c518cb361f0429cb8a"
+                                "sha256": "3898a71b06708910f9a5a93fadefc7d2b6c419c6f1f011e9073fed0cef94598a"
                             }
                         ]
                     }
@@ -1117,23 +1117,23 @@
                 "0016": {
                     "down": {
                         "name": "0016_add_role_must_enroll_mfa.down.sql",
-                        "sha256": "e741e088f1959273a7af30816b665080fe76d25cf19a84f5771d5dbecf415229",
+                        "sha256": "da72dc753e5bcb1981d69b1415814b8a1979b0e5c8de0876298c6224476688d1",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "27e14808e708eb39ef6d8c9dc5fa811b1661b36000bc3ed491d8acc208fa6992"
+                                "sha256": "52d31b3e1ea0a77f21a30eadf4d7a06aef3e6686928e9a12ce98fd883c9d37b0"
                             }
                         ]
                     },
                     "up": {
                         "name": "0016_add_role_must_enroll_mfa.sql",
-                        "sha256": "eb5b40522c307ec620f7727b2bdadf67183c2d908060af0693d0c7ce11a00140",
+                        "sha256": "66c7b2cc4c19d9ff6713477f975f46b4b7887ea16be48df36153a7dd7a1e9d95",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "b8145a40ade586751d3403f954fc9c303978cd0d079a63391fbf345a4b8dd9ac"
+                                "sha256": "405099f0b141e8a012b908914cd3c9949e69336e108cd744cfa3b98a9072340b"
                             }
                         ]
                     }
@@ -1141,23 +1141,23 @@
                 "0017": {
                     "down": {
                         "name": "0017_create_mfa_credential.down.sql",
-                        "sha256": "ad24b8bd184f317809e114ad6f71e3a17f52c03d35f84b6af566f1464c8a06ca",
+                        "sha256": "cf167fa506b5bbcfda70f8aea961aff3e8c6ebe892ad1fc43d1ca1f1c074f851",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "7b90cd90244795e144671b104fb3c4ed8be1cc56488e0b3ced4f1091ed004718"
+                                "sha256": "4f0498f4bb0d8fe893828ae63eaeed350c137a6e59a72aad26269832d09e1ee1"
                             }
                         ]
                     },
                     "up": {
                         "name": "0017_create_mfa_credential.sql",
-                        "sha256": "0b0912fea4c6bbf92e4b939df412b9177176122cde57e9cf59a87d60e13632f0",
+                        "sha256": "5697fc68bee41f5380ebcde4b81ed995606fdb0e74750f1f2f0ef75425772b47",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "7e870cec746a5eb43f4214c95aa8b33fd1b556f01c055b9c810678c171c5a863"
+                                "sha256": "2ea77071bcac8f2e085674800107456bf6e851393a3df497ec1ca58f02dd1227"
                             }
                         ]
                     }
@@ -1165,23 +1165,23 @@
                 "0018": {
                     "down": {
                         "name": "0018_create_mfa_credential_confirmed_time_index.down.sql",
-                        "sha256": "7994070f0c4df387b98e85e1af464b1f6e0e0997564e8a119c99f9e417edaea3",
+                        "sha256": "8e1a02c8b0de8057b4f017bf1a18a6fcb8d0524374ea3b825ede852ab99ee184",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "f26863509fcaf173e9bd94bb0476fa975e4935ca1cc252ff66bd2244f3ab1578"
+                                "sha256": "b5b1e9ca2209b0e2b017541f0382536dd17174c5c603d55efd4257113117e50a"
                             }
                         ]
                     },
                     "up": {
                         "name": "0018_create_mfa_credential_confirmed_time_index.sql",
-                        "sha256": "571fb8a74500d21823cb503511c7b5daaac7ec045c6d5ed837e51b07ec44b633",
+                        "sha256": "58c8cd26af612abd1a82ccd731a97d4a68be297d8d32cf7bc25e4e207ee96bd7",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "21f30214678913c9b7a374aa0046d19566452a6022e5c624c746e3f77db47089"
+                                "sha256": "709d8be12726b3231a1b78472e225befea389d79874b4af20ef030329bf81ff3"
                             }
                         ]
                     }
@@ -1189,23 +1189,23 @@
                 "0019": {
                     "down": {
                         "name": "0019_create_mfa_recovery_code.down.sql",
-                        "sha256": "b1e15122bd59989c1a7ae10a282de80f5bb58bc79ea18031b69ec77a691c9efa",
+                        "sha256": "3a854f303c4dc151b750687a1a1d4b47c88fcafb9251fdc8a52d2b71960fe55c",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "09016345ded336f479ded0169b8c4a5acae025e9755e97fe42ec89d86b7a3fef"
+                                "sha256": "70ee7536850c501ba98d42396feadce2338474ff355b63ba0e2fb7c82d667a9c"
                             }
                         ]
                     },
                     "up": {
                         "name": "0019_create_mfa_recovery_code.sql",
-                        "sha256": "efc9bca0bd6b513afeba715370c530a0ff17e3423253a5b0997ba3c6eaf5061c",
+                        "sha256": "6a4ba6e88c8d5ebc93798e4b53fbd8c9513676fc7811d1d58cfe60a977446a9a",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "3d042e523bd4c810d3cc4183a1753606f3d2c65f57461b3403094a207388a723"
+                                "sha256": "7925432d64c1cd9147841d0ecb79204212684e5b764ea67746d905f3b782974a"
                             }
                         ]
                     }
@@ -1213,23 +1213,23 @@
                 "0020": {
                     "down": {
                         "name": "0020_add_credential_version.down.sql",
-                        "sha256": "a4762e234ac9e575ad31452fa3a3434fe74f26cc3112f3ad4c900dfb7c2a1a7e",
+                        "sha256": "e8412a0b46a63d3fe43cbe0a40be81995faddb740430bae8037f4ba4264c36c3",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "ce9a4a8787dda40e9a4705b5a03141425b14547b08d5b3763e818c56b68e6880"
+                                "sha256": "aad36603e2de026d725a8401d84b3f2b47b98dbb0b128555237c3b7b4f29eb54"
                             }
                         ]
                     },
                     "up": {
                         "name": "0020_add_credential_version.sql",
-                        "sha256": "b8b93d10526e48d6238c20cfaf3737efad1580f90ff698f1063f3f80468a28dc",
+                        "sha256": "262c4de71194ba0000f49c7bbfbd41e5ed5158613c4b074bd1908f7c3f3dbf4e",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "301059cc5c49a4c26cab961831d69da69386d728240cfd787ffac90ccdb5eac4"
+                                "sha256": "a418eb61a6c934a49e6521c582f929e89469898a9cd02b2f685b1265f799282a"
                             }
                         ]
                     }
@@ -1237,23 +1237,23 @@
                 "0021": {
                     "down": {
                         "name": "0021_add_mfa_sudo_policy.down.sql",
-                        "sha256": "3e049f69d8b67ec77a72953e49227eb9cef28b5dbee97c2f38cd93c478f541af",
+                        "sha256": "f0ef10915cfe919437e85820e2bf046b72fe75a0ed769f775d73a4fcfdc86d8f",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "35691b2f0672e042f2ec3bceb41df613a252f21221ef208491989917ff550bd4"
+                                "sha256": "fba64bb634f39fc3127852fff2518f9954a69c1fcdae78a8769fe357c20b0556"
                             }
                         ]
                     },
                     "up": {
                         "name": "0021_add_mfa_sudo_policy.sql",
-                        "sha256": "b05bdab03224fc4a29a685924b68bd95ecfd8e8a3848ba91fc715517033fd355",
+                        "sha256": "c03a27f0f059d36587cce2cf7c736fb9ac074d47c33ea76f2e164b88f2cfa325",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "c0fa6b57f88364d8b3d30923f5f4f628722f243b842d7ed19de5c206ed95c9c7"
+                                "sha256": "e8b42b1dccb25c6eb3af01b74f037ccfe0e88ea71cdcb55918f802631d76430f"
                             }
                         ]
                     }
@@ -1261,23 +1261,23 @@
                 "0022": {
                     "down": {
                         "name": "0022_add_password_recovery_policy.down.sql",
-                        "sha256": "ed92989b9248edf3a2d457972600b9c87d4e8e60f0d0af0322deb317b9e5c140",
+                        "sha256": "334097f85f3d4ef9f8cab4b11e6deefb1aa042ab5e35fde189085b008fad14d8",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "6266cc38c5fb0c66fb2a88de58f703347bcfab92256b122faa4b0cf128ed99bd"
+                                "sha256": "d35695514c17e4b395eca872602520903c4a3a9c4d2efd6b3c84f9607a9b833f"
                             }
                         ]
                     },
                     "up": {
                         "name": "0022_add_password_recovery_policy.sql",
-                        "sha256": "3e1cd4b8091b26afd59fb273a7f415c112d11fb0d48f164eb44ee5cbf841aead",
+                        "sha256": "b32e8f12b41ed025666534f21c5d5e21a6cd550f0785584b6220a679112894a9",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "172385abe6dc2ca43ae08d79d323a71fb81fb63b14d7bcbd2d2e1f9512cc90d8"
+                                "sha256": "9071e4fc8cafbd1ea554c05a7b99c5e1c7615be68cd885151a39d36cc423db61"
                             }
                         ]
                     }
@@ -1285,23 +1285,23 @@
                 "0023": {
                     "down": {
                         "name": "0023_create_audit_event.down.sql",
-                        "sha256": "9e39e1d4cf48992b1a7e672477bc971beb668e22855dec4865a302a4305f5d4e",
+                        "sha256": "ae04ddb0d01963802befaeac3c628a4975c57e09e3cb74974c60738938f7362b",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "252f9f3e44b15b605d668aced960d08750ad6812946f109a63e7366991d6b170"
+                                "sha256": "a1cd18153955b23fee3316dd208a290c55ec9eb384dcdc360fff95c953c94b7c"
                             }
                         ]
                     },
                     "up": {
                         "name": "0023_create_audit_event.sql",
-                        "sha256": "fc62c556cdb18bd87f8b96e6636eccaae90920f7fd91e17282aa9035dd2292fc",
+                        "sha256": "da598e4b0fe8167d3c0002874dbb020536a1c13b5f5be064f1b7d64a3b605684",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "c48487170d0a7acde526e3782ce2cf932281cbfdecbfdcc913eb2f5aed78d5be"
+                                "sha256": "58c644d387d9a2b0584966a6f84a63e2b1937c21dff67d83b1e2a772e8ae40d5"
                             }
                         ]
                     }
@@ -1309,23 +1309,23 @@
                 "0024": {
                     "down": {
                         "name": "0024_create_audit_chain_head.down.sql",
-                        "sha256": "d5f5a9b4f24bd9d8c25a0ca097baf241d5027aea85b7a143aa23ba51d9d4a0d9",
+                        "sha256": "b509ffe3a3f8cbd994b31181f7b891d593c6edd601027ef3e48fc96675d225bf",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "daa7095dbe984f37db879fec2e8e8ccf739c4c0d176dcf7796e504112962b7ae"
+                                "sha256": "e0cb51416c071afcbed2c324fa5e7068b629330d3043fa4e7051070b52823bdc"
                             }
                         ]
                     },
                     "up": {
                         "name": "0024_create_audit_chain_head.sql",
-                        "sha256": "409689e0b2f75a7c62f40f24072e461053c18d9b4db0870efc6d41b15385818f",
+                        "sha256": "60f4dec61504a34b3c5353e9f3520e356af6dd8c4339542e8c65c0477be40563",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "adc44cf4ed8e6d3afdc5a47fe227141d926021236a47cbdeac49791a0718b3f2"
+                                "sha256": "ae28172feb93a1720e851c922097c9321915f69882529a1aeab7d97d03259ca7"
                             }
                         ]
                     }
@@ -1333,23 +1333,23 @@
                 "0025": {
                     "down": {
                         "name": "0025_create_audit_checkpoint.down.sql",
-                        "sha256": "d16af441938e730f91574d3ad51a1cc63c0ccaa2ce2bae43fcaa199adc8b9eb1",
+                        "sha256": "4383f3f0e5f201a38bb02c75cf9b11c76af3b4bbed2e530efe3c5494c67cfd01",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "e8c549b185124bc56ec2a49339b4fd6bb1c0354885aff33489abe86914e89a18"
+                                "sha256": "bbbc7b07f72c8688eb29d4ce18de44675f99c59e70035069c8ee23af0e55a36b"
                             }
                         ]
                     },
                     "up": {
                         "name": "0025_create_audit_checkpoint.sql",
-                        "sha256": "69c81f08499eea50673aff4116fa3fefc83fbd3dd1deced2635afc667c10c8dd",
+                        "sha256": "06dd889b57e27d1af05fe901005b2eaf40f25ff9e88451749a2e1498aac12420",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "d3905495dbac788b31670cc13d0a987181962329b611fc6d463e02b3f7b330be"
+                                "sha256": "c782774b04ba1d9640d17e2095e02b7f57ec83eb48a226f34718577133f928e5"
                             }
                         ]
                     }
@@ -1357,23 +1357,23 @@
                 "0026": {
                     "down": {
                         "name": "0026_create_audit_outbox.down.sql",
-                        "sha256": "767b51cedeb01b3657f7d96fd7e4bb14bcc8ca8a9159ca298fdb18ca46311269",
+                        "sha256": "64bff32763e2028e35202800d3f220cd430bcab2351f3a2e4b4f5514f92d634f",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "f2f91e73392167f2d575ec12abae4599cac7b9b3cde039e8f0152bb8e1bc667d"
+                                "sha256": "666a309daf1d38c8a583204afabbfc9985c2d5c8ebab65b6aa7ad355ea79a52a"
                             }
                         ]
                     },
                     "up": {
                         "name": "0026_create_audit_outbox.sql",
-                        "sha256": "4eb67f9826c1cb8beb793d81fd915cd9dd61fbaeb5f744d8ca1ebccafd713d54",
+                        "sha256": "0ab337dc470741249019db53041e90490a299932938603db3f300b777b7c9ecb",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "8f3a3ed6dc5ac3c1238ca76cf11d7bc478bca4d898ac49a515f56d4dfe6a915c"
+                                "sha256": "0c153d263e37ec0a7cc386823a3c105fc5fdb58dc3185e33467c59649a770e2f"
                             }
                         ]
                     }
@@ -1381,23 +1381,23 @@
                 "0027": {
                     "down": {
                         "name": "0027_create_audit_outbox_mutex.down.sql",
-                        "sha256": "983fccf44dac4ff2d60a16e377f894c6d2f578996213505ccd00551151aa8117",
+                        "sha256": "028673168163cb0a4764b5156071706d15f88f49361f66a329b817cc53c3d38b",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "bb50de426738abaad013ffe065dbe86d391c499ce972e5ab0b9f8f49237f620f"
+                                "sha256": "f2e4262f06cf8633790fe32207e22a7dd726fa0efef3207b2f7153c08cc6dc26"
                             }
                         ]
                     },
                     "up": {
                         "name": "0027_create_audit_outbox_mutex.sql",
-                        "sha256": "a3b3aec466075d7de07616c3af9e3e0e4ac3587863ad734fc6fa80b5c9bd6536",
+                        "sha256": "723f8d197ce6fa2896d8910496dd3ccb0b9bb2335ebbd9e197d897dfcaa5f0df",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "9d638cf971c724a93c01d62a3fa532fd1a4e4faeda3dafb6e2c2f88141e26e56"
+                                "sha256": "6f856f81314164265d14c7ead480c871f1a300337ca08f0428bc916bbcb64555"
                             }
                         ]
                     }
@@ -1405,23 +1405,23 @@
                 "0028": {
                     "down": {
                         "name": "0028_create_mfa_recovery_user_active_index.down.sql",
-                        "sha256": "82d54ea92f97264fbd713fac05a6ee14cad15723de9f93c6d5ff60e286ed4db5",
+                        "sha256": "ee662fba88d6a289b40589cb87f828c89f4bb07a92a27b26537febab76af06be",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "7d8ac737c72c834e82a03de89dd1161eb172d4446cd340622902d19819d361ed"
+                                "sha256": "699b46d9f3be2b1cd1f127c4f6c9ab22f85481a2e63fb144108804cdbf82bafe"
                             }
                         ]
                     },
                     "up": {
                         "name": "0028_create_mfa_recovery_user_active_index.sql",
-                        "sha256": "1061bda8ee6ea6c48fd48a6e7ab2c4bcb77f0acff56059edba4e952f77ee4088",
+                        "sha256": "460ce6638345eeb8b1ce48ad4353a9c55505ec910c6e9cda7cb87cc3e81744b6",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "6e160761c3df6e583c3c4df15318c8083edd5fd5f76e9b19960580de9177c09d"
+                                "sha256": "c1dcbefa83c46cf19db70eec001794b5f24ce59c847e14778a9f1f5fc5662861"
                             }
                         ]
                     }
@@ -1429,23 +1429,23 @@
                 "0029": {
                     "down": {
                         "name": "0029_add_session_sudo_scope.down.sql",
-                        "sha256": "39e06dc66920d319d7d490bf59ef7405952b21ff569f89b204510fd80bcffb0d",
+                        "sha256": "26404fc62f356c08fce7c0a87f5e1fad49c99cf4c87ce8f0c323406cc6580236",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "5900ed25e41764d9770ebcc0bd784b524e09407ad837fb88472075aea6b1e975"
+                                "sha256": "b32d0e96020d87e59bbda89ec97a24ab06ffd7538acaf2228b16398fd51828c2"
                             }
                         ]
                     },
                     "up": {
                         "name": "0029_add_session_sudo_scope.sql",
-                        "sha256": "d2818da24b4c0f3ab928d284f136f5b1ae46483f6870168313a5c09aa5e1c468",
+                        "sha256": "14daffe895179f4c532321eea9740a720320c41381284de01140eb2e6fca2f13",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "27869abf16446ae0ab72fceb1dce951d3657a1e44b63f5cbafa223956ba9c2bb"
+                                "sha256": "9582cb25bcec6e45638aac058e69dfc8180322c0e41f31c671d2da727cc7aabf"
                             }
                         ]
                     }
@@ -1453,23 +1453,23 @@
                 "0030": {
                     "down": {
                         "name": "0030_add_session_access_scope.down.sql",
-                        "sha256": "6b0eead17a21bd65dd3f7adc1fbd8f5625c7d420062af4fb059ea400aa0238a3",
+                        "sha256": "805430fde149665b8eeabc242c7558000eef00385357a1ae6063f27839b5b082",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "b7be624965cd0c38f31f4f6ffdf70ae962145c384dd45898aa9291b65b0cedf6"
+                                "sha256": "bfb5e22adf32f7013be28ed3ede4066b22543ce4921a4d2adccff9e2033e538f"
                             }
                         ]
                     },
                     "up": {
                         "name": "0030_add_session_access_scope.sql",
-                        "sha256": "e44ba459ee560d8eee6c5f0a821284247cda8f2e0a94dd6fc0c61469c81a163e",
+                        "sha256": "0d355f032e4233c37017b9f8d5e08c286110aa0e5aa44ac1efe40da7b46f3ab6",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "c057f84581688e6a580e8fb4040672fd67f8a7883953bf5a79f6ca1ec340650b"
+                                "sha256": "6d9cfde1080641dfc7d489fc7959d378f0aee5301f65a13a5b74bd97d9a0e246"
                             }
                         ]
                     }
@@ -1477,23 +1477,23 @@
                 "0031": {
                     "down": {
                         "name": "0031_add_session_sudo_scope_check.down.sql",
-                        "sha256": "abb56bf1da9c5f6e62cc9ee16b0edcd87881c65c6af6a04f5611997a99784ba5",
+                        "sha256": "715bd7696f3b8ff2e8aa4d034ce6d26e9ef27f9cacb97789000abe608707f60a",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "d175fc2cd82874dd0802ddcde19654c98edf2ce786a5abc1436241bfdd3e2a75"
+                                "sha256": "24e96eb47535afce3378385869f5b9c3d7382e61a61fd8968ebbf9bf374fc968"
                             }
                         ]
                     },
                     "up": {
                         "name": "0031_add_session_sudo_scope_check.sql",
-                        "sha256": "0d9e5a4e76f168a1f3330b4b2e54253adfd375223f28a532600a47255eb118c8",
+                        "sha256": "4562f887a40c9bdfa1c7687e400507aceba8f3cf9d3f0f2c8d0effac35438a53",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "42eed2684634ae4c95550ccc7535a09834c1aaca9679ad115fb4d0f2448cb93d"
+                                "sha256": "4ff8174863c2c696ecdf22aadae6f6156e75566ed019cf53e832e6cf5450a2ca"
                             }
                         ]
                     }
@@ -1501,23 +1501,23 @@
                 "0032": {
                     "down": {
                         "name": "0032_drop_session_revoked_check.down.sql",
-                        "sha256": "0789695f5649f7e67bd4d90159b27d6f55e0ee7b2f254479179fd6755de2b8d4",
+                        "sha256": "90fcdf40c8ee16229ea9a09116d71a7f5a6714c39d76494c7f5d851644e488cd",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "101b1fb47393e6453a1deff96668023ba74f6e28e718c0c4f06f15fe82a86050"
+                                "sha256": "d38525c6b185a470987214c14bb73435319d7b57dfad4de5ced3794aac473275"
                             }
                         ]
                     },
                     "up": {
                         "name": "0032_drop_session_revoked_check.sql",
-                        "sha256": "2d9a23a6931e1299b21afbc62173bd2d79226c54fa1363ac069d5c90f0a524d1",
+                        "sha256": "affec6abed02a13c0cc7ebe07719746e5bc8d705282221a54847b6da558b5add",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "73ddb45c48098a3eb7f4f9212899029153464d15f94eb773e2d78a15df309db7"
+                                "sha256": "d78fd1548fbf0526191d8f22d2e18a1fea6eb1e33cdd0d2acbbfb9571b23ec67"
                             }
                         ]
                     }
@@ -1525,23 +1525,23 @@
                 "0033": {
                     "down": {
                         "name": "0033_add_session_revoked_check.down.sql",
-                        "sha256": "772ffd91e4b33dbf15098a2ec8b2b4a6ebf74aef6875b7949b82fe2e79a23a34",
+                        "sha256": "05852d7b22a3b8757ebc60eca221cb15dbf129dbc96b4c465b7dd5c3f0bbaae0",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "2bb7266ec89d67eccd95288dcc5ae24f712284ec48cf4e8d75b6689595a657de"
+                                "sha256": "1684a9c73977a0b12b829c4b601e48bd18c42867024fa5fdf305c05b27e02c92"
                             }
                         ]
                     },
                     "up": {
                         "name": "0033_add_session_revoked_check.sql",
-                        "sha256": "6987a6ea98d26ca3c6125886035677f492888ec4489be6305f400d85b54fe80b",
+                        "sha256": "0b7fcfada1511430a99109d455292788249d53b1ffaa192f0be43219a849a47c",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "2732f3de354b4505e9ea0e6672d2c7c94f1f45195b1e20c6ceb5bfdddf977467"
+                                "sha256": "7207cb4d8702327e510424c938356ade2c8195e1709ea955d95f6aae9d23feea"
                             }
                         ]
                     }
@@ -1549,23 +1549,23 @@
                 "0034": {
                     "down": {
                         "name": "0034_drop_user_must_change_reason_check.down.sql",
-                        "sha256": "2620618c155f6e8cb4b8db549dac60d9d80eb4a5a2be42eddc861acbe5f4e969",
+                        "sha256": "e2e20fa66cd681b1e335b2910ac2a6286d2e5230a1ccd2aea6244f151904f8f9",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "da11a2c9e3862e332ad518fd270bb10d4774655278d4e17e8e2ebf52b7f460a3"
+                                "sha256": "4ed2e142fbef4052328ec26fbfc85b5b955d9277f6c7c281420b5bd356ca0acb"
                             }
                         ]
                     },
                     "up": {
                         "name": "0034_drop_user_must_change_reason_check.sql",
-                        "sha256": "2996c5929e68df34cdf87c3cd084d1a4f0854ce809fc0ce705c73d15814380f4",
+                        "sha256": "6eea7c75539fb6488f5acca7cd9776c366fe49896505dab4e45f997df7ddf5a3",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "f9909c6a933f82f1d4d9a673f2cec5e83c0c5de5cd54c56d44310ebbe1d7161c"
+                                "sha256": "0f1b88cde7a7d0d6a819ad03206c2384b5116bba46ab06db6478e71b5a355a69"
                             }
                         ]
                     }
@@ -1573,23 +1573,23 @@
                 "0035": {
                     "down": {
                         "name": "0035_add_user_must_change_reason_check.down.sql",
-                        "sha256": "304f13f2e48fd12df54d0ee1caf12100799030fdce9fcfd766b2e7383f10ce07",
+                        "sha256": "8f9fdc3869168a3691cf8f61f2defe027af0bcc04826509fa62c708b5efb8291",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "b8be100a88a3abce4ebc71dae5116e20bce88dbc3c7cbc2b162727d9a54f61ef"
+                                "sha256": "45dd1b666b4fcb97ef01a4cd84e2c205a0fbab759768501ab30e6846da353f23"
                             }
                         ]
                     },
                     "up": {
                         "name": "0035_add_user_must_change_reason_check.sql",
-                        "sha256": "848fcb25c658162acdb538f7e30046d4f9fb9b0adde129f956de2525650501f1",
+                        "sha256": "342938b9b0fdac69a4120471b3cd04a9618f4ffc6d1fbeaa7df10bddf2c1a742",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "575ee0fd6819ab2904cffeb5c8d7d68656a52285af8b0551fd242d352bd88a7b"
+                                "sha256": "945df3181be34761271a5b34c5b8cc5237d84798c1a6ff63e8ba6451c696c9d8"
                             }
                         ]
                     }
@@ -1597,23 +1597,23 @@
                 "0036": {
                     "down": {
                         "name": "0036_create_recovery_ticket.down.sql",
-                        "sha256": "ab91faa3d581250ffc8fa466429b360ea409fad47fd3de73ddc268a81f90acc4",
+                        "sha256": "2cebacdaa0d4934290f83c55acb709a10bb3619a95b4ef32ac2cd43a0ce6152c",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "e79bd71568ce07fb4b59c4f34760cc563afe28310d4e7893a4977c3269ea9686"
+                                "sha256": "3c3573ecc6b6fcec10635d580ee98f6c291114f676bdaa2d1d436ba1a488cbea"
                             }
                         ]
                     },
                     "up": {
                         "name": "0036_create_recovery_ticket.sql",
-                        "sha256": "9b5d101bda0148ccaf29760792d88b7074e52b28c37f3f55f5ae427717d42310",
+                        "sha256": "e7fea7742d51f64e5c8c9acdb0101fcb678c2f5cfd43fa4f34d352a0dd96ebef",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "60f1391d38758a68bdd681235e24b5d08fddf380f871b72a31049a3caa66b1e4"
+                                "sha256": "cb89b1e614aa2eef62cc36ecf34d961823fd8bf6e905b0b8fd15b3e1ab21360f"
                             }
                         ]
                     }
@@ -1621,23 +1621,23 @@
                 "0037": {
                     "down": {
                         "name": "0037_create_recovery_ticket_user_index.down.sql",
-                        "sha256": "2794ed286077c1183900d9b538e30470057b66b03f3421176eed197943d11ed8",
+                        "sha256": "103c555807acbb0908b328836d4d634b19e00d618b341c6bf9b6fb317caff321",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "d95e729412fd8cf587166f48a567742301485dc343a6ea222896c6915f69692a"
+                                "sha256": "8b50bd99cbecf70dd2825dd9e7fb082dd41e9f88b632c7acae0fe564ae429b78"
                             }
                         ]
                     },
                     "up": {
                         "name": "0037_create_recovery_ticket_user_index.sql",
-                        "sha256": "237bbbc59e0accfe334923a81db5e8fc9a3f19a1bd38abce2c26db97ad8d05ad",
+                        "sha256": "f54a89676b5688b17467b0c6ab791c4f1fea5d408f037cdbe01ffd5b4aefb8f3",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "ff62e884aa674f441386b69292d7858a6b794547301ffffdf898253d6bdddebe"
+                                "sha256": "2a66ab6eb8e5336a00849da176d94369090f8c64cf5e4b3f23350da9f00a77d9"
                             }
                         ]
                     }
@@ -1645,23 +1645,23 @@
                 "0038": {
                     "down": {
                         "name": "0038_create_recovery_ticket_expire_time_index.down.sql",
-                        "sha256": "08f796c39c692f45afe60cc9830c9dd306aeda4ccd7232854f741e620b353f69",
+                        "sha256": "32b4b245bde29cc77bcf5faa98ebff99a510ce1345c3296fec45900985ed044b",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "b225c9de496cae19ac8dc130e62feba311d35e03127ef3a1a42bf8a0196095af"
+                                "sha256": "15e93c41b0e5d888742e311f19c3f6747b7132a2a8bb25ecaec04e2badb93311"
                             }
                         ]
                     },
                     "up": {
                         "name": "0038_create_recovery_ticket_expire_time_index.sql",
-                        "sha256": "e180abe56c9e76f47c4dd115442c86a52a026b2ffd42b00492696b6af137846d",
+                        "sha256": "95597e0af2e82de4695fed681275f35c77acef137787f08596a35840b2a7f02a",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "b98968a6548db1a92fd3f922d81adb241d71fad72005c35d4f8a732fb0064241"
+                                "sha256": "512a670586082e0b868fda571b7220c5510a00253d76fc2800ba2d0f72fa37ac"
                             }
                         ]
                     }
@@ -1669,23 +1669,23 @@
                 "0039": {
                     "down": {
                         "name": "0039_create_recovery_outbox_mutex.down.sql",
-                        "sha256": "a4dbe4c45b50ef0f72354255d6bf3eb32024118bd2a3c8abda70807ddeebc501",
+                        "sha256": "90596b082e53c68b8887647394183dd9a39fcaf9c6b0991bbd90e2f64d509aa9",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "4f63bfc7a10508bf449bff9d12f0c1162d0ddfb706bd17c6577a1b956375e78b"
+                                "sha256": "6216c04159b6ea49f1cb06b8358326cb391aa7b5653b0b91dc2d034351b1216b"
                             }
                         ]
                     },
                     "up": {
                         "name": "0039_create_recovery_outbox_mutex.sql",
-                        "sha256": "a4278f726119b1256d39421bab4a9418116e0f70df7d984927cc33712dd27f14",
+                        "sha256": "acc067d89fcc8dc7f9f9d8bf75fab54e172cf9eebb45d27c131aec73097f1087",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "f6f61396dfc67c210bca95ccf26b6cb4ab4517590c1bd4f0486b079cf24c5a3d"
+                                "sha256": "54052674e5b1e534320c98e98d8a8900f57d3299e9e44af8cd41dbfec169e72b"
                             }
                         ]
                     }
@@ -1693,23 +1693,23 @@
                 "0040": {
                     "down": {
                         "name": "0040_create_recovery_outbox.down.sql",
-                        "sha256": "4a45d21129ffba7ab171bd2c31c58322fc6a663d6500d0eaf4031f0b2097138c",
+                        "sha256": "5234c0e8c4cc77943f981f0ba9721e98f519129f932f24cb49d4fbfd1ed65bba",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "e01e110d069f6485b620ce212363df430fcea9d1755fefcbafeb3bf2cc8eed89"
+                                "sha256": "04e42cf4423354cbd19df0009424eae66e0a5c76a0a047e27d674f51b052e65d"
                             }
                         ]
                     },
                     "up": {
                         "name": "0040_create_recovery_outbox.sql",
-                        "sha256": "21cd2432eb1b8d916b804cf1fc4ac481dc786f28fcb6b216940dd6bd95cc48ce",
+                        "sha256": "448924d0fc433728d0175fa1f98a36763191ca10b8d0b2ce7095b56507b23820",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "b7255308f85853d7691f58f9751d8f9151f8a430844f4c186e88795b8ded15a3"
+                                "sha256": "a233643c1b32e088f6878e1b8e82e767c71f8b3282c752e654e1eef11c4196ab"
                             }
                         ]
                     }
@@ -1717,23 +1717,23 @@
                 "0041": {
                     "down": {
                         "name": "0041_create_recovery_outbox_state_retry_index.down.sql",
-                        "sha256": "f4e821ce2eb245b79002894c6eaae16ed464cb0bfaaa0f77559617c698e7d25e",
+                        "sha256": "df308e6ca43aeca3da3488ceec57a59329771433881d00208ad0c1f37f3dadbc",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "29f00ca1dc659232b57af53b4480bfe5a6b85ffc3566502fd63082fb6e9864a7"
+                                "sha256": "f830bc3a79f8ce2a06a510d4a55e60d5c9bd8e4de5903a3146207bfc76ca7c88"
                             }
                         ]
                     },
                     "up": {
                         "name": "0041_create_recovery_outbox_state_retry_index.sql",
-                        "sha256": "46edc64c1f2d306777ef95f15203fa16dfb76d5cec2fbff78465cdc851571e63",
+                        "sha256": "ec843a7458cfb32324825644ea326c61a42050e73f2d909ca1132bfd7e9d7f21",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "102ece2f7f285cd35d82a6986437fa63be3efff23a9adc093434669b3f1a9243"
+                                "sha256": "8b43bce3db3bb66d592c4407c1a9348c524085145401519d5945e7d1e70cb98f"
                             }
                         ]
                     }
@@ -1741,23 +1741,23 @@
                 "0042": {
                     "down": {
                         "name": "0042_create_recovery_outbox_update_time_index.down.sql",
-                        "sha256": "1b80d94d09204904d57eb1683389eff1747c3b6cacbd91ae76b7fa3083786d7f",
+                        "sha256": "4c2822537c051d105644d1120727ab05635e0ae3241d3165232ea94541a5e001",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "e585a0c9b0629af314514873ff9e0fe92015233d537713808bc2039a19fffedf"
+                                "sha256": "e41402fc45ddc6851d72315327d77320a77231f12a081e09c9b48ededa4116b9"
                             }
                         ]
                     },
                     "up": {
                         "name": "0042_create_recovery_outbox_update_time_index.sql",
-                        "sha256": "087bb39d37a948830e3be9b26a8adea48aaec9a023446c3bea3f85e85ff5a2a3",
+                        "sha256": "08bc80d7316c3d0ed552083122957c244d254a87b14847f61eac6888d622dac7",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "07bd3d54ec692a30b976082fc79d8b2905e03f006d523af6322b4bd37954b8e4"
+                                "sha256": "96b35a0da1c9ee081c01299bf14c3fbcdd2576ba651146b1e1cbe4eebbc0ec4b"
                             }
                         ]
                     }
@@ -1765,23 +1765,23 @@
                 "0043": {
                     "down": {
                         "name": "0043_create_password_history.down.sql",
-                        "sha256": "5718f4791f31e6ea903e117ae86657a7643fce408d74ef825604e19056f21218",
+                        "sha256": "d41ed52495960de4d9734b8e336bc06777fe578cd81a0f2a07695d51adf48aa6",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "647c872b6fb97df2e4c03fae3e8b7e4e2a3178195a256057a1dd83a09c4d7a54"
+                                "sha256": "19661b7e0784973f12c0679a8f66fd636e1bf043c10d1714282c61e74e9c0170"
                             }
                         ]
                     },
                     "up": {
                         "name": "0043_create_password_history.sql",
-                        "sha256": "8d674fd5be1fdb24be62274af15fe9b886d6dfc43c4e39fca8f838370d476695",
+                        "sha256": "d31fec7c8f4ae5399a0ca319715284dd77f3f074a83cf34d3d4518866d793de4",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "92aad7878a77f6ef5c457e76aab0f7259fb67d6b0e94971bbccdf25ec65ca459"
+                                "sha256": "af79c1f23c87829faa34a74c4b77aacd58853c6bc091db367163735062269731"
                             }
                         ]
                     }
@@ -1789,23 +1789,23 @@
                 "0044": {
                     "down": {
                         "name": "0044_create_password_history_user_index.down.sql",
-                        "sha256": "da856d61075e3419a7c8927632b750e67b5021f313be640f7e9252a0a796b0af",
+                        "sha256": "83b2220d1e64c016893625fa5e0b7de9a3e32061446ccf9dc862ee235475fd82",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "b02f7534ac089fce1455e1cc3d0b14291b5709fd981d29da3c3f9bc45e569e14"
+                                "sha256": "79d043b692018b39ef760ab72467e414ee872ac6420424440b72065738021bdf"
                             }
                         ]
                     },
                     "up": {
                         "name": "0044_create_password_history_user_index.sql",
-                        "sha256": "244def4dcfee49161869e5f3dc53f42e4320f3ac15c6e118473a1ce1e06accb9",
+                        "sha256": "4e7743bd33257f22708841a59d2e227997c69a37eae20e61235317803c1d9762",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "cfc03e9c4f0a53e16217ad7ac3bedfb41e4e16fe8c2c2372614c61c089ef7ef4"
+                                "sha256": "c0e41b8e2b3325695819d635e48b54bbfb778c7e17932b478ba7f189a306d884"
                             }
                         ]
                     }
@@ -1813,23 +1813,23 @@
                 "0045": {
                     "down": {
                         "name": "0045_create_audit_event_org_time_index.down.sql",
-                        "sha256": "081d602952af53307d84695977e9b84a4a4004ef352fb0013702c1e554282844",
+                        "sha256": "5352af857c4c7f97f6443e4f7eabb7aea1d115d4aa49d2d9744c439b9608dfa1",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "66416ae13f1e4e45b3b890eb8d7bec3285ee0f72a6cf16c5f3855742b4e3abc5"
+                                "sha256": "54edbe7555a007a9022606a1fc971d8d6d1e7977a880c96e35001df0cb7122f0"
                             }
                         ]
                     },
                     "up": {
                         "name": "0045_create_audit_event_org_time_index.sql",
-                        "sha256": "2021f9015c92237d6b9293c77442ed7eded855114e29a5d3d4d2bbfef2e5a649",
+                        "sha256": "5061610f579af33fce332c401b9e60d8a94587bbd5e1d7ff3568d4b83b3f1dc7",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "09f9c7b846cd2163788b0a80907888b563df1ad94f32870362e5df44964fca7e"
+                                "sha256": "cc6c796b2b6c98f8ed0e148e53e3cd062f4c8698e1297099c86b45632355ccfe"
                             }
                         ]
                     }
@@ -1837,23 +1837,23 @@
                 "0046": {
                     "down": {
                         "name": "0046_create_audit_event_kind_time_index.down.sql",
-                        "sha256": "f16458221fd79cc2f2534b88836dd1ae227c829c95915121a2e041fb536b5097",
+                        "sha256": "e7e4df8012c495cf53759431f2d0d1fa087f24578a9edf9ce64a45ac580e64a7",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "9f51aeb7c3a0b0f3a9d3c927b7314c74945ff695aa471931614945e4edf8ed38"
+                                "sha256": "992cb23356a5ede85f52016b6937a1c5f497152ad98091e320a9891ed9e31802"
                             }
                         ]
                     },
                     "up": {
                         "name": "0046_create_audit_event_kind_time_index.sql",
-                        "sha256": "6e349e80eaa0af00927b97bd05ead82f08c87bc821bdd5010ac5853f2a146baa",
+                        "sha256": "c185fcf430d9849bf7f1ce861bc5a6460300b03368dedae82c077d0597bddc6d",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "37800241a9201fe0c1bf6bf02efb80d7ea5a9213d0170951123796ac609b0b5e"
+                                "sha256": "21fc36fc3c4910acd23c4df27a4ce96e75bed93ca150cef08423fde71678ab68"
                             }
                         ]
                     }
@@ -1861,23 +1861,23 @@
                 "0047": {
                     "down": {
                         "name": "0047_create_audit_event_actor_time_index.down.sql",
-                        "sha256": "df6896d6b4d0e46d9860127ef80036379dab88203d55aea5e7565a0ddede1181",
+                        "sha256": "64bacad5b3dc51129e2046bff2435ccffb5c317a2f57140e879bb7e33a07aa74",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "ae3938fb1d24f6ed552e9b2dcc4df1e160872c41039d5b54e0e5cef6a41f992e"
+                                "sha256": "32af3cc16934800d710ce22b5117c4919699dc955725e51a0d38acd96c07ef37"
                             }
                         ]
                     },
                     "up": {
                         "name": "0047_create_audit_event_actor_time_index.sql",
-                        "sha256": "b7a2d49ca0e0599017551a1414b89fbb24c17fc45ab0580721c7842e4915630c",
+                        "sha256": "717fc0548b6eed6245583995736f1a9b8434960e4b4e817acf2f51f64a64f427",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "382b4fb606b62aa49cf17b4814020fb6a4ca645fffd44ea7ce3a22db609201a1"
+                                "sha256": "0b6e27f721a85b8608dfe65fe5777e3a45e1f3f00c2a68a103b9c4795029b2e2"
                             }
                         ]
                     }
@@ -1885,23 +1885,23 @@
                 "0048": {
                     "down": {
                         "name": "0048_create_audit_event_trace_index.down.sql",
-                        "sha256": "9f45edf263c7ee826adbc9849f640f3606ce0d9dd43c08f66c81525a674c283c",
+                        "sha256": "66d1a9eeadb99f65d359f657c24d27dd1dbea8b8ead4ae593de693478eeb7290",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "75e403e0e161929fe88e9f414a285c8aed6517601004cec57eec8a3bfbf3664d"
+                                "sha256": "17e1a408335900e039e9ffe08ef8727452ce924d6df0644a94760fe1e9e3d63f"
                             }
                         ]
                     },
                     "up": {
                         "name": "0048_create_audit_event_trace_index.sql",
-                        "sha256": "b85ea57547c77ee0ea8a70916b15a29381a810bbfc4ab76f1850b51e8dd7fc05",
+                        "sha256": "40591300518c8c4a5923685fe03d34ed1635a0701021260c5ac6b62a795c701d",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "322d6cc3092e0887db86a1e223ae25ac9320d9e1f5aa4f30e7c89c3e11f69c41"
+                                "sha256": "1e9641331d35a9f60a8c3470b6813095dab87d5546c03a874a593a2903fa6136"
                             }
                         ]
                     }
@@ -1909,23 +1909,23 @@
                 "0049": {
                     "down": {
                         "name": "0049_create_audit_event_resource_index.down.sql",
-                        "sha256": "7f0ea7f3627f907b7c20f6d6426a3ec7fa65ad56f28575425f1da9e8b264abe0",
+                        "sha256": "b2df79f75813c09aadc4ec09d1f0171c7e294a622e6e31dc2bc35feb45bbd264",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "daa2afe85a291a0d32f97fa666f1dc0b0dcc3147b2e31b8e921f8f753634f631"
+                                "sha256": "3eff8ad73f5a73f14ecd8e792b6e366aa2802d2a9e59ac0e33038775d0a12273"
                             }
                         ]
                     },
                     "up": {
                         "name": "0049_create_audit_event_resource_index.sql",
-                        "sha256": "aa9ecc18be7fac476137a75b9c061fe22856c301e5ab67f0559519aa1eb1a226",
+                        "sha256": "5e42b122ff1e3b3d101c603314cd71fc59c462172c3f814d40b0cbb479c3c671",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "011ef3ea52861fb01e98851cdc4da8e2a438659f032ca100493ae9e76ef56586"
+                                "sha256": "1c5728f4e563940734f43924edab97d35803bfc15fbce6874b67548a63fdb0cb"
                             }
                         ]
                     }
@@ -1933,23 +1933,23 @@
                 "0050": {
                     "down": {
                         "name": "0050_create_audit_event_failed_time_index.down.sql",
-                        "sha256": "4195eedada5bc2ba7cf816a2b5692d89f3b67e65791b76f9ad220a1093137b35",
+                        "sha256": "436257cf7402d75d8954cc1a2d64616ebdc4baa194f3e697b25c803902ccbbb3",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "879519112a85a3ec1812514fefbbda156ecc5f61f39960faeb041f94c73664a5"
+                                "sha256": "91faa7b6eb5eb36a806904c0e886642e30ea25adf2bcf800d8a129a5f70a585a"
                             }
                         ]
                     },
                     "up": {
                         "name": "0050_create_audit_event_failed_time_index.sql",
-                        "sha256": "491b34774f9d4067d403b38487bf668ad74760abcaaa3f9355678d67ea41de52",
+                        "sha256": "0f81c23273fc17337e426c91473b34a6d0c51cc785110054e4c9a1ad22ec3d3f",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "77ce65610f42d9086565f37bd8b20aa62738321834cb77ff6b3b43083552525f"
+                                "sha256": "06379fbb84167fb13bafac5a521b0848b546d4eba9d0fb173a954197fb45d414"
                             }
                         ]
                     }
@@ -1957,23 +1957,23 @@
                 "0051": {
                     "down": {
                         "name": "0051_create_audit_outbox_pending_id_index.down.sql",
-                        "sha256": "6c1091291434d12437b18aa434e665eecdb739794a8cfd7e231a23dea41a19c3",
+                        "sha256": "f4fa5bf3e8f3ba7dfe8aed263658fedd1393e31f92a6be5ff026ace502517aae",
                         "steps": [
                             {
                                 "kind": "drop_index",
                                 "seq": 1,
-                                "sha256": "025fbea73bede22591e2cb5f89a1df7398990cdc09cdbe758f6e4ed2ccc7875a"
+                                "sha256": "a08e5a4f163698d4e3cd7920fd237629ea4f27286e1c972269853053dcce6c32"
                             }
                         ]
                     },
                     "up": {
                         "name": "0051_create_audit_outbox_pending_id_index.sql",
-                        "sha256": "dec4c7f546b99c61894aaf7eaf172257d2aaf659d24337f14f8eaec8565a4a02",
+                        "sha256": "cdf18873eab4942587176f3f6e3de3ffc5ada468fd851732ad88143cd9e25137",
                         "steps": [
                             {
                                 "kind": "create_index",
                                 "seq": 1,
-                                "sha256": "b8db290862168157f6309e27af0568f2ecd2aa762eaee26e977570de994dc99f"
+                                "sha256": "dfbf41427cc82f07ee220ed414dc04c7be6234deda4fc68e1fdc5366807e70ce"
                             }
                         ]
                     }
