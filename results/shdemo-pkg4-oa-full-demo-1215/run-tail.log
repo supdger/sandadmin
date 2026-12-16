@@ -1,0 +1,35 @@
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+我先确认演示仓库入口与当前分支/目录状态，随后把调研、合入、实现、测试和浏览器验收分别派发给免费模型子代理执行；本轮不触碰 `brain6`、`pet_retail`、进销存及 `8787/3006`。warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+
+
+当前进展：远端三张分支已 fetch；包 1 本地成果已先拆成两个本地基线提交（`da54416b`、`f9cfd424`），避免未跟踪成果被合并覆盖。第一张修复分支正在合并，冲突集中在 6 个宿主文件；包 2/包 3 契约已核查清楚，后续合并时必须做“空间树 + 平面图”入口并集，不能用单边覆盖。
+
+设计勘察已返回，关键结论有两条会影响交付口径：一是插件运行时必须先同步 `server/plugin/` 并重跑 `contract-build`，否则前端每次启动都会被旧产物覆盖；二是 migration 执行器的 `down` 强制要求 root 拥有的 `/etc/sandadmin/migration-test-targets.json`，这与“工作目录仅限 sh-demo”存在硬冲突，无法在不越权的前提下完成官方 `down` 门禁。我会先完成仓内改造、真实库迁移与演示闭环，并在 `RESULT.md` 精确区分“官方执行器 up/down/up 受阻”和“SQL 级 down/up 重放已验证”的证据。warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+
+
+交付完成，9/9 项已全部收口。
+
+- `RESULT.md` 已写好：[RESULT.md](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/RESULT.md)  
+  首段 5 行包含服务地址、合装/测试、命名门禁、上传/ready、截图路径；末行已精确输出 `=== RUN COMPLETE ===`。
+- 服务保持运行：
+  - 前端：`http://127.0.0.1:5174`，HTTP 200
+  - 后端：`http://127.0.0.1:8791`，`/health/live` 200、`/health/ready` 200，migration `0051`、pending `0`
+- 最终源码提交链尾部：
+  - `1354daa3 feat(plugin): 打通空间平面图与 OA 房态联动`
+  - `a06c9148 fix(plugin): 删除草稿合同时释放房间占用行`
+- 收尾时额外发现并修复一个真实数据完整性 bug：删除草稿合同后，`contract_assets` 占用行未释放；已补同事务释放逻辑、回归测试和演示库清理。sand-oa 测试最终为 `19 tests, 71 assertions` 全绿。
+- 后端修复后已重启 8791，并补跑真实浏览器平面图冒烟：通过，证据 `output/pkg4-post-restart-smoke.log` 与 `output/pkg4-screenshots/20-post-restart-floorplan-smoke.png`。
+- 命名 FAIL=0、契约产物检查 PASS、phpstan OK、宿主/插件/前端测试与构建均已通过；官方 migration down 执行器受 `/etc` root 授权文件约束未冒充通过，SQL 级 `up/down/up` 证据已写入 RESULT。
+- `server/webman`、`server/windows.php` 仍是任务前已有未提交修改，未混入本次提交；`RESULT.md`、`output/`、`web/output/` 作为本轮交付报告和证据保留在本地未入库。
+- 本轮收尾使用 SWE-2.1 High，未调用收费模型或收费子代理。
+
+=== RUN COMPLETE ===
