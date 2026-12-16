@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Runtime;
 
+use Dotenv\Dotenv;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 
@@ -50,8 +51,15 @@ final class ReleaseSequence
     public static function parseArgs(array $argv): array
     {
         $serverRoot = dirname(__DIR__, 3);
+        foreach ($argv as $arg) {
+            if (str_starts_with($arg, '--server-root=')) {
+                $serverRoot = substr($arg, strlen('--server-root='));
+            }
+        }
         $port = getenv('SANDADMIN_SERVER_PORT');
-        $port = is_string($port) && ctype_digit($port) ? $port : '8791';
+        if (!is_string($port) || !ctype_digit($port)) {
+            $port = self::readDotenvPort($serverRoot) ?? '8791';
+        }
         $options = [
             'server_root' => $serverRoot,
             'base_url' => 'http://127.0.0.1:' . $port,
@@ -128,6 +136,21 @@ final class ReleaseSequence
         }
 
         return $options;
+    }
+
+    private static function readDotenvPort(string $serverRoot): ?string
+    {
+        $envFile = $serverRoot . '/.env';
+        if (!is_file($envFile)) {
+            return null;
+        }
+        $content = file_get_contents($envFile);
+        if ($content === false) {
+            return null;
+        }
+        $port = Dotenv::parse($content)['SANDADMIN_SERVER_PORT'] ?? null;
+
+        return is_string($port) && ctype_digit($port) ? $port : null;
     }
 
     /** @param list<string> $argv */

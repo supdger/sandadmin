@@ -36,15 +36,49 @@ final class ReleaseSequenceTest extends TestCase
 
     public function testParseArgsBackendPortDefaultsAndOverrides(): void
     {
+        $root = sys_get_temp_dir() . '/release-sequence-empty-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($root));
         $previous = getenv('SANDADMIN_SERVER_PORT');
         putenv('SANDADMIN_SERVER_PORT');
         try {
-            self::assertSame('http://127.0.0.1:8791', ReleaseSequence::parseArgs([])['base_url']);
+            self::assertSame(
+                'http://127.0.0.1:8791',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
 
             putenv('SANDADMIN_SERVER_PORT=19123');
-            self::assertSame('http://127.0.0.1:19123', ReleaseSequence::parseArgs([])['base_url']);
+            self::assertSame(
+                'http://127.0.0.1:19123',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
         } finally {
             putenv($previous === false ? 'SANDADMIN_SERVER_PORT' : 'SANDADMIN_SERVER_PORT=' . $previous);
+            rmdir($root);
+        }
+    }
+
+    public function testParseArgsReadsServerDotenvPort(): void
+    {
+        $root = sys_get_temp_dir() . '/release-sequence-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($root));
+        self::assertNotFalse(file_put_contents($root . '/.env', "SANDADMIN_SERVER_PORT = 8787\n"));
+        $previous = getenv('SANDADMIN_SERVER_PORT');
+        putenv('SANDADMIN_SERVER_PORT');
+        try {
+            self::assertSame(
+                'http://127.0.0.1:8787',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+
+            putenv('SANDADMIN_SERVER_PORT=19123');
+            self::assertSame(
+                'http://127.0.0.1:19123',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+        } finally {
+            putenv($previous === false ? 'SANDADMIN_SERVER_PORT' : 'SANDADMIN_SERVER_PORT=' . $previous);
+            unlink($root . '/.env');
+            rmdir($root);
         }
     }
 
