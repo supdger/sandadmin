@@ -1,0 +1,22 @@
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+已完成，结果文件已写入：[RESULT.md](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/RESULT.md)
+
+关键结论：
+
+- 「清除底图」已加入编辑画图工具栏：Popconfirm 二次确认、无底图禁用、清除后可撤销找回。
+- 清除只置空 `bg_file_id` / `bg_image_url` / `aspect_ratio`，不会删除房间多边形与绑定。
+- 后端现有保存链路已验证能显式持久化 `null`；无需新增后端改码。
+- 权威插件源、`web/src/plugins/...`、`server/plugin/...` 副本已同步且 diff 为空。
+- 质量门全部通过：
+  - `pnpm typecheck` / `pnpm lint` / `pnpm test` / `pnpm build` exit 0
+  - 前端全量 139 文件，632 passed / 2 skipped
+  - sand-spatial PHPUnit 40 tests / 161 assertions 全绿
+  - 命名自查 `code/notes/terms` exit 0
+- 真浏览器 Playwright 验收通过：上传→保存→刷新→清除→保存→刷新→网格绘制/拖墙编辑→重新上传，console/pageerror 为 0，日志含 `CLEAR_BG_BROWSER_PASS`。
+- 服务已重启并在线：
+  - 后端 `127.0.0.1:8791`：`/health/live` 200、`/health/ready` 200
+  - 前端 `127.0.0.1:5174`：`/` 200
+- 未触碰禁区目录，未 commit / push；全程只用免费 `swe-2-1-high`。
+
+注意：验收最后为验证“清除后仍可重新上传”，又把演示底图传回去了；但“清除保存并刷新后仍为空”已在验收步骤 5 独立通过。
