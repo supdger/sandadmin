@@ -1,0 +1,28 @@
+我先只读本机配置和运行状态，输出时会脱敏；在动 `Script.js` 前一定先做时间戳备份。接下来重点是先用真实连接证据定位“为什么 CF 没走 ISP”，不靠猜。
+
+实测已经抓到两个硬证据：一是 Cloudflare 的 UDP/QUIC 连接确实漏到了狗狗分组；二是 `Decodo-ISP-2` 上游对“直接访问 1.1.1.1 这种纯 IP 地址”会绕过 ISP 池，而从它自己的中转网关出网，这不是 Clash 规则猜出来的，是上游连接实测确认的。接下来我会先把脚本备份，再修 UDP 漏跑和前置分组筛选；为了保证今天所有检测页都稳定显示同一个 ISP IP，主用出口会固定在已实测一致的 `Decodo-ISP-1`，`Decodo-ISP-2` 保留为可选正常节点。
+
+已完成，结果文件在这里：[RESULT.md](file:///Users/supdger/agent-work/assistant/fix-mac-clash-cf-isp-1215/RESULT.md)
+
+简要结论：
+
+1. 根因不是猜的：Cloudflare 的 UDP/QUIC 流量会漏到狗狗节点；另外 `Decodo-ISP-2` 的上游对 `1.1.1.1` 这种纯 IP 地址会绕过 ISP 池。
+2. 已备份并修复 `Script.js`：备份在 `Script.js.bak-20261215`；主要改动在 [Script.js:47-115](file:///Users/supdger/Library/Application%20Support/io.github.clash-verge-rev.clash-verge-rev/profiles/Script.js#L47-L115)。
+3. 修复后实测：
+   - `www.cloudflare.com/cdn-cgi/trace`：`23.26.66.152`
+   - `1.1.1.1/cdn-cgi/trace`：`23.26.66.152`
+   - `speed.cloudflare.com/meta`：`23.26.66.152`
+   - `ipinfo.io/json`：`23.26.66.152`
+   - `claude.ai`：连通，HTTP 403 是 Claude/Cloudflare 反爬响应，不是代理失败。
+4. 当前主用是 `Decodo-ISP-1`；`Decodo-ISP-2` 保留为可选且测速正常，账号密码未改。它不适合作为这次验收的主用出口，因为上游纯 IP 目标 bypass 是 Bright Data 侧行为，本地规则无法强行改变。
+5. Mihomo 重载成功，新增 UDP REJECT 规则已被内核接受并实测命中，当前内核日志无错误；只改了 Mac 本机配置，没有碰手机和其他项目。
+
+## 模型记录
+- 主 Agent：`swe-2-1-high` / MEDIUM
+- 子 Agent：未使用
+
+## 任务记录
+- 已修改：`profiles/Script.js`、`clash-verge.yaml`、`profiles.yaml`；均已先做 `.bak-20261215` 备份
+- 已验证：脚本语法与真实订阅执行成功；Mihomo 重载 204；`/rules` 716 条规则生效；CF/UDP/ipinfo/claude 实测完成；命名检查无 FAIL/WARN 输出
+- 已提交/已部署：无 git 提交；本机 Clash Verge 配置已生效
+- 未完成：无；仅遗留客观限制——`Decodo-ISP-2` 不能保证纯 IP 目标走 ISP 池
