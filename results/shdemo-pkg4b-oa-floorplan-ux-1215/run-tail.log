@@ -1,0 +1,71 @@
+requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+
+
+`roomcad.html` 已完整拆解完：它本身其实**没有底图上传、矩形工具、撤销/重做、图层显隐和持久化**，所以这些不是照抄，而是要在它的共享顶点/拖墙联动手感上补齐升级。我继续核对现有代码，避免把已有成果误删。warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+
+
+阶段进度（按已冻结的 5 项老板要求与本地 todo 口径，未验收不计完成）：产品要求目前 **0/5 项可宣布完成**；本轮任务票据 **1/8 完成（约 12.5%）**，其中仓库基线已完成，后端项目权限、OA 入口/总览、全屏画布三包正在并行实现。FLOW 关口上仍处在「模块实现」阶段，尚未进入正式验收、本地业务闭环和可上线部署判定。
+
+我先补执行本次新增的非破坏性 `0009_create_project_access` 建表迁移；这是种子数据和权限接口的前置条件。既有 `sand-spatial` 0001–0008 迁移账本与物理库本来就已经漂移（表已存在但账本 pending），我不会用官方迁移器重放旧建表 SQL 去冒险覆盖。warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+
+
+阶段进度更新：后端/前端质量门已完成并复跑通过（前端 typecheck/lint/build 0 退出，Vitest 627 通过 2 跳过；sand-spatial 37/37、sand-oa 33/33；PHPStan 加 `--memory-limit=1G` 后 0 退出）。`8791`/`5174` 已真实重启并保持监听，dev-login 冒烟 200。  
+当前票据 **6/9 完成（66.7%）**；老板 5 项产品要求仍不能提前宣布完成，正在进行真实浏览器端到端走查与独立复核。warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+
+
+已完成并写好 [RESULT.md](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/RESULT.md)，末行已核验为精确的 `=== RUN COMPLETE ===`。
+
+## 当前状态
+
+- 服务保持运行：
+  - 前端：`http://127.0.0.1:5174`
+  - 后端：`http://127.0.0.1:8791`
+  - `/health/live`、`/health/ready`、`/login?dev=1` 均为 HTTP 200
+- 真实浏览器验收最终输出：`BROWSER_ACCEPTANCE_PASS`
+- 浏览器 console/pageerror：0 条
+- 截图：`output/oa-floorplan-runtime/screenshots/`，共 11 张
+- 8791/5174 已在最终 PHP 修改后真实重启；最终浏览器 PASS 晚于重启
+
+## 质量门结果
+
+全部通过：
+
+- `php tools/contract-build --check`：PASS
+- sand-spatial：`39 tests / 144 assertions`
+- sand-oa：`34 tests / 148 assertions`
+- server unit+contract：`2355 tests / 12605 assertions`
+- PHPStan：无错误
+- 前端 typecheck / lint / build：通过
+- 前端 Vitest：139 个文件，`630 passed / 2 skipped`
+- `git diff --check`：通过
+- naming check：无 FAIL，剩余 WARN 已在 RESULT.md 归因
+
+## 独立验收
+
+独立验收结论：**有条件通过**。五项用户要求在当前 dev 演示切片均 PASS；无当前范围内阻断问题。
+
+必须保留的两个平台 caveat 已写入 RESULT.md：
+
+1. 宿主普通 `/api/auth/login` / `/api/admin/v1/auth/login` 仍未实现；parkmanager 单园区权限是用真实 API token 会话验证，不代表账号密码表单登录已完成。
+2. `sand_spatial_project_access` 物理表已生效，但插件迁移 executor/adopt/账本链仍是发布前平台债务，不能声称 fresh install / 包安装迁移链已完成。
+
+## 进度口径
+
+- 老板 5 项产品要求：5/5 落地，100%（含上述平台 caveat）
+- 本轮任务票据：9/9 完成，100%
+- FLOW 关口：需求/票据、模块实现、正式验收、本地业务闭环已完成；可上线部署未通过/未验收，4/5，约 80%
+
+未提交、未推送；未触碰 `brain6`、`pet_retail`、进销存、`8787`/`3006`。
