@@ -1,0 +1,73 @@
+我先按仓库入口契约检查现有实现和前端规范；这个需求本身很明确，我会直接修，不扩大到 `brain6`、`pet_retail` 等目录。warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools.
+
+
+已核对本机 Semi MCP（`semi-mcp 1.0.22`，按项目 Semi `2.104.0` 拉取 Modal / SideSheet / Card 等文档，证据已写入 `output/oa-floorplan-runtime/semi-mcp-calls.md`）。接下来只改楼层平面图相关前端文件。
+
+核心修复已经落到源码并同步进前端运行目录；第一轮 1440×900 真浏览器实测已通过：竖图 900×1350 渲染比例误差 0.0000%，弹窗和画布底部都在视口内。现在继续跑完整类型检查、测试、构建并重启服务后再做最终复验。
+
+已完成并独立验收通过。两项问题都已修复，`RESULT.md` 已写好，末行精确为 `=== RUN COMPLETE ===`：[RESULT.md](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/RESULT.md)
+
+## 修复结果
+
+- 底图不再拉伸：上传时读取真实 `naturalWidth/naturalHeight`，画布坐标系跟随图片真实比例，SVG 使用 `preserveAspectRatio="xMidYMid meet"`。
+  - 相关文件：[imageAspectRatio.ts](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/plugins/sand-spatial/web/floorplan/imageAspectRatio.ts)、[FloorPlanCanvas.tsx](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/plugins/sand-spatial/web/floorplan/FloorPlanCanvas.tsx)
+- 全屏工作台改为可靠的 100vh flex 高度链：顶部工具区固定，中间画布区 `flex: 1; min-height: 0`，右侧栏 `overflow-y: auto` 独立滚动。
+  - 相关文件：[OaPlanWorkspace.tsx](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/plugins/sand-oa/web/floorplans/OaPlanWorkspace.tsx)
+- 权威插件源、`web/src/plugins/...` 副本、`server/plugin/...` 运行副本均已同步。
+
+## 真浏览器验收数据
+
+Playwright 在真实浏览器上传了 900×1350 竖图：
+
+- 原图比例：`0.6666666667`
+- 页面渲染比例：`0.6666665813`
+- 误差：约 `0.000013%`，低于要求的 1%
+- 上传后 viewBox：`0 0 1000 1500`
+- `preserveAspectRatio="xMidYMid meet"` 已确认
+- 1440×900 下：
+  - Modal bottom：`900 / 900`
+  - 画布 bottom：`884 / 900`
+  - 右侧栏 bottom：`884 / 900`
+- 1366×768 下：
+  - Modal bottom：`768 / 768`
+  - 画布 bottom：`752 / 768`
+  - 右侧栏 bottom：`752 / 768`
+- 放大、拖拽平移、复位、编辑/查看模式切换均通过；浏览器 console/pageerror 为 0。
+- 当前演示数据在 1366×768 下右侧栏内容本身不够高，无法自然溢出；验收脚本用临时探针测得 `scrollHeight/clientHeight/scrollTop = 662/502/120`，证明滚动容器能力真实有效，探针随后移除。这个情况已如实写进 `RESULT.md`。
+
+关键截图：
+
+- 1440×900 竖图完整适配：[02-vertical-upload-fit-1440x900.png](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/output/oa-floorplan-runtime/screenshots/aspect-scroll/02-vertical-upload-fit-1440x900.png)
+- 1366×768 小视口布局：[07-1366x768-sidebar-scroll.png](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/output/oa-floorplan-runtime/screenshots/aspect-scroll/07-1366x768-sidebar-scroll.png)
+- 全部截图目录：`output/oa-floorplan-runtime/screenshots/aspect-scroll/01` 至 `07`
+
+## 质量门与服务状态
+
+全部通过：
+
+- `pnpm typecheck`：通过
+- `pnpm lint`：通过
+- 目标测试：2 个文件，23/23 通过
+- 全量测试：139 个文件，630 passed / 2 skipped
+- `pnpm build`：通过
+- 命名检查：通过，无 FAIL
+- 后端 `127.0.0.1:8791`：已重启并监听，`/health/live` 与 `/health/ready` 均为 200
+- 前端 `127.0.0.1:5174`：已重启并监听，首页 HTTP 200
+
+Semi 核对也已独立复核：本机 `semi-mcp 1.0.22` stdio 调用成功，拉取 Modal 文档成功；同时核对本地 Semi `2.104.0` 源码确认 `bodyStyle` 会传到 `.semi-modal-body`，fullScreen 高度链符合本次修法。
+
+独立验收代理结论：**PASS**。未触碰 `brain6`、`pet_retail`、进销存、`8787`、`3006`；未 commit、未 push。
+
+残余非阻塞事项：浏览器链路没有执行“上传后点击保存再刷新”的完整保存回归；但源码、后端 service roundtrip 和数据库字段都已核验 `aspect_ratio` 会保存并返回。后续如需提高证据等级，可再补这一条浏览器断言。
+
+## 模型记录
+- 主 Agent：SWE-2.1 High / Medium effort；`sessions.db` 实际 `generation_model=swe-2-1-high`
+- 子 Agent：`dv-implementer` = 请求 SWE-2.1 High → 实际 generation_model 未记录在 sessions.db；`dv-verifier-swe` = 请求 SWE-2.1 High → 实际 generation_model 未记录在 sessions.db
+
+## 任务记录
+- 已修改：楼层平面图 canvas、图片比例测量 helper、编辑器页、OA 全屏工作台及相关测试；同步 `web/src/plugins` 与 `server/plugin` 副本；更新验收脚本、服务重启日志和 `RESULT.md`
+- 已验证：typecheck/lint/test/build 通过；8791/5174 重启并监听；Playwright 1440×900 与 1366×768 真浏览器验收通过；独立验收 PASS
+- 已提交/已部署：否；仅本地工作区修改并重启本地服务
+- 未完成：无阻断项；可选补充“保存后刷新仍保持比例”的浏览器回归
