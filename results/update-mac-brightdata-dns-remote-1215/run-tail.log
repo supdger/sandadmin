@@ -1,0 +1,12 @@
+已完成，结果已写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/update-mac-brightdata-dns-remote-1215/RESULT.md)
+
+关键结果：
+
+- Mac `DECODO_1` 已同时保留 `-route_err-block` 并追加一次 `-dns-remote`；`node --check` 通过，Mihomo 重载 HTTP 204。
+- Mac 出口实测仍为 `31.105.246.127`（US / New York / AS6079 RCN）。
+- Mac DNS 实测以美国为主，但不能诚实宣称 100% 同国：两轮权威 DNS 观测为 16 个 US、3 个 CA、1 个 SG；`-dns-remote` 未被 zone 拒绝，因此未回滚。
+- 重载后稳定 10 秒 error/fatal=0；但重载瞬间既有机场节点健康检查产生 16 条 error，已如实写入 RESULT。
+- Pixel 8 Pro 已为 `device`，FlClash 配置已备份、生成、写入并重启；hash 匹配，VPN CONNECTED，始终开启 VPN/lockdown 均开启。
+- Pixel 出口同为 `31.105.246.127`；手机侧 DNS 15 个观测中 14 个 US、1 个 CA。
+- `RESULT.md` 末行已精确为 `=== RUN COMPLETE ===`，全文未记录代理账号、密码或订阅 URL 明文。
+- 全程仅使用 `swe-2-1-high`，未调用收费模型或收费子代理。
