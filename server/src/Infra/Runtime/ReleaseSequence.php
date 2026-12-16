@@ -56,9 +56,18 @@ final class ReleaseSequence
                 $serverRoot = substr($arg, strlen('--server-root='));
             }
         }
-        $port = getenv('SANDADMIN_SERVER_PORT');
-        if (!is_string($port) || !ctype_digit($port)) {
-            $port = self::readDotenvPort($serverRoot) ?? '8791';
+        $dotenv = self::readDotenvSettings($serverRoot);
+        $listen = getenv('SANDADMIN_SERVER_LISTEN');
+        if ($listen === false) {
+            $listen = $dotenv['listen'];
+        }
+        $port = is_string($listen) ? self::readListenPort($listen) : null;
+        if ($port === null) {
+            $envPort = getenv('SANDADMIN_SERVER_PORT');
+            if ($envPort === false) {
+                $envPort = $dotenv['port'];
+            }
+            $port = is_string($envPort) && ctype_digit($envPort) ? $envPort : '8791';
         }
         $options = [
             'server_root' => $serverRoot,
@@ -138,19 +147,32 @@ final class ReleaseSequence
         return $options;
     }
 
-    private static function readDotenvPort(string $serverRoot): ?string
+    /** @return array{port:string|null,listen:string|null} */
+    private static function readDotenvSettings(string $serverRoot): array
     {
         $envFile = $serverRoot . '/.env';
         if (!is_file($envFile)) {
-            return null;
+            return ['port' => null, 'listen' => null];
         }
         $content = file_get_contents($envFile);
         if ($content === false) {
-            return null;
+            return ['port' => null, 'listen' => null];
         }
-        $port = Dotenv::parse($content)['SANDADMIN_SERVER_PORT'] ?? null;
+        $values = Dotenv::parse($content);
+        $port = $values['SANDADMIN_SERVER_PORT'] ?? null;
+        $listen = $values['SANDADMIN_SERVER_LISTEN'] ?? null;
 
-        return is_string($port) && ctype_digit($port) ? $port : null;
+        return [
+            'port' => is_string($port) && ctype_digit($port) ? $port : null,
+            'listen' => is_string($listen) && $listen !== '' ? $listen : null,
+        ];
+    }
+
+    private static function readListenPort(string $listen): ?string
+    {
+        $port = parse_url($listen, PHP_URL_PORT);
+
+        return is_int($port) ? (string) $port : null;
     }
 
     /** @param list<string> $argv */

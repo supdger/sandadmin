@@ -38,8 +38,7 @@ final class ReleaseSequenceTest extends TestCase
     {
         $root = sys_get_temp_dir() . '/release-sequence-empty-' . bin2hex(random_bytes(6));
         self::assertTrue(mkdir($root));
-        $previous = getenv('SANDADMIN_SERVER_PORT');
-        putenv('SANDADMIN_SERVER_PORT');
+        $previous = self::clearServerEnvironment();
         try {
             self::assertSame(
                 'http://127.0.0.1:8791',
@@ -52,7 +51,7 @@ final class ReleaseSequenceTest extends TestCase
                 ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
             );
         } finally {
-            putenv($previous === false ? 'SANDADMIN_SERVER_PORT' : 'SANDADMIN_SERVER_PORT=' . $previous);
+            self::restoreServerEnvironment($previous);
             rmdir($root);
         }
     }
@@ -62,8 +61,7 @@ final class ReleaseSequenceTest extends TestCase
         $root = sys_get_temp_dir() . '/release-sequence-' . bin2hex(random_bytes(6));
         self::assertTrue(mkdir($root));
         self::assertNotFalse(file_put_contents($root . '/.env', "SANDADMIN_SERVER_PORT = 8787\n"));
-        $previous = getenv('SANDADMIN_SERVER_PORT');
-        putenv('SANDADMIN_SERVER_PORT');
+        $previous = self::clearServerEnvironment();
         try {
             self::assertSame(
                 'http://127.0.0.1:8787',
@@ -76,7 +74,38 @@ final class ReleaseSequenceTest extends TestCase
                 ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
             );
         } finally {
-            putenv($previous === false ? 'SANDADMIN_SERVER_PORT' : 'SANDADMIN_SERVER_PORT=' . $previous);
+            self::restoreServerEnvironment($previous);
+            unlink($root . '/.env');
+            rmdir($root);
+        }
+    }
+
+    public function testParseArgsPrefersServerListenPort(): void
+    {
+        $root = sys_get_temp_dir() . '/release-sequence-listen-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($root));
+        self::assertNotFalse(file_put_contents(
+            $root . '/.env',
+            "SANDADMIN_SERVER_PORT = 8787\nSANDADMIN_SERVER_LISTEN = http://0.0.0.0:19124\n",
+        ));
+        $previous = self::clearServerEnvironment();
+        try {
+            $dotenvBase = ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'];
+            self::assertSame('http://127.0.0.1:19124', $dotenvBase);
+
+            putenv('SANDADMIN_SERVER_PORT=19123');
+            self::assertSame(
+                $dotenvBase,
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+
+            putenv('SANDADMIN_SERVER_LISTEN=http://127.0.0.1:19125');
+            self::assertSame(
+                'http://127.0.0.1:19125',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+        } finally {
+            self::restoreServerEnvironment($previous);
             unlink($root . '/.env');
             rmdir($root);
         }
@@ -146,5 +175,25 @@ final class ReleaseSequenceTest extends TestCase
         file_put_contents($path, "12345\n");
         self::assertSame(12345, ReleaseSequence::readPidFile($path));
         unlink($path);
+    }
+
+    /** @return array{port:string|false,listen:string|false} */
+    private static function clearServerEnvironment(): array
+    {
+        $previous = [
+            'port' => getenv('SANDADMIN_SERVER_PORT'),
+            'listen' => getenv('SANDADMIN_SERVER_LISTEN'),
+        ];
+        putenv('SANDADMIN_SERVER_PORT');
+        putenv('SANDADMIN_SERVER_LISTEN');
+
+        return $previous;
+    }
+
+    /** @param array{port:string|false,listen:string|false} $previous */
+    private static function restoreServerEnvironment(array $previous): void
+    {
+        putenv($previous['port'] === false ? 'SANDADMIN_SERVER_PORT' : 'SANDADMIN_SERVER_PORT=' . $previous['port']);
+        putenv($previous['listen'] === false ? 'SANDADMIN_SERVER_LISTEN' : 'SANDADMIN_SERVER_LISTEN=' . $previous['listen']);
     }
 }
