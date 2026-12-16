@@ -138,6 +138,30 @@ final class ReleaseSequenceTest extends TestCase
         }
     }
 
+    public function testParseArgsIgnoresUnreadableServerDotenv(): void
+    {
+        $root = sys_get_temp_dir() . '/release-sequence-unreadable-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($root));
+        $envFile = $root . '/.env';
+        self::assertNotFalse(file_put_contents($envFile, "SANDADMIN_SERVER_PORT = 8787\n"));
+        self::assertTrue(chmod($envFile, 0000));
+        $previous = self::clearServerEnvironment();
+        try {
+            if (is_readable($envFile)) {
+                self::markTestSkipped('当前用户不受文件读权限限制');
+            }
+
+            $options = ReleaseSequence::parseArgs(['--server-root=' . $root, '--help']);
+            self::assertTrue($options['help']);
+            self::assertSame('http://127.0.0.1:8791', $options['base_url']);
+        } finally {
+            self::restoreServerEnvironment($previous);
+            chmod($envFile, 0600);
+            unlink($envFile);
+            rmdir($root);
+        }
+    }
+
     public function testFlagFileDefaultFollowsServerRoot(): void
     {
         $options = ReleaseSequence::parseArgs(['--server-root=/tmp/custom-server']);

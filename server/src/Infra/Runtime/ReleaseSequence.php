@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Runtime;
 
 use Dotenv\Dotenv;
+use Dotenv\Exception\InvalidPathException;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\Adapter\EnvConstAdapter;
 use Dotenv\Repository\Adapter\PutenvAdapter;
@@ -166,7 +167,11 @@ final class ReleaseSequence
             ->addAdapter(ArrayAdapter::class)
             ->immutable()
             ->make();
-        $values = Dotenv::create($repository, $serverRoot)->load();
+        try {
+            $values = Dotenv::create($repository, $serverRoot)->load();
+        } catch (InvalidPathException) {
+            return ['port' => null, 'listen' => null];
+        }
         $port = $values['SANDADMIN_SERVER_PORT'] ?? null;
         $listen = $values['SANDADMIN_SERVER_LISTEN'] ?? null;
 
