@@ -8,6 +8,11 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Runtime;
 
 use Dotenv\Dotenv;
+use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\Adapter\EnvConstAdapter;
+use Dotenv\Repository\Adapter\PutenvAdapter;
+use Dotenv\Repository\Adapter\ServerConstAdapter;
+use Dotenv\Repository\RepositoryBuilder;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 
@@ -154,11 +159,14 @@ final class ReleaseSequence
         if (!is_file($envFile)) {
             return ['port' => null, 'listen' => null];
         }
-        $content = file_get_contents($envFile);
-        if ($content === false) {
-            return ['port' => null, 'listen' => null];
-        }
-        $values = Dotenv::parse($content);
+        $repository = RepositoryBuilder::createWithNoAdapters()
+            ->addReader(ServerConstAdapter::class)
+            ->addReader(EnvConstAdapter::class)
+            ->addReader(PutenvAdapter::class)
+            ->addAdapter(ArrayAdapter::class)
+            ->immutable()
+            ->make();
+        $values = Dotenv::create($repository, $serverRoot)->load();
         $port = $values['SANDADMIN_SERVER_PORT'] ?? null;
         $listen = $values['SANDADMIN_SERVER_LISTEN'] ?? null;
 
