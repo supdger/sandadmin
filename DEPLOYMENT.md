@@ -84,6 +84,7 @@
 ## 6. 启动、健康检查与反向代理
 
 - 后端入口是 `server/start.php`；Windows 开发可按上游 Webman 习惯使用 `windows.php`。启动前先完成 `.env` 和依赖安装。
+- 后端默认监听 `0.0.0.0:8791`；可用 `SANDADMIN_SERVER_PORT` 只改端口，或用 `SANDADMIN_SERVER_LISTEN` 覆盖完整监听串。
 - 健康检查分存活与就绪：就绪检查应覆盖真实配置的数据库、迁移状态和实际启用的 Redis；不要把“进程还在”当成“可接流量”。
 - 反向代理负责 HTTPS 终止时，`SAND_TRUSTED_PROXIES` 只填真实代理 IP/CIDR。未配置时只信直连对端 IP，转发头一律忽略。
 - 后台页面与 API 的安全响应头由内核输出；反向代理可以兜底补同一组头，但不得放宽 CSP、HSTS、Origin 与 CSRF 约定。

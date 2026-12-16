@@ -129,7 +129,7 @@ final class UpdateProbeTest extends TestCase
     {
         $blocked = $this->dir . '/blocked';
         file_put_contents($blocked, 'x');
-        $probe = new UpdateProbe(new UpdateChallenge($blocked . '/probe.json'), new RecordingProbeTransport(), 'http://127.0.0.1:8787');
+        $probe = new UpdateProbe(new UpdateChallenge($blocked . '/probe.json'), new RecordingProbeTransport(), 'http://127.0.0.1:19123');
 
         $report = $probe->run();
 
@@ -140,7 +140,7 @@ final class UpdateProbeTest extends TestCase
     public function testRunRejectsNonLoopbackListen(): void
     {
         $transport = new RecordingProbeTransport();
-        $probe = new UpdateProbe(new UpdateChallenge($this->challengeFile()), $transport, 'http://203.0.113.9:8787');
+        $probe = new UpdateProbe(new UpdateChallenge($this->challengeFile()), $transport, 'http://203.0.113.9:19123');
 
         $report = $probe->run();
 
@@ -153,13 +153,13 @@ final class UpdateProbeTest extends TestCase
 
     public function testLoopbackBaseMapping(): void
     {
-        self::assertSame('http://127.0.0.1:8787', UpdateProbe::loopbackBase('http://0.0.0.0:8787'));
-        self::assertSame('http://127.0.0.1:8787', UpdateProbe::loopbackBase('http://127.0.0.1:8787'));
-        self::assertSame('http://127.0.0.1:8787', UpdateProbe::loopbackBase('http://localhost:8787'));
-        self::assertSame('http://[::1]:8787', UpdateProbe::loopbackBase('http://[::]:8787'));
-        self::assertSame('https://[::1]:8787', UpdateProbe::loopbackBase('https://[::1]:8787'));
-        self::assertNull(UpdateProbe::loopbackBase('http://example.com:8787'));
-        self::assertNull(UpdateProbe::loopbackBase('http://203.0.113.9:8787'));
+        self::assertSame('http://127.0.0.1:19123', UpdateProbe::loopbackBase('http://0.0.0.0:19123'));
+        self::assertSame('http://127.0.0.1:19123', UpdateProbe::loopbackBase('http://127.0.0.1:19123'));
+        self::assertSame('http://127.0.0.1:19123', UpdateProbe::loopbackBase('http://localhost:19123'));
+        self::assertSame('http://[::1]:19123', UpdateProbe::loopbackBase('http://[::]:19123'));
+        self::assertSame('https://[::1]:19123', UpdateProbe::loopbackBase('https://[::1]:19123'));
+        self::assertNull(UpdateProbe::loopbackBase('http://example.com:19123'));
+        self::assertNull(UpdateProbe::loopbackBase('http://203.0.113.9:19123'));
         self::assertNull(UpdateProbe::loopbackBase('unix:///tmp/sock'));
         self::assertNull(UpdateProbe::loopbackBase('http://0.0.0.0:99999'));
         self::assertNull(UpdateProbe::loopbackBase(''));
@@ -228,10 +228,10 @@ final class UpdateProbeTest extends TestCase
     {
         $transport = new CurlProbeTransport();
         foreach ([
-            'http://example.com:8787/x',
+            'http://example.com:19123/x',
             'https://github.com/releases',
             'http://169.254.169.254/latest/meta-data',
-            'http://127.0.0.1.evil.com:8787/x',
+            'http://127.0.0.1.evil.com:19123/x',
             'gopher://127.0.0.1:70/x',
             'ftp://127.0.0.1/x',
         ] as $url) {
@@ -255,7 +255,7 @@ final class UpdateProbeTest extends TestCase
 
     private function probe(ProbeTransport $transport): UpdateProbe
     {
-        return new UpdateProbe(new UpdateChallenge($this->challengeFile()), $transport, 'http://127.0.0.1:8787');
+        return new UpdateProbe(new UpdateChallenge($this->challengeFile()), $transport, 'http://127.0.0.1:19123');
     }
 
     /** 替身回环服务：与真实应答端走同一个 UpdateChallenge::answer。 */

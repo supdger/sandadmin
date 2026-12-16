@@ -43,7 +43,7 @@ final class CurlProbeTransportTest extends TestCase
     public function testNonLoopbackStillRejectedBeforeTransport(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        (new CurlProbeTransport())->get('http://192.168.1.1:8787/x', []);
+        (new CurlProbeTransport())->get('http://192.168.1.1:19123/x', []);
     }
 
     public function testLoopbackProbeBypassesEnvironmentProxy(): void

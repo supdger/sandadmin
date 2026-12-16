@@ -34,6 +34,20 @@ final class ReleaseSequenceTest extends TestCase
     }
 
 
+    public function testParseArgsBackendPortDefaultsAndOverrides(): void
+    {
+        $previous = getenv('SANDADMIN_SERVER_PORT');
+        putenv('SANDADMIN_SERVER_PORT');
+        try {
+            self::assertSame('http://127.0.0.1:8791', ReleaseSequence::parseArgs([])['base_url']);
+
+            putenv('SANDADMIN_SERVER_PORT=19123');
+            self::assertSame('http://127.0.0.1:19123', ReleaseSequence::parseArgs([])['base_url']);
+        } finally {
+            putenv($previous === false ? 'SANDADMIN_SERVER_PORT' : 'SANDADMIN_SERVER_PORT=' . $previous);
+        }
+    }
+
     public function testFlagFileDefaultFollowsServerRoot(): void
     {
         $options = ReleaseSequence::parseArgs(['--server-root=/tmp/custom-server']);
@@ -51,7 +65,7 @@ final class ReleaseSequenceTest extends TestCase
     public function testParseArgsRejectsNonLoopbackBaseUrl(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        ReleaseSequence::parseArgs(['--base-url=http://192.168.1.10:8787']);
+        ReleaseSequence::parseArgs(['--base-url=http://192.168.1.10:19123']);
     }
 
     public function testUsagePointsAtOperationsCli(): void

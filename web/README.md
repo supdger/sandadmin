@@ -34,6 +34,7 @@ pnpm dev        # 开发服务器，默认启用 MSW mock
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
 | `VITE_API_BASE_URL` | API 请求前缀。后端同域时用路径前缀（经反向代理转发），跨域时填完整地址 | `/api` |
+| `VITE_API_PROXY` | 仅 vite dev 使用的 `/api` 代理目标；连本机后端时填 `http://127.0.0.1:8791` | （空，不代理） |
 | `VITE_APP_NAME` | 浏览器标签页与外壳标题 | `SandAdmin` |
 | `VITE_APP_LOGO` | 外壳头部 Logo 图片地址，留空则只显示名称 | （空） |
 | `VITE_APP_COPYRIGHT` | 页脚版权文案 | `© 2026 青岛沙盒创意网络科技有限公司` |

@@ -51,7 +51,7 @@ final class ReleaseSequence
     {
         $serverRoot = dirname(__DIR__, 3);
         $port = getenv('SANDADMIN_SERVER_PORT');
-        $port = is_string($port) && ctype_digit($port) ? $port : '8787';
+        $port = is_string($port) && ctype_digit($port) ? $port : '8791';
         $options = [
             'server_root' => $serverRoot,
             'base_url' => 'http://127.0.0.1:' . $port,
