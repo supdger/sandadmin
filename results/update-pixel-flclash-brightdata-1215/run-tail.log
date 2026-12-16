@@ -1,0 +1,7 @@
+我先做两件只读检查：确认手机是否在线授权、确认 Mac 上 Clash Verge 配置文件位置；不会打印账号密码。
+
+已按任务要求停止：**adb 能看到手机，但状态是 `unauthorized`，也就是手机没有允许这台 Mac 进行 USB 调试**。因此我没有继续读取订阅、生成配置、推送手机或检查 VPN 状态，也没有对手机做任何改动。
+
+结果已写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/update-pixel-flclash-brightdata-1215/RESULT.md)
+
+需要人工处理一步：解锁 Pixel 8 Pro，看屏幕上是否有“允许 USB 调试”的确认框并允许；如果没有弹窗，在开发者选项里撤销 USB 调试授权后重新插拔数据线，再确认授权。授权完成后可以重新运行本任务。
