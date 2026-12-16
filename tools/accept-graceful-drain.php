@@ -119,6 +119,39 @@ function gdHttpGet(int $port, string $path, float $timeout = 0.5, ?string $beare
     return ['status' => (int) $matches[1], 'body' => $parts[1] ?? '', 'head' => $parts[0] ?? ''];
 }
 
+/**
+ * 同一 keep-alive 连接先打一针业务请求再取指标；HTTP 指标按 worker 进程记账，
+ * 新连接可能命中尚未记账的另一个 worker，而同连接必然仍由同一 worker 处理。
+ *
+ * @return array{first:array{status:int,body:string},second:array{status:int,body:string}}|null
+ */
+function gdGetSameWorker(int $port, string $firstPath, string $secondPath, ?string $bearerToken = null): ?array
+{
+    $socket = gdOpenSocket($port);
+    if (!is_resource($socket)) {
+        return null;
+    }
+    $firstRequest = "GET {$firstPath} HTTP/1.1\r\nHost: 127.0.0.1:{$port}\r\nConnection: keep-alive\r\n\r\n";
+    if (@fwrite($socket, $firstRequest) !== strlen($firstRequest)) {
+        gdCloseSocket($socket);
+        return null;
+    }
+    $first = gdReadResponse($socket);
+    $auth = $bearerToken === null ? '' : "Authorization: Bearer {$bearerToken}\r\n";
+    $secondRequest = "GET {$secondPath} HTTP/1.1\r\nHost: 127.0.0.1:{$port}\r\n{$auth}Connection: close\r\n\r\n";
+    if ($first === null || @fwrite($socket, $secondRequest) !== strlen($secondRequest)) {
+        gdCloseSocket($socket);
+        return null;
+    }
+    $second = gdReadResponse($socket);
+    gdCloseSocket($socket);
+    if ($second === null) {
+        return null;
+    }
+
+    return ['first' => $first, 'second' => $second];
+}
+
 function gdHttpLiveOk(int $port): bool
 {
     $response = gdHttpGet($port, '/health/live');
@@ -666,7 +699,8 @@ function gdMain(array $argv): int
         if (!str_contains($liveHead, 'x-request-id:') || !str_contains($liveHead, 'x-trace-id:')) {
             throw new RuntimeException('健康响应缺少 request/trace 响应头');
         }
-        $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
+        $metricsPair = gdGetSameWorker($httpPort, '/health/live', '/health/metrics', $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
+        $metrics = $metricsPair['second'] ?? null;
         $metricsBody = (string) ($metrics['body'] ?? '');
         if (($metrics['status'] ?? null) !== 200 || !str_contains($metricsBody, 'sandadmin_http_requests_total')) {
             throw new RuntimeException('/health/metrics 未导出 HTTP 指标');
