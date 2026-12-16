@@ -1,0 +1,28 @@
+我先做只读检查：确认 Mac 配置文件是否存在、手机 adb 是否在线，以及本地 Python 是否能安全解析 YAML；输出只做脱敏摘要，不打印任何节点密码或订阅信息。
+
+只读检查结果：手机 adb 当前没有在线设备，所以手机端按你的预案只记录状态、不触碰 Mac；Mac 运行里 `ISP前置` 当前确实是美国节点，但运行配置的顶层 IPv6 仍是开启状态，这需要一并修正。接下来先完整备份，再改 DNS。
+
+Mac 文件已经按目标改好并通过静态校验；直接让内核读取用户目录被服务安全策略拒绝（这是正常现象）。我现在改用 Clash Verge 自己的服务/刷新机制把新配置安全装进运行区，避免手工碰 root 目录。
+
+配置本身已用 Mihomo 离线校验通过，Script.js 语法校验也通过。现在会通过 Clash Verge Service 正式接管并重启核心装入新运行配置；这会有很短的代理中断，随后再用 Mihomo API 做一次标准 reload 并核验 204。
+
+实测发现代理链路全部超时，而直连国内站点正常；这是不可接受的失败。按你的硬性要求，我现在立即停止继续试验，从刚才的完整备份回滚 Mac 配置并恢复运行核心，然后验证回滚后的代理链路。
+
+回滚后代理链路已恢复，说明失败确实由这次 DNS 精简触发，而不是节点本身坏死。发现一个高度可疑点：原订阅 DNS 开着 `prefer-h3: true`，Cloudflare/Google DoH 可能被迫走 QUIC/UDP 后超时；我将按仍符合“纯公共加密 DoH”的方案再试一次（显式关闭 H3、代理解析也只使用同一组公共 DoH）。若仍失败，会再次立即回滚并保持回滚状态。
+
+第二次实测已经定位到根因：Mihomo 内部所有 DNS 查询都超时，包括 Cloudflare、Google、百度和节点域名，说明这台 Mac 当前网络下核心无法直连公共 Cloudflare/Google DoH；这不是 H3 单独造成的。按硬约束我现在再次回滚恢复。之后我不会再擅自加入国内 DNS，因为那会偏离你写的“纯公共 DoH”口径。
+
+回滚后的基线复测已完成；另外发现一个必须如实写明的冲突：严格“从备份回滚”会恢复备份里原本就存在的 `ipv6: true` 和 3 条 `stun` fake-ip-filter 条目，因此回滚态不可能同时满足你设定的目标态硬约束。我会把这一点和实测证据清楚写入 `RESULT.md`，不掩盖。
+
+已完成并写出结果文件：[RESULT.md](file:///Users/supdger/agent-work/assistant/update-mac-pixel-doh-1216/RESULT.md)
+
+结论摘要：
+
+- Mac：纯 Cloudflare/Google DoH 两轮实测均导致 Mihomo 内部 DNS 全超时、代理链路失败；已按硬约束从备份完整回滚并恢复，reload 为 HTTP 204。
+- 回滚后代理恢复：`ipinfo.io` 和 Cloudflare trace 均为 `31.105.246.127`；`ISP前置` 仍为美国节点，`Claude专线` 仍为 `Decodo-ISP-1`。
+- Pixel：`adb devices` 无设备，手机端未修改、未写入、未重启。
+- `RESULT.md` 前 5 行已按要求汇总，末行精确为 `=== RUN COMPLETE ===`。
+- 文件中没有打印 Bright Data 密码、订阅链接或凭据。
+- 本轮只使用主会话 SWE-2.1 High，未调用收费模型或收费子代理。
+
+需要特别注意：严格回滚恢复了备份原状，因此也恢复了备份里原本存在的 `ipv6: true` 和 3 条 `stun` fake-ip-filter 条目；这一点已在 `RESULT.md` 中如实写明，没有掩盖。
