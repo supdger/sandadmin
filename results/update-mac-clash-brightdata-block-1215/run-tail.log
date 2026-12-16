@@ -1,0 +1,20 @@
+完成，结果已写入 [RESULT.md](file:///Users/supdger/agent-work/assistant/update-mac-clash-brightdata-block-1215/RESULT.md)。
+
+- 已备份为 `Script.js.bak-20261215-brightdata`；复核确认当前 `Script.js` 与备份的唯一差异就是 `DECODO_1` 用户名末尾新增 `-route_err-block`。
+- `node --check` 通过；`DECODO_2` 保持注释，`Claude专线` 仅含 `Decodo-ISP-1`。
+- 已通过 Mihomo unix socket `PUT /configs?force=true` 重载：HTTP 204，`/version` 复查正常；监控期 error/fatal/panic 为 0（另有 warning 10 条）。
+- `Claude专线=Decodo-ISP-1`；`ISP前置=🇭🇰1香港-专线(AnyTLS)`，alive=true，延迟约 45ms；`Decodo-ISP-1` 链式延迟约 318ms。
+- Cloudflare trace / speed meta / ipinfo 均走同一美国出口 `31.105.246.127`，非新加坡机房、非狗狗节点。
+- `claude.ai` 活动连接链证实命中 `DomainSuffix claude.ai -> Claude专线 -> Decodo-ISP-1`；curl 收到目标站 Cloudflare 反爬挑战页 HTTP 403。
+- `https://1.1.1.1/cdn-cgi/trace`：curl rc=35、HTTP 000、TLS 连接被截断，未回落新加坡机房，判定 `-route_err-block` 已生效。
+- 未修改手机、`brain6`、`sh-demo`、`pet_retail`、进销存或 LuLu；`RESULT.md` 不含账号或密码。
+
+## 模型记录
+- 主 Agent：swe-2-1-high / Medium / provider 未记录
+- 子 Agent：未使用
+
+## 任务记录
+- 已修改：Mac 本机 Clash Verge `profiles/Script.js`；新增本任务 `RESULT.md`；创建指定备份文件
+- 已验证：`node --check` 通过；Mihomo 重载 HTTP 204；分组/延迟/API 复查通过；5 个指定 URL 实测完成
+- 已提交/已部署：否 / 否（仅本机运行态重载）
+- 未完成：无
