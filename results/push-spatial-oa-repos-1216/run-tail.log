@@ -1,0 +1,21 @@
+我先做只读入口核查：确认两个源目录存在、远端仓库当前是否已有提交，以及本机是否能访问 GitHub；随后把整理、提交、推送和验收分别派给免费模型子代理执行。
+
+实现代理已完成推送并留下草案；我现在做独立验收，重点核对远端 SHA、初始提交是否仍在历史中、源码一致性、敏感文件清理与 README/LICENSE 要求。验收通过后才清理临时目录并落正式 `RESULT.md`。
+
+已完成，独立验收 **PASS**。
+
+- `sand-spatial`：<https://github.com/supdger/sand-spatial>  
+  main = `d1225aa9a288c2dcc54cfdd127606d8aefcb9443`，104 个文件
+- `sand-oa`：<https://github.com/supdger/sand-oa>  
+  main = `759d981f966cb7610cd9a347a43d7ea3a493a477`，63 个文件
+- 两个远端初始提交仍在最终 HEAD 祖先链中，未 force-push。
+- MIT `LICENSE`、`.gitignore`、简体中文 `README.md` 均已核验；`sand-oa` README 已明确依赖 `supdger/sand-spatial`。
+- 高置信密钥扫描、`.env` / `node_modules` / `vendor` / 日志 / 缓存 / `.DS_Store` 等卫生检查均为 0 命中。
+- 未修改 `sandadmin` 主仓或源目录，未触碰 `brain6`、`pet_retail`、进销存，未操作 8791、5174、3307、8787、3006 服务。
+- `/tmp/stage-plugins-1216` 与 `/tmp/verify-plugins-1216` 已清理。
+
+正式结果文件：[RESULT.md](file:///Users/supdger/agent-work/assistant/push-spatial-oa-repos-1216/RESULT.md)
+
+注意：`sand-spatial/web/floorplan/useAuthorizedImageUrl.ts` 在发布完成后源目录又被外部继续修改；验收确认这属于发布后源变化，不是本轮漏拷。如该改动需要发布，应后续再追加同步。
+
+本轮使用档案：`dv-implementer-sonnet`、`dv-verifier`；实际均为免费 `SWE-2.1 High`，未调用收费模型。
