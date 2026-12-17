@@ -34,6 +34,134 @@ final class ReleaseSequenceTest extends TestCase
     }
 
 
+    public function testParseArgsBackendPortDefaultsAndOverrides(): void
+    {
+        $root = sys_get_temp_dir() . '/release-sequence-empty-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($root));
+        $previous = self::clearServerEnvironment();
+        try {
+            self::assertSame(
+                'http://127.0.0.1:8791',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+
+            putenv('SANDADMIN_SERVER_PORT=19123');
+            self::assertSame(
+                'http://127.0.0.1:19123',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+        } finally {
+            self::restoreServerEnvironment($previous);
+            rmdir($root);
+        }
+    }
+
+    public function testParseArgsReadsServerDotenvPort(): void
+    {
+        $root = sys_get_temp_dir() . '/release-sequence-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($root));
+        self::assertNotFalse(file_put_contents($root . '/.env', "SANDADMIN_SERVER_PORT = 8787\n"));
+        $previous = self::clearServerEnvironment();
+        try {
+            self::assertSame(
+                'http://127.0.0.1:8787',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+
+            putenv('SANDADMIN_SERVER_PORT=19123');
+            self::assertSame(
+                'http://127.0.0.1:19123',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+        } finally {
+            self::restoreServerEnvironment($previous);
+            unlink($root . '/.env');
+            rmdir($root);
+        }
+    }
+
+    public function testParseArgsPrefersServerListenPort(): void
+    {
+        $root = sys_get_temp_dir() . '/release-sequence-listen-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($root));
+        self::assertNotFalse(file_put_contents(
+            $root . '/.env',
+            "SANDADMIN_SERVER_PORT = 8787\nSANDADMIN_SERVER_LISTEN = http://0.0.0.0:19124\n",
+        ));
+        $previous = self::clearServerEnvironment();
+        try {
+            $dotenvBase = ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'];
+            self::assertSame('http://127.0.0.1:19124', $dotenvBase);
+
+            putenv('SANDADMIN_SERVER_PORT=19123');
+            self::assertSame(
+                $dotenvBase,
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+
+            putenv('SANDADMIN_SERVER_LISTEN=http://127.0.0.1:19125');
+            self::assertSame(
+                'http://127.0.0.1:19125',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+        } finally {
+            self::restoreServerEnvironment($previous);
+            unlink($root . '/.env');
+            rmdir($root);
+        }
+    }
+
+    public function testParseArgsExpandsDotenvListenWithExportedPort(): void
+    {
+        $root = sys_get_temp_dir() . '/release-sequence-expand-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($root));
+        self::assertNotFalse(file_put_contents(
+            $root . '/.env',
+            "SANDADMIN_SERVER_PORT = 8787\nSANDADMIN_SERVER_LISTEN = http://0.0.0.0:\${SANDADMIN_SERVER_PORT}\n",
+        ));
+        $previous = self::clearServerEnvironment();
+        try {
+            self::assertSame(
+                'http://127.0.0.1:8787',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+
+            putenv('SANDADMIN_SERVER_PORT=19123');
+            self::assertSame(
+                'http://127.0.0.1:19123',
+                ReleaseSequence::parseArgs(['--server-root=' . $root])['base_url'],
+            );
+        } finally {
+            self::restoreServerEnvironment($previous);
+            unlink($root . '/.env');
+            rmdir($root);
+        }
+    }
+
+    public function testParseArgsIgnoresUnreadableServerDotenv(): void
+    {
+        $root = sys_get_temp_dir() . '/release-sequence-unreadable-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($root));
+        $envFile = $root . '/.env';
+        self::assertNotFalse(file_put_contents($envFile, "SANDADMIN_SERVER_PORT = 8787\n"));
+        self::assertTrue(chmod($envFile, 0000));
+        $previous = self::clearServerEnvironment();
+        try {
+            if (is_readable($envFile)) {
+                self::markTestSkipped('当前用户不受文件读权限限制');
+            }
+
+            $options = ReleaseSequence::parseArgs(['--server-root=' . $root, '--help']);
+            self::assertTrue($options['help']);
+            self::assertSame('http://127.0.0.1:8791', $options['base_url']);
+        } finally {
+            self::restoreServerEnvironment($previous);
+            chmod($envFile, 0600);
+            unlink($envFile);
+            rmdir($root);
+        }
+    }
+
     public function testFlagFileDefaultFollowsServerRoot(): void
     {
         $options = ReleaseSequence::parseArgs(['--server-root=/tmp/custom-server']);
@@ -51,7 +179,7 @@ final class ReleaseSequenceTest extends TestCase
     public function testParseArgsRejectsNonLoopbackBaseUrl(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        ReleaseSequence::parseArgs(['--base-url=http://192.168.1.10:8787']);
+        ReleaseSequence::parseArgs(['--base-url=http://192.168.1.10:19123']);
     }
 
     public function testUsagePointsAtOperationsCli(): void
@@ -98,5 +226,25 @@ final class ReleaseSequenceTest extends TestCase
         file_put_contents($path, "12345\n");
         self::assertSame(12345, ReleaseSequence::readPidFile($path));
         unlink($path);
+    }
+
+    /** @return array{port:string|false,listen:string|false} */
+    private static function clearServerEnvironment(): array
+    {
+        $previous = [
+            'port' => getenv('SANDADMIN_SERVER_PORT'),
+            'listen' => getenv('SANDADMIN_SERVER_LISTEN'),
+        ];
+        putenv('SANDADMIN_SERVER_PORT');
+        putenv('SANDADMIN_SERVER_LISTEN');
+
+        return $previous;
+    }
+
+    /** @param array{port:string|false,listen:string|false} $previous */
+    private static function restoreServerEnvironment(array $previous): void
+    {
+        putenv($previous['port'] === false ? 'SANDADMIN_SERVER_PORT' : 'SANDADMIN_SERVER_PORT=' . $previous['port']);
+        putenv($previous['listen'] === false ? 'SANDADMIN_SERVER_LISTEN' : 'SANDADMIN_SERVER_LISTEN=' . $previous['listen']);
     }
 }
