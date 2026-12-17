@@ -1,0 +1,12 @@
+.git
+.github
+openspec
+dist
+web/node_modules
+server/vendor
+server/runtime
+sandadmin-artd
+**/node_modules
+**/.env
+**/.env.local
+tools/dev-stack/.runtime

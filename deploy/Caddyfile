@@ -1,0 +1,18 @@
+:80 {
+	encode zstd gzip
+
+	# 对外固定健康契约 /healthz、/readyz；内部映射到宿主已验收端点。
+	@live path /healthz
+	rewrite @live /health/live
+	@ready path /readyz
+	rewrite @ready /health/ready
+
+	reverse_proxy app:8787
+
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+	}
+}

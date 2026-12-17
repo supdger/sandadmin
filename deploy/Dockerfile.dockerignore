@@ -1,0 +1,14 @@
+.git
+.github
+.agents
+dist
+server/vendor
+server/plugin
+server/runtime
+server/.env
+web/node_modules
+web/dist
+sandadmin-artd/node_modules
+sandadmin-artd/dist
+**/.env
+*.log
