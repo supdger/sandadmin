@@ -1,0 +1,3 @@
+✓ Closed pull request supdger/sandadmin#210 (feat(plugin): 新增 sand-oa 物业资产与合同演示插件)
+✓ Closed pull request supdger/sandadmin#212 (feat(plugin): 新增 sand-spatial 楼层平面图编辑器)
+./run.sh: line 113: SKIP_NOTES[@]: unbound variable
