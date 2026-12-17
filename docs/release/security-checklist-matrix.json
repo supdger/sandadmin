@@ -1,0 +1,98 @@
+{
+    "generated_at": "2026-12-15T05:03:36+00:00",
+    "active_count": 6,
+    "pending_count": 7,
+    "rows": [
+        {
+            "key": "login-authentication",
+            "title": "登录认证",
+            "state": "pending",
+            "evidence": "契约未登记登录建立会话端点，生产身份提供者也未落地",
+            "activation": "登录端点、真实口令校验、失败锁定与会话签发进入 main 后自动激活"
+        },
+        {
+            "key": "session-isolation",
+            "title": "会话隔离",
+            "state": "pending",
+            "evidence": "只有请求上下文隔离原语，生产会话身份提供者尚未落地",
+            "activation": "生产 Authenticator/PrincipalProvider 与会话存储进入 main 后自动激活"
+        },
+        {
+            "key": "permission-boundary",
+            "title": "权限越权防护",
+            "state": "pending",
+            "evidence": "契约与控制器权限检查已在仓，但生产身份提供者尚未落地，不能宣称端到端越权防护通过",
+            "activation": "生产身份链与越权矩阵进入 main 后自动激活"
+        },
+        {
+            "key": "csrf-protection",
+            "title": "CSRF 防护",
+            "state": "active",
+            "evidence": "CsrfMiddleware 用真实请求实测跨源写拒绝、同源标记写放行",
+            "activation": ""
+        },
+        {
+            "key": "ssrf-protection",
+            "title": "SSRF 防护",
+            "state": "active",
+            "evidence": "OutboundAddressGate 实测私网/回环/非 HTTP 目标拒绝",
+            "activation": ""
+        },
+        {
+            "key": "sql-injection",
+            "title": "SQL 注入防护",
+            "state": "active",
+            "evidence": "生产源码扫描未见请求输入拼接进 SQL；内部方言插值均为固定字面量",
+            "activation": ""
+        },
+        {
+            "key": "xss-protection",
+            "title": "XSS 防护",
+            "state": "active",
+            "evidence": "ContentSanitizer 与安全响应头中间件真实执行通过",
+            "activation": ""
+        },
+        {
+            "key": "sensitive-redaction",
+            "title": "敏感字段脱敏",
+            "state": "active",
+            "evidence": "AuditChangeRedactor 对口令、密钥、用户个人信息实测脱敏",
+            "activation": ""
+        },
+        {
+            "key": "organization-isolation",
+            "title": "多组织隔离",
+            "state": "pending",
+            "evidence": "框架当前只有单组织上下文，跨组织越权矩阵尚无生产入口",
+            "activation": "TenantContextProvider 与双组织越权矩阵随 SandIAM/多组织前置 PR 合入后自动激活"
+        },
+        {
+            "key": "audit-tamper-proof",
+            "title": "审计日志防篡改",
+            "state": "pending",
+            "evidence": "当前只有写前脱敏与审计写入点，未见哈希链或 WORM 证据",
+            "activation": "审计哈希链/WORM 外送实现合入 main 后自动激活"
+        },
+        {
+            "key": "sandiam-isolation",
+            "title": "管理后台与 SandIAM 账号硬隔离",
+            "state": "pending",
+            "evidence": "main 未安装 SandIAM 运行载荷，无法实测账号边界",
+            "activation": "SandIAM 二期账号隔离契约与测试夹具合入 main 后自动激活"
+        },
+        {
+            "key": "rate-limit",
+            "title": "限流防爆破",
+            "state": "pending",
+            "evidence": "限流中间件已在仓，但登录端点未合入，不能宣称防爆破链路实测通过",
+            "activation": "登录端点与数据库/Redis 共享计数集成环境就绪后自动激活"
+        },
+        {
+            "key": "error-response",
+            "title": "错误响应不泄露堆栈",
+            "state": "active",
+            "evidence": "ErrorMiddleware 用真实异常实测内部细节不外泄",
+            "activation": ""
+        }
+    ]
+}
