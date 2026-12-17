@@ -1,0 +1,266 @@
+{
+  "app": "sand-workflow",
+  "title": "SandWorkflow 工作流",
+  "version": "0.2.0",
+  "license": "MIT",
+  "kernel_api_min": "1.0.0",
+  "kernel_api_max": "1.999.999",
+  "databases": [
+    "pgsql",
+    "mysql"
+  ],
+  "php": ">=8.4",
+  "namespace": "SandWorkflow\\",
+  "source_dir": "server/src",
+  "table_prefix": "sand_workflow_",
+  "migrations": {
+    "namespace": "sand-workflow",
+    "directories": {
+      "pgsql": "migrations/pgsql",
+      "mysql": "migrations/mysql"
+    }
+  },
+  "contract": "contract/openapi.yaml",
+  "schema": "schema/flow-schema.json",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::listDefinitions",
+      "permission": "sand_workflow:definition:read"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::createDefinition",
+      "permission": "sand_workflow:definition:create"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::getDefinition",
+      "permission": "sand_workflow:definition:read"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::updateDefinition",
+      "permission": "sand_workflow:definition:update"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::deleteDefinition",
+      "permission": "sand_workflow:definition:delete"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/enable",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::enableDefinition",
+      "permission": "sand_workflow:definition:update"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/disable",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::disableDefinition",
+      "permission": "sand_workflow:definition:disable"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::listVersions",
+      "permission": "sand_workflow:definition:read"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::publishVersion",
+      "permission": "sand_workflow:definition:publish"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions/{version_id}",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::getVersion",
+      "permission": "sand_workflow:definition:read"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions/{version_id}/disable",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::disableVersion",
+      "permission": "sand_workflow:definition:disable"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-workflow/instances",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::listInstances",
+      "permission": "sand_workflow:instance:read"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/instances",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::startInstance",
+      "permission": "sand_workflow:instance:start"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-workflow/instances/{instance_id}",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::getInstance",
+      "permission": "sand_workflow:instance:read"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-workflow/instances/{instance_id}/timeline",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::getTimeline",
+      "permission": "sand_workflow:instance:read"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/instances/{instance_id}/withdrawals",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::withdrawInstance",
+      "permission": "sand_workflow:instance:withdraw"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/instances/{instance_id}/terminations",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::terminateInstance",
+      "permission": "sand_workflow:instance:terminate"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-workflow/tasks",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::listTasks",
+      "permission": "sand_workflow:task:read"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/approvals",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::approveTask",
+      "permission": "sand_workflow:task:approve"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/rejections",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::rejectTask",
+      "permission": "sand_workflow:task:reject"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/returns",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::returnTask",
+      "permission": "sand_workflow:task:return"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/transfers",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::transferTask",
+      "permission": "sand_workflow:task:transfer"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/add-signs",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::addSign",
+      "permission": "sand_workflow:task:addsign"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/copies/{copy_id}/read",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::readCopy",
+      "permission": "sand_workflow:copy:read"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/v1/plugin/sand-workflow/events/verify",
+      "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::verifyEvent",
+      "permission": "sand_workflow:task:read"
+    }
+  ],
+  "permissions": [
+    "sand_workflow:copy:read",
+    "sand_workflow:definition:create",
+    "sand_workflow:definition:delete",
+    "sand_workflow:definition:disable",
+    "sand_workflow:definition:publish",
+    "sand_workflow:definition:read",
+    "sand_workflow:definition:update",
+    "sand_workflow:instance:read",
+    "sand_workflow:instance:start",
+    "sand_workflow:instance:terminate",
+    "sand_workflow:instance:withdraw",
+    "sand_workflow:page:read",
+    "sand_workflow:task:addsign",
+    "sand_workflow:task:approve",
+    "sand_workflow:task:read",
+    "sand_workflow:task:reject",
+    "sand_workflow:task:return",
+    "sand_workflow:task:transfer"
+  ],
+  "schedules": [
+    {
+      "code": "sand-workflow-timeout-scan",
+      "name": "工作流超时扫描",
+      "handler": "SandWorkflow\\TimeoutScan::handle",
+      "cron": "* * * * *",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "org_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        },
+        "required": [
+          "org_id"
+        ]
+      }
+    },
+    {
+      "code": "sand-workflow-outbox-relay",
+      "name": "工作流终态事件投递",
+      "handler": "SandWorkflow\\OutboxRelay::handle",
+      "cron": "* * * * *",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "org_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        },
+        "required": [
+          "org_id"
+        ]
+      }
+    }
+  ],
+  "lifecycle": {
+    "install": {
+      "migration_namespace": "sand-workflow"
+    },
+    "upgrade": {
+      "migration_namespace": "sand-workflow"
+    },
+    "before_disable": {
+      "handler": "SandWorkflow\\Lifecycle::beforeDisable"
+    },
+    "user_transfer": {
+      "handler": "SandWorkflow\\Lifecycle::transferUser"
+    }
+  },
+  "frontend": {
+    "source_dir": "web",
+    "entry": "index.tsx",
+    "permission": "sand_workflow:page:read"
+  }
+}
