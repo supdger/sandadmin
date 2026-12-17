@@ -1,0 +1,25 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Sandadmin\PluginScaffold\PluginChecker;
+
+require_once dirname(__DIR__) . '/src/PluginChecker.php';
+
+if ($argc !== 2 || in_array('--help', $argv, true)) {
+    fwrite(STDERR, "用法：sand-plugin-check <插件目录>\n");
+    exit($argc !== 2 ? 2 : 0);
+}
+
+$problems = (new PluginChecker())->check($argv[1]);
+if ($problems === []) {
+    echo "PASS：插件符合 1.x 骨架规范\n";
+    exit(0);
+}
+
+foreach ($problems as $problem) {
+    echo "FAIL：{$problem}\n";
+}
+echo '共 ' . count($problems) . " 处问题\n";
+exit(1);

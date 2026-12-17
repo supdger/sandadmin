@@ -2,7 +2,8 @@
 !.github/workflows/
 !.github/CODEOWNERS
 !.github/workflows/dependency-audit.yml
-/docs/
+/docs/*
+!/docs/guide/
 
 # Composer-generated private runtime configuration
 /sandadmin-artd/.env

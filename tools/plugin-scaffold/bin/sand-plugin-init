@@ -1,0 +1,47 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Sandadmin\PluginScaffold\PluginDefinition;
+use Sandadmin\PluginScaffold\PluginScaffolder;
+
+require_once dirname(__DIR__) . '/src/PluginDefinition.php';
+require_once dirname(__DIR__) . '/src/PluginScaffolder.php';
+
+if ($argc < 3 || in_array('--help', $argv, true)) {
+    fwrite(STDERR, "用法：sand-plugin-init <目标目录> --app=sand-oa --title=办公自动化 [--resource=record]\n");
+    exit($argc < 3 ? 2 : 0);
+}
+
+$target = $argv[1];
+$app = null;
+$title = null;
+$resource = 'record';
+foreach (array_slice($argv, 2) as $arg) {
+    if (str_starts_with($arg, '--app=')) {
+        $app = substr($arg, 6);
+    } elseif (str_starts_with($arg, '--title=')) {
+        $title = substr($arg, 8);
+    } elseif (str_starts_with($arg, '--resource=')) {
+        $resource = substr($arg, 11);
+    } else {
+        fwrite(STDERR, "未知参数：{$arg}\n");
+        exit(2);
+    }
+}
+if ($app === null || $title === null) {
+    fwrite(STDERR, "必须提供 --app 与 --title\n");
+    exit(2);
+}
+
+try {
+    $plugin = PluginDefinition::make($app, $title, $resource);
+    $written = (new PluginScaffolder())->create($target, $plugin);
+} catch (Throwable $error) {
+    fwrite(STDERR, '生成失败：' . $error->getMessage() . "\n");
+    exit(1);
+}
+
+echo "已生成 {$app}，共 " . count($written) . " 个文件\n";
+echo "下一步：php tools/plugin-scaffold/bin/sand-plugin-check {$target}\n";
