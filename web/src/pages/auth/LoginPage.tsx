@@ -9,6 +9,7 @@ import { Spin } from '@douyinfe/semi-ui';
 // SAND-DEV-END
 import { IconSemiLogo } from '@douyinfe/semi-icons';
 import type { FormApi } from '@douyinfe/semi-ui/lib/es/form';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { z } from 'zod';
@@ -42,6 +43,7 @@ interface VerifiedCaptcha {
 export default function LoginPage() {
   const { t } = useTranslation('auth');
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const formApi = useRef<FormApi<Record<string, unknown>> | null>(null);
@@ -79,7 +81,7 @@ export default function LoginPage() {
     setSubmitting(true);
     setError(null);
     try {
-      const res = await devLogin();
+      const res = await devLogin(queryClient);
       if (res.must_change_password) {
         navigate('/force-change-password', { replace: true });
       } else {
@@ -95,7 +97,7 @@ export default function LoginPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [navigate, redirectTo, t]);
+  }, [navigate, queryClient, redirectTo, t]);
 
   useEffect(() => {
     let cancelled = false;
@@ -142,7 +144,7 @@ export default function LoginPage() {
         ...(verified
           ? { captchaId: verified.captchaId, captchaAnswer: verified.points }
           : {}),
-      });
+      }, queryClient);
       if (res.must_change_password) {
         navigate('/force-change-password', { replace: true });
       } else {

@@ -1,9 +1,14 @@
 export default {
   title: '任务中心',
-  subtitle: '导出、清理这类后台任务的执行进度和结果',
+  subtitle: '后台任务和定时任务的执行进度、结果与记录',
+
+  sections: {
+    runs: '后台任务',
+    schedules: '定时任务',
+  },
 
   search: {
-    typePlaceholder: '任务类型，如 user.export',
+    typePlaceholder: '按任务类型搜索',
     stateAll: '全部状态',
     mineOnly: '只看我发起的',
   },
@@ -37,6 +42,43 @@ export default {
 
   empty: '还没有任务',
   emptyDesc: '后台任务执行时会出现在这里',
+
+  schedules: {
+    subtitle: '系统定时做的事，这里只能看，不能在网页上开关',
+    columns: {
+      name: '名称',
+      schedule: '执行周期',
+      lastResult: '上次结果',
+      status: '当前状态',
+      actions: '操作',
+    },
+    statusLabels: {
+      enabled: '启用中',
+      disabled: '已停用',
+    },
+    lastResult: {
+      succeeded: '成功',
+      failed: '上次执行失败',
+      none: '还没运行过',
+    },
+    actions: {
+      runs: '执行记录',
+    },
+    empty: '还没有定时任务',
+    emptyDesc: '系统或插件登记定时任务后会出现在这里',
+    runs: {
+      title: '执行记录',
+      empty: '还没有执行记录',
+      emptyDesc: '这个任务运行之后会在这里留下记录',
+      schedule: '执行周期',
+      status: '当前状态',
+      source: '来源',
+      nextRunTime: '下次执行',
+      finishTime: '结束时间',
+      error: '失败原因',
+      close: '关闭',
+    },
+  },
 
   detail: {
     title: '任务详情',

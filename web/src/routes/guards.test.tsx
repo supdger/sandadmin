@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider, type RouteObject } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { env } from '@/config/env';
-import { clearToken, setToken } from '@/lib/authToken';
+import { clearToken, getAuthSessionEpoch, setToken } from '@/lib/authToken';
+import { resolveMeQueryKey } from '@/hooks/useMe';
 import { server } from '@/mocks/server';
 import { RequireAuth, RequirePermission } from './guards';
 
@@ -70,10 +71,11 @@ function mockMe(user: { mustChangePassword: boolean; permissions?: string[] }) {
 }
 
 /** Router mirroring the app: RequireAuth > RequirePermission > gated page. */
-function renderGuarded(entry: string, permission?: string | string[]) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+function renderGuarded(
+  entry: string,
+  permission?: string | string[],
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   const router = createMemoryRouter(
     [
       { path: '/login', element: <div>登录页</div> },
@@ -101,7 +103,7 @@ function renderGuarded(entry: string, permission?: string | string[]) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return router;
+  return { router, queryClient };
 }
 
 describe('RequireAuth', () => {
@@ -127,7 +129,7 @@ describe('RequireAuth', () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/force-change-password');
     });
-    expect(screen.getByText('强制改密页')).toBeInTheDocument();
+    expect(await screen.findByText('强制改密页')).toBeInTheDocument();
   });
 
   it('renders the protected outlet for a normal signed-in user', async () => {
@@ -168,7 +170,7 @@ describe('RequirePermission', () => {
     setToken('t-1');
     mockMe({ mustChangePassword: false, permissions: ['workbench:view'] });
 
-    const router = renderGuarded('/', 'preferences:view');
+    const { router } = renderGuarded('/', 'preferences:view');
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/403');
@@ -199,6 +201,81 @@ describe('RequirePermission', () => {
     mockMe({ mustChangePassword: false, permissions: [] });
 
     renderGuarded('/');
+
+    expect(await screen.findByText('受保护内容')).toBeInTheDocument();
+  });
+
+  it('受保护页面挂载后换账号时先卸载旧页面再按新身份取权限', async () => {
+    setToken('old-token');
+    let releaseMe!: () => void;
+    const meGate = new Promise<void>((resolve) => {
+      releaseMe = resolve;
+    });
+    server.use(
+      http.get(`${base}/me`, async ({ request }) => {
+        if (request.headers.get('authorization') === 'Bearer old-token') {
+          return HttpResponse.json({
+            code: 'OK',
+            data: { id: 'u-old', must_change_password: false, permissions: ['preferences:view'] },
+            request_id: 't-old',
+          });
+        }
+        await meGate;
+        return HttpResponse.json({
+          code: 'OK',
+          data: { id: 'u-new', must_change_password: false, permissions: ['preferences:view'] },
+          request_id: 't-new',
+        });
+      }),
+    );
+
+    renderGuarded('/', 'preferences:view');
+    expect(await screen.findByText('受保护内容')).toBeInTheDocument();
+
+    act(() => {
+      setToken('new-token');
+    });
+
+    await waitFor(() => expect(screen.queryByText('受保护内容')).toBeNull());
+    releaseMe();
+    expect(await screen.findByText('受保护内容')).toBeInTheDocument();
+  });
+
+  it('换账号后等待新身份权限返回再挂载受保护页面', async () => {
+    setToken('old-token');
+    const staleKey = resolveMeQueryKey(getAuthSessionEpoch());
+    setToken('new-token');
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(staleKey, {
+      id: 'u-old',
+      must_change_password: false,
+      permissions: ['preferences:view'],
+    });
+    let releaseMe: () => void = () => {};
+    const meGate = new Promise<void>((resolve) => {
+      releaseMe = resolve;
+    });
+    server.use(
+      http.get(`${base}/me`, async () => {
+        await meGate;
+        return HttpResponse.json({
+          code: 'OK',
+          data: {
+            id: 'u-new',
+            must_change_password: false,
+            permissions: ['preferences:view'],
+          },
+          request_id: 't',
+        });
+      }),
+    );
+
+    renderGuarded('/', 'preferences:view', queryClient);
+
+    expect(queryClient.getQueryData(staleKey)).toBeDefined();
+    expect(screen.queryByText('受保护内容')).toBeNull();
+
+    releaseMe();
 
     expect(await screen.findByText('受保护内容')).toBeInTheDocument();
   });

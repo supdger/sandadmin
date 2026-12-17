@@ -116,10 +116,6 @@ export function resetUserPassword(userId: Id, password: string): Promise<EmptyRe
   return adminPost<EmptyResult>(`${userPath(userId)}/reset-password`, { password });
 }
 
-export function assignUserRoles(userId: Id, roleIds: Id[]): Promise<EmptyResult> {
-  return adminPut<EmptyResult>(`${userPath(userId)}/roles`, { role_ids: roleIds });
-}
-
 export function exportUsers(body?: UserExportBody): Promise<TaskAccepted> {
   return adminPost<TaskAccepted>('/users/export', body ?? {});
 }

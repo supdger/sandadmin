@@ -16,7 +16,7 @@ import {
   resetAuthzVersion,
   subscribeAuthzVersion,
 } from './adminClient';
-import { clearToken, setToken } from './authToken';
+import { clearToken, getAuthSessionEpoch, getToken, setToken } from './authToken';
 import { onAppEvent } from './eventBus';
 
 const base = `${env.apiBaseUrl}/admin/v1`;
@@ -335,6 +335,65 @@ describe('adminClient', () => {
     await adminGet('/test/expired').catch(() => undefined);
     expect(handler).toHaveBeenCalledWith({ message: '登录已过期，请重新登录' });
     unsubscribe();
+  });
+
+  it('旧账号迟到的 401 不注销新登录账号', async () => {
+    const handler = vi.fn();
+    const unsubscribe = onAppEvent('session:expired', handler);
+    let releaseResponse!: () => void;
+    const responseGate = new Promise<void>((resolve) => {
+      releaseResponse = resolve;
+    });
+    server.use(
+      http.get(`${base}/test/late-expired`, async () => {
+        await responseGate;
+        return fail(401, { code: 'SESSION_EXPIRED', message: '旧账号会话已过期' });
+      }),
+    );
+
+    setToken('old-token');
+    const pending = adminGet('/test/late-expired').catch(() => undefined);
+    setToken('new-token');
+    releaseResponse();
+    await pending;
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(getToken()).toBe('new-token');
+    unsubscribe();
+    clearToken();
+  });
+
+
+  it('共享令牌已换但 storage 事件未到时，迟到 401 不删新令牌', async () => {
+    const expiredHandler = vi.fn();
+    const tokenChangedHandler = vi.fn();
+    const offExpired = onAppEvent('session:expired', expiredHandler);
+    const offTokenChanged = onAppEvent('session:token-changed', tokenChangedHandler);
+    let releaseResponse!: () => void;
+    const responseGate = new Promise<void>((resolve) => {
+      releaseResponse = resolve;
+    });
+    server.use(
+      http.get(`${base}/test/late-expired-unnotified`, async () => {
+        await responseGate;
+        return fail(401, { code: 'SESSION_EXPIRED', message: '旧账号会话已过期' });
+      }),
+    );
+
+    setToken('old-token');
+    const epochBefore = getAuthSessionEpoch();
+    const pending = adminGet('/test/late-expired-unnotified').catch(() => undefined);
+    window.localStorage.setItem('sandadmin.token', 'new-token');
+    expect(getAuthSessionEpoch()).toBe(epochBefore);
+    releaseResponse();
+    await pending;
+
+    expect(expiredHandler).not.toHaveBeenCalled();
+    expect(tokenChangedHandler).toHaveBeenCalledWith({ hasToken: true });
+    expect(getToken()).toBe('new-token');
+    offExpired();
+    offTokenChanged();
+    clearToken();
   });
 
   it('emits sudo:required when the contract returns SUDO_REQUIRED', async () => {

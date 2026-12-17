@@ -38,11 +38,6 @@
       }
       #root:not(:empty) + #boot-fallback { display: none; }
     </style>
-    <script>
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/offline-sw.js');
-      }
-    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

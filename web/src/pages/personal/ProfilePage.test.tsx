@@ -1,10 +1,10 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
@@ -13,19 +13,26 @@ import { clearToken, setToken } from '@/lib/authToken';
 import { server } from '@/mocks/server';
 import { ProfilePage } from './ProfilePage';
 
-if (typeof globalThis.ResizeObserver === 'undefined') {
-  globalThis.ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  } as unknown as typeof ResizeObserver;
-}
-if (typeof Range !== 'undefined' && !Range.prototype.getBoundingClientRect) {
-  Range.prototype.getBoundingClientRect = () =>
-    ({ width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0 }) as DOMRect;
-}
-
 const base = `${env.apiBaseUrl}/admin/v1`;
+
+const EMPTY_PROFILE = {
+  id: 'user-admin',
+  username: null,
+  nickname: '测试员',
+  avatar: null,
+  avatar_file_id: null,
+  phone: '',
+  email: null,
+  dept_name: null,
+  post_name: null,
+  role_names: [],
+  password_changed_time: '2025-10-01',
+};
+
+function SearchProbe() {
+  const location = useLocation();
+  return <span data-testid="location-search">{location.search}</span>;
+}
 
 function renderPage(entry = '/profile') {
   const queryClient = new QueryClient({
@@ -35,6 +42,7 @@ function renderPage(entry = '/profile') {
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[entry]}>
         <ProfilePage />
+        <SearchProbe />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -45,65 +53,110 @@ describe('ProfilePage', () => {
     clearToken();
   });
 
-  it('renders the basic tab with editable fields and read-only account info', async () => {
+  it('renders read-only profile details and the deletion deadline notice', async () => {
     setToken('mock-admin-token');
     renderPage();
 
-    expect(await screen.findByText('个人设置')).toBeInTheDocument();
-    expect(await screen.findByDisplayValue('管理员')).toBeInTheDocument();
-    expect(screen.getByDisplayValue('13800000001')).toBeInTheDocument();
-    // Read-only section explains admin-managed fields (all tabs stay mounted).
-    expect(screen.getAllByText('以下信息由管理员维护').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('要改请联系管理员').length).toBeGreaterThan(0);
+    expect(await screen.findByText('个人中心')).toBeInTheDocument();
+    expect(screen.getByText('查看你的账号资料和账号安全状态')).toBeInTheDocument();
+    expect(screen.getByText('账号注销说明')).toBeInTheDocument();
+    expect(screen.getByText('账号本人申请注销后，须在 15 个工作日内办完匿名化。')).toBeInTheDocument();
+
+    expect(await screen.findByText('管理员')).toBeInTheDocument();
+    expect(screen.getByText('13800000001')).toBeInTheDocument();
+    expect(screen.getByText('admin@example.com')).toBeInTheDocument();
+    expect(screen.getByText('这些资料当前只供查看。')).toBeInTheDocument();
+    expect(screen.getByText('沙盒网络')).toBeInTheDocument();
+    expect(screen.getByText('未分配岗位')).toBeInTheDocument();
+    expect(screen.getByText('超级管理员')).toBeInTheDocument();
+    expect(screen.getByText('登录账号、部门、岗位和角色由管理员维护。')).toBeInTheDocument();
   });
 
-  it('shows field-level backend errors verbatim on save', async () => {
+  it('does not render editing, upload, password-change, or export controls', async () => {
     setToken('mock-admin-token');
-    renderPage();
-    await screen.findByDisplayValue('管理员');
+    const { container } = renderPage();
+    await screen.findByText('管理员');
 
-    const phone = screen.getByDisplayValue('13800000001');
-    await userEvent.clear(phone);
-    await userEvent.type(phone, '13800000003'); // viewer's phone → duplicate
-    await userEvent.click(screen.getByRole('button', { name: '保存' }));
-
-    expect(
-      await screen.findByText('这个手机号已经被别人用了'),
-    ).toBeInTheDocument();
+    expect(container.querySelector('input')).toBeNull();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '更换头像' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '保存' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '修改密码' })).not.toBeInTheDocument();
+    expect(screen.queryByText('新密码需要满足：')).not.toBeInTheDocument();
+    expect(screen.queryByText(/导出/)).not.toBeInTheDocument();
   });
 
-  it('hides the devices tab until that api exists', async () => {
-    setToken('mock-admin-token');
-    renderPage('/profile?tab=devices');
-
-    expect(await screen.findByDisplayValue('管理员')).toBeInTheDocument();
-    expect(screen.queryByText('登录设备')).not.toBeInTheDocument();
-    expect(screen.queryByText('MacBook Pro · Chrome')).not.toBeInTheDocument();
-  });
-
-  it('security tab opens the change-password modal', async () => {
+  it('shows the security tab as read-only security information', async () => {
     setToken('mock-admin-token');
     renderPage('/profile?tab=security');
 
     expect(await screen.findByText('登录密码')).toBeInTheDocument();
-    expect(screen.getByText('忘了密码请联系管理员重置')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '修改密码' }));
-    expect(await screen.findByText('新密码需要满足：')).toBeInTheDocument();
+    expect(screen.getByText(/上次修改/)).toBeInTheDocument();
+    expect(
+      screen.getByText('这里只展示账号安全状态，当前不能在个人中心修改密码。'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('如果无法登录，请联系管理员处理。')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '修改密码' })).not.toBeInTheDocument();
   });
 
-  it('keeps the profile form when the device list has no items array', async () => {
+  it('writes the active tab back to the tab query parameter', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+    await screen.findByText('管理员');
+
+    await userEvent.click(screen.getByRole('tab', { name: '账号安全' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-search')).toHaveTextContent('tab=security');
+    });
+  });
+
+  it('keeps the devices tab hidden until that api exists', async () => {
+    setToken('mock-admin-token');
+    renderPage('/profile?tab=devices');
+
+    expect(await screen.findByText('管理员')).toBeInTheDocument();
+    expect(screen.queryByText('登录设备')).not.toBeInTheDocument();
+    expect(screen.queryByText('MacBook Pro · Chrome')).not.toBeInTheDocument();
+  });
+
+  it('shows the loading state while the profile request is pending', async () => {
+    setToken('mock-admin-token');
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get(`${base}/me/profile`, async () => {
+        await gate;
+        return HttpResponse.json({ code: 'OK', message: 'success', data: EMPTY_PROFILE });
+      }),
+    );
+    const { container } = renderPage();
+
+    expect(container.querySelector('.semi-skeleton')).not.toBeNull();
+    release();
+    expect(await screen.findByText('测试员')).toBeInTheDocument();
+  });
+
+  it('shows empty profile fields in place', async () => {
     setToken('mock-admin-token');
     server.use(
-      http.get(`${base}/me/sessions`, () =>
-        HttpResponse.json({ code: 'OK', message: 'success', data: {} }),
+      http.get(`${base}/me/profile`, () =>
+        HttpResponse.json({ code: 'OK', message: 'success', data: EMPTY_PROFILE }),
       ),
     );
     renderPage();
 
-    expect(await screen.findByDisplayValue('管理员')).toBeInTheDocument();
+    expect(await screen.findByText('测试员')).toBeInTheDocument();
+    expect(screen.getAllByText('未填写').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('没有单独的登录账号，用手机号登录')).toBeInTheDocument();
+    expect(screen.getByText('未分配部门')).toBeInTheDocument();
+    expect(screen.getByText('未分配岗位')).toBeInTheDocument();
+    expect(screen.getByText('未分配角色')).toBeInTheDocument();
   });
 
-  it('shows the error state when the profile request fails', async () => {
+  it('shows a plain-language error state with a retry action', async () => {
     setToken('mock-admin-token');
     server.use(
       http.get(`${base}/me/profile`, () =>
@@ -115,9 +168,25 @@ describe('ProfilePage', () => {
     );
     renderPage();
 
-    // Every mounted tab hits the same failing query and shows its own error.
     expect(
       (await screen.findAllByText('系统出了点问题，请稍后再试')).length,
     ).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: '重试' }).length).toBeGreaterThan(0);
+  });
+
+
+  it('shows the no-permission state when the profile request is forbidden', async () => {
+    setToken('mock-admin-token');
+    server.use(
+      http.get(`${base}/me/profile`, () =>
+        HttpResponse.json(
+          { code: 'PERMISSION_DENIED', message: '没有权限', request_id: 'r' },
+          { status: 403 },
+        ),
+      ),
+    );
+    renderPage();
+
+    expect((await screen.findAllByText('没有权限')).length).toBeGreaterThan(0);
   });
 });

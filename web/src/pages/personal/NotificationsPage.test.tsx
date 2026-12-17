@@ -189,4 +189,57 @@ describe('NotificationsPage', () => {
 
     expect(await screen.findByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
   });
+
+  it('分页到第二页并显示对应消息', async () => {
+    setToken('mock-admin-token');
+    const itemOf = (index: number) => ({
+      id: `ntf-page-${index}`,
+      kind: 'notification',
+      source_code: 'system',
+      text: `分页消息 ${index}`,
+      title: `分页消息 ${index}`,
+      announcement_id: null,
+      link: null,
+      read_time: null,
+      create_time: '2026-12-01T10:00:00',
+    });
+    server.use(
+      http.get(`${base}/notifications`, ({ request }) => {
+        const url = new URL(request.url);
+        const cursor = url.searchParams.get('cursor');
+        const all = Array.from({ length: 21 }, (_, index) => itemOf(index + 1));
+        return HttpResponse.json({
+          code: 'OK',
+          message: '操作成功',
+          data: {
+            items: cursor === 'cursor-2' ? all.slice(20) : all.slice(0, 20),
+            next_cursor: cursor === 'cursor-2' ? null : 'cursor-2',
+            has_more: cursor !== 'cursor-2',
+          },
+          request_id: 'notifications-page-test',
+        });
+      }),
+    );
+    renderPage();
+
+    expect(await screen.findByText('分页消息 1')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '下一页' }));
+    expect(await screen.findByText('分页消息 21')).toBeInTheDocument();
+  });
+
+  it('接口返回 403 时显示无权限态', async () => {
+    setToken('mock-admin-token');
+    server.use(
+      http.get(`${base}/notifications`, () =>
+        HttpResponse.json(
+          { code: 'PERMISSION_DENIED', message: '没有权限', request_id: 'notifications-forbidden' },
+          { status: 403 },
+        ),
+      ),
+    );
+    renderPage();
+
+    expect(await screen.findByText('没有权限')).toBeInTheDocument();
+    expect(screen.getByText(/联系管理员开通/)).toBeInTheDocument();
+  });
 });

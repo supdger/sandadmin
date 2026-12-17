@@ -40,6 +40,9 @@ describe('mock demo account permissions', () => {
         'system:file:index',
         'system:announcement:index',
         'system:task:index',
+        'system:login-log:index',
+        'system:monitor:index',
+        'system:settings:index',
       ],
     });
 

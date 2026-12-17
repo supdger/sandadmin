@@ -42,7 +42,7 @@ import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
 import { useCan } from '@/hooks/useCan';
-import { adminErrorMessage } from '@/lib/adminError';
+import { adminErrorMessage, isAdminForbidden } from '@/lib/adminError';
 import { FileThumb } from './FileThumb';
 import { blobObjectUrl, isPdfPreview, openBlobTab, saveBlob } from './fileActions';
 import { formatBytes as formatSize, formatDateTime as formatTime, toDateKey } from './format';
@@ -153,7 +153,7 @@ export function FilesPage() {
     queryFn: () => listFiles(apiParams),
   });
 
-  // 页头「已用」汇总：拉一页足够大的全量做求和（mock 与真实后端 page_size 上限一致）。
+  // 页头「已用」汇总：拉一页足够大的全量做求和（与接口 page_size 上限一致）。
   const space = useQuery({
     queryKey: [...FILES_QUERY_KEY, 'space'],
     queryFn: () => listFiles({ page: 1, page_size: 100 }),
@@ -397,7 +397,7 @@ export function FilesPage() {
     setCleanupRunning(true);
     try {
       const accepted = await cleanupFiles();
-      // 轮询任务直到结束；mock 立即成功，真实后端为异步任务。
+      // 轮询任务直到结束；开发环境可能立即成功，真实后端为异步任务。
       for (let i = 0; i < 40; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 800));
         const task = await getTask(accepted.task_id);
@@ -709,7 +709,14 @@ export function FilesPage() {
               ) : u.status === 'done' ? (
                 <Tag color="green" size="small">{t('uploadPanel.done')}</Tag>
               ) : (
-                <Tag color="red" size="small">{t('uploadPanel.failed')}</Tag>
+                <>
+                  <Tag color="red" size="small">{t('uploadPanel.failed')}</Tag>
+                  {u.error ? (
+                    <Typography.Text type="danger" size="small" ellipsis={{ showTooltip: true }} className="max-w-64">
+                      {u.error}
+                    </Typography.Text>
+                  ) : null}
+                </>
               )}
             </div>
           ))}
@@ -722,7 +729,7 @@ export function FilesPage() {
         </div>
       ) : files.isError ? (
         <div className="rounded-lg border border-[var(--semi-color-border)] p-4">
-          <ErrorState kind="error" error={files.error} onRetry={() => void files.refetch()} showHome={false} />
+          <ErrorState kind={isAdminForbidden(files.error) ? '403' : 'error'} error={files.error} onRetry={() => void files.refetch()} showHome={false} />
         </div>
       ) : view === 'list' ? (
         <Table<FileObject>

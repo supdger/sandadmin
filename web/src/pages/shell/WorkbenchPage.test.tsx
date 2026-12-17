@@ -50,7 +50,7 @@ describe('WorkbenchPage', () => {
     renderPage();
 
     expect(await screen.findByText(/好，管理员/)).toBeInTheDocument();
-    expect(screen.getByText(/这里是每天先看的地方/)).toBeInTheDocument();
+    expect(await screen.findByText(/欢迎使用 SandAdmin 管理后台/)).toBeInTheDocument();
 
     // Admin (wildcard) sees all four summary cards.
     expect(await screen.findByText('用户')).toBeInTheDocument();
@@ -71,10 +71,11 @@ describe('WorkbenchPage', () => {
     renderPage();
 
     expect(await screen.findByText(/好，/)).toBeInTheDocument();
-    // Viewer permissions cover none of the card gates — the whole row is gone.
+    // Viewer 能看到本人登录日志入口，但没有流程和 AI 统计权限。
     await screen.findByText('待我处理');
-    expect(screen.queryByText('今天登录')).not.toBeInTheDocument();
+    expect(screen.getByText('今天登录')).toBeInTheDocument();
     expect(screen.queryByText('待处理流程')).not.toBeInTheDocument();
+    expect(screen.queryByText('本月 AI 使用')).not.toBeInTheDocument();
     // Personal blocks still render for every signed-in user.
     expect(screen.getByText('快捷入口')).toBeInTheDocument();
   });
