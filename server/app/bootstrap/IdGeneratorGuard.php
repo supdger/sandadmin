@@ -12,6 +12,7 @@ use Sandadmin\Infra\Id\IdWorkerHooks;
 use Sandadmin\Infra\Id\IdNodeCommand;
 use Sandadmin\Infra\Id\IdNodeStoreFactory;
 use Sandadmin\Infra\Id\LeasedSnowflake;
+use Sandadmin\Infra\Id\LeaseWindow;
 use Sandadmin\Infra\Id\SnowflakeConfig;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
@@ -47,7 +48,14 @@ final class IdGeneratorGuard implements Bootstrap
         $hooks ??= new WorkermanIdHooks();
         $rawIdgen = $idgenConfig ?? self::idgenConfig();
         if (($rawIdgen['allocation_mode'] ?? '') === '') {
-            // 未选择 fixed/lease 即发号能力未启用；Runtime::next 仍 fail-closed。
+            // SAND-DEV-BEGIN
+            if (!self::hasExplicitIdgenConfig($rawIdgen) && self::localDevFallbackAllowed()) {
+                self::startLocalDev($worker, $processConfig, $pluginConfig, $hooks);
+
+                return;
+            }
+            // SAND-DEV-END
+            // 未选择 fixed/lease 且不属于单机开发构建时，发号能力未启用；Runtime::next 仍 fail-closed。
             return;
         }
         try {
@@ -78,31 +86,28 @@ final class IdGeneratorGuard implements Bootstrap
             if ($window === null) {
                 throw new SnowflakeConfigException('登记号段内没有可领取节点，启动拒绝');
             }
-            $pid = getmypid();
-            if (!is_int($pid)) {
-                throw new SnowflakeConfigException('无法确认当前 worker 进程号，启动拒绝');
-            }
-            $generator = new LeasedSnowflake(
-                new SnowflakeGenerator($window->nodeId),
-                $window,
-                $command,
-                $config->maxBackwardsMs,
-                $pid,
-            );
-            SnowflakeRuntime::mount($generator);
+            self::mount($command, $window, $config->maxBackwardsMs, $hooks);
         } catch (SnowflakeConfigException|SnowflakeUnavailableException $error) {
-            $hooks->alarm('发号器启动拒绝：' . $error->getMessage());
-            if (is_object($worker)) {
-                ProductionDebugGuard::haltMaster($worker);
-            }
-            throw $error;
+            self::rejectStartup($worker, $hooks, $error);
         } catch (\Throwable $error) {
-            $hooks->alarm('发号器启动拒绝：登记或见证资源不可用');
-            if (is_object($worker)) {
-                ProductionDebugGuard::haltMaster($worker);
-            }
-            throw new SnowflakeConfigException('登记或见证资源不可用，发号器启动拒绝', 0, $error);
+            self::rejectStartup($worker, $hooks, new SnowflakeConfigException('登记或见证资源不可用，发号器启动拒绝', 0, $error), '登记或见证资源不可用');
         }
+    }
+
+    private static function mount(IdNodeCommand $command, LeaseWindow $window, int $maxBackwardsMs, IdWorkerHooks $hooks): void
+    {
+        $pid = getmypid();
+        if (!is_int($pid)) {
+            throw new SnowflakeConfigException('无法确认当前 worker 进程号，启动拒绝');
+        }
+        $generator = new LeasedSnowflake(
+            new SnowflakeGenerator($window->nodeId),
+            $window,
+            $command,
+            $maxBackwardsMs,
+            $pid,
+        );
+        SnowflakeRuntime::mount($generator);
 
         $hooks->addTimer(SnowflakeConfig::RENEW_INTERVAL_MS / 1000, static function () use ($generator, $hooks): void {
             try {
@@ -121,6 +126,123 @@ final class IdGeneratorGuard implements Bootstrap
             }
         });
     }
+
+    private static function rejectStartup(
+        mixed $worker,
+        IdWorkerHooks $hooks,
+        SnowflakeConfigException|SnowflakeUnavailableException $error,
+        ?string $alarmMessage = null,
+    ): never {
+        $hooks->alarm('发号器启动拒绝：' . ($alarmMessage ?? $error->getMessage()));
+        if (is_object($worker)) {
+            ProductionDebugGuard::haltMaster($worker);
+        }
+
+        throw $error;
+    }
+
+    // SAND-DEV-BEGIN
+    /**
+     * 任一发号键显式配置都不算空白默认；残缺配置不得被本地兜底吞掉。
+     *
+     * @param array<mixed> $config
+     */
+    private static function hasExplicitIdgenConfig(array $config): bool
+    {
+        foreach ([
+            'domain_key',
+            'deployment_key',
+            'node_range',
+            'node_id',
+            'max_clock_backwards_ms',
+            'registry_url',
+            'witness_url',
+            'witness_ca',
+            'witness_cert',
+            'witness_key',
+            'production_evidence',
+        ] as $key) {
+            $value = $config[$key] ?? null;
+            if (is_string($value) && trim($value) !== '') {
+                return true;
+            }
+            if (!is_string($value) && $value !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** 空白发号配置只允许源码开发构建的单实例本地兜底；生产与多实例仍 fail-closed。 */
+    private static function localDevFallbackAllowed(): bool
+    {
+        if (!class_exists(\Sandadmin\Infra\DevBuild::class) || !\Sandadmin\Infra\DevBuild::enabled() || self::isProduction()) {
+            return false;
+        }
+        $env = getenv('SANDADMIN_INSTANCES');
+        $value = $env === false ? ($_ENV['SANDADMIN_INSTANCES'] ?? null) : $env;
+        if ($value === null) {
+            return true;
+        }
+        if (!is_string($value) && !is_int($value)) {
+            return false;
+        }
+        $instances = trim((string) $value);
+        if ($instances === '') {
+            return true;
+        }
+
+        return $instances === '1';
+    }
+
+    /**
+     * @param array<mixed>|null $processConfig
+     * @param array<mixed>|null $pluginConfig
+     */
+    private static function startLocalDev(
+        mixed $worker,
+        ?array $processConfig,
+        ?array $pluginConfig,
+        IdWorkerHooks $hooks,
+    ): void {
+        try {
+            $plan = SnowflakeNodePlan::fromConfigs(
+                $processConfig ?? self::processConfig(),
+                $pluginConfig ?? self::pluginConfig(),
+            );
+            [$processName, $workerId] = self::workerIdentity($worker);
+            $nodeId = $plan->resolveNodeId(0, $processName, $workerId);
+            $command = new \Sandadmin\Infra\Id\DevNodeCommand();
+            self::mountDev($command, $command->acquire($nodeId));
+        } catch (SnowflakeConfigException|SnowflakeUnavailableException $error) {
+            self::rejectStartup($worker, $hooks, $error);
+        } catch (\Throwable $error) {
+            self::rejectStartup($worker, $hooks, new SnowflakeConfigException('单机开发发号器初始化失败，启动拒绝', 0, $error), '单机开发发号器初始化失败');
+        }
+    }
+
+    /** 单机开发许可没有外部租约可续或可释放；进程退出时许可随内存消失。 */
+    private static function mountDev(\Sandadmin\Infra\Id\DevNodeCommand $command, LeaseWindow $window): void
+    {
+        $pid = getmypid();
+        if (!is_int($pid)) {
+            throw new SnowflakeConfigException('无法确认当前 worker 进程号，启动拒绝');
+        }
+        // 单机开发许可没有外部租约截止；这里单调钟与墙钟同轨，只为保留统一
+        // LeasedSnowflake 外壳。Linux 挂起后真单调钟不计休眠，会把本机开发 worker 误熔断。
+        $wallClock = static fn (): int => (int) floor(microtime(true) * 1000);
+        SnowflakeRuntime::mount(new LeasedSnowflake(
+            new SnowflakeGenerator($window->nodeId),
+            $window,
+            $command,
+            10,
+            $pid,
+            $wallClock,
+            $wallClock,
+        ));
+    }
+    // SAND-DEV-END
 
     /** 装配 worker/受控 CLI 共用的一次性专用租约协调器；返回前不发起网络或数据库写。 */
     public static function command(SnowflakeConfig $config): IdNodeCommand

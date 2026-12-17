@@ -164,8 +164,19 @@ final class UserService
         if ($actor->userId === $id && $draft['status'] === 2) {
             throw OrgException::invalid([], '不能停用你自己');
         }
+        $beforeRoleIds = [];
+        foreach ($this->connection->fetchFirstColumn('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$id]) as $roleId) {
+            if (is_numeric($roleId)) {
+                $beforeRoleIds[] = (int) $roleId;
+            }
+        }
+        $beforeRoleIds = array_values(array_unique($beforeRoleIds));
+        $nextRoleIds = array_values(array_unique($draft['role_ids']));
+        sort($beforeRoleIds);
+        sort($nextRoleIds);
+        $rolesChanged = $beforeRoleIds !== $nextRoleIds;
         try {
-            $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $rolesChanged, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
                     'UPDATE sand_system_user SET username = :username, phone = :phone, nickname = :nickname,'
                     . ' email = :email, dept_id = :dept_id, post_id = :post_id, status = :status,'
@@ -186,8 +197,16 @@ final class UserService
                     ],
                 );
                 $this->replaceRoles($id, $draft['role_ids']);
+                if ($rolesChanged) {
+                    $this->connection->executeStatement(
+                        'UPDATE sand_system_user SET authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                        ['id' => $id],
+                    );
+                }
                 if ($draft['status'] === 2) {
                     $this->revokeSessions($id, 'user_disabled');
+                } elseif ($rolesChanged) {
+                    $this->revokeSessions($id, 'kicked');
                 }
                 $this->audit->record(
                     $actor,
@@ -511,6 +530,7 @@ final class UserService
                     'id' => $id,
                 ],
             );
+            $this->revokeSessions($id, 'kicked');
             $this->audit->record($actor, 'user', 'assign-role', '调整了用户' . $nickname . '的角色', 'user', (string) $id, $nickname, $requestId, $ip, $device);
         });
     }

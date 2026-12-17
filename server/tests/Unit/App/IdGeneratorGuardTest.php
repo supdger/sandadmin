@@ -191,4 +191,97 @@ final class IdGeneratorGuardTest extends TestCase
             }
         }
     }
+
+    public function testBlankConfigMountsLocalDevGeneratorForSingleInstance(): void
+    {
+        $old = getenv('SANDADMIN_INSTANCES');
+        putenv('SANDADMIN_INSTANCES=1');
+        try {
+            $hooks = new FakeWorkerHooks();
+            IdGeneratorGuard::start(
+                ['name' => 'webman', 'id' => 2],
+                ['allocation_mode' => ''],
+                self::PROCESS_CONFIG,
+                null,
+                $hooks,
+            );
+
+            self::assertTrue(SnowflakeRuntime::isReady());
+            $window = SnowflakeRuntime::generator()->window();
+            self::assertSame(2, $window->nodeId);
+            self::assertSame($window->wallAnchorMs, $window->monoAnchorMs);
+            self::assertSame(0, $hooks->timers);
+            self::assertSame(0, $hooks->shutdowns);
+        } finally {
+            if ($old === false) {
+                putenv('SANDADMIN_INSTANCES');
+            } else {
+                putenv('SANDADMIN_INSTANCES=' . $old);
+            }
+        }
+    }
+
+    public function testPartialIdgenConfigDoesNotUseLocalDevFallback(): void
+    {
+        $old = getenv('SANDADMIN_INSTANCES');
+        putenv('SANDADMIN_INSTANCES=1');
+        try {
+            IdGeneratorGuard::start(
+                ['name' => 'webman', 'id' => 0],
+                ['allocation_mode' => '', 'domain_key' => 'partial'],
+                self::PROCESS_CONFIG,
+                null,
+                new FakeWorkerHooks(),
+            );
+
+            self::assertFalse(SnowflakeRuntime::isReady());
+        } finally {
+            if ($old === false) {
+                putenv('SANDADMIN_INSTANCES');
+            } else {
+                putenv('SANDADMIN_INSTANCES=' . $old);
+            }
+        }
+    }
+
+    public function testBlankConfigStaysClosedForMultiInstanceOrProduction(): void
+    {
+        $oldInstances = getenv('SANDADMIN_INSTANCES');
+        $oldEnvironment = getenv('APP_ENV');
+        try {
+            putenv('SANDADMIN_INSTANCES=2');
+            putenv('APP_ENV=development');
+            IdGeneratorGuard::start(
+                ['name' => 'webman', 'id' => 0],
+                ['allocation_mode' => ''],
+                self::PROCESS_CONFIG,
+                null,
+                new FakeWorkerHooks(),
+            );
+            self::assertFalse(SnowflakeRuntime::isReady());
+
+            SnowflakeRuntime::reset();
+            putenv('SANDADMIN_INSTANCES=1');
+            putenv('APP_ENV=production');
+            IdGeneratorGuard::start(
+                ['name' => 'webman', 'id' => 0],
+                ['allocation_mode' => ''],
+                self::PROCESS_CONFIG,
+                null,
+                new FakeWorkerHooks(),
+            );
+            self::assertFalse(SnowflakeRuntime::isReady());
+        } finally {
+            if ($oldInstances === false) {
+                putenv('SANDADMIN_INSTANCES');
+            } else {
+                putenv('SANDADMIN_INSTANCES=' . $oldInstances);
+            }
+            if ($oldEnvironment === false) {
+                putenv('APP_ENV');
+            } else {
+                putenv('APP_ENV=' . $oldEnvironment);
+            }
+        }
+    }
 }

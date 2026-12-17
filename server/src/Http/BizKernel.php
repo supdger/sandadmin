@@ -169,15 +169,8 @@ final readonly class BizKernel
         }
     }
 
-    // 哨兵块里的身份实现只存在于开发构建，发布打包时整段剔除。
     private static function principal(Connection $connection): PrincipalProvider
     {
-        // SAND-DEV-BEGIN
-        if (class_exists(DevPrincipal::class)) {
-            return new DevPrincipal($connection);
-        }
-        // SAND-DEV-END
-
-        return new UnavailablePrincipalProvider();
+        return PrincipalFactory::create($connection);
     }
 }

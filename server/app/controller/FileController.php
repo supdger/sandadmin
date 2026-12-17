@@ -17,9 +17,9 @@ use support\Response;
 use Webman\Http\UploadFile;
 
 /**
- * /api/admin/v1/files 契约端点。鉴权由路由默认中间件收口（B2 合入后）；
- * 身份解析走 FileActorProvider 接缝，底座未合入前默认拒绝（401）。
- * request_id 暂由控制器生成，B2 统一请求上下文合入后改从上下文取。
+ * /api/admin/v1/files 契约端点。身份解析走 FileActorProvider 接缝；
+ * 会话 Cookie 或开发构建本机令牌之外的请求保持 fail-closed（401）。
+ * request_id 暂由控制器生成，统一请求上下文合入后改从上下文取。
  */
 final class FileController
 {

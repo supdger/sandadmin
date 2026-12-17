@@ -74,7 +74,7 @@ flowchart LR
 | FILE-INV-4 | 下载强制附件形态输出，文件名做 ASCII 回退+编码，媒体类型不符白名单即 octet-stream | 存储型 XSS/内容嗅探执行 | 测试 | `server/app/controller/FileController.php:246-259` | main 已落地 |
 | FILE-INV-5 | 元数据未落库时回收已写对象，不留孤儿；孤儿由清理任务兜底 | 存储泄漏放大磁盘占用 | 测试 | `UploadService.php:120-127` deleteQuietly、`179-186` | main 已落地 |
 | FILE-INV-6 | 一切文件系统写/删/移操作：realpath 后必须落在约定根内、lstat 不跟随链接、原子写/改名 | 软链陷阱误删误写（1d M3 事故形态） | 测试 + 静态门禁（设计） | SafeFs 未实现——见第八节需求输入 | 未实现（12i 设计输入） |
-| FILE-INV-7 | 文件接口鉴权失败即拒，无身份不放行 | 未认证读写删 | 测试 | `server/src/Domain/File/UnavailableFileActorProvider.php` 恒 null；`FileRuntime.php:68-69` | main 已落地（fail-closed 占位；生产认证未接通，见 FILE-E1） |
+| FILE-INV-7 | 文件接口鉴权失败即拒，无身份不放行 | 未认证读写删 | 测试 | `FileRuntime.php` 装配 `PrincipalFileActorProvider`；无身份仍 401 | main 已落地（会话/开发身份链；完整生产认证收口见 FILE-E1） |
 | FILE-INV-8 | 幂等：同键同内容重放返回原结果，同键不同内容拒绝 | 重复上传/重复删除产生不一致 | 测试 | `UploadService.php:137-177` | main 已落地 |
 
 ## 六、STRIDE 逐项分析
@@ -90,8 +90,8 @@ flowchart LR
 | 受影响资产/边界 | 全部文件资产；公网客户端→内核边界 |
 | #109 编号 | X1 |
 | 3k 高危编号 | S1（HR4-a/M-06） |
-| 现有防护 | FileActorProvider 恒 null fail-closed（`server/src/Domain/File/UnavailableFileActorProvider.php`）；控制器注释明确身份底座未合入前默认拒绝（`server/app/controller/FileController.php:19-23`） |
-| 缺口 | 现状缺口：FileRuntime 当前装配的是 `UnavailableFileActorProvider`/`UnavailableUsageAccess`（`server/src/Application/File/FileRuntime.php:68-69`），**生产认证未接通**—— fail-closed 保证安全但也意味着文件接口在 main 对真实用户不可用；接通依赖 runtime context（#114，**PR 未合并，不计入 main 已落地**）。uploaderId 由接缝注入而非客户端传参这一点需在接通后以测试锁死。规模化后新增缺口：无额外 |
+| 现有防护 | FileRuntime 装配 `PrincipalFileActorProvider`，身份只由内核 `PrincipalFactory` 链解析；无身份仍 fail-closed 返回 401（`server/app/controller/FileController.php:19-23`） |
+| 缺口 | 现状缺口：会话 Cookie 与开发构建本机令牌已能解析上传操作人，但完整生产登录签发、会话轮换、RequestContext 统一收口仍未完成；`UnavailableUsageAccess` 仍未接通。uploaderId 由接缝注入而非客户端传参这一点已由集成测试锁死。规模化后新增缺口：无额外 |
 | 归属 | 1.0（随 HR4-a/#114 接通） |
 | 验证/门禁 | 未认证 401、他人文件 403 的契约测试；身份只从 RequestContext 取的静态门禁 |
 
@@ -107,7 +107,7 @@ flowchart LR
 | #109 编号 | 无直接对应（内容类型/文件名校验属输入校验面，#109 无对应条目，由 3k S4/M-03 承接） |
 | 3k 高危编号 | S4（M-03） |
 | 现有防护 | 双白名单 `server/src/Application/File/UploadService.php:66-74`；文件名消毒 `server/src/Application/File/OriginalName.php`；存储键随机不落地原始名 `server/src/Infra/File/LocalFileStorage.php:113-122`；下载强制 attachment `server/app/controller/FileController.php:252-258` |
-| 缺口 | 现状缺口：MIME/扩展名白名单的具体内容决定残留面（如 SVG、HTML 是否在内需复核 `StorageConfig` 默认值与业务需要）；图片类内容无重编码/净化的明确口径。规模化后新增缺口：文件量大后恶意内容扫面（杀毒/内容扫描）无机制 |
+| 缺口 | 现状缺口：SVG 已因平面图底图需求进入白名单，但图片类内容无重编码/净化口径；当前补偿是随机存储键、强制 attachment 下载，HTML 仍不在白名单。规模化后新增缺口：文件量大后恶意内容扫面（杀毒/内容扫描）无机制 |
 | 归属 | 1.0（白名单口径复核）；内容扫描=首期正式风险接受（确定不做）——接受人=技术总监，理由=首期私有部署+强制附件下载+双白名单已压住主要执行面，补偿控制=attachment 强制下载+随机存储键+文件名消毒，**接受期限=至 1.1 版本规划评审（2027 年上半年）**，复审触发=首例存储型 XSS/恶意内容事件、部署形态开放为公网多租户，任一先到即提前复审；届时若做，接入为存储侧增强、契约不变 |
 | 验证/门禁 | 白名单外类型上传拒绝用例；SVG/HTML 类下载不内联渲染的测试 |
 
@@ -213,7 +213,7 @@ flowchart LR
 | #109 编号 | 无直接对应（写入面根外逃逸属文件系统安全面，#109 无对应条目，由 3k M-03 承接） |
 | 3k 高危编号 | S4（M-03） |
 | 现有防护 | 存储根 web 根外+随机键（FILE-INV-3）；上传只允许写存储根——写入面单一 |
-| 缺口 | 现状缺口：SafeFs 缺位时，任何未来新增的「按指定路径写文件」需求（导出、移动、插件解包）都可能 reopen 本威胁；当前 FileRuntime 用 UnavailableFileActorProvider（生产认证未接通，如实说明：接口实际上对所有人关闭，风险被 fail-closed 压住，但接通之日即打开）。规模化后新增缺口：无额外 |
+| 缺口 | 现状缺口：SafeFs 缺位时，任何未来新增的「按指定路径写文件」需求（导出、移动、插件解包）都可能 reopen 本威胁；文件接口已对会话/开发身份开放，SafeFs 不能再依赖 fail-closed 占位压住风险。规模化后新增缺口：无额外 |
 | 归属 | 1.0（M-03 统一写入面） |
 | 验证/门禁 | 写入目标必须 realpath 落在登记根内的 SafeFs 用例；新增文件写入点必须过 SafeFs 的静态门禁 |
 
@@ -236,7 +236,7 @@ flowchart LR
 现状缺口（首期即存在）：
 
 1. SafeFs 未实现，删除/移动/解包无统一防护（FILE-T2/FILE-E1/FILE-D2）；
-2. 生产认证未接通，文件接口靠 fail-closed 占位（FILE-S1）；
+2. 完整生产登录签发、会话轮换与 RequestContext 统一收口仍未完成（FILE-S1）；
 3. 文件端点无限流无配额（FILE-D1）；
 4. usage/visibility 归属校验未找到证据（FILE-E2）；
 5. 文件操作审计未找到证据（FILE-R1）。

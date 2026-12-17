@@ -9,8 +9,10 @@ namespace Sandadmin\Tests\Integration\Application\File;
 
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Application\File\BoundedCopier;
+use Sandadmin\Application\File\FileHttp;
 use Sandadmin\Application\File\FileService;
 use Sandadmin\Application\File\IdempotentReplay;
+use Sandadmin\Application\File\PrincipalFileActorProvider;
 use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Application\File\UploadService;
 use Sandadmin\Domain\File\FileActor;
@@ -20,10 +22,18 @@ use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\File\PdoCleanupQueue;
+use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\PdoFileRepository;
+use Sandadmin\Http\PrincipalFactory;
+use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Http\SessionPrincipalProvider;
+use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
+use Sandadmin\Task\PrincipalTaskActorProvider;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 use Sandadmin\Tests\Support\FileKit;
+use support\Request;
 
 /**
  * 上传→元数据→幂等→下载鉴权的端到端验证（pgsql 与 mysql 双库通用，
@@ -44,6 +54,7 @@ final class FileFlowPgTest extends PgFileCase
     protected function setUp(): void
     {
         parent::setUp();
+        (new RequestContextStore())->clear();
         $this->root = FileKit::scratchRoot();
         $this->storage = FileKit::storage($this->root);
         $this->repository = new PdoFileRepository(self::pdo());
@@ -52,6 +63,7 @@ final class FileFlowPgTest extends PgFileCase
 
     protected function tearDown(): void
     {
+        (new RequestContextStore())->clear();
         FileKit::removeTree($this->root);
     }
 
@@ -72,6 +84,153 @@ final class FileFlowPgTest extends PgFileCase
     private function service(): FileService
     {
         return new FileService($this->repository, $this->storage, new PdoCleanupQueue(self::pdo()), $this->idempotency);
+    }
+
+    private function database(): ProcessDatabase
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $database = new ProcessDatabase(['url' => $url, 'connect_timeout' => 2]);
+        $database->beginUse();
+
+        return $database;
+    }
+
+    public function testSessionCookieResolvesActorAndAuthenticatedUploadSucceeds(): void
+    {
+        $token = bin2hex(random_bytes(32));
+        $hash = hash('sha256', $token);
+        $insert = self::pdo()->prepare(
+            'INSERT INTO sand_system_session (user_id, token_hash, auth_method, ip, expire_time)'
+            . ' VALUES (:user_id, :token_hash, :auth_method, :ip, :expire_time)'
+        );
+        $insert->execute([
+            'user_id' => self::$userId,
+            'token_hash' => $hash,
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => date('Y-m-d H:i:s', time() + 3600),
+        ]);
+        $database = $this->database();
+        try {
+            $request = new Request(
+                "POST /api/admin/v1/files HTTP/1.1\r\nHost: example.test\r\nCookie: "
+                . SessionCookie::NAME . '=' . $token . "\r\n\r\n"
+            );
+            $provider = new PrincipalFileActorProvider(new SessionPrincipalProvider($database->dbal()));
+            $actor = $provider->actor($request);
+            self::assertNotNull($actor);
+            self::assertSame(self::$userId, $actor->userId);
+            self::assertSame((string) self::$userId, (new RequestContextStore())->get()?->user?->id);
+            $taskActor = (new PrincipalTaskActorProvider(new SessionPrincipalProvider($database->dbal())))->actor($request);
+            self::assertNotNull($taskActor);
+            self::assertSame(self::$userId, $taskActor->userId);
+
+            $stream = FileKit::stream(self::PNG . 'session');
+            $outcome = FileHttp::upload($this->uploads(), $actor, $stream, null, 'floor-plan.png', 'private', null, null, 'req-session-upload');
+            fclose($stream);
+
+            self::assertSame(200, $outcome['status']);
+            $data = $outcome['body']['data'] ?? null;
+            self::assertIsArray($data);
+            self::assertSame((string) self::$userId, $data['uploader_id'] ?? null);
+            self::assertSame('image/png', $data['media_type'] ?? null);
+            $fileId = $data['id'] ?? null;
+            if (!is_string($fileId) || preg_match('/^\d+$/', $fileId) !== 1) {
+                self::fail('上传响应缺少合法文件 id');
+            }
+            $record = $this->repository->findById((int) $fileId);
+            self::assertNotNull($record);
+            self::assertTrue($this->storage->exists($record->storageKey));
+        } finally {
+            self::pdo()->prepare('DELETE FROM sand_system_session WHERE token_hash = :token_hash')->execute(['token_hash' => $hash]);
+            $database->close();
+        }
+    }
+
+    public function testMissingSessionKeepsUploadFailClosed(): void
+    {
+        $database = $this->database();
+        try {
+            $request = new Request("POST /api/admin/v1/files HTTP/1.1\r\nHost: example.test\r\n\r\n");
+            $provider = new PrincipalFileActorProvider(new SessionPrincipalProvider($database->dbal()));
+            self::assertNull($provider->actor($request));
+
+            $stream = FileKit::stream(self::PNG . 'anonymous');
+            $outcome = FileHttp::upload($this->uploads(), null, $stream, null, 'floor-plan.png', 'private', null, null, 'req-anonymous-upload');
+            fclose($stream);
+
+            self::assertSame(401, $outcome['status']);
+            self::assertSame('UNAUTHENTICATED', $outcome['body']['code'] ?? null);
+        } finally {
+            $database->close();
+        }
+    }
+
+    public function testIdleSessionDoesNotResolveActor(): void
+    {
+        $token = bin2hex(random_bytes(32));
+        $hash = hash('sha256', $token);
+        self::pdo()->prepare(
+            'INSERT INTO sand_system_session (user_id, token_hash, auth_method, ip, expire_time)'
+            . ' VALUES (:user_id, :token_hash, :auth_method, :ip, :expire_time)'
+        )->execute([
+            'user_id' => self::$userId,
+            'token_hash' => $hash,
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => date('Y-m-d H:i:s', time() + 6 * 3600),
+        ]);
+        $dialect = SqlDialect::fromPdo(self::pdo());
+        self::pdo()->prepare(
+            'UPDATE sand_system_session SET last_active_time = CURRENT_TIMESTAMP - ' . $dialect->intervalExpression(3, 'hours')
+            . ' WHERE token_hash = :token_hash'
+        )->execute(['token_hash' => $hash]);
+        $database = $this->database();
+        try {
+            $request = new Request(
+                "POST /api/admin/v1/files HTTP/1.1\r\nHost: example.test\r\nCookie: "
+                . SessionCookie::NAME . '=' . $token . "\r\n\r\n"
+            );
+            $provider = new PrincipalFileActorProvider(new SessionPrincipalProvider($database->dbal()));
+
+            self::assertNull($provider->actor($request));
+        } finally {
+            self::pdo()->prepare('DELETE FROM sand_system_session WHERE token_hash = :token_hash')->execute(['token_hash' => $hash]);
+            $database->close();
+        }
+    }
+
+    public function testLoopbackDevBearerResolvesActorAndUploadSucceeds(): void
+    {
+        $old = getenv('SAND_DEV_LOGIN');
+        putenv('SAND_DEV_LOGIN=1');
+        $database = $this->database();
+        try {
+            $request = new class("POST /api/admin/v1/files HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer dev-upload-token\r\n\r\n") extends Request {
+                public function getRemoteIp(): string
+                {
+                    return '127.0.0.1';
+                }
+            };
+            $provider = new PrincipalFileActorProvider(PrincipalFactory::create($database->dbal()));
+            $actor = $provider->actor($request);
+            self::assertNotNull($actor);
+            self::assertTrue($actor->can('*'));
+
+            $stream = FileKit::stream(self::PNG . 'dev-token');
+            $outcome = FileHttp::upload($this->uploads(), $actor, $stream, null, 'floor-plan.png', 'private', null, null, 'req-dev-upload');
+            fclose($stream);
+
+            self::assertSame(200, $outcome['status']);
+        } finally {
+            if ($old === false) {
+                putenv('SAND_DEV_LOGIN');
+            } else {
+                putenv('SAND_DEV_LOGIN=' . $old);
+            }
+            $database->close();
+        }
     }
 
     public function testUploadPersistsMetadataUsageAndIdempotency(): void

@@ -126,12 +126,16 @@ final class RoleService
         $this->assertWritable($before);
         $draft = $this->draft($body);
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
+        $statusChanged = $draft['status'] !== OrgSql::int($before['status'] ?? 1);
         try {
-            $this->connection->transactional(function () use ($id, $draft, $actor, $before, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $draft, $actor, $before, $statusChanged, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
                     'UPDATE sand_system_role SET name = :name, remark = :remark, status = :status, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                     ['name' => $draft['name'], 'remark' => $draft['remark'], 'status' => $draft['status'], 'by' => $actor->writerId(), 'id' => $id],
                 );
+                if ($statusChanged) {
+                    $this->revokeHolderSessions($id);
+                }
                 $this->audit->record(
                     $actor,
                     'role',
@@ -206,6 +210,9 @@ final class RoleService
                     ['new_id' => $replacementRoleId, 'old_id' => $id],
                 );
             }
+            if ($moved > 0) {
+                $this->revokeHolderSessions($id);
+            }
             $this->connection->executeStatement('DELETE FROM sand_system_role WHERE id = ?', [$id]);
             $detail = $replacementName === null ? '删除了角色' . $name : '删除了角色' . $name . '，' . $moved . '个人换成了' . $replacementName;
             $this->audit->record($actor, 'role', 'delete', $detail, 'role', (string) $id, $name, $requestId, $ip, $device);
@@ -267,11 +274,15 @@ final class RoleService
         $row = $this->requireRow($id);
         $this->assertWritable($row);
         $name = OrgSql::str($row['name'] ?? null);
-        $this->connection->transactional(function () use ($id, $status, $actor, $name, $requestId, $ip, $device): void {
+        $statusChanged = $status !== OrgSql::int($row['status'] ?? 1);
+        $this->connection->transactional(function () use ($id, $status, $actor, $name, $statusChanged, $requestId, $ip, $device): void {
             $this->connection->executeStatement(
                 'UPDATE sand_system_role SET status = :status, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['status' => $status, 'id' => $id],
             );
+            if ($statusChanged) {
+                $this->revokeHolderSessions($id);
+            }
             $verb = $status === 2 ? '停用了角色' : '启用了角色';
             $this->audit->record($actor, 'role', 'update', $verb . $name, 'role', (string) $id, $name, $requestId, $ip, $device);
         });
@@ -356,6 +367,7 @@ final class RoleService
                 'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['scope' => $scope, 'id' => $id],
             );
+            $this->revokeHolderSessions($id);
             $affected = OrgSql::int($this->connection->fetchOne(
                 'SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = ?',
                 [$id],
@@ -511,6 +523,20 @@ final class RoleService
         }
 
         return array_values(array_unique($codes));
+    }
+
+    private function revokeHolderSessions(int $roleId): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE sand_system_user SET authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP'
+            . ' WHERE delete_time IS NULL AND id IN (SELECT user_id FROM sand_system_user_role WHERE role_id = :id)',
+            ['id' => $roleId],
+        );
+        $this->connection->executeStatement(
+            'UPDATE sand_system_session SET revoked_time = CURRENT_TIMESTAMP, revoked_reason = \'kicked\''
+            . ' WHERE revoked_time IS NULL AND user_id IN (SELECT user_id FROM sand_system_user_role WHERE role_id = :id)',
+            ['id' => $roleId],
+        );
     }
 
     /** @param list<string> $codes */
