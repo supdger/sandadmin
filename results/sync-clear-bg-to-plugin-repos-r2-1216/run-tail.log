@@ -1,0 +1,19 @@
+我先在当前任务工作区建立临时克隆目录，只拉取两个独立仓库的 `main` 分支；对 `sh-demo` 源目录只做读取和哈希对比，不写入。
+
+对比结果：`sand-spatial` 只有 1 个源码文件内容落后于 sh-demo；`sand-oa` 当前已与源目录一致。我现在只把新增/修改文件复制进临时克隆，并显式排除远端自有的 `LICENSE`、`.gitignore`、`README.md`。
+
+`sand-spatial` 的唯一有效差异是清除/切换受保护底图后同步清空对应 blob URL 状态，避免旧底图残留；`git diff --check` 无空白错误。我将只暂存这一文件提交，并在推送前重新读取远端 `main`，不做 force-push。
+
+两个仓库的远端 SHA 已通过 `git ls-remote` 复核；内容哈希对比均为 0 缺失、0 修改、0 多余。现在清理本次创建的临时克隆目录并写 `RESULT.md`。
+
+已完成同步，结果文件在：[RESULT.md](file:///Users/supdger/agent-work/assistant/sync-clear-bg-to-plugin-repos-r2-1216/RESULT.md)
+
+- `sand-spatial`：已提交并推送到 `origin/main`
+  - commit：`bb498135209c5dc3b442bfd14c413de30cb63168`
+  - 变更文件：`web/floorplan/useAuthorizedImageUrl.ts`
+- `sand-oa`：源码已与仓库一致，无改动，按任务要求跳过提交/推送
+  - 当前远端 main：`759d981f966cb7610cd9a347a43d7ea3a493a477`
+- 两个仓库的 `LICENSE`、`.gitignore`、`README.md` 均未修改。
+- 已通过 `git ls-remote` 复核远端 SHA；哈希对比结果为两边均 `missing=0 / modified=0 / extra=0`。
+- 未 force-push，未修改 `sh-demo`，未触碰其他仓库或服务；临时克隆目录已清理。
+- 本轮未调用任何子代理或收费模型。
