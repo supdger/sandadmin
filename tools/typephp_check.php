@@ -293,11 +293,13 @@ function typephpParseDiff(string $diff): array
 function typephpAddedLines(string $root): array
 {
     $dirs = implode(' ', array_map('escapeshellarg', TYPEPHP_SCAN_DIRS));
-    $added = typephpParseDiff(typephpGit($root, "diff -U0 HEAD -- {$dirs}"));
+    // diff 不裁路径：只有全量diff才能让 git 识别 server/src → plugin/sandadmin/src 的纯搬家改名；
+    // 扫描范围在 typephpCollect 统一过滤。
+    $added = typephpParseDiff(typephpGit($root, "diff -M -U0 HEAD"));
     $base = trim(typephpGit($root, 'rev-parse --verify main'))
         ?: trim(typephpGit($root, 'rev-parse --verify origin/main'));
     if ($base !== '') {
-        foreach (typephpParseDiff(typephpGit($root, "diff -U0 {$base}...HEAD -- {$dirs}")) as $path => $lines) {
+        foreach (typephpParseDiff(typephpGit($root, "diff -M -U0 {$base}...HEAD")) as $path => $lines) {
             $added[$path] = ($added[$path] ?? []) + $lines;
         }
     } else {
@@ -310,6 +312,17 @@ function typephpAddedLines(string $root): array
         }
     }
     return $added;
+}
+
+/** 路径是否属于 TypePHP 业务扫描范围。 */
+function typephpInScanDirs(string $path): bool
+{
+    foreach (TYPEPHP_SCAN_DIRS as $dir) {
+        if ($path === $dir || str_starts_with($path, $dir . '/')) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function typephpGit(string $root, string $args): string
@@ -331,6 +344,7 @@ function typephpCollect(string $root, ?array $added): array
         return array_values(array_filter(array_keys($added),
             static fn (string $p): bool => str_ends_with($p, '.php')
                 && is_file($root . '/' . $p)
+                && typephpInScanDirs($p)
                 && !str_starts_with($p, TYPEPHP_SKIP_PREFIX)));
     }
     $files = [];
