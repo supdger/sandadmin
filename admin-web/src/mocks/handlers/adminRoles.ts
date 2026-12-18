@@ -16,7 +16,6 @@ const ROLE_PERMS = {
   create: 'system:role:create',
   update: 'system:role:update',
   remove: 'system:role:delete',
-  permIndex: 'system:role:permission:index',
   permUpdate: 'system:role:permission:update',
 } as const;
 
@@ -240,7 +239,7 @@ export default [
   }),
 
   http.get(`${v1Base}/roles/:roleId/permissions`, ({ request, params }) => {
-    const auth = requirePermission(request, ROLE_PERMS.permIndex);
+    const auth = requirePermission(request, ROLE_PERMS.index);
     if ('response' in auth) return auth.response;
     const role = findRole(String(params.roleId));
     if (!role) {
@@ -277,7 +276,7 @@ export default [
   }),
 
   http.get(`${v1Base}/permission-tree`, ({ request }) => {
-    const auth = requirePermission(request, ROLE_PERMS.permIndex);
+    const auth = requirePermission(request, ROLE_PERMS.index);
     if ('response' in auth) return auth.response;
     return okV1({ items: mockPermissionTree });
   }),

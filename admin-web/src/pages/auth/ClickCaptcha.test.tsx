@@ -11,7 +11,7 @@ import { env } from '@/config/env';
 import { server } from '@/mocks/server';
 import { ClickCaptcha } from './ClickCaptcha';
 
-const base = env.apiBaseUrl;
+const base = `${env.apiBaseUrl}/admin/v1`;
 
 function renderCaptcha() {
   const queryClient = new QueryClient({
@@ -31,22 +31,23 @@ describe('ClickCaptcha', () => {
       http.get(`${base}/auth/captcha`, () => {
         calls += 1;
         if (calls === 1) {
-          return HttpResponse.json({ code: 5000, message: 'boom', data: null }, { status: 500 });
+          return HttpResponse.json({ code: 'INTERNAL_ERROR', message: '验证码服务暂时不可用', request_id: 'r-captcha' }, { status: 500 });
         }
         return HttpResponse.json({
-          code: 200,
-          message: 'ok',
+          code: 'OK',
+          message: '操作成功',
           data: {
-            captchaId: 'captcha-ok',
-            imageDataUrl: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"/>',
+            captcha_id: 'captcha-ok',
+            image_data_url: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"/>',
           },
+          request_id: 'r-captcha',
         });
       }),
     );
 
     renderCaptcha();
 
-    expect(await screen.findByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
+    expect(await screen.findByText('验证码服务暂时不可用')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '重试' }));
@@ -57,11 +58,10 @@ describe('ClickCaptcha', () => {
   it('shows the backend reason verbatim when verify is rejected', async () => {
     server.use(
       http.post(`${base}/auth/captcha/verify`, () =>
-        HttpResponse.json({
-          code: 4004,
-          message: '点选验证暂时不可用，请稍后再试',
-          data: null,
-        }),
+        HttpResponse.json(
+          { code: 'CAPTCHA_INVALID', message: '点选验证暂时不可用，请稍后再试', request_id: 'r-verify' },
+          { status: 400 },
+        ),
       ),
     );
 

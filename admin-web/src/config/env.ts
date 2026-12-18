@@ -23,8 +23,8 @@ export interface AppEnv {
    * `guest` = no permissions). `null` disables that account's login —
    * keep them in .env.local, never commit real values.
    */
-  mockViewerPassword: string | null;
-  mockGuestPassword: string | null;
+  mockViewerPassword?: string | null;
+  mockGuestPassword?: string | null;
   // SAND-DEV-END
 }
 
@@ -55,9 +55,13 @@ export const env: AppEnv = {
   csrfHeaderName: readString(import.meta.env.VITE_CSRF_HEADER_NAME, 'X-Requested-With'),
   csrfHeaderValue: readString(import.meta.env.VITE_CSRF_HEADER_VALUE, 'XMLHttpRequest'),
   // SAND-DEV-BEGIN
-  // Mocks default on in dev, off in production builds.
-  enableMocks: readBool(import.meta.env.VITE_ENABLE_MOCKS, import.meta.env.DEV),
-  mockViewerPassword: readString(import.meta.env.VITE_MOCK_VIEWER_PASSWORD, '') || null,
-  mockGuestPassword: readString(import.meta.env.VITE_MOCK_GUEST_PASSWORD, '') || null,
+  // Mocks default on in dev；整块按 DEV 常量折叠，生产对象上没有这些键。
+  ...(import.meta.env.DEV
+    ? {
+        enableMocks: readBool(import.meta.env.VITE_ENABLE_MOCKS, true),
+        mockViewerPassword: readString(import.meta.env.VITE_MOCK_VIEWER_PASSWORD, '') || null,
+        mockGuestPassword: readString(import.meta.env.VITE_MOCK_GUEST_PASSWORD, '') || null,
+      }
+    : {}),
   // SAND-DEV-END
 };

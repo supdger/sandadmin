@@ -49,7 +49,7 @@ function mockMe() {
           is_admin: false,
           is_super: false,
           must_change_password: false,
-          permissions: [],
+          permissions: ['*'],
           dept_id: null,
           dept_name: null,
           post_id: null,
@@ -199,7 +199,7 @@ describe('AppShell', () => {
         calls += 1;
         if (calls === 1) {
           return HttpResponse.json(
-            { code: 'SYS_BOOM', message: 'boom', request_id: 't' },
+            { code: 'SYS_BOOM', message: '菜单服务暂时不可用', request_id: 't' },
             { status: 500 },
           );
         }
@@ -219,7 +219,7 @@ describe('AppShell', () => {
 
     // The content area still renders — no white screen.
     expect(await screen.findByText('首页内容')).toBeInTheDocument();
-    expect(await screen.findByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
+    expect(await screen.findByText('菜单服务暂时不可用')).toBeInTheDocument();
     expect(screen.queryByText('菜单加载失败了')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
 
@@ -248,12 +248,15 @@ describe('AppShell', () => {
     setToken('mock-admin-token');
     mockMe();
     server.use(
-      http.post(`${base}/auth/logout`, () =>
-        HttpResponse.json({
-          code: 4030,
-          message: '当前账号为只读权限，无法退出登录',
-          data: null,
-        }),
+      http.post(`${v1}/auth/logout`, () =>
+        HttpResponse.json(
+          {
+            code: 'FORBIDDEN',
+            message: '当前账号为只读权限，无法退出登录',
+            request_id: 'r-logout',
+          },
+          { status: 403 },
+        ),
       ),
     );
 

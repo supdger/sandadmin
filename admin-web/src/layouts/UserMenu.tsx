@@ -8,29 +8,31 @@ import {
   IconUser,
 } from '@douyinfe/semi-icons';
 import { Avatar, Dropdown, Spin, Toast, Typography } from '@douyinfe/semi-ui';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 
 import { logout } from '@/api/auth';
 import { PasswordChangeModal } from '@/components/PasswordChangeModal';
 import { useMe } from '@/hooks/useMe';
-import { apiErrorMessage } from '@/lib/apiClient';
+import { adminErrorMessage } from '@/lib/adminError';
 
 /** 头像下拉：个人设置、改密、偏好、退出。改密弹窗状态收在这里，不进 shell。 */
 export function UserMenu() {
   const { t } = useTranslation('shell');
   const navigate = useNavigate();
   const me = useMe();
+  const queryClient = useQueryClient();
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
   const onLogout = async () => {
     try {
       await logout();
     } catch (e) {
-      // The token is cleared locally either way; still surface the backend's
-      // reason instead of failing silently.
-      Toast.error(apiErrorMessage(e, t('common:errors.system.message')));
+      // 本地缓存无论如何都会清掉；后端原因仍要显示，不能静默失败。
+      Toast.error(adminErrorMessage(e, t('common:errors.system.message')));
     } finally {
+      queryClient.clear();
       navigate('/login', { replace: true });
     }
   };

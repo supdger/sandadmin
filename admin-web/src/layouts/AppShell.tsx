@@ -15,7 +15,6 @@ import { useActiveTopMenu } from '@/components/layout/useActiveTopMenu';
 import { WorkTabs } from '@/components/layout/WorkTabs';
 import { GlobalLoading } from '@/components/GlobalLoading';
 import { env } from '@/config/env';
-import { useVisitReport } from '@/hooks/useVisitReport';
 import { useLayoutSettings } from '@/stores/layout';
 import { AnnouncementPopup } from './AnnouncementPopup';
 
@@ -43,10 +42,6 @@ export function AppShell() {
     queryFn: getMyMenus,
     staleTime: 60_000,
   });
-
-  // Page-visit reporting feeds the workbench's 最近访问 stats; throttled
-  // inside the hook and fully silent on failure.
-  useVisitReport(menus.data?.items);
 
   const menuItems = menus.data?.items ?? [];
   const activeTop = useActiveTopMenu(menuItems);

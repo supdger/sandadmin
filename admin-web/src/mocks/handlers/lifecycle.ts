@@ -3,7 +3,7 @@ import { http, type HttpHandler } from 'msw';
 import type { LifecycleRequest, RequestAccepted } from '@/api/v1/lifecycle';
 import type { Plugin, PluginMarketItem, PluginsOverview } from '@/api/v1/plugins';
 import type { UpdateStatus } from '@/api/v1/systemUpdate';
-import { failV1, okV1, requirePermission, requireUser, v1Base } from './_v1';
+import { failV1, okV1, requireSuper, requireUser, v1Base } from './_v1';
 import { registerV1Resetter } from './_v1data';
 
 /**
@@ -280,27 +280,27 @@ function toPublicRequest(r: MockLifecycleRequest): LifecycleRequest {
 
 export default [
   http.get(`${v1Base}/plugins/overview`, ({ request }) => {
-    const auth = requirePermission(request, 'system:plugin:index');
+    const auth = requireUser(request);
     if ('response' in auth) return auth.response;
     return okV1(mockPluginsOverview);
   }),
 
   http.get(`${v1Base}/plugins/market`, ({ request }) => {
-    const auth = requirePermission(request, 'system:plugin:index');
+    const auth = requireUser(request);
     if ('response' in auth) return auth.response;
     syncTaskStates();
     return okV1({ items: mockMarketPlugins });
   }),
 
   http.get(`${v1Base}/plugins/installed`, ({ request }) => {
-    const auth = requirePermission(request, 'system:plugin:index');
+    const auth = requireUser(request);
     if ('response' in auth) return auth.response;
     syncTaskStates();
     return okV1({ items: mockMarketPlugins.filter((p) => p.installed).map(pluginView) });
   }),
 
   http.get(`${v1Base}/plugins/:pluginCode`, ({ request, params }) => {
-    const auth = requirePermission(request, 'system:plugin:index');
+    const auth = requireUser(request);
     if ('response' in auth) return auth.response;
     const plugin = mockMarketPlugins.find((p) => p.code === String(params.pluginCode));
     if (!plugin) {
@@ -311,11 +311,8 @@ export default [
   }),
 
   http.post(`${v1Base}/plugins/:pluginCode/install`, ({ request, params }) => {
-    const auth = requirePermission(request, 'system:plugin:install');
+    const auth = requireSuper(request);
     if ('response' in auth) return auth.response;
-    if (!auth.user.is_super) {
-      return failV1(403, 'PLUGIN_OPERATION_FORBIDDEN', '只有超级管理员能安装插件');
-    }
     if (mockPluginsOverview.compiled || !mockPluginsOverview.package_ops_enabled) {
       return failV1(403, 'PLUGIN_OPERATION_FORBIDDEN', '这个版本不能在网页上安装插件');
     }
@@ -349,11 +346,8 @@ export default [
   }),
 
   http.post(`${v1Base}/plugins/:pluginCode/upgrade`, ({ request, params }) => {
-    const auth = requirePermission(request, 'system:plugin:upgrade');
+    const auth = requireSuper(request);
     if ('response' in auth) return auth.response;
-    if (!auth.user.is_super) {
-      return failV1(403, 'PLUGIN_OPERATION_FORBIDDEN', '只有超级管理员能升级插件');
-    }
     if (mockPluginsOverview.compiled || !mockPluginsOverview.package_ops_enabled) {
       return failV1(403, 'PLUGIN_OPERATION_FORBIDDEN', '这个版本不能在网页上升级插件');
     }
@@ -387,11 +381,8 @@ export default [
   }),
 
   http.post(`${v1Base}/plugins/:pluginCode/uninstall`, async ({ request, params }) => {
-    const auth = requirePermission(request, 'system:plugin:uninstall');
+    const auth = requireSuper(request);
     if ('response' in auth) return auth.response;
-    if (!auth.user.is_super) {
-      return failV1(403, 'PLUGIN_OPERATION_FORBIDDEN', '只有超级管理员能卸载插件');
-    }
     const plugin = mockMarketPlugins.find((p) => p.code === String(params.pluginCode));
     if (!plugin) {
       return failV1(404, 'PLUGIN_NOT_FOUND', '插件不存在或已经被卸载');
@@ -429,11 +420,8 @@ export default [
   }),
 
   http.post(`${v1Base}/plugins/upgrade-all`, ({ request }) => {
-    const auth = requirePermission(request, 'system:plugin:upgrade');
+    const auth = requireSuper(request);
     if ('response' in auth) return auth.response;
-    if (!auth.user.is_super) {
-      return failV1(403, 'PLUGIN_OPERATION_FORBIDDEN', '只有超级管理员能升级插件');
-    }
     if (mockPluginsOverview.compiled || !mockPluginsOverview.package_ops_enabled) {
       return failV1(403, 'PLUGIN_OPERATION_FORBIDDEN', '这个版本不能在网页上升级插件');
     }
@@ -470,11 +458,8 @@ export default [
   }),
 
   http.post(`${v1Base}/plugins/upload`, async ({ request }) => {
-    const auth = requirePermission(request, 'system:plugin:upload');
+    const auth = requireSuper(request);
     if ('response' in auth) return auth.response;
-    if (!auth.user.is_super) {
-      return failV1(403, 'PLUGIN_OPERATION_FORBIDDEN', '只有超级管理员能安装插件');
-    }
     if (mockPluginsOverview.compiled || !mockPluginsOverview.package_ops_enabled) {
       return failV1(403, 'PLUGIN_OPERATION_FORBIDDEN', '这个版本不能在网页上安装插件');
     }
@@ -506,57 +491,20 @@ export default [
   }),
 
   http.get(`${v1Base}/system/update/status`, ({ request }) => {
-    const auth = requirePermission(request, 'system:update:index');
+    const auth = requireUser(request);
     if ('response' in auth) return auth.response;
     return okV1(mockUpdateStatus());
   }),
 
   http.post(`${v1Base}/system/update/check`, ({ request }) => {
-    const auth = requirePermission(request, 'system:update:check');
+    const auth = requireUser(request);
     if ('response' in auth) return auth.response;
     return okV1(mockUpdateStatus());
   }),
 
-  http.post(`${v1Base}/system/update/upload`, async ({ request }) => {
-    const auth = requirePermission(request, 'system:update:upload');
-    if ('response' in auth) return auth.response;
-    if (!auth.user.is_super) {
-      return failV1(403, 'SYSTEM_UPDATE_OPERATION_FORBIDDEN', '只有超级管理员能升级系统');
-    }
-    const form = await request.formData();
-    const file = form.get('package');
-    if (!(file instanceof File) || !file.name.endsWith('.zip')) {
-      return failV1(422, 'UPDATE_PACKAGE_INVALID', '这个文件不是能用的升级包，请检查后再试');
-    }
-    if (hasActiveRequest()) {
-      return failV1(409, 'UPDATE_IN_PROGRESS', '刚才已经有别的安装或升级开始了，做完后再试');
-    }
-    return okV1(
-      acceptRequest({
-        kind: 'system_upgrade',
-        target_code: 'host',
-        source: 'upload',
-        from_version: null,
-        to_version: null,
-        purge_data: false,
-        items: null,
-        stage: '正在检查',
-        stage_key: 'check',
-        progress: 0,
-        rolled_back: false,
-        error_code: null,
-        error_message: null,
-        pollsUntilDone: 5,
-      }),
-    );
-  }),
-
   http.post(`${v1Base}/system/update/start`, async ({ request }) => {
-    const auth = requirePermission(request, 'system:update:start');
+    const auth = requireSuper(request);
     if ('response' in auth) return auth.response;
-    if (!auth.user.is_super) {
-      return failV1(403, 'SYSTEM_UPDATE_OPERATION_FORBIDDEN', '只有超级管理员能升级系统');
-    }
     const status = mockUpdateStatus();
     if (!status.package_ops_enabled || status.compiled) {
       return failV1(403, 'SYSTEM_UPDATE_OPERATION_FORBIDDEN', '这个版本不能在网页上升级');

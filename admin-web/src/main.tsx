@@ -18,7 +18,7 @@ import './i18n/i18n';
 
 async function bootstrap() {
   // SAND-DEV-BEGIN
-  if (env.enableMocks) {
+  if (import.meta.env.DEV && env.enableMocks) {
     const { worker } = await import('./mocks/browser');
     await worker.start({ onUnhandledRequest: 'bypass' });
   }

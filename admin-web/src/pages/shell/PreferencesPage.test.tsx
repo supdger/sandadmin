@@ -90,7 +90,7 @@ describe('PreferencesPage', () => {
     );
 
     renderPage();
-    await screen.findByText('主题模式');
+    await screen.findByLabelText('邮件通知');
 
     await userEvent.click(screen.getByLabelText('邮件通知'));
 
@@ -118,7 +118,7 @@ describe('PreferencesPage', () => {
     setToken('mock-admin-token');
     server.use(
       http.get(`${base}/me/preferences`, () =>
-        HttpResponse.json({ code: 5000, message: 'boom', data: null }, { status: 500 }),
+        HttpResponse.json({ code: 5000, message: '偏好设置服务暂时不可用', data: null }, { status: 500 }),
       ),
     );
 
@@ -126,7 +126,7 @@ describe('PreferencesPage', () => {
 
     // Kind title stays; the description switches to the unified system copy.
     expect(await screen.findByText('出了点问题')).toBeInTheDocument();
-    expect(screen.getByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
+    expect(screen.getByText('偏好设置服务暂时不可用')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
@@ -144,7 +144,7 @@ describe('PreferencesPage', () => {
     );
 
     renderPage();
-    await screen.findByText('主题模式');
+    await screen.findByLabelText('邮件通知');
 
     await userEvent.click(screen.getByLabelText('邮件通知'));
 
@@ -154,9 +154,7 @@ describe('PreferencesPage', () => {
     expect(screen.queryByText('保存失败了，请稍后再试')).not.toBeInTheDocument();
   });
 
-  it('keeps theme usable but disables writes for a read-only account', async () => {
-    // mock-viewer-token resolves to the viewer demo user: view permissions
-    // only, no preferences:write.
+  it('lets a read-only system account use personal preferences', async () => {
     setToken('mock-viewer-token');
     let putCalls = 0;
     server.use(
@@ -168,13 +166,9 @@ describe('PreferencesPage', () => {
 
     renderPage();
 
-    expect(await screen.findByText('主题模式')).toBeInTheDocument();
-    expect(
-      screen.getByText('当前账号为只读权限，通知设置暂时不能改'),
-    ).toBeInTheDocument();
-    expect(screen.getByLabelText('邮件通知')).toBeDisabled();
+    expect(await screen.findByLabelText('邮件通知')).toBeEnabled();
+    expect(screen.queryByText('当前账号为只读权限，通知设置暂时不能改')).not.toBeInTheDocument();
 
-    // Theme never leaves the device, so the read-only account can switch it.
     const dark = screen.getByLabelText('深色');
     expect(dark).toBeEnabled();
     await userEvent.click(dark);
@@ -182,6 +176,10 @@ describe('PreferencesPage', () => {
       expect(localStorage.getItem('sandadmin.theme')).toBe('dark');
     });
     expect(document.body.getAttribute('theme-mode')).toBe('dark');
-    expect(putCalls).toBe(0);
+
+    await userEvent.click(screen.getByLabelText('邮件通知'));
+    await waitFor(() => {
+      expect(putCalls).toBe(1);
+    });
   });
 });

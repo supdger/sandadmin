@@ -38,7 +38,6 @@ import {
 import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
-import { useCan } from '@/hooks/useCan';
 import { isLifecycleRunning, useLifecycleRequest } from '@/hooks/useLifecycleRequest';
 import { useMe } from '@/hooks/useMe';
 import { isAdminApiError } from '@/lib/adminClient';
@@ -247,18 +246,13 @@ export function PluginsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ownRequest?.state, ownRequest?.id]);
 
-  const permInstall = useCan('system:plugin:install');
-  const permUpgrade = useCan('system:plugin:upgrade');
-  const permUninstall = useCan('system:plugin:uninstall');
-  const permUpload = useCan('system:plugin:upload');
-
   const opsEnabled = overview.data?.package_ops_enabled === true;
   const compiled = overview.data?.compiled === true;
   const canOperate = isSuper && opsEnabled && !compiled;
-  const canInstall = canOperate && permInstall;
-  const canUpgrade = canOperate && permUpgrade;
-  const canUninstall = canOperate && permUninstall;
-  const canUpload = canOperate && permUpload;
+  const canInstall = canOperate;
+  const canUpgrade = canOperate;
+  const canUninstall = canOperate;
+  const canUpload = canOperate;
 
   const handleSubmitError = (error: unknown) => {
     if (isBusyError(error)) {

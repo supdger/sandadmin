@@ -1,4 +1,4 @@
-import { adminDelete, adminGet, adminPost, adminPut } from '@/lib/adminClient';
+import { adminGet } from '@/lib/adminClient';
 import type { Page } from './types';
 
 export type ChartRange = '7d' | '30d' | '90d';
@@ -126,22 +126,6 @@ export function getWorkbenchNotices(): Promise<NoticeList> {
   return adminGet<NoticeList>('/dashboard/notices');
 }
 
-export function dismissNotice(noticeKey: string): Promise<unknown> {
-  return adminPost(`/dashboard/notices/${encodeURIComponent(noticeKey)}/dismiss`);
-}
-
 export function getShortcuts(): Promise<ShortcutList> {
   return adminGet<ShortcutList>('/dashboard/shortcuts');
-}
-
-export function saveShortcuts(menuKeys: string[]): Promise<ShortcutList> {
-  return adminPut<ShortcutList>('/dashboard/shortcuts', { menu_keys: menuKeys });
-}
-
-export function resetShortcuts(): Promise<ShortcutList> {
-  return adminDelete<ShortcutList>('/dashboard/shortcuts');
-}
-
-export function reportVisits(menuKeys: string[]): Promise<unknown> {
-  return adminPost('/dashboard/visits', { menu_keys: menuKeys });
 }

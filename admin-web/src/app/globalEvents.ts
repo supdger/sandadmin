@@ -25,7 +25,9 @@ export interface NavigateTarget {
 export function bindGlobalEvents(router: NavigateTarget, queryClient: QueryClient): () => void {
   return onAppEvent('session:expired', ({ message }) => {
     const { pathname, search } = router.state.location;
-    clearToken();
+    if (import.meta.env.DEV) {
+      clearToken();
+    }
     queryClient.removeQueries({ queryKey: ME_QUERY_KEY });
     if (pathname !== PATH_LOGIN) {
       Toast.warning({ content: message });

@@ -1,14 +1,10 @@
 import { http, HttpResponse, type HttpHandler } from 'msw';
 
-import { mockUserForToken, type MockUser } from './auth';
+import { mockUserForRequest, type MockUser } from './auth';
 import { findDept, mockDepts, mockTasks } from './_v1data';
 import { failV1, okV1, v1Base } from './_v1';
 
 const base = v1Base;
-
-function bearerToken(request: Request): string {
-  return (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
-}
 
 function can(user: MockUser, permission: string): boolean {
   return user.permissions.includes('*') || user.permissions.includes(permission);
@@ -19,7 +15,7 @@ function requireUser(
   request: Request,
   permission?: string,
 ): { user: MockUser } | { denied: ReturnType<typeof failV1> } {
-  const user = mockUserForToken(bearerToken(request));
+  const user = mockUserForRequest(request);
   if (!user) {
     return { denied: failV1(401, 'UNAUTHENTICATED', '请先登录') };
   }

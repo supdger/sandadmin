@@ -180,13 +180,13 @@ describe('NotificationsPage', () => {
     server.use(
       http.get(`${base}/notifications`, () =>
         HttpResponse.json(
-          { code: 'INTERNAL', message: 'x', request_id: 'r' },
+          { code: 'INTERNAL', message: '通知服务暂时不可用', request_id: 'r' },
           { status: 500 },
         ),
       ),
     );
     renderPage();
 
-    expect(await screen.findByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
+    expect(await screen.findByText('通知服务暂时不可用')).toBeInTheDocument();
   });
 });

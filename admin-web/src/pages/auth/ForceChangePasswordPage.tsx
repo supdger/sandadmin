@@ -8,20 +8,31 @@ import { useTranslation } from 'react-i18next';
 import { Navigate, useNavigate } from 'react-router';
 import { z } from 'zod';
 
-import { forceChangePassword, getPasswordPolicy } from '@/api/auth';
+import { changePassword, getPasswordRule } from '@/api/v1/profile';
+import { ErrorState } from '@/components/ErrorState';
 import { Loading } from '@/components/Loading';
 import { env } from '@/config/env';
-import { useMe } from '@/hooks/useMe';
-import { apiErrorMessage, ApiError } from '@/lib/apiClient';
-import { clearToken, getToken } from '@/lib/authToken';
+import { ME_QUERY_KEY, useMe } from '@/hooks/useMe';
+import { AdminApiError } from '@/lib/adminClient';
+import { adminErrorMessage } from '@/lib/adminError';
+import { PATH_HOME, PATH_LOGIN } from '@/routes/paths';
+
+interface PasswordValues {
+  old_password: string;
+  new_password: string;
+  confirm_password: string;
+}
 
 export default function ForceChangePasswordPage() {
   const { t } = useTranslation('auth');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const token = getToken();
   const me = useMe();
-  const policyQuery = useQuery({ queryKey: ['passwordPolicy'], queryFn: getPasswordPolicy });
+  const policyQuery = useQuery({
+    queryKey: ['passwordPolicy'],
+    queryFn: getPasswordRule,
+    retry: false,
+  });
   const formApi = useRef<FormApi<Record<string, unknown>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -30,41 +41,63 @@ export default function ForceChangePasswordPage() {
 
   const schema = useMemo(() => {
     if (!policy) return null;
+    const username = (me.data?.username ?? '').toLowerCase();
     return z
       .object({
-        oldPassword: z.string().min(1, t('forceChange.required')),
-        newPassword: z
+        old_password: z.string().min(1, t('forceChange.required')),
+        new_password: z
           .string()
-          .min(policy.minLength, t('forceChange.rules.minLength', { count: policy.minLength }))
+          .min(policy.min_length, t('forceChange.rules.minLength', { count: policy.min_length }))
           .refine(
-            (v) => !policy.requireMixedCase || (/[a-z]/.test(v) && /[A-Z]/.test(v)),
-            t('forceChange.rules.mixedCase'),
+            (v) => !policy.require_letter || /[a-zA-Z]/.test(v),
+            t('forceChange.rules.letter'),
           )
-          .refine((v) => !policy.requireDigit || /\d/.test(v), t('forceChange.rules.digit'))
+          .refine((v) => !policy.require_digit || /\d/.test(v), t('forceChange.rules.digit'))
           .refine(
-            (v) => !policy.requireSymbol || /[^A-Za-z0-9]/.test(v),
-            t('forceChange.rules.symbol'),
+            (v) => !(policy.forbid_same_as_username && username) || v.toLowerCase() !== username,
+            t('forceChange.rules.sameAsUsername'),
           ),
-        confirmPassword: z.string().min(1, t('forceChange.required')),
+        confirm_password: z.string().min(1, t('forceChange.required')),
       })
-      .refine((d) => d.newPassword === d.confirmPassword, {
-        path: ['confirmPassword'],
+      .refine((d) => d.new_password === d.confirm_password, {
+        path: ['confirm_password'],
         message: t('forceChange.mismatch'),
       });
-  }, [policy, t]);
+  }, [policy, me.data?.username, t]);
 
-  if (!token) {
-    return <Navigate to="/login" replace />;
-  }
   if (me.isPending || policyQuery.isPending) {
     return <Loading fullPage />;
   }
-  if (me.isError) {
-    clearToken();
-    return <Navigate to="/login" replace />;
+
+  if (
+    me.error instanceof AdminApiError &&
+    (me.error.httpStatus === 401 ||
+      me.error.code === 'UNAUTHENTICATED' ||
+      me.error.code === 'SESSION_EXPIRED')
+  ) {
+    return <Navigate to={PATH_LOGIN} replace />;
   }
 
-  const handleSubmit = async (values: Record<string, unknown>) => {
+  if (me.isError) {
+    return <ErrorState kind="500" error={me.error} showHome={false} onRetry={() => void me.refetch()} />;
+  }
+
+  if (policyQuery.isError) {
+    return (
+      <ErrorState
+        kind="500"
+        error={policyQuery.error}
+        showHome={false}
+        onRetry={() => void policyQuery.refetch()}
+      />
+    );
+  }
+
+  if (me.data && !me.data.must_change_password) {
+    return <Navigate to={PATH_HOME} replace />;
+  }
+
+  const handleSubmit = async (values: PasswordValues) => {
     if (!schema) return;
     const parsed = schema.safeParse(values);
     if (!parsed.success) {
@@ -82,14 +115,16 @@ export default function ForceChangePasswordPage() {
     setSubmitting(true);
     setError(null);
     try {
-      await forceChangePassword(parsed.data.oldPassword, parsed.data.newPassword);
+      await changePassword({
+        old_password: parsed.data.old_password,
+        new_password: parsed.data.new_password,
+      });
       Toast.success(t('forceChange.success'));
-      clearToken();
-      queryClient.clear();
-      navigate('/login', { replace: true });
+      queryClient.removeQueries({ queryKey: ME_QUERY_KEY });
+      navigate(PATH_HOME, { replace: true });
     } catch (e) {
-      setError(apiErrorMessage(e, t('common:errors.system.message')));
-      if (e instanceof ApiError && e.fields) {
+      setError(adminErrorMessage(e, t('common:errors.system.message')));
+      if (e instanceof AdminApiError && e.fields) {
         for (const [field, messages] of Object.entries(e.fields)) {
           formApi.current?.setError(field, messages[0] ?? '');
         }
@@ -101,12 +136,13 @@ export default function ForceChangePasswordPage() {
 
   const rules: string[] = policy
     ? [
-        t('forceChange.rules.minLength', { count: policy.minLength }),
-        ...(policy.requireMixedCase ? [t('forceChange.rules.mixedCase')] : []),
-        ...(policy.requireDigit ? [t('forceChange.rules.digit')] : []),
-        ...(policy.requireSymbol ? [t('forceChange.rules.symbol')] : []),
-        ...(policy.historyCheckCount > 0
-          ? [t('forceChange.rules.history', { count: policy.historyCheckCount })]
+        t('forceChange.rules.minLength', { count: policy.min_length }),
+        ...(policy.require_letter ? [t('forceChange.rules.letter')] : []),
+        ...(policy.require_digit ? [t('forceChange.rules.digit')] : []),
+        ...(policy.forbid_weak ? [t('forceChange.rules.weak')] : []),
+        ...(policy.forbid_same_as_username ? [t('forceChange.rules.sameAsUsername')] : []),
+        ...(policy.forbid_same_as_previous > 0
+          ? [t('forceChange.rules.history', { count: policy.forbid_same_as_previous })]
           : []),
       ]
     : [];
@@ -158,27 +194,27 @@ export default function ForceChangePasswordPage() {
         ) : null}
 
         <Form
-          onSubmit={(values) => void handleSubmit(values as Record<string, unknown>)}
+          onSubmit={(values) => void handleSubmit(values as PasswordValues)}
           getFormApi={(api) => {
             formApi.current = api as FormApi<Record<string, unknown>>;
           }}
         >
           <Form.Input
-            field="oldPassword"
+            field="old_password"
             type="password"
             label={t('forceChange.oldPassword')}
             placeholder={t('forceChange.oldPasswordPlaceholder')}
             rules={[{ required: true, message: t('forceChange.required') }]}
           />
           <Form.Input
-            field="newPassword"
+            field="new_password"
             type="password"
             label={t('forceChange.newPassword')}
             placeholder={t('forceChange.newPasswordPlaceholder')}
             rules={[{ required: true, message: t('forceChange.required') }]}
           />
           <Form.Input
-            field="confirmPassword"
+            field="confirm_password"
             type="password"
             label={t('forceChange.confirmPassword')}
             placeholder={t('forceChange.confirmPasswordPlaceholder')}

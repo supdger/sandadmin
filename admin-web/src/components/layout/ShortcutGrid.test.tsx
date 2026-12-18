@@ -101,11 +101,12 @@ describe('ShortcutGrid', () => {
     expect(screen.queryByText('插件管理')).not.toBeInTheDocument();
   });
 
-  it('空权限集不显示任何入口', async () => {
+  it('空权限集只显示登录即可用的入口', async () => {
     setToken('mock-guest-token');
     renderGrid('/');
 
-    expect(await screen.findByText('暂无快捷入口')).toBeInTheDocument();
-    expect(screen.queryByText('偏好设置')).not.toBeInTheDocument();
+    expect(await screen.findByText('工作台')).toBeInTheDocument();
+    expect(screen.getByText('偏好设置')).toBeInTheDocument();
+    expect(screen.queryByText('用户管理')).not.toBeInTheDocument();
   });
 });

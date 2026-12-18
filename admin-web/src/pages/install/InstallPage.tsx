@@ -19,6 +19,7 @@ import { z } from 'zod';
 
 import { getInstallStatus, startInstall } from '@/api/install';
 import { getJob, type JobRun } from '@/api/jobs';
+import { ErrorState } from '@/components/ErrorState';
 import { Loading } from '@/components/Loading';
 import { ResultPage } from '@/components/ResultPage';
 import { SystemErrorNotice } from '@/components/SystemErrorNotice';
@@ -103,6 +104,7 @@ export default function InstallPage() {
   });
   const [jobId, setJobId] = useState<string | null>(() => readStoredJobId());
   const [startError, setStartError] = useState<unknown>(null);
+  const [starting, setStarting] = useState(false);
   // Live copy of the admin-step form values, used to gate the next button.
   const [adminValues, setAdminValues] = useState<Record<string, unknown>>({});
 
@@ -163,6 +165,7 @@ export default function InstallPage() {
 
   const beginInstall = async () => {
     setStartError(null);
+    setStarting(true);
     try {
       const { jobId: nextJobId } = await startInstall({
         adminUsername: draft.adminUsername,
@@ -174,6 +177,8 @@ export default function InstallPage() {
       setJobId(nextJobId);
     } catch (e) {
       setStartError(e);
+    } finally {
+      setStarting(false);
     }
   };
 
@@ -193,6 +198,17 @@ export default function InstallPage() {
 
   if (statusQuery.isPending) {
     return <Loading fullPage />;
+  }
+
+  if (statusQuery.isError) {
+    return (
+      <ErrorState
+        kind="500"
+        error={statusQuery.error}
+        showHome={false}
+        onRetry={() => void statusQuery.refetch()}
+      />
+    );
   }
 
   if (statusQuery.data?.installed) {
@@ -254,6 +270,9 @@ export default function InstallPage() {
           {job ? t('progress.stage', { stage: job.stage }) : t('progress.title')}
         </Typography.Text>
         <Progress percent={job?.progress ?? 0} showInfo aria-label="install-progress" />
+        {jobQuery.isError ? (
+          <SystemErrorNotice error={jobQuery.error} onRetry={() => void jobQuery.refetch()} />
+        ) : null}
         {job?.status === 'failed' ? (
           <div className="flex flex-col gap-3">
             <Banner
@@ -330,6 +349,7 @@ export default function InstallPage() {
           {envQuery.isError ? (
             <SystemErrorNotice
               error={envQuery.error}
+              onRetry={() => void envQuery.refetch()}
               fallback={
                 <Banner
                   type="danger"
@@ -514,6 +534,7 @@ export default function InstallPage() {
           {startError ? (
             <SystemErrorNotice
               error={startError}
+              onRetry={() => void beginInstall()}
               fallback={
                 <Banner
                   type="danger"
@@ -528,7 +549,12 @@ export default function InstallPage() {
           ) : null}
           <div className="flex justify-between">
             <Button onClick={() => setCurrent(STEP_SITE)}>{t('actions.prev')}</Button>
-            <Button theme="solid" type="primary" onClick={() => void beginInstall()}>
+            <Button
+              theme="solid"
+              type="primary"
+              loading={starting}
+              onClick={() => void beginInstall()}
+            >
               {t('confirm.start')}
             </Button>
           </div>

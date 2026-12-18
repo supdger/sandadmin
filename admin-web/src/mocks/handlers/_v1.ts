@@ -1,7 +1,7 @@
 import { HttpResponse } from 'msw';
 
 import { env } from '@/config/env';
-import { mockUserForToken } from './auth';
+import { mockUserForRequest } from './auth';
 import { authzVersion } from './_v1data';
 
 export const v1Base = `${env.apiBaseUrl}/admin/v1`;
@@ -42,15 +42,11 @@ export function failV1(
   );
 }
 
-export function bearerToken(request: Request): string {
-  return (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
-}
+export type MockPrincipal = NonNullable<ReturnType<typeof mockUserForRequest>>;
 
-export type MockPrincipal = NonNullable<ReturnType<typeof mockUserForToken>>;
-
-/** 把 bearer token 解析成 mock 用户；失败返回 null（走 401）。 */
+/** 解析 mock 登录人；失败返回 null（走 401）。 */
 export function requireUser(request: Request): { user: MockPrincipal } | { response: Response } {
-  const user = mockUserForToken(bearerToken(request));
+  const user = mockUserForRequest(request);
   if (!user) {
     return { response: failV1(401, 'UNAUTHENTICATED', '登录已过期，请重新登录') };
   }
@@ -78,6 +74,20 @@ export function requirePermission(
     };
   }
   return { user };
+}
+
+/** 契约中的 super 操作：不能由角色权限码授予，只认服务端超管标记。 */
+export function requireSuper(request: Request): { user: MockPrincipal } | { response: Response } {
+  const auth = requireUser(request);
+  if ('response' in auth) {
+    return auth;
+  }
+  if (!auth.user.is_super) {
+    return {
+      response: failV1(403, 'PERMISSION_DENIED', '只有超级管理员能执行该操作'),
+    };
+  }
+  return auth;
 }
 
 /** 查询串辅助：取参数第一个值并去空白。 */

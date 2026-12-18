@@ -97,7 +97,7 @@ describe('RolesPage', () => {
     setToken('mock-admin-token');
     renderPage('/system/role?keyword=__error__');
 
-    expect(await screen.findByText('系统出了点问题，请稍后再试')).toBeInTheDocument();
+    expect(await screen.findByText('角色列表加载失败，请稍后再试')).toBeInTheDocument();
     expect(screen.getByText('复制问题信息')).toBeInTheDocument();
   });
 
@@ -106,15 +106,12 @@ describe('RolesPage', () => {
     renderPage();
 
     expect(await screen.findByText('系统管理员')).toBeInTheDocument();
-    // viewer 有 system:role:index + permission:index，但没有写权限。
+    // viewer 只有 system:role:index，没有任何写权限。
     expect(screen.queryByRole('button', { name: /添加角色/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument();
-    // 「更多」里只剩「设置权限」，没有复制/停用/删除。
+    // 「更多」里的动作全部是写动作，所以整个入口也不出现。
     const adminRow = screen.getByText('系统管理员').closest('tr')!;
-    await userEvent.click(
-      within(adminRow).getByRole('button', { name: '更多' }),
-    );
-    expect(await screen.findByText('设置权限')).toBeInTheDocument();
+    expect(within(adminRow).queryByRole('button', { name: '更多' })).not.toBeInTheDocument();
     expect(screen.queryByText('复制')).not.toBeInTheDocument();
     expect(screen.queryByText('删除')).not.toBeInTheDocument();
   });

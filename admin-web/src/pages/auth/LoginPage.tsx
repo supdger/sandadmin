@@ -1,345 +1,248 @@
-import { useRef, useState } from 'react';
-// SAND-DEV-BEGIN
-import { useCallback, useEffect } from 'react';
-// SAND-DEV-END
+import { useEffect, useRef, useState } from 'react';
 
-import { Banner, Button, Card, Form, Modal, Typography } from '@douyinfe/semi-ui';
-// SAND-DEV-BEGIN
-import { Spin } from '@douyinfe/semi-ui';
-// SAND-DEV-END
-import { IconSemiLogo } from '@douyinfe/semi-icons';
-import type { FormApi } from '@douyinfe/semi-ui/lib/es/form';
+import { Button, Card, Form, Modal, Typography } from '@douyinfe/semi-ui';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { useLocation, useNavigate, useSearchParams } from 'react-router';
-import { z } from 'zod';
+import { useNavigate, useSearchParams } from 'react-router';
 
 import { login } from '@/api/auth';
-// SAND-DEV-BEGIN
-import { devLogin, getDevLoginAvailable } from '@/api/auth';
-import type { DevLoginAvailability } from '@/api/auth';
-// SAND-DEV-END
-import { env } from '@/config/env';
-import { apiErrorMessage, ApiError } from '@/lib/apiClient';
-import { AuthTopBar } from './AuthTopBar';
+import type { DevLoginAvailability } from '@/api/devLoginApi';
+import { ME_QUERY_KEY } from '@/hooks/useMe';
+import { AdminApiError } from '@/lib/adminClient';
+import { PATH_FORCE_CHANGE_PASSWORD, PATH_HOME, PATH_INSTALL } from '@/routes/paths';
 import { ClickCaptcha } from './ClickCaptcha';
-import { LoginLeftView } from './LoginLeftView';
 
-/** Business code the mock/API uses to demand a captcha before retrying. */
-const CODE_NEED_CAPTCHA = 4001;
-
-// SAND-DEV-BEGIN
-// The password box is pre-filled with dots that only signal "a password is
-// set on the backend" — it is never submitted, the dev-login endpoint needs
-// no password at all.
-const DEV_PASSWORD_PLACEHOLDER = '••••••••';
-// SAND-DEV-END
-
-interface VerifiedCaptcha {
-  captchaId: string;
-  points: number[];
+interface LoginFormValues {
+  username: string;
+  password: string;
 }
 
-export default function LoginPage() {
+const CAPTCHA_ERROR_CODES = new Set([
+  'CAPTCHA_REQUIRED',
+  'CAPTCHA_INVALID',
+  'CAPTCHA_EXPIRED',
+  'LOGIN_CAPTCHA_REQUIRED',
+]);
+
+function readableError(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function needsCaptcha(error: unknown): boolean {
+  return error instanceof AdminApiError && CAPTCHA_ERROR_CODES.has(error.code);
+}
+
+function redirectAfterLogin(result: {
+  first_setup?: boolean;
+  must_change_password?: boolean;
+  user?: { must_change_password?: boolean };
+}, fallback: string): string {
+  if (result.first_setup === true) {
+    return PATH_INSTALL;
+  }
+  if (result.must_change_password === true || result.user?.must_change_password === true) {
+    return PATH_FORCE_CHANGE_PASSWORD;
+  }
+  return fallback;
+}
+
+/** 登录页：账号密码永远是主入口；dev-login 只是开发环境底下的辅助入口。 */
+export function LoginPage() {
   const { t } = useTranslation('auth');
   const navigate = useNavigate();
-  const location = useLocation();
-  const [searchParams] = useSearchParams();
-  const formApi = useRef<FormApi<Record<string, unknown>> | null>(null);
-  // SAND-DEV-BEGIN
-  const autoEnterOnce = useRef(false);
-  // SAND-DEV-END
+  const queryClient = useQueryClient();
+  const [params] = useSearchParams();
+  const redirectTarget = params.get('redirect') ?? PATH_HOME;
+  const autoDev = params.get('dev') === '1';
+  const autoDevTried = useRef(false);
 
-  const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [needCaptcha, setNeedCaptcha] = useState(false);
-  const [captchaEpoch, setCaptchaEpoch] = useState(0);
-  const [verified, setVerified] = useState<VerifiedCaptcha | null>(null);
-  // SAND-DEV-BEGIN
-  // null while the availability request is in flight — nothing renders until
-  // the backend has answered, so production never flashes dev elements.
-  const [dev, setDev] = useState<DevLoginAvailability | null>(null);
-  const [isPlainLogin, setIsPlainLogin] = useState(false);
-  // SAND-DEV-END
+  const [devSubmitting, setDevSubmitting] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [lastValues, setLastValues] = useState<LoginFormValues | null>(null);
+  const [captchaRequired, setCaptchaRequired] = useState(false);
+  const [loginTicket, setLoginTicket] = useState<string | null>(null);
+  const [captchaEpoch, setCaptchaEpoch] = useState(1);
 
-  const stateRedirect = (location.state as { redirect?: string } | null)?.redirect;
-  const redirectTo = stateRedirect ?? searchParams.get('redirect') ?? '/';
-
-  // SAND-DEV-BEGIN
-  const devMode = dev?.available === true;
-  const devEntry = devMode && !isPlainLogin;
-  // SAND-DEV-END
-
-  const schema = z.object({
-    username: z.string().trim().min(1, t('login.usernamePlaceholder')),
-    password: z.string().min(1, t('login.passwordPlaceholder')),
+  const devQuery = useQuery({
+    queryKey: ['auth', 'dev-entry', 'available'],
+    queryFn: async () => {
+      if (!import.meta.env.DEV) {
+        return { available: false };
+      }
+      return (await import('@/api/devLoginApi')).getDevLoginAvailable();
+    },
+    enabled: import.meta.env.DEV,
+    retry: false,
+    staleTime: 60_000,
   });
+  const dev: DevLoginAvailability | null = devQuery.data ?? null;
+  const devMode = import.meta.env.DEV && dev?.available === true;
 
-  // SAND-DEV-BEGIN
-  const handleDevEnter = useCallback(async () => {
+  const finishLogin = (target: string) => {
+    queryClient.removeQueries({ queryKey: ME_QUERY_KEY });
+    navigate(target, { replace: true });
+  };
+
+  const submitLogin = async (values: LoginFormValues) => {
     setSubmitting(true);
     setError(null);
+    setLastValues(values);
     try {
-      const res = await devLogin();
-      if (res.must_change_password) {
-        navigate('/force-change-password', { replace: true });
-      } else {
-        navigate(redirectTo, { replace: true });
-      }
-    } catch (e) {
-      setError(apiErrorMessage(e, t('login.devEnterFailed')));
-      // A 404 means the backend has dev login turned off (e.g. production) —
-      // fall back to the plain production form instead of a dead button.
-      if (e instanceof ApiError && e.status === 404) {
-        setDev({ available: false });
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  }, [navigate, redirectTo, t]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void getDevLoginAvailable().then((res) => {
-      if (!cancelled) {
-        setDev(res);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // ?dev=1 performs the one-click entry once after availability is known;
-  // a failure just leaves the button for a manual retry.
-  useEffect(() => {
-    if (searchParams.get('dev') === '1' && devEntry && !autoEnterOnce.current) {
-      autoEnterOnce.current = true;
-      void handleDevEnter();
-    }
-  }, [devEntry, searchParams, handleDevEnter]);
-  // SAND-DEV-END
-
-  const handleSubmit = async (values: Record<string, unknown>) => {
-    const parsed = schema.safeParse(values);
-    if (!parsed.success) {
-      const shown = new Set<string>();
-      for (const issue of parsed.error.issues) {
-        const field = String(issue.path[0]);
-        if (!shown.has(field)) {
-          shown.add(field);
-          formApi.current?.setError(field, issue.message);
-        }
-      }
-      return;
-    }
-
-    setSubmitting(true);
-    setError(null);
-    try {
-      const res = await login({
-        username: parsed.data.username,
-        password: parsed.data.password,
-        ...(verified
-          ? { captchaId: verified.captchaId, captchaAnswer: verified.points }
-          : {}),
+      const result = await login({
+        username: values.username.trim(),
+        password: values.password,
+        loginTicket: loginTicket ?? undefined,
       });
-      if (res.must_change_password) {
-        navigate('/force-change-password', { replace: true });
-      } else {
-        navigate(redirectTo, { replace: true });
-      }
+      finishLogin(redirectAfterLogin(result, redirectTarget));
     } catch (e) {
-      const message = apiErrorMessage(e, t('login.captchaFailed'));
-      setError(message);
-      let captchaNeeded = e instanceof ApiError && e.code === CODE_NEED_CAPTCHA;
-      // SAND-DEV-BEGIN
-      // Dev mode never shows a captcha, no matter how many attempts fail.
-      captchaNeeded = captchaNeeded && !devMode;
-      // SAND-DEV-END
-      if (captchaNeeded) {
-        setNeedCaptcha(true);
+      setLoginTicket(null);
+      setCaptchaEpoch((n) => n + 1);
+      if (needsCaptcha(e)) {
+        setCaptchaRequired(true);
       }
-      if (needCaptcha) {
-        // The consumed captcha is single-use — ask for a fresh one.
-        setVerified(null);
-        setCaptchaEpoch((n) => n + 1);
-      }
+      setError(e);
     } finally {
       setSubmitting(false);
     }
   };
 
-  // SAND-DEV-BEGIN
-  const handleOtherAccount = () => {
-    setIsPlainLogin(true);
+  const enterDev = async () => {
+    setDevSubmitting(true);
     setError(null);
+    try {
+      if (!import.meta.env.DEV) {
+        return;
+      }
+      const { devLogin: enterDevelopmentSession } = await import('@/api/devLoginApi');
+      await enterDevelopmentSession();
+      finishLogin(redirectTarget);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setDevSubmitting(false);
+    }
   };
-  // SAND-DEV-END
 
-  const showForgot = () => {
-    Modal.info({
-      title: t('login.forgotTitle'),
-      content: t('login.forgotContent'),
-    });
-  };
-
-  // SAND-DEV-BEGIN
-  if (dev === null) {
-    return (
-      <div
-        className="flex min-h-screen items-center justify-center"
-        style={{ background: 'var(--semi-color-bg-0)' }}
-      >
-        <Spin size="large" />
-      </div>
-    );
-  }
-  // SAND-DEV-END
-
-  let captchaVisible = needCaptcha;
-  let showPlainSubmit = true;
-  // SAND-DEV-BEGIN
-  captchaVisible = captchaVisible && !devMode;
-  showPlainSubmit = !devEntry;
-  // SAND-DEV-END
+  useEffect(() => {
+    if (autoDev && devMode && !autoDevTried.current) {
+      autoDevTried.current = true;
+      void enterDev();
+    }
+    // enterDev 每次渲染都会换新引用；自动进入只需凭 devMode 触发一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoDev, devMode]);
 
   return (
-    <div
-      className="flex min-h-screen flex-col"
-      style={{ background: 'var(--semi-color-bg-0)' }}
-    >
-      {/* SAND-DEV-BEGIN */}
-      {devMode ? (
-        <Banner
-          type="warning"
-          fullMode
-          description={t('login.devBanner')}
-          closeIcon={null}
-        />
-      ) : null}
-      {/* SAND-DEV-END */}
-
-      <AuthTopBar />
-
-      <div className="flex flex-1">
-        <LoginLeftView className="hidden lg:flex" />
-        <div className="flex flex-1 items-center justify-center">
-          <Card style={{ width: 400 }} shadows="hover">
-            <div className="flex flex-col items-center gap-2 pb-4">
-              {env.appLogo ? (
-                <img src={env.appLogo} alt={env.appName} style={{ height: 44 }} />
-              ) : (
-                <IconSemiLogo size="extra-large" style={{ color: 'var(--semi-color-primary)' }} />
-              )}
-              <Typography.Title heading={4} style={{ margin: 0 }}>
-                {env.appName}
-              </Typography.Title>
-              <Typography.Text type="secondary" size="small">
-                {t('login.subtitle')}
-              </Typography.Text>
-            </div>
-
-            {error ? (
-              <Banner
-                type="danger"
-                fullMode={false}
-                description={error}
-                style={{ marginBottom: 12 }}
-                closeIcon={null}
-              />
-            ) : null}
-
-            <Form
-              /* SAND-DEV-BEGIN */
-              key={devEntry ? 'dev' : 'plain'}
-              initValues={
-                devEntry
-                  ? ({
-                      username: dev?.username ?? '',
-                      password: DEV_PASSWORD_PLACEHOLDER,
-                    } as Record<string, unknown>)
-                  : undefined
-              }
-              /* SAND-DEV-END */
-              onSubmit={(values) => {
-                // SAND-DEV-BEGIN
-                if (devEntry) {
-                  void handleDevEnter();
-                  return;
-                }
-                // SAND-DEV-END
-                void handleSubmit(values as Record<string, unknown>);
-              }}
-              getFormApi={(api) => {
-                formApi.current = api as FormApi<Record<string, unknown>>;
-              }}
-            >
-              <Form.Input
-                field="username"
-                label={t('login.username')}
-                placeholder={t('login.usernamePlaceholder')}
-                rules={[{ required: true, message: t('login.usernamePlaceholder') }]}
-              />
-              <Form.Input
-                field="password"
-                type="password"
-                label={t('login.password')}
-                placeholder={t('login.passwordPlaceholder')}
-                rules={[{ required: true, message: t('login.passwordPlaceholder') }]}
-              />
-
-              {captchaVisible ? (
-                <div className="pb-2">
-                  <ClickCaptcha
-                    key={captchaEpoch}
-                    onVerified={(captchaId, points) => setVerified({ captchaId, points })}
-                  />
-                </div>
-              ) : null}
-
-              {/* SAND-DEV-BEGIN */}
-              {devEntry ? (
-                <>
-                  <Button
-                    autoFocus
-                    htmlType="submit"
-                    type="primary"
-                    theme="solid"
-                    block
-                    loading={submitting}
-                  >
-                    {submitting ? t('login.devEntering') : t('login.devEnter')}
-                  </Button>
-                  <div className="flex justify-center pt-3">
-                    <Button theme="borderless" size="small" onClick={handleOtherAccount}>
-                      {t('login.devOtherAccount')}
-                    </Button>
-                  </div>
-                </>
-              ) : null}
-              {/* SAND-DEV-END */}
-              {showPlainSubmit ? (
-                <>
-                  <Button
-                    htmlType="submit"
-                    type="primary"
-                    theme="solid"
-                    block
-                    loading={submitting}
-                  >
-                    {submitting ? t('login.submitting') : t('login.submit')}
-                  </Button>
-                  <div className="flex justify-end pt-3">
-                    <Button theme="borderless" size="small" onClick={showForgot}>
-                      {t('login.forgot')}
-                    </Button>
-                  </div>
-                </>
-              ) : null}
-            </Form>
-          </Card>
+    <div className="flex min-h-screen items-center justify-center bg-[var(--semi-color-fill-0)] px-4">
+      <Card className="w-full" style={{ maxWidth: 420 }}>
+        <div className="mb-6">
+          <Typography.Title heading={3} style={{ marginBottom: 8 }}>
+            {t('login.title')}
+          </Typography.Title>
+          <Typography.Text type="secondary">{t('login.subtitle')}</Typography.Text>
         </div>
-      </div>
+
+        <Form<LoginFormValues>
+          onSubmit={(values) => void submitLogin(values)}
+          layout="vertical"
+        >
+          <Form.Input
+            field="username"
+            label={t('login.username')}
+            placeholder={t('login.usernamePlaceholder')}
+            autoComplete="username"
+            disabled={submitting || devSubmitting}
+            rules={[{ required: true, message: t('login.usernamePlaceholder') }]}
+          />
+          <Form.Input
+            field="password"
+            type="password"
+            label={t('login.password')}
+            placeholder={t('login.passwordPlaceholder')}
+            autoComplete="current-password"
+            disabled={submitting || devSubmitting}
+            rules={[{ required: true, message: t('login.passwordPlaceholder') }]}
+          />
+
+          {captchaRequired ? (
+            <div className="mb-4">
+              <ClickCaptcha
+                key={captchaEpoch}
+                onVerified={(ticket) => {
+                  setLoginTicket(ticket);
+                }}
+              />
+            </div>
+          ) : null}
+
+          {error ? (
+            <div className="mb-4 rounded-sm border border-[var(--semi-color-danger-light-default)] bg-[var(--semi-color-danger-light-default)] px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Typography.Text type="danger">
+                  {readableError(error, t('common:errors.system.message'))}
+                </Typography.Text>
+                {lastValues ? (
+                  <Button
+                    size="small"
+                    disabled={submitting || devSubmitting}
+                    onClick={() => void submitLogin(lastValues)}
+                  >
+                    {t('common:actions.retry')}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          <Button
+            htmlType="submit"
+            type="primary"
+            theme="solid"
+            block
+            size="large"
+            loading={submitting}
+            disabled={devSubmitting}
+          >
+            {submitting ? t('login.submitting') : t('login.submit')}
+          </Button>
+        </Form>
+
+        <div className="mt-3 flex justify-end">
+          <Button
+            type="tertiary"
+            theme="borderless"
+            size="small"
+            onClick={() =>
+              Modal.info({
+                title: t('login.forgotTitle'),
+                content: t('login.forgotContent'),
+              })
+            }
+          >
+            {t('login.forgot')}
+          </Button>
+        </div>
+
+        {devMode ? (
+          <div className="mt-6 border-t border-[var(--semi-color-border)] pt-4">
+            <Typography.Text type="warning" size="small">
+              {t('login.devBanner')}
+            </Typography.Text>
+            <Button
+              className="mt-3"
+              block
+              loading={devSubmitting}
+              disabled={submitting}
+              onClick={() => void enterDev()}
+            >
+              {devSubmitting ? t('login.devEntering') : t('login.devEnter')}
+            </Button>
+          </div>
+        ) : null}
+      </Card>
     </div>
   );
 }
+
+export default LoginPage;

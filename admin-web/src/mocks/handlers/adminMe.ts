@@ -37,14 +37,12 @@ function principalToUser(principal: { username: string; nickname: string; permis
 
 // key → 需要的权限；未列出的节点（group/link）不设权限要求。
 const MENU_PERMISSION: Record<string, string> = {
-  home: 'workbench:view',
   'system:user': 'system:user:index',
   'system:dept': 'system:dept:index',
   'system:post': 'system:post:index',
   'system:role': 'system:role:index',
   'system:menu': 'system:menu:index',
   'system:task': 'system:task:index',
-  preferences: 'preferences:view',
   'system:dict': 'system:dict:index',
   'system:file': 'system:file:index',
   'system:announcement': 'system:announcement:index',

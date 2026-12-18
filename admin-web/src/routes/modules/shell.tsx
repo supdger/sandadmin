@@ -14,12 +14,12 @@ const routes: RouteObject[] = [
   {
     path: '/',
     element: <WorkbenchPage />,
-    handle: { title: 'workbench.title', permission: 'workbench:view' },
+    handle: { title: 'workbench.title' },
   },
   {
     path: '/preferences',
     element: <PreferencesPage />,
-    handle: { title: 'preferences.title', permission: 'preferences:view' },
+    handle: { title: 'preferences.title' },
   },
   {
     path: '/result/success',

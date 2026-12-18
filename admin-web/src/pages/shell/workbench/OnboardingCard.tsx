@@ -10,9 +10,8 @@ import { LoadError } from './LoadError';
 const ONBOARDING_QUERY_KEY = ['dashboard', 'onboarding'] as const;
 
 const STEP_LINKS: Record<string, string> = {
-  add_user: '/permission/user',
-  set_roles: '/permission/role',
-  connect_ai: '/plugin/sand-ai/provider',
+  add_user: '/system/user',
+  set_roles: '/system/role',
 };
 
 /**

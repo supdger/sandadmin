@@ -6,14 +6,14 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
 import { getCaptcha, verifyCaptcha } from '@/api/auth';
-import { SystemErrorNotice } from '@/components/SystemErrorNotice';
-import { apiErrorMessage } from '@/lib/apiClient';
+import { AdminErrorNotice } from '@/components/AdminErrorNotice';
+import { adminErrorMessage } from '@/lib/adminError';
 
 const CHAR_COUNT = 3;
 
 export interface ClickCaptchaProps {
   /** Called once the backend accepts the clicked points. */
-  onVerified: (captchaId: string, points: number[]) => void;
+  onVerified: (loginTicket: string) => void;
 }
 
 /**
@@ -25,13 +25,13 @@ export interface ClickCaptchaProps {
 export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
   const { t } = useTranslation('auth');
   const boxRef = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
   const [epoch, setEpoch] = useState(1);
   const [points, setPoints] = useState<number[]>([]);
   const [verifying, setVerifying] = useState(false);
   const [passed, setPassed] = useState(false);
   const [failed, setFailed] = useState(false);
-  // Backend rejections carry their own plain-language reason; a bare `false`
-  // result has none and falls back to the generic copy.
+  // 后端拒绝时自带白话原因；异常文案缺失时用通用兜底。
   const [failMessage, setFailMessage] = useState<string | null>(null);
 
   const captchaQuery = useQuery({
@@ -63,23 +63,24 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
 
     if (next.length === CHAR_COUNT * 2) {
       setVerifying(true);
-      verifyCaptcha(captcha.captchaId, next)
-        .then((ok) => {
+      // 用户点击的是 CSS 显示坐标；服务端按原图像素校验。图片被 responsive
+      // 样式缩放时按比例换算，未缩放或 jsdom 拿不到 naturalWidth 时比例为 1。
+      const image = imageRef.current;
+      const widthScale = image && rect?.width ? (image.naturalWidth || rect.width) / rect.width : 1;
+      const heightScale = image && rect?.height ? (image.naturalHeight || rect.height) / rect.height : 1;
+      const serverPoints = next.map((value, index) =>
+        Math.round(value * (index % 2 === 0 ? widthScale : heightScale)),
+      );
+      verifyCaptcha(captcha.captcha_id, serverPoints)
+        .then((ticket) => {
           setVerifying(false);
-          if (ok) {
-            setPassed(true);
-            onVerified(captcha.captchaId, next);
-          } else {
-            setFailed(true);
-            setFailMessage(null);
-            setEpoch((n) => n + 1);
-            setPoints([]);
-          }
+          setPassed(true);
+          onVerified(ticket);
         })
         .catch((e: unknown) => {
           setVerifying(false);
           setFailed(true);
-          setFailMessage(apiErrorMessage(e, t('login.captchaFailed')));
+          setFailMessage(adminErrorMessage(e, t('login.captchaFailed')));
           setEpoch((n) => n + 1);
           setPoints([]);
         });
@@ -100,7 +101,7 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
       >
         {captchaQuery.isError ? (
           <div className="flex items-center justify-center" style={{ width: 300, height: 160 }}>
-            <SystemErrorNotice
+            <AdminErrorNotice
               error={captchaQuery.error}
               onRetry={() => void captchaQuery.refetch()}
               fallback={<Spin />}
@@ -108,9 +109,10 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
           </div>
         ) : captcha ? (
           <img
+            ref={imageRef}
             data-testid="captcha-image"
-            data-captcha-id={captcha.captchaId}
-            src={captcha.imageDataUrl}
+            data-captcha-id={captcha.captcha_id}
+            src={captcha.image_data_url}
             alt={t('login.captchaTip')}
             draggable={false}
             style={{ display: 'block', userSelect: 'none' }}

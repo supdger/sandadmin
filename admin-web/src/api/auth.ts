@@ -1,86 +1,77 @@
-// 遗留（FE0 登录流）：仍走旧 apiClient + 旧信封。v1 契约的登录是 Cookie
-// 会话制且返回结构不同（{user, must_change_password, first_setup} 无 token），
-// 登录页改造属 FE0 范围；本文件不得再扩大对旧 client 的依赖。
-// /me 已由 api/v1/me.ts 接管（adminClient + v1 信封）。
-import { apiGet, apiPost } from '@/lib/apiClient';
-import { clearToken, setToken } from '@/lib/authToken';
+// 认证入口按 v1 Cookie 会话写：登录、验证码、登出都走 /api/admin/v1，
+// 响应体不携带 token。
+
+import { adminGet, adminPost } from '@/lib/adminClient';
+import { setToken } from '@/lib/authToken';
 
 export interface LoginParams {
   username: string;
   password: string;
-  captchaId?: string;
-  captchaAnswer?: number[];
+  loginTicket?: string;
 }
 
-// 后端发牌响应为 snake_case；前端不做 case 转换。本机令牌兜底无 expires_in/refresh_token。
 export interface LoginResult {
-  token_type: string;
-  access_token: string;
-  refresh_token?: string;
-  expires_in?: number;
-  must_change_password: boolean;
+  user?: {
+    id?: string;
+    username?: string;
+    nickname?: string;
+    must_change_password?: boolean;
+  };
+  must_change_password?: boolean;
+  first_setup?: boolean;
 }
 
-// SAND-DEV-BEGIN
-export interface DevLoginAvailability {
-  available: boolean;
-  username?: string;
-}
-// SAND-DEV-END
-
-export interface PasswordPolicy {
-  minLength: number;
-  requireMixedCase: boolean;
-  requireDigit: boolean;
-  requireSymbol: boolean;
-  historyCheckCount: number;
+interface CaptchaChallengePayload {
+  captcha_id?: string;
+  image_data_url?: string;
 }
 
-export async function login(p: LoginParams): Promise<LoginResult> {
-  const data = await apiPost<LoginResult>('/auth/login', p);
-  setToken(data.access_token);
-  return data;
+export interface CaptchaChallenge {
+  captcha_id: string;
+  image_data_url: string;
 }
 
-// SAND-DEV-BEGIN
-// 查询失败一律按不可用处理：开发体验是附加能力，不能让登录页因为它打不开。
-export async function getDevLoginAvailable(): Promise<DevLoginAvailability> {
-  try {
-    return await apiGet<DevLoginAvailability>('/auth/dev-login/available');
-  } catch {
-    return { available: false };
+interface CaptchaVerifyPayload {
+  login_ticket?: string;
+}
+
+export async function getCaptcha(): Promise<CaptchaChallenge> {
+  const data = await adminGet<CaptchaChallengePayload>('/auth/captcha');
+  const captchaId = data.captcha_id;
+  const imageUrl = data.image_data_url;
+  if (!captchaId || !imageUrl) {
+    throw new Error('验证码响应格式不完整');
   }
+  return { captcha_id: captchaId, image_data_url: imageUrl };
 }
 
-// 成功响应与 login() 同构，复用同一解析与写令牌路径；不可用时后端回 HTTP 404。
-export async function devLogin(): Promise<LoginResult> {
-  const data = await apiPost<LoginResult>('/auth/dev-login');
-  setToken(data.access_token);
-  return data;
+/** 点选验证码验证成功后返回一次性 login_ticket，登录时随账号密码提交。 */
+export async function verifyCaptcha(captchaId: string, points: number[]): Promise<string> {
+  const data = await adminPost<CaptchaVerifyPayload>('/auth/captcha/verify', {
+    captcha_id: captchaId,
+    points,
+  });
+  const ticket = data.login_ticket;
+  if (!ticket) {
+    throw new Error('验证码响应格式不完整');
+  }
+  return ticket;
 }
-// SAND-DEV-END
+
+export async function login(params: LoginParams): Promise<LoginResult> {
+  return adminPost<LoginResult>('/auth/login', {
+    username: params.username,
+    password: params.password,
+    ...(params.loginTicket ? { login_ticket: params.loginTicket } : {}),
+  });
+}
 
 export async function logout(): Promise<void> {
   try {
-    await apiPost('/auth/logout');
+    await adminPost('/auth/logout');
   } finally {
-    clearToken();
+    if (import.meta.env.DEV) {
+      setToken(null);
+    }
   }
-}
-
-/** The UI only fetches a captcha once the failure counter reaches 3. */
-export function getCaptcha(): Promise<{ captchaId: string; imageDataUrl: string }> {
-  return apiGet('/auth/captcha');
-}
-
-export function verifyCaptcha(captchaId: string, points: number[]): Promise<boolean> {
-  return apiPost<boolean>('/auth/captcha/verify', { captchaId, points });
-}
-
-export function getPasswordPolicy(): Promise<PasswordPolicy> {
-  return apiGet('/auth/password/policy');
-}
-
-export function forceChangePassword(oldPassword: string, newPassword: string): Promise<void> {
-  return apiPost('/auth/password/force-change', { oldPassword, newPassword });
 }

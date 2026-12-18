@@ -68,3 +68,47 @@ export function toNavItems(menus: MyMenuNode[], depth = 0): NavItems {
     return { itemKey: target ?? item.key, text: resolveMenuTitle(item), icon };
   });
 }
+
+// 后端当前把部分系统入口先下发再靠页面 403 拦截；这里按同一权限码兜底隐藏，
+// 避免管理员看到一堆点进去没有权限的入口。插件菜单权限规则由插件宿主控制，不猜。
+const SYSTEM_MENU_PERMISSIONS: Record<string, string> = {
+  'system:user': 'system:user:index',
+  'system:dept': 'system:dept:index',
+  'system:post': 'system:post:index',
+  'system:role': 'system:role:index',
+  'system:menu': 'system:menu:index',
+  'system:dict': 'system:dict:index',
+  'system:announcement': 'system:announcement:index',
+  'system:file': 'system:file:index',
+  'system:task': 'system:task:index',
+  'system:plugin': 'system:plugin:index',
+  'system:update': 'system:update:index',
+};
+
+function menuVisible(item: MyMenuNode, permissions: Set<string>): boolean {
+  const required = SYSTEM_MENU_PERMISSIONS[item.key];
+  return required === undefined || permissions.has(required) || permissions.has('*');
+}
+
+/** 递归隐藏没有权限的系统菜单；空分组一并去掉。 */
+export function filterMenuTree(
+  menus: MyMenuNode[],
+  permissionCodes: readonly string[] | undefined,
+): MyMenuNode[] {
+  if (permissionCodes === undefined) {
+    return menus;
+  }
+  const permissions = new Set(permissionCodes);
+  const walk = (items: MyMenuNode[]): MyMenuNode[] =>
+    items.flatMap((item) => {
+      if (!menuVisible(item, permissions)) {
+        return [];
+      }
+      const children = item.children ? walk(item.children) : undefined;
+      if (item.type === 'group' && (!children || children.length === 0)) {
+        return [];
+      }
+      return [{ ...item, children }];
+    });
+  return walk(menus);
+}
