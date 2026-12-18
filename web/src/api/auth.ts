@@ -8,6 +8,8 @@ import type { User } from '@/api/v1/users';
 export interface LoginParams {
   username: string;
   password: string;
+  /** 点选验证码核验通过后服务端承认的一次性票据。 */
+  loginTicket?: string;
 }
 
 /** `/api/admin/v1/auth/login` 的 data；session token 只在 Set-Cookie 中。 */
@@ -44,7 +46,11 @@ export interface PasswordPolicy {
 }
 
 export function login(p: LoginParams): Promise<LoginResult> {
-  return adminPost<LoginResult>('/auth/login', p);
+  return adminPost<LoginResult>('/auth/login', {
+    username: p.username,
+    password: p.password,
+    login_ticket: p.loginTicket,
+  });
 }
 
 export function getAuthMe(): Promise<User> {
@@ -77,13 +83,19 @@ export async function logout(): Promise<void> {
   }
 }
 
-/** The UI only fetches a captcha once the failure counter reaches 3. */
+/** 密码登录固定先过点选验证；核验票据一次性，后端原子消费。 */
 export function getCaptcha(): Promise<{ captchaId: string; imageDataUrl: string }> {
-  return apiGet('/auth/captcha');
+  return adminGet('/auth/captcha');
 }
 
-export function verifyCaptcha(captchaId: string, points: number[]): Promise<boolean> {
-  return apiPost<boolean>('/auth/captcha/verify', { captchaId, points });
+interface CaptchaVerifyResult {
+  verified: boolean;
+  login_ticket: string;
+}
+
+export async function verifyCaptcha(captchaId: string, points: number[]): Promise<boolean> {
+  const result = await adminPost<CaptchaVerifyResult>('/auth/captcha/verify', { captchaId, points });
+  return result.verified === true;
 }
 
 interface PasswordPolicyPayload {

@@ -13,6 +13,7 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Module\Org\UserService;
 
@@ -26,10 +27,126 @@ final class LoginService
         . '$' . 'SjQ1QWk5eTJyRnJCTS5WeA'
         . '$' . 'j/Eup5Qszhml7OXk9aTlXOdEXz9kHv/1cmhg+PC5JIU';
 
+    private const CAPTCHA_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    private const CAPTCHA_WIDTH = 300;
+    private const CAPTCHA_HEIGHT = 160;
+    private const CAPTCHA_COUNT = 3;
+    private const CAPTCHA_TOLERANCE = 40;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly UserService $users,
     ) {
+    }
+
+    /** @return array{captchaId: string, imageDataUrl: string} */
+    public function createCaptcha(): array
+    {
+        $dialect = SqlDialect::fromConnection($this->connection);
+        $this->connection->executeStatement(
+            'DELETE FROM sand_system_login_captcha WHERE expire_time <= CURRENT_TIMESTAMP',
+        );
+        $key = bin2hex(random_bytes(32));
+        $positions = [];
+        $usedX = [];
+        for ($index = 0; $index < self::CAPTCHA_COUNT; $index++) {
+            $x = 0;
+            for ($attempt = 0; $attempt < 10; $attempt++) {
+                $x = random_int(50, self::CAPTCHA_WIDTH - 50);
+                $clear = true;
+                foreach ($usedX as $previous) {
+                    if (abs($previous - $x) <= 70) {
+                        $clear = false;
+                        break;
+                    }
+                }
+                if ($clear) {
+                    break;
+                }
+            }
+            $usedX[] = $x;
+            $positions[] = [
+                'x' => $x,
+                'y' => random_int(55, self::CAPTCHA_HEIGHT - 45),
+                'char' => self::CAPTCHA_CHARS[random_int(0, strlen(self::CAPTCHA_CHARS) - 1)],
+            ];
+        }
+        usort($positions, static fn (array $left, array $right): int => $left['x'] <=> $right['x']);
+        $centers = [];
+        $chars = [];
+        foreach ($positions as $position) {
+            $centers[] = $position['x'];
+            $centers[] = $position['y'];
+            $chars[] = $position['char'];
+        }
+        $this->connection->executeStatement(
+            'INSERT INTO sand_system_login_captcha (id, captcha_key, centers_json, expire_time)'
+            . ' VALUES (:id, :key, ' . $dialect->jsonParameter(':centers') . ', CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(5, 'minute') . ')',
+            [
+                'id' => SnowflakeRuntime::next(),
+                'key' => $key,
+                'centers' => json_encode($centers, JSON_THROW_ON_ERROR),
+            ],
+        );
+
+        return ['captchaId' => $key, 'imageDataUrl' => $this->captchaImage($chars, $centers)];
+    }
+
+    /**
+     * 核验请求本身原子作废挑战：对、错、并发抢答都只允许第一次生效。
+     *
+     * @param list<int> $points
+     */
+    public function verifyCaptcha(string $captchaId, array $points): bool
+    {
+        if (preg_match('/\A[0-9a-f]{64}\z/', $captchaId) !== 1 || count($points) !== self::CAPTCHA_COUNT * 2) {
+            return false;
+        }
+        $row = $this->connection->fetchAssociative(
+            'SELECT id, centers_json FROM sand_system_login_captcha'
+            . ' WHERE captcha_key = :key AND consume_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
+            ['key' => $captchaId],
+        );
+        if (!is_array($row)) {
+            return false;
+        }
+        $rawCenters = $row['centers_json'] ?? null;
+        $centers = is_array($rawCenters) ? $rawCenters : (is_string($rawCenters) ? json_decode($rawCenters, true) : null);
+        $passed = is_array($centers) && count($centers) === self::CAPTCHA_COUNT * 2;
+        $centerValues = [];
+        if ($passed) {
+            foreach ($centers as $center) {
+                if (!is_numeric($center)) {
+                    $passed = false;
+                    break;
+                }
+                $centerValues[] = (int) $center;
+            }
+        }
+        if ($passed) {
+            for ($index = 0; $index < self::CAPTCHA_COUNT; $index++) {
+                $x = $points[$index * 2];
+                $y = $points[$index * 2 + 1];
+                if ($x < 0 || $x > self::CAPTCHA_WIDTH || $y < 0 || $y > self::CAPTCHA_HEIGHT) {
+                    $passed = false;
+                    break;
+                }
+                $dx = $x - $centerValues[$index * 2];
+                $dy = $y - $centerValues[$index * 2 + 1];
+                if (($dx * $dx) + ($dy * $dy) > self::CAPTCHA_TOLERANCE * self::CAPTCHA_TOLERANCE) {
+                    $passed = false;
+                    break;
+                }
+            }
+        }
+        $dialect = SqlDialect::fromConnection($this->connection);
+        $changed = $this->connection->executeStatement(
+            'UPDATE sand_system_login_captcha SET verified = :verified, consume_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP'
+            . ' WHERE id = :id AND consume_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
+            ['verified' => $dialect->booleanValue($passed), 'id' => self::intValue($row['id'] ?? null)],
+        );
+
+        return $changed === 1 && $passed;
     }
 
     /**
@@ -40,6 +157,7 @@ final class LoginService
     public function login(
         string $username,
         string $password,
+        ?string $loginTicket,
         ?string $ip,
         ?string $device,
         ?string $userAgent,
@@ -47,6 +165,11 @@ final class LoginService
         $username = trim($username);
         if ($username === '' || $password === '') {
             throw self::invalidCredential();
+        }
+        // 一次性 login_ticket 先独立短事务消费；密码、用户状态和后续会话成败都不能重用票据。
+        if (!$this->consumeCaptchaTicket($loginTicket)) {
+            $this->writeLoginLog(null, $username, false, 'captcha_failed', $ip, $device, $userAgent);
+            throw self::invalidCaptcha();
         }
         $user = $this->findUser($username);
         if ($user === null) {
@@ -123,6 +246,19 @@ final class LoginService
         );
     }
 
+    private function consumeCaptchaTicket(?string $captchaId): bool
+    {
+        if (!is_string($captchaId) || preg_match('/\A[0-9a-f]{64}\z/', $captchaId) !== 1) {
+            return false;
+        }
+
+        return $this->connection->executeStatement(
+            'DELETE FROM sand_system_login_captcha'
+            . ' WHERE captcha_key = :key AND verified = true AND consume_time IS NOT NULL AND expire_time > CURRENT_TIMESTAMP',
+            ['key' => $captchaId],
+        ) === 1;
+    }
+
     /** @return array<string, mixed>|null */
     private function findUser(string $username): ?array
     {
@@ -156,6 +292,18 @@ final class LoginService
         );
     }
 
+    private static function invalidCaptcha(): AuthLoginException
+    {
+        $message = ErrorText::forCode(ErrorCodeRegistry::CAPTCHA_INVALID);
+
+        return new AuthLoginException(
+            ErrorCodeRegistry::CAPTCHA_INVALID,
+            $message,
+            ['captcha' => [$message]],
+            422,
+        );
+    }
+
     private static function invalidCredential(): AuthLoginException
     {
         $message = ErrorText::forCode(ErrorCodeRegistry::CREDENTIAL_INVALID);
@@ -166,6 +314,117 @@ final class LoginService
             ['password' => [$message]],
             401,
         );
+    }
+
+    /**
+     * @param list<string> $chars
+     * @param list<int> $centers
+     */
+    private function captchaImage(array $chars, array $centers): string
+    {
+        if (!function_exists('imagecreatetruecolor') || !function_exists('imagettftext')) {
+            throw new \RuntimeException('captcha_gd_unavailable');
+        }
+        $image = imagecreatetruecolor(self::CAPTCHA_WIDTH, self::CAPTCHA_HEIGHT);
+        if ($image === false) {
+            throw new \RuntimeException('captcha_image_unavailable');
+        }
+        $background = imagecolorallocate($image, 247, 248, 250);
+        $noiseColor = imagecolorallocate($image, 200, 205, 215);
+        if ($background === false || $noiseColor === false) {
+            imagedestroy($image);
+            throw new \RuntimeException('captcha_image_unavailable');
+        }
+        imagefill($image, 0, 0, $background);
+        for ($index = 0; $index < 14; $index++) {
+            imageellipse(
+                $image,
+                random_int(0, self::CAPTCHA_WIDTH),
+                random_int(0, self::CAPTCHA_HEIGHT),
+                random_int(4, 12),
+                random_int(4, 12),
+                $noiseColor,
+            );
+        }
+        for ($index = 0; $index < 6; $index++) {
+            imageline(
+                $image,
+                random_int(0, self::CAPTCHA_WIDTH),
+                random_int(0, self::CAPTCHA_HEIGHT),
+                random_int(0, self::CAPTCHA_WIDTH),
+                random_int(0, self::CAPTCHA_HEIGHT),
+                $noiseColor,
+            );
+        }
+        $palette = [
+            [22, 93, 255],
+            [60, 120, 40],
+            [180, 80, 40],
+            [120, 60, 160],
+            [30, 30, 30],
+        ];
+        foreach ($chars as $index => $char) {
+            [$red, $green, $blue] = $palette[$index % count($palette)];
+            $color = imagecolorallocate($image, $red, $green, $blue);
+            if ($color === false) {
+                imagedestroy($image);
+                throw new \RuntimeException('captcha_image_unavailable');
+            }
+            $font = $this->captchaFont();
+            $size = 28;
+            $rotate = random_int(-20, 20);
+            $box = imagettfbbox($size, $rotate, $font, $char);
+            if (!is_array($box)) {
+                imagedestroy($image);
+                throw new \RuntimeException('captcha_image_unavailable');
+            }
+            $xs = [];
+            $ys = [];
+            foreach ([0, 2, 4, 6] as $offset) {
+                $value = $box[$offset] ?? null;
+                if (!is_numeric($value)) {
+                    imagedestroy($image);
+                    throw new \RuntimeException('captcha_image_unavailable');
+                }
+                $xs[] = (float) $value;
+            }
+            foreach ([1, 3, 5, 7] as $offset) {
+                $value = $box[$offset] ?? null;
+                if (!is_numeric($value)) {
+                    imagedestroy($image);
+                    throw new \RuntimeException('captcha_image_unavailable');
+                }
+                $ys[] = (float) $value;
+            }
+            $minX = min($xs);
+            $maxX = max($xs);
+            $minY = min($ys);
+            $maxY = max($ys);
+            $x = $centers[$index * 2];
+            $y = $centers[$index * 2 + 1];
+            $textX = (int) round($x - (($minX + $maxX) / 2));
+            $textY = (int) round($y - (($minY + $maxY) / 2));
+            imagettftext($image, $size, $rotate, $textX, $textY, $color, $font, $char);
+        }
+        ob_start();
+        imagepng($image);
+        $png = ob_get_clean();
+        imagedestroy($image);
+        if (!is_string($png) || $png === '') {
+            throw new \RuntimeException('captcha_image_unavailable');
+        }
+
+        return 'data:image/png;base64,' . base64_encode($png);
+    }
+
+    private function captchaFont(): string
+    {
+        $font = dirname(__DIR__, 3) . '/vendor/webman/captcha/src/Font/captcha' . random_int(0, 4) . '.ttf';
+        if (!is_file($font)) {
+            throw new \RuntimeException('captcha_font_unavailable');
+        }
+
+        return $font;
     }
 
     private function truthy(mixed $value): bool

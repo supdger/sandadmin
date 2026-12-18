@@ -22,6 +22,7 @@ import { env } from '@/config/env';
 import { apiErrorMessage, ApiError } from '@/lib/apiClient';
 import { adminErrorMessage } from '@/lib/adminError';
 import { AuthTopBar } from './AuthTopBar';
+import { ClickCaptcha } from './ClickCaptcha';
 import { LoginLeftView } from './LoginLeftView';
 
 // SAND-DEV-BEGIN
@@ -43,6 +44,8 @@ export default function LoginPage() {
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [loginTicket, setLoginTicket] = useState<string | null>(null);
+  const [captchaEpoch, setCaptchaEpoch] = useState(1);
   // SAND-DEV-BEGIN
   // null while the availability request is in flight — nothing renders until
   // the backend has answered, so production never flashes dev elements.
@@ -122,12 +125,18 @@ export default function LoginPage() {
       return;
     }
 
+    if (loginTicket === null) {
+      setError(t('login.captchaRequired'));
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
     try {
       const res = await login({
         username: parsed.data.username,
         password: parsed.data.password,
+        loginTicket,
       });
       if (res.must_change_password) {
         navigate('/force-change-password', { replace: true });
@@ -137,6 +146,9 @@ export default function LoginPage() {
     } catch (e) {
       const message = adminErrorMessage(e, apiErrorMessage(e, t('login.failed')));
       setError(message);
+      // 票据在服务端一次性消费；无论口令对错都不能拿旧票继续提交。
+      setLoginTicket(null);
+      setCaptchaEpoch((n) => n + 1);
     } finally {
       setSubmitting(false);
     }
@@ -258,6 +270,15 @@ export default function LoginPage() {
                 placeholder={t('login.passwordPlaceholder')}
                 rules={[{ required: true, message: t('login.passwordPlaceholder') }]}
               />
+
+              {showPlainSubmit ? (
+                <ClickCaptcha
+                  key={captchaEpoch}
+                  onVerified={(captchaId) => {
+                    setLoginTicket(captchaId);
+                  }}
+                />
+              ) : null}
 
               {/* SAND-DEV-BEGIN */}
               {devEntry ? (

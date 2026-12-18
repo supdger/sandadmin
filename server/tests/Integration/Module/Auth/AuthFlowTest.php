@@ -32,6 +32,7 @@ final class AuthFlowTest extends OrgCase
         }
         IntegrationSnowflakeFactory::ensureRuntime();
         $this->conn->executeStatement('DELETE FROM sand_system_session');
+        $this->conn->executeStatement('DELETE FROM sand_system_login_captcha');
         $this->conn->executeStatement('DELETE FROM sand_system_login_log');
         $this->conn->executeStatement('DELETE FROM sand_system_installation');
     }
@@ -64,7 +65,7 @@ final class AuthFlowTest extends OrgCase
         (new AdminInitializer($this->conn))->initialize('admin', $password, '13900001111');
         $service = new LoginService($this->conn, $this->users());
 
-        $result = $service->login('admin', $password, '127.0.0.1', 'phpunit', 'phpunit');
+        $result = $service->login('admin', $password, $this->verifiedTicket($service), '127.0.0.1', 'phpunit', 'phpunit');
         self::assertSame('Bearer', $result['token_type']);
         self::assertGreaterThan(0, $result['expires_in']);
         self::assertMatchesRegularExpression('/\A[0-9a-f]{64}\z/', $result['session_token']);
@@ -93,6 +94,58 @@ final class AuthFlowTest extends OrgCase
         }
     }
 
+    public function testMissingCaptchaTicketRejectsBeforePasswordVerification(): void
+    {
+        $password = 'Aa1' . bin2hex(random_bytes(6));
+        (new AdminInitializer($this->conn))->initialize('admin', $password, '13900001111');
+        $service = new LoginService($this->conn, $this->users());
+
+        try {
+            $service->login('admin', $password, null, '127.0.0.1', 'phpunit', 'phpunit');
+            self::fail('缺少一次性验证码票据必须拒绝');
+        } catch (AuthLoginException $error) {
+            self::assertSame(422, $error->httpStatus);
+            self::assertSame('CAPTCHA_INVALID', $error->errorCode);
+        }
+        self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_session'));
+        self::assertSame(1, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_login_log WHERE reason = ?',
+            ['captcha_failed'],
+        ));
+    }
+
+    public function testCaptchaTicketIsSingleUse(): void
+    {
+        $password = 'Aa1' . bin2hex(random_bytes(6));
+        (new AdminInitializer($this->conn))->initialize('admin', $password, '13900001111');
+        $service = new LoginService($this->conn, $this->users());
+        $ticket = $this->verifiedTicket($service);
+
+        $first = $service->login('admin', $password, $ticket, '127.0.0.1', 'phpunit', 'phpunit');
+        self::assertMatchesRegularExpression('/\A[0-9a-f]{64}\z/', $first['session_token']);
+        try {
+            $service->login('admin', $password, $ticket, '127.0.0.1', 'phpunit', 'phpunit');
+            self::fail('同一张验证码票据必须不能复用');
+        } catch (AuthLoginException $error) {
+            self::assertSame(422, $error->httpStatus);
+            self::assertSame('CAPTCHA_INVALID', $error->errorCode);
+        }
+        self::assertSame(1, $this->countRows('SELECT COUNT(*) FROM sand_system_session'));
+    }
+
+    public function testWrongCaptchaConsumesChallenge(): void
+    {
+        $service = new LoginService($this->conn, $this->users());
+        $captcha = $service->createCaptcha();
+        self::assertStringStartsWith('data:image/png;base64,', $captcha['imageDataUrl']);
+        $centers = $this->captchaCenters($captcha['captchaId']);
+        $wrong = $centers;
+        $wrong[0] = $wrong[0] >= 41 ? $wrong[0] - 41 : $wrong[0] + 41;
+
+        self::assertFalse($service->verifyCaptcha($captcha['captchaId'], $wrong));
+        self::assertFalse($service->verifyCaptcha($captcha['captchaId'], $centers));
+    }
+
     public function testBadPasswordDoesNotIssueSession(): void
     {
         $password = 'Aa1' . bin2hex(random_bytes(6));
@@ -100,7 +153,7 @@ final class AuthFlowTest extends OrgCase
         $service = new LoginService($this->conn, $this->users());
 
         try {
-            $service->login('admin', 'wrong-password', '127.0.0.1', 'phpunit', 'phpunit');
+            $service->login('admin', 'wrong-password', $this->verifiedTicket($service), '127.0.0.1', 'phpunit', 'phpunit');
             self::fail('错误口令必须拒绝');
         } catch (AuthLoginException $error) {
             self::assertSame(401, $error->httpStatus);
@@ -120,7 +173,7 @@ final class AuthFlowTest extends OrgCase
         $service = new LoginService($this->conn, $this->users());
 
         try {
-            $service->login('admin', $password, '127.0.0.1', 'phpunit', 'phpunit');
+            $service->login('admin', $password, $this->verifiedTicket($service), '127.0.0.1', 'phpunit', 'phpunit');
             self::fail('空口令哈希必须拒绝');
         } catch (AuthLoginException $error) {
             self::assertSame(401, $error->httpStatus);
@@ -132,28 +185,59 @@ final class AuthFlowTest extends OrgCase
         ));
     }
 
-    public function testMissingMysqlIdLeaseReturnsDependencyFailure(): void
+    public function testMissingIdLeaseMatchesDialectSessionContract(): void
     {
-        if (!SqlDialect::fromConnection($this->conn)->isMysql()) {
-            self::markTestSkipped('只有 MySQL 兼容写点需要显式发号');
-        }
+        $isMysql = SqlDialect::fromConnection($this->conn)->isMysql();
         $password = 'Aa1' . bin2hex(random_bytes(6));
         (new AdminInitializer($this->conn))->initialize('admin', $password, '13900001111');
         $service = new LoginService($this->conn, $this->users());
+        $ticket = $this->verifiedTicket($service);
         SnowflakeRuntime::reset();
 
         try {
-            try {
-                $service->login('admin', $password, '127.0.0.1', 'phpunit', 'phpunit');
-                self::fail('缺少发号许可时必须按依赖不可用拒绝');
-            } catch (AuthLoginException $error) {
-                self::assertSame(503, $error->httpStatus);
-                self::assertSame('DEPENDENCY_UNAVAILABLE', $error->errorCode);
+            if ($isMysql) {
+                try {
+                    $service->login('admin', $password, $ticket, '127.0.0.1', 'phpunit', 'phpunit');
+                    self::fail('MySQL 兼容显式发号缺失时必须按依赖不可用拒绝');
+                } catch (AuthLoginException $error) {
+                    self::assertSame(503, $error->httpStatus);
+                    self::assertSame('DEPENDENCY_UNAVAILABLE', $error->errorCode);
+                }
+            } else {
+                $result = $service->login('admin', $password, $ticket, '127.0.0.1', 'phpunit', 'phpunit');
+                self::assertMatchesRegularExpression('/\A[0-9a-f]{64}\z/', $result['session_token']);
             }
         } finally {
             IntegrationSnowflakeFactory::ensureRuntime();
         }
-        self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_session'));
+        self::assertSame($isMysql ? 0 : 1, $this->countRows('SELECT COUNT(*) FROM sand_system_session'));
+    }
+
+    private function verifiedTicket(LoginService $service): string
+    {
+        $captcha = $service->createCaptcha();
+        self::assertTrue($service->verifyCaptcha($captcha['captchaId'], $this->captchaCenters($captcha['captchaId'])));
+
+        return $captcha['captchaId'];
+    }
+
+    /** @return list<int> */
+    private function captchaCenters(string $captchaId): array
+    {
+        $raw = $this->conn->fetchOne(
+            'SELECT centers_json FROM sand_system_login_captcha WHERE captcha_key = ?',
+            [$captchaId],
+        );
+        self::assertIsString($raw);
+        $centers = json_decode($raw, true);
+        self::assertIsArray($centers);
+        $points = [];
+        foreach ($centers as $center) {
+            self::assertIsNumeric($center);
+            $points[] = (int) $center;
+        }
+
+        return $points;
     }
 
     /** @param array<int<0, max>|string, mixed> $params */

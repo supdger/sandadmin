@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
@@ -31,12 +31,29 @@ function renderLogin(entry = '/login') {
   return router;
 }
 
+async function solveCaptcha() {
+  const image = await screen.findByTestId('captcha-image');
+  const captchaId = image.getAttribute('data-captcha-id');
+  expect(captchaId).toBeTruthy();
+  const centers = captchaId ? __authMock.captchaCenters(captchaId) : null;
+  expect(centers).not.toBeNull();
+  const box = screen.getByTestId('captcha-box');
+  for (let index = 0; index < (centers?.length ?? 0); index += 2) {
+    fireEvent.click(box, {
+      clientX: centers?.[index] ?? 0,
+      clientY: centers?.[index + 1] ?? 0,
+    });
+  }
+  await screen.findByTestId('captcha-ok');
+}
+
 async function submitLogin(username: string, password: string) {
   const user = userEvent.setup();
   await user.clear(await screen.findByPlaceholderText('请输入用户名'));
   await user.type(screen.getByPlaceholderText('请输入用户名'), username);
   await user.clear(screen.getByPlaceholderText('请输入密码'));
   await user.type(screen.getByPlaceholderText('请输入密码'), password);
+  await solveCaptcha();
   await user.click(screen.getByRole('button', { name: '登录' }));
 }
 
@@ -76,7 +93,7 @@ describe('LoginPage', () => {
     expect(getToken()).toBeNull();
   });
 
-  it('does not show a captcha for the v1 password login after failed attempts', async () => {
+  it('always requires a fresh captcha ticket for the v1 password login', async () => {
     renderLogin();
     await submitLogin('admin', 'bad-1');
     await screen.findByText('用户名或密码不正确');
@@ -84,7 +101,17 @@ describe('LoginPage', () => {
     await submitLogin('admin', 'bad-3');
 
     expect(await screen.findAllByText('用户名或密码不正确')).not.toHaveLength(0);
-    expect(screen.queryByTestId('captcha-image')).not.toBeInTheDocument();
+    expect(screen.getByTestId('captcha-image')).toBeInTheDocument();
+  });
+
+  it('asks for the click verification before the first password submit', async () => {
+    renderLogin();
+    const user = userEvent.setup();
+    await user.type(await screen.findByPlaceholderText('请输入用户名'), 'admin');
+    await user.type(screen.getByPlaceholderText('请输入密码'), 'Admin@123456');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    expect(await screen.findByText('请先完成图片点选验证')).toBeInTheDocument();
   });
 
   it('shows the rate-limit message when the backend throttles login', async () => {
@@ -126,7 +153,7 @@ describe('LoginPage', () => {
     }
 
     expect(await screen.findByRole('button', { name: '登录' })).toBeEnabled();
-    expect(screen.queryByTestId('captcha-image')).not.toBeInTheDocument();
+    expect(screen.getByTestId('captcha-image')).toBeInTheDocument();
   }, 20000);
 });
 
@@ -220,14 +247,14 @@ describe('LoginPage dev entry', () => {
     expect(screen.getByPlaceholderText('请输入用户名')).toHaveValue('');
     expect(screen.getByPlaceholderText('请输入密码')).toHaveValue('');
     expect(screen.queryByRole('button', { name: '一键进入' })).not.toBeInTheDocument();
-    expect(screen.queryByTestId('captcha-image')).not.toBeInTheDocument();
+    expect(screen.getByTestId('captcha-image')).toBeInTheDocument();
     // The environment is still dev mode — the warning banner stays.
     expect(
       screen.getByText('开发模式：仅本机可用，正式环境会自动关闭'),
     ).toBeInTheDocument();
   });
 
-  it('never shows a captcha in dev mode however many attempts fail', async () => {
+  it('keeps requiring captcha for a plain password login in dev mode', async () => {
     renderLogin();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: '用其他账号登录' }));
@@ -237,7 +264,7 @@ describe('LoginPage dev entry', () => {
       await screen.findByText(/用户名或密码不正确|请先完成下方验证/);
     }
 
-    expect(screen.queryByTestId('captcha-image')).not.toBeInTheDocument();
+    expect(screen.getByTestId('captcha-image')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '一键进入' })).not.toBeInTheDocument();
   });
 });

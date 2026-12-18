@@ -301,6 +301,30 @@ function credentialInvalid() {
   );
 }
 
+function captchaInvalidV1() {
+  return HttpResponse.json(
+    {
+      code: 'CAPTCHA_INVALID',
+      message: '验证码不正确或已过期',
+      fields: { captcha: ['验证码不正确或已过期'] },
+      request_id: `v1-${Math.random().toString(36).slice(2, 10)}`,
+    },
+    { status: 422 },
+  );
+}
+
+function captchaPointsPass(entry: CaptchaEntry, points: number[]): boolean {
+  return (
+    points.length === CAPTCHA_CHAR_COUNT * 2 &&
+    entry.centers.every((expected, i) => {
+      if (i % 2 === 1) return true;
+      const dx = points[i] - expected;
+      const dy = points[i + 1] - entry.centers[i + 1];
+      return Math.hypot(dx, dy) <= CLICK_TOLERANCE_PX;
+    })
+  );
+}
+
 function currentMockUser(request: Request): MockUser | undefined {
   const token = (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
   return token !== '' ? tokenToUser.get(token) : (sessionUser ?? undefined);
@@ -308,8 +332,14 @@ function currentMockUser(request: Request): MockUser | undefined {
 
 export default [
   http.post(`${base}/admin/v1/auth/login`, async ({ request }) => {
-    const body = (await request.json()) as { username?: string; password?: string };
+    const body = (await request.json()) as { username?: string; password?: string; login_ticket?: string };
     const username = body.username ?? '';
+    const ticket = body.login_ticket ?? '';
+    const ticketEntry = captchas.get(ticket);
+    if (!ticketEntry?.verified) {
+      return captchaInvalidV1();
+    }
+    captchas.delete(ticket);
     const user = USERS[username];
     if (!user || user.password === undefined || body.password !== user.password) {
       return credentialInvalid();
@@ -322,6 +352,21 @@ export default [
       first_setup: false,
       user: v1UserPayload(user),
     });
+  }),
+
+  http.get(`${base}/admin/v1/auth/captcha`, () => okV1(createCaptcha())),
+
+  http.post(`${base}/admin/v1/auth/captcha/verify`, async ({ request }) => {
+    const body = (await request.json()) as { captchaId?: string; points?: number[] };
+    const captchaId = body.captchaId ?? '';
+    const entry = captchas.get(captchaId);
+    const points = body.points ?? [];
+    if (entry === undefined || !captchaPointsPass(entry, points)) {
+      captchas.delete(captchaId);
+      return captchaInvalidV1();
+    }
+    entry.verified = true;
+    return okV1({ verified: true, login_ticket: captchaId });
   }),
 
   http.post(`${base}/admin/v1/auth/logout`, () => {
@@ -567,5 +612,13 @@ export const __authMock = {
   },
   captchaCenters(captchaId: string): number[] | null {
     return captchas.get(captchaId)?.centers ?? null;
+  },
+  passCaptcha(): string {
+    const { captchaId } = createCaptcha();
+    const entry = captchas.get(captchaId);
+    if (entry) {
+      entry.verified = true;
+    }
+    return captchaId;
   },
 };

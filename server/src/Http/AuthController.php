@@ -13,6 +13,8 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Infra\Db\DatabaseFailure;
+use Sandadmin\Infra\Id\SnowflakeConfigException;
+use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Module\Auth\AuthLoginException;
 use Sandadmin\Module\Auth\LoginService;
 use support\Request;
@@ -29,6 +31,62 @@ final class AuthController
         $this->contexts = $contexts ?? new RequestContextStore();
     }
 
+    public function captcha(Request $request): Response
+    {
+        $requestId = $this->contexts->ensure($request)->requestId;
+        try {
+            $kernel = BizKernel::fromWebman();
+            if (!$kernel instanceof BizKernel) {
+                return $this->send($this->dependency($requestId));
+            }
+            $data = (new LoginService($kernel->connection, $kernel->users))->createCaptcha();
+
+            return $this->send(ApiOutcome::ok($data, $requestId));
+        } catch (SnowflakeConfigException|SnowflakeUnavailableException) {
+            return $this->send($this->dependency($requestId));
+        } catch (Throwable $error) {
+            error_log('AuthController::captcha 异常 ' . $error::class . ': ' . $error->getMessage());
+
+            return $this->send($this->unexpected($error, $requestId));
+        }
+    }
+
+    public function verifyCaptcha(Request $request): Response
+    {
+        $requestId = $this->contexts->ensure($request)->requestId;
+        try {
+            $kernel = BizKernel::fromWebman();
+            if (!$kernel instanceof BizKernel) {
+                return $this->send($this->dependency($requestId));
+            }
+            $body = $this->body($request);
+            $captchaId = is_string($body['captchaId'] ?? null) ? $body['captchaId'] : '';
+            $points = [];
+            $rawPoints = $body['points'] ?? null;
+            if (is_array($rawPoints)) {
+                foreach ($rawPoints as $point) {
+                    if (is_int($point)) {
+                        $points[] = $point;
+                    } elseif (is_numeric($point)) {
+                        $points[] = (int) $point;
+                    }
+                }
+            }
+            $verified = (new LoginService($kernel->connection, $kernel->users))->verifyCaptcha($captchaId, $points);
+            if (!$verified) {
+                $message = ErrorText::forCode(ErrorCodeRegistry::CAPTCHA_INVALID);
+
+                return $this->send(ApiOutcome::fail(422, ErrorCodeRegistry::CAPTCHA_INVALID, $message, ['captcha' => [$message]], $requestId));
+            }
+
+            return $this->send(ApiOutcome::ok(['verified' => true, 'login_ticket' => $captchaId], $requestId));
+        } catch (Throwable $error) {
+            error_log('AuthController::verifyCaptcha 异常 ' . $error::class . ': ' . $error->getMessage());
+
+            return $this->send($this->unexpected($error, $requestId));
+        }
+    }
+
     public function login(Request $request): Response
     {
         $requestId = $this->contexts->ensure($request)->requestId;
@@ -40,11 +98,16 @@ final class AuthController
             $body = $this->body($request);
             $username = is_string($body['username'] ?? null) ? $body['username'] : '';
             $password = is_string($body['password'] ?? null) ? $body['password'] : '';
+            $loginTicket = is_string($body['login_ticket'] ?? null) ? $body['login_ticket'] : null;
+            if ($loginTicket === null && is_string($body['captchaId'] ?? null)) {
+                $loginTicket = $body['captchaId'];
+            }
             $agent = $request->header('user-agent');
             $agent = is_string($agent) ? $agent : null;
             $result = (new LoginService($kernel->connection, $kernel->users))->login(
                 $username,
                 $password,
+                $loginTicket,
                 ClientIpResolver::clientIp($request),
                 $agent !== null ? mb_substr($agent, 0, 64) : null,
                 $agent,

@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:61b18783ebddf45c060e83e7b6e5d0e66247393539b2543fab62adef1eff1171
+// 源哈希: sha256:13a736e8163c7ce81f686afb1a5c2b97ebb0d3f85433a2afb62a192a8ddb0bc1
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -25,6 +25,7 @@ export type ApiEnvelope<T = unknown> = ApiSuccess<T> | ApiFailure
 /** 契约登记的错误码（x-error-catalog 全集） */
 export type ErrorCode =
   | 'ANNOUNCEMENT_NOT_FOUND'
+  | 'CAPTCHA_INVALID'
   | 'CREDENTIAL_INVALID'
   | 'CSRF_REJECTED'
   | 'DATA_SCOPE_INVALID'
@@ -418,12 +419,30 @@ export const OPERATIONS: readonly ContractOperation[] = [
     tags: ['lifecycle'],
   },
   {
+    method: 'GET',
+    path: '/api/admin/v1/auth/captcha',
+    operationId: 'authCaptcha',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/captcha/verify',
+    operationId: 'authCaptchaVerify',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['CAPTCHA_INVALID'],
+    tags: ['auth'],
+  },
+  {
     method: 'POST',
     path: '/api/admin/v1/auth/login',
     operationId: 'authLogin',
     permissionKind: 'public',
     permissionCodes: [],
-    errorCodes: ['CREDENTIAL_INVALID'],
+    errorCodes: ['CAPTCHA_INVALID', 'CREDENTIAL_INVALID'],
     tags: ['auth'],
   },
   {

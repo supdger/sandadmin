@@ -14,7 +14,7 @@ describe('auth api token contract', () => {
   });
 
   it('logs in with the v1 cookie-session payload and never stores a token', async () => {
-    const result = await login({ username: 'admin', password: 'Admin@123456' });
+    const result = await login({ username: 'admin', password: 'Admin@123456', loginTicket: __authMock.passCaptcha() });
 
     expect(result.token_type).toBe('Bearer');
     expect(result.expires_in).toBe(12 * 3600);
@@ -27,7 +27,7 @@ describe('auth api token contract', () => {
   });
 
   it('surfaces must_change_password=true for accounts that must reset', async () => {
-    const result = await login({ username: 'newbie', password: 'Admin@123456' });
+    const result = await login({ username: 'newbie', password: 'Admin@123456', loginTicket: __authMock.passCaptcha() });
 
     expect(result.must_change_password).toBe(true);
     expect(getToken()).toBeNull();

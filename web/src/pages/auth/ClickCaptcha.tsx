@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 
 import { getCaptcha, verifyCaptcha } from '@/api/auth';
 import { SystemErrorNotice } from '@/components/SystemErrorNotice';
-import { apiErrorMessage } from '@/lib/apiClient';
+import { adminErrorMessage } from '@/lib/adminError';
 
 const CHAR_COUNT = 3;
 
@@ -17,10 +17,10 @@ export interface ClickCaptchaProps {
 }
 
 /**
- * Self-hosted click-to-select captcha ("自研极简点选验证码"): the mock
- * backend returns an inline SVG with scattered characters and keeps the
- * expected centers; the user clicks them in order and the points are
- * verified server-side. No third-party service is involved.
+ * Self-hosted click-to-select captcha ("自研极简点选验证码"): the backend
+ * returns an image with scattered characters and keeps the expected centers;
+ * the user clicks them in order and the points are verified server-side.
+ * No third-party service is involved.
  */
 export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
   const { t } = useTranslation('auth');
@@ -79,7 +79,7 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
         .catch((e: unknown) => {
           setVerifying(false);
           setFailed(true);
-          setFailMessage(apiErrorMessage(e, t('login.captchaFailed')));
+          setFailMessage(adminErrorMessage(e, t('login.captchaFailed')));
           setEpoch((n) => n + 1);
           setPoints([]);
         });
