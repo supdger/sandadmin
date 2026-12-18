@@ -13,6 +13,7 @@ return [
     'numeric_username_must_equal_phone' => '纯数字登录账号必须等于本人手机号',
     'password_strength_invalid' => '管理员密码至少 10 位，并且要同时包含字母和数字',
     'password_same_as_username' => '管理员密码不能和账号相同',
+    'weak_password_rejected' => '管理员密码太常见，请换一个',
     'dept_name' => '系统管理',
     'role_name' => '超级管理员',
     'role_remark' => '初始化命令创建的系统超级管理员角色',

@@ -7,11 +7,22 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Module\Auth;
 
+use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Auth\AdminInitializer;
 
 final class AdminInitializerTest extends TestCase
 {
+    public function testRejectsWeakInitialPassword(): void
+    {
+        $connection = $this->createStub(Connection::class);
+        $initializer = new AdminInitializer($connection);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('管理员密码太常见');
+        $initializer->initialize('adminuser', 'password123', '13900001111');
+    }
+
     public function testGeneratedPasswordIsLongAndMixed(): void
     {
         for ($index = 0; $index < 20; $index++) {

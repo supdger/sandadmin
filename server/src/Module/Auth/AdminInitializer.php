@@ -10,6 +10,8 @@ namespace Sandadmin\Module\Auth;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Sandadmin\Infra\Auth\WeakPasswordList;
+use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
 
 /** 首次管理员初始化：只负责创建闭环，重复执行绝不覆盖既有口令。 */
@@ -95,6 +97,22 @@ final class AdminInitializer
         if (strcasecmp($password, $username) === 0) {
             throw new \InvalidArgumentException(AdminInitText::text('password_same_as_username'));
         }
+        if ($this->isWeakPassword($password)) {
+            throw new \InvalidArgumentException(AdminInitText::text('weak_password_rejected'));
+        }
+    }
+
+    private function isWeakPassword(string $password): bool
+    {
+        if (WeakPasswordRuntime::isWeak($password)) {
+            return true;
+        }
+        if (WeakPasswordRuntime::ready()) {
+            return false;
+        }
+        $path = dirname(__DIR__, 3) . DIRECTORY_SEPARATOR . 'resource' . DIRECTORY_SEPARATOR . 'security' . DIRECTORY_SEPARATOR . 'weak-passwords.txt';
+
+        return WeakPasswordList::fromFile($path)->isWeak($password);
     }
 
     private function ensureDept(): int
