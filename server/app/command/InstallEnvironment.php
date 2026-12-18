@@ -280,20 +280,14 @@ final class InstallEnvironment
                     $query['sslkey'] = $tls['key'];
                 }
             }
-        } elseif ($type === 'mysql' && class_exists(\Pdo\Mysql::class)) {
-            $driverOptions = [];
+        } elseif ($type === 'mysql') {
+            $query['ssl_verify_server_cert'] = $tls['mode'] === 'verify-full' ? '1' : '0';
             if ($tls['mode'] === 'verify-full') {
-                $driverOptions[\Pdo\Mysql::ATTR_SSL_CA] = (string) $tls['ca'];
-                $driverOptions[\Pdo\Mysql::ATTR_SSL_VERIFY_SERVER_CERT] = '1';
+                $query['ssl_ca'] = (string) $tls['ca'];
                 if ($tls['cert'] !== null && $tls['key'] !== null) {
-                    $driverOptions[\Pdo\Mysql::ATTR_SSL_CERT] = $tls['cert'];
-                    $driverOptions[\Pdo\Mysql::ATTR_SSL_KEY] = $tls['key'];
+                    $query['ssl_cert'] = $tls['cert'];
+                    $query['ssl_key'] = $tls['key'];
                 }
-            } else {
-                $driverOptions[\Pdo\Mysql::ATTR_SSL_VERIFY_SERVER_CERT] = '0';
-            }
-            foreach ($driverOptions as $option => $value) {
-                $query['driverOptions[' . $option . ']'] = $value;
             }
         }
         if ($query !== []) {

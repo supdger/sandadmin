@@ -105,6 +105,31 @@ final class InstallEnvironmentTest extends TestCase
         }
     }
 
+    public function testDatabaseUrlCarriesMysqlTlsSettingsInAcceptedQueryKeys(): void
+    {
+        $ca = sys_get_temp_dir() . '/sand-mysql-ca-' . bin2hex(random_bytes(4)) . '.pem';
+        file_put_contents($ca, 'test-ca');
+        try {
+            $url = InstallEnvironment::databaseUrl([
+                'APP_ENV' => 'production',
+                'DB_TYPE' => 'mysql',
+                'DB_HOST' => 'db.example.com',
+                'DB_PORT' => '3306',
+                'DB_NAME' => 'sandadmin',
+                'DB_USER' => 'sandadmin',
+                'DB_PASSWORD' => 'secret',
+                'DB_TLS_MODE' => 'verify-full',
+                'DB_TLS_CA' => $ca,
+            ]);
+
+            self::assertStringContainsString('ssl_verify_server_cert=1', $url);
+            self::assertStringContainsString('ssl_ca=' . rawurlencode($ca), $url);
+            self::assertStringNotContainsString('driverOptions', $url);
+        } finally {
+            unlink($ca);
+        }
+    }
+
     public function testRenderEnvKeepsLiteralDotenvSubstitutionText(): void
     {
         $rendered = InstallEnvironment::renderEnv(['DB_PASSWORD' => 'pre${APP_ENV}-x']);
