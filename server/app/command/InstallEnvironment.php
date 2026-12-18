@@ -314,7 +314,13 @@ final class InstallEnvironment
             }
         }
         if ($query !== []) {
-            $url .= '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+            // Doctrine DsnParser 先 rawurldecode 整个 query，parse_str 又解一次；
+            // 这里先预编码一层，保证 TLS 路径里的 +、空格等字符 round-trip 后不变形。
+            $encodedQuery = [];
+            foreach ($query as $key => $value) {
+                $encodedQuery[$key] = rawurlencode((string) $value);
+            }
+            $url .= '?' . http_build_query($encodedQuery, '', '&', PHP_QUERY_RFC3986);
         }
 
         return $url;

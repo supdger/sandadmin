@@ -9,6 +9,7 @@ namespace Sandadmin\Tests\Unit\App\Command;
 
 use app\command\InstallEnvironment;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 
 final class InstallEnvironmentTest extends TestCase
 {
@@ -99,7 +100,7 @@ final class InstallEnvironmentTest extends TestCase
             ]);
 
             self::assertStringContainsString('sslmode=verify-full', $url);
-            self::assertStringContainsString('sslrootcert=' . rawurlencode($ca), $url);
+            self::assertSame($ca, DatabaseUrlParser::parse($url)['sslrootcert'] ?? null);
         } finally {
             unlink($ca);
         }
@@ -107,7 +108,7 @@ final class InstallEnvironmentTest extends TestCase
 
     public function testDatabaseUrlCarriesMysqlTlsSettingsInAcceptedQueryKeys(): void
     {
-        $ca = sys_get_temp_dir() . '/sand-mysql-ca-' . bin2hex(random_bytes(4)) . '.pem';
+        $ca = sys_get_temp_dir() . '/sand+mysql+ca-' . bin2hex(random_bytes(4)) . '.pem';
         file_put_contents($ca, 'test-ca');
         try {
             $url = InstallEnvironment::databaseUrl([
@@ -123,7 +124,7 @@ final class InstallEnvironmentTest extends TestCase
             ]);
 
             self::assertStringContainsString('ssl_verify_server_cert=1', $url);
-            self::assertStringContainsString('ssl_ca=' . rawurlencode($ca), $url);
+            self::assertSame($ca, DatabaseUrlParser::parse($url)['ssl_ca'] ?? null);
             self::assertStringNotContainsString('driverOptions', $url);
         } finally {
             unlink($ca);
