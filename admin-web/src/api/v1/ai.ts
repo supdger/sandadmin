@@ -1,6 +1,5 @@
 import { env } from '@/config/env';
-import { adminDelete, adminGet, adminPost, adminPut, type AdminQuery } from '@/lib/adminClient';
-import { getToken } from '@/lib/authToken';
+import { adminDelete, adminGet, adminPost, adminPut, buildDevAuthorization, type AdminQuery } from '@/lib/adminClient';
 import { SseParser, type SseEvent } from '@/lib/sse/sseParser';
 import type { JsonObject } from '@/components/a2ui/types';
 import type { Id } from './types';
@@ -218,12 +217,7 @@ export async function streamAiConversation(
     'Idempotency-Key': crypto.randomUUID(),
   };
   headers[env.csrfHeaderName] = env.csrfHeaderValue;
-  if (import.meta.env.DEV) {
-    const token = getToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-  }
+  Object.assign(headers, buildDevAuthorization());
 
   let response: Response;
   try {
