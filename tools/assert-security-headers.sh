@@ -6,7 +6,6 @@
 set -uo pipefail
 
 PORT="${1:-19107}"
-CHANNEL_PORT=$((PORT + 1))
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/server"
 FAILED=0
@@ -16,17 +15,16 @@ log() { # <PASS|FAIL> <目标> <说明>
     printf '%s\t%s\t%s\n' "$1" "$2" "$3"
 }
 
-# webman 起服会带 channel 进程（config/plugin/webman/channel/process.php），
-# 端口走 SANDADMIN_CHANNEL_PORT：HTTP 口与 channel 口都要落在段内。
-if [ "$PORT" -lt 19100 ] || [ "$PORT" -gt 19198 ]; then
-    log FAIL "-" "端口 $PORT 需在 19100–19198（channel 口取 PORT+1）" >&2
+# 只允许本次验收实例监听 19100–19199 段内端口。
+if [ "$PORT" -lt 19100 ] || [ "$PORT" -gt 19199 ]; then
+    log FAIL "-" "端口 $PORT 需在 19100–19199" >&2
     exit 2
 fi
 if ! command -v curl >/dev/null 2>&1; then
     log FAIL "-" "缺少 curl" >&2
     exit 2
 fi
-for p in "$PORT" "$CHANNEL_PORT"; do
+for p in "$PORT"; do
     if lsof -nP -i ":$p" -sTCP:LISTEN >/dev/null 2>&1; then
         log FAIL "-" "端口 $p 已被占用，不会借用或顶替" >&2
         exit 2
@@ -52,7 +50,6 @@ trap stop_server EXIT
 # 启动命令成功即计清理责任：进程是我们起的，就绪超时退出也必须收尸；
 # 启动失败则什么也没起来，直接退出不清场。
 if ! SANDADMIN_SERVER_LISTEN="http://127.0.0.1:$PORT" \
-    SANDADMIN_CHANNEL_PORT="$CHANNEL_PORT" \
     SANDADMIN_WEB_WORKERS=1 SANDADMIN_TASK_WORKERS=0 \
     php "$SERVER/start.php" start -d >/dev/null 2>&1; then
     log FAIL "-" "webman 启动命令失败" >&2
@@ -96,7 +93,7 @@ else
         fi
     done
     if [ "$listen_ok" = "1" ]; then
-        log PASS "listen" "实例全部监听口均在 19100–19199（HTTP ${PORT} + channel ${CHANNEL_PORT}）"
+        log PASS "listen" "实例全部监听口均在 19100–19199（HTTP ${PORT}）"
     fi
 fi
 

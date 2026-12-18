@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # 生产发布包构建：git archive 干净导出 HEAD → 按 tools/dev-only-paths.txt
 # 物理剔除开发专用代码并把 server/build-manifest.json 改写为 compiled →
-# server 下 composer install --no-dev → vendor sand-core 与 plugin/sandadmin
-# 载荷剔除 dev-login 链、第三方测试文件 → vendor 按
+# server 下 composer install --no-dev → 第三方测试文件与 vendor 非运行文件剔除 → vendor 按
 # tools/strip-vendor-extra.php 名单剔除非运行文件（tests/docs/示例/CI
-# 元信息，autoload 覆盖路径豁免）→ web/ 前端构建并把 dist 并入
+# 元信息，autoload 覆盖路径豁免）→ admin-web/ 前端构建并把 dist 并入
 # server/public → 自检 → 打 tar.gz。
 #
 #   tools/build-release.sh [版本号] [--self-check] [--package-trust-root <path>]
@@ -75,8 +74,7 @@ echo "== 3/8 composer install --no-dev --optimize-autoloader"
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
 
-echo "== 4/8 vendor sand-core 与 plugin/sandadmin 载荷剔除 dev-login 链、第三方测试文件"
-php "$ROOT/tools/strip-sand-core.php" "$SRC"
+echo "== 4/8 剔除第三方测试文件与 vendor 非运行文件"
 # 第三方包自带的测试文件（*.test.*、*.spec.*、__tests__、前端载荷内 tests/）
 php "$ROOT/tools/strip-vendor-tests.php" "$SRC"
 # vendor 非运行文件：tests/docs/示例/CI 元信息等按名单剔除，autoload 覆盖路径豁免
@@ -88,25 +86,25 @@ php "$ROOT/tools/strip-vendor-extra.php" "$SRC"
 # 必须在 dump-autoload 之后，否则 classmap 里的已删文件条目会误报
 php "$ROOT/tools/check-no-dev-login.php" --dir "$SRC"
 
-echo "== 5/8 web/ 前端构建（剔除后源码 → dist → 并入 server/public）"
+echo "== 5/8 admin-web/ 前端构建（剔除后源码 → dist → 并入 server/public）"
 # 发布包必须带构建产物，Node/pnpm 不满足直接失败
 node -e 'const [m,n]=process.versions.node.split(".").map(Number);process.exit(m>20||(m===20&&n>=19)?0:1)' \
     || { echo "FAIL 需要 Node ≥20.19（当前 $(node -v 2>/dev/null || echo 未安装)）" >&2; exit 1; }
 command -v pnpm >/dev/null 2>&1 \
-    || { echo "FAIL 需要 pnpm（web/package.json 固定 pnpm@12.16.1）" >&2; exit 1; }
-( cd "$SRC/web" && pnpm install --frozen-lockfile )
+    || { echo "FAIL 需要 pnpm（admin-web/package.json 固定 pnpm@12.16.1）" >&2; exit 1; }
+( cd "$SRC/admin-web" && pnpm install --frozen-lockfile )
 # 哨兵剔除后再过一遍类型检查，挡住剔除留下的悬空引用
-( cd "$SRC/web" && pnpm typecheck )
-( cd "$SRC/web" && pnpm build )
+( cd "$SRC/admin-web" && pnpm typecheck )
+( cd "$SRC/admin-web" && pnpm build )
 # 产物是单行压缩文件，mcp/dev 相邻复合才算 dev 符号（.* 跨度误命中真业务词）
-if grep -rilE 'dev[-_]?login|devEnter|devSurface|SAND-DEV|dev[-_]?mcp|mcp[-_]?dev|SAND_MCP' "$SRC/web/dist"; then
+if grep -rilE 'dev[-_]?login|devEnter|devSurface|SAND-DEV|dev[-_]?mcp|mcp[-_]?dev|SAND_MCP' "$SRC/admin-web/dist"; then
     echo "FAIL 前端构建产物含 dev 符号" >&2
     exit 1
 fi
 # webman 以 server/public 为静态根：index.html 落在根上，/ 即 SPA 登录入口
-cp -R "$SRC/web/dist/." "$SRC/server/public/"
+cp -R "$SRC/admin-web/dist/." "$SRC/server/public/"
 # msw postinstall 会往 public/ 重新铺 mockServiceWorker.js，一并清掉
-rm -rf "$SRC/web/node_modules" "$SRC/web/dist" "$SRC/web/public/mockServiceWorker.js"
+rm -rf "$SRC/admin-web/node_modules" "$SRC/admin-web/dist" "$SRC/admin-web/public/mockServiceWorker.js"
 
 echo "== 6/8 自检：清单路径不存在、compiled 构建清单、无开发构建标记、无 .env/密钥残留"
 php "$ROOT/tools/strip-dev.php" "$SRC" --verify
@@ -124,18 +122,8 @@ if find "$SRC" -name '.sand-dev-build' | grep -q .; then
     echo "FAIL 产物含 .sand-dev-build 标记" >&2
     exit 1
 fi
-# sand-core vendor 树与载荷副本：dev-login 符号只许留在 tools/ 级文件
-# （上游门禁脚本、清单自身）与载荷登记清单里
-if find "$SRC/server/plugin/sandadmin" "$SRC/server/vendor/supdger/sand-core" \
-        -type d -name tools -prune -o -type f \
-        ! -name '.sand-core-payload-manifest.json' -print \
-    | xargs grep -ilE 'dev[-_]?login' ; then
-    echo "FAIL sand-core/载荷仍有 dev-login 符号残留" >&2
-    exit 1
-fi
-# sandadmin-artd/.env 由 vendor FrontendPublisher 发布时生成，只含 VITE_*
-# 浏览器公开变量（源自已剔除哨兵的 .env.example），豁免；其余 .env 与密钥文件不得残留
-if find "$SRC" \( -name '.env' -not -path '*/sandadmin-artd/.env' \) -o -name '*.key' -o -name '*.pem' | grep -q .; then
+# .env 与密钥文件不得残留
+if find "$SRC" \( -name '.env' -o -name '*.key' -o -name '*.pem' \) -print | grep -q .; then
     echo "FAIL 产物含 .env/密钥类文件" >&2
     exit 1
 fi

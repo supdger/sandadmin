@@ -184,13 +184,11 @@ function banCollectPhp(string $phpRoot): array
     return $files;
 }
 
-/** 路径是否属于前端禁令范围：web/src、sandadmin-artd/src 下全部文件，加两个 index.html。 */
+/** 路径是否属于前端禁令范围：admin-web/src 下全部文件，加 index.html。 */
 function banIsFrontendPath(string $path): bool
 {
-    return str_starts_with($path, 'web/src/')
-        || str_starts_with($path, 'sandadmin-artd/src/')
-        || $path === 'web/index.html'
-        || $path === 'sandadmin-artd/index.html';
+    return str_starts_with($path, 'admin-web/src/')
+        || $path === 'admin-web/index.html';
 }
 
 /**
@@ -264,7 +262,7 @@ function banScanHtmlFile(string $relPath, string $content, array|bool $addedLine
  */
 function banFrontendAdded(string $repoRoot): array
 {
-    $paths = 'web sandadmin-artd';
+    $paths = 'admin-web';
     $added = banParseDiff(banGit($repoRoot, "diff -U0 HEAD -- {$paths}"));
     $base = trim(banGit($repoRoot, 'merge-base origin/main HEAD'));
     if ($base === '') {

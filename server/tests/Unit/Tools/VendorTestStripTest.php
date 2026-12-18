@@ -101,7 +101,7 @@ final class VendorTestStripTest extends TestCase
 
     public function testPluginAreaUsesSingleLevelPackageRoot(): void
     {
-        $this->write('server/plugin/demo/web/src/x.ts');
+        $this->write('server/plugin/demo/admin-web/src/x.ts');
         $this->write('server/plugin/demo/tests/y.test.ts');
         $root = packageRootPath(
             $this->dir . '/server/plugin',

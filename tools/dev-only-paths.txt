@@ -3,7 +3,7 @@
 # 语法（路径相对仓库根，正斜杠）：
 #   rm <路径>     发布包中删除该文件或目录；目录递归删除整个子树；
 #               允许 *（单段通配）与 **（跨段通配，兼容零段目录），
-#               如 web/src/**/*.test.ts 同时命中 src 直属与子目录测试文件
+#               如 admin-web/src/**/*.test.ts 同时命中 src 直属与子目录测试文件
 #   strip <路径>  该文件含哨兵块，打包时删除 SAND-DEV-BEGIN 到
 #               SAND-DEV-END 之间的所有行（含标记行）；哨兵用该语言
 #               的行注释写（PHP/TS/Vue script 用 //，模板用 <!-- -->，
@@ -54,13 +54,11 @@ rm server/docs
 rm server/config/package-trust-test-keys.json
 rm naming-allow.txt
 rm tools/dev-only-paths.txt
-rm tools/dev-only-paths.sand-core.txt
 rm tools/dev-manifest.php
 rm tools/check-dev-refs.php
 rm tools/check-route-permission.php
 rm tools/check-no-dev-login.php
 rm tools/strip-dev.php
-rm tools/strip-sand-core.php
 rm tools/strip-vendor-tests.php
 rm tools/strip-vendor-extra.php
 rm tools/build-release.sh
@@ -79,18 +77,14 @@ rm server/windows.bat
 # 演示模块，源注释自述测试专用，无路由引用
 rm server/src/Module/DemoNote
 
-# ── web/ 前端：MSW mock 与测试代码 ───────────────────────────
-rm web/src/mocks
-rm web/src/test
-rm web/src/**/*.test.ts
-rm web/src/**/*.test.tsx
-rm web/public/mockServiceWorker.js
-rm web/e2e
-rm web/playwright.config.ts
-
-# ── sandadmin-artd/ 前端：devSurface 隐藏页机制与测试代码 ────
-rm sandadmin-artd/src/utils/devSurface.ts
-rm sandadmin-artd/src/**/*.test.ts
+# ── admin-web/ 前端：MSW mock 与测试代码 ───────────────────────────
+rm admin-web/src/mocks
+rm admin-web/src/test
+rm admin-web/src/**/*.test.ts
+rm admin-web/src/**/*.test.tsx
+rm admin-web/public/mockServiceWorker.js
+rm admin-web/e2e
+rm admin-web/playwright.config.ts
 
 # ── 含哨兵块的生产文件（剔除块后随包发布）─────────────────────
 strip server/config/route.php
@@ -101,17 +95,10 @@ strip server/src/Module/Announcement/AnnouncementRuntime.php
 strip server/src/Module/Notification/NotificationRuntime.php
 strip server/src/Module/Lifecycle/LifecycleRuntime.php
 strip server/.env.example
-strip web/src/main.tsx
-strip web/src/config/env.ts
-strip web/src/vite-env.d.ts
-strip web/src/api/auth.ts
-strip web/src/pages/auth/LoginPage.tsx
-strip web/src/i18n/locales/zh-CN/auth.ts
-strip web/.env.example
-strip sandadmin-artd/.env.example
-strip sandadmin-artd/src/api/auth.ts
-strip sandadmin-artd/src/views/auth/login/index.vue
-strip sandadmin-artd/src/views/auth/login/style.css
-strip sandadmin-artd/src/router/guards/beforeEach.ts
-strip sandadmin-artd/src/components/core/layouts/art-menus/art-sidebar-menu/index.vue
-strip sandadmin-artd/src/components/core/layouts/art-header-bar/index.vue
+strip admin-web/src/main.tsx
+strip admin-web/src/config/env.ts
+strip admin-web/src/vite-env.d.ts
+strip admin-web/src/api/auth.ts
+strip admin-web/src/pages/auth/LoginPage.tsx
+strip admin-web/src/i18n/locales/zh-CN/auth.ts
+strip admin-web/.env.example

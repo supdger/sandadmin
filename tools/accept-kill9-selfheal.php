@@ -159,15 +159,15 @@ function kill9PickPorts(): array
             $free[] = $port;
         }
     }
-    if (count($free) < 2) {
-        throw new RuntimeException('19100-19199 内可用端口不足两个');
+    if ($free === []) {
+        throw new RuntimeException('19100-19199 内没有可用端口');
     }
 
-    return [$free[0], $free[1]];
+    return [$free[0]];
 }
 
 /** @return array<string, string> */
-function kill9Environment(int $httpPort, int $channelPort): array
+function kill9Environment(int $httpPort): array
 {
     $path = getenv('PATH');
     $environment = ['PATH' => is_string($path) && $path !== '' ? $path : '/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin'];
@@ -179,7 +179,6 @@ function kill9Environment(int $httpPort, int $channelPort): array
     }
     $environment['SANDADMIN_SERVER_PORT'] = (string) $httpPort;
     $environment['SANDADMIN_SERVER_LISTEN'] = 'http://0.0.0.0:' . $httpPort;
-    $environment['SANDADMIN_CHANNEL_PORT'] = (string) $channelPort;
     $environment['SANDADMIN_WEB_WORKERS'] = '2';
     $environment['SANDADMIN_TASK_WORKERS'] = '1';
     $environment['SAND_IDGEN_NODE_RANGE'] = '0-1023';
@@ -404,9 +403,9 @@ function kill9Main(array $argv): int
 
     try {
         kill9PreparePidFile($pidFile);
-        [$httpPort, $channelPort] = kill9PickPorts();
-        $ports = [$httpPort, $channelPort];
-        $environment = kill9Environment($httpPort, $channelPort);
+        [$httpPort] = kill9PickPorts();
+        $ports = [$httpPort];
+        $environment = kill9Environment($httpPort);
         $exit = kill9CommandExit([PHP_BINARY, 'start.php', 'start', '-d'], $serverDir, $environment, $logFile);
         if ($exit !== 0) {
             throw new RuntimeException('webman 启动命令退出码 ' . $exit);
@@ -436,12 +435,11 @@ function kill9Main(array $argv): int
         }
 
         printf(
-            "PASS kill9_selfheal victim_pid=%d replacement_pid=%d recover_ms=%d http_port=%d channel_port=%d log=%s\n",
+            "PASS kill9_selfheal victim_pid=%d replacement_pid=%d recover_ms=%d http_port=%d log=%s\n",
             $victim,
             $replacement['pid'],
             $replacement['elapsed_ms'],
             $httpPort,
-            $channelPort,
             $logFile,
         );
         $exitCode = 0;

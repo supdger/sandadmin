@@ -77,11 +77,10 @@ final class ReadinessCheckerTest extends TestCase
 
     public function testRedisEnabledFollowsRealFeatureConfiguration(): void
     {
-        self::assertFalse(ReadinessChecker::redisEnabled('file', 'file', 'file', 'db'));
-        self::assertTrue(ReadinessChecker::redisEnabled('redis', 'file', 'file', 'db'));
-        self::assertTrue(ReadinessChecker::redisEnabled('file', 'redis', 'file', 'db'));
-        self::assertTrue(ReadinessChecker::redisEnabled('file', 'file', 'redis', 'db'));
-        self::assertTrue(ReadinessChecker::redisEnabled('file', 'file', 'redis_cluster', 'db'));
-        self::assertTrue(ReadinessChecker::redisEnabled('file', 'file', 'file', 'redis'));
+        self::assertFalse(ReadinessChecker::redisEnabled('file', 'file', 'db'));
+        self::assertTrue(ReadinessChecker::redisEnabled('redis', 'file', 'db'));
+        self::assertTrue(ReadinessChecker::redisEnabled('file', 'redis', 'db'));
+        self::assertTrue(ReadinessChecker::redisEnabled('file', 'redis_cluster', 'db'));
+        self::assertTrue(ReadinessChecker::redisEnabled('file', 'file', 'redis'));
     }
 }

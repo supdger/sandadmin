@@ -30,7 +30,6 @@
 | 位置 | 问题 | 判定 |
 | --- | --- | --- |
 | `server/support/bootstrap.php:106,122,134` | `$className::start($worker)` 变量类名静态调用 | 保留项（webman 引导循环，见保留项节） |
-| `server/support/sand-publish.php:28` | `$class::install()` 变量类名静态调用 | 保留项（webman 插件发布机制） |
 | `server/support/bootstrap.php:27-28` | `Worker::$eventLoopClass` 框架静态属性读写 | 保留项 |
 
 其余：**`$$` 可变变量 0、`$obj->$m()` 可变方法调用 0、`new $class` 0、`call_user_func` 0、`Closure::bind/bindTo` 0**。`$work()`、`$handler($request)`、`$build()`、`$runner(...)` 这类都是对显式闭包参数的调用，类型可静态确定，不算问题。
@@ -42,7 +41,7 @@
 ## 5. eval / create_function / assert(字符串) / 动态 include
 
 - `eval`、`create_function`、任何形式的 `assert()`：**0 处**。
-- include/require 非字面量路径共 **8 处**，全部是引导/发布脚本，逐条判定见保留项节：
+- include/require 非字面量路径共 **6 处**，全部是引导/发布脚本，逐条判定见保留项节：
 
 | 位置 | 内容 |
 | --- | --- |
@@ -50,13 +49,12 @@
 | `server/src/Task/TaskCli.php:78` | `require $file` 读 `config/task.php` 配置 |
 | `server/support/bootstrap.php:54` | `require_once` 固定相对路径 |
 | `server/support/bootstrap.php:67,75,79` | `include_once` 配置里登记的 autoload.files |
-| `server/support/sand-publish.php:6,14` | `require` gssencmode 与 `vendor/autoload.php` |
 
 ## 6. 运行期反射发现
 
 **命中 0 处。** 无 `new ReflectionClass`、无 `getAttributes()` 注解读取、无自动装配式扫描。权限点目前是手写路由 + 代码侧标注，本来就没有运行期扫描注册，与 M-12「注册表构建期生成」方向一致。
 
-仅有的近似项：`OrgIdempotency.php:124` 对 `\stdClass` 用 `get_object_vars()` 转数组（固定形状转换，不是发现）；`bootstrap.php:46` `method_exists`、`sand-publish.php:24` `defined/constant/is_callable` 判定插件 Install 类（框架插件机制，保留项）。
+仅有的近似项：`OrgIdempotency.php:124` 对 `\stdClass` 用 `get_object_vars()` 转数组（固定形状转换，不是发现）；`bootstrap.php:46` `method_exists` 判定进程启动类（框架引导机制，保留项）。
 
 ## 7. 静态属性 / 全局变量存请求态或租户态
 
@@ -132,7 +130,6 @@
 | --- | --- |
 | `server/support/bootstrap.php` 全文件 | webman 原版引导文件：顶层执行、`$className::start()` 可变静态调用、按配置 `include_once` autoload 文件、无类型错误处理闭包、`Worker::$eventLoopClass`——这套就是 webman 的启动序列本身，改它等于 fork 框架引导层，收益低风险高；严格达标需上游支持或接受"引导文件豁免" |
 | `server/support/gssencmode.php` 全文件 | 顶层执行的引导补丁：必须在 .env 加载后、首个数据库连接与 worker fork 前被 `require`，时机本身决定了它没法做成纯声明文件 |
-| `server/support/sand-publish.php` 全文件 | composer `post-install-cmd` 脚本：按 webman 插件约定扫 `installed.json` 找 `*\Install` 类调 `install()`，变量类名调用是这个机制本身；CLI 脚本不进请求生命周期 |
 | `server/support/Request.php` / `Response.php` | webman 原版薄壳类，跟随框架升级会被覆盖式比对 |
 | `server/config/*.php`（30 个无 strict_types） | webman 配置文件契约是"返回数组的脚本"，含顶层 `return`、`global $argv`；补 `declare` 可行，但 `route.php` 等文件本质是执行体，框架机制豁免更合理 |
 | `server/app/process/Monitor.php` | webman 原版开发用文件监视进程：无类型参数 + 函数级 `static` 缓存；只在开发 reload 链用，进程独立不碰请求 |
@@ -141,7 +138,7 @@
 | `server/src/Task/TaskCli.php:25,78` 两处 require | CLI 装配引导：读固定路径的 gssencmode 补丁和 task 配置，路径确定、属引导入口 |
 | `server/src/Http/RequestContextStore.php` 写 `$request->context[]` | `context` 是 webman Request 自带的每请求公开属性，`destroy()` 自动清空，是框架给的正确存放点，不是动态属性 |
 | `server/src/Infra/Log/SdkQuietLogger.php:33` `$level` 无类型 | PSR-3 `LoggerInterface::log` 签名要求，收窄最多到 `mixed`，属接口兼容 |
-| `server/support/bootstrap.php:46`、`sand-publish.php:24` 的 `method_exists/is_callable/constant/defined` | 框架/插件加载机制的兼容性探测，不是业务代码的反射发现 |
+| `server/support/bootstrap.php:46` 的 `method_exists` | 框架引导机制的兼容性探测，不是业务代码的反射发现 |
 
 ---
 

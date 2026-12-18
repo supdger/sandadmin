@@ -29,7 +29,7 @@
 
 - HTTP 恒为 200；`code` 固定字符串 `OK`；`data` 为业务负载（对象、数组、
   标量或 null，空结果用 `{}`）。
-- 成功判定只看 `code === 'OK'`；前端 `web/src/lib/adminClient.ts` 已按此收口。
+- 成功判定只看 `code === 'OK'`；前端 `admin-web/src/lib/adminClient.ts` 已按此收口。
 
 ### 2.2 失败信封
 

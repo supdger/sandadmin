@@ -7,8 +7,8 @@ declare(strict_types=1);
  *
  *   php tests/http-error-data-test.php
  *
- * 原断言对象是已退役的 sandadmin-artd HTTP 层；v1 契约统一后改扫
- * web/ 前端与 server/ 后端的真实信封实现：
+ * v1 契约统一后扫描
+ * admin-web/ 前端与 server/ 后端的真实信封实现：
  *
  *   1. 后端成功信封单点（ApiOutcome::ok / JsonSuccessResponse）输出
  *      {code:"OK", message:"操作成功", data, request_id}；
@@ -24,8 +24,8 @@ declare(strict_types=1);
 namespace {
     $root = dirname(__DIR__);
     $files = [
-        'adminClient' => $root . '/web/src/lib/adminClient.ts',
-        'okV1' => $root . '/web/src/mocks/handlers/_v1.ts',
+        'adminClient' => $root . '/admin-web/src/lib/adminClient.ts',
+        'okV1' => $root . '/admin-web/src/mocks/handlers/_v1.ts',
         'apiOutcome' => $root . '/server/src/Http/ApiOutcome.php',
         'jsonSuccess' => $root . '/server/src/Http/JsonSuccessResponse.php',
     ];

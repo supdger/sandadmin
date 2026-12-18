@@ -10,7 +10,7 @@ namespace Sandadmin\Contract\Build;
 use Sandadmin\Contract\SourceHash;
 
 /**
- * 前端 TS 产物发射：web/src/api/v1/contract.generated.ts。
+ * 前端 TS 产物发射：admin-web/src/api/v1/contract.generated.ts。
  * 出三样东西——信封类型、错误码/权限码/工具名联合类型、OPERATIONS 常量表。
  * OPERATIONS 带运行时值，前端 mock 与 vitest 能直接引用契约事实。
  *

@@ -46,15 +46,13 @@ final class Kill9SelfhealAcceptanceTest extends TestCase
         self::assertSame(103, kill9ReplacementPid([101, 102], 103));
     }
 
-    public function testEnvironmentKeepsBothListenersInsideAcceptanceWindow(): void
+    public function testEnvironmentKeepsHttpListenerInsideAcceptanceWindow(): void
     {
-        $environment = kill9Environment(19110, 19111);
+        $environment = kill9Environment(19110);
 
         self::assertSame('http://0.0.0.0:19110', $environment['SANDADMIN_SERVER_LISTEN']);
-        self::assertSame('19111', $environment['SANDADMIN_CHANNEL_PORT']);
         self::assertSame('2', $environment['SANDADMIN_WEB_WORKERS']);
         self::assertTrue(kill9PortInRange((int) $environment['SANDADMIN_SERVER_PORT']));
-        self::assertTrue(kill9PortInRange((int) $environment['SANDADMIN_CHANNEL_PORT']));
         self::assertArrayNotHasKey('DB_HOST', $environment);
     }
 
