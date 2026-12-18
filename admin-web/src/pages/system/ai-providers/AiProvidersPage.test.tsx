@@ -207,7 +207,8 @@ describe('AiProvidersPage', () => {
     await user.click(enabledSwitch);
     await user.click(screen.getByRole('button', { name: '保存' }));
 
-    const title = await screen.findByText('停用「DeepSeek」？');
+    const titles = await screen.findAllByText('停用「DeepSeek」？');
+    const title = titles[titles.length - 1];
     const modal = title.closest('.semi-modal');
     expect(modal).not.toBeNull();
     await user.click(within(modal as HTMLElement).getByRole('button', { name: 'confirm' }));
