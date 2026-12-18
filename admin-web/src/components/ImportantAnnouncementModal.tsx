@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { markAnnouncementRead, type AnnouncementPopupItem } from '@/api/v1/notifications';
 import { adminErrorMessage } from '@/lib/adminError';
-import { sanitizeAnnouncementHtml } from '@/lib/announcementHtml';
+import { sanitizeAnnouncementHtml as sanitizeHtml } from '@/lib/announcementHtml';
 
 export interface ImportantAnnouncementModalProps {
   /** Queue of important announcements; shown one at a time, in order. */
@@ -30,7 +30,7 @@ export function ImportantAnnouncementModal({ items, onCloseAll }: ImportantAnnou
     return null;
   }
 
-  const sanitized = sanitizeAnnouncementHtml(current.content ?? '');
+  const sanitized = sanitizeHtml(current.content ?? '');
 
   const handleKnow = async () => {
     setMarking(true);
