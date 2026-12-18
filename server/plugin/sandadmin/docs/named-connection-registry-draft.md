@@ -119,8 +119,8 @@ plugins:
 目标命令形状：
 
 ```bash
-php bin/migrate.php up --connection=default --namespace=host --recovery-point=<位点>
-php bin/migrate.php status --connection=default
+php plugin/sandadmin/bin/migrate.php up --connection=default --namespace=host --recovery-point=<位点>
+php plugin/sandadmin/bin/migrate.php status --connection=default
 ```
 
 边界规则：

@@ -16,7 +16,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 
 /**
- * 迁移执行器 CLI（bin/migrate.php）：迁移只走 CLI，不开 HTTP。
+ * 迁移执行器 CLI（plugin/sandadmin/bin/migrate.php）：迁移只走 CLI，不开 HTTP。
  * 参数严格使用 --key=value；status/diagnose 只读，up/down/reconcile 受意图协议约束。
  * 退出码：0 成功或一致；1 基础设施；2 用法；3 锁占用；4 不一致/开放意图/结果未知；
  * 5 已知执行失败且开放意图保留；6 down 门禁拒绝。
@@ -563,7 +563,7 @@ final class MigrationCommand
     private static function usage(): void
     {
         fwrite(STDERR, <<<'TXT'
-            用法：php bin/migrate.php <命令> [选项]
+            用法：php plugin/sandadmin/bin/migrate.php <命令> [选项]
               status                         只读打印物理目标、账本、pending 与开放意图
               diagnose [--attempt=<id>]       只读打印结构清单问题、开放意图与可结案动作
               up --recovery-point=<ref> [--to=0007]

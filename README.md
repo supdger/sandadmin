@@ -27,15 +27,11 @@ cp .env.example .env
 **3. 初始化管理员与迁移**
 
 ```bash
-export SAND_DB_PASSWORD='换成数据库密码'
-export SAND_ADMIN_PASSWORD='换成至少12位管理员密码'
-php plugin/sandadmin/bin/sand install --force --confirm=INSTALL \
-  --host=127.0.0.1 --port=5432 --database=sandadmin --user=sandadmin \
-  --data=pure --base=.
-php plugin/sandadmin/bin/sand migrate --base=.
+php webman sand:doctor
+php webman sand:install
 ```
 
-不设 `SAND_ADMIN_PASSWORD` 时，安装命令会生成一次初始密码并只打印到当前终端。
+安装命令会交互询问管理员信息；要全自动执行，先设 `SAND_INSTALL_ADMIN_PASSWORD` 并加 `--no-interaction`。不设管理员密码时，它会生成一次初始密码并只打印到当前终端。
 
 **4. 启动并访问**
 

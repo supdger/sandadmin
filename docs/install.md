@@ -57,19 +57,16 @@ SAND_SITE_ORIGIN = http://127.0.0.1:8791
 在 `server/` 下执行：
 
 ```bash
-export SAND_DB_PASSWORD='换成数据库密码'
-export SAND_ADMIN_PASSWORD='换成至少12位管理员密码'
-php plugin/sandadmin/bin/sand install --force --confirm=INSTALL \
-  --host=127.0.0.1 --port=5432 --database=sandadmin --user=sandadmin \
-  --data=pure --base=.
-php plugin/sandadmin/bin/sand migrate --base=.
+php webman sand:doctor
+php webman sand:install
 ```
 
 说明：
 
-- `--force` 在这里只用于允许安装器接管你刚填好的 `.env`；已有自定义值会保留，目标库仍必须是空库。
-- 不写 `SAND_ADMIN_PASSWORD` 时，安装命令会生成一次初始管理员密码并只打印到当前终端。
-- MySQL 部署把 `.env` 改成 `DB_TYPE=mysql`、`DB_PORT=3306` 等对应值，安装参数也换成 MySQL 连接；执行前先用 `php plugin/sandadmin/bin/sand install --help` 核对当前发行版参数。
+- 安装器会原样使用你刚填好的 `.env`，并依次完成数据库迁移和初始管理员创建；已有管理员时跳过且不覆盖密码。
+- 安装命令会交互询问管理员信息；不写密码时，它会生成一次初始管理员密码并只打印到当前终端。
+- 要全自动执行，先设 `SAND_INSTALL_ADMIN_PASSWORD` 并加 `--no-interaction`；如果是首次生成 `.env`，还要按 `php webman sand:install --help` 传入数据库参数并设 `SAND_INSTALL_DB_PASSWORD`。
+- MySQL 部署把 `.env` 改成 `DB_TYPE=mysql`、`DB_PORT=3306` 等对应值；执行前先用 `php webman sand:install --help` 核对当前发行版参数。
 
 ## 4. 启动访问
 

@@ -141,7 +141,7 @@ final class SandInstallCommand extends Command
         }
 
         $port = (int) ($env['SANDADMIN_SERVER_PORT'] ?? InstallEnvironment::DEFAULT_PORT);
-        $output->writeln('<info>安装完成。启动：cd server && php webman start -d；后台入口：http://127.0.0.1:' . $port . '</info>');
+        $output->writeln('<info>安装完成。启动：cd server && php start.php start -d；后台入口：http://127.0.0.1:' . $port . '</info>');
         $output->writeln('注意：单机最小配置使用 APP_ENV=local 和本机文件存储；要严格生产模式，还需按 DEPLOYMENT.md 配数据库 TLS、站点源和独立发号见证。');
 
         return Command::SUCCESS;
