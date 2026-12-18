@@ -1,5 +1,5 @@
 attachment # 后端契约值：sand_system_file.purpose 的 CHECK 枚举（openapi.yaml 与 0001_baseline 迁移定稿）
-job # GitHub Actions 平台术语（合并门禁 job）
+jobs # GitHub Actions 平台术语（合并门禁 jobs 键）
 HttpIdWindowWitness # Step 2 契约 §3.8 指定类名，HTTP witness 实现必须保持契约命名
 FakeIdWindowWitness # Step 2 契约 §3.8 指定测试 fake 类名，契约命名优先
 lock_key # Step 2 契约 0009 迁移定稿 sand_system_lock.lock_key 与唯一键
