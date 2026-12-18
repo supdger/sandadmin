@@ -101,7 +101,7 @@ final class InstallEnvironment
             'SANDADMIN_INSTANCES' => '1',
             'SAND_SITE_ORIGIN' => 'http://127.0.0.1:' . $port,
             'SAND_CSRF_HEADER_NAME' => 'X-Requested-With',
-            'SAND_CSRF_HEADER_VALUE' => bin2hex(random_bytes(24)),
+            'SAND_CSRF_HEADER_VALUE' => 'XMLHttpRequest',
             'DB_TYPE' => $type,
             'DB_HOST' => $database['DB_HOST'] ?? '127.0.0.1',
             'DB_PORT' => $database['DB_PORT'] ?? ($type === 'mysql' ? '3306' : '5432'),
