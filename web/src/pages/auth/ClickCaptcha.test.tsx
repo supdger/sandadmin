@@ -126,6 +126,9 @@ describe('ClickCaptcha', () => {
     for (let index = 0; index < (centers?.length ?? 0); index += 2) {
       moveCursor(centers?.[index] ?? 0, centers?.[index + 1] ?? 0);
       fireEvent.keyDown(box, { key: 'Enter' });
+      if (index === 0) {
+        fireEvent.keyDown(box, { key: 'Enter', repeat: true });
+      }
     }
 
     expect(await screen.findByTestId('captcha-ok')).toBeInTheDocument();

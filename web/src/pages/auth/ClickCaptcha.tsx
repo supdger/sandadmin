@@ -114,7 +114,9 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
     }
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      addPoint(x, y);
+      if (!e.repeat) {
+        addPoint(x, y);
+      }
     }
   };
 
