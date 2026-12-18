@@ -46,6 +46,7 @@ return [
     'notification_not_found' => '这条消息不存在',
     'operation_invalid' => '未登记的业务操作',
     'password_required' => '请填写临时密码',
+    'password_change_required' => '请先修改密码，再继续使用其他功能',
     'phone_taken' => '这个手机号已经有人用了',
     'request_id_invalid' => '申请编号不正确',
     'runtime_connection_registry_unavailable' => '任务命名连接注册表不可用',
