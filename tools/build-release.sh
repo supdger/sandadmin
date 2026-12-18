@@ -69,7 +69,12 @@ php "$ROOT/tools/strip-dev.php" "$SRC"
 printf '%s\n' '{"build_kind":"compiled"}' > "$SRC/server/build-manifest.json"
 
 echo "== 3/8 composer install --no-dev --optimize-autoloader"
+# webman/console 的安装骨架在部分环境会覆盖 server/webman；先保住仓内入口，
+# composer 结束后立即恢复，保证安装命令的预检分流不进包丢失。
+cp -p "$SRC/server/webman" "$WORK/sand-webman"
 ( cd "$SRC/server" && composer install --no-dev --optimize-autoloader --no-interaction )
+cp -p "$WORK/sand-webman" "$SRC/server/webman"
+rm -f "$WORK/sand-webman"
 
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
@@ -134,6 +139,57 @@ if [ -n "$left" ]; then
     echo "$left" >&2
     exit 1
 fi
+# 发布包零旧前端载荷、零 output/、零临时日志；这些是普通人解压后最
+# 容易误当成运行文件的杂物，必须在构建侧 fail-closed。
+if find "$SRC" \( -iname '*sandadmin-artd*' -o -type d -name output \) -print | grep -q . \
+    || grep -ril 'sandadmin-artd' "$SRC" >/dev/null 2>&1; then
+    echo "FAIL 产物含 0.x 旧前端载荷或 output/ 目录" >&2
+    exit 1
+fi
+left=$(find "$SRC" -type f \( -name '*.log' -o -name '*.tmp' -o -name 'npm-debug.log*' -o -name 'pnpm-debug.log*' \) -print)
+if [ -n "$left" ]; then
+    echo "FAIL 产物含临时日志或临时文件：" >&2
+    echo "$left" >&2
+    exit 1
+fi
+# vendor 必须全部来自 Composer 可分发包：无自定义 repository、无本地 path 包、
+# 无 0.x 自有载荷；installed.json 缺 dist 元数据的包按未发包代码处理。
+php -r '
+$src = $argv[1];
+$composer = json_decode((string) file_get_contents($src . "/server/composer.json"), true);
+$repositories = is_array($composer) ? ($composer["repositories"] ?? []) : [];
+if ((is_array($repositories) && count($repositories) > 0) || is_object($repositories)) {
+    fwrite(STDERR, "FAIL server/composer.json 含自定义 repository，无法证明 vendor 全部来自 Packagist\n");
+    exit(1);
+}
+$installed = json_decode((string) file_get_contents($src . "/server/vendor/composer/installed.json"), true);
+$packages = is_array($installed) ? ($installed["packages"] ?? []) : [];
+if (!is_array($packages)) {
+    fwrite(STDERR, "FAIL vendor/composer/installed.json 形状非法\n");
+    exit(1);
+}
+foreach ($packages as $package) {
+    if (!is_array($package)) {
+        continue;
+    }
+    $name = is_string($package["name"] ?? null) ? $package["name"] : "";
+    if (in_array($name, ["supdger/sand-core", "supdger/sand-package"], true)) {
+        fwrite(STDERR, "FAIL vendor 混入 0.x 自有载荷 {$name}\n");
+        exit(1);
+    }
+    if (!is_array($package["dist"] ?? null)) {
+        fwrite(STDERR, "FAIL vendor 包 {$name} 缺少 dist 元数据，疑似未发包代码\n");
+        exit(1);
+    }
+}
+echo "PASS vendor 全部具备 Composer dist 元数据且无自有旧载荷\n";
+' "$SRC"
+# 前端构建产物已并入 server/public；源码与压缩产物都不得回指上级 contract/，
+# 否则把 server/ 单独放到托管位置时会断链。
+if grep -R -n -F '../contract' "$SRC/admin-web" "$SRC/server/public" >/dev/null 2>&1; then
+    echo "FAIL 前端产物仍依赖上级 ../contract/" >&2
+    exit 1
+fi
 # vendor 非运行文件剔除的兜底：无名单内残留，且重建后的类映射
 # 不指向任何已删文件（autoload 豁免口径误判的最后防线）
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --verify
@@ -142,6 +198,21 @@ php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --check-classmap
 echo "== 7/8 自检：PHP 语法与 dev-only 引用扫描"
 find "$SRC" -name '*.php' -not -path '*/vendor/*' -not -path '*/node_modules/*' -print0 \
     | xargs -0 -n 50 php -l > /dev/null
+# 发布包里的安装命令必须仍在完整框架引导前分流；缺 .env 时应返回非零并给安装提示，
+# 而不是先撞上发号/数据库启动门禁，或被 Composer 骨架覆盖后丢失退出码。
+set +e
+doctor_output="$(cd "$SRC/server" && php webman sand:doctor 2>&1)"
+doctor_code=$?
+set -e
+if [ "$doctor_code" -eq 0 ] || ! printf '%s' "$doctor_output" | grep -q 'FAIL .env 文件'; then
+    echo "FAIL 发布包 sand:doctor 未保留安装前预检分流" >&2
+    exit 1
+fi
+if ! (cd "$SRC/server" && php webman sand:install --help 2>/dev/null | grep -q '单机最小化一键初始化'); then
+    echo "FAIL 发布包 sand:install 入口不可用" >&2
+    exit 1
+fi
+echo "PASS 发布包安装命令保留预检分流与非零退出码"
 php "$ROOT/tools/check-dev-refs.php" --dir "$SRC"
 # 前端产物已并入 server/public，免登录入口断言对全包再扫一遍
 php "$ROOT/tools/check-no-dev-login.php" --dir "$SRC"
