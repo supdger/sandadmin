@@ -201,7 +201,7 @@ function createCaptcha(): { captchaId: string; imageDataUrl: string } {
       if (usedX.every((prev) => Math.abs(prev - x) > 70)) break;
     }
     usedX.push(x);
-    const y = Math.round(60 + rand() * (CAPTCHA_HEIGHT - 110));
+    const y = Math.round(92 + rand() * (CAPTCHA_HEIGHT - 124));
     centers.push(x, y);
     chars.push(CHAR_POOL[Math.floor(rand() * CHAR_POOL.length)]);
   }
@@ -224,7 +224,11 @@ function createCaptcha(): { captchaId: string; imageDataUrl: string } {
     })
     .join('');
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CAPTCHA_WIDTH}" height="${CAPTCHA_HEIGHT}"><rect width="${CAPTCHA_WIDTH}" height="${CAPTCHA_HEIGHT}" fill="rgb(247,248,250)"/>${noise}${glyphs}</svg>`;
+  const prompt = chars
+    .map((ch, i) => `<text x="${98 + i * 52}" y="31" text-anchor="middle" font-size="18" font-family="sans-serif" font-weight="600" fill="rgb(45,45,45)">${ch}</text>`)
+    .join('');
+  const divider = `<line x1="0" y1="48" x2="${CAPTCHA_WIDTH}" y2="48" stroke="rgb(200,205,215)"/>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CAPTCHA_WIDTH}" height="${CAPTCHA_HEIGHT}"><rect width="${CAPTCHA_WIDTH}" height="${CAPTCHA_HEIGHT}" fill="rgb(247,248,250)"/>${noise}${prompt}${divider}${glyphs}</svg>`;
   return { captchaId, imageDataUrl: `data:image/svg+xml;utf8,${encodeURIComponent(svg)}` };
 }
 
