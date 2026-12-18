@@ -26,7 +26,7 @@ final class SandDoctorCommand extends Command
         );
 
         $missing = [];
-        foreach (['fileinfo', 'mbstring', 'pdo', 'openssl'] as $extension) {
+        foreach (['fileinfo', 'mbstring', 'pdo', 'openssl', 'sockets'] as $extension) {
             if (!extension_loaded($extension)) {
                 $missing[] = $extension;
             }

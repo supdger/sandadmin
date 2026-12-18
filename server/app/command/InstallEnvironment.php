@@ -273,13 +273,14 @@ final class InstallEnvironment
 
     public static function portAvailable(int $port): bool
     {
-        $socket = @stream_socket_server('tcp://0.0.0.0:' . $port, $errno, $error);
+        $socket = @socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
         if ($socket === false) {
             return false;
         }
-        fclose($socket);
+        $available = @socket_bind($socket, '0.0.0.0', $port);
+        socket_close($socket);
 
-        return true;
+        return $available;
     }
 
     private static function quoteValue(string $value): string
