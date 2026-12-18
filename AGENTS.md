@@ -5,7 +5,7 @@ SandAdmin 是衍生自 SaiAdmin 6.x 的 Webman/Workerman 管理后台宿主。�
 ## 目录铁律
 
 - `server/` 保持标准 Webman 宿主：`server/plugin/sandadmin/src/` 是 1.x 内核权威源码，`server/app/` 只是宿主薄壳，`server/config/`、`server/public/`、`server/support/`、`server/start.php` 按 Webman 习惯装配运行。
-- 前端唯一目录是 `admin-web/`；`sandadmin-artd` 禁止再作为目录名、配置值或新文档路径，旧 0.x Vue 前端不再承接任何新页面。
+- 前端唯一目录是 `admin-web/`；旧 0.x Vue 前端目录名禁止再作为目录名、配置值或新文档路径，旧前端不再承接任何新页面。
 - 只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件，才由 Composer 自动装进 `server/vendor/`；未发包代码一律放 `server/plugin/`，不手工塞进 `vendor/`。
 - `server/plugin/` 是插件/未发包代码运行目录，不是 1.x 内核源码权威；内核新代码进 `server/plugin/sandadmin/src/`。
 - 接口契约权威是 `contract/openapi.yaml` 与 `contract/api-conventions.md`；宿主迁移在 `server/plugin/sandadmin/database/migrations/`。

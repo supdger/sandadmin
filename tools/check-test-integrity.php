@@ -162,7 +162,7 @@ function testIntegrityParseBaseline(string $content, string $source): array
  * @param array<string,int> $counts
  * @return array<string,int>
  */
-function testIntegrityNormalizeMovedPaths(array $counts): array
+function testIntegrityMovedPaths(array $counts): array
 {
     $normalized = [];
     foreach ($counts as $key => $count) {
@@ -185,8 +185,8 @@ function testIntegrityNormalizeMovedPaths(array $counts): array
  */
 function testIntegrityGrowth(array $current, array $base): array
 {
-    $current = testIntegrityNormalizeMovedPaths($current);
-    $base = testIntegrityNormalizeMovedPaths($base);
+    $current = testIntegrityMovedPaths($current);
+    $base = testIntegrityMovedPaths($base);
     $growth = [];
     foreach ($current as $key => $count) {
         $before = $base[$key] ?? 0;

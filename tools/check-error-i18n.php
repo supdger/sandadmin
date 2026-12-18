@@ -528,7 +528,7 @@ function errorI18nLoadBaseline(string $path): array
  * @param array<string, array<string, int>> $map
  * @return array<string, array<string, int>>
  */
-function errorI18nNormalizeMovedPaths(array $map): array
+function errorI18nMovedPaths(array $map): array
 {
     $normalized = [];
     foreach ($map as $file => $literals) {
@@ -552,8 +552,8 @@ function errorI18nNormalizeMovedPaths(array $map): array
  */
 function errorI18nBaselineExpansions(array $found, array $baseline, string $label): array
 {
-    $found = errorI18nNormalizeMovedPaths($found);
-    $baseline = errorI18nNormalizeMovedPaths($baseline);
+    $found = errorI18nMovedPaths($found);
+    $baseline = errorI18nMovedPaths($baseline);
     $problems = [];
     foreach ($found as $file => $literals) {
         foreach ($literals as $literal => $count) {
