@@ -371,13 +371,22 @@ final class InstallEnvironment
 
     public static function generatePassword(): string
     {
-        $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-        $password = '';
-        for ($i = 0; $i < 18; $i++) {
-            $password .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+        $letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+        $digits = '23456789';
+        $alphabet = $letters . $digits;
+        $characters = [
+            $letters[random_int(0, strlen($letters) - 1)],
+            $digits[random_int(0, strlen($digits) - 1)],
+        ];
+        for ($i = 0; $i < 16; $i++) {
+            $characters[] = $alphabet[random_int(0, strlen($alphabet) - 1)];
+        }
+        for ($i = count($characters) - 1; $i > 0; $i--) {
+            $swap = random_int(0, $i);
+            [$characters[$i], $characters[$swap]] = [$characters[$swap], $characters[$i]];
         }
 
-        return $password;
+        return implode('', $characters);
     }
 
     public static function portAvailable(int $port): ?bool
