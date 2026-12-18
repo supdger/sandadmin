@@ -1,0 +1,26 @@
+我先按只读调研做：不改任何项目代码、不启动容器或数据库；会把 SaiAdmin 6.x 和 Webman 插件机制拆成“宿主改动、Composer 包、plugin 业务代码、安装路径”四张账，再对照 SandAdmin 1.x 当前结构写 `RESULT.md`。这里“架构归位”我理解为：把现在散在宿主里的内核/插件/前端/部署边界重新放回 Webman 和 Composer 的标准位置，不包含实际迁移代码。
+
+已完成，方案写入：[RESULT.md](file:///Users/supdger/agent-work/assistant/01b-study-saiadmin6x-and-webman-plugin242-1217/RESULT.md)
+
+要点：
+
+- `RESULT.md` 共 693 行，首段恰好 5 行要点；已覆盖 SaiAdmin 6.x 拆解、Webman `plugin/242`/Composer/`Install.php` 机制、SandAdmin 1.x 精确改造清单、新版安装部署流程草稿。
+- 核心建议：`server/` 回归薄 Webman 宿主；内核迁为 `supdger/sandadmin-kernel` Composer 包并推荐发 Packagist；`web/` 改 `admin-web/`；`plugin/sandadmin` 目标态不存在；独立业务插件仍走签名 zip + catalog。
+- 额外发现并写入两个 1.x 插件链路 blocker：当前插件 `Sand<Plugin>` autoload 没有闭合；统一迁移执行器未落地导致包闸仍拒绝 `migrations/`。
+- 已按要求拒学 Sai/Webman 高危面：网页安装器、网页终端、zip 解包即执行、`install.sql` 自执行、私有迁移账、复制内核副本。
+- 未修改 SandAdmin 仓库；`git status --short` 为 0。未启动 Docker/MySQL/PostgreSQL，未触碰 `pet_retail`、进销存、`brain6`。
+- `.tmp-research/` 及调研临时克隆/网页快照已删除；工作区只剩任务/运行记录与 `RESULT.md`。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High（`generation_model=swe-2-1-high`）/ medium / provider 未记录
+- 子 Agent：未使用
+
+## 任务记录
+
+- 已修改：仅 `/Users/supdger/agent-work/assistant/01b-study-saiadmin6x-and-webman-plugin242-1217/RESULT.md`
+- 已验证：必备章节齐全；首段 5 条；设计清单 54/54 且无重复；Markdown 代码围栏成对；`naming_check.py terms` 通过且无输出；SandAdmin 仓工作区干净
+- 已提交/已部署：否，本任务为只读调研与方案撰写
+- 未完成：无；施工前需拍板事项已列入 `RESULT.md` 第 5.1 节
+
+=== RUN COMPLETE ===
