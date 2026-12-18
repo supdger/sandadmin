@@ -108,6 +108,26 @@ final class AuthFlowTest extends OrgCase
         ));
     }
 
+    public function testEmptyPasswordHashNeverIssuesSession(): void
+    {
+        $password = 'Aa1' . bin2hex(random_bytes(6));
+        (new AdminInitializer($this->conn))->initialize('admin', $password, '13900001111');
+        $this->conn->executeStatement('UPDATE sand_system_user SET password_hash = ? WHERE username = ?', ['', 'admin']);
+        $service = new LoginService($this->conn, $this->users());
+
+        try {
+            $service->login('admin', $password, '127.0.0.1', 'phpunit', 'phpunit');
+            self::fail('空口令哈希必须拒绝');
+        } catch (AuthLoginException $error) {
+            self::assertSame(401, $error->httpStatus);
+        }
+        self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_session'));
+        self::assertSame(1, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_login_log WHERE reason = ?',
+            ['bad_password'],
+        ));
+    }
+
     /** @param array<int<0, max>|string, mixed> $params */
     private function countRows(string $sql, array $params = []): int
     {

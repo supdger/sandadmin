@@ -61,8 +61,13 @@ final class LoginService
             $this->writeLoginLog($userId, $username, false, 'disabled', $ip, $device, $userAgent);
             throw self::invalidCredential();
         }
-        $verifyHash = $hash === '' ? self::DUMMY_PASSWORD_HASH : $hash;
-        if (!password_verify($password, $verifyHash)) {
+        if ($hash === '') {
+            // 空哈希账号必须始终拒绝；dummy 校验只用于保持失败耗时一致。
+            password_verify($password, self::DUMMY_PASSWORD_HASH);
+            $this->writeLoginLog($userId, $username, false, 'bad_password', $ip, $device, $userAgent);
+            throw self::invalidCredential();
+        }
+        if (!password_verify($password, $hash)) {
             $this->writeLoginLog($userId, $username, false, 'bad_password', $ip, $device, $userAgent);
             throw self::invalidCredential();
         }
