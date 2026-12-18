@@ -148,7 +148,7 @@ final class SandInstallCommand extends Command
         if (!version_compare(PHP_VERSION, '8.4.0', '>=')) {
             $problems[] = 'PHP 版本太低（当前 ' . PHP_VERSION . '，要 8.4+）';
         }
-        foreach (['fileinfo', 'mbstring', 'pdo', 'openssl', 'sockets'] as $extension) {
+        foreach (['fileinfo', 'mbstring', 'pdo', 'openssl'] as $extension) {
             if (!extension_loaded($extension)) {
                 $problems[] = '缺少 PHP 扩展 ' . $extension;
             }

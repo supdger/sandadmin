@@ -304,12 +304,16 @@ final class InstallEnvironment
         return $password;
     }
 
-    public static function portAvailable(int $port): bool
+    public static function portAvailable(int $port): ?bool
     {
+        if (!function_exists('socket_create')) {
+            return null;
+        }
         $socket = @socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
         if ($socket === false) {
             return false;
         }
+        @socket_set_option($socket, SOL_SOCKET, SO_REUSEADDR, 1);
         $available = @socket_bind($socket, '0.0.0.0', $port);
         socket_close($socket);
 

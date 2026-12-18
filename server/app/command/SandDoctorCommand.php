@@ -26,7 +26,7 @@ final class SandDoctorCommand extends Command
         );
 
         $missing = [];
-        foreach (['fileinfo', 'mbstring', 'pdo', 'openssl', 'sockets'] as $extension) {
+        foreach (['fileinfo', 'mbstring', 'pdo', 'openssl'] as $extension) {
             if (!extension_loaded($extension)) {
                 $missing[] = $extension;
             }
@@ -77,12 +77,22 @@ final class SandDoctorCommand extends Command
         if ($port <= 0) {
             $port = InstallEnvironment::DEFAULT_PORT;
         }
-        $failures += $this->check(
-            $output,
-            '端口 ' . $port . ' 可用',
-            InstallEnvironment::portAvailable($port),
-            '端口被占用。若 SandAdmin 已在运行，这是正常现象；否则请停止占用进程，或在 server/.env 改 SANDADMIN_SERVER_PORT 后重试。',
-        );
+        $portAvailable = InstallEnvironment::portAvailable($port);
+        if ($portAvailable === null) {
+            $failures += $this->check(
+                $output,
+                '端口 ' . $port . ' 可用',
+                false,
+                '当前 PHP 缺少 sockets 扩展，无法检测端口。请安装 php-sockets 后重跑预检。',
+            );
+        } else {
+            $failures += $this->check(
+                $output,
+                '端口 ' . $port . ' 可用',
+                $portAvailable,
+                '端口被占用。若 SandAdmin 已在运行，这是正常现象；否则请停止占用进程，或在 server/.env 改 SANDADMIN_SERVER_PORT 后重试。',
+            );
+        }
 
         if ($failures > 0) {
             $output->writeln('<error>预检未通过：先按上面的中文提示逐项修好，再继续安装或启动。</error>');
