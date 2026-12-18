@@ -15,7 +15,7 @@
 | 构建/测试工具 | Vite + Vitest + Testing Library；e2e 只要每个菜单页一条 Playwright 冒烟（打开、列表、新建、保存；S-15，独立审计轮），不做全量 e2e | 已定（总监 11-17）+ S-15 |
 | 界面文案 | 一律走语言包键（i18n），禁止把文案写死在代码里；1.0 只出中文语言包 | 老板口径第 5 条 |
 
-禁止：Element Plus、Arco Design 及任何第二组件库进 `admin-web/`；从已删除的 Vue3 老前端抄写法；jQuery 等旧工具。
+禁止：Element Plus、Arco Design 及任何第二组件库进 `admin-web/`；从退役的旧 0.x Vue 前端抄写法；jQuery 等旧工具。
 
 ## 二、目录结构
 

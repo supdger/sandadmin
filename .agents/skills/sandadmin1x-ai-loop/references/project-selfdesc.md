@@ -21,11 +21,13 @@
 **sandadmin 1.x 的 AGENTS.md 必写项**（v4 必改 6，缺一项算不过）：
 
 - [ ] 目录职责按真实结构写：`server/src` = 内核权威源码；`server/app` = 薄壳；
-  `server/plugin/` = 未发布到 Packagist 的自有后端插件源码归位处（不得放第三方运行产物）；
-  `server/database/migrations/` = 宿主迁移在仓。
-- [ ] `admin-web/` 是唯一前端。
-- [ ] sand-core、sand-package 两套 0.x 载荷已清退；0.x 能力由 1.x 内核承接。
-- [ ] 插件契约指路：插件开发看内核扩展点文档和 catalog.json 规范。
+  `server/plugin/` = 未发包代码与插件运行目录（非内核源码权威）；`server/vendor/`
+  只接 Packagist 标准 Webman 组件；`server/database/migrations/` = 宿主迁移在仓。
+- [ ] `admin-web/` 是宿主唯一前端；旧 0.x Vue 前端目录名禁止再作为新目录、配置值或文档路径。
+- [ ] sand-core 标「旧兼容层（legacy），不接收新功能」；sand-package 标
+  「下线中，能力收进内核 PackageOps」。
+- [ ] 插件契约指路：插件开发看内核扩展点文档和 catalog.json 规范，不看
+  sand-package 文档。
 - [ ] 硬门槛：只在分支改、合并前门禁清单（指到本 skill 的 delivery-loop）、
   禁止事项速查。
 - [ ] 必读 skill 清单：每条写「什么时候读」，不罗列不写的。
@@ -66,8 +68,8 @@
 - [ ] 新克隆的仓库，一个没见过项目的 AI 只靠 `AGENTS.md` + 自带 skill 能
   回答：代码权威在哪、改东西走什么分支流程、合并前过哪些检查、MCP 能干
   什么——四问答得齐才算自描述合格。
-- [ ] AGENTS.md 与真实结构对得上（server/src 权威、plugin/ 非权威、双前端
-  已并一）。
+- [ ] AGENTS.md 与真实结构对得上（server/src 权威、plugin/ 非内核权威、宿主前端
+  已统一为 admin-web）。
 - [ ] 自带 skill 的 frontmatter description 都能当触发条件用（一句话说清
   什么时候读）。
 

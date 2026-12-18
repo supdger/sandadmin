@@ -1,0 +1,61 @@
+# 常见报错速查
+
+先按顺序看三项：后端进程、端口、错误日志。
+
+```bash
+cd /var/www/sandadmin/server   # 宝塔通常是 /www/wwwroot/sandadmin/server
+php start.php status
+ss -ltnp | grep 8791
+tail -n 80 runtime/logs/workerman.log
+```
+
+## 端口与进程
+
+| 现象 | 先查 | 处理 |
+| --- | --- | --- |
+| 浏览器 502 Bad Gateway | `ss -ltnp \| grep 8791` 无结果 | 后端没启动或已退出；进 `server/` 执行 `php start.php start -d`，再看 `runtime/logs/workerman.log` |
+| 启动提示端口占用 | `ss -ltnp \| grep 8791` | 已有进程占用；确认是否重复启动，或改 `.env` 的 `SANDADMIN_SERVER_PORT` 并同步改 Nginx |
+| `php start.php status` 显示异常 | `runtime/webman.pid` 与真实进程不一致 | 先 `php start.php stop`，确认无残留进程后再启动；不要手工删 pid 当作修复 |
+| 域名打开是 Nginx 默认页 | 当前域名没命中站点 `server_name` | 改站点域名，或把访问域名加入 `server_name` 后 `nginx -t && systemctl reload nginx` |
+
+## 数据库
+
+| 现象 | 先查 | 处理 |
+| --- | --- | --- |
+| 日志报连接 refused/timeout | `DB_HOST`、`DB_PORT`、安全组/防火墙 | 修正 `.env`，确认数据库服务允许后端机器连接 |
+| 日志报认证失败 | `DB_USER`、`DB_PASSWORD` | 用同一个用户密码在服务器上试连；改准后重启 Webman |
+| 安装时报已有表或非空库 | 目标库已有 SandAdmin/旧测试表 | 换空库，或明确备份后人工清理；不要在生产库上强行重装 |
+| 迁移缺权限 | 数据库账号没有建表/改表权限 | 给迁移账号最小但足够的 DDL/DML 权限，再重跑声明的迁移命令 |
+| `.env` 改了没生效 | Webman 是常驻进程 | 改 `.env` 后执行 `php start.php reload`；仍异常就 stop 后 start |
+
+## 反向代理与请求头
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| API 全部 404 | `proxy_pass` 末尾写了 `/`，把 `/api/` 前缀吃掉 | 改成 `proxy_pass http://127.0.0.1:8791;` |
+| 登录/写操作提示 Origin 或 CSRF 异常 | `SAND_SITE_ORIGIN` 与浏览器地址不一致 | 让 scheme、host、端口完全一致；HTTPS 站点必须写 `https://域名`，末尾不带 `/` |
+| 日志里客户端全是 `127.0.0.1` | 反代头缺失或 trusted proxies 未配 | Nginx 保留 `X-Forwarded-For` 并清空 `Forwarded`；`.env` 的 `SAND_TRUSTED_PROXIES` 只填真实代理 IP/CIDR |
+| HTTPS 下仍被当 HTTP | 缺 `X-Forwarded-Proto` 或站点源写错 | 补反代头，修正 `SAND_SITE_ORIGIN` 后 reload |
+| 上传大文件 413 | Nginx 或后端包体上限太小 | Nginx 用 `client_max_body_size 101m;`，并确认后端上传上限配置一致 |
+
+## 页面、静态资源与上传
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 首页白屏 | `root` 没指到 `admin-web/dist`，或前端没构建 | 检查 `admin-web/dist/index.html` 是否存在；源码部署重新 `pnpm build` |
+| 刷新子页面 404 | 没配 SPA 回退 | `location / { try_files $uri $uri/ /index.html; }` |
+| `/assets/` 404 | `admin-web/dist` 不完整或路径指错 | 重新构建/替换完整 dist，不要只拷贝 `index.html` |
+| `/uploads/` 404 | 没启用可选 alias，或实际文件不在 `server/runtime/files` | 不需要直出就走 `/api/` 下载；需要直出再核对 alias 路径 |
+| 上传文件能访问 PHP 等脚本 | 上传目录暴露方式错误 | 立即删除直出或保留模板里的脚本扩展 `deny all`；上传目录必须在 Web 根之外 |
+
+## SSE 流式输出
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 内容最后一次性出现 | Nginx 缓冲或 gzip 未关 | `/api/` location 保留 `proxy_buffering off; proxy_cache off; gzip off;` |
+| 一段时间后断流 | 代理读超时太短 | 模板给 `proxy_read_timeout 3600s;`；宝塔/CDN 外层超时也要同步放宽 |
+| 直接访问 8791 正常、域名不正常 | 问题在 Nginx/CDN，不在后端 | 对照模板逐项检查，不要改后端业务代码绕 |
+
+## 最后一遍人工验收
+
+配置改完后必须真人用浏览器看：登录、核心菜单、列表、表单保存、上传/下载、流式输出、退出登录。`nginx -t` 通过只能说明配置能加载，不代表系统能用。

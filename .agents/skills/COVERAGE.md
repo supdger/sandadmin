@@ -30,7 +30,7 @@
 | 6 | 工作流（sand-workflow）进框架还是插件 | 总表 :90「当前按插件在做，不要写成老板已定必须集成进框架」 | `B/BS` §二「内核不做」列工作流归插件；与「按插件做」现状一致 | 未拍板-待老板 |
 | 7 | 独立架构审计模型 Fable vs Opus | 总表 :88/:60「工具 Fable→赛米改 Opus，见待确认 3」 | 无 skill 落点（对 skill 写法无直接影响） | 未拍板-登记即可 |
 | 8 | 1x-AGENTS.md 草案 vs 现行 AGENTS | 草案（`grokbot/1x-gap-review/1x-AGENTS.md`）含被推翻口径：全表 BIGINT 雪花主键禁自增、JWT（lcobucci `Auth\TokenService`）、`plugin.manifest.php` 清单、厚 AGENTS 形态；草案 PHP≥8.4 与 v4 SCM-10 现行口径一致，不属被推翻 | 现行 `AGENTS.md` + `L/PS` §一 薄入口口径；编号两类口径见 `B/DB` §三 | 已定-草案不采纳（口径被拍板 A1、manifest.json C6、服务端会话等取代），登记说明 |
-| 9 | AGENTS.md 写老现实 vs skill 写 1.x 目标 | 现行 AGENTS.md 目录清单只提 `旧 Vue 前端/`（Vue3）未提 `admin-web/`；`L/PS` §一 必写项要求「`admin-web/` 是唯一前端、`旧 Vue 前端/` 标退役」 | 本 PR 在目录清单补 `admin-web/`（React 19 + Semi）并给 `旧 Vue 前端/` 加退役括注；首句「Vue3 管理端前端工程」、命名节「Vue3/TS 前端」、skill 简介行「Vue3/TS」仍为老口径；另 `AGENTS.md` :19「PHP ≥8.2」、:57「Node ≥20.19」低于 v4 SCM-10（PHP ≥8.4、Node ≥24 LTS）同属旧口径，本 PR 按最小改范围不动，登记待改 | 已定-按 `L/PS` §一 必写项补齐事实描述；其余老口径残留登记待统一修订 |
+| 9 | AGENTS.md 写老现实 vs skill 写 1.x 目标 | 旧版目录清单只写 0.x Vue 前端、未写 1.x 宿主前端；现行 1.x 口径要求宿主前端统一为 `admin-web/` | 已在 AGENTS.md 与 skills 中统一为 `admin-web/`，旧 0.x Vue 前端目录名禁止再作为新目录、配置值或文档路径；插件包内部前端目录仍按插件契约单列 | 已定-1.x 现行口径 |
 | 10 | 插件路由前缀 `/api/admin/v1/plugin/<name>/` | 继承表 saiadmin6-frontend-03 注「随 C7 待总监定」；拍板处理 C7 判「已定（总监 11-17，采纳建议）」 | `P/CT` §5、`B/BS` §五、`F/CV` §4.2 均已写死该前缀 | 已定-按拍板处理 C7（继承表注为历史遗留措辞，落判已生效） |
 | 11 | 继承表判「继承」但现行落点缺失/冲突 | 聚合仓拆仓与退役步骤（repo-sp-ipr-06/07/09、ipr-16~21）继承表判继承；现行 `P/PK` §9 明示「聚合仓迁移/退役流程属 0.x 历史材料，不进 1.x 契约」 | 本表按现行 skill 口径改判「不适用」，逐条见 A4 节 | 已定-以现行 skill（P/PK§9）为准，属继承表之后的口径演进 |
 | 12 | Semi 官方手册的继承式扩展建议 | `~/.shared-skills/semi-ui-skills/BEST_PRACTICES.md` 推荐 class 组件继承 Semi 组件；1.x 组件规范为函数组件 + `PascalCase.tsx` | `F/CV` §二/§六（函数式组件、`<组件名>Props`） | 未拍板-手册留仓外使用，继承式扩展与 1.x 组件惯例兼容性未评审，登记备查 |
@@ -55,7 +55,7 @@
 | repo-sp-10 | SKILL.md:27 | 归属：通用管理/安装入口/扩展契约/兼容矩阵 → SandAdmin | 已收编 | `P/CT` §8 生命周期归内核 + `P/PK` §1 catalog |
 | repo-sp-11 | SKILL.md:28 | 归属：插件领域表/路由/菜单/权限/UI/生命周期 → 插件独立仓 | 已收编 | `P/CT` §2（「生命周期 SQL」更新为 migrations+manifest） |
 | repo-sp-12 | SKILL.md:29 | 归属：catalog schema/可信仓库/包校验/安装入口 → SandAdmin | 已收编 | `P/PK` §4 catalog 条目 + §6 安装闸 |
-| repo-sp-13 | SKILL.md:30 | 已安装 `server/plugin/*` 副本非权威源 | 已收编 | `P/CT` §2 + `B/BS` §一（server/plugin 是 Composer 产物目录） |
+| repo-sp-13 | SKILL.md:30 | 已安装 `server/plugin/*` 副本非权威源 | 已收编 | `P/CT` §2 + `B/BS` §一（server/plugin 是未发包代码与插件运行目录） |
 | repo-sp-14 | SKILL.md:31 | 归属：身份/授权/环境/访问审计 → SandIAM | 被取代（宿主身份/权限/审计归内核；SandIAM 只管产品侧） | `P/CT` §6 身份与权限 |
 | repo-sp-15 | SKILL.md:32 | 归属：provider/模型路由/AI 任务/溯源 → SandAI | 已收编（作边界句：AI 能力属插件不在框架） | `B/BS` §二 内核不做清单 |
 | repo-sp-16 | SKILL.md:34 | 拒绝 SandAdmin 对具名业务插件的运行时依赖 | 已收编 | `P/CT` §1 |
@@ -210,12 +210,12 @@
 | saiadmin6-06 | SKILL.md:18 | 插件外应用自建同类异常 | 废弃 | 随老 ApiException 机制废弃（继承表） |
 | saiadmin6-07 | SKILL.md:19 | config/exception.php 指向 saiadmin Handler | 废弃 | 依赖宿主 Handler，脱钩（继承表） |
 | saiadmin6-08 | SKILL.md:21 | 异常细节见 backend.md | 废弃 | 所指章节随老栈废弃；新口径 `B/BS` §四 |
-| saiadmin6-09 | SKILL.md:25-27 | 插件两部分：server/plugin/<name> + 旧前端 views | 被取代 | `P/CT` §2（独立仓 `server/`+`admin-web/`）+ §9 构建期集成 |
+| saiadmin6-09 | SKILL.md:25-27 | 插件两部分：server/plugin/<name> + artd views | 被取代 | `P/CT` §2（独立仓 `server/`+`web/`）+ §9 构建期集成 |
 | saiadmin6-10 | SKILL.md:31-35 | 插件表必须遵循标准结构 | 已收编（指向换成 1.x 契约） | `P/CT` §5 + `B/DB` §二 |
 | saiadmin6-11 | SKILL.md:37 | Sand 插件以 sand-platform-conventions 为准（PG、sand_<domain>_*、SandIAM 归集） | 被取代（PG→双库；命名按 1.x 词表；SandIAM 只留边界句） | `P/CT` §5/§6 + `B/DB` |
 | saiadmin6-12 | SKILL.md:41-47 | `php webman sai:plugin <name>` 自动建插件 | 废弃 | 老板规矩 8/拍板 A5：不做代码生成器 |
 | saiadmin6-13 | SKILL.md:48-52 | 该命令自动产出目录/config/controller | 废弃 | 随生成器废弃 |
-| saiadmin6-14 | SKILL.md:54-57 | 手动建 旧前端 views/plugin 目录 | 废弃 | 旧前端退役；插件前端构建期集成 `P/CT` §9 |
+| saiadmin6-14 | SKILL.md:54-57 | 手动建 artd views/plugin 目录 | 废弃 | artd 退役；插件前端构建期集成 `P/CT` §9 |
 | saiadmin6-15 | SKILL.md:61-65 | 开发标准入口：database/backend/frontend 三 references | 已收编（入口结构保留，指向换新） | `P/SK` 先分清表（contract.md/packaging.md） |
 
 ### B3. `~/.shared-skills/saiadmin6/references/backend.md`（32 条）
@@ -230,7 +230,7 @@
 | saiadmin6-backend-06 | backend.md:15-22 | config/exception.php 加固模板 | 废弃 | 依赖宿主 Handler（继承表） |
 | saiadmin6-backend-07 | backend.md:24-32 | throw ApiException 用法示例 | 废弃 | — |
 | saiadmin6-backend-08 | backend.md:34 | 业务拒绝显式传 400 | 废弃 | 绑 ApiException 细节；1.x 错误码登记制 `B/BS` §三 |
-| saiadmin6-backend-09 | backend.md:36-43 | 目录 app/admin、app/api、app/model、app/validate | 被取代 | `P/CT` §2 插件包结构（server/+admin-web/+migrations/） |
+| saiadmin6-backend-09 | backend.md:36-43 | 目录 app/admin、app/api、app/model、app/validate | 被取代 | `P/CT` §2 插件包结构（server/+web/+migrations/） |
 | saiadmin6-backend-10 | backend.md:48-50 | Model 继承 BaseModel 定义 table/pk | 被取代 | `P/CT` §7：不继承宿主基类，过渡期 think-orm 自立、长期 DBAL |
 | saiadmin6-backend-11 | backend.md:53 | 复杂查询用 search<Field>Attr | 废弃 | searcher 绑 think-orm+BaseLogic 老栈 |
 | saiadmin6-backend-12 | backend.md:54 | 简单 = 查询不加 searcher | 废弃 | BaseLogic 脱钩 |
@@ -423,9 +423,9 @@
 
 | 条目ID | 老出处 | 老规则要点 | 处置 | 新位置/来源 |
 | --- | --- | --- | --- | --- |
-| diff-01 | 仓库版:3 ↔ 共享版:3 | description 增「Composer 基础包发布+消费验证」场景 | 被取代 | 拍板 E-13 已定：不发公共 Composer 基础包；description 按 1.x 重写（`P/SK`） |
+| diff-01 | 仓库版:3 ↔ 共享版:3 | description 增「Composer 基础包发布+消费验证」场景 | 被取代 | 1.x 现行口径：只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件进 `server/vendor/`；未发包代码放 `server/plugin/`（`P/SK`） |
 | diff-02 | 共享版:49 | 插件兼容范围以 `/Users/code/project/...` 本机绝对路径为权威 | 废弃 | 绝对路径不可继承；权威 = manifest `kernel_api_min/max`（`P/CT` §3） |
-| diff-03 | 共享版:61-70 | 「Composer foundation package consumption」6 步 | 废弃 | 拍板 E-13 已定：插件 SDK 随宿主内核版本提供（`P/CT` §10；`P/PK` §9 末行） |
+| diff-03 | 共享版:61-70 | 「Composer foundation package consumption」6 步 | 废弃 | 1.x 现行口径：标准 Webman 组件可走 Packagist + `server/composer.json` + `server/vendor/`；未发包代码一律 `server/plugin/`（`P/CT` §10；`P/PK` §9 末行） |
 
 ## B. 补盘 skills 逐条对照
 
