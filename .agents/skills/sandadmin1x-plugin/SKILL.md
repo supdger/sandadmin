@@ -26,6 +26,7 @@ description: 在 SandAdmin 1.x 里新建、改造、审查、打包、签名、�
 8. **默认要求 PostgreSQL + MySQL 8.4 LTS+ 双库**（8.4 LTS 即支持下限——MySQL 8.0 系列 2026-04 已停官方支持，11-19 口径；特性小版本差异见 v4 L-1）；只支持一种的在清单 `databases` 字段如实声明，装到不支持的库被安装闸拦截。
 9. **插件包必须真实签名**（建议 Ed25519），验签失败一律拒绝；包内必带 lockfile + CycloneDX SBOM，禁止自带 `vendor/`/`node_modules/`。
 10. **生产环境插件动作只有查看、启用、停用**；安装/升级只走离线包 + CLI，未编译版另有受限网页申请通道（详见 packaging.md）。
+11. **Webman 组件边界固定**：只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件才由 Composer 装进 `server/vendor/`；未发包代码全部放 `server/plugin/`，不手工改 `vendor/`。
 
 ## 老 0.x 契约的作废点（最容易踩的坑）
 

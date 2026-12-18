@@ -15,14 +15,14 @@
 | 构建/测试工具 | Vite + Vitest + Testing Library；e2e 只要每个菜单页一条 Playwright 冒烟（打开、列表、新建、保存；S-15，独立审计轮），不做全量 e2e | 已定（总监 11-17）+ S-15 |
 | 界面文案 | 一律走语言包键（i18n），禁止把文案写死在代码里；1.0 只出中文语言包 | 老板口径第 5 条 |
 
-禁止：Element Plus、Arco Design 及任何第二组件库进 `web/`；从退役的 `sandadmin-artd/`（Vue3）抄写法；jQuery 等旧工具。
+禁止：Element Plus、Arco Design 及任何第二组件库进 `admin-web/`；从退役的旧 0.x Vue 前端抄写法；jQuery 等旧工具。
 
 ## 二、目录结构
 
-宿主 `web/` 已有事实基础（`web/src/pages/auth/ClickCaptcha.tsx`、`web/src/api/auth.ts`、`web/src/mocks/`），沿用并对齐如下：
+宿主 `admin-web/` 已有事实基础（`admin-web/src/pages/auth/ClickCaptcha.tsx`、`admin-web/src/api/auth.ts`、`admin-web/src/mocks/`），沿用并对齐如下：
 
 ```
-web/src/
+admin-web/src/
   api/            # 接口封装，一资源一文件，camelCase.ts
   pages/          # 页面，按模块分目录：pages/<模块>/<页面>/
   components/     # 跨页共享组件（含字典、权限包装等通用封装）
@@ -56,7 +56,7 @@ web/src/
 
 ### 4.1 统一 request 封装（必须有且只有一个）
 
-所有请求走 `web/src/api/` 下的统一 request 封装，页面不直接 `fetch`/axios。封装负责：
+所有请求走 `admin-web/src/api/` 下的统一 request 封装，页面不直接 `fetch`/axios。封装负责：
 
 - 统一加 `/api/admin/v1` 前缀；带 Cookie 凭据，不加 Authorization 头。
 - 解析契约信封 `{code, message, fields, request_id}`——形态（已定，总监 11-17）：`code` 为字符串（成功 `"OK"`，失败用错误码总表登记的 `UPPER_SNAKE` 码）、`data` 为业务数据载体（失败时 `null` 或省略）、`fields` 为字段级校验错误容器（没有就省略）、`message` 为中文提示直接做页面文案；HTTP 状态码用语义码（200/401/403/429/503）。最终以 `api-conventions.md` 契约为准。
@@ -159,5 +159,5 @@ pages/<模块>/<页面>/
 ## 七、环境与构建
 
 - 开发用 dev 服务器 + `--noEmit` 类型检查；只有出发布包/构建制品时才跑生产构建（老板规矩：生产不安装不编译，制品只在 CI 构建）。
-- mock 只放 `web/src/mocks/`，属开发资产，不进生产构建；开发用发信桩（短信/邮件页面回显）同口径——只在开发构建出现。
+- mock 只放 `admin-web/src/mocks/`，属开发资产，不进生产构建；开发用发信桩（短信/邮件页面回显）同口径——只在开发构建出现。
 - 环境差异走构建期常量/环境变量，禁止运行时探测 dev 入口再决定行为（dev 链是编译期整条剔除的，见 permission-ui.md）。
