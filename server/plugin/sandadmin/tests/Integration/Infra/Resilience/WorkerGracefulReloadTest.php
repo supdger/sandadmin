@@ -14,7 +14,7 @@ final class WorkerGracefulReloadTest extends TestCase
 {
     public function testConcurrentGracefulReloadLosesNoRequests(): void
     {
-        $root = dirname(__DIR__, 5);
+        $root = dirname(__DIR__, 7);
         $script = $root . '/tools/accept-graceful-drain.php';
         self::assertFileExists($script);
         $stdout = tempnam(sys_get_temp_dir(), 'sand-gd-out-');

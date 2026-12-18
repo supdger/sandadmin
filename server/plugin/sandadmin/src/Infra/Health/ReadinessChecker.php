@@ -104,7 +104,7 @@ final class ReadinessChecker
     /** MySQL 对等迁移在 migrations/mysql 子目录；目录选择必须跟随真实连接平台。 */
     public static function loadHostCatalog(ProcessDatabase $database): MigrationCatalog
     {
-        $baseDir = base_path() . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
+        $baseDir = base_path() . DIRECTORY_SEPARATOR . 'plugin' . DIRECTORY_SEPARATOR . 'sandadmin' . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
         $dir = MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($database->dbal()));
 
         return MigrationCatalog::load(['host' => $dir]);

@@ -23,7 +23,7 @@ final class GracefulDrainRefusalTest extends TestCase
         self::assertTrue(function_exists('posix_kill'), '环境缺少 POSIX kill 支持');
         self::assertTrue(function_exists('proc_open'), '环境缺少 proc_open 支持');
         self::assertTrue(function_exists('cli_set_process_title'), '环境缺少 cli_set_process_title 支持');
-        $root = dirname(__DIR__, 5);
+        $root = dirname(__DIR__, 7);
         $sourceScript = $root . '/tools/accept-graceful-drain.php';
         self::assertFileExists($sourceScript);
 

@@ -3,7 +3,7 @@
 // 用法：php server/plugin/sandadmin/tests/security/assert-no-http-terminal.php（仓库根目录）
 declare(strict_types=1);
 
-$root = dirname(__DIR__, 5) . '/admin-web/src';
+$root = dirname(__DIR__, 6) . '/admin-web/src';
 $fail = [];
 if (!is_dir($root)) {
     fwrite(STDERR, "FAIL 前端源码目录不存在：{$root}

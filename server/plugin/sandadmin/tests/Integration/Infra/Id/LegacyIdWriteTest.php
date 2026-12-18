@@ -334,7 +334,7 @@ final class LegacyIdWriteTest extends PgFileCase
         $environment['DB_USER'] = $database['user'];
         $environment['DB_PASSWORD'] = $database['password'];
         $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';
-        $root = dirname(__DIR__, 5);
+        $root = dirname(__DIR__, 7);
         $command = implode(' ', [
             escapeshellarg(PHP_BINARY),
             escapeshellarg($root . '/server/plugin/sandadmin/bin/task-dispatch.php'),
@@ -372,7 +372,7 @@ final class LegacyIdWriteTest extends PgFileCase
         $environment['DB_NAME'] = $database['dbname'];
         $environment['DB_USER'] = $database['user'];
         $environment['DB_PASSWORD'] = $database['password'];
-        $root = dirname(__DIR__, 5);
+        $root = dirname(__DIR__, 7);
         $command = implode(' ', [
             escapeshellarg(PHP_BINARY),
             escapeshellarg($root . '/server/plugin/sandadmin/bin/task-dispatch.php'),
@@ -408,7 +408,7 @@ final class LegacyIdWriteTest extends PgFileCase
         $environment['SAND_DB_URL'] = $url;
         $environment['SAND_PACKAGE_OPS_ACTOR'] = 'integration';
         $environment['SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS'] = '10';
-        $root = dirname(__DIR__, 5);
+        $root = dirname(__DIR__, 7);
         $command = implode(' ', [
             escapeshellarg(PHP_BINARY),
             escapeshellarg($root . '/tools/package-ops'),

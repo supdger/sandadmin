@@ -116,7 +116,7 @@ try {
 PHP;
 
         $scriptFile = sys_get_temp_dir() . '/sand-idnode-worker-' . bin2hex(random_bytes(6)) . '.php';
-        $autoloadDir = dirname(__DIR__, 4);
+        $autoloadDir = dirname(__DIR__, 6);
         file_put_contents($scriptFile, str_replace("__DIR__ . '/vendor/autoload.php'", var_export($autoloadDir . '/vendor/autoload.php', true), $workerScript));
 
         $owners = [str_repeat('a', 32), str_repeat('b', 32)];

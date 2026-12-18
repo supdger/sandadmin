@@ -411,11 +411,11 @@ final class MigrationRunnerTest extends TestCase
         self::assertTrue($replayed, '开放意图未结案时普通 upgrade 必须零重放并拒绝');
         self::assertSame(4, MigrationCommand::execute(
             ['migrate.php', 'status', '--dsn=' . (string) self::$url],
-            dirname(__DIR__, 4),
+            dirname(__DIR__, 6),
         ));
         self::assertSame(4, MigrationCommand::execute(
             ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url],
-            dirname(__DIR__, 4),
+            dirname(__DIR__, 6),
         ));
 
         $attemptId = $this->conn()->fetchOne(
@@ -718,7 +718,7 @@ final class MigrationRunnerTest extends TestCase
         ob_start();
         $exit = MigrationCommand::execute(
             ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url],
-            dirname(__DIR__, 4),
+            dirname(__DIR__, 6),
         );
         $output = ob_get_clean();
 
@@ -736,7 +736,7 @@ final class MigrationRunnerTest extends TestCase
         ob_start();
         $exit = MigrationCommand::execute(
             ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url],
-            dirname(__DIR__, 4),
+            dirname(__DIR__, 6),
         );
         $output = ob_get_clean();
 
