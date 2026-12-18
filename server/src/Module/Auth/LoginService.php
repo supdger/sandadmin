@@ -47,31 +47,23 @@ final class LoginService
             'DELETE FROM sand_system_login_captcha WHERE expire_time <= CURRENT_TIMESTAMP',
         );
         $key = bin2hex(random_bytes(32));
+        $pool = str_split(self::CAPTCHA_CHARS);
         $positions = [];
-        $usedX = [];
+        $lanes = [55, 150, 245];
+        for ($lane = count($lanes) - 1; $lane > 0; $lane--) {
+            $swap = random_int(0, $lane);
+            [$lanes[$lane], $lanes[$swap]] = [$lanes[$swap], $lanes[$lane]];
+        }
         for ($index = 0; $index < self::CAPTCHA_COUNT; $index++) {
-            $x = 0;
-            for ($attempt = 0; $attempt < 10; $attempt++) {
-                $x = random_int(50, self::CAPTCHA_WIDTH - 50);
-                $clear = true;
-                foreach ($usedX as $previous) {
-                    if (abs($previous - $x) <= 70) {
-                        $clear = false;
-                        break;
-                    }
-                }
-                if ($clear) {
-                    break;
-                }
-            }
-            $usedX[] = $x;
+            $poolIndex = random_int(0, count($pool) - 1);
+            $char = $pool[$poolIndex];
+            array_splice($pool, $poolIndex, 1);
             $positions[] = [
-                'x' => $x,
-                'y' => random_int(55, self::CAPTCHA_HEIGHT - 45),
-                'char' => self::CAPTCHA_CHARS[random_int(0, strlen(self::CAPTCHA_CHARS) - 1)],
+                'x' => $lanes[$index] + random_int(-12, 12),
+                'y' => random_int(92, self::CAPTCHA_HEIGHT - 32),
+                'char' => $char,
             ];
         }
-        usort($positions, static fn (array $left, array $right): int => $left['x'] <=> $right['x']);
         $centers = [];
         $chars = [];
         foreach ($positions as $position) {
@@ -356,6 +348,16 @@ final class LoginService
                 $noiseColor,
             );
         }
+        $promptColor = imagecolorallocate($image, 45, 45, 45);
+        if ($promptColor === false) {
+            imagedestroy($image);
+            throw new \RuntimeException('captcha_image_unavailable');
+        }
+        $promptFont = $this->captchaFont();
+        foreach ($chars as $index => $char) {
+            imagettftext($image, 18, 0, 98 + ($index * 52), 31, $promptColor, $promptFont, $char);
+        }
+        imageline($image, 0, 48, self::CAPTCHA_WIDTH, 48, $noiseColor);
         $palette = [
             [22, 93, 255],
             [60, 120, 40],
