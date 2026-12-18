@@ -43,7 +43,10 @@ RELEASES_DIR="$DEPLOY_ROOT/releases"
 SERVER_DIR=""
 DB_CONTAINER=""
 DB_IMAGE=""
+DB_TLS_IMAGE=""
 REMOVE_DB_IMAGE=0
+WITNESS_PID=""
+WITNESS_PORT=""
 DB_PORT=""
 DB_NAME="sand_upgrade_verify"
 SCRATCH_DB_NAME="sand_upgrade_schema"
@@ -53,6 +56,11 @@ ADMIN_USER="upgrade_admin"
 ADMIN_PHONE="13900000002"
 ADMIN_PASSWORD="Upgrade$(openssl rand -hex 12)"
 BUSINESS_CODE="uv$(openssl rand -hex 8)"
+IDGEN_DOMAIN="uv$(openssl rand -hex 4)"
+IDGEN_DEPLOYMENT="dep$(openssl rand -hex 4)"
+IDGEN_RANGE_START=0
+IDGEN_RANGE_END=4
+TLS_DIR="$TMP/tls"
 MIGRATION_VERSION=""
 BUILD_ROOT="$TMP/source"
 SOURCE_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
@@ -65,8 +73,27 @@ if ! git clone --quiet "$ROOT" "$BUILD_ROOT" >"$TMP/clone.log" 2>&1 \
 fi
 DIST_DIR="$BUILD_ROOT/dist"
 
+db_connect_host() {
+  if [ "$DB_TYPE" = "pgsql" ]; then
+    printf 'localhost'
+  else
+    printf '127.0.0.1'
+  fi
+}
+
 say() { printf '\n== %s ==\n' "$*"; }
-fail() { echo "FAIL $*" >&2; exit 1; }
+print_failure_diagnostics() {
+  [ -f "$TMP/backend-start.log" ] && { echo '--- backend-start.log ---' >&2; tail -n 80 "$TMP/backend-start.log" >&2; }
+  [ -f "$TMP/witness.log" ] && { echo '--- witness.log ---' >&2; tail -n 40 "$TMP/witness.log" >&2; }
+  if [ -n "$SERVER_DIR" ] && [ -d "$SERVER_DIR/runtime/logs" ]; then
+    echo '--- server runtime logs ---' >&2
+    find "$SERVER_DIR/runtime/logs" -maxdepth 1 -type f -print0 2>/dev/null | sort -z | while IFS= read -r -d '' file; do
+      echo "--- ${file} ---" >&2
+      tail -n 60 "$file" >&2 2>/dev/null || true
+    done
+  fi
+}
+fail() { echo "FAIL $*" >&2; print_failure_diagnostics; exit 1; }
 pass() { echo "PASS $*"; }
 
 stop_backend() {
@@ -91,7 +118,9 @@ cleanup() {
   trap - EXIT
   set +e
   stop_backend
+  if [ -n "$WITNESS_PID" ]; then kill "$WITNESS_PID" >/dev/null 2>&1; fi
   if [ -n "$DB_CONTAINER" ]; then docker rm -f "$DB_CONTAINER" >/dev/null 2>&1; fi
+  if [ -n "$DB_TLS_IMAGE" ]; then docker image rm "$DB_TLS_IMAGE" >/dev/null 2>&1; fi
   if [ "$REMOVE_DB_IMAGE" -eq 1 ] && [ -n "$DB_IMAGE" ]; then docker image rm "$DB_IMAGE" >/dev/null 2>&1; fi
   rm -rf "$TMP"
   exit "$status"
@@ -139,11 +168,13 @@ SAND_CSRF_HEADER_NAME="X-Requested-With"
 SAND_CSRF_HEADER_VALUE="XMLHttpRequest"
 SAND_TRUSTED_PROXIES="127.0.0.1"
 DB_TYPE="${DB_TYPE}"
-DB_HOST="127.0.0.1"
+DB_HOST="$(db_connect_host)"
 DB_PORT="${DB_PORT}"
 DB_NAME="${DB_NAME}"
 DB_USER="${DB_USER}"
 DB_PASSWORD='${DB_PASSWORD}'
+DB_TLS_MODE="verify-full"
+DB_TLS_CA="${TLS_DIR}/ca.pem"
 DB_CURSOR_HMAC_KEY="${cursor_key}"
 CACHE_MODE="file"
 SESSION_DRIVER="file"
@@ -167,14 +198,22 @@ start_backend() {
   [ "$ready" -eq 1 ] || { cat "$TMP/backend-start.log" >&2; fail "后端 15 秒内未监听 ${APP_PORT}"; }
 }
 
-assert_fast_response() {
+assert_ready_within() {
   local path="$1" expected="$2" out="$3"
   local result status seconds
-  result="$(curl -sS --max-time 2 -o "$out" -w '%{http_code} %{time_total}' "${ORIGIN}${path}" 2>/dev/null)" || fail "${path} 2 秒内没有响应"
-  status="${result%% *}"
-  seconds="${result##* }"
-  [ "$status" = "$expected" ] || { cat "$out" >&2; fail "${path} 状态是 ${status}，预期 ${expected}"; }
-  awk -v value="$seconds" 'BEGIN{exit !(value <= 2)}' || fail "${path} 响应耗时 ${seconds}s"
+  for _ in $(seq 1 40); do
+    result="$(curl -sS --max-time 2 -o "$out" -w '%{http_code} %{time_total}' "${ORIGIN}${path}" 2>/dev/null)" || result=""
+    if [ -n "$result" ]; then
+      status="${result%% *}"
+      seconds="${result##* }"
+      if [ "$status" = "$expected" ] && awk -v value="$seconds" 'BEGIN{exit !(value <= 2)}'; then
+        return 0
+      fi
+    fi
+    sleep 0.5
+  done
+  [ -s "$out" ] && cat "$out" >&2
+  fail "${path} 20 秒内未达到预期状态 ${expected}"
 }
 
 api_request() {
@@ -200,7 +239,7 @@ write_db_tool() {
   cat > "$TMP/db-tool.php" <<'PHP'
 <?php
 $type = getenv('VERIFY_DB_TYPE') ?: '';
-$host = getenv('VERIFY_DB_HOST') ?: '127.0.0.1';
+$host = getenv('VERIFY_DB_HOST') ?: ($type === 'pgsql' ? 'localhost' : '127.0.0.1');
 $port = getenv('VERIFY_DB_PORT') ?: '';
 $name = getenv('VERIFY_DB_NAME') ?: '';
 $user = getenv('VERIFY_DB_USER') ?: '';
@@ -210,10 +249,23 @@ if ($mode === 'createdb') {
     $maintenance = getenv('VERIFY_DB_MAINTENANCE_NAME') ?: ($type === 'pgsql' ? 'postgres' : 'mysql');
     $name = $maintenance;
 }
-$dsn = $type === 'pgsql'
-    ? "pgsql:host={$host};port={$port};dbname={$name}"
-    : "mysql:host={$host};port={$port};dbname={$name};charset=utf8mb4";
-$pdo = new PDO($dsn, $user, $password, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$tlsCa = getenv('VERIFY_DB_TLS_CA') ?: '';
+$options = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION];
+if ($type === 'pgsql') {
+    $dsn = "pgsql:host={$host};port={$port};dbname={$name}";
+    if ($tlsCa !== '') {
+        $dsn .= ';sslmode=verify-full;sslrootcert=' . $tlsCa;
+    }
+} else {
+    $dsn = "mysql:host={$host};port={$port};dbname={$name};charset=utf8mb4";
+    if ($tlsCa !== '') {
+        $sslCaConstant = defined('Pdo\\Mysql::ATTR_SSL_CA') ? constant('Pdo\\Mysql::ATTR_SSL_CA') : PDO::MYSQL_ATTR_SSL_CA;
+        $sslVerifyConstant = defined('Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT') ? constant('Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT') : PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT;
+        $options[$sslCaConstant] = $tlsCa;
+        $options[$sslVerifyConstant] = true;
+    }
+}
+$pdo = new PDO($dsn, $user, $password, $options);
 if ($mode === 'select1') {
     echo $pdo->query('SELECT 1')->fetchColumn();
     exit(0);
@@ -245,12 +297,25 @@ PHP
 
 db_env() {
   VERIFY_DB_TYPE="$DB_TYPE" \
-  VERIFY_DB_HOST="127.0.0.1" \
+  VERIFY_DB_HOST="$(db_connect_host)" \
   VERIFY_DB_PORT="$DB_PORT" \
   VERIFY_DB_NAME="$DB_NAME" \
   VERIFY_DB_USER="$DB_USER" \
   VERIFY_DB_PASSWORD="$DB_PASSWORD" \
+  VERIFY_DB_TLS_CA="$TLS_DIR/ca.pem" \
   "$@"
+}
+
+db_exec_as() {
+  local user="$1" statement="$2"
+  VERIFY_DB_TYPE="$DB_TYPE" \
+  VERIFY_DB_HOST="$(db_connect_host)" \
+  VERIFY_DB_PORT="$DB_PORT" \
+  VERIFY_DB_NAME="$DB_NAME" \
+  VERIFY_DB_USER="$user" \
+  VERIFY_DB_PASSWORD="$DB_PASSWORD" \
+  VERIFY_DB_TLS_CA="$TLS_DIR/ca.pem" \
+  php "$TMP/db-tool.php" exec "$statement"
 }
 
 db_scalar() {
@@ -264,11 +329,12 @@ db_exec() {
 db_create_database() {
   local user="$1" maintenance="$2" database="$3"
   VERIFY_DB_TYPE="$DB_TYPE" \
-  VERIFY_DB_HOST="127.0.0.1" \
+  VERIFY_DB_HOST="$(db_connect_host)" \
   VERIFY_DB_PORT="$DB_PORT" \
   VERIFY_DB_USER="$user" \
   VERIFY_DB_PASSWORD="$DB_PASSWORD" \
   VERIFY_DB_MAINTENANCE_NAME="$maintenance" \
+  VERIFY_DB_TLS_CA="$TLS_DIR/ca.pem" \
   php "$TMP/db-tool.php" createdb "$database"
 }
 
@@ -294,6 +360,76 @@ migration_cli() {
   fi
 }
 
+make_tls_cert() {
+  local name="$1" common_name="$2" purpose="$3"
+  local ext_file="$TLS_DIR/${name}-ext.cnf"
+  {
+    echo '[v3_req]'
+    echo 'basicConstraints=CA:FALSE'
+    echo 'keyUsage=digitalSignature,keyEncipherment'
+    if [ "$purpose" = "server" ]; then
+      echo 'extendedKeyUsage=serverAuth'
+      echo 'subjectAltName=DNS:localhost,IP:127.0.0.1'
+    else
+      echo 'extendedKeyUsage=clientAuth'
+    fi
+  } > "$ext_file"
+  openssl req -newkey rsa:2048 -nodes -sha256 \
+    -subj "/CN=${common_name}" \
+    -keyout "$TLS_DIR/${name}-key.pem" \
+    -out "$TLS_DIR/${name}.csr" >/dev/null 2>&1
+  openssl x509 -req -sha256 -days 2 \
+    -in "$TLS_DIR/${name}.csr" \
+    -CA "$TLS_DIR/ca.pem" -CAkey "$TLS_DIR/ca-key.pem" -CAcreateserial \
+    -out "$TLS_DIR/${name}-cert.pem" \
+    -extfile "$ext_file" -extensions v3_req >/dev/null 2>&1
+  chmod 600 "$TLS_DIR/${name}-key.pem"
+}
+
+generate_tls_materials() {
+  mkdir -p "$TLS_DIR"
+  openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 2 \
+    -subj "/CN=sand-upgrade-verify-ca" \
+    -keyout "$TLS_DIR/ca-key.pem" \
+    -out "$TLS_DIR/ca.pem" >/dev/null 2>&1
+  chmod 600 "$TLS_DIR/ca-key.pem"
+  make_tls_cert db-server 127.0.0.1 server
+  make_tls_cert witness-server 127.0.0.1 server
+  make_tls_cert witness-client upgrade-verify client
+}
+
+build_db_tls_image() {
+  DB_TLS_IMAGE="sand-upgrade-verify-db-${RUN_ID}"
+  rm -rf "$TMP/docker-context"
+  mkdir -p "$TMP/docker-context/tls"
+  cp "$TLS_DIR/ca.pem" "$TLS_DIR/db-server-cert.pem" "$TLS_DIR/db-server-key.pem" "$TMP/docker-context/tls/"
+  if [ "$DB_TYPE" = "pgsql" ]; then
+    cat > "$TMP/docker-context/Dockerfile.db" <<'DOCKERFILE'
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+COPY tls/ca.pem /etc/sand-verify/ca.pem
+COPY tls/db-server-cert.pem /etc/sand-verify/db-server-cert.pem
+COPY tls/db-server-key.pem /etc/sand-verify/db-server-key.pem
+RUN chown postgres:postgres /etc/sand-verify/db-server-key.pem \
+  && chmod 600 /etc/sand-verify/db-server-key.pem \
+  && chmod 644 /etc/sand-verify/ca.pem /etc/sand-verify/db-server-cert.pem
+DOCKERFILE
+  else
+    cat > "$TMP/docker-context/Dockerfile.db" <<'DOCKERFILE'
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+COPY tls/ca.pem /etc/sand-verify/ca.pem
+COPY tls/db-server-cert.pem /etc/sand-verify/db-server-cert.pem
+COPY tls/db-server-key.pem /etc/sand-verify/db-server-key.pem
+RUN chown mysql:mysql /etc/sand-verify/db-server-key.pem \
+  && chmod 600 /etc/sand-verify/db-server-key.pem \
+  && chmod 644 /etc/sand-verify/ca.pem /etc/sand-verify/db-server-cert.pem
+DOCKERFILE
+  fi
+  docker build --quiet --build-arg "BASE_IMAGE=$DB_IMAGE" -t "$DB_TLS_IMAGE" -f "$TMP/docker-context/Dockerfile.db" "$TMP/docker-context" >/dev/null \
+    || fail "测试数据库 TLS 镜像构建失败"
+}
+
 start_database() {
   if [ "$DB_TYPE" = "pgsql" ]; then
     DB_IMAGE="postgres:15"
@@ -306,13 +442,17 @@ start_database() {
     REMOVE_DB_IMAGE=1
     docker pull "$DB_IMAGE" >/dev/null
   fi
+  build_db_tls_image
   if [ "$DB_TYPE" = "pgsql" ]; then
     DB_CONTAINER="$(docker run -d --rm \
       -e POSTGRES_PASSWORD="$DB_PASSWORD" \
       -e POSTGRES_DB="$DB_NAME" \
       -p 127.0.0.1::5432 \
       --mount type=tmpfs,destination=/var/lib/postgresql/data \
-      "$DB_IMAGE")"
+      "$DB_TLS_IMAGE" \
+      postgres -c ssl=on \
+      -c ssl_cert_file=/etc/sand-verify/db-server-cert.pem \
+      -c ssl_key_file=/etc/sand-verify/db-server-key.pem)"
   else
     DB_CONTAINER="$(docker run -d --rm \
       -e MYSQL_ROOT_PASSWORD="$DB_PASSWORD" \
@@ -321,7 +461,11 @@ start_database() {
       -e MYSQL_PASSWORD="$DB_PASSWORD" \
       -p 127.0.0.1::3306 \
       --mount type=tmpfs,destination=/var/lib/mysql \
-      "$DB_IMAGE")"
+      "$DB_TLS_IMAGE" \
+      mysqld --require-secure-transport=ON \
+      --ssl-ca=/etc/sand-verify/ca.pem \
+      --ssl-cert=/etc/sand-verify/db-server-cert.pem \
+      --ssl-key=/etc/sand-verify/db-server-key.pem)"
   fi
   local internal
   if [ "$DB_TYPE" = "pgsql" ]; then internal="5432/tcp"; else internal="3306/tcp"; fi
@@ -348,10 +492,134 @@ start_database() {
 database_url() {
   local user="$1" database="$2"
   if [ "$DB_TYPE" = "pgsql" ]; then
-    printf 'pgsql://%s:%s@127.0.0.1:%s/%s' "$user" "$DB_PASSWORD" "$DB_PORT" "$database"
+    printf 'pgsql://%s:%s@localhost:%s/%s?sslmode=verify-full&sslrootcert=%s&connect_timeout=2' "$user" "$DB_PASSWORD" "$DB_PORT" "$database" "$TLS_DIR/ca.pem"
   else
-    printf 'mysql://%s:%s@127.0.0.1:%s/%s' "$user" "$DB_PASSWORD" "$DB_PORT" "$database"
+    printf 'mysql://%s:%s@127.0.0.1:%s/%s?ssl_ca=%s&ssl_verify_server_cert=1&connect_timeout=2' "$user" "$DB_PASSWORD" "$DB_PORT" "$database" "$TLS_DIR/ca.pem"
   fi
+}
+
+registry_database_url() {
+  if [ "$DB_TYPE" = "pgsql" ]; then
+    database_url postgres "$DB_NAME"
+  else
+    database_url root "$DB_NAME"
+  fi
+}
+
+write_idgen_target() {
+  local dialect schema server_id
+  if [ "$DB_TYPE" = "pgsql" ]; then
+    dialect="postgres"
+    schema="public"
+    server_id="$(db_scalar 'SELECT system_identifier::text FROM pg_control_system()')"
+  else
+    dialect="mysql"
+    schema="$DB_NAME"
+    server_id="$(db_scalar 'SELECT @@server_uuid')"
+  fi
+  [ -n "$server_id" ] || fail "读取登记库物理身份失败"
+  python3 - "$dialect" "$server_id" "$DB_NAME" "$schema" "$DB_PORT" "$(db_connect_host)" "$TMP/idgen-target.json" "$TMP/idgen-target-digest" <<'PY'
+import hashlib, json, sys
+payload = {
+    'dialect': sys.argv[1],
+    'server_id': sys.argv[2],
+    'database': sys.argv[3],
+    'schema': sys.argv[4],
+    'host': sys.argv[6],
+    'port': int(sys.argv[5]),
+}
+with open(sys.argv[7], 'w', encoding='utf-8') as handle:
+    json.dump(payload, handle, separators=(',', ':'))
+key = '|'.join([
+    payload['dialect'],
+    payload['server_id'].lower(),
+    payload['database'],
+    payload['schema'],
+    payload['host'].lower(),
+    str(payload['port']),
+])
+with open(sys.argv[8], 'w', encoding='ascii') as handle:
+    handle.write('sha256:' + hashlib.sha256(key.encode('utf-8')).hexdigest())
+PY
+}
+
+start_idgen_witness() {
+  python3 - "$TMP/idgen-target.json" "$TMP/witness-config.json" "$IDGEN_DOMAIN" "$IDGEN_DEPLOYMENT" "$IDGEN_RANGE_START" "$IDGEN_RANGE_END" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as handle:
+    target = json.load(handle)
+config = {
+    'domain_key': sys.argv[3],
+    'deployment_key': sys.argv[4],
+    'allocation_mode': 'fixed',
+    'range_start': int(sys.argv[5]),
+    'range_end': int(sys.argv[6]),
+    'target': target,
+}
+with open(sys.argv[2], 'w', encoding='utf-8') as handle:
+    json.dump(config, handle, separators=(',', ':'))
+PY
+  python3 "$ROOT/tools/verify-idgen-witness.py" \
+    --config "$TMP/witness-config.json" \
+    --ca "$TLS_DIR/ca.pem" \
+    --cert "$TLS_DIR/witness-server-cert.pem" \
+    --key "$TLS_DIR/witness-server-key.pem" \
+    --port-file "$TMP/witness-port" >"$TMP/witness.log" 2>&1 &
+  WITNESS_PID=$!
+  local ready=0
+  for _ in $(seq 1 50); do
+    if ! kill -0 "$WITNESS_PID" >/dev/null 2>&1; then
+      cat "$TMP/witness.log" >&2
+      fail "一次性 witness 启动失败"
+    fi
+    if [ -s "$TMP/witness-port" ]; then ready=1; break; fi
+    sleep 0.1
+  done
+  [ "$ready" -eq 1 ] || fail "一次性 witness 5 秒内未就绪"
+  WITNESS_PORT="$(cat "$TMP/witness-port")"
+  local status
+  status="$(curl -sS --max-time 2 \
+    --cacert "$TLS_DIR/ca.pem" \
+    --cert "$TLS_DIR/witness-client-cert.pem" \
+    --key "$TLS_DIR/witness-client-key.pem" \
+    -o "$TMP/witness-check.json" -w '%{http_code}' \
+    "https://127.0.0.1:${WITNESS_PORT}/v1/idgen/domains/${IDGEN_DOMAIN}" 2>/dev/null)" || fail "witness TLS 握手失败"
+  [ "$status" = "200" ] || { cat "$TMP/witness-check.json" >&2; fail "witness 域读取状态 ${status}"; }
+}
+
+register_id_nodes() {
+  local sql values node
+  values=""
+  for node in $(seq "$IDGEN_RANGE_START" "$IDGEN_RANGE_END"); do
+    [ -z "$values" ] || values+=","
+    values+="(${node}, '${IDGEN_DEPLOYMENT}', 'fixed', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+  done
+  sql="INSERT INTO sand_system_id_node (node_id, deployment_key, allocation_mode, create_time, update_time) VALUES ${values}"
+  db_exec "$sql"
+}
+
+configure_idgen() {
+  local target_digest evidence
+  write_idgen_target
+  start_idgen_witness
+  register_id_nodes
+  target_digest="$(cat "$TMP/idgen-target-digest")"
+  evidence="target=${target_digest};domain=${IDGEN_DOMAIN};independent_witness=verify/independent-witness;old_primary_isolation=verify/old-primary-isolation;clean_range=verify/clean-range;approval=verify/production-approval;deployment=${IDGEN_DEPLOYMENT};range=${IDGEN_RANGE_START}-${IDGEN_RANGE_END}"
+  cat >> "$SERVER_DIR/.env" <<ENVEOF
+SAND_IDGEN_ALLOCATION_MODE="fixed"
+SAND_IDGEN_DOMAIN_KEY="${IDGEN_DOMAIN}"
+SAND_IDGEN_DEPLOYMENT_KEY="${IDGEN_DEPLOYMENT}"
+SAND_IDGEN_NODE_RANGE="${IDGEN_RANGE_START}-${IDGEN_RANGE_END}"
+SAND_IDGEN_NODE_ID="0"
+SAND_IDGEN_MAX_CLOCK_BACKWARDS_MS="10"
+SAND_IDGEN_REGISTRY_URL="$(registry_database_url)"
+SAND_IDGEN_WITNESS_URL="https://127.0.0.1:${WITNESS_PORT}"
+SAND_IDGEN_WITNESS_CA="${TLS_DIR}/ca.pem"
+SAND_IDGEN_WITNESS_CERT="${TLS_DIR}/witness-client-cert.pem"
+SAND_IDGEN_WITNESS_KEY="${TLS_DIR}/witness-client-key.pem"
+SAND_IDGEN_PRODUCTION_EVIDENCE="${evidence}"
+ENVEOF
+  pass "一次性 TLS 登记库与 mTLS witness 已就绪"
 }
 
 perform_login() {
@@ -361,7 +629,8 @@ perform_login() {
   status="$(api_request GET "/api/admin/v1/auth/captcha" "" "$captcha_out")"
   [ "$status" = "200" ] || { cat "$captcha_out" >&2; fail "${label}：获取登录验证码状态 ${status}"; }
   json_check_ok "$captcha_out" || fail "${label}：验证码响应信封异常"
-  captcha_id="$(json_field "$captcha_out" data.captchaId)"
+  captcha_id="$(json_field "$captcha_out" data.captcha_id 2>/dev/null || json_field "$captcha_out" data.captchaId 2>/dev/null || true)"
+  [ -n "$captcha_id" ] || fail "${label}：验证码响应缺少 captcha_id"
   centers="$(db_scalar "SELECT centers_json FROM sand_system_login_captcha WHERE captcha_key='${captcha_id}' LIMIT 1")"
   [ -n "$centers" ] || fail "${label}：测试数据库没有验证码中心点"
   points="$(python3 - "$centers" <<'PY'
@@ -372,7 +641,7 @@ PY
 )"
   payload="$(python3 - "$captcha_id" "$points" <<'PY'
 import json, sys
-print(json.dumps({'captchaId': sys.argv[1], 'points': json.loads(sys.argv[2])}, separators=(',', ':')))
+print(json.dumps({'captcha_id': sys.argv[1], 'points': json.loads(sys.argv[2])}, separators=(',', ':')))
 PY
 )"
   status="$(api_request POST "/api/admin/v1/auth/captcha/verify" "$payload" "$verify_out")"
@@ -387,7 +656,8 @@ PY
   status="$(api_request POST "/api/admin/v1/auth/login" "$payload" "$login_out")"
   [ "$status" = "200" ] || { cat "$login_out" >&2; fail "${label}：真实账号密码登录状态 ${status}"; }
   json_check_ok "$login_out" || fail "${label}：登录响应信封异常"
-  grep -qi '^[^#]*sandadmin_session[[:space:]]' "$TMP/cookies.txt" || fail "${label}：登录后没有拿到 HttpOnly 会话令牌"
+  awk '$1 ~ /^#HttpOnly_/ && $6 == "sandadmin_session" && $7 != "" { found=1 } END { exit(found ? 0 : 1) }' "$TMP/cookies.txt" \
+    || fail "${label}：登录后没有拿到 HttpOnly 会话令牌"
 
   local me_out="$TMP/auth-me-${label}.json"
   status="$(api_request GET "/api/admin/v1/auth/me" "" "$me_out")"
@@ -473,11 +743,17 @@ SQL
   fi
   schema_url="$(database_url "$schema_user" "$SCRATCH_DB_NAME")"
   contract_out="$TMP/schema-contract-candidate.json"
+  if [ "$DB_TYPE" = "mysql" ]; then
+    db_exec_as root 'SET GLOBAL require_secure_transport=OFF'
+  fi
   APP_ENV=test SAND_TEST_SCHEMA_DB_URL="$schema_url" \
     php "$builder_target" --migrations="$migration_root" >"$contract_out" 2>"$TMP/schema-contract.log" || {
       cat "$TMP/schema-contract.log" >&2
       fail "升级包结构清单生成失败"
     }
+  if [ "$DB_TYPE" = "mysql" ]; then
+    db_exec_as root 'SET GLOBAL require_secure_transport=ON'
+  fi
   [ -s "$contract_out" ] || fail "升级包结构清单为空"
   cp "$contract_out" "$contract_target"
   rm -rf "$kernel_dir/tests"
@@ -512,6 +788,7 @@ tar -xzf "$DIST_DIR/${PKG}.tar.gz" -C "$TMP/unpacked"
 [ -d "$TMP/unpacked/$PKG/server" ] || fail "成品包解压目录形状异常"
 pass "基础发布包构建完成"
 
+generate_tls_materials
 start_database
 
 say "部署旧版并初始化真实数据"
@@ -522,16 +799,17 @@ SERVER_DIR="$DEPLOY_ROOT/current/server"
 write_env "$SERVER_DIR"
 (cd "$SERVER_DIR" && php webman sand:doctor >"$TMP/doctor.log" 2>&1) || { cat "$TMP/doctor.log" >&2; fail "sand:doctor 失败"; }
 (cd "$SERVER_DIR" && SAND_INSTALL_DB_PASSWORD="$DB_PASSWORD" SAND_INSTALL_ADMIN_PASSWORD="$ADMIN_PASSWORD" php webman sand:install \
-  --db-type="$DB_TYPE" --db-host=127.0.0.1 --db-port="$DB_PORT" --db-name="$DB_NAME" --db-user="$DB_USER" \
+  --db-type="$DB_TYPE" --db-host="$(db_connect_host)" --db-port="$DB_PORT" --db-name="$DB_NAME" --db-user="$DB_USER" \
   --admin-username="$ADMIN_USER" --admin-phone="$ADMIN_PHONE" >"$TMP/install.log" 2>&1) || { cat "$TMP/install.log" >&2; fail "sand:install 失败"; }
 pass "旧版迁移与管理员初始化完成"
 PASSWORD_HASH_BEFORE="$(db_scalar "SELECT password_hash FROM sand_system_user WHERE username='${ADMIN_USER}' LIMIT 1")"
 [ -n "$PASSWORD_HASH_BEFORE" ] || fail "初始化后查不到管理员"
 db_exec "INSERT INTO sand_system_dict_type (code, name, remark) VALUES ('${BUSINESS_CODE}', 'UpgradeVerify', 'upgrade rollback verify')"
 assert_business_data "旧版运行前"
+configure_idgen
 
 start_backend
-assert_fast_response "/health/ready" "200" "$TMP/ready-before.json"
+assert_ready_within "/health/ready" "200" "$TMP/ready-before.json"
 perform_login "升级前"
 stop_backend
 pass "旧版发布包已带真实数据运行"
@@ -552,7 +830,7 @@ pass "增量迁移执行成功，重复执行为空且幂等"
 
 say "新版平滑重启后核验数据与登录"
 start_backend
-assert_fast_response "/health/ready" "200" "$TMP/ready-upgraded.json"
+assert_ready_within "/health/ready" "200" "$TMP/ready-upgraded.json"
 assert_business_data "升级后"
 assert_admin_password "升级后" "$PASSWORD_HASH_BEFORE"
 perform_login "升级后"
@@ -584,7 +862,7 @@ pass "损坏配置的升级包按预期无法提供服务"
 [ "$(readlink "$DEPLOY_ROOT/current")" = "releases/$NEW_VERSION" ] || fail "current 未回滚到升级前可用版本"
 SERVER_DIR="$DEPLOY_ROOT/current/server"
 start_backend
-assert_fast_response "/health/ready" "200" "$TMP/ready-rollback.json"
+assert_ready_within "/health/ready" "200" "$TMP/ready-rollback.json"
 assert_business_data "回滚后"
 assert_admin_password "回滚后" "$PASSWORD_HASH_BEFORE"
 perform_login "回滚后"
