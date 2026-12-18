@@ -63,6 +63,8 @@ rm tools/strip-vendor-tests.php
 rm tools/strip-vendor-extra.php
 rm tools/build-release.sh
 rm tools/verify-prod-deploy.sh
+rm tools/verify-upgrade-rollback.sh
+rm tools/verify-admin-web-e2e.sh
 rm tools/package-trust-root-check.php
 rm tools/pre-merge.sh
 rm tools/check-test-integrity.php
