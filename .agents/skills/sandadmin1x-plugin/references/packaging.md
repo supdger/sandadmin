@@ -112,5 +112,5 @@ zip 根目录必须包含：
 | 浏览器拼包地址安装 | 废弃 → 前端只交插件身份与版本 |
 | 插件私有迁移台账/私有执行器 | 废弃 → 收进内核执行器与 `sand_system_schema_migration` 一本账 |
 | 聚合仓迁移/退役流程 | 废弃 → 属 0.x 历史材料，不进 1.x 契约 |
-| 共享版 Composer 基础包消费链（sand-core/sand-package 发版验收 6 步） | 废弃 → sand-package 下线、sand-core 降级为旧兼容层；1.x 不发公共 Composer 基础包、插件 SDK 随宿主内核版本提供（已定，总监 11-17） |
+| 共享版 Composer 基础包消费链（sand-core/sand-package 发版验收 6 步） | 废弃 → sand-package 下线、sand-core 降级为旧兼容层；1.x 只允许发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件进入 `server/vendor/`，未发包代码全部放 `server/plugin/` |
 | catalog 的 legacy fallback 条目 | 废弃 → 不为恢复聚合仓依赖留 fallback |

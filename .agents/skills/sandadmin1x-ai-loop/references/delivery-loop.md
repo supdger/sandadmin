@@ -15,11 +15,13 @@ Actions + 本地合并前必跑脚本出自 v4 T-8 / B-23（arch:1912-1925, :64�
 ## 第 0 步：开工
 
 - [ ] 读了根 `AGENTS.md`，确认改动落在哪个权威目录（`server/src`=内核权威、
-  `server/app`=薄壳、`server/database/migrations/`=宿主迁移、`web/`=唯一前端；
-  `server/plugin/` 是 Composer 产物不改）。
+  `server/app`=薄壳、`server/database/migrations/`=宿主迁移、`admin-web/`=宿主唯一前端；
+  `server/plugin/` 放未发包代码与插件运行内容，不是内核源码）。
 - [ ] 从最新主干拉出 feature 分支。**禁止**直接在 `main`/`master`/`release/*` 上
   提交；禁止 force push、禁止删已保护分支。
 - [ ] 改动范围只含本任务该动的文件；顺手发现的无关问题另开分支，不夹带。
+- [ ] 不擅自启动独立 MySQL/PostgreSQL 容器；只有自动化测试可以在受控 CI/测试脚本里使用 Docker。
+- [ ] 收尾删除临时截图、日志、报告、测试残留和 `output/`；交付前完成真实生产部署与全站人工视角验收。
 
 ## 第 1 步：测试（每个模块带测试）
 

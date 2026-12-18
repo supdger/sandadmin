@@ -1,0 +1,62 @@
+# 宝塔 / Nginx 生产部署模板
+
+这里是可直接复制的生产模板。原则只有一个：Nginx 管静态页面和 HTTPS，Webman 只管 API。
+
+- 静态页面：`admin-web/dist`
+- API：`/api/` → `http://127.0.0.1:8791`
+- 上传文件：默认走 `/api/` 下载；确需静态直出时再用 `/uploads/` 只读 alias
+
+## 通用 Nginx
+
+1. 按 [../install.md](../install.md) 完成安装，确认后端已启动：
+
+   ```bash
+   cd /var/www/sandadmin/server
+   php start.php start -d
+   curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8791/health/live
+   ```
+
+2. 复制 [nginx-sandadmin.conf](nginx-sandadmin.conf) 到 Nginx 站点配置目录。
+3. 只改两处：
+   - `server_name admin.example.com` 改成你的域名；
+   - `/var/www/sandadmin` 改成真实项目根目录。
+4. 检查并重载：
+
+   ```bash
+   nginx -t
+   systemctl reload nginx
+   ```
+
+5. 把 `server/.env` 里的 `SAND_SITE_ORIGIN` 改成最终访问地址，例如 `https://admin.example.com`。Nginx 与 Webman 同机时，`SAND_TRUSTED_PROXIES` 填 `127.0.0.1/32`；有外层 CDN/负载均衡时只填真实代理地址段。然后：
+
+   ```bash
+   cd /var/www/sandadmin/server
+   php start.php reload
+   ```
+
+## 宝塔面板
+
+1. 在宝塔创建 PHP 站点，域名填后台域名；不需要选择“一键部署”或另建运行目录。
+2. 项目放在 `/www/wwwroot/sandadmin` 时，直接复制 [baota-sandadmin.conf](baota-sandadmin.conf)；路径不同就改 `root` 和 `/uploads/` 的 `alias`。
+3. 在宝塔「网站 → 设置 → 配置文件」里合并模板内容；若面板已经生成 443/server 块，就优先保留宝塔的 SSL 证书行，只合并本模板的 `root`、`client_max_body_size` 和各 `location` 块。
+4. 在宝塔申请/开启 HTTPS 后，把 `server/.env` 的 `SAND_SITE_ORIGIN` 改成 `https://你的域名`；同机宝塔反代时 `SAND_TRUSTED_PROXIES` 填 `127.0.0.1/32`。
+5. 启动后端：
+
+   ```bash
+   cd /www/wwwroot/sandadmin/server
+   php start.php start -d
+   ```
+
+6. 宝塔「计划任务」或进程守护工具可加一条守护命令；命令仍是 `php /www/wwwroot/sandadmin/server/start.php start -d`。已经运行时重复执行会提示进程存在，这不是错误。
+
+## 模板里容易改错的点
+
+| 项 | 正确写法 | 错误后果 |
+| --- | --- | --- |
+| API 反代 | `proxy_pass http://127.0.0.1:8791;` | 末尾多写 `/` 会把 `/api/` 前缀吃掉，接口 404 |
+| SSE | `proxy_buffering off;` + `gzip off;` | 流式内容会卡住，最后一次性出现 |
+| 前端路径 | `root .../admin-web/dist` | 指到源码目录会白屏或暴露源码 |
+| 上传直出 | `alias .../server/runtime/files/` | 指错路径会 404；放进可执行 PHP 的 Web 根会有安全风险 |
+| 转发头 | `Host`、`X-Forwarded-For`、`X-Forwarded-Proto` 三行都要 | 客户端 IP、HTTPS、Origin 校验会异常 |
+
+排错看 [troubleshooting.md](troubleshooting.md)。
