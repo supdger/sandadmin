@@ -12,6 +12,7 @@ namespace Sandadmin\Http;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Task\PrincipalTaskActorProvider;
 use Sandadmin\Task\StoredExportResolver;
 use Sandadmin\Task\TaskActor;
@@ -196,6 +197,9 @@ final class TaskController
 
     private function unexpected(Throwable $exception, string $requestId): Response
     {
+        if ($exception instanceof OrgException) {
+            return $this->failure($exception->status, $exception->errorCode, $exception->getMessage(), $requestId);
+        }
         error_log('TaskController 异常 ' . $exception::class . ': ' . $exception->getMessage());
         $outcome = ApiOutcome::unexpected($exception, $requestId);
 

@@ -14,6 +14,7 @@ use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Http\ApiOutcome;
+use Sandadmin\Module\Org\OrgException;
 use support\Request;
 use support\Response;
 use Webman\Http\UploadFile;
@@ -286,6 +287,9 @@ final class FileController
 
     private function unexpected(\Throwable $error, string $requestId): Response
     {
+        if ($error instanceof OrgException) {
+            return $this->failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+        }
         error_log('FileController 异常 ' . $error::class . ': ' . $error->getMessage());
 
         return $this->respondJson(ApiOutcome::unexpected($error, $requestId), $requestId);
