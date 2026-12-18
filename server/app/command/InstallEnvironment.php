@@ -134,6 +134,39 @@ final class InstallEnvironment
         return implode("\n", $lines) . "\n";
     }
 
+    /**
+     * 先写同目录临时文件再原子替换：其他本机用户在任何时刻都读不到新建密钥文件。
+     *
+     * @param array<string, string> $values
+     */
+    public static function writeEnvFile(array $values): void
+    {
+        $path = self::envPath();
+        $temporary = $path . '.tmp-' . bin2hex(random_bytes(8));
+        try {
+            $oldUmask = umask(0077);
+            try {
+                $written = file_put_contents($temporary, self::renderEnv($values), LOCK_EX);
+            } finally {
+                umask($oldUmask);
+            }
+            if ($written === false) {
+                throw new \RuntimeException('写临时配置失败');
+            }
+            if (!chmod($temporary, 0600)) {
+                throw new \RuntimeException('临时配置权限收紧失败');
+            }
+            if (!rename($temporary, $path)) {
+                throw new \RuntimeException('替换 server/.env 失败');
+            }
+        } catch (\Throwable $error) {
+            if (is_file($temporary)) {
+                @unlink($temporary);
+            }
+            throw $error;
+        }
+    }
+
     /** @return list<string> */
     public static function requiredEnvKeys(): array
     {
