@@ -31,6 +31,8 @@ use Webman\Bootstrap;
  */
 final class IdGeneratorGuard implements Bootstrap
 {
+    private const RETRY_SECONDS = 10.0;
+
     /**
      * @param array<mixed>|null $idgenConfig 测试注入；空取 config('idgen')
      * @param array<mixed>|null $processConfig 测试注入；空取 config('process')
@@ -45,12 +47,14 @@ final class IdGeneratorGuard implements Bootstrap
         ?array $pluginConfig = null,
         ?IdWorkerHooks $hooks = null,
         ?IdNodeCommand $command = null,
+        bool $fromRetry = false,
     ): void {
         if ($worker === null) {
             // `php webman <command>` 走同一 bootstrap 但没有 worker 身份；CLI 不占发号槽位。
             return;
         }
         $hooks ??= new WorkermanIdHooks();
+        $injectedCommand = $command;
         $rawIdgen = $idgenConfig ?? self::idgenConfig();
         if (($rawIdgen['allocation_mode'] ?? '') === '') {
             // SAND-DEV-BEGIN
@@ -95,6 +99,7 @@ final class IdGeneratorGuard implements Bootstrap
         } catch (SnowflakeConfigException|SnowflakeUnavailableException $error) {
             if (DatabaseFailure::isConnectionFailure($error)) {
                 $hooks->alarm('发号器登记数据库暂不可达，进程继续启动并按未就绪处理');
+                self::retryLater($worker, $rawIdgen, $processConfig, $pluginConfig, $hooks, $injectedCommand, $fromRetry);
 
                 return;
             }
@@ -102,11 +107,39 @@ final class IdGeneratorGuard implements Bootstrap
         } catch (\Throwable $error) {
             if (DatabaseFailure::isConnectionFailure($error)) {
                 $hooks->alarm('发号器登记数据库暂不可达，进程继续启动并按未就绪处理');
+                self::retryLater($worker, $rawIdgen, $processConfig, $pluginConfig, $hooks, $injectedCommand, $fromRetry);
 
                 return;
             }
             self::rejectStartup($worker, $hooks, new SnowflakeConfigException('登记或见证资源不可用，发号器启动拒绝', 0, $error), '登记或见证资源不可用');
         }
+    }
+
+    /**
+     * 数据库恢复后由常驻定时器重新领取许可；成功挂载后回调只做空检查。
+     *
+     * @param array<mixed>|null $idgenConfig
+     * @param array<mixed>|null $processConfig
+     * @param array<mixed>|null $pluginConfig
+     */
+    private static function retryLater(
+        mixed $worker,
+        ?array $idgenConfig,
+        ?array $processConfig,
+        ?array $pluginConfig,
+        IdWorkerHooks $hooks,
+        ?IdNodeCommand $command,
+        bool $fromRetry,
+    ): void {
+        if ($fromRetry) {
+            return;
+        }
+        $hooks->addTimer(self::RETRY_SECONDS, static function () use ($worker, $idgenConfig, $processConfig, $pluginConfig, $hooks, $command): void {
+            if (SnowflakeRuntime::hasGenerator()) {
+                return;
+            }
+            self::start($worker, $idgenConfig, $processConfig, $pluginConfig, $hooks, $command, true);
+        });
     }
 
     private static function mount(IdNodeCommand $command, LeaseWindow $window, int $maxBackwardsMs, IdWorkerHooks $hooks): void
