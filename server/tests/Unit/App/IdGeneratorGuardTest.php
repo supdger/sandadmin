@@ -57,6 +57,34 @@ final class IdGeneratorGuardTest extends TestCase
     }
 
 
+    public function testRetriesAcquireAfterDatabaseRecovery(): void
+    {
+        $command = new FakeNodeCommand();
+        $command->connectionFailures = 1;
+        $hooks = new FakeWorkerHooks();
+        IdGeneratorGuard::start(
+            ['name' => 'webman', 'id' => 0],
+            IdTestFactory::configArray(),
+            self::PROCESS_CONFIG,
+            null,
+            $hooks,
+            $command,
+        );
+
+        self::assertFalse(SnowflakeRuntime::isReady());
+        self::assertSame(1, $hooks->timers);
+        self::assertSame(0, $hooks->shutdowns);
+
+        $tick = $hooks->ticks[1] ?? null;
+        self::assertIsCallable($tick);
+        $tick();
+
+        self::assertTrue(SnowflakeRuntime::isReady());
+        self::assertSame(2, $hooks->timers);
+        self::assertSame(1, $hooks->shutdowns);
+        self::assertSame([100], $command->acquired);
+    }
+
     public function testOnlyRegisteredWorkerCanMount(): void
     {
         $caught = false;

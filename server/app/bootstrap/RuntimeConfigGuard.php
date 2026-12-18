@@ -7,6 +7,7 @@ namespace app\bootstrap;
 use InvalidArgumentException;
 use Sandadmin\Domain\Stream\StreamTicker;
 use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Runtime\DatabaseStartupCheck;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
@@ -57,10 +58,12 @@ final class RuntimeConfigGuard implements Bootstrap
             });
         }
 
-        $recycle = ProcessRecycle::fromConfig();
-        ($ticker ?? new WorkermanTicker())->every(self::MEMORY_CHECK_SECONDS, static function () use ($recycle): void {
-            $recycle->checkMemory();
-        });
+        if ($worker !== null) {
+            $recycle = ProcessRecycle::fromConfig();
+            ($ticker ?? new WorkermanTicker())->every(self::MEMORY_CHECK_SECONDS, static function () use ($recycle): void {
+                $recycle->checkMemory();
+            });
+        }
     }
 
 
@@ -88,7 +91,17 @@ final class RuntimeConfigGuard implements Bootstrap
             return;
         }
 
-        $pdo = DatabaseStartupCheck::connect($connection);
+        $pdo = null;
+        try {
+            $pdo = DatabaseStartupCheck::connect($connection);
+        } catch (\Throwable $error) {
+            if (!DatabaseFailure::isConnectionFailure($error)) {
+                throw $error;
+            }
+            // 数据库断电/未启动时进程必须留在那里：/health/live 仍报活，
+            // /health/ready 与业务接口各自按依赖失败应答，不由 master 反复重启。
+            fwrite(STDERR, '[sandadmin] 数据库暂不可达，进程继续启动并按未就绪处理：' . $error->getMessage() . PHP_EOL);
+        }
         unset($pdo);
     }
 

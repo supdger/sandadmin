@@ -7,39 +7,37 @@ import { getMe } from '@/api/v1/me';
 import { Loading } from '@/components/Loading';
 import { hasPermission } from '@/hooks/useCan';
 import { ME_QUERY_KEY, useMe } from '@/hooks/useMe';
-import { clearToken, getToken } from '@/lib/authToken';
+import { clearToken } from '@/lib/authToken';
 import { loginUrl, PATH_FORBIDDEN, PATH_FORCE_CHANGE_PASSWORD } from './paths';
 
 /**
- * Guard for everything behind the shell: no token → /login (with
- * ?redirect=), must_change_password → /force-change-password,
- * profile failure drops the token and returns to /login.
+ * Guard for everything behind the shell: `/auth/me` is the only session
+ * probe because real login uses an HttpOnly Cookie. Explicit dev login may
+ * still carry the legacy Bearer token, which the API client attaches when present.
  */
 export function RequireAuth() {
   const location = useLocation();
-  const token = getToken();
   const currentPath = location.pathname + location.search;
 
   const me = useQuery({
     queryKey: ME_QUERY_KEY,
     queryFn: getMe,
-    enabled: Boolean(token),
     retry: false,
   });
 
-  const authFailed = Boolean(token) && me.isError;
+  const authFailed = me.isError;
   useEffect(() => {
     if (authFailed) {
       clearToken();
     }
   }, [authFailed]);
 
-  if (!token || authFailed) {
-    return <Navigate to={loginUrl(currentPath)} replace />;
-  }
-
   if (me.isPending) {
     return <Loading fullPage />;
+  }
+
+  if (authFailed) {
+    return <Navigate to={loginUrl(currentPath)} replace />;
   }
 
   if (me.data?.must_change_password && location.pathname !== PATH_FORCE_CHANGE_PASSWORD) {

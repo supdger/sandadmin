@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http } from 'msw';
+import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -31,12 +31,29 @@ function renderLogin(entry = '/login') {
   return router;
 }
 
+async function solveCaptcha() {
+  const image = await screen.findByTestId('captcha-image');
+  const captchaId = image.getAttribute('data-captcha-id');
+  expect(captchaId).toBeTruthy();
+  const centers = captchaId ? __authMock.captchaCenters(captchaId) : null;
+  expect(centers).not.toBeNull();
+  const box = screen.getByTestId('captcha-box');
+  for (let index = 0; index < (centers?.length ?? 0); index += 2) {
+    fireEvent.click(box, {
+      clientX: centers?.[index] ?? 0,
+      clientY: centers?.[index + 1] ?? 0,
+    });
+  }
+  await screen.findByTestId('captcha-ok');
+}
+
 async function submitLogin(username: string, password: string) {
   const user = userEvent.setup();
   await user.clear(await screen.findByPlaceholderText('请输入用户名'));
   await user.type(screen.getByPlaceholderText('请输入用户名'), username);
   await user.clear(screen.getByPlaceholderText('请输入密码'));
   await user.type(screen.getByPlaceholderText('请输入密码'), password);
+  await solveCaptcha();
   await user.click(screen.getByRole('button', { name: '登录' }));
 }
 
@@ -58,14 +75,14 @@ describe('LoginPage', () => {
     expect(await screen.findAllByText('请输入密码')).not.toHaveLength(0);
   });
 
-  it('stores the token and navigates home on a successful login', async () => {
+  it('uses the cookie session and navigates home on a successful login', async () => {
     const router = renderLogin();
     await submitLogin('admin', 'Admin@123456');
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/');
     });
-    expect(getToken()).toBe('mock-admin-token');
+    expect(getToken()).toBeNull();
   });
 
   it('shows the backend message on a wrong password', async () => {
@@ -76,45 +93,46 @@ describe('LoginPage', () => {
     expect(getToken()).toBeNull();
   });
 
-  it('shows the captcha after three failed attempts', async () => {
+  it('always requires a fresh captcha ticket for the v1 password login', async () => {
     renderLogin();
     await submitLogin('admin', 'bad-1');
     await screen.findByText('用户名或密码不正确');
     await submitLogin('admin', 'bad-2');
     await submitLogin('admin', 'bad-3');
 
-    expect(await screen.findByTestId('captcha-image')).toBeInTheDocument();
+    expect(await screen.findAllByText('用户名或密码不正确')).not.toHaveLength(0);
+    expect(screen.getByTestId('captcha-image')).toBeInTheDocument();
   });
 
-  it('logs in after solving the captcha', async () => {
-    const router = renderLogin();
-    await submitLogin('admin', 'bad-1');
-    await submitLogin('admin', 'bad-2');
-    await submitLogin('admin', 'bad-3');
-
-    const image = await screen.findByTestId('captcha-image');
-    const captchaId = image.getAttribute('data-captcha-id') as string;
-    const centers = __authMock.captchaCenters(captchaId);
-    expect(centers).not.toBeNull();
-
-    const box = screen.getByTestId('captcha-box');
-    for (let i = 0; i < 3; i += 1) {
-      fireEvent.click(box, {
-        clientX: (centers as number[])[i * 2],
-        clientY: (centers as number[])[i * 2 + 1],
-      });
-    }
-    await screen.findByTestId('captcha-ok');
-
+  it('asks for the click verification before the first password submit', async () => {
+    renderLogin();
     const user = userEvent.setup();
-    await user.clear(screen.getByPlaceholderText('请输入密码'));
+    await user.type(await screen.findByPlaceholderText('请输入用户名'), 'admin');
     await user.type(screen.getByPlaceholderText('请输入密码'), 'Admin@123456');
     await user.click(screen.getByRole('button', { name: '登录' }));
 
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe('/');
-    });
-    expect(getToken()).toBe('mock-admin-token');
+    expect(await screen.findByText('请先完成图片点选验证')).toBeInTheDocument();
+  });
+
+  it('shows the rate-limit message when the backend throttles login', async () => {
+    server.use(
+      http.post('/api/admin/v1/auth/login', () =>
+        HttpResponse.json(
+          {
+            code: 'RATE_LIMITED',
+            message: '请求太频繁，请稍后再试',
+            fields: {},
+            request_id: 'v1-rate-limit',
+          },
+          { status: 429 },
+        ),
+      ),
+    );
+    renderLogin();
+    await submitLogin('admin', 'Admin@123456');
+
+    expect(await screen.findByText('请求太频繁，请稍后再试')).toBeInTheDocument();
+    expect(getToken()).toBeNull();
   });
 
   it('redirects to force-change-password for a user who must change password', async () => {
@@ -124,17 +142,18 @@ describe('LoginPage', () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/force-change-password');
     });
-    expect(getToken()).toBe('mock-newbie-token');
+    expect(getToken()).toBeNull();
   });
 
-  it('locks the account after ten failures and shows the wait hint', async () => {
+  it('keeps the account-password form available after repeated failures', async () => {
     renderLogin();
     for (let i = 0; i < 10; i += 1) {
-      // sequential on purpose — the mock counts attempts in order
+      // sequential on purpose — failed submissions must leave the form usable
       await submitLogin('locked-user', `bad-${i}`);
     }
 
-    expect(await screen.findByText(/账号已锁定/)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '登录' })).toBeEnabled();
+    expect(screen.getByTestId('captcha-image')).toBeInTheDocument();
   }, 20000);
 });
 
@@ -228,14 +247,14 @@ describe('LoginPage dev entry', () => {
     expect(screen.getByPlaceholderText('请输入用户名')).toHaveValue('');
     expect(screen.getByPlaceholderText('请输入密码')).toHaveValue('');
     expect(screen.queryByRole('button', { name: '一键进入' })).not.toBeInTheDocument();
-    expect(screen.queryByTestId('captcha-image')).not.toBeInTheDocument();
+    expect(screen.getByTestId('captcha-image')).toBeInTheDocument();
     // The environment is still dev mode — the warning banner stays.
     expect(
       screen.getByText('开发模式：仅本机可用，正式环境会自动关闭'),
     ).toBeInTheDocument();
   });
 
-  it('never shows a captcha in dev mode however many attempts fail', async () => {
+  it('keeps requiring captcha for a plain password login in dev mode', async () => {
     renderLogin();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: '用其他账号登录' }));
@@ -245,7 +264,7 @@ describe('LoginPage dev entry', () => {
       await screen.findByText(/用户名或密码不正确|请先完成下方验证/);
     }
 
-    expect(screen.queryByTestId('captcha-image')).not.toBeInTheDocument();
+    expect(screen.getByTestId('captcha-image')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '一键进入' })).not.toBeInTheDocument();
   });
 });

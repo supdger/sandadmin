@@ -183,9 +183,10 @@ final class RateLimitMiddleware implements MiddlewareInterface
     /** 429 走契约错误壳；503 是存储故障的入口层短路，不声明业务数据。 */
     private function reject(Request $request, int $status, string $message, int $retryAfter): Response
     {
-        if ($status === 429) {
+        if ($status === 429 || str_starts_with($request->path(), '/api/admin/v1/')) {
             $context = $this->contexts->ensure($request);
-            $body = new ErrorBody($status, ErrorCodeRegistry::RATE_LIMITED, $message, [], $context->requestId);
+            $code = $status === 429 ? ErrorCodeRegistry::RATE_LIMITED : ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE;
+            $body = new ErrorBody($status, $code, $message, [], $context->requestId);
             $response = $this->json->fromBody($body);
         } else {
             $encoded = json_encode([
@@ -278,6 +279,13 @@ final class RateLimitMiddleware implements MiddlewareInterface
     private static function accountOf(Request $request): ?string
     {
         $raw = $request->post('username', $request->post('account', ''));
+        if (!is_string($raw) || $raw === '') {
+            $decoded = json_decode($request->rawBody(), true);
+            if (is_array($decoded)) {
+                $candidate = $decoded['username'] ?? $decoded['account'] ?? null;
+                $raw = is_string($candidate) ? $candidate : '';
+            }
+        }
         if (!is_string($raw)) {
             return null;
         }

@@ -35,7 +35,7 @@ const v1 = `${env.apiBaseUrl}/admin/v1`;
 
 function mockMe() {
   server.use(
-    http.get(`${v1}/me`, () =>
+    http.get(`${v1}/auth/me`, () =>
       HttpResponse.json({ code: 'OK',
         data: {
           id: 'u-1',
@@ -248,12 +248,16 @@ describe('AppShell', () => {
     setToken('mock-admin-token');
     mockMe();
     server.use(
-      http.post(`${base}/auth/logout`, () =>
-        HttpResponse.json({
-          code: 4030,
-          message: '当前账号为只读权限，无法退出登录',
-          data: null,
-        }),
+      http.post(`${v1}/auth/logout`, () =>
+        HttpResponse.json(
+          {
+            code: 'PERMISSION_DENIED',
+            message: '当前账号为只读权限，无法退出登录',
+            fields: {},
+            request_id: 'logout-denied',
+          },
+          { status: 403 },
+        ),
       ),
     );
 

@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\CsvCellCodec;
@@ -284,10 +285,7 @@ final class UserService
         );
         $hash = is_string($stored) ? $stored : '';
         if ($hash === '' || !password_verify($oldPassword, $hash)) {
-            throw OrgException::invalid(
-                ['old_password' => ['当前密码不对，请再输一遍']],
-                '当前密码不对，请再输一遍',
-            );
+            throw self::invalidOldPassword();
         }
         $policy = $this->passwordPolicy($id);
         $minLength = is_int($policy['min_length']) ? $policy['min_length'] : 8;
@@ -312,10 +310,20 @@ final class UserService
         }
         self::assertNotWeak($newPassword, 'new_password');
         $token = bin2hex(random_bytes(32));
-        $this->connection->transactional(function () use ($id, $newPassword, $token, $ip, $device): void {
+        $newHash = $this->hashPassword($newPassword);
+        $this->connection->transactional(function () use ($id, $hash, $newHash, $token, $ip, $device): void {
+            $locked = $this->connection->fetchAssociative(
+                'SELECT password_hash FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
+                ['id' => $id],
+            );
+            $lockedHash = is_array($locked) && is_string($locked['password_hash'] ?? null) ? $locked['password_hash'] : '';
+            if ($lockedHash === '' || !hash_equals($lockedHash, $hash)) {
+                throw self::invalidOldPassword();
+            }
             $this->connection->executeStatement(
-                'UPDATE sand_system_user SET password_hash = :hash, password_changed_time = CURRENT_TIMESTAMP WHERE id = :id',
-                ['hash' => $this->hashPassword($newPassword), 'id' => $id],
+                'UPDATE sand_system_user SET password_hash = :hash, password_changed_time = CURRENT_TIMESTAMP,'
+                . ' must_change_password = false, must_change_reason = NULL WHERE id = :id',
+                ['hash' => $newHash, 'id' => $id],
             );
             $this->revokeSessions($id, 'password_changed');
             $this->issueSession($id, $token, $ip, $device);
@@ -810,8 +818,8 @@ final class UserService
         );
     }
 
-    /** 签发 7 天有效的新会话；ip 取不出合法值时写 0.0.0.0，会话表里不留空。 */
-    private function issueSession(int $userId, string $token, ?string $ip, ?string $device): void
+    /** 签发绝对时限内有效的新会话；ip 取不出合法值时写 0.0.0.0，会话表里不留空。 */
+    public function issueSession(int $userId, string $token, ?string $ip, ?string $device): void
     {
         $address = $ip !== null && filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : '0.0.0.0';
         $dialect = $this->dialect();
@@ -831,7 +839,7 @@ final class UserService
         }
         $this->connection->executeStatement(
             'INSERT INTO sand_system_session (' . $idColumn . 'user_id, token_hash, auth_method, ip, device_label, expire_time)'
-            . ' VALUES (' . $idValue . ':user, :hash, \'password\', :ip, :device, CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(7, 'day') . ')',
+            . ' VALUES (' . $idValue . ':user, :hash, \'password\', :ip, :device, CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(SessionPolicy::absoluteSeconds(), 'second') . ')',
             $params,
         );
     }
@@ -1011,6 +1019,14 @@ final class UserService
         }
 
         return $ids;
+    }
+
+    private static function invalidOldPassword(): OrgException
+    {
+        return OrgException::invalid(
+            ['old_password' => ['当前密码不对，请再输一遍']],
+            '当前密码不对，请再输一遍',
+        );
     }
 
     private function hashPassword(string $password): string

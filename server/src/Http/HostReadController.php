@@ -57,7 +57,7 @@ final class HostReadController
         try {
             $kernel = BizKernel::fromWebman();
             if ($kernel === null) {
-                return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
+                return $this->send(ApiOutcome::dependency($requestId));
             }
             if ($kernel->principal->resolve($request) === null) {
                 throw OrgException::unauthenticated();
@@ -73,7 +73,7 @@ final class HostReadController
         } catch (Throwable $error) {
             error_log('HostReadController 异常 ' . $error::class . ': ' . $error->getMessage());
 
-            return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
+            return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
     }
 
@@ -96,7 +96,7 @@ final class HostReadController
         try {
             $kernel = BizKernel::fromWebman();
             if ($kernel === null) {
-                return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
+                return $this->send(ApiOutcome::dependency($requestId));
             }
             if ($kernel->principal->resolve($request) === null) {
                 throw OrgException::unauthenticated();
@@ -108,7 +108,7 @@ final class HostReadController
         } catch (Throwable $error) {
             error_log('HostReadController 异常 ' . $error::class . ': ' . $error->getMessage());
 
-            return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
+            return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
     }
 

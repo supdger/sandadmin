@@ -35,6 +35,22 @@ final class RateLimitMiddlewareTest extends TestCase
         };
     }
 
+    /** @param array<string, string> $body */
+    private function jsonRequest(string $method, string $path, array $body = []): Request
+    {
+        $encoded = (string) json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $buffer = strtoupper($method) . ' ' . $path . " HTTP/1.1\r\nHost: localhost\r\n"
+            . "Content-Type: application/json\r\n"
+            . 'Content-Length: ' . strlen($encoded) . "\r\n\r\n" . $encoded;
+
+        return new class($buffer) extends Request {
+            public function getRemoteIp(): string
+            {
+                return '203.0.113.9';
+            }
+        };
+    }
+
     private function store(): RateLimitStore
     {
         $this->fakeStore = new FakeLimitStore();
@@ -103,6 +119,17 @@ final class RateLimitMiddlewareTest extends TestCase
         self::assertSame('login|account:admin', $this->fakeStore->hits[2]['subject']);
     }
 
+    public function testV1LoginReadsJsonAccountForSharedThrottling(): void
+    {
+        $response = $this->middleware()->process(
+            $this->jsonRequest('POST', '/api/admin/v1/auth/login', ['username' => ' Admin ']),
+            $this->pass(),
+        );
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertSame('login|account:admin', $this->fakeStore->hits[2]['subject'] ?? null);
+    }
+
     public function testCaptchaCountsEndpointSeparately(): void
     {
         $response = $this->middleware()->process($this->request('GET', '/core/captcha'), $this->pass());
@@ -152,6 +179,23 @@ final class RateLimitMiddlewareTest extends TestCase
 
         self::assertSame(503, $response->getStatusCode());
         self::assertSame('5', $response->getHeader('Retry-After'));
+    }
+
+    public function testBrokenStoreReturnsV1DependencyEnvelopeForV1Login(): void
+    {
+        $middleware = $this->middleware();
+        $this->fakeStore->broken = true;
+        $response = $middleware->process(
+            $this->jsonRequest('POST', '/api/admin/v1/auth/login', ['username' => 'admin']),
+            $this->pass(),
+        );
+
+        self::assertSame(503, $response->getStatusCode());
+        $body = json_decode((string) $response->rawBody(), true);
+        self::assertIsArray($body);
+        self::assertSame('DEPENDENCY_UNAVAILABLE', $body['code']);
+        self::assertSame('限流服务暂时不可用，请稍后再试', $body['message']);
+        self::assertArrayHasKey('request_id', $body);
     }
 
     public function testOptionsPreflightDoesNotCount(): void

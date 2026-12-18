@@ -9,6 +9,8 @@ namespace Sandadmin\Http;
 
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Domain\Auth\SessionCookie;
+use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Module\Org\OrgException;
 use support\Request;
 use support\Response;
@@ -62,7 +64,12 @@ final class MeController
 
     public function changePassword(Request $request): Response
     {
-        return $this->run($request, function (BizKernel $kernel, Request $request, string $requestId): array {
+        $requestId = $this->contexts->ensure($request)->requestId;
+        try {
+            $kernel = BizKernel::fromWebman();
+            if ($kernel === null) {
+                return $this->send(ApiOutcome::dependency($requestId));
+            }
             $actor = $kernel->principal->resolve($request);
             if ($actor === null) {
                 throw OrgException::unauthenticated();
@@ -70,12 +77,25 @@ final class MeController
             $body = $this->body($request);
             $oldPassword = is_string($body['old_password'] ?? null) ? $body['old_password'] : '';
             $newPassword = is_string($body['new_password'] ?? null) ? $body['new_password'] : '';
+            $data = $kernel->users->changePassword($actor->userId, $oldPassword, $newPassword, ClientIpResolver::clientIp($request), $this->device($request));
+            $sessionToken = preg_match('/\A[0-9a-f]{64}\z/', $data['token']) === 1
+                ? $data['token']
+                : null;
+            // 改密补发的新会话只进 HttpOnly Cookie；响应正文任何时候都不携带可读令牌。
+            unset($data['token']);
+            $response = $this->send(ApiOutcome::ok($data, $requestId));
+            if ($sessionToken !== null) {
+                $response->withHeader('Set-Cookie', $this->sessionCookie($sessionToken));
+            }
 
-            return ApiOutcome::ok(
-                $kernel->users->changePassword($actor->userId, $oldPassword, $newPassword, ClientIpResolver::clientIp($request), $this->device($request)),
-                $requestId,
-            );
-        });
+            return $response;
+        } catch (OrgException $error) {
+            return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+        } catch (Throwable $error) {
+            error_log('MeController 异常 ' . $error::class . ': ' . $error->getMessage());
+
+            return $this->send(ApiOutcome::unexpected($error, $requestId));
+        }
     }
 
     public function updateProfile(Request $request): Response
@@ -117,7 +137,7 @@ final class MeController
         try {
             $kernel = BizKernel::fromWebman();
             if ($kernel === null) {
-                return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
+                return $this->send(ApiOutcome::dependency($requestId));
             }
 
             return $this->send($work($kernel, $request, $requestId));
@@ -126,7 +146,7 @@ final class MeController
         } catch (Throwable $error) {
             error_log('MeController 异常 ' . $error::class . ': ' . $error->getMessage());
 
-            return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
+            return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
     }
 
@@ -169,6 +189,18 @@ final class MeController
         $agent = $request->header('user-agent');
 
         return is_string($agent) ? mb_substr($agent, 0, 64) : null;
+    }
+
+    private function sessionCookie(string $token): string
+    {
+        $secure = getenv('APP_ENV') === 'production'
+            || (is_string(config('security.site_origin', '')) && str_starts_with(strtolower((string) config('security.site_origin', '')), 'https://'));
+
+        return SessionCookie::NAME . '=' . $token
+            . '; Path=' . SessionCookie::PATH
+            . '; Max-Age=' . SessionPolicy::absoluteSeconds()
+            . '; HttpOnly; SameSite=' . SessionCookie::SAME_SITE
+            . ($secure ? '; Secure' : '');
     }
 
     /** @param array{status: int, body: array<string, mixed>} $outcome */

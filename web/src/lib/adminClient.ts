@@ -9,7 +9,7 @@ import { eventBus } from './eventBus';
  * 1.x admin 契约（`/api/admin/v1`）客户端。全局联动走 eventBus：
  * request:begin/end 供全局 loading 计数，401 发 session:expired，
  * SUDO_REQUIRED 发 sudo:required。Cookie 会话经
- * `credentials: 'same-origin'`；Bearer 兜底是 FE0 遗留登录流的
+ * `credentials: 'include'`（跨域部署也能带上 Cookie）；Bearer 兜底是 FE0 遗留登录流的
  * 过渡（开发 mock 与免登录入口还在用），随 authToken 一起退役。
  */
 
@@ -238,7 +238,7 @@ async function request<T>(
       res = await fetch(url, {
         method,
         headers,
-        credentials: 'same-origin',
+        credentials: 'include',
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: options?.signal,
       });
@@ -344,7 +344,7 @@ async function requestDownload(
       res = await fetch(url, {
         method: 'GET',
         headers,
-        credentials: 'same-origin',
+        credentials: 'include',
         signal: options?.signal,
       });
     } catch {
@@ -454,7 +454,7 @@ export async function adminUpload<T>(
       res = await fetch(url, {
         method: 'POST',
         headers,
-        credentials: 'same-origin',
+        credentials: 'include',
         body: form,
         signal: options?.signal,
       });

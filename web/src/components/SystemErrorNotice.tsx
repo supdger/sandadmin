@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 import { Button, Toast, Typography } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 
+import { AdminApiError, isAdminSystemError } from '@/lib/adminClient';
+import { adminProblemReport } from '@/lib/adminError';
 import { isSystemApiError, type ApiError } from '@/lib/apiClient';
 import { isNetworkFailure } from '@/lib/networkFailure';
 import { buildProblemReport } from '@/lib/problemReport';
@@ -21,11 +23,11 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 /** "Copy problem info" button shared by every system-error surface. */
-export function CopyErrorButton({ error }: { error: ApiError }) {
+export function CopyErrorButton({ error }: { error: ApiError | AdminApiError }) {
   const { t } = useTranslation();
 
   const onCopy = () => {
-    void copyText(buildProblemReport(error)).then((copied) => {
+    void copyText(error instanceof AdminApiError ? adminProblemReport(error) : buildProblemReport(error)).then((copied) => {
       if (copied) {
         Toast.success(t('errors.system.copied'));
       } else {
@@ -69,7 +71,7 @@ export function SystemErrorNotice({ error, onRetry, fallback }: SystemErrorNotic
     );
   }
 
-  if (!isSystemApiError(error)) {
+  if (!isSystemApiError(error) && !isAdminSystemError(error)) {
     return <>{fallback ?? null}</>;
   }
 

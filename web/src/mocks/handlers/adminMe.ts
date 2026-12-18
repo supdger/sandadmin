@@ -84,6 +84,12 @@ function toMyMenuNodes(
 }
 
 export default [
+  http.get(`${v1Base}/auth/me`, ({ request }) => {
+    const auth = requireUser(request);
+    if ('response' in auth) return auth.response;
+    return okV1(principalToUser(auth.user));
+  }),
+
   http.get(`${v1Base}/me`, ({ request }) => {
     const auth = requireUser(request);
     if ('response' in auth) return auth.response;

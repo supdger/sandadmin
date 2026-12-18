@@ -15,6 +15,7 @@ use Sandadmin\Contract\KernelApi\RuntimeCheck;
  * tools/contract-build 只是薄壳，全部逻辑在这里，测试直接调本类。
  *
  * build 产物落位：
+ *   server/contract/openapi.yaml                server 独立部署自包含契约副本
  *   server/config/route.generated.php            宿主路由表
  *   server/config/plugin-routes.generated.json   插件路由入口清单
  *   server/src/Contract/Generated/*.php          三张注册表
@@ -120,6 +121,12 @@ final class ContractBuild
         ));
 
         $artifacts = [];
+        $embeddedContract = file_get_contents($repoRoot . '/contract/openapi.yaml');
+        if ($embeddedContract === false) {
+            throw new \RuntimeException('契约源文件不可读：' . $repoRoot . '/contract/openapi.yaml');
+        }
+        // server/ 独立部署包携带同字节契约副本；启动校验用它复算产物源哈希。
+        $artifacts['server/contract/openapi.yaml'] = $embeddedContract;
         $artifacts['server/config/route.generated.php'] =
             PhpEmit::emitRoutes($hostOps, $sourceLabels, $sourceHash);
         $artifacts['server/config/plugin-routes.generated.json'] =

@@ -1,20 +1,33 @@
-// 遗留（FE0 登录流）：仍走旧 apiClient + 旧信封。v1 契约的登录是 Cookie
-// 会话制且返回结构不同（{user, must_change_password, first_setup} 无 token），
-// 登录页改造属 FE0 范围；本文件不得再扩大对旧 client 的依赖。
-// /me 已由 api/v1/me.ts 接管（adminClient + v1 信封）。
+// v1 登录是 Cookie 会话制：响应体不出现可读 token，浏览器靠 HttpOnly Cookie
+// 调用后续接口。开发一键登录仍是显式开发选项，暂保留旧 Bearer 发牌兼容链。
+// SAND-DEV-BEGIN
 import { apiGet, apiPost } from '@/lib/apiClient';
-import { clearToken, setToken } from '@/lib/authToken';
+// SAND-DEV-END
+import { adminGet, adminPost } from '@/lib/adminClient';
+import { clearToken } from '@/lib/authToken';
+// SAND-DEV-BEGIN
+import { setToken } from '@/lib/authToken';
+// SAND-DEV-END
+import type { User } from '@/api/v1/users';
 
 export interface LoginParams {
   username: string;
   password: string;
-  captchaId?: string;
-  captchaAnswer?: number[];
+  /** 点选验证码核验通过后服务端承认的一次性票据。 */
+  loginTicket?: string;
 }
 
-// 后端发牌形状即 tinywan JwtToken::generateToken + must_change_password，
-// 全为 snake_case；前端不做 case 转换。本机令牌兜底无 expires_in/refresh_token。
+/** `/api/admin/v1/auth/login` 的 data；session token 只在 Set-Cookie 中。 */
 export interface LoginResult {
+  token_type: string;
+  expires_in: number;
+  must_change_password: boolean;
+  first_setup: boolean;
+  user: User;
+}
+
+/** 开发一键登录的旧发牌形状（仅开发构建使用）。 */
+export interface DevLoginResult {
   token_type: string;
   access_token: string;
   refresh_token?: string;
@@ -37,10 +50,16 @@ export interface PasswordPolicy {
   historyCheckCount: number;
 }
 
-export async function login(p: LoginParams): Promise<LoginResult> {
-  const data = await apiPost<LoginResult>('/auth/login', p);
-  setToken(data.access_token);
-  return data;
+export function login(p: LoginParams): Promise<LoginResult> {
+  return adminPost<LoginResult>('/auth/login', {
+    username: p.username,
+    password: p.password,
+    login_ticket: p.loginTicket,
+  });
+}
+
+export function getAuthMe(): Promise<User> {
+  return adminGet<User>('/auth/me');
 }
 
 // SAND-DEV-BEGIN
@@ -53,9 +72,9 @@ export async function getDevLoginAvailable(): Promise<DevLoginAvailability> {
   }
 }
 
-// 成功响应与 login() 同构，复用同一解析与写令牌路径；不可用时后端回 HTTP 404。
-export async function devLogin(): Promise<LoginResult> {
-  const data = await apiPost<LoginResult>('/auth/dev-login');
+// 开发一键登录仍是旧令牌链；真实账号密码登录不使用这里。
+export async function devLogin(): Promise<DevLoginResult> {
+  const data = await apiPost<DevLoginResult>('/auth/dev-login');
   setToken(data.access_token);
   return data;
 }
@@ -63,25 +82,47 @@ export async function devLogin(): Promise<LoginResult> {
 
 export async function logout(): Promise<void> {
   try {
-    await apiPost('/auth/logout');
+    await adminPost('/auth/logout');
   } finally {
     clearToken();
   }
 }
 
-/** The UI only fetches a captcha once the failure counter reaches 3. */
+/** 密码登录固定先过点选验证；核验票据一次性，后端原子消费。 */
 export function getCaptcha(): Promise<{ captchaId: string; imageDataUrl: string }> {
-  return apiGet('/auth/captcha');
+  return adminGet('/auth/captcha');
 }
 
-export function verifyCaptcha(captchaId: string, points: number[]): Promise<boolean> {
-  return apiPost<boolean>('/auth/captcha/verify', { captchaId, points });
+interface CaptchaVerifyResult {
+  verified: boolean;
+  login_ticket: string;
 }
 
-export function getPasswordPolicy(): Promise<PasswordPolicy> {
-  return apiGet('/auth/password/policy');
+export async function verifyCaptcha(captchaId: string, points: number[]): Promise<boolean> {
+  const result = await adminPost<CaptchaVerifyResult>('/auth/captcha/verify', { captchaId, points });
+  return result.verified === true;
+}
+
+interface PasswordPolicyPayload {
+  min_length: number;
+  require_letter: boolean;
+  require_digit: boolean;
+  forbid_weak: boolean;
+  forbid_same_as_username: boolean;
+  forbid_same_as_previous: number;
+}
+
+export async function getPasswordPolicy(): Promise<PasswordPolicy> {
+  const payload = await adminGet<PasswordPolicyPayload>('/auth/password-policy');
+  return {
+    minLength: payload.min_length,
+    requireMixedCase: false,
+    requireDigit: payload.require_digit,
+    requireSymbol: false,
+    historyCheckCount: payload.forbid_same_as_previous,
+  };
 }
 
 export function forceChangePassword(oldPassword: string, newPassword: string): Promise<void> {
-  return apiPost('/auth/password/force-change', { oldPassword, newPassword });
+  return adminPost('/auth/password/change', { old_password: oldPassword, new_password: newPassword });
 }

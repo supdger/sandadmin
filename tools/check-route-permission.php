@@ -84,6 +84,31 @@ const PUBLIC_GUARD_EVIDENCE = [
     '/deny\s*\(/',
 ];
 
+/**
+ * 全局限流中间件显式列名的公开认证端点，等价于 public 门禁证据。
+ * 只认中间件源码里的精确路径字符串，避免把未计数公开面误判成已保护。
+ */
+function hasRateLimitGuard(string $serverDir, string $path): bool
+{
+    static $covered = null;
+    if ($covered === null) {
+        $covered = [];
+        $middlewareConfig = (string) @file_get_contents($serverDir . '/config/middleware.php');
+        $source = (string) @file_get_contents($serverDir . '/src/Http/Middleware/RateLimitMiddleware.php');
+        if (str_contains($middlewareConfig, 'RateLimitMiddleware::class') && $source !== '') {
+            if (preg_match_all("/'((?:\/[^']+)+)'/", $source, $matches) !== false) {
+                foreach ($matches[1] as $candidate) {
+                    if (str_starts_with((string) $candidate, '/')) {
+                        $covered[(string) $candidate] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    return isset($covered[$path]);
+}
+
 // CLI 主流程：被 require（单测）时不执行，与 check-dev-refs.php 同一守卫口径。
 if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __FILE__) {
     $root = dirname(__DIR__);
@@ -230,6 +255,9 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         // 固定形态健康探针是 public 证据的窄例外：只认 Probe::respond(
         // 真实调用形态（token 级），注释/字符串/裸词一律不算。
         if (!$hit && $kind === 'public' && (hasLivenessProbeCall($evidence) || hasReleaseProbeCall($evidence) || hasReadyProbeCall($evidence))) {
+            $hit = true;
+        }
+        if (!$hit && $kind === 'public' && hasRateLimitGuard($serverDir, (string) $op['path'])) {
             $hit = true;
         }
         if (!$hit) {

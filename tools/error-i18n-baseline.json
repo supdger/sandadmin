@@ -1,11 +1,11 @@
 {
     "server\/app\/controller\/FileController.php": {
-        "'系统出了点问题，请稍后再试'": 8,
         "'请求内容有误，请按提示修改'": 4,
         "'一次只能上传一个文件'": 1,
         "'请使用 file 字段上传文件'": 1,
         "'上传未完成'": 1,
-        "'无法读取上传文件'": 1
+        "'无法读取上传文件'": 1,
+        "'系统出了点问题，请稍后再试'": 1
     },
     "server\/src\/Application\/Error\/ErrorResponder.php": {
         "'request_id 不能为空'": 1
@@ -136,39 +136,21 @@
     "server\/src\/Domain\/Stream\/StreamLimitException.php": {
         "'流式连接数已达上限，稍后再试'": 1
     },
-    "server\/src\/Http\/AnnouncementController.php": {
-        "'系统出了点问题，请稍后再试'": 2
-    },
     "server\/src\/Http\/ApiOutcome.php": {
         "'操作成功'": 1
     },
-    "server\/src\/Http\/DashboardController.php": {
-        "'系统出了点问题，请稍后再试'": 2
-    },
-    "server\/src\/Http\/DictController.php": {
-        "'系统出了点问题，请稍后再试'": 2
-    },
     "server\/src\/Http\/HostReadController.php": {
-        "'系统出了点问题，请稍后再试'": 5,
-        "'执行时间填写不正确'": 2
+        "'执行时间填写不正确'": 2,
+        "'系统出了点问题，请稍后再试'": 1
     },
     "server\/src\/Http\/JsonSuccessResponse.php": {
         "'request_id 不能为空'": 1,
         "'操作成功'": 1
     },
-    "server\/src\/Http\/LifecycleController.php": {
-        "'系统出了点问题，请稍后再试'": 2
-    },
     "server\/src\/Http\/McpController.php": {
         "'Origin 不在本机白名单'": 1,
         "'凭据无效或未配置'": 1,
         "'调用频率超限，稍后再试'": 1
-    },
-    "server\/src\/Http\/MeController.php": {
-        "'系统出了点问题，请稍后再试'": 2
-    },
-    "server\/src\/Http\/MenuController.php": {
-        "'系统出了点问题，请稍后再试'": 2
     },
     "server\/src\/Http\/Middleware\/AuthMiddleware.php": {
         "'鉴权中间件下游必须返回 Response'": 1
@@ -200,23 +182,17 @@
     "server\/src\/Http\/Middleware\/SecurityHeadersMiddleware.php": {
         "'安全响应头中间件下游必须返回 Response'": 1
     },
-    "server\/src\/Http\/NotificationController.php": {
-        "'系统出了点问题，请稍后再试'": 2
-    },
     "server\/src\/Http\/OrgController.php": {
         "'请填写临时密码'": 1,
-        "'状态不正确'": 1,
-        "'系统出了点问题，请稍后再试'": 2
+        "'状态不正确'": 1
     },
     "server\/src\/Http\/PackageController.php": {
-        "'这个文件不是能用的安装包，请检查后再试'": 2,
-        "'系统出了点问题，请稍后再试'": 4
+        "'这个文件不是能用的安装包，请检查后再试'": 2
     },
     "server\/src\/Http\/ScheduleHttp.php": {
         "'宿主'": 1
     },
     "server\/src\/Http\/TaskController.php": {
-        "'系统出了点问题，请稍后再试'": 4,
         "'结果文件已过期或不存在'": 1
     },
     "server\/src\/Infra\/Db\/Query\/ListQuery.php": {

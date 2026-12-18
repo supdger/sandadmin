@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 
 import { getCaptcha, verifyCaptcha } from '@/api/auth';
 import { SystemErrorNotice } from '@/components/SystemErrorNotice';
-import { apiErrorMessage } from '@/lib/apiClient';
+import { adminErrorMessage } from '@/lib/adminError';
 
 const CHAR_COUNT = 3;
 
@@ -17,10 +17,10 @@ export interface ClickCaptchaProps {
 }
 
 /**
- * Self-hosted click-to-select captcha ("自研极简点选验证码"): the mock
- * backend returns an inline SVG with scattered characters and keeps the
- * expected centers; the user clicks them in order and the points are
- * verified server-side. No third-party service is involved.
+ * Self-hosted click-to-select captcha ("自研极简点选验证码"): the backend
+ * returns an image with scattered characters and keeps the expected centers;
+ * the user clicks them in order and the points are verified server-side.
+ * No third-party service is involved.
  */
 export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
   const { t } = useTranslation('auth');
@@ -33,6 +33,8 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
   // Backend rejections carry their own plain-language reason; a bare `false`
   // result has none and falls back to the generic copy.
   const [failMessage, setFailMessage] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<[number, number]>([150, 100]);
+  const [keyboardActive, setKeyboardActive] = useState(false);
 
   const captchaQuery = useQuery({
     queryKey: ['auth', 'captcha', epoch],
@@ -53,11 +55,8 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
     setEpoch((n) => n + 1);
   };
 
-  const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const addPoint = (x: number, y: number) => {
     if (!captcha || !ready) return;
-    const rect = boxRef.current?.getBoundingClientRect();
-    const x = Math.round(e.clientX - (rect?.left ?? 0));
-    const y = Math.round(e.clientY - (rect?.top ?? 0));
     const next = [...points, x, y];
     setPoints(next);
 
@@ -79,10 +78,45 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
         .catch((e: unknown) => {
           setVerifying(false);
           setFailed(true);
-          setFailMessage(apiErrorMessage(e, t('login.captchaFailed')));
+          setFailMessage(adminErrorMessage(e, t('login.captchaFailed')));
           setEpoch((n) => n + 1);
           setPoints([]);
         });
+    }
+  };
+
+  const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = boxRef.current?.getBoundingClientRect();
+    addPoint(
+      Math.round(e.clientX - (rect?.left ?? 0)),
+      Math.round(e.clientY - (rect?.top ?? 0)),
+    );
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!ready) return;
+    const step = e.shiftKey ? 1 : 8;
+    const [x, y] = cursor;
+    const moves: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
+    };
+    const move = moves[e.key];
+    if (move) {
+      e.preventDefault();
+      setCursor([
+        Math.min(300, Math.max(0, x + move[0])),
+        Math.min(160, Math.max(0, y + move[1])),
+      ]);
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (!e.repeat) {
+        addPoint(x, y);
+      }
     }
   };
 
@@ -95,6 +129,11 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
         ref={boxRef}
         data-testid="captcha-box"
         onClick={handleClick}
+        onKeyDown={handleKeyDown}
+        onFocus={() => setKeyboardActive(true)}
+        onBlur={() => setKeyboardActive(false)}
+        tabIndex={ready ? 0 : -1}
+        aria-label={t('login.captchaKeyboard')}
         className="relative self-start"
         style={{ cursor: ready ? 'pointer' : 'default' }}
       >
@@ -139,6 +178,27 @@ export function ClickCaptcha({ onVerified }: ClickCaptchaProps) {
             {i + 1}
           </span>
         ))}
+        {keyboardActive && ready ? (
+          <span
+            data-testid="captcha-keyboard-cursor"
+            aria-hidden="true"
+            className="absolute flex items-center justify-center"
+            style={{
+              left: cursor[0] - 10,
+              top: cursor[1] - 10,
+              width: 20,
+              height: 20,
+              border: '2px solid var(--semi-color-primary)',
+              borderRadius: 'var(--semi-border-radius-circle)',
+              color: 'var(--semi-color-primary)',
+              fontWeight: 700,
+              pointerEvents: 'none',
+              boxSizing: 'border-box',
+            }}
+          >
+            +
+          </span>
+        ) : null}
       </div>
       <div className="flex items-center gap-2">
         <Button

@@ -20,6 +20,10 @@ final class TaskWorker
 {
     private bool $draining = false;
 
+    private float $runtimeRetryAt = 0.0;
+
+    private ?string $runtimeFailure = null;
+
     public function onWorkerStart(object $worker): void
     {
         $this->event('task_worker_start');
@@ -52,8 +56,22 @@ final class TaskWorker
             return;
         }
         try {
-            $runtime = TaskRuntime::fromWebman();
-            if ($runtime === null) {
+            $now = microtime(true);
+            if ($now < $this->runtimeRetryAt) {
+                return;
+            }
+            try {
+                $runtime = TaskRuntime::requireWebman();
+                $this->runtimeFailure = null;
+            } catch (\Throwable $runtimeError) {
+                // 数据库断电时任务进程保持存活并低频重试；错误签名变化才再次写日志，避免每秒刷爆日志。
+                $signature = $runtimeError::class . ': ' . $runtimeError->getMessage();
+                if ($signature !== $this->runtimeFailure) {
+                    error_log('task 运行时暂不可用 ' . $signature);
+                    $this->runtimeFailure = $signature;
+                }
+                $this->runtimeRetryAt = $now + 10.0;
+
                 return;
             }
             for ($index = 0; $index < $maxBatch; $index++) {
