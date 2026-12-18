@@ -26,6 +26,11 @@ final class SessionPolicy
         return self::clampEnv('SAND_SESSION_NORMAL_IDLE_SECONDS', self::NORMAL_IDLE_SECONDS, 60, self::NORMAL_IDLE_SECONDS);
     }
 
+    public static function adminIdleSeconds(): int
+    {
+        return self::clampEnv('SAND_SESSION_ADMIN_IDLE_SECONDS', self::ADMIN_IDLE_SECONDS, 60, self::NORMAL_IDLE_SECONDS);
+    }
+
     private static function clampEnv(string $name, int $default, int $min, int $max): int
     {
         $raw = getenv($name);

@@ -10,6 +10,7 @@ namespace Sandadmin\Infra\Auth;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Domain\Auth\Authenticator;
+use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Domain\Exception\SessionExpiredException;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Infra\Db\SqlDialect;
@@ -36,9 +37,9 @@ final readonly class SessionAuthenticator implements Authenticator
         }
 
         $dialect = SqlDialect::fromConnection($this->connection);
-        $adminIdle = $dialect->intervalExpression(30, 'minutes');
-        $normalIdle = $dialect->intervalExpression(120, 'minutes');
-        $absoluteLife = $dialect->intervalExpression(12, 'hours');
+        $adminIdle = $dialect->intervalExpression(SessionPolicy::adminIdleSeconds(), 'second');
+        $normalIdle = $dialect->intervalExpression(SessionPolicy::normalIdleSeconds(), 'second');
+        $absoluteLife = $dialect->intervalExpression(SessionPolicy::absoluteSeconds(), 'second');
         $row = $this->connection->fetchAssociative(
             'SELECT s.id AS session_id, u.id AS user_id, u.authz_version'
             . ' FROM sand_system_session s'

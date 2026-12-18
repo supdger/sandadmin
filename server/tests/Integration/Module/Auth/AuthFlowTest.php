@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Module\Auth;
 
+use Sandadmin\Domain\Exception\SessionExpiredException;
+use Sandadmin\Infra\Auth\SessionAuthenticator;
 use Sandadmin\Module\Auth\AdminInitializer;
 use Sandadmin\Module\Auth\AuthLoginException;
 use Sandadmin\Module\Auth\LoginService;
@@ -71,11 +73,20 @@ final class AuthFlowTest extends OrgCase
             ['admin'],
         ));
 
+        $authenticated = (new SessionAuthenticator($this->conn))->authenticate($result['session_token']);
+        self::assertSame((string) $result['user_id'], $authenticated->id);
+
         $service->logout($result['session_token']);
         self::assertSame(1, $this->countRows(
             'SELECT COUNT(*) FROM sand_system_session WHERE token_hash = ? AND revoked_reason = ?',
             [hash('sha256', $result['session_token']), 'logout'],
         ));
+        try {
+            (new SessionAuthenticator($this->conn))->authenticate($result['session_token']);
+            self::fail('登出后的会话必须不能再认证');
+        } catch (SessionExpiredException) {
+            self::addToAssertionCount(1);
+        }
     }
 
     public function testBadPasswordDoesNotIssueSession(): void
