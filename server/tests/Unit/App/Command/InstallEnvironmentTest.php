@@ -78,7 +78,31 @@ final class InstallEnvironmentTest extends TestCase
             'DB_PASSWORD' => 'p@ss/w ord',
         ]);
 
-        self::assertSame('pgsql://sand%40example:p%40ss%2Fw%20ord@127.0.0.1:5432/sandadmin', $url);
+        self::assertSame('pgsql://sand%40example:p%40ss%2Fw%20ord@127.0.0.1:5432/sandadmin?sslmode=disable&gssencmode=disable', $url);
+    }
+
+    public function testDatabaseUrlCarriesPgsqlTlsSettings(): void
+    {
+        $ca = sys_get_temp_dir() . '/sand-ca-' . bin2hex(random_bytes(4)) . '.pem';
+        file_put_contents($ca, 'test-ca');
+        try {
+            $url = InstallEnvironment::databaseUrl([
+                'APP_ENV' => 'production',
+                'DB_TYPE' => 'pgsql',
+                'DB_HOST' => 'db.example.com',
+                'DB_PORT' => '5432',
+                'DB_NAME' => 'sandadmin',
+                'DB_USER' => 'sandadmin',
+                'DB_PASSWORD' => 'secret',
+                'DB_TLS_MODE' => 'verify-full',
+                'DB_TLS_CA' => $ca,
+            ]);
+
+            self::assertStringContainsString('sslmode=verify-full', $url);
+            self::assertStringContainsString('sslrootcert=' . rawurlencode($ca), $url);
+        } finally {
+            unlink($ca);
+        }
     }
 
     public function testRenderEnvKeepsLiteralDotenvSubstitutionText(): void

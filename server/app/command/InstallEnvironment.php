@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace app\command;
 
 use PDO;
+use Sandadmin\Infra\Db\DatabaseTransport;
 
 /** sand:install 与 sand:doctor 共用的安装期环境读写。 */
 final class InstallEnvironment
@@ -109,6 +110,10 @@ final class InstallEnvironment
             'DB_NAME' => $database['DB_NAME'] ?? 'sandadmin',
             'DB_USER' => $database['DB_USER'] ?? 'sandadmin',
             'DB_PASSWORD' => $database['DB_PASSWORD'] ?? '',
+            'DB_TLS_MODE' => $database['DB_TLS_MODE'] ?? '',
+            'DB_TLS_CA' => $database['DB_TLS_CA'] ?? '',
+            'DB_TLS_CERT' => $database['DB_TLS_CERT'] ?? '',
+            'DB_TLS_KEY' => $database['DB_TLS_KEY'] ?? '',
             'DB_PREFIX' => '',
             'DB_CONNECTION_MODE' => 'direct',
             'DB_ALLOW_INSECURE_TRANSPORT' => 'false',
@@ -234,39 +239,10 @@ final class InstallEnvironment
      */
     public static function connectDatabase(array $values): PDO
     {
-        $type = self::normalizeDbType($values['DB_TYPE'] ?? 'pgsql');
-        $host = $values['DB_HOST'] ?? '';
-        $port = (int) ($values['DB_PORT'] ?? 0);
-        $database = $values['DB_NAME'] ?? '';
-        $user = $values['DB_USER'] ?? '';
-        $password = $values['DB_PASSWORD'] ?? '';
-        if ($host === '' || $port < 1 || $port > 65535 || $database === '' || $user === '') {
-            throw new \InvalidArgumentException('数据库连接项不完整');
-        }
-        if ($type === 'mysql') {
-            if (!extension_loaded('pdo_mysql')) {
-                throw new \RuntimeException('当前 PHP 缺少 pdo_mysql 扩展');
-            }
-            $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $host, $port, $database);
-            $options = [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_TIMEOUT => 2,
-                PDO::ATTR_EMULATE_PREPARES => false,
-            ];
-        } elseif ($type === 'pgsql') {
-            if (!extension_loaded('pdo_pgsql')) {
-                throw new \RuntimeException('当前 PHP 缺少 pdo_pgsql 扩展');
-            }
-            $dsn = sprintf('pgsql:host=%s;port=%d;dbname=%s;connect_timeout=2;sslmode=disable;gssencmode=disable', $host, $port, $database);
-            $options = [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_EMULATE_PREPARES => false,
-            ];
-        } else {
-            throw new \InvalidArgumentException('DB_TYPE 只支持 pgsql 或 mysql');
-        }
+        $transport = self::databaseTransport($values);
+        $config = $transport->config();
 
-        return new PDO($dsn, $user, $password, $options);
+        return new PDO($transport->dsn(), $config['user'], $config['password'], $transport->pdoOptions());
     }
 
     /**
@@ -281,8 +257,7 @@ final class InstallEnvironment
         if (str_contains($host, ':') && !str_starts_with($host, '[')) {
             $host = '[' . $host . ']';
         }
-
-        return sprintf(
+        $url = sprintf(
             '%s://%s:%s@%s:%d/%s',
             $type,
             rawurlencode($values['DB_USER'] ?? ''),
@@ -291,6 +266,84 @@ final class InstallEnvironment
             (int) ($values['DB_PORT'] ?? 0),
             rawurlencode($values['DB_NAME'] ?? ''),
         );
+
+        $transport = self::databaseTransport($values);
+        $tls = $transport->tls();
+        $query = [];
+        if ($type === 'pgsql') {
+            $query['sslmode'] = $tls['mode'];
+            $query['gssencmode'] = 'disable';
+            if ($tls['mode'] === 'verify-full') {
+                $query['sslrootcert'] = (string) $tls['ca'];
+                if ($tls['cert'] !== null && $tls['key'] !== null) {
+                    $query['sslcert'] = $tls['cert'];
+                    $query['sslkey'] = $tls['key'];
+                }
+            }
+        } elseif ($type === 'mysql' && class_exists(\Pdo\Mysql::class)) {
+            $driverOptions = [];
+            if ($tls['mode'] === 'verify-full') {
+                $driverOptions[\Pdo\Mysql::ATTR_SSL_CA] = (string) $tls['ca'];
+                $driverOptions[\Pdo\Mysql::ATTR_SSL_VERIFY_SERVER_CERT] = '1';
+                if ($tls['cert'] !== null && $tls['key'] !== null) {
+                    $driverOptions[\Pdo\Mysql::ATTR_SSL_CERT] = $tls['cert'];
+                    $driverOptions[\Pdo\Mysql::ATTR_SSL_KEY] = $tls['key'];
+                }
+            } else {
+                $driverOptions[\Pdo\Mysql::ATTR_SSL_VERIFY_SERVER_CERT] = '0';
+            }
+            foreach ($driverOptions as $option => $value) {
+                $query['driverOptions[' . $option . ']'] = $value;
+            }
+        }
+        if ($query !== []) {
+            $url .= '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+        }
+
+        return $url;
+    }
+
+    /**
+     * 安装期连接与迁移 URL 共用同一份 DatabaseTransport 判定，避免预检通、启动失败。
+     *
+     * @param array<string, string> $values
+     * @return DatabaseTransport
+     */
+    private static function databaseTransport(array $values): DatabaseTransport
+    {
+        $type = self::normalizeDbType($values['DB_TYPE'] ?? 'pgsql');
+        if (!in_array($type, ['pgsql', 'mysql'], true)) {
+            throw new \InvalidArgumentException('DB_TYPE 只支持 pgsql 或 mysql');
+        }
+        if ($type === 'mysql' && !extension_loaded('pdo_mysql')) {
+            throw new \RuntimeException('当前 PHP 缺少 pdo_mysql 扩展');
+        }
+        if ($type === 'pgsql' && !extension_loaded('pdo_pgsql')) {
+            throw new \RuntimeException('当前 PHP 缺少 pdo_pgsql 扩展');
+        }
+        $timeout = trim($values['DB_CONNECT_TIMEOUT'] ?? '2');
+        $config = [
+            'driver' => $type,
+            'host' => $values['DB_HOST'] ?? '',
+            'port' => (int) ($values['DB_PORT'] ?? 0),
+            'database' => $values['DB_NAME'] ?? '',
+            'username' => $values['DB_USER'] ?? '',
+            'password' => $values['DB_PASSWORD'] ?? '',
+            'charset' => $type === 'mysql' ? 'utf8mb4' : 'utf8',
+            'connect_timeout' => preg_match('/^[1-5]$/', $timeout) === 1 ? (int) $timeout : 2,
+            'app_env' => $values['APP_ENV'] ?? 'local',
+            'connection_mode' => $values['DB_CONNECTION_MODE'] ?? 'direct',
+            'allow_insecure_transport' => in_array(strtolower($values['DB_ALLOW_INSECURE_TRANSPORT'] ?? ''), ['1', 'true', 'yes', 'on'], true),
+            'insecure_transport_ref' => $values['DB_INSECURE_TRANSPORT_REF'] ?? '',
+            'tls' => [
+                'mode' => $values['DB_TLS_MODE'] ?? '',
+                'ca' => $values['DB_TLS_CA'] ?? '',
+                'cert' => $values['DB_TLS_CERT'] ?? '',
+                'key' => $values['DB_TLS_KEY'] ?? '',
+            ],
+        ];
+
+        return DatabaseTransport::fromConfig($config, $values['APP_ENV'] ?? 'local');
     }
 
     public static function generatePassword(): string

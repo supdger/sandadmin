@@ -26,6 +26,10 @@ final class SandInstallCommand extends Command
             ->addOption('db-port', null, InputOption::VALUE_REQUIRED, '数据库端口')
             ->addOption('db-name', null, InputOption::VALUE_REQUIRED, '数据库名')
             ->addOption('db-user', null, InputOption::VALUE_REQUIRED, '数据库账号')
+            ->addOption('db-tls-mode', null, InputOption::VALUE_REQUIRED, '数据库 TLS：verify-full 或 disable')
+            ->addOption('db-tls-ca', null, InputOption::VALUE_REQUIRED, '数据库 TLS CA 绝对路径')
+            ->addOption('db-tls-cert', null, InputOption::VALUE_REQUIRED, '数据库 TLS 客户端证书绝对路径')
+            ->addOption('db-tls-key', null, InputOption::VALUE_REQUIRED, '数据库 TLS 客户端私钥绝对路径')
             ->addOption('admin-username', null, InputOption::VALUE_REQUIRED, '初始管理员账号')
             ->addOption('admin-phone', null, InputOption::VALUE_REQUIRED, '初始管理员手机号')
             ->addOption('admin-nickname', null, InputOption::VALUE_REQUIRED, '初始管理员姓名')
@@ -66,7 +70,7 @@ final class SandInstallCommand extends Command
             $output->writeln('PASS 数据库连接成功');
         } catch (\Throwable $error) {
             $output->writeln('<error>FAIL 数据库连接失败：' . $error->getMessage() . '</error>');
-            $output->writeln('处理：核对 server/.env 里 DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD，确认数据库已启动、库已建好、账号能登录；这里 2 秒内报错，不会挂死。');
+            $output->writeln('处理：核对 server/.env 里 DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD，确认数据库已启动、库已建好、账号能登录；TLS-only 数据库请用 --db-tls-mode/--db-tls-ca 等参数重跑；这里 2 秒内报错，不会挂死。');
             return Command::FAILURE;
         }
 
@@ -190,6 +194,10 @@ final class SandInstallCommand extends Command
             'DB_NAME' => $this->value($input, $output, 'db-name', '数据库名', 'sandadmin'),
             'DB_USER' => $this->value($input, $output, 'db-user', '数据库账号', 'sandadmin'),
             'DB_PASSWORD' => $this->passwordValue($input, $output),
+            'DB_TLS_MODE' => $this->stringOption($input, 'db-tls-mode'),
+            'DB_TLS_CA' => $this->stringOption($input, 'db-tls-ca'),
+            'DB_TLS_CERT' => $this->stringOption($input, 'db-tls-cert'),
+            'DB_TLS_KEY' => $this->stringOption($input, 'db-tls-key'),
         ];
     }
 
