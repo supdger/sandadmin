@@ -32,7 +32,7 @@ final class LoginService
     private const CAPTCHA_WIDTH = 300;
     private const CAPTCHA_HEIGHT = 160;
     private const CAPTCHA_COUNT = 3;
-    private const CAPTCHA_TOLERANCE = 40;
+    private const CAPTCHA_TOLERANCE = 28;
 
     public function __construct(
         private readonly Connection $connection,
@@ -49,19 +49,30 @@ final class LoginService
         );
         $key = bin2hex(random_bytes(32));
         $pool = str_split(self::CAPTCHA_CHARS);
-        $positions = [];
-        $lanes = [55, 150, 245];
-        for ($lane = count($lanes) - 1; $lane > 0; $lane--) {
-            $swap = random_int(0, $lane);
-            [$lanes[$lane], $lanes[$swap]] = [$lanes[$swap], $lanes[$lane]];
+        $coordinates = [];
+        for ($attempt = 0; $attempt < 100; $attempt++) {
+            $coordinates = [];
+            for ($index = 0; $index < self::CAPTCHA_COUNT; $index++) {
+                $coordinates[] = [
+                    'x' => random_int(30, self::CAPTCHA_WIDTH - 30),
+                    'y' => random_int(76, self::CAPTCHA_HEIGHT - 28),
+                ];
+            }
+            if (!self::hasCaptchaOverlap($coordinates)) {
+                break;
+            }
         }
-        for ($index = 0; $index < self::CAPTCHA_COUNT; $index++) {
+        if (self::hasCaptchaOverlap($coordinates)) {
+            throw new \RuntimeException('captcha_position_unavailable');
+        }
+        $positions = [];
+        foreach ($coordinates as $coordinate) {
             $poolIndex = random_int(0, count($pool) - 1);
             $char = $pool[$poolIndex];
             array_splice($pool, $poolIndex, 1);
             $positions[] = [
-                'x' => $lanes[$index] + random_int(-12, 12),
-                'y' => random_int(92, self::CAPTCHA_HEIGHT - 32),
+                'x' => $coordinate['x'],
+                'y' => $coordinate['y'],
                 'char' => $char,
             ];
         }
@@ -310,6 +321,23 @@ final class LoginService
             ['password' => [$message]],
             401,
         );
+    }
+
+    /**
+     * @param list<array{x:int,y:int}> $positions
+     */
+    private static function hasCaptchaOverlap(array $positions): bool
+    {
+        foreach ($positions as $leftIndex => $left) {
+            for ($rightIndex = $leftIndex + 1; $rightIndex < count($positions); $rightIndex++) {
+                $right = $positions[$rightIndex];
+                if (abs($left['x'] - $right['x']) < 40 && abs($left['y'] - $right['y']) < 32) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
