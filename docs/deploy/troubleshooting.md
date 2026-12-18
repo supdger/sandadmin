@@ -34,7 +34,7 @@ tail -n 80 runtime/logs/workerman.log
 | --- | --- | --- |
 | API 全部 404 | `proxy_pass` 末尾写了 `/`，把 `/api/` 前缀吃掉 | 改成 `proxy_pass http://127.0.0.1:8791;` |
 | 登录/写操作提示 Origin 或 CSRF 异常 | `SAND_SITE_ORIGIN` 与浏览器地址不一致 | 让 scheme、host、端口完全一致；HTTPS 站点必须写 `https://域名`，末尾不带 `/` |
-| 日志里客户端全是 `127.0.0.1` | 反代头缺失或 trusted proxies 未配 | Nginx 保留 `X-Forwarded-For`；`.env` 的 `SAND_TRUSTED_PROXIES` 只填真实代理 IP/CIDR |
+| 日志里客户端全是 `127.0.0.1` | 反代头缺失或 trusted proxies 未配 | Nginx 保留 `X-Forwarded-For` 并清空 `Forwarded`；`.env` 的 `SAND_TRUSTED_PROXIES` 只填真实代理 IP/CIDR |
 | HTTPS 下仍被当 HTTP | 缺 `X-Forwarded-Proto` 或站点源写错 | 补反代头，修正 `SAND_SITE_ORIGIN` 后 reload |
 | 上传大文件 413 | Nginx 或后端包体上限太小 | Nginx 用 `client_max_body_size 101m;`，并确认后端上传上限配置一致 |
 

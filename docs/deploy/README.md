@@ -57,6 +57,6 @@
 | SSE | `proxy_buffering off;` + `gzip off;` | 流式内容会卡住，最后一次性出现 |
 | 前端路径 | `root .../admin-web/dist` | 指到源码目录会白屏或暴露源码 |
 | 上传直出 | `alias .../server/runtime/files/` | 指错路径会 404；放进可执行 PHP 的 Web 根会有安全风险 |
-| 转发头 | `Host`、`X-Forwarded-For`、`X-Forwarded-Proto` 三行都要 | 客户端 IP、HTTPS、Origin 校验会异常 |
+| 转发头 | `Forwarded` 清空，`Host`、`X-Forwarded-For`、`X-Forwarded-Proto` 三行保留 | 客户端 IP、HTTPS、Origin 校验会异常；不清空 `Forwarded` 会让访客伪造 IP |
 
 排错看 [troubleshooting.md](troubleshooting.md)。
