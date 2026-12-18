@@ -93,13 +93,10 @@ const USERS: Record<string, MockUser> = {
     nickname: '只读用户',
     mustChangePassword: false,
     permissions: [
-      'workbench:view',
-      'preferences:view',
       'system:user:index',
       'system:dept:index',
       'system:post:index',
       'system:role:index',
-      'system:role:permission:index',
       'system:menu:index',
       'system:dict:index',
       'system:file:index',
@@ -141,7 +138,6 @@ const USERS: Record<string, MockUser> = {
 // locally; tests flip it through __authMock. Production never runs MSW.
 let devLoginAvailable = true;
 const DEV_LOGIN_USERNAME = 'admin';
-let sessionUser: MockUser | null = null;
 
 const failures = new Map<string, number>();
 const lockedUntil = new Map<string, number>();
@@ -153,6 +149,17 @@ const SEED_TOKENS: ReadonlyArray<readonly [string, MockUser]> = [
   ['mock-guest-token', USERS.guest],
 ];
 const tokenToUser = new Map<string, MockUser>(SEED_TOKENS);
+const seedUserStates = new Map(
+  Object.values(USERS).map((user) => [
+    user.username,
+    { password: user.password, mustChangePassword: user.mustChangePassword },
+  ]),
+);
+// v1 mock 用内存 + 浏览器本地标记模拟 Cookie；本地标记只在 mock 内使用，不进生产包。
+const MOCK_SESSION_STORAGE_KEY = 'sandadmin.mockSessionUser';
+let sessionUser: MockUser | undefined;
+const loginTickets = new Map<string, string>();
+let loginTicketSeq = 0;
 
 let captchaSeq = 0;
 
@@ -201,7 +208,7 @@ function createCaptcha(): { captchaId: string; imageDataUrl: string } {
       if (usedX.every((prev) => Math.abs(prev - x) > 70)) break;
     }
     usedX.push(x);
-    const y = Math.round(92 + rand() * (CAPTCHA_HEIGHT - 124));
+    const y = Math.round(60 + rand() * (CAPTCHA_HEIGHT - 110));
     centers.push(x, y);
     chars.push(CHAR_POOL[Math.floor(rand() * CHAR_POOL.length)]);
   }
@@ -224,11 +231,7 @@ function createCaptcha(): { captchaId: string; imageDataUrl: string } {
     })
     .join('');
 
-  const prompt = chars
-    .map((ch, i) => `<text x="${98 + i * 52}" y="31" text-anchor="middle" font-size="18" font-family="sans-serif" font-weight="600" fill="rgb(45,45,45)">${ch}</text>`)
-    .join('');
-  const divider = `<line x1="0" y1="48" x2="${CAPTCHA_WIDTH}" y2="48" stroke="rgb(200,205,215)"/>`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CAPTCHA_WIDTH}" height="${CAPTCHA_HEIGHT}"><rect width="${CAPTCHA_WIDTH}" height="${CAPTCHA_HEIGHT}" fill="rgb(247,248,250)"/>${noise}${prompt}${divider}${glyphs}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CAPTCHA_WIDTH}" height="${CAPTCHA_HEIGHT}"><rect width="${CAPTCHA_WIDTH}" height="${CAPTCHA_HEIGHT}" fill="rgb(247,248,250)"/>${noise}${glyphs}</svg>`;
   return { captchaId, imageDataUrl: `data:image/svg+xml;utf8,${encodeURIComponent(svg)}` };
 }
 
@@ -258,166 +261,134 @@ function issueTokenPayload(token: string, mustChangePassword: boolean) {
   };
 }
 
-function v1UserPayload(user: MockUser) {
+const v1AuthBase = `${base}/admin/v1`;
+
+function authRequestId(): string {
+  return `v1-auth-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function okAuthV1<T>(data: T, headers?: Record<string, string>) {
+  return HttpResponse.json(
+    { code: 'OK', message: '操作成功', data, request_id: authRequestId() },
+    { headers },
+  );
+}
+
+function failAuthV1(status: number, code: string, message: string) {
+  return HttpResponse.json(
+    { code, message, request_id: authRequestId() },
+    { status },
+  );
+}
+
+function loginUserPayload(user: MockUser) {
   return {
-    id: `u-${user.username}`,
-    username: user.username,
-    nickname: user.nickname,
-    avatar: null,
-    avatar_file_id: null,
-    phone: user.phone ?? '',
-    email: user.email ?? null,
-    status: 'enabled',
-    is_admin: user.is_admin ?? false,
-    is_super: user.is_super ?? false,
+    user: {
+      id: `user-${user.username}`,
+      username: user.username,
+      nickname: user.nickname,
+      must_change_password: user.mustChangePassword,
+    },
     must_change_password: user.mustChangePassword,
-    permissions: [...user.permissions],
-    dept_id: user.dept_id ?? null,
-    dept_name: user.dept_name ?? null,
-    post_id: user.post_id ?? null,
-    post_name: user.post_name ?? null,
-    role_ids: user.role_ids ?? [],
-    role_names: user.role_names ?? [],
-    last_login_time: null,
-    create_time: '2026-01-01T00:00:00+08:00',
+    first_setup: false,
   };
 }
 
-function okV1<T>(data: T) {
-  return HttpResponse.json({
-    code: 'OK',
-    message: '操作成功',
-    data,
-    request_id: `v1-${Math.random().toString(36).slice(2, 10)}`,
-  });
-}
-
-function credentialInvalid() {
-  return HttpResponse.json(
-    {
-      code: 'CREDENTIAL_INVALID',
-      message: '用户名或密码不正确',
-      fields: { password: ['用户名或密码不正确'] },
-      request_id: `v1-${Math.random().toString(36).slice(2, 10)}`,
-    },
-    { status: 401 },
-  );
-}
-
-function captchaInvalidV1() {
-  return HttpResponse.json(
-    {
-      code: 'CAPTCHA_INVALID',
-      message: '验证码不正确或已过期',
-      fields: { captcha: ['验证码不正确或已过期'] },
-      request_id: `v1-${Math.random().toString(36).slice(2, 10)}`,
-    },
-    { status: 422 },
-  );
-}
-
-function captchaPointsPass(entry: CaptchaEntry, points: number[]): boolean {
-  return (
-    points.length === CAPTCHA_CHAR_COUNT * 2 &&
-    entry.centers.every((expected, i) => {
-      if (i % 2 === 1) return true;
-      const dx = points[i] - expected;
-      const dy = points[i + 1] - entry.centers[i + 1];
-      return Math.hypot(dx, dy) <= CLICK_TOLERANCE_PX;
-    })
-  );
-}
-
-function currentMockUser(request: Request): MockUser | undefined {
-  const token = (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
-  return token !== '' ? tokenToUser.get(token) : (sessionUser ?? undefined);
-}
-
 export default [
-  http.post(`${base}/admin/v1/auth/login`, async ({ request }) => {
-    const body = (await request.json()) as { username?: string; password?: string; login_ticket?: string };
-    const username = body.username ?? '';
-    const ticket = body.login_ticket ?? '';
-    const ticketEntry = captchas.get(ticket);
-    if (!ticketEntry?.verified) {
-      return captchaInvalidV1();
-    }
-    captchas.delete(ticket);
-    const user = USERS[username];
-    if (!user || user.password === undefined || body.password !== user.password) {
-      return credentialInvalid();
-    }
-    sessionUser = user;
-    return okV1({
-      token_type: 'Bearer',
-      expires_in: 12 * 3600,
-      must_change_password: user.mustChangePassword,
-      first_setup: false,
-      user: v1UserPayload(user),
+  http.get(`${v1AuthBase}/auth/captcha`, () => {
+    const captcha = createCaptcha();
+    return okAuthV1({
+      captcha_id: captcha.captchaId,
+      image_data_url: captcha.imageDataUrl,
     });
   }),
 
-  http.get(`${base}/admin/v1/auth/captcha`, () => okV1(createCaptcha())),
-
-  http.post(`${base}/admin/v1/auth/captcha/verify`, async ({ request }) => {
-    const body = (await request.json()) as { captchaId?: string; points?: number[] };
-    const captchaId = body.captchaId ?? '';
+  http.post(`${v1AuthBase}/auth/captcha/verify`, async ({ request }) => {
+    const body = (await request.json()) as { captcha_id?: string; points?: number[] };
+    const captchaId = body.captcha_id ?? '';
     const entry = captchas.get(captchaId);
     const points = body.points ?? [];
-    if (entry === undefined || !captchaPointsPass(entry, points)) {
+    const withinTolerance =
+      entry !== undefined &&
+      points.length === CAPTCHA_CHAR_COUNT * 2 &&
+      entry.centers.every((expected, i) => {
+        if (i % 2 === 1) return true;
+        const dx = points[i] - expected;
+        const dy = points[i + 1] - entry.centers[i + 1];
+        return Math.hypot(dx, dy) <= CLICK_TOLERANCE_PX;
+      });
+
+    if (!withinTolerance) {
       captchas.delete(captchaId);
-      return captchaInvalidV1();
+      return failAuthV1(400, 'CAPTCHA_INVALID', '点的位置不对，请换一张重新点选');
     }
     entry.verified = true;
-    return okV1({ verified: true, login_ticket: captchaId });
+    loginTicketSeq += 1;
+    const ticket = `mock-login-ticket-${loginTicketSeq}`;
+    loginTickets.set(ticket, captchaId);
+    return okAuthV1({ login_ticket: ticket });
   }),
 
-  http.post(`${base}/admin/v1/auth/logout`, () => {
-    sessionUser = null;
-    return okV1(null);
+  http.post(`${v1AuthBase}/auth/login`, async ({ request }) => {
+    const body = (await request.json()) as {
+      username?: string;
+      password?: string;
+      login_ticket?: string;
+    };
+    const username = body.username ?? '';
+    const now = Date.now();
+
+    const until = lockedUntil.get(username);
+    if (until && until > now) {
+      return failAuthV1(
+        429,
+        'RATE_LIMITED',
+        `失败次数太多，账号已临时锁定，请 ${lockMinutesLeft(username, now)} 分钟后再试`,
+      );
+    }
+
+    const ticket = body.login_ticket ?? '';
+    const ticketCaptchaId = ticket ? loginTickets.get(ticket) : undefined;
+    const captchaOk = Boolean(ticketCaptchaId && captchas.get(ticketCaptchaId)?.verified);
+    if (ticket) {
+      loginTickets.delete(ticket);
+      if (ticketCaptchaId) {
+        captchas.delete(ticketCaptchaId);
+      }
+    }
+
+    if ((failures.get(username) ?? 0) >= CAPTCHA_AFTER_FAILURES && !captchaOk) {
+      const bump = bumpFailure(username);
+      if (bump.justLocked) {
+        return failAuthV1(429, 'RATE_LIMITED', `失败次数太多，账号已锁定 ${LOCK_MINUTES} 分钟，请稍后再试`);
+      }
+      return failAuthV1(400, 'CAPTCHA_REQUIRED', '失败次数较多，请先完成下方验证再登录');
+    }
+
+    const user = USERS[username];
+    if (user && user.password !== undefined && body.password === user.password) {
+      failures.delete(username);
+      const token = `mock-${username}-token`;
+      tokenToUser.set(token, user);
+      sessionUser = user;
+      globalThis.localStorage?.setItem(MOCK_SESSION_STORAGE_KEY, user.username);
+      return okAuthV1(loginUserPayload(user));
+    }
+
+    const bump = bumpFailure(username);
+    if (bump.justLocked) {
+      return failAuthV1(429, 'RATE_LIMITED', `失败次数太多，账号已锁定 ${LOCK_MINUTES} 分钟，请稍后再试`);
+    }
+    if (bump.count >= CAPTCHA_AFTER_FAILURES) {
+      return failAuthV1(400, 'CAPTCHA_REQUIRED', '用户名或密码不正确，请先完成下方验证再登录');
+    }
+    return failAuthV1(401, 'LOGIN_FAILED', '用户名或密码不正确');
   }),
 
-  http.get(`${base}/admin/v1/auth/password-policy`, ({ request }) => {
-    if (!currentMockUser(request)) {
-      return HttpResponse.json(
-        { code: 'UNAUTHENTICATED', message: '登录已过期，请重新登录', fields: {}, request_id: 'v1-auth' },
-        { status: 401 },
-      );
-    }
-    return okV1({
-      tier: 'admin',
-      min_length: 10,
-      require_letter: true,
-      require_digit: true,
-      forbid_weak: true,
-      forbid_same_as_username: true,
-      forbid_same_as_previous: 0,
-    });
-  }),
-
-  http.post(`${base}/admin/v1/auth/password/change`, async ({ request }) => {
-    const user = currentMockUser(request);
-    if (!user) {
-      return HttpResponse.json(
-        { code: 'UNAUTHENTICATED', message: '登录已过期，请重新登录', fields: {}, request_id: 'v1-auth' },
-        { status: 401 },
-      );
-    }
-    const body = (await request.json()) as { old_password?: string; new_password?: string };
-    if (body.old_password !== user.password) {
-      return HttpResponse.json(
-        {
-          code: 'VALIDATION_FAILED',
-          message: '当前密码不对，请再输一遍',
-          fields: { old_password: ['当前密码不对，请再输一遍'] },
-          request_id: 'v1-auth',
-        },
-        { status: 422 },
-      );
-    }
-    user.password = body.new_password;
-    user.mustChangePassword = false;
-    return okV1({ changed: true });
+  http.post(`${v1AuthBase}/auth/logout`, () => {
+    sessionUser = undefined;
+    globalThis.localStorage?.removeItem(MOCK_SESSION_STORAGE_KEY);
+    return okAuthV1(null);
   }),
 
   http.post(`${base}/auth/login`, async ({ request }) => {
@@ -570,20 +541,18 @@ export default [
 
 /** Resolve a bearer token to its mock user; shared by sibling handlers. */
 export function mockUserForToken(token: string): MockUser | undefined {
-  return tokenToUser.get(token);
+  return token ? tokenToUser.get(token) : sessionUser;
 }
 
-/** v1 Cookie 会话在 MSW 里的等效态：登录成功后无 bearer 也认当前账号。 */
-export function mockSessionUser(): MockUser | null {
-  return sessionUser;
-}
-
-/** Revoke the old token after a password change and register a fresh one. */
-export function rotateMockToken(oldToken: string, user: MockUser): string {
-  tokenToUser.delete(oldToken);
-  const token = `mock-${user.username}-token-${Date.now().toString(36)}`;
-  tokenToUser.set(token, user);
-  return token;
+export function mockUserForRequest(request: Request): MockUser | undefined {
+  const bearer = (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  const user = mockUserForToken(bearer);
+  if (user) {
+    return user;
+  }
+  // 浏览器整页跳转会重建内存会话；仅从 mock 专用本地标记恢复演示用户名。
+  const username = globalThis.localStorage?.getItem(MOCK_SESSION_STORAGE_KEY) ?? undefined;
+  return username ? USERS[username] : undefined;
 }
 
 /** Test hooks: deterministic access to the mock's internal state. */
@@ -593,15 +562,18 @@ export const __authMock = {
     lockedUntil.clear();
     captchas.clear();
     captchaSeq = 0;
+    sessionUser = undefined;
+    globalThis.localStorage?.removeItem(MOCK_SESSION_STORAGE_KEY);
+    loginTickets.clear();
+    loginTicketSeq = 0;
     devLoginAvailable = true;
-    sessionUser = null;
-    USERS.admin.password = MOCK_PASSWORD;
-    USERS.admin.mustChangePassword = false;
-    USERS.newbie.password = MOCK_PASSWORD;
-    USERS.newbie.mustChangePassword = true;
-    USERS.viewer.password = env.mockViewerPassword ?? undefined;
-    USERS.guest.password = env.mockGuestPassword ?? undefined;
-    // Token rotation (e.g. password change) revokes seed tokens; restore them.
+    for (const user of Object.values(USERS)) {
+      const seed = seedUserStates.get(user.username);
+      if (seed) {
+        user.password = seed.password;
+        user.mustChangePassword = seed.mustChangePassword;
+      }
+    }
     tokenToUser.clear();
     for (const [token, user] of SEED_TOKENS) {
       tokenToUser.set(token, user);
@@ -610,18 +582,7 @@ export const __authMock = {
   setDevLoginAvailable(available: boolean): void {
     devLoginAvailable = available;
   },
-  signIn(username: keyof typeof USERS): void {
-    sessionUser = USERS[username];
-  },
   captchaCenters(captchaId: string): number[] | null {
     return captchas.get(captchaId)?.centers ?? null;
-  },
-  passCaptcha(): string {
-    const { captchaId } = createCaptcha();
-    const entry = captchas.get(captchaId);
-    if (entry) {
-      entry.verified = true;
-    }
-    return captchaId;
   },
 };

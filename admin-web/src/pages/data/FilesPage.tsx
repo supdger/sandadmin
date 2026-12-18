@@ -86,6 +86,7 @@ export function FilesPage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const canDelete = useCan('system:file:delete');
+  const canCleanup = useCan('system:file:cleanup');
   const wideEnough = useMediaQuery('(min-width: 1280px)');
 
   const keywordParam = searchParams.get('kw') ?? '';
@@ -571,7 +572,7 @@ export function FilesPage() {
             <Typography.Text type="secondary">
               {t('usedSpace', { size: formatSize(usedBytes) })}
             </Typography.Text>
-            {canDelete ? (
+            {canCleanup ? (
               <Button theme="borderless" size="small" loading={cleanupRunning} onClick={confirmCleanup}>
                 {t('cleanup')}
               </Button>

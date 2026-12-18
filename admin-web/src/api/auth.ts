@@ -1,38 +1,27 @@
-// v1 登录是 Cookie 会话制：响应体不出现可读 token，浏览器靠 HttpOnly Cookie
-// 调用后续接口。开发一键登录仍是显式开发选项，暂保留旧 Bearer 发牌兼容链。
+// 认证入口按 v1 Cookie 会话写：登录、验证码、登出都走 /api/admin/v1，
+// 响应体不携带 token。
+
+import { adminGet, adminPost } from '@/lib/adminClient';
 // SAND-DEV-BEGIN
 import { apiGet, apiPost } from '@/lib/apiClient';
-// SAND-DEV-END
-import { adminGet, adminPost } from '@/lib/adminClient';
-import { clearToken } from '@/lib/authToken';
-// SAND-DEV-BEGIN
 import { setToken } from '@/lib/authToken';
 // SAND-DEV-END
-import type { User } from '@/api/v1/users';
 
 export interface LoginParams {
   username: string;
   password: string;
-  /** 点选验证码核验通过后服务端承认的一次性票据。 */
   loginTicket?: string;
 }
 
-/** `/api/admin/v1/auth/login` 的 data；session token 只在 Set-Cookie 中。 */
 export interface LoginResult {
-  token_type: string;
-  expires_in: number;
-  must_change_password: boolean;
-  first_setup: boolean;
-  user: User;
-}
-
-/** 开发一键登录的旧发牌形状（仅开发构建使用）。 */
-export interface DevLoginResult {
-  token_type: string;
-  access_token: string;
-  refresh_token?: string;
-  expires_in?: number;
-  must_change_password: boolean;
+  user?: {
+    id?: string;
+    username?: string;
+    nickname?: string;
+    must_change_password?: boolean;
+  };
+  must_change_password?: boolean;
+  first_setup?: boolean;
 }
 
 // SAND-DEV-BEGIN
@@ -42,41 +31,66 @@ export interface DevLoginAvailability {
 }
 // SAND-DEV-END
 
-export interface PasswordPolicy {
-  minLength: number;
-  requireMixedCase: boolean;
-  requireDigit: boolean;
-  requireSymbol: boolean;
-  historyCheckCount: number;
+interface CaptchaChallengePayload {
+  captcha_id?: string;
+  image_data_url?: string;
 }
 
-export function login(p: LoginParams): Promise<LoginResult> {
+export interface CaptchaChallenge {
+  captcha_id: string;
+  image_data_url: string;
+}
+
+interface CaptchaVerifyPayload {
+  login_ticket?: string;
+}
+
+let clearDevelopmentToken = (): void => {};
+// SAND-DEV-BEGIN
+if (import.meta.env.DEV) {
+  clearDevelopmentToken = () => setToken(null);
+}
+// SAND-DEV-END
+
+export async function getCaptcha(): Promise<CaptchaChallenge> {
+  const data = await adminGet<CaptchaChallengePayload>('/auth/captcha');
+  const captchaId = data.captcha_id;
+  const imageUrl = data.image_data_url;
+  if (!captchaId || !imageUrl) {
+    throw new Error('验证码响应格式不完整');
+  }
+  return { captcha_id: captchaId, image_data_url: imageUrl };
+}
+
+/** 点选验证码验证成功后返回一次性 login_ticket，登录时随账号密码提交。 */
+export async function verifyCaptcha(captchaId: string, points: number[]): Promise<string> {
+  const data = await adminPost<CaptchaVerifyPayload>('/auth/captcha/verify', {
+    captcha_id: captchaId,
+    points,
+  });
+  const ticket = data.login_ticket;
+  if (!ticket) {
+    throw new Error('验证码响应格式不完整');
+  }
+  return ticket;
+}
+
+export async function login(params: LoginParams): Promise<LoginResult> {
   return adminPost<LoginResult>('/auth/login', {
-    username: p.username,
-    password: p.password,
-    login_ticket: p.loginTicket,
+    username: params.username,
+    password: params.password,
+    ...(params.loginTicket ? { login_ticket: params.loginTicket } : {}),
   });
 }
 
-export function getAuthMe(): Promise<User> {
-  return adminGet<User>('/auth/me');
-}
-
 // SAND-DEV-BEGIN
-// 查询失败一律按不可用处理：开发体验是附加能力，不能让登录页因为它打不开。
 export async function getDevLoginAvailable(): Promise<DevLoginAvailability> {
-  try {
-    return await apiGet<DevLoginAvailability>('/auth/dev-login/available');
-  } catch {
-    return { available: false };
-  }
+  return apiGet<DevLoginAvailability>('/auth/dev-login/available');
 }
 
-// 开发一键登录仍是旧令牌链；真实账号密码登录不使用这里。
-export async function devLogin(): Promise<DevLoginResult> {
-  const data = await apiPost<DevLoginResult>('/auth/dev-login');
+export async function devLogin(): Promise<void> {
+  const data = await apiPost<{ access_token: string }>('/auth/dev-login');
   setToken(data.access_token);
-  return data;
 }
 // SAND-DEV-END
 
@@ -84,45 +98,6 @@ export async function logout(): Promise<void> {
   try {
     await adminPost('/auth/logout');
   } finally {
-    clearToken();
+    clearDevelopmentToken();
   }
-}
-
-/** 密码登录固定先过点选验证；核验票据一次性，后端原子消费。 */
-export function getCaptcha(): Promise<{ captchaId: string; imageDataUrl: string }> {
-  return adminGet('/auth/captcha');
-}
-
-interface CaptchaVerifyResult {
-  verified: boolean;
-  login_ticket: string;
-}
-
-export async function verifyCaptcha(captchaId: string, points: number[]): Promise<boolean> {
-  const result = await adminPost<CaptchaVerifyResult>('/auth/captcha/verify', { captchaId, points });
-  return result.verified === true;
-}
-
-interface PasswordPolicyPayload {
-  min_length: number;
-  require_letter: boolean;
-  require_digit: boolean;
-  forbid_weak: boolean;
-  forbid_same_as_username: boolean;
-  forbid_same_as_previous: number;
-}
-
-export async function getPasswordPolicy(): Promise<PasswordPolicy> {
-  const payload = await adminGet<PasswordPolicyPayload>('/auth/password-policy');
-  return {
-    minLength: payload.min_length,
-    requireMixedCase: false,
-    requireDigit: payload.require_digit,
-    requireSymbol: false,
-    historyCheckCount: payload.forbid_same_as_previous,
-  };
-}
-
-export function forceChangePassword(oldPassword: string, newPassword: string): Promise<void> {
-  return adminPost('/auth/password/change', { old_password: oldPassword, new_password: newPassword });
 }

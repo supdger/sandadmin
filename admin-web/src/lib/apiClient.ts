@@ -88,13 +88,15 @@ function systemError(init: {
   url: string;
   status?: number;
   network?: boolean;
+  message?: string;
 }): ApiError {
   const network = init.network === true;
+  const message = init.message?.trim();
   return new ApiError({
     code: -1,
-    message: i18n.t(network ? 'errors.network.message' : 'errors.system.message'),
     system: true,
     ...init,
+    message: network || !message ? i18n.t(network ? 'errors.network.message' : 'errors.system.message') : message,
     network,
   });
 }
@@ -109,9 +111,12 @@ async function request<T>(
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  const token = getToken();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
+  // Bearer 只是开发免登录过渡；生产构建整段剔除。
+  if (import.meta.env.DEV) {
+    const token = getToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
   }
 
   const url = joinUrl(env.apiBaseUrl, path);
@@ -147,13 +152,15 @@ async function request<T>(
 
   const requestId = payload?.request_id ?? headerRequestId;
 
+  const backendMessage = typeof payload?.message === 'string' ? payload.message : undefined;
+
   if (!payload || typeof payload !== 'object' || typeof payload.code !== 'number') {
-    throw systemError({ requestId, method, url, status });
+    throw systemError({ requestId, method, url, status, message: backendMessage });
   }
 
   // HTTP 5xx is infrastructural even when a body slipped through.
   if (status >= 500) {
-    throw systemError({ requestId, method, url, status });
+    throw systemError({ requestId, method, url, status, message: backendMessage });
   }
 
   if (payload.code !== 200) {

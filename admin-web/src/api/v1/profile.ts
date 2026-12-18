@@ -1,4 +1,4 @@
-import { adminDelete, adminGet, adminPost, adminPut } from '@/lib/adminClient';
+import { adminGet, adminPost, adminPut } from '@/lib/adminClient';
 import type { Id } from './types';
 
 /** GET /me/profile — editable fields plus the read-only org context rows. */
@@ -35,23 +35,6 @@ export interface PasswordRule {
   forbid_same_as_previous: number;
 }
 
-/** GET /me/sessions item — one signed-in device. ip/user_agent 接口照收，页面一律不显示。 */
-export interface Session {
-  id: Id;
-  device_label: string | null;
-  location: string | null;
-  ip: string | null;
-  user_agent: string | null;
-  create_time: string;
-  last_active_time: string;
-  expire_time: string | null;
-  current: boolean;
-}
-
-export interface SessionList {
-  items: Session[];
-}
-
 export function getMyProfile(): Promise<UserProfile> {
   return adminGet<UserProfile>('/me/profile');
 }
@@ -64,7 +47,7 @@ export function getPasswordRule(): Promise<PasswordRule> {
   return adminGet<PasswordRule>('/auth/password-policy');
 }
 
-/** POST /auth/password/change — 改密后旧会话全部失效，新会话只进 HttpOnly Cookie。 */
+/** POST /auth/password/change — Cookie 会话由后端轮换，响应体不带令牌。 */
 export interface PasswordChangeResult {
   changed: boolean;
 }
@@ -73,17 +56,6 @@ export async function changePassword(body: {
   old_password: string;
   new_password: string;
 }): Promise<PasswordChangeResult> {
-  return adminPost<PasswordChangeResult>('/auth/password/change', body);
-}
-
-export function getMySessions(): Promise<SessionList> {
-  return adminGet<SessionList>('/me/sessions');
-}
-
-export function deleteMySession(sessionId: Id): Promise<unknown> {
-  return adminDelete(`/me/sessions/${encodeURIComponent(sessionId)}`);
-}
-
-export function deleteOtherSessions(): Promise<unknown> {
-  return adminDelete('/me/sessions');
+  const data = await adminPost<PasswordChangeResult>('/auth/password/change', body);
+  return data;
 }

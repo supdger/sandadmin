@@ -44,8 +44,7 @@ describe('TodosPage', () => {
     renderPage();
 
     expect(await screen.findByText('我的待办')).toBeInTheDocument();
-    expect(await screen.findByText('「请假申请」等待你审批')).toBeInTheDocument();
-    expect(screen.getByText('有 2 个账号待激活')).toBeInTheDocument();
+    expect(await screen.findByText('有 2 个账号待激活')).toBeInTheDocument();
     expect(screen.getByText('已超时')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '去处理' }).length).toBeGreaterThan(0);
   });

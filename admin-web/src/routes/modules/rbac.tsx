@@ -16,7 +16,7 @@ const routes: RouteObject[] = [
   {
     path: '/system/role/:roleId/permission',
     element: <RolePermissionPage />,
-    handle: { title: '设置权限', permission: 'system:role:permission:index' },
+    handle: { title: '设置权限', permission: 'system:role:permission:update' },
   },
   {
     path: '/system/menu',

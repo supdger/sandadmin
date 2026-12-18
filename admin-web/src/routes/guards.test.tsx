@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider, type RouteObject } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -109,7 +110,7 @@ describe('RequireAuth', () => {
     clearToken();
   });
 
-  it('redirects to /login with a redirect param when there is no token', async () => {
+  it('redirects to /login with a redirect param when the session is missing', async () => {
     const router = renderAt('/?tab=a');
 
     await waitFor(() => {
@@ -139,7 +140,57 @@ describe('RequireAuth', () => {
     await screen.findByText('工作台内容');
   });
 
-  it('drops the token and redirects to /login when the profile request fails', async () => {
+  it('shows the backend 5xx message and retries without going back to login', async () => {
+    let calls = 0;
+    server.use(
+      http.get(`${base}/me`, () => {
+        calls += 1;
+        if (calls === 1) {
+          return HttpResponse.json(
+            { code: 'DEPENDENCY_UNAVAILABLE', message: '数据库连接失败，请稍后重试', request_id: 't' },
+            { status: 503 },
+          );
+        }
+        return HttpResponse.json({ code: 'OK',
+          data: {
+            id: 'u-1',
+            username: 'admin',
+            nickname: '管理员',
+            avatar: null,
+            avatar_file_id: null,
+            phone: '',
+            email: null,
+            status: 'enabled',
+            is_admin: false,
+            is_super: false,
+            must_change_password: false,
+            permissions: [],
+            dept_id: null,
+            dept_name: null,
+            post_id: null,
+            post_name: null,
+            role_ids: [],
+            role_names: [],
+            last_login_time: null,
+            create_time: '2026-01-01T00:00:00Z',
+          },
+          request_id: 't',
+        });
+      }),
+    );
+
+    const router = renderAt('/');
+
+    expect(await screen.findByText('数据库连接失败，请稍后重试')).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/');
+
+    await userEvent.click(screen.getByRole('button', { name: '重试' }));
+
+    expect(await screen.findByText('工作台内容')).toBeInTheDocument();
+    expect(calls).toBe(2);
+  });
+
+  it('clears the development token and redirects to /login on 401', async () => {
     setToken('t-dead');
     server.use(
       http.get(`${base}/auth/me`, () =>

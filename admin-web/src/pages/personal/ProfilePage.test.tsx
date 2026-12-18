@@ -91,24 +91,12 @@ describe('ProfilePage', () => {
     expect(await screen.findByText('新密码需要满足：')).toBeInTheDocument();
   });
 
-  it('keeps the profile form when the device list has no items array', async () => {
-    setToken('mock-admin-token');
-    server.use(
-      http.get(`${base}/me/sessions`, () =>
-        HttpResponse.json({ code: 'OK', message: 'success', data: {} }),
-      ),
-    );
-    renderPage();
-
-    expect(await screen.findByDisplayValue('管理员')).toBeInTheDocument();
-  });
-
   it('shows the error state when the profile request fails', async () => {
     setToken('mock-admin-token');
     server.use(
       http.get(`${base}/me/profile`, () =>
         HttpResponse.json(
-          { code: 'INTERNAL', message: 'x', request_id: 'r' },
+          { code: 'INTERNAL', message: '个人资料服务暂时不可用', request_id: 'r' },
           { status: 500 },
         ),
       ),
@@ -117,7 +105,7 @@ describe('ProfilePage', () => {
 
     // Every mounted tab hits the same failing query and shows its own error.
     expect(
-      (await screen.findAllByText('系统出了点问题，请稍后再试')).length,
+      (await screen.findAllByText('个人资料服务暂时不可用')).length,
     ).toBeGreaterThan(0);
   });
 });

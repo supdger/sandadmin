@@ -1,6 +1,6 @@
 import { http, type HttpHandler } from 'msw';
 
-import { mockUserForToken, rotateMockToken, type MockUser } from './auth';
+import { mockUserForRequest, type MockUser } from './auth';
 import { announcementMarkRead, announcementReadTime, inboxAnnouncements } from './data';
 import { failV1, okV1, v1Base } from './_v1';
 
@@ -8,14 +8,9 @@ const base = v1Base;
 
 // Shared helpers
 
-function bearerToken(request: Request): string {
-  return (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
-}
-
-function requireUser(request: Request): { token: string; user: MockUser } | null {
-  const token = bearerToken(request);
-  const user = mockUserForToken(token);
-  return user ? { token, user } : null;
+function requireUser(request: Request): { user: MockUser } | null {
+  const user = mockUserForRequest(request);
+  return user ? { user } : null;
 }
 
 function unauthorized() {
@@ -113,81 +108,12 @@ function profilePayload(user: MockUser, state: ProfileState) {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// Sessions — per-user list, current device pinned to the first entry
-
-interface SessionEntry {
-  id: string;
-  device_label: string | null;
-  location: string | null;
-  ip: string | null;
-  user_agent: string | null;
-  create_time: string;
-  last_active_time: string;
-  expire_time: string | null;
-  current: boolean;
-}
-
-const sessionsByUser = new Map<string, SessionEntry[]>();
-
-function sessionsFor(user: MockUser): SessionEntry[] {
-  let list = sessionsByUser.get(user.username);
-  if (!list) {
-    const devices: Array<Omit<SessionEntry, 'current' | 'id'>> = [
-      {
-        device_label: 'MacBook Pro · Chrome',
-        location: '上海 · 内部网络',
-        ip: '192.0.2.21',
-        user_agent: 'Mozilla/5.0 (Macintosh) Chrome/130',
-        create_time: iso(12),
-        last_active_time: iso(0, 9, 12),
-        expire_time: null,
-      },
-      {
-        device_label: 'iPhone · Safari',
-        location: '上海 · 内部网络',
-        ip: '192.0.2.35',
-        user_agent: 'Mozilla/5.0 (iPhone) Safari/17',
-        create_time: iso(5),
-        last_active_time: iso(0, 8, 40),
-        expire_time: null,
-      },
-      {
-        device_label: 'Windows 台式机 · Edge',
-        location: '北京 · 内部网络',
-        ip: '198.51.100.8',
-        user_agent: 'Mozilla/5.0 (Windows) Edge/130',
-        create_time: iso(20),
-        last_active_time: iso(1, 18, 5),
-        expire_time: null,
-      },
-      {
-        device_label: 'iPad · Safari',
-        location: '广州 · 外网',
-        ip: '203.0.113.9',
-        user_agent: 'Mozilla/5.0 (iPad) Safari/17',
-        create_time: iso(30),
-        last_active_time: iso(3, 11, 22),
-        expire_time: iso(-30, 0, 0),
-      },
-    ];
-    list = devices.map((d, i) => ({
-      ...d,
-      id: `sess-${user.username}-${i + 1}`,
-      current: i === 0,
-    }));
-    sessionsByUser.set(user.username, list);
-  }
-  return list;
-}
-
 // Shortcuts — per-user manual override; default is the auto list
 
 const AUTO_SHORTCUTS = [
   { menu_key: 'workbench', title: '工作台', icon: 'home', link: '/' },
   { menu_key: 'preferences', title: '偏好设置', icon: 'setting', link: '/preferences' },
 ];
-
-const shortcutOverrides = new Map<string, string[]>();
 
 // Notifications — seeded mixed inbox, read state kept per user
 
@@ -284,31 +210,14 @@ function readSet(map: Map<string, Set<string>>, key: string): Set<string> {
 // Dashboard payloads — permission-filtered
 
 function dashboardTodos(user: MockUser) {
-  const items = [
-    {
-      source_key: 'workflow',
-      source_label: '审批',
-      title: '「请假申请」等待你审批',
-      create_time: iso(1, 9, 0),
-      overdue: false,
-      link: '/todos',
-    },
-    {
-      source_key: 'iam',
-      source_label: '应用',
-      title: '‘移动报销’申请了更多权限，待你同意',
-      create_time: iso(2, 11, 20),
-      overdue: true,
-      link: '/todos',
-    },
-  ];
+  const items = [];
   if (hasPermission(user, 'system:user:index')) {
-    items.unshift({
+    items.push({
       source_key: 'system',
       source_label: '系统',
       title: '有 2 个账号待激活',
       create_time: iso(0, 8, 30),
-      overdue: false,
+      overdue: true,
       link: '/todos',
     });
   }
@@ -323,37 +232,17 @@ function dashboardSummary(user: MockUser) {
       value: 128,
       unit: '人',
       sub: { text: '本月新增 6 人', tone: 'plain' },
-      link: '/permission/user',
+      link: '/system/user',
       error: null,
     });
   }
-  if (hasPermission(user, 'system:login-log:index')) {
+  if (user.is_admin) {
     cards.push({
       key: 'logins_today',
       value: 36,
       unit: '人',
       sub: { text: '比昨天多 4 人', tone: 'up' },
-      link: '/system/login-log',
-      error: null,
-    });
-  }
-  if (hasPermission(user, 'sand_ai:record:index')) {
-    cards.push({
-      key: 'ai_usage_month',
-      value: 2340,
-      unit: '次',
-      sub: { text: '比上月多 12%', tone: 'up' },
-      link: '/plugin/sand-ai/records',
-      error: null,
-    });
-  }
-  if (hasPermission(user, 'workflow:todo:index')) {
-    cards.push({
-      key: 'workflow_pending',
-      value: 5,
-      unit: '件',
-      sub: { text: '2 件已超时', tone: 'warning' },
-      link: '/workflow/todo',
+      link: null,
       error: null,
     });
   }
@@ -363,23 +252,13 @@ function dashboardSummary(user: MockUser) {
 function dashboardCharts(range: string, user: MockUser) {
   const days = range === '7d' ? 7 : range === '90d' ? 90 : 30;
   const charts = [];
-  if (hasPermission(user, 'system:login-log:index')) {
+  if (user.is_admin) {
     charts.push({
       key: 'login_trend',
       unit: '人',
       points: Array.from({ length: days }, (_, i) => ({
         day: new Date(Date.now() - (days - 1 - i) * 86_400_000).toISOString().slice(0, 10),
         value: 20 + ((i * 7) % 18),
-      })),
-    });
-  }
-  if (hasPermission(user, 'sand_ai:record:index')) {
-    charts.push({
-      key: 'ai_usage',
-      unit: '次',
-      points: Array.from({ length: days }, (_, i) => ({
-        day: new Date(Date.now() - (days - 1 - i) * 86_400_000).toISOString().slice(0, 10),
-        value: 40 + ((i * 13) % 60),
       })),
     });
   }
@@ -479,61 +358,12 @@ export default [
         new_password: [`密码太短了，至少要 ${policy.min} 位`],
       });
     }
-    // Success: every session of this user is revoked and a new token is issued.
-    sessionsByUser.set(auth.user.username, [
-      {
-        id: `sess-${auth.user.username}-renewed`,
-        device_label: '当前设备',
-        location: null,
-        ip: null,
-        user_agent: null,
-        create_time: new Date().toISOString(),
-        last_active_time: new Date().toISOString(),
-        expire_time: null,
-        current: true,
-      },
-    ]);
+    // 响应体不带令牌：mock 直接更新内存账号，页面仍凭当前 Cookie 会话继续。
+    auth.user.password = next;
+    auth.user.mustChangePassword = false;
     const state = profileFor(auth.user);
     state.password_changed_time = new Date().toISOString().slice(0, 10);
-    return okV1({ changed: true, token: rotateMockToken(auth.token, auth.user) });
-  }),
-
-  // 登录设备
-  http.get(`${base}/me/sessions`, ({ request }) => {
-    const auth = requireUser(request);
-    if (!auth) return unauthorized();
-    const list = sessionsFor(auth.user).filter(
-      (s) => !s.expire_time || new Date(s.expire_time).getTime() > Date.now(),
-    );
-    return okV1({ items: list });
-  }),
-
-  http.delete(`${base}/me/sessions`, ({ request }) => {
-    const auth = requireUser(request);
-    if (!auth) return unauthorized();
-    const list = sessionsFor(auth.user);
-    const kept = list.filter((s) => s.current);
-    const removed = list.length - kept.length;
-    sessionsByUser.set(auth.user.username, kept);
-    return okV1({ removed });
-  }),
-
-  http.delete(`${base}/me/sessions/:sessionId`, ({ request, params }) => {
-    const auth = requireUser(request);
-    if (!auth) return unauthorized();
-    const session = sessionsFor(auth.user).find((s) => s.id === String(params.sessionId));
-    if (!session) {
-      return failV1(404, 'NOT_FOUND', '这台设备已经不在登录列表里了');
-    }
-    if (session.current) {
-      return failV1(400, 'SESSION_CURRENT', '不能退出当前登录的设备');
-    }
-    const sessionId = String(params.sessionId);
-    sessionsByUser.set(
-      auth.user.username,
-      sessionsFor(auth.user).filter((s) => s.id !== sessionId),
-    );
-    return okV1({ removed: true });
+    return okV1({ changed: true });
   }),
 
   // 工作台
@@ -549,7 +379,6 @@ export default [
       steps: [
         { key: 'add_user', done: true },
         { key: 'set_roles', done: false },
-        { key: 'connect_ai', done: false },
       ],
     });
   }),
@@ -589,21 +418,19 @@ export default [
     const auth = requireUser(request);
     if (!auth) return unauthorized();
     const url = new URL(request.url);
-    const range = url.searchParams.get('range') ?? '7d';
-    return okV1(dashboardCharts(range, auth.user));
+    return okV1(dashboardCharts(url.searchParams.get('range') ?? '7d', auth.user));
   }),
 
   http.get(`${base}/dashboard/activities`, ({ request }) => {
     const auth = requireUser(request);
     if (!auth) return unauthorized();
-    if (!hasPermission(auth.user, 'system:audit-log:index')) {
+    if (!auth.user.is_admin) {
       return okV1({ items: [] });
     }
     return okV1({
       items: [
         { actor_name: '管理员', action_text: '修改了「选项管理」配置', target_label: '选项管理', create_time: iso(0, 9, 40) },
         { actor_name: '系统', action_text: '完成了每晚数据备份', target_label: null, create_time: iso(0, 3, 0) },
-        { actor_name: '王五', action_text: '提交了请假申请', target_label: '请假申请', create_time: iso(1, 14, 22) },
         { actor_name: '管理员', action_text: '重置了「李四」的密码', target_label: '李四', create_time: iso(2, 10, 15) },
         { actor_name: '系统', action_text: '检测到一次异常登录并已记录', target_label: null, create_time: iso(3, 23, 5) },
       ],
@@ -620,56 +447,17 @@ export default [
         level: 'warning',
         text_key: 'pluginUpgrade',
         params: { count: 2 },
-        action: { label_key: 'goUpgrade', link: '/system/plugin' },
-      });
-    }
-    if (!hasPermission(auth.user, 'sand_ai:provider:index')) {
-      items.push({
-        notice_key: 'ai-provider-missing',
-        level: 'info',
-        text_key: 'aiProviderMissing',
-        params: null,
-        action: { label_key: 'goConnect', link: '/plugin/sand-ai/provider' },
+        action: { label_key: 'goUpgrade', link: '/system/plugins' },
       });
     }
     return okV1({ items });
   }),
 
-  http.post(`${base}/dashboard/notices/:noticeKey/dismiss`, () => okV1({ dismissed: true })),
-
   http.get(`${base}/dashboard/shortcuts`, ({ request }) => {
     const auth = requireUser(request);
     if (!auth) return unauthorized();
-    const override = shortcutOverrides.get(auth.user.username);
-    if (override) {
-      const items = override
-        .map((key) => AUTO_SHORTCUTS.find((s) => s.menu_key === key))
-        .filter((s): s is NonNullable<typeof s> => Boolean(s));
-      return okV1({ mode: 'manual', items });
-    }
     return okV1({ mode: 'auto', items: AUTO_SHORTCUTS });
   }),
-
-  http.put(`${base}/dashboard/shortcuts`, async ({ request }) => {
-    const auth = requireUser(request);
-    if (!auth) return unauthorized();
-    const body = (await request.json()) as { menu_keys?: string[] };
-    const keys = (body.menu_keys ?? []).slice(0, 8);
-    shortcutOverrides.set(auth.user.username, keys);
-    const items = keys
-      .map((key) => AUTO_SHORTCUTS.find((s) => s.menu_key === key))
-      .filter((s): s is NonNullable<typeof s> => Boolean(s));
-    return okV1({ mode: 'manual', items });
-  }),
-
-  http.delete(`${base}/dashboard/shortcuts`, ({ request }) => {
-    const auth = requireUser(request);
-    if (!auth) return unauthorized();
-    shortcutOverrides.delete(auth.user.username);
-    return okV1({ mode: 'auto', items: AUTO_SHORTCUTS });
-  }),
-
-  http.post(`${base}/dashboard/visits`, () => okV1({ recorded: true })),
 
   // 通知中心
   http.get(`${base}/notifications`, ({ request }) => {

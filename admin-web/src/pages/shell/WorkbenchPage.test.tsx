@@ -52,15 +52,15 @@ describe('WorkbenchPage', () => {
     expect(await screen.findByText(/好，管理员/)).toBeInTheDocument();
     expect(screen.getByText(/这里是每天先看的地方/)).toBeInTheDocument();
 
-    // Admin (wildcard) sees all four summary cards.
+    // Admin sees host summary cards; uninstalled plugin cards do not appear.
     expect(await screen.findByText('用户')).toBeInTheDocument();
     expect(screen.getByText('今天登录')).toBeInTheDocument();
-    expect(screen.getByText('本月 AI 使用')).toBeInTheDocument();
-    expect(screen.getByText('待处理流程')).toBeInTheDocument();
+    expect(screen.queryByText('本月 AI 使用')).not.toBeInTheDocument();
+    expect(screen.queryByText('待处理流程')).not.toBeInTheDocument();
 
     // Todos, shortcuts, charts and activities all render from the mocks.
     expect(await screen.findByText('待我处理')).toBeInTheDocument();
-    expect(screen.getByText('「请假申请」等待你审批')).toBeInTheDocument();
+    expect(screen.getByText('有 2 个账号待激活')).toBeInTheDocument();
     expect(screen.getByText('快捷入口')).toBeInTheDocument();
     expect(screen.getByText('数据趋势')).toBeInTheDocument();
     expect(screen.getByText('最近动态')).toBeInTheDocument();

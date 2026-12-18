@@ -11,7 +11,6 @@ interface MenuNode {
   children?: MenuNode[];
 }
 
-const TOKEN_KEY = 'sandadmin.token';
 // ErrorState 的标题文案：菜单页渲染出这些说明走到了 403/404/500/通用错误态。
 const ERROR_TITLES = ['页面不存在', '没有权限', '出了点问题'];
 
@@ -19,32 +18,26 @@ async function loginAsAdmin(page: Page): Promise<void> {
   await page.goto('/login');
   // bootstrap 要等 msw worker.start 才 render；见到根节点说明 mock 已接管请求。
   await page.waitForSelector('#root > *', { timeout: 15_000 });
-  const token = await page.evaluate(async () => {
-    const res = await fetch('/api/auth/login', {
+  const result = await page.evaluate(async () => {
+    const res = await fetch('/api/admin/v1/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'admin', password: 'Admin@123456' }),
     });
-    const body = (await res.json()) as { data?: { access_token?: string } };
-    return body.data?.access_token ?? null;
+    const body = (await res.json()) as { code?: string; data?: { access_token?: string } };
+    return { status: res.status, code: body.code, hasToken: Boolean(body.data?.access_token) };
   });
-  expect(token, 'mock 登录应返回 access_token').toBeTruthy();
-  await page.evaluate(
-    ([key, value]) => window.localStorage.setItem(key, value),
-    [TOKEN_KEY, token as string],
-  );
+  expect(result.status, 'mock 标准登录应成功').toBe(200);
+  expect(result.hasToken, '标准登录不应返回 access_token').toBe(false);
 }
 
 async function menuPagePaths(page: Page): Promise<string[]> {
   await page.waitForSelector('#root > *', { timeout: 15_000 });
   const items = await page.evaluate(async () => {
-    const token = window.localStorage.getItem('sandadmin.token');
     // msw service worker 在新文档上接管请求有启动窗口，
     // 拿到非 JSON 响应（被 bypass 回 index.html）时重试。
     for (let attempt = 0; attempt < 20; attempt++) {
-      const res = await fetch('/api/admin/v1/me/menus', {
-        headers: { authorization: `Bearer ${token}` },
-      });
+      const res = await fetch('/api/admin/v1/me/menus');
       if ((res.headers.get('content-type') ?? '').includes('json')) {
         const body = (await res.json()) as { data?: { items?: MenuNode[] } };
         return body.data?.items ?? [];

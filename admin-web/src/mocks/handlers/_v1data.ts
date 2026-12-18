@@ -315,7 +315,6 @@ export const mockPermissionTree: PermissionGroup[] = [
           { code: 'system:role:create', action: 'create', label: '新增' },
           { code: 'system:role:update', action: 'update', label: '编辑' },
           { code: 'system:role:delete', action: 'delete', label: '删除' },
-          { code: 'system:role:permission:index', action: 'permission-index', label: '查看权限' },
           { code: 'system:role:permission:update', action: 'permission-update', label: '保存权限' },
         ],
       },
@@ -340,10 +339,6 @@ export const mockPermissionTree: PermissionGroup[] = [
         title: '插件管理',
         actions: [
           { code: 'system:plugin:index', action: 'index', label: '查看' },
-          { code: 'system:plugin:install', action: 'install', label: '安装' },
-          { code: 'system:plugin:upgrade', action: 'upgrade', label: '升级' },
-          { code: 'system:plugin:uninstall', action: 'uninstall', label: '卸载' },
-          { code: 'system:plugin:upload', action: 'upload', label: '上传' },
         ],
       },
       {
@@ -351,9 +346,6 @@ export const mockPermissionTree: PermissionGroup[] = [
         title: '系统更新',
         actions: [
           { code: 'system:update:index', action: 'index', label: '查看' },
-          { code: 'system:update:check', action: 'check', label: '检查更新' },
-          { code: 'system:update:start', action: 'start', label: '开始升级' },
-          { code: 'system:update:upload', action: 'upload', label: '上传升级包' },
         ],
       },
     ],

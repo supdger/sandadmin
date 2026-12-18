@@ -12,7 +12,6 @@ export default {
   canUpgradeTo: '可以升级到 {{version}}',
   newVersionReadonly: '有新版本 {{version}}，请联系负责部署的人升级',
   upgradeTo: '升级到 {{version}}',
-  uploadPackage: '上传升级包',
   checkAgain: '再检查一次',
 
   changesTitle: '你会看到的变化',
@@ -32,8 +31,6 @@ export default {
   notRecoveredDesc: '系统还在原来的版本，你的数据没有变化。可以再试一次，或联系负责部署的人。',
   notRecoveredDescReadonly: '系统还在原来的版本，你的数据没有变化。请联系负责部署的人。',
   failureReason: '原因：{{reason}}',
-  restoreVersion: '恢复到原来的版本',
-  restoredHint: '还在原来的版本「{{version}}」，数据没有变化',
   upgradeAgain: '再试一次',
   upgradeConfirmTitle: '升级到 {{version}}？',
   upgradeConfirmContent: '升级时大约要几分钟，期间先别操作',

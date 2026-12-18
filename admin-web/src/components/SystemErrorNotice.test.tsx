@@ -80,14 +80,14 @@ describe('ErrorState with an API error', () => {
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 
-  it('keeps the generic copy and no copy action for business errors', () => {
+  it('shows the backend reason and no copy action for business errors', () => {
     render(
       <MemoryRouter>
         <ErrorState kind="error" error={businessError} />
       </MemoryRouter>,
     );
 
-    expect(screen.getByText('请稍后再试')).toBeInTheDocument();
+    expect(screen.getByText('用户名或密码不正确')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '复制问题信息' })).not.toBeInTheDocument();
   });
 

@@ -37,11 +37,6 @@ export default {
       set_roles: { title: '设置角色与权限', action: '去设置' },
       connect_ai: { title: '连接 AI 服务商', action: '去连接' },
     },
-    links: {
-      add_user: '/permission/user',
-      set_roles: '/permission/role',
-      connect_ai: '/plugin/sand-ai/provider',
-    },
   },
 
   cards: {
