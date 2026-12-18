@@ -154,6 +154,11 @@ class WitnessHandler(BaseHTTPRequestHandler):
     server_version = "SandVerifyWitness/1.0"
     protocol_version = "HTTP/1.1"
 
+    def setup(self):
+        self.request.settimeout(2)
+        self.request.do_handshake()
+        super().setup()
+
     def log_message(self, fmt, *args):
         return
 
@@ -219,7 +224,8 @@ def main():
     context.load_cert_chain(certfile=args.cert, keyfile=args.key)
     context.load_verify_locations(cafile=args.ca)
     context.verify_mode = ssl.CERT_REQUIRED
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+    # 握手移入连接线程并限时，空连接不能卡住 accept 循环。
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     Path(args.port_file).write_text(str(server.server_address[1]), encoding="ascii")
     try:
         server.serve_forever(poll_interval=0.2)
