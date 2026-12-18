@@ -28,7 +28,8 @@ final class SessionPolicy
 
     public static function adminIdleSeconds(): int
     {
-        return self::clampEnv('SAND_SESSION_ADMIN_IDLE_SECONDS', self::ADMIN_IDLE_SECONDS, 60, self::NORMAL_IDLE_SECONDS);
+        // 管理员空闲超时是固定安全边界，不能经环境变量放宽或缩窄。
+        return self::ADMIN_IDLE_SECONDS;
     }
 
     private static function clampEnv(string $name, int $default, int $min, int $max): int
