@@ -441,6 +441,7 @@ export function SandAiWorkbenchPage() {
                     <Typography.Text strong size="small">{t('roles.assistant')}</Typography.Text>
                     <div
                       className="text-sm leading-6 [&_img]:max-w-full [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-[var(--semi-color-fill-1)] [&_pre]:p-2"
+                      // renderMarkdown 已过 DOMPurify，这里才能用 innerHTML。
                       dangerouslySetInnerHTML={{ __html: draftHtml }}
                     />
                     <Typography.Text type="tertiary" size="small">{t('sending')}</Typography.Text>
