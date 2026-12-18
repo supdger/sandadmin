@@ -70,7 +70,7 @@ final class SandInstallCommand extends Command
             $output->writeln('PASS 数据库连接成功');
         } catch (\Throwable $error) {
             $output->writeln('<error>FAIL 数据库连接失败：' . $error->getMessage() . '</error>');
-            $output->writeln('处理：核对 server/.env 里 DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD，确认数据库已启动、库已建好、账号能登录；TLS-only 数据库请用 --db-tls-mode/--db-tls-ca 等参数重跑；这里 2 秒内报错，不会挂死。');
+            $output->writeln('处理：核对刚才输入的数据库项；已有 server/.env 时也核对这些 DB_* 值。确认数据库已启动、库已建好、账号能登录；TLS-only 数据库请用 --db-tls-mode/--db-tls-ca 等参数重跑；这里 2 秒内报错，不会挂死。');
             return Command::FAILURE;
         }
 
