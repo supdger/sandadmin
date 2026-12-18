@@ -37,6 +37,12 @@ import { ToolCallList, type ToolCallProgress } from './ToolCallList';
 const PAGE_SIZE = 20;
 const EMPTY_SURFACE_MAP: A2uiSurfaceMap = {};
 
+interface RetryTurn {
+  content: string;
+  actionContext?: JsonObject;
+  idempotencyKey: string;
+}
+
 function mergeToolStart(current: ToolCallProgress[], event: AiToolStartEvent): ToolCallProgress[] {
   const key = event.tool_call_id || `${event.tool}-${current.length}`;
   if (current.some((call) => call.key === key)) {
@@ -90,7 +96,7 @@ export function SandAiWorkbenchPage() {
   const [sending, setSending] = useState(false);
   const [streamNotice, setStreamNotice] = useState<string | null>(null);
   const [streamUsage, setStreamUsage] = useState<{ prompt_tokens: number; completion_tokens: number } | null>(null);
-  const [retryMessage, setRetryMessage] = useState<string | null>(null);
+  const [retryTurn, setRetryTurn] = useState<RetryTurn | null>(null);
   const [cardWarning, setCardWarning] = useState(false);
   const [renameTarget, setRenameTarget] = useState<AiConversation | null>(null);
   const streamAbort = useRef<AbortController | null>(null);
@@ -142,7 +148,7 @@ export function SandAiWorkbenchPage() {
     setToolCalls([]);
     setStreamNotice(null);
     setStreamUsage(null);
-    setRetryMessage(null);
+    setRetryTurn(null);
     setCardWarning(false);
   };
 
@@ -203,7 +209,7 @@ export function SandAiWorkbenchPage() {
     });
   };
 
-  const startStream = async (content: string, actionContext?: JsonObject) => {
+  const startStream = async (content: string, actionContext?: JsonObject, idempotencyKey: string = crypto.randomUUID()) => {
     const conversationId = selectedId;
     const message = content.trim();
     if (!conversationId || !message || sending || !canChat) {
@@ -221,8 +227,13 @@ export function SandAiWorkbenchPage() {
     setToolCalls([]);
     setStreamNotice(null);
     setStreamUsage(null);
-    setRetryMessage(null);
+    setRetryTurn(null);
     setCardWarning(false);
+    const retry: RetryTurn = {
+      content: message,
+      ...(actionContext ? { actionContext } : {}),
+      idempotencyKey,
+    };
     try {
       const result = await streamAiConversation(
         {
@@ -261,19 +272,20 @@ export function SandAiWorkbenchPage() {
           onDone: (usage) => {
             if (alive()) {
               setStreamUsage(usage ?? null);
-              setRetryMessage(null);
+              setRetryTurn(null);
             }
           },
         },
+        { idempotencyKey },
       );
       if (alive() && !result.completed) {
         setStreamNotice((current) => current ?? t('disconnected'));
-        setRetryMessage(message);
+        setRetryTurn(retry);
       }
     } catch (error) {
       if (alive()) {
         setStreamNotice(adminErrorMessage(error, t('sendFailed')));
-        setRetryMessage(message);
+        setRetryTurn(retry);
       }
     } finally {
       if (streamSequence.current === sequence) {
@@ -432,8 +444,13 @@ export function SandAiWorkbenchPage() {
               {streamNotice ? (
                 <div className="rounded border border-[var(--semi-color-warning)] bg-[var(--semi-color-warning-light-default)] p-3">
                   <Typography.Text type="warning">{streamNotice}</Typography.Text>
-                  {retryMessage ? (
-                    <Button size="small" className="ml-2" disabled={sending} onClick={() => void startStream(retryMessage)}>
+                  {retryTurn ? (
+                    <Button
+                      size="small"
+                      className="ml-2"
+                      disabled={sending}
+                      onClick={() => void startStream(retryTurn.content, retryTurn.actionContext, retryTurn.idempotencyKey)}
+                    >
                       {t('retry')}
                     </Button>
                   ) : null}

@@ -210,11 +210,12 @@ async function streamErrorMessage(response: Response): Promise<string> {
 export async function streamAiConversation(
   input: { conversation_id: Id; message: string; action_context?: JsonObject },
   handlers: AiStreamHandlers,
+  options?: { idempotencyKey?: string },
 ): Promise<AiStreamResult> {
   const headers: Record<string, string> = {
     Accept: 'text/event-stream',
     'Content-Type': 'application/json',
-    'Idempotency-Key': crypto.randomUUID(),
+    'Idempotency-Key': options?.idempotencyKey ?? crypto.randomUUID(),
   };
   headers[env.csrfHeaderName] = env.csrfHeaderValue;
   Object.assign(headers, buildDevAuthorization());

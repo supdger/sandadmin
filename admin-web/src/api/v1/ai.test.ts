@@ -85,4 +85,20 @@ describe('streamAiConversation', () => {
       expect.objectContaining({ method: 'POST', credentials: 'include' }),
     );
   });
+
+  it('重试可以使用同一个幂等键', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(new ReadableStream({ start: (controller) => controller.close() }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await streamAiConversation({ conversation_id: '7', message: '你好' }, {}, { idempotencyKey: 'retry-key-1' });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/admin/v1/ai/conversations/stream',
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'Idempotency-Key': 'retry-key-1' }),
+      }),
+    );
+  });
 });
