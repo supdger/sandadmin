@@ -1,8 +1,13 @@
 // v1 登录是 Cookie 会话制：响应体不出现可读 token，浏览器靠 HttpOnly Cookie
 // 调用后续接口。开发一键登录仍是显式开发选项，暂保留旧 Bearer 发牌兼容链。
+// SAND-DEV-BEGIN
 import { apiGet, apiPost } from '@/lib/apiClient';
+// SAND-DEV-END
 import { adminGet, adminPost } from '@/lib/adminClient';
-import { clearToken, setToken } from '@/lib/authToken';
+import { clearToken } from '@/lib/authToken';
+// SAND-DEV-BEGIN
+import { setToken } from '@/lib/authToken';
+// SAND-DEV-END
 import type { User } from '@/api/v1/users';
 
 export interface LoginParams {

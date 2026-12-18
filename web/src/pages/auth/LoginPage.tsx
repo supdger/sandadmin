@@ -19,7 +19,10 @@ import { devLogin, getDevLoginAvailable } from '@/api/auth';
 import type { DevLoginAvailability } from '@/api/auth';
 // SAND-DEV-END
 import { env } from '@/config/env';
-import { apiErrorMessage, ApiError } from '@/lib/apiClient';
+import { apiErrorMessage } from '@/lib/apiClient';
+// SAND-DEV-BEGIN
+import { ApiError } from '@/lib/apiClient';
+// SAND-DEV-END
 import { adminErrorMessage } from '@/lib/adminError';
 import { AuthTopBar } from './AuthTopBar';
 import { ClickCaptcha } from './ClickCaptcha';
