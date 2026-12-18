@@ -26,13 +26,12 @@ final class SandInstallCommand extends Command
             ->addOption('db-port', null, InputOption::VALUE_REQUIRED, '数据库端口')
             ->addOption('db-name', null, InputOption::VALUE_REQUIRED, '数据库名')
             ->addOption('db-user', null, InputOption::VALUE_REQUIRED, '数据库账号')
-            ->addOption('db-password', null, InputOption::VALUE_REQUIRED, '数据库密码')
             ->addOption('admin-username', null, InputOption::VALUE_REQUIRED, '初始管理员账号')
             ->addOption('admin-phone', null, InputOption::VALUE_REQUIRED, '初始管理员手机号')
             ->addOption('admin-nickname', null, InputOption::VALUE_REQUIRED, '初始管理员姓名')
-            ->addOption('admin-password', null, InputOption::VALUE_REQUIRED, '初始管理员密码；不传则随机生成')
             ->addOption('recovery-point', null, InputOption::VALUE_REQUIRED, '迁移前恢复点引用；空库安装可省略')
-            ->addOption('reconfigure', null, InputOption::VALUE_NONE, '重写 server/.env');
+            ->addOption('reconfigure', null, InputOption::VALUE_NONE, '重写 server/.env')
+            ->setHelp('密码不要放命令行参数；非交互安装用 SAND_INSTALL_DB_PASSWORD / SAND_INSTALL_ADMIN_PASSWORD 环境变量。');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -192,7 +191,8 @@ final class SandInstallCommand extends Command
     /** @return array{username:string,phone:string,nickname:string,password:string,password_from_option:bool} */
     private function adminAnswers(InputInterface $input, OutputInterface $output): array
     {
-        $password = $this->stringOption($input, 'admin-password');
+        $password = getenv('SAND_INSTALL_ADMIN_PASSWORD');
+        $password = is_string($password) ? trim($password) : '';
         $fromOption = $password !== '';
         if ($password === '' && $input->isInteractive()) {
             $answer = $this->hiddenAnswer($input, $output, '初始管理员密码（输入时不显示，留空则随机生成）: ');
@@ -226,9 +226,9 @@ final class SandInstallCommand extends Command
 
     private function passwordValue(InputInterface $input, OutputInterface $output): string
     {
-        $value = $this->stringOption($input, 'db-password');
-        if ($value !== '') {
-            return $value;
+        $value = getenv('SAND_INSTALL_DB_PASSWORD');
+        if (is_string($value)) {
+            return trim($value);
         }
         if (!$input->isInteractive()) {
             return '';
