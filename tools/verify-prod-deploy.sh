@@ -48,7 +48,10 @@ ADMIN_USER="verify_admin"
 ADMIN_PHONE="13900000001"
 ADMIN_PASSWORD="Verify$(openssl rand -hex 12)"
 BUILD_ROOT="$TMP/source"
-if ! git -C "$ROOT" worktree add --detach "$BUILD_ROOT" HEAD >/dev/null; then
+SOURCE_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+if ! git clone --quiet "$ROOT" "$BUILD_ROOT" >"$TMP/clone.log" 2>&1 \
+  || ! git -C "$BUILD_ROOT" checkout --quiet --detach "$SOURCE_COMMIT" >>"$TMP/clone.log" 2>&1; then
+  cat "$TMP/clone.log" >&2
   rm -rf "$TMP"
   echo "创建隔离构建工作区失败" >&2
   exit 2
@@ -83,9 +86,7 @@ cleanup() {
   stop_backend
   if [ -n "$DB_CONTAINER" ]; then docker rm -f "$DB_CONTAINER" >/dev/null 2>&1; fi
   if [ "$REMOVE_DB_IMAGE" -eq 1 ] && [ -n "$DB_IMAGE" ]; then docker image rm "$DB_IMAGE" >/dev/null 2>&1; fi
-  git -C "$ROOT" worktree remove --force "$BUILD_ROOT" >/dev/null 2>&1 || true
   rm -rf "$TMP"
-  git -C "$ROOT" worktree prune >/dev/null 2>&1 || true
   exit "$status"
 }
 trap cleanup EXIT
