@@ -1,12 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
+// SAND-DEV-BEGIN
+import { useEffect, useRef } from 'react';
+// SAND-DEV-END
 
 import { Button, Card, Form, Modal, Typography } from '@douyinfe/semi-ui';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
+// SAND-DEV-BEGIN
+import { useQuery } from '@tanstack/react-query';
+// SAND-DEV-END
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router';
 
 import { login } from '@/api/auth';
-import type { DevLoginAvailability } from '@/api/devLoginApi';
+// SAND-DEV-BEGIN
+import { devLogin, getDevLoginAvailable } from '@/api/auth';
+import type { DevLoginAvailability } from '@/api/auth';
+// SAND-DEV-END
 import { ME_QUERY_KEY } from '@/hooks/useMe';
 import { AdminApiError } from '@/lib/adminClient';
 import { PATH_FORCE_CHANGE_PASSWORD, PATH_HOME, PATH_INSTALL } from '@/routes/paths';
@@ -46,31 +55,38 @@ function redirectAfterLogin(result: {
   return fallback;
 }
 
-/** 登录页：账号密码永远是主入口；dev-login 只是开发环境底下的辅助入口。 */
+/** 登录页：账号密码永远是主入口；开发免登录只是开发环境底下的辅助入口。 */
 export function LoginPage() {
   const { t } = useTranslation('auth');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [params] = useSearchParams();
   const redirectTarget = params.get('redirect') ?? PATH_HOME;
+  // SAND-DEV-BEGIN
   const autoDev = params.get('dev') === '1';
   const autoDevTried = useRef(false);
+  // SAND-DEV-END
 
   const [submitting, setSubmitting] = useState(false);
-  const [devSubmitting, setDevSubmitting] = useState(false);
+  let devSubmitting = false;
+  // SAND-DEV-BEGIN
+  const [devSubmittingValue, setDevSubmitting] = useState(false);
+  devSubmitting = devSubmittingValue;
+  // SAND-DEV-END
   const [error, setError] = useState<unknown>(null);
   const [lastValues, setLastValues] = useState<LoginFormValues | null>(null);
   const [captchaRequired, setCaptchaRequired] = useState(false);
   const [loginTicket, setLoginTicket] = useState<string | null>(null);
   const [captchaEpoch, setCaptchaEpoch] = useState(1);
 
+  // SAND-DEV-BEGIN
   const devQuery = useQuery({
     queryKey: ['auth', 'dev-entry', 'available'],
     queryFn: async () => {
       if (!import.meta.env.DEV) {
         return { available: false };
       }
-      return (await import('@/api/devLoginApi')).getDevLoginAvailable();
+      return getDevLoginAvailable();
     },
     enabled: import.meta.env.DEV,
     retry: false,
@@ -78,6 +94,7 @@ export function LoginPage() {
   });
   const dev: DevLoginAvailability | null = devQuery.data ?? null;
   const devMode = import.meta.env.DEV && dev?.available === true;
+  // SAND-DEV-END
 
   const finishLogin = (target: string) => {
     queryClient.removeQueries({ queryKey: ME_QUERY_KEY });
@@ -107,6 +124,7 @@ export function LoginPage() {
     }
   };
 
+  // SAND-DEV-BEGIN
   const enterDev = async () => {
     setDevSubmitting(true);
     setError(null);
@@ -114,8 +132,7 @@ export function LoginPage() {
       if (!import.meta.env.DEV) {
         return;
       }
-      const { devLogin: enterDevelopmentSession } = await import('@/api/devLoginApi');
-      await enterDevelopmentSession();
+      await devLogin();
       finishLogin(redirectTarget);
     } catch (e) {
       setError(e);
@@ -132,6 +149,7 @@ export function LoginPage() {
     // enterDev 每次渲染都会换新引用；自动进入只需凭 devMode 触发一次。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoDev, devMode]);
+  // SAND-DEV-END
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--semi-color-fill-0)] px-4">
@@ -224,6 +242,7 @@ export function LoginPage() {
           </Button>
         </div>
 
+        {/* SAND-DEV-BEGIN */}
         {devMode ? (
           <div className="mt-6 border-t border-[var(--semi-color-border)] pt-4">
             <Typography.Text type="warning" size="small">
@@ -240,6 +259,7 @@ export function LoginPage() {
             </Button>
           </div>
         ) : null}
+        {/* SAND-DEV-END */}
       </Card>
     </div>
   );

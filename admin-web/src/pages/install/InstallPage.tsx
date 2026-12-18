@@ -270,9 +270,6 @@ export default function InstallPage() {
           {job ? t('progress.stage', { stage: job.stage }) : t('progress.title')}
         </Typography.Text>
         <Progress percent={job?.progress ?? 0} showInfo aria-label="install-progress" />
-        {jobQuery.isError ? (
-          <SystemErrorNotice error={jobQuery.error} onRetry={() => void jobQuery.refetch()} />
-        ) : null}
         {job?.status === 'failed' ? (
           <div className="flex flex-col gap-3">
             <Banner

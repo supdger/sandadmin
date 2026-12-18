@@ -2,7 +2,10 @@
 // 响应体不携带 token。
 
 import { adminGet, adminPost } from '@/lib/adminClient';
+// SAND-DEV-BEGIN
+import { apiGet, apiPost } from '@/lib/apiClient';
 import { setToken } from '@/lib/authToken';
+// SAND-DEV-END
 
 export interface LoginParams {
   username: string;
@@ -21,6 +24,13 @@ export interface LoginResult {
   first_setup?: boolean;
 }
 
+// SAND-DEV-BEGIN
+export interface DevLoginAvailability {
+  available: boolean;
+  username?: string;
+}
+// SAND-DEV-END
+
 interface CaptchaChallengePayload {
   captcha_id?: string;
   image_data_url?: string;
@@ -34,6 +44,13 @@ export interface CaptchaChallenge {
 interface CaptchaVerifyPayload {
   login_ticket?: string;
 }
+
+let clearDevelopmentToken = (): void => {};
+// SAND-DEV-BEGIN
+if (import.meta.env.DEV) {
+  clearDevelopmentToken = () => setToken(null);
+}
+// SAND-DEV-END
 
 export async function getCaptcha(): Promise<CaptchaChallenge> {
   const data = await adminGet<CaptchaChallengePayload>('/auth/captcha');
@@ -66,12 +83,21 @@ export async function login(params: LoginParams): Promise<LoginResult> {
   });
 }
 
+// SAND-DEV-BEGIN
+export async function getDevLoginAvailable(): Promise<DevLoginAvailability> {
+  return apiGet<DevLoginAvailability>('/auth/dev-login/available');
+}
+
+export async function devLogin(): Promise<void> {
+  const data = await apiPost<{ access_token: string }>('/auth/dev-login');
+  setToken(data.access_token);
+}
+// SAND-DEV-END
+
 export async function logout(): Promise<void> {
   try {
     await adminPost('/auth/logout');
   } finally {
-    if (import.meta.env.DEV) {
-      setToken(null);
-    }
+    clearDevelopmentToken();
   }
 }

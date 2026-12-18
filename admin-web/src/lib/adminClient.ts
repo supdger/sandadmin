@@ -233,7 +233,7 @@ async function request<T>(
     if (method !== 'GET') {
       headers['Idempotency-Key'] = options?.idempotencyKey ?? crypto.randomUUID();
     }
-    // Bearer 只是开发期 dev-login 过渡；生产构建整段剔除。
+    // Bearer 只是开发免登录过渡；生产构建整段剔除。
     if (import.meta.env.DEV) {
       const token = getToken();
       if (token) {
@@ -343,7 +343,7 @@ async function requestDownload(
   try {
     const headers: Record<string, string> = { Accept: '*/*' };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
-    // Bearer 只是开发期 dev-login 过渡；生产构建整段剔除。
+    // Bearer 只是开发免登录过渡；生产构建整段剔除。
     if (import.meta.env.DEV) {
       const token = getToken();
       if (token) {
@@ -463,7 +463,7 @@ export async function adminUpload<T>(
       'Idempotency-Key': options?.idempotencyKey ?? crypto.randomUUID(),
     };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
-    // Bearer 只是开发期 dev-login 过渡；生产构建整段剔除。
+    // Bearer 只是开发免登录过渡；生产构建整段剔除。
     if (import.meta.env.DEV) {
       const token = getToken();
       if (token) {

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { clearToken, getToken } from '@/lib/authToken';
 import { __authMock } from '@/mocks/handlers/auth';
 import { login } from './auth';
-import { devLogin } from './devLoginApi';
+import { devLogin } from './auth';
 
 // 标准登录是 Cookie 会话：响应和本地存储都不应出现 access_token。
 // dev-login 是开发期 Bearer 例外，只验证它不会外溢到标准登录。

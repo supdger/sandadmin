@@ -111,7 +111,7 @@ async function request<T>(
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  // Bearer 只是开发期 dev-login 过渡；生产构建整段剔除。
+  // Bearer 只是开发免登录过渡；生产构建整段剔除。
   if (import.meta.env.DEV) {
     const token = getToken();
     if (token) {
