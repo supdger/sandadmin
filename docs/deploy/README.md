@@ -16,7 +16,7 @@
    curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8791/health/live
    ```
 
-2. 先备好 HTTPS 证书；模板按 Let's Encrypt 默认路径写，证书不在该路径就改成实际路径。
+2. 先备好 HTTPS 证书；模板按 Let's Encrypt 默认路径写，证书不在该路径就改成实际路径。用 certbot webroot 签发/续期时固定 `-w /var/www/certbot`；已有别的 webroot，就同步改模板里的 ACME `root`。用 `certbot --nginx` 或 DNS 验证时不改这一段。
 3. 复制 [nginx-sandadmin.conf](nginx-sandadmin.conf) 到 Nginx 站点配置目录，只改三处：
    - `server_name admin.example.com` 改成你的域名；
    - `/var/www/sandadmin` 改成真实项目根目录；
