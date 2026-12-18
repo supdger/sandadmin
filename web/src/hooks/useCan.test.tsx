@@ -12,7 +12,7 @@ const base = `${env.apiBaseUrl}/admin/v1`;
 
 function mockPermissions(permissions: string[]) {
   server.use(
-    http.get(`${base}/me`, () =>
+    http.get(`${base}/auth/me`, () =>
       HttpResponse.json({ code: 'OK',
         data: {
           id: 'u-1',
@@ -66,7 +66,7 @@ describe('hasPermission', () => {
 });
 
 describe('useCan', () => {
-  it('reflects the permissions returned by /me', async () => {
+  it('reflects the permissions returned by /auth/me', async () => {
     mockPermissions(['workbench:view']);
     const { result } = renderHook(() => useCan('workbench:view'), { wrapper });
     await waitFor(() => expect(result.current).toBe(true));

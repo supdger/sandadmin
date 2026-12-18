@@ -69,7 +69,13 @@ final class AdminInitializer
             $password .= $alphabet[random_int(0, strlen($alphabet) - 1)];
         }
 
-        return str_shuffle($password);
+        $characters = str_split($password);
+        for ($index = count($characters) - 1; $index > 0; $index--) {
+            $swap = random_int(0, $index);
+            [$characters[$index], $characters[$swap]] = [$characters[$swap], $characters[$index]];
+        }
+
+        return implode('', $characters);
     }
 
     private function assertValid(string $username, string $password, string $phone): void

@@ -285,10 +285,7 @@ final class UserService
         );
         $hash = is_string($stored) ? $stored : '';
         if ($hash === '' || !password_verify($oldPassword, $hash)) {
-            throw OrgException::invalid(
-                ['old_password' => ['当前密码不对，请再输一遍']],
-                '当前密码不对，请再输一遍',
-            );
+            throw self::invalidOldPassword();
         }
         $policy = $this->passwordPolicy($id);
         $minLength = is_int($policy['min_length']) ? $policy['min_length'] : 8;
@@ -321,10 +318,7 @@ final class UserService
             );
             $lockedHash = is_array($locked) && is_string($locked['password_hash'] ?? null) ? $locked['password_hash'] : '';
             if ($lockedHash === '' || !hash_equals($lockedHash, $hash)) {
-                throw OrgException::invalid(
-                    ['old_password' => ['当前密码不对，请再输一遍']],
-                    '当前密码不对，请再输一遍',
-                );
+                throw self::invalidOldPassword();
             }
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET password_hash = :hash, password_changed_time = CURRENT_TIMESTAMP,'
@@ -1025,6 +1019,14 @@ final class UserService
         }
 
         return $ids;
+    }
+
+    private static function invalidOldPassword(): OrgException
+    {
+        return OrgException::invalid(
+            ['old_password' => ['当前密码不对，请再输一遍']],
+            '当前密码不对，请再输一遍',
+        );
     }
 
     private function hashPassword(string $password): string

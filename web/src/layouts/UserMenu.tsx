@@ -14,6 +14,7 @@ import { useNavigate } from 'react-router';
 import { logout } from '@/api/auth';
 import { PasswordChangeModal } from '@/components/PasswordChangeModal';
 import { useMe } from '@/hooks/useMe';
+import { adminErrorMessage } from '@/lib/adminError';
 import { apiErrorMessage } from '@/lib/apiClient';
 
 /** 头像下拉：个人设置、改密、偏好、退出。改密弹窗状态收在这里，不进 shell。 */
@@ -29,7 +30,7 @@ export function UserMenu() {
     } catch (e) {
       // The token is cleared locally either way; still surface the backend's
       // reason instead of failing silently.
-      Toast.error(apiErrorMessage(e, t('common:errors.system.message')));
+      Toast.error(adminErrorMessage(e, apiErrorMessage(e, t('common:errors.system.message'))));
     } finally {
       navigate('/login', { replace: true });
     }
