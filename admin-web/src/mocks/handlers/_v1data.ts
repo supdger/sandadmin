@@ -350,6 +350,23 @@ export const mockPermissionTree: PermissionGroup[] = [
       },
     ],
   },
+  {
+    group_key: 'ai',
+    group_title: 'SandAI',
+    menus: [
+      {
+        menu_key: 'ai:provider',
+        title: 'AI 服务商',
+        actions: [
+          { code: 'ai:provider:index', action: 'index', label: '查看' },
+          { code: 'ai:provider:create', action: 'create', label: '新增' },
+          { code: 'ai:provider:update', action: 'update', label: '编辑' },
+          { code: 'ai:provider:delete', action: 'delete', label: '删除' },
+          { code: 'ai:provider:test', action: 'test', label: '测试连接' },
+        ],
+      },
+    ],
+  },
 ];
 
 export function buildMenuTree(): MenuTree {
@@ -407,6 +424,7 @@ export function buildMenuTree(): MenuTree {
         children: [
           { key: 'preferences', type: 'page', title: '偏好设置', icon: 'setting', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/preferences' },
           { key: 'custom:docs', type: 'link', title: '帮助文档', icon: null, source: { kind: 'custom' }, visible: true, locked: { move: false, hide: false }, url: 'https://docs.example.com' },
+          { key: 'ai:provider', type: 'page', title: 'AI 服务商', icon: 'star', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/ai/providers' },
           { key: 'system:plugin', type: 'page', title: '插件管理', icon: 'layers', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/plugins' },
           { key: 'system:update', type: 'page', title: '系统更新', icon: 'refresh', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/update' },
           { key: 'system:task', type: 'page', title: '任务中心', icon: 'clock', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/tasks' },
