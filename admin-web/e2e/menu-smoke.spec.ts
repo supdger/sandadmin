@@ -82,7 +82,7 @@ test('每个菜单页可打开且无报错、无空白', async ({ page }) => {
     page.on('console', onConsole);
     page.on('pageerror', onPageError);
     try {
-      await page.goto(path);
+      await page.goto(path, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#root > *', { timeout: 10_000 });
       // 页面查询没收敛（Spin 不消失）说明有请求挂住或 mock 缺失，也算失败。
       // Semi 的包裹型 Spin 转完后保留 hidden 占位节点，只把未隐藏的算作未收敛。

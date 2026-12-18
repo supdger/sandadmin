@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:smoke": "playwright test",
+    "test:smoke": "node e2e/run-playwright.mjs",
+    "test:e2e": "node e2e/run-playwright.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
