@@ -57,10 +57,12 @@ final class LoginService
         $status = self::intValue($user['status'] ?? null);
         $hash = is_string($user['password_hash'] ?? null) ? $user['password_hash'] : '';
         if ($status !== 1) {
+            password_verify($password, self::DUMMY_PASSWORD_HASH);
             $this->writeLoginLog($userId, $username, false, 'disabled', $ip, $device, $userAgent);
             throw self::invalidCredential();
         }
-        if ($hash === '' || !password_verify($password, $hash)) {
+        $verifyHash = $hash === '' ? self::DUMMY_PASSWORD_HASH : $hash;
+        if (!password_verify($password, $verifyHash)) {
             $this->writeLoginLog($userId, $username, false, 'bad_password', $ip, $device, $userAgent);
             throw self::invalidCredential();
         }
