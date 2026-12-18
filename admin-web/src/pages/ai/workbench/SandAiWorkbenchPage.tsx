@@ -221,7 +221,9 @@ export function SandAiWorkbenchPage() {
     streamAbort.current = controller;
     const alive = () => streamSequence.current === sequence && !controller.signal.aborted;
     setSending(true);
-    setInput('');
+    if (!actionContext) {
+      setInput('');
+    }
     setDraft('');
     setPendingUserMessage(message);
     setToolCalls([]);

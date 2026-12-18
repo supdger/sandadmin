@@ -236,6 +236,16 @@ describe('SandAiWorkbenchPage', () => {
     expect(screen.getByRole('button', { name: '重新查询' })).toBeInTheDocument();
     expect(screen.getByText('输入 3 / 输出 4 tokens')).toBeInTheDocument();
     expect(streamBody).toMatchObject({ conversation_id: '21', message: '查一下' });
+
+    await userEvent.type(input, '还没发送');
+    await userEvent.click(screen.getByRole('button', { name: '重新查询' }));
+    await waitFor(() =>
+      expect(streamBody).toMatchObject({
+        message: '请根据刚才的卡片重新查询',
+        action_context: { name: 'refresh', surface_id: 'surface_stream', context: { tool: 'law_search' } },
+      }),
+    );
+    expect(input).toHaveValue('还没发送');
   });
 
   it('没有对话权限时隐藏写操作并禁用输入', async () => {
