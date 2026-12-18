@@ -21,13 +21,11 @@
 **sandadmin 1.x 的 AGENTS.md 必写项**（v4 必改 6，缺一项算不过）：
 
 - [ ] 目录职责按真实结构写：`server/src` = 内核权威源码；`server/app` = 薄壳；
-  `server/plugin/` = Composer 发布产物目录（非源码权威、在 .gitignore）；
+  `server/plugin/` = 未发布到 Packagist 的自有后端插件源码归位处（不得放第三方运行产物）；
   `server/database/migrations/` = 宿主迁移在仓。
-- [ ] `web/` 是唯一前端；`sandadmin-artd/` 标退役。
-- [ ] sand-core 标「旧兼容层（legacy），不接收新功能」；sand-package 标
-  「下线中，能力收进内核 PackageOps」。
-- [ ] 插件契约指路：插件开发看内核扩展点文档和 catalog.json 规范，不看
-  sand-package 文档。
+- [ ] `admin-web/` 是唯一前端。
+- [ ] sand-core、sand-package 两套 0.x 载荷已清退；0.x 能力由 1.x 内核承接。
+- [ ] 插件契约指路：插件开发看内核扩展点文档和 catalog.json 规范。
 - [ ] 硬门槛：只在分支改、合并前门禁清单（指到本 skill 的 delivery-loop）、
   禁止事项速查。
 - [ ] 必读 skill 清单：每条写「什么时候读」，不罗列不写的。

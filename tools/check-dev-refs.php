@@ -6,7 +6,7 @@ declare(strict_types=1);
 // 开发专用符号引用门禁。
 //   php tools/check-dev-refs.php            按 git ls-files 口径扫仓库源码
 //   php tools/check-dev-refs.php --dir DIR  改扫文件系统目录（构建产物复检用，
-//                                         DIR 需与仓库同构，即含 server/ web/ 等）
+//                                         DIR 需与仓库同构，即含 server/ admin-web/ 等）
 // 规则：清单 rm 条目整棵跳过；strip 条目按哨兵剔除后的内容再扫；
 // 白名单文件跳过；其余文件出现 dev-only 符号即失败。
 
@@ -66,13 +66,13 @@ const DEV_REF_WHITELIST = [
     'RELEASE-NOTES-0.2.4.md',
     // 发布验收清单登记免登录入口断言本身，属门禁说明文字
     'RELEASE-CHECKLIST.md',
-    'web/README.md',
+    'admin-web/README.md',
     // TypePHP 整改盘点报告，逐条点名开发专用类作保留项说明，纯文档
     'tools/typephp-盘点.md',
     // 构建插件负责把 mockServiceWorker.js 从产物剔除，属构建工具逻辑
-    'web/vite.config.ts',
+    'admin-web/vite.config.ts',
     // lint 配置的忽略项点名 mock worker 产物文件
-    'web/eslint.config.js',
+    'admin-web/eslint.config.js',
 ];
 
 /** 不扫的第三方/运行目录：vendor 与 Composer 安装到位的插件源码不是本仓源码。 */

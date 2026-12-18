@@ -204,7 +204,7 @@ jobs:
 
       - name: e2e 套件存在性断言
         run: |
-          if ls web/playwright.config.* sandadmin-artd/playwright.config.* >/dev/null 2>&1 \
+          if ls admin-web/playwright.config.* >/dev/null 2>&1 \
               || [ -d tests/e2e ]; then
             echo "e2e 套件已落地：本档位应改为真实执行，并撤掉 continue-on-error"
           else

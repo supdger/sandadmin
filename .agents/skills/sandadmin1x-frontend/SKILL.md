@@ -1,15 +1,15 @@
 ---
 name: sandadmin1x-frontend
-description: 在 SandAdmin 1.x 的 web/ 前端或插件前端里写、改、审页面、组件、API 调用、权限显隐或登录/找回/双因素流程时使用；纯后端、纯文案、不碰代码的咨询不触发。
+description: 在 SandAdmin 1.x 的 admin-web/ 前端或插件前端里写、改、审页面、组件、API 调用、权限显隐或登录/找回/双因素流程时使用；纯后端、纯文案、不碰代码的咨询不触发。
 ---
 
 # SandAdmin 1.x 前端开发规范（草稿）
 
-适用范围：SandAdmin 1.x 唯一前端 `web/`（React 19 + Semi Design），以及插件仓内随包携带、构建期编入宿主的 `web/` 前端源码。两者同一套规矩。
+适用范围：SandAdmin 1.x 唯一前端 `admin-web/`（React 19 + Semi Design），以及插件仓内随包携带、构建期编入宿主的 `admin-web/` 前端源码。两者同一套规矩。
 
 ## 什么时候用
 
-- 在 `web/` 或插件 `web/` 目录下新建、修改、审查任何 `.tsx`/`.ts` 页面、组件、hook、API 封装、路由。
+- 在 `admin-web/` 或插件 `admin-web/` 目录下新建、修改、审查任何 `.tsx`/`.ts` 页面、组件、hook、API 封装、路由。
 - 碰菜单、按钮、路由的权限显隐，或登录、点选验证码、找回密码、双因素、sudo 再验证、强制改密这些鉴权相关页面。
 - 对接 `/api/admin/v1` 下任何接口。
 
@@ -27,8 +27,7 @@ description: 在 SandAdmin 1.x 的 web/ 前端或插件前端里写、改、审�
 ### 技术栈
 
 - 必须 React 19 + Semi Design（2.104.0）+ Tailwind，主色 Semi 默认蓝。
-- 禁止引入第二套 UI 组件库或样式体系：Element Plus、Arco 一律不进 `web/`；插件前端同样禁令。
-- `sandadmin-artd/`（Vue3 老前端）已退役，禁止往里面加页面或从里面抄 Vue 写法。
+- 禁止引入第二套 UI 组件库或样式体系：Element Plus、Arco 一律不进 `admin-web/`；插件前端同样禁令。
 - 包管理统一 pnpm，`pnpm-lock.yaml` 入库，装依赖用 `pnpm install --frozen-lockfile`；Node ≥ 24。
 - 每个模块带测试；合并前 `tsc` + eslint + 测试必须全过（流程归 ai-loop skill，前端只保证自己过得了这三道）。
 
@@ -56,7 +55,7 @@ description: 在 SandAdmin 1.x 的 web/ 前端或插件前端里写、改、审�
 
 ### 插件前端
 
-- 插件前端源码放插件仓 `web/` 目录（React + Semi 同栈），随发行 zip 携带，宿主构建期统一编译；不支持在线把前端源码发布进宿主目录。
+- 插件前端源码放插件仓 `admin-web/` 目录（React + Semi 同栈），随发行 zip 携带，宿主构建期统一编译；不支持在线把前端源码发布进宿主目录。
 - 插件的菜单、路由通过内核扩展点（ExtensionManifest）声明，禁止 SQL 插行、禁止绕过扩展点隐式接入。
 - 插件页面禁止直调内核高危接口（sudo 清单：改超管、角色权限变更、插件启停卸载删除、全量导出、安全设置、系统更新等）；插件禁止自己渲染 sudo 密码输入框转嫁再验证。
 

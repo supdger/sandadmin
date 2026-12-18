@@ -112,7 +112,7 @@ final class PackageArchiveTest extends TestCase
 
     public function testNodeModulesEntryRejected(): void
     {
-        $this->assertRejected(['web/node_modules/pkg/index.js' => 'x'], 'node_modules');
+        $this->assertRejected(['admin-web/node_modules/pkg/index.js' => 'x'], 'node_modules');
     }
 
     public function testBannedSqlEntryRejected(): void
@@ -213,7 +213,7 @@ final class PackageArchiveTest extends TestCase
 
     public function testCaseVariantNodeModulesRejected(): void
     {
-        $this->assertRejected(['web/NODE_MODULES/pkg/index.js' => 'x'], 'NODE_MODULES');
+        $this->assertRejected(['admin-web/NODE_MODULES/pkg/index.js' => 'x'], 'NODE_MODULES');
     }
 
     public function testCaseVariantInstallSqlRejected(): void

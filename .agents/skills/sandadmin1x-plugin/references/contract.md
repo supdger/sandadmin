@@ -12,7 +12,7 @@
 
 ## 2. 仓库与目录结构
 
-- 每个插件一个**独立权威仓库**。装进宿主后落在 `server/plugin/<app>/` 的目录是安装产物（`.gitignore` 内、非源码权威），不是第二权威源，不与仓库同步改。
+- 每个可分发插件一个**独立权威仓库**。宿主主仓的 `server/plugin/sandadmin/` 预留给自有、尚未发布到 Packagist 的后端插件源码；第三方或已独立建仓插件不得把运行产物重复提交进主仓。
 - 发行 zip 必须从某个**已提交修订**构建，不从不明工作区打包。
 - 仓库与包内结构约定：
 
@@ -21,8 +21,8 @@
 | 仓库根 | 清单 manifest | 插件对框架的总声明，字段见第 3 节。`manifest.json`、JSON 格式（已定，总监 11-17）；老契约 `info.ini`+`config.json` 两件作废 |
 | 仓库根 | `README.md` | 必带；安装器渲染用的说明文档 |
 | `migrations/` | 声明式迁移文件序列 | 覆盖 PG 与 MySQL 两库；命名按迁移规范；内容只允许动本插件前缀的表（见第 8 节） |
-| `server/` | PHP 业务代码 | 后端源码目录用 `server/`（已定，总监 11-17），与宿主 `server/`+`web/` 结构同构；`Sand<Plugin>` 命名空间不变；TypePHP 硬规矩（见第 11 节） |
-| `web/` | 前端源码 | React + Semi Design 单栈；构建期集成（见第 9 节） |
+| `server/` | PHP 业务代码 | 后端源码目录用 `server/`（已定，总监 11-17），与宿主 `server/`+`admin-web/` 结构同构；`Sand<Plugin>` 命名空间不变；TypePHP 硬规矩（见第 11 节） |
+| `admin-web/` | 前端源码 | React + Semi Design 单栈；构建期集成（见第 9 节） |
 | 仓库根 | lockfile | `composer.lock` / `pnpm-lock.yaml` 必带入库 |
 | 包内 | SBOM | CycloneDX 1.5+ JSON，随包签名归档 |
 | `tests/` | 插件测试 | 必带；走分支与门禁（见第 12 节） |
@@ -39,7 +39,7 @@
 | `version` | 必 | 语义化版本 |
 | `kernel_api_min` / `kernel_api_max` | 必 | 兼容的内核 API 区间，按语义化版本校验；主版本变化即不兼容。替代老契约 `host_min` |
 | `databases` | 必 | 声明支持的数据库。默认要求双库（`pgsql` + `mysql`）——双库是框架对代码的要求，不构成对单个插件部署目标的强制；只支持一种就如实写（如 SandAI 仅 `pgsql`），装到不支持的目标库被安装闸拦截 |
-| `frontend` | 有前端时必 | 声明前端入口模块与路由前缀，供宿主 `web/` 构建期收集 |
+| `frontend` | 有前端时必 | 声明前端入口模块与路由前缀，供宿主 `admin-web/` 构建期收集 |
 | `migrations` | 有迁移时必 | 声明迁移目录与序列，内核执行器按此收集执行 |
 | 扩展点声明 | 按需 | 菜单、设置分类、定时任务、搜索来源、工作台卡片、文件使用登记、通知来源、停用前检查、用户交接——见第 4 节 |
 | `requires` 插件间依赖 | 按需 | 对象形态 `{ "插件标识": "semver区间" }`（已定，总监 11-17），安装闸按语义化区间解析（与 `kernel_api_min`/`max` 同一套区间口径），不满足拒装 |
@@ -113,7 +113,7 @@
 
 ## 9. 前端接入
 
-- **构建期集成**：插件仓内保留 `web/` 前端源目录（React 19 + Semi Design，与宿主同栈），发行 zip 携带；宿主 `web/` 构建期按 manifest `frontend` 字段收集各插件前端模块、合并编译。
+- **构建期集成**：插件仓内保留 `admin-web/` 前端源目录（React 19 + Semi Design，与宿主同栈），发行 zip 携带；宿主 `admin-web/` 构建期按 manifest `frontend` 字段收集各插件前端模块、合并编译。
 - 包内前端结构（草案）：`plugin-web/<app>/{pages,components,api,routes.ts}`。
 - 路由与菜单：走扩展点声明，构建期生成路由表；不许 SQL 插行。
 - 插件前端**不能自带第二套 UI 组件库/样式体系**（统一 Semi + Tailwind）；前端依赖只用宿主白名单共享依赖。

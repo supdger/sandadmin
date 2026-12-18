@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-// 1.x 权威缓存配置。think-cache.php 仅保留旧依赖兼容，新 1.x 消费禁止走它。
+// 1.x 权威缓存配置。
 // DB 不加入普通 store 列表——数据库缓存副本只在 Redis 熔断 open 时
 // 经白名单兜底路径点查，不是常规 store。
 

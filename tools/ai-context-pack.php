@@ -310,7 +310,7 @@ function main(array $argv): int
         'server/src/Contract/Generated/ErrorCodeRegistry.php',
         'server/src/Contract/Generated/McpToolRegistry.php',
         'server/src/Contract/Generated/PermissionRegistry.php',
-        'web/src/api/v1/contract.generated.ts',
+        'admin-web/src/api/v1/contract.generated.ts',
     ] as $generated) {
         $body = @file_get_contents($repoRoot . '/' . $generated);
         $recorded = $body === false ? null : SourceHash::parseHeader($body);

@@ -2,8 +2,9 @@
 /.idea
 /.vscode
 /vendor
-/plugin/
-/compat/Saithink/Saipackage/
+/plugin/*
+!/plugin/README.md
+!/plugin/sandadmin/
 *.log
 .env
 /tests/tmp
