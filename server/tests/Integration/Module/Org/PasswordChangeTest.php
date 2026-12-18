@@ -55,6 +55,10 @@ final class PasswordChangeTest extends OrgCase
             'password_hash' => password_hash($old, PASSWORD_ARGON2ID),
             'username' => 'pw1705b',
         ], ['id' => $userId]);
+        $this->conn->executeStatement(
+            "UPDATE sand_system_user SET must_change_password = true, must_change_reason = 'temp' WHERE id = ?",
+            [$userId],
+        );
 
         $result = $service->changePassword($userId, $old, $next);
         $stored = $this->conn->fetchOne('SELECT password_hash FROM sand_system_user WHERE id = ?', [$userId]);
@@ -62,6 +66,11 @@ final class PasswordChangeTest extends OrgCase
         self::assertTrue(password_verify($next, $stored));
         self::assertFalse(password_verify($old, $stored));
         self::assertNotSame('', $result['token']);
+        $flags = $this->conn->fetchAssociative('SELECT must_change_password, must_change_reason FROM sand_system_user WHERE id = ?', [$userId]);
+        self::assertIsArray($flags);
+        $mustChange = $flags['must_change_password'] ?? null;
+        self::assertTrue($mustChange === false || $mustChange === 0 || $mustChange === '0' || $mustChange === 'f');
+        self::assertNull($flags['must_change_reason'] ?? null);
     }
 
     /** 改密后本人旧会话（含发起端）全部作废，返回的新令牌对应一条有效会话。 */

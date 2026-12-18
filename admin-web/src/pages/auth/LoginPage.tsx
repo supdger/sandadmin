@@ -19,13 +19,14 @@ import { devLogin, getDevLoginAvailable } from '@/api/auth';
 import type { DevLoginAvailability } from '@/api/auth';
 // SAND-DEV-END
 import { env } from '@/config/env';
-import { apiErrorMessage, ApiError } from '@/lib/apiClient';
+import { apiErrorMessage } from '@/lib/apiClient';
+// SAND-DEV-BEGIN
+import { ApiError } from '@/lib/apiClient';
+// SAND-DEV-END
+import { adminErrorMessage } from '@/lib/adminError';
 import { AuthTopBar } from './AuthTopBar';
 import { ClickCaptcha } from './ClickCaptcha';
 import { LoginLeftView } from './LoginLeftView';
-
-/** Business code the mock/API uses to demand a captcha before retrying. */
-const CODE_NEED_CAPTCHA = 4001;
 
 // SAND-DEV-BEGIN
 // The password box is pre-filled with dots that only signal "a password is
@@ -33,11 +34,6 @@ const CODE_NEED_CAPTCHA = 4001;
 // no password at all.
 const DEV_PASSWORD_PLACEHOLDER = '••••••••';
 // SAND-DEV-END
-
-interface VerifiedCaptcha {
-  captchaId: string;
-  points: number[];
-}
 
 export default function LoginPage() {
   const { t } = useTranslation('auth');
@@ -51,9 +47,8 @@ export default function LoginPage() {
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [needCaptcha, setNeedCaptcha] = useState(false);
-  const [captchaEpoch, setCaptchaEpoch] = useState(0);
-  const [verified, setVerified] = useState<VerifiedCaptcha | null>(null);
+  const [loginTicket, setLoginTicket] = useState<string | null>(null);
+  const [captchaEpoch, setCaptchaEpoch] = useState(1);
   // SAND-DEV-BEGIN
   // null while the availability request is in flight — nothing renders until
   // the backend has answered, so production never flashes dev elements.
@@ -133,15 +128,18 @@ export default function LoginPage() {
       return;
     }
 
+    if (loginTicket === null) {
+      setError(t('login.captchaRequired'));
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
     try {
       const res = await login({
         username: parsed.data.username,
         password: parsed.data.password,
-        ...(verified
-          ? { captchaId: verified.captchaId, captchaAnswer: verified.points }
-          : {}),
+        loginTicket,
       });
       if (res.must_change_password) {
         navigate('/force-change-password', { replace: true });
@@ -149,21 +147,11 @@ export default function LoginPage() {
         navigate(redirectTo, { replace: true });
       }
     } catch (e) {
-      const message = apiErrorMessage(e, t('login.captchaFailed'));
+      const message = adminErrorMessage(e, apiErrorMessage(e, t('login.failed')));
       setError(message);
-      let captchaNeeded = e instanceof ApiError && e.code === CODE_NEED_CAPTCHA;
-      // SAND-DEV-BEGIN
-      // Dev mode never shows a captcha, no matter how many attempts fail.
-      captchaNeeded = captchaNeeded && !devMode;
-      // SAND-DEV-END
-      if (captchaNeeded) {
-        setNeedCaptcha(true);
-      }
-      if (needCaptcha) {
-        // The consumed captcha is single-use — ask for a fresh one.
-        setVerified(null);
-        setCaptchaEpoch((n) => n + 1);
-      }
+      // 票据在服务端一次性消费；无论口令对错都不能拿旧票继续提交。
+      setLoginTicket(null);
+      setCaptchaEpoch((n) => n + 1);
     } finally {
       setSubmitting(false);
     }
@@ -196,10 +184,8 @@ export default function LoginPage() {
   }
   // SAND-DEV-END
 
-  let captchaVisible = needCaptcha;
   let showPlainSubmit = true;
   // SAND-DEV-BEGIN
-  captchaVisible = captchaVisible && !devMode;
   showPlainSubmit = !devEntry;
   // SAND-DEV-END
 
@@ -288,13 +274,13 @@ export default function LoginPage() {
                 rules={[{ required: true, message: t('login.passwordPlaceholder') }]}
               />
 
-              {captchaVisible ? (
-                <div className="pb-2">
-                  <ClickCaptcha
-                    key={captchaEpoch}
-                    onVerified={(captchaId, points) => setVerified({ captchaId, points })}
-                  />
-                </div>
+              {showPlainSubmit ? (
+                <ClickCaptcha
+                  key={captchaEpoch}
+                  onVerified={(captchaId) => {
+                    setLoginTicket(captchaId);
+                  }}
+                />
               ) : null}
 
               {/* SAND-DEV-BEGIN */}

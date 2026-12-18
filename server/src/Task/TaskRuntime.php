@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
@@ -41,23 +42,35 @@ final readonly class TaskRuntime
         if (!function_exists('config')) {
             return null;
         }
-        $registry = ConnectionRegistry::fromWebman();
-        if (!$registry instanceof ConnectionRegistry) {
-            return null;
-        }
-        $taskConfig = config('task');
 
         try {
-            return self::fromRegistry(
-                $registry,
-                is_array($taskConfig) ? $taskConfig : [],
-                self::workerId(),
-            );
+            return self::requireWebman();
         } catch (\Throwable $exception) {
             error_log('task 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());
 
             return null;
         }
+    }
+
+    /**
+     * 需要调用方自己决定降级/退避时的装配入口；失败原样抛出。
+     */
+    public static function requireWebman(): self
+    {
+        if (!function_exists('config')) {
+            throw new \RuntimeException(ErrorText::detail('runtime_webman_config_required'));
+        }
+        $registry = ConnectionRegistry::fromWebman();
+        if (!$registry instanceof ConnectionRegistry) {
+            throw new \RuntimeException(ErrorText::detail('runtime_connection_registry_unavailable'));
+        }
+        $taskConfig = config('task');
+
+        return self::fromRegistry(
+            $registry,
+            is_array($taskConfig) ? $taskConfig : [],
+            self::workerId(),
+        );
     }
 
     private static function workerId(): string

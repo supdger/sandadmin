@@ -116,6 +116,20 @@ describe('adminClient', () => {
     expect((err as AdminApiError).system).toBe(true);
   });
 
+  it('includes cookies for same-site cross-origin API deployments', async () => {
+    const seen: string[] = [];
+    server.use(
+      http.get(`${base}/test/credentials`, ({ request }) => {
+        seen.push(request.credentials);
+        return ok({});
+      }),
+    );
+
+    await adminGet('/test/credentials');
+
+    expect(seen).toEqual(['include']);
+  });
+
   it('sends Idempotency-Key on writes but not on reads', async () => {
     const seen: Record<string, string | null> = {};
     server.use(

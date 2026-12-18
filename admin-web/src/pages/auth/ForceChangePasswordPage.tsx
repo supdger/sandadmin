@@ -12,14 +12,15 @@ import { forceChangePassword, getPasswordPolicy } from '@/api/auth';
 import { Loading } from '@/components/Loading';
 import { env } from '@/config/env';
 import { useMe } from '@/hooks/useMe';
-import { apiErrorMessage, ApiError } from '@/lib/apiClient';
+import { apiErrorMessage } from '@/lib/apiClient';
+import { AdminApiError } from '@/lib/adminClient';
+import { adminErrorMessage } from '@/lib/adminError';
 import { clearToken, getToken } from '@/lib/authToken';
 
 export default function ForceChangePasswordPage() {
   const { t } = useTranslation('auth');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const token = getToken();
   const me = useMe();
   const policyQuery = useQuery({ queryKey: ['passwordPolicy'], queryFn: getPasswordPolicy });
   const formApi = useRef<FormApi<Record<string, unknown>> | null>(null);
@@ -53,9 +54,6 @@ export default function ForceChangePasswordPage() {
       });
   }, [policy, t]);
 
-  if (!token) {
-    return <Navigate to="/login" replace />;
-  }
   if (me.isPending || policyQuery.isPending) {
     return <Loading fullPage />;
   }
@@ -82,16 +80,22 @@ export default function ForceChangePasswordPage() {
     setSubmitting(true);
     setError(null);
     try {
+      const hadLegacyToken = getToken() !== null;
       await forceChangePassword(parsed.data.oldPassword, parsed.data.newPassword);
       Toast.success(t('forceChange.success'));
-      clearToken();
       queryClient.clear();
-      navigate('/login', { replace: true });
+      if (hadLegacyToken) {
+        clearToken();
+        navigate('/login', { replace: true });
+      } else {
+        navigate('/', { replace: true });
+      }
     } catch (e) {
-      setError(apiErrorMessage(e, t('common:errors.system.message')));
-      if (e instanceof ApiError && e.fields) {
+      setError(adminErrorMessage(e, apiErrorMessage(e, t('common:errors.system.message'))));
+      if (e instanceof AdminApiError && e.fields) {
         for (const [field, messages] of Object.entries(e.fields)) {
-          formApi.current?.setError(field, messages[0] ?? '');
+          const formField = field === 'old_password' ? 'oldPassword' : field === 'new_password' ? 'newPassword' : field;
+          formApi.current?.setError(formField, messages[0] ?? '');
         }
       }
     } finally {

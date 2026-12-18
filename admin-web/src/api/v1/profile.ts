@@ -1,5 +1,4 @@
 import { adminDelete, adminGet, adminPost, adminPut } from '@/lib/adminClient';
-import { setToken } from '@/lib/authToken';
 import type { Id } from './types';
 
 /** GET /me/profile — editable fields plus the read-only org context rows. */
@@ -65,21 +64,16 @@ export function getPasswordRule(): Promise<PasswordRule> {
   return adminGet<PasswordRule>('/auth/password-policy');
 }
 
-/** POST /auth/password/change — 改密后旧令牌全部失效，响应带回新令牌。 */
+/** POST /auth/password/change — 改密后旧会话全部失效，新会话只进 HttpOnly Cookie。 */
 export interface PasswordChangeResult {
   changed: boolean;
-  token?: string;
 }
 
 export async function changePassword(body: {
   old_password: string;
   new_password: string;
 }): Promise<PasswordChangeResult> {
-  const data = await adminPost<PasswordChangeResult>('/auth/password/change', body);
-  if (typeof data.token === 'string' && data.token !== '') {
-    setToken(data.token);
-  }
-  return data;
+  return adminPost<PasswordChangeResult>('/auth/password/change', body);
 }
 
 export function getMySessions(): Promise<SessionList> {

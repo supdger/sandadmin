@@ -110,7 +110,7 @@ final class DictController
         try {
             $kernel = BizKernel::fromWebman();
             if ($kernel === null) {
-                return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
+                return $this->send(ApiOutcome::dependency($requestId));
             }
             $actor = $kernel->principal->resolve($request);
             if ($actor === null) {
@@ -128,7 +128,7 @@ final class DictController
         } catch (Throwable $error) {
             error_log('DictController 异常 ' . $error::class . ': ' . $error->getMessage());
 
-            return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
+            return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
     }
 

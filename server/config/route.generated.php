@@ -5,10 +5,11 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:eecbe09f48b14ebc5dd9b8978499912d3dbfd138cd655d08ec6f2c768f5b04c9
+// 源哈希: sha256:13a736e8163c7ce81f686afb1a5c2b97ebb0d3f85433a2afb62a192a8ddb0bc1
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
+use Sandadmin\Http\AuthController;
 use Sandadmin\Http\DashboardController;
 use Sandadmin\Http\DictController;
 use Sandadmin\Http\HealthController;
@@ -61,6 +62,11 @@ Route::post('/api/admin/v1/notifications/read-all', [NotificationController::cla
 Route::get('/api/admin/v1/notifications', [NotificationController::class, 'index']);
 Route::post('/api/admin/v1/notifications/{notification_id}/read', [NotificationController::class, 'markRead']);
 Route::get('/api/admin/v1/lifecycle-requests/{request_id}', [LifecycleController::class, 'show']);
+Route::get('/api/admin/v1/auth/captcha', [AuthController::class, 'captcha']);
+Route::post('/api/admin/v1/auth/captcha/verify', [AuthController::class, 'verifyCaptcha']);
+Route::post('/api/admin/v1/auth/login', [AuthController::class, 'login']);
+Route::post('/api/admin/v1/auth/logout', [AuthController::class, 'logout']);
+Route::get('/api/admin/v1/auth/me', [AuthController::class, 'me']);
 Route::get('/api/admin/v1/auth/password-policy', [MeController::class, 'passwordPolicy']);
 Route::post('/api/admin/v1/auth/password/change', [MeController::class, 'changePassword']);
 Route::get('/api/admin/v1/me', [MeController::class, 'me']);

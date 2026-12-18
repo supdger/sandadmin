@@ -11,11 +11,13 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Domain\Auth\Authenticator;
 use Sandadmin\Domain\Auth\RequestContext;
+use Sandadmin\Domain\Auth\MustChangePasswordPolicy;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Domain\Exception\SessionExpiredException;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Infra\Auth\SessionAuthenticator;
 use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgSql;
 use support\Request;
 
@@ -49,7 +51,7 @@ final readonly class SessionPrincipalProvider implements PrincipalProvider
             return null;
         }
         $row = $this->connection->fetchAssociative(
-            'SELECT id, nickname, dept_id, is_super'
+            'SELECT id, nickname, dept_id, is_super, must_change_password'
             . ' FROM sand_system_user'
             . ' WHERE id = :user_id AND status = 1 AND delete_time IS NULL'
             . ' LIMIT 1',
@@ -57,6 +59,10 @@ final readonly class SessionPrincipalProvider implements PrincipalProvider
         );
         if (!is_array($row)) {
             return null;
+        }
+        if (self::truthy($row['must_change_password'] ?? null)
+            && !MustChangePasswordPolicy::allows($request->method(), $request->path())) {
+            throw OrgException::passwordChangeRequired();
         }
         $isSuper = self::truthy($row['is_super'] ?? null);
 

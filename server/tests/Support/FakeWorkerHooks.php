@@ -19,6 +19,9 @@ final class FakeWorkerHooks implements IdWorkerHooks
     /** @var list<string> */
     public array $alarms = [];
 
+    /** @var array<int, callable(): void> */
+    public array $ticks = [];
+
     public function alarm(string $message): void
     {
         $this->alarms[] = $message;
@@ -27,6 +30,7 @@ final class FakeWorkerHooks implements IdWorkerHooks
     public function addTimer(float $seconds, callable $tick): int
     {
         $this->timers++;
+        $this->ticks[$this->timers] = $tick;
 
         return $this->timers;
     }

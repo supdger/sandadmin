@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Notification\NotificationException;
 use Sandadmin\Module\Notification\NotificationHttp;
@@ -78,7 +79,7 @@ final class NotificationController
         try {
             $runtime = NotificationRuntime::fromWebman();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), [], $requestId);
             }
             $outcome = $work($runtime, $request, $requestId);
 
@@ -87,8 +88,9 @@ final class NotificationController
             return $this->failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
         } catch (Throwable $error) {
             error_log('NotificationController 异常 ' . $error::class . ': ' . $error->getMessage());
+            $outcome = ApiOutcome::unexpected($error, $requestId);
 
-            return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            return $this->respond($outcome['status'], $outcome['body'], $requestId);
         }
     }
 

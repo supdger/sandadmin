@@ -7,11 +7,14 @@ declare(strict_types=1);
 
 namespace app\controller;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\File\FileHttp;
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\File\FileException;
+use Sandadmin\Http\ApiOutcome;
+use Sandadmin\Module\Org\OrgException;
 use support\Request;
 use support\Response;
 use Webman\Http\UploadFile;
@@ -31,7 +34,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), [], $requestId);
             }
             $upload = $request->file('file');
             if (is_array($upload)) {
@@ -79,7 +82,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), [], $requestId);
             }
             $query = $request->get();
 
@@ -98,7 +101,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), [], $requestId);
             }
 
             return $this->respondJson(
@@ -116,7 +119,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), [], $requestId);
             }
 
             return $this->respondJson(
@@ -134,7 +137,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), [], $requestId);
             }
             $outcome = FileHttp::download(
                 $runtime->files,
@@ -160,7 +163,7 @@ final class FileController
         try {
             $runtime = $this->runtime();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), [], $requestId);
             }
             $key = $this->idempotencyKey($request);
 
@@ -284,8 +287,11 @@ final class FileController
 
     private function unexpected(\Throwable $error, string $requestId): Response
     {
+        if ($error instanceof OrgException) {
+            return $this->failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+        }
         error_log('FileController 异常 ' . $error::class . ': ' . $error->getMessage());
 
-        return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+        return $this->respondJson(ApiOutcome::unexpected($error, $requestId), $requestId);
     }
 }

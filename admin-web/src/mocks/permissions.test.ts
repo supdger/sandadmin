@@ -7,6 +7,7 @@ import { env } from '@/config/env';
 import { ApiError } from '@/lib/apiClient';
 import { AdminApiError } from '@/lib/adminClient';
 import { clearToken, setToken } from '@/lib/authToken';
+import { __authMock } from '@/mocks/handlers/auth';
 
 /**
  * Permission semantics of the MSW demo accounts. viewer/guest tokens are
@@ -16,6 +17,7 @@ import { clearToken, setToken } from '@/lib/authToken';
 describe('mock demo account permissions', () => {
   afterEach(() => {
     clearToken();
+    __authMock.reset();
   });
 
   it('reports per-account permissions from /me', async () => {
@@ -86,14 +88,16 @@ describe('mock demo account permissions', () => {
   });
 
   it.skipIf(!env.mockViewerPassword)('viewer can log in when the env password is set', async () => {
-    const res = await login({ username: 'viewer', password: env.mockViewerPassword as string });
-    expect(res.access_token).toBe('mock-viewer-token');
+    const res = await login({ username: 'viewer', password: env.mockViewerPassword as string, loginTicket: __authMock.passCaptcha() });
+    expect(res.user.username).toBe('viewer');
+    expect('access_token' in res).toBe(false);
     await expect(getMe()).resolves.toMatchObject({ username: 'viewer' });
   });
 
   it.skipIf(!env.mockGuestPassword)('guest can log in when the env password is set', async () => {
-    const res = await login({ username: 'guest', password: env.mockGuestPassword as string });
-    expect(res.access_token).toBe('mock-guest-token');
+    const res = await login({ username: 'guest', password: env.mockGuestPassword as string, loginTicket: __authMock.passCaptcha() });
+    expect(res.user.username).toBe('guest');
+    expect('access_token' in res).toBe(false);
     await expect(getMe()).resolves.toMatchObject({ username: 'guest', permissions: [] });
   });
 });
