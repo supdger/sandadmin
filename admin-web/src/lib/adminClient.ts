@@ -15,6 +15,15 @@ import { eventBus } from './eventBus';
 
 const ADMIN_V1_PATH = '/admin/v1';
 
+/** 开发免登录 Bearer 的唯一拼装点；生产构建整段剔除。 */
+export function buildDevAuthorization(): Record<string, string> {
+  if (!import.meta.env.DEV) {
+    return {};
+  }
+  const token = getToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 /** 查询值原样序列化；数组按重复键序列化。 */
@@ -233,13 +242,7 @@ async function request<T>(
     if (method !== 'GET') {
       headers['Idempotency-Key'] = options?.idempotencyKey ?? crypto.randomUUID();
     }
-    // Bearer 只是开发免登录过渡；生产构建整段剔除。
-    if (import.meta.env.DEV) {
-      const token = getToken();
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-    }
+    Object.assign(headers, buildDevAuthorization());
 
     let res: Response;
     try {
@@ -343,13 +346,7 @@ async function requestDownload(
   try {
     const headers: Record<string, string> = { Accept: '*/*' };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
-    // Bearer 只是开发免登录过渡；生产构建整段剔除。
-    if (import.meta.env.DEV) {
-      const token = getToken();
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-    }
+    Object.assign(headers, buildDevAuthorization());
 
     let res: Response;
     try {
@@ -463,13 +460,7 @@ export async function adminUpload<T>(
       'Idempotency-Key': options?.idempotencyKey ?? crypto.randomUUID(),
     };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
-    // Bearer 只是开发免登录过渡；生产构建整段剔除。
-    if (import.meta.env.DEV) {
-      const token = getToken();
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-    }
+    Object.assign(headers, buildDevAuthorization());
 
     let res: Response;
     try {
