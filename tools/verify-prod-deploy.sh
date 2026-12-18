@@ -47,24 +47,17 @@ DB_PASSWORD="Db$(openssl rand -hex 12)"
 ADMIN_USER="verify_admin"
 ADMIN_PHONE="13900000001"
 ADMIN_PASSWORD="Verify$(openssl rand -hex 12)"
-DIST_DIR="$ROOT/dist"
-DIST_EXISTED=0
-[ -d "$DIST_DIR" ] && DIST_EXISTED=1
-mkdir -p "$DIST_DIR"
-if [ -f "$DIST_DIR/releases.txt" ]; then cp "$DIST_DIR/releases.txt" "$TMP/releases.txt.backup"; fi
-if [ -f "$DIST_DIR/previous" ]; then cp "$DIST_DIR/previous" "$TMP/previous.backup"; fi
+BUILD_ROOT="$TMP/source"
+if ! git -C "$ROOT" worktree add --detach "$BUILD_ROOT" HEAD >/dev/null; then
+  rm -rf "$TMP"
+  echo "创建隔离构建工作区失败" >&2
+  exit 2
+fi
+DIST_DIR="$BUILD_ROOT/dist"
 
 say() { printf '\n== %s ==\n' "$*"; }
 fail() { echo "FAIL $*" >&2; exit 1; }
 pass() { echo "PASS $*"; }
-
-restore_dist_metadata() {
-  rm -rf "$DIST_DIR/build-$PKG"
-  rm -f "$DIST_DIR/${PKG}.tar.gz" "$DIST_DIR/${PKG}.sbom.json" "$DIST_DIR/${PKG}.provenance.json"
-  if [ -f "$TMP/releases.txt.backup" ]; then cp "$TMP/releases.txt.backup" "$DIST_DIR/releases.txt"; else rm -f "$DIST_DIR/releases.txt"; fi
-  if [ -f "$TMP/previous.backup" ]; then cp "$TMP/previous.backup" "$DIST_DIR/previous"; else rm -f "$DIST_DIR/previous"; fi
-  if [ "$DIST_EXISTED" -eq 0 ]; then rmdir "$DIST_DIR" 2>/dev/null || true; fi
-}
 
 stop_backend() {
   [ -n "$SERVER_DIR" ] && [ -d "$SERVER_DIR" ] || return 0
@@ -90,8 +83,9 @@ cleanup() {
   stop_backend
   if [ -n "$DB_CONTAINER" ]; then docker rm -f "$DB_CONTAINER" >/dev/null 2>&1; fi
   if [ "$REMOVE_DB_IMAGE" -eq 1 ] && [ -n "$DB_IMAGE" ]; then docker image rm "$DB_IMAGE" >/dev/null 2>&1; fi
-  restore_dist_metadata
+  git -C "$ROOT" worktree remove --force "$BUILD_ROOT" >/dev/null 2>&1 || true
   rm -rf "$TMP"
+  git -C "$ROOT" worktree prune >/dev/null 2>&1 || true
   exit "$status"
 }
 trap cleanup EXIT
@@ -410,7 +404,7 @@ PY
 }
 
 say "构建并解压成品发布包"
-(cd "$ROOT" && tools/build-release.sh "$VERSION" >"$TMP/build.log" 2>&1) || { tail -n 120 "$TMP/build.log" >&2; fail "tools/build-release.sh 失败"; }
+(cd "$BUILD_ROOT" && tools/build-release.sh "$VERSION" >"$TMP/build.log" 2>&1) || { tail -n 120 "$TMP/build.log" >&2; fail "tools/build-release.sh 失败"; }
 [ -f "$DIST_DIR/${PKG}.tar.gz" ] || fail "成品包 ${PKG}.tar.gz 未生成"
 mkdir "$TMP/unpacked"
 tar -xzf "$DIST_DIR/${PKG}.tar.gz" -C "$TMP/unpacked"
