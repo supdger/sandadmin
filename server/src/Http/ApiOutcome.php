@@ -7,7 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Infra\Db\DatabaseFailure;
 
 /**
  * 1.x 契约信封：成功 {code:"OK", message:"操作成功", data, request_id}，
@@ -50,5 +52,37 @@ final class ApiOutcome
                 'request_id' => $requestId,
             ],
         ];
+    }
+
+    /** @return array{status: int, body: array<string, mixed>} */
+    public static function dependency(string $requestId): array
+    {
+        return self::fail(
+            503,
+            ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE,
+            ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE),
+            [],
+            $requestId,
+        );
+    }
+
+    /**
+     * 数据库连接类故障归一为 503；其他未预期异常仍归一为 500。
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public static function unexpected(\Throwable $error, string $requestId): array
+    {
+        if (DatabaseFailure::isConnectionFailure($error)) {
+            return self::dependency($requestId);
+        }
+
+        return self::fail(
+            500,
+            ErrorCodeRegistry::INTERNAL_ERROR,
+            ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR),
+            [],
+            $requestId,
+        );
     }
 }

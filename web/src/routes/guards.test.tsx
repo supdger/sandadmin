@@ -39,7 +39,7 @@ function renderAt(entry: string, extraRoutes: RouteObject[] = []) {
 
 function mockMe(user: { mustChangePassword: boolean; permissions?: string[] }) {
   server.use(
-    http.get(`${base}/me`, () =>
+    http.get(`${base}/auth/me`, () =>
       HttpResponse.json({ code: 'OK',
         data: {
           id: 'u-1',
@@ -142,7 +142,7 @@ describe('RequireAuth', () => {
   it('drops the token and redirects to /login when the profile request fails', async () => {
     setToken('t-dead');
     server.use(
-      http.get(`${base}/me`, () =>
+      http.get(`${base}/auth/me`, () =>
         HttpResponse.json(
           { code: 'UNAUTHENTICATED', message: '登录已过期，请重新登录', request_id: 't' },
           { status: 401 },

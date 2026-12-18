@@ -8,6 +8,7 @@ export default {
     passwordPlaceholder: '请输入密码',
     submit: '登录',
     submitting: '正在登录…',
+    failed: '登录失败，请检查账号和密码后重试',
     forgot: '忘记密码？',
     forgotTitle: '忘记密码',
     forgotContent: '暂时不支持自己找回密码，请联系管理员帮你重置。',
@@ -45,6 +46,6 @@ export default {
     required: '这一项必填',
     mismatch: '两次输入的密码不一样',
     submit: '确认修改',
-    success: '密码已修改，请用新密码重新登录',
+    success: '密码已修改',
   },
 } as const;

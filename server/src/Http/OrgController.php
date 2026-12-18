@@ -289,7 +289,7 @@ final class OrgController
         try {
             $kernel = BizKernel::fromWebman();
             if ($kernel === null) {
-                return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
+                return $this->send(ApiOutcome::dependency($requestId));
             }
 
             return $this->send($work($kernel, $request, $requestId));
@@ -300,7 +300,7 @@ final class OrgController
         } catch (Throwable $error) {
             error_log('OrgController 异常 ' . $error::class . ': ' . $error->getMessage());
 
-            return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId));
+            return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
     }
 

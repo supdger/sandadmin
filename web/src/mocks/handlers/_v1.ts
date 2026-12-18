@@ -1,7 +1,7 @@
 import { HttpResponse } from 'msw';
 
 import { env } from '@/config/env';
-import { mockUserForToken } from './auth';
+import { mockSessionUser, mockUserForToken } from './auth';
 import { authzVersion } from './_v1data';
 
 export const v1Base = `${env.apiBaseUrl}/admin/v1`;
@@ -50,7 +50,8 @@ export type MockPrincipal = NonNullable<ReturnType<typeof mockUserForToken>>;
 
 /** 把 bearer token 解析成 mock 用户；失败返回 null（走 401）。 */
 export function requireUser(request: Request): { user: MockPrincipal } | { response: Response } {
-  const user = mockUserForToken(bearerToken(request));
+  const token = bearerToken(request);
+  const user = token !== '' ? mockUserForToken(token) : (mockSessionUser() ?? undefined);
   if (!user) {
     return { response: failV1(401, 'UNAUTHENTICATED', '登录已过期，请重新登录') };
   }

@@ -20,12 +20,9 @@ import type { DevLoginAvailability } from '@/api/auth';
 // SAND-DEV-END
 import { env } from '@/config/env';
 import { apiErrorMessage, ApiError } from '@/lib/apiClient';
+import { adminErrorMessage } from '@/lib/adminError';
 import { AuthTopBar } from './AuthTopBar';
-import { ClickCaptcha } from './ClickCaptcha';
 import { LoginLeftView } from './LoginLeftView';
-
-/** Business code the mock/API uses to demand a captcha before retrying. */
-const CODE_NEED_CAPTCHA = 4001;
 
 // SAND-DEV-BEGIN
 // The password box is pre-filled with dots that only signal "a password is
@@ -33,11 +30,6 @@ const CODE_NEED_CAPTCHA = 4001;
 // no password at all.
 const DEV_PASSWORD_PLACEHOLDER = '••••••••';
 // SAND-DEV-END
-
-interface VerifiedCaptcha {
-  captchaId: string;
-  points: number[];
-}
 
 export default function LoginPage() {
   const { t } = useTranslation('auth');
@@ -51,9 +43,6 @@ export default function LoginPage() {
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [needCaptcha, setNeedCaptcha] = useState(false);
-  const [captchaEpoch, setCaptchaEpoch] = useState(0);
-  const [verified, setVerified] = useState<VerifiedCaptcha | null>(null);
   // SAND-DEV-BEGIN
   // null while the availability request is in flight — nothing renders until
   // the backend has answered, so production never flashes dev elements.
@@ -139,9 +128,6 @@ export default function LoginPage() {
       const res = await login({
         username: parsed.data.username,
         password: parsed.data.password,
-        ...(verified
-          ? { captchaId: verified.captchaId, captchaAnswer: verified.points }
-          : {}),
       });
       if (res.must_change_password) {
         navigate('/force-change-password', { replace: true });
@@ -149,21 +135,8 @@ export default function LoginPage() {
         navigate(redirectTo, { replace: true });
       }
     } catch (e) {
-      const message = apiErrorMessage(e, t('login.captchaFailed'));
+      const message = adminErrorMessage(e, apiErrorMessage(e, t('login.failed')));
       setError(message);
-      let captchaNeeded = e instanceof ApiError && e.code === CODE_NEED_CAPTCHA;
-      // SAND-DEV-BEGIN
-      // Dev mode never shows a captcha, no matter how many attempts fail.
-      captchaNeeded = captchaNeeded && !devMode;
-      // SAND-DEV-END
-      if (captchaNeeded) {
-        setNeedCaptcha(true);
-      }
-      if (needCaptcha) {
-        // The consumed captcha is single-use — ask for a fresh one.
-        setVerified(null);
-        setCaptchaEpoch((n) => n + 1);
-      }
     } finally {
       setSubmitting(false);
     }
@@ -196,10 +169,8 @@ export default function LoginPage() {
   }
   // SAND-DEV-END
 
-  let captchaVisible = needCaptcha;
   let showPlainSubmit = true;
   // SAND-DEV-BEGIN
-  captchaVisible = captchaVisible && !devMode;
   showPlainSubmit = !devEntry;
   // SAND-DEV-END
 
@@ -287,15 +258,6 @@ export default function LoginPage() {
                 placeholder={t('login.passwordPlaceholder')}
                 rules={[{ required: true, message: t('login.passwordPlaceholder') }]}
               />
-
-              {captchaVisible ? (
-                <div className="pb-2">
-                  <ClickCaptcha
-                    key={captchaEpoch}
-                    onVerified={(captchaId, points) => setVerified({ captchaId, points })}
-                  />
-                </div>
-              ) : null}
 
               {/* SAND-DEV-BEGIN */}
               {devEntry ? (

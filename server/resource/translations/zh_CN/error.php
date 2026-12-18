@@ -5,12 +5,13 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:eecbe09f48b14ebc5dd9b8978499912d3dbfd138cd655d08ec6f2c768f5b04c9
+// 源哈希: sha256:61b18783ebddf45c060e83e7b6e5d0e66247393539b2543fab62adef1eff1171
 // 生成器: contract-build v1
 
 // 错误码默认文案（domain=error）。key 是错误码小写蛇形。
 return [
     'announcement_not_found' => '公告不存在或对你不可见',
+    'credential_invalid' => '用户名或密码不正确',
     'csrf_rejected' => '请求未通过来源安全校验',
     'data_scope_invalid' => '数据范围选择不正确',
     'dependency_unavailable' => '依赖服务暂时不可用',

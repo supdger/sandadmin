@@ -141,6 +141,7 @@ const USERS: Record<string, MockUser> = {
 // locally; tests flip it through __authMock. Production never runs MSW.
 let devLoginAvailable = true;
 const DEV_LOGIN_USERNAME = 'admin';
+let sessionUser: MockUser | null = null;
 
 const failures = new Map<string, number>();
 const lockedUntil = new Map<string, number>();
@@ -254,7 +255,123 @@ function issueTokenPayload(token: string, mustChangePassword: boolean) {
   };
 }
 
+function v1UserPayload(user: MockUser) {
+  return {
+    id: `u-${user.username}`,
+    username: user.username,
+    nickname: user.nickname,
+    avatar: null,
+    avatar_file_id: null,
+    phone: user.phone ?? '',
+    email: user.email ?? null,
+    status: 'enabled',
+    is_admin: user.is_admin ?? false,
+    is_super: user.is_super ?? false,
+    must_change_password: user.mustChangePassword,
+    permissions: [...user.permissions],
+    dept_id: user.dept_id ?? null,
+    dept_name: user.dept_name ?? null,
+    post_id: user.post_id ?? null,
+    post_name: user.post_name ?? null,
+    role_ids: user.role_ids ?? [],
+    role_names: user.role_names ?? [],
+    last_login_time: null,
+    create_time: '2026-01-01T00:00:00+08:00',
+  };
+}
+
+function okV1<T>(data: T) {
+  return HttpResponse.json({
+    code: 'OK',
+    message: '操作成功',
+    data,
+    request_id: `v1-${Math.random().toString(36).slice(2, 10)}`,
+  });
+}
+
+function credentialInvalid() {
+  return HttpResponse.json(
+    {
+      code: 'CREDENTIAL_INVALID',
+      message: '用户名或密码不正确',
+      fields: { password: ['用户名或密码不正确'] },
+      request_id: `v1-${Math.random().toString(36).slice(2, 10)}`,
+    },
+    { status: 401 },
+  );
+}
+
+function currentMockUser(request: Request): MockUser | undefined {
+  const token = (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  return token !== '' ? tokenToUser.get(token) : (sessionUser ?? undefined);
+}
+
 export default [
+  http.post(`${base}/admin/v1/auth/login`, async ({ request }) => {
+    const body = (await request.json()) as { username?: string; password?: string };
+    const username = body.username ?? '';
+    const user = USERS[username];
+    if (!user || user.password === undefined || body.password !== user.password) {
+      return credentialInvalid();
+    }
+    sessionUser = user;
+    return okV1({
+      token_type: 'Bearer',
+      expires_in: 12 * 3600,
+      must_change_password: user.mustChangePassword,
+      first_setup: false,
+      user: v1UserPayload(user),
+    });
+  }),
+
+  http.post(`${base}/admin/v1/auth/logout`, () => {
+    sessionUser = null;
+    return okV1(null);
+  }),
+
+  http.get(`${base}/admin/v1/auth/password-policy`, ({ request }) => {
+    if (!currentMockUser(request)) {
+      return HttpResponse.json(
+        { code: 'UNAUTHENTICATED', message: '登录已过期，请重新登录', fields: {}, request_id: 'v1-auth' },
+        { status: 401 },
+      );
+    }
+    return okV1({
+      tier: 'admin',
+      min_length: 10,
+      require_letter: true,
+      require_digit: true,
+      forbid_weak: true,
+      forbid_same_as_username: true,
+      forbid_same_as_previous: 0,
+    });
+  }),
+
+  http.post(`${base}/admin/v1/auth/password/change`, async ({ request }) => {
+    const user = currentMockUser(request);
+    if (!user) {
+      return HttpResponse.json(
+        { code: 'UNAUTHENTICATED', message: '登录已过期，请重新登录', fields: {}, request_id: 'v1-auth' },
+        { status: 401 },
+      );
+    }
+    const body = (await request.json()) as { old_password?: string; new_password?: string };
+    if (body.old_password !== user.password) {
+      return HttpResponse.json(
+        {
+          code: 'VALIDATION_FAILED',
+          message: '当前密码不对，请再输一遍',
+          fields: { old_password: ['当前密码不对，请再输一遍'] },
+          request_id: 'v1-auth',
+        },
+        { status: 422 },
+      );
+    }
+    user.password = body.new_password;
+    user.mustChangePassword = false;
+    return okV1({ changed: true });
+  }),
+
   http.post(`${base}/auth/login`, async ({ request }) => {
     const body = (await request.json()) as {
       username?: string;
@@ -408,6 +525,11 @@ export function mockUserForToken(token: string): MockUser | undefined {
   return tokenToUser.get(token);
 }
 
+/** v1 Cookie 会话在 MSW 里的等效态：登录成功后无 bearer 也认当前账号。 */
+export function mockSessionUser(): MockUser | null {
+  return sessionUser;
+}
+
 /** Revoke the old token after a password change and register a fresh one. */
 export function rotateMockToken(oldToken: string, user: MockUser): string {
   tokenToUser.delete(oldToken);
@@ -424,6 +546,13 @@ export const __authMock = {
     captchas.clear();
     captchaSeq = 0;
     devLoginAvailable = true;
+    sessionUser = null;
+    USERS.admin.password = MOCK_PASSWORD;
+    USERS.admin.mustChangePassword = false;
+    USERS.newbie.password = MOCK_PASSWORD;
+    USERS.newbie.mustChangePassword = true;
+    USERS.viewer.password = env.mockViewerPassword ?? undefined;
+    USERS.guest.password = env.mockGuestPassword ?? undefined;
     // Token rotation (e.g. password change) revokes seed tokens; restore them.
     tokenToUser.clear();
     for (const [token, user] of SEED_TOKENS) {
@@ -432,6 +561,9 @@ export const __authMock = {
   },
   setDevLoginAvailable(available: boolean): void {
     devLoginAvailable = available;
+  },
+  signIn(username: keyof typeof USERS): void {
+    sessionUser = USERS[username];
   },
   captchaCenters(captchaId: string): number[] | null {
     return captchas.get(captchaId)?.centers ?? null;

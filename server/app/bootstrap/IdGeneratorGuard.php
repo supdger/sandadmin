@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace app\bootstrap;
 
+use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Id\HttpIdWindowWitness;
 use Sandadmin\Infra\Id\IdWorkerHooks;
 use Sandadmin\Infra\Id\IdNodeCommand;
@@ -45,6 +46,10 @@ final class IdGeneratorGuard implements Bootstrap
         ?IdWorkerHooks $hooks = null,
         ?IdNodeCommand $command = null,
     ): void {
+        if ($worker === null) {
+            // `php webman <command>` 走同一 bootstrap 但没有 worker 身份；CLI 不占发号槽位。
+            return;
+        }
         $hooks ??= new WorkermanIdHooks();
         $rawIdgen = $idgenConfig ?? self::idgenConfig();
         if (($rawIdgen['allocation_mode'] ?? '') === '') {
@@ -88,8 +93,18 @@ final class IdGeneratorGuard implements Bootstrap
             }
             self::mount($command, $window, $config->maxBackwardsMs, $hooks);
         } catch (SnowflakeConfigException|SnowflakeUnavailableException $error) {
+            if (DatabaseFailure::isConnectionFailure($error)) {
+                $hooks->alarm('发号器登记数据库暂不可达，进程继续启动并按未就绪处理');
+
+                return;
+            }
             self::rejectStartup($worker, $hooks, $error);
         } catch (\Throwable $error) {
+            if (DatabaseFailure::isConnectionFailure($error)) {
+                $hooks->alarm('发号器登记数据库暂不可达，进程继续启动并按未就绪处理');
+
+                return;
+            }
             self::rejectStartup($worker, $hooks, new SnowflakeConfigException('登记或见证资源不可用，发号器启动拒绝', 0, $error), '登记或见证资源不可用');
         }
     }

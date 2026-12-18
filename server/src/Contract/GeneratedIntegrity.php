@@ -22,11 +22,14 @@ final class GeneratedIntegrity
     public static function assert(string $serverRoot, ?array $artifactFiles = null): void
     {
         $repoRoot = dirname($serverRoot);
-        $contractFile = $repoRoot . '/contract/openapi.yaml';
+        $repoContractFile = $repoRoot . '/contract/openapi.yaml';
+        $embeddedContractFile = $serverRoot . '/contract/openapi.yaml';
+        $contractFile = is_file($repoContractFile) ? $repoContractFile : $embeddedContractFile;
+        $hasContract = is_file($contractFile);
         $routeTable = $serverRoot . '/config/route.generated.php';
 
         if (!is_file($routeTable)) {
-            if (is_file($contractFile)) {
+            if ($hasContract) {
                 throw new \RuntimeException(
                     'server/config/route.generated.php 缺失，请先运行 php tools/contract-build',
                 );
@@ -35,13 +38,15 @@ final class GeneratedIntegrity
             // route.php 自身缺 require 时由路由加载报错
             return;
         }
-        if (!is_file($contractFile)) {
-            throw new \RuntimeException(
-                'contract/openapi.yaml 缺失，无法校验生成物一致性，拒绝启动',
-            );
-        }
 
-        $expected = SourceHash::compute(SourceHash::sourcesOf($repoRoot, $serverRoot));
+        // server/ 独立部署没有上级源码仓契约。正常发布包带 server/contract/openapi.yaml
+        // 精确副本，仍按同一份源哈希校验；副本也缺席时只校验产物完整性，跳过源码一致性。
+        $expected = null;
+        if ($hasContract) {
+            $sources = SourceHash::sourcesOf($repoRoot, $serverRoot);
+            $sources['contract/openapi.yaml'] = $contractFile;
+            $expected = SourceHash::compute($sources);
+        }
 
         $files = $artifactFiles ?? [
             $serverRoot . '/config/route.generated.php',
@@ -60,7 +65,7 @@ final class GeneratedIntegrity
             if ($hash === null) {
                 throw new \RuntimeException("契约产物缺少源哈希头：{$file}");
             }
-            if ($hash !== $expected) {
+            if ($expected !== null && $hash !== $expected) {
                 throw new \RuntimeException(
                     "契约产物与源不一致：{$file}（产物头 sha256:{$hash}，当前源 sha256:{$expected}）。"
                     . '改了契约或装了带契约的插件后必须重跑 php tools/contract-build',

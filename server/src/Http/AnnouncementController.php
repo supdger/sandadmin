@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Announcement\AnnouncementException;
@@ -145,7 +146,7 @@ final class AnnouncementController
         try {
             $runtime = AnnouncementRuntime::fromWebman();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), [], $requestId);
             }
             $outcome = $work($runtime, $request, $requestId);
 
@@ -154,8 +155,9 @@ final class AnnouncementController
             return $this->failure($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
         } catch (Throwable $error) {
             error_log('AnnouncementController 异常 ' . $error::class . ': ' . $error->getMessage());
+            $outcome = ApiOutcome::unexpected($error, $requestId);
 
-            return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            return $this->respond($outcome['status'], $outcome['body'], $requestId);
         }
     }
 

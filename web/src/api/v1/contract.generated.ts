@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:eecbe09f48b14ebc5dd9b8978499912d3dbfd138cd655d08ec6f2c768f5b04c9
+// 源哈希: sha256:61b18783ebddf45c060e83e7b6e5d0e66247393539b2543fab62adef1eff1171
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -25,6 +25,7 @@ export type ApiEnvelope<T = unknown> = ApiSuccess<T> | ApiFailure
 /** 契约登记的错误码（x-error-catalog 全集） */
 export type ErrorCode =
   | 'ANNOUNCEMENT_NOT_FOUND'
+  | 'CREDENTIAL_INVALID'
   | 'CSRF_REJECTED'
   | 'DATA_SCOPE_INVALID'
   | 'DEPENDENCY_UNAVAILABLE'
@@ -415,6 +416,33 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: ['LIFECYCLE_REQUEST_NOT_FOUND'],
     tags: ['lifecycle'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/login',
+    operationId: 'authLogin',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['CREDENTIAL_INVALID'],
+    tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/auth/logout',
+    operationId: 'authLogout',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['auth'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/auth/me',
+    operationId: 'authMe',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['USER_NOT_FOUND'],
+    tags: ['auth'],
   },
   {
     method: 'GET',

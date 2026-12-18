@@ -13,7 +13,7 @@ use Sandadmin\Tests\Support\ManualTicker;
 
 final class GuardDatabaseTest extends TestCase
 {
-    public function testWorkerStartupAttemptsConfiguredDatabaseHandshake(): void
+    public function testWorkerStartupSurvivesUnavailableDatabase(): void
     {
         $config = [
             'database' => [
@@ -35,10 +35,8 @@ final class GuardDatabaseTest extends TestCase
             ],
         ];
 
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('数据库连接建立失败');
-
         RuntimeConfigGuard::start(new \stdClass(), $config, new ManualTicker());
+        $this->addToAssertionCount(1);
     }
 
     public function testIncompleteDevelopmentDatabaseConfigDoesNotHandshake(): void

@@ -7,6 +7,13 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Runtime;
 
+use Dotenv\Dotenv;
+use Dotenv\Exception\InvalidPathException;
+use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\Adapter\EnvConstAdapter;
+use Dotenv\Repository\Adapter\PutenvAdapter;
+use Dotenv\Repository\Adapter\ServerConstAdapter;
+use Dotenv\Repository\RepositoryBuilder;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 
@@ -50,8 +57,24 @@ final class ReleaseSequence
     public static function parseArgs(array $argv): array
     {
         $serverRoot = dirname(__DIR__, 3);
-        $port = getenv('SANDADMIN_SERVER_PORT');
-        $port = is_string($port) && ctype_digit($port) ? $port : '8787';
+        foreach ($argv as $arg) {
+            if (str_starts_with($arg, '--server-root=')) {
+                $serverRoot = substr($arg, strlen('--server-root='));
+            }
+        }
+        $dotenv = self::readDotenvSettings($serverRoot);
+        $listen = getenv('SANDADMIN_SERVER_LISTEN');
+        if ($listen === false) {
+            $listen = $dotenv['listen'];
+        }
+        $port = is_string($listen) ? self::readListenPort($listen) : null;
+        if ($port === null) {
+            $envPort = getenv('SANDADMIN_SERVER_PORT');
+            if ($envPort === false) {
+                $envPort = $dotenv['port'];
+            }
+            $port = is_string($envPort) && ctype_digit($envPort) ? $envPort : '8791';
+        }
         $options = [
             'server_root' => $serverRoot,
             'base_url' => 'http://127.0.0.1:' . $port,
@@ -128,6 +151,41 @@ final class ReleaseSequence
         }
 
         return $options;
+    }
+
+    /** @return array{port:string|null,listen:string|null} */
+    private static function readDotenvSettings(string $serverRoot): array
+    {
+        $envFile = $serverRoot . '/.env';
+        if (!is_file($envFile)) {
+            return ['port' => null, 'listen' => null];
+        }
+        $repository = RepositoryBuilder::createWithNoAdapters()
+            ->addReader(ServerConstAdapter::class)
+            ->addReader(EnvConstAdapter::class)
+            ->addReader(PutenvAdapter::class)
+            ->addAdapter(ArrayAdapter::class)
+            ->immutable()
+            ->make();
+        try {
+            $values = Dotenv::create($repository, $serverRoot)->load();
+        } catch (InvalidPathException) {
+            return ['port' => null, 'listen' => null];
+        }
+        $port = $values['SANDADMIN_SERVER_PORT'] ?? null;
+        $listen = $values['SANDADMIN_SERVER_LISTEN'] ?? null;
+
+        return [
+            'port' => is_string($port) && ctype_digit($port) ? $port : null,
+            'listen' => is_string($listen) && $listen !== '' ? $listen : null,
+        ];
+    }
+
+    private static function readListenPort(string $listen): ?string
+    {
+        $port = parse_url($listen, PHP_URL_PORT);
+
+        return is_int($port) ? (string) $port : null;
     }
 
     /** @param list<string> $argv */

@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Task\PrincipalTaskActorProvider;
@@ -46,7 +47,7 @@ final class TaskController
         try {
             $runtime = TaskRuntime::fromWebman();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), $requestId);
             }
             $query = $request->get();
             $outcome = TaskHttp::index(
@@ -68,7 +69,7 @@ final class TaskController
         try {
             $runtime = TaskRuntime::fromWebman();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), $requestId);
             }
             $outcome = TaskHttp::show($runtime->store, $this->actor($request), $task_id, $requestId);
 
@@ -84,7 +85,7 @@ final class TaskController
         try {
             $runtime = TaskRuntime::fromWebman();
             if ($runtime === null) {
-                return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', $requestId);
+                return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), $requestId);
             }
             $outcome = TaskHttp::download(
                 $runtime->store,
@@ -196,7 +197,8 @@ final class TaskController
     private function unexpected(Throwable $exception, string $requestId): Response
     {
         error_log('TaskController 异常 ' . $exception::class . ': ' . $exception->getMessage());
+        $outcome = ApiOutcome::unexpected($exception, $requestId);
 
-        return $this->failure(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', $requestId);
+        return $this->respond($outcome['status'], $outcome['body'], $requestId);
     }
 }

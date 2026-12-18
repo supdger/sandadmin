@@ -27,7 +27,7 @@ export interface MyMenuTree {
 }
 
 export function getMe(): Promise<User> {
-  return adminGet<User>('/me');
+  return adminGet<User>('/auth/me');
 }
 
 export function getMyMenus(): Promise<MyMenuTree> {

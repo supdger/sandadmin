@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace app\bootstrap;
 
+use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Webman\Bootstrap;
@@ -19,6 +20,10 @@ final class LegacyIdGuard implements Bootstrap
 {
     public static function start(mixed $worker, ?ProcessDatabase $database = null): void
     {
+        if ($worker === null) {
+            // CLI 命令同样触发 bootstrap；没有 worker 身份时不装配运行期编号策略。
+            return;
+        }
         try {
             $mode = getenv('DB_LEGACY_SNOWFLAKE_MODE');
             if (is_string($mode) && trim($mode) === 'leased') {
@@ -26,6 +31,11 @@ final class LegacyIdGuard implements Bootstrap
             }
             LegacyIdPolicy::mountPdo($database?->pdo());
         } catch (\Throwable $error) {
+            if (DatabaseFailure::isConnectionFailure($error)) {
+                fwrite(STDERR, '[sandadmin] 存量编号策略因数据库暂不可达未装配，进程按未就绪继续运行：' . $error->getMessage() . PHP_EOL);
+
+                return;
+            }
             fwrite(STDERR, '[sandadmin] 存量编号策略启动拒绝：' . $error->getMessage() . PHP_EOL);
             if (is_object($worker)) {
                 ProductionDebugGuard::haltMaster($worker);
