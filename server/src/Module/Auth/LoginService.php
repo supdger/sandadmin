@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Auth;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Auth\SessionPolicy;
@@ -91,7 +92,7 @@ final class LoginService
      */
     public function verifyCaptcha(string $captchaId, array $points): bool
     {
-        if (preg_match('/\A[0-9a-f]{64}\z/', $captchaId) !== 1 || count($points) !== self::CAPTCHA_COUNT * 2) {
+        if (preg_match('/\A[0-9a-f]{64}\z/', $captchaId) !== 1) {
             return false;
         }
         $row = $this->connection->fetchAssociative(
@@ -104,7 +105,9 @@ final class LoginService
         }
         $rawCenters = $row['centers_json'] ?? null;
         $centers = is_array($rawCenters) ? $rawCenters : (is_string($rawCenters) ? json_decode($rawCenters, true) : null);
-        $passed = is_array($centers) && count($centers) === self::CAPTCHA_COUNT * 2;
+        $passed = count($points) === self::CAPTCHA_COUNT * 2
+            && is_array($centers)
+            && count($centers) === self::CAPTCHA_COUNT * 2;
         $centerValues = [];
         if ($passed) {
             foreach ($centers as $center) {
@@ -136,6 +139,7 @@ final class LoginService
             'UPDATE sand_system_login_captcha SET verified = :verified, consume_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP'
             . ' WHERE id = :id AND consume_time IS NULL AND expire_time > CURRENT_TIMESTAMP',
             ['verified' => $dialect->booleanValue($passed), 'id' => self::intValue($row['id'] ?? null)],
+            ['verified' => ParameterType::BOOLEAN, 'id' => ParameterType::INTEGER],
         );
 
         return $changed === 1 && $passed;

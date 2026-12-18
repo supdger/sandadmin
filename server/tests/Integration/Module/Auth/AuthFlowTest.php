@@ -146,6 +146,15 @@ final class AuthFlowTest extends OrgCase
         self::assertFalse($service->verifyCaptcha($captcha['captchaId'], $centers));
     }
 
+    public function testMalformedCaptchaAnswerConsumesChallenge(): void
+    {
+        $service = new LoginService($this->conn, $this->users());
+        $captcha = $service->createCaptcha();
+
+        self::assertFalse($service->verifyCaptcha($captcha['captchaId'], [0, 0]));
+        self::assertFalse($service->verifyCaptcha($captcha['captchaId'], $this->captchaCenters($captcha['captchaId'])));
+    }
+
     public function testBadPasswordDoesNotIssueSession(): void
     {
         $password = 'Aa1' . bin2hex(random_bytes(6));
