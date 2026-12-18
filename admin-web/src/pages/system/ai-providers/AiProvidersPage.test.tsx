@@ -8,6 +8,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
+import { createAiProvider } from '@/api/v1/aiProviders';
 import { clearToken, setToken } from '@/lib/authToken';
 import { resetAiProvidersMock } from '@/mocks/handlers/aiProviders';
 import { server } from '@/mocks/server';
@@ -158,6 +159,39 @@ describe('AiProvidersPage', () => {
     expect(await screen.findByText('现在没有能用的 AI 服务商，SandAI 暂时不能用')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '马上去添加' }));
     expect(await screen.findByText('添加 AI 服务商')).toBeInTheDocument();
+  });
+
+  it('连续新增的服务商不会有同一个 ID，删除一个不影响另一个', async () => {
+    setToken('mock-admin-token');
+    await createAiProvider({
+      name: '第一家',
+      driver: 'openai',
+      endpoint: 'https://one.example.com',
+      model: 'one-model',
+      api_key: 'sk-test-0001',
+    });
+    await createAiProvider({
+      name: '第二家',
+      driver: 'openai',
+      endpoint: 'https://two.example.com',
+      model: 'two-model',
+      api_key: 'sk-test-0002',
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    const first = (await screen.findAllByText('第一家')).find((item) => item.closest('tr'));
+    const row = first?.closest('tr');
+    expect(row).not.toBeNull();
+    await user.click(within(row as HTMLElement).getByRole('button', { name: '删除' }));
+    const title = await screen.findByText('删除「第一家」？');
+    const modal = title.closest('.semi-modal');
+    expect(modal).not.toBeNull();
+    await user.click(within(modal as HTMLElement).getByRole('button', { name: 'confirm' }));
+
+    expect(await screen.findByText('已删除「第一家」')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('第一家')).not.toBeInTheDocument());
+    expect(await screen.findByText('第二家')).toBeInTheDocument();
   });
 
 });

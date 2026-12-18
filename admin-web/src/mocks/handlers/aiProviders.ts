@@ -85,7 +85,7 @@ export default [
     }
     providerSeq += 1;
     const provider: AiProvider = {
-      id: String(910000000000000000 + providerSeq),
+      id: `9100000000000000${String(providerSeq).padStart(2, '0')}`,
       org_id: '1',
       name: body.name.trim(),
       driver: body.driver,
