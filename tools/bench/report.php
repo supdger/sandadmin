@@ -54,7 +54,7 @@ foreach ($result['scenarios'] as $name => $row) {
     $lines[] = '| ' . $name . ' | ' . $row['qps_median'] . ' | ' . $row['p50_us_median'] . ' | ' . $row['p99_us_median'] . ' | ' . $row['transport_errors_per_100k'] . ' | ' . $row['wrong_status_rate'] . ' |';
 }
 $lines[] = '';
-$lines[] = '公开 Go(Gin)/Java(Spring Boot) 对照口径见 `server/tests/Perf/README.md`；那些数字只作参照系，不与本轮直接等价。';
+$lines[] = '公开 Go(Gin)/Java(Spring Boot) 对照口径见 `server/plugin/sandadmin/tests/Perf/README.md`；那些数字只作参照系，不与本轮直接等价。';
 $target = rtrim($dir, '/') . '/report.md';
 if (file_put_contents($target, implode("\n", $lines) . "\n") === false) {
     fwrite(STDERR, "无法写入 report.md\n");

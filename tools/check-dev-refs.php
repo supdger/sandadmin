@@ -57,7 +57,7 @@ const DEV_REF_PATTERNS = [
  */
 const DEV_REF_WHITELIST = [
     // 生产启动自检兜底：class_exists 判定标记类存在与否，按设计保留在制品中
-    'server/app/bootstrap/ProductionDebugGuard.php',
+    'server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php',
     // .gitattributes 注释需点名标记文件说明剔除口径归属
     '.gitattributes',
     // skill 与说明文档里对 dev 链规则的书面描述，不进入发布包或无代码语义
@@ -121,10 +121,13 @@ function scanDevRefs(array $files, array $manifest, callable $read, bool $requir
 {
     $violations = [];
     foreach ($files as $path) {
+        // server/plugin 同时容纳 Composer 安装的外部插件与 sandadmin 自包含业务插件：
+        // 前者跳过，后者是本仓源码必须继续扫。
+        $isSandadminCore = str_starts_with($path, 'server/plugin/sandadmin/');
         if (matchAnyDevPath($manifest['rm'], $path)
             || matchAnyDevPath(DEV_REF_WHITELIST, $path)
             || matchAnyDevPath(DEV_REF_AUDIT_METADATA, $path)
-            || matchAnyDevPath(DEV_REF_SKIP, $path)) {
+            || (!$isSandadminCore && matchAnyDevPath(DEV_REF_SKIP, $path))) {
             continue;
         }
         $content = $read($path);
@@ -158,19 +161,19 @@ function scanDevRefs(array $files, array $manifest, callable $read, bool $requir
  */
 function checkRouteShell(string $base): array
 {
-    $file = $base . '/server/config/route.php';
+    $file = $base . '/server/plugin/sandadmin/config/route.php';
     if (!is_file($file)) {
         return [];
     }
     $content = file_get_contents($file);
     if ($content === false) {
-        return ['server/config/route.php: 不可读'];
+        return ['server/plugin/sandadmin/config/route.php: 不可读'];
     }
     $violations = [];
     $begin = substr_count($content, '// SAND-DEV-BEGIN');
     $end = substr_count($content, '// SAND-DEV-END');
     if ($begin !== $end) {
-        $violations[] = "server/config/route.php: 哨兵不成对（{$begin} vs {$end}）";
+        $violations[] = "server/plugin/sandadmin/config/route.php: 哨兵不成对（{$begin} vs {$end}）";
     }
     $stripped = preg_replace('/\/\/ SAND-DEV-BEGIN.*?\/\/ SAND-DEV-END/s', '', $content);
     $stripped = $stripped === null ? $content : $stripped;
@@ -179,11 +182,11 @@ function checkRouteShell(string $base): array
     }
     foreach (($matches[1] ?? []) as $verb) {
         if (!in_array($verb, ['disableDefaultRoute', 'fallback'], true)) {
-            $violations[] = "server/config/route.php: 哨兵段外存在手写 Route::{$verb} 调用，路由必须走 route.generated.php";
+            $violations[] = "server/plugin/sandadmin/config/route.php: 哨兵段外存在手写 Route::{$verb} 调用，路由必须走 route.generated.php";
         }
     }
     if (!str_contains($stripped, 'route.generated.php')) {
-        $violations[] = 'server/config/route.php: 没有 require route.generated.php';
+        $violations[] = 'server/plugin/sandadmin/config/route.php: 没有 require route.generated.php';
     }
 
     return $violations;

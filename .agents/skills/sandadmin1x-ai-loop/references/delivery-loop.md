@@ -14,8 +14,8 @@ Actions + 本地合并前必跑脚本出自 v4 T-8 / B-23（arch:1912-1925, :64�
 
 ## 第 0 步：开工
 
-- [ ] 读了根 `AGENTS.md`，确认改动落在哪个权威目录（`server/src`=内核权威、
-  `server/app`=薄壳、`server/database/migrations/`=宿主迁移、`admin-web/`=宿主唯一前端；
+- [ ] 读了根 `AGENTS.md`，确认改动落在哪个权威目录（`server/plugin/sandadmin/src`=内核权威、
+  `server/app`=薄壳、`server/plugin/sandadmin/database/migrations/`=宿主迁移、`admin-web/`=宿主唯一前端；
   `server/plugin/` 放未发包代码与插件运行内容，不是内核源码）。
 - [ ] 从最新主干拉出 feature 分支。**禁止**直接在 `main`/`master`/`release/*` 上
   提交；禁止 force push、禁止删已保护分支。
@@ -26,9 +26,9 @@ Actions + 本地合并前必跑脚本出自 v4 T-8 / B-23（arch:1912-1925, :64�
 ## 第 1 步：测试（每个模块带测试）
 
 - [ ] **新模块/改模块必须带测试**：交付物 = 代码 + 同模块测试，缺一不算完成。
-  「模块」判定口径（M-11）：`server/src/Module/<名>` 或插件包 + 对应测试目录，
+  「模块」判定口径（M-11）：`server/plugin/sandadmin/src/Module/<名>` 或插件包 + 对应测试目录，
   **测试目录缺失即 CI 失败**；改动行覆盖率有阈值（建议 80% 可配，pcov）；
-  测试数据用工厂 `server/tests/Factory/`，不手拼夹具；每个菜单页一条
+  测试数据用工厂 `server/plugin/sandadmin/tests/Factory/`，不手拼夹具；每个菜单页一条
   Playwright 冒烟（打开、列表、新建、保存；S-15），机器冒烟之外**人工真点
   保留为交老板验收前的最后一关**。后端测试类 `<被测类>Test`，方法
   `test<做什么><什么情况>`；前端 `同名.test.ts(x)` 放被测文件旁边
@@ -41,7 +41,7 @@ Actions + 本地合并前必跑脚本出自 v4 T-8 / B-23（arch:1912-1925, :64�
   不在运行期反射扫描（M-12），启动期只做一致性校验。接口改了 OpenAPI 不改、
   或生成物与源不一致，门禁报错。生成的测试进 PR、进 CI 双库跑。
   生成器归属与产物位置：仓内自带脚本（放 `server/tools/` 或 `scripts/`
-  下，不引外部重工具链），产物落仓内测试目录（如 `server/tests/contract/`）；
+  下，不引外部重工具链），产物落仓内测试目录（如 `server/plugin/sandadmin/tests/contract/`）；
   TS 类型为构建产物（S-14），未接生成管线前至少挂「类型与契约比对」门禁。
   派生物是构建产物不是代码生成器（不写业务逻辑、不生成控制器/模型/页面）
   【老板 2026-11-17 已定 R-2】。

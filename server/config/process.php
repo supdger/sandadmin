@@ -17,7 +17,7 @@ declare(strict_types=1);
 
 use support\Log;
 use support\Request;
-use app\process\Http;
+use Sandadmin\Process\Http;
 
 global $argv;
 
@@ -51,8 +51,8 @@ return [
                 config_path(),
                 base_path() . '/process',
                 base_path() . '/support',
-                base_path() . '/resource',
-                base_path() . '/src',
+                base_path() . '/plugin/sandadmin/resource',
+                base_path() . '/plugin/sandadmin/src',
                 base_path() . '/.env',
             ], glob(base_path() . '/plugin/*/app'), glob(base_path() . '/plugin/*/config'), glob(base_path() . '/plugin/*/api')),
             // Files with these suffixes will be monitored
@@ -64,27 +64,5 @@ return [
                 'enable_memory_monitor' => DIRECTORY_SEPARATOR === '/',
             ]
         ]
-    ],
-    // Custom process: 认领 sand_system_task_run 中可执行的任务并回写进度；
-    // 轮询、租约、并发等参数统一在 config/task.php。
-    'task_worker' => [
-        'handler' => Sandadmin\Task\TaskWorker::class,
-        'count' => max(1, (int) env('SANDADMIN_TASK_WORKERS', 1)),
-        'constructor' => [],
-    ],
-    // Custom process: 按 config/log.php 各通道 retention 每日清理过期日志
-    // 文件（T-4/N9）；库表日志清理落地后复用同一 LogRetentionPolicy。
-    'log_retention' => [
-        'handler' => Sandadmin\Infra\Log\LogRetentionWorker::class,
-        'count' => 1,
-        'constructor' => [],
-    ],
-    // Custom process: 缓存 TTL 清理与白名单预热维护。每 60s 持
-    // host.cache.cleanup 数据库租约分批硬删过期缓存行（每批独立事务
-    // 并执行 fencing 核验）；预热仅在显式授权清单存在且 Redis 健康时进行。
-    'cache_maintenance' => [
-        'handler' => Sandadmin\Infra\Cache\CacheMaintenanceWorker::class,
-        'count' => max(1, (int) env('SANDADMIN_CACHE_MAINTENANCE_WORKERS', 1)),
-        'constructor' => [],
     ],
 ];

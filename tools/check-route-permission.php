@@ -94,7 +94,7 @@ function hasRateLimitGuard(string $serverDir, string $path): bool
     if ($covered === null) {
         $covered = [];
         $middlewareConfig = (string) @file_get_contents($serverDir . '/config/middleware.php');
-        $source = (string) @file_get_contents($serverDir . '/src/Http/Middleware/RateLimitMiddleware.php');
+        $source = (string) @file_get_contents($serverDir . '/plugin/sandadmin/src/Http/Middleware/RateLimitMiddleware.php');
         if (str_contains($middlewareConfig, 'RateLimitMiddleware::class') && $source !== '') {
             if (preg_match_all("/'((?:\/[^']+)+)'/", $source, $matches) !== false) {
                 foreach ($matches[1] as $candidate) {
@@ -129,10 +129,8 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         $ops[strtolower((string) $op['method']) . ' ' . (string) $op['path']] = $op;
     }
 
-    $classIndex = buildClassIndex($serverDir . '/src', $serverDir . '/app');
-    $routeFiles = [
-        'server/config/route.generated.php' => $serverDir . '/config/route.generated.php',
-    ];
+    $classIndex = buildClassIndex($serverDir . '/plugin/sandadmin/src', $serverDir . '/plugin/sandadmin/app', $serverDir . '/app');
+    $routeFiles = [];
     foreach (glob($serverDir . '/plugin/*/config/route.generated.php') ?: [] as $generated) {
         $routeFiles['server/' . substr($generated, strlen($serverDir . '/'))] = $generated;
     }
@@ -267,7 +265,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
 
     // ── 2. route.php 哨兵段：dev 路由必须整体位于 DevBuild::enabled() 内 ──
 
-    $routePhp = $serverDir . '/config/route.php';
+    $routePhp = $serverDir . '/plugin/sandadmin/config/route.php';
     if (is_file($routePhp)) {
         $content = (string) file_get_contents($routePhp);
         if (preg_match_all('/\/\/ SAND-DEV-BEGIN(.*?)\/\/ SAND-DEV-END/s', $content, $segments) !== false) {
@@ -282,7 +280,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
                 }
                 // DevBuild::enabled() 通常写作 if (DevBuild::enabled()) {，条件右括号与块括号相邻
                 if (preg_match('/DevBuild::enabled\s*\([^)]*\)/', (string) $segment, $gate, PREG_OFFSET_CAPTURE) !== 1) {
-                    $violations[] = 'server/config/route.php: 哨兵段含 Route:: 但没有 DevBuild::enabled() 包裹';
+                    $violations[] = 'server/plugin/sandadmin/config/route.php: 哨兵段含 Route:: 但没有 DevBuild::enabled() 包裹';
                     continue;
                 }
                 $bracePos = strpos((string) $segment, '{', (int) $gate[0][1] + strlen((string) $gate[0][0]));
@@ -299,7 +297,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
                 foreach ($routeCalls[0] as $call) {
                     $pos = (int) $call[1];
                     if ($pos < $blockStart || $pos > $blockEnd) {
-                        $violations[] = 'server/config/route.php: 哨兵段内 Route:: 位于 DevBuild::enabled() 块外';
+                        $violations[] = 'server/plugin/sandadmin/config/route.php: 哨兵段内 Route:: 位于 DevBuild::enabled() 块外';
                         break;
                     }
                 }
@@ -312,9 +310,9 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
 
     // ── 3. 插件路由入口：plugin-routes.generated.json 登记一致 + dev 路径口径 ──
 
-    $routesJson = $serverDir . '/config/plugin-routes.generated.json';
+    $routesJson = $serverDir . '/plugin/sandadmin/config/plugin-routes.generated.json';
     if (!is_file($routesJson)) {
-        $violations[] = 'server/config/plugin-routes.generated.json 缺失';
+        $violations[] = 'server/plugin/sandadmin/config/plugin-routes.generated.json 缺失';
     } else {
         $decoded = json_decode((string) file_get_contents($routesJson), true);
         $pluginRoutes = is_array($decoded) && is_array($decoded['routes'] ?? null) ? $decoded['routes'] : [];
@@ -328,6 +326,9 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
                 continue;
             }
             $content = (string) file_get_contents($file);
+            // 开发哨兵段在发布构建中被物理剔除；这里按同一口径先剥离再判定。
+            $strippedContent = preg_replace('/\/\/ SAND-DEV-BEGIN.*?\/\/ SAND-DEV-END/s', '', $content);
+            $content = is_string($strippedContent) ? $strippedContent : $content;
             foreach (HOST_DEV_PATHS as $devPath) {
                 if (str_contains($content, $devPath)) {
                     $violations[] = "{$rel}: 插件路由注册了宿主 dev 路径 {$devPath}";

@@ -8,8 +8,8 @@ declare(strict_types=1);
 // 默认对照 origin/main；基线首次登记时不拦基线文件本身，之后条目数严格只减不增。
 
 const TEST_INTEGRITY_BASELINE = 'tools/test-integrity-baseline.txt';
-const TEST_INTEGRITY_INTEGRATION_DIR = 'server/tests/Integration';
-const TEST_INTEGRITY_RESIDENT_RULE = 'server/phpstan/ResidentStateRule.php';
+const TEST_INTEGRITY_INTEGRATION_DIR = 'server/plugin/sandadmin/tests/Integration';
+const TEST_INTEGRITY_RESIDENT_RULE = 'server/plugin/sandadmin/phpstan/ResidentStateRule.php';
 const TEST_INTEGRITY_TYPEPHP_ALLOW = 'tools/typephp-allow.txt';
 
 /** @return array{path:string,rule:string,subject:string,line:int,key:string} */
@@ -156,6 +156,27 @@ function testIntegrityParseBaseline(string $content, string $source): array
 }
 
 /**
+ * 2026-12-18 宿主归位路径映射：server/src、server/tests、server/phpstan 已迁入
+ * server/plugin/sandadmin。对照分支仍用旧路径，比较前统一折到新路径，避免纯搬家被误判净增。
+ *
+ * @param array<string,int> $counts
+ * @return array<string,int>
+ */
+function testIntegrityNormalizeMovedPaths(array $counts): array
+{
+    $normalized = [];
+    foreach ($counts as $key => $count) {
+        $key = str_replace(
+            ['server/tests/', 'server/src/', 'server/phpstan/'],
+            ['server/plugin/sandadmin/tests/', 'server/plugin/sandadmin/src/', 'server/plugin/sandadmin/phpstan/'],
+            $key,
+        );
+        $normalized[$key] = ($normalized[$key] ?? 0) + $count;
+    }
+    return $normalized;
+}
+
+/**
  * 返回 current 相对 base 的净增项。
  *
  * @param array<string,int> $current
@@ -164,6 +185,8 @@ function testIntegrityParseBaseline(string $content, string $source): array
  */
 function testIntegrityGrowth(array $current, array $base): array
 {
+    $current = testIntegrityNormalizeMovedPaths($current);
+    $base = testIntegrityNormalizeMovedPaths($base);
     $growth = [];
     foreach ($current as $key => $count) {
         $before = $base[$key] ?? 0;
@@ -484,7 +507,8 @@ function testIntegrityGitRead(string $root, string $ref, string $path): ?string
 function testIntegrityGitIntegrationFiles(string $root, string $ref): array
 {
     $output = shell_exec('git -C ' . escapeshellarg($root) . ' ls-tree -r --name-only '
-        . escapeshellarg($ref) . ' -- ' . escapeshellarg(TEST_INTEGRITY_INTEGRATION_DIR) . ' 2>/dev/null');
+        . escapeshellarg($ref) . ' -- ' . escapeshellarg(TEST_INTEGRITY_INTEGRATION_DIR) . ' '
+        . escapeshellarg('server/tests/Integration') . ' 2>/dev/null');
     if (!is_string($output)) {
         return [];
     }
@@ -569,7 +593,8 @@ function testIntegrityMain(array $argv): int
 
             $residentFile = $root . '/' . TEST_INTEGRITY_RESIDENT_RULE;
             $residentSource = file_get_contents($residentFile);
-            $baseResidentSource = testIntegrityGitRead($root, $base, TEST_INTEGRITY_RESIDENT_RULE);
+            $baseResidentSource = testIntegrityGitRead($root, $base, TEST_INTEGRITY_RESIDENT_RULE)
+                ?? testIntegrityGitRead($root, $base, 'server/phpstan/ResidentStateRule.php');
             if ($residentSource === false || $baseResidentSource === null) {
                 $failures[] = '无法读取 ResidentStateRule 当前或对照版本';
             } else {

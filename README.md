@@ -49,7 +49,7 @@ php start.php start -d
 
 | 路径 | 用途 |
 | --- | --- |
-| `server/` | 标准 Webman 宿主；`server/src/` 是 1.x 内核权威源码，`server/app/` 是薄壳 |
+| `server/` | 标准 Webman 宿主；`server/plugin/sandadmin/src/` 是 1.x 内核权威源码，`server/app/` 是薄壳 |
 | `admin-web/` | 唯一管理端前端，构建产物是 `admin-web/dist` |
 | `server/plugin/` | 未发包代码与插件运行目录 |
 | `server/vendor/` | 只接发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件 |

@@ -75,7 +75,7 @@ export function LoginPage() {
   // SAND-DEV-END
   const [error, setError] = useState<unknown>(null);
   const [lastValues, setLastValues] = useState<LoginFormValues | null>(null);
-  const [captchaRequired, setCaptchaRequired] = useState(false);
+  const [captchaRequired, setCaptchaRequired] = useState(true);
   const [loginTicket, setLoginTicket] = useState<string | null>(null);
   const [captchaEpoch, setCaptchaEpoch] = useState(1);
 

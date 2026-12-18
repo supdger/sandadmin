@@ -42,8 +42,8 @@ if ($errorReporting = $appConfig['error_reporting'] ?? '') {
 // support/bootstrap.php，避免缺 .env 或缺库时还没进入预检就被框架启动门禁打断。
 if (in_array($argv[1] ?? '', ['sand:doctor', 'sand:install'], true)) {
     $installCli = new \Symfony\Component\Console\Application('sandadmin install cli');
-    $installCli->add(new \app\command\SandDoctorCommand());
-    $installCli->add(new \app\command\SandInstallCommand());
+    $installCli->add(new \plugin\sandadmin\app\command\SandDoctorCommand());
+    $installCli->add(new \plugin\sandadmin\app\command\SandInstallCommand());
     exit($installCli->run());
 }
 

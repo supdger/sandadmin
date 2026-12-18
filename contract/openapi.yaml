@@ -306,13 +306,13 @@ paths:
         '200': {description: Prometheus 文本应答（非契约信封）}
         '403': {description: 非回环抓取或 Bearer 令牌不匹配}
 
-  # ── 文件（app\controller\FileController）──
+  # ── 文件（Sandadmin\Http\FileController）──
   /api/admin/v1/files:
     post:
       operationId: filesStore
       summary: 上传文件
       tags: [files]
-      x-handler: 'app\controller\FileController::store'
+      x-handler: 'Sandadmin\Http\FileController::store'
       x-permission: authenticated
       x-error-codes: [FILE_TOO_LARGE, FILE_TYPE_NOT_ALLOWED, IDEMPOTENCY_KEY_REUSED]
       responses: {'200': {description: 契约信封}}
@@ -320,7 +320,7 @@ paths:
       operationId: filesIndex
       summary: 文件列表
       tags: [files]
-      x-handler: 'app\controller\FileController::index'
+      x-handler: 'Sandadmin\Http\FileController::index'
       x-permission: system:file:index
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/files/{file_id}:
@@ -328,7 +328,7 @@ paths:
       operationId: filesShow
       summary: 文件详情
       tags: [files]
-      x-handler: 'app\controller\FileController::show'
+      x-handler: 'Sandadmin\Http\FileController::show'
       x-permission: system:file:index
       x-error-codes: [FILE_NOT_FOUND]
       parameters:
@@ -338,7 +338,7 @@ paths:
       operationId: filesDestroy
       summary: 删除文件
       tags: [files]
-      x-handler: 'app\controller\FileController::destroy'
+      x-handler: 'Sandadmin\Http\FileController::destroy'
       x-permission: system:file:delete
       x-error-codes: [FILE_NOT_FOUND, IDEMPOTENCY_KEY_REUSED]
       parameters:
@@ -350,7 +350,7 @@ paths:
       summary: 下载文件
       description: 登录即可；私有文件仅上传人或持 system:file:index 者可下（属主判定在代码内）。
       tags: [files]
-      x-handler: 'app\controller\FileController::download'
+      x-handler: 'Sandadmin\Http\FileController::download'
       x-permission: authenticated
       x-error-codes: [FILE_NOT_FOUND]
       parameters:
@@ -361,7 +361,7 @@ paths:
       operationId: filesCleanup
       summary: 清理无引用文件
       tags: [files]
-      x-handler: 'app\controller\FileController::cleanup'
+      x-handler: 'Sandadmin\Http\FileController::cleanup'
       x-permission: system:file:cleanup
       x-error-codes: [IDEMPOTENCY_KEY_REUSED]
       responses: {'200': {description: 契约信封（TaskAccepted）}}

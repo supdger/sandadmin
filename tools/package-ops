@@ -117,8 +117,8 @@ function openPackageDb(bool $memoryHint): Connection
 function makeTrustStore(string $repoRoot, string $trustDir, string $buildManifest): PackageTrustStore
 {
     return new PackageTrustStore(
-        $repoRoot . '/server/config/package-trust-root.json',
-        $repoRoot . '/server/config/package-trust-test-keys.json',
+        $repoRoot . '/server/plugin/sandadmin/config/package-trust-root.json',
+        $repoRoot . '/server/plugin/sandadmin/config/package-trust-test-keys.json',
         $trustDir . '/whitelist.json',
         $buildManifest,
     );

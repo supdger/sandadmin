@@ -9,7 +9,7 @@ description: 在 SandAdmin 1.x 仓库做任何开发、文档、部署、验收�
 
 ## Webman 目录铁律
 
-1. `server/` 必须保持标准 Webman 宿主形态：`server/src/` 是 1.x 内核权威源码，`server/app/` 是薄壳，`server/config/`、`server/public/`、`server/support/`、`server/start.php` 按 Webman 宿主职责使用。
+1. `server/` 必须保持标准 Webman 宿主形态：`server/plugin/sandadmin/src/` 是 1.x 内核权威源码，`server/app/` 是薄壳，`server/config/`、`server/public/`、`server/support/`、`server/start.php` 按 Webman 宿主职责使用。
 2. 前端唯一命名为 `admin-web/`；`sandadmin-artd` 禁止再作为目录名、配置值或新文档路径，旧 0.x Vue 前端不承接新页面。
 3. 只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件，才由 Composer 自动装进 `server/vendor/`。
 4. 未发包代码全部放在 `server/plugin/`；不手工改 `server/vendor/`，不把 `server/vendor/` 当源码仓库。

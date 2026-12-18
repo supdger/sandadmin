@@ -17,7 +17,7 @@
 
 ### Added
 
-- 新增 `server/src` 1.x 模块层（`/api/admin/v1`）：公告、组织域、选项组、通知、菜单、工作台、个人域、插件包等接口。
+- 新增 `server/plugin/sandadmin/src` 1.x 模块层（`/api/admin/v1`）：公告、组织域、选项组、通知、菜单、工作台、个人域、插件包等接口。
 - 组织创建支持幂等键、`base_version` 乐观锁、`dict_item_ref` 引用追踪、插件卸载停用扩展（`suspend_time`）。
 - 新增 `SAND_DEV_LOGIN` 本机开发一键登录。
 - 新增开发中预览工程 `admin-web/`（React 19 + Semi Design）；本版本的安装与发布仍以 `旧 Vue 前端` 为准，受管载荷与 SandPackage 0.2.26 对齐。

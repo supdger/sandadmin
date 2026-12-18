@@ -160,7 +160,7 @@ jobs:
           export SAND_TEST_DB_URL="${{ matrix.test_db_url }}"
           export DB_TYPE="${{ matrix.family }}"
           export DB_MIGRATION_URL="$SAND_TEST_DB_URL"
-          php bin/migrate.php up --connection=default --recovery-point="merge-gates-${{ matrix.db }}-${{ github.run_id }}-${{ github.run_attempt }}"
+          php plugin/sandadmin/bin/migrate.php up --connection=default --recovery-point="merge-gates-${{ matrix.db }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
       # 迁移步骤失败会直接红；这里再显式断言基线表就绪后才写入
       # SAND_TEST_DB_URL，防止“连上空库、全套跳过却显示绿”的假象。
@@ -189,7 +189,7 @@ jobs:
           MIGRATION_DB_PORT: ${{ matrix.migration_db_port }}
 
       - name: PHPUnit
-        run: vendor/bin/phpunit
+        run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist
 
   # e2e 槽位：仓内暂无 playwright/cypress 套件。沿用已知失败槽位模式——
   # continue-on-error 让缺口如实显示又不阻断；套件落地后把断言换成

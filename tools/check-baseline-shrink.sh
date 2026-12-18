@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 基线只减不增闸：受保护文件相对 BASE 的行数不得增加。
 #   tools/check-baseline-shrink.sh <BASE> [文件...]
-# 缺省文件：server/phpstan-baseline.neon tools/strict-types-baseline.txt
+# 缺省文件：server/plugin/sandadmin/phpstan-baseline.neon tools/strict-types-baseline.txt
 #           naming-allow.txt
 #
 # 口径：
@@ -21,7 +21,7 @@ fi
 shift
 FILES=("$@")
 if [ "${#FILES[@]}" -eq 0 ]; then
-    FILES=(server/phpstan-baseline.neon tools/strict-types-baseline.txt naming-allow.txt)
+    FILES=(server/plugin/sandadmin/phpstan-baseline.neon tools/strict-types-baseline.txt naming-allow.txt)
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

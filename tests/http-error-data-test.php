@@ -26,8 +26,8 @@ namespace {
     $files = [
         'adminClient' => $root . '/admin-web/src/lib/adminClient.ts',
         'okV1' => $root . '/admin-web/src/mocks/handlers/_v1.ts',
-        'apiOutcome' => $root . '/server/src/Http/ApiOutcome.php',
-        'jsonSuccess' => $root . '/server/src/Http/JsonSuccessResponse.php',
+        'apiOutcome' => $root . '/server/plugin/sandadmin/src/Http/ApiOutcome.php',
+        'jsonSuccess' => $root . '/server/plugin/sandadmin/src/Http/JsonSuccessResponse.php',
     ];
     foreach ($files as $name => $file) {
         if (!is_file($file)) {
@@ -63,9 +63,9 @@ namespace {
         && $has($jsonSuccess, '\'data\' => $payload'),
         'JsonSuccessResponse 同步输出 OK 成功信封');
 
-    // 2. 模块侧不再散落手写成功信封：除单点外 server/src、app 无 {data, request_id} 成功体
+    // 2. 模块侧不再散落手写成功信封：除单点外 server/plugin/sandadmin/src、app 无 {data, request_id} 成功体
     $leaks = [];
-    foreach (['server/src', 'server/app'] as $dir) {
+    foreach (['server/plugin/sandadmin/src', 'server/app'] as $dir) {
         $iterator = new RecursiveIteratorIterator(
             new RecursiveDirectoryIterator($root . '/' . $dir, FilesystemIterator::SKIP_DOTS),
         );

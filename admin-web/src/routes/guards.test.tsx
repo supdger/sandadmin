@@ -143,7 +143,7 @@ describe('RequireAuth', () => {
   it('shows the backend 5xx message and retries without going back to login', async () => {
     let calls = 0;
     server.use(
-      http.get(`${base}/me`, () => {
+      http.get(`${base}/auth/me`, () => {
         calls += 1;
         if (calls === 1) {
           return HttpResponse.json(

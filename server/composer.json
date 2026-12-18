@@ -57,13 +57,14 @@
             "app\\": "./app",
             "App\\": "./app",
             "app\\View\\Components\\": "./app/view/components",
-            "Sandadmin\\": "src/"
+            "Sandadmin\\": "plugin/sandadmin/src/",
+            "": "./"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "Sandadmin\\Tests\\": "tests/",
-            "Sandadmin\\PHPStan\\": "phpstan/"
+            "Sandadmin\\Tests\\": "plugin/sandadmin/tests/",
+            "Sandadmin\\PHPStan\\": "plugin/sandadmin/phpstan/"
         }
     },
     "scripts": {

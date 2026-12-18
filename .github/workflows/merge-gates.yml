@@ -127,7 +127,7 @@ jobs:
         run: composer install --no-interaction --prefer-dist
 
       - name: PHPUnit unit + contract
-        run: vendor/bin/phpunit --testsuite unit,contract
+        run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite unit,contract
 
   phpstan:
     name: phpstan
@@ -151,7 +151,7 @@ jobs:
 
       # level 与路径由 phpstan.neon.dist 固定（level max），仓库不设 baseline 文件
       - name: PHPStan level max
-        run: vendor/bin/phpstan analyse --no-progress
+        run: vendor/bin/phpstan analyse -c plugin/sandadmin/phpstan.neon.dist --no-progress
 
   # 安全回归（#107）：中间件与配置单测 + 生产 debug 直跑用例 +
   # 真起 webman 断言安全响应头。SAND_IDGEN_* 是发号器启动自检的必填项，
@@ -179,11 +179,11 @@ jobs:
 
       - name: Security middleware & config unit tests
         run: >-
-          vendor/bin/phpunit --testsuite unit
+          vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite unit
           --filter 'SecurityHeadersMiddlewareTest|CsrfMiddlewareTest|CorsMiddlewareTest|SecurityConfigFileTest'
 
       - name: Production debug guard test
-        run: php tests/security/ProductionDebugTest.php
+        run: php plugin/sandadmin/tests/security/ProductionDebugTest.php
 
       - name: Assert security headers on a live webman
         working-directory: ${{ github.workspace }}
@@ -307,7 +307,7 @@ jobs:
       - name: 应用仓内迁移到 PostgreSQL 测试库
         run: >-
           DB_TYPE=pgsql DB_MIGRATION_URL="$SAND_TEST_DB_URL"
-          php bin/migrate.php up
+          php plugin/sandadmin/bin/migrate.php up
           --connection=default
           --recovery-point="postgres-integration-pg${{ matrix.postgres_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
@@ -315,8 +315,8 @@ jobs:
       # 工作流不再运行 CREATE/DROP DATABASE。现场探针产物必须与随仓清单逐字节一致。
       - name: 复核 PostgreSQL 结构清单参考证据
         run: |
-          SAND_TEST_SCHEMA_DB_URL="pgsql://postgres:gate_test_pw@127.0.0.1:5433/sand_schema_ref" php tests/Integration/Infra/Migration/build-reference-schema-contract.php > /tmp/schema-contract.candidate.json
-          cmp -s /tmp/schema-contract.candidate.json database/migrations/schema-contract.json
+          SAND_TEST_SCHEMA_DB_URL="pgsql://postgres:gate_test_pw@127.0.0.1:5433/sand_schema_ref" php plugin/sandadmin/tests/Integration/Infra/Migration/build-reference-schema-contract.php > /tmp/schema-contract.candidate.json
+          cmp -s /tmp/schema-contract.candidate.json plugin/sandadmin/database/migrations/schema-contract.json
 
       # integration 用例在缺少 SAND_TEST_DB_URL 时会按仓库约定跳过；这里显式
       # 断言基线表存在，防止“连上空库、全套跳过却显示绿”的假象。
@@ -329,7 +329,7 @@ jobs:
           fi
 
       - name: PHPUnit integration（PostgreSQL ${{ matrix.postgres_version }}）
-        run: vendor/bin/phpunit --testsuite integration --exclude-group mysql --do-not-cache-result
+        run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite integration --exclude-group mysql --do-not-cache-result
 
   # MySQL 数据库集成测试：与 PostgreSQL 档同一链路——服务容器铺库、
   # 统一迁移执行器升级、基线表硬断言后跑同一套 integration。
@@ -443,7 +443,7 @@ jobs:
       - name: 应用仓内迁移到 MySQL 测试库
         run: >-
           DB_TYPE=mysql DB_MIGRATION_URL="$SAND_TEST_DB_URL"
-          php bin/migrate.php up
+          php plugin/sandadmin/bin/migrate.php up
           --connection=default
           --recovery-point="mysql-integration-mysql${{ matrix.mysql_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
@@ -451,8 +451,8 @@ jobs:
       # 工作流不再运行 CREATE/DROP DATABASE。现场探针产物必须与随仓清单逐字节一致。
       - name: 复核 MySQL 结构清单参考证据
         run: |
-          SAND_TEST_SCHEMA_DB_URL="mysql://root:gate_test_pw@127.0.0.1:3307/sand_schema_ref" php tests/Integration/Infra/Migration/build-reference-schema-contract.php > /tmp/schema-contract.candidate.json
-          cmp -s /tmp/schema-contract.candidate.json database/migrations/mysql/schema-contract.json
+          SAND_TEST_SCHEMA_DB_URL="mysql://root:gate_test_pw@127.0.0.1:3307/sand_schema_ref" php plugin/sandadmin/tests/Integration/Infra/Migration/build-reference-schema-contract.php > /tmp/schema-contract.candidate.json
+          cmp -s /tmp/schema-contract.candidate.json plugin/sandadmin/database/migrations/mysql/schema-contract.json
 
       # integration 用例在缺少 SAND_TEST_DB_URL 时会按仓库约定跳过；这里显式
       # 断言基线表存在，防止“连上空库、全套跳过却显示绿”的假象。
@@ -469,4 +469,4 @@ jobs:
           PHP
 
       - name: PHPUnit integration（MySQL ${{ matrix.mysql_version }}）
-        run: vendor/bin/phpunit --testsuite integration --exclude-group pgsql --do-not-cache-result
+        run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite integration --exclude-group pgsql --do-not-cache-result

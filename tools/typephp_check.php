@@ -6,11 +6,11 @@ declare(strict_types=1);
 // TypePHP 禁用写法机械检查（ADR-23 / php-aot-coding）。
 // 用法：php tools/typephp_check.php [--all] [--allow F]
 //   默认 diff 模式：只查「git 未提交改动 + 当前分支相对 main 的差异 + 未跟踪文件」里新增的行；
-//   --all 全量扫描 server/src、server/app、server/config、server/support（插件目录不算宿主自有代码）。
+//   --all 全量扫描 server/plugin/sandadmin/src、server/app、server/config、server/support（插件目录不算宿主自有代码）。
 // 白名单 tools/typephp-allow.txt：一行一条「文件相对路径[:行号|*]」，# 后为原因注释；
 // 文件不存在时视为无豁免、全量报错。命中 FAIL 退出码非 0。
 
-const TYPEPHP_SCAN_DIRS = ['server/src', 'server/app', 'server/config', 'server/support'];
+const TYPEPHP_SCAN_DIRS = ['server/plugin/sandadmin/src', 'server/plugin/sandadmin/app', 'server/app', 'server/config', 'server/support'];
 const TYPEPHP_SKIP_PREFIX = 'server/config/plugin/';
 
 const TYPEPHP_MAGIC_METHODS = [

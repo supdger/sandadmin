@@ -21,7 +21,7 @@
   - 新增依赖审计工作流：`composer audit` 锁定依赖、Workerman/Webman 必须使用发布 tag、禁止提交 vendor 目录。
   - 宿主配置移除默认数据库凭据；macOS 下未显式设置时默认 `PGGSSENCMODE=disable`，修复 libpq GSSAPI 协商与 worker fork 叠加导致的 SIGSEGV。
   - 修改密码后吊销该账号全部会话并换发新令牌。
-- 1.x 宿主能力（`server/src` 新模块层，走 `/api/admin/v1`）
+- 1.x 宿主能力（`server/plugin/sandadmin/src` 新模块层，走 `/api/admin/v1`）
   - 公告、生命周期详情、选项组、组织域（用户/部门/角色/岗位）、通知、菜单、工作台、个人域、插件包等接口落地。
   - 请求级上下文、鉴权中间件与统一错误信封；DBAL 仓储基座统一分页、排序与过滤查询。
   - 插件扩展注册表：清单定义、库内覆盖与用户生命周期回调；本地 Flysystem 上传与 `file_usage` 登记；后台任务 worker 与轮询接口、`task_run` 基线。
@@ -39,10 +39,10 @@
 
 - 依赖锁定：`server/composer.json` 约束为 `supdger/sand-core ^0.2.10`、`supdger/sand-package ^0.2.26`；随本版发布的 `server/composer.lock` 按该约束锁定 supdger/sand-core 0.2.10、supdger/sand-package 0.2.26，`composer install` 即消费锁定组合。
   - 受管前端载荷与 sand-package 0.2.26 对齐：`旧 Vue 前端` 仓内受管文件随包发布，与包内清单一致，发版时 PHP 包与前端载荷版本相同。
-- 数据库迁移（0004–0007）：本仓 `server/database/migrations/` 附带四个宿主迁移，均标注 release_version 1.1.0，由迁移执行器自动执行——每个迁移在一个事务里运行，失败整体回滚，无需手工执行 SQL。
+- 数据库迁移（0004–0007）：本仓 `server/plugin/sandadmin/database/migrations/` 附带四个宿主迁移，均标注 release_version 1.1.0，由迁移执行器自动执行——每个迁移在一个事务里运行，失败整体回滚，无需手工执行 SQL。
   - 0004–0006 为兼容迁移（兼容标记 compatible）：0004 加宽公告 `level` 列；0005 新增 `sand_system_dict_item_ref` 引用追踪表；0006 为 `sand_system_schedule` 与 `sand_system_plugin_extension` 增加 `suspend_time`。
   - 0007 为破坏性迁移（兼容标记 breaking），只改 `sand_system_metric_sample`：列改名（如 `sample_time` → `collected_time`、`cpu_percent` → `cpu_usage_percent`），并把字节列换算进 MB/GB 新列——换算丢精度、不能逆向，旧代码读不了新列名。
-  - 用到 1.x（`server/src`）模块的既有部署，按以下三条升级：
+  - 用到 1.x（`server/plugin/sandadmin/src`）模块的既有部署，按以下三条升级：
     1. 升级前先备份数据库——至少备份 `sand_system_metric_sample`，建议整库 `pg_dump`。
     2. 回退时程序代码和数据库一起回退到备份，不能只回退代码（旧代码读不了新列名）。
     3. 升级后检查监控页能正常出数据。

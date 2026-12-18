@@ -948,8 +948,8 @@ function dbgatePrint(array $issues, string $format): void
 function dbgateMain(array $argv): int
 {
     $root = dirname(__DIR__);
-    $pgDir = $root . '/server/database/migrations';
-    $mysqlDir = $root . '/server/database/migrations/mysql';
+    $pgDir = $root . '/server/plugin/sandadmin/database/migrations';
+    $mysqlDir = $root . '/server/plugin/sandadmin/database/migrations/mysql';
     $format = 'text';
     foreach ($argv as $arg) {
         if (str_starts_with($arg, '--pg-dir=')) { $pgDir = substr($arg, 9); }

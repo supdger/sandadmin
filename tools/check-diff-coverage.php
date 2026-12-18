@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 // 改动行覆盖率门禁（M-11：只对 diff 改动行算覆盖率阈值）。
 //   php tools/check-diff-coverage.php [--base REF] [--suite NAME] [--threshold N] [--json]
-// 改动行：`git diff -U0 <base> -- server/src` 新增行 + 未跟踪 server/src 文件全行；
+// 改动行：`git diff -U0 <base> -- server/plugin/sandadmin/src` 新增行 + 未跟踪 server/plugin/sandadmin/src 文件全行；
 // <base> 取 --base、SAND_COVERAGE_BASE、`git merge-base HEAD origin/main`。
 // 覆盖：PHPUnit --coverage-clover 行覆盖（pcov 优先、xdebug 兜底、都没有退出 3）；
 // 分母只算可执行改动行。阈值见 tools/test-gate.json。退出码：0 达标、1 未达标、2 环境错误。
@@ -73,7 +73,7 @@ $base = trim($base);
  */
 function changedLines(string $root, string $base): array
 {
-    $diff = runGit($root, 'diff --unified=0 --no-color ' . escapeshellarg($base) . ' -- server/src');
+    $diff = runGit($root, 'diff --unified=0 --no-color ' . escapeshellarg($base) . ' -- server/plugin/sandadmin/src');
     $lines = [];
     $file = null;
     foreach (explode("\n", $diff) as $row) {
@@ -93,7 +93,7 @@ function changedLines(string $root, string $base): array
             }
         }
     }
-    $untracked = runGit($root, 'ls-files --others --exclude-standard -- server/src');
+    $untracked = runGit($root, 'ls-files --others --exclude-standard -- server/plugin/sandadmin/src');
     foreach (explode("\n", $untracked) as $path) {
         $path = trim($path);
         if ($path === '' || !str_ends_with($path, '.php')) {
@@ -132,9 +132,9 @@ $finish = function (int $code) use (&$report, $options): never {
 
 if ($changedFiles === []) {
     $report['ok'] = true;
-    $report['note'] = 'server/src 无改动行';
+    $report['note'] = 'server/plugin/sandadmin/src 无改动行';
     if (!$options['json']) {
-        echo "改动行覆盖率：server/src 相对 {$base} 无改动，跳过\n";
+        echo "改动行覆盖率：server/plugin/sandadmin/src 相对 {$base} 无改动，跳过\n";
     }
     $finish(0);
 }
@@ -143,7 +143,7 @@ if ($changedFiles === []) {
 $loaded = shell_exec('php -m 2>/dev/null');
 $driverFlags = '';
 if (is_string($loaded) && stripos($loaded, 'pcov') !== false) {
-    $driverFlags = '-d pcov.enabled=1 -d pcov.directory=' . escapeshellarg($serverDir . '/src');
+    $driverFlags = '-d pcov.enabled=1 -d pcov.directory=' . escapeshellarg($serverDir . '/plugin/sandadmin/src');
     $report['driver'] = 'pcov';
 } elseif (is_string($loaded) && stripos($loaded, 'xdebug') !== false) {
     $driverFlags = '-d xdebug.mode=coverage';
@@ -172,7 +172,7 @@ if ($cloverFile === false) {
 }
 $cmd = 'cd ' . escapeshellarg($serverDir)
     . ' && php ' . $driverFlags
-    . ' vendor/bin/phpunit --testsuite ' . escapeshellarg($options['suite'])
+    . ' vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite ' . escapeshellarg($options['suite'])
     . ' --coverage-clover ' . escapeshellarg($cloverFile)
     . ' --no-progress 2>&1';
 exec($cmd, $runOut, $runCode);

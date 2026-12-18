@@ -36,7 +36,7 @@ const v1 = `${env.apiBaseUrl}/admin/v1`;
 
 function mockMe(permissions: string[] = ['*']) {
   server.use(
-    http.get(`${v1}/me`, () =>
+    http.get(`${v1}/auth/me`, () =>
       HttpResponse.json({ code: 'OK',
         data: {
           id: 'u-1',

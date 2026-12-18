@@ -18,7 +18,7 @@ description: 在 SandAdmin 1.x（PHP/Webman + Doctrine DBAL，PostgreSQL/MySQL �
 
 ## 硬性规矩清单（每条一句话，细节进 references）
 
-1. **内核权威在 `server/src`（命名空间 `Sandadmin\`）**，`server/app` 只是薄壳、`server/config` 管路由/中间件/进程/数据库；只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件才进 `server/vendor/`，未发包代码全部放 `server/plugin/` —— 新内核代码进 `src`，分层和目录见 [references/backend-structure.md](references/backend-structure.md)。
+1. **内核权威在 `server/plugin/sandadmin/src`（命名空间 `Sandadmin\`）**，`server/app` 只是薄壳、`server/config` 管路由/中间件/进程/数据库；只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件才进 `server/vendor/`，未发包代码全部放 `server/plugin/` —— 新内核代码进 `src`，分层和目录见 [references/backend-structure.md](references/backend-structure.md)。
 2. **数据访问只走 DBAL 仓储层（`src/Infra/Db`）**：禁止裸写 PDO/拼接 SQL/`SELECT *`/非白名单字段；方言差异只许出现在 `Infra/Db` 方言文件里，规则见 [references/database.md](references/database.md)。
 3. **双库是硬要求**：PostgreSQL 15+ 和 MySQL 8.4 LTS+ 都支持（8.4 LTS 即支持下限——MySQL 8.0 系列 2026-04 已停官方支持，11-19 口径；特性小版本见 v4 L-1）；每份迁移覆盖两库——方言无关子集优先、差异处同一逻辑两套方言由迁移层分流——且都带回退脚本；**生产环境不执行回退脚本**，生产回退只切上一版制品 + 按需恢复备份，写法见 [references/database.md](references/database.md)。
 4. **编号分两类**：数量可预见的表（部门、岗位、菜单、角色等）用 `int` 自增；不可预见持续增长的表（日志、会话、票据等）用雪花 64 位 `bigint`（方案甲 41 位毫秒 + 13 位节点 + 9 位序列，应用层发号、接口输出字符串）；nanoid 只作对外不可猜链接的单独一列、不当主键；逐表归类以《编号两列表-修订》为准（老板审表前是草稿）；分区表两库一律不建数据库级外键，见 [references/database.md](references/database.md)。

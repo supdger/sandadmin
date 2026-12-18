@@ -57,7 +57,7 @@ CSV/表格文本下载额外遵守统一单元格编码规约，不在各业务�
 
 权威清单是 openapi.yaml 顶层 `x-error-catalog`（`码 → {http_status, summary}`），
 生成 `ErrorCodeRegistry::HTTP_STATUS`/`ALL` 常量表、`MESSAGE_KEYS` 映射和
-`server/resource/translations/zh_CN/error.php` 默认文案包。`summary` 就是
+`server/plugin/sandadmin/resource/translations/zh_CN/error.php` 默认文案包。`summary` 就是
 该错误码的用户可见默认文案；错误码 `FOO_BAR` 的语言包 key 是小写蛇形
 `foo_bar`。1.0 只出中文包；新增语言时只增加对应 locale 的 `error.php` /
 `error_detail.php` 并调整 translation 配置，不改错误装配代码。字段级与
@@ -153,7 +153,7 @@ x-connections:
   `outbox_relay`/`audit_records` 不许出现；取了 `none` 又声明伴随键按
   构建失败处理，「未声明」与「声明不用」由此可分。
 - `connections_per_process` 汇总进构建产物
-  `server/config/connection-budget.generated.json`
+  `server/plugin/sandadmin/config/connection-budget.generated.json`
   （`plugin_per_process`），容量评审按公式「进程数 ×（宿主连接数 +
   命名连接数）」重算连接账；装带命名连接的插件必须先看这份产物漂移。
 

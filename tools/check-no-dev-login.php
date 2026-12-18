@@ -16,7 +16,7 @@ require_once __DIR__ . '/check-dev-refs.php';
  */
 const DEV_LOGIN_WHITELIST = [
     // 生产启动自检兜底：class_exists 判定标记类存在与否，按设计保留在制品中
-    'server/app/bootstrap/ProductionDebugGuard.php',
+    'server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php',
     // 发版说明对开发链剔除口径的书面描述
     'RELEASE-NOTES-0.2.4.md',
     // 发布验收清单登记免登录入口断言本身，属门禁说明文字

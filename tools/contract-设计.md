@@ -33,17 +33,17 @@ delivery-loop.md）。
 | 契约约定文档 | `contract/api-conventions.md` | 人读规范：信封、错误码用法、分页、幂等、版本前缀、三组路由清单口径 |
 | 插件契约片段 | `<插件包根>/contract/openapi.yaml` | 装进宿主后落在 `server/plugin/<app>/contract/openapi.yaml` |
 | 构建脚本（入口） | `tools/contract-build` | PHP CLI 薄壳，子命令：build（默认）/ `--check` / `--plugins <dir>` / `--kernel-api <dir>` |
-| 构建逻辑（内核类） | `server/src/Contract/Build/` | 命名空间 `Sandadmin\Contract\Build`，PHPStan max 覆盖、随内核分发 |
-| kernel_api 校验器 | `server/src/Contract/KernelApi/FragmentCheck.php` | 纯 PHP、不依赖 PHPUnit，宿主与插件共用同一份校验逻辑 |
-| 生成物：宿主路由表 | `server/config/route.generated.php` | 直接调 `Route::` 注册，被 route.php `require` |
-| 生成物：插件路由清单 | `server/config/plugin-routes.generated.json` | 已装插件路由入口文件清单，替换 bootstrap 的 scanDir 喂 Route::load |
+| 构建逻辑（内核类） | `server/plugin/sandadmin/src/Contract/Build/` | 命名空间 `Sandadmin\Contract\Build`，PHPStan max 覆盖、随内核分发 |
+| kernel_api 校验器 | `server/plugin/sandadmin/src/Contract/KernelApi/FragmentCheck.php` | 纯 PHP、不依赖 PHPUnit，宿主与插件共用同一份校验逻辑 |
+| 生成物：宿主路由表 | `server/plugin/sandadmin/config/route.generated.php` | 直接调 `Route::` 注册，被 route.php `require` |
+| 生成物：插件路由清单 | `server/plugin/sandadmin/config/plugin-routes.generated.json` | 已装插件路由入口文件清单，替换 bootstrap 的 scanDir 喂 Route::load |
 | 生成物：插件路由表 | `server/plugin/<app>/config/route.generated.php` | 装/升插件时由 contract-build 生成进插件载荷目录 |
-| 生成物：权限注册表 | `server/src/Contract/Generated/PermissionRegistry.php` | 权限码常量 + `CODES` + `TREE` + `ADMIN_CODES` + `MENU_KEYS` |
-| 生成物：MCP 工具表 | `server/src/Contract/Generated/McpToolRegistry.php` | `SPECS` 清单（name/title/desc/tier/permission/route/input_schema），不含 runner |
-| 生成物：错误码注册表 | `server/src/Contract/Generated/ErrorCodeRegistry.php` | 每码一个常量 + `HTTP_STATUS` 映射 + `ALL` 清单 |
+| 生成物：权限注册表 | `server/plugin/sandadmin/src/Contract/Generated/PermissionRegistry.php` | 权限码常量 + `CODES` + `TREE` + `ADMIN_CODES` + `MENU_KEYS` |
+| 生成物：MCP 工具表 | `server/plugin/sandadmin/src/Contract/Generated/McpToolRegistry.php` | `SPECS` 清单（name/title/desc/tier/permission/route/input_schema），不含 runner |
+| 生成物：错误码注册表 | `server/plugin/sandadmin/src/Contract/Generated/ErrorCodeRegistry.php` | 每码一个常量 + `HTTP_STATUS` 映射 + `ALL` 清单 |
 | 生成物：前端 TS 类型 | `admin-web/src/api/v1/contract.generated.ts` | openapi-typescript 形状的 `paths`/`operations`/`ErrorCode` 联合类型 |
-| 生成物：测试骨架 | `server/tests/Contract/Generated/` | 每 tag 一个 `*ContractTest.php` + `ContractSurfaceTest.php` |
-| 契约测试套件 | `server/tests/Contract/` | phpunit 新增 `contract` 套件；kernel_api 用例 `KernelApiTest.php` |
+| 生成物：测试骨架 | `server/plugin/sandadmin/tests/Contract/Generated/` | 每 tag 一个 `*ContractTest.php` + `ContractSurfaceTest.php` |
+| 契约测试套件 | `server/plugin/sandadmin/tests/Contract/` | phpunit 新增 `contract` 套件；kernel_api 用例 `KernelApiTest.php` |
 | 一致性报告 | `--report <path>` 输出 JSON | 默认 `var/contract-build-report.json`（var/ 不入仓） |
 
 ---
@@ -55,7 +55,7 @@ delivery-loop.md）。
 **结论：**
 
 - 宿主：**仓根 `contract/openapi.yaml`**（注意不是 `server/openapi.yaml`、
-  也不是 `server/contracts/`），配套 **`contract/api-conventions.md`**。
+  也不是 `server/plugin/sandadmin/contracts/`），配套 **`contract/api-conventions.md`**。
 - 插件片段：插件仓库根（= zip 包根）**`contract/openapi.yaml`**，随包
   分发，安装后位于 `server/plugin/<app>/contract/openapi.yaml`。
 - `api-conventions.md` **要补**，放 `contract/api-conventions.md`。
@@ -63,7 +63,7 @@ delivery-loop.md）。
 **理由：**
 
 - 契约是跨层的东西——它同时喂 `server/`（路由、注册表）、`admin-web/`（TS
-  类型）、`server/tests/`（骨架）、插件生态（片段合并、kernel_api）。
+  类型）、`server/plugin/sandadmin/tests/`（骨架）、插件生态（片段合并、kernel_api）。
   塞进 `server/` 里面会暗示「这是后端的私有物」，放仓根与 `server/`、
   `admin-web/`、`tools/`、`tests/` 平级最直白，也和 skill 里「openapi.yaml +
   api-conventions.md 是契约权威」的提法对得上。
@@ -163,14 +163,14 @@ x-error-codes: [ROLE_NAME_TAKEN, STALE_VERSION]
 
 | 产物 | 路径 | 形态与消费方 |
 | --- | --- | --- |
-| 宿主路由表 | `server/config/route.generated.php` | PHP 文件，被 `route.php` `require`，**自己调 `Route::get/post/...` 注册**（不是数据数组）。选「自注册」不选「route.php 遍历数据数组」，因为直接 Route:: 调用与现状逐行等价，Webman 语义零差异，PHPStan/人读都直观。装载期守卫：`Config::loadFromDir` 只排除基名 `route.php`，会把本表当配置文件 include（`webman start`/`start.php` 主进程路径），彼时无 FastRoute collector、自注册必崩——生成表开头判 `SAND_CONTRACT_ROUTE_LOAD` 未定义即 `return []`，标记由 `route.php` 在 `Route::load` 回调内定义 |
-| 插件路由清单 | `server/config/plugin-routes.generated.json` | `{"_comment": [<头行>], "routes": ["plugin/sand-foo/config/route.generated.php", ...]}`，bootstrap 用它替换 `Util::scanDir` 喂 `Route::load` 的那段（见设计点 5）；用 JSON 而非 PHP return 形态——装载点 require 变量路径会被 TypePHP 门禁判动态加载 |
+| 宿主路由表 | `server/plugin/sandadmin/config/route.generated.php` | PHP 文件，被 `route.php` `require`，**自己调 `Route::get/post/...` 注册**（不是数据数组）。选「自注册」不选「route.php 遍历数据数组」，因为直接 Route:: 调用与现状逐行等价，Webman 语义零差异，PHPStan/人读都直观。装载期守卫：`Config::loadFromDir` 只排除基名 `route.php`，会把本表当配置文件 include（`webman start`/`start.php` 主进程路径），彼时无 FastRoute collector、自注册必崩——生成表开头判 `SAND_CONTRACT_ROUTE_LOAD` 未定义即 `return []`，标记由 `route.php` 在 `Route::load` 回调内定义 |
+| 插件路由清单 | `server/plugin/sandadmin/config/plugin-routes.generated.json` | `{"_comment": [<头行>], "routes": ["plugin/sand-foo/config/route.generated.php", ...]}`，bootstrap 用它替换 `Util::scanDir` 喂 `Route::load` 的那段（见设计点 5）；用 JSON 而非 PHP return 形态——装载点 require 变量路径会被 TypePHP 门禁判动态加载 |
 | 插件路由表 | `server/plugin/<app>/config/route.generated.php` | 装/升插件时 contract-build 生成进载荷目录；插件 `config/route.php` 变成薄壳（require 生成表 + `Route::disableDefaultRoute('<插件名>')`，插件名去连字符，与 webman `/app/` 归一口径一致） |
-| 权限注册表 | `server/src/Contract/Generated/PermissionRegistry.php` | `final class`，每码一个 `public const`（`USER_INDEX = 'system:user:index'`），加 `CODES`（全量清单）、`TREE`（权限树，顶掉 `RoleService::MENUS`）、`ADMIN_CODES`（顶掉 `UserService::ADMIN_CODES`）、`MENU_KEYS`（顶掉 MenuService 手写菜单 key） |
-| MCP 工具表 | `server/src/Contract/Generated/McpToolRegistry.php` | `SPECS`：与 `ToolSpec` 同形状的纯数组清单（runner 除外——runner 是代码不能生成，装配侧按 name 从手写 runner 表取，见设计点 5） |
-| 错误码注册表 | `server/src/Contract/Generated/ErrorCodeRegistry.php` | 每码一个常量 + `HTTP_STATUS` 映射 + `ALL` 清单；异常类、`ApiOutcome::fail`、`OrgDbMap` 约束翻译逐步改引用常量 |
+| 权限注册表 | `server/plugin/sandadmin/src/Contract/Generated/PermissionRegistry.php` | `final class`，每码一个 `public const`（`USER_INDEX = 'system:user:index'`），加 `CODES`（全量清单）、`TREE`（权限树，顶掉 `RoleService::MENUS`）、`ADMIN_CODES`（顶掉 `UserService::ADMIN_CODES`）、`MENU_KEYS`（顶掉 MenuService 手写菜单 key） |
+| MCP 工具表 | `server/plugin/sandadmin/src/Contract/Generated/McpToolRegistry.php` | `SPECS`：与 `ToolSpec` 同形状的纯数组清单（runner 除外——runner 是代码不能生成，装配侧按 name 从手写 runner 表取，见设计点 5） |
+| 错误码注册表 | `server/plugin/sandadmin/src/Contract/Generated/ErrorCodeRegistry.php` | 每码一个常量 + `HTTP_STATUS` 映射 + `ALL` 清单；异常类、`ApiOutcome::fail`、`OrgDbMap` 约束翻译逐步改引用常量 |
 | 前端 TS 类型 | `admin-web/src/api/v1/contract.generated.ts` | openapi-typescript 风格的纯类型声明：`paths` 映射 + `operations[operationId]` + `components.schemas` 接口 + `ErrorCode` 字符串联合类型。由 PHP 生成器直接吐 TS 文本（仓内自写，不引 openapi-typescript node 工具链——delivery-loop 明说「不引外部重工具链」）。只落 `admin-web/`（React 目标前端） |
-| 接口测试骨架 | `server/tests/Contract/Generated/` | 每 tag 一个 `<Tag>ContractTest.php` + 一张总表 `ContractSurfaceTest.php`；进 phpunit 新增 `contract` 套件 |
+| 接口测试骨架 | `server/plugin/sandadmin/tests/Contract/Generated/` | 每 tag 一个 `<Tag>ContractTest.php` + 一张总表 `ContractSurfaceTest.php`；进 phpunit 新增 `contract` 套件 |
 
 **骨架怎么避免假绿/假红（这块要想清楚）：**
 
@@ -193,7 +193,7 @@ x-error-codes: [ROLE_NAME_TAKEN, STALE_VERSION]
 
 - **语言：PHP 8.2**。`tools/contract-build` 是带 shebang 的可执行薄壳
   （与 `tools/check-dev-refs.php`、`tools/typephp_check.php` 同款风格），
-  全部逻辑放 `server/src/Contract/Build/`（命名空间
+  全部逻辑放 `server/plugin/sandadmin/src/Contract/Build/`（命名空间
   `Sandadmin\Contract\Build`）——逻辑进 src 意味着 PHPStan max、php -l、
   危险函数扫描、dev-only 门禁自然覆盖它，且随内核分发后插件安装期的
   收集步骤（lifecycle 钩子里调 `ContractBuild::collectPlugins()`）不靠
@@ -276,14 +276,14 @@ x-error-codes: [ROLE_NAME_TAKEN, STALE_VERSION]
 
 **结论：**
 
-- **校验逻辑放内核**：`server/src/Contract/KernelApi/FragmentCheck.php`，
+- **校验逻辑放内核**：`server/plugin/sandadmin/src/Contract/KernelApi/FragmentCheck.php`，
   纯 PHP、不依赖 PHPUnit，输入 = 插件包目录 + 宿主契约上下文，输出 =
   结构化结果数组（给 CLI 和 PHPUnit 共用）。**放 src 不放 tests** 的
   理由：contract.md 定过「kernel_api 套件随内核提供」，它必须在装了
   `--no-dev` 的未编译版上也能跑；逻辑与 CLI 共用一份，不许抄第二份。
-- **PHPUnit 套件**：`server/tests/Contract/KernelApiTest.php`——遍历
+- **PHPUnit 套件**：`server/plugin/sandadmin/tests/Contract/KernelApiTest.php`——遍历
   `server/plugin/*/contract/openapi.yaml`（已装插件）+
-  `server/tests/Fixtures/plugin/` 下的契约夹具（现有 sand-hello/
+  `server/plugin/sandadmin/tests/Fixtures/plugin/` 下的契约夹具（现有 sand-hello/
   sand-other 夹具目录正好扩展），每个插件跑 `FragmentCheck` 断言零
   冲突；进 phpunit 新 `contract` 套件。
 - **插件仓库怎么复用**：不复制、不发独立公共包。约定路径——插件开发
@@ -546,7 +546,7 @@ dev 说明：dev 登录 5 条路由**不进 paths**——它们是开发构建�
 | --- | --- | --- | --- |
 | 0 | 依赖 | `composer require symfony/yaml:^7`（进 require），lockfile 入库 | `composer validate --strict`；lockfile 变更过依赖评审 |
 | 1 | 契约文件 | 手写 `contract/openapi.yaml`（105 条常驻路由全量转写、45 权限码、4 dev 工具、56 错误码）+ `contract/api-conventions.md` | contract-build 能解析；与 `盘点.md` 清单逐条对平（路由 105、权限码 45、工具 4、错误码 56 数量与明细一致）——这一步是整个项目最大的写字量 |
-| 2 | 构建核心 | `server/src/Contract/Build/`：YAML 解析、模型、冲突检查七条、JSON 报告；`tools/contract-build` 薄壳 | `tests/Unit` 加 Build 用例（合法源过、七类冲突各一条反例）；`--kernel-api` 报缺失片段 |
+| 2 | 构建核心 | `server/plugin/sandadmin/src/Contract/Build/`：YAML 解析、模型、冲突检查七条、JSON 报告；`tools/contract-build` 薄壳 | `tests/Unit` 加 Build 用例（合法源过、七类冲突各一条反例）；`--kernel-api` 报缺失片段 |
 | 3 | 生成器 + 路由切换 | 六个生成器；route.php 改 require 生成表；route.generated.php 落仓 | 启动后 `Route::getRoutes()` 快照与现状 105 条逐条相等（写一次性比对脚本）；`php -l`、危险函数扫描、dev-only 门禁过 |
 | 4 | 权限/错误码消费面 | 控制器 `run()`/`requirePermission`/`FileHttp` 常量/`DisableCheckAccess`/`RoleService::MENUS`/`UserService::ADMIN_CODES`/`MenuService` 菜单 key 全部换 `PermissionRegistry::`/`ErrorCodeRegistry::` 常量 | grep 全仓不再出现 `system:`/`ROLE_` 等字面量散落在判定处（注册表文件与注解除外）；既有 unit/integration 全绿 |
 | 5 | MCP 消费面 | `dev 工具装配表::specs()` 改读 `McpToolRegistry` + runner 映射；ToolSpec.route 填 v1 路径 | dev 构建下 4 个工具行为不变（现有 MCP 测试全绿）；SPECS 与 x-mcp-tools 一致 |

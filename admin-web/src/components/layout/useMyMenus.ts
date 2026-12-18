@@ -12,9 +12,10 @@ export function useMyMenus(): UseQueryResult<MyMenuTree> {
     queryKey: MY_MENUS_QUERY_KEY,
     queryFn: getMyMenus,
     staleTime: 60_000,
+    enabled: me.data !== undefined,
     select: (tree) => ({
       ...tree,
-      items: filterMenuTree(tree.items, permissionCodes),
+      items: filterMenuTree(tree.items, permissionCodes ?? []),
     }),
   });
 }

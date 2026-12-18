@@ -43,22 +43,22 @@ function errorI18nSurfaceFiles(string $root): array
     // 只扫描应答面：Application/Http/Module/Task 是接口装配与业务文案；Domain 的异常、
     // 文件与 MCP 回包会跨层传到响应；Infra 只收查询校验、文件上传校验和 MCP 应答。
     // Contract/Build、迁移、运行时与存储内部错误不进入接口错误信封，不纳入本门禁。
-    $collect($root . '/server/app/controller');
-    $collect($root . '/server/src/Application');
-    $collect($root . '/server/src/Http');
-    $collect($root . '/server/src/Module');
-    $collect($root . '/server/src/Task');
-    $collect($root . '/server/src/Domain/Exception');
-    $collect($root . '/server/src/Domain/File');
-    $collect($root . '/server/src/Domain/Mcp');
-    $collect($root . '/server/src/Infra/Db/Query');
-    $collect($root . '/server/src/Infra/Mcp');
-    $add($root . '/server/src/Infra/File/FinfoMimeSniffer.php');
-    $add($root . '/server/src/Infra/File/LocalFileStorage.php');
-    $add($root . '/server/src/Domain/Stream/StreamLimitException.php');
+    $collect($root . '/server/plugin/sandadmin/src/Http');
+    $collect($root . '/server/plugin/sandadmin/src/Application');
+    $collect($root . '/server/plugin/sandadmin/src/Http');
+    $collect($root . '/server/plugin/sandadmin/src/Module');
+    $collect($root . '/server/plugin/sandadmin/src/Task');
+    $collect($root . '/server/plugin/sandadmin/src/Domain/Exception');
+    $collect($root . '/server/plugin/sandadmin/src/Domain/File');
+    $collect($root . '/server/plugin/sandadmin/src/Domain/Mcp');
+    $collect($root . '/server/plugin/sandadmin/src/Infra/Db/Query');
+    $collect($root . '/server/plugin/sandadmin/src/Infra/Mcp');
+    $add($root . '/server/plugin/sandadmin/src/Infra/File/FinfoMimeSniffer.php');
+    $add($root . '/server/plugin/sandadmin/src/Infra/File/LocalFileStorage.php');
+    $add($root . '/server/plugin/sandadmin/src/Domain/Stream/StreamLimitException.php');
 
     // 目录/工具目录文案不是接口错误信封；dev 登录是 PR121 收口中的核心登录面，本门禁不混入。
-    // TaskCli 只给 server/bin 的 CLI 装配返回错误，最终写 STDERR，不进接口或 MCP 应答面。
+    // TaskCli 只给 server/plugin/sandadmin/bin 的 CLI 装配返回错误，最终写 STDERR，不进接口或 MCP 应答面。
     $files = array_values(array_filter(array_unique($files), static function (string $file): bool {
         return !str_ends_with($file, 'BusinessCatalog.php')
             && !str_ends_with($file, 'Dev' . 'Catalog.php')
@@ -443,8 +443,8 @@ function errorI18nScan(string $root): array
 function errorI18nCoverageProblems(string $root): array
 {
     $problems = [];
-    $errorFile = $root . '/server/resource/translations/zh_CN/error.php';
-    $detailFile = $root . '/server/resource/translations/zh_CN/error_detail.php';
+    $errorFile = $root . '/server/plugin/sandadmin/resource/translations/zh_CN/error.php';
+    $detailFile = $root . '/server/plugin/sandadmin/resource/translations/zh_CN/error_detail.php';
     $errors = is_file($errorFile) ? require $errorFile : [];
     $details = is_file($detailFile) ? require $detailFile : [];
     if (!is_array($errors)) {

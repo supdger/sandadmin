@@ -58,11 +58,11 @@ SRC="$WORK/$PKG"
 echo "== 2/8 校验并注入插件签名信任根，剔除开发专用代码并标记编译制品"
 if [ -n "$TRUST_ROOT" ]; then
     php "$ROOT/tools/package-trust-root-check.php" "$TRUST_ROOT" --require-official
-    cp "$TRUST_ROOT" "$SRC/server/config/package-trust-root.json"
-    chmod 0644 "$SRC/server/config/package-trust-root.json"
+    cp "$TRUST_ROOT" "$SRC/server/plugin/sandadmin/config/package-trust-root.json"
+    chmod 0644 "$SRC/server/plugin/sandadmin/config/package-trust-root.json"
     echo "PASS 已注入受控插件签名信任根"
 else
-    php "$ROOT/tools/package-trust-root-check.php" "$SRC/server/config/package-trust-root.json"
+    php "$ROOT/tools/package-trust-root-check.php" "$SRC/server/plugin/sandadmin/config/package-trust-root.json"
     echo "WARN 未指定 --package-trust-root，制品信任根不含正式官方公钥，官方签名包将 fail-closed"
 fi
 php "$ROOT/tools/strip-dev.php" "$SRC"
@@ -221,8 +221,8 @@ echo "== 8/8 自检：生产启动守卫路径（ProductionDebugGuard）"
 php -r '
 $root = $argv[1];
 require $root . "/server/vendor/autoload.php";
-require $root . "/server/app/bootstrap/ProductionDebugGuard.php";
-$guard = "app\\bootstrap\\ProductionDebugGuard";
+require $root . "/server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php";
+$guard = "Sandadmin\\Bootstrap\\ProductionDebugGuard";
 $guard::assertSafe("production", false);
 // 与守卫启动路径同口径：标记类在制品中应不存在
 $dev = class_exists("Sandadmin\\Infra\\DevBuild") && Sandadmin\Infra\DevBuild::enabled();

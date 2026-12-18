@@ -14,7 +14,7 @@
 - SandAdmin 是自部署后台框架。框架维护方不因为安装、登录或日常管理而天然
   接触部署实例里的后台用户数据。
 - 默认个人数据主要保存在部署方自己的数据库、文件存储目录和本机日志目录。
-- 当前 `server/src` 与 `contract/` 中未发现把下列个人字段默认上报给项目
+- 当前 `server/plugin/sandadmin/src` 与 `contract/` 中未发现把下列个人字段默认上报给项目
   维护方的接口。插件市场、系统更新或第三方插件的出网对象由部署方配置和
   选择，部署方应单独评估网络出口、访问日志和插件数据处理行为。
 - 框架内核不采集身份证号、人脸/指纹等生物识别信息、精确地理位置、银行卡号。
@@ -45,23 +45,23 @@
 `sand_system_bootstrap_credential` 表结构也已存在，设计用于首次设置向导的
 一次性口令：`user_id` 关联账号，`secret_hash` 存 Argon2id 哈希，另存失败次数、
 过期、使用、吊销与创建时间；明文设计上只在终端显示一次、不落库。当前
-`server/src` 与 `contract/openapi.yaml` 未见该表的 1.x 写入或验证链路，本文按
+`server/plugin/sandadmin/src` 与 `contract/openapi.yaml` 未见该表的 1.x 写入或验证链路，本文按
 未接通表结构说明，不把它当作已运行采集能力。
 
 ### 2.2 登录会话、限流与验证码
 
 | 数据 | 当前真实字段 | 存储位置 | 说明 |
 | --- | --- | --- | --- |
-| 会话令牌 | `sand_system_session.token_hash` | 数据库 | 只存随机令牌的 SHA-256 十六进制，不存令牌原文。当前认证读取侧从 `sandadmin_session` Cookie 取令牌；`SessionCookie` 常量和注释要求写入方使用 HttpOnly、Secure、SameSite=Lax、Path=/，但 `server/src` 尚未找到写 `Set-Cookie` 的 1.x 登录链路。当前修改密码路径把新令牌放在响应 `data.token` 返回，因此 Cookie 安全属性不能当成已强制实施。 |
+| 会话令牌 | `sand_system_session.token_hash` | 数据库 | 只存随机令牌的 SHA-256 十六进制，不存令牌原文。当前认证读取侧从 `sandadmin_session` Cookie 取令牌；`SessionCookie` 常量和注释要求写入方使用 HttpOnly、Secure、SameSite=Lax、Path=/，但 `server/plugin/sandadmin/src` 尚未找到写 `Set-Cookie` 的 1.x 登录链路。当前修改密码路径把新令牌放在响应 `data.token` 返回，因此 Cookie 安全属性不能当成已强制实施。 |
 | 会话设备与网络 | `ip`、`location`、`user_agent`、`device_label` | `sand_system_session` | `location` 只设计到城市；当前改密签发会话路径实际写入 `ip` 与截断后的 `device_label`，`location`/`user_agent` 使用表默认值。 |
 | 会话时间与吊销 | `create_time`、`last_active_time`、`expire_time`、`revoked_time`、`revoked_reason` | `sand_system_session` | 改密、重置密码、停用或删除用户时会吊销既有会话，但行不删除。 |
 | 登录失败限流 | `subject_kind`、`subject_hash`、失败计数与时间 | `sand_system_auth_throttle` 或 Redis | 只存账号/设备/IP 的 SHA-256 摘要及计数，不存账号或 IP 原文；Redis 键也只存摘要。 |
-| 点选验证码 | `answer_hash`、过期与使用时间 | `sand_system_captcha` | 表结构已存在，设计上只存答案 SHA-256、不存明文坐标；当前 `server/src` 没有该表写入/校验实现，`contract/openapi.yaml` 也没有 1.x 验证码端点（仅限流中间件预留相关路径），按未接通表结构看待。 |
+| 点选验证码 | `answer_hash`、过期与使用时间 | `sand_system_captcha` | 表结构已存在，设计上只存答案 SHA-256、不存明文坐标；当前 `server/plugin/sandadmin/src` 没有该表写入/校验实现，`contract/openapi.yaml` 也没有 1.x 验证码端点（仅限流中间件预留相关路径），按未接通表结构看待。 |
 
 `sand_system_login_log` 表结构已经存在，字段包括 `user_id`、
 `username_input`、`succeeded`、`reason`、`ip`、`location`、`device_label`、
 `user_agent`、`login_time`；其中 `username_input` 设计为保存登录输入原文，
-包括可能输错或不存在的账号。当前 `server/src` 与 `contract/openapi.yaml`
+包括可能输错或不存在的账号。当前 `server/plugin/sandadmin/src` 与 `contract/openapi.yaml`
 尚未提供完整的 1.x 登录写入链路，本文不把它描述为已经接通完成的采集能力；
 如后续接通或部署方启用旧链路，应按该表字段评估个人数据留存。
 
@@ -133,7 +133,7 @@
 - 幂等记录默认写 96 小时有效期；读取同一个 `user_id + key` 时，会删除该键已到期
   且创建满 72 小时的旧行。
 
-表结构或注释中写有目标期限，但当前 `server/src` **尚未找到对应库表清理执行器**，
+表结构或注释中写有目标期限，但当前 `server/plugin/sandadmin/src` **尚未找到对应库表清理执行器**，
 一律按待实现看待：
 
 - `sand_system_login_log`：目标 180 天；

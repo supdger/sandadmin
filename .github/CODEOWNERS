@@ -4,7 +4,7 @@
 /.github/workflows/ @supdger
 /tools/ @supdger
 /naming-allow.txt @supdger
-/server/phpstan.neon.dist @supdger
-/server/deptrac.yaml @supdger
-/server/tests/security/ @supdger
-/server/resource/security/ @supdger
+/server/plugin/sandadmin/phpstan.neon.dist @supdger
+/server/plugin/sandadmin/deptrac.yaml @supdger
+/server/plugin/sandadmin/tests/security/ @supdger
+/server/plugin/sandadmin/resource/security/ @supdger
