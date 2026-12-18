@@ -1,0 +1,92 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Unit\App\Command;
+
+use app\command\InstallEnvironment;
+use PHPUnit\Framework\TestCase;
+
+final class InstallEnvironmentTest extends TestCase
+{
+    private string $file = '';
+
+    protected function setUp(): void
+    {
+        $this->file = sys_get_temp_dir() . '/sand-env-' . bin2hex(random_bytes(6)) . '.env';
+    }
+
+    protected function tearDown(): void
+    {
+        if (is_file($this->file)) {
+            unlink($this->file);
+        }
+    }
+
+    public function testParseEnvFileReadsQuotedValuesAndComments(): void
+    {
+        file_put_contents($this->file, "# comment\nDB_HOST = \"local\\\"host\" # tail\nDB_PASSWORD='a b'\nexport DB_PORT=5432\n");
+
+        self::assertSame(
+            ['DB_HOST' => 'local"host', 'DB_PASSWORD' => 'a b', 'DB_PORT' => '5432'],
+            InstallEnvironment::parseEnvFile($this->file),
+        );
+    }
+
+    public function testDefaultEnvPassesOwnKeyChecks(): void
+    {
+        $env = InstallEnvironment::defaultEnv([
+            'DB_TYPE' => 'mysql',
+            'DB_HOST' => '127.0.0.1',
+            'DB_PORT' => '3306',
+            'DB_NAME' => 'sandadmin',
+            'DB_USER' => 'sandadmin',
+            'DB_PASSWORD' => 'secret',
+        ]);
+
+        self::assertSame('8791', $env['SANDADMIN_SERVER_PORT']);
+        self::assertSame('mysql', $env['DB_TYPE']);
+        self::assertSame([], InstallEnvironment::envProblems($env));
+        self::assertStringContainsString('DB_PASSWORD="secret"', InstallEnvironment::renderEnv($env));
+    }
+
+    public function testEnvProblemsCatchMissingAndBadKeys(): void
+    {
+        $problems = InstallEnvironment::envProblems([
+            'DB_TYPE' => 'sqlite',
+            'DB_PORT' => '0',
+            'SAND_CRYPTO_KEY' => 'bad',
+        ]);
+
+        self::assertContains('DB_TYPE 只支持 pgsql 或 mysql', $problems);
+        self::assertContains('DB_PORT 不是合法端口', $problems);
+        self::assertContains('SAND_CRYPTO_KEY 必须使用 v1= 前缀', $problems);
+        self::assertContains('缺少 DB_HOST', $problems);
+    }
+
+    public function testDatabaseUrlEscapesCredentials(): void
+    {
+        $url = InstallEnvironment::databaseUrl([
+            'DB_TYPE' => 'pgsql',
+            'DB_HOST' => '127.0.0.1',
+            'DB_PORT' => '5432',
+            'DB_NAME' => 'sandadmin',
+            'DB_USER' => 'sand@example',
+            'DB_PASSWORD' => 'p@ss/w ord',
+        ]);
+
+        self::assertSame('pgsql://sand%40example:p%40ss%2Fw%20ord@127.0.0.1:5432/sandadmin', $url);
+    }
+
+    public function testGeneratedPasswordMeetsInstallerRule(): void
+    {
+        $password = InstallEnvironment::generatePassword();
+
+        self::assertGreaterThanOrEqual(8, strlen($password));
+        self::assertMatchesRegularExpression('/[A-Za-z]/', $password);
+        self::assertMatchesRegularExpression('/[0-9]/', $password);
+    }
+}

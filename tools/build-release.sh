@@ -134,6 +134,57 @@ if [ -n "$left" ]; then
     echo "$left" >&2
     exit 1
 fi
+# 发布包零旧前端载荷、零 output/、零临时日志；这些是普通人解压后最
+# 容易误当成运行文件的杂物，必须在构建侧 fail-closed。
+if find "$SRC" \( -iname '*sandadmin-artd*' -o -type d -name output \) -print | grep -q . \
+    || grep -ril 'sandadmin-artd' "$SRC" >/dev/null 2>&1; then
+    echo "FAIL 产物含 0.x 旧前端载荷或 output/ 目录" >&2
+    exit 1
+fi
+left=$(find "$SRC" -type f \( -name '*.log' -o -name '*.tmp' -o -name 'npm-debug.log*' -o -name 'pnpm-debug.log*' \) -print)
+if [ -n "$left" ]; then
+    echo "FAIL 产物含临时日志或临时文件：" >&2
+    echo "$left" >&2
+    exit 1
+fi
+# vendor 必须全部来自 Composer 可分发包：无自定义 repository、无本地 path 包、
+# 无 0.x 自有载荷；installed.json 缺 dist 元数据的包按未发包代码处理。
+php -r '
+$src = $argv[1];
+$composer = json_decode((string) file_get_contents($src . "/server/composer.json"), true);
+$repositories = is_array($composer) ? ($composer["repositories"] ?? []) : [];
+if ((is_array($repositories) && count($repositories) > 0) || is_object($repositories)) {
+    fwrite(STDERR, "FAIL server/composer.json 含自定义 repository，无法证明 vendor 全部来自 Packagist\n");
+    exit(1);
+}
+$installed = json_decode((string) file_get_contents($src . "/server/vendor/composer/installed.json"), true);
+$packages = is_array($installed) ? ($installed["packages"] ?? []) : [];
+if (!is_array($packages)) {
+    fwrite(STDERR, "FAIL vendor/composer/installed.json 形状非法\n");
+    exit(1);
+}
+foreach ($packages as $package) {
+    if (!is_array($package)) {
+        continue;
+    }
+    $name = is_string($package["name"] ?? null) ? $package["name"] : "";
+    if (in_array($name, ["supdger/sand-core", "supdger/sand-package"], true)) {
+        fwrite(STDERR, "FAIL vendor 混入 0.x 自有载荷 {$name}\n");
+        exit(1);
+    }
+    if (!is_array($package["dist"] ?? null)) {
+        fwrite(STDERR, "FAIL vendor 包 {$name} 缺少 dist 元数据，疑似未发包代码\n");
+        exit(1);
+    }
+}
+echo "PASS vendor 全部具备 Composer dist 元数据且无自有旧载荷\n";
+' "$SRC"
+# 前端构建产物已并入 server/public；源码与压缩产物都不得回指上级 contract/，
+# 否则把 server/ 单独放到托管位置时会断链。
+if grep -R -n -F '../contract' "$SRC/admin-web" "$SRC/server/public" >/dev/null 2>&1; then
+    echo "FAIL 前端产物仍依赖上级 ../contract/" >&2
+    exit 1
+fi
 # vendor 非运行文件剔除的兜底：无名单内残留，且重建后的类映射
 # 不指向任何已删文件（autoload 豁免口径误判的最后防线）
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --verify
