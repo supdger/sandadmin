@@ -45,6 +45,13 @@ describe('validateA2uiEnvelope', () => {
     expect(validateA2uiEnvelope(input).ok).toBe(false);
   });
 
+  it('继承来的对象属性不会被当成合法组件', () => {
+    const input = validCard();
+    input.createSurface.components[2] = { id: 'title', component: 'constructor', text: 'alert(1)' } as never;
+    expect(() => validateA2uiEnvelope(input)).not.toThrow();
+    expect(validateA2uiEnvelope(input).ok).toBe(false);
+  });
+
   it('拒绝未知字段和错误 catalog', () => {
     const unknownField = validCard() as unknown as Record<string, unknown>;
     (unknownField.createSurface as Record<string, unknown>).extra = true;

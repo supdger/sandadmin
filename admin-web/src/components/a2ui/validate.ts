@@ -171,7 +171,7 @@ function cleanAction(value: unknown): A2uiComponent['action'] | null {
 }
 
 function cleanComponent(value: unknown): A2uiComponent | null {
-  if (!isRecord(value) || typeof value.component !== 'string' || !(value.component in COMPONENT_KEYS)) {
+  if (!isRecord(value) || typeof value.component !== 'string' || !Object.prototype.hasOwnProperty.call(COMPONENT_KEYS, value.component)) {
     return null;
   }
   const kind = value.component as A2uiComponentKind;
