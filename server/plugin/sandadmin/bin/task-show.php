@@ -7,7 +7,7 @@
 /**
  * 按 public_id 查看任务详情（系统视角，可见全部）。
  *
- * 用法：php bin/task-show.php <task_id>
+ * 用法：php plugin/sandadmin/bin/task-show.php <task_id>
  */
 declare(strict_types=1);
 
@@ -15,7 +15,7 @@ require __DIR__ . '/task-cli-autoload.php';
 
 $taskId = $argv[1] ?? '';
 if ($taskId === '') {
-    fwrite(STDERR, "用法：php bin/task-show.php <task_id>\n");
+    fwrite(STDERR, "用法：php plugin/sandadmin/bin/task-show.php <task_id>\n");
     exit(2);
 }
 

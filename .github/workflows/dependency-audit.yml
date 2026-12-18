@@ -33,7 +33,22 @@ jobs:
 
       - name: Validate composer.json
         working-directory: server
-        run: composer validate --strict --no-check-publish
+        run: |
+          set +e
+          output="$(composer validate --strict --no-check-publish 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          if [ "$status" -eq 0 ]; then
+            exit 0
+          fi
+          # Webman 骨架要求保留空前缀回退映射；只豁免这一条性能提醒，其他警告仍失败。
+          warnings="$(printf '%s\n' "$output" | grep -c '^- ' || true)"
+          if [ "$status" -eq 1 ] && [ "$warnings" -eq 1 ] && printf '%s\n' "$output" | grep -Fqx -- '- Defining autoload.psr-4 with an empty namespace prefix is a bad idea for performance'; then
+            echo 'PASS 仅存在 Webman 空前缀映射的已知性能提醒'
+            exit 0
+          fi
+          exit "$status"
 
       - name: Audit locked dependencies
         working-directory: server
@@ -41,7 +56,7 @@ jobs:
 
       - name: Require workerman and webman release tags
         working-directory: server
-        run: php bin/ci/check-release-tags.php
+        run: php plugin/sandadmin/bin/ci/check-release-tags.php
 
       - name: Reject committed vendor trees
         run: |

@@ -7,8 +7,8 @@
 /**
  * 投递一个后台任务并打印 task_id（public_id）。
  *
- * 用法：php bin/task-dispatch.php <type> <created_by_user_id> [idempotency_key]
- * 例：  php bin/task-dispatch.php noop 1
+ * 用法：php plugin/sandadmin/bin/task-dispatch.php <type> <created_by_user_id> [idempotency_key]
+ * 例：  php plugin/sandadmin/bin/task-dispatch.php noop 1
  */
 declare(strict_types=1);
 

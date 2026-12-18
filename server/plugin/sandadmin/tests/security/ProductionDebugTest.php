@@ -33,6 +33,7 @@ namespace {
         return __DIR__;
     }
 
+    require __DIR__ . '/../../src/Bootstrap/Stderr.php';
     require __DIR__ . '/../../src/Bootstrap/ProductionDebugGuard.php';
     use Sandadmin\Bootstrap\ProductionDebugGuard as G;
     $fail = 0;
