@@ -141,12 +141,21 @@ final class InstallEnvironment
 
     /**
      * 先写同目录临时文件再原子替换：其他本机用户在任何时刻都读不到新建密钥文件。
+     * 重配置时保留原属主，避免安装者和服务账号不同导致 0600 配置反而不可读。
      *
      * @param array<string, string> $values
      */
     public static function writeEnvFile(array $values): void
     {
         $path = self::envPath();
+        $existingOwner = null;
+        $existingGroup = null;
+        if (is_file($path)) {
+            $owner = fileowner($path);
+            $group = filegroup($path);
+            $existingOwner = $owner === false ? null : $owner;
+            $existingGroup = $group === false ? null : $group;
+        }
         $temporary = $path . '.tmp-' . bin2hex(random_bytes(8));
         try {
             $oldUmask = umask(0077);
@@ -160,6 +169,20 @@ final class InstallEnvironment
             }
             if (!chmod($temporary, 0600)) {
                 throw new \RuntimeException('临时配置权限收紧失败');
+            }
+            if ($existingOwner !== null && function_exists('posix_geteuid')) {
+                $operator = posix_geteuid();
+                if ($operator !== $existingOwner) {
+                    if ($operator !== 0) {
+                        throw new \RuntimeException('现有 server/.env 属于 UID ' . $existingOwner . '；请用该服务账号或 root 重跑，避免服务读不到配置');
+                    }
+                    if (!@chown($temporary, $existingOwner)) {
+                        throw new \RuntimeException('保留 server/.env 原属主失败');
+                    }
+                    if ($existingGroup !== null && !@chgrp($temporary, $existingGroup)) {
+                        throw new \RuntimeException('保留 server/.env 原属组失败');
+                    }
+                }
             }
             if (!rename($temporary, $path)) {
                 throw new \RuntimeException('替换 server/.env 失败');
