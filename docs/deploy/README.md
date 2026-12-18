@@ -16,10 +16,11 @@
    curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8791/health/live
    ```
 
-2. 复制 [nginx-sandadmin.conf](nginx-sandadmin.conf) 到 Nginx 站点配置目录。
-3. 只改两处：
+2. 先备好 HTTPS 证书；模板按 Let's Encrypt 默认路径写，证书不在该路径就改成实际路径。
+3. 复制 [nginx-sandadmin.conf](nginx-sandadmin.conf) 到 Nginx 站点配置目录，只改三处：
    - `server_name admin.example.com` 改成你的域名；
-   - `/var/www/sandadmin` 改成真实项目根目录。
+   - `/var/www/sandadmin` 改成真实项目根目录；
+   - `ssl_certificate` 与 `ssl_certificate_key` 改成真实证书文件。
 4. 检查并重载：
 
    ```bash
