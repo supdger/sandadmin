@@ -273,6 +273,7 @@ export function SandAiWorkbenchPage() {
             if (alive()) {
               setStreamUsage(usage ?? null);
               setRetryTurn(null);
+              setDraft('');
             }
           },
         },
@@ -296,6 +297,9 @@ export function SandAiWorkbenchPage() {
           queryClient.invalidateQueries({ queryKey: ['ai', 'messages', conversationId] }),
           queryClient.invalidateQueries({ queryKey: ['ai', 'conversations'] }),
         ]);
+        if (streamSequence.current === sequence) {
+          setStreamUsage(null);
+        }
       }
     }
   };

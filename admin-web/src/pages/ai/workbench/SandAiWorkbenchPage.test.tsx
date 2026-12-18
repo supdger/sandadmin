@@ -21,7 +21,7 @@ function sseFrame(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
-function useWorkbenchHandlers() {
+function useWorkbenchHandlers(extraMessages: () => unknown[] = () => []) {
   server.use(
     http.get('/api/admin/v1/ai/providers', () =>
       ok([
@@ -60,6 +60,7 @@ function useWorkbenchHandlers() {
     http.get('/api/admin/v1/ai/conversations/21/messages', () =>
       ok({
         items: [
+          ...extraMessages(),
           {
             id: '32',
             conversation_id: '21',
@@ -145,7 +146,8 @@ describe('SandAiWorkbenchPage', () => {
   });
 
   it('发送后展示流式文字、工具进度、A2UI 卡片和 Token 用量', async () => {
-    useWorkbenchHandlers();
+    let savedMessages: unknown[] = [];
+    useWorkbenchHandlers(() => savedMessages);
     let streamBody: unknown;
     server.use(
       http.post('/api/admin/v1/ai/conversations/stream', async ({ request }) => {
@@ -182,6 +184,40 @@ describe('SandAiWorkbenchPage', () => {
           }) +
           sseFrame('a2ui', card) +
           sseFrame('done', { conversation_id: '21', usage: { prompt_tokens: 3, completion_tokens: 4 } });
+        savedMessages = [
+          {
+            id: '34',
+            conversation_id: '21',
+            org_id: '1',
+            actor_id: '2',
+            role: 'assistant',
+            content: '这是流式回答',
+            prompt_tokens: 3,
+            completion_tokens: 4,
+            cost_micros: 0,
+            currency: 'USD',
+            provider: 'openai',
+            model: 'swe-2.1',
+            request_id: 'r2',
+            create_time: '2026-12-18 10:01:00',
+          },
+          {
+            id: '33',
+            conversation_id: '21',
+            org_id: '1',
+            actor_id: '2',
+            role: 'user',
+            content: '查一下',
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cost_micros: 0,
+            currency: 'USD',
+            provider: 'openai',
+            model: 'swe-2.1',
+            request_id: 'r2',
+            create_time: '2026-12-18 10:00:30',
+          },
+        ];
         return new HttpResponse(body, { headers: { 'content-type': 'text/event-stream' } });
       }),
     );
@@ -192,7 +228,8 @@ describe('SandAiWorkbenchPage', () => {
     await waitFor(() => expect(input).toBeEnabled());
     await userEvent.type(input, '查一下{enter}');
 
-    expect(await screen.findByText('这是流式回答')).toBeInTheDocument();
+    expect(await screen.findByText('查一下')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText('这是流式回答')).toHaveLength(1));
     await userEvent.click(screen.getByText('工具调用（1）'));
     expect(await screen.findByText('law_search')).toBeInTheDocument();
     expect(screen.getByText('检索完成')).toBeInTheDocument();
