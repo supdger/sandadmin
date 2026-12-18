@@ -61,6 +61,9 @@ export function ConversationSidebar({
                 className={`cursor-pointer rounded border p-3 ${selected ? 'border-[var(--semi-color-primary)] bg-[var(--semi-color-primary-light-default)]' : 'border-[var(--semi-color-border)]'}`}
                 onClick={() => onSelect(conversation)}
                 onKeyDown={(event) => {
+                  if (event.target !== event.currentTarget) {
+                    return;
+                  }
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
                     onSelect(conversation);
