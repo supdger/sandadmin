@@ -9,6 +9,8 @@ namespace Sandadmin\Tests\Integration\Module\Auth;
 
 use Sandadmin\Domain\Exception\SessionExpiredException;
 use Sandadmin\Infra\Auth\SessionAuthenticator;
+use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Module\Auth\AdminInitializer;
 use Sandadmin\Module\Auth\AuthLoginException;
 use Sandadmin\Module\Auth\LoginService;
@@ -128,6 +130,30 @@ final class AuthFlowTest extends OrgCase
             'SELECT COUNT(*) FROM sand_system_login_log WHERE reason = ?',
             ['bad_password'],
         ));
+    }
+
+    public function testMissingMysqlIdLeaseReturnsDependencyFailure(): void
+    {
+        if (!SqlDialect::fromConnection($this->conn)->isMysql()) {
+            self::markTestSkipped('只有 MySQL 兼容写点需要显式发号');
+        }
+        $password = 'Aa1' . bin2hex(random_bytes(6));
+        (new AdminInitializer($this->conn))->initialize('admin', $password, '13900001111');
+        $service = new LoginService($this->conn, $this->users());
+        SnowflakeRuntime::reset();
+
+        try {
+            try {
+                $service->login('admin', $password, '127.0.0.1', 'phpunit', 'phpunit');
+                self::fail('缺少发号许可时必须按依赖不可用拒绝');
+            } catch (AuthLoginException $error) {
+                self::assertSame(503, $error->httpStatus);
+                self::assertSame('DEPENDENCY_UNAVAILABLE', $error->errorCode);
+            }
+        } finally {
+            IntegrationSnowflakeFactory::ensureRuntime();
+        }
+        self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_session'));
     }
 
     /** @param array<int<0, max>|string, mixed> $params */

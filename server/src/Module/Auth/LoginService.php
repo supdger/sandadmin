@@ -12,6 +12,8 @@ use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Id\SnowflakeConfigException;
+use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Module\Org\UserService;
 
 /** 平台后台账号密码登录与服务端会话吊销。 */
@@ -74,26 +76,31 @@ final class LoginService
 
         $verifiedVersion = self::intValue($user['authz_version'] ?? null);
         $token = bin2hex(random_bytes(32));
-        $this->connection->transactional(function () use ($userId, $hash, $verifiedVersion, $token, $ip, $device, $username, $userAgent): void {
-            $locked = $this->connection->fetchAssociative(
-                'SELECT password_hash, status, authz_version FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
-                ['id' => $userId],
-            );
-            $lockedHash = is_array($locked) && is_string($locked['password_hash'] ?? null) ? $locked['password_hash'] : '';
-            if (!is_array($locked)
-                || $lockedHash === ''
-                || !hash_equals($lockedHash, $hash)
-                || self::intValue($locked['status'] ?? null) !== 1
-                || self::intValue($locked['authz_version'] ?? null) !== $verifiedVersion) {
-                throw self::invalidCredential();
-            }
-            $this->users->issueSession($userId, $token, $ip, $device);
-            $this->connection->executeStatement(
-                'UPDATE sand_system_user SET last_login_time = CURRENT_TIMESTAMP WHERE id = :id',
-                ['id' => $userId],
-            );
-            $this->writeLoginLog($userId, $username, true, null, $ip, $device, $userAgent);
-        });
+        try {
+            $this->connection->transactional(function () use ($userId, $hash, $verifiedVersion, $token, $ip, $device, $username, $userAgent): void {
+                $locked = $this->connection->fetchAssociative(
+                    'SELECT password_hash, status, authz_version FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
+                    ['id' => $userId],
+                );
+                $lockedHash = is_array($locked) && is_string($locked['password_hash'] ?? null) ? $locked['password_hash'] : '';
+                if (!is_array($locked)
+                    || $lockedHash === ''
+                    || !hash_equals($lockedHash, $hash)
+                    || self::intValue($locked['status'] ?? null) !== 1
+                    || self::intValue($locked['authz_version'] ?? null) !== $verifiedVersion) {
+                    throw self::invalidCredential();
+                }
+                $this->users->issueSession($userId, $token, $ip, $device);
+                $this->connection->executeStatement(
+                    'UPDATE sand_system_user SET last_login_time = CURRENT_TIMESTAMP WHERE id = :id',
+                    ['id' => $userId],
+                );
+                $this->writeLoginLog($userId, $username, true, null, $ip, $device, $userAgent);
+            });
+        } catch (SnowflakeConfigException|SnowflakeUnavailableException) {
+            $message = ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE);
+            throw new AuthLoginException(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, $message, [], 503);
+        }
 
         return [
             'user_id' => $userId,
