@@ -15,7 +15,7 @@ use Sandadmin\Module\Org\OrgException;
 use support\Response;
 
 /** 待改密拒绝属于业务 403，文件与任务控制器不能把它吞成 500。 */
-final class OrgExceptionControllerMappingTest extends TestCase
+final class OrgDenialMappingTest extends TestCase
 {
     public function testFileControllerMapsPasswordChangeDenialToForbidden(): void
     {
