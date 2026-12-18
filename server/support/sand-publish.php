@@ -33,7 +33,7 @@ foreach ($packages as $package) {
     }
 }
 
-if (\app\support\LegacyCrontabConfigPatch::patch($root)) {
+if (\app\support\CrontabPatch::patch($root)) {
     fwrite(STDOUT, "[sand:publish] patched plugin/sandadmin/config/process.php legacy crontab fallback\n");
 }
 

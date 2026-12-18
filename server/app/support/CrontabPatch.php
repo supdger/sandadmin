@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace app\support;
 
 /** 把 0.x 定时任务默认进程入口替换成宿主降级外壳；宿主改过的配置不动。 */
-final class LegacyCrontabConfigPatch
+final class CrontabPatch
 {
     private const SOURCE = "'handler' => plugin\\sandadmin\\process\\Task::class";
 

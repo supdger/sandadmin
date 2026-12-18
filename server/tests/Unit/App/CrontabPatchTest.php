@@ -7,10 +7,10 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\App;
 
-use app\support\LegacyCrontabConfigPatch;
+use app\support\CrontabPatch;
 use PHPUnit\Framework\TestCase;
 
-final class LegacyCrontabConfigPatchTest extends TestCase
+final class CrontabPatchTest extends TestCase
 {
     private string $root = '';
 
@@ -45,12 +45,12 @@ final class LegacyCrontabConfigPatchTest extends TestCase
         $path = $this->root . '/plugin/sandadmin/config/process.php';
         file_put_contents($path, "<?php\nreturn ['task' => [\n    'handler' => plugin\\sandadmin\\process\\Task::class,\n]];\n");
 
-        self::assertTrue(LegacyCrontabConfigPatch::patch($this->root));
+        self::assertTrue(CrontabPatch::patch($this->root));
         $patched = file_get_contents($path);
         self::assertIsString($patched);
         self::assertStringContainsString("'handler' => app\\process\\LegacyCrontabWorker::class", $patched);
         self::assertStringNotContainsString("'handler' => plugin\\sandadmin\\process\\Task::class", $patched);
-        self::assertFalse(LegacyCrontabConfigPatch::patch($this->root));
+        self::assertFalse(CrontabPatch::patch($this->root));
     }
 
     public function testPatchKeepsCustomizedConfigUntouched(): void
@@ -59,7 +59,7 @@ final class LegacyCrontabConfigPatchTest extends TestCase
         $custom = "<?php\nreturn [];\n";
         file_put_contents($path, $custom);
 
-        self::assertFalse(LegacyCrontabConfigPatch::patch($this->root));
+        self::assertFalse(CrontabPatch::patch($this->root));
         self::assertSame($custom, file_get_contents($path));
     }
 }
