@@ -2,6 +2,7 @@
 !.github/workflows/
 !.github/CODEOWNERS
 !.github/workflows/dependency-audit.yml
+!.github/workflows/prod-deploy-verify.yml
 /docs/
 
 # Composer-generated private runtime configuration
