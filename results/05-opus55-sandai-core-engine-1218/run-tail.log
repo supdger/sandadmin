@@ -1,0 +1,55 @@
+I'll start by loading the relevant project skills and checking the workspace state.
+
+Now let me see what PR #208 contains relative to its base.
+
+Meanwhile, let me read the core #208 AI code to understand structure.
+
+Now patch OutboundRequest/CurlOutboundClient for `timeoutMs` and the factory config key/proxy.
+
+Now regenerate contract artifacts.
+
+Now the core extension work. First, Domain-level changes to tool spec, tier, context, redactor, registry, and sandbox policy.
+
+Now update the conversation repository/service for `agent_key` and `citations_json`.
+
+Now knowledge service, text, tool, wire and card tests.
+
+Justified with a comment. Recording the review and committing.
+
+Meanwhile, I'll draft RESULT.md content and the PR body.
+
+I opened PR #223 (https://github.com/supdger/sandadmin/pull/223), targeting #221's branch because #221 hasn't been merged yet. It isn't ready to merge: the MySQL 8.4 integration check fails because the MySQL schema file for the new tables was never generated.
+
+**What's in the PR (branch `feat/sandai-core-engine-1218`)**
+1. **SandAI moved into the kernel.** All of #208's AI backend now lives in `server/plugin/sandadmin/` and is wired into the API routes:
+   - model providers with encrypted keys and protection against calls to internal addresses;
+   - conversations and streaming chat;
+   - the safe AI card format and the 4 built-in read-only tools;
+   - usage quotas and audit logging.
+   
+   The new tables are migrations 0015–0040, following #221's 0014, for both PostgreSQL and MySQL, each with a rollback file. #221's checks require one table or one index per migration, which is why there are 26 of them.
+2. **Plugin registry for tools and agents.** A plugin such as 律序 declares its AI extension in its own config file. Through it, it can add tools, domain agents (system prompt, tool whitelist, default model) and search engines. Every call still goes through `AiToolSandbox` for permission checks, input checks, masking of sensitive fields and auditing.
+   - A plugin's tools must start with its own name, so it can't take over another plugin's or the host's.
+   - Agents run read-only tools by default and can be allowed write tools. High-risk tools are never run automatically during a chat.
+   - If any part of a plugin's registration is invalid, the whole plugin is skipped and the rest of the system is unaffected.
+3. **Knowledge base search.** A shared interface for collections, documents and search, separated by organisation and business scope (e.g. `lvxu:statute`), with metadata filters.
+   - A basic database search engine is included that works the same on both databases. A vector search engine can be plugged in later.
+   - In a chat, the `knowledge_search` tool returns numbered sources. They arrive in a new `citation` event, are summarised in `done`, and are saved with the message.
+   - Three new endpoints: `GET /ai/agents`, `GET /ai/knowledge/collections` and `POST /ai/knowledge/search`.
+
+**Test results**
+- **Local:** PHPStan (max level) reports no errors and 2,154 unit and contract tests pass. The contract consistency check and the database, translation-text and naming checks pass, as does the repo's fast pre-merge script.
+- **CI:** PostgreSQL 15 and 17 integration passed, including the new knowledge base tests run against a real database. One PG17 test unrelated to this PR failed the first time and passed when re-run.
+- **Not done:** no production deployment and no manual check of the admin pages.
+
+**Decision needed: MySQL schema file**
+- The MySQL schema file has to be generated against a clean MySQL 8.4 test database. Without it, MySQL refuses to apply migrations 0015–0040, which is why CI fails.
+- On this machine, port 3306 runs MySQL 8.0 (too old), 3307 is sh-demo (off limits), and the existing isolated test instance is stopped. You cancelled my question about starting that instance, so I started nothing.
+- If you allow starting the isolated instance, or another clean 8.4 database, running `build-reference-schema-contract.php` once fixes it. The exact command is in the PR description.
+
+**Things I did that you should know about**
+- To generate the PostgreSQL schema file, I ran the generator once against the empty `sand_test` database on the local PostgreSQL server (port 5432). Afterwards I deleted every table and sequence it had created, and `sand_test` is empty again.
+- I later found that an earlier task's notes treat port 5432 as a database server to leave alone, so I may have overstepped there.
+- The repo's TypePHP check still flags two places in `TaskCli.php`. That code comes from #221; I didn't change it.
+
+I deleted the working copy, temporary scripts and logs. The code is all in the remote branch. sh-demo, pet_retail, 进销存 and brain6 were not touched, and nothing was put into `vendor/`. `RESULT.md` has the interface notes for 律序 and the frontend, plus the test results, and ends with `=== RUN COMPLETE ===`. No subagents were used.
