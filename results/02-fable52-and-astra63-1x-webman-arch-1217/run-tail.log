@@ -1,0 +1,1 @@
+./run.sh: line 34: 48469 Terminated: 15          ( cd fable_work || exit 1; "$DEVIN" --model claude-fable-5-2-medium --permission-mode dangerous --respect-workspace-trust false -p --prompt-file prompt.md > ../log_fable.txt 2>&1 )
