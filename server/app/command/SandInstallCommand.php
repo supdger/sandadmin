@@ -43,19 +43,14 @@ final class SandInstallCommand extends Command
 
         $envFile = InstallEnvironment::envPath();
         $reconfigure = (bool) $input->getOption('reconfigure');
+        $writeEnv = false;
         if (is_file($envFile) && !$reconfigure) {
             $output->writeln('PASS 发现现有 server/.env，原样使用；要重写请加 --reconfigure');
             $env = InstallEnvironment::parseEnvFile($envFile);
         } else {
             $database = $this->databaseAnswers($input, $output);
             $env = InstallEnvironment::defaultEnv($database);
-            $written = @file_put_contents($envFile, InstallEnvironment::renderEnv($env), LOCK_EX);
-            if ($written === false) {
-                $output->writeln('<error>FAIL 写 server/.env 失败：请检查 server/ 目录写权限。</error>');
-                return Command::FAILURE;
-            }
-            @chmod($envFile, 0600);
-            $output->writeln('PASS 已生成精简 server/.env（权限 0600）');
+            $writeEnv = true;
         }
 
         $problems = InstallEnvironment::envProblems($env);
@@ -73,6 +68,16 @@ final class SandInstallCommand extends Command
             $output->writeln('<error>FAIL 数据库连接失败：' . $error->getMessage() . '</error>');
             $output->writeln('处理：核对 server/.env 里 DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD，确认数据库已启动、库已建好、账号能登录；这里 2 秒内报错，不会挂死。');
             return Command::FAILURE;
+        }
+
+        if ($writeEnv) {
+            try {
+                InstallEnvironment::writeEnvFile($env);
+            } catch (\Throwable $error) {
+                $output->writeln('<error>FAIL 写 server/.env 失败：' . $error->getMessage() . '。请检查 server/ 目录写权限；原来的 .env 没被覆盖。</error>');
+                return Command::FAILURE;
+            }
+            $output->writeln('PASS 已生成精简 server/.env（权限 0600）');
         }
 
         $recoveryPoint = $this->stringOption($input, 'recovery-point');
