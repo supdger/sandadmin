@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { getMe } from '@/api/v1/me';
 import { clearToken, getToken, setToken } from '@/lib/authToken';
 import { __authMock } from '@/mocks/handlers/auth';
 import ForceChangePasswordPage from './ForceChangePasswordPage';
@@ -88,6 +89,9 @@ describe('ForceChangePasswordPage', () => {
       expect(router.state.location.pathname).toBe('/');
     });
     expect(getToken()).toBe('mock-newbie-token');
+    await waitFor(async () => {
+      expect((await getMe()).must_change_password).toBe(false);
+    });
   });
 
   it('shows the backend message when the current password is wrong', async () => {

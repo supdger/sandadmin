@@ -6,10 +6,19 @@ import type { User } from '@/api/v1/users';
 import { okV1, requireUser, v1Base } from './_v1';
 import { flattenDepts, mockDepts, mockMenuTree, mockUsers } from './_v1data';
 
-function principalToUser(principal: { username: string; nickname: string; permissions: string[] }): User {
+function principalToUser(principal: {
+  username: string;
+  nickname: string;
+  permissions: string[];
+  mustChangePassword?: boolean;
+}): User {
   const found = mockUsers.find((u) => u.username === principal.username);
   if (found) {
-    return { ...found, permissions: [...principal.permissions] };
+    return {
+      ...found,
+      must_change_password: principal.mustChangePassword ?? found.must_change_password,
+      permissions: [...principal.permissions],
+    };
   }
   return {
     id: `u-${principal.username}`,
