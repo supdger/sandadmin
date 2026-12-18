@@ -13,6 +13,7 @@ import {
 } from '@/api/v1/aiProviders';
 import { isAdminApiError, isAdminSystemError, type AdminApiError } from '@/lib/adminClient';
 import { adminErrorMessage } from '@/lib/adminError';
+import { confirmDanger } from '@/lib/confirmAction';
 import { AdminCopyButton } from '@/components/AdminErrorNotice';
 
 export interface AiProviderFormModalProps {
@@ -81,7 +82,7 @@ export function AiProviderFormModal({ visible, provider, onClose, onSaved }: AiP
     });
   }, [visible, provider]);
 
-  const handleSubmit = async (values: FormValues) => {
+  const saveProvider = async (values: FormValues) => {
     if (saving) {
       return;
     }
@@ -134,6 +135,21 @@ export function AiProviderFormModal({ visible, provider, onClose, onSaved }: AiP
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = (values: FormValues) => {
+    if (isEdit && provider.status === 1 && values.status === false) {
+      confirmDanger({
+        title: t('confirm.disableTitle', { name: provider.name }),
+        content: t('confirm.disableContent'),
+        okText: t('actions.disable'),
+        cancelText: t('actions.thinkAgain'),
+        okType: 'danger',
+        onOk: () => void saveProvider(values),
+      });
+      return;
+    }
+    void saveProvider(values);
   };
 
   return (

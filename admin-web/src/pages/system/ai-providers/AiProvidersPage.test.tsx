@@ -194,4 +194,26 @@ describe('AiProvidersPage', () => {
     expect(await screen.findByText('第二家')).toBeInTheDocument();
   });
 
+  it('编辑弹窗里停用也会先弹出确认框', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText('DeepSeek');
+    const editButtons = await screen.findAllByRole('button', { name: '编辑' });
+    await user.click(editButtons[0]);
+    const enabledSwitch = await screen.findByRole('switch', { name: '启用' });
+    expect(enabledSwitch).toBeChecked();
+    await user.click(enabledSwitch);
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    const title = await screen.findByText('停用「DeepSeek」？');
+    const modal = title.closest('.semi-modal');
+    expect(modal).not.toBeNull();
+    await user.click(within(modal as HTMLElement).getByRole('button', { name: 'confirm' }));
+
+    expect(await screen.findByText('已保存「DeepSeek」')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText('已停用').length).toBe(2));
+  });
+
 });
