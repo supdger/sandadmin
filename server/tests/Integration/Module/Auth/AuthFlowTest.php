@@ -139,6 +139,13 @@ final class AuthFlowTest extends OrgCase
         $captcha = $service->createCaptcha();
         self::assertStringStartsWith('data:image/png;base64,', $captcha['imageDataUrl']);
         $centers = $this->captchaCenters($captcha['captchaId']);
+        for ($left = 0; $left < 3; $left++) {
+            for ($right = $left + 1; $right < 3; $right++) {
+                $dx = $centers[$left * 2] - $centers[$right * 2];
+                $dy = $centers[$left * 2 + 1] - $centers[$right * 2 + 1];
+                self::assertGreaterThanOrEqual(60 * 60, ($dx * $dx) + ($dy * $dy));
+            }
+        }
         $wrong = $centers;
         $wrong[0] = $wrong[0] >= 41 ? $wrong[0] - 41 : $wrong[0] + 41;
 

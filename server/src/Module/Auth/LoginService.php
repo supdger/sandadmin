@@ -50,12 +50,12 @@ final class LoginService
         $key = bin2hex(random_bytes(32));
         $pool = str_split(self::CAPTCHA_CHARS);
         $coordinates = [];
-        for ($attempt = 0; $attempt < 100; $attempt++) {
+        for ($attempt = 0; $attempt < 300; $attempt++) {
             $coordinates = [];
             for ($index = 0; $index < self::CAPTCHA_COUNT; $index++) {
                 $coordinates[] = [
                     'x' => random_int(30, self::CAPTCHA_WIDTH - 30),
-                    'y' => random_int(76, self::CAPTCHA_HEIGHT - 28),
+                    'y' => random_int(70, self::CAPTCHA_HEIGHT - 24),
                 ];
             }
             if (!self::hasCaptchaOverlap($coordinates)) {
@@ -331,7 +331,10 @@ final class LoginService
         foreach ($positions as $leftIndex => $left) {
             for ($rightIndex = $leftIndex + 1; $rightIndex < count($positions); $rightIndex++) {
                 $right = $positions[$rightIndex];
-                if (abs($left['x'] - $right['x']) < 40 && abs($left['y'] - $right['y']) < 32) {
+                $minimum = self::CAPTCHA_TOLERANCE * 2 + 4;
+                $dx = $left['x'] - $right['x'];
+                $dy = $left['y'] - $right['y'];
+                if (($dx * $dx) + ($dy * $dy) < $minimum * $minimum) {
                     return true;
                 }
             }
