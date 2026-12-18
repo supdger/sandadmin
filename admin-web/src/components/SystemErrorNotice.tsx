@@ -75,7 +75,7 @@ export function SystemErrorNotice({ error, onRetry, fallback }: SystemErrorNotic
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Typography.Text type="danger">{t('errors.system.message')}</Typography.Text>
+      <Typography.Text type="danger">{error.message || t('errors.system.message')}</Typography.Text>
       <CopyErrorButton error={error} />
       {onRetry ? (
         <Button size="small" onClick={onRetry}>

@@ -8,28 +8,25 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import semiTheming from '@douyinfe/semi-vite-plugin';
 
-// Production builds ship without the MSW service worker unless mocks are
-// explicitly enabled (VITE_ENABLE_MOCKS=true), so msw stays a dev-only tool.
+// 生产构建即使误开 VITE_ENABLE_MOCKS 也不带 MSW worker；mock 只属于开发服务器。
 function stripMockWorker(): Plugin {
   let outDir = 'dist';
-  let keep = false;
   return {
     name: 'sandadmin:strip-mock-worker',
     apply: 'build',
     configResolved(config) {
       outDir = config.build.outDir;
-      keep = ['true', '1'].includes(String(config.env.VITE_ENABLE_MOCKS ?? '').trim());
     },
     closeBundle() {
-      if (!keep) rmSync(fileURLToPath(new URL(`./${outDir}/mockServiceWorker.js`, import.meta.url)), { force: true });
+      rmSync(fileURLToPath(new URL(`./${outDir}/mockServiceWorker.js`, import.meta.url)), { force: true });
     },
   };
 }
 
 export default defineConfig(({ mode }) => {
-  // 只在明确设置 VITE_API_PROXY 时把 /api 转到本机后端。
+  // 默认把 /api 转到 8791 后端；VITE_API_PROXY 可覆盖目标。
   // 去掉转发头，开发登录才能按回环地址放行。
-  const proxyTarget = loadEnv(mode, process.cwd(), '').VITE_API_PROXY?.trim();
+  const proxyTarget = loadEnv(mode, process.cwd(), '').VITE_API_PROXY?.trim() || 'http://127.0.0.1:8791';
   return {
   plugins: [
     stripMockWorker(),
@@ -44,23 +41,21 @@ export default defineConfig(({ mode }) => {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
-  server: proxyTarget
-    ? {
-        proxy: {
-          '/api': {
-            target: proxyTarget,
-            changeOrigin: false,
-            configure(proxy) {
-              proxy.on('proxyReq', (proxyReq) => {
-                proxyReq.removeHeader('x-forwarded-for');
-                proxyReq.removeHeader('x-real-ip');
-                proxyReq.removeHeader('forwarded');
-              });
-            },
-          },
+  server: {
+    proxy: {
+      '/api': {
+        target: proxyTarget,
+        changeOrigin: false,
+        configure(proxy) {
+          proxy.on('proxyReq', (proxyReq) => {
+            proxyReq.removeHeader('x-forwarded-for');
+            proxyReq.removeHeader('x-real-ip');
+            proxyReq.removeHeader('forwarded');
+          });
         },
-      }
-    : undefined,
+      },
+    },
+  },
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],

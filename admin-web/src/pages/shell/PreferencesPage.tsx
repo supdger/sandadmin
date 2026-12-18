@@ -6,7 +6,6 @@ import { useTranslation } from 'react-i18next';
 import { getPreferences, putPreferences, type Preferences } from '@/api/preferences';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
-import { useCan } from '@/hooks/useCan';
 import { useThemeMode } from '@/layouts/themeMode';
 import { apiErrorMessage } from '@/lib/apiClient';
 import type { ThemeMode } from '@/lib/theme';
@@ -29,11 +28,6 @@ export function PreferencesPage() {
   const { t } = useTranslation('shell');
   const queryClient = useQueryClient();
   const { mode, setMode } = useThemeMode();
-  // Saving notification settings is a write — read-only accounts see the
-  // page but those controls stay disabled with an explanatory hint. Theme
-  // is exempt: it never leaves the device.
-  const canWrite = useCan('preferences:write');
-
   const preference = useQuery({
     queryKey: PREFERENCES_QUERY_KEY,
     queryFn: getPreferences,
@@ -53,38 +47,21 @@ export function PreferencesPage() {
     },
   });
 
-  if (preference.isPending) {
-    return (
-      <div className="flex items-center justify-center py-16">
-        <Spin size="large" />
-      </div>
-    );
-  }
-
-  if (preference.isError) {
-    return (
-      <ErrorState kind="error" error={preference.error} onRetry={() => void preference.refetch()} />
-    );
-  }
-
   const current = preference.data;
-  const emailNotify = current.emailNotify === true;
+  const emailNotify = current?.emailNotify === true;
 
   const onThemeChange = (e: RadioChangeEvent) => {
     setMode(e.target.value as ThemeMode);
   };
 
   const onEmailNotifyChange = (checked: boolean) => {
+    if (!current) return;
     save.mutate({ ...current, emailNotify: checked });
   };
 
   return (
     <div className="flex max-w-3xl flex-col gap-4">
       <PageHeader title={t('preferences.title')} />
-      {canWrite ? null : (
-        <Typography.Text type="tertiary">{t('preferences.readOnlyHint')}</Typography.Text>
-      )}
-
       <Card title={t('preferences.appearance.title')}>
         <div className="flex flex-col gap-2">
           <div className="flex items-baseline gap-2">
@@ -104,22 +81,35 @@ export function PreferencesPage() {
       </Card>
 
       <Card title={t('preferences.notifications.title')}>
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <Typography.Text strong>{t('preferences.notifications.emailLabel')}</Typography.Text>
-            <div>
-              <Typography.Text type="secondary" size="small">
-                {t('preferences.notifications.emailHint')}
-              </Typography.Text>
-            </div>
+        {preference.isPending ? (
+          <div className="flex items-center justify-center py-8">
+            <Spin size="large" />
           </div>
-          <Switch
-            checked={emailNotify}
-            onChange={onEmailNotifyChange}
-            disabled={save.isPending || !canWrite}
-            aria-label={t('preferences.notifications.emailLabel')}
+        ) : preference.isError ? (
+          <ErrorState
+            kind="error"
+            error={preference.error}
+            showHome={false}
+            onRetry={() => void preference.refetch()}
           />
-        </div>
+        ) : current ? (
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <Typography.Text strong>{t('preferences.notifications.emailLabel')}</Typography.Text>
+              <div>
+                <Typography.Text type="secondary" size="small">
+                  {t('preferences.notifications.emailHint')}
+                </Typography.Text>
+              </div>
+            </div>
+            <Switch
+              checked={emailNotify}
+              onChange={onEmailNotifyChange}
+              disabled={save.isPending}
+              aria-label={t('preferences.notifications.emailLabel')}
+            />
+          </div>
+        ) : null}
       </Card>
     </div>
   );

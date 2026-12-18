@@ -159,11 +159,16 @@ function systemError(init: {
   url: string;
   httpStatus: number;
   retryAfterMs?: number;
+  message?: string;
 }): AdminApiError {
   const network = init.code === 'NETWORK_ERROR';
+  const backendMessage = init.message?.trim();
   return new AdminApiError({
     code: init.code ?? 'INTERNAL_ERROR',
-    message: i18n.t(network ? 'errors.network.message' : 'errors.system.message'),
+    message:
+      network || !backendMessage
+        ? i18n.t(network ? 'errors.network.message' : 'errors.system.message')
+        : backendMessage,
     httpStatus: init.httpStatus,
     requestId: init.requestId,
     method: init.method,
@@ -228,9 +233,12 @@ async function request<T>(
     if (method !== 'GET') {
       headers['Idempotency-Key'] = options?.idempotencyKey ?? crypto.randomUUID();
     }
-    const token = getToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    // Bearer 只是开发免登录过渡；生产构建整段剔除。
+    if (import.meta.env.DEV) {
+      const token = getToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
     }
 
     let res: Response;
@@ -279,6 +287,7 @@ async function request<T>(
           url,
           httpStatus: status,
           retryAfterMs,
+          message: typeof errPayload.message === 'string' ? errPayload.message : undefined,
         });
         dispatchAdminError(error);
         throw error;
@@ -334,9 +343,12 @@ async function requestDownload(
   try {
     const headers: Record<string, string> = { Accept: '*/*' };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
-    const token = getToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    // Bearer 只是开发免登录过渡；生产构建整段剔除。
+    if (import.meta.env.DEV) {
+      const token = getToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
     }
 
     let res: Response;
@@ -366,7 +378,14 @@ async function requestDownload(
       }
       const requestId = payload?.request_id ?? res.headers.get('x-request-id') ?? undefined;
       if (status >= 500 || !payload || typeof payload.code !== 'string') {
-        const error = systemError({ requestId, method: 'GET', url, httpStatus: status, retryAfterMs });
+        const error = systemError({
+          requestId,
+          method: 'GET',
+          url,
+          httpStatus: status,
+          retryAfterMs,
+          message: typeof payload?.message === 'string' ? payload.message : undefined,
+        });
         dispatchAdminError(error);
         throw error;
       }
@@ -444,9 +463,12 @@ export async function adminUpload<T>(
       'Idempotency-Key': options?.idempotencyKey ?? crypto.randomUUID(),
     };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
-    const token = getToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    // Bearer 只是开发免登录过渡；生产构建整段剔除。
+    if (import.meta.env.DEV) {
+      const token = getToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
     }
 
     let res: Response;
@@ -485,6 +507,7 @@ export async function adminUpload<T>(
           url,
           httpStatus: status,
           retryAfterMs,
+          message: typeof errPayload.message === 'string' ? errPayload.message : undefined,
         });
         dispatchAdminError(error);
         throw error;

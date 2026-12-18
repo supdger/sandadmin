@@ -1,13 +1,9 @@
-import { useState } from 'react';
-
-import { Button, Card, Tag, Toast, Typography } from '@douyinfe/semi-ui';
-import { IconClose } from '@douyinfe/semi-icons';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button, Card, Tag, Typography } from '@douyinfe/semi-ui';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 
-import { dismissNotice, getWorkbenchNotices, type DashboardNotice } from '@/api/v1/dashboard';
-import { adminErrorMessage } from '@/lib/adminError';
+import { getWorkbenchNotices, type DashboardNotice } from '@/api/v1/dashboard';
 import { isNetworkFailure } from '@/lib/networkFailure';
 import { listOrEmpty } from './listOrEmpty';
 import { LoadError } from './LoadError';
@@ -42,24 +38,12 @@ function actionLabel(t: (key: string) => string, notice: DashboardNotice): strin
 
 /**
  * Workbench notice strip: only the first (highest priority) notice shows as
- * a banner; 「先不提醒」 dismisses it server-side for 7 days.
+ * a banner. 服务端还没有关闭提示接口，这里不放假动作按钮。
  */
 export function NoticeBanner() {
   const { t } = useTranslation('workbench');
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
-
   const notices = useQuery({ queryKey: NOTICES_QUERY_KEY, queryFn: getWorkbenchNotices });
-  const dismiss = useMutation({
-    mutationFn: (noticeKey: string) => dismissNotice(noticeKey),
-    onSuccess: (_d, noticeKey) => {
-      setDismissedKey(noticeKey);
-      void queryClient.invalidateQueries({ queryKey: NOTICES_QUERY_KEY });
-    },
-    onError: (e) => Toast.error(adminErrorMessage(e, t('notices.dismissFailed'))),
-  });
-
   if (notices.isPaused || isNetworkFailure(notices.error)) {
     return null;
   }
@@ -73,7 +57,7 @@ export function NoticeBanner() {
   if (notices.isPending || !notices.data) {
     return null;
   }
-  const visible = listOrEmpty(notices.data.items).filter((n) => n.notice_key !== dismissedKey);
+  const visible = listOrEmpty(notices.data.items);
   if (visible.length === 0) {
     return null;
   }
@@ -107,15 +91,6 @@ export function NoticeBanner() {
             {t('notices.more', { count: rest })}
           </Typography.Text>
         ) : null}
-        <div className="ml-auto flex items-center gap-2">
-          <Button
-            size="small"
-            theme="borderless"
-            icon={<IconClose />}
-            aria-label={t('notices.dismissTooltip')}
-            onClick={() => dismiss.mutate(first.notice_key)}
-          />
-        </div>
       </div>
     </Card>
   );

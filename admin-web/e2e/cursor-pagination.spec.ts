@@ -1,10 +1,22 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
-async function login(page: Page, token = 'mock-viewer-token'): Promise<void> {
+async function login(page: Page): Promise<void> {
   await page.goto('/login');
-  await page.waitForSelector('#root > *', { timeout: 15_000 });
-  await page.evaluate((value) => window.localStorage.setItem('sandadmin.token', value), token);
+  await page.getByPlaceholder('请输入用户名').fill('admin');
+  await page.getByPlaceholder('请输入密码').fill('Admin@123456');
+  await page.getByRole('button', { name: '登录' }).click();
+  await page.waitForURL('**/');
+  // msw service worker 接管首个新文档前有启动窗口；先等到 /me 真正被 mock
+  // 接住，再做整页跳转，避免首个请求漏到 Vite proxy。
+  await page.waitForFunction(async () => {
+    try {
+      const res = await fetch('/api/admin/v1/me', { cache: 'no-store' });
+      return res.status === 200 && (res.headers.get('content-type') ?? '').includes('json');
+    } catch {
+      return false;
+    }
+  });
 }
 
 async function dismissPopups(page: Page): Promise<void> {
@@ -124,7 +136,7 @@ for (const size of desktopSizes) {
 
   test(`部门编辑冲突真实界面 ${size.width}x${size.height}`, async ({ page }) => {
     await page.setViewportSize(size);
-    await login(page, 'mock-admin-token');
+    await login(page);
     await page.goto('/system/dept');
     await dismissPopups(page);
     const cell = page.getByText('技术部', { exact: true }).first();
@@ -137,10 +149,7 @@ for (const size of desktopSizes) {
 
     // 模拟另一写入者：同一浏览器 mock 内用当前版本成功改一次，部门版本随之推进。
     const outcome = await page.evaluate(async () => {
-      const token = window.localStorage.getItem('sandadmin.token') ?? '';
-      const treeResponse = await fetch('/api/admin/v1/depts/tree', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const treeResponse = await fetch('/api/admin/v1/depts/tree');
       const treeBody = await treeResponse.json() as { data?: { items?: unknown[] } };
       const flatten = (nodes: Array<{ id: string; name: string; children?: unknown[] }>): Array<{ id: string; name: string }> =>
         nodes.flatMap((node) => [
@@ -152,7 +161,7 @@ for (const size of desktopSizes) {
       if (!target) return { status: 0, reason: 'dept-missing' };
       const writeResponse = await fetch(`/api/admin/v1/depts/${target.id}`, {
         method: 'PUT',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: '技术部', version: '1' }),
       });
       return { status: writeResponse.status, reason: '' };

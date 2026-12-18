@@ -68,12 +68,12 @@ describe('adminClient', () => {
     expect(apiErr.method).toBe('POST');
   });
 
-  it('treats HTTP 500 as a system error even with an error envelope', async () => {
+  it('surfaces the backend-safe message on HTTP 500', async () => {
     server.use(
       http.get(`${base}/test/http500`, () =>
         fail(500, {
           code: 'INTERNAL_ERROR',
-          message: '内部细节不应透出',
+          message: '服务内部错误，请稍后再试',
           fields: {},
           request_id: 'req-500',
         }),
@@ -84,7 +84,7 @@ describe('adminClient', () => {
     expect(err).toBeInstanceOf(AdminApiError);
     const apiErr = err as AdminApiError;
     expect(apiErr.system).toBe(true);
-    expect(apiErr.message).toBe('系统出了点问题，请稍后再试');
+    expect(apiErr.message).toBe('服务内部错误，请稍后再试');
     expect(apiErr.httpStatus).toBe(500);
     expect(apiErr.requestId).toBe('req-500');
     expect(isAdminSystemError(err)).toBe(true);

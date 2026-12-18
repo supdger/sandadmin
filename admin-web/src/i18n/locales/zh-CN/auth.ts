@@ -31,9 +31,10 @@ export default {
     policyTitle: '新密码需要满足：',
     rules: {
       minLength: '至少 {{count}} 个字符',
-      mixedCase: '同时包含大写和小写字母',
+      letter: '至少包含一个英文字母',
       digit: '至少包含一个数字',
-      symbol: '至少包含一个符号（比如 !@#）',
+      weak: '不能使用常见弱密码',
+      sameAsUsername: '不能和用户名一样',
       history: '不能和最近 {{count}} 次用过的密码重复',
     },
     oldPassword: '当前密码',
@@ -45,6 +46,6 @@ export default {
     required: '这一项必填',
     mismatch: '两次输入的密码不一样',
     submit: '确认修改',
-    success: '密码已修改，请用新密码重新登录',
+    success: '密码已修改',
   },
 } as const;

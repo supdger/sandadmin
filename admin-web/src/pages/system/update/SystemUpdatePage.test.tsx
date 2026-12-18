@@ -81,7 +81,7 @@ describe('SystemUpdatePage', () => {
     expect(screen.getByText('公告可以定时下线了')).toBeInTheDocument();
     expect(screen.getByText(/流程审批、微信互通/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '升级到 1.6.0' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '上传升级包' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '上传升级包' })).not.toBeInTheDocument();
   });
 
   it('点升级 → 五步进度 → 成功后提示刷新', async () => {
@@ -161,7 +161,7 @@ describe('SystemUpdatePage', () => {
     expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
   });
 
-  it('不能网页升级时失败未恢复：没有再试一次，恢复与复制仍在', async () => {
+  it('不能网页升级时失败未恢复：没有再试一次和假恢复按钮，复制仍在', async () => {
     server.use(
       http.get(STATUS_URL, () =>
         HttpResponse.json({ code: 'OK',
@@ -184,7 +184,7 @@ describe('SystemUpdatePage', () => {
     expect(await screen.findByText('升级没有完成')).toBeInTheDocument();
     expect(screen.getByText('原因：下载新版本时网络断了')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '再试一次' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '恢复到原来的版本' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '恢复到原来的版本' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
   });
 

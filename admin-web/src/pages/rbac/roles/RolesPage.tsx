@@ -77,7 +77,7 @@ export function RolesPage() {
   const canCreate = useCan('system:role:create');
   const canUpdate = useCan('system:role:update');
   const canDelete = useCan('system:role:delete');
-  const canSetPermission = useCan('system:role:permission:index');
+  const canSetPermission = useCan('system:role:permission:update');
 
   const keyword = typeof values.keyword === 'string' ? values.keyword : '';
   const status =

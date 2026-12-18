@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 
 import {
   Banner,
@@ -21,12 +21,10 @@ import {
   checkUpdate,
   getUpdateStatus,
   startUpdate,
-  uploadUpdatePackage,
 } from '@/api/v1/systemUpdate';
 import { AdminCopyButton } from '@/components/AdminErrorNotice';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
-import { useCan } from '@/hooks/useCan';
 import { useLifecycleRequest, isLifecycleRunning } from '@/hooks/useLifecycleRequest';
 import { useMe } from '@/hooks/useMe';
 import { AdminApiError, isAdminApiError } from '@/lib/adminClient';
@@ -203,13 +201,6 @@ function UpgradeResult({
               {t('upgradeAgain')}
             </Button>
           ) : null}
-          <Button
-            onClick={() =>
-              Toast.success(t('restoredHint', { version: request.from_version ?? '' }))
-            }
-          >
-            {t('restoreVersion')}
-          </Button>
           <AdminCopyButton error={problem} />
         </div>
       </div>
@@ -225,12 +216,7 @@ export function SystemUpdatePage() {
   const queryClient = useQueryClient();
   const { data: me } = useMe();
   const isSuper = me?.is_super === true;
-  const permStart = useCan('system:update:start');
-  const permUpload = useCan('system:update:upload');
-  const permCheck = useCan('system:update:check');
-  const canStart = isSuper && permStart;
-  const canUpload = isSuper && permUpload;
-  const canCheck = isSuper && permCheck;
+  const canStart = isSuper;
 
   const statusQuery = useQuery({
     queryKey: ['system', 'update', 'status'],
@@ -249,7 +235,6 @@ export function SystemUpdatePage() {
   const activeId = requestId ?? (running && isLifecycleRunning(running) ? running.id : null);
   const poll = useLifecycleRequest(activeId, { seed: running });
   const request = poll.request ?? running ?? (requestId ? null : failed);
-  const uploadInput = useRef<HTMLInputElement | null>(null);
 
   const refreshStatus = () =>
     queryClient.invalidateQueries({ queryKey: ['system', 'update', 'status'] });
@@ -286,12 +271,6 @@ export function SystemUpdatePage() {
   const check = useMutation({
     mutationFn: checkUpdate,
     onSuccess: () => void refreshStatus(),
-    onError: handleSubmitError,
-  });
-
-  const upload = useMutation({
-    mutationFn: (file: File) => uploadUpdatePackage(file),
-    onSuccess: (accepted) => setRequestId(accepted.request_id),
     onError: handleSubmitError,
   });
 
@@ -367,7 +346,7 @@ export function SystemUpdatePage() {
             ) : null}
             <UpgradeResult
               request={request}
-              canRetry={opsEnabled && !compiled}
+              canRetry={canStart && opsEnabled && !compiled}
               onAgain={() => {
                 setRequestId(null);
                 start.mutate();
@@ -434,25 +413,7 @@ export function SystemUpdatePage() {
                     {t('upgradeTo', { version: status.latest_version })}
                   </Button>
                 ) : null}
-                {canUpload ? (
-                  <>
-                    <Button onClick={() => uploadInput.current?.click()}>
-                      {t('uploadPackage')}
-                    </Button>
-                    <input
-                      ref={uploadInput}
-                      type="file"
-                      accept=".zip"
-                      hidden
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        if (file) upload.mutate(file);
-                      }}
-                    />
-                  </>
-                ) : null}
-                {canCheck && !status?.update_available ? (
+                {!status?.update_available ? (
                   <Button
                     theme="borderless"
                     loading={check.isPending}

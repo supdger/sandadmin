@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http } from 'msw';
+import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -44,8 +44,7 @@ describe('LoginPage', () => {
   beforeEach(() => {
     clearToken();
     __authMock.reset();
-    // The mock defaults dev login to available; the plain-mode cases below
-    // exercise the production experience, so switch it off here.
+    // 默认关闭开发入口，以下用例验证正式环境的标准账号密码体验。
     __authMock.setDevLoginAvailable(false);
   });
 
@@ -58,14 +57,14 @@ describe('LoginPage', () => {
     expect(await screen.findAllByText('请输入密码')).not.toHaveLength(0);
   });
 
-  it('stores the token and navigates home on a successful login', async () => {
+  it('uses a cookie session and navigates home on a successful login', async () => {
     const router = renderLogin();
     await submitLogin('admin', 'Admin@123456');
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/');
     });
-    expect(getToken()).toBe('mock-admin-token');
+    expect(getToken()).toBeNull();
   });
 
   it('shows the backend message on a wrong password', async () => {
@@ -74,6 +73,22 @@ describe('LoginPage', () => {
 
     expect(await screen.findByText('用户名或密码不正确')).toBeInTheDocument();
     expect(getToken()).toBeNull();
+  });
+
+  it('shows a readable backend 5xx message and a retry action', async () => {
+    server.use(
+      http.post('/api/admin/v1/auth/login', () =>
+        HttpResponse.json(
+          { code: 'DEPENDENCY_UNAVAILABLE', message: '数据库连接失败，请稍后重试', request_id: 'r-login' },
+          { status: 503 },
+        ),
+      ),
+    );
+    renderLogin();
+    await submitLogin('admin', 'Admin@123456');
+
+    expect(await screen.findByText('数据库连接失败，请稍后重试')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 
   it('shows the captcha after three failed attempts', async () => {
@@ -114,7 +129,7 @@ describe('LoginPage', () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/');
     });
-    expect(getToken()).toBe('mock-admin-token');
+    expect(getToken()).toBeNull();
   });
 
   it('redirects to force-change-password for a user who must change password', async () => {
@@ -124,7 +139,7 @@ describe('LoginPage', () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/force-change-password');
     });
-    expect(getToken()).toBe('mock-newbie-token');
+    expect(getToken()).toBeNull();
   });
 
   it('locks the account after ten failures and shows the wait hint', async () => {
@@ -141,43 +156,22 @@ describe('LoginPage', () => {
 describe('LoginPage dev entry', () => {
   beforeEach(() => {
     clearToken();
-    // reset() restores the mock default: dev login available.
     __authMock.reset();
   });
 
-  it('shows the dev banner, prefills the form and focuses the entry button', async () => {
+  it('keeps account-password login primary and shows dev login only as an auxiliary entry', async () => {
     renderLogin();
 
+    expect(await screen.findByRole('button', { name: '登录' })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('请输入用户名')).toHaveValue('');
+    expect(screen.getByPlaceholderText('请输入密码')).toHaveValue('');
     expect(
       await screen.findByText('开发模式：仅本机可用，正式环境会自动关闭'),
     ).toBeInTheDocument();
-    expect(await screen.findByPlaceholderText('请输入用户名')).toHaveValue('admin');
-    expect(screen.getByPlaceholderText('请输入密码')).toHaveValue('••••••••');
-
-    const entry = screen.getByRole('button', { name: '一键进入' });
-    await waitFor(() => {
-      expect(entry).toHaveFocus();
-    });
-    expect(screen.queryByRole('button', { name: '登录' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '一键进入' })).toBeInTheDocument();
   });
 
-  it('enters the workbench when Enter is pressed on the focused entry button', async () => {
-    const router = renderLogin();
-    await screen.findByRole('button', { name: '一键进入' });
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: '一键进入' })).toHaveFocus();
-    });
-
-    const user = userEvent.setup();
-    await user.keyboard('{Enter}');
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe('/');
-    });
-    expect(getToken()).toBe('mock-admin-token');
-  });
-
-  it('enters the workbench by clicking the entry button', async () => {
+  it('enters the workbench by clicking the dev entry', async () => {
     const router = renderLogin();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: '一键进入' }));
@@ -197,16 +191,17 @@ describe('LoginPage dev entry', () => {
     expect(getToken()).toBe('mock-admin-token');
   });
 
-  it('keeps the entry button usable and shows the error when ?dev=1 auto entry fails', async () => {
+  it('keeps the standard form usable and shows the error when ?dev=1 auto entry fails', async () => {
     server.use(http.post('/api/auth/dev-login', () => fail(4002, '开发账号不可用')));
     renderLogin('/login?dev=1');
 
     expect(await screen.findByText('开发账号不可用')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: '一键进入' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '登录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '一键进入' })).toBeInTheDocument();
     expect(getToken()).toBeNull();
   });
 
-  it('falls back to the production form when the dev login endpoint is gone', async () => {
+  it('shows only the standard form when the dev login endpoint is gone', async () => {
     server.use(
       http.post('/api/auth/dev-login', () => new Response(null, { status: 404 })),
     );
@@ -217,35 +212,5 @@ describe('LoginPage dev entry', () => {
     expect(
       screen.queryByText('开发模式：仅本机可用，正式环境会自动关闭'),
     ).not.toBeInTheDocument();
-  });
-
-  it('clears the prefill and switches to the plain form via the other-account link', async () => {
-    renderLogin();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: '用其他账号登录' }));
-
-    expect(await screen.findByRole('button', { name: '登录' })).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('请输入用户名')).toHaveValue('');
-    expect(screen.getByPlaceholderText('请输入密码')).toHaveValue('');
-    expect(screen.queryByRole('button', { name: '一键进入' })).not.toBeInTheDocument();
-    expect(screen.queryByTestId('captcha-image')).not.toBeInTheDocument();
-    // The environment is still dev mode — the warning banner stays.
-    expect(
-      screen.getByText('开发模式：仅本机可用，正式环境会自动关闭'),
-    ).toBeInTheDocument();
-  });
-
-  it('never shows a captcha in dev mode however many attempts fail', async () => {
-    renderLogin();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: '用其他账号登录' }));
-
-    for (let i = 0; i < 5; i += 1) {
-      await submitLogin('admin', `bad-${i}`);
-      await screen.findByText(/用户名或密码不正确|请先完成下方验证/);
-    }
-
-    expect(screen.queryByTestId('captcha-image')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '一键进入' })).not.toBeInTheDocument();
   });
 });

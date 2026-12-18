@@ -1,4 +1,4 @@
-import { adminGet, adminPost, adminUpload } from '@/lib/adminClient';
+import { adminGet, adminPost } from '@/lib/adminClient';
 import type { LifecycleRequest, RequestAccepted } from './lifecycle';
 
 /** 随系统升级一起更新的插件（bundled_plugins 元素）。 */
@@ -47,12 +47,6 @@ export function getUpdateStatus(): Promise<UpdateStatus> {
 
 export function checkUpdate(): Promise<UpdateStatus> {
   return adminPost<UpdateStatus>('/system/update/check');
-}
-
-export function uploadUpdatePackage(file: File): Promise<RequestAccepted> {
-  const form = new FormData();
-  form.append('package', file);
-  return adminUpload<RequestAccepted>('/system/update/upload', form);
 }
 
 export interface UpdateStartBody {
