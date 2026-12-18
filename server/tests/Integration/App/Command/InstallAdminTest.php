@@ -18,13 +18,13 @@ final class InstallAdminTest extends TestCase
     {
         $pdo = $this->connect();
         if (!$pdo instanceof \PDO) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向已应用迁移的 PostgreSQL 或 MySQL');
+            self::fail('需要 SAND_TEST_DB_URL 指向已应用迁移的 PostgreSQL 或 MySQL');
         }
         try {
             $pdo->query('SELECT 1 FROM sand_system_user LIMIT 1');
             $pdo->query('SELECT 1 FROM sand_system_installation LIMIT 1');
         } catch (\PDOException) {
-            self::markTestSkipped('测试库尚未应用宿主迁移');
+            self::fail('测试库尚未应用宿主迁移');
         }
 
         $suffix = str_pad((string) random_int(0, 99999999), 8, '0', STR_PAD_LEFT);
