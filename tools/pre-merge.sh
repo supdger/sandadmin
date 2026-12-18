@@ -3,7 +3,7 @@
 # 任何一项不过即非零退出；全部通过才允许合并。
 #
 # 用法：
-#   tools/pre-merge.sh                    # 同 --fast（与 sand-core 一致）
+#   tools/pre-merge.sh                    # 同 --fast
 #   tools/pre-merge.sh --fast             # 快档：php -l + 模块测试目录检查
 #                                         #       + 契约一致性 + 路由权限门禁
 #                                         #       + 危险函数白名单扫描
@@ -38,7 +38,7 @@
 # 现状提醒：本脚本不直接执行目录 SQL。铺库必须先在外部用统一迁移执行器
 # server/bin/migrate.php 走账本；空库、半成品库或账本不一致会让集成测试如实失败。
 #
-# 依赖：php + composer（server/vendor 已装）、python3、pnpm（web/ 存在时）。
+# 依赖：php + composer（server/vendor 已装）、python3、pnpm（admin-web/ 存在时）。
 
 set -uo pipefail
 
@@ -181,8 +181,6 @@ fi
 step "deptrac 依赖方向（内核不依赖插件层）"
 if [ ! -x server/vendor/bin/deptrac ]; then
   fail "deptrac 未安装，先跑 cd server && composer install"
-elif [ ! -d server/plugin ]; then
-  fail "server/plugin 未发布（composer install 的 sand:publish 会生成）"
 else
   (cd server && vendor/bin/deptrac analyse --config-file=deptrac.yaml) || fail "deptrac"
 fi
@@ -235,16 +233,16 @@ else
   fi
 fi
 
-# ---------- 15. 前端三道（web/ 存在才跑） ----------
-if [ -d web ]; then
+# ---------- 15. 前端三道（admin-web/ 存在才跑） ----------
+if [ -d admin-web ]; then
   step "前端：pnpm install --frozen-lockfile"
-  (cd web && pnpm install --frozen-lockfile) || fail "pnpm install"
+  (cd admin-web && pnpm install --frozen-lockfile) || fail "pnpm install"
   step "前端：tsc --noEmit"
-  (cd web && pnpm typecheck) || fail "tsc --noEmit"
+  (cd admin-web && pnpm typecheck) || fail "tsc --noEmit"
   step "前端：eslint"
-  (cd web && pnpm lint) || fail "eslint"
+  (cd admin-web && pnpm lint) || fail "eslint"
   step "前端：vitest run"
-  (cd web && pnpm test) || fail "vitest"
+  (cd admin-web && pnpm test) || fail "vitest"
 fi
 
 # ---------- 16. PHPUnit ----------

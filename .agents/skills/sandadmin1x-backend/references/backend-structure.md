@@ -10,7 +10,7 @@
 | `server/app/` | webman 薄壳（少量入口文件） | 只做引导装配，不写业务逻辑 |
 | `server/config/` | 路由、中间件、进程、数据库等配置 | 路由手写，不开默认路由扫描 |
 | `server/database/migrations/` | 宿主迁移文件的家 | 全部迁移入仓，基线文件必须齐全，全新环境能靠仓库完整建库 |
-| `server/plugin/` | Composer 发布产物目录 | 在 `.gitignore` 内，不是源码权威，禁止往里写代码 |
+| `server/plugin/` | 未发布到 Packagist 的自有后端插件源码归位处 | 只放自有源码；第三方或已独立建仓插件的运行产物不得提交 |
 
 `server/src` 内部按现有分层归位（按真实目录对齐）：
 
@@ -37,7 +37,7 @@
 
 租户作用域注入口（M-06）【老板 2026-11-17 已定 R-7】：框架定义 `TenantContextProviderInterface`——框架中间件调用它取租户号、校验后写 `RequestContext`；宿主实现恒返回 `'default'`；产品侧租户号由 SandIAM SDK 实现同一接口注入。**插件不能自造租户上下文**，谁注入租户号归框架管；措辞定稿：「框架不做多租户功能，但租户作用域机制是框架能力」。
 
-旧面边界：sand-core 是旧兼容层（legacy）只退役不加功能，sand-package 已下线（能力由 PackageOps 承接）。新代码**禁止**依赖 sand-core 的 `BaseModel`/`BaseLogic`/`BaseController`/`BaseValidate`、`CheckLogin`/`CheckAuth` 中间件、`service\Permission` 注解、`ApiException`、`UserAuthCache`/`UserInfoCache`、`SystemLog` 等。
+旧面边界：sand-core 与 sand-package 两套 0.x 载荷已清退，能力由 1.x 内核与 PackageOps 承接。新代码**禁止**依赖旧 sand-core 的 `BaseModel`/`BaseLogic`/`BaseController`/`BaseValidate`、`CheckLogin`/`CheckAuth` 中间件、`service\Permission` 注解、`ApiException`、`UserAuthCache`/`UserInfoCache`、`SystemLog` 等。
 
 ## 三、响应壳（v1 契约信封）
 

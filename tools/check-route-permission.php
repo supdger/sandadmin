@@ -284,7 +284,6 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
 
     // ── 3. 插件路由入口：plugin-routes.generated.json 登记一致 + dev 路径口径 ──
 
-    $pluginManifest = parseDevManifest($root . '/tools/dev-only-paths.sand-core.txt');
     $routesJson = $serverDir . '/config/plugin-routes.generated.json';
     if (!is_file($routesJson)) {
         $violations[] = 'server/config/plugin-routes.generated.json 缺失';
@@ -309,11 +308,8 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
             // 文件级特征：dev 路径字面量或 dev 类引用都算 dev 路由面
             $hasDevRoute = preg_match(PLUGIN_DEV_PATH_PATTERN, $content) === 1
                 || findDevRefs($content) !== [];
-            // 清单条目带 server/ 前缀（相对仓库根），rel 是相对 server/ 的
-            $manifestPath = 'server/' . $rel;
-            if ($hasDevRoute && !matchAnyDevPath($pluginManifest['rm'], $manifestPath)
-                && !matchAnyDevPath($pluginManifest['strip'], $manifestPath)) {
-                $violations[] = "{$rel}: 含 dev 路由但未登记 dev-only-paths.sand-core.txt 剔除清单";
+            if ($hasDevRoute) {
+                $violations[] = "{$rel}: 插件路由含 dev 入口";
             }
         }
     }

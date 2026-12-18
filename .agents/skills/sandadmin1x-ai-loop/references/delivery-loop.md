@@ -15,8 +15,8 @@ Actions + 本地合并前必跑脚本出自 v4 T-8 / B-23（arch:1912-1925, :64�
 ## 第 0 步：开工
 
 - [ ] 读了根 `AGENTS.md`，确认改动落在哪个权威目录（`server/src`=内核权威、
-  `server/app`=薄壳、`server/database/migrations/`=宿主迁移、`web/`=唯一前端；
-  `server/plugin/` 是 Composer 产物不改）。
+  `server/app`=薄壳、`server/database/migrations/`=宿主迁移、`admin-web/`=唯一前端；
+  `server/plugin/` 是未发包自有后端插件源码归位处，第三方运行产物不改）。
 - [ ] 从最新主干拉出 feature 分支。**禁止**直接在 `main`/`master`/`release/*` 上
   提交；禁止 force push、禁止删已保护分支。
 - [ ] 改动范围只含本任务该动的文件；顺手发现的无关问题另开分支，不夹带。

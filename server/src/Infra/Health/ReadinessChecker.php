@@ -82,10 +82,9 @@ final class ReadinessChecker
     }
 
     /** 真实部署配置决定是否检查 Redis；redis.php 文件存在不等于启用。 */
-    public static function redisEnabled(mixed $cacheDefault, mixed $thinkCacheDefault, mixed $sessionType, mixed $rateLimitDriver): bool
+    public static function redisEnabled(mixed $cacheDefault, mixed $sessionType, mixed $rateLimitDriver): bool
     {
         return $cacheDefault === 'redis'
-            || $thinkCacheDefault === 'redis'
             || $rateLimitDriver === 'redis'
             || in_array($sessionType, ['redis', 'redis_cluster'], true);
     }
@@ -231,7 +230,6 @@ final class ReadinessChecker
     {
         $enabled = self::redisEnabled(
             config('cache.default'),
-            config('think-cache.default'),
             config('session.type'),
             config('rate_limit.driver'),
         );

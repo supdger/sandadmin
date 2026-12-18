@@ -69,18 +69,18 @@ final class DevReleaseGateTest extends TestCase
         self::assertTrue(matchDevPath('server/tests', 'server/tests/bootstrap.php'));
         self::assertTrue(matchDevPath('server/tests', 'server/tests'));
         self::assertFalse(matchDevPath('server/tests', 'server/testsuite/x.php'));
-        self::assertTrue(matchDevPath('web/src/**/*.test.ts', 'web/src/a/b/x.test.ts'));
-        self::assertFalse(matchDevPath('web/src/*.test.ts', 'web/src/a/b/x.test.ts'));
-        self::assertTrue(matchDevPath('web/src/*.test.ts', 'web/src/x.test.ts'));
+        self::assertTrue(matchDevPath('admin-web/src/**/*.test.ts', 'admin-web/src/a/b/x.test.ts'));
+        self::assertFalse(matchDevPath('admin-web/src/*.test.ts', 'admin-web/src/a/b/x.test.ts'));
+        self::assertTrue(matchDevPath('admin-web/src/*.test.ts', 'admin-web/src/x.test.ts'));
     }
 
     public function testMatchDoubleStarCoversZeroSegments(): void
     {
         // 「**/」兼容零层目录：清单语义是 src 下所有测试文件，不只子目录里的
-        self::assertTrue(matchDevPath('web/src/**/*.test.ts', 'web/src/x.test.ts'));
-        self::assertTrue(matchDevPath('web/src/**/*.test.ts', 'web/src/a/b/x.test.ts'));
-        self::assertFalse(matchDevPath('web/src/**/*.test.ts', 'web/src/x.test.tsx'));
-        self::assertFalse(matchDevPath('web/src/**/*.test.ts', 'web/lib/x.test.ts'));
+        self::assertTrue(matchDevPath('admin-web/src/**/*.test.ts', 'admin-web/src/x.test.ts'));
+        self::assertTrue(matchDevPath('admin-web/src/**/*.test.ts', 'admin-web/src/a/b/x.test.ts'));
+        self::assertFalse(matchDevPath('admin-web/src/**/*.test.ts', 'admin-web/src/x.test.tsx'));
+        self::assertFalse(matchDevPath('admin-web/src/**/*.test.ts', 'admin-web/lib/x.test.ts'));
     }
 
     public function testScanFlagsUnregisteredDevBuildRef(): void

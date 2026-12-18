@@ -10,9 +10,9 @@ declare(strict_types=1);
 //   sandadmin-<版本>.sbom.json        CycloneDX 1.5；components = 剥离副本
 //                                   server/composer.lock 的 packages（发版
 //                                   --no-dev，dev 包不进制品也就不进清单）
-//                                   + web/pnpm-lock.yaml importers['.']
+//                                   + admin-web/pnpm-lock.yaml importers['.']
 //                                   解析出的已固定版本；lock 解析失败退回
-//                                   web/package.json 声明区间（口径记录在
+//                                   admin-web/package.json 声明区间（口径记录在
 //                                   metadata.component 的 description）。
 //   sandadmin-<版本>.provenance.json  SLSA-lite：builder.id、git commit/分支、
 //                                   构建时间、php/node/pnpm/composer 版本、
@@ -100,7 +100,7 @@ function composerComponents(string $lockFile): array
  */
 function frontendComponents(string $webDir, string $autoload): array
 {
-    $note = 'web/pnpm-lock.yaml 已固定版本';
+    $note = 'admin-web/pnpm-lock.yaml 已固定版本';
     $resolved = [];
     $lockFile = $webDir . '/pnpm-lock.yaml';
     if (is_file($lockFile) && is_file($autoload)) {
@@ -140,7 +140,7 @@ function frontendComponents(string $webDir, string $autoload): array
         exit(1);
     }
     if ($resolved === []) {
-        $note = 'web/package.json 声明区间（pnpm-lock.yaml 未解析）';
+        $note = 'admin-web/package.json 声明区间（pnpm-lock.yaml 未解析）';
     }
 
     $components = [];
@@ -195,7 +195,7 @@ function writeJson(string $file, array $data): void
 }
 
 $pkg = "sandadmin-{$version}";
-[$npmComponents, $npmNote] = frontendComponents($src . '/web', $src . '/server/vendor/autoload.php');
+[$npmComponents, $npmNote] = frontendComponents($src . '/admin-web', $src . '/server/vendor/autoload.php');
 
 $sbom = [
     'bomFormat' => 'CycloneDX',

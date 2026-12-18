@@ -21,7 +21,7 @@ zip 根目录必须包含：
 | `README.md` | 安装器可渲染的说明文档 |
 | `migrations/` | 声明式迁移序列，覆盖 PG 与 MySQL 两库 |
 | 后端源码 `server/`（已定，总监 11-17） | PHP 源码，不含 `vendor/` |
-| `web/` 前端源 | React + Semi 源码，不含 `node_modules/` |
+| `admin-web/` 前端源 | React + Semi 源码，不含 `node_modules/` |
 | lockfile | `composer.lock` / `pnpm-lock.yaml` |
 | SBOM | CycloneDX 1.5+ JSON，随包签名归档 |
 

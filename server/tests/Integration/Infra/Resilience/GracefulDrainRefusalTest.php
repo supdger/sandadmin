@@ -94,8 +94,7 @@ final class GracefulDrainRefusalTest extends TestCase
     {
         $base = sys_get_temp_dir() . '/gd-refusal-' . bin2hex(random_bytes(6));
         $serverDir = $base . '/server';
-        $jwtDir = $serverDir . '/config/plugin/tinywan/jwt';
-        foreach ([$base . '/tools', $serverDir . '/vendor', $serverDir . '/runtime', $jwtDir] as $dir) {
+        foreach ([$base . '/tools', $serverDir . '/vendor', $serverDir . '/runtime'] as $dir) {
             if (!mkdir($dir, 0700, true)) {
                 self::fail('无法创建 fixture 目录：' . $dir);
             }
@@ -135,7 +134,6 @@ final class GracefulDrainRefusalTest extends TestCase
             $base . '/placeholder.php' => $placeholderPhp,
             $serverDir . '/vendor/autoload.php' => "<?php\n",
             $serverDir . '/.sand-dev-build' => '',
-            $jwtDir . '/app.php' => "<?php\n\nreturn [];\n",
         ];
         foreach ($writes as $path => $content) {
             if (file_put_contents($path, $content, LOCK_EX) === false) {

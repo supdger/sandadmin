@@ -41,7 +41,7 @@ delivery-loop.md）。
 | 生成物：权限注册表 | `server/src/Contract/Generated/PermissionRegistry.php` | 权限码常量 + `CODES` + `TREE` + `ADMIN_CODES` + `MENU_KEYS` |
 | 生成物：MCP 工具表 | `server/src/Contract/Generated/McpToolRegistry.php` | `SPECS` 清单（name/title/desc/tier/permission/route/input_schema），不含 runner |
 | 生成物：错误码注册表 | `server/src/Contract/Generated/ErrorCodeRegistry.php` | 每码一个常量 + `HTTP_STATUS` 映射 + `ALL` 清单 |
-| 生成物：前端 TS 类型 | `web/src/api/v1/contract.generated.ts` | openapi-typescript 形状的 `paths`/`operations`/`ErrorCode` 联合类型 |
+| 生成物：前端 TS 类型 | `admin-web/src/api/v1/contract.generated.ts` | openapi-typescript 形状的 `paths`/`operations`/`ErrorCode` 联合类型 |
 | 生成物：测试骨架 | `server/tests/Contract/Generated/` | 每 tag 一个 `*ContractTest.php` + `ContractSurfaceTest.php` |
 | 契约测试套件 | `server/tests/Contract/` | phpunit 新增 `contract` 套件；kernel_api 用例 `KernelApiTest.php` |
 | 一致性报告 | `--report <path>` 输出 JSON | 默认 `var/contract-build-report.json`（var/ 不入仓） |
@@ -62,10 +62,10 @@ delivery-loop.md）。
 
 **理由：**
 
-- 契约是跨层的东西——它同时喂 `server/`（路由、注册表）、`web/`（TS
+- 契约是跨层的东西——它同时喂 `server/`（路由、注册表）、`admin-web/`（TS
   类型）、`server/tests/`（骨架）、插件生态（片段合并、kernel_api）。
   塞进 `server/` 里面会暗示「这是后端的私有物」，放仓根与 `server/`、
-  `web/`、`tools/`、`tests/` 平级最直白，也和 skill 里「openapi.yaml +
+  `admin-web/`、`tools/`、`tests/` 平级最直白，也和 skill 里「openapi.yaml +
   api-conventions.md 是契约权威」的提法对得上。
 - 插件包结构契约（contract.md §2）就是「包根放 manifest.json 这类总
   声明」，契约片段与 manifest.json 平级同目录，四类声明（OpenAPI 片段
@@ -169,7 +169,7 @@ x-error-codes: [ROLE_NAME_TAKEN, STALE_VERSION]
 | 权限注册表 | `server/src/Contract/Generated/PermissionRegistry.php` | `final class`，每码一个 `public const`（`USER_INDEX = 'system:user:index'`），加 `CODES`（全量清单）、`TREE`（权限树，顶掉 `RoleService::MENUS`）、`ADMIN_CODES`（顶掉 `UserService::ADMIN_CODES`）、`MENU_KEYS`（顶掉 MenuService 手写菜单 key） |
 | MCP 工具表 | `server/src/Contract/Generated/McpToolRegistry.php` | `SPECS`：与 `ToolSpec` 同形状的纯数组清单（runner 除外——runner 是代码不能生成，装配侧按 name 从手写 runner 表取，见设计点 5） |
 | 错误码注册表 | `server/src/Contract/Generated/ErrorCodeRegistry.php` | 每码一个常量 + `HTTP_STATUS` 映射 + `ALL` 清单；异常类、`ApiOutcome::fail`、`OrgDbMap` 约束翻译逐步改引用常量 |
-| 前端 TS 类型 | `web/src/api/v1/contract.generated.ts` | openapi-typescript 风格的纯类型声明：`paths` 映射 + `operations[operationId]` + `components.schemas` 接口 + `ErrorCode` 字符串联合类型。由 PHP 生成器直接吐 TS 文本（仓内自写，不引 openapi-typescript node 工具链——delivery-loop 明说「不引外部重工具链」）。只落 `web/`（React 目标前端）；sandadmin-artd 是现役 Vue 工程，接不接生成物归前端迁移另行决定 |
+| 前端 TS 类型 | `admin-web/src/api/v1/contract.generated.ts` | openapi-typescript 风格的纯类型声明：`paths` 映射 + `operations[operationId]` + `components.schemas` 接口 + `ErrorCode` 字符串联合类型。由 PHP 生成器直接吐 TS 文本（仓内自写，不引 openapi-typescript node 工具链——delivery-loop 明说「不引外部重工具链」）。只落 `admin-web/`（React 目标前端） |
 | 接口测试骨架 | `server/tests/Contract/Generated/` | 每 tag 一个 `<Tag>ContractTest.php` + 一张总表 `ContractSurfaceTest.php`；进 phpunit 新增 `contract` 套件 |
 
 **骨架怎么避免假绿/假红（这块要想清楚）：**
@@ -357,7 +357,7 @@ x-error-codes: [ROLE_NAME_TAKEN, STALE_VERSION]
 现状代码 `{data, request_id}` 是不一致的一方，收编代码而不是收编文档；
 ② 成功失败都带 `code`，前端分支只需要看一个字段，`x-error-codes` 的
 语义也干净（「信封 code 字段的取值域」）；③ 改动收口在
-`ApiOutcome::ok()` 一个函数 + 前端 `web/src/api` 成功判定处 +
+`ApiOutcome::ok()` 一个函数 + 前端 `admin-web/src/api` 成功判定处 +
 `tests/http-error-data-test.php` 预期，面不大但要前后端同步改（见风险
 节）。
 
@@ -550,7 +550,7 @@ dev 说明：dev 登录 5 条路由**不进 paths**——它们是开发构建�
 | 3 | 生成器 + 路由切换 | 六个生成器；route.php 改 require 生成表；route.generated.php 落仓 | 启动后 `Route::getRoutes()` 快照与现状 105 条逐条相等（写一次性比对脚本）；`php -l`、危险函数扫描、dev-only 门禁过 |
 | 4 | 权限/错误码消费面 | 控制器 `run()`/`requirePermission`/`FileHttp` 常量/`DisableCheckAccess`/`RoleService::MENUS`/`UserService::ADMIN_CODES`/`MenuService` 菜单 key 全部换 `PermissionRegistry::`/`ErrorCodeRegistry::` 常量 | grep 全仓不再出现 `system:`/`ROLE_` 等字面量散落在判定处（注册表文件与注解除外）；既有 unit/integration 全绿 |
 | 5 | MCP 消费面 | `dev 工具装配表::specs()` 改读 `McpToolRegistry` + runner 映射；ToolSpec.route 填 v1 路径 | dev 构建下 4 个工具行为不变（现有 MCP 测试全绿）；SPECS 与 x-mcp-tools 一致 |
-| 6 | 信封收口 | `ApiOutcome::ok()` 输出 `{code:"OK",message,data,request_id}`；`web/src/api` 成功判定改 `code === 'OK'`；`tests/http-error-data-test.php` 预期同步 | 全量 unit + 前端 vitest/tsc；手工冒烟一次登录→列表（确认前端不误判失败） |
+| 6 | 信封收口 | `ApiOutcome::ok()` 输出 `{code:"OK",message,data,request_id}`；`admin-web/src/api` 成功判定改 `code === 'OK'`；`tests/http-error-data-test.php` 预期同步 | 全量 unit + 前端 vitest/tsc；手工冒烟一次登录→列表（确认前端不误判失败） |
 | 7 | 插件收集与启动校验 | `--plugins`/默认收集；`plugin-routes.generated.json` 替换 scanDir 喂 Route::load；启动守卫比哈希；lifecycle 装/升/卸后调 `ContractBuild::collectPlugins()` | 用 `tests/Fixtures/plugin/` 夹具做装插件事务级用例：无片段 legacy 插件走 route.php 回退 + warning；有片段插件生成 route.generated.php；改片段不重跑收集 → 启动拒启 |
 | 8 | kernel_api 套件 | `FragmentCheck` + `KernelApiTest` + contract 套件进 phpunit.xml.dist | 套件在仓内绿；`php tools/contract-build --kernel-api ~/agent-work/grokbot/wf-code-1116/repo` 输出「缺 contract/openapi.yaml」被拒（演示 fail-closed） |
 | 9 | 测试骨架接入 | `tests/Contract/Generated/` 生成物落仓 + `contract` 套件；确定性用例四类断言跑通 | `--check` 通过；contract 套件绿；incomplete_operations 进 JSON 报告 |

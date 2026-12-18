@@ -5,9 +5,6 @@
 /docs/
 
 # Composer-generated private runtime configuration
-/sandadmin-artd/.env
-/sandadmin-artd/.env.development
-/server/config/plugin/tinywan/jwt/
 
 # Internal dev-process artifacts (repo-content-hygiene: not for repo consumers)
 /openspec/

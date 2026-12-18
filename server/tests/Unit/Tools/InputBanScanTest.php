@@ -109,7 +109,7 @@ final class InputBanScanTest extends TestCase
     public function testHtmlAddedLineWithoutSanitizerFlagged(): void
     {
         $content = "<template>\n  <div v-html=\"raw\"></div>\n</template>\n";
-        $hits = banScanHtmlFile('web/src/views/Demo.vue', $content, [2 => true]);
+        $hits = banScanHtmlFile('admin-web/src/views/Demo.vue', $content, [2 => true]);
         self::assertCount(1, $hits);
         self::assertSame('未消毒HTML渲染', $hits[0]['rule']);
         self::assertSame(2, $hits[0]['line']);
@@ -118,45 +118,44 @@ final class InputBanScanTest extends TestCase
     public function testHtmlExistingLineNotFlagged(): void
     {
         $content = "<template>\n  <div v-html=\"raw\"></div>\n</template>\n";
-        $hits = banScanHtmlFile('web/src/views/Demo.vue', $content, [1 => true]);
+        $hits = banScanHtmlFile('admin-web/src/views/Demo.vue', $content, [1 => true]);
         self::assertSame([], $hits);
     }
 
     public function testHtmlSanitizedFileAllowed(): void
     {
         $content = "import DOMPurify from 'dompurify';\nconst html = DOMPurify.sanitize(raw);\n<div v-html=\"html\"></div>\n";
-        $hits = banScanHtmlFile('sandadmin-artd/src/Demo.tsx', $content, [3 => true]);
+        $hits = banScanHtmlFile('admin-web/src/Demo.tsx', $content, [3 => true]);
         self::assertSame([], $hits);
     }
 
     public function testHtmlPatternsAndIndexHtml(): void
     {
         $content = "el.innerHTML = raw;\n";
-        self::assertCount(1, banScanHtmlFile('web/index.html', $content, true));
+        self::assertCount(1, banScanHtmlFile('admin-web/index.html', $content, true));
         $content = "const h = escapeHtml(raw);\n";
-        self::assertSame([], banScanHtmlFile('web/index.html', $content, true));
+        self::assertSame([], banScanHtmlFile('admin-web/index.html', $content, true));
     }
 
     public function testFrontendPathScope(): void
     {
-        self::assertTrue(banIsFrontendPath('web/src/a.vue'));
-        self::assertTrue(banIsFrontendPath('sandadmin-artd/index.html'));
-        self::assertFalse(banIsFrontendPath('web/package.json'));
+        self::assertTrue(banIsFrontendPath('admin-web/src/a.vue'));
+        self::assertFalse(banIsFrontendPath('admin-web/package.json'));
         self::assertFalse(banIsFrontendPath('tools/x.ts'));
     }
 
     public function testParseDiffCollectsAddedLines(): void
     {
         $diff = <<<'DIFF'
-            diff --git a/web/src/A.vue b/web/src/A.vue
-            --- a/web/src/A.vue
-            +++ b/web/src/A.vue
+            diff --git a/admin-web/src/A.vue b/admin-web/src/A.vue
+            --- a/admin-web/src/A.vue
+            +++ b/admin-web/src/A.vue
             @@ -10,0 +11,2 @@
             +<div v-html="x"></div>
             +ok
             DIFF;
         $added = banParseDiff($diff);
-        self::assertTrue($added['web/src/A.vue'][11] ?? false);
-        self::assertTrue($added['web/src/A.vue'][12] ?? false);
+        self::assertTrue($added['admin-web/src/A.vue'][11] ?? false);
+        self::assertTrue($added['admin-web/src/A.vue'][12] ?? false);
     }
 }

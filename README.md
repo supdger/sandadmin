@@ -2,7 +2,7 @@
 
 SandAdmin 1.x 是基于 Webman/Workerman 常驻内存模型的 PHP 企业后台框架。本仓包含宿主后端、1.x 管理端前端、插件目录与工程门禁；目标是在安全、稳定、性能和 AI 开发闭环上对标一流后台框架，而不是沿用 0.x 的双前端、双安装器形态。
 
-> **版本状态**：1.x 仍在开发与验证中，尚未形成 1.0 稳定性承诺。仓库同时保留退役中的 0.x 兼容载荷；本文、 [DEPLOYMENT.md](DEPLOYMENT.md) 与 [SUPPORT.md](SUPPORT.md) 写的是 1.x 目标口径。涉及实际发布的版本能力与已验证范围，以对应 Release、CHANGELOG 和发布验收证据为准。
+> **版本状态**：1.x 仍在开发与验证中，尚未形成 1.0 稳定性承诺。0.x 兼容载荷已从主仓清退；本文、[DEPLOYMENT.md](DEPLOYMENT.md) 与 [SUPPORT.md](SUPPORT.md) 写的是 1.x 目标口径。涉及实际发布的版本能力与已验证范围，以对应 Release、CHANGELOG 和发布验收证据为准。
 
 ## 仓库结构
 
@@ -11,13 +11,10 @@ SandAdmin 1.x 是基于 Webman/Workerman 常驻内存模型的 PHP 企业后台�
 | `server/src/` | 1.x 内核权威源码（应用、契约、领域、HTTP、基础设施、模块、任务） |
 | `server/app/` | Webman 宿主薄壳与进程装配 |
 | `server/database/migrations/` | 宿主迁移；由统一迁移执行器按账本执行 |
-| `web/` | 唯一 1.x 管理端前端（React 19 + Semi Design），插件前端构建期集成 |
-| `server/plugin/` | Composer 或插件安装产生的运行目录，不是源码权威 |
+| `admin-web/` | 唯一 1.x 管理端前端（React 19 + Semi Design），插件前端构建期集成 |
+| `server/plugin/` | 尚未发布到 Packagist 的自有后端插件源码归位处；不是 `vendor/` 或第三方运行产物副本 |
 | `contract/` | OpenAPI 与接口约定权威来源 |
 | `catalog.json` | 可选插件目录元数据；1.x 契约以 `kernel_api` 区间为准 |
-| `sandadmin-artd/` | 退役中的 0.x Vue3 前端，不接收新页面 |
-| `supdger/sand-core` | 旧兼容层（legacy），不接收新功能 |
-| `supdger/sand-package` | 下线中的旧安装器，能力收进内核 PackageOps |
 
 ## 能力与边界速览
 
@@ -28,7 +25,7 @@ SandAdmin 1.x 是基于 Webman/Workerman 常驻内存模型的 PHP 企业后台�
 | 数据库 | PostgreSQL 15+ 与 MySQL 8.4 LTS+ 双库写法，统一连接、迁移和编号规则 | 不支持更低版本；SQLite 不进服务端；分布式数据库暂不承诺 |
 | 异步任务 | 任务队列、定时任务、通知与审计归内核 | 工作流引擎不进内核，SandWorkflow 是独立插件 |
 | AI 能力 | SandAI 是 1.x 内置 AI 能力，经框架 MCP 与权限审计边界接入 | SandAI 不需要也不支持 MySQL；宿主为 MySQL 时须另接 PostgreSQL 给 SandAI，否则仅该能力不可用 |
-| 前端 | `web/` React 19 + Semi Design 单栈，插件前端随构建期集成 | `sandadmin-artd/`、Element Plus、Arco Design 和在线发布前端源码均退役 |
+| 前端 | `admin-web/` React 19 + Semi Design 单栈，插件前端随构建期集成 | Element Plus、Arco Design 和在线发布前端源码均不进入 1.x |
 | 可观测与安全 | 结构化日志、请求号、健康检查、限流、密钥、插件签名与审计是 1.x 基线 | 未压测、未演练、未审计通过前不作为生产稳定性承诺 |
 
 ## 明确不支持
@@ -48,7 +45,7 @@ SandAdmin 1.x 是基于 Webman/Workerman 常驻内存模型的 PHP 企业后台�
 - 机器令牌不能直接执行高危动作；高危写一律生成待确认请求，由人按 sudo/再验证流程批准。
 - 不支持第二本迁移账本、插件私有迁移执行器、int 时间戳或 `*_at` 时间列命名；业务代码不支持 `SELECT *` 和非 `fieldMap` 白名单字段读写。
 - 前端不再调用 `/core`、`/tool` 旧路由；1.x 接口以 OpenAPI 契约和 v1 路由为准。
-- 不支持 `sandadmin-artd/` 继续承接新页面，也不支持 zip 内拷贝 `sandadmin-artd/` 目录树作为 1.x 插件前端发布方式；替代方式是插件自带 `web/` 前端源并由宿主构建期收集。
+- 不支持 zip 内拷贝整棵前端源码目录作为 1.x 插件前端发布方式；替代方式是插件自带 `admin-web/` 前端源并由宿主构建期收集。
 
 更完整的部署边界、替代方案与升级纪律见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
@@ -56,7 +53,7 @@ SandAdmin 1.x 是基于 Webman/Workerman 常驻内存模型的 PHP 企业后台�
 
 - PHP >= 8.4（`server/composer.json` 的平台约束）；
 - PostgreSQL 15+ 或 MySQL 8.4 LTS+；
-- 前端构建使用 Node.js 与 pnpm，版本以 `web/package.json`、CI workflow 与 [web/README.md](web/README.md) 为准；
+- 前端构建使用 Node.js 与 pnpm，版本以 `admin-web/package.json`、CI workflow 与 [admin-web/README.md](admin-web/README.md) 为准；
 - Redis 只在会话、缓存或限流实际选择 Redis 驱动时必需；
 - 生产部署必须显式配置环境、密钥、发号器节点、站点源、可信代理与实例数，见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
@@ -64,7 +61,7 @@ SandAdmin 1.x 是基于 Webman/Workerman 常驻内存模型的 PHP 企业后台�
 
 ```bash
 cd server && composer install
-cd ../web && pnpm install --frozen-lockfile
+cd ../admin-web && pnpm install --frozen-lockfile
 pnpm dev
 ```
 
@@ -72,9 +69,10 @@ pnpm dev
 
 ## 插件开发与分发
 
-- 插件开发先看 `.agents/skills/sandadmin1x-plugin/references/contract.md` 与 `packaging.md`，再看根目录 `catalog.json` 的登记形态；不要再看 sand-package 的旧安装器文档。
+- 插件开发先看 `.agents/skills/sandadmin1x-plugin/references/contract.md` 与 `packaging.md`，再看根目录 `catalog.json` 的登记形态。
 - 插件是独立仓库、zip 分发、catalog 元数据登记、真实签名校验的功能包。zip 内禁止 `vendor/`、`node_modules/`、`install.sql`/`update.sql`/`uninstall.sql` 和“解包即执行”入口。
-- 1.x 插件后端源码放 `server/`、前端源码放 `web/`；宿主前端构建期收集插件前端。历史上 `extra.sandadmin.frontend-path` 指向 `sandadmin-artd`、`sand-publish` 复制前端源码、zip 内携带 `sandadmin-artd/` 目录树的约定都属于 0.x 退役兼容链，不用于新插件。
+- 1.x 插件后端源码放 `server/`、前端源码放 `admin-web/`；宿主前端构建期收集插件前端。尚未发布到 Packagist 的自有后端插件源码只归位到宿主的 `server/plugin/`，不得放进 `vendor/`。
+- `supdger/sand-spatial` 与 `supdger/sand-oa` 已各自独立建仓，主仓不保留重复副本；插件变更在对应独立仓库进行。
 - 插件兼容性按 `kernel_api_min` / `kernel_api_max` 语义化区间声明；旧 `host_min` 单版本号只是 0.x 目录兼容字段，不是 1.x 契约目标。
 
 ## 文档入口
@@ -84,7 +82,7 @@ pnpm dev
 - [安全漏洞报告](SECURITY.md)
 - [发布验收清单](RELEASE-CHECKLIST.md)
 - [后端说明](server/README.md)
-- [前端说明](web/README.md)
+- [前端说明](admin-web/README.md)
 - [AI 开发入口](AGENTS.md)
 
 ## 来源与许可证

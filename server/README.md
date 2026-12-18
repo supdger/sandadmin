@@ -2,7 +2,7 @@
 
 此目录是 SandAdmin 的 Webman/Workerman 后端宿主。1.x 内核权威源码在 `src/`，`app/` 是宿主薄壳，`config/`、`public/`、`support/`、`start.php`、`composer.json`、`.env.example` 支撑运行。SandAdmin 衍生自 SaiAdmin 6.x 并独立维护，不是 SaiAdmin 官方发行版。
 
-当前仓库仍处在 0.x 向 1.x 迁移期：`supdger/sand-core` 是 legacy 兼容层，不接收新功能；`supdger/sand-package` 是下线中的旧安装器，能力收进内核 PackageOps。Composer 可能把它们发布到 `plugin/sandadmin/`、`plugin/sandpackage/` 等运行目录，这些目录不是 1.x 内核源码权威，也不是新插件开发位置。
+0.x 的 `supdger/sand-core` 与 `supdger/sand-package` 载荷已从主仓依赖清退。`plugin/` 预留给尚未发布到 Packagist 的自有后端插件源码，不是 Composer `vendor/`，也不是第三方运行产物副本。
 
 `deploy/systemd/` 保存示例 systemd 单元；`bin/` 保存迁移与任务 CLI；`tests/` 保存宿主验证入口。Composer 安装不创建数据库、不执行迁移、不启停服务。数据库、部署边界、生产配置和升级回退见根目录 [DEPLOYMENT.md](../DEPLOYMENT.md)；支持周期和弃用政策见 [SUPPORT.md](../SUPPORT.md)。
 
@@ -16,11 +16,9 @@
 
 Webman 是本项目使用的底层框架；其框架文档可在 [Webman 文档](https://webman.workerman.net/) 获取。框架的来源和授权不能替代 SandAdmin、SaiAdmin 及其他第三方组件的署名要求，完整说明见根目录 [NOTICE](../NOTICE)。
 
-## 插件开发与退役链路
+## 插件开发
 
-插件开发者不要按 sand-package 旧安装器文档或 `plugin/` 运行目录理解 1.x 契约；先看根仓 `.agents/skills/sandadmin1x-plugin/references/contract.md` 与 `packaging.md`，再核对根 `catalog.json`。1.x 插件使用包内 `server/` 后端源与 `web/` 前端源，由宿主前端构建期收集。
-
-`composer.json` 中 `extra.sandadmin.frontend-path` 指向 `sandadmin-artd`、`support/sand-publish.php` 复制前端源码、zip 内携带或拷贝 `sandadmin-artd/` 目录树，均属于 0.x 迁移期兼容链，已退役为旧约定；不要为新插件或新页面沿用。
+插件开发者先看根仓 `.agents/skills/sandadmin1x-plugin/references/contract.md` 与 `packaging.md`，再核对根 `catalog.json`。1.x 插件使用包内 `server/` 后端源与 `admin-web/` 前端源，由宿主前端构建期收集；未发包的自有后端插件源码只能放在 `server/plugin/`，不得放进 `vendor/`。
 
 
 ## 数据库连接安全

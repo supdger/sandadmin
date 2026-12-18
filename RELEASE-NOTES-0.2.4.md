@@ -28,8 +28,8 @@
   - 并发与幂等：组织创建幂等键落库；部门编辑与菜单改名按 `base_version` 乐观锁拦截并发冲突；选项组被插件或业务引用时禁止删除（新增 `dict_item_ref` 引用追踪）。
   - 卸载插件且选择保留数据时停用其定时任务与扩展覆盖（`suspend_time`），重新安装后恢复。
 - 前端
-  - `sandadmin-artd` 管理端交互收口：操作列与确认弹窗统一、空状态与只读文案、状态标签统一为「已停用」、附件删除提示带文件名、侧栏菜单跟随改名与显隐、系统更新页区分「环境不支持 / 检查详情隐藏」两态、升级进度未达终态时封顶 90%、开发页面以 `dev=1` 参数门控等；补 ESLint 9 flat 配置并修复 vue-tsc 报错。
-  - 新增 `web/` 目录：SandAdmin 1.x 管理前端（React 19 + TypeScript + Vite + Semi Design + Tailwind，内置 MSW mock 可脱离后端独立开发）。该工程为开发中预览，本版本的安装与发布仍以 `sandadmin-artd` 为准。
+  - `旧 Vue 前端` 管理端交互收口：操作列与确认弹窗统一、空状态与只读文案、状态标签统一为「已停用」、附件删除提示带文件名、侧栏菜单跟随改名与显隐、系统更新页区分「环境不支持 / 检查详情隐藏」两态、升级进度未达终态时封顶 90%、开发页面以 `dev=1` 参数门控等；补 ESLint 9 flat 配置并修复 vue-tsc 报错。
+  - 新增 `admin-web/` 目录：SandAdmin 1.x 管理前端（React 19 + TypeScript + Vite + Semi Design + Tailwind，内置 MSW mock 可脱离后端独立开发）。该工程为开发中预览，本版本的安装与发布仍以 `旧 Vue 前端` 为准。
 - 插件市场目录
   - 跟进发布 SandIAM 至 0.9.5、SandAI 至 0.4.8、sandworkflow 1.0.8、SandLicense 0.1.2 等版本。
 - 工程治理
@@ -38,7 +38,7 @@
 ### 升级说明
 
 - 依赖锁定：`server/composer.json` 约束为 `supdger/sand-core ^0.2.10`、`supdger/sand-package ^0.2.26`；随本版发布的 `server/composer.lock` 按该约束锁定 supdger/sand-core 0.2.10、supdger/sand-package 0.2.26，`composer install` 即消费锁定组合。
-  - 受管前端载荷与 sand-package 0.2.26 对齐：`sandadmin-artd` 仓内受管文件随包发布，与包内清单一致，发版时 PHP 包与前端载荷版本相同。
+  - 受管前端载荷与 sand-package 0.2.26 对齐：`旧 Vue 前端` 仓内受管文件随包发布，与包内清单一致，发版时 PHP 包与前端载荷版本相同。
 - 数据库迁移（0004–0007）：本仓 `server/database/migrations/` 附带四个宿主迁移，均标注 release_version 1.1.0，由迁移执行器自动执行——每个迁移在一个事务里运行，失败整体回滚，无需手工执行 SQL。
   - 0004–0006 为兼容迁移（兼容标记 compatible）：0004 加宽公告 `level` 列；0005 新增 `sand_system_dict_item_ref` 引用追踪表；0006 为 `sand_system_schedule` 与 `sand_system_plugin_extension` 增加 `suspend_time`。
   - 0007 为破坏性迁移（兼容标记 breaking），只改 `sand_system_metric_sample`：列改名（如 `sample_time` → `collected_time`、`cpu_percent` → `cpu_usage_percent`），并把字节列换算进 MB/GB 新列——换算丢精度、不能逆向，旧代码读不了新列名。
@@ -47,6 +47,6 @@
     2. 回退时程序代码和数据库一起回退到备份，不能只回退代码（旧代码读不了新列名）。
     3. 升级后检查监控页能正常出数据。
 - 沿用既有规则：从低于 Sand Core 0.2.7 升级的实例（含自 0.2.3 升级，其锁定 Core 0.2.4）仍须在目标库手动执行一次幂等的 `server/plugin/sandadmin/db/update-0.2.7.pgsql`（该文件随 sand-core 包发布），并立即修改仍在使用的旧默认口令（详见 README）。
-- 前端：`sandadmin-artd` 管理端按 pnpm 11.19.0 经 `pnpm install --frozen-lockfile` 与 `pnpm build` 构建验证后随本版发布，受管前端文件与包内清单一致；已有实例更新依赖后需重新构建并发布管理端。源码随包发布、以仓库内锁定载荷为准。
+- 前端：`旧 Vue 前端` 管理端按 pnpm 11.19.0 经 `pnpm install --frozen-lockfile` 与 `pnpm build` 构建验证后随本版发布，受管前端文件与包内清单一致；已有实例更新依赖后需重新构建并发布管理端。源码随包发布、以仓库内锁定载荷为准。
 
 源码下载沿用 GitHub Source code ZIP/tar.gz；新实例按 README 正常 composer install。此发布不自动部署或升级已有宿主。

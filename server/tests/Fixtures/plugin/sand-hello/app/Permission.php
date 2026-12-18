@@ -7,7 +7,7 @@ declare(strict_types=1);
 
 namespace plugin\sandhello\app;
 
-// 注解形状对齐 sand-core 的 plugin\sandadmin\service\Permission；
+// 注解形状对齐插件权限注解扫描夹具；
 // 夹具自持一份，kernel_api 校验只按文本提取码字面量，不做反射。
 #[\Attribute(\Attribute::TARGET_METHOD | \Attribute::TARGET_CLASS)]
 final class Permission

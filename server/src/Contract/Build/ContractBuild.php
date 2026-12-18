@@ -19,7 +19,7 @@ use Sandadmin\Contract\KernelApi\RuntimeCheck;
  *   server/config/plugin-routes.generated.json   插件路由入口清单
  *   server/src/Contract/Generated/*.php          三张注册表
  *   server/resource/translations/zh_CN/error.php 错误码默认文案包
- *   web/src/api/v1/contract.generated.ts         前端契约类型
+ *   admin-web/src/api/v1/contract.generated.ts         前端契约类型
  *   server/tests/Contract/Generated/*.php        测试骨架
  *   server/plugin/<app>/config/route.*           契约插件的自身路由表
  *
@@ -136,7 +136,7 @@ final class ContractBuild
             PhpEmit::emitErrorRegistry($catalog, $sourceLabels, $sourceHash);
         $artifacts['server/resource/translations/zh_CN/error.php'] =
             PhpEmit::emitErrorTranslations($catalog, $sourceLabels, $sourceHash);
-        $artifacts['web/src/api/v1/contract.generated.ts'] =
+        $artifacts['admin-web/src/api/v1/contract.generated.ts'] =
             TsEmit::emit($allOps, $catalog, $permissions, $tools, $sourceLabels, $sourceHash);
 
         foreach (SkeletonEmit::emitAll($docs, $sourceLabels, $sourceHash) as $rel => $content) {
