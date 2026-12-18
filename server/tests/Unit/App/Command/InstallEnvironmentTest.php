@@ -81,6 +81,15 @@ final class InstallEnvironmentTest extends TestCase
         self::assertSame('pgsql://sand%40example:p%40ss%2Fw%20ord@127.0.0.1:5432/sandadmin', $url);
     }
 
+    public function testRenderEnvKeepsLiteralDotenvSubstitutionText(): void
+    {
+        $rendered = InstallEnvironment::renderEnv(['DB_PASSWORD' => 'pre${APP_ENV}-x']);
+
+        self::assertStringContainsString('DB_PASSWORD="pre\\${APP_ENV}-x"', $rendered);
+        file_put_contents($this->file, $rendered);
+        self::assertSame('pre${APP_ENV}-x', InstallEnvironment::parseEnvFile($this->file)['DB_PASSWORD']);
+    }
+
     public function testGeneratedPasswordMeetsInstallerRule(): void
     {
         $password = InstallEnvironment::generatePassword();
