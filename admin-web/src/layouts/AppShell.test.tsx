@@ -11,6 +11,7 @@ import '@/i18n/i18n';
 import { env } from '@/config/env';
 import { clearToken, getToken, setToken } from '@/lib/authToken';
 import { server } from '@/mocks/server';
+import { resetLayoutSettings, setLayoutMode } from '@/stores/layout';
 import { AppShell } from './AppShell';
 
 // jsdom has no ResizeObserver; Semi's observer component needs a no-op stub.
@@ -33,7 +34,7 @@ if (typeof Range !== 'undefined' && !Range.prototype.getBoundingClientRect) {
 const base = env.apiBaseUrl;
 const v1 = `${env.apiBaseUrl}/admin/v1`;
 
-function mockMe() {
+function mockMe(permissions: string[] = ['*']) {
   server.use(
     http.get(`${v1}/me`, () =>
       HttpResponse.json({ code: 'OK',
@@ -49,7 +50,7 @@ function mockMe() {
           is_admin: false,
           is_super: false,
           must_change_password: false,
-          permissions: ['*'],
+          permissions,
           dept_id: null,
           dept_name: null,
           post_id: null,
@@ -74,6 +75,8 @@ function renderShell(entry = '/') {
     { path: '/preferences', element: <div>偏好页内容</div> },
     { path: '/profile', element: <div>个人设置页</div> },
     { path: '/notifications', element: <div>消息页</div> },
+    { path: '/data/dict', element: <div>选项页内容</div> },
+    { path: '/data/file', element: <div>文件页内容</div> },
   ];
   const router = createMemoryRouter(
     [
@@ -105,6 +108,7 @@ describe('AppShell', () => {
     clearToken();
     localStorage.removeItem('sandadmin.theme');
     document.body.removeAttribute('theme-mode');
+    resetLayoutSettings();
   });
 
   it('renders the menu, current page and copyright footer', async () => {
@@ -128,6 +132,55 @@ describe('AppShell', () => {
     expect(screen.getByText('首页内容')).toBeInTheDocument();
     expect(screen.getByText(env.copyright)).toBeInTheDocument();
     expect(await screen.findByText('管理员')).toBeInTheDocument();
+  });
+
+  it('filters mixed-layout sidebar children by permission', async () => {
+    setToken('mock-viewer-token');
+    mockMe(['system:dict:index']);
+    server.use(
+      http.get(`${v1}/me/menus`, () =>
+        HttpResponse.json({ code: 'OK',
+          data: {
+            menu_version: 1,
+            items: [
+              {
+                key: 'data',
+                type: 'group',
+                title: '数据管理',
+                icon: 'dict',
+                path: null,
+                url: null,
+                children: [
+                  {
+                    key: 'system:dict',
+                    type: 'page',
+                    title: '选项管理',
+                    icon: null,
+                    path: '/data/dict',
+                    url: null,
+                  },
+                  {
+                    key: 'system:file',
+                    type: 'page',
+                    title: '文件管理',
+                    icon: null,
+                    path: '/data/file',
+                    url: null,
+                  },
+                ],
+              },
+            ],
+          },
+          request_id: 't',
+        }),
+      ),
+    );
+    setLayoutMode('mix');
+
+    renderShell('/data/dict');
+
+    expect(await screen.findByText('选项管理')).toBeInTheDocument();
+    expect(screen.queryByText('文件管理')).not.toBeInTheDocument();
   });
 
   it('toggles the theme attribute and persists the choice locally only', async () => {

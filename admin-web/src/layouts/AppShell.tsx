@@ -1,7 +1,4 @@
 import { Layout, Typography } from '@douyinfe/semi-ui';
-import { useQuery } from '@tanstack/react-query';
-
-import { getMyMenus, MY_MENUS_QUERY_KEY } from '@/api/v1/me';
 import { AppLogo } from '@/components/layout/AppLogo';
 import { BackToTop } from '@/components/layout/BackToTop';
 import { GlobalMount } from '@/components/layout/GlobalMount';
@@ -12,6 +9,7 @@ import { MixedMenu } from '@/components/layout/MixedMenu';
 import { PageContent } from '@/components/layout/PageContent';
 import { SidebarMenu } from '@/components/layout/SidebarMenu';
 import { useActiveTopMenu } from '@/components/layout/useActiveTopMenu';
+import { useMyMenus } from '@/components/layout/useMyMenus';
 import { WorkTabs } from '@/components/layout/WorkTabs';
 import { GlobalLoading } from '@/components/GlobalLoading';
 import { env } from '@/config/env';
@@ -31,17 +29,13 @@ const siderStyle = {
 /**
  * Shell：顶栏、菜单三形态（侧边/顶部/混合）、多标签、全局件的
  * 挂载与布局。菜单树、面包屑、通知、主题等细节都在各自组件里；
- * 这里保留 /me/menus 查询供访问上报与混合布局的一级栏目判断。
+ * 这里复用同一个菜单查询做混合布局的一级栏目判断。
  */
 export function AppShell() {
   const { sidebarCollapsed: collapsed, layoutMode } = useLayoutSettings();
   const { tabsEnabled } = useGlobalUi();
 
-  const menus = useQuery({
-    queryKey: MY_MENUS_QUERY_KEY,
-    queryFn: getMyMenus,
-    staleTime: 60_000,
-  });
+  const menus = useMyMenus();
 
   const menuItems = menus.data?.items ?? [];
   const activeTop = useActiveTopMenu(menuItems);
