@@ -17,6 +17,7 @@ use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\UserService;
 use Sandadmin\Tests\Integration\Module\Org\OrgCase;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
 /** 真实账号口令闭环：初始化、登录、签发服务端会话、登出吊销。 */
 final class AuthFlowTest extends OrgCase
@@ -27,6 +28,7 @@ final class AuthFlowTest extends OrgCase
         if (!isset($this->conn)) {
             return;
         }
+        IntegrationSnowflakeFactory::ensureRuntime();
         $this->conn->executeStatement('DELETE FROM sand_system_session');
         $this->conn->executeStatement('DELETE FROM sand_system_login_log');
         $this->conn->executeStatement('DELETE FROM sand_system_installation');
