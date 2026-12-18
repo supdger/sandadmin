@@ -69,7 +69,12 @@ php "$ROOT/tools/strip-dev.php" "$SRC"
 printf '%s\n' '{"build_kind":"compiled"}' > "$SRC/server/build-manifest.json"
 
 echo "== 3/8 composer install --no-dev --optimize-autoloader"
+# webman/console 的安装骨架在部分环境会覆盖 server/webman；先保住仓内入口，
+# composer 结束后立即恢复，保证安装命令的预检分流不进包丢失。
+cp -p "$SRC/server/webman" "$WORK/sand-webman"
 ( cd "$SRC/server" && composer install --no-dev --optimize-autoloader --no-interaction )
+cp -p "$WORK/sand-webman" "$SRC/server/webman"
+rm -f "$WORK/sand-webman"
 
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
@@ -193,6 +198,21 @@ php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --check-classmap
 echo "== 7/8 自检：PHP 语法与 dev-only 引用扫描"
 find "$SRC" -name '*.php' -not -path '*/vendor/*' -not -path '*/node_modules/*' -print0 \
     | xargs -0 -n 50 php -l > /dev/null
+# 发布包里的安装命令必须仍在完整框架引导前分流；缺 .env 时应返回非零并给安装提示，
+# 而不是先撞上发号/数据库启动门禁，或被 Composer 骨架覆盖后丢失退出码。
+set +e
+doctor_output="$(cd "$SRC/server" && php webman sand:doctor 2>&1)"
+doctor_code=$?
+set -e
+if [ "$doctor_code" -eq 0 ] || ! printf '%s' "$doctor_output" | grep -q 'FAIL .env 文件'; then
+    echo "FAIL 发布包 sand:doctor 未保留安装前预检分流" >&2
+    exit 1
+fi
+if ! (cd "$SRC/server" && php webman sand:install --help 2>/dev/null | grep -q '单机最小化一键初始化'); then
+    echo "FAIL 发布包 sand:install 入口不可用" >&2
+    exit 1
+fi
+echo "PASS 发布包安装命令保留预检分流与非零退出码"
 php "$ROOT/tools/check-dev-refs.php" --dir "$SRC"
 # 前端产物已并入 server/public，免登录入口断言对全包再扫一遍
 php "$ROOT/tools/check-no-dev-login.php" --dir "$SRC"
