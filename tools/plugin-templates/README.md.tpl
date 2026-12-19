@@ -4,7 +4,7 @@
 
 ## 已包含
 
-- `manifest.json`：MIT 许可、1.x 内核兼容范围、双库声明、依赖与权限码。
+- `manifest.json`：MIT 许可、1.x 内核兼容范围、双库声明与权限码；插件间依赖按需加 `requires`，格式是 `"插件标识": "最低版本,最高版本"`。
 - `contract/openapi.yaml`：后台接口契约片段，路径在 `/api/admin/v1/plugin/{{PLUGIN_CODE}}/` 下。
 - `src/Controller/ExampleController.php` 与 `src/Service/ExampleService.php`：最小后端例子。
 - `database/migrations/`：PostgreSQL 15+ 与 MySQL 8.4+ 都能执行的建表模板和测试回退模板。

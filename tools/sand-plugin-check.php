@@ -63,6 +63,21 @@ function compareSemver(string $left, string $right): int
     return 0;
 }
 
+function validRangeText(string $range): bool
+{
+    $ends = explode(',', $range);
+    if (count($ends) !== 2) {
+        return false;
+    }
+    $min = trim($ends[0]);
+    $max = trim($ends[1]);
+    if (!validSemver($min) || !validSemver($max)) {
+        return false;
+    }
+
+    return compareSemver($min, $max) <= 0 && explode('.', $min)[0] === explode('.', $max)[0];
+}
+
 function pluginStem(string $app): string
 {
     $stem = str_starts_with($app, 'sand-') ? substr($app, 5) : $app;
@@ -126,12 +141,18 @@ function checkManifest(string $pluginDir, array &$problems): void
     }
 
     $requires = $manifest['requires'] ?? null;
-    if (!is_array($requires)) {
-        addProblem($problems, 'manifest.requires 必须是对象（无依赖时写空对象）');
-    } else {
-        foreach ($requires as $dep => $range) {
-            if (!is_string($dep) || preg_match('/^[a-z0-9]+(-[a-z0-9]+)*$/', $dep) !== 1 || !is_string($range)) {
-                addProblem($problems, 'manifest.requires 含非法依赖声明');
+    if ($requires !== null) {
+        if (!is_array($requires) || $requires === [] || array_is_list($requires)) {
+            addProblem($problems, 'manifest.requires 必须是非空对象；无依赖时省略该字段');
+        } else {
+            foreach ($requires as $dep => $range) {
+                if (!is_string($dep) || preg_match('/^[a-z0-9]+(-[a-z0-9]+)*$/', $dep) !== 1) {
+                    addProblem($problems, 'manifest.requires 的插件标识非法');
+                    continue;
+                }
+                if (!is_string($range) || !validRangeText($range)) {
+                    addProblem($problems, 'manifest.requires[' . $dep . '] 区间非法：写法是 "min,max"，min ≤ max 且不跨主版本');
+                }
             }
         }
     }

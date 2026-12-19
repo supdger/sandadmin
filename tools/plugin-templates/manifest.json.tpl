@@ -11,8 +11,7 @@
   "database_requirements": {
     "pgsql": ">=15",
     "mysql": ">=8.4"
-  },
-  "requires": {}{{AI_SECTION}},
+  }{{AI_SECTION}},
   "permissions": [
     "{{PERMISSION}}"
   ],

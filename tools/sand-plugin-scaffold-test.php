@@ -97,6 +97,21 @@ try {
     mustPass($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), '插件合规体检');
     mustPass($php . ' ' . escapeshellarg($pluginDir . '/tests/ExampleTest.php'), '生成插件自测');
 
+    $manifestFile = $pluginDir . '/manifest.json';
+    $manifestRaw = file_get_contents($manifestFile);
+    $manifest = is_string($manifestRaw) ? json_decode($manifestRaw, true) : null;
+    if (!is_array($manifest)) {
+        throw new RuntimeException('生成的 manifest.json 无法解析');
+    }
+    $manifest['requires'] = ['sand-other' => '1.0'];
+    file_put_contents($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    $lines = [];
+    $status = runCommand($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), $lines);
+    if ($status === 0) {
+        throw new RuntimeException('非法依赖区间未被体检拦截');
+    }
+    file_put_contents($manifestFile, $manifestRaw);
+
     $rogue = $pluginDir . '/vendor/rogue/package';
     if (!mkdir($rogue, 0755, true) && !is_dir($rogue)) {
         throw new RuntimeException('无法制造 vendor 负例');
