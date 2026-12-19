@@ -28,6 +28,40 @@ final class SetupEnvironmentTest extends TestCase
         self::assertSame('/etc/db-ca.pem', $values['DB_TLS_CA'] ?? null);
     }
 
+    public function testExistingDeploymentValuesArePreserved(): void
+    {
+        $values = SetupEnvironment::defaultEnv(
+            [
+                'DB_TYPE' => 'pgsql',
+                'DB_HOST' => 'db.internal',
+                'DB_PORT' => '5432',
+                'DB_NAME' => 'sandadmin',
+                'DB_USER' => 'sandadmin',
+                'DB_PASSWORD' => '',
+            ],
+            [
+                'SANDADMIN_SERVER_PORT' => '9999',
+                'SANDADMIN_WEB_WORKERS' => '4',
+                'SAND_SITE_ORIGIN' => 'https://admin.example.com',
+                'APP_ENV' => 'production',
+            ],
+            'http://127.0.0.1:9999',
+        );
+
+        self::assertSame('9999', $values['SANDADMIN_SERVER_PORT'] ?? null);
+        self::assertSame('4', $values['SANDADMIN_WEB_WORKERS'] ?? null);
+        self::assertSame('https://admin.example.com', $values['SAND_SITE_ORIGIN'] ?? null);
+        self::assertSame('production', $values['APP_ENV'] ?? null);
+        self::assertSame('db.internal', $values['DB_HOST'] ?? null);
+    }
+
+    public function testRequestOriginFillsMissingSiteOrigin(): void
+    {
+        $values = SetupEnvironment::defaultEnv([], [], 'https://setup.example.com');
+
+        self::assertSame('https://setup.example.com', $values['SAND_SITE_ORIGIN'] ?? null);
+    }
+
     public function testDiscreteValuesBeatDatabaseUrl(): void
     {
         $values = SetupEnvironment::databaseValues([

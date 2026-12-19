@@ -232,18 +232,16 @@ final class SetupService
         $lockHandle = $this->acquireInstallingLock();
         try {
             $this->assertNotInstalled();
-            $env = SetupEnvironment::defaultEnv($database);
-            if ($siteOrigin !== null) {
-                $env['SAND_SITE_ORIGIN'] = $siteOrigin;
-            }
+            $envPath = $this->envPath();
+            $previousEnv = is_file($envPath) ? file_get_contents($envPath) : null;
+            $previousEnv = is_string($previousEnv) ? $previousEnv : null;
+            $existingEnv = $previousEnv === null ? [] : SetupEnvironment::parseEnvFile($envPath);
+            $env = SetupEnvironment::defaultEnv($database, $existingEnv, $siteOrigin);
 
             $pdo = $this->connectChecked($database);
             $version = $this->serverVersion($pdo);
             $this->assertSupportedVersion($pdo, $version);
 
-            $envPath = $this->envPath();
-            $previousEnv = is_file($envPath) ? file_get_contents($envPath) : null;
-            $previousEnv = is_string($previousEnv) ? $previousEnv : null;
             $renderedEnv = SetupEnvironment::renderEnv($env);
             $this->writePrivateFile($envPath, $renderedEnv);
             $migrationDone = false;

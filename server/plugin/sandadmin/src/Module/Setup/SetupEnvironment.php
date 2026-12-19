@@ -63,14 +63,15 @@ final class SetupEnvironment
 
     /**
      * @param array<string, string> $database
+     * @param array<string, string> $existing 已有的部署设置；数据库键仍以向导输入为准
      * @return array<string, string>
      */
-    public static function defaultEnv(array $database): array
+    public static function defaultEnv(array $database, array $existing = [], ?string $siteOrigin = null): array
     {
         $port = '8791';
         $type = self::normalizeDbType($database['DB_TYPE'] ?? 'pgsql');
 
-        return [
+        $values = [
             'APP_ENV' => 'local',
             'APP_DEBUG' => 'false',
             'SANDADMIN_SERVER_PORT' => $port,
@@ -101,6 +102,31 @@ final class SetupEnvironment
             'SAND_RATE_LIMIT_DRIVER' => 'db',
             'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(random_bytes(32)),
         ];
+        foreach ([
+            'APP_ENV',
+            'APP_DEBUG',
+            'SANDADMIN_SERVER_PORT',
+            'SANDADMIN_WEB_WORKERS',
+            'SANDADMIN_TASK_WORKERS',
+            'SANDADMIN_CACHE_MAINTENANCE_WORKERS',
+            'SANDADMIN_INSTANCES',
+            'SAND_CSRF_HEADER_NAME',
+            'SAND_CSRF_HEADER_VALUE',
+            'CACHE_MODE',
+            'SESSION_DRIVER',
+            'SAND_RATE_LIMIT_DRIVER',
+        ] as $key) {
+            if (trim($existing[$key] ?? '') !== '') {
+                $values[$key] = $existing[$key];
+            }
+        }
+        if (trim($existing['SAND_SITE_ORIGIN'] ?? '') !== '') {
+            $values['SAND_SITE_ORIGIN'] = $existing['SAND_SITE_ORIGIN'];
+        } elseif ($siteOrigin !== null) {
+            $values['SAND_SITE_ORIGIN'] = $siteOrigin;
+        }
+
+        return $values;
     }
 
     /** @param array<string, string> $values */
