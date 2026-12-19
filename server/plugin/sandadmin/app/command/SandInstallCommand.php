@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace plugin\sandadmin\app\command;
 
 use Sandadmin\Infra\Migration\MigrationCommand;
+use Sandadmin\Module\Setup\SetupLock;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -41,8 +42,19 @@ final class SandInstallCommand extends Command
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $output->writeln('<info>SandAdmin 单机最小化安装：只走命令行，不开放网页安装面。</info>');
+        $output->writeln('<info>SandAdmin 单机最小化安装：命令行用于自动化，网页向导与这里共用密钥和安装锁。</info>');
         if (!$this->basicPreflight($output)) {
+            return Command::FAILURE;
+        }
+
+        try {
+            $installing = SetupLock::acquireInstalling(InstallEnvironment::serverRoot());
+        } catch (\Throwable $error) {
+            $output->writeln('<error>FAIL 安装互斥锁创建失败：' . $error->getMessage() . '</error>');
+            return Command::FAILURE;
+        }
+        if (!$installing instanceof \SplFileObject) {
+            $output->writeln('<error>FAIL 另一个安装正在执行；等它结束后再重跑，不要并发安装。</error>');
             return Command::FAILURE;
         }
 
@@ -142,8 +154,9 @@ final class SandInstallCommand extends Command
                 $admin['nickname'],
                 $admin['password'],
             );
+            SetupLock::writeCompletion(InstallEnvironment::serverRoot(), $result['user_id']);
         } catch (\Throwable $error) {
-            $output->writeln('<error>FAIL 初始管理员创建失败：' . $error->getMessage() . '</error>');
+            $output->writeln('<error>FAIL 初始管理员创建或安装落锁失败：' . $error->getMessage() . '</error>');
             $output->writeln('处理：修正参数后重跑同一条命令；已有管理员时命令会跳过，不会覆盖密码。');
             return Command::FAILURE;
         }
@@ -159,6 +172,7 @@ final class SandInstallCommand extends Command
         }
 
         $port = (int) ($env['SANDADMIN_SERVER_PORT'] ?? InstallEnvironment::DEFAULT_PORT);
+        SetupLock::releaseInstalling($installing);
         $output->writeln('<info>安装完成。启动：cd server && php start.php start -d；后台入口：http://127.0.0.1:' . $port . '</info>');
         $output->writeln('注意：单机最小配置使用 APP_ENV=local 和本机文件存储；要严格生产模式，还需按 DEPLOYMENT.md 配数据库 TLS、站点源和独立发号见证。');
 

@@ -102,7 +102,7 @@ final class SetupService
      */
     public function status(): array
     {
-        $lockExists = is_file($this->installLockPath());
+        $lockExists = SetupLock::completionExists($this->serverRoot);
         $adminExists = $this->adminExists();
 
         return [
@@ -115,7 +115,7 @@ final class SetupService
     /** SPA 重定向只关心是否已安装；锁在就不再为每次页面进站额外连数据库。 */
     public function isInstalled(): bool
     {
-        if (is_file($this->installLockPath())) {
+        if (SetupLock::completionExists($this->serverRoot)) {
             return true;
         }
 
@@ -229,7 +229,18 @@ final class SetupService
         $database = $this->databaseInput($body);
         $admin = $this->adminInput($body);
 
-        $lockHandle = $this->acquireInstallingLock();
+        try {
+            $lockHandle = SetupLock::acquireInstalling($this->serverRoot);
+        } catch (\RuntimeException $error) {
+            throw new SetupException($error->getMessage(), ErrorCodeRegistry::VALIDATION_FAILED, 422);
+        }
+        if (!$lockHandle instanceof \SplFileObject) {
+            throw new SetupException(
+                ErrorText::forCode(ErrorCodeRegistry::SETUP_IN_PROGRESS),
+                ErrorCodeRegistry::SETUP_IN_PROGRESS,
+                409,
+            );
+        }
         try {
             $this->assertNotInstalled();
             $envPath = $this->envPath();
@@ -243,7 +254,7 @@ final class SetupService
             $this->assertSupportedVersion($pdo, $version);
 
             $renderedEnv = SetupEnvironment::renderEnv($env);
-            $this->writePrivateFile($envPath, $renderedEnv);
+            SetupEnvironment::writePrivateFile($envPath, $renderedEnv);
             $migrationDone = false;
 
             try {
@@ -265,7 +276,7 @@ final class SetupService
                     $admin['password'],
                 );
                 $userId = $adminResult['user_id'];
-                $this->writeInstallLock($userId);
+                SetupLock::writeCompletion($this->serverRoot, $userId);
             } catch (SetupException $error) {
                 if (!$migrationDone) {
                     $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
@@ -293,32 +304,8 @@ final class SetupService
                 'message' => ErrorText::detail($reloadSignaled ? 'setup_done_reload' : 'setup_done_no_reload'),
             ];
         } finally {
-            flock($lockHandle, LOCK_UN);
-            fclose($lockHandle);
+            SetupLock::releaseInstalling($lockHandle);
         }
-    }
-
-    /** @return resource */
-    private function acquireInstallingLock()
-    {
-        $runtime = $this->serverRoot . '/runtime';
-        if (!is_dir($runtime) && !@mkdir($runtime, 0775, true) && !is_dir($runtime)) {
-            throw new SetupException(ErrorText::detail('setup_runtime_create_failed'), ErrorCodeRegistry::VALIDATION_FAILED, 422);
-        }
-        $handle = fopen($runtime . '/installing.lock', 'c');
-        if ($handle === false) {
-            throw new SetupException(ErrorText::detail('setup_install_lock_failed'), ErrorCodeRegistry::VALIDATION_FAILED, 422);
-        }
-        if (!flock($handle, LOCK_EX | LOCK_NB)) {
-            fclose($handle);
-            throw new SetupException(
-                ErrorText::forCode(ErrorCodeRegistry::SETUP_IN_PROGRESS),
-                ErrorCodeRegistry::SETUP_IN_PROGRESS,
-                409,
-            );
-        }
-
-        return $handle;
     }
 
     private function assertNotInstalled(): void
@@ -548,52 +535,6 @@ final class SetupService
         return $this->serverRoot . '/.env';
     }
 
-    private function installLockPath(): string
-    {
-        return $this->serverRoot . '/runtime/install.lock';
-    }
-
-    private function writeInstallLock(int $userId): void
-    {
-        $payload = json_encode([
-            'installed_at' => gmdate('c'),
-            'host_version' => '1.0.0',
-            'admin_user_id' => $userId,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if (!is_string($payload)) {
-            throw new \RuntimeException(ErrorText::detail('setup_lock_encode_failed'));
-        }
-        $this->writePrivateFile($this->installLockPath(), $payload . "\n");
-    }
-
-    private function writePrivateFile(string $path, string $contents): void
-    {
-        $directory = dirname($path);
-        if (!is_dir($directory) && !@mkdir($directory, 0775, true) && !is_dir($directory)) {
-            throw new \RuntimeException(ErrorText::detail('setup_directory_create_failed', ['directory' => basename($directory)]));
-        }
-        $temporary = $path . '.tmp-' . bin2hex(random_bytes(8));
-        try {
-            $oldUmask = umask(0077);
-            try {
-                $written = file_put_contents($temporary, $contents, LOCK_EX);
-            } finally {
-                umask($oldUmask);
-            }
-            if ($written === false || !chmod($temporary, 0600)) {
-                throw new \RuntimeException(ErrorText::detail('setup_temp_write_failed'));
-            }
-            if (!rename($temporary, $path)) {
-                throw new \RuntimeException(ErrorText::detail('setup_file_replace_failed'));
-            }
-        } catch (\Throwable $error) {
-            if (is_file($temporary)) {
-                @unlink($temporary);
-            }
-            throw $error;
-        }
-    }
-
     private function restoreEnv(string $envPath, ?string $previousEnv, string $renderedEnv): void
     {
         $current = is_file($envPath) ? file_get_contents($envPath) : false;
@@ -604,7 +545,7 @@ final class SetupService
             @unlink($envPath);
             return;
         }
-        $this->writePrivateFile($envPath, $previousEnv);
+        SetupEnvironment::writePrivateFile($envPath, $previousEnv);
     }
 
     private function safeErrorMessage(\Throwable $error, string $password): string

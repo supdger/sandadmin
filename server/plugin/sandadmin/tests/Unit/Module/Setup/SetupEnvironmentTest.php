@@ -76,4 +76,45 @@ final class SetupEnvironmentTest extends TestCase
         self::assertSame('directdb', $values['DB_NAME'] ?? null);
         self::assertSame('urluser', $values['DB_USER'] ?? null);
     }
+
+    public function testFreshDefaultEnvUsesSharedMinimalShapeAndGeneratedKeys(): void
+    {
+        $values = SetupEnvironment::defaultEnv([
+            'DB_TYPE' => 'pgsql',
+            'DB_PASSWORD' => 'secret',
+        ]);
+
+        self::assertSame([
+            'APP_ENV',
+            'APP_DEBUG',
+            'DB_TYPE',
+            'DB_HOST',
+            'DB_PORT',
+            'DB_NAME',
+            'DB_USER',
+            'DB_PASSWORD',
+            'SANDADMIN_SERVER_PORT',
+            'SAND_SITE_ORIGIN',
+            'DB_CURSOR_HMAC_KEY',
+            'SAND_CRYPTO_KEY',
+        ], array_keys($values));
+        self::assertSame(32, strlen((string) base64_decode($values['DB_CURSOR_HMAC_KEY'], true)));
+        self::assertSame(32, strlen((string) base64_decode(substr($values['SAND_CRYPTO_KEY'], 3), true)));
+        self::assertSame([], SetupEnvironment::envProblems($values));
+    }
+
+    public function testExistingSecretsAndExplicitEmptyCsrfValueArePreserved(): void
+    {
+        $cursor = base64_encode(random_bytes(32));
+        $crypto = 'v1=' . base64_encode(random_bytes(32));
+        $values = SetupEnvironment::defaultEnv([], [
+            'DB_CURSOR_HMAC_KEY' => $cursor,
+            'SAND_CRYPTO_KEY' => $crypto,
+            'SAND_CSRF_HEADER_VALUE' => '',
+        ]);
+
+        self::assertSame($cursor, $values['DB_CURSOR_HMAC_KEY']);
+        self::assertSame($crypto, $values['SAND_CRYPTO_KEY']);
+        self::assertSame('', $values['SAND_CSRF_HEADER_VALUE']);
+    }
 }
