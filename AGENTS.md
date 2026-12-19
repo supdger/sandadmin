@@ -5,13 +5,15 @@ SandAdmin 是衍生自 SaiAdmin 6.x 的 Webman/Workerman 管理后台宿主。�
 ## 目录铁律
 
 - `server/` 保持标准 Webman 宿主：`server/plugin/sandadmin/src/` 是 1.x 内核权威源码，`server/app/` 只是宿主薄壳，`server/config/`、`server/public/`、`server/support/`、`server/start.php` 按 Webman 习惯装配运行。
-- 前端唯一目录是 `admin-web/`；旧 0.x Vue 前端目录名禁止再作为目录名、配置值或新文档路径，旧前端不再承接任何新页面。
+- 前端唯一目录是 `admin-web/`，后端统一 `server/`，默认端口统一 `8791`；旧 0.x Vue 前端目录名禁止再作为目录名、配置值或新文档路径，旧前端不再承接任何新页面。
 - 只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件，才由 Composer 自动装进 `server/vendor/`；未发包代码一律放 `server/plugin/`，不手工塞进 `vendor/`。
 - `server/plugin/` 是插件/未发包代码运行目录，不是 1.x 内核源码权威；内核新代码进 `server/plugin/sandadmin/src/`。
 - 接口契约权威是 `contract/openapi.yaml` 与 `contract/api-conventions.md`；宿主迁移在 `server/plugin/sandadmin/database/migrations/`。
 
 ## 开发与验收铁律
 
+- 面向人的配置、安装、后台页面与交互，以减少操作和顺手体验为最高标准；底层代码保持简单直接，只封装真实复用，禁止过度抽象。
+- `.env` 只放环境差异项；固定框架配置和业务默认值放 `config/`，密钥由安装器自动生成，禁止要求人手搓密钥。
 - 只在分支改，禁止直接改或推 `main`/`master`；不 force push、不 `--no-verify`、不合并自己的 PR。
 - 开发严禁擅自起独立 MySQL/PostgreSQL 容器；只有自动化测试可以在受控 CI/测试脚本里使用 Docker。
 - 任务结束必须清理全部临时截图、日志、报告、测试残骸和 `output/`；真实 `.env`、密钥、token 一律不进仓库。
@@ -35,7 +37,7 @@ SandAdmin 是衍生自 SaiAdmin 6.x 的 Webman/Workerman 管理后台宿主。�
 | 接任务、分支、测试、合并、发版、验收 | `.agents/skills/sandadmin1x-ai-loop/SKILL.md` |
 | 写/改 `server/` 后端、迁移、鉴权 | `.agents/skills/sandadmin1x-backend/SKILL.md` |
 | 写/改 `admin-web/` 或插件前端 | `.agents/skills/sandadmin1x-frontend/SKILL.md` |
-| 写/改/发包/安装插件 | `.agents/skills/sandadmin1x-plugin/SKILL.md` |
+| 写/改/发包/安装插件；业务插件接 SandAI | `.agents/skills/sandadmin1x-plugin/SKILL.md` |
 | 写/审设计或方案 | `.agents/skills/sandadmin1x-design-standard/SKILL.md` |
 | 写/改本文件或项目自带 skill | `.agents/skills/sandadmin1x-ai-loop/references/project-selfdesc.md` |
 

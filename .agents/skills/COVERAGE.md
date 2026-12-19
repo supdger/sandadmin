@@ -14,7 +14,7 @@
 - 位置缩写（均指 `.agents/skills/` 下）：
   - `B/` = `sandadmin1x-backend/`：`SK`=SKILL.md、`BS`=references/backend-structure.md、`DB`=references/database.md、`SA`=references/security-auth.md、`TP`=references/typephp.md
   - `F/` = `sandadmin1x-frontend/`：`SK`=SKILL.md、`CV`=references/conventions.md、`PU`=references/permission-ui.md
-  - `P/` = `sandadmin1x-plugin/`：`SK`=SKILL.md、`CT`=references/contract.md、`PK`=references/packaging.md
+  - `P/` = `sandadmin1x-plugin/`：`SK`=SKILL.md、`CT`=references/contract.md、`PK`=references/packaging.md、`AI`=references/sandai-extension.md
   - `L/` = `sandadmin1x-ai-loop/`：`SK`=SKILL.md、`DL`=references/delivery-loop.md、`MCP`=references/mcp.md、`PS`=references/project-selfdesc.md
   - `LA` = `LEGACY-ABSORBED.md`（本仓专属补遗，不参与 skill-sync 比对）
 
@@ -34,6 +34,7 @@
 | 10 | 插件路由前缀 `/api/admin/v1/plugin/<name>/` | 继承表 saiadmin6-frontend-03 注「随 C7 待总监定」；拍板处理 C7 判「已定（总监 11-17，采纳建议）」 | `P/CT` §5、`B/BS` §五、`F/CV` §4.2 均已写死该前缀 | 已定-按拍板处理 C7（继承表注为历史遗留措辞，落判已生效） |
 | 11 | 继承表判「继承」但现行落点缺失/冲突 | 聚合仓拆仓与退役步骤（repo-sp-ipr-06/07/09、ipr-16~21）继承表判继承；现行 `P/PK` §9 明示「聚合仓迁移/退役流程属 0.x 历史材料，不进 1.x 契约」 | 本表按现行 skill 口径改判「不适用」，逐条见 A4 节 | 已定-以现行 skill（P/PK§9）为准，属继承表之后的口径演进 |
 | 12 | Semi 官方手册的继承式扩展建议 | `~/.shared-skills/semi-ui-skills/BEST_PRACTICES.md` 推荐 class 组件继承 Semi 组件；1.x 组件规范为函数组件 + `PascalCase.tsx` | `F/CV` §二/§六（函数式组件、`<组件名>Props`） | 未拍板-手册留仓外使用，继承式扩展与 1.x 组件惯例兼容性未评审，登记备查 |
+| 13 | SandAI 扩展注册契约是否进框架仓 skill | 11-19 继承口径把插件间契约排除在框架 skill 外；老板 2026-12-19 新铁律明确要求沉淀 `AiExtension`、`AiToolRegistry`、`AiAgentRegistry`、`AiKnowledgeService` 接入指南，方便律序等业务插件按同一规范接入 | `P/AI` 已落地；老 SandIAM↔SandAI 端口契约、安装顺序和插件治理细则仍不进框架 skill | 已定-2026-12-19 老板新铁律；仅限 SandAI 扩展注册契约这一类跨插件标准 |
 
 ## A. 底稿 298 条对照
 
@@ -81,7 +82,7 @@
 | repo-sp-36 | SKILL.md:68 | 交付步骤 8 隔离安装验收 | 已收编（单库→双库验收矩阵按 `databases` 声明） | `P/PK` §8 + `P/CT` §3 |
 | repo-sp-37 | SKILL.md:69 | 交付步骤 9 单独提交 SandAdmin 证据 | 已收编 | `P/PK` §7 步 7 |
 | repo-sp-38 | SKILL.md:73 | 发布/安装前用 SandAI 守门 | 废弃 | 老板规矩 1：插件侧守门不进框架 skill（继承表） |
-| repo-sp-39 | SKILL.md:75 | SandIAM↔SandAI 端口契约 | 废弃 | 插件间契约不进框架 skill（继承表） |
+| repo-sp-39 | SKILL.md:75 | SandIAM↔SandAI 端口契约 | 废弃 | 老端口契约不进框架 skill（继承表）；2026-12-19 起仅 `P/AI` 的 SandAI 扩展注册契约为例外 |
 | repo-sp-40 | SKILL.md:76 | 缺身份/无效凭证 fail closed，不得匿名兜底 | 已收编（语境换内核会话/权限码） | `B/SA` §一 + `B/BS` §八 fail-closed |
 | repo-sp-41 | SKILL.md:77 | 不因冒烟过就装 SandIAM/迁移数据 | 废弃 | 插件侧安装顺序不进框架 skill（继承表） |
 | repo-sp-42 | SKILL.md:78 | 只有实际安装演练出证据才算运行验收 | 已收编 | `P/PK` §8 证据分级 |
@@ -167,7 +168,7 @@
 | repo-sp-sig-02 | sig:7 | 归属：SandIAM 管身份/授权/审计 | 已收编（改边界句） | `P/CT` §6：宿主身份归内核、产品侧归 SandIAM |
 | repo-sp-sig-03 | sig:8 | 归属：SandAI 管 provider/模型/检索/AI 任务/审计 | 已收编（作边界句） | `B/BS` §二 内核不做清单 |
 | repo-sp-sig-04 | sig:9 | 归属：业务应用管自己的记录/可见性/状态流转/人工审批 | 已收编（通用边界原则） | `P/CT` §3/§11：插件数据归插件前缀，不碰内核表 |
-| repo-sp-sig-05 | sig:13 | SandAI 不得跨库直读 sand_iam_* | 废弃 | 插件间数据边界属插件侧契约（继承表） |
+| repo-sp-sig-05 | sig:13 | SandAI 不得跨库直读 sand_iam_* | 已收编（泛化为不直读其他插件表） | `P/AI` 审查速查；`P/CT` §7 宿主数据经 SDK |
 | repo-sp-sig-06 | sig:14 | 身份上下文校验失败 fail closed | 已收编（语境换内核） | `B/SA` §一 + `B/BS` §八 |
 | repo-sp-sig-07 | sig:15 | 密钥 write-only；复制包≠已运行安装 | 已收编（「复制≠安装」保留；write-only 属 SandIAM 细节废弃） | `P/PK` §8 证据分级 |
 | repo-sp-sig-08 | sig:19 | 有序验收 1：确认权威 SandAI 包与修订 | 废弃 | 插件侧安装顺序（继承表） |
@@ -549,7 +550,7 @@ Webman/Workerman 生产运行基线（SLO/IO/事件循环/连接池/背压/容�
 | SPC-02 | SKILL.md:8-20 | 一词干命名映射（sand-*/Sand*/sand_*） | 已收编（一词干原则） | `P/CT` §5 |
 | SPC-03 | SKILL.md:20 | 禁 sa_*、snake_case、术语一致、例外登记 | 已收编 | `P/CT` §5 + `B/DB` §二 + `naming-allow.txt` |
 | SPC-04 | SKILL.md:22-30 | 域归属表（SandIAM/SandAI/SandWorkflow 各管什么） | 不适用（插件生态归属；框架侧只留边界句） | `P/CT` §6 + `B/BS` §二 |
-| SPC-05 | SKILL.md:30 | 共享能力归拥有方，不复制表 | 不适用（插件间契约；「宿主数据经 SDK」见 `P/CT` §7） | — |
+| SPC-05 | SKILL.md:30 | 共享能力归拥有方，不复制表 | 已收编（SandAI 接入边界中禁止直读其他插件表；宿主数据经 SDK） | `P/AI` + `P/CT` §7 |
 | SPC-06 | SKILL.md:32-38 | 应用到服务授权层级模型 | 不适用（SandIAM 服务授权模型属插件） | — |
 | SPC-07 | SKILL.md:42 | 兼容范围权威链接 `/Users/code/project/...` | 废弃（本机绝对路径不可继承） | `P/CT` §3 kernel_api_min/max 为权威 |
 | SPC-08 | SKILL.md:44 | server/app/* 运行时边界、app\ 命名空间 | 不适用（老宿主结构） | `B/BS` §一 1.x 目录职责 |

@@ -26,10 +26,14 @@ AGENTS.md 和 skill 让 AI 上手，框架自己带 MCP 服务让 AI 能查能�
   功能，AI 干活不等、不装、不引用 SandAI 插件。
 - **免登录只在开发构建**：dev-login 整条链用 `SAND_DEV_BUILD` 编译期常量包裹，
   生产包编译期整段剔除，任何 env/配置都不能在生产把它放回来。
+- **人与代码分层**：配置、安装、后台页面和交互以「减少操作、顺手好用」为
+  最高标准；底层代码简单直接，只封装真实复用，禁止过度抽象。
+- **`.env` 只放环境差异项**：固定框架配置、业务开关和默认值放 `config/`；
+  密钥由安装器自动生成，禁止让人手搓密钥。
 - **目录边界不另造**：`server/` 保持标准 Webman 宿主，宿主前端唯一命名为
-  `admin-web/`；只有发布到 Packagist 并写进 `server/composer.json` 的标准
-  Webman 组件才由 Composer 装进 `server/vendor/`，未发包代码全部放
-  `server/plugin/`。
+  `admin-web/`，默认端口统一 `8791`；只有发布到 Packagist 并写进
+  `server/composer.json` 的标准 Webman 组件才由 Composer 装进 `server/vendor/`，
+  未发包代码全部放 `server/plugin/`。
 - **开发不擅自起库容器**：严禁开发时擅自启动独立 MySQL/PostgreSQL 容器；
   只有自动化测试可以在受控 CI/测试脚本里使用 Docker。
 - **任务收尾清零**：临时截图、日志、报告、测试残留和 `output/` 必须全部清理。

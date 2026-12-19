@@ -1,6 +1,6 @@
 # SandAdmin 极简安装
 
-目标：最少操作、最少修改、最大效果。不要先读一堆概念，按下面 4 步做即可。
+目标：最少操作、最少修改、最大效果。网页安装向导是标准路径；命令行只作自动化备选。
 
 ## 0. 准备
 
@@ -31,58 +31,56 @@ cd ..
 
 发行 zip：解压后进入目录即可；如果里面已带 `server/vendor/` 和 `admin-web/dist/`，依赖安装与前端构建都跳过。
 
-## 2. 填 `.env`
+## 2. 启动后端
 
 ```bash
 cd server
-cp .env.example .env
-```
-
-最少改这几项：
-
-```env
-DB_HOST = 127.0.0.1
-DB_PORT = 5432
-DB_NAME = sandadmin
-DB_USER = sandadmin
-DB_PASSWORD = 换成数据库密码
-SANDADMIN_SERVER_PORT = 8791
-SAND_SITE_ORIGIN = http://127.0.0.1:8791
-```
-
-用域名访问时，`SAND_SITE_ORIGIN` 必须写最终地址，例如 `https://admin.example.com`，末尾不要带 `/`。真实 `.env` 不要提交、不要截图、不要贴进日志。
-
-## 3. 初始化管理员与迁移
-
-在 `server/` 下执行：
-
-```bash
-php webman sand:doctor
-php webman sand:install
-```
-
-说明：
-
-- 安装器会原样使用你刚填好的 `.env`，并依次完成数据库迁移和初始管理员创建；已有管理员时跳过且不覆盖密码。
-- 安装命令会交互询问管理员信息；不写密码时，它会生成一次初始管理员密码并只打印到当前终端。
-- 要全自动执行，先设 `SAND_INSTALL_ADMIN_PASSWORD` 并加 `--no-interaction`；如果是首次生成 `.env`，还要按 `php webman sand:install --help` 传入数据库参数并设 `SAND_INSTALL_DB_PASSWORD`。
-- MySQL 部署把 `.env` 改成 `DB_TYPE=mysql`、`DB_PORT=3306` 等对应值；执行前先用 `php webman sand:install --help` 核对当前发行版参数。
-
-## 4. 启动访问
-
-```bash
 php start.php start -d
 ```
 
-打开 `http://127.0.0.1:8791` 或你的域名，用管理员账号登录（未改用户名时默认 `admin`）。
+## 3. 打开网页安装向导
 
-常用命令：
+浏览器打开：
+
+```text
+http://127.0.0.1:8791/install
+```
+
+按页面提示填三类信息：
+
+1. 数据库类型、地址、端口、库名、账号、密码；生产或跨主机连接按页面提示选 TLS；
+2. 站点对外地址，例如 `http://127.0.0.1:8791` 或 `https://admin.example.com`；
+3. 初始管理员账号、姓名和密码。
+
+向导会自动完成：环境检查 → 生成密钥 → 写精简 `server/.env`（权限收紧）→ 执行迁移 → 创建管理员。不要手工复制 `.env.example` 后逐项照抄，也不要按示例命令手搓密钥。
+
+安装完成后，安装入口会关闭；之后打开 `http://127.0.0.1:8791` 或你的域名登录。
+
+## 自动化安装（备选）
+
+只适合脚本、CI 或无人值守环境：
+
+```bash
+cd server
+php webman sand:doctor
+php webman sand:install --help
+```
+
+按当前发行版的 `--help` 传参。密码不放命令行：数据库密码用 `SAND_INSTALL_DB_PASSWORD`，管理员密码用 `SAND_INSTALL_ADMIN_PASSWORD`；非交互执行加 `--no-interaction`。安装器会自动生成 `DB_CURSOR_HMAC_KEY` 和 `SAND_CRYPTO_KEY` 等密钥并写精简 `.env`。
+
+MySQL 部署选择 `mysql` 类型和对应端口；生产 TLS 参数以 `--help` 输出为准。
+
+## 常用命令
 
 ```bash
 php start.php status   # 看状态
 php start.php stop     # 停止
 php start.php reload   # 重载
 ```
+
+## `.env` 使用口径
+
+`.env` 只放这台机器和其他环境不同的值：数据库/Redis、站点地址、端口、实例数、外部服务地址、TLS 路径和密钥。固定框架配置与业务默认值放 `config/`；密钥由安装器生成。真实 `.env` 不要提交、不要截图、不要贴进日志。
 
 ## 最早上线检查
 
