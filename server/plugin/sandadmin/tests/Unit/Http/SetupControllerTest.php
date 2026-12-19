@@ -97,7 +97,7 @@ final class SetupControllerTest extends TestCase
         $body = $this->body($response);
 
         self::assertSame(403, $response->getStatusCode());
-        self::assertSame('PERMISSION_DENIED', $body['code'] ?? null);
+        self::assertSame('SETUP_TOKEN_INVALID', $body['code'] ?? null);
     }
 
     public function testWriteExceedingIpRateLimitReturns429(): void

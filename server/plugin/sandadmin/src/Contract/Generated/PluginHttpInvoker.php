@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:01efd1eb7d046dd430ee89f11e433a40b21801ef016bafd6a1295877c93a3148
+// 源哈希: sha256:b25071031722afb0ec61857919cab36d18eb6d9bb84732123b243a6f29b84fdd
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;

@@ -131,7 +131,7 @@ final class SetupService
         if (!SetupToken::verify($this->serverRoot, $token)) {
             throw new SetupException(
                 ErrorText::detail('setup_token_invalid'),
-                ErrorCodeRegistry::PERMISSION_DENIED,
+                ErrorCodeRegistry::SETUP_TOKEN_INVALID,
                 403,
             );
         }
