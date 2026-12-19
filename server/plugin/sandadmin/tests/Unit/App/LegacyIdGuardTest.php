@@ -9,7 +9,11 @@ namespace Sandadmin\Tests\Unit\App;
 
 use Sandadmin\Bootstrap\LegacyIdGuard;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Health\ReadinessChecker;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Tests\Support\FakeSnowflakeFactory;
+use Sandadmin\Tests\Support\FakeWorkerHooks;
 
 /** 启动装配：compat 不触库也装配同一份进程内不可变策略。 */
 final class LegacyIdGuardTest extends TestCase
@@ -46,5 +50,29 @@ final class LegacyIdGuardTest extends TestCase
         self::assertFalse($mounted->isLeased());
         self::assertFalse(LegacyIdPolicy::current()->isLeased());
         self::assertSame($mounted->evidenceReference(), LegacyIdPolicy::current()->evidenceReference());
+    }
+
+    public function testLeasedModeSchedulesRetryAndBlocksReadinessWhenSnowflakeUnavailable(): void
+    {
+        SnowflakeRuntime::reset();
+        putenv('DB_LEGACY_SNOWFLAKE_MODE=leased');
+        try {
+            $hooks = new FakeWorkerHooks();
+            LegacyIdGuard::start(['name' => 'webman', 'id' => 0], null, $hooks);
+
+            self::assertFalse(LegacyIdPolicy::isReady());
+            self::assertSame(1, $hooks->timers);
+            self::assertNotEmpty($hooks->alarms);
+
+            $checker = new ReadinessChecker(
+                static fn (): bool => true,
+                static fn (): array => ['ok' => true, 'applied' => 1, 'pending' => 0, 'current' => '0001', 'expected' => '0001'],
+                null,
+            );
+            self::assertFalse($checker->check()->ready());
+        } finally {
+            SnowflakeRuntime::reset();
+            SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
+        }
     }
 }

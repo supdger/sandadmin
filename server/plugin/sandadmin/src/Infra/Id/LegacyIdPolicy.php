@@ -171,6 +171,20 @@ final class LegacyIdPolicy
     }
 
     /**
+     * 无 I/O 运行期就绪判定：compat 不依赖数据库装配；leased 必须已在当前发号许可上托管策略。
+     */
+    public static function isReady(): bool
+    {
+        $mode = self::env('DB_LEGACY_SNOWFLAKE_MODE');
+        if (!is_string($mode) || trim($mode) !== self::MODE_LEASED) {
+            return true;
+        }
+        $mounted = SnowflakeRuntime::legacyIdPolicy();
+
+        return $mounted instanceof self && $mounted->isLeased();
+    }
+
+    /**
      * @param array<string, mixed> $config 测试与启动配置入口；键名与 fromEnvironment 一致
      */
     public static function fromArray(array $config): self

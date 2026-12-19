@@ -9,6 +9,8 @@ namespace Sandadmin\Tests\Unit\App;
 
 use Sandadmin\Bootstrap\IdGeneratorGuard;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Health\ReadinessChecker;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Tests\Support\FakeSnowflakeFactory;
@@ -309,6 +311,121 @@ final class IdGeneratorGuardTest extends TestCase
                 putenv('APP_ENV');
             } else {
                 putenv('APP_ENV=' . $oldEnvironment);
+            }
+        }
+    }
+
+    public function testStandaloneModeMountsForSingleInstanceNonProduction(): void
+    {
+        $oldInstances = getenv('SANDADMIN_INSTANCES');
+        $oldEnvironment = getenv('APP_ENV');
+        try {
+            putenv('SANDADMIN_INSTANCES=1');
+            putenv('APP_ENV=local');
+            $hooks = new FakeWorkerHooks();
+            IdGeneratorGuard::start(
+                ['name' => 'webman', 'id' => 1],
+                ['allocation_mode' => 'standalone'],
+                self::PROCESS_CONFIG,
+                null,
+                $hooks,
+            );
+
+            self::assertTrue(SnowflakeRuntime::isReady());
+            self::assertSame(1, SnowflakeRuntime::generator()->window()->nodeId);
+            $id1 = SnowflakeRuntime::next();
+            $id2 = SnowflakeRuntime::next();
+            self::assertGreaterThan($id1, $id2);
+            self::assertSame(0, $hooks->timers);
+            self::assertSame(0, $hooks->shutdowns);
+
+            $checker = new ReadinessChecker(
+                static fn (): bool => true,
+                static fn (): array => ['ok' => true, 'applied' => 1, 'pending' => 0, 'current' => '0001', 'expected' => '0001'],
+                null,
+            );
+            self::assertTrue($checker->check()->ready());
+        } finally {
+            if ($oldInstances === false) {
+                putenv('SANDADMIN_INSTANCES');
+            } else {
+                putenv('SANDADMIN_INSTANCES=' . $oldInstances);
+            }
+            if ($oldEnvironment === false) {
+                putenv('APP_ENV');
+            } else {
+                putenv('APP_ENV=' . $oldEnvironment);
+            }
+        }
+    }
+
+    public function testStandaloneModeRejectsProductionAndMultiInstanceAndClusterKeys(): void
+    {
+        $oldInstances = getenv('SANDADMIN_INSTANCES');
+        $oldEnvironment = getenv('APP_ENV');
+        try {
+            putenv('SANDADMIN_INSTANCES=1');
+            putenv('APP_ENV=production');
+            try {
+                IdGeneratorGuard::start(['name' => 'webman', 'id' => 0], ['allocation_mode' => 'standalone'], self::PROCESS_CONFIG, null, new FakeWorkerHooks());
+                self::fail('生产环境应拒绝 standalone 发号');
+            } catch (SnowflakeConfigException $error) {
+                self::assertStringContainsString('生产环境禁止使用 standalone', $error->getMessage());
+            }
+
+            putenv('SANDADMIN_INSTANCES=2');
+            putenv('APP_ENV=local');
+            try {
+                IdGeneratorGuard::start(['name' => 'webman', 'id' => 0], ['allocation_mode' => 'standalone'], self::PROCESS_CONFIG, null, new FakeWorkerHooks());
+                self::fail('多实例应拒绝 standalone 发号');
+            } catch (SnowflakeConfigException $error) {
+                self::assertStringContainsString('SANDADMIN_INSTANCES=1', $error->getMessage());
+            }
+
+            putenv('SANDADMIN_INSTANCES=1');
+            putenv('APP_ENV=local');
+            try {
+                IdGeneratorGuard::start(['name' => 'webman', 'id' => 0], ['allocation_mode' => 'standalone', 'domain_key' => 'cluster'], self::PROCESS_CONFIG, null, new FakeWorkerHooks());
+                self::fail('混配集群键应拒绝 standalone 发号');
+            } catch (SnowflakeConfigException $error) {
+                self::assertStringContainsString('禁止混配集群发号参数', $error->getMessage());
+            }
+        } finally {
+            if ($oldInstances === false) {
+                putenv('SANDADMIN_INSTANCES');
+            } else {
+                putenv('SANDADMIN_INSTANCES=' . $oldInstances);
+            }
+            if ($oldEnvironment === false) {
+                putenv('APP_ENV');
+            } else {
+                putenv('APP_ENV=' . $oldEnvironment);
+            }
+        }
+    }
+
+    public function testReadinessStaysFalseInLeasedModeUntilLegacyIdPolicyMounted(): void
+    {
+        $oldMode = getenv('DB_LEGACY_SNOWFLAKE_MODE');
+        try {
+            putenv('DB_LEGACY_SNOWFLAKE_MODE=leased');
+            self::startWorker('webman', 0);
+            self::assertTrue(SnowflakeRuntime::isReady());
+            self::assertFalse(LegacyIdPolicy::isReady());
+
+            $checker = new ReadinessChecker(
+                static fn (): bool => true,
+                static fn (): array => ['ok' => true, 'applied' => 1, 'pending' => 0, 'current' => '0001', 'expected' => '0001'],
+                null,
+            );
+            $report = $checker->check();
+            self::assertFalse($report->ready());
+            self::assertSame('fail', $report->checks()['id_generator']['status']);
+        } finally {
+            if ($oldMode === false) {
+                putenv('DB_LEGACY_SNOWFLAKE_MODE');
+            } else {
+                putenv('DB_LEGACY_SNOWFLAKE_MODE=' . $oldMode);
             }
         }
     }

@@ -24,23 +24,29 @@ final class AdminInitializer
     /**
      * @return array{created:bool,username:string,user_id:int|null,existing_username:string|null}
      */
-    public function initialize(string $username, string $password, string $phone): array
+    public function initialize(string $username, #[\SensitiveParameter] string $password, string $phone, ?string $nickname = null): array
     {
         $username = trim($username);
         $phone = trim($phone);
-        $this->assertValid($username, $password, $phone);
+        $resolvedNickname = $nickname === null || trim($nickname) === ''
+            ? AdminInitText::text('user_nickname')
+            : trim($nickname);
+        $this->assertValid($username, $password, $phone, $resolvedNickname);
 
-        return $this->connection->transactional(function () use ($username, $password, $phone): array {
+        return $this->connection->transactional(function () use ($username, $password, $phone, $resolvedNickname): array {
+            $this->acquireInitLock();
+
             $existing = $this->connection->fetchAssociative(
-                'SELECT username, phone FROM sand_system_user WHERE is_super AND status = 1 AND delete_time IS NULL ORDER BY id ASC LIMIT 1',
+                'SELECT id, username, phone FROM sand_system_user WHERE is_super AND status = 1 AND delete_time IS NULL ORDER BY id ASC LIMIT 1',
             );
             if (is_array($existing)) {
+                $existingId = is_numeric($existing['id'] ?? null) ? (int) $existing['id'] : null;
                 $name = is_string($existing['username'] ?? null) && $existing['username'] !== ''
                     ? $existing['username']
                     : (is_string($existing['phone'] ?? null) ? $existing['phone'] : '');
                 $this->markInstallationComplete();
 
-                return ['created' => false, 'username' => $username, 'user_id' => null, 'existing_username' => $name];
+                return ['created' => false, 'username' => $username, 'user_id' => $existingId, 'existing_username' => $name];
             }
             $conflict = $this->connection->fetchOne(
                 'SELECT COUNT(*) FROM sand_system_user WHERE delete_time IS NULL AND (lower(username) = lower(:username) OR phone = :phone)',
@@ -52,7 +58,7 @@ final class AdminInitializer
 
             $deptId = $this->ensureDept();
             $roleId = $this->ensureSuperRole();
-            $userId = $this->insertUser($username, $password, $phone, $deptId);
+            $userId = $this->insertUser($username, $password, $phone, $resolvedNickname, $deptId);
             $this->connection->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
             $this->markInstallationComplete();
 
@@ -80,7 +86,32 @@ final class AdminInitializer
         return implode('', $characters);
     }
 
-    private function assertValid(string $username, string $password, string $phone): void
+    /**
+     * 双库并发初始化原子互斥：先幂等确保单行安装记录（id=1）存在，再以 FOR UPDATE 串行化，
+     * 防止并发执行 sand:install / sand:init-admin 同时读到空超管导致重复建号或冲突。
+     */
+    private function acquireInitLock(): void
+    {
+        $platform = $this->connection->getDatabasePlatform();
+        if ($platform instanceof PostgreSQLPlatform) {
+            $this->connection->executeStatement(
+                'INSERT INTO sand_system_installation (id, host_version, setup_state)'
+                . ' VALUES (1, \'1.0.0\', \'pending_password\') ON CONFLICT (id) DO NOTHING',
+            );
+            $this->connection->fetchOne('SELECT id FROM sand_system_installation WHERE id = 1 FOR UPDATE');
+
+            return;
+        }
+        if ($platform instanceof AbstractMySQLPlatform) {
+            $this->connection->executeStatement(
+                'INSERT IGNORE INTO sand_system_installation (id, host_version, setup_state)'
+                . ' VALUES (1, \'1.0.0\', \'pending_password\')',
+            );
+            $this->connection->fetchOne('SELECT id FROM sand_system_installation WHERE id = 1 FOR UPDATE');
+        }
+    }
+
+    private function assertValid(string $username, #[\SensitiveParameter] string $password, string $phone, string $nickname): void
     {
         if (preg_match('/\A[A-Za-z0-9_]{4,20}\z/', $username) !== 1) {
             throw new \InvalidArgumentException(AdminInitText::text('username_format_invalid'));
@@ -88,10 +119,13 @@ final class AdminInitializer
         if (preg_match('/\A1[0-9]{10}\z/', $phone) !== 1) {
             throw new \InvalidArgumentException(AdminInitText::text('phone_format_invalid'));
         }
+        if (mb_strlen($nickname) < 1 || mb_strlen($nickname) > 20) {
+            throw new \InvalidArgumentException(AdminInitText::text('nickname_format_invalid'));
+        }
         if (preg_match('/\A[0-9]{11}\z/', $username) === 1 && $username !== $phone) {
             throw new \InvalidArgumentException(AdminInitText::text('numeric_username_must_equal_phone'));
         }
-        if (strlen($password) < 10 || preg_match('/[A-Za-z]/', $password) !== 1 || preg_match('/\d/', $password) !== 1) {
+        if (strlen($password) < 12 || preg_match('/[A-Za-z]/', $password) !== 1 || preg_match('/\d/', $password) !== 1) {
             throw new \InvalidArgumentException(AdminInitText::text('password_strength_invalid'));
         }
         if (strcasecmp($password, $username) === 0) {
@@ -153,7 +187,7 @@ final class AdminInitializer
         );
     }
 
-    private function insertUser(string $username, string $password, string $phone, int $deptId): int
+    private function insertUser(string $username, #[\SensitiveParameter] string $password, string $phone, string $nickname, int $deptId): int
     {
         return $this->insertAndReturnId(
             'INSERT INTO sand_system_user (username, phone, nickname, dept_id, password_hash, password_policy_tier,'
@@ -163,7 +197,7 @@ final class AdminInitializer
             [
                 'username' => $username,
                 'phone' => $phone,
-                'nickname' => AdminInitText::text('user_nickname'),
+                'nickname' => $nickname,
                 'dept_id' => $deptId,
                 'password_hash' => password_hash($password, PASSWORD_ARGON2ID),
                 'must_change' => $this->booleanValue(false),

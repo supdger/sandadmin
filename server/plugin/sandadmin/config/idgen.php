@@ -6,7 +6,7 @@ declare(strict_types=1);
 // SPDX-License-Identifier: MIT
 
 return [
-    // fixed 或 lease，必填且无默认；lease 模式禁止填写 node_id。
+    // standalone（单机最小部署，仅限 APP_ENV=local 且 SANDADMIN_INSTANCES=1）、fixed 或 lease；lease 模式禁止填写 node_id。
     'allocation_mode' => env('SAND_IDGEN_ALLOCATION_MODE', ''),
     // 汇聚这些 ID 的唯一发号域与本部署永久归属键。
     'domain_key' => env('SAND_IDGEN_DOMAIN_KEY', ''),
