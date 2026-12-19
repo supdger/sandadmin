@@ -86,6 +86,10 @@ try {
             throw new RuntimeException('生成结果缺少：' . $relative);
         }
     }
+    $controller = file_get_contents($pluginDir . '/src/Controller/ExampleController.php');
+    if (!is_string($controller) || !str_contains($controller, "'code' => 'OK'") || !str_contains($controller, "'request_id' => \$requestId")) {
+        throw new RuntimeException('示例接口成功信封不符合 1.x 契约');
+    }
 
     foreach (phpFiles($pluginDir) as $file) {
         mustPass($php . ' -l ' . escapeshellarg($file), 'php -l ' . basename($file));
