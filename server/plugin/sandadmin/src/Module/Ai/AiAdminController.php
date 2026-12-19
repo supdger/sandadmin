@@ -136,6 +136,14 @@ final class AiAdminController
             $plan = $factory->chatPlan(is_string($agentKey) ? $agentKey : '', $provider, self::ORG_ID, $actorId);
             $secret = $factory->providers->secret($provider);
             $history = $factory->conversations->history(self::ORG_ID, $actorId, $conversationId);
+            $connection = $request->connection;
+            if (!$connection instanceof TcpConnection) {
+                return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::detail('ai_stream_connection_unsupported'), [], $context->requestId));
+            }
+            $supervisor = StreamRuntime::supervisor('ai_stream');
+            if ($supervisor->activeCount() >= $supervisor->profile()->streamLimit()) {
+                throw new StreamLimitException();
+            }
             $rawIdempotencyKey = $request->header('idempotency-key');
             $idempotencyKey = is_string($rawIdempotencyKey) && trim($rawIdempotencyKey) !== '' ? trim($rawIdempotencyKey) : null;
             $isInitialWrite = $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
@@ -146,11 +154,6 @@ final class AiAdminController
             if (!$isInitialWrite) {
                 $history = self::dropRepeatedUserPrompt($history, $message);
             }
-            $connection = $request->connection;
-            if (!$connection instanceof TcpConnection) {
-                return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::detail('ai_stream_connection_unsupported'), [], $context->requestId));
-            }
-            $supervisor = StreamRuntime::supervisor('ai_stream');
             $writer = new SseStreamWriter($connection, $supervisor->profile()->backpressure());
             $session = $supervisor->open((string) $actorId, $user->authzVersion, $writer, $factory->streamProbe());
             $session->start();
