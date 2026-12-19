@@ -80,6 +80,20 @@ final class SetupEnvironmentTest extends TestCase
         self::assertSame('http://127.0.0.1:8791', $values['SAND_SITE_ORIGIN'] ?? null);
     }
 
+    public function testPresenceOnlyCsrfMarkerIsPreserved(): void
+    {
+        $values = SetupEnvironment::defaultEnv(
+            [],
+            [
+                'SAND_CSRF_HEADER_NAME' => 'X-Admin-Mark',
+                'SAND_CSRF_HEADER_VALUE' => '',
+            ],
+        );
+
+        self::assertSame('X-Admin-Mark', $values['SAND_CSRF_HEADER_NAME'] ?? null);
+        self::assertSame('', $values['SAND_CSRF_HEADER_VALUE'] ?? null);
+    }
+
     public function testRequestOriginFillsMissingSiteOrigin(): void
     {
         $values = SetupEnvironment::defaultEnv([], [], 'https://setup.example.com');

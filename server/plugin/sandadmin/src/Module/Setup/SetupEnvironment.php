@@ -112,7 +112,6 @@ final class SetupEnvironment
             'SANDADMIN_CACHE_MAINTENANCE_WORKERS',
             'SANDADMIN_INSTANCES',
             'SAND_CSRF_HEADER_NAME',
-            'SAND_CSRF_HEADER_VALUE',
             'CACHE_MODE',
             'SESSION_DRIVER',
             'SAND_RATE_LIMIT_DRIVER',
@@ -120,6 +119,10 @@ final class SetupEnvironment
             if (trim($existing[$key] ?? '') !== '') {
                 $values[$key] = $existing[$key];
             }
+        }
+        // 空值是有意义的配置：表示只要求标记头存在、不校验具体值；不能因为空而回退成 XMLHttpRequest。
+        if (array_key_exists('SAND_CSRF_HEADER_VALUE', $existing)) {
+            $values['SAND_CSRF_HEADER_VALUE'] = $existing['SAND_CSRF_HEADER_VALUE'];
         }
         $existingOrigin = trim($existing['SAND_SITE_ORIGIN'] ?? '');
         if ($existingOrigin !== '') {
