@@ -9,8 +9,7 @@
     ],
     "routes": [
         "plugin/lvxu/config/route.php",
-        "plugin/sandadmin/config/route.php",
-        "plugin/sandpackage/config/route.php"
+        "plugin/sandadmin/config/route.php"
     ],
     "bindings": [
         {
