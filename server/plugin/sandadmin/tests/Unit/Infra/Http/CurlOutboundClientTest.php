@@ -258,7 +258,7 @@ final class CurlOutboundClientTest extends TestCase
             ['provider.internal'],
             static fn (string $host): array => $host === 'provider.internal' ? ['8.8.8.8'] : [],
         );
-        $client = new CurlOutboundClient([], $gate, allowPublicPlainHttp: false);
+        $client = new CurlOutboundClient([], $gate, publicHttpAllowed: false);
 
         try {
             $client->request(new OutboundRequest('GET', 'http://provider.internal/v1/models', ['authorization' => 'Bearer test-secret']));
