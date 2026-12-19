@@ -235,6 +235,8 @@ x-sidebar-menus:
   - {key: system:menu,         title: 菜单管理, icon: menu,    path: /system/menu}
   - {key: system:plugin,       title: 插件管理, icon: plugin,  path: /system/plugins}
   - {key: system:update,       title: 系统更新, icon: refresh, path: /system/update}
+  - {key: ai:provider,         title: 模型供应商, icon: setting, path: /system/ai/providers}
+  - {key: ai:conversation,     title: SandAI 对话, icon: mail,    path: /ai/workbench}
 
 # ── 管理员高危码清单（顶掉 UserService::ADMIN_CODES）
 x-admin-permissions:
