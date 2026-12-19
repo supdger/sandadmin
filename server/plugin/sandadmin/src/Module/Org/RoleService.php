@@ -341,6 +341,26 @@ final class RoleService
             throw OrgException::deptRequired();
         }
         $codes = $this->codeList($body);
+        $name = OrgSql::str($row['name'] ?? null);
+        foreach ($codes as $code) {
+            if (!$actor->can($code)) {
+                $this->audit->record(
+                    $actor,
+                    'role',
+                    'update',
+                    '拒绝了角色' . $name . '的越级权限保存',
+                    'role',
+                    (string) $id,
+                    $name,
+                    $requestId,
+                    $ip,
+                    $device,
+                    null,
+                    false,
+                );
+                throw OrgException::denied();
+            }
+        }
         $version = OrgInput::optionalId($body, 'base_version') ?? 0;
         if (!array_key_exists('base_version', $body)) {
             throw OrgException::invalid(['base_version' => ['缺少版本号']]);
@@ -352,7 +372,6 @@ final class RoleService
         }
         unset($version);
         $this->guardSelfLockout($id, $codes, $actor);
-        $name = OrgSql::str($row['name'] ?? null);
         $affected = 0;
         $this->connection->transactional(function () use ($id, $scope, $deptIds, $codes, $actor, $name, $requestId, $ip, $device, &$affected): void {
             $this->connection->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$id]);

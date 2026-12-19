@@ -34,6 +34,7 @@ final class OrgAudit
         ?string $ip,
         ?string $deviceLabel,
         ?array $changes = null,
+        bool $succeeded = true,
     ): void {
         $row = [
             'actor_type' => 'user',
@@ -45,7 +46,7 @@ final class OrgAudit
             'target_type' => $targetType,
             'target_id' => $targetId,
             'target_label' => mb_substr($targetLabel, 0, 128),
-            'succeeded' => true,
+            'succeeded' => $succeeded,
             'changes' => $changes === null ? null : json_encode(
                 AuditChangeRedactor::redact($module, $targetType, $changes),
                 JSON_UNESCAPED_UNICODE,

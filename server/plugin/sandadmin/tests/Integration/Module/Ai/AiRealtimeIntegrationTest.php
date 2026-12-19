@@ -372,11 +372,31 @@ final class AiRealtimeIntegrationTest extends TestCase
             ];
             $firstWrite = $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('a', 64));
             self::assertFalse($firstWrite['reused']);
-            $retryWrite = $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('a', 64));
+            $generation = $firstWrite['generation'];
+            self::assertNotNull($generation);
+            $storedMessages = $factory->conversations->messages(1, $actorOne, (int) $retryConversation['id'], ['limit' => 10]);
+            $userMessageId = $storedMessages['items'][0]['id'] ?? null;
+            self::assertIsString($userMessageId);
+            $firstAssistantId = $factory->conversations->appendWithTrace(1, $actorOne, (int) $retryConversation['id'], [
+                'role' => 'assistant',
+                'content' => '第一次回答',
+                'request_id' => 'req-retry-first',
+            ], $generation);
+            $secondMessage = [...$retryMessage, 'request_id' => 'req-retry-second'];
+            $retryWrite = $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $secondMessage, 'retry-key-1', str_repeat('a', 64));
             self::assertTrue($retryWrite['reused']);
-            self::assertSame('req-retry-first', $retryWrite['request_id']);
+            self::assertSame([$userMessageId, (string) $firstAssistantId], $retryWrite['message_ids']);
+            $secondAssistantId = $factory->conversations->appendWithTrace(1, $actorOne, (int) $retryConversation['id'], [
+                'role' => 'assistant',
+                'content' => '第二次回答',
+                'request_id' => 'req-retry-second',
+            ], $generation);
+            $thirdMessage = [...$retryMessage, 'request_id' => 'req-retry-third'];
+            $thirdWrite = $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $thirdMessage, 'retry-key-1', str_repeat('a', 64));
+            self::assertSame([$userMessageId, (string) $firstAssistantId, (string) $secondAssistantId], $thirdWrite['message_ids']);
             $retryMessages = $factory->conversations->messages(1, $actorOne, (int) $retryConversation['id'], ['limit' => 10]);
-            self::assertCount(1, $retryMessages['items'], '相同幂等键重试不能重复保存用户提问');
+            $userMessages = array_values(array_filter($retryMessages['items'], static fn (array $item): bool => ($item['role'] ?? '') === 'user'));
+            self::assertCount(1, $userMessages, '相同幂等键重试不能重复保存用户提问');
             try {
                 $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('b', 64));
                 self::fail('相同幂等键配不同内容必须返回冲突');

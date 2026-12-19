@@ -140,4 +140,47 @@ describe('RolePermissionPage', () => {
     // 每个动作勾选框都禁用：viewer 没有 system:user:* 授权。
     boxes.forEach((box) => expect(box).toBeDisabled());
   });
+
+  it('drops hidden grants that are no longer in the permission tree', async () => {
+    server.use(
+      http.get(`${v1}/roles/role-ops/permissions`, () =>
+        HttpResponse.json({
+          code: 'OK',
+          data: {
+            data_scope: 'dept',
+            dept_ids: [],
+            permission_codes: ['system:user:index', 'sand_old:page:read'],
+            user_count: 4,
+            readonly: false,
+            base_version: 1,
+          },
+          request_id: 'test',
+        }),
+      ),
+    );
+    renderPage('role-ops');
+
+    expect(await screen.findByText('运营专员')).toBeInTheDocument();
+    const userRow = screen.getByText('用户管理').closest('div')!.parentElement!;
+    await userEvent.click(userRow.querySelectorAll('input[type="checkbox"]')[1]);
+
+    let putBody: Record<string, unknown> | null = null;
+    server.use(
+      http.put(`${v1}/roles/role-ops/permissions`, async ({ request }) => {
+        putBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({
+          code: 'OK',
+          data: { affected_users: 4 },
+          request_id: 'test',
+        });
+      }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(putBody).not.toBeNull());
+    const codes = putBody!.permission_codes as string[];
+    expect(codes).toContain('system:user:index');
+    expect(codes).toContain('system:user:create');
+    expect(codes).not.toContain('sand_old:page:read');
+  });
 });
