@@ -1,0 +1,114 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+// 脚手架端到端自测：生成、逐文件 php -l、合规体检、负例检查，最后清理 /tmp。
+
+function removeTree(string $path): void
+{
+    if (!file_exists($path)) {
+        return;
+    }
+    if (!is_dir($path)) {
+        unlink($path);
+        return;
+    }
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST,
+    );
+    foreach ($iterator as $item) {
+        if (!$item instanceof SplFileInfo) {
+            continue;
+        }
+        if ($item->isDir()) {
+            rmdir($item->getPathname());
+        } else {
+            unlink($item->getPathname());
+        }
+    }
+    rmdir($path);
+}
+
+/** @return list<string> */
+function phpFiles(string $root): array
+{
+    $files = [];
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
+    );
+    foreach ($iterator as $item) {
+        if ($item instanceof SplFileInfo && $item->isFile() && $item->getExtension() === 'php') {
+            $files[] = $item->getPathname();
+        }
+    }
+    sort($files);
+
+    return $files;
+}
+
+/** @param list<string> $lines */
+function runCommand(string $command, array &$lines): int
+{
+    $status = 0;
+    exec($command . ' 2>&1', $lines, $status);
+
+    return $status;
+}
+
+function mustPass(string $command, string $label): void
+{
+    $lines = [];
+    $status = runCommand($command, $lines);
+    if ($status !== 0) {
+        throw new RuntimeException($label . " 失败\n" . implode("\n", $lines));
+    }
+}
+
+$root = sys_get_temp_dir() . '/sand-plugin-scaffold-' . getmypid() . '-' . bin2hex(random_bytes(4));
+$pluginDir = $root . '/sand-demo';
+$init = dirname(__FILE__) . '/sand-plugin-init.php';
+$check = dirname(__FILE__) . '/sand-plugin-check.php';
+
+try {
+    if (!mkdir($root, 0755, true) && !is_dir($root)) {
+        throw new RuntimeException('无法创建临时目录：' . $root);
+    }
+
+    $php = escapeshellarg(PHP_BINARY);
+    mustPass(
+        $php . ' ' . escapeshellarg($init) . ' sand-demo --with-ai --dir=' . escapeshellarg($pluginDir),
+        '插件骨架生成',
+    );
+    foreach (['manifest.json', 'src/AiExtension.php', 'config/route.php', 'database/migrations/0001_create_record.sql', 'tests/ExampleTest.php'] as $relative) {
+        if (!is_file($pluginDir . '/' . $relative)) {
+            throw new RuntimeException('生成结果缺少：' . $relative);
+        }
+    }
+
+    foreach (phpFiles($pluginDir) as $file) {
+        mustPass($php . ' -l ' . escapeshellarg($file), 'php -l ' . basename($file));
+    }
+    mustPass($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), '插件合规体检');
+    mustPass($php . ' ' . escapeshellarg($pluginDir . '/tests/ExampleTest.php'), '生成插件自测');
+
+    $rogue = $pluginDir . '/vendor/rogue/package';
+    if (!mkdir($rogue, 0755, true) && !is_dir($rogue)) {
+        throw new RuntimeException('无法制造 vendor 负例');
+    }
+    file_put_contents($rogue . '/Rogue.php', "<?php\n");
+    $lines = [];
+    $status = runCommand($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), $lines);
+    if ($status === 0) {
+        throw new RuntimeException('vendor 负例未被体检拦截');
+    }
+
+    echo "PASS 插件脚手架端到端自测通过，临时目录已清理\n";
+} catch (Throwable $error) {
+    fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
+    removeTree($root);
+    exit(1);
+}
+
+removeTree($root);
