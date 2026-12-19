@@ -37,6 +37,16 @@ final class InstallEnvironmentTest extends TestCase
         );
     }
 
+    public function testParseEnvFileMatchesDotenvUnquotedCommentCutoff(): void
+    {
+        file_put_contents($this->file, "DB_PASSWORD=abc#def\nDB_HOST=host # tail\n");
+
+        self::assertSame(
+            ['DB_PASSWORD' => 'abc', 'DB_HOST' => 'host'],
+            InstallEnvironment::parseEnvFile($this->file),
+        );
+    }
+
     public function testDefaultEnvPassesOwnKeyChecks(): void
     {
         $env = InstallEnvironment::defaultEnv([
@@ -50,8 +60,113 @@ final class InstallEnvironmentTest extends TestCase
 
         self::assertSame('8791', $env['SANDADMIN_SERVER_PORT']);
         self::assertSame('mysql', $env['DB_TYPE']);
+        self::assertArrayNotHasKey('SANDADMIN_INSTANCES', $env);
+        self::assertArrayNotHasKey('DB_CONNECT_TIMEOUT', $env);
+        self::assertArrayNotHasKey('SAND_RATE_LIMIT_DRIVER', $env);
         self::assertSame([], InstallEnvironment::envProblems($env));
         self::assertStringContainsString('DB_PASSWORD="secret"', InstallEnvironment::renderEnv($env));
+    }
+
+    public function testEnvExampleOnlyExposesDeploymentVaryingKeys(): void
+    {
+        $example = file_get_contents(dirname(__DIR__, 6) . '/.env.example');
+        self::assertIsString($example);
+        preg_match_all('/^([A-Z][A-Z0-9_]*)\s*=/m', $example, $matches);
+
+        self::assertSame([
+            'APP_ENV',
+            'APP_DEBUG',
+            'DB_TYPE',
+            'DB_HOST',
+            'DB_PORT',
+            'DB_NAME',
+            'DB_USER',
+            'DB_PASSWORD',
+            'CACHE_MODE',
+            'REDIS_HOST',
+            'REDIS_PORT',
+            'REDIS_PASSWORD',
+            'SANDADMIN_SERVER_PORT',
+            'SAND_SITE_ORIGIN',
+            'DB_CURSOR_HMAC_KEY',
+            'SAND_CRYPTO_KEY',
+        ], $matches[1]);
+    }
+
+    public function testFillMissingSecretsGeneratesValidKeysOnce(): void
+    {
+        $filled = InstallEnvironment::fillMissingSecrets([
+            'DB_CURSOR_HMAC_KEY' => '',
+            'SAND_CRYPTO_KEY' => ' ',
+        ]);
+
+        $cursor = base64_decode($filled['DB_CURSOR_HMAC_KEY'], true);
+        self::assertIsString($cursor);
+        self::assertSame(32, strlen($cursor));
+        self::assertStringStartsWith('v1=', $filled['SAND_CRYPTO_KEY']);
+        $crypto = base64_decode(substr($filled['SAND_CRYPTO_KEY'], 3), true);
+        self::assertIsString($crypto);
+        self::assertSame(32, strlen($crypto));
+        self::assertSame($filled, InstallEnvironment::fillMissingSecrets($filled));
+    }
+
+    public function testFillMissingSecretsNeverOverwritesExistingValues(): void
+    {
+        $existing = [
+            'DB_CURSOR_HMAC_KEY' => 'operator-value',
+            'SAND_CRYPTO_KEY' => 'bad-but-present',
+        ];
+
+        self::assertSame($existing, InstallEnvironment::fillMissingSecrets($existing));
+    }
+
+    public function testWriteSecretValuesPreservesUnrelatedLinesAndPermissions(): void
+    {
+        file_put_contents(
+            $this->file,
+            "# keep\nSAND_SITE_ORIGIN=https://\${PUBLIC_HOST}\nDB_CURSOR_HMAC_KEY = # fill me\nCUSTOM=\"(echo keep)\"\nSAND_CRYPTO_KEY=\n",
+        );
+        chmod($this->file, 0640);
+        $cursor = base64_encode(random_bytes(32));
+        $crypto = 'v1=' . base64_encode(random_bytes(32));
+
+        InstallEnvironment::writeSecretValues($this->file, [
+            'DB_CURSOR_HMAC_KEY' => $cursor,
+            'SAND_CRYPTO_KEY' => $crypto,
+        ]);
+
+        $written = file_get_contents($this->file);
+        self::assertIsString($written);
+        self::assertStringContainsString("# keep\nSAND_SITE_ORIGIN=https://\${PUBLIC_HOST}\n", $written);
+        self::assertStringContainsString("CUSTOM=\"(echo keep)\"\n", $written);
+        self::assertStringNotContainsString('DB_CURSOR_HMAC_KEY = # fill me', $written);
+        self::assertSame(0640, fileperms($this->file) & 0777);
+        $parsed = InstallEnvironment::parseEnvFile($this->file);
+        self::assertSame($cursor, $parsed['DB_CURSOR_HMAC_KEY']);
+        self::assertSame($crypto, $parsed['SAND_CRYPTO_KEY']);
+    }
+
+    public function testWriteSecretValuesAppendsMissingKeyWithoutTouchingExistingLine(): void
+    {
+        file_put_contents($this->file, "DB_CURSOR_HMAC_KEY=existing-value\n# tail");
+        $crypto = 'v1=' . base64_encode(random_bytes(32));
+
+        InstallEnvironment::writeSecretValues($this->file, ['SAND_CRYPTO_KEY' => $crypto]);
+
+        $written = file_get_contents($this->file);
+        self::assertIsString($written);
+        self::assertStringContainsString("DB_CURSOR_HMAC_KEY=existing-value\n# tail\n", $written);
+        self::assertStringContainsString('SAND_CRYPTO_KEY="' . $crypto . '"', $written);
+    }
+
+    public function testWriteSecretValuesDropsOtherReadButKeepsGroupRead(): void
+    {
+        file_put_contents($this->file, "SAND_CRYPTO_KEY=\n");
+        chmod($this->file, 0644);
+
+        InstallEnvironment::writeSecretValues($this->file, ['SAND_CRYPTO_KEY' => 'v1=' . base64_encode(random_bytes(32))]);
+
+        self::assertSame(0640, fileperms($this->file) & 0777);
     }
 
     public function testEnvProblemsCatchMissingAndBadKeys(): void
