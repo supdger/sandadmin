@@ -82,7 +82,7 @@ final class CaseStoreTest extends TestCase
                 'stage' => 'accepted',
                 'owner_name' => '赵律师',
             ];
-            $store->create(1, 7, $body);
+            $created = $store->create(1, 7, $body);
             try {
                 $store->create(1, 7, $body);
                 self::fail('重复案号应该被拒绝');
@@ -99,6 +99,24 @@ final class CaseStoreTest extends TestCase
             try {
                 $store->search(1, ['state' => 'deleted']);
                 self::fail('非法状态筛选应该被拒绝');
+            } catch (LvxuException $error) {
+                self::assertArrayHasKey('state', $error->fields);
+            }
+            try {
+                $store->search(1, ['page' => '1.5']);
+                self::fail('小数页码应该被拒绝');
+            } catch (LvxuException $error) {
+                self::assertArrayHasKey('page', $error->fields);
+            }
+            try {
+                $store->create(1, 7, array_merge($body, ['docket_no' => 'A-3', 'id' => '9']));
+                self::fail('未知字段应该被拒绝');
+            } catch (LvxuException $error) {
+                self::assertArrayHasKey('id', $error->fields);
+            }
+            try {
+                $store->update(1, 7, LvxuTestKit::stringValue($created, 'id'), ['state' => 'archived']);
+                self::fail('普通更新不能改变归档状态');
             } catch (LvxuException $error) {
                 self::assertArrayHasKey('state', $error->fields);
             }

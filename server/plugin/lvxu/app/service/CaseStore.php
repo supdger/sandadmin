@@ -257,7 +257,13 @@ final readonly class CaseStore
      */
     private static function input(array $input, bool $create): array
     {
+        $allowed = ['docket_no', 'title', 'party_name', 'cause', 'owner_name', 'note', 'stage', 'evidence_due_date', 'hearing_date', 'appeal_due_date'];
         $fields = [];
+        foreach (array_keys($input) as $key) {
+            if (!in_array($key, $allowed, true)) {
+                $fields[$key] = ['不支持这个字段'];
+            }
+        }
         $data = [];
         foreach ([
             'docket_no' => 64,
@@ -278,17 +284,17 @@ final readonly class CaseStore
             }
             $data[$key] = trim($value);
         }
-        foreach (['stage' => self::STAGES, 'state' => self::STATES] as $key => $allowed) {
-            $present = array_key_exists($key, $input);
-            if (!$present && !$create) {
-                continue;
+        $present = array_key_exists('stage', $input);
+        if ($present || $create) {
+            $value = $input['stage'] ?? '';
+            if (!is_string($value) || !in_array($value, self::STAGES, true)) {
+                $fields['stage'] = ['取值不正确'];
+            } else {
+                $data['stage'] = $value;
             }
-            $value = $input[$key] ?? ($key === 'state' ? 'active' : '');
-            if (!is_string($value) || !in_array($value, $allowed, true)) {
-                $fields[$key] = ['取值不正确'];
-                continue;
-            }
-            $data[$key] = $value;
+        }
+        if ($create) {
+            $data['state'] = 'active';
         }
         foreach (['evidence_due_date', 'hearing_date', 'appeal_due_date'] as $key) {
             if (!array_key_exists($key, $input)) {
@@ -320,6 +326,9 @@ final readonly class CaseStore
     {
         foreach (['docket_no', 'title', 'party_name', 'cause', 'owner_name'] as $key) {
             $value = $query[$key] ?? null;
+            if ($value !== null && !is_string($value)) {
+                throw LvxuException::invalid([$key => ['筛选格式不正确']]);
+            }
             if (is_string($value) && trim($value) !== '') {
                 $builder->andWhere($key . " LIKE :" . $key . " ESCAPE '!'")
                     ->setParameter($key, '%' . self::likeText(trim($value)) . '%');
@@ -327,6 +336,9 @@ final readonly class CaseStore
         }
         foreach (['stage' => self::STAGES, 'state' => self::STATES] as $key => $allowed) {
             $value = $query[$key] ?? null;
+            if ($value !== null && !is_string($value)) {
+                throw LvxuException::invalid([$key => ['筛选格式不正确']]);
+            }
             if (is_string($value) && $value !== '') {
                 if (!in_array($value, $allowed, true)) {
                     throw LvxuException::invalid([$key => ['取值不正确']]);
@@ -335,6 +347,9 @@ final readonly class CaseStore
             }
         }
         $keyword = $query['keyword'] ?? null;
+        if ($keyword !== null && !is_string($keyword)) {
+            throw LvxuException::invalid(['keyword' => ['筛选格式不正确']]);
+        }
         if (is_string($keyword) && trim($keyword) !== '') {
             $like = '%' . self::likeText(trim($keyword)) . '%';
             $builder->andWhere("(docket_no LIKE :keyword ESCAPE '!' OR title LIKE :keyword ESCAPE '!' OR party_name LIKE :keyword ESCAPE '!' OR cause LIKE :keyword ESCAPE '!')")
@@ -423,11 +438,15 @@ final readonly class CaseStore
 
     private static function positiveInt(mixed $value, string $field, int $min, int $max): int
     {
-        if (!is_numeric($value) || (int) $value < $min || (int) $value > $max) {
+        if (!(is_int($value) || (is_string($value) && preg_match('/^\d+$/', $value) === 1))) {
+            throw LvxuException::invalid([$field => ["数值要在 {$min} 到 {$max} 之间"]]);
+        }
+        $number = (int) $value;
+        if ($number < $min || $number > $max) {
             throw LvxuException::invalid([$field => ["数值要在 {$min} 到 {$max} 之间"]]);
         }
 
-        return (int) $value;
+        return $number;
     }
 
     private function nowText(): string
