@@ -143,6 +143,24 @@ describe('InstallPage', () => {
     expect(screen.getByText('127.0.0.1:5432')).toBeInTheDocument();
   });
 
+  it('高级数据库加密配置会一起提交', async () => {
+    renderInstall();
+    const user = await walkToFormStep();
+    await fillValidForm(user);
+
+    await user.click(screen.getByRole('button', { name: '数据库加密（高级）' }));
+    await user.type(screen.getByPlaceholderText('比如 /etc/ssl/certs/db-ca.pem'), '/etc/ssl/certs/test-ca.pem');
+    await user.click(screen.getByRole('button', { name: '测试连接' }));
+
+    expect(await screen.findByText('连接成功：pgsql 15.8')).toBeInTheDocument();
+    expect(mockedTestDatabase).toHaveBeenCalledWith(
+      expect.objectContaining({
+        db_tls_ca: '/etc/ssl/certs/test-ca.pem',
+        db_tls_mode: '',
+      }),
+    );
+  });
+
   it('数据库连接失败时给出后端中文原因', async () => {
     mockedTestDatabase.mockRejectedValue(backendError('数据库连不上，请检查主机和账号'));
     renderInstall();

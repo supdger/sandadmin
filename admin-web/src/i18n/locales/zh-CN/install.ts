@@ -44,6 +44,21 @@ export default {
     invalid: '请先把数据库信息填完整。',
   },
 
+  tls: {
+    advanced: '数据库加密（高级）',
+    hide: '收起数据库加密',
+    tip: '远程数据库需要加密时，填证书在服务器上的路径；本机数据库可以留空。',
+    mode: '加密方式',
+    automatic: '自动（推荐）',
+    verifyFull: '校验证书',
+    ca: 'CA 证书路径',
+    cert: '客户端证书路径',
+    key: '客户端私钥路径',
+    pathPlaceholder: '比如 /etc/ssl/certs/db-ca.pem',
+    certPlaceholder: '比如 /etc/ssl/certs/db-client.pem',
+    keyPlaceholder: '比如 /etc/ssl/private/db-client.key',
+  },
+
   admin: {
     title: '管理员',
     tip: '这是装好后的第一个登录账号。',

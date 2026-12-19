@@ -58,6 +58,10 @@ function databaseInput(draft: InstallDraft): DatabaseInput {
     db_name: draft.db_name.trim(),
     db_user: draft.db_user.trim(),
     db_password: draft.db_password,
+    db_tls_mode: draft.db_tls_mode ?? '',
+    db_tls_ca: draft.db_tls_ca?.trim() ?? '',
+    db_tls_cert: draft.db_tls_cert?.trim() ?? '',
+    db_tls_key: draft.db_tls_key?.trim() ?? '',
   };
 }
 
@@ -89,6 +93,7 @@ export default function InstallPage() {
     admin_password: '',
     confirm_password: '',
   });
+  const [showTls, setShowTls] = useState(false);
   const [testState, setTestState] = useState<{
     status: 'idle' | 'testing' | 'success' | 'error';
     fingerprint: string;
@@ -374,6 +379,41 @@ export default function InstallPage() {
               <Typography.Text strong size="small">{t('database.password')}</Typography.Text>
               <Input type="password" value={draft.db_password} placeholder={t('database.passwordPlaceholder')} onChange={(value) => updateDraft({ db_password: value })} />
             </label>
+          </div>
+          <div className="flex flex-col gap-3">
+            <div>
+              <Button theme="borderless" type="tertiary" onClick={() => setShowTls((old) => !old)}>
+                {showTls ? t('tls.hide') : t('tls.advanced')}
+              </Button>
+              {showTls ? (
+                <Typography.Text type="secondary" size="small">
+                  {t('tls.tip')}
+                </Typography.Text>
+              ) : null}
+            </div>
+            {showTls ? (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <label className="flex flex-col gap-1">
+                  <Typography.Text strong size="small">{t('tls.mode')}</Typography.Text>
+                  <Select value={draft.db_tls_mode ?? ''} onChange={(value) => updateDraft({ db_tls_mode: String(value) === 'verify-full' ? 'verify-full' : '' })}>
+                    <Select.Option value="">{t('tls.automatic')}</Select.Option>
+                    <Select.Option value="verify-full">{t('tls.verifyFull')}</Select.Option>
+                  </Select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <Typography.Text strong size="small">{t('tls.ca')}</Typography.Text>
+                  <Input value={draft.db_tls_ca ?? ''} placeholder={t('tls.pathPlaceholder')} onChange={(value) => updateDraft({ db_tls_ca: value })} />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <Typography.Text strong size="small">{t('tls.cert')}</Typography.Text>
+                  <Input value={draft.db_tls_cert ?? ''} placeholder={t('tls.certPlaceholder')} onChange={(value) => updateDraft({ db_tls_cert: value })} />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <Typography.Text strong size="small">{t('tls.key')}</Typography.Text>
+                  <Input value={draft.db_tls_key ?? ''} placeholder={t('tls.keyPlaceholder')} onChange={(value) => updateDraft({ db_tls_key: value })} />
+                </label>
+              </div>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <Button theme="solid" type="primary" disabled={!databaseValid} loading={testState.status === 'testing'} onClick={() => void runConnectionTest()}>

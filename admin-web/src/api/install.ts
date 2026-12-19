@@ -50,6 +50,10 @@ export interface DatabaseInput {
   db_name: string;
   db_user: string;
   db_password: string;
+  db_tls_mode?: '' | 'verify-full' | 'disable';
+  db_tls_ca?: string;
+  db_tls_cert?: string;
+  db_tls_key?: string;
 }
 
 export interface InstallInput extends DatabaseInput {
