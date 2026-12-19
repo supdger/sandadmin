@@ -30,7 +30,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage } from '@/lib/adminError';
 
-const LIMIT_OPTIONS = [5, 10, 20, 50];
+const LIMIT_OPTIONS = [5, 10, 20];
 
 function parseFilters(text: string): KnowledgeFilters | null {
   const trimmed = text.trim();

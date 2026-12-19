@@ -100,6 +100,11 @@ export default [
       return failV1(400, 'INVALID_ARGUMENT', '请输入查询词', { query: ['请输入查询词'] });
     }
     const limit = typeof body.limit === 'number' ? body.limit : 5;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
+      return failV1(400, 'INVALID_ARGUMENT', '返回条数必须在 1 到 20 之间', {
+        limit: ['返回条数必须在 1 到 20 之间'],
+      });
+    }
     const filters =
       typeof body.filters === 'object' && body.filters !== null && !Array.isArray(body.filters)
         ? (body.filters as Record<string, unknown>)

@@ -54,4 +54,14 @@ describe('v1 knowledge API against MSW', () => {
     expect((err as AdminApiError).httpStatus).toBe(400);
     expect((err as AdminApiError).fields?.query?.[0]).toContain('查询词');
   });
+
+  it('返回条数超过服务端上限时透传校验错误', async () => {
+    const err = await searchKnowledge({ scope: 'lvxu:statute', query: '劳动合同', limit: 21 }).catch(
+      (error: unknown) => error,
+    );
+
+    expect(err).toBeInstanceOf(AdminApiError);
+    expect((err as AdminApiError).httpStatus).toBe(400);
+    expect((err as AdminApiError).fields?.limit?.[0]).toContain('1 到 20');
+  });
 });
