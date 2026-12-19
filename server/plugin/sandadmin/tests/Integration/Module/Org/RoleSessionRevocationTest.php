@@ -113,6 +113,13 @@ final class RoleSessionRevocationTest extends OrgCase
             self::assertSame(403, $error->status);
             self::assertSame('PERMISSION_DENIED', $error->errorCode);
         }
+        $audit = $this->conn->fetchAssociative(
+            'SELECT succeeded, action_text FROM sand_system_audit_log WHERE request_id = ?',
+            ['req-save-denied'],
+        );
+        self::assertIsArray($audit);
+        self::assertTrue(in_array($audit['succeeded'], [false, 0, '0'], true));
+        self::assertSame('拒绝了角色受限授权角色的越级权限保存', $audit['action_text']);
 
         $ownedActor = new OrgActor(0, '受限管理员', null, false, [
             PermissionRegistry::ROLE_PERMISSION_UPDATE,

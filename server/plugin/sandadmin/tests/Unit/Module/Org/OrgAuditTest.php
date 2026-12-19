@@ -144,6 +144,28 @@ final class OrgAuditTest extends TestCase
         self::assertSame('技术部', $name['after'] ?? null);
     }
 
+    public function testFailedAuditKeepsSucceededFalse(): void
+    {
+        $this->audit()->record(
+            new OrgActor(7, '操作人甲', null, false, []),
+            'role',
+            'update',
+            '拒绝了角色运营专员的越级权限保存',
+            'role',
+            '3',
+            '运营专员',
+            'req-denied',
+            '127.0.0.1',
+            null,
+            null,
+            false,
+        );
+
+        $row = $this->connection->fetchAssociative('SELECT succeeded FROM sand_system_audit_log');
+        self::assertIsArray($row);
+        self::assertTrue(in_array($row['succeeded'], [false, 0, '0'], true));
+    }
+
     public function testNullChangesStayNull(): void
     {
         $this->audit()->record(
