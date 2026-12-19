@@ -13,6 +13,7 @@ use Sandadmin\Infra\Db\Connection\ConnectionOwnerType;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use SandWorkflow\Http\TrustedIdentityHeaders;
 use SandWorkflow\Infra\WorkflowRuntime;
 use support\Response;
 use Webman\Http\Request;
@@ -199,9 +200,8 @@ final class ApiController
                 'request_id' => $this->requestId($headers),
             ]);
         }
-        // 身份只认宿主会话解析结果；客户端自报的 X-Org-Id/X-Actor-Id 一律覆盖。
-        $headers['X-Org-Id'] = (string) SingleOrgContext::DEFAULT_ORG_ID;
-        $headers['X-Actor-Id'] = (string) $actor->userId;
+        // 身份只认宿主会话解析结果；客户端自报的 X-Org-Id/X-Actor-Id 一律删净后重写。
+        $headers = TrustedIdentityHeaders::overwrite($headers, SingleOrgContext::DEFAULT_ORG_ID, $actor->userId);
         $raw = $request->rawBody();
         $body = [];
         if (trim($raw) !== '') {
