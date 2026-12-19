@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Setup;
 
 use PDO;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\DatabaseTransport;
 
@@ -77,7 +78,7 @@ final class SetupEnvironment
         }
         $lines = file($file, FILE_IGNORE_NEW_LINES);
         if ($lines === false) {
-            throw new \RuntimeException('无法读取 .env 文件');
+            throw new \RuntimeException(ErrorText::detail('setup_env_read_failed'));
         }
         $values = [];
         foreach ($lines as $line) {
@@ -183,8 +184,8 @@ final class SetupEnvironment
     public static function renderEnv(array $values): string
     {
         $lines = [
-            '# SandAdmin 单机最小安装配置；含密钥，勿提交、勿截图、勿发到群里。',
-            '# 生成后可手工编辑；改完重新执行 php webman sand:doctor。',
+            '# ' . ErrorText::detail('setup_env_comment_secret'),
+            '# ' . ErrorText::detail('setup_env_comment_edit'),
         ];
         foreach ($values as $key => $value) {
             $lines[] = $key . '=' . self::quoteValue($value);
@@ -216,11 +217,11 @@ final class SetupEnvironment
             return;
         }
         if (!is_file($file)) {
-            throw new \RuntimeException('.env 文件不存在，不能原地补密钥');
+            throw new \RuntimeException(ErrorText::detail('setup_env_missing_secret_patch'));
         }
         $lines = file($file);
         if ($lines === false) {
-            throw new \RuntimeException('无法读取 .env 文件');
+            throw new \RuntimeException(ErrorText::detail('setup_env_read_failed'));
         }
 
         foreach ($secrets as $key => $value) {
@@ -260,14 +261,14 @@ final class SetupEnvironment
                 $body = $line;
             }
             if (preg_match($assignment, $body, $match) !== 1) {
-                throw new \RuntimeException('定位 .env 密钥行失败');
+                throw new \RuntimeException(ErrorText::detail('setup_env_secret_line_missing'));
             }
             $lines[$target] = $match[1] . self::quoteValue($value) . $ending;
         }
 
         $permissions = fileperms($file);
         if ($permissions === false) {
-            throw new \RuntimeException('读取 .env 权限失败');
+            throw new \RuntimeException(ErrorText::detail('setup_env_permission_read_failed'));
         }
         $mode = 0600;
         if (($permissions & 0040) !== 0) {
@@ -284,7 +285,7 @@ final class SetupEnvironment
     {
         $directory = dirname($path);
         if (!is_dir($directory) && !@mkdir($directory, 0775, true) && !is_dir($directory)) {
-            throw new \RuntimeException('不能创建目录 ' . basename($directory));
+            throw new \RuntimeException(ErrorText::detail('setup_directory_create_failed', ['directory' => basename($directory)]));
         }
         $existingOwner = null;
         $existingGroup = null;
@@ -303,33 +304,33 @@ final class SetupEnvironment
                 umask($oldUmask);
             }
             if ($written === false) {
-                throw new \RuntimeException('写临时配置失败');
+                throw new \RuntimeException(ErrorText::detail('setup_temp_write_failed'));
             }
             if (!chmod($temporary, 0600)) {
-                throw new \RuntimeException('临时配置权限收紧失败');
+                throw new \RuntimeException(ErrorText::detail('setup_temp_chmod_failed'));
             }
             if ($existingOwner !== null && function_exists('posix_geteuid')) {
                 $operator = posix_geteuid();
                 if ($operator !== $existingOwner) {
                     if ($operator !== 0) {
-                        throw new \RuntimeException('现有 server/.env 属于 UID ' . $existingOwner . '；请用该服务账号或 root 重跑，避免服务读不到配置');
+                        throw new \RuntimeException(ErrorText::detail('setup_env_owner_mismatch', ['uid' => (string) $existingOwner]));
                     }
                     if (!@chown($temporary, $existingOwner)) {
-                        throw new \RuntimeException('保留 server/.env 原属主失败');
+                        throw new \RuntimeException(ErrorText::detail('setup_env_owner_preserve_failed'));
                     }
                     if ($existingGroup !== null && !@chgrp($temporary, $existingGroup)) {
-                        throw new \RuntimeException('保留 server/.env 原属组失败');
+                        throw new \RuntimeException(ErrorText::detail('setup_env_group_preserve_failed'));
                     }
                 }
             }
             if ($preserveGroup && $existingGroup !== null && filegroup($temporary) !== $existingGroup && !@chgrp($temporary, $existingGroup)) {
-                throw new \RuntimeException('保留 server/.env 原属组失败');
+                throw new \RuntimeException(ErrorText::detail('setup_env_group_preserve_failed'));
             }
             if (!chmod($temporary, $mode)) {
-                throw new \RuntimeException('临时配置权限调整失败');
+                throw new \RuntimeException(ErrorText::detail('setup_temp_mode_failed'));
             }
             if (!rename($temporary, $path)) {
-                throw new \RuntimeException('替换目标文件失败');
+                throw new \RuntimeException(ErrorText::detail('setup_file_replace_failed'));
             }
         } catch (\Throwable $error) {
             if (is_file($temporary)) {
@@ -354,22 +355,22 @@ final class SetupEnvironment
         $problems = [];
         foreach (self::REQUIRED_ENV_KEYS as $key) {
             if (!array_key_exists($key, $values) || trim($values[$key]) === '') {
-                $problems[] = "缺少 {$key}";
+                $problems[] = ErrorText::detail('setup_env_missing_key', ['key' => $key]);
             }
         }
         foreach (['DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER'] as $key) {
             if (($values[$key] ?? '') !== '' && in_array(strtolower($values[$key]), ['change-me', 'changeme', 'password'], true)) {
-                $problems[] = "{$key} 仍是占位值";
+                $problems[] = ErrorText::detail('setup_env_placeholder_value', ['key' => $key]);
             }
         }
         if (isset($values['DB_PORT']) && preg_match('/^[1-9][0-9]{0,4}$/', $values['DB_PORT']) !== 1) {
-            $problems[] = 'DB_PORT 不是合法端口';
+            $problems[] = ErrorText::detail('setup_env_db_port_invalid');
         }
         if (isset($values['SANDADMIN_SERVER_PORT']) && preg_match('/^[1-9][0-9]{0,4}$/', $values['SANDADMIN_SERVER_PORT']) !== 1) {
-            $problems[] = 'SANDADMIN_SERVER_PORT 不是合法端口';
+            $problems[] = ErrorText::detail('setup_env_server_port_invalid');
         }
         if (($values['DB_TYPE'] ?? '') !== '' && !in_array(self::normalizeDbType($values['DB_TYPE']), ['pgsql', 'mysql'], true)) {
-            $problems[] = 'DB_TYPE 只支持 pgsql 或 mysql';
+            $problems[] = ErrorText::detail('setup_env_db_type_invalid');
         }
         foreach (['DB_CURSOR_HMAC_KEY', 'SAND_CRYPTO_KEY'] as $key) {
             $raw = $values[$key] ?? '';
@@ -377,12 +378,12 @@ final class SetupEnvironment
             if ($raw !== '') {
                 $decoded = base64_decode($secret, true);
                 if ($decoded === false || strlen($decoded) !== 32) {
-                    $problems[] = "{$key} 必须是 base64 编码的 32 字节随机值";
+                    $problems[] = ErrorText::detail('setup_env_secret_invalid', ['key' => $key]);
                 }
             }
         }
         if (($values['SAND_CRYPTO_KEY'] ?? '') !== '' && !str_starts_with($values['SAND_CRYPTO_KEY'], 'v1=')) {
-            $problems[] = 'SAND_CRYPTO_KEY 必须使用 v1= 前缀';
+            $problems[] = ErrorText::detail('setup_env_crypto_prefix_invalid');
         }
 
         return array_values(array_unique($problems));
@@ -545,13 +546,13 @@ final class SetupEnvironment
         $values = self::databaseValues($values);
         $type = self::normalizeDbType($values['DB_TYPE'] ?? 'pgsql');
         if (!in_array($type, ['pgsql', 'mysql'], true)) {
-            throw new \InvalidArgumentException('DB_TYPE 只支持 pgsql 或 mysql');
+            throw new \InvalidArgumentException(ErrorText::detail('setup_env_db_type_invalid'));
         }
         if ($type === 'mysql' && !extension_loaded('pdo_mysql')) {
-            throw new \RuntimeException('当前 PHP 缺少 pdo_mysql 扩展');
+            throw new \RuntimeException(ErrorText::detail('setup_pdo_mysql_missing'));
         }
         if ($type === 'pgsql' && !extension_loaded('pdo_pgsql')) {
-            throw new \RuntimeException('当前 PHP 缺少 pdo_pgsql 扩展');
+            throw new \RuntimeException(ErrorText::detail('setup_pdo_pgsql_missing'));
         }
         $timeout = trim($values['DB_CONNECT_TIMEOUT'] ?? '3');
         $config = [
