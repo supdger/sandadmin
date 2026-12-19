@@ -5,7 +5,8 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:7037d0098132470567b6348df4de75ccd2c589a097bb83f63ac544c792663db4
+// 源: server/plugin/lvxu/contract/openapi.yaml
+// 源哈希: sha256:96b0d23671967c015a07e0d3bd48e89ac47a34169e6e51219af6f8fc9c8c7a5c
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;
@@ -32,6 +33,8 @@ final class PermissionRegistry
     public const AI_PROVIDER_TEST = 'ai:provider:test';
     public const AI_PROVIDER_UPDATE = 'ai:provider:update';
     public const AI_TASK_INDEX = 'ai:task:index';
+    public const LVXU_ASSISTANT_CHAT = 'lvxu:assistant:chat';
+    public const LVXU_CASE_INDEX = 'lvxu:case:index';
     public const MCP_DEV_ERRORS = 'mcp:dev:errors';
     public const MCP_DEV_GATE = 'mcp:dev:gate';
     public const MCP_DEV_PHPUNIT = 'mcp:dev:phpunit';
@@ -92,7 +95,7 @@ final class PermissionRegistry
     public const SIDEBAR_AI_KNOWLEDGE = 'ai:knowledge';
 
     /** @var list<string> 契约声明的全部权限码 */
-    public const CODES = ['ai:audit:index', 'ai:conversation:chat', 'ai:conversation:create', 'ai:conversation:delete', 'ai:conversation:index', 'ai:conversation:update', 'ai:health:index', 'ai:knowledge:index', 'ai:knowledge:search', 'ai:org:index', 'ai:provider:create', 'ai:provider:delete', 'ai:provider:index', 'ai:provider:test', 'ai:provider:update', 'ai:task:index', 'mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
+    public const CODES = ['ai:audit:index', 'ai:conversation:chat', 'ai:conversation:create', 'ai:conversation:delete', 'ai:conversation:index', 'ai:conversation:update', 'ai:health:index', 'ai:knowledge:index', 'ai:knowledge:search', 'ai:org:index', 'ai:provider:create', 'ai:provider:delete', 'ai:provider:index', 'ai:provider:test', 'ai:provider:update', 'ai:task:index', 'lvxu:assistant:chat', 'lvxu:case:index', 'mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
 
     /** @var list<string> 管理员高危码（顶掉 UserService::ADMIN_CODES） */
     public const ADMIN_CODES = ['system:user:create', 'system:user:update', 'system:user:reset-password', 'system:user:assign-role', 'system:role:permission:update'];
@@ -418,6 +421,30 @@ final class PermissionRegistry
                 [
                     'action' => 'search',
                     'label' => '检索',
+                ],
+            ],
+        ],
+        [
+            'group_key' => 'lvxu',
+            'group_title' => '律序',
+            'menu_key' => 'lvxu:case',
+            'title' => '案卷',
+            'actions' => [
+                [
+                    'action' => 'index',
+                    'label' => '查看',
+                ],
+            ],
+        ],
+        [
+            'group_key' => 'lvxu',
+            'group_title' => '律序',
+            'menu_key' => 'lvxu:assistant',
+            'title' => '案件助手',
+            'actions' => [
+                [
+                    'action' => 'chat',
+                    'label' => '对话',
                 ],
             ],
         ],

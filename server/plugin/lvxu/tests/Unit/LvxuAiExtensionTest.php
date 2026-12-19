@@ -17,6 +17,8 @@ use Sandadmin\Domain\Ai\AiToolRegistry;
 use Sandadmin\Domain\Ai\AiToolSandbox;
 use Sandadmin\Domain\Ai\AiToolSpec;
 use Sandadmin\Domain\Ai\AiToolTier;
+use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Contract\KernelApi\FragmentCheck;
 use Sandadmin\Module\Ai\AiExtensionCatalog;
 use Sandadmin\Tests\Support\Ai\EchoToolHandler;
 use Sandadmin\Tests\Support\Ai\FakePermissionProbe;
@@ -57,6 +59,22 @@ final class LvxuAiExtensionTest extends TestCase
         self::assertSame(['lvxu:statute', 'lvxu:case'], $agent->knowledgeScopes);
         self::assertSame('lvxu:assistant:chat', $agent->permission);
         self::assertSame(AiToolTier::Read, $agent->maxTier);
+    }
+
+    public function testContractFragmentAlignsAndExposesRolePermissions(): void
+    {
+        $pluginDir = dirname(__DIR__, 2);
+        $problems = FragmentCheck::check($pluginDir, dirname($pluginDir, 3) . '/contract/openapi.yaml');
+        self::assertSame([], $problems, implode("\n", $problems));
+
+        $codes = [];
+        foreach (PermissionRegistry::TREE as $node) {
+            foreach ($node['actions'] as $action) {
+                $codes[] = $node['menu_key'] . ':' . $action['action'];
+            }
+        }
+        self::assertContains('lvxu:case:index', $codes);
+        self::assertContains('lvxu:assistant:chat', $codes);
     }
 
     public function testSandboxChecksPermissionSchemaAndRedactsPartyName(): void

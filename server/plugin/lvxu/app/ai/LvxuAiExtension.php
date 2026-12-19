@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace plugin\lvxu\app\ai;
 
+use plugin\lvxu\app\Permission;
 use Sandadmin\Domain\Ai\AiAgentSpec;
 use Sandadmin\Domain\Ai\AiExtension;
 use Sandadmin\Domain\Ai\AiExtensionRegistrar;
@@ -14,6 +15,7 @@ use Sandadmin\Domain\Ai\AiToolSpec;
 use Sandadmin\Domain\Ai\AiToolTier;
 
 /** 律序接入 SandAI 的声明式入口；只做登记，不做 I/O。 */
+#[Permission('律序案件助手', 'lvxu:assistant:chat')]
 final class LvxuAiExtension implements AiExtension
 {
     public function pluginCode(): string

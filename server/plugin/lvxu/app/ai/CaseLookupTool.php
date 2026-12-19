@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace plugin\lvxu\app\ai;
 
+use plugin\lvxu\app\Permission;
 use plugin\lvxu\app\service\CaseBookService;
 use Sandadmin\Domain\Ai\AiToolContext;
 use Sandadmin\Domain\Ai\AiToolHandler;
@@ -23,6 +24,7 @@ final readonly class CaseLookupTool implements AiToolHandler
      *
      * @return array{case_no:string,found:bool,title:string,party_name:string,summary:string,stage:string}
      */
+    #[Permission('案卷查询', 'lvxu:case:index')]
     public function handle(AiToolContext $context, array $arguments): array
     {
         $caseNo = $arguments['case_no'] ?? '';
