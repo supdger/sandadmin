@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Http;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Application\Security\CsrfConfig;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Http\SetupController;
 use Sandadmin\Infra\Log\RequestScope;
@@ -67,6 +68,19 @@ final class SetupControllerTest extends TestCase
 
         self::assertSame(403, $response->getStatusCode());
         self::assertSame('CSRF_REJECTED', $body['code'] ?? null);
+    }
+
+    public function testConfiguredMarkerIsAccepted(): void
+    {
+        $controller = new SetupController(
+            new RequestContextStore(scope: $this->scope),
+            new SetupService($this->root),
+            new CsrfConfig(null, 'X-Install-Mark', 'yes'),
+        );
+        $request = new Request("GET /api/setup/status HTTP/1.1\r\nHost: example.test\r\nX-Install-Mark: yes\r\n\r\n");
+        $response = $controller->status($request);
+
+        self::assertSame(200, $response->getStatusCode());
     }
 
     public function testInstalledInstallReplayIsRejectedWithConflict(): void

@@ -22,10 +22,13 @@ final class SetupController
 
     private readonly SetupService $setup;
 
-    public function __construct(?RequestContextStore $contexts = null, ?SetupService $setup = null)
+    private readonly CsrfConfig $csrf;
+
+    public function __construct(?RequestContextStore $contexts = null, ?SetupService $setup = null, ?CsrfConfig $csrf = null)
     {
         $this->contexts = $contexts ?? new RequestContextStore();
         $this->setup = $setup ?? SetupService::runtime();
+        $this->csrf = $csrf ?? CsrfConfig::fromConfig();
     }
 
     public function status(Request $request): Response
@@ -110,9 +113,13 @@ final class SetupController
 
     private function hasWriteMarker(Request $request): bool
     {
-        $value = $request->header('x-requested-with');
+        $value = $request->header($this->csrf->requiredHeaderName);
+        if (!is_string($value)) {
+            return false;
+        }
+        $expected = $this->csrf->requiredHeaderValue;
 
-        return is_string($value) && $value === 'XMLHttpRequest';
+        return $expected === null || $value === $expected;
     }
 
     private function requestOrigin(Request $request): ?string

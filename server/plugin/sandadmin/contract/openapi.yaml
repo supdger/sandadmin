@@ -316,7 +316,7 @@ paths:
       summary: 查询安装状态
       description: >-
         返回 install.lock 与初始管理员检查结果；锁文件或有效超级管理员任一存在即视为已安装，
-        已安装后所有写接口拒绝重装。首次安装专用公开端点，不属于 /api/admin/v1 会话面；调用必须携带 X-Requested-With 值为 XMLHttpRequest 的标记头。
+        已安装后所有写接口拒绝重装。首次安装专用公开端点，不属于 /api/admin/v1 会话面；调用必须携带后台配置的 CSRF 标记头（默认 X-Requested-With 值为 XMLHttpRequest）。
       tags: [setup]
       x-handler: 'Sandadmin\Http\SetupController::status'
       x-permission: public
@@ -325,7 +325,7 @@ paths:
     get:
       operationId: setupEnvCheck
       summary: 安装前环境检查
-      description: 检查 PHP 版本、数据库驱动、必需扩展与配置/运行目录写权限，逐项返回中文说明；调用必须携带 X-Requested-With 值为 XMLHttpRequest 的标记头。
+      description: 检查 PHP 版本、数据库驱动、必需扩展与配置/运行目录写权限，逐项返回中文说明；调用必须携带后台配置的 CSRF 标记头（默认 X-Requested-With 值为 XMLHttpRequest）。
       tags: [setup]
       x-handler: 'Sandadmin\Http\SetupController::envCheck'
       x-permission: public
@@ -336,7 +336,7 @@ paths:
       summary: 测试安装数据库连接
       description: >-
         以 3 秒连接超时测试 PostgreSQL 15+ 或 MySQL 8.4+ 连接；响应与日志不得回显数据库密码。
-        调用必须携带 X-Requested-With 值为 XMLHttpRequest 的标记头；已安装后返回 409 拒绝重放。
+        调用必须携带后台配置的 CSRF 标记头（默认 X-Requested-With 值为 XMLHttpRequest）；已安装后返回 409 拒绝重放。
       tags: [setup]
       x-handler: 'Sandadmin\Http\SetupController::testDb'
       x-permission: public
@@ -348,7 +348,7 @@ paths:
       summary: 执行首次安装
       description: >-
         生成精简 .env 与随机密钥，执行宿主核心迁移，创建初始管理员并写入 runtime/install.lock；
-        成功后通知 webman 优雅重载以接管新配置。调用必须携带 X-Requested-With 值为 XMLHttpRequest 的标记头；已安装或安装进行中返回 409。
+        成功后通知 webman 优雅重载以接管新配置。调用必须携带后台配置的 CSRF 标记头（默认 X-Requested-With 值为 XMLHttpRequest）；已安装或安装进行中返回 409。
       tags: [setup]
       x-handler: 'Sandadmin\Http\SetupController::install'
       x-permission: public
