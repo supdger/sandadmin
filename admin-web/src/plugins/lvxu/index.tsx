@@ -8,7 +8,7 @@ const routes: RouteObject[] = [{ index: true, element: <LvxuWorkbenchPage /> }];
 
 const lvxu: PluginModule = {
   code: 'lvxu',
-  permission: 'ai:conversation:chat',
+  permission: 'lvxu:assistant:chat',
   routes,
 };
 
