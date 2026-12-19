@@ -1,7 +1,8 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:9f295e35f05b80c6debe5929c335d7ffe459ddb421098438f285791dd198479a
+// 源: server/plugin/sand-workflow/contract/openapi.yaml
+// 源哈希: sha256:4a74023752f7dc4125a907e403bf833dedbdbc45d850056f5c88a00554cb7d13
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -72,6 +73,10 @@ export type ErrorCode =
   | 'POST_NOT_FOUND'
   | 'RATE_LIMITED'
   | 'ROLE_NAME_TAKEN'
+  | 'SAND_WORKFLOW_FORBIDDEN'
+  | 'SAND_WORKFLOW_NOT_FOUND'
+  | 'SAND_WORKFLOW_STATE_CONFLICT'
+  | 'SAND_WORKFLOW_VALIDATION_FAILED'
   | 'SELF_LOCKOUT'
   | 'SESSION_EXPIRED'
   | 'STALE_VERSION'
@@ -102,6 +107,24 @@ export type PermissionCode =
   | 'mcp:dev:gate'
   | 'mcp:dev:phpunit'
   | 'mcp:dev:routes'
+  | 'sand_workflow:copy:read'
+  | 'sand_workflow:definition:create'
+  | 'sand_workflow:definition:delete'
+  | 'sand_workflow:definition:disable'
+  | 'sand_workflow:definition:publish'
+  | 'sand_workflow:definition:read'
+  | 'sand_workflow:definition:update'
+  | 'sand_workflow:instance:read'
+  | 'sand_workflow:instance:start'
+  | 'sand_workflow:instance:terminate'
+  | 'sand_workflow:instance:withdraw'
+  | 'sand_workflow:page:read'
+  | 'sand_workflow:task:addsign'
+  | 'sand_workflow:task:approve'
+  | 'sand_workflow:task:read'
+  | 'sand_workflow:task:reject'
+  | 'sand_workflow:task:return'
+  | 'sand_workflow:task:transfer'
   | 'system:announcement:create'
   | 'system:announcement:delete'
   | 'system:announcement:index'
@@ -1155,6 +1178,231 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: ['TASK_NOT_FOUND', 'TASK_SCHEDULE_INVALID'],
     tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions',
+    operationId: 'listWorkflowDefinitions',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:read'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_VALIDATION_FAILED'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions',
+    operationId: 'createWorkflowDefinition',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:create'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_VALIDATION_FAILED', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}',
+    operationId: 'getWorkflowDefinition',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:read'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'PUT',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}',
+    operationId: 'updateWorkflowDefinition',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:update'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_VALIDATION_FAILED', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'DELETE',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}',
+    operationId: 'deleteWorkflowDefinition',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:delete'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/enable',
+    operationId: 'enableWorkflowDefinition',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:update'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/disable',
+    operationId: 'disableWorkflowDefinition',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:disable'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions',
+    operationId: 'listWorkflowVersions',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:read'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions',
+    operationId: 'publishWorkflowVersion',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:publish'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_VALIDATION_FAILED', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions/{version_id}',
+    operationId: 'getWorkflowVersion',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:read'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions/{version_id}/disable',
+    operationId: 'disableWorkflowVersion',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:definition:disable'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/sand-workflow/instances',
+    operationId: 'listWorkflowInstances',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:instance:read'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_VALIDATION_FAILED'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/instances',
+    operationId: 'startWorkflowInstance',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:instance:start'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_VALIDATION_FAILED', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/sand-workflow/instances/{instance_id}',
+    operationId: 'getWorkflowInstance',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:instance:read'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/sand-workflow/instances/{instance_id}/timeline',
+    operationId: 'getWorkflowTimeline',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:instance:read'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/instances/{instance_id}/withdrawals',
+    operationId: 'withdrawWorkflowInstance',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:instance:withdraw'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/instances/{instance_id}/terminations',
+    operationId: 'terminateWorkflowInstance',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:instance:terminate'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/sand-workflow/tasks',
+    operationId: 'listWorkflowTasks',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:task:read'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_VALIDATION_FAILED'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/approvals',
+    operationId: 'approveWorkflowTask',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:task:approve'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/rejections',
+    operationId: 'rejectWorkflowTask',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:task:reject'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/returns',
+    operationId: 'returnWorkflowTask',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:task:return'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_VALIDATION_FAILED', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/transfers',
+    operationId: 'transferWorkflowTask',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:task:transfer'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_VALIDATION_FAILED', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/add-signs',
+    operationId: 'addWorkflowSign',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:task:addsign'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND', 'SAND_WORKFLOW_VALIDATION_FAILED', 'SAND_WORKFLOW_STATE_CONFLICT'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/copies/{copy_id}/read',
+    operationId: 'readWorkflowCopy',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:copy:read'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_NOT_FOUND'],
+    tags: ['SandWorkflow'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/sand-workflow/events/verify',
+    operationId: 'verifyWorkflowEvent',
+    permissionKind: 'single',
+    permissionCodes: ['sand_workflow:task:read'],
+    errorCodes: ['SAND_WORKFLOW_FORBIDDEN', 'SAND_WORKFLOW_VALIDATION_FAILED'],
+    tags: ['SandWorkflow'],
   },
 ]
 

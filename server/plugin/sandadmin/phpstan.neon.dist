@@ -4,6 +4,9 @@ parameters:
         - src
         - tests
         - app/command
+    # 已安装插件是宿主生成执行器的静态调用目标；扫描整个 plugin 目录只补符号，不纳入错误分析。
+    scanDirectories:
+        - ..
     # tools/ 里的门禁和发布期脚本不进 paths，但单测 require 它们的函数，需要可见符号（不做错误分析）
     scanFiles:
         - ../../../tools/dev-manifest.php

@@ -1,0 +1,92 @@
+{
+  "app": "sand-workflow",
+  "title": "SandWorkflow 工作流",
+  "version": "0.2.0",
+  "license": "MIT",
+  "kernel_api_min": "1.0.0",
+  "kernel_api_max": "1.999.999",
+  "databases": [
+    "pgsql",
+    "mysql"
+  ],
+  "php": ">=8.4",
+  "namespace": "SandWorkflow\\",
+  "source_dir": "server/src",
+  "table_prefix": "sand_workflow_",
+  "migrations": {
+    "namespace": "sand-workflow",
+    "directories": {
+      "pgsql": "migrations/pgsql",
+      "mysql": "migrations/mysql"
+    }
+  },
+  "contract": "contract/openapi.yaml",
+  "schema": "schema/flow-schema.json",
+  "lifecycle": {
+    "install": {
+      "migration_namespace": "sand-workflow"
+    },
+    "upgrade": {
+      "migration_namespace": "sand-workflow"
+    },
+    "before_disable": {
+      "handler": "SandWorkflow\\Lifecycle::beforeDisable"
+    },
+    "user_transfer": {
+      "handler": "SandWorkflow\\Lifecycle::transferUser"
+    }
+  },
+  "frontend": {
+    "entry": "plugin-web/sand-workflow",
+    "route_prefix": "/plugin/sand-workflow",
+    "permission": "sand_workflow:page:read"
+  },
+  "menus": [
+    {
+      "key": "workflow-definitions",
+      "path": "/plugin/sand-workflow",
+      "title": "流程定义",
+      "icon": "flow-chart",
+      "permission": "sand_workflow:page:read",
+      "sort": 10
+    },
+    {
+      "key": "workflow-tasks",
+      "path": "/plugin/sand-workflow/tasks",
+      "title": "审批中心",
+      "permission": "sand_workflow:page:read",
+      "sort": 20
+    }
+  ],
+  "locales": {
+    "frontend": "plugin-web/sand-workflow/locales"
+  },
+  "cron_tasks": [
+    {
+      "key": "timeout-scan",
+      "title": "工作流超时扫描",
+      "description": "扫描审批任务超时提醒、升级与自动通过",
+      "handler": "SandWorkflow\\TimeoutScan",
+      "schedule": {
+        "freq": "interval",
+        "interval": 1
+      },
+      "is_critical": true,
+      "sort": 10,
+      "enabled": true
+    },
+    {
+      "key": "outbox-relay",
+      "title": "工作流终态事件投递",
+      "description": "把审批终态出箱事件投递给业务插件",
+      "handler": "SandWorkflow\\OutboxRelay",
+      "schedule": {
+        "freq": "interval",
+        "interval": 1
+      },
+      "is_critical": true,
+      "sort": 20,
+      "enabled": true
+    }
+  ]
+}

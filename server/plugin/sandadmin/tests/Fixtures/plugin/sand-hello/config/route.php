@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 use Webman\Route;
 
+defined('SAND_CONTRACT_ROUTE_LOAD') || define('SAND_CONTRACT_ROUTE_LOAD', true);
 require __DIR__ . '/route.generated.php';
 
 Route::disableDefaultRoute('sandhello');

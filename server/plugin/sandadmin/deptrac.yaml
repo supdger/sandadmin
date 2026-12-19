@@ -1,21 +1,35 @@
 # deptrac 分层依赖检查（合并门禁）
 # 目前只锁一条规则：内核（Sandadmin\ 命名空间，plugin/sandadmin/src）不许反向依赖
-# 插件层（plugin\ 命名空间，server/plugin 下的插件代码）。
+# 插件层（plugin\ 命名空间，server/plugin 下的插件代码）。唯一例外是契约构建生成的
+# PluginHttpInvoker 静态桥：它按登记表显式实例化插件处理器，本身不构成业务依赖。
 # 分层扩到 Service/Repository 等粒度前先补设计，别把历史存量一次打红。
 deptrac:
   paths:
     - ./src
     - ./app
   layers:
-    - name: Kernel
+    - name: PluginBridge
       collectors:
         - type: classNameRegex
-          value: '~^Sandadmin\\~'
+          value: '~^Sandadmin\\Contract\\Generated\\PluginHttpInvoker$~'
+    - name: Kernel
+      collectors:
+        - type: bool
+          must:
+            - type: classNameRegex
+              value: '~^Sandadmin\\~'
+          must_not:
+            - type: classNameRegex
+              value: '~^Sandadmin\\Contract\\Generated\\PluginHttpInvoker$~'
     - name: Plugin
       collectors:
         - type: classNameRegex
           value: '~^plugin\\~'
   ruleset:
-    Kernel: []
+    PluginBridge:
+      - Kernel
+      - Plugin
+    Kernel:
+      - PluginBridge
     Plugin:
       - Kernel
