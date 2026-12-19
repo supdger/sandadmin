@@ -146,14 +146,11 @@ final class AiAdminController
             }
             $rawIdempotencyKey = $request->header('idempotency-key');
             $idempotencyKey = is_string($rawIdempotencyKey) && trim($rawIdempotencyKey) !== '' ? trim($rawIdempotencyKey) : null;
-            $isInitialWrite = $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
+            $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
                 'role' => 'user',
                 'content' => $message,
                 'request_id' => $context->requestId,
             ], $idempotencyKey, self::hashStreamRequest($conversationId, $body));
-            if (!$isInitialWrite) {
-                $history = self::dropRepeatedUserPrompt($history, $message);
-            }
             $writer = new SseStreamWriter($connection, $supervisor->profile()->backpressure());
             $session = $supervisor->open((string) $actorId, $user->authzVersion, $writer, $factory->streamProbe());
             $session->start();
@@ -359,26 +356,6 @@ final class AiAdminController
         $factory->conversations->delete(self::ORG_ID, $actorId, AiInput::pathId($pathId, 'conversation_id'));
 
         return ApiOutcome::ok(new \stdClass(), $requestId);
-    }
-
-    /**
-     * 幂等重试时首次提问已在历史里；去掉那一份，当前 message 仍在队尾进入模型。
-     *
-     * @param list<array{role:string,content:string}> $history
-     *
-     * @return list<array{role:string,content:string}>
-     */
-    private static function dropRepeatedUserPrompt(array $history, string $message): array
-    {
-        for ($index = count($history) - 1; $index >= 0; $index--) {
-            $item = $history[$index];
-            if ($item['role'] === 'user' && $item['content'] === $message) {
-                array_splice($history, $index, 1);
-                break;
-            }
-        }
-
-        return $history;
     }
 
     /** @param array<string, mixed> $body */
