@@ -24,6 +24,7 @@ const mockedStatus = vi.mocked(getInstallStatus);
 const mockedEnvCheck = vi.mocked(getEnvironmentCheck);
 const mockedTestDatabase = vi.mocked(testDatabase);
 const mockedInstall = vi.mocked(installSystem);
+const SETUP_TOKEN = 'a'.repeat(64);
 
 function renderInstall() {
   const queryClient = new QueryClient({
@@ -53,6 +54,8 @@ async function walkToFormStep() {
 }
 
 async function fillValidForm(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByPlaceholderText('粘贴 64 位安装令牌'));
+  await user.paste(SETUP_TOKEN);
   await user.type(screen.getByPlaceholderText('11 位手机号'), '13900001111');
   await user.type(screen.getByPlaceholderText('比如 系统管理员'), '系统管理员');
   await user.type(screen.getByPlaceholderText('至少 10 位，含字母和数字'), 'Admin123456');
@@ -158,7 +161,19 @@ describe('InstallPage', () => {
         db_tls_ca: '/etc/ssl/certs/test-ca.pem',
         db_tls_mode: '',
       }),
+      SETUP_TOKEN,
     );
+  });
+
+  it('令牌格式不对时不能测试连接', async () => {
+    renderInstall();
+    const user = await walkToFormStep();
+
+    await user.click(screen.getByPlaceholderText('粘贴 64 位安装令牌'));
+    await user.paste('abc');
+
+    expect(screen.getByText('令牌应是 64 位小写字母和数字，请重新复制完整内容')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '测试连接' })).toBeDisabled();
   });
 
   it('数据库连接失败时给出后端中文原因', async () => {
@@ -210,6 +225,7 @@ describe('InstallPage', () => {
         admin_phone: '13900001111',
         admin_password: 'Admin123456',
       }),
+      SETUP_TOKEN,
     );
     await waitFor(() => expect(router.state.location.pathname).toBe('/login'), { timeout: 3000 });
   });

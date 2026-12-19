@@ -30,6 +30,7 @@ import { env } from '@/config/env';
 import { isAdminApiError } from '@/lib/adminClient';
 
 interface InstallDraft extends DatabaseInput {
+  setup_token: string;
   admin_username: string;
   admin_phone: string;
   admin_nickname: string;
@@ -45,6 +46,7 @@ const USERNAME_RE = /^[A-Za-z0-9_]{4,20}$/;
 const PHONE_RE = /^1\d{10}$/;
 const PASSWORD_LETTER_RE = /[A-Za-z]/;
 const PASSWORD_DIGIT_RE = /\d/;
+const TOKEN_RE = /^[a-f0-9]{64}$/;
 
 function validPassword(value: string): boolean {
   return value.length >= 10 && PASSWORD_LETTER_RE.test(value) && PASSWORD_DIGIT_RE.test(value);
@@ -65,8 +67,8 @@ function databaseInput(draft: InstallDraft): DatabaseInput {
   };
 }
 
-function databaseFingerprint(input: DatabaseInput): string {
-  return JSON.stringify(input);
+function connectionFingerprint(input: DatabaseInput, setupToken: string): string {
+  return JSON.stringify([input, setupToken]);
 }
 
 export default function InstallPage() {
@@ -81,6 +83,7 @@ export default function InstallPage() {
 
   const [current, setCurrent] = useState(STEP_ENV);
   const [draft, setDraft] = useState<InstallDraft>({
+    setup_token: '',
     db_type: 'pgsql',
     db_host: '127.0.0.1',
     db_port: '5432',
@@ -127,7 +130,8 @@ export default function InstallPage() {
   }, [installDone, navigate, restartNeeded]);
 
   const dbInput = useMemo(() => databaseInput(draft), [draft]);
-  const fingerprint = useMemo(() => databaseFingerprint(dbInput), [dbInput]);
+  const setupToken = draft.setup_token.trim();
+  const fingerprint = useMemo(() => connectionFingerprint(dbInput, setupToken), [dbInput, setupToken]);
 
   const portNumber = Number(dbInput.db_port);
   const databaseValid =
@@ -137,6 +141,7 @@ export default function InstallPage() {
     portNumber <= 65535 &&
     dbInput.db_name !== '' &&
     dbInput.db_user !== '';
+  const tokenValid = TOKEN_RE.test(setupToken);
   const usernameValid = USERNAME_RE.test(draft.admin_username.trim());
   const phoneValid = PHONE_RE.test(draft.admin_phone.trim());
   const nicknameValid =
@@ -145,7 +150,7 @@ export default function InstallPage() {
   const confirmMatches = draft.admin_password === draft.confirm_password;
   const adminValid = usernameValid && phoneValid && nicknameValid && passwordValid && confirmMatches;
   const connectionTested = testState.status === 'success' && testState.fingerprint === fingerprint;
-  const canContinue = databaseValid && adminValid && connectionTested;
+  const canContinue = databaseValid && tokenValid && adminValid && connectionTested;
 
   const updateDraft = (patch: Partial<InstallDraft>) => {
     setDraft((old) => ({ ...old, ...patch }));
@@ -166,7 +171,7 @@ export default function InstallPage() {
   const runConnectionTest = async () => {
     setTestState({ status: 'testing', fingerprint, message: '' });
     try {
-      const result = await testDatabase(dbInput);
+      const result = await testDatabase(dbInput, setupToken);
       setTestState({
         status: 'success',
         fingerprint,
@@ -191,7 +196,7 @@ export default function InstallPage() {
         admin_phone: draft.admin_phone.trim(),
         admin_nickname: draft.admin_nickname.trim(),
         admin_password: draft.admin_password,
-      });
+      }, setupToken);
       setRestartNeeded(!result.reload_signaled);
       setFinishMessage(result.message);
       setInstallDone(true);
@@ -341,6 +346,19 @@ export default function InstallPage() {
         <div className="flex flex-col gap-5">
           <div>
             <Typography.Title heading={6} style={{ margin: '0 0 4px' }}>
+              {t('token.title')}
+            </Typography.Title>
+            <Typography.Text type="secondary" size="small">
+              {t('token.tip')}
+            </Typography.Text>
+          </div>
+          <label className="flex flex-col gap-1">
+            <Typography.Text strong size="small">{t('token.label')}</Typography.Text>
+            <Input type="password" value={draft.setup_token} placeholder={t('token.placeholder')} onChange={(value) => updateDraft({ setup_token: value })} />
+            {fieldError(draft.setup_token !== '' && !tokenValid, t('token.rule'))}
+          </label>
+          <div>
+            <Typography.Title heading={6} style={{ margin: '0 0 4px' }}>
               {t('database.title')}
             </Typography.Title>
             <Typography.Text type="secondary" size="small">
@@ -416,7 +434,7 @@ export default function InstallPage() {
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <Button theme="solid" type="primary" disabled={!databaseValid} loading={testState.status === 'testing'} onClick={() => void runConnectionTest()}>
+            <Button theme="solid" type="primary" disabled={!databaseValid || !tokenValid} loading={testState.status === 'testing'} onClick={() => void runConnectionTest()}>
               {testState.status === 'testing' ? t('database.testing') : t('database.test')}
             </Button>
             {connectionTested ? (

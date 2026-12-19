@@ -110,6 +110,7 @@ async function request<T>(
   path: string,
   body: unknown,
   schema: z.ZodType<T>,
+  setupToken?: string,
 ): Promise<T> {
   const url = setupUrl(path);
   const headers: Record<string, string> = {
@@ -118,6 +119,9 @@ async function request<T>(
   };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
+  }
+  if (setupToken !== undefined && setupToken.trim() !== '') {
+    headers['X-Setup-Token'] = setupToken.trim();
   }
 
   let res: Response;
@@ -184,10 +188,10 @@ export function getEnvironmentCheck(): Promise<EnvCheckResult> {
   return request('GET', '/env-check', undefined, envCheckSchema);
 }
 
-export function testDatabase(input: DatabaseInput): Promise<TestDbResult> {
-  return request('POST', '/test-db', input, testDbSchema);
+export function testDatabase(input: DatabaseInput, setupToken: string): Promise<TestDbResult> {
+  return request('POST', '/test-db', input, testDbSchema, setupToken);
 }
 
-export function installSystem(input: InstallInput): Promise<InstallResult> {
-  return request('POST', '/install', input, installResultSchema);
+export function installSystem(input: InstallInput, setupToken: string): Promise<InstallResult> {
+  return request('POST', '/install', input, installResultSchema, setupToken);
 }

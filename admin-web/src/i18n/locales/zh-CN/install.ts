@@ -21,6 +21,14 @@ export default {
     failed: '有环境项目没通过，请按提示处理后再继续。',
   },
 
+  token: {
+    title: '安装令牌',
+    tip: '为了确认这台服务器是您自己的，请打开服务器上的 server/runtime/setup-token 文件，把里面的一串字符复制到这里。',
+    label: '安装令牌',
+    placeholder: '粘贴 64 位安装令牌',
+    rule: '令牌应是 64 位小写字母和数字，请重新复制完整内容',
+  },
+
   database: {
     title: '数据库',
     tip: '请先建好一个空数据库，再填它的连接信息。',
