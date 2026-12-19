@@ -17,8 +17,17 @@
 # 清单为唯一权威，导出后由 strip-dev.php 物理删除并复检，避免双重口径漂移
 
 # 生成物参与校验与分发，不按普通源码计入审查差异行数
-**/schema-contract.json linguist-generated
-**/*.generated.php linguist-generated
-**/*.generated.ts linguist-generated
-**/composer.lock linguist-generated
-**/pnpm-lock.yaml linguist-generated
+server/plugin/sandadmin/database/migrations/schema-contract.json linguist-generated
+server/plugin/sandadmin/database/migrations/mysql/schema-contract.json linguist-generated
+server/database/migrations/schema-contract.json linguist-generated
+server/database/migrations/mysql/schema-contract.json linguist-generated
+server/config/route.generated.php linguist-generated
+server/plugin/sandadmin/config/route.generated.php linguist-generated
+server/plugin/lvxu/config/route.generated.php linguist-generated
+server/plugin/sandadmin/tests/Fixtures/plugin/sand-hello/config/route.generated.php linguist-generated
+web/src/api/v1/contract.generated.ts linguist-generated
+admin-web/src/api/v1/contract.generated.ts linguist-generated
+server/composer.lock linguist-generated
+web/pnpm-lock.yaml linguist-generated
+admin-web/pnpm-lock.yaml linguist-generated
+sandadmin-artd/pnpm-lock.yaml linguist-generated
