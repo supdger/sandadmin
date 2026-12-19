@@ -126,6 +126,16 @@ try {
         throw new RuntimeException('生成的 SandAI 工具与 Agent 权限码未对齐插件权限域');
     }
 
+    $longPluginDir = $root . '/sand-document-management-workflow';
+    $lines = [];
+    $status = runCommand(
+        $php . ' ' . escapeshellarg($init) . ' sand-document-management-workflow --with-ai --dir=' . escapeshellarg($longPluginDir),
+        $lines,
+    );
+    if ($status === 0 || file_exists($longPluginDir)) {
+        throw new RuntimeException('超长 SandAI 插件词干未被生成器拦截');
+    }
+
     $manifestFile = $pluginDir . '/manifest.json';
     $manifestRaw = file_get_contents($manifestFile);
     $manifest = is_string($manifestRaw) ? json_decode($manifestRaw, true) : null;
