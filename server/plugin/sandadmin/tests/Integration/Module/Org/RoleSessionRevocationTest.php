@@ -100,7 +100,7 @@ final class RoleSessionRevocationTest extends OrgCase
     public function testSavePermissionsRejectsGrantOutsideActorPermissions(): void
     {
         $roleId = $this->addRole('受限授权角色', 'self');
-        $limitedActor = new OrgActor(9, '受限管理员', null, false, [PermissionRegistry::ROLE_PERMISSION_UPDATE]);
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [PermissionRegistry::ROLE_PERMISSION_UPDATE]);
 
         try {
             $this->roles()->savePermissions($roleId, [
@@ -114,7 +114,7 @@ final class RoleSessionRevocationTest extends OrgCase
             self::assertSame('PERMISSION_DENIED', $error->errorCode);
         }
 
-        $ownedActor = new OrgActor(9, '受限管理员', null, false, [
+        $ownedActor = new OrgActor(0, '受限管理员', null, false, [
             PermissionRegistry::ROLE_PERMISSION_UPDATE,
             PermissionRegistry::USER_INDEX,
         ]);
