@@ -143,8 +143,10 @@ final readonly class AiConversationService
      * 流式回答无法同步重放，response 只作原子占用标记，不存消息正文。
      *
      * @param array{role:string,content:string,prompt_tokens?:int,completion_tokens?:int,cost_micros?:int,currency?:string,provider?:string,model?:string,request_id?:string,citations?:list<array<string,mixed>>} $message
+     *
+     * @return bool true 表示本次新写入，false 表示同键重试命中既有提问
      */
-    public function appendUserOnce(int $orgId, int $actorId, int $conversationId, array $message, ?string $idempotencyKey, string $requestHash): void
+    public function appendUserOnce(int $orgId, int $actorId, int $conversationId, array $message, ?string $idempotencyKey, string $requestHash): bool
     {
         if ($idempotencyKey !== null && preg_match('/^[A-Za-z0-9._~-]{1,128}$/', $idempotencyKey) !== 1) {
             throw AiModuleException::invalid(['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]]);
@@ -155,12 +157,12 @@ final readonly class AiConversationService
         $store = $this->idempotency;
         if (!$store instanceof IdempotencyStore || $actorId <= 0 || $idempotencyKey === null) {
             $this->append($orgId, $actorId, $conversationId, $message);
-            return;
+            return true;
         }
         $found = $store->findActive($actorId, $idempotencyKey);
         if ($found !== null) {
             if ($found['request_hash'] === $requestHash) {
-                return;
+                return false;
             }
             throw self::idempotencyReuse();
         }
@@ -172,10 +174,12 @@ final readonly class AiConversationService
         } catch (IdempotencyConflict) {
             $found = $store->findActive($actorId, $idempotencyKey);
             if ($found !== null && $found['request_hash'] === $requestHash) {
-                return;
+                return false;
             }
             throw self::idempotencyReuse();
         }
+
+        return true;
     }
 
     private static function idempotencyReuse(): AiModuleException

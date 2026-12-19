@@ -138,11 +138,14 @@ final class AiAdminController
             $history = $factory->conversations->history(self::ORG_ID, $actorId, $conversationId);
             $rawIdempotencyKey = $request->header('idempotency-key');
             $idempotencyKey = is_string($rawIdempotencyKey) && trim($rawIdempotencyKey) !== '' ? trim($rawIdempotencyKey) : null;
-            $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
+            $isPromptNew = $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
                 'role' => 'user',
                 'content' => $message,
                 'request_id' => $context->requestId,
             ], $idempotencyKey, self::hashStreamRequest($conversationId, $body));
+            if (!$isPromptNew) {
+                $history = self::dropRepeatedUserPrompt($history, $message);
+            }
             $connection = $request->connection;
             if (!$connection instanceof TcpConnection) {
                 return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::detail('ai_stream_connection_unsupported'), [], $context->requestId));
@@ -353,6 +356,26 @@ final class AiAdminController
         $factory->conversations->delete(self::ORG_ID, $actorId, AiInput::pathId($pathId, 'conversation_id'));
 
         return ApiOutcome::ok(new \stdClass(), $requestId);
+    }
+
+    /**
+     * 幂等重试时首次提问已在历史里；去掉那一份，当前 message 仍在队尾进入模型。
+     *
+     * @param list<array{role:string,content:string}> $history
+     *
+     * @return list<array{role:string,content:string}>
+     */
+    private static function dropRepeatedUserPrompt(array $history, string $message): array
+    {
+        for ($index = count($history) - 1; $index >= 0; $index--) {
+            $item = $history[$index];
+            if ($item['role'] === 'user' && $item['content'] === $message) {
+                array_splice($history, $index, 1);
+                break;
+            }
+        }
+
+        return $history;
     }
 
     /** @param array<string, mixed> $body */
