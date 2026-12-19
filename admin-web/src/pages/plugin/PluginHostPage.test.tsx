@@ -83,6 +83,15 @@ describe('PluginHostPage', () => {
     expect(await screen.findByText('插件未安装')).toBeInTheDocument();
   });
 
+  it('redirects plugin sub pages to /403 before reporting installation when all entry permissions are missing', async () => {
+    setToken('mock-viewer-token');
+    const router = renderHost('/plugin/lvxu/cases');
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/403');
+    });
+  });
+
   it('redirects to /403 when the user lacks the plugin permission', async () => {
     setToken('mock-viewer-token');
     const router = renderHost('/plugin/sand-hello');

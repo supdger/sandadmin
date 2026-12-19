@@ -66,7 +66,12 @@ export function PluginHostPage() {
     return <ErrorState kind="error" error={menus.error} onRetry={() => void menus.refetch()} />;
   }
 
-  if (plugin.permission && !hasPermission(me.data?.permissions ?? [], plugin.permission)) {
+  const granted = me.data?.permissions ?? [];
+  const lacksPermission = plugin.permission ? !hasPermission(granted, plugin.permission) : false;
+  const lacksAnyPermission =
+    (plugin.anyPermissions?.length ?? 0) > 0 &&
+    !plugin.anyPermissions!.some((permission) => hasPermission(granted, permission));
+  if (lacksPermission || lacksAnyPermission) {
     return <Navigate to="/403" replace />;
   }
 

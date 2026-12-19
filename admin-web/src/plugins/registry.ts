@@ -15,6 +15,8 @@ export interface PluginModule {
   routes: RouteObject[];
   /** 整个插件入口的权限码；数组要求全部满足（与宿主 useCan 语义一致）。 */
   permission?: string | string[];
+  /** 子页权限不同的时候，任一满足即可先看插件级 403，再看具体子页权限。 */
+  anyPermissions?: string[];
   /** 按语言分包的词条，注册进 `plugin-<code>` 命名空间，不撞宿主 key。 */
   locales?: Record<string, Record<string, unknown>>;
 }

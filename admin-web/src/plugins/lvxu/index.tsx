@@ -37,6 +37,7 @@ const routes: RouteObject[] = [
 const lvxu: PluginModule = {
   code: 'lvxu',
   routes,
+  anyPermissions: ['lvxu:assistant:chat', 'lvxu:case:index', 'lvxu:knowledge:index'],
 };
 
 export default lvxu;
