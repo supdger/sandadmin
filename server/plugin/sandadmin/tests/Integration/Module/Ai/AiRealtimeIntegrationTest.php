@@ -494,7 +494,7 @@ final class AiRealtimeIntegrationTest extends TestCase
             self::assertSame(12, $assistant['completion_tokens']);
             self::assertIsString($assistant['id']);
             $auditCount = $conn->fetchOne('SELECT COUNT(*) FROM sand_ai_tool_audit');
-            self::assertSame(6, is_numeric($auditCount) ? (int) $auditCount : -1);
+            self::assertSame(7, is_numeric($auditCount) ? (int) $auditCount : -1, '拒绝、直连、三个只读工具与两次对话工具各留一条审计');
         } finally {
             if (is_string($taskPublicId)) {
                 $conn->delete('sand_system_task_run', ['public_id' => $taskPublicId]);
