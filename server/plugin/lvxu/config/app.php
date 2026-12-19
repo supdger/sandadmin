@@ -6,5 +6,6 @@ declare(strict_types=1);
 // SPDX-License-Identifier: MIT
 
 return [
+    'enable' => true,
     'debug' => false,
 ];
