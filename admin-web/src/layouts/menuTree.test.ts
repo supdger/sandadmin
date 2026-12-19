@@ -95,3 +95,20 @@ describe('toNavItems', () => {
     expect(items[0]?.text).toBe('工作台');
   });
 });
+
+describe('filterMenuTree', () => {
+  const knowledgePage: MyMenuNode = {
+    key: 'ai:knowledge',
+    type: 'page',
+    title: 'AI 知识库',
+    icon: 'book',
+    path: '/ai/knowledge',
+    url: null,
+  };
+
+  it('keeps the knowledge menu only with ai:knowledge:index', () => {
+    expect(filterMenuTree([knowledgePage], ['ai:knowledge:index'])).toHaveLength(1);
+    expect(filterMenuTree([knowledgePage], ['system:user:index'])).toHaveLength(0);
+    expect(filterMenuTree([knowledgePage], ['*'])).toHaveLength(1);
+  });
+});
