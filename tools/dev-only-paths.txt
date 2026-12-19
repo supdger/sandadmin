@@ -25,7 +25,6 @@ rm server/plugin/sandadmin/src/Infra/DevBuild.php
 rm server/plugin/sandadmin/src/Infra/DevLoginGate.php
 rm server/plugin/sandadmin/src/Http/DevLoginController.php
 rm server/plugin/sandadmin/src/Http/DevPrincipal.php
-rm server/plugin/sandadmin/src/Infra/Id/DevNodeCommand.php
 rm server/plugin/sandadmin/src/Task/DevTaskActorProvider.php
 rm server/plugin/sandadmin/src/Module/Announcement/DevAnnouncementActorProvider.php
 rm server/plugin/sandadmin/src/Module/Lifecycle/DevLifecycleActorProvider.php
@@ -89,7 +88,6 @@ rm admin-web/playwright.config.ts
 # ── 含哨兵块的生产文件（剔除块后随包发布）─────────────────────
 strip server/plugin/sandadmin/config/route.php
 strip server/support/bootstrap.php
-strip server/plugin/sandadmin/src/Bootstrap/IdGeneratorGuard.php
 strip server/plugin/sandadmin/src/Http/PrincipalFactory.php
 strip server/plugin/sandadmin/src/Module/Announcement/AnnouncementRuntime.php
 strip server/plugin/sandadmin/src/Module/Notification/NotificationRuntime.php

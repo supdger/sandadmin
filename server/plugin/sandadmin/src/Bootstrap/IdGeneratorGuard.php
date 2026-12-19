@@ -57,14 +57,12 @@ final class IdGeneratorGuard implements Bootstrap
         $injectedCommand = $command;
         $rawIdgen = $idgenConfig ?? self::idgenConfig();
         if (($rawIdgen['allocation_mode'] ?? '') === '') {
-            // SAND-DEV-BEGIN
-            if (!self::hasExplicitIdgenConfig($rawIdgen) && self::localDevFallbackAllowed()) {
-                self::startLocalDev($worker, $processConfig, $pluginConfig, $hooks);
+            if (!self::hasExplicitIdgenConfig($rawIdgen) && self::standaloneFallbackAllowed()) {
+                self::startStandalone($worker, $processConfig, $pluginConfig, $hooks);
 
                 return;
             }
-            // SAND-DEV-END
-            // 未选择 fixed/lease 且不属于单机开发构建时，发号能力未启用；Runtime::next 仍 fail-closed。
+            // 未选择 fixed/lease 且不属于单机非生产部署时，发号能力未启用；Runtime::next 仍 fail-closed。
             return;
         }
         try {
@@ -189,9 +187,8 @@ final class IdGeneratorGuard implements Bootstrap
         throw $error;
     }
 
-    // SAND-DEV-BEGIN
     /**
-     * 任一发号键显式配置都不算空白默认；残缺配置不得被本地兜底吞掉。
+     * 任一发号键显式配置都不算空白默认；残缺配置不得被单机兜底吞掉。
      *
      * @param array<mixed> $config
      */
@@ -222,10 +219,10 @@ final class IdGeneratorGuard implements Bootstrap
         return false;
     }
 
-    /** 空白发号配置只允许源码开发构建的单实例本地兜底；生产与多实例仍 fail-closed。 */
-    private static function localDevFallbackAllowed(): bool
+    /** 空白发号配置只允许非生产单实例单机兜底；生产与多实例仍 fail-closed。 */
+    private static function standaloneFallbackAllowed(): bool
     {
-        if (!class_exists(\Sandadmin\Infra\DevBuild::class) || !\Sandadmin\Infra\DevBuild::enabled() || self::isProduction()) {
+        if (self::isProduction()) {
             return false;
         }
         $env = getenv('SANDADMIN_INSTANCES');
@@ -248,7 +245,7 @@ final class IdGeneratorGuard implements Bootstrap
      * @param array<mixed>|null $processConfig
      * @param array<mixed>|null $pluginConfig
      */
-    private static function startLocalDev(
+    private static function startStandalone(
         mixed $worker,
         ?array $processConfig,
         ?array $pluginConfig,
@@ -261,24 +258,24 @@ final class IdGeneratorGuard implements Bootstrap
             );
             [$processName, $workerId] = self::workerIdentity($worker);
             $nodeId = $plan->resolveNodeId(0, $processName, $workerId);
-            $command = new \Sandadmin\Infra\Id\DevNodeCommand();
-            self::mountDev($command, $command->acquire($nodeId));
+            $command = new \Sandadmin\Infra\Id\StandaloneNodeCommand();
+            self::mountStandalone($command, $command->acquire($nodeId));
         } catch (SnowflakeConfigException|SnowflakeUnavailableException $error) {
             self::rejectStartup($worker, $hooks, $error);
         } catch (\Throwable $error) {
-            self::rejectStartup($worker, $hooks, new SnowflakeConfigException('单机开发发号器初始化失败，启动拒绝', 0, $error), '单机开发发号器初始化失败');
+            self::rejectStartup($worker, $hooks, new SnowflakeConfigException('单机发号器初始化失败，启动拒绝', 0, $error), '单机发号器初始化失败');
         }
     }
 
-    /** 单机开发许可没有外部租约可续或可释放；进程退出时许可随内存消失。 */
-    private static function mountDev(\Sandadmin\Infra\Id\DevNodeCommand $command, LeaseWindow $window): void
+    /** 单机许可没有外部租约可续或可释放；进程退出时许可随内存消失。 */
+    private static function mountStandalone(\Sandadmin\Infra\Id\StandaloneNodeCommand $command, LeaseWindow $window): void
     {
         $pid = getmypid();
         if (!is_int($pid)) {
             throw new SnowflakeConfigException('无法确认当前 worker 进程号，启动拒绝');
         }
-        // 单机开发许可没有外部租约截止；这里单调钟与墙钟同轨，只为保留统一
-        // LeasedSnowflake 外壳。Linux 挂起后真单调钟不计休眠，会把本机开发 worker 误熔断。
+        // 单机许可没有外部租约截止；这里单调钟与墙钟同轨，只为保留统一
+        // LeasedSnowflake 外壳。Linux 挂起后真单调钟不计休眠，会把本机 worker 误熔断。
         $wallClock = static fn (): int => (int) floor(microtime(true) * 1000);
         SnowflakeRuntime::mount(new LeasedSnowflake(
             new SnowflakeGenerator($window->nodeId),
@@ -290,7 +287,6 @@ final class IdGeneratorGuard implements Bootstrap
             $wallClock,
         ));
     }
-    // SAND-DEV-END
 
     /** 装配 worker/受控 CLI 共用的一次性专用租约协调器；返回前不发起网络或数据库写。 */
     public static function command(SnowflakeConfig $config): IdNodeCommand
