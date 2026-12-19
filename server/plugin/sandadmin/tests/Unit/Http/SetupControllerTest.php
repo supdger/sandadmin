@@ -83,6 +83,26 @@ final class SetupControllerTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
     }
 
+    public function testWriteWithoutSetupTokenIsRejected(): void
+    {
+        $response = $this->controller()->install($this->request('POST', '/api/setup/install', true));
+        $body = $this->body($response);
+
+        self::assertSame(403, $response->getStatusCode());
+        self::assertSame('SETUP_TOKEN_INVALID', $body['code'] ?? null);
+    }
+
+    public function testConfiguredSetupTokenPassesTokenCheck(): void
+    {
+        $token = str_repeat('b', 64);
+        file_put_contents($this->root . '/runtime/setup-token', $token . "\n");
+        $response = $this->controller()->install($this->request('POST', '/api/setup/install', true, $token));
+        $body = $this->body($response);
+
+        self::assertSame(422, $response->getStatusCode());
+        self::assertSame('VALIDATION_FAILED', $body['code'] ?? null);
+    }
+
     public function testInstalledInstallReplayIsRejectedWithConflict(): void
     {
         file_put_contents($this->root . '/runtime/install.lock', "{}\n");
@@ -121,11 +141,14 @@ final class SetupControllerTest extends TestCase
         );
     }
 
-    private function request(string $method, string $path, bool $marker = true): Request
+    private function request(string $method, string $path, bool $marker = true, ?string $setupToken = null): Request
     {
         $headers = "Host: example.test\r\nContent-Type: application/json\r\n";
         if ($marker) {
             $headers .= "X-Requested-With: XMLHttpRequest\r\n";
+        }
+        if ($setupToken !== null) {
+            $headers .= 'X-Setup-Token: ' . $setupToken . "\r\n";
         }
 
         return new Request($method . ' ' . $path . " HTTP/1.1\r\n" . $headers . "\r\n{}");

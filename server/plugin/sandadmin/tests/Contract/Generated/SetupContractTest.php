@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:01efd1eb7d046dd430ee89f11e433a40b21801ef016bafd6a1295877c93a3148
+// 源哈希: sha256:5b4746d73dff197fea95fd0dbf215127f64c61edbc93ceefebf1339513fe63f8
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -51,6 +51,7 @@ final class SetupContractTest extends TestCase
             'VALIDATION_FAILED',
             'DB_CONNECTION_FAILED',
             'SETUP_ALREADY_INSTALLED',
+            'SETUP_TOKEN_INVALID',
             'SETUP_IN_PROGRESS',
         ];
         self::assertSame([], array_diff($codes, ErrorCodeRegistry::ALL),

@@ -81,9 +81,11 @@ final class SetupController
                 $body = [];
             }
             /** @var array<string, mixed> $body */
+            $setupToken = $request->header('x-setup-token');
+            $setupToken = is_string($setupToken) ? $setupToken : '';
             $data = $install
-                ? $this->setup->install($body, $this->requestOrigin($request))
-                : $this->setup->testDatabase($body);
+                ? $this->setup->install($body, $setupToken, $this->requestOrigin($request))
+                : $this->setup->testDatabase($body, $setupToken);
 
             return $this->send(ApiOutcome::ok($data, $requestId));
         } catch (SetupException $error) {

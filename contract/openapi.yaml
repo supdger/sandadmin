@@ -21,6 +21,7 @@ x-error-catalog:
   DB_CONNECTION_FAILED: {http_status: 422, summary: 数据库连接失败，请检查填写内容}
   SETUP_ALREADY_INSTALLED: {http_status: 409, summary: 系统已经安装，不能重复安装}
   SETUP_IN_PROGRESS: {http_status: 409, summary: 已有安装正在进行，请稍后再试}
+  SETUP_TOKEN_INVALID: {http_status: 403, summary: 安装令牌不正确或已失效}
   SESSION_EXPIRED:     {http_status: 401, summary: 登录已过期，请重新登录, note: B2 链预留}
   CREDENTIAL_INVALID:  {http_status: 401, summary: 用户名或密码不正确}
   CAPTCHA_INVALID:     {http_status: 422, summary: 验证码不正确或已过期}
@@ -336,11 +337,11 @@ paths:
       summary: 测试安装数据库连接
       description: >-
         以 3 秒连接超时测试 PostgreSQL 15+ 或 MySQL 8.4+ 连接；响应与日志不得回显数据库密码。
-        调用必须携带后台配置的 CSRF 标记头（默认 X-Requested-With 值为 XMLHttpRequest）；已安装后返回 409 拒绝重放。
+        调用必须携带后台配置的 CSRF 标记头（默认 X-Requested-With 值为 XMLHttpRequest）与 X-Setup-Token 一次性安装令牌；令牌在服务器 runtime/setup-token 文件内，安装成功后立即失效。已安装后返回 409 拒绝重放。
       tags: [setup]
       x-handler: 'Sandadmin\Http\SetupController::testDb'
       x-permission: public
-      x-error-codes: [VALIDATION_FAILED, DB_CONNECTION_FAILED, SETUP_ALREADY_INSTALLED]
+      x-error-codes: [VALIDATION_FAILED, DB_CONNECTION_FAILED, SETUP_ALREADY_INSTALLED, SETUP_TOKEN_INVALID]
       responses: {'200': {description: 契约信封}}
   /api/setup/install:
     post:
@@ -348,11 +349,11 @@ paths:
       summary: 执行首次安装
       description: >-
         生成精简 .env 与随机密钥，执行宿主核心迁移，创建初始管理员并写入 runtime/install.lock；
-        成功后通知 webman 优雅重载以接管新配置。调用必须携带后台配置的 CSRF 标记头（默认 X-Requested-With 值为 XMLHttpRequest）；已安装或安装进行中返回 409。
+        成功后通知 webman 优雅重载以接管新配置，并删除 runtime/setup-token 使令牌立即失效。调用必须携带后台配置的 CSRF 标记头（默认 X-Requested-With 值为 XMLHttpRequest）与 X-Setup-Token 一次性安装令牌；已安装或安装进行中返回 409。
       tags: [setup]
       x-handler: 'Sandadmin\Http\SetupController::install'
       x-permission: public
-      x-error-codes: [VALIDATION_FAILED, DB_CONNECTION_FAILED, SETUP_ALREADY_INSTALLED, SETUP_IN_PROGRESS]
+      x-error-codes: [VALIDATION_FAILED, DB_CONNECTION_FAILED, SETUP_ALREADY_INSTALLED, SETUP_IN_PROGRESS, SETUP_TOKEN_INVALID]
       responses: {'200': {description: 契约信封}}
 
   # ── 文件（Sandadmin\Http\FileController）──

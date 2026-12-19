@@ -83,12 +83,43 @@ final class SetupServiceTest extends TestCase
         }
     }
 
+    public function testEnvironmentCheckCreatesSetupToken(): void
+    {
+        $this->service()->environmentCheck();
+        $path = $this->root . '/runtime/setup-token';
+
+        self::assertFileExists($path);
+        $token = file_get_contents($path);
+        self::assertIsString($token);
+        self::assertMatchesRegularExpression('/^[a-f0-9]{64}\n$/', $token);
+        self::assertSame('600', substr(sprintf('%o', fileperms($path)), -3));
+    }
+
+    public function testWrongSetupTokenStopsBeforeConnection(): void
+    {
+        $this->seedToken();
+        $connected = false;
+        $service = $this->service(static function (array $values) use (&$connected): PDO {
+            $connected = true;
+            throw new \RuntimeException('不应走到连接');
+        });
+
+        try {
+            $service->testDatabase($this->validBody(), 'wrong-token');
+            self::fail('错误安装令牌不能通过');
+        } catch (SetupException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('SETUP_TOKEN_INVALID', $error->errorCode);
+        }
+        self::assertFalse($connected);
+    }
+
     public function testInstalledStateRejectsTestDatabaseReplay(): void
     {
         file_put_contents($this->root . '/runtime/install.lock', "{}\n");
 
         try {
-            $this->service()->testDatabase([]);
+            $this->service()->testDatabase([], '');
             self::fail('已安装状态不能重放 test-db');
         } catch (SetupException $error) {
             self::assertSame(409, $error->status);
@@ -101,7 +132,7 @@ final class SetupServiceTest extends TestCase
         file_put_contents($this->root . '/runtime/install.lock', "{}\n");
 
         try {
-            $this->service()->install([], null);
+            $this->service()->install([], '', null);
             self::fail('已安装状态不能重放 install');
         } catch (SetupException $error) {
             self::assertSame(409, $error->status);
@@ -115,7 +146,7 @@ final class SetupServiceTest extends TestCase
         self::assertNotFalse($handle);
         self::assertTrue(flock($handle, LOCK_EX | LOCK_NB));
         try {
-            $this->service()->install($this->validBody(), null);
+            $this->service()->install($this->validBody(), $this->seedToken(), null);
             self::fail('安装中不能再次发起安装');
         } catch (SetupException $error) {
             self::assertSame(409, $error->status);
@@ -133,7 +164,7 @@ final class SetupServiceTest extends TestCase
         });
 
         try {
-            $service->testDatabase($this->validBody());
+            $service->testDatabase($this->validBody(), $this->seedToken());
             self::fail('错误的数据库密码不能连接成功');
         } catch (SetupException $error) {
             self::assertSame('DB_CONNECTION_FAILED', $error->errorCode);
@@ -154,7 +185,7 @@ final class SetupServiceTest extends TestCase
         });
 
         try {
-            $service->testDatabase($this->validBody());
+            $service->testDatabase($this->validBody(), $this->seedToken());
             self::fail('测试连接不能成功');
         } catch (SetupException $error) {
             self::assertSame('DB_CONNECTION_FAILED', $error->errorCode);
@@ -173,7 +204,7 @@ final class SetupServiceTest extends TestCase
         $body['db_port'] = '3306';
 
         try {
-            $service->testDatabase($body);
+            $service->testDatabase($body, $this->seedToken());
             self::fail('MariaDB 不能冒充受支持的 MySQL');
         } catch (SetupException $error) {
             self::assertSame('DB_CONNECTION_FAILED', $error->errorCode);
@@ -192,13 +223,21 @@ final class SetupServiceTest extends TestCase
         $body['admin_password'] = 'short';
 
         try {
-            $service->install($body, null);
+            $service->install($body, $this->seedToken(), null);
             self::fail('弱密码不能通过校验');
         } catch (SetupException $error) {
             self::assertSame('VALIDATION_FAILED', $error->errorCode);
             self::assertArrayHasKey('admin_password', $error->fields);
         }
         self::assertFalse($connected);
+    }
+
+    private function seedToken(): string
+    {
+        $token = str_repeat('a', 64);
+        file_put_contents($this->root . '/runtime/setup-token', $token . "\n");
+
+        return $token;
     }
 
     /** @return array<string, string> */

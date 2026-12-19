@@ -128,6 +128,8 @@ final class SetupService
     public function environmentCheck(): array
     {
         $this->assertNotInstalled();
+        // 先把令牌文件备好；写权限问题仍由下面的逐项检查反馈，不能让环境检查先变成 500。
+        $this->tryEnsureSetupToken();
         $items = [];
         $phpOk = version_compare(PHP_VERSION, '8.4.0', '>=');
         $items[] = [
@@ -199,9 +201,10 @@ final class SetupService
      * @param array<string, mixed> $body
      * @return array{ok: true, driver: string, server_version: string, message: string}
      */
-    public function testDatabase(array $body): array
+    public function testDatabase(array $body, string $setupToken): array
     {
         $this->assertNotInstalled();
+        $this->assertSetupToken($setupToken);
         $database = $this->databaseInput($body);
         $pdo = $this->connectChecked($this->databaseForCheck($database, $this->existingEnv()));
         try {
@@ -223,9 +226,10 @@ final class SetupService
      * @param array<string, mixed> $body
      * @return array{installed: true, admin_user_id: int, reload_signaled: bool, message: string}
      */
-    public function install(array $body, ?string $siteOrigin): array
+    public function install(array $body, string $setupToken, ?string $siteOrigin): array
     {
         $this->assertNotInstalled();
+        $this->assertSetupToken($setupToken);
         $database = $this->databaseInput($body);
         $admin = $this->adminInput($body);
 
@@ -266,6 +270,7 @@ final class SetupService
                 );
                 $userId = $adminResult['user_id'];
                 $this->writeInstallLock($userId);
+                $this->consumeSetupToken();
             } catch (SetupException $error) {
                 if (!$migrationDone) {
                     $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
@@ -330,6 +335,93 @@ final class SetupService
                 409,
             );
         }
+    }
+
+    private function assertSetupToken(string $setupToken): void
+    {
+        $expected = $this->readSetupToken();
+        $given = trim($setupToken);
+        if ($expected === null || $given === '' || !hash_equals($expected, $given)) {
+            throw new SetupException(
+                ErrorText::forCode(ErrorCodeRegistry::SETUP_TOKEN_INVALID),
+                ErrorCodeRegistry::SETUP_TOKEN_INVALID,
+                403,
+                ['setup_token' => [ErrorText::forCode(ErrorCodeRegistry::SETUP_TOKEN_INVALID)]],
+            );
+        }
+    }
+
+    private function tryEnsureSetupToken(): void
+    {
+        try {
+            $this->ensureSetupToken();
+        } catch (\Throwable) {
+            // 写权限问题由环境检查项反馈。
+        }
+    }
+
+    private function readSetupToken(): ?string
+    {
+        try {
+            $this->ensureSetupToken();
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $this->readTokenFile();
+    }
+
+    private function ensureSetupToken(): void
+    {
+        if ($this->readTokenFile() !== null) {
+            return;
+        }
+        $runtime = $this->serverRoot . '/runtime';
+        if (!is_dir($runtime) && !@mkdir($runtime, 0775, true) && !is_dir($runtime)) {
+            throw new \RuntimeException(ErrorText::detail('setup_runtime_create_failed'));
+        }
+        $handle = fopen($runtime . '/setup-token.lock', 'c');
+        if ($handle === false) {
+            throw new \RuntimeException(ErrorText::detail('setup_install_lock_failed'));
+        }
+        try {
+            if (!flock($handle, LOCK_EX)) {
+                throw new \RuntimeException(ErrorText::detail('setup_install_lock_failed'));
+            }
+            if ($this->readTokenFile() === null) {
+                $this->writePrivateFile($this->setupTokenPath(), bin2hex(random_bytes(32)) . "\n");
+            }
+        } finally {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+        }
+    }
+
+    /** @phpstan-impure 读取的是可能被其他并发 worker 同时创建的运行时文件 */
+    private function readTokenFile(): ?string
+    {
+        $path = $this->setupTokenPath();
+        clearstatcache(true, $path);
+        $contents = is_file($path) ? file_get_contents($path) : false;
+        if (!is_string($contents)) {
+            return null;
+        }
+        $token = trim($contents);
+
+        return preg_match('/^[a-f0-9]{64}$/', $token) === 1 ? $token : null;
+    }
+
+    private function consumeSetupToken(): void
+    {
+        $path = $this->setupTokenPath();
+        if (is_file($path)) {
+            @unlink($path);
+        }
+    }
+
+    private function setupTokenPath(): string
+    {
+        return $this->serverRoot . '/runtime/setup-token';
     }
 
     /** @return array<string, string> */

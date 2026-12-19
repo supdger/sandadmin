@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:01efd1eb7d046dd430ee89f11e433a40b21801ef016bafd6a1295877c93a3148
+// 源哈希: sha256:5b4746d73dff197fea95fd0dbf215127f64c61edbc93ceefebf1339513fe63f8
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -77,6 +77,7 @@ export type ErrorCode =
   | 'SESSION_EXPIRED'
   | 'SETUP_ALREADY_INSTALLED'
   | 'SETUP_IN_PROGRESS'
+  | 'SETUP_TOKEN_INVALID'
   | 'STALE_VERSION'
   | 'STREAM_AUTHZ_REVOKED'
   | 'STREAM_DURATION_LIMIT'
@@ -229,7 +230,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'setupTestDb',
     permissionKind: 'public',
     permissionCodes: [],
-    errorCodes: ['VALIDATION_FAILED', 'DB_CONNECTION_FAILED', 'SETUP_ALREADY_INSTALLED'],
+    errorCodes: ['VALIDATION_FAILED', 'DB_CONNECTION_FAILED', 'SETUP_ALREADY_INSTALLED', 'SETUP_TOKEN_INVALID'],
     tags: ['setup'],
   },
   {
@@ -238,7 +239,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'setupInstall',
     permissionKind: 'public',
     permissionCodes: [],
-    errorCodes: ['VALIDATION_FAILED', 'DB_CONNECTION_FAILED', 'SETUP_ALREADY_INSTALLED', 'SETUP_IN_PROGRESS'],
+    errorCodes: ['VALIDATION_FAILED', 'DB_CONNECTION_FAILED', 'SETUP_ALREADY_INSTALLED', 'SETUP_IN_PROGRESS', 'SETUP_TOKEN_INVALID'],
     tags: ['setup'],
   },
   {
