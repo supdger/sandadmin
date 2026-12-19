@@ -12,6 +12,7 @@ use Sandadmin\Application\Stream\StreamRuntime;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Ai\AiAgentSpec;
 use Sandadmin\Domain\Ai\AiKnowledgeQuery;
+use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Stream\StreamCloseReason;
 use Sandadmin\Domain\Stream\StreamLimitException;
 use Sandadmin\Domain\Tenancy\SingleOrgContext;
@@ -23,7 +24,7 @@ use support\Request;
 use support\Response;
 use Workerman\Connection\TcpConnection;
 
-/** SandAI 后台入口：身份只取鉴权中间件写入的 RequestContext，权限逐次查真实库。 */
+/** SandAI 后台入口：身份走统一会话解析链并写入 RequestContext，权限逐次查真实库。 */
 final class AiAdminController
 {
     private const ORG_ID = SingleOrgContext::DEFAULT_ORG_ID;
@@ -107,7 +108,7 @@ final class AiAdminController
     public function conversationsStream(Request $request): Response
     {
         $contexts = $this->contexts ?? new RequestContextStore();
-        $context = $contexts->ensure($request);
+        $context = $this->authenticatedContext($request, $contexts);
         $user = $context->user;
         if ($user === null) {
             return $this->send(ApiOutcome::fail(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode('UNAUTHENTICATED'), [], $context->requestId));
@@ -192,10 +193,26 @@ final class AiAdminController
         }
     }
 
+    private function authenticatedContext(Request $request, RequestContextStore $contexts): RequestContext
+    {
+        $context = $contexts->ensure($request);
+        if ($context->user !== null) {
+            return $context;
+        }
+        $kernel = BizKernel::fromWebman();
+        if ($kernel instanceof BizKernel) {
+            $kernel->principal->resolve($request);
+
+            return $contexts->ensure($request);
+        }
+
+        return $context;
+    }
+
     private function run(Request $request, string $permission, string $action, string $pathId = ''): Response
     {
         $contexts = $this->contexts ?? new RequestContextStore();
-        $context = $contexts->ensure($request);
+        $context = $this->authenticatedContext($request, $contexts);
         try {
             if ($context->user === null) {
                 throw new AiModuleException(ErrorText::forCode('UNAUTHENTICATED'), ErrorCodeRegistry::UNAUTHENTICATED, 401);
