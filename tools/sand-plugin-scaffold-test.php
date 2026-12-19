@@ -97,6 +97,28 @@ try {
     mustPass($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), '插件合规体检');
     mustPass($php . ' ' . escapeshellarg($pluginDir . '/tests/ExampleTest.php'), '生成插件自测');
 
+    $hostAutoload = dirname(__DIR__) . '/server/vendor/autoload.php';
+    if (!is_file($hostAutoload)) {
+        throw new RuntimeException('缺少宿主依赖，无法校验 SandAI 扩展骨架：server/vendor/autoload.php');
+    }
+    require_once $hostAutoload;
+    require_once $pluginDir . '/src/RecordSearchTool.php';
+    require_once $pluginDir . '/src/AiExtension.php';
+    $extension = new \plugin\sanddemo\src\AiExtension();
+    if (!$extension instanceof Sandadmin\Domain\Ai\AiExtension) {
+        throw new RuntimeException('生成的 SandAI 扩展未实现宿主接口');
+    }
+    $tools = new Sandadmin\Domain\Ai\AiToolRegistry();
+    $agents = new Sandadmin\Domain\Ai\AiAgentRegistry($tools);
+    $knowledge = new Sandadmin\Domain\Ai\AiKnowledgeRegistry();
+    $registrar = new Sandadmin\Domain\Ai\AiExtensionRegistrar($extension->pluginCode());
+    $extension->register($registrar);
+    $registrar->commit($tools, $agents, $knowledge);
+    if ($tools->get('sand_demo_record_search')?->permission !== 'sand_demo:record:read'
+        || $agents->get('sand_demo.assistant')?->permission !== 'sand_demo:record:read') {
+        throw new RuntimeException('生成的 SandAI 工具与 Agent 权限码未对齐插件权限域');
+    }
+
     $manifestFile = $pluginDir . '/manifest.json';
     $manifestRaw = file_get_contents($manifestFile);
     $manifest = is_string($manifestRaw) ? json_decode($manifestRaw, true) : null;

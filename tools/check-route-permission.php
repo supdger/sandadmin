@@ -117,19 +117,39 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
 
     // ── 1. 契约 operations：x-permission 合法性 + handler 权限判定证据 ──
 
-    $doc = ContractDoc::parse($root . '/contract/openapi.yaml', 'host');
-    foreach ($doc['problems'] as $problem) {
-        $violations[] = "contract: {$problem}";
+    $docs = ['host' => ContractDoc::parse($root . '/contract/openapi.yaml', 'host')];
+    foreach (glob($serverDir . '/plugin/*/contract/openapi.yaml') ?: [] as $fragmentFile) {
+        $app = basename(dirname(dirname($fragmentFile)));
+        if ($app === 'sandadmin') {
+            continue;
+        }
+        $docs[$app] = ContractDoc::parse($fragmentFile, $app);
+    }
+    foreach ($docs as $source => $doc) {
+        foreach ($doc['problems'] as $problem) {
+            $violations[] = "contract[{$source}]: {$problem}";
+        }
     }
 
-    /** @var array<string, array<string, mixed>> $ops method+空格+path => operation */
-    $ops = [];
-    foreach ($doc['operations'] as $op) {
-        /** @var array<string, mixed> $op */
-        $ops[strtolower((string) $op['method']) . ' ' . (string) $op['path']] = $op;
+    /** @var array<string, array<string, array<string, mixed>>> $opsBySource source => method+空格+path => operation */
+    $opsBySource = [];
+    foreach ($docs as $source => $doc) {
+        $opsBySource[$source] = [];
+        foreach ($doc['operations'] as $op) {
+            /** @var array<string, mixed> $op */
+            $opsBySource[$source][strtolower((string) $op['method']) . ' ' . (string) $op['path']] = $op;
+        }
     }
 
-    $classIndex = buildClassIndex($serverDir . '/plugin/sandadmin/src', $serverDir . '/plugin/sandadmin/app', $serverDir . '/app');
+    $classDirs = [$serverDir . '/plugin/sandadmin/src', $serverDir . '/plugin/sandadmin/app', $serverDir . '/app'];
+    foreach (glob($serverDir . '/plugin/*', GLOB_ONLYDIR) ?: [] as $pluginDir) {
+        if (basename($pluginDir) === 'sandadmin') {
+            continue;
+        }
+        $classDirs[] = $pluginDir . '/src';
+        $classDirs[] = $pluginDir . '/app';
+    }
+    $classIndex = buildClassIndex(...$classDirs);
     $routeFiles = [];
     foreach (glob($serverDir . '/plugin/*/config/route.generated.php') ?: [] as $generated) {
         $routeFiles['server/' . substr($generated, strlen($serverDir . '/'))] = $generated;
@@ -151,14 +171,13 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
                 $violations[] = "{$rel}: 出现宿主 dev 路径 {$devPath}";
             }
         }
+        $source = generatedRouteSource($rel);
+        $isPluginRoute = $source !== 'host';
         // 形态兜底：token 口径枚举所有 Route::<name>( 调用点（注释/字符串不产生
-        // 标识符）；凡不是「动词 + 单引号路径 + [Class::class,'m']」的形态一律判违规。
+        // 标识符）；宿主只认控制器数组，插件生成表只认 PluginHttpEntry::callback。
         foreach (routeCallSites($content) as $site) {
             $tail = substr($content, $site['offset']);
-            if (preg_match(
-                '/^(?:\\\\?[\\w\\\\]+\\\\)?Route::(?:' . implode('|', ROUTE_METHODS) . ")\\s*\\(\\s*'[^']+'\\s*,\\s*\\[[^\\]]+\\]/",
-                $tail,
-            ) !== 1) {
+            if (!generatedRouteCallShapeIsValid($tail, $isPluginRoute)) {
                 $violations[] = "{$rel}:{$site['line']} 未识别的 Route::{$site['method']} 形态，门禁无法对账";
             }
         }
@@ -167,8 +186,45 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         if (preg_match('/^namespace\s+([\w\\\\]+)\s*;/m', $content, $nm) === 1) {
             $fileNs = $nm[1];
         }
+        $fileOps = $opsBySource[$source] ?? [];
+        if (!$isPluginRoute) {
+            if (preg_match_all(
+                '/Route::(' . implode('|', ROUTE_METHODS) . ")\s*\(\s*'([^']+)'\s*,\s*\[([^\]]+)\]/",
+                $content,
+                $matches,
+                PREG_SET_ORDER,
+            ) === false) {
+                $matches = [];
+            }
+            foreach ($matches as $match) {
+                $verb = strtolower($match[1]);
+                $path = $match[2];
+                $handlerRef = $match[3];
+                $className = '';
+                $methodName = '';
+                if (preg_match('/([A-Za-z_\\\\][\w\\\\]*)::class/', $handlerRef, $cm) === 1) {
+                    $className = resolveWrittenName($cm[1], $fileNs, $fileUses, $classIndex);
+                }
+                if (preg_match("/'(\\w+)'\\s*$/", $handlerRef, $mm) === 1) {
+                    $methodName = $mm[1];
+                }
+                $key = $verb . ' ' . $path;
+                $generatedRoutes[$key] = ['handler' => $className === '' ? '' : $className . '::' . $methodName, 'file' => $rel];
+                $op = $fileOps[$key] ?? null;
+                if ($op === null) {
+                    $violations[] = "{$rel}: {$verb} {$path} 在契约中没有对应 operation";
+                    continue;
+                }
+                $expected = ltrim((string) $op['handler'], '\\');
+                if ($expected !== '' && $generatedRoutes[$key]['handler'] !== '' && strcasecmp($expected, $generatedRoutes[$key]['handler']) !== 0) {
+                    $violations[] = "{$rel}: {$verb} {$path} handler 不一致：契约 {$expected}，路由 {$generatedRoutes[$key]['handler']}";
+                }
+            }
+            continue;
+        }
+
         if (preg_match_all(
-            '/Route::(' . implode('|', ROUTE_METHODS) . ")\s*\(\s*'([^']+)'\s*,\s*\[([^\]]+)\]/",
+            '/Route::(' . implode('|', ROUTE_METHODS) . ")\s*\(\s*'([^']+)'\s*,\s*(?:\\\\?[\\w\\\\]+\\\\)?PluginHttpEntry::callback\s*\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*'([^']+)'\s*\)\s*\)/",
             $content,
             $matches,
             PREG_SET_ORDER,
@@ -178,88 +234,88 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         foreach ($matches as $match) {
             $verb = strtolower($match[1]);
             $path = $match[2];
-            $handlerRef = $match[3];
-            $className = '';
-            $methodName = '';
-            if (preg_match('/([A-Za-z_\\\\][\w\\\\]*)::class/', $handlerRef, $cm) === 1) {
-                $className = resolveWrittenName($cm[1], $fileNs, $fileUses, $classIndex);
-            }
-            if (preg_match("/'(\\w+)'\\s*$/", $handlerRef, $mm) === 1) {
-                $methodName = $mm[1];
+            $callbackMethod = strtolower($match[3]);
+            $callbackPath = $match[4];
+            $handler = ltrim($match[5], '\\');
+            if ($callbackMethod !== $verb || $callbackPath !== $path) {
+                $violations[] = "{$rel}: {$verb} {$path} 的 PluginHttpEntry 登记参数与路由本身不一致";
+                continue;
             }
             $key = $verb . ' ' . $path;
-            $generatedRoutes[$key] = ['class' => $className, 'method' => $methodName, 'file' => $rel];
-            $op = $ops[$key] ?? null;
+            $generatedRoutes[$key] = ['handler' => $handler, 'file' => $rel];
+            $op = $fileOps[$key] ?? null;
             if ($op === null) {
-                $violations[] = "{$rel}: {$verb} {$path} 在契约中没有对应 operation";
+                $violations[] = "{$rel}: {$verb} {$path} 在插件 {$source} 契约中没有对应 operation";
                 continue;
             }
             $expected = ltrim((string) $op['handler'], '\\');
-            $routeHandler = $className === '' ? '' : $className . '::' . $methodName;
-            if ($expected !== '' && $routeHandler !== '' && strcasecmp($expected, $routeHandler) !== 0) {
-                $violations[] = "{$rel}: {$verb} {$path} handler 不一致：契约 {$expected}，路由 {$routeHandler}";
+            if ($expected !== '' && strcasecmp($expected, $handler) !== 0) {
+                $violations[] = "{$rel}: {$verb} {$path} handler 不一致：契约 {$expected}，路由 {$handler}";
             }
         }
     }
 
     // 契约 operation → x-permission 与 handler 证据
     $opCount = 0;
-    foreach ($doc['operations'] as $op) {
-        /** @var array<string, mixed> $op */
-        $opCount++;
-        $label = strtolower((string) $op['method']) . ' ' . (string) $op['path']
-            . '（' . (string) ($op['operation_id'] ?? '') . '）';
-        $kind = (string) ($op['permission_kind'] ?? '');
-        $handler = (string) ($op['handler'] ?? '');
-        if ($kind === '' || $kind === 'invalid') {
-            $violations[] = "契约 {$label}: x-permission 缺失或形状非法";
-            continue;
-        }
-        if ($handler === '' || preg_match('/^[A-Za-z_\\\\][\w\\\\]*::\w+$/', $handler) !== 1) {
-            $violations[] = "契约 {$label}: x-handler 缺失或形状非法（{$handler}）";
-            continue;
-        }
-        [$className, $methodName] = explode('::', $handler, 2);
-        $className = ltrim($className, '\\');
-        $key = strtolower((string) $op['method']) . ' ' . (string) $op['path'];
-        if (!isset($generatedRoutes[$key])) {
-            $violations[] = "契约 {$label}: 生成路由表中找不到对应 Route::{$op['method']} {$op['path']}";
-        }
-
-        $evidence = collectHandlerEvidence($classIndex, $className, $methodName);
-        if ($evidence === null) {
-            $violations[] = "契约 {$label}: handler {$handler} 源文件或方法不存在，无法核对权限判定";
-            continue;
-        }
-        $patterns = match ($kind) {
-            'public' => PUBLIC_GUARD_EVIDENCE,
-            'authenticated' => IDENTITY_EVIDENCE,
-            'super' => array_merge(PERMISSION_EVIDENCE, SUPER_EVIDENCE),
-            default => PERMISSION_EVIDENCE,
-        };
-        $kindLabel = match ($kind) {
-            'public' => 'public（须自带门禁证据）',
-            'authenticated' => 'authenticated（须登录态判定）',
-            'super' => 'super（须超管判定）',
-            default => "权限码 {$kind}（须授权判定）",
-        };
-        $hit = false;
-        foreach ($patterns as $pattern) {
-            if (preg_match($pattern, $evidence) === 1) {
-                $hit = true;
-                break;
+    foreach ($docs as $source => $doc) {
+        foreach ($doc['operations'] as $op) {
+            /** @var array<string, mixed> $op */
+            $opCount++;
+            $label = ($source === 'host' ? '' : $source . ' ')
+                . strtolower((string) $op['method']) . ' ' . (string) $op['path']
+                . '（' . (string) ($op['operation_id'] ?? '') . '）';
+            $kind = (string) ($op['permission_kind'] ?? '');
+            $handler = (string) ($op['handler'] ?? '');
+            if ($kind === '' || $kind === 'invalid') {
+                $violations[] = "契约 {$label}: x-permission 缺失或形状非法";
+                continue;
             }
-        }
-        // 固定形态健康探针是 public 证据的窄例外：只认 Probe::respond(
-        // 真实调用形态（token 级），注释/字符串/裸词一律不算。
-        if (!$hit && $kind === 'public' && (hasLivenessProbeCall($evidence) || hasReleaseProbeCall($evidence) || hasReadyProbeCall($evidence))) {
-            $hit = true;
-        }
-        if (!$hit && $kind === 'public' && hasRateLimitGuard($serverDir, (string) $op['path'])) {
-            $hit = true;
-        }
-        if (!$hit) {
-            $violations[] = "契约 {$label}: x-permission={$kindLabel}，但 handler {$handler} 可达代码中未见对应判定调用";
+            if ($handler === '' || preg_match('/^[A-Za-z_\\\\][\w\\\\]*::\w+$/', $handler) !== 1) {
+                $violations[] = "契约 {$label}: x-handler 缺失或形状非法（{$handler}）";
+                continue;
+            }
+            [$className, $methodName] = explode('::', $handler, 2);
+            $className = ltrim($className, '\\');
+            $key = strtolower((string) $op['method']) . ' ' . (string) $op['path'];
+            if (!isset($generatedRoutes[$key])) {
+                $violations[] = "契约 {$label}: 生成路由表中找不到对应 Route::{$op['method']} {$op['path']}";
+            }
+
+            $evidence = collectHandlerEvidence($classIndex, $className, $methodName);
+            if ($evidence === null) {
+                $violations[] = "契约 {$label}: handler {$handler} 源文件或方法不存在，无法核对权限判定";
+                continue;
+            }
+            $patterns = match ($kind) {
+                'public' => PUBLIC_GUARD_EVIDENCE,
+                'authenticated' => IDENTITY_EVIDENCE,
+                'super' => array_merge(PERMISSION_EVIDENCE, SUPER_EVIDENCE),
+                default => PERMISSION_EVIDENCE,
+            };
+            $kindLabel = match ($kind) {
+                'public' => 'public（须自带门禁证据）',
+                'authenticated' => 'authenticated（须登录态判定）',
+                'super' => 'super（须超管判定）',
+                default => "权限码 {$kind}（须授权判定）",
+            };
+            $hit = false;
+            foreach ($patterns as $pattern) {
+                if (preg_match($pattern, $evidence) === 1) {
+                    $hit = true;
+                    break;
+                }
+            }
+            // 固定形态健康探针是 public 证据的窄例外：只认 Probe::respond(
+            // 真实调用形态（token 级），注释/字符串/裸词一律不算。
+            if (!$hit && $kind === 'public' && (hasLivenessProbeCall($evidence) || hasReleaseProbeCall($evidence) || hasReadyProbeCall($evidence))) {
+                $hit = true;
+            }
+            if (!$hit && $kind === 'public' && hasRateLimitGuard($serverDir, (string) $op['path'])) {
+                $hit = true;
+            }
+            if (!$hit) {
+                $violations[] = "契约 {$label}: x-permission={$kindLabel}，但 handler {$handler} 可达代码中未见对应判定调用";
+            }
         }
     }
 
@@ -743,6 +799,36 @@ function parseUseLines(string $content): array
     }
 
     return $uses;
+}
+
+/** 生成路由文件归属：宿主表按 host 契约对账，插件表按同名插件片段对账。 */
+function generatedRouteSource(string $rel): string
+{
+    if ($rel === 'server/plugin/sandadmin/config/route.generated.php') {
+        return 'host';
+    }
+    if (preg_match('#^server/plugin/([^/]+)/config/route\\.generated\\.php$#', $rel, $match) === 1) {
+        return $match[1];
+    }
+
+    return 'host';
+}
+
+/** 生成路由调用形状：宿主控制器数组与插件静态入口严格分开，互不混用。 */
+function generatedRouteCallShapeIsValid(string $tail, bool $pluginRoute): bool
+{
+    $methods = implode('|', ROUTE_METHODS);
+    if ($pluginRoute) {
+        return preg_match(
+            '/^(?:\\\\?[\\w\\\\]+\\\\)?Route::(?:' . $methods . ")\\s*\\(\\s*'[^']+'\\s*,\\s*(?:\\\\?[\\w\\\\]+\\\\)?PluginHttpEntry::callback\\s*\\(\\s*'[^']+'\\s*,\\s*'[^']+'\\s*,\\s*'[^']+'\\s*\\)\\s*\\)\\s*;/",
+            $tail,
+        ) === 1;
+    }
+
+    return preg_match(
+        '/^(?:\\\\?[\\w\\\\]+\\\\)?Route::(?:' . $methods . ")\\s*\\(\\s*'[^']+'\\s*,\\s*\\[[^\\]]+\\]\\s*\\)\\s*;/",
+        $tail,
+    ) === 1;
 }
 
 /**

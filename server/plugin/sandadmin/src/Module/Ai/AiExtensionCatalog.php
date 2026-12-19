@@ -12,6 +12,7 @@ use Sandadmin\Domain\Ai\AiExtension;
 use Sandadmin\Domain\Ai\AiExtensionRegistrar;
 use Sandadmin\Domain\Ai\AiKnowledgeRegistry;
 use Sandadmin\Domain\Ai\AiToolRegistry;
+use Sandadmin\Domain\Plugin\ExtensionRules;
 
 /**
  * 业务插件 AI 扩展清单。按 Webman 插件配置约定收集：
@@ -30,7 +31,7 @@ final readonly class AiExtensionCatalog
     {
         $seen = [];
         foreach ($extensions as $extension) {
-            $code = $extension->pluginCode();
+            $code = self::canonicalCode($extension);
             if (isset($seen[$code])) {
                 throw new \InvalidArgumentException('duplicate AI extension plugin code: ' . $code);
             }
@@ -82,7 +83,7 @@ final readonly class AiExtensionCatalog
                 error_log('SandAI 扩展声明无效，已跳过：' . get_debug_type($entry));
                 continue;
             }
-            $code = $extension->pluginCode();
+            $code = self::canonicalCode($extension);
             if (isset($codes[$code])) {
                 error_log('SandAI 扩展插件标识重复，已跳过：' . $code);
                 continue;
@@ -127,6 +128,11 @@ final readonly class AiExtensionCatalog
         $list = is_array($ai) ? ($ai['extensions'] ?? null) : null;
 
         return is_array($list) ? array_values($list) : [];
+    }
+
+    private static function canonicalCode(AiExtension $extension): string
+    {
+        return ExtensionRules::canonicalPluginCode($extension->pluginCode());
     }
 
     private static function resolve(mixed $entry): ?AiExtension
