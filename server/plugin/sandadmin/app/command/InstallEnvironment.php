@@ -72,7 +72,7 @@ final class InstallEnvironment
             } elseif (preg_match("/^'([^']*)'\\s*(?:#.*)?$/s", $value, $quoted) === 1) {
                 $value = $quoted[1];
             } else {
-                $comment = strpos($value, ' #');
+                $comment = strpos($value, '#');
                 if ($comment !== false) {
                     $value = rtrim(substr($value, 0, $comment));
                 }

@@ -37,6 +37,16 @@ final class InstallEnvironmentTest extends TestCase
         );
     }
 
+    public function testParseEnvFileMatchesDotenvUnquotedCommentCutoff(): void
+    {
+        file_put_contents($this->file, "DB_PASSWORD=abc#def\nDB_HOST=host # tail\n");
+
+        self::assertSame(
+            ['DB_PASSWORD' => 'abc', 'DB_HOST' => 'host'],
+            InstallEnvironment::parseEnvFile($this->file),
+        );
+    }
+
     public function testDefaultEnvPassesOwnKeyChecks(): void
     {
         $env = InstallEnvironment::defaultEnv([
