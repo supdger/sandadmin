@@ -152,7 +152,7 @@ final class AiAdminController
                 'request_id' => $context->requestId,
             ], $idempotencyKey, self::hashStreamRequest($conversationId, $body));
             if ($promptWrite['reused']) {
-                $history = self::dropRetriedGeneration($history, $promptWrite['generation_ids']);
+                $history = self::dropRetriedGeneration($history, $promptWrite['message_ids']);
             }
             $writer = new SseStreamWriter($connection, $supervisor->profile()->backpressure());
             $session = $supervisor->open((string) $actorId, $user->authzVersion, $writer, $factory->streamProbe());
@@ -170,6 +170,7 @@ final class AiAdminController
                     $context->requestId,
                     $plan,
                     userPromptStored: true,
+                    generation: $promptWrite['generation'],
                 );
             } catch (\Throwable $error) {
                 $session->close(StreamCloseReason::Failed);
@@ -362,22 +363,22 @@ final class AiAdminController
     }
 
     /**
-     * 幂等重试重新生成回答：剪掉这一逻辑提问此前各次生成的提问与回答，之后产生的无关轮次完整保留。
+     * 幂等重试重新生成回答：按精确消息编号剪掉这一逻辑提问此前各次生成内容，之后产生的无关轮次完整保留。
      *
-     * @param list<array{role:string,content:string,request_id?:string}> $history
-     * @param list<string> $requestIds
+     * @param list<array{id?:string,role:string,content:string,request_id?:string}> $history
+     * @param list<string> $messageIds
      *
-     * @return list<array{role:string,content:string,request_id?:string}>
+     * @return list<array{id?:string,role:string,content:string,request_id?:string}>
      */
-    private static function dropRetriedGeneration(array $history, array $requestIds): array
+    private static function dropRetriedGeneration(array $history, array $messageIds): array
     {
-        $drop = array_fill_keys($requestIds, true);
+        $drop = array_fill_keys($messageIds, true);
         if ($drop === []) {
             return $history;
         }
         $items = [];
         foreach ($history as $item) {
-            if (!isset($drop[$item['request_id'] ?? ''])) {
+            if (!isset($drop[$item['id'] ?? ''])) {
                 $items[] = $item;
             }
         }
