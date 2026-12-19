@@ -155,7 +155,87 @@ final class InstallEnvironment
      */
     public static function writeEnvFile(array $values): void
     {
-        $path = self::envPath();
+        self::writeFileAtomically(self::envPath(), self::renderEnv($values), 0600, false);
+    }
+
+    /**
+     * 只替换或追加安装器生成的密钥行，其余内容逐字节保留；
+     * 用于已有 .env，避免把变量引用或安装器不识别的行重写掉。
+     *
+     * @param array<string, string> $secrets
+     */
+    public static function writeSecretValues(string $file, array $secrets): void
+    {
+        if ($secrets === []) {
+            return;
+        }
+        if (!is_file($file)) {
+            throw new \RuntimeException('.env 文件不存在，不能原地补密钥');
+        }
+        $lines = file($file);
+        if ($lines === false) {
+            throw new \RuntimeException('无法读取 .env 文件');
+        }
+
+        foreach ($secrets as $key => $value) {
+            $assignment = '/^(\s*(?:export\s+)?' . preg_quote($key, '/') . '\s*=\s*)/';
+            $target = null;
+            foreach ($lines as $index => $line) {
+                $body = $line;
+                if (str_ends_with($body, "\n")) {
+                    $body = substr($body, 0, -1);
+                    if (str_ends_with($body, "\r")) {
+                        $body = substr($body, 0, -1);
+                    }
+                }
+                if (preg_match($assignment, $body) === 1) {
+                    $target = $index;
+                }
+            }
+
+            if ($target === null) {
+                $last = count($lines) - 1;
+                if ($last >= 0 && !str_ends_with($lines[$last], "\n")) {
+                    $lines[$last] .= "\n";
+                }
+                $lines[] = $key . '=' . self::quoteValue($value) . "\n";
+                continue;
+            }
+
+            $line = $lines[$target];
+            $ending = '';
+            if (str_ends_with($line, "\r\n")) {
+                $ending = "\r\n";
+                $body = substr($line, 0, -2);
+            } elseif (str_ends_with($line, "\n")) {
+                $ending = "\n";
+                $body = substr($line, 0, -1);
+            } else {
+                $body = $line;
+            }
+            if (preg_match($assignment, $body, $match) !== 1) {
+                throw new \RuntimeException('定位 .env 密钥行失败');
+            }
+            $lines[$target] = $match[1] . self::quoteValue($value) . $ending;
+        }
+
+        $permissions = fileperms($file);
+        if ($permissions === false) {
+            throw new \RuntimeException('读取 .env 权限失败');
+        }
+        $mode = 0600;
+        if (($permissions & 0040) !== 0) {
+            $mode |= 0040;
+        }
+        self::writeFileAtomically($file, implode('', $lines), $mode, ($mode & 0040) !== 0);
+    }
+
+    /**
+     * 先写同目录临时文件再原子替换：其他本机用户在任何时刻都读不到新建密钥文件。
+     * 重配置时保留原属主；原地补密钥时保留组读和属组、去掉其他人权限，避免服务账号失去读权限。
+     */
+    private static function writeFileAtomically(string $path, string $content, int $mode, bool $preserveGroup): void
+    {
         $existingOwner = null;
         $existingGroup = null;
         if (is_file($path)) {
@@ -168,14 +248,14 @@ final class InstallEnvironment
         try {
             $oldUmask = umask(0077);
             try {
-                $written = file_put_contents($temporary, self::renderEnv($values), LOCK_EX);
+                $written = file_put_contents($temporary, $content, LOCK_EX);
             } finally {
                 umask($oldUmask);
             }
             if ($written === false) {
                 throw new \RuntimeException('写临时配置失败');
             }
-            if (!chmod($temporary, 0600)) {
+            if (!chmod($temporary, $mode)) {
                 throw new \RuntimeException('临时配置权限收紧失败');
             }
             if ($existingOwner !== null && function_exists('posix_geteuid')) {
@@ -191,6 +271,9 @@ final class InstallEnvironment
                         throw new \RuntimeException('保留 server/.env 原属组失败');
                     }
                 }
+            }
+            if ($preserveGroup && $existingGroup !== null && filegroup($temporary) !== $existingGroup && !@chgrp($temporary, $existingGroup)) {
+                throw new \RuntimeException('保留 server/.env 原属组失败');
             }
             if (!rename($temporary, $path)) {
                 throw new \RuntimeException('替换 server/.env 失败');

@@ -60,9 +60,15 @@ final class SandInstallCommand extends Command
 
         $envWithSecrets = InstallEnvironment::fillMissingSecrets($env);
         if ($envWithSecrets !== $env) {
+            $generatedSecrets = [];
+            foreach (['DB_CURSOR_HMAC_KEY', 'SAND_CRYPTO_KEY'] as $key) {
+                if (($env[$key] ?? null) !== ($envWithSecrets[$key] ?? null)) {
+                    $generatedSecrets[$key] = $envWithSecrets[$key];
+                }
+            }
             $env = $envWithSecrets;
             try {
-                InstallEnvironment::writeEnvFile($env);
+                InstallEnvironment::writeSecretValues(InstallEnvironment::envPath(), $generatedSecrets);
             } catch (\Throwable $error) {
                 $output->writeln('<error>FAIL 自动写入本机密钥失败：' . $error->getMessage() . '。请检查 server/ 目录写权限；密钥明文不会显示在日志里。</error>');
                 return Command::FAILURE;

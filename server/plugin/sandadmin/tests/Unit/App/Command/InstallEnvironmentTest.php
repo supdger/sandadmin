@@ -110,6 +110,55 @@ final class InstallEnvironmentTest extends TestCase
         self::assertSame($existing, InstallEnvironment::fillMissingSecrets($existing));
     }
 
+    public function testWriteSecretValuesPreservesUnrelatedLinesAndPermissions(): void
+    {
+        file_put_contents(
+            $this->file,
+            "# keep\nSAND_SITE_ORIGIN=https://\${PUBLIC_HOST}\nDB_CURSOR_HMAC_KEY = # fill me\nCUSTOM=\"(echo keep)\"\nSAND_CRYPTO_KEY=\n",
+        );
+        chmod($this->file, 0640);
+        $cursor = base64_encode(random_bytes(32));
+        $crypto = 'v1=' . base64_encode(random_bytes(32));
+
+        InstallEnvironment::writeSecretValues($this->file, [
+            'DB_CURSOR_HMAC_KEY' => $cursor,
+            'SAND_CRYPTO_KEY' => $crypto,
+        ]);
+
+        $written = file_get_contents($this->file);
+        self::assertIsString($written);
+        self::assertStringContainsString("# keep\nSAND_SITE_ORIGIN=https://\${PUBLIC_HOST}\n", $written);
+        self::assertStringContainsString("CUSTOM=\"(echo keep)\"\n", $written);
+        self::assertStringNotContainsString('DB_CURSOR_HMAC_KEY = # fill me', $written);
+        self::assertSame(0640, fileperms($this->file) & 0777);
+        $parsed = InstallEnvironment::parseEnvFile($this->file);
+        self::assertSame($cursor, $parsed['DB_CURSOR_HMAC_KEY']);
+        self::assertSame($crypto, $parsed['SAND_CRYPTO_KEY']);
+    }
+
+    public function testWriteSecretValuesAppendsMissingKeyWithoutTouchingExistingLine(): void
+    {
+        file_put_contents($this->file, "DB_CURSOR_HMAC_KEY=existing-value\n# tail");
+        $crypto = 'v1=' . base64_encode(random_bytes(32));
+
+        InstallEnvironment::writeSecretValues($this->file, ['SAND_CRYPTO_KEY' => $crypto]);
+
+        $written = file_get_contents($this->file);
+        self::assertIsString($written);
+        self::assertStringContainsString("DB_CURSOR_HMAC_KEY=existing-value\n# tail\n", $written);
+        self::assertStringContainsString('SAND_CRYPTO_KEY="' . $crypto . '"', $written);
+    }
+
+    public function testWriteSecretValuesDropsOtherReadButKeepsGroupRead(): void
+    {
+        file_put_contents($this->file, "SAND_CRYPTO_KEY=\n");
+        chmod($this->file, 0644);
+
+        InstallEnvironment::writeSecretValues($this->file, ['SAND_CRYPTO_KEY' => 'v1=' . base64_encode(random_bytes(32))]);
+
+        self::assertSame(0640, fileperms($this->file) & 0777);
+    }
+
     public function testEnvProblemsCatchMissingAndBadKeys(): void
     {
         $problems = InstallEnvironment::envProblems([
