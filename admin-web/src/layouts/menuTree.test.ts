@@ -58,9 +58,11 @@ describe('filterMenuTree', () => {
       ],
     };
 
-    const filtered = filterMenuTree([group], ['system:user:index', 'ai:provider:index']);
-    const keys = filtered[0]?.children?.map((item) => item.key);
-    expect(keys).toEqual(['system:user', 'ai:provider']);
+    const withoutAi = filterMenuTree([group], ['system:user:index']);
+    expect(withoutAi[0]?.children?.map((item) => item.key)).toEqual(['system:user']);
+
+    const withProvider = filterMenuTree([group], ['system:user:index', 'ai:provider:index']);
+    expect(withProvider[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'ai:provider']);
   });
 });
 
