@@ -342,6 +342,12 @@ paths:
       x-handler: 'Sandadmin\Http\SetupController::testDb'
       x-permission: public
       x-error-codes: [VALIDATION_FAILED, DB_CONNECTION_FAILED, SETUP_ALREADY_INSTALLED, SETUP_TOKEN_INVALID]
+      parameters:
+        - name: X-Setup-Token
+          in: header
+          required: true
+          schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+          description: 服务器 runtime/setup-token 文件内的一次性安装令牌
       responses: {'200': {description: 契约信封}}
   /api/setup/install:
     post:
@@ -354,6 +360,12 @@ paths:
       x-handler: 'Sandadmin\Http\SetupController::install'
       x-permission: public
       x-error-codes: [VALIDATION_FAILED, DB_CONNECTION_FAILED, SETUP_ALREADY_INSTALLED, SETUP_IN_PROGRESS, SETUP_TOKEN_INVALID]
+      parameters:
+        - name: X-Setup-Token
+          in: header
+          required: true
+          schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+          description: 服务器 runtime/setup-token 文件内的一次性安装令牌
       responses: {'200': {description: 契约信封}}
 
   # ── 文件（Sandadmin\Http\FileController）──
