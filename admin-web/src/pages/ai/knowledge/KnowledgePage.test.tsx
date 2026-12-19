@@ -3,6 +3,7 @@ import '@douyinfe/semi-ui/react19-adapter';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { HttpResponse, http } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -60,6 +61,48 @@ describe('KnowledgePage', () => {
     expect(screen.getByText('2316')).toBeInTheDocument();
     expect(screen.getAllByText('启用').length).toBeGreaterThan(0);
     expect(screen.getByText('停用')).toBeInTheDocument();
+  });
+
+  it('没有可用知识作用域时不请求集合接口并显示空态', async () => {
+    let collectionCalls = 0;
+    server.use(
+      http.get('/api/admin/v1/ai/agents', () =>
+        HttpResponse.json({
+          code: 'OK',
+          message: '操作成功',
+          data: {
+            items: [
+              {
+                key: 'sandadmin.assistant',
+                owner: 'sandadmin',
+                title: '内置助手',
+                description: '宿主默认助手',
+                tools: [],
+                max_tier: 'read',
+                model: null,
+                knowledge_scopes: [],
+              },
+            ],
+          },
+          request_id: 'test-knowledge-agents',
+        }),
+      ),
+      http.get('/api/admin/v1/ai/knowledge/collections', () => {
+        collectionCalls += 1;
+        return HttpResponse.json({
+          code: 'OK',
+          message: '操作成功',
+          data: { items: [] },
+          request_id: 'test-knowledge-collections',
+        });
+      }),
+    );
+    setToken('mock-admin-token');
+    renderPage();
+
+    expect(await screen.findByText('还没有知识库集合')).toBeInTheDocument();
+    expect(screen.getByText('业务插件登记知识库后，会在这里显示。')).toBeInTheDocument();
+    expect(collectionCalls).toBe(0);
   });
 
   it('按关键词筛选集合并显示清晰空态', async () => {
