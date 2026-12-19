@@ -30,6 +30,16 @@ final readonly class KnowledgeDocumentService
      */
     public function store(int $orgId, array $body): array
     {
+        $allowed = ['scope', 'source_key', 'title', 'content', 'source_uri', 'metadata'];
+        $unknown = [];
+        foreach (array_keys($body) as $key) {
+            if (!in_array($key, $allowed, true)) {
+                $unknown[$key] = ['不支持这个字段'];
+            }
+        }
+        if ($unknown !== []) {
+            throw LvxuException::invalid($unknown);
+        }
         $scope = self::scope($body['scope'] ?? null);
         $sourceKey = self::text($body, 'source_key', 191);
         $title = self::text($body, 'title', 255);
@@ -59,19 +69,29 @@ final readonly class KnowledgeDocumentService
         $text = self::text($queryInput, 'query', 500);
         $scopeInput = $queryInput['scope'] ?? null;
         $scopes = self::SCOPES;
+        if ($scopeInput !== null && !is_string($scopeInput)) {
+            throw LvxuException::invalid(['scope' => ['作用域格式不正确']]);
+        }
         if (is_string($scopeInput) && trim($scopeInput) !== '') {
             $scopes = [self::scope($scopeInput)];
         }
         $limitValue = $queryInput['limit'] ?? 5;
-        if (!is_numeric($limitValue) || (int) $limitValue < 1 || (int) $limitValue > 20) {
+        if (!(is_int($limitValue) || (is_string($limitValue) && preg_match('/^\d+$/', $limitValue) === 1))) {
+            throw LvxuException::invalid(['limit' => ['数值要在 1 到 20 之间']]);
+        }
+        $limit = (int) $limitValue;
+        if ($limit < 1 || $limit > 20) {
             throw LvxuException::invalid(['limit' => ['数值要在 1 到 20 之间']]);
         }
         $filters = [];
         $docketNo = $queryInput['docket_no'] ?? null;
+        if ($docketNo !== null && !is_string($docketNo)) {
+            throw LvxuException::invalid(['docket_no' => ['案号格式不正确']]);
+        }
         if (is_string($docketNo) && trim($docketNo) !== '') {
             $filters['docket_no'] = trim($docketNo);
         }
-        $hits = $this->knowledge->search(new AiKnowledgeQuery($orgId, $scopes, $text, (int) $limitValue, $filters));
+        $hits = $this->knowledge->search(new AiKnowledgeQuery($orgId, $scopes, $text, $limit, $filters));
 
         return ['hits' => AiKnowledgeService::citations($hits)];
     }
