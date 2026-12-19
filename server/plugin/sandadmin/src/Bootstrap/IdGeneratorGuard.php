@@ -204,7 +204,7 @@ final class IdGeneratorGuard implements Bootstrap
      *
      * @param array<mixed> $config
      */
-    private static function hasExplicitClusterIdgenConfig(array $config): bool
+    private static function hasClusterIdgenConfig(array $config): bool
     {
         foreach ([
             'domain_key',
@@ -262,7 +262,7 @@ final class IdGeneratorGuard implements Bootstrap
             if (!self::isSingleInstance()) {
                 throw new SnowflakeConfigException('standalone 单机发号模式要求 SANDADMIN_INSTANCES=1，多实例或未声明单实例禁止启动');
             }
-            if (self::hasExplicitClusterIdgenConfig($rawIdgen)) {
+            if (self::hasClusterIdgenConfig($rawIdgen)) {
                 throw new SnowflakeConfigException('standalone 单机发号模式禁止混配集群发号参数');
             }
             $maxBackwardsMs = self::standaloneBackwardsMs($rawIdgen['max_clock_backwards_ms'] ?? null);
@@ -329,7 +329,7 @@ final class IdGeneratorGuard implements Bootstrap
      */
     private static function hasExplicitIdgenConfig(array $config): bool
     {
-        if (self::hasExplicitClusterIdgenConfig($config)) {
+        if (self::hasClusterIdgenConfig($config)) {
             return true;
         }
         $backwards = $config['max_clock_backwards_ms'] ?? null;
