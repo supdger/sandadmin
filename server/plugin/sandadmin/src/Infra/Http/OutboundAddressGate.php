@@ -161,6 +161,9 @@ final class OutboundAddressGate
     /** 回环/私网/链路本地/组播/保留/未指定都算非公网；解析不了的按非公网拒绝。 */
     public static function isNonPublicIp(string $ip): bool
     {
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return true;
+        }
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
             $packed = inet_pton($ip);
 
@@ -209,7 +212,6 @@ final class OutboundAddressGate
     /** @param string $packed inet_pton 的 16 字节 */
     private static function isNonPublicV6(string $packed): bool
     {
-        $zeros = str_repeat("\0", 16);
         // :: 与 ::1 及 ::/96 兼容地址：前 12 字节全零时按末 4 字节走 IPv4 规则
         if (substr($packed, 0, 12) === str_repeat("\0", 12)) {
             return self::isNonPublicV4(substr($packed, 12));
@@ -217,6 +219,19 @@ final class OutboundAddressGate
         // ::ffff:a.b.c.d IPv4 映射地址先解映射再按 IPv4 规则判
         if (substr($packed, 0, 10) === str_repeat("\0", 10) && substr($packed, 10, 2) === "\xff\xff") {
             return self::isNonPublicV4(substr($packed, 12));
+        }
+        // ::ffff:0:a.b.c.d (::ffff:0:0:0/96) SIIT IPv4-translated
+        if (substr($packed, 0, 12) === str_repeat("\0", 8) . "\xff\xff\x00\x00") {
+            return true;
+        }
+        // 64:ff9b::/96 (RFC 6052 Well-Known NAT64) 与 64:ff9b:1::/48 (RFC 8215 Local-Use NAT64)
+        if (substr($packed, 0, 12) === "\x00\x64\xff\x9b" . str_repeat("\0", 8)
+            || substr($packed, 0, 6) === "\x00\x64\xff\x9b\x00\x01") {
+            return true;
+        }
+        // 100::/64 (RFC 6666 Discard-Only)
+        if (substr($packed, 0, 8) === "\x01\x00" . str_repeat("\0", 6)) {
+            return true;
         }
         $first = ord($packed[0]);
         $second = ord($packed[1]);
@@ -228,6 +243,15 @@ final class OutboundAddressGate
         }
         if ($first === 0xFE && ($second & 0xC0) === 0x80) {
             return true; // fe80::/10 链路本地
+        }
+        if ($first === 0xFE && ($second & 0xC0) === 0xC0) {
+            return true; // fec0::/10 废弃站点本地
+        }
+        if ($first === 0x20 && $second === 0x02) {
+            return true; // 2002::/16 6to4
+        }
+        if ($first === 0x20 && $second === 0x01 && (ord($packed[2]) & 0xFE) === 0x00) {
+            return true; // 2001::/23 IETF 协议保留（含 Teredo）
         }
         // 2001:db8::/32 文档保留段
         return $first === 0x20 && $second === 0x01
