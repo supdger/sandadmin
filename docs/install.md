@@ -64,6 +64,7 @@ php webman sand:install
 说明：
 
 - 安装器会原样使用你刚填好的 `.env`，并依次完成数据库迁移和初始管理员创建；已有管理员时跳过且不覆盖密码。
+- `DB_CURSOR_HMAC_KEY` 和 `SAND_CRYPTO_KEY` 留空即可，安装器会自动生成并写回 `.env`；已有值不会覆盖，密钥明文不会打印到日志。
 - 安装命令会交互询问管理员信息；不写密码时，它会生成一次初始管理员密码并只打印到当前终端。
 - 要全自动执行，先设 `SAND_INSTALL_ADMIN_PASSWORD` 并加 `--no-interaction`；如果是首次生成 `.env`，还要按 `php webman sand:install --help` 传入数据库参数并设 `SAND_INSTALL_DB_PASSWORD`。
 - MySQL 部署把 `.env` 改成 `DB_TYPE=mysql`、`DB_PORT=3306` 等对应值；执行前先用 `php webman sand:install --help` 核对当前发行版参数。

@@ -91,38 +91,46 @@ final class InstallEnvironment
     {
         $port = (string) self::DEFAULT_PORT;
         $type = self::normalizeDbType($database['DB_TYPE'] ?? 'pgsql');
-
-        return [
+        $values = [
             'APP_ENV' => 'local',
             'APP_DEBUG' => 'false',
-            'SANDADMIN_SERVER_PORT' => $port,
-            'SANDADMIN_WEB_WORKERS' => '1',
-            'SANDADMIN_TASK_WORKERS' => '1',
-            'SANDADMIN_CACHE_MAINTENANCE_WORKERS' => '1',
-            'SANDADMIN_INSTANCES' => '1',
-            'SAND_SITE_ORIGIN' => 'http://127.0.0.1:' . $port,
-            'SAND_CSRF_HEADER_NAME' => 'X-Requested-With',
-            'SAND_CSRF_HEADER_VALUE' => 'XMLHttpRequest',
             'DB_TYPE' => $type,
             'DB_HOST' => $database['DB_HOST'] ?? '127.0.0.1',
             'DB_PORT' => $database['DB_PORT'] ?? ($type === 'mysql' ? '3306' : '5432'),
-            'DB_CONNECT_TIMEOUT' => '2',
             'DB_NAME' => $database['DB_NAME'] ?? 'sandadmin',
             'DB_USER' => $database['DB_USER'] ?? 'sandadmin',
             'DB_PASSWORD' => $database['DB_PASSWORD'] ?? '',
-            'DB_TLS_MODE' => $database['DB_TLS_MODE'] ?? '',
-            'DB_TLS_CA' => $database['DB_TLS_CA'] ?? '',
-            'DB_TLS_CERT' => $database['DB_TLS_CERT'] ?? '',
-            'DB_TLS_KEY' => $database['DB_TLS_KEY'] ?? '',
-            'DB_PREFIX' => '',
-            'DB_CONNECTION_MODE' => 'direct',
-            'DB_ALLOW_INSECURE_TRANSPORT' => 'false',
-            'DB_CURSOR_HMAC_KEY' => base64_encode(random_bytes(32)),
-            'CACHE_MODE' => 'file',
-            'SESSION_DRIVER' => 'file',
-            'SAND_RATE_LIMIT_DRIVER' => 'db',
-            'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(random_bytes(32)),
+            'SANDADMIN_SERVER_PORT' => $port,
+            'SAND_SITE_ORIGIN' => 'http://127.0.0.1:' . $port,
+            'DB_CURSOR_HMAC_KEY' => '',
+            'SAND_CRYPTO_KEY' => '',
         ];
+        foreach (['DB_TLS_MODE', 'DB_TLS_CA', 'DB_TLS_CERT', 'DB_TLS_KEY'] as $key) {
+            $value = $database[$key] ?? '';
+            if ($value !== '') {
+                $values[$key] = $value;
+            }
+        }
+
+        return self::fillMissingSecrets($values);
+    }
+
+    /**
+     * 只补空缺的本地密钥；已有值即使非法也原样留给 envProblems 报告，绝不覆盖。
+     *
+     * @param array<string, string> $values
+     * @return array<string, string>
+     */
+    public static function fillMissingSecrets(array $values): array
+    {
+        if (!array_key_exists('DB_CURSOR_HMAC_KEY', $values) || trim($values['DB_CURSOR_HMAC_KEY']) === '') {
+            $values['DB_CURSOR_HMAC_KEY'] = base64_encode(random_bytes(32));
+        }
+        if (!array_key_exists('SAND_CRYPTO_KEY', $values) || trim($values['SAND_CRYPTO_KEY']) === '') {
+            $values['SAND_CRYPTO_KEY'] = 'v1=' . base64_encode(random_bytes(32));
+        }
+
+        return $values;
     }
 
     /** @param array<string, string> $values */

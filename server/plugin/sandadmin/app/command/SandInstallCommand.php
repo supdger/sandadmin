@@ -58,6 +58,18 @@ final class SandInstallCommand extends Command
             $writeEnv = true;
         }
 
+        $envWithSecrets = InstallEnvironment::fillMissingSecrets($env);
+        if ($envWithSecrets !== $env) {
+            $env = $envWithSecrets;
+            try {
+                InstallEnvironment::writeEnvFile($env);
+            } catch (\Throwable $error) {
+                $output->writeln('<error>FAIL 自动写入本机密钥失败：' . $error->getMessage() . '。请检查 server/ 目录写权限；密钥明文不会显示在日志里。</error>');
+                return Command::FAILURE;
+            }
+            $output->writeln('PASS 已自动生成并写入缺失的本机密钥（不回显明文）');
+        }
+
         $problems = InstallEnvironment::envProblems($env);
         if ($problems !== []) {
             $output->writeln('<error>FAIL .env 关键项不完整：' . implode('；', $problems) . '</error>');

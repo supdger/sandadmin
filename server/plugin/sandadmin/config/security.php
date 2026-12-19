@@ -32,10 +32,10 @@ return [
     ],
 
     // A-5 + 缺口检查 14：v1 写操作必带的自定义请求头（纯表单无法伪造）。
-    // required_header_value 非空时还要求值相等；默认空 = 只要求存在。
+    // 默认同时要求值等于 XMLHttpRequest；高级运维可用 SAND_CSRF_HEADER_VALUE 覆盖。
     'csrf' => [
         'required_header_name' => env('SAND_CSRF_HEADER_NAME') ?: 'X-Requested-With',
-        'required_header_value' => env('SAND_CSRF_HEADER_VALUE') ?: null,
+        'required_header_value' => env('SAND_CSRF_HEADER_VALUE') ?: 'XMLHttpRequest',
     ],
 
     // 可信反向代理 IP/CIDR 名单（逗号分隔，支持 IPv4/IPv6 段）。
