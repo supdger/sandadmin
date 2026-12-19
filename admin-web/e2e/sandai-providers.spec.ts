@@ -44,7 +44,7 @@ for (const viewport of sandAiViewports) {
   test(`模型供应商新增编辑、脱敏回显与连通性测试 ${viewport.width}x${viewport.height}`, async ({ page }) => {
     const providerPage = await openProvidersWithMock(page, viewport);
     test.skip(!providerPage.available, '供应商管理页由并行 PR #224 提供；当前基线分支尚未合入该页面');
-    const assertNoFatalErrors = providerPage.assertNoFatalErrors;
+    const assertNoErrors = providerPage.assertNoErrors;
 
     await expect(page.getByText('还没有 AI 服务商')).toBeVisible();
     await page.getByRole('button', { name: '添加第一个服务商' }).click();
@@ -79,8 +79,8 @@ for (const viewport of sandAiViewports) {
 
     await openAiRow.getByRole('button', { name: '编辑' }).click();
     await expect(page.getByText('编辑 AI 服务商')).toBeVisible();
-    const openAiKeyInput = page.getByPlaceholder('留空就不改原来的 Key');
-    await expect(openAiKeyInput).toHaveValue('');
+    const routerKeyInput = page.getByPlaceholder('留空就不改原来的 Key');
+    await expect(routerKeyInput).toHaveValue('');
     await expect(page.getByText('已保存，末四位 9999；留空表示不修改')).toBeVisible();
     await page
       .getByPlaceholder('https://api.deepseek.com 或 https://api.anthropic.com')
@@ -118,6 +118,6 @@ for (const viewport of sandAiViewports) {
     );
     expect(openAiEdit?.body).not.toHaveProperty('api_key');
     expect((openAiEdit?.body as Record<string, unknown>).endpoint).toBe('https://bad.example.com');
-    assertNoFatalErrors();
+    assertNoErrors();
   });
 }

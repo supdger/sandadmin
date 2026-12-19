@@ -20,7 +20,7 @@ async function createConversationAndSend(page: Parameters<typeof sandAiState>[0]
 
 for (const viewport of sandAiViewports) {
   test(`SSE 流式对话、工具折叠、卡片动作与知识引用 ${viewport.width}x${viewport.height}`, async ({ page }) => {
-    const assertNoFatalErrors = await openWorkbenchWithMock(page, viewport, {
+    const assertNoErrors = await openWorkbenchWithMock(page, viewport, {
       streamMode: 'success',
       includeCitationFrame: true,
     });
@@ -74,19 +74,19 @@ for (const viewport of sandAiViewports) {
     await expect(page.getByText('验收法规库')).toBeVisible();
     await expect(page.getByText('第一条来源摘要')).toBeVisible();
     await expect(page.getByText('知识库')).toBeVisible();
-    assertNoFatalErrors();
+    assertNoErrors();
   });
 
   test(`停止生成与错误重试 ${viewport.width}x${viewport.height}`, async ({ page }) => {
-    let assertNoFatalErrors = await openWorkbenchWithMock(page, viewport, { streamMode: 'slow' });
+    let assertNoErrors = await openWorkbenchWithMock(page, viewport, { streamMode: 'slow' });
     await createConversationAndSend(page, '生成一段很长的验收回答');
     await expect(page.getByText('这一段已经开始生成')).toBeVisible();
     await page.getByRole('button', { name: '停止生成' }).click();
     await expect(page.getByText('已停止生成')).toBeVisible();
     await expect(page.getByPlaceholder(inputPlaceholder)).toBeEnabled();
-    assertNoFatalErrors();
+    assertNoErrors();
 
-    assertNoFatalErrors = await openWorkbenchWithMock(page, viewport, { streamMode: 'errorThenSuccess' });
+    assertNoErrors = await openWorkbenchWithMock(page, viewport, { streamMode: 'errorThenSuccess' });
     await createConversationAndSend(page, '第一次会失败的验收问题');
     await expect(page.getByText('验收线路中断，请重试')).toBeVisible();
     const retryButton = page.getByRole('button', { name: '重试' });
@@ -100,7 +100,7 @@ for (const viewport of sandAiViewports) {
     expect(state.streamRequests[0].idempotencyKey).not.toBe('');
     expect(state.streamRequests[1].idempotencyKey).toBe(state.streamRequests[0].idempotencyKey);
     expect(state.streamRequests[1].body).toMatchObject({ message: '第一次会失败的验收问题' });
-    assertNoFatalErrors();
+    assertNoErrors();
   });
 }
 
@@ -165,7 +165,7 @@ const unsafeCards = [
 for (const viewport of sandAiViewports) {
   for (const unsafeCard of unsafeCards) {
     test(`A2UI 安全拒绝${unsafeCard.name} ${viewport.width}x${viewport.height}`, async ({ page }) => {
-      const assertNoFatalErrors = await openWorkbenchWithMock(page, viewport, {
+      const assertNoErrors = await openWorkbenchWithMock(page, viewport, {
         streamMode: 'success',
         card: unsafeCard.card,
       });
@@ -173,7 +173,7 @@ for (const viewport of sandAiViewports) {
       await expect(page.getByText('一张交互卡片没有通过安全检查，已拦截')).toBeVisible();
       await expect(page.getByText('验收卡片已生成')).toHaveCount(0);
       await expect(page.getByText('根据验收资料给出回答[1]。').first()).toBeVisible();
-      assertNoFatalErrors();
+      assertNoErrors();
     });
   }
 }

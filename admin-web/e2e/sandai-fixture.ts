@@ -5,7 +5,7 @@ export const sandAiViewports = [
   { width: 1280, height: 800 },
 ] as const;
 
-export interface SandAiMockOptions {
+export interface AiMockOptions {
   streamMode?: 'success' | 'errorThenSuccess' | 'slow';
   initialMessages?: unknown[];
   card?: unknown;
@@ -39,7 +39,7 @@ export async function openClientRoute(page: Page, path: string): Promise<void> {
   }, path);
 }
 
-export async function installSandAiWorkbenchMock(page: Page, options: SandAiMockOptions = {}): Promise<void> {
+export async function installWorkbenchMock(page: Page, options: AiMockOptions = {}): Promise<void> {
   await page.evaluate((rawOptions) => {
     return (async () => {
       const browserModule = await import('/src/mocks/browser.ts');
@@ -285,20 +285,20 @@ export function collectFatalPageErrors(page: Page): () => void {
 export async function openWorkbenchWithMock(
   page: Page,
   viewport: { width: number; height: number },
-  options: SandAiMockOptions = {},
+  options: AiMockOptions = {},
 ): Promise<() => void> {
-  const assertNoFatalErrors = collectFatalPageErrors(page);
+  const assertNoErrors = collectFatalPageErrors(page);
   await page.setViewportSize(viewport);
   await loginAsAdmin(page);
   await dismissPopups(page);
-  await installSandAiWorkbenchMock(page, options);
+  await installWorkbenchMock(page, options);
   await openClientRoute(page, '/ai/workbench');
   await expect(page.getByText('SandAI 对话工作台').last()).toBeVisible();
   await expect(page.getByText('验收模型 · swe-2.1')).toBeVisible();
-  return assertNoFatalErrors;
+  return assertNoErrors;
 }
 
-export async function installSandAiProviderMock(page: Page): Promise<void> {
+export async function installProviderMock(page: Page): Promise<void> {
   await page.evaluate(() => {
     return (async () => {
       const browserModule = await import('/src/mocks/browser.ts');
@@ -392,18 +392,18 @@ export async function sandAiProviderWrites(page: Page): Promise<Array<Record<str
 
 export interface ProviderPageSession {
   available: boolean;
-  assertNoFatalErrors: () => void;
+  assertNoErrors: () => void;
 }
 
 export async function openProvidersWithMock(
   page: Page,
   viewport: { width: number; height: number },
 ): Promise<ProviderPageSession> {
-  const assertNoFatalErrors = collectFatalPageErrors(page);
+  const assertNoErrors = collectFatalPageErrors(page);
   await page.setViewportSize(viewport);
   await loginAsAdmin(page);
   await dismissPopups(page);
-  await installSandAiProviderMock(page);
+  await installProviderMock(page);
   await openClientRoute(page, '/system/ai/providers');
   const available = await page
     .getByText('AI 服务商')
@@ -411,5 +411,5 @@ export async function openProvidersWithMock(
     .waitFor({ state: 'visible', timeout: 5_000 })
     .then(() => true)
     .catch(() => false);
-  return { available, assertNoFatalErrors };
+  return { available, assertNoErrors };
 }
