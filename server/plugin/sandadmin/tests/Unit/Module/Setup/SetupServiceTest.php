@@ -27,6 +27,8 @@ final class SetupServiceTest extends TestCase
         foreach (glob($this->root . '/runtime/*') ?: [] as $file) {
             if (is_file($file)) {
                 unlink($file);
+            } elseif (is_dir($file)) {
+                rmdir($file);
             }
         }
         foreach (glob($this->root . '/.env*') ?: [] as $file) {
@@ -74,7 +76,7 @@ final class SetupServiceTest extends TestCase
 
         self::assertArrayHasKey('passed', $result);
         $keys = array_column($result['items'], 'key');
-        foreach (['php_version', 'database_driver', 'extension_openssl', 'extension_mbstring', 'runtime_writable', 'config_writable'] as $key) {
+        foreach (['php_version', 'database_driver', 'extension_openssl', 'extension_mbstring', 'runtime_writable', 'setup_token', 'config_writable'] as $key) {
             self::assertContains($key, $keys);
         }
         foreach ($result['items'] as $item) {
@@ -93,6 +95,18 @@ final class SetupServiceTest extends TestCase
         self::assertIsString($token);
         self::assertMatchesRegularExpression('/^[a-f0-9]{64}\n$/', $token);
         self::assertSame('600', substr(sprintf('%o', fileperms($path)), -3));
+    }
+
+    public function testEnvironmentCheckFailsWhenTokenCannotBeCreated(): void
+    {
+        mkdir($this->root . '/runtime/setup-token.lock');
+
+        $result = $this->service()->environmentCheck();
+        $items = array_column($result['items'], null, 'key');
+
+        self::assertFalse($result['passed']);
+        self::assertArrayHasKey('setup_token', $items);
+        self::assertFalse($items['setup_token']['ok']);
     }
 
     public function testWrongSetupTokenStopsBeforeConnection(): void

@@ -129,7 +129,7 @@ final class SetupService
     {
         $this->assertNotInstalled();
         // 先把令牌文件备好；写权限问题仍由下面的逐项检查反馈，不能让环境检查先变成 500。
-        $this->tryEnsureSetupToken();
+        $tokenReady = $this->tryEnsureSetupToken();
         $items = [];
         $phpOk = version_compare(PHP_VERSION, '8.4.0', '>=');
         $items[] = [
@@ -175,6 +175,12 @@ final class SetupService
             'name' => ErrorText::detail('setup_runtime_writable_name'),
             'ok' => $runtimeWritable,
             'detail' => ErrorText::detail($runtimeWritable ? 'setup_runtime_writable_ok' : 'setup_runtime_writable_fail'),
+        ];
+        $items[] = [
+            'key' => 'setup_token',
+            'name' => ErrorText::detail('setup_token_name'),
+            'ok' => $tokenReady,
+            'detail' => ErrorText::detail($tokenReady ? 'setup_token_ok' : 'setup_token_fail'),
         ];
 
         // 原子替换 .env 需要先在同目录写临时文件，所以这里必须检查目录而不是只检查已有文件。
@@ -351,12 +357,14 @@ final class SetupService
         }
     }
 
-    private function tryEnsureSetupToken(): void
+    private function tryEnsureSetupToken(): bool
     {
         try {
             $this->ensureSetupToken();
+
+            return $this->readTokenFile() !== null;
         } catch (\Throwable) {
-            // 写权限问题由环境检查项反馈。
+            return false;
         }
     }
 
@@ -380,7 +388,7 @@ final class SetupService
         if (!is_dir($runtime) && !@mkdir($runtime, 0775, true) && !is_dir($runtime)) {
             throw new \RuntimeException(ErrorText::detail('setup_runtime_create_failed'));
         }
-        $handle = fopen($runtime . '/setup-token.lock', 'c');
+        $handle = @fopen($runtime . '/setup-token.lock', 'c');
         if ($handle === false) {
             throw new \RuntimeException(ErrorText::detail('setup_install_lock_failed'));
         }
