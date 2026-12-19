@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Setup;
 
 use PDO;
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\DatabaseTransport;
 
 /**
@@ -117,6 +118,70 @@ final class SetupEnvironment
     }
 
     /**
+     * 已有部署常只写 DB_URL；离散键优先，空字段再从 URL 补齐。
+     *
+     * @param array<string, string> $values
+     * @return array<string, string>
+     */
+    public static function databaseValues(array $values): array
+    {
+        $url = trim($values['DB_URL'] ?? '');
+        if ($url === '') {
+            return $values;
+        }
+        $config = DatabaseConfig::normalize(['url' => $url]);
+        $params = $config['options'];
+        $normalized = $values;
+        $driver = $config['driver'] === 'pdo_mysql' ? 'mysql' : 'pgsql';
+        if (trim($normalized['DB_TYPE'] ?? '') === '') {
+            $normalized['DB_TYPE'] = $driver;
+        }
+        foreach ([
+            'host' => 'DB_HOST',
+            'dbname' => 'DB_NAME',
+            'user' => 'DB_USER',
+            'password' => 'DB_PASSWORD',
+        ] as $source => $target) {
+            if (trim($normalized[$target] ?? '') === '') {
+                $normalized[$target] = $config[$source];
+            }
+        }
+        if (trim($normalized['DB_PORT'] ?? '') === '') {
+            $normalized['DB_PORT'] = (string) $config['port'];
+        }
+        if ($driver === 'pgsql') {
+            foreach ([
+                'sslmode' => 'DB_TLS_MODE',
+                'sslrootcert' => 'DB_TLS_CA',
+                'sslcert' => 'DB_TLS_CERT',
+                'sslkey' => 'DB_TLS_KEY',
+            ] as $source => $target) {
+                $value = $params[$source] ?? null;
+                if (is_string($value) && trim($normalized[$target] ?? '') === '') {
+                    $normalized[$target] = $value;
+                }
+            }
+        } else {
+            if (trim($normalized['DB_TLS_MODE'] ?? '') === '' && array_key_exists('ssl_verify_server_cert', $params)) {
+                $verify = filter_var($params['ssl_verify_server_cert'], FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE);
+                $normalized['DB_TLS_MODE'] = $verify === true ? 'verify-full' : 'disable';
+            }
+            foreach ([
+                'ssl_ca' => 'DB_TLS_CA',
+                'ssl_cert' => 'DB_TLS_CERT',
+                'ssl_key' => 'DB_TLS_KEY',
+            ] as $source => $target) {
+                $value = $params[$source] ?? null;
+                if (is_string($value) && trim($normalized[$target] ?? '') === '') {
+                    $normalized[$target] = $value;
+                }
+            }
+        }
+
+        return $normalized;
+    }
+
+    /**
      * @param array<string, string> $values
      */
     public static function connectDatabase(array $values): PDO
@@ -134,6 +199,7 @@ final class SetupEnvironment
      */
     public static function databaseUrl(array $values): string
     {
+        $values = self::databaseValues($values);
         $type = self::normalizeDbType($values['DB_TYPE'] ?? 'pgsql');
         $host = $values['DB_HOST'] ?? '';
         if (str_contains($host, ':') && !str_starts_with($host, '[')) {
@@ -203,6 +269,7 @@ final class SetupEnvironment
      */
     private static function databaseTransport(array $values): DatabaseTransport
     {
+        $values = self::databaseValues($values);
         $type = self::normalizeDbType($values['DB_TYPE'] ?? 'pgsql');
         if (!in_array($type, ['pgsql', 'mysql'], true)) {
             throw new \InvalidArgumentException('setup_db_type_invalid');
