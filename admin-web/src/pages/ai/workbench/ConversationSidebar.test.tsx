@@ -12,6 +12,7 @@ const conversation = {
   org_id: '1',
   actor_id: '2',
   provider_id: '11',
+  agent_key: 'sandadmin.assistant',
   title: '产品问题',
   version: 1,
   last_message_time: null,

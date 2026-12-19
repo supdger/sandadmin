@@ -8,11 +8,13 @@ import { useTranslation } from 'react-i18next';
 import {
   createAiConversation,
   deleteAiConversation,
+  listAiAgents,
   listAiConversations,
   listAiMessages,
   listAiProviders,
   renameAiConversation,
   streamAiConversation,
+  type AiCitation,
   type AiConversation,
   type AiMessage,
   type AiToolResultEvent,
@@ -29,6 +31,7 @@ import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage } from '@/lib/adminError';
 import { confirmDanger } from '@/lib/confirmAction';
 import { renderMarkdown } from '@/lib/markdown';
+import { CitationList } from './CitationList';
 import { ConversationSidebar } from './ConversationSidebar';
 import { MessageBubble } from './MessageBubble';
 import { RenameConversationModal } from './RenameConversationModal';
@@ -79,6 +82,19 @@ function orderedMessages(pages: { items: AiMessage[] }[] | undefined): AiMessage
   return items;
 }
 
+function mergeCitations(current: AiCitation[], fresh: AiCitation[]): AiCitation[] {
+  const seen = new Set(current.map((item) => `${item.index}:${item.document_id}:${item.chunk_id}`));
+  const additions = fresh.filter((item) => {
+    const key = `${item.index}:${item.document_id}:${item.chunk_id}`;
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+  return [...current, ...additions];
+}
+
 export function SandAiWorkbenchPage() {
   const { t } = useTranslation('ai');
   const queryClient = useQueryClient();
@@ -88,6 +104,7 @@ export function SandAiWorkbenchPage() {
   const canChat = useCan('ai:conversation:chat');
   const [chosenConversationId, setSelectedId] = useState<string | null>(null);
   const [chosenProviderId, setSelectedProviderId] = useState<string | null>(null);
+  const [chosenAgentKey, setChosenAgentKey] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [draft, setDraft] = useState('');
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null);
@@ -96,6 +113,7 @@ export function SandAiWorkbenchPage() {
   const [sending, setSending] = useState(false);
   const [streamNotice, setStreamNotice] = useState<string | null>(null);
   const [streamUsage, setStreamUsage] = useState<{ prompt_tokens: number; completion_tokens: number } | null>(null);
+  const [streamCitations, setStreamCitations] = useState<AiCitation[]>([]);
   const [retryTurn, setRetryTurn] = useState<RetryTurn | null>(null);
   const [cardWarning, setCardWarning] = useState(false);
   const [renameTarget, setRenameTarget] = useState<AiConversation | null>(null);
@@ -111,7 +129,16 @@ export function SandAiWorkbenchPage() {
   const providers = useMemo(() => providersQuery.data ?? [], [providersQuery.data]);
   const enabledProviders = providers.filter((provider) => provider.status === 1);
 
+  const agentsQuery = useQuery({
+    queryKey: ['ai', 'agents'],
+    queryFn: listAiAgents,
+    retry: 1,
+  });
+  const agents = useMemo(() => agentsQuery.data?.items ?? [], [agentsQuery.data]);
+
   const selectedProviderId = chosenProviderId ?? enabledProviders[0]?.id ?? null;
+  const selectedAgentKey =
+    chosenAgentKey ?? agents.find((agent) => agent.key === 'sandadmin.assistant')?.key ?? agents[0]?.key ?? null;
 
   const conversationsQuery = useInfiniteQuery({
     queryKey: ['ai', 'conversations'],
@@ -148,6 +175,7 @@ export function SandAiWorkbenchPage() {
     setToolCalls([]);
     setStreamNotice(null);
     setStreamUsage(null);
+    setStreamCitations([]);
     setRetryTurn(null);
     setCardWarning(false);
   };
@@ -164,7 +192,10 @@ export function SandAiWorkbenchPage() {
       if (!selectedProviderId) {
         throw new Error('provider missing');
       }
-      return createAiConversation({ provider_id: selectedProviderId });
+      return createAiConversation({
+        provider_id: selectedProviderId,
+        ...(selectedAgentKey ? { agent_key: selectedAgentKey } : {}),
+      });
     },
     onSuccess: (conversation) => {
       resetLiveConversation();
@@ -229,8 +260,10 @@ export function SandAiWorkbenchPage() {
     setToolCalls([]);
     setStreamNotice(null);
     setStreamUsage(null);
+    setStreamCitations([]);
     setRetryTurn(null);
     setCardWarning(false);
+    let streamCompleted = false;
     const retry: RetryTurn = {
       content: message,
       ...(actionContext ? { actionContext } : {}),
@@ -254,6 +287,9 @@ export function SandAiWorkbenchPage() {
           onToolResult: (event) => {
             if (alive()) setToolCalls((current) => mergeToolResult(current, event));
           },
+          onCitation: (event) => {
+            if (alive()) setStreamCitations((current) => mergeCitations(current, event.citations));
+          },
           onA2ui: (payload) => {
             if (!alive()) return;
             const validation = validateA2uiEnvelope(payload);
@@ -271,9 +307,12 @@ export function SandAiWorkbenchPage() {
               setStreamNotice(messageText || t('streamError'));
             }
           },
-          onDone: (usage) => {
+          onDone: (usage, event) => {
             if (alive()) {
               setStreamUsage(usage ?? null);
+              if (event.citations) {
+                setStreamCitations((current) => mergeCitations(current, event.citations ?? []));
+              }
               setRetryTurn(null);
               setDraft('');
             }
@@ -281,6 +320,7 @@ export function SandAiWorkbenchPage() {
         },
         { idempotencyKey },
       );
+      streamCompleted = result.completed;
       if (alive() && !result.completed) {
         setStreamNotice((current) => current ?? t('disconnected'));
         setRetryTurn(retry);
@@ -301,6 +341,9 @@ export function SandAiWorkbenchPage() {
         ]);
         if (streamSequence.current === sequence) {
           setStreamUsage(null);
+          if (streamCompleted) {
+            setStreamCitations([]);
+          }
         }
       }
     }
@@ -310,6 +353,7 @@ export function SandAiWorkbenchPage() {
     streamAbort.current?.abort();
     setSending(false);
     setStreamNotice(t('stopped'));
+    setStreamCitations([]);
     setDraft('');
     setPendingUserMessage(null);
   };
@@ -328,7 +372,7 @@ export function SandAiWorkbenchPage() {
     if (typeof bottomRef.current?.scrollIntoView === 'function') {
       bottomRef.current.scrollIntoView({ block: 'end' });
     }
-  }, [messages.length, draft, toolCalls.length, orderedSurfaces.length, pendingUserMessage]);
+  }, [messages.length, draft, toolCalls.length, orderedSurfaces.length, pendingUserMessage, streamCitations.length]);
 
   useEffect(
     () => () => {
@@ -342,6 +386,10 @@ export function SandAiWorkbenchPage() {
     value: provider.id,
     label: `${provider.name} · ${provider.model}`,
   }));
+  const agentOptions = agents.map((agent) => ({
+    value: agent.key,
+    label: agent.owner === 'sandadmin' ? agent.title : `${agent.title} · ${agent.owner}`,
+  }));
 
   const canUseWorkbench = !conversationsQuery.isError;
 
@@ -351,20 +399,37 @@ export function SandAiWorkbenchPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         extra={
-          <div className="flex min-w-[280px] flex-col gap-1">
-            <Typography.Text size="small" type="secondary">{t('providerLabel')}</Typography.Text>
-            <Select
-              value={selectedProviderId ?? undefined}
-              optionList={providerOptions}
-              placeholder={t('providerEmpty')}
-              disabled={enabledProviders.length === 0 || sending}
-              onChange={(value) => setSelectedProviderId(String(value))}
-            />
-            {providersQuery.isError ? (
-              <Typography.Text size="small" type="danger">{t('providerLoadFailed')}</Typography.Text>
-            ) : (
-              <Typography.Text size="small" type="tertiary">{t('providerHint')}</Typography.Text>
-            )}
+          <div className="flex min-w-[280px] flex-col gap-3 md:min-w-[560px] md:flex-row">
+            <div className="flex min-w-[260px] flex-1 flex-col gap-1">
+              <Typography.Text size="small" type="secondary">{t('providerLabel')}</Typography.Text>
+              <Select
+                value={selectedProviderId ?? undefined}
+                optionList={providerOptions}
+                placeholder={t('providerEmpty')}
+                disabled={enabledProviders.length === 0 || sending}
+                onChange={(value) => setSelectedProviderId(String(value))}
+              />
+              {providersQuery.isError ? (
+                <Typography.Text size="small" type="danger">{t('providerLoadFailed')}</Typography.Text>
+              ) : (
+                <Typography.Text size="small" type="tertiary">{t('providerHint')}</Typography.Text>
+              )}
+            </div>
+            <div className="flex min-w-[260px] flex-1 flex-col gap-1">
+              <Typography.Text size="small" type="secondary">{t('agentLabel')}</Typography.Text>
+              <Select
+                value={selectedAgentKey ?? undefined}
+                optionList={agentOptions}
+                placeholder={t('agentEmpty')}
+                disabled={agents.length === 0 || sending}
+                onChange={(value) => setChosenAgentKey(String(value))}
+              />
+              {agentsQuery.isError ? (
+                <Typography.Text size="small" type="danger">{t('agentLoadFailed')}</Typography.Text>
+              ) : (
+                <Typography.Text size="small" type="tertiary">{t('agentHint')}</Typography.Text>
+              )}
+            </div>
           </div>
         }
       />
@@ -386,7 +451,7 @@ export function SandAiWorkbenchPage() {
             loading={conversationsQuery.isPending}
             loadingMore={conversationsQuery.isFetchingNextPage}
             hasMore={conversationsQuery.hasNextPage}
-            canCreate={enabledProviders.length > 0 && canCreateConversation}
+            canCreate={enabledProviders.length > 0 && agents.length > 0 && canCreateConversation}
             canRename={canRenameConversation}
             canDelete={canDeleteConversation}
             creating={createMutation.isPending}
@@ -425,6 +490,13 @@ export function SandAiWorkbenchPage() {
                 <div className="flex justify-start">
                   <div className="max-w-[82%] rounded-lg bg-[var(--semi-color-fill-0)] p-3">
                     <ToolCallList calls={toolCalls} />
+                  </div>
+                </div>
+              ) : null}
+              {streamCitations.length > 0 ? (
+                <div className="flex justify-start">
+                  <div className="max-w-[82%] rounded-lg bg-[var(--semi-color-fill-0)] p-3">
+                    <CitationList citations={streamCitations} />
                   </div>
                 </div>
               ) : null}

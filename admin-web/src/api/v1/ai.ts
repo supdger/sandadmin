@@ -17,11 +17,23 @@ export interface AiProvider {
   version: number;
 }
 
+export interface AiAgent {
+  key: string;
+  owner: string;
+  title: string;
+  description: string;
+  tools: string[];
+  max_tier: string;
+  model: string | null;
+  knowledge_scopes: string[];
+}
+
 export interface AiConversation {
   id: Id;
   org_id: Id;
   actor_id: Id;
   provider_id: Id;
+  agent_key: string;
   title: string;
   version: number;
   last_message_time: string | null;
@@ -36,13 +48,28 @@ export interface AiCursorPage<T> {
 
 export type AiMessageRole = 'system' | 'user' | 'assistant' | 'tool' | string;
 
-export interface AiKnowledgeReference {
-  id?: string;
+export interface AiCitation {
+  index: number;
   title: string;
-  summary?: string;
-  source?: string;
-  url?: string;
+  source_uri: string;
+  snippet: string;
+  score: number;
+  collection_id: string;
+  document_id: string;
+  chunk_id: string;
+  engine: string;
 }
+
+export interface AiKnowledgeCollection {
+  id: Id;
+  scope: string;
+  name: string;
+  title: string;
+  engine: string;
+  status: number;
+}
+
+export type AiKnowledgeFilters = Record<string, string | number | boolean>;
 
 export interface AiMessage {
   id: Id;
@@ -59,11 +86,7 @@ export interface AiMessage {
   model: string;
   request_id: string;
   create_time: string | null;
-  references?: AiKnowledgeReference[];
-  knowledge_references?: AiKnowledgeReference[];
-  sources?: AiKnowledgeReference[];
-  knowledge_sources?: AiKnowledgeReference[];
-  citations?: AiKnowledgeReference[];
+  citations?: AiCitation[];
 }
 
 export interface AiUsage {
@@ -90,17 +113,19 @@ export type AiStreamEvent =
   | { type: 'delta'; text: string }
   | AiToolStartEvent
   | AiToolResultEvent
+  | { type: 'citation'; tool_call_id: string; citations: AiCitation[] }
   | { type: 'a2ui'; payload: unknown }
   | { type: 'error'; message: string; kind?: string; status?: number }
-  | { type: 'done'; conversation_id?: string; usage?: AiUsage };
+  | { type: 'done'; conversation_id?: string; agent_key?: string; usage?: AiUsage; citations?: AiCitation[] };
 
 export interface AiStreamHandlers {
   onDelta?: (text: string) => void;
   onToolStart?: (event: AiToolStartEvent) => void;
   onToolResult?: (event: AiToolResultEvent) => void;
+  onCitation?: (event: Extract<AiStreamEvent, { type: 'citation' }>) => void;
   onA2ui?: (payload: unknown) => void;
   onError?: (message: string, event?: Extract<AiStreamEvent, { type: 'error' }>) => void;
-  onDone?: (usage?: AiUsage) => void;
+  onDone?: (usage: AiUsage | undefined, event: Extract<AiStreamEvent, { type: 'done' }>) => void;
   signal?: AbortSignal;
 }
 
@@ -123,6 +148,38 @@ function asNumber(value: unknown): number | null {
 
 function asObject(value: unknown): JsonObject {
   return isRecord(value) ? (value as JsonObject) : {};
+}
+
+function asCitation(value: unknown): AiCitation | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const index = asNumber(value.index);
+  const title = asString(value.title);
+  const sourceUri = asString(value.source_uri);
+  const snippet = asString(value.snippet);
+  const score = asNumber(value.score);
+  if (index === null || title === null || sourceUri === null || snippet === null || score === null) {
+    return null;
+  }
+  return {
+    index,
+    title,
+    source_uri: sourceUri,
+    snippet,
+    score,
+    collection_id: asString(value.collection_id) ?? '',
+    document_id: asString(value.document_id) ?? '',
+    chunk_id: asString(value.chunk_id) ?? '',
+    engine: asString(value.engine) ?? '',
+  };
+}
+
+function asCitations(value: unknown): AiCitation[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.map(asCitation).filter((item): item is AiCitation => item !== null);
 }
 
 /** 把后端 SSE 事件收敛成工作台内部事件；数据形状不对时返回 null 并忽略。 */
@@ -160,6 +217,13 @@ export function parseAiStreamEvent(frame: SseEvent): AiStreamEvent | null {
       output: asObject(payload.output),
     };
   }
+  if (frame.event === 'citation') {
+    const citations = asCitations(payload.citations);
+    const toolCallId = asString(payload.tool_call_id);
+    return citations.length === 0 || toolCallId === null
+      ? null
+      : { type: 'citation', tool_call_id: toolCallId, citations };
+  }
   if (frame.event === 'a2ui') {
     return { type: 'a2ui', payload };
   }
@@ -181,7 +245,9 @@ export function parseAiStreamEvent(frame: SseEvent): AiStreamEvent | null {
     return {
       type: 'done',
       ...(asString(payload.conversation_id) ? { conversation_id: asString(payload.conversation_id)! } : {}),
+      ...(asString(payload.agent_key) ? { agent_key: asString(payload.agent_key)! } : {}),
       ...(usage ? { usage } : {}),
+      ...(Array.isArray(payload.citations) ? { citations: asCitations(payload.citations) } : {}),
     };
   }
   return null;
@@ -254,11 +320,12 @@ export async function streamAiConversation(
     if (event.type === 'delta') handlers.onDelta?.(event.text);
     if (event.type === 'tool_start') handlers.onToolStart?.(event);
     if (event.type === 'tool_result') handlers.onToolResult?.(event);
+    if (event.type === 'citation') handlers.onCitation?.(event);
     if (event.type === 'a2ui') handlers.onA2ui?.(event.payload);
     if (event.type === 'error') handlers.onError?.(event.message, event);
     if (event.type === 'done') {
       completed = true;
-      handlers.onDone?.(event.usage);
+      handlers.onDone?.(event.usage, event);
     }
   };
 
@@ -291,11 +358,15 @@ export function listAiProviders(): Promise<AiProvider[]> {
   return adminGet<AiProvider[]>('/ai/providers');
 }
 
+export function listAiAgents(): Promise<{ items: AiAgent[] }> {
+  return adminGet<{ items: AiAgent[] }>('/ai/agents');
+}
+
 export function listAiConversations(query?: AdminQuery): Promise<AiCursorPage<AiConversation>> {
   return adminGet<AiCursorPage<AiConversation>>('/ai/conversations', { query });
 }
 
-export function createAiConversation(body: { provider_id: Id; title?: string }): Promise<AiConversation> {
+export function createAiConversation(body: { provider_id: Id; title?: string; agent_key?: string }): Promise<AiConversation> {
   return adminPost<AiConversation>('/ai/conversations', body);
 }
 
@@ -312,4 +383,17 @@ export function deleteAiConversation(conversationId: Id): Promise<Record<string,
 
 export function listAiMessages(conversationId: Id, query?: AdminQuery): Promise<AiCursorPage<AiMessage>> {
   return adminGet<AiCursorPage<AiMessage>>(`/ai/conversations/${encodeURIComponent(conversationId)}/messages`, { query });
+}
+
+export function listAiKnowledgeCollections(query?: { scope?: string }): Promise<{ items: AiKnowledgeCollection[] }> {
+  return adminGet<{ items: AiKnowledgeCollection[] }>('/ai/knowledge/collections', { query });
+}
+
+export function searchAiKnowledge(body: {
+  scope: string;
+  query: string;
+  limit?: number;
+  filters?: AiKnowledgeFilters;
+}): Promise<{ hits: AiCitation[] }> {
+  return adminPost<{ hits: AiCitation[] }>('/ai/knowledge/search', body);
 }
