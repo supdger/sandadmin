@@ -175,8 +175,8 @@ final class SetupService
             'detail' => ErrorText::detail($runtimeWritable ? 'setup_runtime_writable_ok' : 'setup_runtime_writable_fail'),
         ];
 
-        $envPath = $this->envPath();
-        $envWritable = is_file($envPath) ? is_writable($envPath) : is_writable($this->serverRoot);
+        // 原子替换 .env 需要先在同目录写临时文件，所以这里必须检查目录而不是只检查已有文件。
+        $envWritable = is_writable($this->serverRoot);
         $items[] = [
             'key' => 'config_writable',
             'name' => ErrorText::detail('setup_config_writable_name'),
