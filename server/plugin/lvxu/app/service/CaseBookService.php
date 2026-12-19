@@ -7,20 +7,23 @@ declare(strict_types=1);
 
 namespace plugin\lvxu\app\service;
 
-/** 律序案卷最小示例读取服务；真实案卷存储接入前先固定一条可验收数据。 */
-final class CaseBookService
+/** 案卷读取门面：真实案件表已接入，保留窄接口供 AI 工具使用。 */
+final readonly class CaseBookService
 {
-    private const DEMO_CASE_NO = '（2026）鲁0202民初1001号';
+    public function __construct(private ?CaseStore $store = null)
+    {
+    }
 
     /**
-     * @return array{case_no:string,found:bool,title:string,party_name:string,summary:string,stage:string}
+     * @return array{docket_no:string,found:bool,title:string,party_name:string,summary:string,stage:string}
      */
-    public function lookup(string $caseNo): array
+    public function lookup(int $orgId, string $docketNo): array
     {
-        $caseNo = trim($caseNo);
-        if ($caseNo !== self::DEMO_CASE_NO) {
+        $docketNo = trim($docketNo);
+        $case = $this->store()->findByDocketNo($orgId, $docketNo);
+        if ($case === null) {
             return [
-                'case_no' => $caseNo,
+                'docket_no' => $docketNo,
                 'found' => false,
                 'title' => '',
                 'party_name' => '',
@@ -30,12 +33,37 @@ final class CaseBookService
         }
 
         return [
-            'case_no' => $caseNo,
+            'docket_no' => self::text($case, 'docket_no'),
             'found' => true,
-            'title' => '民间借贷纠纷',
-            'party_name' => '张三',
-            'summary' => '原告主张被告偿还借款本金及利息，双方对还款期限与利息约定存在争议，案件处于一审审理阶段。',
-            'stage' => 'trial',
+            'title' => self::text($case, 'title'),
+            'party_name' => self::text($case, 'party_name'),
+            'summary' => self::text($case, 'note'),
+            'stage' => self::text($case, 'stage'),
         ];
+    }
+
+    /** @return array<string,mixed>|null */
+    public function findCase(int $orgId, string $docketNo): ?array
+    {
+        return $this->store()->findByDocketNo($orgId, trim($docketNo));
+    }
+
+    /** @return list<array<string,mixed>> */
+    public function upcoming(int $orgId, int $days, ?string $docketNo = null): array
+    {
+        return $this->store()->upcoming($orgId, $days, $docketNo);
+    }
+
+    /** @param array<string,mixed> $case */
+    private static function text(array $case, string $key): string
+    {
+        $value = $case[$key] ?? '';
+
+        return is_string($value) ? $value : '';
+    }
+
+    private function store(): CaseStore
+    {
+        return $this->store ?? LvxuRuntime::cases();
     }
 }

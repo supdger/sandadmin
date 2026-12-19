@@ -6,7 +6,7 @@ declare(strict_types=1);
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
 // 源: server/plugin/lvxu/contract/openapi.yaml
-// 源哈希: sha256:96b0d23671967c015a07e0d3bd48e89ac47a34169e6e51219af6f8fc9c8c7a5c
+// 源哈希: sha256:a007125837b31e3071e5bfb287733f5ec500009c6fdaa245f81ec5e4f18316ef
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;

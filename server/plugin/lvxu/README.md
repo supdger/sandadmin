@@ -1,5 +1,10 @@
-# 律序（lvxu）最小插件骨架
+# 律序（lvxu）插件
 
-当前只落地 SandAI 首步接入：`lvxu.case_assistant` 领域 Agent、`lvxu_case_lookup` 只读工具，以及民法典示例知识库初始化服务。
+当前落地内容：
 
-本插件没有自定义后台 HTTP 接口；Agent 列表、对话与知识库检索统一走宿主 `/api/admin/v1/ai/*` 契约。`contract/openapi.yaml` 只登记角色可授予的 `lvxu:case:index` 与 `lvxu:assistant:chat` 权限。案卷查询目前是插件内示例数据服务，用于验证 SandAI 的权限、Schema、脱敏与审计链路，后续再接真实案卷存储。
+- 案件管理后端：`sand_lvxu_case` 双库迁移（PostgreSQL 15+/MySQL 8.4+）、分页筛选、新建、详情、更新、归档。
+- 后台接口：插件契约命名空间为 `/api/admin/v1/plugin/lvxu/*`，包括 `cases` 与 `knowledge/documents`；权限码为 `lvxu:case:*`、`lvxu:knowledge:*`。
+- 知识库闭环：法规条文和案卷文本经 SandAI 知识库统一入库切片，检索硬限定 `lvxu:statute` / `lvxu:case` 两个作用域。
+- SandAI：`lvxu.case_assistant` 绑定 `lvxu_case_lookup`、`lvxu_deadline_check`、`lvxu_document_draft`、`knowledge_search`；工具仍走权限码、输入输出 Schema、审计与 `party_name` 脱敏。
+
+说明：宿主插件迁移执行器尚未上线前，`migrations/` 是供内核统一执行器消费的声明式迁移序列，插件自身不带迁移执行器、不建私有台账。

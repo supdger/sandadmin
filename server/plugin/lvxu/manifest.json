@@ -1,9 +1,19 @@
 {
   "app": "lvxu",
   "title": "律序",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kernel_api_min": "1.0.0",
   "kernel_api_max": "1.9.9",
-  "databases": ["pgsql", "mysql"],
-  "description": "律序最小可跑通插件骨架：登记案件助手、只读案卷查询工具与法规知识库示例。"
+  "databases": [
+    "pgsql",
+    "mysql"
+  ],
+  "description": "律序案件管理与法规/案卷知识库插件：案件 CRUD、期限检查、文书大纲与 SandAI 案件助手。",
+  "migrations": {
+    "path": "migrations",
+    "sequence": [
+      "0001_create_lvxu_case",
+      "0002_add_lvxu_case_deadline_index"
+    ]
+  }
 }

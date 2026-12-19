@@ -1,16 +1,26 @@
 openapi: 3.1.0
 info:
   title: 律序
-  version: "0.1"
-  description: 律序最小插件骨架契约；首步不开放插件私有 HTTP 接口，只登记角色可授予的 AI 权限。
+  version: "0.2"
+  description: 律序案件管理、法规与案卷知识库、SandAI 律所工具契约。
 
 x-permission-tree:
   - group_key: lvxu
     group_title: 律序
     menu_key: lvxu:case
-    title: 案卷
+    title: 案件管理
     actions:
       - {action: index, label: 查看}
+      - {action: create, label: 新建}
+      - {action: update, label: 编辑}
+      - {action: delete, label: 归档}
+  - group_key: lvxu
+    group_title: 律序
+    menu_key: lvxu:knowledge
+    title: 法规与案卷知识库
+    actions:
+      - {action: create, label: 录入}
+      - {action: search, label: 检索}
   - group_key: lvxu
     group_title: 律序
     menu_key: lvxu:assistant
@@ -18,4 +28,89 @@ x-permission-tree:
     actions:
       - {action: chat, label: 对话}
 
-paths: {}
+paths:
+  /api/admin/v1/plugin/lvxu/cases:
+    get:
+      operationId: lvxuCasesIndex
+      summary: 律序案件列表
+      description: 分页查询本组织未删除案件；支持案号、案件名称、当事人、案由、审理阶段、状态、承办人与关键词筛选。精确权限码 lvxu:case:index 由控制器逐次核验。
+      tags: [lvxu]
+      x-handler: 'plugin\lvxu\app\controller\CaseController::index'
+      x-permission: authenticated
+      parameters:
+        - {name: page, in: query, required: false, schema: {type: integer, minimum: 1}}
+        - {name: page_size, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: docket_no, in: query, required: false, schema: {type: string}}
+        - {name: title, in: query, required: false, schema: {type: string}}
+        - {name: party_name, in: query, required: false, schema: {type: string}}
+        - {name: cause, in: query, required: false, schema: {type: string}}
+        - {name: stage, in: query, required: false, schema: {type: string, enum: [accepted, evidence, hearing, judgment, execution]}}
+        - {name: state, in: query, required: false, schema: {type: string, enum: [active, archived]}}
+        - {name: owner_name, in: query, required: false, schema: {type: string}}
+        - {name: keyword, in: query, required: false, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: lvxuCasesStore
+      summary: 新建律序案件
+      description: 精确权限码 lvxu:case:create 由控制器逐次核验。
+      tags: [lvxu]
+      x-handler: 'plugin\lvxu\app\controller\CaseController::store'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/plugin/lvxu/cases/{case_id}:
+    get:
+      operationId: lvxuCasesShow
+      summary: 律序案件详情
+      description: 精确权限码 lvxu:case:index 由控制器逐次核验。
+      tags: [lvxu]
+      x-handler: 'plugin\lvxu\app\controller\CaseController::show'
+      x-permission: authenticated
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: case_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    put:
+      operationId: lvxuCasesUpdate
+      summary: 更新律序案件
+      description: 精确权限码 lvxu:case:update 由控制器逐次核验。
+      tags: [lvxu]
+      x-handler: 'plugin\lvxu\app\controller\CaseController::update'
+      x-permission: authenticated
+      x-error-codes: [NOT_FOUND, STALE_VERSION]
+      parameters:
+        - {name: case_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/plugin/lvxu/cases/{case_id}/archive:
+    post:
+      operationId: lvxuCasesArchive
+      summary: 归档律序案件
+      description: 归档是业务流转状态变化，不做物理删除；案件仍保留软删与审计字段。精确权限码 lvxu:case:delete 由控制器逐次核验。
+      tags: [lvxu]
+      x-handler: 'plugin\lvxu\app\controller\CaseController::archive'
+      x-permission: authenticated
+      x-error-codes: [NOT_FOUND, STALE_VERSION]
+      parameters:
+        - {name: case_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/plugin/lvxu/knowledge/documents:
+    post:
+      operationId: lvxuKnowledgeDocumentsStore
+      summary: 录入律序法规或案卷知识文档
+      description: 服务端按 scope 固定选择法规库或案卷库，正文交给 SandAI 知识库统一切片入库；scope 只能是 lvxu:statute 或 lvxu:case。精确权限码 lvxu:knowledge:create 由控制器逐次核验。
+      tags: [lvxu]
+      x-handler: 'plugin\lvxu\app\controller\KnowledgeController::store'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+    get:
+      operationId: lvxuKnowledgeDocumentsSearch
+      summary: 检索律序法规或案卷知识
+      description: 不传 scope 时也只检索 lvxu:statute 与 lvxu:case 两个授权作用域，绝不跨业务域搜索。精确权限码 lvxu:knowledge:search 由控制器逐次核验。
+      tags: [lvxu]
+      x-handler: 'plugin\lvxu\app\controller\KnowledgeController::search'
+      x-permission: authenticated
+      parameters:
+        - {name: query, in: query, required: true, schema: {type: string}}
+        - {name: scope, in: query, required: false, schema: {type: string, enum: ['lvxu:statute', 'lvxu:case']}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 20}}
+        - {name: docket_no, in: query, required: false, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}

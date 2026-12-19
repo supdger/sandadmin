@@ -4,12 +4,56 @@
         "改了会在契约一致性门禁（tools/contract-build --check）被打回。",
         "源: contract/openapi.yaml",
         "源: server/plugin/lvxu/contract/openapi.yaml",
-        "源哈希: sha256:96b0d23671967c015a07e0d3bd48e89ac47a34169e6e51219af6f8fc9c8c7a5c",
+        "源哈希: sha256:a007125837b31e3071e5bfb287733f5ec500009c6fdaa245f81ec5e4f18316ef",
         "生成器: contract-build v1"
     ],
     "routes": [
         "plugin/lvxu/config/route.php",
-        "plugin/sandadmin/config/route.php"
+        "plugin/sandadmin/config/route.php",
+        "plugin/sandpackage/config/route.php"
     ],
-    "bindings": []
+    "bindings": [
+        {
+            "plugin": "lvxu",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/lvxu/cases",
+            "handler": "plugin\\lvxu\\app\\controller\\CaseController::index"
+        },
+        {
+            "plugin": "lvxu",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/lvxu/cases",
+            "handler": "plugin\\lvxu\\app\\controller\\CaseController::store"
+        },
+        {
+            "plugin": "lvxu",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/lvxu/cases/{case_id}",
+            "handler": "plugin\\lvxu\\app\\controller\\CaseController::show"
+        },
+        {
+            "plugin": "lvxu",
+            "method": "PUT",
+            "path": "/api/admin/v1/plugin/lvxu/cases/{case_id}",
+            "handler": "plugin\\lvxu\\app\\controller\\CaseController::update"
+        },
+        {
+            "plugin": "lvxu",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/lvxu/cases/{case_id}/archive",
+            "handler": "plugin\\lvxu\\app\\controller\\CaseController::archive"
+        },
+        {
+            "plugin": "lvxu",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/lvxu/knowledge/documents",
+            "handler": "plugin\\lvxu\\app\\controller\\KnowledgeController::store"
+        },
+        {
+            "plugin": "lvxu",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/lvxu/knowledge/documents",
+            "handler": "plugin\\lvxu\\app\\controller\\KnowledgeController::search"
+        }
+    ]
 }

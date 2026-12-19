@@ -6,7 +6,7 @@ declare(strict_types=1);
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
 // 源: server/plugin/lvxu/contract/openapi.yaml
-// 源哈希: sha256:96b0d23671967c015a07e0d3bd48e89ac47a34169e6e51219af6f8fc9c8c7a5c
+// 源哈希: sha256:a007125837b31e3071e5bfb287733f5ec500009c6fdaa245f81ec5e4f18316ef
 // 生成器: contract-build v1
 
 use Sandadmin\Http\PluginHttpEntry;
@@ -20,3 +20,10 @@ if (!defined('SAND_CONTRACT_ROUTE_LOAD')) {
     return [];
 }
 
+Route::get('/api/admin/v1/plugin/lvxu/cases', PluginHttpEntry::callback('GET', '/api/admin/v1/plugin/lvxu/cases', 'plugin\\lvxu\\app\\controller\\CaseController::index'));
+Route::post('/api/admin/v1/plugin/lvxu/cases', PluginHttpEntry::callback('POST', '/api/admin/v1/plugin/lvxu/cases', 'plugin\\lvxu\\app\\controller\\CaseController::store'));
+Route::get('/api/admin/v1/plugin/lvxu/cases/{case_id}', PluginHttpEntry::callback('GET', '/api/admin/v1/plugin/lvxu/cases/{case_id}', 'plugin\\lvxu\\app\\controller\\CaseController::show'));
+Route::put('/api/admin/v1/plugin/lvxu/cases/{case_id}', PluginHttpEntry::callback('PUT', '/api/admin/v1/plugin/lvxu/cases/{case_id}', 'plugin\\lvxu\\app\\controller\\CaseController::update'));
+Route::post('/api/admin/v1/plugin/lvxu/cases/{case_id}/archive', PluginHttpEntry::callback('POST', '/api/admin/v1/plugin/lvxu/cases/{case_id}/archive', 'plugin\\lvxu\\app\\controller\\CaseController::archive'));
+Route::post('/api/admin/v1/plugin/lvxu/knowledge/documents', PluginHttpEntry::callback('POST', '/api/admin/v1/plugin/lvxu/knowledge/documents', 'plugin\\lvxu\\app\\controller\\KnowledgeController::store'));
+Route::get('/api/admin/v1/plugin/lvxu/knowledge/documents', PluginHttpEntry::callback('GET', '/api/admin/v1/plugin/lvxu/knowledge/documents', 'plugin\\lvxu\\app\\controller\\KnowledgeController::search'));

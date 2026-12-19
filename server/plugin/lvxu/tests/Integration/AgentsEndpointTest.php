@@ -66,7 +66,7 @@ final class AgentsEndpointTest extends TestCase
             self::assertIsArray($agent);
             self::assertSame('lvxu.case_assistant', $agent['key'] ?? null);
             self::assertSame('lvxu', $agent['owner'] ?? null);
-            self::assertSame(['lvxu_case_lookup', 'knowledge_search'], $agent['tools'] ?? null);
+            self::assertSame(['lvxu_case_lookup', 'lvxu_deadline_check', 'lvxu_document_draft', 'knowledge_search'], $agent['tools'] ?? null);
             self::assertSame(['lvxu:statute', 'lvxu:case'], $agent['knowledge_scopes'] ?? null);
         } finally {
             (new RequestContextStore())->clear();

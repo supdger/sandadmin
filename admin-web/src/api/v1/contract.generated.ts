@@ -2,7 +2,7 @@
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
 // 源: server/plugin/lvxu/contract/openapi.yaml
-// 源哈希: sha256:96b0d23671967c015a07e0d3bd48e89ac47a34169e6e51219af6f8fc9c8c7a5c
+// 源哈希: sha256:a007125837b31e3071e5bfb287733f5ec500009c6fdaa245f81ec5e4f18316ef
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -116,7 +116,12 @@ export type PermissionCode =
   | 'ai:provider:update'
   | 'ai:task:index'
   | 'lvxu:assistant:chat'
+  | 'lvxu:case:create'
+  | 'lvxu:case:delete'
   | 'lvxu:case:index'
+  | 'lvxu:case:update'
+  | 'lvxu:knowledge:create'
+  | 'lvxu:knowledge:search'
   | 'mcp:dev:errors'
   | 'mcp:dev:gate'
   | 'mcp:dev:phpunit'
@@ -1309,6 +1314,69 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: ['TASK_NOT_FOUND', 'TASK_SCHEDULE_INVALID'],
     tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/lvxu/cases',
+    operationId: 'lvxuCasesIndex',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['lvxu'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/lvxu/cases',
+    operationId: 'lvxuCasesStore',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['lvxu'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/lvxu/cases/{case_id}',
+    operationId: 'lvxuCasesShow',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['NOT_FOUND'],
+    tags: ['lvxu'],
+  },
+  {
+    method: 'PUT',
+    path: '/api/admin/v1/plugin/lvxu/cases/{case_id}',
+    operationId: 'lvxuCasesUpdate',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['NOT_FOUND', 'STALE_VERSION'],
+    tags: ['lvxu'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/lvxu/cases/{case_id}/archive',
+    operationId: 'lvxuCasesArchive',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['NOT_FOUND', 'STALE_VERSION'],
+    tags: ['lvxu'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/plugin/lvxu/knowledge/documents',
+    operationId: 'lvxuKnowledgeDocumentsStore',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['lvxu'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugin/lvxu/knowledge/documents',
+    operationId: 'lvxuKnowledgeDocumentsSearch',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['lvxu'],
   },
 ]
 
