@@ -55,6 +55,31 @@ final class SetupEnvironmentTest extends TestCase
         self::assertSame('db.internal', $values['DB_HOST'] ?? null);
     }
 
+    public function testSiteOriginReferenceIsResolved(): void
+    {
+        $values = SetupEnvironment::defaultEnv(
+            [],
+            [
+                'APP_URL' => 'https://admin.example.com',
+                'SAND_SITE_ORIGIN' => '${APP_URL}',
+            ],
+            'http://127.0.0.1:8791',
+        );
+
+        self::assertSame('https://admin.example.com', $values['SAND_SITE_ORIGIN'] ?? null);
+    }
+
+    public function testUnresolvedSiteOriginFallsBackToRequest(): void
+    {
+        $values = SetupEnvironment::defaultEnv(
+            [],
+            ['SAND_SITE_ORIGIN' => '${MISSING_SETUP_ORIGIN_VARIABLE}'],
+            'http://127.0.0.1:8791',
+        );
+
+        self::assertSame('http://127.0.0.1:8791', $values['SAND_SITE_ORIGIN'] ?? null);
+    }
+
     public function testRequestOriginFillsMissingSiteOrigin(): void
     {
         $values = SetupEnvironment::defaultEnv([], [], 'https://setup.example.com');

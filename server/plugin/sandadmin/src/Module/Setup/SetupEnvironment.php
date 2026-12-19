@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Setup;
 
 use PDO;
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Security\CsrfConfig;
 use Sandadmin\Infra\Db\DatabaseTransport;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 
@@ -120,13 +121,49 @@ final class SetupEnvironment
                 $values[$key] = $existing[$key];
             }
         }
-        if (trim($existing['SAND_SITE_ORIGIN'] ?? '') !== '') {
-            $values['SAND_SITE_ORIGIN'] = $existing['SAND_SITE_ORIGIN'];
+        $existingOrigin = trim($existing['SAND_SITE_ORIGIN'] ?? '');
+        if ($existingOrigin !== '') {
+            $existingOrigin = self::expandReferences($existingOrigin, $existing);
+        }
+        $parsedOrigin = $existingOrigin === '' ? null : CsrfConfig::parseStrictOrigin($existingOrigin);
+        if ($parsedOrigin !== null) {
+            $values['SAND_SITE_ORIGIN'] = $parsedOrigin;
         } elseif ($siteOrigin !== null) {
             $values['SAND_SITE_ORIGIN'] = $siteOrigin;
         }
 
         return $values;
+    }
+
+    /**
+     * Dotenv 允许引用前面或外部变量；重写精简 .env 前先把引用落成具体值，
+     * 否则被引用的变量没有复制过来时会把字面占位符带进重启配置。
+     *
+     * @param array<string, string> $values
+     */
+    private static function expandReferences(string $value, array $values): string
+    {
+        $expanded = preg_replace_callback(
+            '/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/',
+            static function (array $match) use ($values): string {
+                $name = $match[1];
+                if ($name === '') {
+                    $name = (string) ($match[2] ?? '');
+                }
+                if ($name === '') {
+                    return $match[0];
+                }
+                if (array_key_exists($name, $values)) {
+                    return $values[$name];
+                }
+                $environment = $_ENV[$name] ?? getenv($name);
+
+                return is_string($environment) ? $environment : $match[0];
+            },
+            $value,
+        );
+
+        return is_string($expanded) ? $expanded : $value;
     }
 
     /** @param array<string, string> $values */
