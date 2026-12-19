@@ -62,6 +62,19 @@ final class SetupEnvironmentTest extends TestCase
         self::assertSame('https://setup.example.com', $values['SAND_SITE_ORIGIN'] ?? null);
     }
 
+    public function testDiscreteUserCompletesDatabaseUrl(): void
+    {
+        $values = SetupEnvironment::databaseValues([
+            'DB_URL' => 'pgsql://db.example:5544/appdb',
+            'DB_USER' => 'dbuser',
+            'DB_PASSWORD' => 'dbpass',
+        ]);
+
+        self::assertSame('db.example', $values['DB_HOST'] ?? null);
+        self::assertSame('dbuser', $values['DB_USER'] ?? null);
+        self::assertSame('dbpass', $values['DB_PASSWORD'] ?? null);
+    }
+
     public function testDiscreteValuesBeatDatabaseUrl(): void
     {
         $values = SetupEnvironment::databaseValues([

@@ -9,8 +9,8 @@ namespace Sandadmin\Module\Setup;
 
 use PDO;
 use Sandadmin\Application\Error\ErrorText;
-use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\DatabaseTransport;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 
 /**
  * 安装期环境读写与数据库连接。内核不能反向依赖命令行装配层；
@@ -155,10 +155,11 @@ final class SetupEnvironment
         if ($url === '') {
             return $values;
         }
-        $config = DatabaseConfig::normalize(['url' => $url]);
-        $params = $config['options'];
+        /** @var array<string, mixed> $params Doctrine 的静态类型没有覆盖全部 URL 查询键 */
+        $params = DatabaseUrlParser::parse($url);
         $normalized = $values;
-        $driver = $config['driver'] === 'pdo_mysql' ? 'mysql' : 'pgsql';
+        $parsedDriver = $params['driver'] ?? '';
+        $driver = is_string($parsedDriver) && $parsedDriver === 'pdo_mysql' ? 'mysql' : 'pgsql';
         if (trim($normalized['DB_TYPE'] ?? '') === '') {
             $normalized['DB_TYPE'] = $driver;
         }
@@ -168,12 +169,14 @@ final class SetupEnvironment
             'user' => 'DB_USER',
             'password' => 'DB_PASSWORD',
         ] as $source => $target) {
-            if (trim($normalized[$target] ?? '') === '') {
-                $normalized[$target] = $config[$source];
+            $value = $params[$source] ?? null;
+            if (is_scalar($value) && trim($normalized[$target] ?? '') === '') {
+                $normalized[$target] = (string) $value;
             }
         }
-        if (trim($normalized['DB_PORT'] ?? '') === '') {
-            $normalized['DB_PORT'] = (string) $config['port'];
+        $port = $params['port'] ?? null;
+        if (is_int($port) && trim($normalized['DB_PORT'] ?? '') === '') {
+            $normalized['DB_PORT'] = (string) $port;
         }
         if ($driver === 'pgsql') {
             foreach ([
