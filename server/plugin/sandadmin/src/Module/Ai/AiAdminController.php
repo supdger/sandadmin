@@ -11,19 +11,27 @@ use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Stream\StreamRuntime;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Ai\AiAgentSpec;
+use Sandadmin\Domain\Ai\AiDigest;
 use Sandadmin\Domain\Ai\AiKnowledgeQuery;
+use Sandadmin\Domain\Ai\AiToolEvent;
+use Sandadmin\Domain\Ai\AiToolOutcome;
+use Sandadmin\Domain\Ai\AiToolTier;
 use Sandadmin\Domain\Stream\StreamCloseReason;
 use Sandadmin\Domain\Stream\StreamLimitException;
 use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Http\BizKernel;
+use Sandadmin\Http\PrincipalProvider;
 use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Http\SessionPrincipalProvider;
 use Sandadmin\Infra\Stream\SseStreamWriter;
+use Sandadmin\Module\Ai\Tool\KnowledgeSearchTool;
+use Sandadmin\Module\Org\OrgException;
 use support\Request;
 use support\Response;
 use Workerman\Connection\TcpConnection;
 
-/** SandAI 后台入口：身份只取鉴权中间件写入的 RequestContext，权限逐次查真实库。 */
+/** SandAI 后台入口：身份统一走内核 PrincipalProvider，权限逐次查真实库。 */
 final class AiAdminController
 {
     private const ORG_ID = SingleOrgContext::DEFAULT_ORG_ID;
@@ -31,6 +39,7 @@ final class AiAdminController
     public function __construct(
         private readonly ?AiModuleFactory $factory = null,
         private readonly ?RequestContextStore $contexts = null,
+        private readonly ?PrincipalProvider $principal = null,
     ) {
     }
 
@@ -103,13 +112,15 @@ final class AiAdminController
     {
         $contexts = $this->contexts ?? new RequestContextStore();
         $context = $contexts->ensure($request);
-        $user = $context->user;
-        if ($user === null) {
-            return $this->send(ApiOutcome::fail(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode('UNAUTHENTICATED'), [], $context->requestId));
-        }
-        $actorId = (int) $user->id;
         try {
-            $factory = $this->factory();
+            [$factory, $principal] = $this->runtime($contexts);
+            $actor = $principal->resolve($request);
+            if ($actor === null) {
+                return $this->send(ApiOutcome::fail(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode('UNAUTHENTICATED'), [], $context->requestId));
+            }
+            $actorId = $actor->userId;
+            $resolvedContext = $contexts->ensure($request);
+            $authzVersion = $resolvedContext->user !== null ? $resolvedContext->user->authzVersion : 1;
             $this->permit($factory, $actorId, 'ai:conversation:chat');
             $body = $this->body($request);
             $conversationId = AiInput::snowflake($body, 'conversation_id');
@@ -137,7 +148,7 @@ final class AiAdminController
             }
             $supervisor = StreamRuntime::supervisor('ai_stream');
             $writer = new SseStreamWriter($connection, $supervisor->profile()->backpressure());
-            $session = $supervisor->open((string) $actorId, $user->authzVersion, $writer, $factory->streamProbe());
+            $session = $supervisor->open((string) $actorId, $authzVersion, $writer, $factory->streamProbe());
             $session->start();
             try {
                 $factory->streams()->start(
@@ -162,6 +173,8 @@ final class AiAdminController
                 'Cache-Control' => 'no-cache',
                 'X-Accel-Buffering' => 'no',
             ]);
+        } catch (OrgException $error) {
+            return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $context->requestId));
         } catch (StreamLimitException $error) {
             return $this->send(ApiOutcome::fail(429, $error->errorCode(), $error->getMessage(), [], $context->requestId));
         } catch (AiModuleException $error) {
@@ -178,11 +191,12 @@ final class AiAdminController
         $contexts = $this->contexts ?? new RequestContextStore();
         $context = $contexts->ensure($request);
         try {
-            if ($context->user === null) {
+            [$factory, $principal] = $this->runtime($contexts);
+            $actor = $principal->resolve($request);
+            if ($actor === null) {
                 throw new AiModuleException(ErrorText::forCode('UNAUTHENTICATED'), ErrorCodeRegistry::UNAUTHENTICATED, 401);
             }
-            $actorId = (int) $context->user->id;
-            $factory = $this->factory();
+            $actorId = $actor->userId;
             $this->permit($factory, $actorId, $permission);
             $requestId = $context->requestId;
             $outcome = match ($action) {
@@ -197,8 +211,8 @@ final class AiAdminController
                 'conversations.index' => ApiOutcome::ok($factory->conversations->list(self::ORG_ID, $actorId, $this->query($request)), $requestId),
                 'conversations.store' => ApiOutcome::ok($this->createConversation($factory, $actorId, $this->body($request)), $requestId),
                 'agents.index' => ApiOutcome::ok(['items' => array_map(self::agentRow(...), $factory->usableAgents(self::ORG_ID, $actorId))], $requestId),
-                'knowledge.collections' => ApiOutcome::ok(['items' => $this->collections($factory, $this->query($request))], $requestId),
-                'knowledge.search' => ApiOutcome::ok($this->searchKnowledge($factory, $this->body($request)), $requestId),
+                'knowledge.collections' => ApiOutcome::ok(['items' => $this->collections($factory, $actorId, $this->query($request))], $requestId),
+                'knowledge.search' => ApiOutcome::ok($this->searchKnowledge($factory, $actorId, $requestId, $this->body($request)), $requestId),
                 'conversations.update' => $this->renameConversation($factory, $actorId, $pathId, $this->body($request), $requestId),
                 'conversations.destroy' => $this->deleteConversation($factory, $actorId, $pathId, $requestId),
                 'conversations.messages' => ApiOutcome::ok(
@@ -209,6 +223,8 @@ final class AiAdminController
             };
 
             return $this->send($outcome);
+        } catch (OrgException $error) {
+            return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $context->requestId));
         } catch (AiModuleException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $context->requestId));
         } catch (\Throwable $error) {
@@ -257,29 +273,37 @@ final class AiAdminController
      *
      * @return list<array<string, mixed>>
      */
-    private function collections(AiModuleFactory $factory, array $query): array
+    private function collections(AiModuleFactory $factory, int $actorId, array $query): array
     {
         $scope = AiInput::text($query, 'scope', 64, false);
         if ($scope !== null && !AiKnowledgeQuery::isScope($scope)) {
             throw AiModuleException::invalid(['scope' => [ErrorText::detail('ai_knowledge_scope_invalid')]]);
         }
+        $grantedScopes = $this->grantedKnowledgeScopes($factory, $actorId);
+        if ($grantedScopes === [] || ($scope !== null && !in_array($scope, $grantedScopes, true))) {
+            throw AiModuleException::denied();
+        }
         $items = [];
         foreach ($factory->knowledge->collections(self::ORG_ID, $scope) as $collection) {
-            $items[] = $collection->toArray();
+            if (in_array($collection->scope, $grantedScopes, true)) {
+                $items[] = $collection->toArray();
+            }
         }
 
         return $items;
     }
 
     /**
-     * 后台检索调试入口：作用域由调用方显式给出且必须合法，返回与对话 citation 帧同形的引用来源。
+     * 后台检索入口：只允许在当前操作人可用 Agent 获准的 knowledgeScopes 交集内检索，
+     * 结果统一经 AiRedactor 脱敏并落工具审计账本。
      *
      * @param array<string, mixed> $body
      *
      * @return array<string, mixed>
      */
-    private function searchKnowledge(AiModuleFactory $factory, array $body): array
+    private function searchKnowledge(AiModuleFactory $factory, int $actorId, string $requestId, array $body): array
     {
+        $started = microtime(true);
         $scope = AiInput::text($body, 'scope', 64);
         if ($scope === null || !AiKnowledgeQuery::isScope($scope)) {
             throw AiModuleException::invalid(['scope' => [ErrorText::detail('ai_knowledge_scope_invalid')]]);
@@ -308,9 +332,62 @@ final class AiAdminController
             $filters[$key] = $value;
         }
 
-        return ['hits' => AiKnowledgeService::citations($factory->knowledge->search(
-            new AiKnowledgeQuery(self::ORG_ID, [$scope], $text, $limit, $filters),
-        ))];
+        $redactedInput = $factory->redactor->redactArray([
+            'scope' => $scope,
+            'query' => $text,
+            'limit' => $limit,
+            'filters' => $filters,
+        ]);
+        $inputDigest = AiDigest::ofArguments($redactedInput);
+        $grantedScopes = $this->grantedKnowledgeScopes($factory, $actorId);
+        if ($grantedScopes === [] || !in_array($scope, $grantedScopes, true)) {
+            $factory->toolAudit->record(new AiToolEvent(
+                self::ORG_ID,
+                $actorId,
+                $requestId,
+                KnowledgeSearchTool::NAME,
+                AiToolTier::Read,
+                AiToolOutcome::REJECTED,
+                ErrorCodeRegistry::PERMISSION_DENIED,
+                $inputDigest,
+                hash('sha256', '{}'),
+                (int) round((microtime(true) - $started) * 1000),
+            ));
+            throw AiModuleException::denied();
+        }
+
+        $payload = $factory->redactor->redactArray([
+            'hits' => AiKnowledgeService::citations($factory->knowledge->search(
+                new AiKnowledgeQuery(self::ORG_ID, [$scope], $text, $limit, $filters),
+            )),
+        ]);
+        $factory->toolAudit->record(new AiToolEvent(
+            self::ORG_ID,
+            $actorId,
+            $requestId,
+            KnowledgeSearchTool::NAME,
+            AiToolTier::Read,
+            AiToolOutcome::SUCCEEDED,
+            null,
+            $inputDigest,
+            AiDigest::ofArguments($payload),
+            (int) round((microtime(true) - $started) * 1000),
+        ));
+
+        return $payload;
+    }
+
+    /** @return list<string> */
+    private function grantedKnowledgeScopes(AiModuleFactory $factory, int $actorId): array
+    {
+        $scopes = [];
+        foreach ($factory->usableAgents(self::ORG_ID, $actorId) as $agent) {
+            foreach ($agent->knowledgeScopes as $scope) {
+                $scopes[$scope] = true;
+            }
+        }
+
+        return array_keys($scopes);
     }
 
     /** @return array{status:int,body:array<string,mixed>} */
@@ -348,17 +425,20 @@ final class AiAdminController
         }
     }
 
-    private function factory(): AiModuleFactory
+    /** @return array{AiModuleFactory, PrincipalProvider} */
+    private function runtime(RequestContextStore $contexts): array
     {
         if ($this->factory instanceof AiModuleFactory) {
-            return $this->factory;
+            $principal = $this->principal ?? new SessionPrincipalProvider($this->factory->connection(), null, $contexts);
+
+            return [$this->factory, $principal];
         }
         $kernel = BizKernel::fromWebman();
         if (!$kernel instanceof BizKernel) {
             throw new \RuntimeException('business database unavailable');
         }
 
-        return AiModuleFactory::fromConnection($kernel->connection);
+        return [AiModuleFactory::fromConnection($kernel->connection), $this->principal ?? $kernel->principal];
     }
 
     /** @param array{status:int,body:array<string,mixed>} $outcome */

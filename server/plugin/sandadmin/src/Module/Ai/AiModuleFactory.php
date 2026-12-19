@@ -13,7 +13,9 @@ use Sandadmin\Domain\Ai\AiAgentRegistry;
 use Sandadmin\Domain\Ai\AiAgentSpec;
 use Sandadmin\Domain\Ai\AiIdSource;
 use Sandadmin\Domain\Ai\AiKnowledgeRegistry;
+use Sandadmin\Domain\Ai\AiPermissionProbe;
 use Sandadmin\Domain\Ai\AiRedactor;
+use Sandadmin\Domain\Ai\AiToolAudit;
 use Sandadmin\Domain\Ai\AiToolRegistry;
 use Sandadmin\Domain\Ai\AiToolSandbox;
 use Sandadmin\Domain\Crypto\KeyProviderInterface;
@@ -43,14 +45,21 @@ final readonly class AiModuleFactory
         public AiProviderService $providers,
         public AiConversationService $conversations,
         public AiToolSandbox $sandbox,
-        public DatabasePermissionProbe $permissions,
+        public AiPermissionProbe $permissions,
         public OutboundAddressGate $gate,
         public Clock $clock,
         public AiIdSource $ids,
         public AiToolRegistry $tools,
         public AiAgentRegistry $agents,
         public AiKnowledgeService $knowledge,
+        public AiRedactor $redactor,
+        public AiToolAudit $toolAudit,
     ) {
+    }
+
+    public function connection(): Connection
+    {
+        return $this->connection;
     }
 
     public static function fromConnection(
@@ -90,15 +99,17 @@ final readonly class AiModuleFactory
         $agents->register(AiBuiltinTools::defaultAgent());
         ($extensions ?? AiExtensionCatalog::fromContainer())->apply($registry, $agents, $engines);
         $permissions = new DatabasePermissionProbe($connection);
+        $redactor = new AiRedactor();
+        $toolAudit = new DatabaseToolAudit($connection, $ids, $clock);
         $sandbox = new AiToolSandbox(
             $registry,
             $permissions,
-            new AiRedactor(),
+            $redactor,
             null,
-            new DatabaseToolAudit($connection, $ids, $clock),
+            $toolAudit,
         );
 
-        return new self($connection, $providers, $conversations, $sandbox, $permissions, $gate, $clock, $ids, $registry, $agents, $knowledge);
+        return new self($connection, $providers, $conversations, $sandbox, $permissions, $gate, $clock, $ids, $registry, $agents, $knowledge, $redactor, $toolAudit);
     }
 
     /**

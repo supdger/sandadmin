@@ -171,4 +171,78 @@ final class SseUpstreamConnectionTest extends TestCase
             $server->stop();
         }
     }
+
+    public function testPlainHttpToPublicIpBlockedEvenWhenHostWhitelisted(): void
+    {
+        $gate = new OutboundAddressGate(
+            ['drifted.local'],
+            static fn (string $host): array => $host === 'drifted.local' ? ['8.8.8.8'] : [],
+        );
+        try {
+            new SseUpstreamConnection(
+                'http://drifted.local/v1/chat/completions',
+                'POST',
+                ['authorization' => 'Bearer sk-test-secret-1234'],
+                '{}',
+                $gate,
+                static function (): void {
+                },
+                static function (): void {
+                },
+                static function (): void {
+                },
+            );
+            self::fail('明文 HTTP 解析到公网 IP 时必须阻断');
+        } catch (\Sandadmin\Domain\Http\OutboundException $error) {
+            self::assertSame('ssrf', $error->kind());
+        }
+    }
+
+    public function testNat64Ipv6BlockedAndCloseClearsWriteBuffer(): void
+    {
+        $gate = new OutboundAddressGate();
+        try {
+            new SseUpstreamConnection(
+                'http://[64:ff9b::169.254.169.254]/latest/meta-data',
+                'GET',
+                [],
+                null,
+                $gate,
+                static function (): void {
+                },
+                static function (): void {
+                },
+                static function (): void {
+                },
+            );
+            self::fail('NAT64 IPv6 必须被 SSRF 闸门拒绝');
+        } catch (\Sandadmin\Domain\Http\OutboundException $error) {
+            self::assertSame('ssrf', $error->kind());
+        }
+
+        $server = BlackholeTcpServer::start();
+        try {
+            $localGate = new OutboundAddressGate(['127.0.0.1']);
+            $connection = new SseUpstreamConnection(
+                'http://127.0.0.1:' . $server->port . '/v1/chat/completions',
+                'POST',
+                ['authorization' => 'Bearer sk-live-sensitive-9999'],
+                '{"hello":"world"}',
+                $localGate,
+                static function (): void {
+                },
+                static function (): void {
+                },
+                static function (): void {
+                },
+                1,
+            );
+            $connection->close();
+            self::assertFalse($connection->active());
+            $bufferProperty = new \ReflectionProperty(SseUpstreamConnection::class, 'writeBuffer');
+            self::assertSame('', $bufferProperty->getValue($connection), 'close() 必须清零写缓冲中的明文密钥');
+        } finally {
+            $server->stop();
+        }
+    }
 }

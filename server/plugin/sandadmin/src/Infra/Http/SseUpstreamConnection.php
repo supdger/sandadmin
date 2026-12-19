@@ -16,7 +16,7 @@ final class SseUpstreamConnection
 
     /** @var resource|null */
     private mixed $socket = null;
-    private string $writeBuffer;
+    private string $writeBuffer = '';
     private string $readBuffer = '';
     private string $headerBuffer = '';
     private bool $headersDone = false;
@@ -53,19 +53,33 @@ final class SseUpstreamConnection
             throw new OutboundException('dns_failed', 'ssrf');
         }
         $scheme = strtolower($parts['scheme']);
+        if ($scheme === 'http') {
+            foreach ($ips as $resolvedIp) {
+                if (!OutboundAddressGate::isNonPublicIp($resolvedIp)) {
+                    throw new OutboundException('http_public_forbidden', 'ssrf');
+                }
+            }
+        }
         $host = strtolower($parts['host']);
+        $peerName = rtrim($host, '.');
+        if (strlen($peerName) > 2 && $peerName[0] === '[' && str_ends_with($peerName, ']')) {
+            $peerName = substr($peerName, 1, -1);
+        }
         $port = isset($parts['port']) ? $parts['port'] : ($scheme === 'https' ? 443 : 80);
         $targetHost = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false ? '[' . $ip . ']' : $ip;
         $transport = 'tcp';
-        $context = stream_context_create([
-            'ssl' => [
-                'verify_peer' => true,
-                'verify_peer_name' => true,
-                'peer_name' => $host,
-                'SNI_enabled' => true,
-                'allow_self_signed' => false,
-            ],
-        ]);
+        $ssl = [
+            'verify_peer' => true,
+            'verify_peer_name' => true,
+            'peer_name' => $peerName,
+            'SNI_enabled' => true,
+            'allow_self_signed' => false,
+        ];
+        $caFile = self::configuredCaFile();
+        if ($caFile !== null) {
+            $ssl['cafile'] = $caFile;
+        }
+        $context = stream_context_create(['ssl' => $ssl]);
         $socket = @stream_socket_client(
             $transport . '://' . $targetHost . ':' . $port,
             $errorNumber,
@@ -84,9 +98,14 @@ final class SseUpstreamConnection
         if (is_string($parts['query'] ?? null)) {
             $path .= '?' . $parts['query'];
         }
+        if (preg_match('/[\x00-\x20\x7F]/', $path) === 1) {
+            $this->close();
+            throw new OutboundException('path_invalid', 'transport');
+        }
         $lines = [$method . ' ' . $path . ' HTTP/1.1', 'Host: ' . $host . ($port !== 80 && $port !== 443 ? ':' . $port : '')];
         foreach ($headers as $name => $value) {
             if (preg_match('/^[a-zA-Z0-9-]{1,64}$/', $name) !== 1 || strpbrk($value, "\r\n") !== false) {
+                $this->close();
                 throw new OutboundException('header_invalid', 'transport');
             }
             $lines[] = $name . ': ' . $value;
@@ -111,7 +130,11 @@ final class SseUpstreamConnection
             return;
         }
         if (!$this->cryptoDone) {
-            $enabled = @stream_socket_enable_crypto($socket, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
+            $enabled = @stream_socket_enable_crypto(
+                $socket,
+                true,
+                STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
+            );
             if ($enabled === true) {
                 $this->cryptoDone = true;
             } elseif ($enabled === false) {
@@ -160,6 +183,27 @@ final class SseUpstreamConnection
             fclose($this->socket);
         }
         $this->socket = null;
+        $this->writeBuffer = '';
+        $this->readBuffer = '';
+        $this->headerBuffer = '';
+    }
+
+    private static function configuredCaFile(): ?string
+    {
+        if (!function_exists('config')) {
+            return null;
+        }
+        $raw = config('plugin.sandadmin.outbound');
+        if (!is_array($raw)) {
+            return null;
+        }
+        $caFile = $raw['tls_ca_file'] ?? null;
+        if (!is_string($caFile)) {
+            return null;
+        }
+        $trimmed = trim($caFile);
+
+        return $trimmed === '' ? null : $trimmed;
     }
 
     public function active(): bool
