@@ -190,11 +190,11 @@ final readonly class CaseStore
     {
         $expectedVersion = self::expectedVersion($body);
         $current = $this->require($orgId, $caseId);
-        if ($current['state'] === 'archived') {
-            return $current;
-        }
         if (self::intValue($current, 'version') !== $expectedVersion) {
             throw new LvxuException(409, 'STALE_VERSION', '这条刚被别人改过，刷新后再改');
+        }
+        if ($current['state'] === 'archived') {
+            return $current;
         }
         $changed = $this->connection->update('sand_lvxu_case', [
             'state' => 'archived',

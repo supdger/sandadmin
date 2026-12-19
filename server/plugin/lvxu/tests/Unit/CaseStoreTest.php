@@ -176,6 +176,15 @@ final class CaseStoreTest extends TestCase
                 self::assertSame('STALE_VERSION', $error->errorCode);
             }
             self::assertSame('evidence', $store->require(1, $caseId)['stage']);
+
+            $store->archive(1, 7, $caseId, ['version' => 2]);
+            try {
+                $store->archive(1, 8, $caseId, ['version' => 1]);
+                self::fail('旧版本归档不能按成功返回');
+            } catch (LvxuException $error) {
+                self::assertSame(409, $error->status);
+                self::assertSame('STALE_VERSION', $error->errorCode);
+            }
         } finally {
             $connection->close();
         }
