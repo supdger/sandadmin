@@ -30,13 +30,10 @@ interface FormValues {
   model?: string;
   api_key?: string;
   status?: boolean;
-  is_default?: boolean;
-  max_tokens?: number;
-  timeout_ms?: number;
 }
 
 const DRIVER_VALUES: AiProviderDriver[] = ['openai', 'anthropic'];
-const FORM_FIELDS = ['name', 'driver', 'endpoint', 'model', 'api_key', 'max_tokens', 'timeout_ms'] as const;
+const FORM_FIELDS = ['name', 'driver', 'endpoint', 'model', 'api_key'] as const;
 
 type FormField = (typeof FORM_FIELDS)[number];
 
@@ -76,9 +73,6 @@ export function AiProviderFormModal({ visible, provider, onClose, onSaved }: AiP
       model: provider?.model ?? '',
       api_key: '',
       status: provider ? provider.status === 1 : true,
-      is_default: provider?.is_default === true,
-      max_tokens: provider?.max_tokens ?? undefined,
-      timeout_ms: provider?.timeout_ms ?? undefined,
     });
   }, [visible, provider]);
 
@@ -96,9 +90,6 @@ export function AiProviderFormModal({ visible, provider, onClose, onSaved }: AiP
       endpoint: (values.endpoint ?? '').trim(),
       model: (values.model ?? '').trim(),
       status: values.status === false ? 2 : 1,
-      is_default: values.is_default === true,
-      max_tokens: values.max_tokens ?? null,
-      timeout_ms: values.timeout_ms ?? null,
     };
     if (apiKey !== '') {
       body.api_key = apiKey;
@@ -240,27 +231,7 @@ export function AiProviderFormModal({ visible, provider, onClose, onSaved }: AiP
           maxLength={512}
           autoComplete="new-password"
         />
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <Form.InputNumber
-            field="max_tokens"
-            label={t('form.maxTokens')}
-            min={1}
-            precision={0}
-            placeholder={t('form.maxTokensPlaceholder')}
-            style={{ width: '100%' }}
-          />
-          <Form.InputNumber
-            field="timeout_ms"
-            label={t('form.timeout')}
-            min={1000}
-            step={1000}
-            precision={0}
-            placeholder={t('form.timeoutPlaceholder')}
-            style={{ width: '100%' }}
-          />
-        </div>
         <Form.Switch field="status" label={t('form.enabled')} />
-        <Form.Switch field="is_default" label={t('form.isDefault')} />
         <Typography.Text type="tertiary" size="small">
           {t('form.securityHint')}
         </Typography.Text>

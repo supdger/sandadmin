@@ -19,7 +19,7 @@ import {
   deleteAiProvider,
   listAiProviders,
   testAiProvider,
-  writeAiProviderState,
+  writeAiProviderStatus,
   type AiProvider,
   type AiProbeResult,
 } from '@/api/v1/aiProviders';
@@ -29,7 +29,6 @@ import { PageHeader } from '@/components/PageHeader';
 import { useCan } from '@/hooks/useCan';
 import { confirmAction, confirmDanger } from '@/lib/confirmAction';
 import { adminErrorMessage } from '@/lib/adminError';
-import { formatDateTime } from '@/lib/format';
 import { AiProviderFormModal } from './AiProviderFormModal';
 
 const AI_PROVIDERS_QUERY_KEY = ['v1', 'aiProviders'] as const;
@@ -45,41 +44,7 @@ function formatProviderKeyText(
   return provider.has_key ? t('table.keyMasked', { last4: provider.key_last4 }) : t('table.keyMissing');
 }
 
-function formatSettingsText(
-  provider: AiProvider,
-  t: (key: string, options?: Record<string, unknown>) => string,
-): string {
-  const maxTokens = provider.max_tokens ? String(provider.max_tokens) : t('settings.default');
-  const timeout = provider.timeout_ms ? t('settings.timeoutSeconds', { count: Math.round(provider.timeout_ms / 1000) }) : t('settings.default');
-  return t('settings.value', { maxTokens, timeout });
-}
-
-function resolveProbe(provider: AiProvider, local: AiProbeResult | undefined): {
-  ok: boolean | null;
-  latency: number | null;
-  message: string;
-  time: string | null;
-} {
-  if (local) {
-    return {
-      ok: local.ok,
-      latency: local.latency_ms,
-      message: local.message,
-      time: null,
-    };
-  }
-  if (typeof provider.last_probe_ok === 'boolean') {
-    return {
-      ok: provider.last_probe_ok,
-      latency: provider.last_probe_latency_ms ?? null,
-      message: provider.last_probe_message ?? '',
-      time: provider.last_probe_time ?? null,
-    };
-  }
-  return { ok: null, latency: null, message: '', time: null };
-}
-
-/** SandAI 模型供应商配置页：列表、启停、默认项、删除与连通性探测。 */
+/** SandAI 模型供应商配置页：列表、启停、删除与连通性探测。 */
 export function AiProvidersPage() {
   const { t } = useTranslation('aiProviders');
   const queryClient = useQueryClient();
@@ -102,11 +67,8 @@ export function AiProvidersPage() {
   });
   const providers = useMemo(() => listQuery.data ?? [], [listQuery.data]);
   const enabledProviders = providers.filter((provider) => provider.status === 1);
-  const defaultProvider =
-    providers.find((provider) => provider.is_default === true) ?? enabledProviders[0] ?? null;
-  const testedCount = providers.filter(
-    (provider) => typeof provider.last_probe_ok === 'boolean' || probeResults[provider.id] !== undefined,
-  ).length;
+  const firstEnabledProvider = enabledProviders[0] ?? null;
+  const testedCount = providers.filter((provider) => probeResults[provider.id] !== undefined).length;
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: AI_PROVIDERS_QUERY_KEY });
@@ -147,26 +109,8 @@ export function AiProvidersPage() {
       okType: disabling ? 'danger' : 'primary',
       onOk: async () => {
         try {
-          await writeAiProviderState(provider, { status: disabling ? 2 : 1 });
+          await writeAiProviderStatus(provider, disabling ? 2 : 1);
           Toast.success(t(disabling ? 'toast.disabled' : 'toast.enabled', { name: provider.name }));
-          refresh();
-        } catch (error) {
-          showError(error, t('toast.saveFailed'));
-        }
-      },
-    });
-  };
-
-  const makeDefault = (provider: AiProvider) => {
-    confirmAction({
-      title: t('confirm.defaultTitle', { name: provider.name }),
-      content: t('confirm.defaultContent', { model: provider.model }),
-      okText: t('actions.setDefault'),
-      cancelText: t('actions.thinkAgain'),
-      onOk: async () => {
-        try {
-          await writeAiProviderState(provider, { is_default: true });
-          Toast.success(t('toast.defaultSaved', { name: provider.name }));
           refresh();
         } catch (error) {
           showError(error, t('toast.saveFailed'));
@@ -201,9 +145,6 @@ export function AiProvidersPage() {
       render: (_value, provider) => (
         <span className="flex items-center gap-2">
           <Typography.Text strong ellipsis={{ showTooltip: true }}>{provider.name}</Typography.Text>
-          {provider.is_default === true || defaultProvider?.id === provider.id ? (
-            <Tag color="blue" size="small">{t('table.default')}</Tag>
-          ) : null}
         </span>
       ),
     },
@@ -239,11 +180,6 @@ export function AiProvidersPage() {
       ),
     },
     {
-      title: t('table.settings'),
-      width: 180,
-      render: (_value, provider) => formatSettingsText(provider, t),
-    },
-    {
       title: t('table.status'),
       width: 90,
       render: (_value, provider) => (
@@ -256,8 +192,8 @@ export function AiProvidersPage() {
       title: t('table.probe'),
       width: 170,
       render: (_value, provider) => {
-        const probe = resolveProbe(provider, probeResults[provider.id]);
-        if (probe.ok === null) {
+        const probe = probeResults[provider.id];
+        if (!probe) {
           return <Typography.Text type="tertiary">{t('probe.none')}</Typography.Text>;
         }
         return (
@@ -266,8 +202,7 @@ export function AiProvidersPage() {
               {probe.ok ? t('probe.ok') : probe.message || t('probe.bad')}
             </Typography.Text>
             <Typography.Text type="tertiary" size="small">
-              {probe.latency === null ? '' : t('probe.latency', { latency: probe.latency })}
-              {probe.time ? ` · ${formatDateTime(probe.time)}` : ''}
+              {t('probe.latency', { latency: probe.latency_ms })}
             </Typography.Text>
           </span>
         );
@@ -293,11 +228,6 @@ export function AiProvidersPage() {
           {canUpdate ? (
             <Button size="small" theme="borderless" onClick={() => setFormState({ open: true, provider })}>
               {t('actions.edit')}
-            </Button>
-          ) : null}
-          {canUpdate && provider.is_default !== true ? (
-            <Button size="small" theme="borderless" onClick={() => makeDefault(provider)}>
-              {t('actions.setDefault')}
             </Button>
           ) : null}
           {canUpdate ? (
@@ -357,12 +287,12 @@ export function AiProvidersPage() {
       ) : null}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <Card title={t('summary.defaultModel')}>
+        <Card title={t('summary.availableModel')}>
           <Typography.Title heading={5} style={{ margin: 0 }}>
-            {defaultProvider?.model ?? t('summary.none')}
+            {firstEnabledProvider?.model ?? t('summary.none')}
           </Typography.Title>
           <Typography.Text type="tertiary" size="small">
-            {defaultProvider ? defaultProvider.name : t('summary.noneHint')}
+            {firstEnabledProvider ? firstEnabledProvider.name : t('summary.noneHint')}
           </Typography.Text>
         </Card>
         <Card title={t('summary.available')}>

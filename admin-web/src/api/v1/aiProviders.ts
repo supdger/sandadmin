@@ -3,10 +3,7 @@ import { adminDelete, adminGet, adminPost, adminPut } from '@/lib/adminClient';
 export type AiProviderDriver = 'openai' | 'anthropic';
 export type AiProviderStatus = 1 | 2;
 
-/**
- * `/ai/providers` 的安全视图。后端只给 has_key/key_last4；
- * max_tokens、timeout_ms、is_default 与 last_probe_* 允许后端按版本渐进返回。
- */
+/** `/ai/providers` 的安全视图；后端只给 has_key/key_last4，不返回密钥明文。 */
 export interface AiProvider {
   id: string;
   org_id: string;
@@ -18,13 +15,6 @@ export interface AiProvider {
   key_last4: string;
   status: AiProviderStatus;
   version: number;
-  is_default?: boolean;
-  max_tokens?: number | null;
-  timeout_ms?: number | null;
-  last_probe_ok?: boolean | null;
-  last_probe_latency_ms?: number | null;
-  last_probe_message?: string | null;
-  last_probe_time?: string | null;
 }
 
 export interface AiProviderWrite {
@@ -35,9 +25,6 @@ export interface AiProviderWrite {
   /** 编辑时留空就不提交，后端保留原密钥。 */
   api_key?: string;
   status?: AiProviderStatus;
-  is_default?: boolean;
-  max_tokens?: number | null;
-  timeout_ms?: number | null;
   version?: number;
 }
 
@@ -68,21 +55,14 @@ export function testAiProvider(providerId: string): Promise<AiProbeResult> {
   return adminPost<AiProbeResult>(`/ai/providers/${encodeURIComponent(providerId)}/test`);
 }
 
-/** 行内启停、设为默认都走同一份完整更新，避免局部PATCH和契约漂移。 */
-export function writeAiProviderState(
-  provider: AiProvider,
-  patch: Pick<AiProviderWrite, 'status' | 'is_default'>,
-): Promise<AiProvider> {
+/** 行内启停走同一份完整更新，避免局部 PATCH 和契约漂移。 */
+export function writeAiProviderStatus(provider: AiProvider, status: AiProviderStatus): Promise<AiProvider> {
   return updateAiProvider(provider.id, {
     name: provider.name,
     driver: provider.driver,
     endpoint: provider.endpoint,
     model: provider.model,
-    status: provider.status,
-    is_default: provider.is_default,
-    max_tokens: provider.max_tokens ?? null,
-    timeout_ms: provider.timeout_ms ?? null,
+    status,
     version: provider.version,
-    ...patch,
   });
 }

@@ -33,7 +33,7 @@ describe('AiProvidersPage', () => {
     resetAiProvidersMock();
   });
 
-  it('展示默认模型、供应商状态和脱敏后的 API Key', async () => {
+  it('展示可用模型、供应商状态和脱敏后的 API Key', async () => {
     setToken('mock-admin-token');
     renderPage();
 
@@ -94,22 +94,6 @@ describe('AiProvidersPage', () => {
     expect(screen.getAllByText(/128 毫秒/).length).toBeGreaterThan(0);
   });
 
-  it('设为默认有确认框，确认后给出明确结果', async () => {
-    setToken('mock-admin-token');
-    const user = userEvent.setup();
-    renderPage();
-
-    await screen.findAllByText('Claude');
-    await user.click(screen.getByRole('button', { name: '设为默认' }));
-    expect(await screen.findByText('把「Claude」设为默认？')).toBeInTheDocument();
-    const title = await screen.findByText('把「Claude」设为默认？');
-    const modal = title.closest('.semi-modal');
-    expect(modal).not.toBeNull();
-    await user.click(within(modal as HTMLElement).getByRole('button', { name: 'confirm' }));
-
-    expect(await screen.findByText('已把「Claude」设为默认')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getAllByText('默认').length).toBeGreaterThan(0));
-  });
   it('停用有确认框，确认后状态变成已停用', async () => {
     setToken('mock-admin-token');
     const user = userEvent.setup();
@@ -191,7 +175,7 @@ describe('AiProvidersPage', () => {
 
     expect(await screen.findByText('已删除「第一家」')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('第一家')).not.toBeInTheDocument());
-    expect(await screen.findByText('第二家')).toBeInTheDocument();
+    expect((await screen.findAllByText('第二家')).length).toBeGreaterThan(0);
   });
 
   it('编辑弹窗里停用也会先弹出确认框', async () => {

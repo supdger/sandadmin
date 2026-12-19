@@ -25,9 +25,6 @@ function buildSeedProviders(): AiProvider[] {
       key_last4: '1234',
       status: 1,
       version: 1,
-      is_default: true,
-      max_tokens: 4096,
-      timeout_ms: 30000,
     },
     {
       id: '910000000000000002',
@@ -40,9 +37,6 @@ function buildSeedProviders(): AiProvider[] {
       key_last4: 'abcd',
       status: 2,
       version: 1,
-      is_default: false,
-      max_tokens: 8192,
-      timeout_ms: 45000,
     },
   ];
 }
@@ -95,13 +89,7 @@ export default [
       key_last4: body.api_key.trim().slice(-4),
       status: body.status ?? 1,
       version: 1,
-      is_default: body.is_default === true,
-      max_tokens: body.max_tokens ?? null,
-      timeout_ms: body.timeout_ms ?? null,
     };
-    if (provider.is_default) {
-      providers = providers.map((item) => ({ ...item, is_default: false }));
-    }
     providers = [provider, ...providers];
     return okV1(provider, { status: 201 });
   }),
@@ -132,18 +120,10 @@ export default [
       model: body.model.trim(),
       status: body.status ?? current.status,
       version: current.version + 1,
-      is_default: body.is_default === true,
-      max_tokens: body.max_tokens ?? null,
-      timeout_ms: body.timeout_ms ?? null,
       has_key: current.has_key || keyChanged,
       key_last4: keyChanged ? body.api_key?.trim().slice(-4) ?? current.key_last4 : current.key_last4,
     };
-    providers = providers.map((provider) => {
-      if (provider.id === current.id) {
-        return next;
-      }
-      return next.is_default ? { ...provider, is_default: false } : provider;
-    });
+    providers = providers.map((provider) => (provider.id === current.id ? next : provider));
     return okV1(next);
   }),
 

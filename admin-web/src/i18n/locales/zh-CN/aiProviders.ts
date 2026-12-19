@@ -1,6 +1,6 @@
 export default {
   title: 'AI 服务商',
-  subtitle: '连接 OpenAI 兼容服务和 Anthropic，SandAI 会用这里的默认模型工作',
+  subtitle: '连接 OpenAI 兼容服务和 Anthropic，SandAI 会使用这里启用的模型工作',
 
   drivers: {
     openai: 'OpenAI 兼容',
@@ -13,7 +13,7 @@ export default {
   },
 
   summary: {
-    defaultModel: '默认模型',
+    availableModel: '可用模型',
     none: '还没有',
     noneHint: '先添加一个可用的服务商',
     available: '可用服务商',
@@ -30,19 +30,11 @@ export default {
     endpoint: '服务地址',
     model: '模型',
     apiKey: 'API Key',
-    settings: '限额与超时',
     status: '状态',
     probe: '最近探测',
     actions: '操作',
-    default: '默认',
     keyMasked: '•••• {{last4}}',
     keyMissing: '未配置',
-  },
-
-  settings: {
-    default: '默认',
-    timeoutSeconds: '{{count}} 秒',
-    value: '{{maxTokens}} tokens / {{timeout}}',
   },
 
   actions: {
@@ -51,7 +43,6 @@ export default {
     refresh: '刷新',
     test: '测试连接',
     edit: '编辑',
-    setDefault: '设为默认',
     enable: '启用',
     disable: '停用',
     delete: '删除',
@@ -81,12 +72,7 @@ export default {
     apiKeyHint: '这里不会保存明文，提交后也只看得到末四位',
     apiKeyEditHint: '已保存，末四位 {{last4}}；留空表示不修改',
     apiKeyRequired: '请填写 API Key',
-    maxTokens: '最大 Token',
-    maxTokensPlaceholder: '不填用服务默认',
-    timeout: '超时时间（毫秒）',
-    timeoutPlaceholder: '例如 30000',
     enabled: '启用',
-    isDefault: '设为默认',
     securityHint: 'API Key 只会在这次提交时发送给服务器，不会存在浏览器里。',
   },
 
@@ -115,8 +101,6 @@ export default {
     disableContent: '停用后 SandAI 不会再使用这个服务商，随时可以再启用。',
     enableTitle: '启用「{{name}}」？',
     enableContent: '启用后 SandAI 可以使用这个服务商。',
-    defaultTitle: '把「{{name}}」设为默认？',
-    defaultContent: '之后 SandAI 会优先使用模型 {{model}}。',
     deleteTitle: '删除「{{name}}」？',
     deleteContent: '删除后不能恢复，SandAI 也不能再使用这个服务商。',
   },
@@ -126,7 +110,6 @@ export default {
     saved: '已保存「{{name}}」',
     enabled: '已启用「{{name}}」',
     disabled: '已停用「{{name}}」',
-    defaultSaved: '已把「{{name}}」设为默认',
     deleted: '已删除「{{name}}」',
     saveFailed: '保存失败，请稍后再试',
     deleteFailed: '删除失败，请稍后再试',
