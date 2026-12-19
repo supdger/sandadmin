@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 // 大表在线变更发布前预检。当前阶段只做计划绑定、规模证据与离线/只读预检；
 // 不执行 DDL、不写账本、不承接生产在线变更。计划 JSON 规格见
-// server/tests/Unit/Infra/Migration/fixtures/online-change/*.json 与数据库治理文档。
+// server/plugin/sandadmin/tests/Unit/Infra/Migration/fixtures/online-change/*.json 与数据库治理文档。
 // 用法：APP_ENV=test php tools/check-db-change.php --plan=plan.json [--format=text|json]
 
 const OC_ROW_LIMIT = 1000000;

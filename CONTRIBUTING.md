@@ -106,9 +106,9 @@ By making a contribution to this project, I certify that:
 按改动范围选择验证，不要只写「未测试」：
 
 - 后端依赖：`cd server && composer install`；
-- 后端单元：`cd server && vendor/bin/phpunit --testsuite unit`；
-- 静态分析：`cd server && vendor/bin/phpstan analyse --no-progress`；
-- 前端：`cd web && pnpm install --frozen-lockfile`，再按范围执行
+- 后端单元：`cd server && vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite unit`；
+- 静态分析：`cd server && vendor/bin/phpstan analyse -c plugin/sandadmin/phpstan.neon.dist --no-progress`；
+- 前端：`cd admin-web && pnpm install --frozen-lockfile`，再按范围执行
   `pnpm typecheck`、`pnpm lint`、`pnpm test`；
 - 合并前快档：`tools/pre-merge.sh --fast`；
 - 命名词表：按 `tools/naming_check.py` 脚本头部用法运行对应

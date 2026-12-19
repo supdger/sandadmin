@@ -39,15 +39,15 @@ function gdPickPorts(): array
             $free[] = $port;
         }
     }
-    if (count($free) < 2) {
-        throw new RuntimeException('19100-19199 内可用端口不足两个');
+    if ($free === []) {
+        throw new RuntimeException('19100-19199 内没有可用端口');
     }
 
-    return [$free[0], $free[1]];
+    return [$free[0]];
 }
 
 /** @return array<string, string> */
-function gdEnvironment(int $httpPort, int $channelPort, string $flagFile): array
+function gdEnvironment(int $httpPort, string $flagFile): array
 {
     $path = getenv('PATH');
     $environment = ['PATH' => is_string($path) && $path !== '' ? $path : '/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin'];
@@ -59,7 +59,6 @@ function gdEnvironment(int $httpPort, int $channelPort, string $flagFile): array
     }
     $environment['SANDADMIN_SERVER_PORT'] = (string) $httpPort;
     $environment['SANDADMIN_SERVER_LISTEN'] = 'http://0.0.0.0:' . $httpPort;
-    $environment['SANDADMIN_CHANNEL_PORT'] = (string) $channelPort;
     $environment['SANDADMIN_WEB_WORKERS'] = '2';
     $environment['SANDADMIN_TASK_WORKERS'] = '1';
     $environment['SANDADMIN_STREAM_LIMIT'] = '12';
@@ -557,34 +556,6 @@ function gdRunRelease(string $root, int $port, string $flagFile, string $environ
 }
 
 
-/** dev 验收没有安装库与 .env；legacy JWT 守卫仍要求随机密钥。现场生成仓库忽略的临时配置，结束后删除。 */
-function gdEnsureJwtConfig(string $serverDir): ?string
-{
-    $path = $serverDir . '/config/plugin/tinywan/jwt/app.php';
-    if (is_file($path)) {
-        return null;
-    }
-    $template = $serverDir . '/vendor/tinywan/jwt/src/config/plugin/tinywan/jwt/app.php';
-    $content = file_get_contents($template);
-    if (!is_string($content)) {
-        throw new RuntimeException('缺少 tinywan/jwt 配置模板');
-    }
-    $content = strtr($content, [
-        '__JWT_ACCESS_SECRET_KEY__' => bin2hex(random_bytes(32)),
-        '__JWT_REFRESH_SECRET_KEY__' => bin2hex(random_bytes(32)),
-    ]);
-    $dir = dirname($path);
-    if (!is_dir($dir) && !mkdir($dir, 0700, true)) {
-        throw new RuntimeException('无法创建临时 JWT 配置目录');
-    }
-    if (file_put_contents($path, $content, LOCK_EX) === false) {
-        throw new RuntimeException('无法写入临时 JWT 配置');
-    }
-    chmod($path, 0600);
-
-    return $path;
-}
-
 function gdMain(array $argv): int
 {
     if ($argv !== []) {
@@ -633,14 +604,12 @@ function gdMain(array $argv): int
     $children = [];
     $exitCode = 1;
     $pidFile = $serverDir . '/runtime/webman.pid';
-    $jwtFile = null;
 
     try {
-        $jwtFile = gdEnsureJwtConfig($serverDir);
         gdPreparePidFile($pidFile);
-        [$httpPort, $channelPort] = gdPickPorts();
-        $ports = [$httpPort, $channelPort];
-        $environment = gdEnvironment($httpPort, $channelPort, $flagFile);
+        [$httpPort] = gdPickPorts();
+        $ports = [$httpPort];
+        $environment = gdEnvironment($httpPort, $flagFile);
         $startExit = gdCommandExit([PHP_BINARY, 'start.php', 'start', '-d'], $serverDir, $environment, $logFile);
         if ($startExit !== 0) {
             throw new RuntimeException('webman 启动命令退出码 ' . $startExit);
@@ -666,8 +635,17 @@ function gdMain(array $argv): int
         if (!str_contains($liveHead, 'x-request-id:') || !str_contains($liveHead, 'x-trace-id:')) {
             throw new RuntimeException('健康响应缺少 request/trace 响应头');
         }
-        $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
-        $metricsBody = (string) ($metrics['body'] ?? '');
+        $metrics = null;
+        $metricsBody = '';
+        $metricsDeadline = microtime(true) + 2.0;
+        do {
+            $metrics = gdHttpGet($httpPort, '/health/metrics', 0.5, $environment['SANDADMIN_METRICS_TOKEN'] ?? null);
+            $metricsBody = (string) ($metrics['body'] ?? '');
+            if (($metrics['status'] ?? null) === 200 && str_contains($metricsBody, 'sandadmin_http_requests_total')) {
+                break;
+            }
+            usleep(50000);
+        } while (microtime(true) < $metricsDeadline);
         if (($metrics['status'] ?? null) !== 200 || !str_contains($metricsBody, 'sandadmin_http_requests_total')) {
             throw new RuntimeException('/health/metrics 未导出 HTTP 指标');
         }
@@ -794,7 +772,7 @@ function gdMain(array $argv): int
 
         printf("PASS graceful_reload finite_streams=3 stream_events=%d normal_ok=%d normal_retried=%d normal_failed=%d normal_5xx=%d\n", $streamEvents, $normalOk, $normalRetried, $normalFailed, $normal5xx);
         printf("PASS hard_cutoff eof_after_reload_ms=%d normal_failed=%d\n", $cutoffMs, $normalFailed);
-        printf("PASS graceful_drain_acceptance http_port=%d channel_port=%d log=%s\n", $httpPort, $channelPort, $logFile);
+        printf("PASS graceful_drain_acceptance http_port=%d log=%s\n", $httpPort, $logFile);
         $exitCode = 0;
     } catch (Throwable $error) {
         fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
@@ -826,9 +804,6 @@ function gdMain(array $argv): int
     }
     @unlink($flagFile);
     @unlink($flagFile . '.lock');
-    if (is_string($jwtFile)) {
-        @unlink($jwtFile);
-    }
 
     return $cleanupFailed ? 1 : $exitCode;
 }

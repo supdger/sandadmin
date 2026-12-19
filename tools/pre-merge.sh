@@ -3,7 +3,7 @@
 # 任何一项不过即非零退出；全部通过才允许合并。
 #
 # 用法：
-#   tools/pre-merge.sh                    # 同 --fast（与 sand-core 一致）
+#   tools/pre-merge.sh                    # 同 --fast
 #   tools/pre-merge.sh --fast             # 快档：php -l + 模块测试目录检查
 #                                         #       + 契约一致性 + 路由权限门禁
 #                                         #       + 危险函数白名单扫描
@@ -36,9 +36,9 @@
 #   PRE_MERGE_BASE          命名 diff 检查的对照 ref，默认 origin/main。
 #
 # 现状提醒：本脚本不直接执行目录 SQL。铺库必须先在外部用统一迁移执行器
-# server/bin/migrate.php 走账本；空库、半成品库或账本不一致会让集成测试如实失败。
+# server/plugin/sandadmin/bin/migrate.php 走账本；空库、半成品库或账本不一致会让集成测试如实失败。
 #
-# 依赖：php + composer（server/vendor 已装）、python3、pnpm（web/ 存在时）。
+# 依赖：php + composer（server/vendor 已装）、python3、pnpm（admin-web/ 存在时）。
 
 set -uo pipefail
 
@@ -79,7 +79,7 @@ if [ "$MODE" = full ]; then
 未配置数据库：设 PRE_MERGE_DB=pgsql|mysql84 后重跑。
 例：PRE_MERGE_DB=pgsql PRE_MERGE_DB_PORT=15432 \
     PRE_MERGE_DB_USER=postgres PRE_MERGE_DB_PASSWORD=<口令> tools/pre-merge.sh --full
-铺库请先在外部用 server/bin/migrate.php 走统一迁移账本。
+铺库请先在外部用 server/plugin/sandadmin/bin/migrate.php 走统一迁移账本。
 EOF
     fail_closed "PRE_MERGE_DB 未设置"
   else
@@ -103,8 +103,8 @@ EOF
 fi
 
 # ---------- 1. PHP 语法检查 ----------
-step "PHP 语法检查（server/src app config）"
-(cd server && find src app config -name '*.php' -print0 | xargs -0 -n 50 php -l > /dev/null) \
+step "PHP 语法检查（宿主薄壳 + plugin/sandadmin）"
+(cd server && find app config support plugin/sandadmin/src plugin/sandadmin/app plugin/sandadmin/config -name '*.php' -print0 | xargs -0 -n 50 php -l > /dev/null) \
   || fail "php -l"
 
 # ---------- 2. 模块测试目录检查 ----------
@@ -121,15 +121,15 @@ php tools/check-route-permission.php || fail "check-route-permission"
 
 # ---------- 5. 危险函数白名单扫描 ----------
 step "危险函数白名单扫描"
-(cd server && php tests/security/scan-dangerous-functions.php) || fail "scan-dangerous-functions"
+(cd server && php plugin/sandadmin/tests/security/scan-dangerous-functions.php) || fail "scan-dangerous-functions"
 
 # ---------- 6. 输入输出三条禁令扫描 ----------
 step "输入输出三条禁令扫描"
-(cd server && php tests/security/scan-input-bans.php) || fail "scan-input-bans"
+(cd server && php plugin/sandadmin/tests/security/scan-input-bans.php) || fail "scan-input-bans"
 
 # ---------- 7. 出站 HTTP 原语扫描 ----------
 step "出站 HTTP 原语扫描（唯一豁免 src/Infra/Http/）"
-(cd server && php tests/security/scan-outbound-http.php) || fail "scan-outbound-http"
+(cd server && php plugin/sandadmin/tests/security/scan-outbound-http.php) || fail "scan-outbound-http"
 
 # ---------- 8. 测试完整性与静态豁免只减不增 ----------
 step "测试完整性与静态豁免只减不增"
@@ -174,17 +174,15 @@ step "PHPStan level max"
 if [ ! -x server/vendor/bin/phpstan ]; then
   fail "server/vendor 未安装，先跑 cd server && composer install"
 else
-  (cd server && vendor/bin/phpstan analyse --no-progress --memory-limit=512M) || fail "phpstan"
+  (cd server && vendor/bin/phpstan analyse -c plugin/sandadmin/phpstan.neon.dist --no-progress --memory-limit=512M) || fail "phpstan"
 fi
 
 # ---------- 13. deptrac 依赖方向 ----------
 step "deptrac 依赖方向（内核不依赖插件层）"
 if [ ! -x server/vendor/bin/deptrac ]; then
   fail "deptrac 未安装，先跑 cd server && composer install"
-elif [ ! -d server/plugin ]; then
-  fail "server/plugin 未发布（composer install 的 sand:publish 会生成）"
 else
-  (cd server && vendor/bin/deptrac analyse --config-file=deptrac.yaml) || fail "deptrac"
+  (cd server && vendor/bin/deptrac analyse --config-file=plugin/sandadmin/deptrac.yaml) || fail "deptrac"
 fi
 
 # ---------- 14. 命名自查（diff 口径） ----------
@@ -200,7 +198,7 @@ else
     || fail "naming_check notes"
   echo "$DIFF" | python3 tools/naming_check.py terms tools/naming-terms.tsv --allow naming-allow.txt --diff - \
     || fail "naming_check terms"
-  MIGRATIONS=$(git diff --name-only --diff-filter=AM "$BASE"...HEAD -- 'server/database/migrations/*.sql' || true)
+  MIGRATIONS=$(git diff --name-only --diff-filter=AM "$BASE"...HEAD -- 'server/plugin/sandadmin/database/migrations/*.sql' || true)
   if [ -n "$MIGRATIONS" ]; then
     # shellcheck disable=SC2086
     python3 tools/naming_check.py sql --allow naming-allow.txt $MIGRATIONS || fail "naming_check sql"
@@ -213,7 +211,7 @@ else
   # 显式传文件清单：BASE 侧 bootstrap 判据 grep 的是 pre-merge.sh 本文，
   # strict-types-baseline 字样必须留在本文件里，否则闸永远停在 bootstrap。
   tools/check-baseline-shrink.sh "$BASE" \
-    server/phpstan-baseline.neon tools/strict-types-baseline.txt naming-allow.txt \
+    server/plugin/sandadmin/phpstan-baseline.neon tools/strict-types-baseline.txt naming-allow.txt \
     || fail "基线只减不增（BASE=${BASE}）"
 
   if git cat-file -e "$BASE":tools/error-i18n-baseline.json 2>/dev/null; then
@@ -235,16 +233,16 @@ else
   fi
 fi
 
-# ---------- 15. 前端三道（web/ 存在才跑） ----------
-if [ -d web ]; then
+# ---------- 15. 前端三道（admin-web/ 存在才跑） ----------
+if [ -d admin-web ]; then
   step "前端：pnpm install --frozen-lockfile"
-  (cd web && pnpm install --frozen-lockfile) || fail "pnpm install"
+  (cd admin-web && pnpm install --frozen-lockfile) || fail "pnpm install"
   step "前端：tsc --noEmit"
-  (cd web && pnpm typecheck) || fail "tsc --noEmit"
+  (cd admin-web && pnpm typecheck) || fail "tsc --noEmit"
   step "前端：eslint"
-  (cd web && pnpm lint) || fail "eslint"
+  (cd admin-web && pnpm lint) || fail "eslint"
   step "前端：vitest run"
-  (cd web && pnpm test) || fail "vitest"
+  (cd admin-web && pnpm test) || fail "vitest"
 fi
 
 # ---------- 16. PHPUnit ----------
@@ -254,12 +252,12 @@ if [ "$MODE" = fast ]; then
   if [ ! -x server/vendor/bin/phpunit ]; then
     fail "server/vendor 未安装，先跑 cd server && composer install"
   else
-    (cd server && vendor/bin/phpunit --testsuite unit) || fail "phpunit --testsuite unit"
+    (cd server && vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite unit) || fail "phpunit --testsuite unit"
   fi
 else
 step "PHPUnit（--full 全套，需配库）"
 if [ -n "${SAND_TEST_DB_URL:-}" ]; then
-  (cd server && vendor/bin/phpunit) || fail "phpunit"
+  (cd server && vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist) || fail "phpunit"
 fi
 
 # 自跑 phpunit --coverage-clover 算改动行覆盖率，不依赖上面的全套运行；

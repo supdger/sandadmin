@@ -1,0 +1,117 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Http;
+
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Module\Org\OrgException;
+use support\Request;
+use support\Response;
+use Throwable;
+
+/** 工作台只读接口。列表一律是数组，没有数据时给空列表。 */
+final class DashboardController
+{
+    private readonly RequestContextStore $contexts;
+
+    public function __construct(?RequestContextStore $contexts = null)
+    {
+        $this->contexts = $contexts ?? new RequestContextStore();
+    }
+
+    public function onboarding(Request $request): Response
+    {
+        return $this->sendRead($request, DashboardRead::onboarding());
+    }
+
+    public function summary(Request $request): Response
+    {
+        return $this->sendRead($request, DashboardRead::summary());
+    }
+
+    public function todos(Request $request): Response
+    {
+        return $this->sendRead($request, DashboardRead::todos());
+    }
+
+    public function allTodos(Request $request): Response
+    {
+        return $this->sendRead($request, DashboardRead::allTodos($this->page($request), $this->pageSize($request)));
+    }
+
+    public function charts(Request $request): Response
+    {
+        return $this->sendRead($request, DashboardRead::charts());
+    }
+
+    public function activities(Request $request): Response
+    {
+        return $this->sendRead($request, DashboardRead::activities());
+    }
+
+    public function notices(Request $request): Response
+    {
+        return $this->sendRead($request, DashboardRead::notices());
+    }
+
+    public function shortcuts(Request $request): Response
+    {
+        return $this->sendRead($request, DashboardRead::shortcuts());
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function sendRead(Request $request, array $data): Response
+    {
+        $requestId = $this->contexts->ensure($request)->requestId;
+        try {
+            $kernel = BizKernel::fromWebman();
+            if ($kernel === null) {
+                return $this->send(ApiOutcome::dependency($requestId));
+            }
+            if ($kernel->principal->resolve($request) === null) {
+                throw OrgException::unauthenticated();
+            }
+
+            return $this->send(ApiOutcome::ok($data, $requestId));
+        } catch (OrgException $error) {
+            return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+        } catch (Throwable $error) {
+            error_log('DashboardController 异常 ' . $error::class . ': ' . $error->getMessage());
+
+            return $this->send(ApiOutcome::unexpected($error, $requestId));
+        }
+    }
+
+    private function page(Request $request): int
+    {
+        $raw = $request->get('page');
+
+        return is_numeric($raw) ? max(1, (int) $raw) : 1;
+    }
+
+    private function pageSize(Request $request): int
+    {
+        $raw = $request->get('page_size');
+        $size = is_numeric($raw) ? (int) $raw : 20;
+
+        return min(100, max(1, $size));
+    }
+
+    /** @param array{status: int, body: array<string, mixed>} $outcome */
+    private function send(array $outcome): Response
+    {
+        $requestId = $outcome['body']['request_id'] ?? '';
+
+        return new Response(
+            $outcome['status'],
+            ['Content-Type' => 'application/json; charset=utf-8', 'X-Request-Id' => is_string($requestId) ? $requestId : ''],
+            (string) json_encode($outcome['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        );
+    }
+}

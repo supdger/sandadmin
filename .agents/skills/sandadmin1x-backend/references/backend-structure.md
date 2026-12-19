@@ -6,13 +6,14 @@
 
 | 目录 | 是什么 | 规矩 |
 | --- | --- | --- |
-| `server/src/` | 内核权威源码，命名空间 `Sandadmin\` | 所有内核代码都在这里；禁止把业务代码塞进 `app/` |
+| `server/plugin/sandadmin/src/` | 内核权威源码，命名空间 `Sandadmin\` | 所有内核代码都在这里；禁止把业务代码塞进 `app/` |
 | `server/app/` | webman 薄壳（少量入口文件） | 只做引导装配，不写业务逻辑 |
 | `server/config/` | 路由、中间件、进程、数据库等配置 | 路由手写，不开默认路由扫描 |
-| `server/database/migrations/` | 宿主迁移文件的家 | 全部迁移入仓，基线文件必须齐全，全新环境能靠仓库完整建库 |
-| `server/plugin/` | Composer 发布产物目录 | 在 `.gitignore` 内，不是源码权威，禁止往里写代码 |
+| `server/plugin/sandadmin/database/migrations/` | 宿主迁移文件的家 | 全部迁移入仓，基线文件必须齐全，全新环境能靠仓库完整建库 |
+| `server/plugin/` | 未发包代码与插件运行目录 | 未发包代码全部放这里；安装产物不是第二权威源，内核新代码仍进 `server/plugin/sandadmin/src/` |
+| `server/vendor/` | Composer 依赖目录 | 只接发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件；禁止手工改或当源码仓库 |
 
-`server/src` 内部按现有分层归位（按真实目录对齐）：
+`server/plugin/sandadmin/src` 内部按现有分层归位（按真实目录对齐）：
 
 | 层 | 放什么 | 例子 |
 | --- | --- | --- |

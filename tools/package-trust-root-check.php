@@ -10,10 +10,10 @@ declare(strict_types=1);
 // 安装依赖前也能执行。--require-official 用于发布正式信任根，拒绝空 keys
 // 与 official-test- 测试钥（测试钥本就不会通过 official 源校验）。
 
-require_once __DIR__ . '/../server/src/Module/Package/PackageTrustKey.php';
-require_once __DIR__ . '/../server/src/Module/Package/PackageTrustSet.php';
-require_once __DIR__ . '/../server/src/Module/Package/PackageTrustFile.php';
-require_once __DIR__ . '/../server/src/Module/Package/PackageText.php';
+require_once __DIR__ . '/../server/plugin/sandadmin/src/Module/Package/PackageTrustKey.php';
+require_once __DIR__ . '/../server/plugin/sandadmin/src/Module/Package/PackageTrustSet.php';
+require_once __DIR__ . '/../server/plugin/sandadmin/src/Module/Package/PackageTrustFile.php';
+require_once __DIR__ . '/../server/plugin/sandadmin/src/Module/Package/PackageText.php';
 
 use Sandadmin\Module\Package\PackageText;
 use Sandadmin\Module\Package\PackageTrustFile;

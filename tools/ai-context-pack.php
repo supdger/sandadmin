@@ -106,7 +106,7 @@ function renderContextPack(array $doc, array $routes, string $contractHash): str
             . ' |';
     }
     $out[] = '';
-    $out[] = '## 路由表（server/config/route.generated.php）';
+    $out[] = '## 路由表（server/plugin/sandadmin/config/route.generated.php）';
     $out[] = '';
     $out[] = '```';
     foreach ($routes as $route) {
@@ -305,12 +305,12 @@ function main(array $argv): int
     $contractHash = SourceHash::compute(SourceHash::sourcesOf($repoRoot, $repoRoot . '/server'));
 
     foreach ([
-        'server/config/route.generated.php',
-        'server/config/plugin-routes.generated.json',
-        'server/src/Contract/Generated/ErrorCodeRegistry.php',
-        'server/src/Contract/Generated/McpToolRegistry.php',
-        'server/src/Contract/Generated/PermissionRegistry.php',
-        'web/src/api/v1/contract.generated.ts',
+        'server/plugin/sandadmin/config/route.generated.php',
+        'server/plugin/sandadmin/config/plugin-routes.generated.json',
+        'server/plugin/sandadmin/src/Contract/Generated/ErrorCodeRegistry.php',
+        'server/plugin/sandadmin/src/Contract/Generated/McpToolRegistry.php',
+        'server/plugin/sandadmin/src/Contract/Generated/PermissionRegistry.php',
+        'admin-web/src/api/v1/contract.generated.ts',
     ] as $generated) {
         $body = @file_get_contents($repoRoot . '/' . $generated);
         $recorded = $body === false ? null : SourceHash::parseHeader($body);
@@ -319,7 +319,7 @@ function main(array $argv): int
         }
     }
 
-    $routes = readGeneratedRoutes($repoRoot . '/server/config/route.generated.php');
+    $routes = readGeneratedRoutes($repoRoot . '/server/plugin/sandadmin/config/route.generated.php');
     $problems = array_merge(
         $problems,
         findConsistencyProblems($doc, $routes, readPermissionCodes()),

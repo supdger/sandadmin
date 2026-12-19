@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # 生产发布包构建：git archive 干净导出 HEAD → 按 tools/dev-only-paths.txt
 # 物理剔除开发专用代码并把 server/build-manifest.json 改写为 compiled →
-# server 下 composer install --no-dev → vendor sand-core 与 plugin/sandadmin
-# 载荷剔除 dev-login 链、第三方测试文件 → vendor 按
+# server 下 composer install --no-dev → 第三方测试文件与 vendor 非运行文件剔除 → vendor 按
 # tools/strip-vendor-extra.php 名单剔除非运行文件（tests/docs/示例/CI
-# 元信息，autoload 覆盖路径豁免）→ web/ 前端构建并把 dist 并入
+# 元信息，autoload 覆盖路径豁免）→ admin-web/ 前端构建并把 dist 并入
 # server/public → 自检 → 打 tar.gz。
 #
 #   tools/build-release.sh [版本号] [--self-check] [--package-trust-root <path>]
@@ -59,24 +58,28 @@ SRC="$WORK/$PKG"
 echo "== 2/8 校验并注入插件签名信任根，剔除开发专用代码并标记编译制品"
 if [ -n "$TRUST_ROOT" ]; then
     php "$ROOT/tools/package-trust-root-check.php" "$TRUST_ROOT" --require-official
-    cp "$TRUST_ROOT" "$SRC/server/config/package-trust-root.json"
-    chmod 0644 "$SRC/server/config/package-trust-root.json"
+    cp "$TRUST_ROOT" "$SRC/server/plugin/sandadmin/config/package-trust-root.json"
+    chmod 0644 "$SRC/server/plugin/sandadmin/config/package-trust-root.json"
     echo "PASS 已注入受控插件签名信任根"
 else
-    php "$ROOT/tools/package-trust-root-check.php" "$SRC/server/config/package-trust-root.json"
+    php "$ROOT/tools/package-trust-root-check.php" "$SRC/server/plugin/sandadmin/config/package-trust-root.json"
     echo "WARN 未指定 --package-trust-root，制品信任根不含正式官方公钥，官方签名包将 fail-closed"
 fi
 php "$ROOT/tools/strip-dev.php" "$SRC"
 printf '%s\n' '{"build_kind":"compiled"}' > "$SRC/server/build-manifest.json"
 
 echo "== 3/8 composer install --no-dev --optimize-autoloader"
+# webman/console 的安装骨架在部分环境会覆盖 server/webman；先保住仓内入口，
+# composer 结束后立即恢复，保证安装命令的预检分流不进包丢失。
+cp -p "$SRC/server/webman" "$WORK/sand-webman"
 ( cd "$SRC/server" && composer install --no-dev --optimize-autoloader --no-interaction )
+cp -p "$WORK/sand-webman" "$SRC/server/webman"
+rm -f "$WORK/sand-webman"
 
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
 
-echo "== 4/8 vendor sand-core 与 plugin/sandadmin 载荷剔除 dev-login 链、第三方测试文件"
-php "$ROOT/tools/strip-sand-core.php" "$SRC"
+echo "== 4/8 剔除第三方测试文件与 vendor 非运行文件"
 # 第三方包自带的测试文件（*.test.*、*.spec.*、__tests__、前端载荷内 tests/）
 php "$ROOT/tools/strip-vendor-tests.php" "$SRC"
 # vendor 非运行文件：tests/docs/示例/CI 元信息等按名单剔除，autoload 覆盖路径豁免
@@ -88,25 +91,25 @@ php "$ROOT/tools/strip-vendor-extra.php" "$SRC"
 # 必须在 dump-autoload 之后，否则 classmap 里的已删文件条目会误报
 php "$ROOT/tools/check-no-dev-login.php" --dir "$SRC"
 
-echo "== 5/8 web/ 前端构建（剔除后源码 → dist → 并入 server/public）"
+echo "== 5/8 admin-web/ 前端构建（剔除后源码 → dist → 并入 server/public）"
 # 发布包必须带构建产物，Node/pnpm 不满足直接失败
 node -e 'const [m,n]=process.versions.node.split(".").map(Number);process.exit(m>20||(m===20&&n>=19)?0:1)' \
     || { echo "FAIL 需要 Node ≥20.19（当前 $(node -v 2>/dev/null || echo 未安装)）" >&2; exit 1; }
 command -v pnpm >/dev/null 2>&1 \
-    || { echo "FAIL 需要 pnpm（web/package.json 固定 pnpm@12.16.1）" >&2; exit 1; }
-( cd "$SRC/web" && pnpm install --frozen-lockfile )
+    || { echo "FAIL 需要 pnpm（admin-web/package.json 固定 pnpm@12.16.1）" >&2; exit 1; }
+( cd "$SRC/admin-web" && pnpm install --frozen-lockfile )
 # 哨兵剔除后再过一遍类型检查，挡住剔除留下的悬空引用
-( cd "$SRC/web" && pnpm typecheck )
-( cd "$SRC/web" && pnpm build )
+( cd "$SRC/admin-web" && pnpm typecheck )
+( cd "$SRC/admin-web" && pnpm build )
 # 产物是单行压缩文件，mcp/dev 相邻复合才算 dev 符号（.* 跨度误命中真业务词）
-if grep -rilE 'dev[-_]?login|devEnter|devSurface|SAND-DEV|dev[-_]?mcp|mcp[-_]?dev|SAND_MCP' "$SRC/web/dist"; then
+if grep -rilE 'dev[-_]?login|devEnter|devSurface|SAND-DEV|dev[-_]?mcp|mcp[-_]?dev|SAND_MCP' "$SRC/admin-web/dist"; then
     echo "FAIL 前端构建产物含 dev 符号" >&2
     exit 1
 fi
 # webman 以 server/public 为静态根：index.html 落在根上，/ 即 SPA 登录入口
-cp -R "$SRC/web/dist/." "$SRC/server/public/"
+cp -R "$SRC/admin-web/dist/." "$SRC/server/public/"
 # msw postinstall 会往 public/ 重新铺 mockServiceWorker.js，一并清掉
-rm -rf "$SRC/web/node_modules" "$SRC/web/dist" "$SRC/web/public/mockServiceWorker.js"
+rm -rf "$SRC/admin-web/node_modules" "$SRC/admin-web/dist" "$SRC/admin-web/public/mockServiceWorker.js"
 
 echo "== 6/8 自检：清单路径不存在、compiled 构建清单、无开发构建标记、无 .env/密钥残留"
 php "$ROOT/tools/strip-dev.php" "$SRC" --verify
@@ -124,18 +127,8 @@ if find "$SRC" -name '.sand-dev-build' | grep -q .; then
     echo "FAIL 产物含 .sand-dev-build 标记" >&2
     exit 1
 fi
-# sand-core vendor 树与载荷副本：dev-login 符号只许留在 tools/ 级文件
-# （上游门禁脚本、清单自身）与载荷登记清单里
-if find "$SRC/server/plugin/sandadmin" "$SRC/server/vendor/supdger/sand-core" \
-        -type d -name tools -prune -o -type f \
-        ! -name '.sand-core-payload-manifest.json' -print \
-    | xargs grep -ilE 'dev[-_]?login' ; then
-    echo "FAIL sand-core/载荷仍有 dev-login 符号残留" >&2
-    exit 1
-fi
-# sandadmin-artd/.env 由 vendor FrontendPublisher 发布时生成，只含 VITE_*
-# 浏览器公开变量（源自已剔除哨兵的 .env.example），豁免；其余 .env 与密钥文件不得残留
-if find "$SRC" \( -name '.env' -not -path '*/sandadmin-artd/.env' \) -o -name '*.key' -o -name '*.pem' | grep -q .; then
+# .env 与密钥文件不得残留
+if find "$SRC" \( -name '.env' -o -name '*.key' -o -name '*.pem' \) -print | grep -q .; then
     echo "FAIL 产物含 .env/密钥类文件" >&2
     exit 1
 fi
@@ -146,6 +139,57 @@ if [ -n "$left" ]; then
     echo "$left" >&2
     exit 1
 fi
+# 发布包零旧前端载荷、零 output/、零临时日志；这些是普通人解压后最
+# 容易误当成运行文件的杂物，必须在构建侧 fail-closed。
+if find "$SRC" \( -iname '*sandadmin-artd*' -o -type d -name output \) -print | grep -q . \
+    || grep -ril 'sandadmin-artd' "$SRC" >/dev/null 2>&1; then
+    echo "FAIL 产物含 0.x 旧前端载荷或 output/ 目录" >&2
+    exit 1
+fi
+left=$(find "$SRC" -type f \( -name '*.log' -o -name '*.tmp' -o -name 'npm-debug.log*' -o -name 'pnpm-debug.log*' \) -print)
+if [ -n "$left" ]; then
+    echo "FAIL 产物含临时日志或临时文件：" >&2
+    echo "$left" >&2
+    exit 1
+fi
+# vendor 必须全部来自 Composer 可分发包：无自定义 repository、无本地 path 包、
+# 无 0.x 自有载荷；installed.json 缺 dist 元数据的包按未发包代码处理。
+php -r '
+$src = $argv[1];
+$composer = json_decode((string) file_get_contents($src . "/server/composer.json"), true);
+$repositories = is_array($composer) ? ($composer["repositories"] ?? []) : [];
+if ((is_array($repositories) && count($repositories) > 0) || is_object($repositories)) {
+    fwrite(STDERR, "FAIL server/composer.json 含自定义 repository，无法证明 vendor 全部来自 Packagist\n");
+    exit(1);
+}
+$installed = json_decode((string) file_get_contents($src . "/server/vendor/composer/installed.json"), true);
+$packages = is_array($installed) ? ($installed["packages"] ?? []) : [];
+if (!is_array($packages)) {
+    fwrite(STDERR, "FAIL vendor/composer/installed.json 形状非法\n");
+    exit(1);
+}
+foreach ($packages as $package) {
+    if (!is_array($package)) {
+        continue;
+    }
+    $name = is_string($package["name"] ?? null) ? $package["name"] : "";
+    if (in_array($name, ["supdger/sand-core", "supdger/sand-package"], true)) {
+        fwrite(STDERR, "FAIL vendor 混入 0.x 自有载荷 {$name}\n");
+        exit(1);
+    }
+    if (!is_array($package["dist"] ?? null)) {
+        fwrite(STDERR, "FAIL vendor 包 {$name} 缺少 dist 元数据，疑似未发包代码\n");
+        exit(1);
+    }
+}
+echo "PASS vendor 全部具备 Composer dist 元数据且无自有旧载荷\n";
+' "$SRC"
+# 前端构建产物已并入 server/public；源码与压缩产物都不得回指上级 contract/，
+# 否则把 server/ 单独放到托管位置时会断链。
+if grep -R -n -F '../contract' "$SRC/admin-web" "$SRC/server/public" >/dev/null 2>&1; then
+    echo "FAIL 前端产物仍依赖上级 ../contract/" >&2
+    exit 1
+fi
 # vendor 非运行文件剔除的兜底：无名单内残留，且重建后的类映射
 # 不指向任何已删文件（autoload 豁免口径误判的最后防线）
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --verify
@@ -154,6 +198,21 @@ php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --check-classmap
 echo "== 7/8 自检：PHP 语法与 dev-only 引用扫描"
 find "$SRC" -name '*.php' -not -path '*/vendor/*' -not -path '*/node_modules/*' -print0 \
     | xargs -0 -n 50 php -l > /dev/null
+# 发布包里的安装命令必须仍在完整框架引导前分流；缺 .env 时应返回非零并给安装提示，
+# 而不是先撞上发号/数据库启动门禁，或被 Composer 骨架覆盖后丢失退出码。
+set +e
+doctor_output="$(cd "$SRC/server" && php webman sand:doctor 2>&1)"
+doctor_code=$?
+set -e
+if [ "$doctor_code" -eq 0 ] || ! printf '%s' "$doctor_output" | grep -q 'FAIL .env 文件'; then
+    echo "FAIL 发布包 sand:doctor 未保留安装前预检分流" >&2
+    exit 1
+fi
+if ! (cd "$SRC/server" && php webman sand:install --help 2>/dev/null | grep -q '单机最小化一键初始化'); then
+    echo "FAIL 发布包 sand:install 入口不可用" >&2
+    exit 1
+fi
+echo "PASS 发布包安装命令保留预检分流与非零退出码"
 php "$ROOT/tools/check-dev-refs.php" --dir "$SRC"
 # 前端产物已并入 server/public，免登录入口断言对全包再扫一遍
 php "$ROOT/tools/check-no-dev-login.php" --dir "$SRC"
@@ -162,8 +221,8 @@ echo "== 8/8 自检：生产启动守卫路径（ProductionDebugGuard）"
 php -r '
 $root = $argv[1];
 require $root . "/server/vendor/autoload.php";
-require $root . "/server/app/bootstrap/ProductionDebugGuard.php";
-$guard = "app\\bootstrap\\ProductionDebugGuard";
+require $root . "/server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php";
+$guard = "Sandadmin\\Bootstrap\\ProductionDebugGuard";
 $guard::assertSafe("production", false);
 // 与守卫启动路径同口径：标记类在制品中应不存在
 $dev = class_exists("Sandadmin\\Infra\\DevBuild") && Sandadmin\Infra\DevBuild::enabled();

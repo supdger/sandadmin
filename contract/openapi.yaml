@@ -19,6 +19,8 @@ x-error-catalog:
   DEPENDENCY_UNAVAILABLE: {http_status: 503, summary: 依赖服务暂时不可用}
   WRITE_OUTCOME_UNKNOWN: {http_status: 503, summary: 写入结果不能确认，请先核对后再重试}
   SESSION_EXPIRED:     {http_status: 401, summary: 登录已过期，请重新登录, note: B2 链预留}
+  CREDENTIAL_INVALID:  {http_status: 401, summary: 用户名或密码不正确}
+  CAPTCHA_INVALID:     {http_status: 422, summary: 验证码不正确或已过期}
   NOT_FOUND:           {http_status: 404, summary: 要找的内容不存在或已被删除}
   IDEMPOTENCY_KEY_REUSED: {http_status: 409, summary: 相同请求标识被用于不同内容，请刷新后重试}
   FILE_NOT_FOUND:      {http_status: 404, summary: 文件不存在}
@@ -304,13 +306,13 @@ paths:
         '200': {description: Prometheus 文本应答（非契约信封）}
         '403': {description: 非回环抓取或 Bearer 令牌不匹配}
 
-  # ── 文件（app\controller\FileController）──
+  # ── 文件（Sandadmin\Http\FileController）──
   /api/admin/v1/files:
     post:
       operationId: filesStore
       summary: 上传文件
       tags: [files]
-      x-handler: 'app\controller\FileController::store'
+      x-handler: 'Sandadmin\Http\FileController::store'
       x-permission: authenticated
       x-error-codes: [FILE_TOO_LARGE, FILE_TYPE_NOT_ALLOWED, IDEMPOTENCY_KEY_REUSED]
       responses: {'200': {description: 契约信封}}
@@ -318,7 +320,7 @@ paths:
       operationId: filesIndex
       summary: 文件列表
       tags: [files]
-      x-handler: 'app\controller\FileController::index'
+      x-handler: 'Sandadmin\Http\FileController::index'
       x-permission: system:file:index
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/files/{file_id}:
@@ -326,7 +328,7 @@ paths:
       operationId: filesShow
       summary: 文件详情
       tags: [files]
-      x-handler: 'app\controller\FileController::show'
+      x-handler: 'Sandadmin\Http\FileController::show'
       x-permission: system:file:index
       x-error-codes: [FILE_NOT_FOUND]
       parameters:
@@ -336,7 +338,7 @@ paths:
       operationId: filesDestroy
       summary: 删除文件
       tags: [files]
-      x-handler: 'app\controller\FileController::destroy'
+      x-handler: 'Sandadmin\Http\FileController::destroy'
       x-permission: system:file:delete
       x-error-codes: [FILE_NOT_FOUND, IDEMPOTENCY_KEY_REUSED]
       parameters:
@@ -348,7 +350,7 @@ paths:
       summary: 下载文件
       description: 登录即可；私有文件仅上传人或持 system:file:index 者可下（属主判定在代码内）。
       tags: [files]
-      x-handler: 'app\controller\FileController::download'
+      x-handler: 'Sandadmin\Http\FileController::download'
       x-permission: authenticated
       x-error-codes: [FILE_NOT_FOUND]
       parameters:
@@ -359,7 +361,7 @@ paths:
       operationId: filesCleanup
       summary: 清理无引用文件
       tags: [files]
-      x-handler: 'app\controller\FileController::cleanup'
+      x-handler: 'Sandadmin\Http\FileController::cleanup'
       x-permission: system:file:cleanup
       x-error-codes: [IDEMPOTENCY_KEY_REUSED]
       responses: {'200': {description: 契约信封（TaskAccepted）}}
@@ -570,7 +572,53 @@ paths:
         - {name: request_id, in: path, required: true, schema: {type: string, format: uuid}}
       responses: {'200': {description: 契约信封}}
 
-  # ── 当前登录人 ──
+  # ── 登录与当前登录人 ──
+  /api/admin/v1/auth/captcha:
+    get:
+      operationId: authCaptcha
+      summary: 点选验证码
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::captcha'
+      x-permission: public
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/captcha/verify:
+    post:
+      operationId: authCaptchaVerify
+      summary: 校验点选验证码
+      description: 核验请求本身原子作废挑战；通过后用同一挑战键作为一次性 login_ticket 提交登录。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::verifyCaptcha'
+      x-permission: public
+      x-error-codes: [CAPTCHA_INVALID]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/login:
+    post:
+      operationId: authLogin
+      summary: 登录并签发 Cookie 会话
+      description: 平台后台账号登录；必须先消费一次性 login_ticket。成功只通过 HttpOnly、SameSite=Lax、按环境 Secure 的 Cookie 下发会话，响应正文不含可读令牌。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::login'
+      x-permission: public
+      x-error-codes: [CAPTCHA_INVALID, CREDENTIAL_INVALID]
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/logout:
+    post:
+      operationId: authLogout
+      summary: 登出并吊销会话
+      description: 服务端吊销当前 Cookie 会话并下发过期 Cookie。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::logout'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/auth/me:
+    get:
+      operationId: authMe
+      summary: 当前登录人信息
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::me'
+      x-permission: authenticated
+      x-error-codes: [USER_NOT_FOUND]
+      responses: {'200': {description: 契约信封}}
   /api/admin/v1/auth/password-policy:
     get:
       operationId: authPasswordPolicy

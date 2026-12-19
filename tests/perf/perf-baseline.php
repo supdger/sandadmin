@@ -26,7 +26,6 @@ $duration = max(1, (int) ($options['duration'] ?? ($quick ? 5 : 30)));
 $repeat = max(1, (int) ($options['repeat'] ?? ($quick ? 1 : 3)));
 $workers = max(1, (int) ($options['workers'] ?? 1));
 $port = max(1024, (int) ($options['port'] ?? 19101));
-$channelPort = $port + 1;
 $skipSse = array_key_exists('skip-sse', $options);
 $threads = max(1, (int) ($options['threads'] ?? 4));
 $statusDuration = $quick ? 1 : 3;
@@ -53,38 +52,12 @@ if (!mkdir($outDir, 0775, true) && !is_dir($outDir)) {
     exit(2);
 }
 
-$pluginLink = $serverRoot . '/config/plugin/sandbench';
-$pluginTarget = '../../tests/Perf/fixture/plugin';
-if (file_exists($pluginLink) || is_link($pluginLink)) {
-    fwrite(STDERR, "{$pluginLink} 已存在；为避免误删他人文件，本轮退出\n");
-    exit(2);
-}
-if (!symlink($pluginTarget, $pluginLink)) {
-    fwrite(STDERR, "无法创建测试插件链接 {$pluginLink}\n");
-    exit(2);
-}
-$createdJwtConfig = false;
-try {
-    $createdJwtConfig = ensureBenchJwtConfig($serverRoot);
-    assertPortFree($port);
-    assertPortFree($channelPort);
-} catch (Throwable $error) {
-    if (is_link($pluginLink) && readlink($pluginLink) === $pluginTarget) {
-        unlink($pluginLink);
-    }
-    if ($createdJwtConfig) {
-        unlink($serverRoot . '/config/plugin/tinywan/jwt/app.php');
-    }
-    fwrite(STDERR, 'FAIL: ' . $error->getMessage() . "\n");
-    exit(2);
-}
-
 $started = false;
 $exitCode = 1;
 
 try {
     $baseUrl = 'http://127.0.0.1:' . $port;
-    $env = benchEnv($port, $channelPort, $workers);
+    $env = benchEnv($port, $workers);
     file_put_contents($outDir . '/env.json', json_encode(benchFingerprint($env), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n");
 
     $start = benchCommand(['php', 'start.php', 'start', '-d'], $serverRoot, $env, $outDir . '/start.log');
@@ -147,7 +120,6 @@ try {
         throw new RuntimeException('主测量实例停止失败，不能安全启动精确状态校验实例');
     }
     waitPortFree($port, 10);
-    waitPortFree($channelPort, 10);
     $started = false;
     $results = [];
     foreach ($scenarios as $name => $scenario) {
@@ -157,8 +129,7 @@ try {
                 throw new RuntimeException('上一台精确状态校验实例停止失败');
             }
             waitPortFree($port, 10);
-            waitPortFree($channelPort, 10);
-            $started = false;
+                    $started = false;
         }
         $startStatus = benchCommand(['php', 'start.php', 'start', '-d'], $serverRoot, $env, $outDir . '/start-status.log');
         if ($startStatus !== 0) {
@@ -177,10 +148,9 @@ try {
             throw new RuntimeException('HTTP 压测实例停止失败，不能安全切换到单 worker SSE 实例');
         }
         waitPortFree($port, 10);
-        waitPortFree($channelPort, 10);
-        $started = false;
+            $started = false;
 
-        $sseEnv = benchEnv($port, $channelPort, 1) + [
+        $sseEnv = benchEnv($port, 1) + [
             'SANDADMIN_STREAM_LIMIT' => '100',
             'SANDADMIN_STREAM_IDLE_SECONDS' => '10',
         ];
@@ -224,20 +194,14 @@ try {
     $exitCode = 1;
 } finally {
     if ($started) {
-        benchCommand(['php', 'start.php', 'stop'], $serverRoot, benchEnv($port, $channelPort, $workers), $outDir . '/stop.log');
-    }
-    if (is_link($pluginLink) && readlink($pluginLink) === $pluginTarget) {
-        unlink($pluginLink);
-    }
-    if ($createdJwtConfig) {
-        unlink($serverRoot . '/config/plugin/tinywan/jwt/app.php');
+        benchCommand(['php', 'start.php', 'stop'], $serverRoot, benchEnv($port, $workers), $outDir . '/stop.log');
     }
 }
 
 exit($exitCode);
 
 /** @return array<string, string> */
-function benchEnv(int $port, int $channelPort, int $workers): array
+function benchEnv(int $port, int $workers): array
 {
     return [
         'PATH' => (string) getenv('PATH'),
@@ -257,11 +221,8 @@ function benchEnv(int $port, int $channelPort, int $workers): array
         'REDIS_PASSWORD' => '',
         'REDIS_DB' => '0',
         'SAND_RATE_LIMIT_DRIVER' => 'db',
-        'CAPTCHA_MODE' => 'local',
-        'FRONTEND_DIR' => '../web/dist',
         'SANDADMIN_SERVER_PORT' => (string) $port,
         'SANDADMIN_SERVER_LISTEN' => 'http://127.0.0.1:' . $port,
-        'SANDADMIN_CHANNEL_PORT' => (string) $channelPort,
         'SANDADMIN_WEB_WORKERS' => (string) $workers,
         'SANDADMIN_INSTANCES' => '1',
         'SANDADMIN_BENCH_ROUTES' => '1',
@@ -276,34 +237,6 @@ function benchEnv(int $port, int $channelPort, int $workers): array
     ];
 }
 
-
-/** 首次运行生成本机压测专用 JWT 配置；该路径被 gitignore，已有配置绝不覆盖或删除。 */
-function ensureBenchJwtConfig(string $serverRoot): bool
-{
-    $configFile = $serverRoot . '/config/plugin/tinywan/jwt/app.php';
-    $existing = is_file($configFile) ? file_get_contents($configFile) : false;
-    if (is_string($existing) && !str_contains($existing, '__JWT_ACCESS_SECRET_KEY__')) {
-        return false;
-    }
-    $template = $serverRoot . '/vendor/tinywan/jwt/src/config/plugin/tinywan/jwt/app.php';
-    $content = file_get_contents($template);
-    if (!is_string($content)) {
-        throw new RuntimeException('缺少 tinywan/jwt 配置模板');
-    }
-    $content = strtr($content, [
-        '__JWT_ACCESS_SECRET_KEY__' => bin2hex(random_bytes(32)),
-        '__JWT_REFRESH_SECRET_KEY__' => bin2hex(random_bytes(32)),
-    ]);
-    if (!is_dir(dirname($configFile)) && !mkdir(dirname($configFile), 0775, true) && !is_dir(dirname($configFile))) {
-        throw new RuntimeException('无法创建 JWT 配置目录');
-    }
-    if (file_put_contents($configFile, $content, LOCK_EX) === false) {
-        throw new RuntimeException('无法写入本机压测 JWT 配置');
-    }
-    chmod($configFile, 0600);
-
-    return true;
-}
 
 /** @param array<string, string> $env */
 function benchCommand(array $command, string $cwd, array $env, string $outputFile): int
@@ -414,7 +347,6 @@ function benchScenarios(): array
         'write-state' => ['method' => 'POST', 'path' => '/api/dev/bench/write', 'headers' => $jsonHeaders, 'body' => '{}', 'expect_status' => 200, 'expect' => 'json-ok'],
         'cache-read' => ['method' => 'GET', 'path' => '/api/dev/bench/cache-read', 'headers' => [], 'body' => null, 'expect_status' => 200, 'expect' => 'json-ok'],
         'item' => ['method' => 'GET', 'path' => '/api/dev/bench/items/42', 'headers' => [], 'body' => null, 'expect_status' => 200, 'expect' => 'json-ok'],
-        'plugin' => ['method' => 'GET', 'path' => '/core/dev-login/available', 'headers' => [], 'body' => null, 'expect_status' => 200, 'expect' => 'json-available'],
     ];
 }
 
@@ -433,7 +365,6 @@ function benchCheck(string $baseUrl, array $scenario): ?string
         'contains:"status":"ok"' => str_contains($body, '"status":"ok"') ? null : '健康响应缺少 status=ok',
         'json-ok' => str_contains($body, '"code":"OK"') ? null : '成功响应缺少 code=OK',
         'json-error' => str_contains($body, '"request_id"') ? null : '错误响应缺少 request_id',
-        'json-available' => str_contains($body, 'available') ? null : '插件响应缺少 available',
         default => '未知预检类型',
     };
 }

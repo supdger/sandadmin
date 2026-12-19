@@ -17,16 +17,16 @@
 
 ### Added
 
-- 新增 `server/src` 1.x 模块层（`/api/admin/v1`）：公告、组织域、选项组、通知、菜单、工作台、个人域、插件包等接口。
+- 新增 `server/plugin/sandadmin/src` 1.x 模块层（`/api/admin/v1`）：公告、组织域、选项组、通知、菜单、工作台、个人域、插件包等接口。
 - 组织创建支持幂等键、`base_version` 乐观锁、`dict_item_ref` 引用追踪、插件卸载停用扩展（`suspend_time`）。
 - 新增 `SAND_DEV_LOGIN` 本机开发一键登录。
-- 新增开发中预览工程 `web/`（React 19 + Semi Design）；本版本的安装与发布仍以 `sandadmin-artd` 为准，受管载荷与 SandPackage 0.2.26 对齐。
+- 新增开发中预览工程 `admin-web/`（React 19 + Semi Design）；本版本的安装与发布仍以 `旧 Vue 前端` 为准，受管载荷与 SandPackage 0.2.26 对齐。
 - 工程治理新增依赖审计 CI、`AGENTS.md`、`RELEASE-CHECKLIST.md`、`tests/` 宿主验证脚本，require-dev 引入 PHPUnit 与 PHPStan，LICENSE/NOTICE 补齐双版权行。
 
 ### Changed
 
 - 附带宿主迁移 0004–0007（release_version 1.1.0），由迁移执行器逐迁移事务自动执行：0004–0006 兼容；0007 为破坏性迁移，只改 `sand_system_metric_sample`（列改名并把字节列换算为 MB/GB，丢精度、不能逆向）。升级前须备份数据库，回退须程序代码与数据库一起回到备份。
-- 管理端 `sandadmin-artd` 交互收口：操作列与确认弹窗统一、空状态、升级进度封顶 90%、`dev=1` 门控等。
+- 管理端 `旧 Vue 前端` 交互收口：操作列与确认弹窗统一、空状态、升级进度封顶 90%、`dev=1` 门控等。
 - 插件目录跟进 SandIAM 0.9.5、SandAI 0.4.8、sandworkflow 1.0.8、SandLicense 0.1.2。
 - 从低于 Sand Core 0.2.7 升级的实例仍须在目标库手动执行一次幂等的 `server/plugin/sandadmin/db/update-0.2.7.pgsql`；本发行不自动升级已有部署，已有实例需更新依赖并重新构建、发布管理端。
 
@@ -96,7 +96,7 @@
 
 - 公开源码工作区聚焦 Webman 宿主与 Vue 前端；`docs/` 与变更记录迁移到项目 Wiki。
 - 插件目录验证迁移到独立的 SandAdmin 维护仓库。
-- 生成的源码压缩包包含 `server/`、`sandadmin-artd/`、`LICENSE` 和 `NOTICE`。
+- 生成的源码压缩包包含 `server/`、`旧 Vue 前端/`、`LICENSE` 和 `NOTICE`。
 - 根目录 `catalog.json` 继续保留在 Git 工作区用于插件发现；目录检查可从维护仓库 workflow 执行。
 
 ### Fixed

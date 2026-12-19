@@ -4,8 +4,8 @@
 declare(strict_types=1);
 
 // 把两张上游常用弱密码表合并去重成一张命中表，输出到
-// server/resource/security/weak-passwords.txt。构建期工具，可重复运行、产出幂等。
-// 来源与许可见 server/resource/security/README.md；上游文件按 commit 固定，防止漂移。
+// server/plugin/sandadmin/resource/security/weak-passwords.txt。构建期工具，可重复运行、产出幂等。
+// 来源与许可见 server/plugin/sandadmin/resource/security/README.md；上游文件按 commit 固定，防止漂移。
 
 const SECLISTS_COMMIT = '6b19c2f5088c45b5dadb4d8918d2ab4f7efb03a9';
 const SECLISTS_BASE = 'https://raw.githubusercontent.com/danielmiessler/SecLists/';
@@ -15,7 +15,7 @@ const CHINESE_SOURCE = 'Passwords/Common-Credentials/Language-Specific/Chinese-c
 // 中文表按源文件频率序只取前 20000 条。
 const CHINESE_LIMIT = 20000;
 
-const OUT_FILE = 'server/resource/security/weak-passwords.txt';
+const OUT_FILE = 'server/plugin/sandadmin/resource/security/weak-passwords.txt';
 
 /** 源文件里长得像手机号（11 位）的条目不入表。 */
 const MOBILE_PATTERN = '/^1[3-9]\d{9}$/';

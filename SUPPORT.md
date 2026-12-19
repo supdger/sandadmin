@@ -37,7 +37,7 @@
 ### 3.2 1.0 前的过渡规则
 
 - 0.x 与 1.0 前的预发布契约可以随实现收敛发生不兼容变化；变更必须在 Release Notes 或 CHANGELOG 写明。
-- 已被标注 legacy/退役的能力（如 sand-core、sand-package、`sandadmin-artd/`、artd 前端发布链）只保留迁移期兼容，不接收新功能。
+- 0.x 兼容载荷已从主仓清退；1.x 新功能只在 `server/` 与 `admin-web/` 的当前架构上承接。
 - 0.x 的 `host_min` 单版本字段不是 1.x 稳定兼容契约；1.x 插件以 `kernel_api_min` / `kernel_api_max` 语义化区间为准。
 
 ### 3.3 1.x 稳定线规则

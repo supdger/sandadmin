@@ -1,0 +1,190 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Unit\App\Command;
+
+use plugin\sandadmin\app\command\InstallEnvironment;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
+
+final class InstallEnvironmentTest extends TestCase
+{
+    private string $file = '';
+
+    protected function setUp(): void
+    {
+        $this->file = sys_get_temp_dir() . '/sand-env-' . bin2hex(random_bytes(6)) . '.env';
+    }
+
+    protected function tearDown(): void
+    {
+        if (is_file($this->file)) {
+            unlink($this->file);
+        }
+    }
+
+    public function testParseEnvFileReadsQuotedValuesAndComments(): void
+    {
+        file_put_contents($this->file, "# comment\nDB_HOST = \"local\\\"host\" # tail\nDB_PASSWORD='a b'\nexport DB_PORT=5432\n");
+
+        self::assertSame(
+            ['DB_HOST' => 'local"host', 'DB_PASSWORD' => 'a b', 'DB_PORT' => '5432'],
+            InstallEnvironment::parseEnvFile($this->file),
+        );
+    }
+
+    public function testDefaultEnvPassesOwnKeyChecks(): void
+    {
+        $env = InstallEnvironment::defaultEnv([
+            'DB_TYPE' => 'mysql',
+            'DB_HOST' => '127.0.0.1',
+            'DB_PORT' => '3306',
+            'DB_NAME' => 'sandadmin',
+            'DB_USER' => 'sandadmin',
+            'DB_PASSWORD' => 'secret',
+        ]);
+
+        self::assertSame('8791', $env['SANDADMIN_SERVER_PORT']);
+        self::assertSame('mysql', $env['DB_TYPE']);
+        self::assertSame('standalone', $env['SAND_IDGEN_ALLOCATION_MODE']);
+        self::assertSame([], InstallEnvironment::envProblems($env));
+        self::assertStringContainsString('DB_PASSWORD="secret"', InstallEnvironment::renderEnv($env));
+    }
+
+    public function testEnvProblemsCatchMissingAndBadKeys(): void
+    {
+        $problems = InstallEnvironment::envProblems([
+            'DB_TYPE' => 'sqlite',
+            'DB_PORT' => '0',
+            'SAND_CRYPTO_KEY' => 'bad',
+        ]);
+
+        self::assertContains('DB_TYPE 只支持 pgsql 或 mysql', $problems);
+        self::assertContains('DB_PORT 不是合法端口', $problems);
+        self::assertContains('SAND_CRYPTO_KEY 必须使用 v1= 前缀', $problems);
+        self::assertContains('缺少 DB_HOST', $problems);
+        self::assertContains('缺少 SAND_IDGEN_ALLOCATION_MODE', $problems);
+    }
+
+    public function testEnvProblemsEnforceConsistentIdgenRules(): void
+    {
+        $base = InstallEnvironment::defaultEnv([
+            'DB_TYPE' => 'pgsql',
+            'DB_HOST' => '127.0.0.1',
+            'DB_PORT' => '5432',
+            'DB_NAME' => 'sandadmin',
+            'DB_USER' => 'sandadmin',
+            'DB_PASSWORD' => 'secret',
+        ]);
+
+        $prodStandalone = $base;
+        $prodStandalone['APP_ENV'] = 'production';
+        self::assertContains(
+            '生产环境禁止使用 SAND_IDGEN_ALLOCATION_MODE=standalone，请改配 fixed 或 lease 并接入独立见证',
+            InstallEnvironment::envProblems($prodStandalone),
+        );
+
+        $multiInstance = $base;
+        $multiInstance['SANDADMIN_INSTANCES'] = '2';
+        self::assertContains(
+            'SAND_IDGEN_ALLOCATION_MODE=standalone 要求 SANDADMIN_INSTANCES=1',
+            InstallEnvironment::envProblems($multiInstance),
+        );
+
+        $mixed = $base;
+        $mixed['SAND_IDGEN_DOMAIN_KEY'] = 'cluster-a';
+        self::assertContains(
+            'SAND_IDGEN_ALLOCATION_MODE=standalone 禁止混配 SAND_IDGEN_DOMAIN_KEY',
+            InstallEnvironment::envProblems($mixed),
+        );
+
+        $fixedIncomplete = $base;
+        $fixedIncomplete['SAND_IDGEN_ALLOCATION_MODE'] = 'fixed';
+        self::assertContains('fixed 发号模式缺少 SAND_IDGEN_NODE_ID', InstallEnvironment::envProblems($fixedIncomplete));
+    }
+
+    public function testDatabaseUrlEscapesCredentials(): void
+    {
+        $url = InstallEnvironment::databaseUrl([
+            'DB_TYPE' => 'pgsql',
+            'DB_HOST' => '127.0.0.1',
+            'DB_PORT' => '5432',
+            'DB_NAME' => 'sandadmin',
+            'DB_USER' => 'sand@example',
+            'DB_PASSWORD' => 'p@ss/w ord',
+        ]);
+
+        self::assertSame('pgsql://sand%40example:p%40ss%2Fw%20ord@127.0.0.1:5432/sandadmin?sslmode=disable&gssencmode=disable', $url);
+    }
+
+    public function testDatabaseUrlCarriesPgsqlTlsSettings(): void
+    {
+        $ca = sys_get_temp_dir() . '/sand-ca-' . bin2hex(random_bytes(4)) . '.pem';
+        file_put_contents($ca, 'test-ca');
+        try {
+            $url = InstallEnvironment::databaseUrl([
+                'APP_ENV' => 'production',
+                'DB_TYPE' => 'pgsql',
+                'DB_HOST' => 'db.example.com',
+                'DB_PORT' => '5432',
+                'DB_NAME' => 'sandadmin',
+                'DB_USER' => 'sandadmin',
+                'DB_PASSWORD' => 'secret',
+                'DB_TLS_MODE' => 'verify-full',
+                'DB_TLS_CA' => $ca,
+            ]);
+
+            self::assertStringContainsString('sslmode=verify-full', $url);
+            self::assertSame($ca, DatabaseUrlParser::parse($url)['sslrootcert'] ?? null);
+        } finally {
+            unlink($ca);
+        }
+    }
+
+    public function testDatabaseUrlCarriesMysqlTlsSettingsInAcceptedQueryKeys(): void
+    {
+        $ca = sys_get_temp_dir() . '/sand+mysql+ca-' . bin2hex(random_bytes(4)) . '.pem';
+        file_put_contents($ca, 'test-ca');
+        try {
+            $url = InstallEnvironment::databaseUrl([
+                'APP_ENV' => 'production',
+                'DB_TYPE' => 'mysql',
+                'DB_HOST' => 'db.example.com',
+                'DB_PORT' => '3306',
+                'DB_NAME' => 'sandadmin',
+                'DB_USER' => 'sandadmin',
+                'DB_PASSWORD' => 'secret',
+                'DB_TLS_MODE' => 'verify-full',
+                'DB_TLS_CA' => $ca,
+            ]);
+
+            self::assertStringContainsString('ssl_verify_server_cert=1', $url);
+            self::assertSame($ca, DatabaseUrlParser::parse($url)['ssl_ca'] ?? null);
+            self::assertStringNotContainsString('driverOptions', $url);
+        } finally {
+            unlink($ca);
+        }
+    }
+
+    public function testRenderEnvKeepsLiteralDotenvSubstitutionText(): void
+    {
+        $rendered = InstallEnvironment::renderEnv(['DB_PASSWORD' => 'pre${APP_ENV}-x']);
+
+        self::assertStringContainsString('DB_PASSWORD="pre\\${APP_ENV}-x"', $rendered);
+        file_put_contents($this->file, $rendered);
+        self::assertSame('pre${APP_ENV}-x', InstallEnvironment::parseEnvFile($this->file)['DB_PASSWORD']);
+    }
+
+    public function testGeneratedPasswordMeetsInstallerRule(): void
+    {
+        $password = InstallEnvironment::generatePassword();
+
+        self::assertGreaterThanOrEqual(12, strlen($password));
+        self::assertMatchesRegularExpression('/[A-Za-z]/', $password);
+        self::assertMatchesRegularExpression('/[0-9]/', $password);
+    }
+}
