@@ -397,6 +397,18 @@ export function buildMenuTree(): MenuTree {
         ],
       },
       {
+        key: 'ai',
+        type: 'group',
+        title: 'SandAI',
+        icon: 'star',
+        source: { kind: 'system' },
+        visible: true,
+        locked: { move: false, hide: false },
+        children: [
+          { key: 'ai:knowledge', type: 'page', title: 'AI 知识库', icon: 'book', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ai/knowledge' },
+        ],
+      },
+      {
         key: 'system-settings',
         type: 'group',
         title: '系统设置',

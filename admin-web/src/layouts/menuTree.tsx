@@ -83,6 +83,7 @@ const SYSTEM_MENU_PERMISSIONS: Record<string, string> = {
   'system:task': 'system:task:index',
   'system:plugin': 'system:plugin:index',
   'system:update': 'system:update:index',
+  'ai:knowledge': 'ai:knowledge:index',
 };
 
 function menuVisible(item: MyMenuNode, permissions: Set<string>): boolean {
