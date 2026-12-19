@@ -352,9 +352,13 @@ final class ExtensionRegistryTest extends TestCase
         $log = new \ArrayObject();
         $make = static function (string $tag) use ($log): UserTransfer {
             return new class($tag, $log) implements UserTransfer {
+                /** @var \ArrayObject<int, string> */
+                private \ArrayObject $log;
+
                 /** @param \ArrayObject<int, string> $log */
-                public function __construct(private string $tag, private \ArrayObject $log)
+                public function __construct(private string $tag, \ArrayObject $log)
                 {
+                    $this->log = $log;
                 }
 
                 public function transfer(int $userId, int $toUserId): void

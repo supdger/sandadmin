@@ -8,15 +8,13 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Notification;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Http\PrincipalFactory;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Query\CursorCodec;
 use Sandadmin\Module\Announcement\AnnouncementActorProvider;
-// SAND-DEV-BEGIN
-use Sandadmin\Module\Announcement\DevAnnouncementActorProvider;
-// SAND-DEV-END
-use Sandadmin\Module\Announcement\UnavailableAnnouncementActorProvider;
+use Sandadmin\Module\Announcement\PrincipalAnnouncementActorProvider;
 
-/** 消息中心装配。操作人与公告共用开发登录解析。 */
+/** 消息中心装配。操作人与公告共用统一后台身份解析。 */
 final readonly class NotificationRuntime
 {
     public function __construct(
@@ -62,15 +60,8 @@ final readonly class NotificationRuntime
         }
     }
 
-    // 哨兵块里的身份提供方只存在于开发构建，发布打包时整段剔除。
     private static function actorProvider(Connection $connection): AnnouncementActorProvider
     {
-        // SAND-DEV-BEGIN
-        if (class_exists(DevAnnouncementActorProvider::class)) {
-            return new DevAnnouncementActorProvider($connection);
-        }
-        // SAND-DEV-END
-
-        return new UnavailableAnnouncementActorProvider();
+        return new PrincipalAnnouncementActorProvider(PrincipalFactory::create($connection));
     }
 }

@@ -16,7 +16,7 @@ final class SdkQuietLoggerTest extends TestCase
     public function testDropsDebugAndInfoAndContext(): void
     {
         $inner = new class () extends AbstractLogger {
-            /** @var list<array{string, string, array<array-key, mixed>}> */
+            /** @var list<array{0: string, 1: string, 2: array<array-key, mixed>}> */
             public array $records = [];
 
             /** @param array<array-key, mixed> $context */

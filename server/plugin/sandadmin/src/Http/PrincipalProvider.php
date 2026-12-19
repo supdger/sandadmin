@@ -10,8 +10,7 @@ namespace Sandadmin\Http;
 use Sandadmin\Module\Org\OrgActor;
 
 /**
- * 请求操作人解析。开发构建由本机登录身份实现；生产包由
- * UnavailablePrincipalProvider 兜底，统一会话底座合入后接真实身份。
+ * 请求操作人解析。生产由会话身份实现，开发构建可追加本机开发身份。
  */
 interface PrincipalProvider
 {

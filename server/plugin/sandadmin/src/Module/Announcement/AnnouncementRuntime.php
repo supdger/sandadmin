@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Announcement;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Http\PrincipalFactory;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
 
@@ -53,15 +54,8 @@ final readonly class AnnouncementRuntime
         }
     }
 
-    // 哨兵块里的身份提供方只存在于开发构建，发布打包时整段剔除。
     private static function actorProvider(Connection $connection): AnnouncementActorProvider
     {
-        // SAND-DEV-BEGIN
-        if (class_exists(DevAnnouncementActorProvider::class)) {
-            return new DevAnnouncementActorProvider($connection);
-        }
-        // SAND-DEV-END
-
-        return new UnavailableAnnouncementActorProvider();
+        return new PrincipalAnnouncementActorProvider(PrincipalFactory::create($connection));
     }
 }

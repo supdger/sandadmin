@@ -89,8 +89,6 @@ rm admin-web/playwright.config.ts
 strip server/plugin/sandadmin/config/route.php
 strip server/support/bootstrap.php
 strip server/plugin/sandadmin/src/Http/PrincipalFactory.php
-strip server/plugin/sandadmin/src/Module/Announcement/AnnouncementRuntime.php
-strip server/plugin/sandadmin/src/Module/Notification/NotificationRuntime.php
 strip server/plugin/sandadmin/src/Module/Lifecycle/LifecycleRuntime.php
 strip admin-web/src/main.tsx
 strip admin-web/src/config/env.ts

@@ -16,7 +16,7 @@ final class PsrErrorLoggerTest extends TestCase
     public function testLogsRequestIdAndExceptionWithoutCredentialFields(): void
     {
         $inner = new class extends AbstractLogger {
-            /** @var list<array{message: string, context: array<mixed>}> */
+            /** @var list<array{message: string, context: array<array-key, mixed>}> */
             public array $records = [];
 
             /** @param array<mixed> $context */
