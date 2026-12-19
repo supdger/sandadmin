@@ -38,4 +38,17 @@ final class FakeIdempotencyStore implements IdempotencyStore
         }
         $this->rows[$slot] = ['hash' => $requestHash, 'response' => $response];
     }
+
+    public function replaceResponse(int $userId, string $key, string $requestHash, mixed $response): void
+    {
+        $slot = $userId . "\n" . $key;
+        $row = $this->rows[$slot] ?? null;
+        if ($row === null || $row['hash'] !== $requestHash) {
+            throw new \RuntimeException('幂等记录更新失败');
+        }
+        if (!is_array($response) && !$response instanceof \stdClass && !is_scalar($response) && $response !== null) {
+            throw new \InvalidArgumentException('幂等快照必须是 JSON 值');
+        }
+        $this->rows[$slot]['response'] = $response;
+    }
 }

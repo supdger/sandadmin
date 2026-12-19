@@ -151,8 +151,8 @@ final class AiAdminController
                 'content' => $message,
                 'request_id' => $context->requestId,
             ], $idempotencyKey, self::hashStreamRequest($conversationId, $body));
-            if ($promptWrite['reused'] && $promptWrite['request_id'] !== null) {
-                $history = self::dropRetriedGeneration($history, $promptWrite['request_id']);
+            if ($promptWrite['reused']) {
+                $history = self::dropRetriedGeneration($history, $promptWrite['generation_ids']);
             }
             $writer = new SseStreamWriter($connection, $supervisor->profile()->backpressure());
             $session = $supervisor->open((string) $actorId, $user->authzVersion, $writer, $factory->streamProbe());
@@ -362,31 +362,27 @@ final class AiAdminController
     }
 
     /**
-     * 幂等重试重新生成回答：只剪掉首次提问及其连续半截回答，之后产生的无关轮次完整保留。
+     * 幂等重试重新生成回答：剪掉这一逻辑提问此前各次生成的提问与回答，之后产生的无关轮次完整保留。
      *
      * @param list<array{role:string,content:string,request_id?:string}> $history
+     * @param list<string> $requestIds
      *
      * @return list<array{role:string,content:string,request_id?:string}>
      */
-    private static function dropRetriedGeneration(array $history, string $requestId): array
+    private static function dropRetriedGeneration(array $history, array $requestIds): array
     {
-        $start = null;
-        for ($index = count($history) - 1; $index >= 0; $index--) {
-            $item = $history[$index];
-            if ($item['role'] === 'user' && ($item['request_id'] ?? '') === $requestId) {
-                $start = $index;
-                break;
-            }
-        }
-        if ($start === null) {
+        $drop = array_fill_keys($requestIds, true);
+        if ($drop === []) {
             return $history;
         }
-        $end = $start + 1;
-        while ($end < count($history) && $history[$end]['role'] === 'assistant') {
-            $end++;
+        $items = [];
+        foreach ($history as $item) {
+            if (!isset($drop[$item['request_id'] ?? ''])) {
+                $items[] = $item;
+            }
         }
 
-        return array_merge(array_slice($history, 0, $start), array_slice($history, $end));
+        return $items;
     }
 
     /** @param array<string, mixed> $body */

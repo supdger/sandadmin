@@ -360,9 +360,14 @@ final class AiRealtimeIntegrationTest extends TestCase
             ];
             $firstWrite = $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('a', 64));
             self::assertFalse($firstWrite['reused']);
-            $retryWrite = $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('a', 64));
+            $secondMessage = [...$retryMessage, 'request_id' => 'req-retry-second'];
+            $retryWrite = $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $secondMessage, 'retry-key-1', str_repeat('a', 64));
             self::assertTrue($retryWrite['reused']);
             self::assertSame('req-retry-first', $retryWrite['request_id']);
+            self::assertSame(['req-retry-first'], $retryWrite['generation_ids']);
+            $thirdMessage = [...$retryMessage, 'request_id' => 'req-retry-third'];
+            $thirdWrite = $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $thirdMessage, 'retry-key-1', str_repeat('a', 64));
+            self::assertSame(['req-retry-first', 'req-retry-second'], $thirdWrite['generation_ids']);
             $retryMessages = $factory->conversations->messages(1, $actorOne, (int) $retryConversation['id'], ['limit' => 10]);
             self::assertCount(1, $retryMessages['items'], '相同幂等键重试不能重复保存用户提问');
             try {
