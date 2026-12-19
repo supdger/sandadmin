@@ -110,8 +110,8 @@ final readonly class KnowledgeDocumentService
         if ($value === null || $value === '') {
             return '';
         }
-        if (!is_string($value) || strlen($value) > 512) {
-            throw LvxuException::invalid(['source_uri' => ['来源地址不正确']]);
+        if (!is_string($value) || strlen($value) > 512 || (!str_starts_with($value, '/') && !str_starts_with($value, 'https://'))) {
+            throw LvxuException::invalid(['source_uri' => ['来源地址只能是站内路径或 https 地址']]);
         }
 
         return $value;
