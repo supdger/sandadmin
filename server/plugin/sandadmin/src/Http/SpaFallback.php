@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Module\Setup\SetupService;
 use support\exception\PageNotFoundException;
 use support\Request;
 use support\Response;
@@ -27,14 +28,31 @@ final class SpaFallback
      */
     public static function respond(Request $request): Response
     {
-        return self::serveIndex($request, public_path('index.html'));
+        $indexFile = public_path('index.html');
+        if (!self::isSpaPath($request->method(), $request->path()) || !is_file($indexFile)) {
+            throw new PageNotFoundException();
+        }
+
+        return self::serveIndex($request, $indexFile, SetupService::runtime()->isInstalled());
     }
 
-    /** @internal 与 respond() 分离便于单测注入入口文件路径；请求侧只用 respond()。 */
-    public static function serveIndex(Request $request, string $indexFile): Response
+    /**
+     * @internal 与 respond() 分离便于单测注入入口文件路径；请求侧只用 respond()。
+     * @param bool|null $installed 生产由 respond 注入；测试传 null 时只验证旧 SPA 回退。
+     */
+    public static function serveIndex(Request $request, string $indexFile, ?bool $installed = null): Response
     {
         if (!self::isSpaPath($request->method(), $request->path()) || !is_file($indexFile)) {
             throw new PageNotFoundException();
+        }
+        if ($installed !== null) {
+            $path = rtrim($request->path(), '/') ?: '/';
+            if ($installed && $path === '/install') {
+                return new Response(302, ['Location' => '/login']);
+            }
+            if (!$installed && $path !== '/install') {
+                return new Response(302, ['Location' => '/install']);
+            }
         }
 
         return (new Response())->file($indexFile);

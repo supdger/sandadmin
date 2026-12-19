@@ -1,22 +1,29 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createMemoryRouter, RouterProvider, useLocation } from 'react-router';
-import { afterEach, describe, expect, it } from 'vitest';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { startInstall } from '@/api/install';
-import { getJob } from '@/api/jobs';
+import {
+  getEnvironmentCheck,
+  getInstallStatus,
+  installSystem,
+  testDatabase,
+} from '@/api/install';
+import { AdminApiError } from '@/lib/adminClient';
 import InstallPage from './InstallPage';
 
-function ResultProbe() {
-  const location = useLocation();
-  const state = (location.state ?? {}) as { title?: string; next?: string };
-  return (
-    <div>
-      结果页占位:{state.title}:{state.next}
-    </div>
-  );
-}
+vi.mock('@/api/install', () => ({
+  getInstallStatus: vi.fn(),
+  getEnvironmentCheck: vi.fn(),
+  testDatabase: vi.fn(),
+  installSystem: vi.fn(),
+}));
+
+const mockedStatus = vi.mocked(getInstallStatus);
+const mockedEnvCheck = vi.mocked(getEnvironmentCheck);
+const mockedTestDatabase = vi.mocked(testDatabase);
+const mockedInstall = vi.mocked(installSystem);
 
 function renderInstall() {
   const queryClient = new QueryClient({
@@ -26,7 +33,6 @@ function renderInstall() {
     [
       { path: '/install', element: <InstallPage /> },
       { path: '/login', element: <div>登录页占位</div> },
-      { path: '/result/success', element: <ResultProbe /> },
     ],
     { initialEntries: ['/install'] },
   );
@@ -38,192 +44,207 @@ function renderInstall() {
   return router;
 }
 
-async function walkToConfirm(adminUsername = 'boss') {
+async function walkToFormStep() {
   const user = userEvent.setup();
-  // Step 0 — environment check list renders, then go next.
-  await screen.findByText('运行环境');
+  await screen.findByText('PHP 版本');
   await user.click(screen.getByRole('button', { name: '下一步' }));
-  // Step 1 — admin account.
-  await user.type(screen.getByPlaceholderText('比如 admin'), adminUsername);
-  await user.type(screen.getByPlaceholderText('比如 管理员'), '站长');
-  await user.type(screen.getByPlaceholderText('请设置登录密码'), 'Admin@123456');
-  await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'Admin@123456');
-  await user.click(screen.getByRole('button', { name: '下一步' }));
-  // Step 2 — site info (siteName prefilled).
-  await screen.findByPlaceholderText('不填就用默认名称');
-  await user.click(screen.getByRole('button', { name: '下一步' }));
-  // Step 3 — confirm.
-  await screen.findByText('管理员用户名');
+  await screen.findByText('数据库');
+  return user;
+}
+
+async function fillValidForm(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(screen.getByPlaceholderText('11 位手机号'), '13900001111');
+  await user.type(screen.getByPlaceholderText('比如 系统管理员'), '系统管理员');
+  await user.type(screen.getByPlaceholderText('至少 10 位，含字母和数字'), 'Admin123456');
+  await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'Admin123456');
+}
+
+function backendError(message: string, code = 'DB_CONNECTION_FAILED'): AdminApiError {
+  return new AdminApiError({
+    code,
+    message,
+    httpStatus: 422,
+    method: 'POST',
+    url: '/api/setup/test-db',
+    system: false,
+  });
 }
 
 describe('InstallPage', () => {
-  afterEach(() => {
-    localStorage.removeItem('mock.installed');
-    localStorage.removeItem('mock.installJobId');
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedStatus.mockResolvedValue({ installed: false, lock_exists: false, admin_exists: false });
+    mockedEnvCheck.mockResolvedValue({
+      passed: true,
+      items: [
+        { key: 'php_version', name: 'PHP 版本', ok: true, detail: '当前 8.4，符合要求' },
+        { key: 'runtime_writable', name: '运行目录可写', ok: true, detail: '可以写入' },
+      ],
+    });
+    mockedTestDatabase.mockResolvedValue({
+      ok: true,
+      driver: 'pgsql',
+      server_version: '15.8',
+      message: '数据库连接成功',
+    });
+    mockedInstall.mockResolvedValue({
+      installed: true,
+      admin_user_id: 1,
+      reload_signaled: true,
+      message: '安装完成',
+    });
   });
 
-  it('shows the already-installed result when status reports installed', async () => {
-    localStorage.setItem('mock.installed', '1');
+  it('已安装时自动去登录页', async () => {
+    mockedStatus.mockResolvedValue({ installed: true, lock_exists: true, admin_exists: true });
     const router = renderInstall();
 
-    expect(await screen.findByText('系统已安装')).toBeInTheDocument();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: '去登录' }));
-    expect(router.state.location.pathname).toBe('/login');
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
   });
 
-  it('walks the wizard to a finished install and lands on the result page', async () => {
-    const router = renderInstall();
-    await walkToConfirm();
+  it('环境全绿后才能进入填写信息', async () => {
+    renderInstall();
 
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: '开始安装' }));
+    await screen.findByText('PHP 版本');
+    expect(screen.getByText('环境都就绪了，可以继续。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '下一步' })).toBeEnabled();
+  });
 
-    await waitFor(
-      () => {
-        expect(router.state.location.pathname).toBe('/result/success');
-      },
-      { timeout: 15000 },
+  it('环境有失败项时不能下一步', async () => {
+    mockedEnvCheck.mockResolvedValue({
+      passed: false,
+      items: [
+        { key: 'php_version', name: 'PHP 版本', ok: false, detail: '当前 8.3，需要 8.4' },
+      ],
+    });
+    renderInstall();
+
+    await screen.findByText('PHP 版本');
+    expect(screen.getByRole('button', { name: '下一步' })).toBeDisabled();
+    expect(screen.getByText('有环境项目没通过，请按提示处理后再继续。')).toBeInTheDocument();
+  });
+
+  it('填好信息并测试连接后才能到完成安装', async () => {
+    renderInstall();
+    const user = await walkToFormStep();
+
+    const next = screen.getByRole('button', { name: '下一步' });
+    expect(next).toBeDisabled();
+    await fillValidForm(user);
+    expect(next).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: '测试连接' }));
+    expect(await screen.findByText('连接成功：pgsql 15.8')).toBeInTheDocument();
+    await waitFor(() => expect(next).toBeEnabled());
+    await user.click(next);
+
+    expect(await screen.findByText('点击开始安装后请不要关闭页面。', { exact: false })).toBeInTheDocument();
+    expect(screen.getByText('PostgreSQL')).toBeInTheDocument();
+    expect(screen.getByText('127.0.0.1:5432')).toBeInTheDocument();
+  });
+
+  it('高级数据库加密配置会一起提交', async () => {
+    renderInstall();
+    const user = await walkToFormStep();
+    await fillValidForm(user);
+
+    await user.click(screen.getByRole('button', { name: '数据库加密（高级）' }));
+    await user.type(screen.getByPlaceholderText('比如 /etc/ssl/certs/db-ca.pem'), '/etc/ssl/certs/test-ca.pem');
+    await user.click(screen.getByRole('button', { name: '测试连接' }));
+
+    expect(await screen.findByText('连接成功：pgsql 15.8')).toBeInTheDocument();
+    expect(mockedTestDatabase).toHaveBeenCalledWith(
+      expect.objectContaining({
+        db_tls_ca: '/etc/ssl/certs/test-ca.pem',
+        db_tls_mode: '',
+      }),
     );
-    const state = router.state.location.state as { title: string; next: string };
-    expect(state.title).toBe('安装完成');
-    expect(state.next).toBe('/login');
-  }, 20000);
-
-  it('shows the failure reason and a retry button for a failing job', async () => {
-    renderInstall();
-    await walkToConfirm('failbot');
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: '开始安装' }));
-
-    expect(await screen.findByRole('button', { name: '重新安装' }, { timeout: 10000 }))
-      .toBeInTheDocument();
-    expect(screen.getByText(/写入数据库时中断/)).toBeInTheDocument();
-  }, 15000);
-
-  it('resumes the progress view when a job id is stored', async () => {
-    localStorage.setItem('mock.installJobId', 'install-42');
-    renderInstall();
-
-    expect(await screen.findByText('正在安装，请稍等…')).toBeInTheDocument();
-    expect(await screen.findByText(/当前步骤/)).toBeInTheDocument();
   });
 
-  it('keeps 下一步 disabled until the admin password meets the fixed rules', async () => {
+  it('数据库连接失败时给出后端中文原因', async () => {
+    mockedTestDatabase.mockRejectedValue(backendError('数据库连不上，请检查主机和账号'));
     renderInstall();
-    const user = userEvent.setup();
+    const user = await walkToFormStep();
+    await fillValidForm(user);
 
-    await screen.findByText('运行环境');
-    await user.click(screen.getByRole('button', { name: '下一步' }));
-    await screen.findByPlaceholderText('比如 admin');
+    await user.click(screen.getByRole('button', { name: '测试连接' }));
 
-    const getNext = () => screen.getByRole('button', { name: '下一步' });
-    // Empty passwords are not compliant either.
-    expect(getNext()).toBeDisabled();
+    expect(await screen.findByText('数据库连不上，请检查主机和账号')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '下一步' })).toBeDisabled();
+  });
+
+  it('密码不合规或两次不一样时不能继续', async () => {
+    renderInstall();
+    const user = await walkToFormStep();
+
+    await user.type(screen.getByPlaceholderText('11 位手机号'), '13900001111');
+    await user.type(screen.getByPlaceholderText('比如 系统管理员'), '系统管理员');
+    await user.type(screen.getByPlaceholderText('至少 10 位，含字母和数字'), 'short1');
+    await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'short1');
     expect(screen.getByText('密码至少 10 位，要同时有字母和数字')).toBeInTheDocument();
 
-    await user.type(screen.getByPlaceholderText('比如 admin'), 'boss');
-    await user.type(screen.getByPlaceholderText('比如 管理员'), '站长');
-
-    const password = screen.getByPlaceholderText('请设置登录密码');
-    const confirm = screen.getByPlaceholderText('请再输入一次密码');
-
-    // Too short.
-    await user.type(password, 'short1');
-    await user.type(confirm, 'short1');
-    expect(getNext()).toBeDisabled();
-
-    // Long enough but no digit.
-    await user.clear(password);
-    await user.clear(confirm);
-    await user.type(password, 'abcdefghij');
-    await user.type(confirm, 'abcdefghij');
-    expect(getNext()).toBeDisabled();
-
-    // Long enough but no letter.
-    await user.clear(password);
-    await user.clear(confirm);
-    await user.type(password, '1234567890');
-    await user.type(confirm, '1234567890');
-    expect(getNext()).toBeDisabled();
-
-    // Letters + digits is enough — no symbol or mixed case required.
-    await user.clear(password);
-    await user.clear(confirm);
-    await user.type(password, 'letmein1234');
-    await user.type(confirm, 'letmein1234');
-    await waitFor(() => expect(getNext()).toBeEnabled());
-
-    // A mismatched confirmation blocks again and explains why.
-    await user.clear(confirm);
-    await user.type(confirm, 'letmein12345');
-    await waitFor(() => expect(getNext()).toBeDisabled());
-    expect(await screen.findByText('两次输入的密码不一样')).toBeInTheDocument();
+    await user.clear(screen.getByPlaceholderText('至少 10 位，含字母和数字'));
+    await user.clear(screen.getByPlaceholderText('请再输入一次密码'));
+    await user.type(screen.getByPlaceholderText('至少 10 位，含字母和数字'), 'Admin123456');
+    await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'Admin123457');
+    expect(screen.getByText('两次输入的密码不一样')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '下一步' })).toBeDisabled();
   });
 
-  it('marks non-compliant passwords with an error border while typing', async () => {
-    renderInstall();
-    const user = userEvent.setup();
-
-    await screen.findByText('运行环境');
+  it('一键安装成功后自动去登录页', async () => {
+    const router = renderInstall();
+    const user = await walkToFormStep();
+    await fillValidForm(user);
+    await user.click(screen.getByRole('button', { name: '测试连接' }));
+    await screen.findByText('连接成功：pgsql 15.8');
     await user.click(screen.getByRole('button', { name: '下一步' }));
-    await screen.findByPlaceholderText('比如 admin');
+    await user.click(await screen.findByRole('button', { name: '开始安装' }));
 
-    const password = screen.getByPlaceholderText('请设置登录密码');
-    const confirm = screen.getByPlaceholderText('请再输入一次密码');
-    const passwordWrap = password.closest('.semi-input-wrapper') as HTMLElement;
-    const confirmWrap = confirm.closest('.semi-input-wrapper') as HTMLElement;
-
-    // Too short: the password field turns red, the matching confirm stays normal.
-    await user.type(password, 'short1');
-    await user.type(confirm, 'short1');
-    await waitFor(() =>
-      expect(passwordWrap).toHaveClass('semi-input-wrapper-error'),
+    expect(await screen.findByText('安装完成')).toBeInTheDocument();
+    expect(mockedInstall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        db_type: 'pgsql',
+        db_host: '127.0.0.1',
+        db_port: '5432',
+        admin_username: 'admin',
+        admin_phone: '13900001111',
+        admin_password: 'Admin123456',
+      }),
     );
-    expect(confirmWrap).not.toHaveClass('semi-input-wrapper-error');
-
-    // A compliant password clears the border again.
-    await user.clear(password);
-    await user.type(password, 'letmein1234');
-    await waitFor(() =>
-      expect(passwordWrap).not.toHaveClass('semi-input-wrapper-error'),
-    );
-
-    // A mismatched confirmation is marked too.
-    await user.clear(confirm);
-    await user.type(confirm, 'letmein12345');
-    await waitFor(() =>
-      expect(confirmWrap).toHaveClass('semi-input-wrapper-error'),
-    );
-  });
-});
-
-describe('jobs mock progression', () => {
-  afterEach(() => {
-    localStorage.removeItem('mock.installed');
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'), { timeout: 3000 });
   });
 
-  it('advances a job to success and flags the system as installed', async () => {
-    const { jobId } = await startInstall({
-      adminUsername: 'boss',
-      adminPassword: 'Admin@123456',
-      adminNickname: '站长',
-      siteName: 'SandAdmin',
+  it('不能自动重载时明确提示先重启服务', async () => {
+    mockedInstall.mockResolvedValue({
+      installed: true,
+      admin_user_id: 1,
+      reload_signaled: false,
+      message: '安装完成，请重新加载后台服务后登录',
     });
-    expect(jobId).toMatch(/^install-/);
+    renderInstall();
+    const user = await walkToFormStep();
+    await fillValidForm(user);
+    await user.click(screen.getByRole('button', { name: '测试连接' }));
+    await screen.findByText('连接成功：pgsql 15.8');
+    await user.click(screen.getByRole('button', { name: '下一步' }));
+    await user.click(await screen.findByRole('button', { name: '开始安装' }));
 
-    let job = await getJob(jobId);
-    expect(job.status).toBe('running');
-    expect(job.stage).toBe('准备环境');
-    expect(job.progress).toBe(20);
+    expect(await screen.findByText('安装完成，还需重启服务')).toBeInTheDocument();
+    expect(screen.getByText('安装完成，请重新加载后台服务后登录')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '我已重启，去登录' })).toBeInTheDocument();
+  });
 
-    for (let i = 0; i < 4; i += 1) {
-      // sequential on purpose — each poll advances the mock job one step
-      job = await getJob(jobId);
-    }
-    expect(job.status).toBe('success');
-    expect(job.progress).toBe(100);
-    expect(localStorage.getItem('mock.installed')).toBe('1');
+  it('安装失败时显示原因并允许重试', async () => {
+    mockedInstall.mockRejectedValue(backendError('已有安装正在进行，请稍等片刻后再试', 'SETUP_IN_PROGRESS'));
+    renderInstall();
+    const user = await walkToFormStep();
+    await fillValidForm(user);
+    await user.click(screen.getByRole('button', { name: '测试连接' }));
+    await screen.findByText('连接成功：pgsql 15.8');
+    await user.click(screen.getByRole('button', { name: '下一步' }));
+    await user.click(await screen.findByRole('button', { name: '开始安装' }));
+
+    expect(await screen.findByText('已有安装正在进行，请稍等片刻后再试')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新安装' })).toBeInTheDocument();
   });
 });

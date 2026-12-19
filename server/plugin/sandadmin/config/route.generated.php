@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:9f295e35f05b80c6debe5929c335d7ffe459ddb421098438f285791dd198479a
+// 源哈希: sha256:01efd1eb7d046dd430ee89f11e433a40b21801ef016bafd6a1295877c93a3148
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -22,6 +22,7 @@ use Sandadmin\Http\MetricsController;
 use Sandadmin\Http\NotificationController;
 use Sandadmin\Http\OrgController;
 use Sandadmin\Http\PackageController;
+use Sandadmin\Http\SetupController;
 use Sandadmin\Http\TaskController;
 use Sandadmin\Http\UpdateProbeController;
 use Webman\Route;
@@ -38,6 +39,10 @@ Route::get('/health/live', [HealthController::class, 'live']);
 Route::get('/health/ready', [HealthController::class, 'ready']);
 Route::get('/health/release', [HealthController::class, 'release']);
 Route::get('/health/metrics', [MetricsController::class, 'index']);
+Route::get('/api/setup/status', [SetupController::class, 'status']);
+Route::get('/api/setup/env-check', [SetupController::class, 'envCheck']);
+Route::post('/api/setup/test-db', [SetupController::class, 'testDb']);
+Route::post('/api/setup/install', [SetupController::class, 'install']);
 Route::post('/api/admin/v1/files', [FileController::class, 'store']);
 Route::get('/api/admin/v1/files', [FileController::class, 'index']);
 Route::get('/api/admin/v1/files/{file_id}', [FileController::class, 'show']);

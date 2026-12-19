@@ -1,0 +1,65 @@
+<?php
+
+declare(strict_types=1);
+
+// <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
+// 改了会在契约一致性门禁（tools/contract-build --check）被打回。
+// 源: contract/openapi.yaml
+// 源哈希: sha256:01efd1eb7d046dd430ee89f11e433a40b21801ef016bafd6a1295877c93a3148
+// 生成器: contract-build v1
+
+namespace Sandadmin\Tests\Contract\Generated;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Tests\Contract\ContractAssertions;
+
+/** 机械断言：路由注册、权限声明、错误码登记必跑；成功路径不假绿。 */
+final class SetupContractTest extends TestCase
+{
+    /** @return list<array{0: string, 1: string, 2: string}> */
+    public static function operationProvider(): array
+    {
+        return [
+            ['setupStatus', 'GET', '/api/setup/status'],
+            ['setupEnvCheck', 'GET', '/api/setup/env-check'],
+            ['setupTestDb', 'POST', '/api/setup/test-db'],
+            ['setupInstall', 'POST', '/api/setup/install'],
+        ];
+    }
+
+    #[DataProvider('operationProvider')]
+    public function testRoutesRegistered(string $operationId, string $method, string $path): void
+    {
+        ContractAssertions::assertRouteRegistered($method, $path, $operationId);
+    }
+
+    public function testPermissionsDeclared(): void
+    {
+        $codes = [
+        ];
+        // array_diff 断言在空清单时也产生断言（防 risky）
+        self::assertSame([], array_diff($codes, PermissionRegistry::CODES),
+            '存在未进注册表的权限码');
+    }
+
+    public function testErrorCodesRegistered(): void
+    {
+        $codes = [
+            'VALIDATION_FAILED',
+            'DB_CONNECTION_FAILED',
+            'SETUP_ALREADY_INSTALLED',
+            'SETUP_IN_PROGRESS',
+        ];
+        self::assertSame([], array_diff($codes, ErrorCodeRegistry::ALL),
+            '存在未进注册表的错误码');
+    }
+
+    #[DataProvider('operationProvider')]
+    public function testSuccessPath(string $operationId, string $method, string $path): void
+    {
+        self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+    }
+}
