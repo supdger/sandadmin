@@ -80,12 +80,11 @@ final class AiStreamService
 
             return $session->send(new StreamEvent(null, $event, $json));
         };
-        $finish = function (bool $upstreamFailed = false) use (&$answer, &$citations, &$promptTokens, &$completionTokens, &$settled, $session, $send, $conversationId, $orgId, $actorId, $provider, $requestId, $plan): void {
+        $persistAssistant = function () use (&$answer, &$citations, &$promptTokens, &$completionTokens, &$settled, $conversationId, $orgId, $actorId, $provider, $requestId, $plan): bool {
             if ($settled) {
-                return;
+                return false;
             }
             $settled = true;
-            $persisted = true;
             try {
                 $this->conversations->append($orgId, $actorId, $conversationId, [
                     'role' => 'assistant',
@@ -97,19 +96,30 @@ final class AiStreamService
                     'request_id' => $requestId,
                     'citations' => $citations,
                 ]);
+
+                return true;
             } catch (\Throwable $error) {
-                $persisted = false;
                 error_log('SandAI 助手消息落库失败 ' . $error::class . ': ' . $error->getMessage());
+
+                return false;
             }
-            if ($persisted) {
-                $send->__invoke('done', [
-                    'conversation_id' => (string) $conversationId,
-                    'agent_key' => $plan->agent->key,
-                    'usage' => ['prompt_tokens' => $promptTokens, 'completion_tokens' => $completionTokens],
-                    'citations' => $citations,
-                ]);
+        };
+        $finish = function (bool $upstreamFailed = false) use ($session, $send, $persistAssistant, &$settled, &$citations, &$promptTokens, &$completionTokens, $conversationId, $plan): void {
+            if ($settled) {
+                return;
             }
-            $session->close($persisted && !$upstreamFailed ? StreamCloseReason::Completed : StreamCloseReason::Failed);
+            $persisted = $persistAssistant->__invoke();
+            if (!$persisted) {
+                $session->close(StreamCloseReason::Failed);
+                return;
+            }
+            $send->__invoke('done', [
+                'conversation_id' => (string) $conversationId,
+                'agent_key' => $plan->agent->key,
+                'usage' => ['prompt_tokens' => $promptTokens, 'completion_tokens' => $completionTokens],
+                'citations' => $citations,
+            ]);
+            $session->close(!$upstreamFailed ? StreamCloseReason::Completed : StreamCloseReason::Failed);
         };
         $toolContext = new AiToolContext($orgId, $actorId, $requestId, $plan->agent->key, $plan->agent->knowledgeScopes);
         $policy = $plan->policy();
@@ -212,12 +222,15 @@ final class AiStreamService
         $timerId = $this->ticker->every(0.05, function () use ($connection): void {
             $connection->tick();
         });
-        $session->addCloseListener(function () use (&$timerId, $connection): void {
+        $session->addCloseListener(function (StreamCloseReason $reason) use (&$timerId, $connection, &$settled, &$answer, &$citations, $persistAssistant): void {
             if (is_int($timerId)) {
                 $this->ticker->cancel($timerId);
                 $timerId = null;
             }
             $connection->close();
+            if ($reason === StreamCloseReason::ClientGone && !$settled && ($answer !== '' || $citations !== [])) {
+                $persistAssistant->__invoke();
+            }
         });
     }
     /**

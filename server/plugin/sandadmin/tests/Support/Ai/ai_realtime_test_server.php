@@ -99,6 +99,17 @@ if (str_contains($input, '超大事件')) {
     return;
 }
 
+if (str_contains($input, '中途停止')) {
+    $send(['choices' => [['delta' => ['content' => '你好'], 'finish_reason' => null]]]);
+    sleep(2);
+    $send(['choices' => [['delta' => ['content' => '，老板'], 'finish_reason' => null]]]);
+    $send(['choices' => [['delta' => new stdClass(), 'finish_reason' => 'stop']]]);
+    $send(['choices' => [], 'usage' => ['prompt_tokens' => 11, 'completion_tokens' => 4]]);
+    echo "data: [DONE]\n\n";
+    flush();
+    return;
+}
+
 if (!str_contains($input, '请查询')) {
     $send(['choices' => [['delta' => ['content' => '你好'], 'finish_reason' => null]]]);
     $send(['choices' => [['delta' => ['content' => '，老板'], 'finish_reason' => null]]]);

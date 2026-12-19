@@ -396,6 +396,48 @@ final class AiRealtimeIntegrationTest extends TestCase
             self::assertSame(0, $disconnectSupervisor->activeCount(), '客户端断开后必须撤出流式账本');
             fclose($disconnectPeer);
 
+            $partialConversation = $factory->conversations->create(1, $actorOne, [
+                'provider_id' => $provider['id'],
+                'title' => '中途停止验证',
+            ]);
+            self::assertIsString($partialConversation['id']);
+            [$partialPeer, $partialTicker, $partialSupervisor, $partialSession, $partialConnection] = $this->openStream(
+                $factory,
+                $conn,
+                (int) $partialConversation['id'],
+                $actorOne,
+                '中途停止',
+            );
+            $partialFrames = '';
+            for ($round = 0; $round < 100 && !str_contains($partialFrames, 'event: delta'); $round++) {
+                usleep(10000);
+                $partialTicker->advance(0.05);
+                while (true) {
+                    $chunk = fread($partialPeer, 8192);
+                    if ($chunk === false || $chunk === '') {
+                        break;
+                    }
+                    $partialFrames .= $chunk;
+                }
+            }
+            self::assertStringContainsString('event: delta', $partialFrames, '先收到半截回答再模拟客户端断开');
+            $close = $partialConnection->onClose;
+            self::assertInstanceOf(\Closure::class, $close);
+            $close($partialConnection);
+            self::assertTrue($partialSession->isClosed());
+            $partialTicker->advance(1.0);
+            self::assertSame(0, $partialSupervisor->activeCount());
+            fclose($partialPeer);
+            $partialMessages = $factory->conversations->messages(1, $actorOne, (int) $partialConversation['id'], ['limit' => 10]);
+            $partialAssistant = null;
+            foreach ($partialMessages['items'] as $item) {
+                if ($item['role'] === 'assistant') {
+                    $partialAssistant = $item;
+                }
+            }
+            self::assertIsArray($partialAssistant, '客户端断开时已收到的半截回答必须留在历史里');
+            self::assertSame('你好', $partialAssistant['content']);
+
             $messages = $factory->conversations->messages(1, $actorOne, (int) $conversation['id'], ['limit' => 10]);
             self::assertCount(8, $messages['items']);
             $assistant = null;
