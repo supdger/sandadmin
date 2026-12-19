@@ -111,6 +111,14 @@ try {
         throw new RuntimeException('非法依赖区间未被体检拦截');
     }
     file_put_contents($manifestFile, $manifestRaw);
+    $manifest = json_decode((string) $manifestRaw, true);
+    $manifest['migrations']['directories']['pgsql'] = '';
+    file_put_contents($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    $lines = [];
+    $status = runCommand($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), $lines);
+    if ($status === 0) {
+        throw new RuntimeException('空迁移目录未被体检拦截');
+    }
 
     $migrationRoot = $pluginDir . '/database/migrations';
     foreach (['pgsql', 'mysql'] as $database) {

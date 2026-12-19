@@ -85,6 +85,11 @@ function pluginStem(string $app): string
     return str_replace('-', '_', $stem);
 }
 
+function validMigrationDirectory(string $directory): bool
+{
+    return preg_match('#^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$#', $directory) === 1;
+}
+
 /** @return list<string> */
 function migrationDirectories(string $pluginDir): array
 {
@@ -96,10 +101,10 @@ function migrationDirectories(string $pluginDir): array
         $declared = $manifest['migrations']['directories'] ?? null;
         if (is_array($declared)) {
             foreach ($declared as $directory) {
-                if (!is_string($directory) || $directory === '' || str_starts_with($directory, '/') || str_contains($directory, '..')) {
+                if (!is_string($directory) || !validMigrationDirectory($directory)) {
                     continue;
                 }
-                $directories[] = trim($directory, '/');
+                $directories[] = $directory;
             }
         }
     }
@@ -211,8 +216,8 @@ function checkManifest(string $pluginDir, array &$problems): void
                 addProblem($problems, '数据库 ' . $database . ' 缺少已声明的迁移目录');
                 continue;
             }
-            if (str_starts_with($relative, '/') || str_contains($relative, '..')) {
-                addProblem($problems, '数据库 ' . $database . ' 的迁移目录必须是插件内相对路径');
+            if (!validMigrationDirectory($relative)) {
+                addProblem($problems, '数据库 ' . $database . ' 的迁移目录必须是插件内非空相对路径');
                 continue;
             }
             if (!is_dir($pluginDir . '/' . $relative)) {
