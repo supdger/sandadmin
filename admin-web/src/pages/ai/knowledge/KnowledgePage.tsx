@@ -215,9 +215,7 @@ export function KnowledgePage() {
       title: t('searchPanel.columns.snippet'),
       dataIndex: 'snippet',
       render: (value) => (
-        <Typography.Paragraph style={{ margin: 0 }} ellipsis={{ rows: 3, expandable: true }}>
-          {String(value ?? '')}
-        </Typography.Paragraph>
+        <Typography.Paragraph style={{ margin: 0 }}>{String(value ?? '')}</Typography.Paragraph>
       ),
     },
   ];
