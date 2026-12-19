@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router';
 
 import { getWorkbenchNotices, type DashboardNotice } from '@/api/v1/dashboard';
 import { isNetworkFailure } from '@/lib/networkFailure';
+import { PATH_SYSTEM_AI_PROVIDERS } from '@/routes/paths';
 import { listOrEmpty } from './listOrEmpty';
 import { LoadError } from './LoadError';
 
@@ -82,7 +83,12 @@ export function NoticeBanner() {
           {noticeText(t, first)}
         </Typography.Text>
         {action ? (
-          <Button size="small" onClick={() => navigate(action.link)}>
+          <Button
+            size="small"
+            onClick={() =>
+              navigate(first.text_key === 'aiProviderMissing' ? PATH_SYSTEM_AI_PROVIDERS : action.link)
+            }
+          >
             {actionLabel(t, first)}
           </Button>
         ) : null}
