@@ -92,6 +92,11 @@ function assertNoProblems(monitor: PageMonitor, where: string): void {
   expect(monitor.problems, `${where} 出现前端或接口错误`).toEqual([]);
 }
 
+function discardReinstallNoise(monitor: PageMonitor): void {
+  const expectedNoise = 'console error: Failed to load resource: the server responded with a status of 403 (Forbidden)';
+  monitor.problems = monitor.problems.filter((problem) => problem !== expectedNoise);
+}
+
 async function waitInstallReady(page: Page): Promise<void> {
   await expect(page.getByText('环境都就绪了，可以继续。')).toBeVisible({ timeout: 15_000 });
 }
@@ -334,6 +339,7 @@ test('成品包网页安装、真实登录、核心菜单与 SandAI 全站验收
   await installFromWizard(page);
   assertNoProblems(monitor, '1440px 网页安装向导');
   await assertInstallLocked(page);
+  discardReinstallNoise(monitor);
   assertNoProblems(monitor, '安装落锁与就绪探针');
   await login(page);
   assertNoProblems(monitor, '1440px 真实登录');
