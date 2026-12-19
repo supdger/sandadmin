@@ -158,6 +158,18 @@ export function RolePermissionPage() {
   const readonly = Boolean(permissions.data?.readonly) || !canUpdate;
   const isSuper = Boolean(role.data?.is_super);
 
+  const treeCodes = useMemo(() => {
+    const codes = new Set<string>();
+    for (const group of tree.data?.items ?? []) {
+      for (const menu of group.menus) {
+        for (const action of menu.actions) {
+          codes.add(action.code);
+        }
+      }
+    }
+    return codes;
+  }, [tree.data]);
+
   const refreshPermissions = () => {
     void queryClient.invalidateQueries({
       queryKey: ['rbac', 'role-permissions', roleId],
@@ -170,7 +182,7 @@ export function RolePermissionPage() {
       saveRolePermissions(roleId, {
         data_scope: permScope,
         dept_ids: permScope === 'custom' ? deptIds : [],
-        permission_codes: Array.from(selected),
+        permission_codes: Array.from(selected).filter((code) => treeCodes.has(code)),
         base_version: baseVersion,
       }),
     onSuccess: (result) => {
