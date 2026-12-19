@@ -177,7 +177,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         // 标识符）；宿主只认控制器数组，插件生成表只认 PluginHttpEntry::callback。
         foreach (routeCallSites($content) as $site) {
             $tail = substr($content, $site['offset']);
-            if (!generatedRouteCallShapeIsValid($tail, $isPluginRoute)) {
+            if (!routeShapeIsValid($tail, $isPluginRoute)) {
                 $violations[] = "{$rel}:{$site['line']} 未识别的 Route::{$site['method']} 形态，门禁无法对账";
             }
         }
@@ -815,7 +815,7 @@ function generatedRouteSource(string $rel): string
 }
 
 /** 生成路由调用形状：宿主控制器数组与插件静态入口严格分开，互不混用。 */
-function generatedRouteCallShapeIsValid(string $tail, bool $pluginRoute): bool
+function routeShapeIsValid(string $tail, bool $pluginRoute): bool
 {
     $methods = implode('|', ROUTE_METHODS);
     if ($pluginRoute) {

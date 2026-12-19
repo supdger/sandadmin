@@ -36,7 +36,9 @@ final class AiExtensionRegistrar
             throw new \InvalidArgumentException('AI 扩展插件标识非法或与宿主保留标识冲突');
         }
         $canonical = ExtensionRules::canonicalPluginCode($normalized);
-        if ($canonical === 'sand_' || preg_match('/^[a-z][a-z0-9_]{0,31}$/', $canonical) !== 1) {
+        if (preg_match('/^[a-z]/', $normalized) !== 1
+            || $canonical === 'sand_'
+            || preg_match('/^[a-z][a-z0-9_]{0,31}$/', $canonical) !== 1) {
             throw new \InvalidArgumentException('AI 扩展插件标识非法或与宿主保留标识冲突');
         }
         $this->pluginCode = $canonical;

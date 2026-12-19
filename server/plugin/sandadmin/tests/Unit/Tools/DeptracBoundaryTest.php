@@ -12,13 +12,13 @@ use PHPUnit\Framework\TestCase;
 /** deptrac 插件边界回归：生成静态桥可调用 sample 插件，宿主其他类仍禁止反向依赖。 */
 final class DeptracBoundaryTest extends TestCase
 {
-    private string $tempDir = '';
+    private string $fixtureRoot = '';
 
     protected function tearDown(): void
     {
-        if ($this->tempDir !== '' && is_dir($this->tempDir)) {
-            self::removeTree($this->tempDir);
-            $this->tempDir = '';
+        if ($this->fixtureRoot !== '' && is_dir($this->fixtureRoot)) {
+            self::removeTree($this->fixtureRoot);
+            $this->fixtureRoot = '';
         }
     }
 
@@ -98,7 +98,7 @@ final class DeptracBoundaryTest extends TestCase
                 }
             }
             PHP);
-        $this->tempDir = $root;
+        $this->fixtureRoot = $root;
 
         return $root;
     }

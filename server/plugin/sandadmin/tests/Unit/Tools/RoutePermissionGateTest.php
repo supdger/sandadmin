@@ -67,8 +67,8 @@ final class RoutePermissionGateTest extends TestCase
     {
         $route = "Route::get('/api/admin/v1/plugin/sand-sample/notes', PluginHttpEntry::callback('GET', '/api/admin/v1/plugin/sand-sample/notes', 'plugin\\\\sample\\\\app\\\\controller\\\\NoteController::index'));";
 
-        self::assertTrue(generatedRouteCallShapeIsValid($route, true));
-        self::assertFalse(generatedRouteCallShapeIsValid($route, false));
+        self::assertTrue(routeShapeIsValid($route, true));
+        self::assertFalse(routeShapeIsValid($route, false));
         self::assertCount(1, routeCallSites('<?php ' . $route));
     }
 
@@ -76,8 +76,8 @@ final class RoutePermissionGateTest extends TestCase
     {
         $route = "Route::get('/api/admin/v1/plugin/sand-sample/notes', [NoteController::class, 'index']);";
 
-        self::assertTrue(generatedRouteCallShapeIsValid($route, false));
-        self::assertFalse(generatedRouteCallShapeIsValid($route, true));
+        self::assertTrue(routeShapeIsValid($route, false));
+        self::assertFalse(routeShapeIsValid($route, true));
     }
 
     public function testGeneratedRouteSourceSeparatesHostAndSamplePlugin(): void
@@ -93,7 +93,7 @@ final class RoutePermissionGateTest extends TestCase
         $sites = routeCallSites($source);
         self::assertCount(2, $sites);
         foreach ($sites as $site) {
-            self::assertTrue(generatedRouteCallShapeIsValid(substr($source, $site['offset']), true));
+            self::assertTrue(routeShapeIsValid(substr($source, $site['offset']), true));
         }
     }
 
