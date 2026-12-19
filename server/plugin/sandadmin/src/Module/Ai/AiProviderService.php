@@ -125,9 +125,20 @@ final readonly class AiProviderService
         $secret = $this->secret($config);
         $started = microtime(true);
         try {
+            $url = $this->modelsUrl($config->endpoint);
+            $parts = parse_url($url);
+            $scheme = is_array($parts) && is_string($parts['scheme'] ?? null) ? strtolower($parts['scheme']) : '';
+            $ips = $this->gate->resolve($url);
+            if ($scheme === 'http') {
+                foreach ($ips as $ip) {
+                    if (!OutboundAddressGate::isNonPublicIp($ip)) {
+                        throw new OutboundException('http_public_forbidden', 'ssrf');
+                    }
+                }
+            }
             $response = $this->client->request(new OutboundRequest(
                 'GET',
-                $this->modelsUrl($config->endpoint),
+                $url,
                 $this->headers($config->driver, $secret),
                 null,
                 1,
@@ -228,7 +239,7 @@ final readonly class AiProviderService
         }
         if ($scheme === 'http') {
             foreach ($ips as $ip) {
-                if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
+                if (!OutboundAddressGate::isNonPublicIp($ip)) {
                     throw AiModuleException::invalid(['endpoint' => [ErrorText::detail('ai_provider_endpoint_scheme_invalid')]]);
                 }
             }

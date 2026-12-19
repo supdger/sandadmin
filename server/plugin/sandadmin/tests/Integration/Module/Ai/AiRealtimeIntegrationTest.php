@@ -73,6 +73,7 @@ final class AiRealtimeIntegrationTest extends TestCase
                 'ai:org:index',
             ]);
             [$deptTwo, $roleTwo, $actorTwo] = $this->seedActor($conn, []);
+            [$deptThree, $roleThree, $actorMustChange] = $this->seedActor($conn, ['ai:provider:index'], true);
             $cleanup = [
                 ['sand_system_user', $actorOne],
                 ['sand_system_role', $roleOne],
@@ -80,6 +81,9 @@ final class AiRealtimeIntegrationTest extends TestCase
                 ['sand_system_user', $actorTwo],
                 ['sand_system_role', $roleTwo],
                 ['sand_system_dept', $deptTwo],
+                ['sand_system_user', $actorMustChange],
+                ['sand_system_role', $roleThree],
+                ['sand_system_dept', $deptThree],
             ];
 
             $secret = 'sk-live-123456789abcd';
@@ -223,7 +227,7 @@ final class AiRealtimeIntegrationTest extends TestCase
                 self::assertSame('NOT_FOUND', $error->errorCode);
             }
             $strictGate = new OutboundAddressGate();
-            foreach (['http://127.0.0.1', 'http://169.254.169.254/latest/meta-data'] as $forbiddenUrl) {
+            foreach (['http://127.0.0.1', 'http://169.254.169.254/latest/meta-data', 'http://[64:ff9b::169.254.169.254]/latest/meta-data'] as $forbiddenUrl) {
                 try {
                     $strictGate->resolve($forbiddenUrl);
                     self::fail($forbiddenUrl . ' 必须被默认闸门拒绝');
@@ -240,6 +244,14 @@ final class AiRealtimeIntegrationTest extends TestCase
             $deniedBody = json_decode($deniedResponse->rawBody(), true);
             self::assertIsArray($deniedBody);
             self::assertSame('PERMISSION_DENIED', $deniedBody['code'] ?? null);
+            $contexts->set(new RequestContext(new AuthenticatedUser((string) $actorMustChange, 1), 'req-ai-controller-must-change'));
+            $mustChangeResponse = $controller->providersIndex(self::httpRequest('GET', '/api/admin/v1/ai/providers'));
+            self::assertSame(403, $mustChangeResponse->getStatusCode());
+            $mustChangeBody = json_decode($mustChangeResponse->rawBody(), true);
+            self::assertIsArray($mustChangeBody);
+            self::assertSame('PERMISSION_DENIED', $mustChangeBody['code'] ?? null);
+            self::assertFalse($factory->permissions->inOrg(1, $actorMustChange));
+            self::assertFalse($factory->permissions->hasPermission(1, $actorMustChange, 'ai:provider:index'));
             $contexts->set(new RequestContext(new AuthenticatedUser((string) $actorOne, 1), 'req-ai-controller-ok'));
             $listResponse = $controller->providersIndex(self::httpRequest('GET', '/api/admin/v1/ai/providers'));
             self::assertSame(200, $listResponse->getStatusCode());
@@ -593,7 +605,7 @@ final class AiRealtimeIntegrationTest extends TestCase
      *
      * @return array{int, int, int}
      */
-    private function seedActor(Connection $conn, array $permissions): array
+    private function seedActor(Connection $conn, array $permissions, bool $mustChangePassword = false): array
     {
         $suffix = bin2hex(random_bytes(4));
         $conn->insert('sand_system_dept', ['name' => 'ai' . $suffix]);
@@ -609,6 +621,12 @@ final class AiRealtimeIntegrationTest extends TestCase
             'status' => 1,
         ]);
         $actorId = (int) $conn->lastInsertId();
+        if ($mustChangePassword) {
+            $conn->executeStatement(
+                "UPDATE sand_system_user SET must_change_password = true, must_change_reason = 'temp' WHERE id = :id",
+                ['id' => $actorId],
+            );
+        }
         $conn->insert('sand_system_user_role', ['user_id' => $actorId, 'role_id' => $roleId]);
         foreach ($permissions as $permission) {
             $conn->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => $permission]);

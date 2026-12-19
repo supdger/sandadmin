@@ -55,7 +55,8 @@ final readonly class DatabasePermissionProbe implements AiPermissionProbe
     private function activeActor(int $actorId): ?array
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT is_super, status FROM sand_system_user WHERE id = :actor AND delete_time IS NULL',
+            'SELECT is_super, status, must_change_password FROM sand_system_user'
+            . ' WHERE id = :actor AND delete_time IS NULL AND must_change_password = FALSE',
             ['actor' => $actorId],
         );
         if ($row === false) {
@@ -65,8 +66,16 @@ final readonly class DatabasePermissionProbe implements AiPermissionProbe
         if (!is_numeric($status) || (int) $status !== 1) {
             return null;
         }
+        if (self::truthy($row['must_change_password'] ?? false)) {
+            return null;
+        }
         $super = $row['is_super'] ?? false;
 
-        return ['super' => $super === true || $super === 1 || $super === '1' || $super === 't'];
+        return ['super' => self::truthy($super)];
+    }
+
+    private static function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
     }
 }

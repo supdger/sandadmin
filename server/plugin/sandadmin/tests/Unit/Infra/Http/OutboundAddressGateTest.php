@@ -108,6 +108,31 @@ final class OutboundAddressGateTest extends TestCase
         ], $this->gate());
     }
 
+    public function testNat64SiitAndSpecialIpv6Blocked(): void
+    {
+        $specialIps = [
+            '64:ff9b::169.254.169.254',
+            '64:ff9b::10.0.0.1',
+            '64:ff9b:1::10.0.0.1',
+            '::ffff:0:169.254.169.254',
+            '2002:a9fe:a9fe::1',
+            '2002:7f00:0001::1',
+            '2001::1',
+            '2001:1ff::1',
+            '100::1',
+            'fec0::1',
+        ];
+        $urls = [];
+        foreach ($specialIps as $ip) {
+            self::assertTrue(OutboundAddressGate::isNonPublicIp($ip), '特殊保留 IPv6 必须判定为非公网：' . $ip);
+            $urls[] = 'http://[' . $ip . ']/';
+            $urls[] = 'https://[' . $ip . ']/';
+        }
+        $this->assertAllBlocked($urls, $this->gate());
+        self::assertFalse(OutboundAddressGate::isNonPublicIp('8.8.8.8'));
+        self::assertFalse(OutboundAddressGate::isNonPublicIp('2606:4700:4700::1111'));
+    }
+
     public function testPublicIpv6Allowed(): void
     {
         $gate = $this->gate();
