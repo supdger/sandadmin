@@ -81,7 +81,7 @@ try {
         $php . ' ' . escapeshellarg($init) . ' sand-demo --with-ai --dir=' . escapeshellarg($pluginDir),
         '插件骨架生成',
     );
-    foreach (['manifest.json', 'src/AiExtension.php', 'config/route.php', 'database/migrations/0001_create_record.sql', 'tests/ExampleTest.php'] as $relative) {
+    foreach (['manifest.json', 'src/AiExtension.php', 'config/ai.php', 'config/route.php', 'database/migrations/0001_create_record.sql', 'tests/ExampleTest.php'] as $relative) {
         if (!is_file($pluginDir . '/' . $relative)) {
             throw new RuntimeException('生成结果缺少：' . $relative);
         }
@@ -102,11 +102,15 @@ try {
         throw new RuntimeException('缺少宿主依赖，无法校验 SandAI 扩展骨架：server/vendor/autoload.php');
     }
     require_once $hostAutoload;
-    require_once $pluginDir . '/src/RecordSearchTool.php';
-    require_once $pluginDir . '/src/AiExtension.php';
-    $extension = new \plugin\sanddemo\src\AiExtension();
+    require_once $pluginDir . '/src/autoload.php';
+    $aiConfig = require $pluginDir . '/config/ai.php';
+    if (!is_array($aiConfig)) {
+        throw new RuntimeException('生成的 SandAI 配置必须返回数组');
+    }
+    $catalog = Sandadmin\Module\Ai\AiExtensionCatalog::fromPluginConfig(['sand-demo' => ['ai' => $aiConfig]]);
+    $extension = $catalog->extensions[0] ?? null;
     if (!$extension instanceof Sandadmin\Domain\Ai\AiExtension) {
-        throw new RuntimeException('生成的 SandAI 扩展未实现宿主接口');
+        throw new RuntimeException('生成的 SandAI 配置未能装载扩展实例');
     }
     $tools = new Sandadmin\Domain\Ai\AiToolRegistry();
     $agents = new Sandadmin\Domain\Ai\AiAgentRegistry($tools);

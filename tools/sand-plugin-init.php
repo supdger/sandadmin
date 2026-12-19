@@ -73,7 +73,7 @@ function copyTree(string $source, string $target, array $replaces, bool $withAi)
             continue;
         }
         $relative = substr($item->getPathname(), strlen($source) + 1);
-        if (!$withAi && in_array($relative, ['src/AiExtension.php.tpl', 'src/RecordSearchTool.php.tpl'], true)) {
+        if (!$withAi && in_array($relative, ['src/AiExtension.php.tpl', 'src/RecordSearchTool.php.tpl', 'config/ai.php.tpl'], true)) {
             continue;
         }
         $outName = preg_replace('/\.tpl$/', '', $relative);
