@@ -13,11 +13,14 @@ x-error-catalog:
   VALIDATION_FAILED:   {http_status: 422, summary: 请求内容有误，请按提示修改, common: true, note: 装配层部分路径按 400 返回，取值语义不变}
   UNAUTHENTICATED:     {http_status: 401, summary: 请先登录, common: true}
   PERMISSION_DENIED:   {http_status: 403, summary: 你没有权限做这个操作, common: true}
-  CSRF_REJECTED:       {http_status: 403, summary: 请求未通过来源安全校验, common: true, note: 全局 CsrfMiddleware 对 /api/admin/v1 写操作发出}
+  CSRF_REJECTED:       {http_status: 403, summary: 请求未通过来源安全校验, common: true, note: 全局 CsrfMiddleware 对 /api/admin/v1 写操作发出；首次安装接口由安装控制器发出}
   RATE_LIMITED:        {http_status: 429, summary: 请求太频繁，请稍后再试, common: true, note: 全局限流中间件发出并带 Retry-After}
   INTERNAL_ERROR:      {http_status: 500, summary: 系统出了点问题，请稍后再试, common: true}
   DEPENDENCY_UNAVAILABLE: {http_status: 503, summary: 依赖服务暂时不可用}
   WRITE_OUTCOME_UNKNOWN: {http_status: 503, summary: 写入结果不能确认，请先核对后再重试}
+  DB_CONNECTION_FAILED: {http_status: 422, summary: 数据库连接失败，请检查填写内容}
+  SETUP_ALREADY_INSTALLED: {http_status: 409, summary: 系统已经安装，不能重复安装}
+  SETUP_IN_PROGRESS: {http_status: 409, summary: 已有安装正在进行，请稍后再试}
   SESSION_EXPIRED:     {http_status: 401, summary: 登录已过期，请重新登录, note: B2 链预留}
   CREDENTIAL_INVALID:  {http_status: 401, summary: 用户名或密码不正确}
   CAPTCHA_INVALID:     {http_status: 422, summary: 验证码不正确或已过期}
@@ -305,6 +308,52 @@ paths:
       responses:
         '200': {description: Prometheus 文本应答（非契约信封）}
         '403': {description: 非回环抓取或 Bearer 令牌不匹配}
+
+  # ── 首次网页安装向导（Sandadmin\Http\SetupController）──
+  /api/setup/status:
+    get:
+      operationId: setupStatus
+      summary: 查询安装状态
+      description: >-
+        返回 install.lock 与初始管理员检查结果；锁文件或有效超级管理员任一存在即视为已安装，
+        已安装后所有写接口拒绝重装。首次安装专用公开端点，不属于 /api/admin/v1 会话面；调用必须携带 X-Requested-With 值为 XMLHttpRequest 的标记头。
+      tags: [setup]
+      x-handler: 'Sandadmin\Http\SetupController::status'
+      x-permission: public
+      responses: {'200': {description: 契约信封}}
+  /api/setup/env-check:
+    get:
+      operationId: setupEnvCheck
+      summary: 安装前环境检查
+      description: 检查 PHP 版本、数据库驱动、必需扩展与配置/运行目录写权限，逐项返回中文说明；调用必须携带 X-Requested-With 值为 XMLHttpRequest 的标记头。
+      tags: [setup]
+      x-handler: 'Sandadmin\Http\SetupController::envCheck'
+      x-permission: public
+      responses: {'200': {description: 契约信封}}
+  /api/setup/test-db:
+    post:
+      operationId: setupTestDb
+      summary: 测试安装数据库连接
+      description: >-
+        以 3 秒连接超时测试 PostgreSQL 15+ 或 MySQL 8.4+ 连接；响应与日志不得回显数据库密码。
+        调用必须携带 X-Requested-With 值为 XMLHttpRequest 的标记头；已安装后返回 409 拒绝重放。
+      tags: [setup]
+      x-handler: 'Sandadmin\Http\SetupController::testDb'
+      x-permission: public
+      x-error-codes: [VALIDATION_FAILED, DB_CONNECTION_FAILED, SETUP_ALREADY_INSTALLED]
+      responses: {'200': {description: 契约信封}}
+  /api/setup/install:
+    post:
+      operationId: setupInstall
+      summary: 执行首次安装
+      description: >-
+        生成精简 .env 与随机密钥，执行宿主核心迁移，创建初始管理员并写入 runtime/install.lock；
+        成功后通知 webman 优雅重载以接管新配置。调用必须携带 X-Requested-With 值为 XMLHttpRequest 的标记头；已安装或安装进行中返回 409。
+      tags: [setup]
+      x-handler: 'Sandadmin\Http\SetupController::install'
+      x-permission: public
+      x-error-codes: [VALIDATION_FAILED, DB_CONNECTION_FAILED, SETUP_ALREADY_INSTALLED, SETUP_IN_PROGRESS]
+      responses: {'200': {description: 契约信封}}
 
   # ── 文件（Sandadmin\Http\FileController）──
   /api/admin/v1/files:

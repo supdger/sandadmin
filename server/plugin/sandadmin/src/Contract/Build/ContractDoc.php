@@ -71,6 +71,9 @@ final class ContractDoc
     private const TOOL_NAME_PATTERN = '/^[A-Za-z0-9_-]{1,64}$/';
     private const ROUTE_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'];
     private const V1_PREFIX = '/api/admin/v1';
+    // 宿主首次安装专用前缀：未安装时没有数据库与后台会话，不能归入 v1 管理面；
+    // 只允许 host 契约声明，插件一律不许占用。
+    private const SETUP_PREFIX = '/api/setup/';
     // 宿主独占的存活探针前缀（3i HR5-a）：/health/live 不进 v1 业务面，
     // 只允许 host 契约在此前缀下声明，插件契约一律不许。
     private const HEALTH_PREFIX = '/health/';
@@ -326,8 +329,9 @@ final class ContractDoc
         foreach ($raw as $path => $item) {
             $routePath = (string) $path;
             $isHealthPath = $source === 'host' && str_starts_with($routePath, self::HEALTH_PREFIX);
-            if (!str_starts_with($routePath, self::V1_PREFIX) && !$isHealthPath) {
-                $problems[] = "{$source}: 路径 {$routePath} 不在 " . self::V1_PREFIX . ' 或 ' . self::HEALTH_PREFIX . ' 前缀下';
+            $isSetupPath = $source === 'host' && str_starts_with($routePath, self::SETUP_PREFIX);
+            if (!str_starts_with($routePath, self::V1_PREFIX) && !$isHealthPath && !$isSetupPath) {
+                $problems[] = "{$source}: 路径 {$routePath} 不在 " . self::V1_PREFIX . '、' . self::SETUP_PREFIX . ' 或 ' . self::HEALTH_PREFIX . ' 前缀下';
                 continue;
             }
             if ($source !== 'host') {

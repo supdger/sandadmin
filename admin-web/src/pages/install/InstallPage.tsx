@@ -1,87 +1,68 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import {
   Banner,
   Button,
   Card,
   Descriptions,
-  Form,
-  Progress,
+  Input,
+  Select,
   Steps,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconSemiLogo, IconTickCircle } from '@douyinfe/semi-icons';
-import type { FormApi } from '@douyinfe/semi-ui/lib/es/form';
+import { IconAlertTriangle, IconSemiLogo, IconTickCircle } from '@douyinfe/semi-icons';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
-import { z } from 'zod';
 
-import { getInstallStatus, startInstall } from '@/api/install';
-import { getJob, type JobRun } from '@/api/jobs';
+import {
+  getEnvironmentCheck,
+  getInstallStatus,
+  installSystem,
+  testDatabase,
+  type DatabaseInput,
+} from '@/api/install';
 import { ErrorState } from '@/components/ErrorState';
 import { Loading } from '@/components/Loading';
 import { ResultPage } from '@/components/ResultPage';
 import { SystemErrorNotice } from '@/components/SystemErrorNotice';
 import { env } from '@/config/env';
-import { apiGet, ApiError } from '@/lib/apiClient';
+import { isAdminApiError } from '@/lib/adminClient';
 
-interface EnvCheckItem {
-  key: string;
-  name: string;
-  ok: boolean;
-  detail: string;
-}
-
-interface InstallDraft {
-  adminUsername: string;
-  adminNickname: string;
-  adminPassword: string;
-  /** Kept only so stepping back restores the confirm field; never sent to the API. */
-  adminConfirmPassword: string;
-  siteName: string;
+interface InstallDraft extends DatabaseInput {
+  admin_username: string;
+  admin_phone: string;
+  admin_nickname: string;
+  admin_password: string;
+  confirm_password: string;
 }
 
 const STEP_ENV = 0;
-const STEP_ADMIN = 1;
-const STEP_SITE = 2;
-const STEP_CONFIRM = 3;
+const STEP_DATA = 1;
+const STEP_FINISH = 2;
 
-// Fixed install-time admin password rule: at least 10 chars including one
-// letter and one digit. No mixed-case or symbol requirement.
-const ADMIN_PASSWORD_MIN_LENGTH = 10;
+const USERNAME_RE = /^[A-Za-z0-9_]{4,20}$/;
+const PHONE_RE = /^1\d{10}$/;
 const PASSWORD_LETTER_RE = /[A-Za-z]/;
 const PASSWORD_DIGIT_RE = /\d/;
 
-function isCompliantAdminPassword(value: string): boolean {
-  return (
-    value.length >= ADMIN_PASSWORD_MIN_LENGTH &&
-    PASSWORD_LETTER_RE.test(value) &&
-    PASSWORD_DIGIT_RE.test(value)
-  );
+function validPassword(value: string): boolean {
+  return value.length >= 10 && PASSWORD_LETTER_RE.test(value) && PASSWORD_DIGIT_RE.test(value);
 }
 
-// Mirrors the mock handler's key so a reload can resume the progress view.
-const JOB_STORAGE_KEY = 'mock.installJobId';
-
-function readStoredJobId(): string | null {
-  try {
-    return window.localStorage.getItem(JOB_STORAGE_KEY);
-  } catch {
-    return null;
-  }
+function databaseInput(draft: InstallDraft): DatabaseInput {
+  return {
+    db_type: draft.db_type,
+    db_host: draft.db_host.trim(),
+    db_port: draft.db_port.trim(),
+    db_name: draft.db_name.trim(),
+    db_user: draft.db_user.trim(),
+    db_password: draft.db_password,
+  };
 }
 
-function storeJobId(jobId: string | null): void {
-  try {
-    if (jobId) {
-      window.localStorage.setItem(JOB_STORAGE_KEY, jobId);
-    } else {
-      window.localStorage.removeItem(JOB_STORAGE_KEY);
-    }
-  } catch {
-    // storage unavailable — resume-after-reload just won't work
-  }
+function databaseFingerprint(input: DatabaseInput): string {
+  return JSON.stringify(input);
 }
 
 export default function InstallPage() {
@@ -96,104 +77,120 @@ export default function InstallPage() {
 
   const [current, setCurrent] = useState(STEP_ENV);
   const [draft, setDraft] = useState<InstallDraft>({
-    adminUsername: '',
-    adminNickname: '',
-    adminPassword: '',
-    adminConfirmPassword: '',
-    siteName: env.appName,
+    db_type: 'pgsql',
+    db_host: '127.0.0.1',
+    db_port: '5432',
+    db_name: 'sandadmin',
+    db_user: 'sandadmin',
+    db_password: '',
+    admin_username: 'admin',
+    admin_phone: '',
+    admin_nickname: '',
+    admin_password: '',
+    confirm_password: '',
   });
-  const [jobId, setJobId] = useState<string | null>(() => readStoredJobId());
-  const [startError, setStartError] = useState<unknown>(null);
-  const [starting, setStarting] = useState(false);
-  // Live copy of the admin-step form values, used to gate the next button.
-  const [adminValues, setAdminValues] = useState<Record<string, unknown>>({});
+  const [testState, setTestState] = useState<{
+    status: 'idle' | 'testing' | 'success' | 'error';
+    fingerprint: string;
+    message: string;
+  }>({ status: 'idle', fingerprint: '', message: '' });
+  const [installError, setInstallError] = useState<string | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [installDone, setInstallDone] = useState(false);
 
   const envQuery = useQuery({
     queryKey: ['install', 'environment'],
-    queryFn: () => apiGet<EnvCheckItem[]>('/install/environment'),
-    enabled: current === STEP_ENV,
+    queryFn: getEnvironmentCheck,
+    enabled: current === STEP_ENV && statusQuery.data?.installed === false,
     retry: false,
   });
 
-  const jobQuery = useQuery({
-    queryKey: ['install', 'job', jobId],
-    queryFn: () => getJob(jobId as string),
-    enabled: Boolean(jobId),
-    refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      return status === 'success' || status === 'failed' ? false : 1000;
-    },
-  });
-
-  const job: JobRun | undefined = jobQuery.data;
+  useEffect(() => {
+    if (statusQuery.data?.installed === true) {
+      navigate('/login', { replace: true });
+    }
+  }, [navigate, statusQuery.data?.installed]);
 
   useEffect(() => {
-    if (job?.status === 'success') {
-      storeJobId(null);
-      navigate('/result/success', {
-        replace: true,
-        state: {
-          title: t('result.title'),
-          description: t('result.description'),
-          next: '/login',
-        },
-      });
+    if (!installDone) {
+      return undefined;
     }
-  }, [job?.status, navigate, t]);
+    const timer = window.setTimeout(() => navigate('/login', { replace: true }), 1200);
+    return () => window.clearTimeout(timer);
+  }, [installDone, navigate]);
 
-  const adminSchema = useMemo(
-    () =>
-      z
-        .object({
-          adminUsername: z.string().trim().min(1, t('admin.required')),
-          adminNickname: z.string().trim().min(1, t('admin.required')),
-          adminPassword: z
-            .string()
-            .min(1, t('admin.required'))
-            .refine(isCompliantAdminPassword, t('admin.passwordRule')),
-          confirmPassword: z.string().min(1, t('admin.required')),
-        })
-        .refine((d) => d.adminPassword === d.confirmPassword, {
-          path: ['confirmPassword'],
-          message: t('admin.mismatch'),
-        }),
-    [t],
-  );
+  const dbInput = useMemo(() => databaseInput(draft), [draft]);
+  const fingerprint = useMemo(() => databaseFingerprint(dbInput), [dbInput]);
 
-  const adminFormApi = useRef<FormApi<Record<string, unknown>> | null>(null);
-  const siteFormApi = useRef<FormApi<Record<string, unknown>> | null>(null);
+  const portNumber = Number(dbInput.db_port);
+  const databaseValid =
+    dbInput.db_host !== '' &&
+    /^\d+$/.test(dbInput.db_port) &&
+    portNumber >= 1 &&
+    portNumber <= 65535 &&
+    dbInput.db_name !== '' &&
+    dbInput.db_user !== '';
+  const usernameValid = USERNAME_RE.test(draft.admin_username.trim());
+  const phoneValid = PHONE_RE.test(draft.admin_phone.trim());
+  const nicknameValid =
+    draft.admin_nickname.trim().length >= 1 && draft.admin_nickname.trim().length <= 20;
+  const passwordValid = validPassword(draft.admin_password);
+  const confirmMatches = draft.admin_password === draft.confirm_password;
+  const adminValid = usernameValid && phoneValid && nicknameValid && passwordValid && confirmMatches;
+  const connectionTested = testState.status === 'success' && testState.fingerprint === fingerprint;
+  const canContinue = databaseValid && adminValid && connectionTested;
 
-  const beginInstall = async () => {
-    setStartError(null);
-    setStarting(true);
+  const updateDraft = (patch: Partial<InstallDraft>) => {
+    setDraft((old) => ({ ...old, ...patch }));
+  };
+
+  const changeDatabaseType = (value: unknown) => {
+    const nextType = String(value) === 'mysql' ? 'mysql' : 'pgsql';
+    setDraft((old) => {
+      const usesDefaultPort = old.db_port === '3306' || old.db_port === '5432';
+      return {
+        ...old,
+        db_type: nextType,
+        db_port: usesDefaultPort ? (nextType === 'mysql' ? '3306' : '5432') : old.db_port,
+      };
+    });
+  };
+
+  const runConnectionTest = async () => {
+    setTestState({ status: 'testing', fingerprint, message: '' });
     try {
-      const { jobId: nextJobId } = await startInstall({
-        adminUsername: draft.adminUsername,
-        adminPassword: draft.adminPassword,
-        adminNickname: draft.adminNickname,
-        siteName: draft.siteName.trim() || undefined,
+      const result = await testDatabase(dbInput);
+      setTestState({
+        status: 'success',
+        fingerprint,
+        message: t('database.testOk', { driver: result.driver, version: result.server_version }),
       });
-      storeJobId(nextJobId);
-      setJobId(nextJobId);
-    } catch (e) {
-      setStartError(e);
-    } finally {
-      setStarting(false);
+    } catch (error) {
+      setTestState({
+        status: 'error',
+        fingerprint,
+        message: isAdminApiError(error) ? error.message : t('database.invalid'),
+      });
     }
   };
 
-  // The admin form remounts with initValues from the draft on every visit;
-  // re-sync the tracked values so the disabled state matches what is shown.
-  const goToStep = (step: number) => {
-    if (step === STEP_ADMIN) {
-      setAdminValues({
-        adminUsername: draft.adminUsername,
-        adminNickname: draft.adminNickname,
-        adminPassword: draft.adminPassword,
-        confirmPassword: draft.adminConfirmPassword,
+  const beginInstall = async () => {
+    setInstallError(null);
+    setInstalling(true);
+    try {
+      await installSystem({
+        ...dbInput,
+        admin_username: draft.admin_username.trim(),
+        admin_phone: draft.admin_phone.trim(),
+        admin_nickname: draft.admin_nickname.trim(),
+        admin_password: draft.admin_password,
       });
+      setInstallDone(true);
+    } catch (error) {
+      setInstallError(isAdminApiError(error) ? error.message : t('finish.failed'));
+    } finally {
+      setInstalling(false);
     }
-    setCurrent(step);
   };
 
   if (statusQuery.isPending) {
@@ -213,17 +210,14 @@ export default function InstallPage() {
 
   if (statusQuery.data?.installed) {
     return (
-      <div
-        className="flex min-h-screen items-center justify-center"
-        style={{ background: 'var(--semi-color-bg-0)' }}
-      >
+      <div className="flex min-h-screen items-center justify-center" style={{ background: 'var(--semi-color-bg-0)' }}>
         <Card style={{ width: 560 }}>
           <ResultPage
             status="success"
             title={t('installed.title')}
             description={t('installed.description')}
             extra={
-              <Button theme="solid" type="primary" onClick={() => navigate('/login')}>
+              <Button theme="solid" type="primary" onClick={() => navigate('/login', { replace: true })}>
                 {t('installed.goLogin')}
               </Button>
             }
@@ -233,12 +227,12 @@ export default function InstallPage() {
     );
   }
 
-  const pageShell = (children: React.ReactNode) => (
-    <div
-      className="flex min-h-screen justify-center py-10"
-      style={{ background: 'var(--semi-color-bg-0)' }}
-    >
-      <Card style={{ width: 640 }} shadows="hover">
+  const envItems = envQuery.data?.items ?? [];
+  const envAllOk = envQuery.data?.passed === true;
+
+  const shell = (children: React.ReactNode) => (
+    <div className="flex min-h-screen justify-center py-10" style={{ background: 'var(--semi-color-bg-0)' }}>
+      <Card style={{ width: 720 }} shadows="hover">
         <div className="flex items-center gap-2 pb-4">
           {env.appLogo ? (
             <img src={env.appLogo} alt={env.appName} style={{ height: 36 }} />
@@ -259,65 +253,34 @@ export default function InstallPage() {
     </div>
   );
 
-  // Progress view replaces the wizard once the job exists.
-  if (jobId) {
-    return pageShell(
-      <div className="flex flex-col gap-4">
-        <Typography.Title heading={5} style={{ margin: 0 }}>
-          {t('progress.title')}
-        </Typography.Title>
-        <Typography.Text type="secondary" size="small" data-testid="job-stage">
-          {job ? t('progress.stage', { stage: job.stage }) : t('progress.title')}
-        </Typography.Text>
-        <Progress percent={job?.progress ?? 0} showInfo aria-label="install-progress" />
-        {job?.status === 'failed' ? (
-          <div className="flex flex-col gap-3">
-            <Banner
-              type="danger"
-              fullMode={false}
-              description={t('failed.reason', { reason: job.error ?? '' })}
-              closeIcon={null}
-            />
-            <div>
-              <Button
-                theme="solid"
-                type="primary"
-                onClick={() => {
-                  storeJobId(null);
-                  setJobId(null);
-                  setCurrent(STEP_CONFIRM);
-                }}
-              >
-                {t('failed.retry')}
-              </Button>
-            </div>
-          </div>
-        ) : null}
-      </div>,
+  if (installDone) {
+    return shell(
+      <ResultPage
+        status="success"
+        title={t('finish.successTitle')}
+        description={t('finish.successDescription')}
+        extra={
+          <Button theme="solid" type="primary" onClick={() => navigate('/login', { replace: true })}>
+            {t('finish.goLogin')}
+          </Button>
+        }
+      />,
     );
   }
 
-  const envItems = envQuery.data ?? [];
-  const envAllOk = envItems.length > 0 && envItems.every((item) => item.ok);
+  const fieldError = (show: boolean, message: string) =>
+    show ? (
+      <Typography.Text type="danger" size="small">
+        {message}
+      </Typography.Text>
+    ) : null;
 
-  const adminPasswordValue = String(adminValues.adminPassword ?? '');
-  const adminConfirmValue = String(adminValues.confirmPassword ?? '');
-  const adminPasswordInvalid =
-    adminPasswordValue !== '' && !isCompliantAdminPassword(adminPasswordValue);
-  const adminPasswordsMismatch =
-    adminPasswordValue !== '' &&
-    adminConfirmValue !== '' &&
-    adminPasswordValue !== adminConfirmValue;
-  const adminPasswordReady =
-    isCompliantAdminPassword(adminPasswordValue) && adminPasswordValue === adminConfirmValue;
-
-  return pageShell(
+  return shell(
     <div className="flex flex-col gap-6">
       <Steps current={current} type="basic" size="small">
         <Steps.Step title={t('steps.env')} />
-        <Steps.Step title={t('steps.admin')} />
-        <Steps.Step title={t('steps.site')} />
-        <Steps.Step title={t('steps.confirm')} />
+        <Steps.Step title={t('steps.data')} />
+        <Steps.Step title={t('steps.finish')} />
       </Steps>
 
       {current === STEP_ENV ? (
@@ -328,13 +291,11 @@ export default function InstallPage() {
             <ul className="m-0 flex flex-col gap-2" style={{ listStyle: 'none', padding: 0 }}>
               {envItems.map((item) => (
                 <li key={item.key} className="flex items-center gap-2">
-                  <IconTickCircle
-                    style={{
-                      color: item.ok
-                        ? 'var(--semi-color-success)'
-                        : 'var(--semi-color-danger)',
-                    }}
-                  />
+                  {item.ok ? (
+                    <IconTickCircle style={{ color: 'var(--semi-color-success)' }} />
+                  ) : (
+                    <IconAlertTriangle style={{ color: 'var(--semi-color-danger)' }} />
+                  )}
                   <Typography.Text>{item.name}</Typography.Text>
                   <Typography.Text type="secondary" size="small">
                     {item.detail}
@@ -347,15 +308,11 @@ export default function InstallPage() {
             <SystemErrorNotice
               error={envQuery.error}
               onRetry={() => void envQuery.refetch()}
-              fallback={
-                <Banner
-                  type="danger"
-                  fullMode={false}
-                  description={t('env.failed')}
-                  closeIcon={null}
-                />
-              }
+              fallback={<Banner type="danger" fullMode={false} description={t('env.failed')} closeIcon={null} />}
             />
+          ) : null}
+          {envQuery.data && !envAllOk ? (
+            <Banner type="warning" fullMode={false} description={t('env.failed')} closeIcon={null} />
           ) : null}
           {envAllOk ? (
             <Typography.Text type="success" size="small">
@@ -364,195 +321,138 @@ export default function InstallPage() {
           ) : null}
           <div className="flex justify-between">
             <Button onClick={() => void envQuery.refetch()}>{t('env.retry')}</Button>
-            <Button
-              theme="solid"
-              type="primary"
-              disabled={!envAllOk}
-              onClick={() => goToStep(STEP_ADMIN)}
-            >
+            <Button theme="solid" type="primary" disabled={!envAllOk} onClick={() => setCurrent(STEP_DATA)}>
               {t('actions.next')}
             </Button>
           </div>
         </div>
       ) : null}
 
-      {current === STEP_ADMIN ? (
-        <div className="flex flex-col gap-4">
-          <Typography.Text type="secondary" size="small">
-            {t('admin.tip')}
-          </Typography.Text>
-          <Form
-            initValues={{
-              adminUsername: draft.adminUsername,
-              adminNickname: draft.adminNickname,
-              adminPassword: draft.adminPassword,
-              confirmPassword: draft.adminConfirmPassword,
-            }}
-            onValueChange={(values) => {
-              // Semi mutates formState.values in place — copy so React sees a
-              // new reference and re-renders the disabled state.
-              setAdminValues({ ...(values as Record<string, unknown>) });
-            }}
-            getFormApi={(api) => {
-              adminFormApi.current = api as unknown as FormApi<Record<string, unknown>>;
-            }}
-            onSubmit={(values) => {
-              const parsed = adminSchema.safeParse(values as Record<string, unknown>);
-              if (!parsed.success) {
-                const shown = new Set<string>();
-                for (const issue of parsed.error.issues) {
-                  const field = String(issue.path[0]);
-                  if (!shown.has(field)) {
-                    shown.add(field);
-                    adminFormApi.current?.setError(field, issue.message);
-                  }
-                }
-                return;
-              }
-              setDraft((d) => ({
-                ...d,
-                adminUsername: parsed.data.adminUsername,
-                adminNickname: parsed.data.adminNickname,
-                adminPassword: parsed.data.adminPassword,
-                adminConfirmPassword: parsed.data.confirmPassword,
-              }));
-              setCurrent(STEP_SITE);
-            }}
-          >
-            <Form.Input
-              field="adminUsername"
-              label={t('admin.username')}
-              placeholder={t('admin.usernamePlaceholder')}
-              rules={[{ required: true, message: t('admin.required') }]}
-            />
-            <Form.Input
-              field="adminNickname"
-              label={t('admin.nickname')}
-              placeholder={t('admin.nicknamePlaceholder')}
-              rules={[{ required: true, message: t('admin.required') }]}
-            />
-            <Form.Input
-              field="adminPassword"
-              type="password"
-              label={t('admin.password')}
-              placeholder={t('admin.passwordPlaceholder')}
-              // Live rule check runs while typing (submit stays disabled), so
-              // the error border has to come from validateStatus, not form state.
-              validateStatus={adminPasswordInvalid ? 'error' : undefined}
-              extraText={
-                adminPasswordInvalid ? (
-                  <Typography.Text type="danger" size="small">
-                    {t('admin.passwordRule')}
-                  </Typography.Text>
-                ) : (
-                  t('admin.passwordRule')
-                )
-              }
-              rules={[{ required: true, message: t('admin.required') }]}
-            />
-            <Form.Input
-              field="confirmPassword"
-              type="password"
-              label={t('admin.confirmPassword')}
-              placeholder={t('admin.confirmPasswordPlaceholder')}
-              validateStatus={adminPasswordsMismatch ? 'error' : undefined}
-              extraText={
-                adminPasswordsMismatch ? (
-                  <Typography.Text type="danger" size="small">
-                    {t('admin.mismatch')}
-                  </Typography.Text>
-                ) : undefined
-              }
-              rules={[{ required: true, message: t('admin.required') }]}
-            />
-            <div className="flex justify-between pt-2">
-              <Button onClick={() => setCurrent(STEP_ENV)}>{t('actions.prev')}</Button>
-              <Button
-                htmlType="submit"
-                theme="solid"
-                type="primary"
-                disabled={!adminPasswordReady}
-              >
-                {t('actions.next')}
-              </Button>
-            </div>
-          </Form>
+      {current === STEP_DATA ? (
+        <div className="flex flex-col gap-5">
+          <div>
+            <Typography.Title heading={6} style={{ margin: '0 0 4px' }}>
+              {t('database.title')}
+            </Typography.Title>
+            <Typography.Text type="secondary" size="small">
+              {t('database.tip')}
+            </Typography.Text>
+          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('database.type')}</Typography.Text>
+              <Select value={draft.db_type} onChange={changeDatabaseType}>
+                <Select.Option value="pgsql">{t('database.postgresql')}</Select.Option>
+                <Select.Option value="mysql">{t('database.mysql')}</Select.Option>
+              </Select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('database.host')}</Typography.Text>
+              <Input value={draft.db_host} placeholder={t('database.hostPlaceholder')} onChange={(value) => updateDraft({ db_host: value })} />
+              {fieldError(draft.db_host.trim() === '', t('admin.required'))}
+            </label>
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('database.port')}</Typography.Text>
+              <Input value={draft.db_port} placeholder={t('database.portPlaceholder')} onChange={(value) => updateDraft({ db_port: value })} />
+              {fieldError(!/^\d+$/.test(draft.db_port.trim()) || Number(draft.db_port) < 1 || Number(draft.db_port) > 65535, '1-65535')}
+            </label>
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('database.name')}</Typography.Text>
+              <Input value={draft.db_name} placeholder={t('database.namePlaceholder')} onChange={(value) => updateDraft({ db_name: value })} />
+              {fieldError(draft.db_name.trim() === '', t('admin.required'))}
+            </label>
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('database.user')}</Typography.Text>
+              <Input value={draft.db_user} placeholder={t('database.userPlaceholder')} onChange={(value) => updateDraft({ db_user: value })} />
+              {fieldError(draft.db_user.trim() === '', t('admin.required'))}
+            </label>
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('database.password')}</Typography.Text>
+              <Input type="password" value={draft.db_password} placeholder={t('database.passwordPlaceholder')} onChange={(value) => updateDraft({ db_password: value })} />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button theme="solid" type="primary" disabled={!databaseValid} loading={testState.status === 'testing'} onClick={() => void runConnectionTest()}>
+              {testState.status === 'testing' ? t('database.testing') : t('database.test')}
+            </Button>
+            {connectionTested ? (
+              <Typography.Text type="success" size="small">{testState.message}</Typography.Text>
+            ) : (
+              <Typography.Text type="secondary" size="small">{t('database.testNeeded')}</Typography.Text>
+            )}
+          </div>
+          {testState.status === 'error' && testState.fingerprint === fingerprint ? (
+            <Banner type="danger" fullMode={false} description={testState.message} closeIcon={null} />
+          ) : null}
+
+          <div>
+            <Typography.Title heading={6} style={{ margin: '0 0 4px' }}>
+              {t('admin.title')}
+            </Typography.Title>
+            <Typography.Text type="secondary" size="small">
+              {t('admin.tip')}
+            </Typography.Text>
+          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('admin.username')}</Typography.Text>
+              <Input value={draft.admin_username} placeholder={t('admin.usernamePlaceholder')} onChange={(value) => updateDraft({ admin_username: value })} />
+              {fieldError(draft.admin_username !== '' && !usernameValid, t('admin.usernameRule'))}
+            </label>
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('admin.phone')}</Typography.Text>
+              <Input value={draft.admin_phone} placeholder={t('admin.phonePlaceholder')} onChange={(value) => updateDraft({ admin_phone: value })} />
+              {fieldError(draft.admin_phone !== '' && !phoneValid, t('admin.phoneRule'))}
+            </label>
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('admin.nickname')}</Typography.Text>
+              <Input value={draft.admin_nickname} placeholder={t('admin.nicknamePlaceholder')} onChange={(value) => updateDraft({ admin_nickname: value })} />
+              {fieldError(draft.admin_nickname !== '' && !nicknameValid, t('admin.required'))}
+            </label>
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('admin.password')}</Typography.Text>
+              <Input type="password" value={draft.admin_password} placeholder={t('admin.passwordPlaceholder')} onChange={(value) => updateDraft({ admin_password: value })} />
+              {fieldError(draft.admin_password !== '' && !passwordValid, t('admin.passwordRule'))}
+            </label>
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('admin.confirmPassword')}</Typography.Text>
+              <Input type="password" value={draft.confirm_password} placeholder={t('admin.confirmPasswordPlaceholder')} onChange={(value) => updateDraft({ confirm_password: value })} />
+              {fieldError(draft.confirm_password !== '' && !confirmMatches, t('admin.mismatch'))}
+            </label>
+          </div>
+          <div className="flex justify-between pt-2">
+            <Button onClick={() => setCurrent(STEP_ENV)}>{t('actions.prev')}</Button>
+            <Button theme="solid" type="primary" disabled={!canContinue} onClick={() => setCurrent(STEP_FINISH)}>
+              {t('actions.next')}
+            </Button>
+          </div>
         </div>
       ) : null}
 
-      {current === STEP_SITE ? (
+      {current === STEP_FINISH ? (
         <div className="flex flex-col gap-4">
           <Typography.Text type="secondary" size="small">
-            {t('site.tip')}
-          </Typography.Text>
-          <Form
-            initValues={{ siteName: draft.siteName }}
-            getFormApi={(api) => {
-              siteFormApi.current = api as unknown as FormApi<Record<string, unknown>>;
-            }}
-            onSubmit={(values) => {
-              const siteName = String(
-                (values as Record<string, unknown>).siteName ?? '',
-              ).trim();
-              setDraft((d) => ({ ...d, siteName: siteName || env.appName }));
-              setCurrent(STEP_CONFIRM);
-            }}
-          >
-            <Form.Input
-              field="siteName"
-              label={t('site.siteName')}
-              placeholder={t('site.siteNamePlaceholder')}
-            />
-            <div className="flex justify-between pt-2">
-              <Button onClick={() => goToStep(STEP_ADMIN)}>{t('actions.prev')}</Button>
-              <Button htmlType="submit" theme="solid" type="primary">
-                {t('actions.next')}
-              </Button>
-            </div>
-          </Form>
-        </div>
-      ) : null}
-
-      {current === STEP_CONFIRM ? (
-        <div className="flex flex-col gap-4">
-          <Typography.Text type="secondary" size="small">
-            {t('confirm.tip')}
+            {t('finish.tip')}
           </Typography.Text>
           <Descriptions
             data={[
-              { key: t('confirm.adminUsername'), value: draft.adminUsername },
-              { key: t('confirm.adminNickname'), value: draft.adminNickname },
-              {
-                key: t('confirm.siteName'),
-                value: draft.siteName || t('confirm.siteNameDefault'),
-              },
+              { key: t('finish.databaseType'), value: draft.db_type === 'mysql' ? 'MySQL' : 'PostgreSQL' },
+              { key: t('finish.databaseHost'), value: `${draft.db_host}:${draft.db_port}` },
+              { key: t('finish.databaseName'), value: draft.db_name },
+              { key: t('finish.adminUsername'), value: draft.admin_username },
+              { key: t('finish.adminNickname'), value: draft.admin_nickname },
             ]}
           />
-          {startError ? (
-            <SystemErrorNotice
-              error={startError}
-              onRetry={() => void beginInstall()}
-              fallback={
-                <Banner
-                  type="danger"
-                  fullMode={false}
-                  description={
-                    startError instanceof ApiError ? startError.message : t('failed.title')
-                  }
-                  closeIcon={null}
-                />
-              }
-            />
+          {installError ? (
+            <Banner type="danger" fullMode={false} description={installError} closeIcon={null} />
+          ) : null}
+          {installing ? (
+            <Typography.Text type="secondary" size="small">{t('finish.installing')}</Typography.Text>
           ) : null}
           <div className="flex justify-between">
-            <Button onClick={() => setCurrent(STEP_SITE)}>{t('actions.prev')}</Button>
-            <Button
-              theme="solid"
-              type="primary"
-              loading={starting}
-              onClick={() => void beginInstall()}
-            >
-              {t('confirm.start')}
+            <Button disabled={installing} onClick={() => setCurrent(STEP_DATA)}>{t('actions.prev')}</Button>
+            <Button theme="solid" type="primary" loading={installing} onClick={() => void beginInstall()}>
+              {installError ? t('finish.retry') : t('finish.start')}
             </Button>
           </div>
         </div>

@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:9f295e35f05b80c6debe5929c335d7ffe459ddb421098438f285791dd198479a
+// 源哈希: sha256:84166535eafafce87df05555ac4b23454729ab818d29679bbda23f86a200a20e
 // 生成器: contract-build v1
 
 // 错误码默认文案（domain=error）。key 是错误码小写蛇形。
@@ -15,6 +15,7 @@ return [
     'credential_invalid' => '用户名或密码不正确',
     'csrf_rejected' => '请求未通过来源安全校验',
     'data_scope_invalid' => '数据范围选择不正确',
+    'db_connection_failed' => '数据库连接失败，请检查填写内容',
     'dependency_unavailable' => '依赖服务暂时不可用',
     'dept_name_taken' => '同一上级下已经有同名部门了',
     'dept_not_empty' => '部门非空不能删',
@@ -60,6 +61,8 @@ return [
     'role_name_taken' => '这个角色名称已经有人用了，请换一个',
     'self_lockout' => '不能移除你自己正在使用的权限',
     'session_expired' => '登录已过期，请重新登录',
+    'setup_already_installed' => '系统已经安装，不能重复安装',
+    'setup_in_progress' => '已有安装正在进行，请稍后再试',
     'stale_version' => '这条刚被别人改过，刷新后再改',
     'stream_authz_revoked' => '权限已变更，流式连接已断开',
     'stream_duration_limit' => '流式连接已达时长上限，已断开',

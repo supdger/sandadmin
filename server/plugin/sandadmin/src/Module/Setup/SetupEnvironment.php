@@ -1,0 +1,245 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Module\Setup;
+
+use PDO;
+use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Infra\Db\DatabaseTransport;
+
+/**
+ * 安装期环境读写与数据库连接。内核不能反向依赖命令行装配层；
+ * 这里与 sand:install 保持同一批键名和连接判定，但不改变命令行实现。
+ */
+final class SetupEnvironment
+{
+    /**
+     * 只解析安装器需要的 KEY=VALUE 形状；不支持多行值与 shell 展开。
+     *
+     * @return array<string, string>
+     */
+    public static function parseEnvFile(string $file): array
+    {
+        if (!is_file($file)) {
+            return [];
+        }
+        $lines = file($file, FILE_IGNORE_NEW_LINES);
+        if ($lines === false) {
+            throw new \RuntimeException('setup_env_unreadable');
+        }
+        $values = [];
+        foreach ($lines as $line) {
+            $line = trim($line);
+            if ($line === '' || str_starts_with($line, '#')) {
+                continue;
+            }
+            if (str_starts_with($line, 'export ')) {
+                $line = trim(substr($line, 7));
+            }
+            if (preg_match('/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/', $line, $match) !== 1) {
+                continue;
+            }
+            $value = trim($match[2]);
+            if (preg_match('/^"((?:\\\\.|[^"\\\\])*)"\\s*(?:#.*)?$/s', $value, $quoted) === 1) {
+                $value = stripcslashes($quoted[1]);
+            } elseif (preg_match("/^'([^']*)'\\s*(?:#.*)?$/s", $value, $quoted) === 1) {
+                $value = $quoted[1];
+            } else {
+                $comment = strpos($value, ' #');
+                if ($comment !== false) {
+                    $value = rtrim(substr($value, 0, $comment));
+                }
+            }
+            $values[$match[1]] = $value;
+        }
+
+        return $values;
+    }
+
+    /**
+     * @param array<string, string> $database
+     * @return array<string, string>
+     */
+    public static function defaultEnv(array $database): array
+    {
+        $port = '8791';
+        $type = self::normalizeDbType($database['DB_TYPE'] ?? 'pgsql');
+
+        return [
+            'APP_ENV' => 'local',
+            'APP_DEBUG' => 'false',
+            'SANDADMIN_SERVER_PORT' => $port,
+            // 不写 SANDADMIN_WEB_WORKERS：首次启动用宿主机默认进程数，优雅重载时突然缩容会让新 worker 序号超出发号槽位。
+            'SANDADMIN_TASK_WORKERS' => '1',
+            'SANDADMIN_CACHE_MAINTENANCE_WORKERS' => '1',
+            'SANDADMIN_INSTANCES' => '1',
+            'SAND_SITE_ORIGIN' => 'http://127.0.0.1:' . $port,
+            'SAND_CSRF_HEADER_NAME' => 'X-Requested-With',
+            'SAND_CSRF_HEADER_VALUE' => 'XMLHttpRequest',
+            'DB_TYPE' => $type,
+            'DB_HOST' => $database['DB_HOST'] ?? '127.0.0.1',
+            'DB_PORT' => $database['DB_PORT'] ?? ($type === 'mysql' ? '3306' : '5432'),
+            'DB_CONNECT_TIMEOUT' => '3',
+            'DB_NAME' => $database['DB_NAME'] ?? 'sandadmin',
+            'DB_USER' => $database['DB_USER'] ?? 'sandadmin',
+            'DB_PASSWORD' => $database['DB_PASSWORD'] ?? '',
+            'DB_TLS_MODE' => $database['DB_TLS_MODE'] ?? '',
+            'DB_TLS_CA' => $database['DB_TLS_CA'] ?? '',
+            'DB_TLS_CERT' => $database['DB_TLS_CERT'] ?? '',
+            'DB_TLS_KEY' => $database['DB_TLS_KEY'] ?? '',
+            'DB_PREFIX' => '',
+            'DB_CONNECTION_MODE' => 'direct',
+            'DB_ALLOW_INSECURE_TRANSPORT' => 'false',
+            'DB_CURSOR_HMAC_KEY' => base64_encode(random_bytes(32)),
+            'CACHE_MODE' => 'file',
+            'SESSION_DRIVER' => 'file',
+            'SAND_RATE_LIMIT_DRIVER' => 'db',
+            'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(random_bytes(32)),
+        ];
+    }
+
+    /** @param array<string, string> $values */
+    public static function renderEnv(array $values): string
+    {
+        $lines = [
+            '# ' . ErrorText::detail('setup_env_comment_secret'),
+            '# ' . ErrorText::detail('setup_env_comment_edit'),
+        ];
+        foreach ($values as $key => $value) {
+            $lines[] = $key . '=' . self::quoteValue($value);
+        }
+
+        return implode("\n", $lines) . "\n";
+    }
+
+    /**
+     * @param array<string, string> $values
+     */
+    public static function connectDatabase(array $values): PDO
+    {
+        $transport = self::databaseTransport($values);
+        $config = $transport->config();
+
+        return new PDO($transport->dsn(), $config['user'], $config['password'], $transport->pdoOptions());
+    }
+
+    /**
+     * 迁移执行器用的无明文输出 DSN 字符串；调用方不得打印它。
+     *
+     * @param array<string, string> $values
+     */
+    public static function databaseUrl(array $values): string
+    {
+        $type = self::normalizeDbType($values['DB_TYPE'] ?? 'pgsql');
+        $host = $values['DB_HOST'] ?? '';
+        if (str_contains($host, ':') && !str_starts_with($host, '[')) {
+            $host = '[' . $host . ']';
+        }
+        $url = sprintf(
+            '%s://%s:%s@%s:%d/%s',
+            $type,
+            rawurlencode($values['DB_USER'] ?? ''),
+            rawurlencode($values['DB_PASSWORD'] ?? ''),
+            $host,
+            (int) ($values['DB_PORT'] ?? 0),
+            rawurlencode($values['DB_NAME'] ?? ''),
+        );
+
+        $transport = self::databaseTransport($values);
+        $tls = $transport->tls();
+        $query = [];
+        if ($type === 'pgsql') {
+            $query['sslmode'] = $tls['mode'];
+            $query['gssencmode'] = 'disable';
+            if ($tls['mode'] === 'verify-full') {
+                $query['sslrootcert'] = (string) $tls['ca'];
+                if ($tls['cert'] !== null && $tls['key'] !== null) {
+                    $query['sslcert'] = $tls['cert'];
+                    $query['sslkey'] = $tls['key'];
+                }
+            }
+        } elseif ($type === 'mysql') {
+            $query['ssl_verify_server_cert'] = $tls['mode'] === 'verify-full' ? '1' : '0';
+            if ($tls['mode'] === 'verify-full') {
+                $query['ssl_ca'] = (string) $tls['ca'];
+                if ($tls['cert'] !== null && $tls['key'] !== null) {
+                    $query['ssl_cert'] = $tls['cert'];
+                    $query['ssl_key'] = $tls['key'];
+                }
+            }
+        }
+        if ($query !== []) {
+            // Doctrine DsnParser 先 rawurldecode 整个 query，parse_str 又解一次；
+            // 这里先预编码一层，保证 TLS 路径里的 +、空格等字符 round-trip 后不变形。
+            $encodedQuery = [];
+            foreach ($query as $key => $value) {
+                $encodedQuery[$key] = rawurlencode((string) $value);
+            }
+            $url .= '?' . http_build_query($encodedQuery, '', '&', PHP_QUERY_RFC3986);
+        }
+
+        return $url;
+    }
+
+    public static function normalizeDbType(string $type): string
+    {
+        $normalized = str_replace('-', '_', strtolower(trim($type)));
+        if (in_array($normalized, ['mysql', 'mysqli', 'pdo_mysql'], true)) {
+            return 'mysql';
+        }
+        if (in_array($normalized, ['pgsql', 'postgres', 'postgresql', 'pdo_pgsql'], true)) {
+            return 'pgsql';
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @param array<string, string> $values
+     */
+    private static function databaseTransport(array $values): DatabaseTransport
+    {
+        $type = self::normalizeDbType($values['DB_TYPE'] ?? 'pgsql');
+        if (!in_array($type, ['pgsql', 'mysql'], true)) {
+            throw new \InvalidArgumentException('setup_db_type_invalid');
+        }
+        if ($type === 'mysql' && !extension_loaded('pdo_mysql')) {
+            throw new \RuntimeException('setup_pdo_mysql_missing');
+        }
+        if ($type === 'pgsql' && !extension_loaded('pdo_pgsql')) {
+            throw new \RuntimeException('setup_pdo_pgsql_missing');
+        }
+        $timeout = trim($values['DB_CONNECT_TIMEOUT'] ?? '3');
+        $config = [
+            'driver' => $type,
+            'host' => $values['DB_HOST'] ?? '',
+            'port' => (int) ($values['DB_PORT'] ?? 0),
+            'database' => $values['DB_NAME'] ?? '',
+            'username' => $values['DB_USER'] ?? '',
+            'password' => $values['DB_PASSWORD'] ?? '',
+            'charset' => $type === 'mysql' ? 'utf8mb4' : 'utf8',
+            'connect_timeout' => preg_match('/^[1-5]$/', $timeout) === 1 ? (int) $timeout : 3,
+            'app_env' => $values['APP_ENV'] ?? 'local',
+            'connection_mode' => $values['DB_CONNECTION_MODE'] ?? 'direct',
+            'allow_insecure_transport' => in_array(strtolower($values['DB_ALLOW_INSECURE_TRANSPORT'] ?? ''), ['1', 'true', 'yes', 'on'], true),
+            'insecure_transport_ref' => $values['DB_INSECURE_TRANSPORT_REF'] ?? '',
+            'tls' => [
+                'mode' => $values['DB_TLS_MODE'] ?? '',
+                'ca' => $values['DB_TLS_CA'] ?? '',
+                'cert' => $values['DB_TLS_CERT'] ?? '',
+                'key' => $values['DB_TLS_KEY'] ?? '',
+            ],
+        ];
+
+        return DatabaseTransport::fromConfig($config, $values['APP_ENV'] ?? 'local');
+    }
+
+    private static function quoteValue(string $value): string
+    {
+        return '"' . str_replace(['\\', '"', '$', "\n", "\r"], ['\\\\', '\\"', '\\$', '\\n', '\\r'], $value) . '"';
+    }
+}

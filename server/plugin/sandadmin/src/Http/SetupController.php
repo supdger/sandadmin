@@ -1,0 +1,139 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Http;
+
+use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Security\CsrfConfig;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Module\Setup\SetupException;
+use Sandadmin\Module\Setup\SetupService;
+use support\Request;
+use support\Response;
+
+/** 首次网页安装向导；只在未安装状态开放，写接口要求浏览器自定义安全头。 */
+final class SetupController
+{
+    private readonly RequestContextStore $contexts;
+
+    private readonly SetupService $setup;
+
+    public function __construct(?RequestContextStore $contexts = null, ?SetupService $setup = null)
+    {
+        $this->contexts = $contexts ?? new RequestContextStore();
+        $this->setup = $setup ?? SetupService::runtime();
+    }
+
+    public function status(Request $request): Response
+    {
+        $requestId = $this->contexts->ensure($request)->requestId;
+        if (!$this->hasWriteMarker($request)) {
+            return $this->rejectUntrustedRequest($requestId);
+        }
+        try {
+            return $this->send(ApiOutcome::ok($this->setup->status(), $requestId));
+        } catch (\Throwable $error) {
+            return $this->send(ApiOutcome::unexpected($error, $requestId));
+        }
+    }
+
+    public function envCheck(Request $request): Response
+    {
+        $requestId = $this->contexts->ensure($request)->requestId;
+        if (!$this->hasWriteMarker($request)) {
+            return $this->rejectUntrustedRequest($requestId);
+        }
+        try {
+            return $this->send(ApiOutcome::ok($this->setup->environmentCheck(), $requestId));
+        } catch (SetupException $error) {
+            return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+        } catch (\Throwable $error) {
+            return $this->send(ApiOutcome::unexpected($error, $requestId));
+        }
+    }
+
+    public function testDb(Request $request): Response
+    {
+        return $this->writeAction($request, false);
+    }
+
+    public function install(Request $request): Response
+    {
+        return $this->writeAction($request, true);
+    }
+
+    private function writeAction(Request $request, bool $install): Response
+    {
+        $requestId = $this->contexts->ensure($request)->requestId;
+        try {
+            if (!$this->hasWriteMarker($request)) {
+                return $this->rejectUntrustedRequest($requestId);
+            }
+            $body = $request->post();
+            if (!is_array($body)) {
+                $body = [];
+            }
+            /** @var array<string, mixed> $body */
+            $data = $install
+                ? $this->setup->install($body, $this->requestOrigin($request))
+                : $this->setup->testDatabase($body);
+
+            return $this->send(ApiOutcome::ok($data, $requestId));
+        } catch (SetupException $error) {
+            return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+        } catch (\Throwable $error) {
+            error_log('SetupController error ' . $error::class);
+
+            return $this->send(ApiOutcome::unexpected($error, $requestId));
+        }
+    }
+
+    private function rejectUntrustedRequest(string $requestId): Response
+    {
+        $rejected = ApiOutcome::fail(
+            403,
+            ErrorCodeRegistry::CSRF_REJECTED,
+            ErrorText::forCode(ErrorCodeRegistry::CSRF_REJECTED),
+            [],
+            $requestId,
+        );
+
+        return new Response(403, [
+            'Content-Type' => 'application/json; charset=utf-8',
+            'X-Request-Id' => $requestId,
+        ], (string) json_encode($rejected['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    }
+
+    private function hasWriteMarker(Request $request): bool
+    {
+        $value = $request->header('x-requested-with');
+
+        return is_string($value) && $value === 'XMLHttpRequest';
+    }
+
+    private function requestOrigin(Request $request): ?string
+    {
+        $origin = $request->header('origin');
+        if (!is_string($origin)) {
+            return null;
+        }
+
+        return CsrfConfig::parseStrictOrigin($origin);
+    }
+
+    /** @param array{status: int, body: array<string, mixed>} $outcome */
+    private function send(array $outcome): Response
+    {
+        $requestId = $outcome['body']['request_id'] ?? '';
+
+        return new Response(
+            $outcome['status'],
+            ['Content-Type' => 'application/json; charset=utf-8', 'X-Request-Id' => is_string($requestId) ? $requestId : ''],
+            (string) json_encode($outcome['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        );
+    }
+}
