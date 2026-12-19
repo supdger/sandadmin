@@ -30,6 +30,8 @@ export const PATH_SYSTEM_AI_PROVIDERS = '/system/ai/providers';
 export const PATH_AI_WORKBENCH = '/ai/workbench';
 export const PATH_AI_KNOWLEDGE = '/ai/knowledge';
 
+export const PATH_LVXU_WORKBENCH = '/lvxu';
+
 export const PATH_DATA_DICT = '/data/dict';
 export const PATH_DATA_FILE = '/data/file';
 export const PATH_DATA_ANNOUNCEMENT = '/data/notice';
