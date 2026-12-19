@@ -69,8 +69,8 @@ for (const viewport of sandAiViewports) {
     });
     await expect(input).toHaveValue('这条草稿不能因为卡片动作丢失');
 
-    await expect(page.getByText('知识来源（1）')).toBeVisible();
-    await page.getByText('知识来源（1）').click();
+    await expect(page.getByRole('button', { name: '知识来源（1）' }).first()).toBeVisible();
+    await page.getByRole('button', { name: '知识来源（1）' }).first().click();
     await expect(page.getByText('验收法规库')).toBeVisible();
     await expect(page.getByText('第一条来源摘要')).toBeVisible();
     await expect(page.getByText('知识库')).toBeVisible();
