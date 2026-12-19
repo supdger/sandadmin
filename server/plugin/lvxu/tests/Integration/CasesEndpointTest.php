@@ -66,11 +66,11 @@ final class CasesEndpointTest extends TestCase
             self::assertSame(200, $showResponse->getStatusCode());
             self::assertSame('张三', LvxuTestKit::stringValue(LvxuTestKit::arrayValue(self::body($showResponse), 'data'), 'party_name'));
 
-            $updateResponse = $controller->update(LvxuTestKit::jsonRequest('PUT', '/api/admin/v1/plugin/lvxu/cases/' . $caseId, ['stage' => 'hearing']), null, null, $caseId);
+            $updateResponse = $controller->update(LvxuTestKit::jsonRequest('PUT', '/api/admin/v1/plugin/lvxu/cases/' . $caseId, ['stage' => 'hearing', 'version' => 1]), null, null, $caseId);
             self::assertSame(200, $updateResponse->getStatusCode());
             self::assertSame('hearing', LvxuTestKit::stringValue(LvxuTestKit::arrayValue(self::body($updateResponse), 'data'), 'stage'));
 
-            $archiveResponse = $controller->archive(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/cases/' . $caseId . '/archive'), null, null, $caseId);
+            $archiveResponse = $controller->archive(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/cases/' . $caseId . '/archive', ['version' => 2]), null, null, $caseId);
             self::assertSame(200, $archiveResponse->getStatusCode());
             self::assertSame('archived', LvxuTestKit::stringValue(LvxuTestKit::arrayValue(self::body($archiveResponse), 'data'), 'state'));
         } finally {

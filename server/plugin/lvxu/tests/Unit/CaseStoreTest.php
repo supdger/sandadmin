@@ -47,7 +47,7 @@ final class CaseStoreTest extends TestCase
             self::assertSame('（2026）鲁0202民初1001号', LvxuTestKit::stringValue($pageItems[0], 'docket_no'));
             self::assertSame([], $store->search(2, ['page' => 1, 'page_size' => 10])['items'], '其他组织不能读取案件');
 
-            $updated = $store->update(1, 8, LvxuTestKit::stringValue($created, 'id'), ['stage' => 'hearing', 'appeal_due_date' => '2027-01-20']);
+            $updated = $store->update(1, 8, LvxuTestKit::stringValue($created, 'id'), ['stage' => 'hearing', 'appeal_due_date' => '2027-01-20', 'version' => 1]);
             self::assertSame('hearing', $updated['stage']);
             self::assertSame(2, $updated['version']);
             self::assertSame('8', $updated['updated_by']);
@@ -60,7 +60,7 @@ final class CaseStoreTest extends TestCase
             self::assertSame('hearing', $deadlines[1]['deadline_type']);
             self::assertSame('appeal', $deadlines[2]['deadline_type']);
 
-            $archived = $store->archive(1, 7, LvxuTestKit::stringValue($created, 'id'));
+            $archived = $store->archive(1, 7, LvxuTestKit::stringValue($created, 'id'), ['version' => 2]);
             self::assertSame('archived', $archived['state']);
             self::assertSame([], $store->upcoming(1, 90), '归档案件不再进入期限提醒');
         } finally {
@@ -115,11 +115,40 @@ final class CaseStoreTest extends TestCase
                 self::assertArrayHasKey('id', $error->fields);
             }
             try {
-                $store->update(1, 7, LvxuTestKit::stringValue($created, 'id'), ['state' => 'archived']);
+                $store->update(1, 7, LvxuTestKit::stringValue($created, 'id'), ['state' => 'archived', 'version' => 1]);
                 self::fail('普通更新不能改变归档状态');
             } catch (LvxuException $error) {
                 self::assertArrayHasKey('state', $error->fields);
             }
+        } finally {
+            $connection->close();
+        }
+    }
+
+    public function testStaleVersionCannotOverwriteSavedChange(): void
+    {
+        $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        try {
+            LvxuTestKit::createCaseSchema($connection);
+            $store = new CaseStore($connection, new SequenceIdSource(25), new FixedClock());
+            $created = $store->create(1, 7, [
+                'docket_no' => 'S-1',
+                'title' => '并发案件',
+                'party_name' => '王某',
+                'cause' => '合同纠纷',
+                'stage' => 'accepted',
+                'owner_name' => '赵律师',
+            ]);
+            $caseId = LvxuTestKit::stringValue($created, 'id');
+            $store->update(1, 7, $caseId, ['stage' => 'evidence', 'version' => 1]);
+            try {
+                $store->update(1, 8, $caseId, ['stage' => 'hearing', 'version' => 1]);
+                self::fail('旧版本不能覆盖新修改');
+            } catch (LvxuException $error) {
+                self::assertSame(409, $error->status);
+                self::assertSame('STALE_VERSION', $error->errorCode);
+            }
+            self::assertSame('evidence', $store->require(1, $caseId)['stage']);
         } finally {
             $connection->close();
         }

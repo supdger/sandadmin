@@ -67,8 +67,8 @@ final class CaseController
     #[Permission(null, 'lvxu:case:delete')]
     public function archive(Request $request, mixed $identity, mixed $registry, mixed $caseId): Response
     {
-        return $this->run($request, 'lvxu:case:delete', function (int $actorId, string $requestId) use ($caseId): array {
-            return ApiOutcome::ok($this->caseStore()->archive(self::ORG_ID, $actorId, LvxuHttp::pathText($caseId, 'case_id')), $requestId);
+        return $this->run($request, 'lvxu:case:delete', function (int $actorId, string $requestId) use ($request, $caseId): array {
+            return ApiOutcome::ok($this->caseStore()->archive(self::ORG_ID, $actorId, LvxuHttp::pathText($caseId, 'case_id'), LvxuHttp::body($request)), $requestId);
         });
     }
 

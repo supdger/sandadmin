@@ -150,8 +150,13 @@ final readonly class CaseStore
      */
     public function update(int $orgId, int $actorId, string $caseId, array $body): array
     {
+        $expectedVersion = self::expectedVersion($body);
+        unset($body['version']);
         $current = $this->require($orgId, $caseId);
         $data = self::input($body, false);
+        if (self::intValue($current, 'version') !== $expectedVersion) {
+            throw new LvxuException(409, 'STALE_VERSION', '这条刚被别人改过，刷新后再改');
+        }
         if ($data === []) {
             return $current;
         }
@@ -163,11 +168,11 @@ final readonly class CaseStore
         }
         $data['updated_by'] = $actorId;
         $data['update_time'] = $this->nowText();
-        $data['version'] = self::intValue($current, 'version') + 1;
+        $data['version'] = $expectedVersion + 1;
         $changed = $this->connection->update('sand_lvxu_case', $data, [
             'id' => self::snowflake($caseId, 'case_id'),
             'org_id' => $orgId,
-            'version' => self::intValue($current, 'version'),
+            'version' => $expectedVersion,
         ]);
         if ($changed !== 1) {
             throw new LvxuException(409, 'STALE_VERSION', '这条刚被别人改过，刷新后再改');
@@ -176,22 +181,30 @@ final readonly class CaseStore
         return $this->require($orgId, $caseId);
     }
 
-    /** @return array<string,mixed> */
-    public function archive(int $orgId, int $actorId, string $caseId): array
+    /**
+     * @param array<string,mixed> $body
+     *
+     * @return array<string,mixed>
+     */
+    public function archive(int $orgId, int $actorId, string $caseId, array $body = []): array
     {
+        $expectedVersion = self::expectedVersion($body);
         $current = $this->require($orgId, $caseId);
         if ($current['state'] === 'archived') {
             return $current;
+        }
+        if (self::intValue($current, 'version') !== $expectedVersion) {
+            throw new LvxuException(409, 'STALE_VERSION', '这条刚被别人改过，刷新后再改');
         }
         $changed = $this->connection->update('sand_lvxu_case', [
             'state' => 'archived',
             'updated_by' => $actorId,
             'update_time' => $this->nowText(),
-            'version' => self::intValue($current, 'version') + 1,
+            'version' => $expectedVersion + 1,
         ], [
             'id' => self::snowflake($caseId, 'case_id'),
             'org_id' => $orgId,
-            'version' => self::intValue($current, 'version'),
+            'version' => $expectedVersion,
         ]);
         if ($changed !== 1) {
             throw new LvxuException(409, 'STALE_VERSION', '这条刚被别人改过，刷新后再改');
@@ -425,6 +438,22 @@ final readonly class CaseStore
         $value = $data[$key] ?? 0;
 
         return is_numeric($value) ? (int) $value : 0;
+    }
+
+
+    /** @param array<string,mixed> $body */
+    private static function expectedVersion(array $body): int
+    {
+        $value = $body['version'] ?? null;
+        if (!(is_int($value) || (is_string($value) && preg_match('/^\d+$/', $value) === 1))) {
+            throw LvxuException::invalid(['version' => ['请带上当前版本号']]);
+        }
+        $version = (int) $value;
+        if ($version < 1) {
+            throw LvxuException::invalid(['version' => ['请带上当前版本号']]);
+        }
+
+        return $version;
     }
 
     private static function snowflake(string $value, string $field): int

@@ -66,7 +66,7 @@ final class CaseStoreDbTest extends TestCase
         self::assertSame('DUAL-1', $created['docket_no']);
         self::assertSame(1, $store->search(1, ['keyword' => '双库'])['total']);
         self::assertCount(1, $store->upcoming(1, 30, 'DUAL-1'));
-        self::assertSame('archived', $store->archive(1, 7, LvxuTestKit::stringValue($created, 'id'))['state']);
+        self::assertSame('archived', $store->archive(1, 7, LvxuTestKit::stringValue($created, 'id'), ['version' => 1])['state']);
     }
 
     private function runMigrationFile(string $file): void
