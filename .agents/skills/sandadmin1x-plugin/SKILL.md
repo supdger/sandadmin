@@ -13,8 +13,9 @@ description: 在 SandAdmin 1.x 里新建、改造、审查、打包、签名、�
 | --- | --- |
 | 写插件：目录结构、清单字段、扩展点、表前缀、权限、身份、迁移、生命周期、能力边界 | [references/contract.md](references/contract.md) |
 | 发包与装包：zip 内容、catalog、签名、安装通道、供应链门禁、验收证据 | [references/packaging.md](references/packaging.md) |
+| 业务插件接 SandAI：AI 工具、智能体、知识库注册边界 | [references/sandai-extension.md](references/sandai-extension.md) |
 
-## 十条最硬的约定（动手前先背下来）
+## 最硬的约定（动手前先背下来）
 
 1. **插件是完全受信代码，等同内核**。安全只靠包签名、来源白名单、代码审查三样；框架不提供插件沙箱，文档和对外口径不许暗示有。
 2. **插件接入只走内核扩展点**（ExtensionManifest 声明式注册）。清单声明什么宿主挂什么；不许 SQL 插行登记菜单/授权，不许扫目录自动注册。
@@ -27,6 +28,7 @@ description: 在 SandAdmin 1.x 里新建、改造、审查、打包、签名、�
 9. **插件包必须真实签名**（建议 Ed25519），验签失败一律拒绝；包内必带 lockfile + CycloneDX SBOM，禁止自带 `vendor/`/`node_modules/`。
 10. **生产环境插件动作只有查看、启用、停用**；安装/升级只走离线包 + CLI，未编译版另有受限网页申请通道（详见 packaging.md）。
 11. **Webman 组件边界固定**：只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件才由 Composer 装进 `server/vendor/`；未发包代码全部放 `server/plugin/`，不手工改 `vendor/`。
+12. **SandAI 扩展统一入口**：业务插件接 AI 工具、智能体、知识库时只走 `AiExtension`、`AiToolRegistry`、`AiAgentRegistry`、`AiKnowledgeService` 四个契约，详见 [references/sandai-extension.md](references/sandai-extension.md)。
 
 ## 老 0.x 契约的作废点（最容易踩的坑）
 

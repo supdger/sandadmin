@@ -1,12 +1,12 @@
 # SandAdmin
 
-SandAdmin 1.x 是基于 Webman/Workerman 的 PHP 管理后台宿主：后端在 `server/`，前端在 `admin-web/`，插件代码在 `server/plugin/`。
+SandAdmin 1.x 是基于 Webman/Workerman 的 PHP 管理后台宿主：后端统一在 `server/`，前端统一在 `admin-web/`，插件代码在 `server/plugin/`，默认端口 `8791`。
 
-## 4 步安装
+## 最快跑起来
 
-> 准备：PHP 8.4+（含 pdo_pgsql 或 pdo_mysql）、Composer、PostgreSQL 15+（推荐）或 MySQL 8.4 LTS+。从源码拉取时还需要 Node.js 24+ 与 pnpm；发行包已带 `admin-web/dist` 时可跳过前端构建。
+> 准备：PHP 8.4+（含 pdo_pgsql 或 pdo_mysql）、Composer、PostgreSQL 15+（推荐）或 MySQL 8.4 LTS+、一个空数据库。源码安装还需要 Node.js 24+ 与 pnpm；发行包已带 `admin-web/dist` 时跳过前端构建。
 
-**1. 拉代码并装依赖**（拿到 zip 就解压后进入目录）
+**1. 拿代码并装依赖**（发行 zip 解压后进入目录即可）
 
 ```bash
 git clone https://github.com/supdger/sandadmin.git
@@ -15,31 +15,36 @@ cd server && composer install --no-dev --optimize-autoloader
 cd ../admin-web && pnpm install --frozen-lockfile && pnpm build
 ```
 
-**2. 填 `server/.env`**
+**2. 先启动后端**
 
 ```bash
 cd ../server
-cp .env.example .env
-```
-
-只改必需项：`DB_HOST`、`DB_PORT`、`DB_NAME`、`DB_USER`、`DB_PASSWORD`、`SANDADMIN_SERVER_PORT=8791`、`SAND_SITE_ORIGIN=http://127.0.0.1:8791`。用域名或 HTTPS 部署时，把站点源改成最终访问地址。
-
-**3. 初始化管理员与迁移**
-
-```bash
-php webman sand:doctor
-php webman sand:install
-```
-
-安装命令会交互询问管理员信息；要全自动执行，先设 `SAND_INSTALL_ADMIN_PASSWORD` 并加 `--no-interaction`。不设管理员密码时，它会生成一次初始密码并只打印到当前终端。
-
-**4. 启动并访问**
-
-```bash
 php start.php start -d
 ```
 
-浏览器打开 `http://127.0.0.1:8791`，用第 3 步的管理员账号登录（未改用户名时默认 `admin`）。停止服务：`php start.php stop`；查看状态：`php start.php status`。
+**3. 打开网页安装向导**
+
+浏览器打开 `http://127.0.0.1:8791/install`，按页面提示填数据库、站点地址和初始管理员。向导会自动生成密钥、写入精简 `server/.env`、执行迁移并创建管理员；不需要手工复制 `.env.example`，也不需要手搓密钥。
+
+**4. 登录使用**
+
+安装完成后打开 `http://127.0.0.1:8791`，用刚创建的管理员登录。停止服务：`php start.php stop`；查看状态：`php start.php status`。
+
+## 自动化安装（备选）
+
+命令行只作脚本化和自动化备选，不是给人的首选路径：
+
+```bash
+cd server
+php webman sand:doctor
+php webman sand:install --help
+```
+
+按 `--help` 传数据库参数；密码不放命令行，使用 `SAND_INSTALL_DB_PASSWORD` / `SAND_INSTALL_ADMIN_PASSWORD`。安装器同样会自动生成密钥并写精简 `.env`。
+
+## 配置口径
+
+`.env` 只放环境差异项：数据库/Redis、站点地址、端口、实例数、外部服务地址、TLS 路径和密钥。固定框架配置与业务默认值放 `config/`；密钥由安装器生成。真实 `.env` 不要提交、截图或贴进日志。
 
 ## 目录说明
 
@@ -53,9 +58,9 @@ php start.php start -d
 | `docs/` | 安装、宝塔/Nginx 部署模板与排错 |
 | `catalog.json` | 插件目录元数据 |
 
-## 部署文档
+## 文档
 
-- [极简安装详解](docs/install.md)
+- [安装详解](docs/install.md)
 - [宝塔 / Nginx 生产部署模板](docs/deploy/README.md)
 - [常见报错速查](docs/deploy/troubleshooting.md)
 - [部署边界与升级纪律](DEPLOYMENT.md)
