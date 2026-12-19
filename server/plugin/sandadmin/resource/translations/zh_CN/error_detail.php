@@ -99,6 +99,7 @@ return [
     'ai_tool_card_refresh' => '刷新',
     'ai_tool_card_title' => '工具结果：{{tool}}',
     'ai_tool_failure_sentence' => "\n工具「{{tool}}」没有执行成功，错误码：{{error_code}}。\n",
+    'ai_tool_round_limit_answer' => "\n工具连续调用次数达到上限，已停止继续查询；请根据上方工具结果判断，或换个更具体的问题。\n",
     'ai_tool_org_role_stats_description' => '查询当前组织与角色统计',
     'ai_tool_org_role_stats_title' => '当前组织与角色统计',
     'ai_tool_success_sentence' => "\n已查询「{{tool}}」，结果见下方卡片。\n",

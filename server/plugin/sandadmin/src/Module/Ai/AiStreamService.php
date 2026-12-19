@@ -20,12 +20,17 @@ use Sandadmin\Module\Ai\Tool\KnowledgeSearchTool;
 
 /**
  * SSE 对话编排：上游分块 → 文本帧/工具帧/A2UI 帧/引用帧 → 关流落库并撤掉全部定时与 socket。
- * 工具调用一律带 Agent 策略进沙箱；knowledge_search 的命中按出现顺序累积成引用来源，
- * 随 citation 帧实时下发，并在 done 帧与助手消息 citations_json 中各留一份。
+ * 工具调用一律带 Agent 策略进沙箱；执行结果按供应商协议回传给模型继续回答。
+ * knowledge_search 的命中按出现顺序累积成引用来源，随 citation 帧实时下发，
+ * 并在 done 帧与助手消息 citations_json 中各留一份。
+ *
+ * @phpstan-type ToolRoundCall array{id:string,name:string,arguments:array<string,mixed>,state:string,error_code:?string,output:array<string,mixed>}
+ * @phpstan-type ToolRound array{text:string,calls:list<ToolRoundCall>}
  */
 final class AiStreamService
 {
     private const MAX_CITATIONS = 20;
+    private const MAX_TOOL_ROUNDS = 4;
 
     public function __construct(
         private readonly AiConversationService $conversations,
@@ -60,17 +65,23 @@ final class AiStreamService
             $session->close(StreamCloseReason::Failed);
             return;
         }
-        $parser = new AiSseParser();
-        $decoder = new ProviderStreamDecoder($provider->driver);
         $answer = '';
         $citations = [];
         $promptTokens = 0;
         $completionTokens = 0;
-        $providerDone = false;
         $settled = false;
         $timerId = null;
-        $connection = null;
-        $abortUpstream = static function (string $kind, string $detail): void {
+        $upstream = new AiUpstreamConnectionHolder();
+        /** @var list<ToolRound> $toolRounds */
+        $toolRounds = [];
+        /** @var list<ToolRoundCall> $roundCalls */
+        $roundCalls = [];
+        $roundText = '';
+        $roundNumber = 0;
+        $roundPromptTokens = 0;
+        $roundCompletionTokens = 0;
+        $abortUpstream = static function (string $kind, string $detail) use ($upstream): void {
+            $upstream->connection?->abort($kind, $detail);
         };
         $send = function (string $event, array $data) use ($session): bool {
             $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -123,48 +134,111 @@ final class AiStreamService
         };
         $toolContext = new AiToolContext($orgId, $actorId, $requestId, $plan->agent->key, $plan->agent->knowledgeScopes);
         $policy = $plan->policy();
-        $onData = function (string $bytes) use ($parser, $decoder, $send, &$answer, &$citations, &$promptTokens, &$completionTokens, &$providerDone, &$abortUpstream, $toolContext, $policy): void {
-            $frames = $parser->feed($bytes);
-            if ($parser->isOverflowed()) {
-                $abortUpstream->__invoke('transport', 'event_too_large');
-                return;
-            }
-            if ($providerDone) {
-                return;
-            }
-            foreach ($frames as $frame) {
-                foreach ($decoder->feed($frame['event'], $frame['data']) as $chunk) {
-                    if ($chunk->kind === 'text') {
-                        $answer .= $chunk->text;
-                        $send->__invoke('delta', ['text' => $chunk->text]);
-                        continue;
-                    }
-                    if ($chunk->kind === 'usage') {
-                        $promptTokens = max($promptTokens, $chunk->promptTokens);
-                        $completionTokens = max($completionTokens, $chunk->completionTokens);
-                        continue;
-                    }
-                    if ($chunk->kind === 'done') {
-                        $providerDone = true;
-                        continue;
-                    }
-                    if ($chunk->kind === 'error') {
-                        $send->__invoke('error', ['message' => $chunk->error]);
-                        continue;
-                    }
-                    if ($chunk->kind !== 'tool') {
-                        continue;
-                    }
-                    $send->__invoke('tool_start', ['tool' => $chunk->tool, 'tool_call_id' => $chunk->toolCallId]);
-                    $outcome = $this->sandbox->invoke($toolContext, $chunk->tool, $chunk->arguments, null, $policy);
-                    $send->__invoke('tool_result', [
-                        'tool' => $chunk->tool,
-                        'tool_call_id' => $chunk->toolCallId,
-                        'state' => $outcome->state,
-                        'error_code' => $outcome->errorCode,
-                        'output' => $outcome->output,
-                    ]);
-                    if ($outcome->succeeded()) {
+        $openRound = null;
+        $openRound = function () use (
+            &$openRound,
+            &$toolRounds,
+            &$roundCalls,
+            &$roundText,
+            &$roundNumber,
+            &$roundPromptTokens,
+            &$roundCompletionTokens,
+            &$answer,
+            &$citations,
+            &$promptTokens,
+            &$completionTokens,
+            $send,
+            $finish,
+            $abortUpstream,
+            $session,
+            $provider,
+            $secret,
+            $history,
+            $message,
+            $plan,
+            $toolContext,
+            $policy,
+            $upstream
+        ): void {
+            $roundNumber++;
+            $roundCalls = [];
+            $roundText = '';
+            $roundPromptTokens = 0;
+            $roundCompletionTokens = 0;
+            $roundDone = false;
+            $parser = new AiSseParser();
+            $decoder = new ProviderStreamDecoder($provider->driver);
+            $onData = function (string $bytes) use (
+                $parser,
+                $decoder,
+                $send,
+                &$roundDone,
+                &$roundCalls,
+                &$roundText,
+                &$roundPromptTokens,
+                &$roundCompletionTokens,
+                &$answer,
+                &$citations,
+                &$promptTokens,
+                &$completionTokens,
+                &$abortUpstream,
+                $toolContext,
+                $policy
+            ): void {
+                $frames = $parser->feed($bytes);
+                if ($parser->isOverflowed()) {
+                    $abortUpstream->__invoke('transport', 'event_too_large');
+                    return;
+                }
+                if ($roundDone) {
+                    return;
+                }
+                foreach ($frames as $frame) {
+                    foreach ($decoder->feed($frame['event'], $frame['data']) as $chunk) {
+                        if ($chunk->kind === 'text') {
+                            $answer .= $chunk->text;
+                            $roundText .= $chunk->text;
+                            $send->__invoke('delta', ['text' => $chunk->text]);
+                            continue;
+                        }
+                        if ($chunk->kind === 'usage') {
+                            $promptTokens += max(0, $chunk->promptTokens - $roundPromptTokens);
+                            $completionTokens += max(0, $chunk->completionTokens - $roundCompletionTokens);
+                            $roundPromptTokens = max($roundPromptTokens, $chunk->promptTokens);
+                            $roundCompletionTokens = max($roundCompletionTokens, $chunk->completionTokens);
+                            continue;
+                        }
+                        if ($chunk->kind === 'done') {
+                            $roundDone = true;
+                            continue;
+                        }
+                        if ($chunk->kind === 'error') {
+                            $send->__invoke('error', ['message' => $chunk->error]);
+                            continue;
+                        }
+                        if ($chunk->kind !== 'tool') {
+                            continue;
+                        }
+                        $send->__invoke('tool_start', ['tool' => $chunk->tool, 'tool_call_id' => $chunk->toolCallId]);
+                        $outcome = $this->sandbox->invoke($toolContext, $chunk->tool, $chunk->arguments, null, $policy);
+                        $send->__invoke('tool_result', [
+                            'tool' => $chunk->tool,
+                            'tool_call_id' => $chunk->toolCallId,
+                            'state' => $outcome->state,
+                            'error_code' => $outcome->errorCode,
+                            'output' => $outcome->output,
+                        ]);
+                        $roundCalls[] = [
+                            'id' => $chunk->toolCallId,
+                            'name' => $chunk->tool,
+                            'arguments' => $chunk->arguments,
+                            'state' => $outcome->state,
+                            'error_code' => $outcome->errorCode,
+                            'output' => $outcome->output,
+                        ];
+                        if (!$outcome->succeeded()) {
+                            continue;
+                        }
                         $fresh = $chunk->tool === KnowledgeSearchTool::NAME ? self::citationsFrom($outcome->output, count($citations)) : [];
                         if ($fresh !== []) {
                             array_push($citations, ...$fresh);
@@ -174,65 +248,67 @@ final class AiStreamService
                         if ($card !== null) {
                             $send->__invoke('a2ui', $card);
                         }
-                        $answer .= ErrorText::detail('ai_tool_success_sentence', ['tool' => $chunk->tool]);
-                    } else {
-                        $answer .= ErrorText::detail('ai_tool_failure_sentence', [
-                            'tool' => $chunk->tool,
-                            'error_code' => $outcome->errorCode ?? 'UNKNOWN',
-                        ]);
                     }
                 }
-            }
-        };
-        $onError = function (string $kind, string $detail, int $status) use ($send, $finish, &$answer): void {
-            $send->__invoke('error', ['kind' => $kind, 'message' => self::upstreamMessage($detail, $status), 'status' => $status]);
-            $answer .= ErrorText::detail('ai_upstream_failure_answer');
-            $finish->__invoke(true);
-        };
-        $onDone = function () use ($send, $finish, &$answer, &$providerDone): void {
-            if ($providerDone) {
-                $finish->__invoke(false);
-                return;
-            }
-            $send->__invoke('error', ['kind' => 'provider', 'message' => self::upstreamMessage('completion_missing', 0), 'status' => 0]);
-            $answer .= ErrorText::detail('ai_upstream_failure_answer');
-            $finish->__invoke(true);
-        };
-        try {
-            $wire = AiProviderWire::request($provider, $secret, $history, $message, $plan);
-            $connection = new SseUpstreamConnection(
-                $wire['url'],
-                'POST',
-                $wire['headers'],
-                $wire['body'],
-                $this->gate,
-                $onData,
-                $onDone,
-                $onError,
-            );
-            $abortUpstream = static function (string $kind, string $detail) use ($connection): void {
-                $connection->abort($kind, $detail);
             };
-        } catch (\Throwable $error) {
-            error_log('SandAI 上游建流失败 ' . $error::class . ': ' . $error->getMessage());
-            $send->__invoke('error', ['kind' => 'transport', 'message' => ErrorText::detail('ai_upstream_connect_failed'), 'status' => 0]);
-            $session->close(StreamCloseReason::Failed);
-            return;
-        }
-        $timerId = $this->ticker->every(0.05, function () use ($connection): void {
-            $connection->tick();
+            $onError = function (string $kind, string $detail, int $status) use ($send, $finish, &$answer): void {
+                $send->__invoke('error', ['kind' => $kind, 'message' => self::upstreamMessage($detail, $status), 'status' => $status]);
+                $answer .= ErrorText::detail('ai_upstream_failure_answer');
+                $finish->__invoke(true);
+            };
+            $onDone = function () use ($send, $finish, &$roundDone, &$roundCalls, &$roundText, &$toolRounds, &$roundNumber, &$answer, &$openRound): void {
+                if (!$roundDone) {
+                    $send->__invoke('error', ['kind' => 'provider', 'message' => self::upstreamMessage('completion_missing', 0), 'status' => 0]);
+                    $answer .= ErrorText::detail('ai_upstream_failure_answer');
+                    $finish->__invoke(true);
+                    return;
+                }
+                if ($roundCalls !== []) {
+                    $toolRounds[] = ['text' => $roundText, 'calls' => $roundCalls];
+                    if ($roundNumber < self::MAX_TOOL_ROUNDS) {
+                        $openRound->__invoke();
+                        return;
+                    }
+                    $notice = ErrorText::detail('ai_tool_round_limit_answer');
+                    $answer .= $notice;
+                    $send->__invoke('delta', ['text' => $notice]);
+                }
+                $finish->__invoke(false);
+            };
+            try {
+                $wire = AiProviderWire::request($provider, $secret, $history, $message, $plan, $toolRounds);
+                $upstream->connection = new SseUpstreamConnection(
+                    $wire['url'],
+                    'POST',
+                    $wire['headers'],
+                    $wire['body'],
+                    $this->gate,
+                    $onData,
+                    $onDone,
+                    $onError,
+                );
+            } catch (\Throwable $error) {
+                error_log('SandAI 上游建流失败 ' . $error::class . ': ' . $error->getMessage());
+                $send->__invoke('error', ['kind' => 'transport', 'message' => ErrorText::detail('ai_upstream_connect_failed'), 'status' => 0]);
+                $session->close(StreamCloseReason::Failed);
+            }
+        };
+        $timerId = $this->ticker->every(0.05, function () use ($upstream): void {
+            $upstream->connection?->tick();
         });
-        $session->addCloseListener(function (StreamCloseReason $reason) use (&$timerId, $connection, &$settled, &$answer, &$citations, $persistAssistant): void {
+        $session->addCloseListener(function (StreamCloseReason $reason) use (&$timerId, $upstream, &$settled, &$answer, &$citations, $persistAssistant): void {
             if (is_int($timerId)) {
                 $this->ticker->cancel($timerId);
                 $timerId = null;
             }
-            $connection->close();
+            $upstream->connection?->close();
             if ($reason === StreamCloseReason::ClientGone && !$settled && ($answer !== '' || $citations !== [])) {
                 $persistAssistant->__invoke();
             }
         });
+        $openRound->__invoke();
     }
+
     /**
      * 卡片校验失败只丢卡片不断流：工具结果与引用已经通过 tool_result/citation 帧送达。
      *

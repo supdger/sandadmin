@@ -340,6 +340,7 @@ final class AiRealtimeIntegrationTest extends TestCase
             self::assertStringContainsString('event: a2ui', $frames);
             self::assertStringContainsString('system_health', $frames);
             self::assertStringContainsString('event: done', $frames);
+            self::assertStringContainsString('根据工具结果，系统运行健康。', $frames);
             self::assertStringNotContainsString($secret, $frames);
             self::assertSame(0, $activeAfter);
             $anthropicProvider = $factory->providers->create(1, $actorOne, [
@@ -356,9 +357,9 @@ final class AiRealtimeIntegrationTest extends TestCase
                 'title' => 'Anthropic 验证',
             ]);
             self::assertIsString($anthropicConversation['id']);
-            [$anthropicFrames] = $this->runStream($factory, $conn, (int) $anthropicConversation['id'], $actorOne, '你好');
+            [$anthropicFrames] = $this->runStream($factory, $conn, (int) $anthropicConversation['id'], $actorOne, '请查询系统健康');
             self::assertStringContainsString('event: delta', $anthropicFrames);
-            self::assertStringContainsString('你好', $anthropicFrames);
+            self::assertStringContainsString('根据工具结果，系统运行健康。', $anthropicFrames);
             self::assertStringContainsString('event: done', $anthropicFrames);
 
             [$rateFrames, $rateActive] = $this->runStream($factory, $conn, (int) $conversation['id'], $actorOne, '触发限流');
@@ -453,8 +454,9 @@ final class AiRealtimeIntegrationTest extends TestCase
             self::assertIsArray($assistant);
             self::assertIsArray($user);
             self::assertSame('请查询系统健康', $user['content']);
-            self::assertSame(13, $assistant['prompt_tokens']);
-            self::assertSame(7, $assistant['completion_tokens']);
+            self::assertSame('根据工具结果，系统运行健康。', $assistant['content']);
+            self::assertSame(34, $assistant['prompt_tokens']);
+            self::assertSame(12, $assistant['completion_tokens']);
             self::assertIsString($assistant['id']);
             $auditCount = $conn->fetchOne('SELECT COUNT(*) FROM sand_ai_tool_audit');
             self::assertSame(6, is_numeric($auditCount) ? (int) $auditCount : -1);

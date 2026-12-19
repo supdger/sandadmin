@@ -59,6 +59,65 @@ final class AiBuiltinToolsTest extends TestCase
         }
     }
 
+    public function testToolRoundIsReturnedToOpenAiAsToolMessages(): void
+    {
+        $body = json_decode(
+            AiProviderWire::request($this->provider('openai'), 'sk-test', [], '请查询系统健康', $this->plan(AiBuiltinTools::defaultAgent(), []), [$this->toolRound()])['body'],
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+
+        self::assertIsArray($body);
+        $encoded = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        self::assertStringContainsString('"role":"assistant"', $encoded);
+        self::assertStringContainsString('"content":"我先查询。"', $encoded);
+        self::assertStringContainsString('"id":"call_1"', $encoded);
+        self::assertStringContainsString('"arguments":"{}"', $encoded);
+        self::assertStringContainsString('"role":"tool"', $encoded);
+        self::assertStringContainsString('"tool_call_id":"call_1"', $encoded);
+        self::assertStringContainsString('succeeded', $encoded);
+        self::assertStringContainsString('database_ok', $encoded);
+    }
+
+    public function testToolRoundIsReturnedToAnthropicAsToolResultBlocks(): void
+    {
+        $body = json_decode(
+            AiProviderWire::request($this->provider('anthropic'), 'sk-test', [], '请查询系统健康', $this->plan(AiBuiltinTools::defaultAgent(), []), [$this->toolRound()])['body'],
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+
+        self::assertIsArray($body);
+        $encoded = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        self::assertStringContainsString('"type":"text"', $encoded);
+        self::assertStringContainsString('"type":"tool_use"', $encoded);
+        self::assertStringContainsString('"id":"call_1"', $encoded);
+        self::assertStringContainsString('"type":"tool_result"', $encoded);
+        self::assertStringContainsString('"tool_use_id":"call_1"', $encoded);
+        self::assertStringContainsString('"is_error":false', $encoded);
+        self::assertStringContainsString('database_ok', $encoded);
+    }
+
+    /** @return array{text:string,calls:list<array{id:string,name:string,arguments:array<string,mixed>,state:string,error_code:?string,output:array<string,mixed>}>} */
+    private function toolRound(): array
+    {
+        return [
+            'text' => '我先查询。',
+            'calls' => [
+                [
+                    'id' => 'call_1',
+                    'name' => 'system_health',
+                    'arguments' => [],
+                    'state' => 'succeeded',
+                    'error_code' => null,
+                    'output' => ['database_ok' => true],
+                ],
+            ],
+        ];
+    }
+
     public function testPlanWithoutToolsOmitsToolFields(): void
     {
         $agent = new AiAgentSpec('lvxu.chat', '闲聊', '只聊天', [], 'lvxu:assistant:chat');

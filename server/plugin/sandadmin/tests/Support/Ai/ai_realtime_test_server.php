@@ -18,6 +18,26 @@ $input = file_get_contents('php://input');
 if (!is_string($input)) {
     $input = '';
 }
+$payload = json_decode($input, true);
+$hasToolResult = false;
+if (is_array($payload) && isset($payload['messages']) && is_array($payload['messages'])) {
+    foreach ($payload['messages'] as $item) {
+        if (!is_array($item)) {
+            continue;
+        }
+        if (($item['role'] ?? null) === 'tool') {
+            $hasToolResult = true;
+        }
+        $content = $item['content'] ?? null;
+        if (is_array($content)) {
+            foreach ($content as $block) {
+                if (is_array($block) && ($block['type'] ?? null) === 'tool_result') {
+                    $hasToolResult = true;
+                }
+            }
+        }
+    }
+}
 $state = getenv('SAND_AI_TEST_STATE');
 if (is_string($state) && $state !== '') {
     file_put_contents($state . '.log', $method . ' ' . $path . "\n" . $input . "\n---\n", FILE_APPEND);
@@ -75,7 +95,9 @@ if ($path === '/v1/messages') {
         'type' => 'message_start',
         'message' => ['usage' => ['input_tokens' => 12]],
     ], 'message_start');
-    if (str_contains($input, '请查询')) {
+    if ($hasToolResult) {
+        $send(['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'text_delta', 'text' => '根据工具结果，系统运行健康。']], 'content_block_delta');
+    } elseif (str_contains($input, '请查询')) {
         $send(['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'tool_use', 'id' => 'toolu_1', 'name' => 'system_health', 'input' => new stdClass()]], 'content_block_start');
         $send(['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'input_json_delta', 'partial_json' => '{}']], 'content_block_delta');
         $send(['type' => 'content_block_stop', 'index' => 0], 'content_block_stop');
@@ -105,6 +127,15 @@ if (str_contains($input, '中途停止')) {
     $send(['choices' => [['delta' => ['content' => '，老板'], 'finish_reason' => null]]]);
     $send(['choices' => [['delta' => new stdClass(), 'finish_reason' => 'stop']]]);
     $send(['choices' => [], 'usage' => ['prompt_tokens' => 11, 'completion_tokens' => 4]]);
+    echo "data: [DONE]\n\n";
+    flush();
+    return;
+}
+
+if ($hasToolResult) {
+    $send(['choices' => [['delta' => ['content' => '根据工具结果，系统运行健康。'], 'finish_reason' => null]]]);
+    $send(['choices' => [['delta' => new stdClass(), 'finish_reason' => 'stop']]]);
+    $send(['choices' => [], 'usage' => ['prompt_tokens' => 21, 'completion_tokens' => 5]]);
     echo "data: [DONE]\n\n";
     flush();
     return;

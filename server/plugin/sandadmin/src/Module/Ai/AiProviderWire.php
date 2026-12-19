@@ -14,10 +14,11 @@ final readonly class AiProviderWire
 {
     /**
      * @param list<array{role:string,content:string}> $history
+     * @param list<array{text:string,calls:list<array{id:string,name:string,arguments:array<string,mixed>,state:string,error_code:?string,output:array<string,mixed>}>}> $toolRounds
      *
      * @return array{url:string,headers:array<string,string>,body:string}
      */
-    public static function request(AiProviderConfig $provider, string $secret, array $history, string $message, AiChatPlan $plan): array
+    public static function request(AiProviderConfig $provider, string $secret, array $history, string $message, AiChatPlan $plan, array $toolRounds = []): array
     {
         $headers = [
             'content-type' => 'application/json',
@@ -31,7 +32,7 @@ final readonly class AiProviderWire
                 'max_tokens' => $plan->agent->maxOutputTokens,
                 'stream' => true,
                 'system' => $plan->systemPrompt(),
-                'messages' => self::anthropicMessages($history, $message),
+                'messages' => self::anthropicMessages($history, $message, $toolRounds),
             ];
             $tools = self::anthropicTools($plan);
             if ($tools !== []) {
@@ -47,6 +48,7 @@ final readonly class AiProviderWire
                     [['role' => 'system', 'content' => $plan->systemPrompt()]],
                     self::openAiMessages($history),
                     [['role' => 'user', 'content' => $message]],
+                    self::openAiToolRoundMessages($toolRounds),
                 ),
                 'max_tokens' => $plan->agent->maxOutputTokens,
             ];
@@ -83,15 +85,105 @@ final readonly class AiProviderWire
 
     /**
      * @param list<array{role:string,content:string}> $history
+     * @param list<array{text:string,calls:list<array{id:string,name:string,arguments:array<string,mixed>,state:string,error_code:?string,output:array<string,mixed>}>}> $toolRounds
      *
-     * @return list<array{role:string,content:string}>
+     * @return list<array{role:string,content:mixed}>
      */
-    private static function anthropicMessages(array $history, string $message): array
+    private static function anthropicMessages(array $history, string $message, array $toolRounds = []): array
     {
         $messages = self::openAiMessages($history);
         $messages[] = ['role' => 'user', 'content' => $message];
+        foreach ($toolRounds as $round) {
+            $assistantContent = [];
+            if ($round['text'] !== '') {
+                $assistantContent[] = ['type' => 'text', 'text' => $round['text']];
+            }
+            foreach ($round['calls'] as $index => $call) {
+                $assistantContent[] = [
+                    'type' => 'tool_use',
+                    'id' => self::toolCallId($call['id'], $index),
+                    'name' => $call['name'],
+                    'input' => $call['arguments'] === [] ? new \stdClass() : $call['arguments'],
+                ];
+            }
+            $messages[] = ['role' => 'assistant', 'content' => $assistantContent];
+            $results = [];
+            foreach ($round['calls'] as $index => $call) {
+                $results[] = [
+                    'type' => 'tool_result',
+                    'tool_use_id' => self::toolCallId($call['id'], $index),
+                    'content' => self::toolResultContent($call),
+                    'is_error' => $call['state'] !== 'succeeded',
+                ];
+            }
+            $messages[] = ['role' => 'user', 'content' => $results];
+        }
 
         return $messages;
+    }
+
+    /**
+     * @param list<array{text:string,calls:list<array{id:string,name:string,arguments:array<string,mixed>,state:string,error_code:?string,output:array<string,mixed>}>}> $rounds
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function openAiToolRoundMessages(array $rounds): array
+    {
+        $messages = [];
+        foreach ($rounds as $round) {
+            $calls = [];
+            foreach ($round['calls'] as $index => $call) {
+                $calls[] = [
+                    'id' => self::toolCallId($call['id'], $index),
+                    'type' => 'function',
+                    'function' => [
+                        'name' => $call['name'],
+                        'arguments' => $call['arguments'] === [] ? '{}' : self::encodedJson($call['arguments']),
+                    ],
+                ];
+            }
+            $messages[] = [
+                'role' => 'assistant',
+                'content' => $round['text'] === '' ? null : $round['text'],
+                'tool_calls' => $calls,
+            ];
+            foreach ($round['calls'] as $index => $call) {
+                $messages[] = [
+                    'role' => 'tool',
+                    'tool_call_id' => self::toolCallId($call['id'], $index),
+                    'name' => $call['name'],
+                    'content' => self::toolResultContent($call),
+                ];
+            }
+        }
+
+        return $messages;
+    }
+
+    private static function toolCallId(string $id, int $index): string
+    {
+        return $id !== '' ? $id : 'call_' . ($index + 1);
+    }
+
+    /** @param array{id:string,name:string,arguments:array<string,mixed>,state:string,error_code:?string,output:array<string,mixed>} $call */
+    private static function toolResultContent(array $call): string
+    {
+        return self::encodedJson([
+            'state' => $call['state'],
+            'error_code' => $call['error_code'],
+            'output' => $call['output'] === [] ? new \stdClass() : $call['output'],
+        ]);
+    }
+
+    /** @param array<string, mixed> $value */
+    private static function encodedJson(array $value): string
+    {
+        $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($encoded)) {
+            throw new \RuntimeException('upstream tool payload encoding failed');
+        }
+
+        return $encoded;
     }
 
     /** @return list<array<string, mixed>> */
