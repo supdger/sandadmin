@@ -5,7 +5,7 @@ import type { MyMenuNode } from '@/api/v1/me';
 // 插件词条在注册表初始化时写入 plugin-<code> 命名空间，这里靠副作用引入。
 import '@/plugins/registry';
 
-import { resolveMenuTitle, toNavItems } from './menuTree';
+import { filterMenuTree, resolveMenuTitle, toNavItems } from './menuTree';
 
 const pluginPage: MyMenuNode = {
   key: 'plugin:sand-hello:home',
@@ -60,5 +60,22 @@ describe('toNavItems', () => {
     };
     const items = toNavItems([plain]) as Array<{ text?: unknown }>;
     expect(items[0]?.text).toBe('工作台');
+  });
+});
+
+describe('filterMenuTree', () => {
+  const knowledgePage: MyMenuNode = {
+    key: 'ai:knowledge',
+    type: 'page',
+    title: 'AI 知识库',
+    icon: 'book',
+    path: '/ai/knowledge',
+    url: null,
+  };
+
+  it('keeps the knowledge menu only with ai:knowledge:index', () => {
+    expect(filterMenuTree([knowledgePage], ['ai:knowledge:index'])).toHaveLength(1);
+    expect(filterMenuTree([knowledgePage], ['system:user:index'])).toHaveLength(0);
+    expect(filterMenuTree([knowledgePage], ['*'])).toHaveLength(1);
   });
 });
