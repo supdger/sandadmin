@@ -1,10 +1,12 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
+import type { ReactNode } from 'react';
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse, http } from 'msw';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
@@ -134,13 +136,14 @@ function useBaseHandlers(options?: { emptyConversations?: boolean }) {
   );
 }
 
-function renderPage(entry = '/lvxu') {
+function renderPage(entry = '/lvxu', before?: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[entry]}>
+        {before}
         <LvxuWorkbenchPage />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -230,6 +233,21 @@ describe('LvxuWorkbenchPage', () => {
 
     const caseInput = await screen.findByPlaceholderText('例如：（2026）鲁0202民初1001号');
     expect(caseInput).toHaveValue('（2026）鲁0202民初1001号');
+  });
+
+  it('新的案号链接会替换已打开页面里的旧案号', async () => {
+    useBaseHandlers();
+    function JumpButton() {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => navigate(`/lvxu?case_no=${encodeURIComponent('（2026）鲁0202民初1002号')}`)}>jump</button>;
+    }
+    const user = userEvent.setup();
+    renderPage(`/lvxu?case_no=${encodeURIComponent('（2026）鲁0202民初1001号')}`, <JumpButton />);
+
+    const caseInput = await screen.findByPlaceholderText('例如：（2026）鲁0202民初1001号');
+    expect(caseInput).toHaveValue('（2026）鲁0202民初1001号');
+    await user.click(screen.getByRole('button', { name: 'jump' }));
+    expect(caseInput).toHaveValue('（2026）鲁0202民初1002号');
   });
 
   it('案号一键提问会自动建 locked 会话并展示脱敏案卷摘要与 A2UI 卡片', async () => {

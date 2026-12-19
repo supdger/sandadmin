@@ -111,7 +111,16 @@ export function LvxuWorkbenchPage() {
 
   const [chosenConversationId, setChosenConversationId] = useState<string | null>(null);
   const [input, setInput] = useState('');
-  const [caseNo, setCaseNo] = useState(() => searchParams.get('case_no')?.trim() ?? '');
+  const queryCaseNo = searchParams.get('case_no')?.trim() ?? '';
+  // 多标签缓存会保留页面实例；新案号链接变化时必须替换旧上下文。
+  const [caseNoState, setCaseNoState] = useState(() => ({ query: queryCaseNo, value: queryCaseNo }));
+  if (caseNoState.query !== queryCaseNo) {
+    setCaseNoState({ query: queryCaseNo, value: queryCaseNo });
+  }
+  const caseNo = caseNoState.value;
+  const setCaseNo = (value: string) => {
+    setCaseNoState((current) => ({ ...current, value }));
+  };
   const [draft, setDraft] = useState('');
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null);
   const [toolCalls, setToolCalls] = useState<ToolCallProgress[]>([]);
