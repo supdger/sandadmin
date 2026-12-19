@@ -78,7 +78,7 @@ final readonly class AiModuleFactory
             $outbound['proxy'] = '';
         }
         $gate ??= new OutboundAddressGate(self::parseStringList($outbound, 'allow_private_hosts'));
-        $client = new CurlOutboundClient($outbound, $gate);
+        $client = new CurlOutboundClient($outbound, $gate, allowPublicPlainHttp: false);
         $providers = new AiProviderService(new AiProviderRepository($connection, $clock), $keys, $ids, $client, $gate);
         $conversations = new AiConversationService(new AiConversationRepository($connection, $clock), $providers, $ids);
         $engines = new AiKnowledgeRegistry();

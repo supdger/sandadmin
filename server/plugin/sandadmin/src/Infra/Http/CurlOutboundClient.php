@@ -60,10 +60,13 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
 
     private readonly ?string $tlsKeyFile;
 
+    private readonly bool $allowPublicPlainHttp;
+
     /**
      * @param array<string, mixed> $config outbound.php 配置数组，键缺失回落默认值
      * @param null|\Closure(int): void $sleeper 重试退避睡眠替身（微秒入参），测试注入
      * @param null|\Closure(int): int $jitter 抖动替身：入参上限毫秒，返回 [0, 上限]
+     * @param bool $allowPublicPlainHttp false 时明文 HTTP 只允许连接非公网地址
      */
     public function __construct(
         array $config = [],
@@ -71,6 +74,7 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         ?TraceContextResolver $traces = null,
         ?\Closure $sleeper = null,
         ?\Closure $jitter = null,
+        bool $allowPublicPlainHttp = true,
     ) {
         $this->gate = $gate ?? new OutboundAddressGate(self::stringList($config, 'allow_private_hosts'));
         $this->traces = $traces ?? new RequestTraceResolver();
@@ -95,6 +99,7 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         $this->tlsCaFile = self::pathOption($config, 'tls_ca_file');
         $this->tlsCertFile = self::pathOption($config, 'tls_cert_file');
         $this->tlsKeyFile = self::pathOption($config, 'tls_key_file');
+        $this->allowPublicPlainHttp = $allowPublicPlainHttp;
     }
 
     /**
@@ -116,8 +121,12 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
 
     public function request(OutboundRequest $request): OutboundResponse
     {
-        // SSRF 闸门先于一切重试：每个 attempt 共用同一份钉住地址
+        // SSRF 闸门先于一切重试：每个 attempt 共用同一份钉住地址。
+        // 带密钥的 AI 客户端额外禁止公网明文 HTTP，检查必须发生在本次钉住解析之后。
         $ips = $this->gate->resolve($request->url);
+        if (!$this->allowPublicPlainHttp) {
+            self::assertPrivatePlainHttp($request->url, $ips);
+        }
         $attempts = max(1, $request->maxAttempts ?? $this->maxAttempts);
         $allowRetry = $request->retry ?? $request->isIdempotent();
         $last = null;
@@ -241,6 +250,19 @@ final class CurlOutboundClient implements OutboundHttpClientInterface
         }
 
         return new OutboundResponse($status, $headers, $body);
+    }
+
+    /** @param list<string> $ips */
+    private static function assertPrivatePlainHttp(string $url, array $ips): void
+    {
+        if (strtolower((string) parse_url($url, PHP_URL_SCHEME)) !== 'http') {
+            return;
+        }
+        foreach ($ips as $ip) {
+            if (!OutboundAddressGate::isNonPublicIp($ip)) {
+                throw new OutboundException('明文 HTTP 不得连接公网地址', 'ssrf');
+            }
+        }
     }
 
     /** @param array<string, mixed> $config */

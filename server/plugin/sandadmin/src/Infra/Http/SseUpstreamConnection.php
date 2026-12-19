@@ -53,6 +53,9 @@ final class SseUpstreamConnection
             throw new OutboundException('dns_failed', 'ssrf');
         }
         $scheme = strtolower($parts['scheme']);
+        if ($scheme === 'http' && !OutboundAddressGate::isNonPublicIp($ip)) {
+            throw new OutboundException('明文 HTTP 不得连接公网地址', 'ssrf');
+        }
         $host = strtolower($parts['host']);
         $port = isset($parts['port']) ? $parts['port'] : ($scheme === 'https' ? 443 : 80);
         $targetHost = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false ? '[' . $ip . ']' : $ip;

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Module\Ai;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Domain\Http\OutboundException;
 use Sandadmin\Infra\Http\OutboundAddressGate;
 use Sandadmin\Infra\Http\SseUpstreamConnection;
 use Sandadmin\Module\Ai\AiSseParser;
@@ -73,6 +74,33 @@ final class SseUpstreamConnectionTest extends TestCase
             $server->stop();
         }
     }
+    public function testPublicPlainHttpIsRejectedAfterResolution(): void
+    {
+        $gate = new OutboundAddressGate(
+            ['provider.internal'],
+            static fn (string $host): array => $host === 'provider.internal' ? ['8.8.8.8'] : [],
+        );
+
+        try {
+            new SseUpstreamConnection(
+                'http://provider.internal/v1/chat/completions',
+                'POST',
+                ['content-type' => 'application/json'],
+                '{}',
+                $gate,
+                static function (): void {
+                },
+                static function (): void {
+                },
+                static function (): void {
+                },
+            );
+            self::fail('公网明文 HTTP 未被拦截');
+        } catch (OutboundException $error) {
+            self::assertSame('ssrf', $error->kind());
+        }
+    }
+
     public function testUpstreamTimeoutFailsWithoutHanging(): void
     {
         $server = LocalHttpServer::start(dirname(__DIR__, 3) . '/Support/Ai/ai_realtime_test_server.php');
