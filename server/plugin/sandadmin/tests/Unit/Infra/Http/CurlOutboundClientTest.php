@@ -12,6 +12,7 @@ use Sandadmin\Domain\Http\OutboundException;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Domain\Http\TraceContextResolver;
 use Sandadmin\Infra\Http\CurlOutboundClient;
+use Sandadmin\Infra\Http\OutboundAddressGate;
 use Sandadmin\Infra\Http\RequestTraceResolver;
 use Sandadmin\Tests\Support\FakeHttpServer;
 use Webman\Http\Request;
@@ -249,6 +250,22 @@ final class CurlOutboundClientTest extends TestCase
         }
         // 白名单只放行 127.0.0.1，假服务未收到任何请求
         self::assertSame(0, $server->requestCount());
+    }
+
+    public function testSecretClientRejectsPublicPlainHttpAfterResolution(): void
+    {
+        $gate = new OutboundAddressGate(
+            ['provider.internal'],
+            static fn (string $host): array => $host === 'provider.internal' ? ['8.8.8.8'] : [],
+        );
+        $client = new CurlOutboundClient([], $gate, publicHttpAllowed: false);
+
+        try {
+            $client->request(new OutboundRequest('GET', 'http://provider.internal/v1/models', ['authorization' => 'Bearer test-secret']));
+            self::fail('公网明文 HTTP 未被拦截');
+        } catch (OutboundException $error) {
+            self::assertSame('ssrf', $error->kind());
+        }
     }
 
     public function testRetryOnClosedConnectionThenSucceeds(): void

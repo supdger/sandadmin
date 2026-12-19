@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:01efd1eb7d046dd430ee89f11e433a40b21801ef016bafd6a1295877c93a3148
+// 源哈希: sha256:89f60ef8338672949d8c8b859d1bc4258790d63a07a73b60dd95b2d008117423
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;
@@ -16,6 +16,22 @@ namespace Sandadmin\Contract\Generated;
  */
 final class PermissionRegistry
 {
+    public const AI_AUDIT_INDEX = 'ai:audit:index';
+    public const AI_CONVERSATION_CHAT = 'ai:conversation:chat';
+    public const AI_CONVERSATION_CREATE = 'ai:conversation:create';
+    public const AI_CONVERSATION_DELETE = 'ai:conversation:delete';
+    public const AI_CONVERSATION_INDEX = 'ai:conversation:index';
+    public const AI_CONVERSATION_UPDATE = 'ai:conversation:update';
+    public const AI_HEALTH_INDEX = 'ai:health:index';
+    public const AI_KNOWLEDGE_INDEX = 'ai:knowledge:index';
+    public const AI_KNOWLEDGE_SEARCH = 'ai:knowledge:search';
+    public const AI_ORG_INDEX = 'ai:org:index';
+    public const AI_PROVIDER_CREATE = 'ai:provider:create';
+    public const AI_PROVIDER_DELETE = 'ai:provider:delete';
+    public const AI_PROVIDER_INDEX = 'ai:provider:index';
+    public const AI_PROVIDER_TEST = 'ai:provider:test';
+    public const AI_PROVIDER_UPDATE = 'ai:provider:update';
+    public const AI_TASK_INDEX = 'ai:task:index';
     public const MCP_DEV_ERRORS = 'mcp:dev:errors';
     public const MCP_DEV_GATE = 'mcp:dev:gate';
     public const MCP_DEV_PHPUNIT = 'mcp:dev:phpunit';
@@ -71,15 +87,18 @@ final class PermissionRegistry
     public const SIDEBAR_MENU = 'system:menu';
     public const SIDEBAR_PLUGIN = 'system:plugin';
     public const SIDEBAR_UPDATE = 'system:update';
+    public const SIDEBAR_AI_CONVERSATION = 'ai:conversation';
+    public const SIDEBAR_AI_PROVIDER = 'ai:provider';
+    public const SIDEBAR_AI_KNOWLEDGE = 'ai:knowledge';
 
     /** @var list<string> 契约声明的全部权限码 */
-    public const CODES = ['mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
+    public const CODES = ['ai:audit:index', 'ai:conversation:chat', 'ai:conversation:create', 'ai:conversation:delete', 'ai:conversation:index', 'ai:conversation:update', 'ai:health:index', 'ai:knowledge:index', 'ai:knowledge:search', 'ai:org:index', 'ai:provider:create', 'ai:provider:delete', 'ai:provider:index', 'ai:provider:test', 'ai:provider:update', 'ai:task:index', 'mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
 
     /** @var list<string> 管理员高危码（顶掉 UserService::ADMIN_CODES） */
     public const ADMIN_CODES = ['system:user:create', 'system:user:update', 'system:user:reset-password', 'system:user:assign-role', 'system:role:permission:update'];
 
     /** @var list<string> 侧栏菜单键（顶掉 MenuService 手写键） */
-    public const MENU_KEYS = ['system:user', 'system:dept', 'system:post', 'system:role', 'system:dict', 'system:announcement', 'system:menu', 'system:plugin', 'system:update'];
+    public const MENU_KEYS = ['system:user', 'system:dept', 'system:post', 'system:role', 'system:dict', 'system:announcement', 'system:menu', 'system:plugin', 'system:update', 'ai:conversation', 'ai:provider', 'ai:knowledge'];
 
     /**
      * @var list<array{group_key: string, group_title: string, menu_key: string, title: string, actions: list<array{action: string, label: string}>}>
@@ -282,6 +301,126 @@ final class PermissionRegistry
                 ],
             ],
         ],
+        [
+            'group_key' => 'ai',
+            'group_title' => 'SandAI',
+            'menu_key' => 'ai:provider',
+            'title' => '模型供应商',
+            'actions' => [
+                [
+                    'action' => 'index',
+                    'label' => '查看',
+                ],
+                [
+                    'action' => 'create',
+                    'label' => '添加',
+                ],
+                [
+                    'action' => 'update',
+                    'label' => '编辑',
+                ],
+                [
+                    'action' => 'delete',
+                    'label' => '删除',
+                ],
+                [
+                    'action' => 'test',
+                    'label' => '测试连接',
+                ],
+            ],
+        ],
+        [
+            'group_key' => 'ai',
+            'group_title' => 'SandAI',
+            'menu_key' => 'ai:conversation',
+            'title' => 'AI 对话工作台',
+            'actions' => [
+                [
+                    'action' => 'index',
+                    'label' => '查看',
+                ],
+                [
+                    'action' => 'create',
+                    'label' => '添加',
+                ],
+                [
+                    'action' => 'update',
+                    'label' => '编辑',
+                ],
+                [
+                    'action' => 'delete',
+                    'label' => '删除',
+                ],
+                [
+                    'action' => 'chat',
+                    'label' => '对话',
+                ],
+            ],
+        ],
+        [
+            'group_key' => 'ai',
+            'group_title' => 'SandAI',
+            'menu_key' => 'ai:health',
+            'title' => 'AI 系统健康工具',
+            'actions' => [
+                [
+                    'action' => 'index',
+                    'label' => '查看',
+                ],
+            ],
+        ],
+        [
+            'group_key' => 'ai',
+            'group_title' => 'SandAI',
+            'menu_key' => 'ai:audit',
+            'title' => 'AI 审计摘要工具',
+            'actions' => [
+                [
+                    'action' => 'index',
+                    'label' => '查看',
+                ],
+            ],
+        ],
+        [
+            'group_key' => 'ai',
+            'group_title' => 'SandAI',
+            'menu_key' => 'ai:task',
+            'title' => 'AI 任务状态工具',
+            'actions' => [
+                [
+                    'action' => 'index',
+                    'label' => '查看',
+                ],
+            ],
+        ],
+        [
+            'group_key' => 'ai',
+            'group_title' => 'SandAI',
+            'menu_key' => 'ai:org',
+            'title' => 'AI 组织统计工具',
+            'actions' => [
+                [
+                    'action' => 'index',
+                    'label' => '查看',
+                ],
+            ],
+        ],
+        [
+            'group_key' => 'ai',
+            'group_title' => 'SandAI',
+            'menu_key' => 'ai:knowledge',
+            'title' => '知识库管理',
+            'actions' => [
+                [
+                    'action' => 'index',
+                    'label' => '查看',
+                ],
+                [
+                    'action' => 'search',
+                    'label' => '检索',
+                ],
+            ],
+        ],
     ];
 
     /** @var list<array{key: string, title: string, icon: string, path: string}> 侧栏菜单定义 */
@@ -339,6 +478,24 @@ final class PermissionRegistry
             'title' => '系统更新',
             'icon' => 'refresh',
             'path' => '/system/update',
+        ],
+        [
+            'key' => 'ai:conversation',
+            'title' => 'AI 对话工作台',
+            'icon' => 'mail',
+            'path' => '/ai/workbench',
+        ],
+        [
+            'key' => 'ai:provider',
+            'title' => '模型供应商',
+            'icon' => 'setting',
+            'path' => '/system/ai/providers',
+        ],
+        [
+            'key' => 'ai:knowledge',
+            'title' => '知识库管理',
+            'icon' => 'book',
+            'path' => '/ai/knowledge',
         ],
     ];
 

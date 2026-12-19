@@ -81,26 +81,30 @@ final class MenuService
      */
     public function sidebarItems(?OrgActor $actor): array
     {
-        // 侧栏基础项由契约 x-sidebar-menus 派生（PermissionRegistry::SIDEBAR）
-        $children = [];
+        // 侧栏基础项由契约 x-sidebar-menus 派生（PermissionRegistry::SIDEBAR）；
+        // ai:* 独立成 SandAI 目录，system:* 留在系统目录。
+        $systemChildren = [];
+        $aiChildren = [];
         foreach (PermissionRegistry::SIDEBAR as $menu) {
-            $children[] = self::sidebarPage($menu['key'], $menu['title'], $menu['icon'], $menu['path']);
+            $node = self::sidebarPage($menu['key'], $menu['title'], $menu['icon'], $menu['path']);
+            if (str_starts_with($menu['key'], 'ai:')) {
+                $aiChildren[] = $node;
+            } else {
+                $systemChildren[] = $node;
+            }
         }
         foreach ($this->pluginItems($actor, false) as $node) {
-            $children[] = $node;
+            $systemChildren[] = $node;
         }
+        $system = $this->sidebarGroup('system', '系统', 'setting');
+        $system['children'] = $systemChildren;
+        $ai = $this->sidebarGroup('ai', 'SandAI', 'star');
+        $ai['children'] = $aiChildren;
 
         return [
             self::sidebarPage('home', '工作台', 'home', '/'),
-            [
-                'key' => 'system',
-                'type' => 'group',
-                'title' => '系统',
-                'icon' => 'setting',
-                'path' => null,
-                'url' => null,
-                'children' => $children,
-            ],
+            $system,
+            $ai,
         ];
     }
 
@@ -349,16 +353,24 @@ final class MenuService
     {
         $home = $this->catalogNode('home', 'page', '工作台', 'home', '/');
         // 目录树同一份侧栏契约派生，与 sidebarItems 保持同序同集
-        $children = [];
+        $systemChildren = [];
+        $aiChildren = [];
         foreach (PermissionRegistry::SIDEBAR as $menu) {
-            $children[] = $this->catalogNode($menu['key'], 'page', $menu['title'], $menu['icon'], $menu['path']);
+            $node = $this->catalogNode($menu['key'], 'page', $menu['title'], $menu['icon'], $menu['path']);
+            if (str_starts_with($menu['key'], 'ai:')) {
+                $aiChildren[] = $node;
+            } else {
+                $systemChildren[] = $node;
+            }
         }
         foreach ($this->pluginItems(null, true) as $node) {
-            $children[] = $node;
+            $systemChildren[] = $node;
         }
         $system = $this->catalogNode('system', 'group', '系统', 'setting', null);
-        $system['children'] = $children;
-        $items = [$home, $system];
+        $system['children'] = $systemChildren;
+        $ai = $this->catalogNode('ai', 'group', 'SandAI', 'star', null);
+        $ai['children'] = $aiChildren;
+        $items = [$home, $system, $ai];
         return $this->attachCustom($this->applyOverrides($items), false);
     }
 
