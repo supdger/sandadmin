@@ -224,12 +224,18 @@ final class AiStreamService
                         }
                         $send->__invoke('tool_start', ['tool' => $chunk->tool, 'tool_call_id' => $chunk->toolCallId]);
                         $outcome = $this->sandbox->invoke($toolContext, $chunk->tool, $chunk->arguments, null, $policy);
+                        $toolOutput = $outcome->output;
+                        $fresh = [];
+                        if ($outcome->succeeded() && $chunk->tool === KnowledgeSearchTool::NAME) {
+                            $fresh = self::citationsFrom($toolOutput, count($citations));
+                            $toolOutput['hits'] = $fresh;
+                        }
                         $send->__invoke('tool_result', [
                             'tool' => $chunk->tool,
                             'tool_call_id' => $chunk->toolCallId,
                             'state' => $outcome->state,
                             'error_code' => $outcome->errorCode,
-                            'output' => $outcome->output,
+                            'output' => $toolOutput,
                         ]);
                         $roundCalls[] = [
                             'id' => $chunk->toolCallId,
@@ -237,12 +243,11 @@ final class AiStreamService
                             'arguments' => $chunk->arguments,
                             'state' => $outcome->state,
                             'error_code' => $outcome->errorCode,
-                            'output' => $outcome->output,
+                            'output' => $toolOutput,
                         ];
                         if (!$outcome->succeeded()) {
                             continue;
                         }
-                        $fresh = $chunk->tool === KnowledgeSearchTool::NAME ? self::citationsFrom($outcome->output, count($citations)) : [];
                         if ($fresh !== []) {
                             array_push($citations, ...$fresh);
                             $send->__invoke('citation', ['tool_call_id' => $chunk->toolCallId, 'citations' => $fresh]);
