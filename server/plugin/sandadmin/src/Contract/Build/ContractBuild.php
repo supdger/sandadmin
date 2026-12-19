@@ -84,6 +84,9 @@ final class ContractBuild
         $connectionRows = [];
         $routeBindings = [];
         foreach ($docs as $source => $doc) {
+            if ($source !== 'host') {
+                $pluginOps[$source] ??= [];
+            }
             foreach ($doc['operations'] as $op) {
                 if ($source === 'host') {
                     $hostOps[] = $op;
@@ -110,7 +113,12 @@ final class ContractBuild
         $permissions = ConflictCheck::collectPermissions($docs);
         $catalog = ConflictCheck::collectErrors($docs);
         $tools = ConflictCheck::collectTools($docs);
-        $tree = $docs['host']['tree'] ?? [];
+        $tree = [];
+        foreach ($docs as $doc) {
+            foreach ($doc['tree'] as $node) {
+                $tree[] = $node;
+            }
+        }
         $sidebar = $docs['host']['sidebar'] ?? [];
         $adminCodes = $docs['host']['admin'] ?? [];
 
