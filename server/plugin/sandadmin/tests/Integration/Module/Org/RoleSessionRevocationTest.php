@@ -11,6 +11,7 @@ use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
+use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\RoleService;
@@ -94,6 +95,40 @@ final class RoleSessionRevocationTest extends OrgCase
         self::assertSame(2, $this->authzVersion($userId));
         self::assertNull($this->revokedReason($otherId, 'permission-other-token'));
         self::assertSame(1, $this->authzVersion($otherId));
+    }
+
+    public function testSavePermissionsRejectsGrantOutsideActorPermissions(): void
+    {
+        $roleId = $this->addRole('受限授权角色', 'self');
+        $limitedActor = new OrgActor(9, '受限管理员', null, false, [PermissionRegistry::ROLE_PERMISSION_UPDATE]);
+
+        try {
+            $this->roles()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::USER_CREATE],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-denied', '127.0.0.1', 'phpunit');
+            $this->fail('操作人没有的权限不能授出');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+
+        $ownedActor = new OrgActor(9, '受限管理员', null, false, [
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+        $result = $this->roles()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_INDEX],
+            'base_version' => 1,
+        ], $ownedActor, 'req-save-owned', '127.0.0.1', 'phpunit');
+
+        self::assertSame(0, $result['affected_users']);
+        self::assertSame(
+            PermissionRegistry::USER_INDEX,
+            $this->conn->fetchOne('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$roleId]),
+        );
     }
 
     public function testSetStatusRevokesHolderSessions(): void

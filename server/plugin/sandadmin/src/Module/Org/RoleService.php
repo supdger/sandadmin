@@ -341,6 +341,11 @@ final class RoleService
             throw OrgException::deptRequired();
         }
         $codes = $this->codeList($body);
+        foreach ($codes as $code) {
+            if (!$actor->can($code)) {
+                throw OrgException::denied();
+            }
+        }
         $version = OrgInput::optionalId($body, 'base_version') ?? 0;
         if (!array_key_exists('base_version', $body)) {
             throw OrgException::invalid(['base_version' => ['缺少版本号']]);
