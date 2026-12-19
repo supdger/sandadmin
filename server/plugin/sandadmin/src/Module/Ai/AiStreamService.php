@@ -293,6 +293,10 @@ final class AiStreamService
             } catch (\Throwable $error) {
                 error_log('SandAI 上游建流失败 ' . $error::class . ': ' . $error->getMessage());
                 $send->__invoke('error', ['kind' => 'transport', 'message' => ErrorText::detail('ai_upstream_connect_failed'), 'status' => 0]);
+                if ($answer !== '' || $citations !== []) {
+                    $finish->__invoke(true);
+                    return;
+                }
                 $session->close(StreamCloseReason::Failed);
             }
         };
