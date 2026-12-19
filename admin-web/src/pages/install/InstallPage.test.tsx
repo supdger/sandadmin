@@ -196,6 +196,26 @@ describe('InstallPage', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/login'), { timeout: 3000 });
   });
 
+  it('不能自动重载时明确提示先重启服务', async () => {
+    mockedInstall.mockResolvedValue({
+      installed: true,
+      admin_user_id: 1,
+      reload_signaled: false,
+      message: '安装完成，请重新加载后台服务后登录',
+    });
+    renderInstall();
+    const user = await walkToFormStep();
+    await fillValidForm(user);
+    await user.click(screen.getByRole('button', { name: '测试连接' }));
+    await screen.findByText('连接成功：pgsql 15.8');
+    await user.click(screen.getByRole('button', { name: '下一步' }));
+    await user.click(await screen.findByRole('button', { name: '开始安装' }));
+
+    expect(await screen.findByText('安装完成，还需重启服务')).toBeInTheDocument();
+    expect(screen.getByText('安装完成，请重新加载后台服务后登录')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '我已重启，去登录' })).toBeInTheDocument();
+  });
+
   it('安装失败时显示原因并允许重试', async () => {
     mockedInstall.mockRejectedValue(backendError('已有安装正在进行，请稍等片刻后再试', 'SETUP_IN_PROGRESS'));
     renderInstall();

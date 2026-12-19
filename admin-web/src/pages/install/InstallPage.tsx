@@ -97,6 +97,8 @@ export default function InstallPage() {
   const [installError, setInstallError] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
   const [installDone, setInstallDone] = useState(false);
+  const [restartNeeded, setRestartNeeded] = useState(false);
+  const [finishMessage, setFinishMessage] = useState('');
 
   const envQuery = useQuery({
     queryKey: ['install', 'environment'],
@@ -112,12 +114,12 @@ export default function InstallPage() {
   }, [navigate, statusQuery.data?.installed]);
 
   useEffect(() => {
-    if (!installDone) {
+    if (!installDone || restartNeeded) {
       return undefined;
     }
     const timer = window.setTimeout(() => navigate('/login', { replace: true }), 1200);
     return () => window.clearTimeout(timer);
-  }, [installDone, navigate]);
+  }, [installDone, navigate, restartNeeded]);
 
   const dbInput = useMemo(() => databaseInput(draft), [draft]);
   const fingerprint = useMemo(() => databaseFingerprint(dbInput), [dbInput]);
@@ -178,13 +180,15 @@ export default function InstallPage() {
     setInstallError(null);
     setInstalling(true);
     try {
-      await installSystem({
+      const result = await installSystem({
         ...dbInput,
         admin_username: draft.admin_username.trim(),
         admin_phone: draft.admin_phone.trim(),
         admin_nickname: draft.admin_nickname.trim(),
         admin_password: draft.admin_password,
       });
+      setRestartNeeded(!result.reload_signaled);
+      setFinishMessage(result.message);
       setInstallDone(true);
     } catch (error) {
       setInstallError(isAdminApiError(error) ? error.message : t('finish.failed'));
@@ -256,12 +260,12 @@ export default function InstallPage() {
   if (installDone) {
     return shell(
       <ResultPage
-        status="success"
-        title={t('finish.successTitle')}
-        description={t('finish.successDescription')}
+        status={restartNeeded ? 'warning' : 'success'}
+        title={restartNeeded ? t('finish.restartTitle') : t('finish.successTitle')}
+        description={restartNeeded ? finishMessage || t('finish.restartDescription') : t('finish.successDescription')}
         extra={
           <Button theme="solid" type="primary" onClick={() => navigate('/login', { replace: true })}>
-            {t('finish.goLogin')}
+            {restartNeeded ? t('finish.restartedLogin') : t('finish.goLogin')}
           </Button>
         }
       />,
