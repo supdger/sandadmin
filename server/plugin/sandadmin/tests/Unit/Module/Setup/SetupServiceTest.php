@@ -142,6 +142,26 @@ final class SetupServiceTest extends TestCase
         }
     }
 
+    public function testDatabaseCheckUsesExistingAppEnvironment(): void
+    {
+        file_put_contents($this->root . '/.env', "APP_ENV=production\n");
+        $seen = [];
+        $service = $this->service(static function (array $values) use (&$seen): PDO {
+            if (($values['DB_HOST'] ?? '') === '127.0.0.1') {
+                $seen = $values;
+            }
+            throw new \RuntimeException('检查到这里即可');
+        });
+
+        try {
+            $service->testDatabase($this->validBody());
+            self::fail('测试连接不能成功');
+        } catch (SetupException $error) {
+            self::assertSame('DB_CONNECTION_FAILED', $error->errorCode);
+        }
+        self::assertSame('production', $seen['APP_ENV'] ?? null);
+    }
+
     public function testMariadbIsRejectedAsMysql(): void
     {
         $pdo = new MysqlVersionPdo('10.11.0-MariaDB');

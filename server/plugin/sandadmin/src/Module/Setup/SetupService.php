@@ -203,7 +203,7 @@ final class SetupService
     {
         $this->assertNotInstalled();
         $database = $this->databaseInput($body);
-        $pdo = $this->connectChecked($database);
+        $pdo = $this->connectChecked($this->databaseForCheck($database, $this->existingEnv()));
         try {
             $version = $this->serverVersion($pdo);
             $this->assertSupportedVersion($pdo, $version);
@@ -235,10 +235,10 @@ final class SetupService
             $envPath = $this->envPath();
             $previousEnv = is_file($envPath) ? file_get_contents($envPath) : null;
             $previousEnv = is_string($previousEnv) ? $previousEnv : null;
-            $existingEnv = $previousEnv === null ? [] : SetupEnvironment::parseEnvFile($envPath);
+            $existingEnv = $this->existingEnv();
             $env = SetupEnvironment::defaultEnv($database, $existingEnv, $siteOrigin);
 
-            $pdo = $this->connectChecked($database);
+            $pdo = $this->connectChecked($this->databaseForCheck($database, $existingEnv));
             $version = $this->serverVersion($pdo);
             $this->assertSupportedVersion($pdo, $version);
 
@@ -330,6 +330,35 @@ final class SetupService
                 409,
             );
         }
+    }
+
+    /** @return array<string, string> */
+    private function existingEnv(): array
+    {
+        $envPath = $this->envPath();
+        $contents = is_file($envPath) ? file_get_contents($envPath) : null;
+        if (!is_string($contents)) {
+            return [];
+        }
+
+        return SetupEnvironment::parseEnvFile($envPath);
+    }
+
+    /**
+     * 连接探测必须与随后写入的部署环境一致，否则生产 TLS 策略会在安装时才暴露。
+     *
+     * @param array<string, string> $database
+     * @param array<string, string> $existing
+     * @return array<string, string>
+     */
+    private function databaseForCheck(array $database, array $existing): array
+    {
+        $appEnvironment = trim($existing['APP_ENV'] ?? '');
+        if ($appEnvironment !== '') {
+            $database['APP_ENV'] = $appEnvironment;
+        }
+
+        return $database;
     }
 
     private function adminExists(): ?bool
