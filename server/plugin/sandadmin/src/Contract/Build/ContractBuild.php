@@ -84,6 +84,9 @@ final class ContractBuild
         $connectionRows = [];
         $routeBindings = [];
         foreach ($docs as $source => $doc) {
+            if ($source !== 'host') {
+                $pluginOps[$source] ??= [];
+            }
             foreach ($doc['operations'] as $op) {
                 if ($source === 'host') {
                     $hostOps[] = $op;
