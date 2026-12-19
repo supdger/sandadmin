@@ -56,12 +56,12 @@ describe('parseAiStreamEvent', () => {
     expect(
       parseAiStreamEvent({
         event: 'done',
-        data: JSON.stringify({ conversation_id: '7', agent_key: 'lvxu.case_assistant', usage: { prompt_tokens: 3, completion_tokens: 4 }, citations: [citation] }),
+        data: JSON.stringify({ conversation_id: '7', agent_key: 'demo.assistant', usage: { prompt_tokens: 3, completion_tokens: 4 }, citations: [citation] }),
       }),
     ).toEqual({
       type: 'done',
       conversation_id: '7',
-      agent_key: 'lvxu.case_assistant',
+      agent_key: 'demo.assistant',
       usage: { prompt_tokens: 3, completion_tokens: 4 },
       citations: [citation],
     });
@@ -150,28 +150,28 @@ describe('SandAI 契约封装', () => {
   it('读取 Agent、按 agent_key 建会话并封装知识库接口', async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(ok({ items: [{ key: 'lvxu.case_assistant', owner: 'lvxu', title: '律序助手', description: '', tools: [], max_tier: 'read', model: null, knowledge_scopes: ['lvxu'] }] }))
-      .mockResolvedValueOnce(ok({ id: '22', agent_key: 'lvxu.case_assistant' }))
-      .mockResolvedValueOnce(ok({ items: [{ id: '1', scope: 'lvxu', name: 'laws', title: '法规库', engine: 'database', status: 1 }] }))
+      .mockResolvedValueOnce(ok({ items: [{ key: 'demo.assistant', owner: 'demo', title: '示例助手', description: '', tools: [], max_tier: 'read', model: null, knowledge_scopes: ['demo'] }] }))
+      .mockResolvedValueOnce(ok({ id: '22', agent_key: 'demo.assistant' }))
+      .mockResolvedValueOnce(ok({ items: [{ id: '1', scope: 'demo', name: 'guides', title: '手册库', engine: 'database', status: 1 }] }))
       .mockResolvedValueOnce(ok({ hits: [citation] }));
     vi.stubGlobal('fetch', fetchMock);
 
     await listAiAgents();
-    await createAiConversation({ provider_id: '11', agent_key: 'lvxu.case_assistant' });
-    await listAiKnowledgeCollections({ scope: 'lvxu' });
-    await searchAiKnowledge({ scope: 'lvxu', query: '买卖合同', limit: 5, filters: { kind: 'law' } });
+    await createAiConversation({ provider_id: '11', agent_key: 'demo.assistant' });
+    await listAiKnowledgeCollections({ scope: 'demo' });
+    await searchAiKnowledge({ scope: 'demo', query: '入职流程', limit: 5, filters: { kind: 'guide' } });
 
     expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/admin/v1/ai/agents', expect.objectContaining({ method: 'GET' }));
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
       '/api/admin/v1/ai/conversations',
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ provider_id: '11', agent_key: 'lvxu.case_assistant' }) }),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ provider_id: '11', agent_key: 'demo.assistant' }) }),
     );
-    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/admin/v1/ai/knowledge/collections?scope=lvxu', expect.objectContaining({ method: 'GET' }));
+    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/admin/v1/ai/knowledge/collections?scope=demo', expect.objectContaining({ method: 'GET' }));
     expect(fetchMock).toHaveBeenNthCalledWith(
       4,
       '/api/admin/v1/ai/knowledge/search',
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ scope: 'lvxu', query: '买卖合同', limit: 5, filters: { kind: 'law' } }) }),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ scope: 'demo', query: '入职流程', limit: 5, filters: { kind: 'guide' } }) }),
     );
   });
 });

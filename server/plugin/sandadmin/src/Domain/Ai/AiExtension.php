@@ -12,8 +12,8 @@ namespace Sandadmin\Domain\Ai;
  * 工具、Agent 与检索引擎，不做 I/O；宿主每次装配 AI 模块都会重新调用，故不得缓存请求态。
  *
  * 声明方式（Webman 插件配置，二选一；每项是实例或返回实例的无参闭包，不收类名字符串）：
- *   server/plugin/<插件>/config/ai.php            return ['extensions' => [static fn () => new LvxuAiExtension()]];
- *   server/config/plugin/<vendor>/<插件>/ai.php   return ['extensions' => [new LvxuAiExtension()]];
+ *   server/plugin/<插件>/config/ai.php            return ['extensions' => [static fn () => new DemoAiExtension()]];
+ *   server/config/plugin/<vendor>/<插件>/ai.php   return ['extensions' => [new DemoAiExtension()]];
  */
 interface AiExtension
 {

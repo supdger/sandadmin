@@ -50,14 +50,14 @@ function useWorkbenchHandlers(extraMessages: () => unknown[] = () => []) {
             knowledge_scopes: ['system'],
           },
           {
-            key: 'lvxu.case_assistant',
-            owner: 'lvxu',
-            title: '律序助手',
-            description: '律序领域助手',
-            tools: ['lvxu_case_lookup'],
+            key: 'demo.assistant',
+            owner: 'demo',
+            title: '示例助手',
+            description: '示例扩展助手',
+            tools: ['demo_item_lookup'],
             max_tier: 'read',
             model: null,
-            knowledge_scopes: ['lvxu'],
+            knowledge_scopes: ['demo'],
           },
         ],
       }),
@@ -103,7 +103,7 @@ function useWorkbenchHandlers(extraMessages: () => unknown[] = () => []) {
             citations: [
               {
                 index: 1,
-                title: '律序法规库',
+                title: '示例手册库',
                 source_uri: 'https://example.com/law/1',
                 snippet: '相关法规第一条摘要',
                 score: 0.9123,
@@ -169,7 +169,7 @@ describe('SandAiWorkbenchPage', () => {
     const fold = screen.getByText('知识来源（1）');
     expect(fold).toBeInTheDocument();
     await userEvent.click(fold);
-    expect(await screen.findByText('律序法规库')).toBeInTheDocument();
+    expect(await screen.findByText('示例手册库')).toBeInTheDocument();
     expect(screen.getByText('相关法规第一条摘要')).toBeInTheDocument();
     expect(screen.getByText('相关度 0.91')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'https://example.com/law/1' })).toBeInTheDocument();
@@ -337,7 +337,7 @@ describe('SandAiWorkbenchPage', () => {
           org_id: '1',
           actor_id: '2',
           provider_id: '11',
-          agent_key: 'lvxu.case_assistant',
+          agent_key: 'demo.assistant',
           title: '新会话',
           version: 1,
           last_message_time: null,
@@ -352,12 +352,12 @@ describe('SandAiWorkbenchPage', () => {
     const selects = document.querySelectorAll('.semi-select');
     expect(selects.length).toBeGreaterThanOrEqual(2);
     await userEvent.click(selects[1]);
-    await userEvent.click(await screen.findByText('律序助手 · lvxu'));
+    await userEvent.click(await screen.findByText('示例助手 · demo'));
     const createButton = screen.getByRole('button', { name: /新会话/ });
     await waitFor(() => expect(createButton).toBeEnabled());
     await userEvent.click(createButton);
 
-    await waitFor(() => expect(createBody).toMatchObject({ provider_id: '11', agent_key: 'lvxu.case_assistant' }));
+    await waitFor(() => expect(createBody).toMatchObject({ provider_id: '11', agent_key: 'demo.assistant' }));
   });
 
   it('没有对话权限时隐藏写操作并禁用输入', async () => {

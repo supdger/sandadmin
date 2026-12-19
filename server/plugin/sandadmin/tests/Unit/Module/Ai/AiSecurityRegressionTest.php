@@ -83,7 +83,7 @@ final class AiSecurityRegressionTest extends TestCase
         ]);
 
         [$factory, $audit] = $this->factoryWithLvxuExtension($conn);
-        $statute = $factory->knowledge->createCollection(1, 'lvxu:statute', 'civil_code', '民法典');
+        $statute = $factory->knowledge->createCollection(1, 'lvxu:statute', 'civil_code', '民法典 13812345678 lawyer@example.com');
         $payroll = $factory->knowledge->createCollection(1, 'hr:payroll', 'salary', '薪资制度');
         $factory->knowledge->upsertDocument(1, $statute->id, new AiKnowledgeDocument(
             'art-1',
@@ -101,11 +101,15 @@ final class AiSecurityRegressionTest extends TestCase
         $contexts = new RequestContextStore();
         $controller = new AiAdminController($factory, $contexts, new SessionPrincipalProvider($conn, null, $contexts));
 
-        // 1. 仅持有 lvxu:assistant:chat 的用户列举集合时，只能看到 lvxu:* 交集，严禁泄露 hr:payroll
+        // 1. 仅持有 lvxu:assistant:chat 的用户列举集合时，只能看到 lvxu:* 交集，经 AiRedactor 脱敏并落 ok 审计，严禁泄露 hr:payroll
         $contexts->set(new RequestContext(new AuthenticatedUser((string) $actorId, 1), 'req-collections-ok'));
         $collectionsRes = $controller->knowledgeCollectionsIndex($this->httpRequest('GET', '/api/admin/v1/ai/knowledge/collections'));
         self::assertSame(200, $collectionsRes->getStatusCode());
-        $collectionsBody = $this->json($collectionsRes->rawBody());
+        $rawCollections = $collectionsRes->rawBody();
+        self::assertStringNotContainsString('13812345678', $rawCollections, '集合列举返回中的手机号必须被 AiRedactor 脱敏');
+        self::assertStringNotContainsString('lawyer@example.com', $rawCollections, '集合列举返回中的邮箱必须被 AiRedactor 脱敏');
+        self::assertStringContainsString(AiRedactor::PLACEHOLDER, $rawCollections);
+        $collectionsBody = $this->json($rawCollections);
         $data = $collectionsBody['data'] ?? null;
         self::assertIsArray($data);
         $items = $data['items'] ?? null;
@@ -114,11 +118,18 @@ final class AiSecurityRegressionTest extends TestCase
         $firstItem = $items[0] ?? null;
         self::assertIsArray($firstItem);
         self::assertSame('lvxu:statute', $firstItem['scope'] ?? null);
+        self::assertCount(1, $audit->events());
+        self::assertSame('knowledge_collections', $audit->events()[0]->tool);
+        self::assertSame('succeeded', $audit->events()[0]->state);
 
-        // 2. 指定未授权作用域列举集合必须返回 403 PERMISSION_DENIED
+        // 2. 指定未授权作用域列举集合必须返回 403 PERMISSION_DENIED 且落拒绝审计
         $deniedColRes = $controller->knowledgeCollectionsIndex($this->httpRequest('GET', '/api/admin/v1/ai/knowledge/collections?scope=hr:payroll'));
         self::assertSame(403, $deniedColRes->getStatusCode());
         self::assertSame('PERMISSION_DENIED', $this->json($deniedColRes->rawBody())['code'] ?? null);
+        self::assertCount(2, $audit->events());
+        self::assertSame('knowledge_collections', $audit->events()[1]->tool);
+        self::assertSame('rejected', $audit->events()[1]->state);
+        self::assertSame('PERMISSION_DENIED', $audit->events()[1]->errorCode);
 
         // 3. 跨作用域 HTTP 检索 hr:payroll 必须返回 403 PERMISSION_DENIED 且落拒绝审计
         $deniedSearchRes = $controller->knowledgeSearch($this->httpRequest('POST', '/api/admin/v1/ai/knowledge/search', [
@@ -127,9 +138,9 @@ final class AiSecurityRegressionTest extends TestCase
         ]));
         self::assertSame(403, $deniedSearchRes->getStatusCode());
         self::assertSame('PERMISSION_DENIED', $this->json($deniedSearchRes->rawBody())['code'] ?? null);
-        self::assertCount(1, $audit->events());
-        self::assertSame('rejected', $audit->events()[0]->state);
-        self::assertSame('PERMISSION_DENIED', $audit->events()[0]->errorCode);
+        self::assertCount(3, $audit->events());
+        self::assertSame('rejected', $audit->events()[2]->state);
+        self::assertSame('PERMISSION_DENIED', $audit->events()[2]->errorCode);
 
         // 4. 合法作用域 lvxu:statute 检索成功，结果经 AiRedactor 脱敏并落 ok 审计
         $okSearchRes = $controller->knowledgeSearch($this->httpRequest('POST', '/api/admin/v1/ai/knowledge/search', [
@@ -142,20 +153,25 @@ final class AiSecurityRegressionTest extends TestCase
         self::assertStringNotContainsString('lawyer@example.com', $rawOk, '邮箱必须被 AiRedactor 脱敏');
         self::assertStringNotContainsString('sk-live-secret9999', $rawOk, '密钥片段必须被 AiRedactor 脱敏');
         self::assertStringContainsString(AiRedactor::PLACEHOLDER, $rawOk);
-        self::assertCount(2, $audit->events());
-        self::assertSame('succeeded', $audit->events()[1]->state);
+        self::assertCount(4, $audit->events());
+        self::assertSame('succeeded', $audit->events()[3]->state);
 
-        // 5. 无任何获准知识库作用域的用户调用列举与检索一律 403 PERMISSION_DENIED
+        // 5. 无任何获准知识库作用域的用户调用列举与检索一律 403 PERMISSION_DENIED 且均落拒绝审计
         $contexts->set(new RequestContext(new AuthenticatedUser((string) $unscopedId, 1), 'req-no-scope'));
         $noScopeCol = $controller->knowledgeCollectionsIndex($this->httpRequest('GET', '/api/admin/v1/ai/knowledge/collections'));
         self::assertSame(403, $noScopeCol->getStatusCode());
         self::assertSame('PERMISSION_DENIED', $this->json($noScopeCol->rawBody())['code'] ?? null);
+        self::assertCount(5, $audit->events());
+        self::assertSame('knowledge_collections', $audit->events()[4]->tool);
+        self::assertSame('rejected', $audit->events()[4]->state);
         $noScopeSearch = $controller->knowledgeSearch($this->httpRequest('POST', '/api/admin/v1/ai/knowledge/search', [
             'scope' => 'lvxu:statute',
             'query' => '侵权',
         ]));
         self::assertSame(403, $noScopeSearch->getStatusCode());
         self::assertSame('PERMISSION_DENIED', $this->json($noScopeSearch->rawBody())['code'] ?? null);
+        self::assertCount(6, $audit->events());
+        self::assertSame('rejected', $audit->events()[5]->state);
 
         // 6. 插件通过 AiExtension 注册的领域权限码（lvxu:case:index）能被 DatabasePermissionProbe 自然识别
         $toolOutcome = $factory->sandbox->invoke(

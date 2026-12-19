@@ -64,13 +64,19 @@ final class SetupServiceTest extends TestCase
     public function testStatusTreatsInstallLockAsInstalled(): void
     {
         file_put_contents($this->root . '/runtime/install.lock', "{}\n");
-        $service = $this->service();
+        file_put_contents($this->root . '/.env', "DB_TYPE=pgsql\nDB_HOST=127.0.0.1\n");
+        $connected = false;
+        $service = $this->service(static function (array $values) use (&$connected): PDO {
+            $connected = true;
+            throw new \RuntimeException('已有安装锁时不应连接数据库');
+        });
 
         self::assertSame([
             'installed' => true,
             'lock_exists' => true,
-            'admin_exists' => false,
+            'admin_exists' => null,
         ], $service->status());
+        self::assertFalse($connected);
     }
 
     public function testIsInstalledShortcutDoesNotConnectDatabaseWhenEnvOrLockExists(): void
@@ -315,6 +321,22 @@ final class SetupServiceTest extends TestCase
         $envContents = file_get_contents($this->root . '/.env');
         self::assertIsString($envContents);
         self::assertStringContainsString('SAND_SITE_ORIGIN="https://console.example.com"', $envContents);
+    }
+
+    public function testInstallRejectsShortMultibytePasswordByCharCount(): void
+    {
+        $body = $this->validBody();
+        // 4 个中文 + 4 个 ASCII = 16 字节但仅 8 个字符，必须按字符数拒绝
+        $body['admin_password'] = '密码测试Ab12';
+
+        try {
+            $this->service()->install($body);
+            self::fail('多字节不足 12 字符的口令必须被拒绝');
+        } catch (SetupException $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('VALIDATION_FAILED', $error->errorCode);
+            self::assertArrayHasKey('admin_password', $error->fields);
+        }
     }
 
     /** @return array<string, string> */

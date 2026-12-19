@@ -24,6 +24,27 @@ final class AdminInitializerTest extends TestCase
         $initializer->initialize('adminuser', 'Abcdef12345', '13900001111');
     }
 
+    public function testRejectsShortMultibytePasswordByCharCount(): void
+    {
+        $connection = $this->createStub(Connection::class);
+        $initializer = new AdminInitializer($connection);
+
+        // 4 个中文 + 4 个 ASCII = 16 字节但仅 8 个字符，必须按字符数拒绝
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('至少 12 位');
+        $initializer->initialize('adminuser', '密码测试Ab12', '13900001111');
+    }
+
+    public function testAcceptsTwelveCharMultibytePassword(): void
+    {
+        $connection = $this->sqliteConnection();
+        $initializer = new AdminInitializer($connection);
+
+        $result = $initializer->initialize('adminuser', '安全管理口令测试Ab12', '13900001111', '总管');
+        self::assertTrue($result['created']);
+        self::assertGreaterThan(0, $result['user_id']);
+    }
+
     public function testRejectsWeakInitialPassword(): void
     {
         $connection = $this->createStub(Connection::class);

@@ -137,21 +137,48 @@ final class SetupService
         }
     }
 
+    /** 未落安装锁且存在既有配置时，状态检查才需要探测数据库。 */
+    public function needsDbProbe(): bool
+    {
+        return !SetupLock::completionExists($this->serverRoot) && $this->hasExistingConfig();
+    }
+
     /**
-     * installed 采用 fail-closed 口径：锁文件存在、数据库已有超管/完成记录，
-     * 或已存在 .env / 进程数据库与密钥配置但数据库暂不可达，均禁止视作未安装。
+     * installed 采用 fail-closed 口径：
+     * 1. 已有 install.lock 时优先直接依据安装锁返回已安装状态，不再建立数据库连接；
+     * 2. 未落锁且无既有配置时直接返回未安装，不连接数据库；
+     * 3. 未落锁且存在既有配置时，仅在受控路径（probeDb=true）探测数据库，否则 fail-closed。
      *
      * @return array{installed: bool, lock_exists: bool, admin_exists: bool|null}
      */
-    public function status(): array
+    public function status(bool $probeDb = true): array
     {
-        $lockExists = SetupLock::completionExists($this->serverRoot);
+        if (SetupLock::completionExists($this->serverRoot)) {
+            return [
+                'installed' => true,
+                'lock_exists' => true,
+                'admin_exists' => null,
+            ];
+        }
+        if (!$this->hasExistingConfig()) {
+            return [
+                'installed' => false,
+                'lock_exists' => false,
+                'admin_exists' => false,
+            ];
+        }
+        if (!$probeDb) {
+            return [
+                'installed' => true,
+                'lock_exists' => false,
+                'admin_exists' => null,
+            ];
+        }
         $adminExists = $this->adminExists();
-        $uncertainWithConfig = !$lockExists && $adminExists === null && $this->hasExistingConfig();
 
         return [
-            'installed' => $lockExists || $adminExists === true || $uncertainWithConfig,
-            'lock_exists' => $lockExists,
+            'installed' => $adminExists !== false,
+            'lock_exists' => false,
             'admin_exists' => $adminExists,
         ];
     }
@@ -740,7 +767,7 @@ final class SetupService
             $fields['admin_nickname'][] = ErrorText::detail('setup_admin_nickname_invalid');
         }
         $password = $this->stringValue($body, 'admin_password');
-        if (strlen($password) < 12 || preg_match('/[A-Za-z]/', $password) !== 1 || preg_match('/\d/', $password) !== 1) {
+        if (mb_strlen($password, 'UTF-8') < 12 || preg_match('/[A-Za-z]/', $password) !== 1 || preg_match('/\d/', $password) !== 1) {
             $fields['admin_password'][] = ErrorText::detail('setup_admin_password_invalid');
         }
         if (strcasecmp($password, $username) === 0) {

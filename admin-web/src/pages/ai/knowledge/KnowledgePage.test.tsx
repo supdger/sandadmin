@@ -50,10 +50,10 @@ describe('KnowledgePage', () => {
     renderPage();
 
     expect(await screen.findByText('AI 知识库')).toBeInTheDocument();
-    expect(await screen.findByText('律序国家法规库')).toBeInTheDocument();
-    expect(screen.getByText('律序案卷库')).toBeInTheDocument();
-    expect(screen.getAllByText('lvxu:statute').length).toBeGreaterThan(0);
-    expect(screen.getByText('lvxu:case')).toBeInTheDocument();
+    expect(await screen.findByText('示例产品手册库')).toBeInTheDocument();
+    expect(screen.getByText('示例会议纪要库')).toBeInTheDocument();
+    expect(screen.getAllByText('demo:docs').length).toBeGreaterThan(0);
+    expect(screen.getByText('demo:notes')).toBeInTheDocument();
     expect(screen.getAllByText('database').length).toBeGreaterThan(0);
     expect(screen.getByText('vector_pg')).toBeInTheDocument();
     expect(screen.getByText('128')).toBeInTheDocument();
@@ -67,10 +67,10 @@ describe('KnowledgePage', () => {
     const user = userEvent.setup();
     renderPage();
 
-    await screen.findByText('律序国家法规库');
-    await user.type(screen.getByPlaceholderText('搜索名称、作用域或引擎'), '案卷');
-    expect(screen.queryByText('律序国家法规库')).not.toBeInTheDocument();
-    expect(screen.getByText('律序案卷库')).toBeInTheDocument();
+    await screen.findByText('示例产品手册库');
+    await user.type(screen.getByPlaceholderText('搜索名称、作用域或引擎'), '纪要');
+    expect(screen.queryByText('示例产品手册库')).not.toBeInTheDocument();
+    expect(screen.getByText('示例会议纪要库')).toBeInTheDocument();
 
     await user.clear(screen.getByPlaceholderText('搜索名称、作用域或引擎'));
     await user.type(screen.getByPlaceholderText('搜索名称、作用域或引擎'), '不存在');
@@ -83,16 +83,16 @@ describe('KnowledgePage', () => {
     const user = userEvent.setup();
     renderPage();
 
-    await screen.findByText('律序国家法规库');
+    await screen.findByText('示例产品手册库');
     const debugButtons = screen.getAllByRole('button', { name: '检索调试' });
     await user.click(debugButtons[0]);
-    await user.type(screen.getByPlaceholderText('例如：劳动合同解除'), '劳动合同解除');
+    await user.type(screen.getByPlaceholderText('例如：入职流程说明'), '入职流程');
     await user.click(screen.getByRole('button', { name: /开始检索/ }));
 
-    expect(await screen.findByText('劳动合同法 第三十九条')).toBeInTheDocument();
-    expect(screen.getByText('lvxu://statute/labor-contract-law/39')).toBeInTheDocument();
+    expect(await screen.findByText('入职流程指南 第三章')).toBeInTheDocument();
+    expect(screen.getByText('demo://docs/onboarding-guide/3')).toBeInTheDocument();
     expect(screen.getByText('0.9362')).toBeInTheDocument();
-    expect(screen.getByText(/用人单位可以解除劳动合同/)).toBeInTheDocument();
+    expect(screen.getByText(/新成员完成账号开通后/)).toBeInTheDocument();
   });
 
   it('元数据过滤 JSON 非法时先给中文提示', async () => {
@@ -100,11 +100,11 @@ describe('KnowledgePage', () => {
     const user = userEvent.setup();
     renderPage();
 
-    await screen.findByText('律序国家法规库');
+    await screen.findByText('示例产品手册库');
     await user.click(screen.getAllByRole('button', { name: '检索调试' })[0]);
-    await user.type(screen.getByPlaceholderText('例如：劳动合同解除'), '劳动合同');
+    await user.type(screen.getByPlaceholderText('例如：入职流程说明'), '入职流程');
     fireEvent.change(
-      screen.getByPlaceholderText('{"law_level":"national","effective":true}'),
+      screen.getByPlaceholderText('{"category":"guide","published":true}'),
       { target: { value: '{bad json' } },
     );
     await user.click(screen.getByRole('button', { name: /开始检索/ }));

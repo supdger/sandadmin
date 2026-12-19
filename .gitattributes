@@ -23,7 +23,6 @@ server/database/migrations/schema-contract.json linguist-generated
 server/database/migrations/mysql/schema-contract.json linguist-generated
 server/config/route.generated.php linguist-generated
 server/plugin/sandadmin/config/route.generated.php linguist-generated
-server/plugin/lvxu/config/route.generated.php linguist-generated
 server/plugin/sandadmin/tests/Fixtures/plugin/sand-hello/config/route.generated.php linguist-generated
 web/src/api/v1/contract.generated.ts linguist-generated
 admin-web/src/api/v1/contract.generated.ts linguist-generated

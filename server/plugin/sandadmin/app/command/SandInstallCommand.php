@@ -68,7 +68,12 @@ final class SandInstallCommand extends Command
             $env = InstallEnvironment::parseEnvFile($envFile);
         } else {
             $database = $this->databaseAnswers($input, $output);
-            $env = InstallEnvironment::defaultEnv($database);
+            try {
+                $env = InstallEnvironment::reconfigureEnv($envFile, $database);
+            } catch (\Throwable $error) {
+                $output->writeln('<error>FAIL 读取现有 server/.env 失败：' . $error->getMessage() . '。为避免覆盖既有密钥，已中止重配置。</error>');
+                return Command::FAILURE;
+            }
             $writeEnv = true;
         }
 

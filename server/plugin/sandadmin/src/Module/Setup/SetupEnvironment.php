@@ -182,10 +182,10 @@ final class SetupEnvironment
 
     private static function isValidCryptoKey(string $value): bool
     {
-        if (!str_starts_with($value, 'v1=')) {
+        if (preg_match('/\Av[0-9A-Za-z._-]{1,15}=([A-Za-z0-9+\/]+=*)\z/', $value, $match) !== 1) {
             return false;
         }
-        $decoded = base64_decode(substr($value, 3), true);
+        $decoded = base64_decode($match[1], true);
 
         return is_string($decoded) && strlen($decoded) === 32;
     }
@@ -434,18 +434,17 @@ final class SetupEnvironment
         if (($values['DB_TYPE'] ?? '') !== '' && !in_array(self::normalizeDbType($values['DB_TYPE']), ['pgsql', 'mysql'], true)) {
             $problems[] = ErrorText::detail('setup_env_db_type_invalid');
         }
-        foreach (['DB_CURSOR_HMAC_KEY', 'SAND_CRYPTO_KEY'] as $key) {
-            $raw = $values[$key] ?? '';
-            $secret = str_starts_with($raw, 'v1=') ? substr($raw, 3) : $raw;
-            if ($raw !== '') {
-                $decoded = base64_decode($secret, true);
-                if ($decoded === false || strlen($decoded) !== 32) {
-                    $problems[] = ErrorText::detail('setup_env_secret_invalid', ['key' => $key]);
-                }
-            }
+        $hmac = $values['DB_CURSOR_HMAC_KEY'] ?? '';
+        if ($hmac !== '' && !self::isValidHmacKey($hmac)) {
+            $problems[] = ErrorText::detail('setup_env_secret_invalid', ['key' => 'DB_CURSOR_HMAC_KEY']);
         }
-        if (($values['SAND_CRYPTO_KEY'] ?? '') !== '' && !str_starts_with($values['SAND_CRYPTO_KEY'], 'v1=')) {
-            $problems[] = ErrorText::detail('setup_env_crypto_prefix_invalid');
+        $crypto = $values['SAND_CRYPTO_KEY'] ?? '';
+        if ($crypto !== '') {
+            if (preg_match('/\Av[0-9A-Za-z._-]{1,15}=(.*)\z/s', $crypto, $match) !== 1) {
+                $problems[] = ErrorText::detail('setup_env_crypto_prefix_invalid');
+            } elseif (!self::isValidCryptoKey($crypto)) {
+                $problems[] = ErrorText::detail('setup_env_secret_invalid', ['key' => 'SAND_CRYPTO_KEY']);
+            }
         }
 
         return array_values(array_unique($problems));

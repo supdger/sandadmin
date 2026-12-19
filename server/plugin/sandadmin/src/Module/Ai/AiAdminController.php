@@ -232,7 +232,7 @@ final class AiAdminController
                 'conversations.index' => ApiOutcome::ok($factory->conversations->list(self::ORG_ID, $actorId, $this->query($request)), $requestId),
                 'conversations.store' => ApiOutcome::ok($this->createConversation($factory, $actorId, $this->body($request)), $requestId),
                 'agents.index' => ApiOutcome::ok(['items' => array_map(self::agentRow(...), $factory->usableAgents(self::ORG_ID, $actorId))], $requestId),
-                'knowledge.collections' => ApiOutcome::ok(['items' => $this->collections($factory, $actorId, $this->query($request))], $requestId),
+                'knowledge.collections' => ApiOutcome::ok($this->collections($factory, $actorId, $requestId, $this->query($request)), $requestId),
                 'knowledge.search' => ApiOutcome::ok($this->searchKnowledge($factory, $actorId, $requestId, $this->body($request)), $requestId),
                 'conversations.update' => $this->renameConversation($factory, $actorId, $pathId, $this->body($request), $requestId),
                 'conversations.destroy' => $this->deleteConversation($factory, $actorId, $pathId, $requestId),
@@ -290,18 +290,36 @@ final class AiAdminController
     }
 
     /**
+     * 后台知识库集合列举：只返回当前操作人可用 Agent 获准作用域交集内的集合，
+     * 返回前统一经 AiRedactor 脱敏，并写入成功与拒绝审计事件。
+     *
      * @param array<string, mixed> $query
      *
-     * @return list<array<string, mixed>>
+     * @return array<string, mixed>
      */
-    private function collections(AiModuleFactory $factory, int $actorId, array $query): array
+    private function collections(AiModuleFactory $factory, int $actorId, string $requestId, array $query): array
     {
+        $started = microtime(true);
         $scope = AiInput::text($query, 'scope', 64, false);
         if ($scope !== null && !AiKnowledgeQuery::isScope($scope)) {
             throw AiModuleException::invalid(['scope' => [ErrorText::detail('ai_knowledge_scope_invalid')]]);
         }
+        $redactedInput = $factory->redactor->redactArray(['scope' => $scope]);
+        $inputDigest = AiDigest::ofArguments($redactedInput);
         $grantedScopes = $this->grantedKnowledgeScopes($factory, $actorId);
         if ($grantedScopes === [] || ($scope !== null && !in_array($scope, $grantedScopes, true))) {
+            $factory->toolAudit->record(new AiToolEvent(
+                self::ORG_ID,
+                $actorId,
+                $requestId,
+                'knowledge_collections',
+                AiToolTier::Read,
+                AiToolOutcome::REJECTED,
+                ErrorCodeRegistry::PERMISSION_DENIED,
+                $inputDigest,
+                hash('sha256', '{}'),
+                (int) round((microtime(true) - $started) * 1000),
+            ));
             throw AiModuleException::denied();
         }
         $items = [];
@@ -310,8 +328,21 @@ final class AiAdminController
                 $items[] = $collection->toArray();
             }
         }
+        $payload = $factory->redactor->redactArray(['items' => $items]);
+        $factory->toolAudit->record(new AiToolEvent(
+            self::ORG_ID,
+            $actorId,
+            $requestId,
+            'knowledge_collections',
+            AiToolTier::Read,
+            AiToolOutcome::SUCCEEDED,
+            null,
+            $inputDigest,
+            AiDigest::ofArguments($payload),
+            (int) round((microtime(true) - $started) * 1000),
+        ));
 
-        return $items;
+        return $payload;
     }
 
     /**

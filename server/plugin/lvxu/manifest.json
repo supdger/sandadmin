@@ -1,9 +1,0 @@
-{
-  "app": "lvxu",
-  "title": "律序",
-  "version": "0.1.0",
-  "kernel_api_min": "1.0.0",
-  "kernel_api_max": "1.9.9",
-  "databases": ["pgsql", "mysql"],
-  "description": "律序最小可跑通插件骨架：登记案件助手、只读案卷查询工具与法规知识库示例。"
-}

@@ -40,11 +40,28 @@ final class InstallEnvironment
 
     /**
      * @param array<string, string> $database
+     * @param array<string, string> $existing
      * @return array<string, string>
      */
-    public static function defaultEnv(array $database): array
+    public static function defaultEnv(
+        #[\SensitiveParameter] array $database,
+        #[\SensitiveParameter] array $existing = [],
+        ?string $siteOrigin = null,
+    ): array {
+        return SetupEnvironment::defaultEnv($database, $existing, $siteOrigin);
+    }
+
+    /**
+     * 重配置时先读既有 .env 再增量合并，保留合法既有密钥与部署项。
+     *
+     * @param array<string, string> $database
+     * @return array<string, string>
+     */
+    public static function reconfigureEnv(string $file, #[\SensitiveParameter] array $database): array
     {
-        return SetupEnvironment::defaultEnv($database);
+        $existing = is_file($file) ? self::parseEnvFile($file) : [];
+
+        return self::defaultEnv($database, $existing);
     }
 
     /**

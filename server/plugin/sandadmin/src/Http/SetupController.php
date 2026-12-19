@@ -56,7 +56,14 @@ final class SetupController
             return $this->rejectUntrustedRequest($requestId);
         }
         try {
+            $blocked = $this->guardDbProbe($request, $requestId);
+            if ($blocked instanceof Response) {
+                return $blocked;
+            }
+
             return $this->send(ApiOutcome::ok($this->setup->status(), $requestId));
+        } catch (SetupException $error) {
+            return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (\Throwable $error) {
             return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
@@ -69,12 +76,33 @@ final class SetupController
             return $this->rejectUntrustedRequest($requestId);
         }
         try {
+            $blocked = $this->guardDbProbe($request, $requestId);
+            if ($blocked instanceof Response) {
+                return $blocked;
+            }
+
             return $this->send(ApiOutcome::ok($this->setup->environmentCheck(), $requestId));
         } catch (SetupException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (\Throwable $error) {
             return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
+    }
+
+    /** 未落锁但存在既有配置时，必须经过 IP 限流与一次性安装令牌校验才允许探测数据库。 */
+    private function guardDbProbe(Request $request, string $requestId): ?Response
+    {
+        if (!$this->setup->needsDbProbe()) {
+            return null;
+        }
+        $ip = ClientIpBucket::normalize(($this->ipOf)($request));
+        $limit = $this->rateLimiter->consume($ip);
+        if (!$limit['allowed']) {
+            return $this->rejectRateLimited($requestId, $limit['retry_after']);
+        }
+        $this->setup->verifySetupToken($this->extractSetupToken($request, []));
+
+        return null;
     }
 
     public function testDb(Request $request): Response

@@ -9,7 +9,7 @@ namespace Sandadmin\Domain\Ai;
 
 
 /**
- * 知识库检索请求。scopes 是必须命中的业务作用域（如 lvxu:statute），检索实现只能在
+ * 知识库检索请求。scopes 是必须命中的业务作用域（如 demo:docs），检索实现只能在
  * 这些作用域且属于 orgId 的启用集合里找；filters 是文档元数据等值过滤，键为小写蛇形。
  */
 final readonly class AiKnowledgeQuery
@@ -83,7 +83,7 @@ final readonly class AiKnowledgeQuery
         $this->collectionIds = $collectionIds;
     }
 
-    /** 作用域写法：插件标识开头，可用 . 或 : 分段，如 lvxu:statute、lvxu.case:civil，全长不超过 64。 */
+    /** 作用域写法：插件标识开头，可用 . 或 : 分段，如 demo:docs、demo.archive:public，全长不超过 64。 */
     public static function isScope(string $scope): bool
     {
         return strlen($scope) <= 64

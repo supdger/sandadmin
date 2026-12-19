@@ -14,39 +14,39 @@ describe('v1 knowledge API against MSW', () => {
     const all = await listKnowledgeCollections();
     expect(all.items.length).toBeGreaterThan(1);
 
-    const scoped = await listKnowledgeCollections('lvxu:statute');
+    const scoped = await listKnowledgeCollections('demo:docs');
     expect(scoped.items.length).toBeGreaterThan(0);
-    expect(scoped.items.every((item) => item.scope === 'lvxu:statute')).toBe(true);
+    expect(scoped.items.every((item) => item.scope === 'demo:docs')).toBe(true);
   });
 
   it('提交检索条件并返回切片标题、分数、来源与片段', async () => {
     const result = await searchKnowledge({
-      scope: 'lvxu:statute',
-      query: '劳动合同解除',
+      scope: 'demo:docs',
+      query: '入职流程',
       limit: 5,
-      filters: { law_level: 'national', effective: true },
+      filters: { category: 'guide', published: true },
     });
 
     expect(result.hits).toHaveLength(1);
-    expect(result.hits[0].title).toContain('劳动合同法');
+    expect(result.hits[0].title).toContain('入职流程指南');
     expect(result.hits[0].score).toBeGreaterThan(0);
-    expect(result.hits[0].source_uri).toContain('lvxu://');
-    expect(result.hits[0].snippet).toContain('用人单位');
+    expect(result.hits[0].source_uri).toContain('demo://');
+    expect(result.hits[0].snippet).toContain('账号开通');
   });
 
   it('元数据过滤不匹配时返回空结果', async () => {
     const result = await searchKnowledge({
-      scope: 'lvxu:statute',
-      query: '劳动合同解除',
+      scope: 'demo:docs',
+      query: '入职流程',
       limit: 5,
-      filters: { law_level: 'local' },
+      filters: { category: 'archive' },
     });
 
     expect(result.hits).toHaveLength(0);
   });
 
   it('缺少查询词时透传后端校验错误', async () => {
-    const err = await searchKnowledge({ scope: 'lvxu:statute', query: '' }).catch(
+    const err = await searchKnowledge({ scope: 'demo:docs', query: '' }).catch(
       (error: unknown) => error,
     );
 
@@ -56,7 +56,7 @@ describe('v1 knowledge API against MSW', () => {
   });
 
   it('返回条数超过服务端上限时透传校验错误', async () => {
-    const err = await searchKnowledge({ scope: 'lvxu:statute', query: '劳动合同', limit: 21 }).catch(
+    const err = await searchKnowledge({ scope: 'demo:docs', query: '入职流程', limit: 21 }).catch(
       (error: unknown) => error,
     );
 

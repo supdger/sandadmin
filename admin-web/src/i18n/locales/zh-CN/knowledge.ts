@@ -1,6 +1,6 @@
 export default {
   title: 'AI 知识库',
-  subtitle: '查看知识库集合，并直接调试法规、案卷等业务资料的检索效果',
+  subtitle: '查看知识库集合，并直接调试文档、说明等业务资料的检索效果',
 
   actions: {
     refresh: '刷新',
@@ -29,7 +29,7 @@ export default {
       debug: '检索调试',
     },
     empty: '还没有知识库集合',
-    emptyDesc: '律序法规库、案卷库等业务插件登记知识库后，会在这里显示。',
+    emptyDesc: '业务插件登记知识库后，会在这里显示。',
     emptyFiltered: '没有找到匹配的集合',
     emptyFilteredDesc: '请换一个作用域或关键词再试。',
   },
@@ -42,10 +42,10 @@ export default {
       scope: '作用域',
       scopePlaceholder: '请选择作用域',
       query: '查询词',
-      queryPlaceholder: '例如：劳动合同解除',
+      queryPlaceholder: '例如：入职流程说明',
       limit: '返回条数',
       filters: '元数据过滤（JSON，可留空）',
-      filtersPlaceholder: '{"law_level":"national","effective":true}',
+      filtersPlaceholder: '{"category":"guide","published":true}',
     },
     filtersHelp: '键名用小写字母、数字和下划线；值只支持文字、数字和布尔值。',
     actions: {

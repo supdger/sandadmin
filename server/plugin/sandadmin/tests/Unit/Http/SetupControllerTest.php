@@ -53,6 +53,9 @@ final class SetupControllerTest extends TestCase
                 $_ENV[$key] = $value;
             }
         }
+        if (is_file($this->root . '/.env')) {
+            unlink($this->root . '/.env');
+        }
         foreach (glob($this->root . '/runtime/*') ?: [] as $file) {
             if (is_file($file)) {
                 unlink($file);
@@ -164,6 +167,72 @@ final class SetupControllerTest extends TestCase
 
         self::assertSame(409, $response->getStatusCode());
         self::assertSame('SETUP_ALREADY_INSTALLED', $body['code'] ?? null);
+    }
+
+    public function testStatusWithInstallLockDoesNotProbeDatabase(): void
+    {
+        file_put_contents($this->root . '/runtime/install.lock', "{}\n");
+        file_put_contents($this->root . '/.env', "DB_TYPE=pgsql\nDB_HOST=127.0.0.1\n");
+        $connected = false;
+        $service = new SetupService(
+            $this->root,
+            connectDatabase: static function (array $values) use (&$connected): \PDO {
+                $connected = true;
+                throw new \RuntimeException('已有安装锁时不应连接数据库');
+            },
+        );
+        $controller = new SetupController(new RequestContextStore(scope: $this->scope), $service);
+
+        $response = $controller->status($this->request('GET', '/api/setup/status'));
+        $body = $this->body($response);
+        $data = $body['data'] ?? null;
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertIsArray($data);
+        self::assertTrue($data['installed'] ?? false);
+        self::assertTrue($data['lock_exists'] ?? false);
+        self::assertArrayHasKey('admin_exists', $data);
+        self::assertNull($data['admin_exists']);
+        self::assertFalse($connected);
+    }
+
+    public function testStatusWithoutLockAndWithEnvRequiresSetupTokenAndRateLimit(): void
+    {
+        $token = SetupToken::ensure($this->root);
+        file_put_contents($this->root . '/.env', "DB_TYPE=pgsql\nDB_HOST=127.0.0.1\n");
+        $probes = 0;
+        $service = new SetupService(
+            $this->root,
+            connectDatabase: static function (array $values) use (&$probes): \PDO {
+                $probes++;
+                throw new \RuntimeException('connection refused');
+            },
+        );
+        $controller = new SetupController(
+            new RequestContextStore(scope: $this->scope),
+            $service,
+            null,
+            SetupRateLimiter::forServerRoot($this->root, 2, 60),
+            static fn (): string => '198.51.100.7',
+        );
+
+        // 匿名访问未落锁且已有 .env 时必须返回 403，且不得触发数据库连接
+        $anon = $controller->status($this->request('GET', '/api/setup/status'));
+        self::assertSame(403, $anon->getStatusCode());
+        self::assertSame('SETUP_TOKEN_INVALID', $this->body($anon)['code'] ?? null);
+        self::assertSame(0, $probes);
+
+        // 持有有效一次性令牌时允许受控探测（数据库不可达仍 fail-closed）
+        $authed = $controller->status($this->request('GET', '/api/setup/status', true, $token));
+        self::assertSame(200, $authed->getStatusCode());
+        self::assertSame(1, $probes);
+
+        // 超过 IP 限流阈值必须返回 429 并附带 Retry-After，且不得再连接数据库
+        $limited = $controller->status($this->request('GET', '/api/setup/status', true, $token));
+        self::assertSame(429, $limited->getStatusCode());
+        self::assertSame('RATE_LIMITED', $this->body($limited)['code'] ?? null);
+        self::assertNotNull($limited->getHeader('Retry-After'));
+        self::assertSame(1, $probes);
     }
 
     private function controller(): SetupController

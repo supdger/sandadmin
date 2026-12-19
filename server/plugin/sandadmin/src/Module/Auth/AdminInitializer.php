@@ -122,7 +122,7 @@ final class AdminInitializer
         if (preg_match('/\A[0-9]{11}\z/', $username) === 1 && $username !== $phone) {
             throw new \InvalidArgumentException(AdminInitText::text('numeric_username_must_equal_phone'));
         }
-        if (strlen($password) < 12 || preg_match('/[A-Za-z]/', $password) !== 1 || preg_match('/\d/', $password) !== 1) {
+        if (mb_strlen($password, 'UTF-8') < 12 || preg_match('/[A-Za-z]/', $password) !== 1 || preg_match('/\d/', $password) !== 1) {
             throw new \InvalidArgumentException(AdminInitText::text('password_strength_invalid'));
         }
         if (strcasecmp($password, $username) === 0) {

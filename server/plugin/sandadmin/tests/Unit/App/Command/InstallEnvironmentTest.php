@@ -302,4 +302,40 @@ final class InstallEnvironmentTest extends TestCase
         self::assertMatchesRegularExpression('/[A-Za-z]/', $password);
         self::assertMatchesRegularExpression('/[0-9]/', $password);
     }
+
+    public function testReconfigureEnvPreservesExistingSecretsAndDeploymentKeys(): void
+    {
+        $crypto = 'v2=' . base64_encode(str_repeat('c', 32));
+        $hmac = base64_encode(str_repeat('h', 32));
+        file_put_contents($this->file, implode("\n", [
+            'APP_ENV=staging',
+            'SANDADMIN_SERVER_PORT=9876',
+            'SAND_SITE_ORIGIN=https://admin.example.com',
+            'REDIS_HOST=10.1.2.3',
+            'SAND_CRYPTO_KEY="' . $crypto . '"',
+            'DB_CURSOR_HMAC_KEY="' . $hmac . '"',
+            'SAND_CRYPTO_PREVIOUS_KEYS="v1=' . base64_encode(str_repeat('o', 32)) . '"',
+            'DB_HOST=127.0.0.1',
+            'DB_NAME=old_db',
+        ]) . "\n");
+
+        $env = InstallEnvironment::reconfigureEnv($this->file, [
+            'DB_TYPE' => 'pgsql',
+            'DB_HOST' => '10.0.0.5',
+            'DB_PORT' => '5432',
+            'DB_NAME' => 'new_db',
+            'DB_USER' => 'sandadmin',
+            'DB_PASSWORD' => 'new-secret',
+        ]);
+
+        self::assertSame($crypto, $env['SAND_CRYPTO_KEY'] ?? null);
+        self::assertSame($hmac, $env['DB_CURSOR_HMAC_KEY'] ?? null);
+        self::assertSame('staging', $env['APP_ENV'] ?? null);
+        self::assertSame('9876', $env['SANDADMIN_SERVER_PORT'] ?? null);
+        self::assertSame('https://admin.example.com', $env['SAND_SITE_ORIGIN'] ?? null);
+        self::assertSame('10.1.2.3', $env['REDIS_HOST'] ?? null);
+        self::assertArrayHasKey('SAND_CRYPTO_PREVIOUS_KEYS', $env);
+        self::assertSame('10.0.0.5', $env['DB_HOST'] ?? null);
+        self::assertSame('new_db', $env['DB_NAME'] ?? null);
+    }
 }
