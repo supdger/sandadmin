@@ -63,6 +63,16 @@ function toApiTime(value: string): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+function resolveDeadlineTime(value: string, originalTime: string | null | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+  if (originalTime && value === toInputTime(originalTime)) {
+    return originalTime;
+  }
+  return toApiTime(value);
+}
+
 function buildInitialValues(caseItem: LvxuCase | null): CaseFormValues {
   if (!caseItem) {
     return EMPTY_VALUES;
@@ -130,7 +140,7 @@ function CaseDrawerContent({ visible, caseItem, onClose, onSaved }: CaseEditDraw
       party_name: values.party_name.trim(),
       cause: values.cause.trim(),
       stage: values.stage,
-      next_deadline_time: toApiTime(values.next_deadline_time),
+      next_deadline_time: resolveDeadlineTime(values.next_deadline_time, caseItem?.next_deadline_time),
       summary: values.summary.trim(),
     };
     setSaving(true);

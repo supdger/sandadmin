@@ -193,9 +193,10 @@ describe('CasesPage', () => {
     });
   });
 
-  it('编辑案件时调用对应案件的更新接口', async () => {
+  it('编辑案件时调用对应案件的更新接口并保留期限秒数', async () => {
     setToken('mock-admin-token');
-    useCasesHandlers();
+    const originalDeadline = '2026-12-22T15:44:45.000Z';
+    useCasesHandlers([caseItem({ next_deadline_time: originalDeadline })]);
     let updateBody: unknown;
     let updatePath = '';
     server.use(
@@ -216,7 +217,11 @@ describe('CasesPage', () => {
 
     await waitFor(() => {
       expect(updatePath).toBe('/api/admin/v1/lvxu/cases/case-1');
-      expect(updateBody).toMatchObject({ title: '张三与李四借款纠纷', case_no: '（2026）鲁0202民初1001号' });
+      expect(updateBody).toMatchObject({
+        title: '张三与李四借款纠纷',
+        case_no: '（2026）鲁0202民初1001号',
+        next_deadline_time: originalDeadline,
+      });
     });
   });
 
