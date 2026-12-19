@@ -94,7 +94,6 @@ strip server/plugin/sandadmin/src/Http/PrincipalFactory.php
 strip server/plugin/sandadmin/src/Module/Announcement/AnnouncementRuntime.php
 strip server/plugin/sandadmin/src/Module/Notification/NotificationRuntime.php
 strip server/plugin/sandadmin/src/Module/Lifecycle/LifecycleRuntime.php
-strip server/.env.example
 strip admin-web/src/main.tsx
 strip admin-web/src/config/env.ts
 strip admin-web/src/vite-env.d.ts

@@ -140,7 +140,7 @@ final class FileStorageGuardTest extends TestCase
     /** @return iterable<string, array{?string, mixed}> */
     public static function configEntryValues(): iterable
     {
-        yield '未设置' => [null, null];
+        yield '未设置按单机 1' => [null, '1'];
         yield '显式空串' => ['', ''];
         yield '显式 1' => ['1', '1'];
         yield '字面 null 不被吞成缺省' => ['null', 'null'];
@@ -176,7 +176,7 @@ final class FileStorageGuardTest extends TestCase
     /** @return iterable<string, array{array<string, string>, bool, ?string}> */
     public static function childCases(): iterable
     {
-        yield '生产未设置放行并告警' => [['APP_ENV' => 'production'], true, 'WARN'];
+        yield '生产未设置按单机放行' => [['APP_ENV' => 'production'], true, null];
         yield '生产显式 1 放行' => [['APP_ENV' => 'production', StorageTopology::ENV_KEY => '1'], true, null];
         yield '非生产多副本放行并告警' => [['APP_ENV' => 'development', StorageTopology::ENV_KEY => '2'], true, 'WARN'];
         yield '生产多副本拒启' => [['APP_ENV' => 'production', StorageTopology::ENV_KEY => '2'], false, null];

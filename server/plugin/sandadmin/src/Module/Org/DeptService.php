@@ -322,7 +322,12 @@ final class DeptService
 
     private function requiresDeptVersion(): bool
     {
-        $value = function_exists('env') ? env('DB_REQUIRE_DEPT_VERSION', 'false') : getenv('DB_REQUIRE_DEPT_VERSION');
+        $configured = function_exists('config')
+            ? config('plugin.sandadmin.compatibility.require_dept_version', false)
+            : false;
+        $value = function_exists('env')
+            ? env('DB_REQUIRE_DEPT_VERSION', $configured)
+            : (getenv('DB_REQUIRE_DEPT_VERSION') !== false ? getenv('DB_REQUIRE_DEPT_VERSION') : $configured);
 
         $text = is_scalar($value) ? (string) $value : 'false';
 

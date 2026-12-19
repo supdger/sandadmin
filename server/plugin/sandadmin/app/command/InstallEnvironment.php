@@ -72,7 +72,7 @@ final class InstallEnvironment
             } elseif (preg_match("/^'([^']*)'\\s*(?:#.*)?$/s", $value, $quoted) === 1) {
                 $value = $quoted[1];
             } else {
-                $comment = strpos($value, ' #');
+                $comment = strpos($value, '#');
                 if ($comment !== false) {
                     $value = rtrim(substr($value, 0, $comment));
                 }
@@ -91,38 +91,46 @@ final class InstallEnvironment
     {
         $port = (string) self::DEFAULT_PORT;
         $type = self::normalizeDbType($database['DB_TYPE'] ?? 'pgsql');
-
-        return [
+        $values = [
             'APP_ENV' => 'local',
             'APP_DEBUG' => 'false',
-            'SANDADMIN_SERVER_PORT' => $port,
-            'SANDADMIN_WEB_WORKERS' => '1',
-            'SANDADMIN_TASK_WORKERS' => '1',
-            'SANDADMIN_CACHE_MAINTENANCE_WORKERS' => '1',
-            'SANDADMIN_INSTANCES' => '1',
-            'SAND_SITE_ORIGIN' => 'http://127.0.0.1:' . $port,
-            'SAND_CSRF_HEADER_NAME' => 'X-Requested-With',
-            'SAND_CSRF_HEADER_VALUE' => 'XMLHttpRequest',
             'DB_TYPE' => $type,
             'DB_HOST' => $database['DB_HOST'] ?? '127.0.0.1',
             'DB_PORT' => $database['DB_PORT'] ?? ($type === 'mysql' ? '3306' : '5432'),
-            'DB_CONNECT_TIMEOUT' => '2',
             'DB_NAME' => $database['DB_NAME'] ?? 'sandadmin',
             'DB_USER' => $database['DB_USER'] ?? 'sandadmin',
             'DB_PASSWORD' => $database['DB_PASSWORD'] ?? '',
-            'DB_TLS_MODE' => $database['DB_TLS_MODE'] ?? '',
-            'DB_TLS_CA' => $database['DB_TLS_CA'] ?? '',
-            'DB_TLS_CERT' => $database['DB_TLS_CERT'] ?? '',
-            'DB_TLS_KEY' => $database['DB_TLS_KEY'] ?? '',
-            'DB_PREFIX' => '',
-            'DB_CONNECTION_MODE' => 'direct',
-            'DB_ALLOW_INSECURE_TRANSPORT' => 'false',
-            'DB_CURSOR_HMAC_KEY' => base64_encode(random_bytes(32)),
-            'CACHE_MODE' => 'file',
-            'SESSION_DRIVER' => 'file',
-            'SAND_RATE_LIMIT_DRIVER' => 'db',
-            'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(random_bytes(32)),
+            'SANDADMIN_SERVER_PORT' => $port,
+            'SAND_SITE_ORIGIN' => 'http://127.0.0.1:' . $port,
+            'DB_CURSOR_HMAC_KEY' => '',
+            'SAND_CRYPTO_KEY' => '',
         ];
+        foreach (['DB_TLS_MODE', 'DB_TLS_CA', 'DB_TLS_CERT', 'DB_TLS_KEY'] as $key) {
+            $value = $database[$key] ?? '';
+            if ($value !== '') {
+                $values[$key] = $value;
+            }
+        }
+
+        return self::fillMissingSecrets($values);
+    }
+
+    /**
+     * 只补空缺的本地密钥；已有值即使非法也原样留给 envProblems 报告，绝不覆盖。
+     *
+     * @param array<string, string> $values
+     * @return array<string, string>
+     */
+    public static function fillMissingSecrets(array $values): array
+    {
+        if (!array_key_exists('DB_CURSOR_HMAC_KEY', $values) || trim($values['DB_CURSOR_HMAC_KEY']) === '') {
+            $values['DB_CURSOR_HMAC_KEY'] = base64_encode(random_bytes(32));
+        }
+        if (!array_key_exists('SAND_CRYPTO_KEY', $values) || trim($values['SAND_CRYPTO_KEY']) === '') {
+            $values['SAND_CRYPTO_KEY'] = 'v1=' . base64_encode(random_bytes(32));
+        }
+
+        return $values;
     }
 
     /** @param array<string, string> $values */
@@ -147,7 +155,87 @@ final class InstallEnvironment
      */
     public static function writeEnvFile(array $values): void
     {
-        $path = self::envPath();
+        self::writeFileAtomically(self::envPath(), self::renderEnv($values), 0600, false);
+    }
+
+    /**
+     * 只替换或追加安装器生成的密钥行，其余内容逐字节保留；
+     * 已有 .env 走这个入口，避免把变量引用或安装器不识别的行重写掉。
+     *
+     * @param array<string, string> $secrets
+     */
+    public static function writeSecretValues(string $file, array $secrets): void
+    {
+        if ($secrets === []) {
+            return;
+        }
+        if (!is_file($file)) {
+            throw new \RuntimeException('.env 文件不存在，不能原地补密钥');
+        }
+        $lines = file($file);
+        if ($lines === false) {
+            throw new \RuntimeException('无法读取 .env 文件');
+        }
+
+        foreach ($secrets as $key => $value) {
+            $assignment = '/^(\s*(?:export\s+)?' . preg_quote($key, '/') . '\s*=\s*)/';
+            $target = null;
+            foreach ($lines as $index => $line) {
+                $body = $line;
+                if (str_ends_with($body, "\n")) {
+                    $body = substr($body, 0, -1);
+                    if (str_ends_with($body, "\r")) {
+                        $body = substr($body, 0, -1);
+                    }
+                }
+                if (preg_match($assignment, $body) === 1) {
+                    $target = $index;
+                }
+            }
+
+            if ($target === null) {
+                $last = count($lines) - 1;
+                if ($last >= 0 && !str_ends_with($lines[$last], "\n")) {
+                    $lines[$last] .= "\n";
+                }
+                $lines[] = $key . '=' . self::quoteValue($value) . "\n";
+                continue;
+            }
+
+            $line = $lines[$target];
+            $ending = '';
+            if (str_ends_with($line, "\r\n")) {
+                $ending = "\r\n";
+                $body = substr($line, 0, -2);
+            } elseif (str_ends_with($line, "\n")) {
+                $ending = "\n";
+                $body = substr($line, 0, -1);
+            } else {
+                $body = $line;
+            }
+            if (preg_match($assignment, $body, $match) !== 1) {
+                throw new \RuntimeException('定位 .env 密钥行失败');
+            }
+            $lines[$target] = $match[1] . self::quoteValue($value) . $ending;
+        }
+
+        $permissions = fileperms($file);
+        if ($permissions === false) {
+            throw new \RuntimeException('读取 .env 权限失败');
+        }
+        $mode = 0600;
+        if (($permissions & 0040) !== 0) {
+            $mode |= 0040;
+        }
+        self::writeFileAtomically($file, implode('', $lines), $mode, ($mode & 0040) !== 0);
+    }
+
+    /**
+     * 先写同目录临时文件再原子替换：其他本机用户在任何时刻都读不到新建密钥文件。
+     * 重配置时保留原属主；原地补密钥时保留组读和属组、去掉其他人权限，避免服务账号失去读权限。
+     */
+    private static function writeFileAtomically(string $path, string $content, int $mode, bool $preserveGroup): void
+    {
         $existingOwner = null;
         $existingGroup = null;
         if (is_file($path)) {
@@ -160,7 +248,7 @@ final class InstallEnvironment
         try {
             $oldUmask = umask(0077);
             try {
-                $written = file_put_contents($temporary, self::renderEnv($values), LOCK_EX);
+                $written = file_put_contents($temporary, $content, LOCK_EX);
             } finally {
                 umask($oldUmask);
             }
@@ -183,6 +271,12 @@ final class InstallEnvironment
                         throw new \RuntimeException('保留 server/.env 原属组失败');
                     }
                 }
+            }
+            if ($preserveGroup && $existingGroup !== null && filegroup($temporary) !== $existingGroup && !@chgrp($temporary, $existingGroup)) {
+                throw new \RuntimeException('保留 server/.env 原属组失败');
+            }
+            if (!chmod($temporary, $mode)) {
+                throw new \RuntimeException('临时配置权限调整失败');
             }
             if (!rename($temporary, $path)) {
                 throw new \RuntimeException('替换 server/.env 失败');
