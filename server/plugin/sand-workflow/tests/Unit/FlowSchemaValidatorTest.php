@@ -35,6 +35,15 @@ final class FlowSchemaValidatorTest extends TestCase
         self::assertSame(19, $normalized['nodes'][1]['timeout']['escalate_to']);
     }
 
+    public function testNormalizedFlowWithoutTimeoutCanValidateAgain(): void
+    {
+        $normalized = (new FlowSchemaValidator())->validate($this->validFlow());
+
+        self::assertArrayNotHasKey('timeout', $normalized['nodes'][1]);
+        $again = (new FlowSchemaValidator())->validate($normalized);
+        self::assertSame('manager', $again['nodes'][1]['id']);
+    }
+
     public function testRejectsCycle(): void
     {
         $flow = $this->validFlow();
