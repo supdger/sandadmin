@@ -114,7 +114,7 @@ final class ConnectionIdempotencyStore implements IdempotencyStore
         }
         try {
             $keyColumn = $this->dialect()->identifier('key');
-            $updated = $this->connection->executeStatement(
+            $changedRows = $this->connection->executeStatement(
                 'UPDATE sand_system_idempotency_key SET response = ' . $this->dialect()->jsonParameter(':response')
                 . ' WHERE user_id = :user_id AND ' . $keyColumn . ' = :key AND request_hash = :request_hash',
                 ['user_id' => $userId, 'key' => $key, 'request_hash' => $requestHash, 'response' => $encoded],
@@ -122,7 +122,7 @@ final class ConnectionIdempotencyStore implements IdempotencyStore
         } catch (\Throwable $error) {
             throw new \RuntimeException('幂等记录更新失败', 0, $error);
         }
-        if ((int) $updated !== 1) {
+        if ((int) $changedRows !== 1) {
             $hash = $this->connection->fetchOne(
                 'SELECT request_hash FROM sand_system_idempotency_key WHERE user_id = :user_id AND ' . $keyColumn . ' = :key',
                 ['user_id' => $userId, 'key' => $key],
