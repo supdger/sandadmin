@@ -932,22 +932,31 @@ final class MigrationRunner
     {
         if ($this->dialect() === MigrationDialect::Mysql) {
             $this->assertMysqlProcessVisibility($version);
-            $count = $this->conn->fetchOne(
-                'SELECT COUNT(*) FROM information_schema.PROCESSLIST'
-                . ' WHERE ID <> CONNECTION_ID() AND DB = DATABASE()',
-            );
-        } else {
-            $count = $this->conn->fetchOne(
-                'SELECT COUNT(*) FROM pg_stat_activity'
-                . ' WHERE pid <> pg_backend_pid() AND datname = current_database()',
-            );
         }
-        if (!is_int($count) && !(is_string($count) && ctype_digit($count))) {
-            throw new MigrationConsistencyException("{$version} down 预检失败：无法确认消费者会话隔离状态");
+
+        // 数据库会话关闭在活动列表里消散有毫秒级延迟；真实存活消费者重试后仍会被拒绝。
+        for ($attempt = 0; $attempt < 10; $attempt++) {
+            if ($this->dialect() === MigrationDialect::Mysql) {
+                $count = $this->conn->fetchOne(
+                    'SELECT COUNT(*) FROM information_schema.PROCESSLIST'
+                    . ' WHERE ID <> CONNECTION_ID() AND DB = DATABASE()',
+                );
+            } else {
+                $count = $this->conn->fetchOne(
+                    'SELECT COUNT(*) FROM pg_stat_activity'
+                    . ' WHERE pid <> pg_backend_pid() AND datname = current_database()',
+                );
+            }
+            if (!is_int($count) && !(is_string($count) && ctype_digit($count))) {
+                throw new MigrationConsistencyException("{$version} down 预检失败：无法确认消费者会话隔离状态");
+            }
+            if ((int) $count === 0) {
+                return;
+            }
+            usleep(50000);
         }
-        if ((int) $count > 0) {
-            throw new MigrationConsistencyException("{$version} down 预检失败：仍有活动消费者访问 {$table}");
-        }
+
+        throw new MigrationConsistencyException("{$version} down 预检失败：仍有活动消费者访问 {$table}");
     }
 
     /**
