@@ -136,6 +136,13 @@ final class AiAdminController
             $plan = $factory->chatPlan(is_string($agentKey) ? $agentKey : '', $provider, self::ORG_ID, $actorId);
             $secret = $factory->providers->secret($provider);
             $history = $factory->conversations->history(self::ORG_ID, $actorId, $conversationId);
+            $rawIdempotencyKey = $request->header('idempotency-key');
+            $idempotencyKey = is_string($rawIdempotencyKey) && trim($rawIdempotencyKey) !== '' ? trim($rawIdempotencyKey) : null;
+            $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
+                'role' => 'user',
+                'content' => $message,
+                'request_id' => $context->requestId,
+            ], $idempotencyKey, self::hashStreamRequest($conversationId, $body));
             $connection = $request->connection;
             if (!$connection instanceof TcpConnection) {
                 return $this->send(ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::detail('ai_stream_connection_unsupported'), [], $context->requestId));
@@ -156,6 +163,7 @@ final class AiAdminController
                     $actorId,
                     $context->requestId,
                     $plan,
+                    userPromptStored: true,
                 );
             } catch (\Throwable $error) {
                 $session->close(StreamCloseReason::Failed);
@@ -345,6 +353,17 @@ final class AiAdminController
         $factory->conversations->delete(self::ORG_ID, $actorId, AiInput::pathId($pathId, 'conversation_id'));
 
         return ApiOutcome::ok(new \stdClass(), $requestId);
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function hashStreamRequest(int $conversationId, array $body): string
+    {
+        $encoded = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($encoded)) {
+            throw new \RuntimeException('stream idempotency payload encoding failed');
+        }
+
+        return hash('sha256', 'ai.conversation.stream|' . $conversationId . '|' . $encoded);
     }
 
     private function permit(AiModuleFactory $factory, int $actorId, string $permission): void

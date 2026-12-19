@@ -8,8 +8,11 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Ai;
 
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Ai\AiAgentSpec;
 use Sandadmin\Domain\Ai\AiIdSource;
+use Sandadmin\Domain\Idempotency\IdempotencyConflict;
+use Sandadmin\Domain\Idempotency\IdempotencyStore;
 
 /** 会话服务：会话列表、重命名、删除、消息游标分页与用量落库。 */
 final readonly class AiConversationService
@@ -18,6 +21,7 @@ final readonly class AiConversationService
         private AiConversationRepository $conversations,
         private AiProviderService $providers,
         private AiIdSource $ids,
+        private ?IdempotencyStore $idempotency = null,
     ) {
     }
 
@@ -132,6 +136,55 @@ final readonly class AiConversationService
             'request_id' => $message['request_id'] ?? '',
             'citations' => $message['citations'] ?? [],
         ]);
+    }
+
+    /**
+     * 同一幂等键的用户提问只落一次；重试仍会继续生成，但不重复插入 user 消息。
+     * 流式回答无法同步重放，response 只作原子占用标记，不存消息正文。
+     *
+     * @param array{role:string,content:string,prompt_tokens?:int,completion_tokens?:int,cost_micros?:int,currency?:string,provider?:string,model?:string,request_id?:string,citations?:list<array<string,mixed>>} $message
+     */
+    public function appendUserOnce(int $orgId, int $actorId, int $conversationId, array $message, ?string $idempotencyKey, string $requestHash): void
+    {
+        if ($idempotencyKey !== null && preg_match('/^[A-Za-z0-9._~-]{1,128}$/', $idempotencyKey) !== 1) {
+            throw AiModuleException::invalid(['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]]);
+        }
+        if (preg_match('/^[0-9a-f]{64}$/', $requestHash) !== 1) {
+            throw new \InvalidArgumentException('stream idempotency request hash invalid');
+        }
+        $store = $this->idempotency;
+        if (!$store instanceof IdempotencyStore || $actorId <= 0 || $idempotencyKey === null) {
+            $this->append($orgId, $actorId, $conversationId, $message);
+            return;
+        }
+        $found = $store->findActive($actorId, $idempotencyKey);
+        if ($found !== null) {
+            if ($found['request_hash'] === $requestHash) {
+                return;
+            }
+            throw self::idempotencyReuse();
+        }
+        try {
+            $this->conversations->runInTransaction(function () use ($orgId, $actorId, $conversationId, $message, $store, $idempotencyKey, $requestHash): void {
+                $this->append($orgId, $actorId, $conversationId, $message);
+                $store->record($actorId, $idempotencyKey, $requestHash, ['stored' => true]);
+            });
+        } catch (IdempotencyConflict) {
+            $found = $store->findActive($actorId, $idempotencyKey);
+            if ($found !== null && $found['request_hash'] === $requestHash) {
+                return;
+            }
+            throw self::idempotencyReuse();
+        }
+    }
+
+    private static function idempotencyReuse(): AiModuleException
+    {
+        return new AiModuleException(
+            ErrorText::forCode(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED),
+            ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED,
+            409,
+        );
     }
 
     /** @return array<string, mixed> */

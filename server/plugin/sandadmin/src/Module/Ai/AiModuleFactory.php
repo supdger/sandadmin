@@ -25,6 +25,7 @@ use Sandadmin\Infra\Ai\DatabaseToolAudit;
 use Sandadmin\Infra\Ai\SnowflakeIdSource;
 use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Infra\Http\CurlOutboundClient;
+use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Infra\Http\OutboundAddressGate;
 use Sandadmin\Infra\Stream\WorkermanTicker;
 use Sandadmin\Task\Clock;
@@ -80,7 +81,7 @@ final readonly class AiModuleFactory
         $gate ??= new OutboundAddressGate(self::parseStringList($outbound, 'allow_private_hosts'));
         $client = new CurlOutboundClient($outbound, $gate, publicHttpAllowed: false);
         $providers = new AiProviderService(new AiProviderRepository($connection, $clock), $keys, $ids, $client, $gate);
-        $conversations = new AiConversationService(new AiConversationRepository($connection, $clock), $providers, $ids);
+        $conversations = new AiConversationService(new AiConversationRepository($connection, $clock), $providers, $ids, new ConnectionIdempotencyStore($connection));
         $engines = new AiKnowledgeRegistry();
         $engines->register(new DatabaseKnowledgeProvider($connection, $ids, $clock));
         $knowledge = new AiKnowledgeService(new DatabaseKnowledgeCatalog($connection, $ids, $clock), $engines);

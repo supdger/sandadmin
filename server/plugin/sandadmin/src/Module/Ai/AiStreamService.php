@@ -53,13 +53,16 @@ final class AiStreamService
         int $actorId,
         string $requestId,
         AiChatPlan $plan,
+        bool $userPromptStored = false,
     ): void {
         try {
-            $this->conversations->append($orgId, $actorId, $conversationId, [
-                'role' => 'user',
-                'content' => $message,
-                'request_id' => $requestId,
-            ]);
+            if (!$userPromptStored) {
+                $this->conversations->append($orgId, $actorId, $conversationId, [
+                    'role' => 'user',
+                    'content' => $message,
+                    'request_id' => $requestId,
+                ]);
+            }
         } catch (\Throwable $error) {
             error_log('SandAI 用户消息落库失败 ' . $error::class . ': ' . $error->getMessage());
             $session->close(StreamCloseReason::Failed);

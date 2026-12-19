@@ -348,6 +348,27 @@ final class AiRealtimeIntegrationTest extends TestCase
             self::assertSame('系统诊断已改名', $renamedConversation['title']);
             self::assertSame(2, $renamedConversation['version']);
 
+            $retryConversation = $factory->conversations->create(1, $actorOne, [
+                'provider_id' => $provider['id'],
+                'title' => '幂等重试验证',
+            ]);
+            self::assertIsString($retryConversation['id']);
+            $retryMessage = [
+                'role' => 'user',
+                'content' => '同一个问题',
+                'request_id' => 'req-retry-first',
+            ];
+            $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('a', 64));
+            $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('a', 64));
+            $retryMessages = $factory->conversations->messages(1, $actorOne, (int) $retryConversation['id'], ['limit' => 10]);
+            self::assertCount(1, $retryMessages['items'], '相同幂等键重试不能重复保存用户提问');
+            try {
+                $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('b', 64));
+                self::fail('相同幂等键配不同内容必须返回冲突');
+            } catch (AiModuleException $error) {
+                self::assertSame('IDEMPOTENCY_KEY_REUSED', $error->errorCode);
+            }
+
             [$frames, $activeAfter] = $this->runStream($factory, $conn, (int) $conversation['id'], $actorOne, '请查询系统健康');
             self::assertStringContainsString('event: tool_start', $frames);
             self::assertStringContainsString('event: tool_result', $frames);

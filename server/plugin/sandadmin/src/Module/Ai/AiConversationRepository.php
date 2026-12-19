@@ -36,6 +36,18 @@ final readonly class AiConversationRepository
         ]);
     }
 
+    /**
+     * @template T
+     *
+     * @param \Closure(): T $operation
+     *
+     * @return T
+     */
+    public function runInTransaction(\Closure $operation): mixed
+    {
+        return $this->connection->transactional($operation);
+    }
+
     /** @return array<string, mixed>|null */
     public function find(int $id, int $orgId, int $actorId): ?array
     {
