@@ -82,6 +82,26 @@ final readonly class AiProviderService
         return $saved->publicArray();
     }
 
+    /** @return list<array{id:string,name:string,driver:string,model:string,status:int}> */
+    public function listEnabledOptions(int $orgId): array
+    {
+        $items = [];
+        foreach ($this->providers->list($orgId) as $config) {
+            if ($config->status !== 1) {
+                continue;
+            }
+            $items[] = [
+                'id' => (string) $config->id,
+                'name' => $config->name,
+                'driver' => $config->driver,
+                'model' => $config->model,
+                'status' => $config->status,
+            ];
+        }
+
+        return $items;
+    }
+
     /** @return list<array<string, string|int|bool>> */
     public function list(int $orgId): array
     {

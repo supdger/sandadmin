@@ -23,21 +23,18 @@ function sseFrame(event: string, data: unknown): string {
 
 function useWorkbenchHandlers(extraMessages: () => unknown[] = () => []) {
   server.use(
-    http.get('/api/admin/v1/ai/providers', () =>
-      ok([
-        {
-          id: '11',
-          org_id: '1',
-          name: 'OpenAI 主模型',
-          driver: 'openai',
-          endpoint: 'https://api.example.com',
-          model: 'swe-2.1',
-          has_key: true,
-          key_last4: '1234',
-          status: 1,
-          version: 1,
-        },
-      ]),
+    http.get('/api/admin/v1/ai/providers/enabled', () =>
+      ok({
+        items: [
+          {
+            id: '11',
+            name: 'OpenAI 主模型',
+            driver: 'openai',
+            model: 'swe-2.1',
+            status: 1,
+          },
+        ],
+      }),
     ),
     http.get('/api/admin/v1/ai/agents', () =>
       ok({

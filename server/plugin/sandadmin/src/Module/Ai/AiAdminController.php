@@ -39,6 +39,11 @@ final class AiAdminController
         return $this->run($request, 'ai:provider:index', 'providers.index');
     }
 
+    public function providerOptionsIndex(Request $request): Response
+    {
+        return $this->run($request, 'ai:conversation:index', 'provider-options.index');
+    }
+
     public function providersStore(Request $request): Response
     {
         return $this->run($request, 'ai:provider:create', 'providers.store');
@@ -187,6 +192,7 @@ final class AiAdminController
             $requestId = $context->requestId;
             $outcome = match ($action) {
                 'providers.index' => ApiOutcome::ok($factory->providers->list(self::ORG_ID), $requestId),
+                'provider-options.index' => ApiOutcome::ok(['items' => $factory->providers->listEnabledOptions(self::ORG_ID)], $requestId),
                 'providers.store' => ApiOutcome::ok($factory->providers->create(self::ORG_ID, $actorId, $this->body($request)), $requestId),
                 'providers.update' => ApiOutcome::ok(
                     $factory->providers->update(self::ORG_ID, $actorId, AiInput::pathId($pathId, 'provider_id'), $this->body($request)),

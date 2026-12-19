@@ -250,6 +250,20 @@ final class AiRealtimeIntegrationTest extends TestCase
             $listPayload = $listResponse->rawBody();
             self::assertStringNotContainsString($secret, $listPayload);
             self::assertStringNotContainsString('key_ciphertext', $listPayload);
+            $optionsResponse = $controller->providerOptionsIndex(self::httpRequest('GET', '/api/admin/v1/ai/providers/enabled'));
+            self::assertSame(200, $optionsResponse->getStatusCode());
+            $optionsBody = json_decode($optionsResponse->rawBody(), true);
+            self::assertIsArray($optionsBody);
+            $optionsData = $optionsBody['data'] ?? null;
+            self::assertIsArray($optionsData);
+            $optionItems = $optionsData['items'] ?? null;
+            self::assertIsArray($optionItems);
+            self::assertNotCount(0, $optionItems);
+            $firstOption = $optionItems[0] ?? null;
+            self::assertIsArray($firstOption);
+            self::assertArrayNotHasKey('endpoint', $firstOption);
+            self::assertArrayNotHasKey('key_last4', $firstOption);
+            self::assertSame(1, $firstOption['status'] ?? null);
             Context::destroy();
 
             $probe = $factory->providers->test(1, (int) $provider['id']);

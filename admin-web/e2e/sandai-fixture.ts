@@ -187,7 +187,19 @@ export async function installWorkbenchMock(page: Page, options: AiMockOptions = 
             ],
           }),
         ),
-        msw.http.get('/api/admin/v1/ai/providers', () => ok([provider])),
+        msw.http.get('/api/admin/v1/ai/providers/enabled', () =>
+          ok({
+            items: [
+              {
+                id: provider.id,
+                name: provider.name,
+                driver: provider.driver,
+                model: provider.model,
+                status: provider.status,
+              },
+            ],
+          }),
+        ),
         msw.http.get('/api/admin/v1/ai/conversations', () => ok({ items: state.conversations, next_cursor: null })),
         msw.http.post('/api/admin/v1/ai/conversations', async ({ request }) => {
           const body = (await request.json()) as Record<string, unknown>;
@@ -361,6 +373,19 @@ export async function installProviderMock(page: Page): Promise<void> {
       };
 
       browserModule.worker.use(
+        msw.http.get('/api/admin/v1/ai/providers/enabled', () =>
+          ok({
+            items: state.providers
+              .filter((provider) => provider.status === 1)
+              .map((provider) => ({
+                id: provider.id,
+                name: provider.name,
+                driver: provider.driver,
+                model: provider.model,
+                status: provider.status,
+              })),
+          }),
+        ),
         msw.http.get('/api/admin/v1/ai/providers', () => ok(state.providers)),
         msw.http.post('/api/admin/v1/ai/providers', async ({ request }) => {
           const body = (await request.json()) as Record<string, unknown>;

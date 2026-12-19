@@ -17,6 +17,14 @@ export interface AiProvider {
   version: number;
 }
 
+export interface AiProviderOption {
+  id: Id;
+  name: string;
+  driver: 'openai' | 'anthropic' | string;
+  model: string;
+  status: number;
+}
+
 export interface AiAgent {
   key: string;
   owner: string;
@@ -356,6 +364,10 @@ export async function streamAiConversation(
 
 export function listAiProviders(): Promise<AiProvider[]> {
   return adminGet<AiProvider[]>('/ai/providers');
+}
+
+export function listAiProviderOptions(): Promise<{ items: AiProviderOption[] }> {
+  return adminGet<{ items: AiProviderOption[] }>('/ai/providers/enabled');
 }
 
 export function listAiAgents(): Promise<{ items: AiAgent[] }> {

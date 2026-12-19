@@ -58,6 +58,22 @@ function findProvider(id: string): AiProvider | undefined {
 }
 
 export default [
+  http.get(`${v1Base}/ai/providers/enabled`, ({ request }) => {
+    const auth = requirePermission(request, 'ai:conversation:index');
+    if ('response' in auth) return auth.response;
+    return okV1({
+      items: providers
+        .filter((provider) => provider.status === 1)
+        .map((provider) => ({
+          id: provider.id,
+          name: provider.name,
+          driver: provider.driver,
+          model: provider.model,
+          status: provider.status,
+        })),
+    });
+  }),
+
   http.get(`${v1Base}/ai/providers`, ({ request }) => {
     const auth = requirePermission(request, PROVIDER_PERMS.index);
     if ('response' in auth) return auth.response;

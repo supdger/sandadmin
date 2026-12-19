@@ -311,6 +311,15 @@ paths:
       x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersStore'
       x-permission: ai:provider:create
       responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ai/providers/enabled:
+    get:
+      operationId: aiProviderOptionsIndex
+      summary: 可选择且已启用的 AI 模型供应商
+      description: 供对话工作台选择供应商；只返回 id、名称、驱动、模型与启停状态，不返回服务地址或密钥痕迹。
+      tags: [ai]
+      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providerOptionsIndex'
+      x-permission: ai:conversation:index
+      responses: {'200': {description: 契约信封}}
   /api/admin/v1/ai/providers/{provider_id}:
     put:
       operationId: aiProvidersUpdate

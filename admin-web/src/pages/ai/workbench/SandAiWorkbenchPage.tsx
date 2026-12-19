@@ -11,7 +11,7 @@ import {
   listAiAgents,
   listAiConversations,
   listAiMessages,
-  listAiProviders,
+  listAiProviderOptions,
   renameAiConversation,
   streamAiConversation,
   type AiCitation,
@@ -122,12 +122,11 @@ export function SandAiWorkbenchPage() {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const providersQuery = useQuery({
-    queryKey: ['ai', 'providers'],
-    queryFn: listAiProviders,
+    queryKey: ['ai', 'provider-options'],
+    queryFn: listAiProviderOptions,
     retry: 1,
   });
-  const providers = useMemo(() => providersQuery.data ?? [], [providersQuery.data]);
-  const enabledProviders = providers.filter((provider) => provider.status === 1);
+  const enabledProviders = useMemo(() => providersQuery.data?.items ?? [], [providersQuery.data]);
 
   const agentsQuery = useQuery({
     queryKey: ['ai', 'agents'],
