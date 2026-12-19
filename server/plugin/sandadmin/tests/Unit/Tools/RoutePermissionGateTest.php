@@ -86,6 +86,14 @@ final class RoutePermissionGateTest extends TestCase
         self::assertSame('sand-sample', generatedRouteSource('server/plugin/sand-sample/config/route.generated.php'));
     }
 
+    public function testWrittenNamespacedHandlerUnescapesBeforeContractComparison(): void
+    {
+        self::assertSame(
+            'plugin\\sandhello\\app\\controller\\NoteController::index',
+            unescapePhpString('plugin\\\\sandhello\\\\app\\\\controller\\\\NoteController::index'),
+        );
+    }
+
     public function testFixtureGeneratedPluginRoutesKeepEntryShape(): void
     {
         $source = file_get_contents(dirname(__DIR__, 6) . '/server/plugin/sandadmin/tests/Fixtures/plugin/sand-hello/config/route.generated.php');

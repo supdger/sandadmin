@@ -236,7 +236,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
             $path = $match[2];
             $callbackMethod = strtolower($match[3]);
             $callbackPath = $match[4];
-            $handler = ltrim($match[5], '\\');
+            $handler = ltrim(unescapePhpString($match[5]), '\\');
             if ($callbackMethod !== $verb || $callbackPath !== $path) {
                 $violations[] = "{$rel}: {$verb} {$path} 的 PluginHttpEntry 登记参数与路由本身不一致";
                 continue;
@@ -812,6 +812,12 @@ function generatedRouteSource(string $rel): string
     }
 
     return 'host';
+}
+
+/** PHP 单引号字符串里的反斜线转义还原成真实类名文本。 */
+function unescapePhpString(string $written): string
+{
+    return str_replace('\\\\', '\\', $written);
 }
 
 /** 生成路由调用形状：宿主控制器数组与插件静态入口严格分开，互不混用。 */
