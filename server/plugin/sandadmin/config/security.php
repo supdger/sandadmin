@@ -35,7 +35,7 @@ return [
     // 默认同时要求值等于 XMLHttpRequest；高级运维可用 SAND_CSRF_HEADER_VALUE 覆盖。
     'csrf' => [
         'required_header_name' => env('SAND_CSRF_HEADER_NAME') ?: 'X-Requested-With',
-        'required_header_value' => env('SAND_CSRF_HEADER_VALUE') ?: 'XMLHttpRequest',
+        'required_header_value' => env('SAND_CSRF_HEADER_VALUE', 'XMLHttpRequest'),
     ],
 
     // 可信反向代理 IP/CIDR 名单（逗号分隔，支持 IPv4/IPv6 段）。

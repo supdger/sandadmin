@@ -81,4 +81,18 @@ final class ConfigurationDefaultsTest extends TestCase
         self::assertSame('file', $cache['default'] ?? null);
         self::assertSame('db', $rateLimit['driver'] ?? null);
     }
+
+    public function testExplicitEmptyCsrfValueOverrideWins(): void
+    {
+        $_SERVER['SAND_CSRF_HEADER_VALUE'] = '';
+        $_ENV['SAND_CSRF_HEADER_VALUE'] = '';
+        putenv('SAND_CSRF_HEADER_VALUE=');
+
+        $security = require dirname(__DIR__, 3) . '/config/security.php';
+
+        self::assertIsArray($security);
+        $csrf = $security['csrf'] ?? null;
+        self::assertIsArray($csrf);
+        self::assertSame('', $csrf['required_header_value'] ?? null);
+    }
 }
