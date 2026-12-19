@@ -35,31 +35,6 @@ final class SetupEnvironment
         'SANDADMIN_SERVER_PORT',
     ];
 
-    /** @var list<string> */
-    private const PRESERVED_ENV_KEYS = [
-        'APP_ENV',
-        'APP_DEBUG',
-        'SANDADMIN_SERVER_PORT',
-        'SANDADMIN_WEB_WORKERS',
-        'SANDADMIN_TASK_WORKERS',
-        'SANDADMIN_CACHE_MAINTENANCE_WORKERS',
-        'SANDADMIN_INSTANCES',
-        'SAND_IDGEN_ALLOCATION_MODE',
-        'SAND_CSRF_HEADER_NAME',
-        'SAND_CSRF_HEADER_VALUE',
-        'CACHE_MODE',
-        'SESSION_DRIVER',
-        'SAND_RATE_LIMIT_DRIVER',
-        'REDIS_HOST',
-        'REDIS_PORT',
-        'REDIS_PASSWORD',
-        'DB_CONNECT_TIMEOUT',
-        'DB_PREFIX',
-        'DB_CONNECTION_MODE',
-        'DB_ALLOW_INSECURE_TRANSPORT',
-        'DB_INSECURE_TRANSPORT_REF',
-    ];
-
     public static function serverRoot(): string
     {
         return dirname(__DIR__, 5);
@@ -235,10 +210,7 @@ final class SetupEnvironment
         $expanded = preg_replace_callback(
             '/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/',
             static function (array $match) use ($values): string {
-                $name = $match[1] !== '' ? $match[1] : (string) ($match[2] ?? '');
-                if ($name === '') {
-                    return $match[0];
-                }
+                $name = $match[1] !== '' ? $match[1] : $match[2];
                 if (array_key_exists($name, $values)) {
                     return $values[$name];
                 }

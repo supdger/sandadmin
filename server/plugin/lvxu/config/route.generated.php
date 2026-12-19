@@ -19,3 +19,4 @@ use Webman\Route;
 if (!defined('SAND_CONTRACT_ROUTE_LOAD')) {
     return [];
 }
+
