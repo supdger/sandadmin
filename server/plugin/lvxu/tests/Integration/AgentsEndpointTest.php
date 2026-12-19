@@ -35,9 +35,8 @@ final class AgentsEndpointTest extends TestCase
         try {
             $this->createPermissionSchema($connection);
             $this->seedActor($connection);
-            $aiConfig = require dirname(__DIR__, 2) . '/config/ai.php';
-            self::assertIsArray($aiConfig);
-            $extensions = AiExtensionCatalog::fromPluginConfig(['lvxu' => ['ai' => $aiConfig]]);
+            \support\App::loadAllConfig(['route']);
+            $extensions = AiExtensionCatalog::fromConfig();
             self::assertCount(1, $extensions->extensions);
             self::assertInstanceOf(LvxuAiExtension::class, $extensions->extensions[0]);
             $factory = AiModuleFactory::fromConnection(
