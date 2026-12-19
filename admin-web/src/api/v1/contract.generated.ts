@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:9f295e35f05b80c6debe5929c335d7ffe459ddb421098438f285791dd198479a
+// 源哈希: sha256:b25071031722afb0ec61857919cab36d18eb6d9bb84732123b243a6f29b84fdd
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -29,6 +29,7 @@ export type ErrorCode =
   | 'CREDENTIAL_INVALID'
   | 'CSRF_REJECTED'
   | 'DATA_SCOPE_INVALID'
+  | 'DB_CONNECTION_FAILED'
   | 'DEPENDENCY_UNAVAILABLE'
   | 'DEPT_NAME_TAKEN'
   | 'DEPT_NOT_EMPTY'
@@ -74,6 +75,9 @@ export type ErrorCode =
   | 'ROLE_NAME_TAKEN'
   | 'SELF_LOCKOUT'
   | 'SESSION_EXPIRED'
+  | 'SETUP_ALREADY_INSTALLED'
+  | 'SETUP_IN_PROGRESS'
+  | 'SETUP_TOKEN_INVALID'
   | 'STALE_VERSION'
   | 'STREAM_AUTHZ_REVOKED'
   | 'STREAM_DURATION_LIMIT'
@@ -201,6 +205,42 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: [],
     tags: ['system'],
+  },
+  {
+    method: 'GET',
+    path: '/api/setup/status',
+    operationId: 'setupStatus',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['setup'],
+  },
+  {
+    method: 'GET',
+    path: '/api/setup/env-check',
+    operationId: 'setupEnvCheck',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['setup'],
+  },
+  {
+    method: 'POST',
+    path: '/api/setup/test-db',
+    operationId: 'setupTestDb',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['VALIDATION_FAILED', 'DB_CONNECTION_FAILED', 'SETUP_ALREADY_INSTALLED', 'SETUP_TOKEN_INVALID'],
+    tags: ['setup'],
+  },
+  {
+    method: 'POST',
+    path: '/api/setup/install',
+    operationId: 'setupInstall',
+    permissionKind: 'public',
+    permissionCodes: [],
+    errorCodes: ['VALIDATION_FAILED', 'DB_CONNECTION_FAILED', 'SETUP_ALREADY_INSTALLED', 'SETUP_IN_PROGRESS', 'SETUP_TOKEN_INVALID'],
+    tags: ['setup'],
   },
   {
     method: 'POST',

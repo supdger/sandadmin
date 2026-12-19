@@ -91,6 +91,36 @@ final class SpaFallbackTest extends TestCase
         SpaFallback::serveIndex($request, $this->dir . '/index.html');
     }
 
+    public function testUninstalledPageRequestRedirectsToInstall(): void
+    {
+        $response = $this->respondWithInstallState('GET', '/login', false);
+
+        self::assertSame(302, $response->getStatusCode());
+        self::assertSame('/install', $response->getHeader('Location'));
+    }
+
+    public function testUninstalledInstallPageServesWizard(): void
+    {
+        $response = $this->respondWithInstallState('GET', '/install', false);
+
+        self::assertSame(200, $response->getStatusCode());
+    }
+
+    public function testInstalledInstallPageRedirectsToLogin(): void
+    {
+        $response = $this->respondWithInstallState('GET', '/install', true);
+
+        self::assertSame(302, $response->getStatusCode());
+        self::assertSame('/login', $response->getHeader('Location'));
+    }
+
+    public function testInstalledNormalPageServesIndex(): void
+    {
+        $response = $this->respondWithInstallState('GET', '/login', true);
+
+        self::assertSame(200, $response->getStatusCode());
+    }
+
     public function testIsSpaPathClassification(): void
     {
         self::assertTrue(SpaFallback::isSpaPath('GET', '/'));
@@ -103,6 +133,18 @@ final class SpaFallbackTest extends TestCase
         self::assertTrue(SpaFallback::isSpaPath('GET', '/corex'));
         self::assertFalse(SpaFallback::isSpaPath('HEAD', '/login'));
         self::assertFalse(SpaFallback::isSpaPath('OPTIONS', '/login'));
+    }
+
+    private function respondWithInstallState(string $method, string $path, bool $installed): Response
+    {
+        $index = $this->dir . '/index.html';
+        if (!is_file($index)) {
+            file_put_contents($index, '<html>spa</html>');
+        }
+        $request = $this->request($method, $path);
+        Context::reset(new \ArrayObject([\Webman\Http\Request::class => $request]));
+
+        return SpaFallback::serveIndex($request, $index, $installed);
     }
 
     /** 真实 index.html 存在时按 method/path 走完整 respond；上下文供文件 304 判定读取。 */
