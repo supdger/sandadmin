@@ -160,7 +160,7 @@ final class InstallEnvironment
 
     /**
      * 只替换或追加安装器生成的密钥行，其余内容逐字节保留；
-     * 用于已有 .env，避免把变量引用或安装器不识别的行重写掉。
+     * 已有 .env 走这个入口，避免把变量引用或安装器不识别的行重写掉。
      *
      * @param array<string, string> $secrets
      */
@@ -255,7 +255,7 @@ final class InstallEnvironment
             if ($written === false) {
                 throw new \RuntimeException('写临时配置失败');
             }
-            if (!chmod($temporary, $mode)) {
+            if (!chmod($temporary, 0600)) {
                 throw new \RuntimeException('临时配置权限收紧失败');
             }
             if ($existingOwner !== null && function_exists('posix_geteuid')) {
@@ -274,6 +274,9 @@ final class InstallEnvironment
             }
             if ($preserveGroup && $existingGroup !== null && filegroup($temporary) !== $existingGroup && !@chgrp($temporary, $existingGroup)) {
                 throw new \RuntimeException('保留 server/.env 原属组失败');
+            }
+            if (!chmod($temporary, $mode)) {
+                throw new \RuntimeException('临时配置权限调整失败');
             }
             if (!rename($temporary, $path)) {
                 throw new \RuntimeException('替换 server/.env 失败');
