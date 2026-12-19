@@ -243,7 +243,8 @@ final readonly class AiConversationService
             $value = $response[$name] ?? null;
         }
         if ($response instanceof \stdClass) {
-            $value = $response->{$name} ?? null;
+            $fields = get_object_vars($response);
+            $value = $fields[$name] ?? null;
         }
 
         return is_string($value) && $value !== '' ? $value : null;
