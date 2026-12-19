@@ -41,14 +41,15 @@ final readonly class KnowledgeDocumentService
             throw LvxuException::invalid($unknown);
         }
         $scope = self::scope($body['scope'] ?? null);
-        $sourceKey = self::text($body, 'source_key', 191);
+        $sourceKey = self::sourceKey($body['source_key'] ?? null);
         $title = self::text($body, 'title', 255);
         $content = self::content($body['content'] ?? null);
         $sourceUri = self::sourceUri($body['source_uri'] ?? '');
         $metadata = self::metadata($body['metadata'] ?? []);
+        $document = new AiKnowledgeDocument($sourceKey, $title, $content, $sourceUri, $metadata);
         [$name, $collectionTitle] = self::COLLECTIONS[$scope];
         $collection = $this->knowledge->ensureCollection($orgId, $scope, $name, $collectionTitle);
-        $receipt = $this->knowledge->upsertDocument($orgId, $collection->id, new AiKnowledgeDocument($sourceKey, $title, $content, $sourceUri, $metadata));
+        $receipt = $this->knowledge->upsertDocument($orgId, $collection->id, $document);
 
         return [
             'collection_id' => (string) $collection->id,
@@ -105,6 +106,20 @@ final readonly class KnowledgeDocumentService
         return $value;
     }
 
+
+    private static function sourceKey(mixed $value): string
+    {
+        if (!is_string($value) || trim($value) === '') {
+            throw LvxuException::invalid(['source_key' => ['来源键不能为空']]);
+        }
+        $sourceKey = trim($value);
+        if (strlen($sourceKey) > 191 || preg_match('/[\x00-\x1F\x7F]/', $sourceKey) === 1) {
+            throw LvxuException::invalid(['source_key' => ['来源键不能超过 191 字节且不能含控制字符']]);
+        }
+
+        return $sourceKey;
+    }
+
     /** @param array<string,mixed> $body */
     private static function text(array $body, string $key, int $max): string
     {
@@ -130,7 +145,9 @@ final readonly class KnowledgeDocumentService
         if ($value === null || $value === '') {
             return '';
         }
-        if (!is_string($value) || strlen($value) > 512 || (!str_starts_with($value, '/') && !str_starts_with($value, 'https://'))) {
+        if (!is_string($value) || strlen($value) > 512
+            || (!str_starts_with($value, '/') && !str_starts_with($value, 'https://'))
+            || preg_match('#^(https?://|/)[^\s<>"\x00-\x1F]*$#i', $value) !== 1) {
             throw LvxuException::invalid(['source_uri' => ['来源地址只能是站内路径或 https 地址']]);
         }
 
@@ -150,6 +167,9 @@ final readonly class KnowledgeDocumentService
         foreach ($value as $key => $item) {
             if (!is_string($key) || preg_match('/^[a-z][a-z0-9_]{0,63}$/', $key) !== 1 || !(is_string($item) || is_int($item) || is_float($item) || is_bool($item))) {
                 throw LvxuException::invalid(['metadata' => ['元数据键名与取值不正确']]);
+            }
+            if (is_string($item) && mb_strlen($item) > 255) {
+                throw LvxuException::invalid(['metadata' => ['元数据取值不能超过 255 字']]);
             }
             $metadata[$key] = $item;
         }

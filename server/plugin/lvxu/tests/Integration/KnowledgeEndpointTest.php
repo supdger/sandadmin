@@ -77,6 +77,19 @@ final class KnowledgeEndpointTest extends TestCase
             self::assertSame(422, $badScope->getStatusCode());
             self::assertArrayHasKey('scope', LvxuTestKit::arrayValue(self::body($badScope), 'fields'));
 
+            $longByteKey = array_merge($document, ['source_key' => str_repeat('法', 100)]);
+            $badKey = $controller->store(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/knowledge/documents', $longByteKey), null, null);
+            self::assertSame(422, $badKey->getStatusCode());
+            self::assertArrayHasKey('source_key', LvxuTestKit::arrayValue(self::body($badKey), 'fields'));
+
+            $badUri = $controller->store(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/knowledge/documents', array_merge($document, ['source_uri' => 'https://example.com/a b'])), null, null);
+            self::assertSame(422, $badUri->getStatusCode());
+            self::assertArrayHasKey('source_uri', LvxuTestKit::arrayValue(self::body($badUri), 'fields'));
+
+            $badMetadata = $controller->store(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/knowledge/documents', array_merge($document, ['metadata' => ['kind' => str_repeat('长', 256)]])), null, null);
+            self::assertSame(422, $badMetadata->getStatusCode());
+            self::assertArrayHasKey('metadata', LvxuTestKit::arrayValue(self::body($badMetadata), 'fields'));
+
             $orgOneCollections = $catalog->listAll(1, 'lvxu:statute');
             self::assertCount(1, $orgOneCollections);
             self::assertSame([], $catalog->listAll(2), '知识库集合按组织隔离');
