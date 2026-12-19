@@ -25,9 +25,6 @@ rm server/plugin/sandadmin/src/Infra/DevBuild.php
 rm server/plugin/sandadmin/src/Infra/DevLoginGate.php
 rm server/plugin/sandadmin/src/Http/DevLoginController.php
 rm server/plugin/sandadmin/src/Http/DevPrincipal.php
-rm server/plugin/sandadmin/src/Task/DevTaskActorProvider.php
-rm server/plugin/sandadmin/src/Module/Announcement/DevAnnouncementActorProvider.php
-rm server/plugin/sandadmin/src/Module/Lifecycle/DevLifecycleActorProvider.php
 
 # ── 开发构建 MCP 端点与工具（R-6）；Infra/Mcp 下三个通用类当前唯一
 #    消费方是被剔除的 McpController，U-3 生产 MCP 落地时再按生产
@@ -89,7 +86,6 @@ rm admin-web/playwright.config.ts
 strip server/plugin/sandadmin/config/route.php
 strip server/support/bootstrap.php
 strip server/plugin/sandadmin/src/Http/PrincipalFactory.php
-strip server/plugin/sandadmin/src/Module/Lifecycle/LifecycleRuntime.php
 strip admin-web/src/main.tsx
 strip admin-web/src/config/env.ts
 strip admin-web/src/vite-env.d.ts

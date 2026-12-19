@@ -7,21 +7,20 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Lifecycle;
 
-use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Generated\PermissionRegistry;
-use Sandadmin\Http\DevPrincipal;
+use Sandadmin\Http\PrincipalProvider;
 
-/** 开发本机登录通过后，超级管理员可以查看全部生命周期申请。 */
-final class DevLifecycleActorProvider implements LifecycleActorProvider
+/** 由统一后台身份接缝解析生命周期详情可见身份。 */
+final readonly class PrincipalLifecycleActorProvider implements LifecycleActorProvider
 {
-    public function __construct(private readonly Connection $connection)
+    public function __construct(private PrincipalProvider $principal)
     {
     }
 
     public function actor(object $request): ?LifecycleActor
     {
-        $org = (new DevPrincipal($this->connection))->resolve($request);
-        if ($org === null) {
+        $org = $this->principal->resolve($request);
+        if ($org === null || $org->userId < 1) {
             return null;
         }
         $viewAll = $org->isSuper || $org->can(PermissionRegistry::PLUGIN_INDEX) || $org->can(PermissionRegistry::UPDATE_INDEX);
