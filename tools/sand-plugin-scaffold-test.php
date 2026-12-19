@@ -90,6 +90,9 @@ try {
     if (!is_string($controller) || !str_contains($controller, "'code' => 'OK'") || !str_contains($controller, "'request_id' => \$requestId")) {
         throw new RuntimeException('示例接口成功信封不符合 1.x 契约');
     }
+    if (!str_contains($controller, "->can('sand_demo:record:read')")) {
+        throw new RuntimeException('示例接口缺少声明权限的实际判定');
+    }
 
     foreach (phpFiles($pluginDir) as $file) {
         mustPass($php . ' -l ' . escapeshellarg($file), 'php -l ' . basename($file));
