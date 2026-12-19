@@ -117,19 +117,34 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
 
     // ── 1. 契约 operations：x-permission 合法性 + handler 权限判定证据 ──
 
-    $doc = ContractDoc::parse($root . '/contract/openapi.yaml', 'host');
-    foreach ($doc['problems'] as $problem) {
-        $violations[] = "contract: {$problem}";
+    $docs = ['host' => ContractDoc::parse($root . '/contract/openapi.yaml', 'host')];
+    foreach (glob($serverDir . '/plugin/*/contract/openapi.yaml') ?: [] as $fragmentFile) {
+        $pluginCode = basename(dirname((string) $fragmentFile, 2));
+        if ($pluginCode === 'sandadmin') {
+            continue;
+        }
+        $docs[$pluginCode] = ContractDoc::parse((string) $fragmentFile, $pluginCode);
+    }
+    foreach ($docs as $source => $doc) {
+        foreach ($doc['problems'] as $problem) {
+            $violations[] = "contract({$source}): {$problem}";
+        }
     }
 
     /** @var array<string, array<string, mixed>> $ops method+空格+path => operation */
     $ops = [];
-    foreach ($doc['operations'] as $op) {
-        /** @var array<string, mixed> $op */
-        $ops[strtolower((string) $op['method']) . ' ' . (string) $op['path']] = $op;
+    /** @var list<array<string, mixed>> $operations */
+    $operations = [];
+    foreach ($docs as $doc) {
+        foreach ($doc['operations'] as $op) {
+            /** @var array<string, mixed> $op */
+            $ops[strtolower((string) $op['method']) . ' ' . (string) $op['path']] = $op;
+            $operations[] = $op;
+        }
     }
 
-    $classIndex = buildClassIndex($serverDir . '/plugin/sandadmin/src', $serverDir . '/plugin/sandadmin/app', $serverDir . '/app');
+    $pluginAppDirs = glob($serverDir . '/plugin/*/app', GLOB_ONLYDIR) ?: [];
+    $classIndex = buildClassIndex($serverDir . '/plugin/sandadmin/src', $serverDir . '/app', ...$pluginAppDirs);
     $routeFiles = [];
     foreach (glob($serverDir . '/plugin/*/config/route.generated.php') ?: [] as $generated) {
         $routeFiles['server/' . substr($generated, strlen($serverDir . '/'))] = $generated;
@@ -152,11 +167,14 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
             }
         }
         // 形态兜底：token 口径枚举所有 Route::<name>( 调用点（注释/字符串不产生
-        // 标识符）；凡不是「动词 + 单引号路径 + [Class::class,'m']」的形态一律判违规。
+        // 标识符）；只认数组处理器或 PluginHttpEntry::callback 两种生成形态。
         foreach (routeCallSites($content) as $site) {
             $tail = substr($content, $site['offset']);
             if (preg_match(
                 '/^(?:\\\\?[\\w\\\\]+\\\\)?Route::(?:' . implode('|', ROUTE_METHODS) . ")\\s*\\(\\s*'[^']+'\\s*,\\s*\\[[^\\]]+\\]/",
+                $tail,
+            ) !== 1 && preg_match(
+                '/^(?:\\\\?[\\w\\\\]+\\\\)?Route::(?:' . implode('|', ROUTE_METHODS) . ")\\s*\\(\\s*'[^']+'\\s*,\\s*(?:\\\\?[\\w\\\\]+\\\\)?PluginHttpEntry::callback\\s*\\(/",
                 $tail,
             ) !== 1) {
                 $violations[] = "{$rel}:{$site['line']} 未识别的 Route::{$site['method']} 形态，门禁无法对账";
@@ -175,18 +193,54 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         ) === false) {
             $matches = [];
         }
+        if (preg_match_all(
+            '/Route::(' . implode('|', ROUTE_METHODS) . ")\\s*\\(\\s*'([^']+)'\\s*,\\s*(?:\\\\?[\\w\\\\]+\\\\)?PluginHttpEntry::callback\\s*\\(\\s*'([A-Z]+)'\\s*,\\s*'([^']+)'\\s*,\\s*'([^']+)'\\s*\\)\\s*\\)/",
+            $content,
+            $pluginMatches,
+            PREG_SET_ORDER,
+        ) === false) {
+            $pluginMatches = [];
+        }
+        /** @var list<array{verb: string, path: string, class: string, method: string}> $registrations */
+        $registrations = [];
         foreach ($matches as $match) {
-            $verb = strtolower($match[1]);
-            $path = $match[2];
-            $handlerRef = $match[3];
             $className = '';
             $methodName = '';
-            if (preg_match('/([A-Za-z_\\\\][\w\\\\]*)::class/', $handlerRef, $cm) === 1) {
+            if (preg_match('/([A-Za-z_\\\\][\w\\\\]*)::class/', $match[3], $cm) === 1) {
                 $className = resolveWrittenName($cm[1], $fileNs, $fileUses, $classIndex);
             }
-            if (preg_match("/'(\\w+)'\\s*$/", $handlerRef, $mm) === 1) {
+            if (preg_match("/'(\\w+)'\\s*$/", $match[3], $mm) === 1) {
                 $methodName = $mm[1];
             }
+            $registrations[] = [
+                'verb' => strtolower($match[1]),
+                'path' => $match[2],
+                'class' => $className,
+                'method' => $methodName,
+            ];
+        }
+        foreach ($pluginMatches as $pluginMatch) {
+            if (strtolower($pluginMatch[1]) !== strtolower($pluginMatch[3]) || $pluginMatch[2] !== $pluginMatch[4]) {
+                $violations[] = "{$rel}: 插件路由登记数据不一致 {$pluginMatch[1]} {$pluginMatch[2]}";
+                continue;
+            }
+            $handler = str_replace('\\\\', '\\', $pluginMatch[5]);
+            if (!str_contains($handler, '::')) {
+                continue;
+            }
+            [$pluginClass, $pluginMethod] = explode('::', $handler, 2);
+            $registrations[] = [
+                'verb' => strtolower($pluginMatch[1]),
+                'path' => $pluginMatch[2],
+                'class' => ltrim($pluginClass, '\\'),
+                'method' => $pluginMethod,
+            ];
+        }
+        foreach ($registrations as $registration) {
+            $verb = $registration['verb'];
+            $path = $registration['path'];
+            $className = $registration['class'];
+            $methodName = $registration['method'];
             $key = $verb . ' ' . $path;
             $generatedRoutes[$key] = ['class' => $className, 'method' => $methodName, 'file' => $rel];
             $op = $ops[$key] ?? null;
@@ -204,7 +258,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
 
     // 契约 operation → x-permission 与 handler 证据
     $opCount = 0;
-    foreach ($doc['operations'] as $op) {
+    foreach ($operations as $op) {
         /** @var array<string, mixed> $op */
         $opCount++;
         $label = strtolower((string) $op['method']) . ' ' . (string) $op['path']

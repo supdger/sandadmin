@@ -1,0 +1,7 @@
+parameters:
+    level: 8
+    paths:
+        - server/src
+        - app
+    bootstrapFiles:
+        - tests/bootstrap.php

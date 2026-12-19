@@ -3,11 +3,164 @@
         "<contract-generated> 本文件由 tools/contract-build 生成，请勿手改；",
         "改了会在契约一致性门禁（tools/contract-build --check）被打回。",
         "源: contract/openapi.yaml",
-        "源哈希: sha256:9f295e35f05b80c6debe5929c335d7ffe459ddb421098438f285791dd198479a",
+        "源: server/plugin/sand-workflow/contract/openapi.yaml",
+        "源哈希: sha256:4a74023752f7dc4125a907e403bf833dedbdbc45d850056f5c88a00554cb7d13",
         "生成器: contract-build v1"
     ],
     "routes": [
+        "plugin/sand-workflow/config/route.php",
         "plugin/sandadmin/config/route.php"
     ],
-    "bindings": []
+    "bindings": [
+        {
+            "plugin": "sand-workflow",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::listDefinitions"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::createDefinition"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::getDefinition"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "PUT",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::updateDefinition"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "DELETE",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::deleteDefinition"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/enable",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::enableDefinition"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/disable",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::disableDefinition"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::listVersions"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::publishVersion"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions/{version_id}",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::getVersion"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/definitions/{definition_id}/versions/{version_id}/disable",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::disableVersion"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/sand-workflow/instances",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::listInstances"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/instances",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::startInstance"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/sand-workflow/instances/{instance_id}",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::getInstance"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/sand-workflow/instances/{instance_id}/timeline",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::getTimeline"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/instances/{instance_id}/withdrawals",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::withdrawInstance"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/instances/{instance_id}/terminations",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::terminateInstance"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "GET",
+            "path": "/api/admin/v1/plugin/sand-workflow/tasks",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::listTasks"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/approvals",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::approveTask"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/rejections",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::rejectTask"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/returns",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::returnTask"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/transfers",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::transferTask"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/tasks/{task_id}/add-signs",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::addSign"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/copies/{copy_id}/read",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::readCopy"
+        },
+        {
+            "plugin": "sand-workflow",
+            "method": "POST",
+            "path": "/api/admin/v1/plugin/sand-workflow/events/verify",
+            "handler": "plugin\\sandworkflow\\app\\controller\\ApiController::verifyEvent"
+        }
+    ]
 }

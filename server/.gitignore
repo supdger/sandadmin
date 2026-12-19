@@ -5,6 +5,7 @@
 /plugin/*
 !/plugin/README.md
 !/plugin/sandadmin/
+!/plugin/sand-workflow/
 *.log
 .env
 /tests/tmp

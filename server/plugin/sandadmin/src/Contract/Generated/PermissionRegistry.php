@@ -5,7 +5,8 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:9f295e35f05b80c6debe5929c335d7ffe459ddb421098438f285791dd198479a
+// 源: server/plugin/sand-workflow/contract/openapi.yaml
+// 源哈希: sha256:4a74023752f7dc4125a907e403bf833dedbdbc45d850056f5c88a00554cb7d13
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;
@@ -20,6 +21,24 @@ final class PermissionRegistry
     public const MCP_DEV_GATE = 'mcp:dev:gate';
     public const MCP_DEV_PHPUNIT = 'mcp:dev:phpunit';
     public const MCP_DEV_ROUTES = 'mcp:dev:routes';
+    public const SAND_WORKFLOW_COPY_READ = 'sand_workflow:copy:read';
+    public const SAND_WORKFLOW_DEFINITION_CREATE = 'sand_workflow:definition:create';
+    public const SAND_WORKFLOW_DEFINITION_DELETE = 'sand_workflow:definition:delete';
+    public const SAND_WORKFLOW_DEFINITION_DISABLE = 'sand_workflow:definition:disable';
+    public const SAND_WORKFLOW_DEFINITION_PUBLISH = 'sand_workflow:definition:publish';
+    public const SAND_WORKFLOW_DEFINITION_READ = 'sand_workflow:definition:read';
+    public const SAND_WORKFLOW_DEFINITION_UPDATE = 'sand_workflow:definition:update';
+    public const SAND_WORKFLOW_INSTANCE_READ = 'sand_workflow:instance:read';
+    public const SAND_WORKFLOW_INSTANCE_START = 'sand_workflow:instance:start';
+    public const SAND_WORKFLOW_INSTANCE_TERMINATE = 'sand_workflow:instance:terminate';
+    public const SAND_WORKFLOW_INSTANCE_WITHDRAW = 'sand_workflow:instance:withdraw';
+    public const SAND_WORKFLOW_PAGE_READ = 'sand_workflow:page:read';
+    public const SAND_WORKFLOW_TASK_ADDSIGN = 'sand_workflow:task:addsign';
+    public const SAND_WORKFLOW_TASK_APPROVE = 'sand_workflow:task:approve';
+    public const SAND_WORKFLOW_TASK_READ = 'sand_workflow:task:read';
+    public const SAND_WORKFLOW_TASK_REJECT = 'sand_workflow:task:reject';
+    public const SAND_WORKFLOW_TASK_RETURN = 'sand_workflow:task:return';
+    public const SAND_WORKFLOW_TASK_TRANSFER = 'sand_workflow:task:transfer';
     public const ANNOUNCEMENT_CREATE = 'system:announcement:create';
     public const ANNOUNCEMENT_DELETE = 'system:announcement:delete';
     public const ANNOUNCEMENT_INDEX = 'system:announcement:index';
@@ -73,7 +92,7 @@ final class PermissionRegistry
     public const SIDEBAR_UPDATE = 'system:update';
 
     /** @var list<string> 契约声明的全部权限码 */
-    public const CODES = ['mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
+    public const CODES = ['mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'sand_workflow:copy:read', 'sand_workflow:definition:create', 'sand_workflow:definition:delete', 'sand_workflow:definition:disable', 'sand_workflow:definition:publish', 'sand_workflow:definition:read', 'sand_workflow:definition:update', 'sand_workflow:instance:read', 'sand_workflow:instance:start', 'sand_workflow:instance:terminate', 'sand_workflow:instance:withdraw', 'sand_workflow:page:read', 'sand_workflow:task:addsign', 'sand_workflow:task:approve', 'sand_workflow:task:read', 'sand_workflow:task:reject', 'sand_workflow:task:return', 'sand_workflow:task:transfer', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
 
     /** @var list<string> 管理员高危码（顶掉 UserService::ADMIN_CODES） */
     public const ADMIN_CODES = ['system:user:create', 'system:user:update', 'system:user:reset-password', 'system:user:assign-role', 'system:role:permission:update'];

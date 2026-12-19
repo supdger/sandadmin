@@ -253,6 +253,7 @@ final class PhpEmit
         $lines[] = '';
         $lines[] = 'use Webman\Route;';
         $lines[] = '';
+        $lines[] = "defined('SAND_CONTRACT_ROUTE_LOAD') || define('SAND_CONTRACT_ROUTE_LOAD', true);";
         $lines[] = "require __DIR__ . '/route.generated.php';";
         $lines[] = '';
         $lines[] = 'Route::disableDefaultRoute(' . var_export($pluginName, true) . ');';

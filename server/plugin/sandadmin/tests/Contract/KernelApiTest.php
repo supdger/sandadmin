@@ -250,6 +250,7 @@ final class KernelApiTest extends TestCase
         $shell = file_get_contents($pluginDir . '/config/route.php');
         self::assertIsString($shell);
         self::assertStringContainsString('route.generated.php', $shell);
+        self::assertStringContainsString("defined('SAND_CONTRACT_ROUTE_LOAD')", $shell);
         self::assertStringContainsString("Route::disableDefaultRoute('sandhello')", $shell);
         self::assertDoesNotMatchRegularExpression(
             "/Route::(get|post|put|patch|delete|head|options|group)\\s*\\(/",
