@@ -146,11 +146,14 @@ final class AiAdminController
             }
             $rawIdempotencyKey = $request->header('idempotency-key');
             $idempotencyKey = is_string($rawIdempotencyKey) && trim($rawIdempotencyKey) !== '' ? trim($rawIdempotencyKey) : null;
-            $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
+            $isInitialWrite = $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
                 'role' => 'user',
                 'content' => $message,
                 'request_id' => $context->requestId,
             ], $idempotencyKey, self::hashStreamRequest($conversationId, $body));
+            if (!$isInitialWrite) {
+                $history = self::dropRetriedGeneration($history, $message);
+            }
             $writer = new SseStreamWriter($connection, $supervisor->profile()->backpressure());
             $session = $supervisor->open((string) $actorId, $user->authzVersion, $writer, $factory->streamProbe());
             $session->start();
@@ -356,6 +359,25 @@ final class AiAdminController
         $factory->conversations->delete(self::ORG_ID, $actorId, AiInput::pathId($pathId, 'conversation_id'));
 
         return ApiOutcome::ok(new \stdClass(), $requestId);
+    }
+
+    /**
+     * 幂等重试重新生成回答：原提问和已经写出的半截回答不进模型上下文，当前 message 只在队尾出现一次。
+     *
+     * @param list<array{role:string,content:string}> $history
+     *
+     * @return list<array{role:string,content:string}>
+     */
+    private static function dropRetriedGeneration(array $history, string $message): array
+    {
+        for ($index = count($history) - 1; $index >= 0; $index--) {
+            $item = $history[$index];
+            if ($item['role'] === 'user' && $item['content'] === $message) {
+                return array_slice($history, 0, $index);
+            }
+        }
+
+        return $history;
     }
 
     /** @param array<string, mixed> $body */
