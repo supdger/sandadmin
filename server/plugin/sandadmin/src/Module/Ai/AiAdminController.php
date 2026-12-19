@@ -138,12 +138,12 @@ final class AiAdminController
             $history = $factory->conversations->history(self::ORG_ID, $actorId, $conversationId);
             $rawIdempotencyKey = $request->header('idempotency-key');
             $idempotencyKey = is_string($rawIdempotencyKey) && trim($rawIdempotencyKey) !== '' ? trim($rawIdempotencyKey) : null;
-            $isPromptNew = $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
+            $isFirstPromptWrite = $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
                 'role' => 'user',
                 'content' => $message,
                 'request_id' => $context->requestId,
             ], $idempotencyKey, self::hashStreamRequest($conversationId, $body));
-            if (!$isPromptNew) {
+            if (!$isFirstPromptWrite) {
                 $history = self::dropRepeatedUserPrompt($history, $message);
             }
             $connection = $request->connection;
