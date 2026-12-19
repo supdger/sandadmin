@@ -20,6 +20,7 @@ use Sandadmin\Infra\Ai\DatabasePermissionProbe;
 use Sandadmin\Module\Ai\AiKnowledgeService;
 use Sandadmin\Tests\Support\Ai\MemoryKnowledgeCatalog;
 use Sandadmin\Tests\Support\Ai\MemoryKnowledgeProvider;
+use Sandadmin\Tests\Support\FakeIdempotencyStore;
 
 /** 知识库控制器链路：真实权限拦截 + SandAI 知识门面 + 内存检索引擎验证作用域隔离。 */
 final class KnowledgeEndpointTest extends TestCase
@@ -37,7 +38,7 @@ final class KnowledgeEndpointTest extends TestCase
             $engines = new AiKnowledgeRegistry();
             $engines->register($provider);
             $knowledge = new AiKnowledgeService($catalog, $engines);
-            $controller = new KnowledgeController($knowledge, new DatabasePermissionProbe($connection), $contexts);
+            $controller = new KnowledgeController($knowledge, new DatabasePermissionProbe($connection), $contexts, new FakeIdempotencyStore(), $connection);
 
             $document = [
                 'scope' => 'lvxu:statute',
@@ -51,11 +52,15 @@ final class KnowledgeEndpointTest extends TestCase
             self::assertSame(403, $denied->getStatusCode());
 
             $connection->insert('sand_system_role_permission', ['role_id' => 3, 'permission_code' => 'lvxu:knowledge:create']);
-            $storedResponse = $controller->store(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/knowledge/documents', $document), null, null);
+            $storedResponse = $controller->store(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/knowledge/documents', $document, ['Idempotency-Key' => 'knowledge-create-1']), null, null);
             self::assertSame(200, $storedResponse->getStatusCode());
             $stored = LvxuTestKit::arrayValue(self::body($storedResponse), 'data');
             self::assertSame('lvxu:statute', LvxuTestKit::stringValue($stored, 'scope'));
             self::assertGreaterThan(0, LvxuTestKit::intValue($stored, 'chunk_count'));
+
+            $replayedStore = $controller->store(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/knowledge/documents', $document, ['Idempotency-Key' => 'knowledge-create-1']), null, null);
+            self::assertSame(200, $replayedStore->getStatusCode());
+            self::assertSame(LvxuTestKit::stringValue($stored, 'document_id'), LvxuTestKit::stringValue(LvxuTestKit::arrayValue(self::body($replayedStore), 'data'), 'document_id'));
 
             $foreign = $catalog->create(1, 'sandadmin:system', 'system_docs', '系统知识库', 'database', null);
             $knowledge->upsertDocument(1, $foreign->id, new AiKnowledgeDocument(

@@ -17,6 +17,7 @@ use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Ai\DatabasePermissionProbe;
 use Sandadmin\Tests\Support\Ai\SequenceIdSource;
+use Sandadmin\Tests\Support\FakeIdempotencyStore;
 use Sandadmin\Tests\Support\FixedClock;
 
 /** 直接走真实控制器、真实权限表查询与真实案件表，验证 CRUD 与权限拦截。 */
@@ -32,7 +33,7 @@ final class CasesEndpointTest extends TestCase
             LvxuTestKit::seedActor($connection, ['lvxu:case:index']);
             $contexts->set(new RequestContext(new AuthenticatedUser('7', 1), 'req-lvxu-cases'));
             $store = new CaseStore($connection, new SequenceIdSource(25), new FixedClock('2026-12-19 08:00:00'));
-            $controller = new CaseController($store, new DatabasePermissionProbe($connection), $contexts);
+            $controller = new CaseController($store, new DatabasePermissionProbe($connection), $contexts, new FakeIdempotencyStore(), $connection);
 
             $createBody = [
                 'docket_no' => '（2026）鲁0202民初1001号',
@@ -51,11 +52,24 @@ final class CasesEndpointTest extends TestCase
             foreach (['lvxu:case:create', 'lvxu:case:update', 'lvxu:case:delete'] as $permission) {
                 $connection->insert('sand_system_role_permission', ['role_id' => 3, 'permission_code' => $permission]);
             }
-            $createdResponse = $controller->store(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/cases', $createBody), null, null);
+            $createdResponse = $controller->store(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/cases', $createBody, ['Idempotency-Key' => 'case-create-1']), null, null);
             self::assertSame(200, $createdResponse->getStatusCode());
             $created = LvxuTestKit::arrayValue(self::body($createdResponse), 'data');
             self::assertSame('active', $created['state']);
             $caseId = LvxuTestKit::stringValue($created, 'id');
+
+            $replayResponse = $controller->store(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/cases', $createBody, ['Idempotency-Key' => 'case-create-1']), null, null);
+            self::assertSame(200, $replayResponse->getStatusCode());
+            self::assertSame($caseId, LvxuTestKit::stringValue(LvxuTestKit::arrayValue(self::body($replayResponse), 'data'), 'id'));
+            $caseCount = $connection->fetchOne('SELECT COUNT(*) FROM sand_lvxu_case');
+            if (!is_int($caseCount) && !is_string($caseCount)) {
+                self::fail('案件数查询结果不正确');
+            }
+            self::assertSame(1, (int) $caseCount, '同键同请求重放不能重复建案');
+
+            $reusedKeyResponse = $controller->store(LvxuTestKit::jsonRequest('POST', '/api/admin/v1/plugin/lvxu/cases', array_merge($createBody, ['title' => '另一个案件']), ['Idempotency-Key' => 'case-create-1']), null, null);
+            self::assertSame(409, $reusedKeyResponse->getStatusCode());
+            self::assertSame('IDEMPOTENCY_KEY_REUSED', self::body($reusedKeyResponse)['code'] ?? null);
 
             $listResponse = $controller->index(LvxuTestKit::jsonRequest('GET', '/api/admin/v1/plugin/lvxu/cases?keyword=' . rawurlencode('借贷')), null, null);
             self::assertSame(200, $listResponse->getStatusCode());

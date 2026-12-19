@@ -132,9 +132,17 @@ final class LvxuTestKit
     }
 
     /** @param array<string,mixed> $body */
-    public static function jsonRequest(string $method, string $path, array $body = []): Request
+    /**
+     * @param array<string,mixed> $body
+     * @param array<string,string> $headers
+     */
+    public static function jsonRequest(string $method, string $path, array $body = [], array $headers = []): Request
     {
         $json = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
-        return new Request($method . ' ' . $path . " HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nContent-Length: " . strlen($json) . "\r\n\r\n" . $json);
+        $headerText = '';
+        foreach ($headers as $name => $value) {
+            $headerText .= $name . ': ' . $value . "\r\n";
+        }
+        return new Request($method . ' ' . $path . " HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\n" . $headerText . "Content-Length: " . strlen($json) . "\r\n\r\n" . $json);
     }
 }

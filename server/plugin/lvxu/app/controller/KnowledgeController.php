@@ -12,9 +12,11 @@ use plugin\lvxu\app\service\KnowledgeDocumentService;
 use plugin\lvxu\app\service\LvxuException;
 use plugin\lvxu\app\service\LvxuRuntime;
 use Sandadmin\Domain\Tenancy\SingleOrgContext;
+use Sandadmin\Domain\Idempotency\IdempotencyStore;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Ai\DatabasePermissionProbe;
+use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Module\Ai\AiKnowledgeService;
 use Webman\Http\Request;
 use support\Response;
@@ -28,13 +30,15 @@ final class KnowledgeController
         private readonly ?AiKnowledgeService $knowledge = null,
         private readonly ?DatabasePermissionProbe $permissions = null,
         private readonly ?RequestContextStore $contexts = null,
+        private readonly ?IdempotencyStore $idempotency = null,
+        private readonly ?\Doctrine\DBAL\Connection $database = null,
     ) {
     }
 
     #[Permission(null, 'lvxu:knowledge:create')]
     public function store(Request $request, mixed $identity, mixed $registry): Response
     {
-        return $this->run($request, 'lvxu:knowledge:create', function (int $actorId, string $requestId) use ($request): array {
+        return $this->runWrite($request, 'lvxu:knowledge:create', function (int $actorId, string $requestId) use ($request): array {
             unset($actorId);
             return ApiOutcome::ok($this->documents()->store(self::ORG_ID, LvxuHttp::body($request)), $requestId);
         });
@@ -54,6 +58,15 @@ final class KnowledgeController
         });
     }
 
+
+    /** @param callable(int,string):array{status:int,body:array<string,mixed>} $work */
+    private function runWrite(Request $request, string $permission, callable $work): Response
+    {
+        return $this->run($request, $permission, function (int $actorId, string $requestId) use ($request, $work): array {
+            return LvxuIdempotency::run($this->connection(), $this->idempotencyStore(), $request, $actorId, $requestId, $work);
+        });
+    }
+
     /** @param callable(int,string):array{status:int,body:array<string,mixed>} $work */
     private function run(Request $request, string $permission, callable $work): Response
     {
@@ -61,7 +74,7 @@ final class KnowledgeController
         $requestId = $contexts->ensure($request)->requestId;
         try {
             $actor = LvxuHttp::actor($contexts, $request);
-            $probe = $this->permissions ?? new DatabasePermissionProbe(LvxuRuntime::connection());
+            $probe = $this->permissions ?? new DatabasePermissionProbe($this->connection());
             if (!$probe->inOrg(self::ORG_ID, $actor['actor_id']) || !$probe->hasPermission(self::ORG_ID, $actor['actor_id'], $permission)) {
                 throw LvxuException::denied();
             }
@@ -70,6 +83,18 @@ final class KnowledgeController
         } catch (\Throwable $error) {
             return LvxuHttp::send(LvxuHttp::failure($error, $requestId));
         }
+    }
+
+
+    private function idempotencyStore(): IdempotencyStore
+    {
+        return $this->idempotency ?? new ConnectionIdempotencyStore($this->connection());
+    }
+
+
+    private function connection(): \Doctrine\DBAL\Connection
+    {
+        return $this->database ?? LvxuRuntime::connection();
     }
 
     private function documents(): KnowledgeDocumentService

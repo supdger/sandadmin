@@ -12,9 +12,11 @@ use plugin\lvxu\app\service\CaseStore;
 use plugin\lvxu\app\service\LvxuException;
 use plugin\lvxu\app\service\LvxuRuntime;
 use Sandadmin\Domain\Tenancy\SingleOrgContext;
+use Sandadmin\Domain\Idempotency\IdempotencyStore;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Ai\DatabasePermissionProbe;
+use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Webman\Http\Request;
 use support\Response;
 
@@ -27,6 +29,8 @@ final class CaseController
         private readonly ?CaseStore $cases = null,
         private readonly ?DatabasePermissionProbe $permissions = null,
         private readonly ?RequestContextStore $contexts = null,
+        private readonly ?IdempotencyStore $idempotency = null,
+        private readonly ?\Doctrine\DBAL\Connection $database = null,
     ) {
     }
 
@@ -42,7 +46,7 @@ final class CaseController
     #[Permission(null, 'lvxu:case:create')]
     public function store(Request $request, mixed $identity, mixed $registry): Response
     {
-        return $this->run($request, 'lvxu:case:create', function (int $actorId, string $requestId) use ($request): array {
+        return $this->runWrite($request, 'lvxu:case:create', function (int $actorId, string $requestId) use ($request): array {
             return ApiOutcome::ok($this->caseStore()->create(self::ORG_ID, $actorId, LvxuHttp::body($request)), $requestId);
         });
     }
@@ -59,7 +63,7 @@ final class CaseController
     #[Permission(null, 'lvxu:case:update')]
     public function update(Request $request, mixed $identity, mixed $registry, mixed $caseId): Response
     {
-        return $this->run($request, 'lvxu:case:update', function (int $actorId, string $requestId) use ($request, $caseId): array {
+        return $this->runWrite($request, 'lvxu:case:update', function (int $actorId, string $requestId) use ($request, $caseId): array {
             return ApiOutcome::ok($this->caseStore()->update(self::ORG_ID, $actorId, LvxuHttp::pathText($caseId, 'case_id'), LvxuHttp::body($request)), $requestId);
         });
     }
@@ -67,8 +71,17 @@ final class CaseController
     #[Permission(null, 'lvxu:case:delete')]
     public function archive(Request $request, mixed $identity, mixed $registry, mixed $caseId): Response
     {
-        return $this->run($request, 'lvxu:case:delete', function (int $actorId, string $requestId) use ($request, $caseId): array {
+        return $this->runWrite($request, 'lvxu:case:delete', function (int $actorId, string $requestId) use ($request, $caseId): array {
             return ApiOutcome::ok($this->caseStore()->archive(self::ORG_ID, $actorId, LvxuHttp::pathText($caseId, 'case_id'), LvxuHttp::body($request)), $requestId);
+        });
+    }
+
+
+    /** @param callable(int,string):array{status:int,body:array<string,mixed>} $work */
+    private function runWrite(Request $request, string $permission, callable $work): Response
+    {
+        return $this->run($request, $permission, function (int $actorId, string $requestId) use ($request, $work): array {
+            return LvxuIdempotency::run($this->connection(), $this->idempotencyStore(), $request, $actorId, $requestId, $work);
         });
     }
 
@@ -90,6 +103,12 @@ final class CaseController
         }
     }
 
+
+    private function idempotencyStore(): IdempotencyStore
+    {
+        return $this->idempotency ?? new ConnectionIdempotencyStore($this->connection());
+    }
+
     private function caseStore(): CaseStore
     {
         return $this->cases ?? LvxuRuntime::cases();
@@ -97,6 +116,6 @@ final class CaseController
 
     private function connection(): \Doctrine\DBAL\Connection
     {
-        return LvxuRuntime::connection();
+        return $this->database ?? LvxuRuntime::connection();
     }
 }
