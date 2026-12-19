@@ -10,7 +10,7 @@ namespace plugin\lvxu\app\controller;
 use plugin\lvxu\app\service\LvxuException;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Http\RequestContextStore;
-use support\Request;
+use Webman\Http\Request;
 use support\Response;
 
 /** 律序后台接口共用 envelope、身份与输入读取；不写全局请求状态。 */
@@ -43,6 +43,15 @@ final class LvxuHttp
             ['Content-Type' => 'application/json; charset=utf-8'],
             json_encode($outcome['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}',
         );
+    }
+
+    public static function pathText(mixed $value, string $field): string
+    {
+        if (!is_string($value) || trim($value) === '') {
+            throw LvxuException::invalid([$field => ['路径参数不正确']]);
+        }
+
+        return trim($value);
     }
 
     /** @return array<string,mixed> */

@@ -20,7 +20,7 @@ use Sandadmin\Tests\Support\FixedClock;
  * 双库冒烟：SAND_TEST_DB_URL 指向隔离 PostgreSQL 或 MySQL 时，按对应方言真实执行
  * 插件迁移「升级→回退→再升级」，再跑案件 CRUD 与期限查询。CI 两套库各跑一遍。
  */
-final class CaseStoreDualDatabaseTest extends TestCase
+final class CaseStoreDbTest extends TestCase
 {
     private ?Connection $connection = null;
 

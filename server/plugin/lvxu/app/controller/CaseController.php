@@ -15,7 +15,7 @@ use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Ai\DatabasePermissionProbe;
-use support\Request;
+use Webman\Http\Request;
 use support\Response;
 
 /** 律序案件后台接口；权限逐次查库，写操作只写本插件案件表。 */
@@ -48,27 +48,27 @@ final class CaseController
     }
 
     #[Permission(null, 'lvxu:case:index')]
-    public function show(Request $request, mixed $identity, mixed $registry, string $caseId): Response
+    public function show(Request $request, mixed $identity, mixed $registry, mixed $caseId): Response
     {
         return $this->run($request, 'lvxu:case:index', function (int $actorId, string $requestId) use ($caseId): array {
             unset($actorId);
-            return ApiOutcome::ok($this->caseStore()->require(self::ORG_ID, $caseId), $requestId);
+            return ApiOutcome::ok($this->caseStore()->require(self::ORG_ID, LvxuHttp::pathText($caseId, 'case_id')), $requestId);
         });
     }
 
     #[Permission(null, 'lvxu:case:update')]
-    public function update(Request $request, mixed $identity, mixed $registry, string $caseId): Response
+    public function update(Request $request, mixed $identity, mixed $registry, mixed $caseId): Response
     {
         return $this->run($request, 'lvxu:case:update', function (int $actorId, string $requestId) use ($request, $caseId): array {
-            return ApiOutcome::ok($this->caseStore()->update(self::ORG_ID, $actorId, $caseId, LvxuHttp::body($request)), $requestId);
+            return ApiOutcome::ok($this->caseStore()->update(self::ORG_ID, $actorId, LvxuHttp::pathText($caseId, 'case_id'), LvxuHttp::body($request)), $requestId);
         });
     }
 
     #[Permission(null, 'lvxu:case:delete')]
-    public function archive(Request $request, mixed $identity, mixed $registry, string $caseId): Response
+    public function archive(Request $request, mixed $identity, mixed $registry, mixed $caseId): Response
     {
         return $this->run($request, 'lvxu:case:delete', function (int $actorId, string $requestId) use ($caseId): array {
-            return ApiOutcome::ok($this->caseStore()->archive(self::ORG_ID, $actorId, $caseId), $requestId);
+            return ApiOutcome::ok($this->caseStore()->archive(self::ORG_ID, $actorId, LvxuHttp::pathText($caseId, 'case_id')), $requestId);
         });
     }
 

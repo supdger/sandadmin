@@ -31,8 +31,8 @@ final readonly class KnowledgeDocumentService
     public function store(int $orgId, array $body): array
     {
         $scope = self::scope($body['scope'] ?? null);
-        $sourceKey = self::text($body, 'source_key', 191, true);
-        $title = self::text($body, 'title', 255, true);
+        $sourceKey = self::text($body, 'source_key', 191);
+        $title = self::text($body, 'title', 255);
         $content = self::content($body['content'] ?? null);
         $sourceUri = self::sourceUri($body['source_uri'] ?? '');
         $metadata = self::metadata($body['metadata'] ?? []);
@@ -56,7 +56,7 @@ final readonly class KnowledgeDocumentService
      */
     public function search(int $orgId, array $queryInput): array
     {
-        $text = self::text($queryInput, 'query', 500, true);
+        $text = self::text($queryInput, 'query', 500);
         $scopeInput = $queryInput['scope'] ?? null;
         $scopes = self::SCOPES;
         if (is_string($scopeInput) && trim($scopeInput) !== '') {
@@ -86,7 +86,7 @@ final readonly class KnowledgeDocumentService
     }
 
     /** @param array<string,mixed> $body */
-    private static function text(array $body, string $key, int $max, bool $required): string
+    private static function text(array $body, string $key, int $max): string
     {
         $value = $body[$key] ?? '';
         if (!is_string($value) || trim($value) === '' || mb_strlen(trim($value)) > $max) {

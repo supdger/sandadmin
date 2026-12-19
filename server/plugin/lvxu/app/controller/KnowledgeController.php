@@ -16,7 +16,7 @@ use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Ai\DatabasePermissionProbe;
 use Sandadmin\Module\Ai\AiKnowledgeService;
-use support\Request;
+use Webman\Http\Request;
 use support\Response;
 
 /** 律序法规与案卷知识库接口；入库和检索都被限制在 lvxu 两个作用域。 */
