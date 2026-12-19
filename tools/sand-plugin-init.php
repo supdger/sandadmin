@@ -36,6 +36,32 @@ function replaceTokens(string $content, array $replaces): string
     return strtr($content, $replaces);
 }
 
+function removeTree(string $path): void
+{
+    if (!file_exists($path)) {
+        return;
+    }
+    if (!is_dir($path)) {
+        unlink($path);
+        return;
+    }
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST,
+    );
+    foreach ($iterator as $item) {
+        if (!$item instanceof SplFileInfo) {
+            continue;
+        }
+        if ($item->isDir()) {
+            rmdir($item->getPathname());
+        } else {
+            unlink($item->getPathname());
+        }
+    }
+    rmdir($path);
+}
+
 function copyTree(string $source, string $target, array $replaces, bool $withAi): void
 {
     $iterator = new RecursiveIteratorIterator(
@@ -137,6 +163,15 @@ if (is_dir($target) && !isEmptyDir($target)) {
 if (!is_dir($target) && !mkdir($target, 0755, true) && !is_dir($target)) {
     pluginFail('无法创建输出目录：' . $target);
 }
+$repoRoot = dirname(__DIR__);
+$resolvedTarget = realpath($target);
+$resolvedPluginRoot = realpath($repoRoot . '/server/plugin');
+$targetPath = is_string($resolvedTarget) ? str_replace('\\', '/', $resolvedTarget) : '';
+$pluginRootPath = is_string($resolvedPluginRoot) ? str_replace('\\', '/', $resolvedPluginRoot) : '';
+$inHost = $targetPath !== '' && $pluginRootPath !== '' && str_starts_with($targetPath, $pluginRootPath . '/');
+if ($inHost && !is_file($repoRoot . '/server/vendor/autoload.php')) {
+    pluginFail('生成到宿主前需要先安装后端依赖：cd server && composer install');
+}
 
 $aiSection = '';
 if ($withAi) {
@@ -157,6 +192,20 @@ $replaces = [
 ];
 
 copyTree(dirname(__FILE__) . '/plugin-templates', $target, $replaces, $withAi);
+
+if ($inHost) {
+    $buildLines = [];
+    $buildStatus = 0;
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($repoRoot . '/tools/contract-build') . ' 2>&1', $buildLines, $buildStatus);
+    if ($buildStatus !== 0) {
+        foreach ($buildLines as $line) {
+            fwrite(STDERR, $line . "\n");
+        }
+        removeTree($target);
+        pluginFail('契约产物重建失败，已撤回刚生成的插件，避免宿主启动被卡住');
+    }
+    echo "PASS 契约产物已随新插件重建\n";
+}
 
 echo "PASS 插件骨架已生成：{$target}\n";
 echo "下一步：php tools/sand-plugin-check.php {$target}\n";
