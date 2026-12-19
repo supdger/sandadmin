@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:89f60ef8338672949d8c8b859d1bc4258790d63a07a73b60dd95b2d008117423
+// 源哈希: sha256:6780ddecad7cdf86fe235548c0fdf0f522928bad78b50129d590ac3308da2bde
 // 生成器: contract-build v1
 
 // 错误码默认文案（domain=error）。key 是错误码小写蛇形。
@@ -63,6 +63,7 @@ return [
     'session_expired' => '登录已过期，请重新登录',
     'setup_already_installed' => '系统已经安装，不能重复安装',
     'setup_in_progress' => '已有安装正在进行，请稍后再试',
+    'setup_token_invalid' => '安装令牌不正确或已失效',
     'stale_version' => '这条刚被别人改过，刷新后再改',
     'stream_authz_revoked' => '权限已变更，流式连接已断开',
     'stream_duration_limit' => '流式连接已达时长上限，已断开',

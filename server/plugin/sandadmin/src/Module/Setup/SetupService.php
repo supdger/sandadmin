@@ -10,11 +10,15 @@ namespace Sandadmin\Module\Setup;
 use Closure;
 use PDO;
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Security\CsrfConfig;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Infra\Auth\WeakPasswordList;
+use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Migration\MigrationCommand;
+use Sandadmin\Module\Auth\AdminInitializer;
 
 /**
- * 网页首次安装。安装前宿主配置和数据库都不可用，因此这里只使用安装期 PDO；
+ * 网页首次安装。安装前宿主配置和数据库都不可用，因此这里只使用安装期连接；
  * 请求结束不写进程级状态，安装完成后的运行配置靠 worker 优雅重载接管。
  */
 final class SetupService
@@ -28,16 +32,21 @@ final class SetupService
     /** @var Closure(string): bool */
     private readonly Closure $signalReload;
 
+    /** @var Closure(array<string, string>, string, string, string, string): array{created:bool,username:string,user_id:int|null,existing_username:string|null} */
+    private readonly Closure $createAdmin;
+
     /**
      * @param null|Closure(array<string, string>): PDO $connectDatabase 测试注入
      * @param null|Closure(array<string, string>, string): int $runMigration 测试注入
      * @param null|Closure(string): bool $signalReload 测试注入
+     * @param null|Closure(array<string, string>, string, string, string, string): array{created:bool,username:string,user_id:int|null,existing_username:string|null} $createAdmin 测试注入
      */
     public function __construct(
         private readonly string $serverRoot,
         ?Closure $connectDatabase = null,
         ?Closure $runMigration = null,
         ?Closure $signalReload = null,
+        ?Closure $createAdmin = null,
     ) {
         if (trim($serverRoot) === '') {
             throw new \InvalidArgumentException(ErrorText::detail('setup_server_root_required'));
@@ -45,16 +54,17 @@ final class SetupService
         $this->connectDatabase = $connectDatabase ?? self::connectRuntimeDatabase(...);
         $this->runMigration = $runMigration ?? self::runRuntimeMigration(...);
         $this->signalReload = $signalReload ?? self::signalRuntimeReload(...);
+        $this->createAdmin = $createAdmin ?? self::createRuntimeAdmin(...);
     }
 
     /** @param array<string, string> $values */
-    private static function connectRuntimeDatabase(array $values): PDO
+    private static function connectRuntimeDatabase(#[\SensitiveParameter] array $values): PDO
     {
         return SetupEnvironment::connectDatabase($values);
     }
 
     /** @param array<string, string> $env */
-    private static function runRuntimeMigration(array $env, string $root): int
+    private static function runRuntimeMigration(#[\SensitiveParameter] array $env, string $root): int
     {
         return MigrationCommand::execute(
             [
@@ -77,6 +87,22 @@ final class SetupService
         );
     }
 
+    /**
+     * @param array<string, string> $env
+     * @return array{created:bool,username:string,user_id:int|null,existing_username:string|null}
+     */
+    private static function createRuntimeAdmin(
+        #[\SensitiveParameter] array $env,
+        string $username,
+        #[\SensitiveParameter] string $password,
+        string $phone,
+        string $nickname,
+    ): array {
+        $dbal = SetupEnvironment::connectDbal($env);
+
+        return (new AdminInitializer($dbal))->initialize($username, $password, $phone, $nickname);
+    }
+
     private static function signalRuntimeReload(string $root): bool
     {
         if (!function_exists('posix_kill') || !defined('SIGUSR2')) {
@@ -94,9 +120,26 @@ final class SetupService
         return new self(dirname(__DIR__, 5));
     }
 
+    public function serverRoot(): string
+    {
+        return $this->serverRoot;
+    }
+
+    /** 校验一次性安装令牌；不匹配或令牌文件不存在一律 fail-closed 返回 403。 */
+    public function verifySetupToken(#[\SensitiveParameter] string $token): void
+    {
+        if (!SetupToken::verify($this->serverRoot, $token)) {
+            throw new SetupException(
+                ErrorText::detail('setup_token_invalid'),
+                ErrorCodeRegistry::SETUP_TOKEN_INVALID,
+                403,
+            );
+        }
+    }
+
     /**
-     * installed 采用“锁文件或已存在管理员任一成立即视为已安装”的防重装口径；
-     * admin_exists 单独返回，便于排查锁丢失但账号已建好的半完成状态。
+     * installed 采用 fail-closed 口径：锁文件存在、数据库已有超管/完成记录，
+     * 或已存在 .env / 进程数据库与密钥配置但数据库暂不可达，均禁止视作未安装。
      *
      * @return array{installed: bool, lock_exists: bool, admin_exists: bool|null}
      */
@@ -104,22 +147,27 @@ final class SetupService
     {
         $lockExists = SetupLock::completionExists($this->serverRoot);
         $adminExists = $this->adminExists();
+        $uncertainWithConfig = !$lockExists && $adminExists === null && $this->hasExistingConfig();
 
         return [
-            'installed' => $lockExists || $adminExists === true,
+            'installed' => $lockExists || $adminExists === true || $uncertainWithConfig,
             'lock_exists' => $lockExists,
             'admin_exists' => $adminExists,
         ];
     }
 
-    /** SPA 重定向只关心是否已安装；锁在就不再为每次页面进站额外连数据库。 */
+    /**
+     * SPA 重定向判定：不向匿名 GET 暴露裸 PDO 连接面。
+     * 只要 install.lock 或任意既有配置（.env / 进程 DB_* / SAND_CRYPTO_KEY）存在，
+     * 一律视为已配置/已安装，不跳转 /install，也不在每个匿名请求上建数据库连接。
+     */
     public function isInstalled(): bool
     {
         if (SetupLock::completionExists($this->serverRoot)) {
             return true;
         }
 
-        return $this->adminExists() === true;
+        return $this->hasExistingConfig();
     }
 
     /**
@@ -203,7 +251,7 @@ final class SetupService
     {
         $this->assertNotInstalled();
         $database = $this->databaseInput($body);
-        $pdo = $this->connectChecked($database);
+        $pdo = $this->connectChecked($this->databaseForCheck($database, $this->existingEnv()));
         try {
             $version = $this->serverVersion($pdo);
             $this->assertSupportedVersion($pdo, $version);
@@ -223,11 +271,12 @@ final class SetupService
      * @param array<string, mixed> $body
      * @return array{installed: true, admin_user_id: int, reload_signaled: bool, message: string}
      */
-    public function install(array $body, ?string $siteOrigin): array
+    public function install(array $body): array
     {
         $this->assertNotInstalled();
         $database = $this->databaseInput($body);
         $admin = $this->adminInput($body);
+        $siteOrigin = $this->siteOriginInput($body);
 
         try {
             $lockHandle = SetupLock::acquireInstalling($this->serverRoot);
@@ -246,12 +295,14 @@ final class SetupService
             $envPath = $this->envPath();
             $previousEnv = is_file($envPath) ? file_get_contents($envPath) : null;
             $previousEnv = is_string($previousEnv) ? $previousEnv : null;
-            $existingEnv = $previousEnv === null ? [] : SetupEnvironment::parseEnvFile($envPath);
+            $existingEnv = $this->existingEnv();
             $env = SetupEnvironment::defaultEnv($database, $existingEnv, $siteOrigin);
 
-            $pdo = $this->connectChecked($database);
+            // 使用合并后的最终配置（含最终 APP_ENV）连接校验，避免预检通、重载后拒启。
+            $pdo = $this->connectChecked($env);
             $version = $this->serverVersion($pdo);
             $this->assertSupportedVersion($pdo, $version);
+            unset($pdo);
 
             $renderedEnv = SetupEnvironment::renderEnv($env);
             SetupEnvironment::writePrivateFile($envPath, $renderedEnv);
@@ -268,31 +319,43 @@ final class SetupService
                 }
                 $migrationDone = true;
 
-                $adminResult = InitialAdmin::create(
-                    $pdo,
+                $adminResult = ($this->createAdmin)(
+                    $env,
                     $admin['username'],
+                    $admin['password'],
                     $admin['phone'],
                     $admin['nickname'],
-                    $admin['password'],
                 );
                 $userId = $adminResult['user_id'];
+                if (!is_int($userId) || $userId <= 0) {
+                    throw new \RuntimeException(ErrorText::detail('setup_admin_id_missing'));
+                }
                 SetupLock::writeCompletion($this->serverRoot, $userId);
+                SetupToken::destroy($this->serverRoot);
             } catch (SetupException $error) {
                 if (!$migrationDone) {
                     $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
                 }
                 throw $error;
-            } catch (\Throwable $error) {
+            } catch (\InvalidArgumentException $error) {
                 if (!$migrationDone) {
                     $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
                 }
                 throw new SetupException(
-                    ErrorText::detail('setup_install_failed', ['reason' => $this->safeErrorMessage($error, $database['DB_PASSWORD'])]),
+                    $error->getMessage(),
+                    ErrorCodeRegistry::VALIDATION_FAILED,
+                    422,
+                );
+            } catch (\Throwable $error) {
+                if (!$migrationDone) {
+                    $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
+                }
+                $this->logSanitizedError('setup.install', $error, $database['DB_PASSWORD']);
+                throw new SetupException(
+                    ErrorText::detail('setup_install_failed'),
                     ErrorCodeRegistry::INTERNAL_ERROR,
                     500,
                 );
-            } finally {
-                unset($pdo);
             }
 
             $reloadSignaled = ($this->signalReload)($this->serverRoot);
@@ -308,32 +371,149 @@ final class SetupService
         }
     }
 
+    /**
+     * 严禁 fail-open：
+     * 1. 已有 install.lock 或数据库已存在超管/完成记录 → 409 SETUP_ALREADY_INSTALLED；
+     * 2. 存在 .env 或进程环境已配 DB_HOST/DB_URL/SAND_CRYPTO_KEY 但数据库不可达（adminExists === null）→ 503 拒绝重装。
+     */
     private function assertNotInstalled(): void
     {
-        if ($this->status()['installed']) {
+        if (SetupLock::completionExists($this->serverRoot)) {
             throw new SetupException(
                 ErrorText::forCode(ErrorCodeRegistry::SETUP_ALREADY_INSTALLED),
                 ErrorCodeRegistry::SETUP_ALREADY_INSTALLED,
                 409,
             );
         }
+        $adminExists = $this->adminExists();
+        if ($adminExists === true) {
+            throw new SetupException(
+                ErrorText::forCode(ErrorCodeRegistry::SETUP_ALREADY_INSTALLED),
+                ErrorCodeRegistry::SETUP_ALREADY_INSTALLED,
+                409,
+            );
+        }
+        if ($adminExists === null && $this->hasExistingConfig()) {
+            throw new SetupException(
+                ErrorText::detail('setup_state_uncertain'),
+                ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE,
+                503,
+            );
+        }
+    }
+
+    private function hasExistingConfig(): bool
+    {
+        if (is_file($this->envPath())) {
+            return true;
+        }
+        foreach (['DB_HOST', 'DB_URL', 'SAND_CRYPTO_KEY'] as $key) {
+            if ($this->processEnv($key) !== '') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function processEnv(string $key): string
+    {
+        $value = getenv($key);
+        if (is_string($value) && trim($value) !== '') {
+            return trim($value);
+        }
+        $super = $_ENV[$key] ?? null;
+
+        return is_string($super) ? trim($super) : '';
+    }
+
+    /** @return array<string, string> */
+    private function processDatabaseEnv(): array
+    {
+        $keys = [
+            'APP_ENV',
+            'DB_TYPE',
+            'DB_HOST',
+            'DB_PORT',
+            'DB_NAME',
+            'DB_USER',
+            'DB_PASSWORD',
+            'DB_URL',
+            'DB_TLS_MODE',
+            'DB_TLS_CA',
+            'DB_TLS_CERT',
+            'DB_TLS_KEY',
+            'DB_CONNECTION_MODE',
+            'DB_ALLOW_INSECURE_TRANSPORT',
+            'DB_INSECURE_TRANSPORT_REF',
+        ];
+        $values = [];
+        foreach ($keys as $key) {
+            $value = $this->processEnv($key);
+            if ($value !== '') {
+                $values[$key] = $value;
+            }
+        }
+
+        return $values;
+    }
+
+    /** @return array<string, string> */
+    private function existingEnv(): array
+    {
+        $envPath = $this->envPath();
+        $contents = is_file($envPath) ? file_get_contents($envPath) : null;
+        if (!is_string($contents)) {
+            return [];
+        }
+
+        return SetupEnvironment::parseEnvFile($envPath);
+    }
+
+    /**
+     * 连接探测必须与随后写入的部署环境一致，否则生产 TLS 策略会在安装时才暴露。
+     *
+     * @param array<string, string> $database
+     * @param array<string, string> $existing
+     * @return array<string, string>
+     */
+    private function databaseForCheck(array $database, array $existing): array
+    {
+        $appEnvironment = trim($existing['APP_ENV'] ?? '');
+        if ($appEnvironment !== '') {
+            $database['APP_ENV'] = $appEnvironment;
+        }
+
+        return $database;
     }
 
     private function adminExists(): ?bool
     {
         $envPath = $this->envPath();
-        if (!is_file($envPath)) {
+        if (is_file($envPath)) {
+            $env = SetupEnvironment::parseEnvFile($envPath);
+        } elseif ($this->hasExistingConfig()) {
+            $env = $this->processDatabaseEnv();
+        } else {
             return false;
         }
+        if ($env === []) {
+            return null;
+        }
         try {
-            $env = SetupEnvironment::parseEnvFile($envPath);
             $env['DB_CONNECT_TIMEOUT'] = '1';
             $pdo = ($this->connectDatabase)($env);
             try {
-                $statement = $pdo->query('SELECT COUNT(*) FROM sand_system_user WHERE is_super AND status = 1 AND delete_time IS NULL');
-                $count = $statement === false ? 0 : $statement->fetchColumn();
+                // 检查任意未软删超管或已完成安装标记，避免因管理员临时停用解锁重装。
+                $userStmt = $pdo->query('SELECT COUNT(*) FROM sand_system_user WHERE is_super AND delete_time IS NULL');
+                $userCount = $userStmt === false ? 0 : $userStmt->fetchColumn();
+                if (is_numeric($userCount) && (int) $userCount > 0) {
+                    return true;
+                }
+                $installStmt = $pdo->query("SELECT COUNT(*) FROM sand_system_installation WHERE id = 1 AND setup_state = 'completed'");
+                $installCount = $installStmt === false ? 0 : $installStmt->fetchColumn();
 
-                return is_numeric($count) && (int) $count > 0;
+                return is_numeric($installCount) && (int) $installCount > 0;
             } finally {
                 unset($pdo);
             }
@@ -345,7 +525,7 @@ final class SetupService
     /**
      * @param array<string, string> $database
      */
-    private function connectChecked(array $database): PDO
+    private function connectChecked(#[\SensitiveParameter] array $database): PDO
     {
         $database['DB_CONNECT_TIMEOUT'] = '3';
         try {
@@ -356,13 +536,63 @@ final class SetupService
         } catch (SetupException $error) {
             throw $error;
         } catch (\Throwable $error) {
+            $this->logSanitizedError('setup.connect_db', $error, $database['DB_PASSWORD'] ?? '');
             throw new SetupException(
-                ErrorText::detail('setup_db_connection_failed', ['reason' => $this->safeErrorMessage($error, $database['DB_PASSWORD'])]),
+                $this->publicDatabaseErrorMessage($error),
                 ErrorCodeRegistry::DB_CONNECTION_FAILED,
                 422,
                 ['db_host' => [ErrorText::detail('setup_db_host_error')]],
             );
         }
+    }
+
+    /** 对外错误脱敏：只返回固定中文分类提示，严禁回显原始 PDO/OpenSSL/文件系统异常文本。 */
+    private function publicDatabaseErrorMessage(\Throwable $error): string
+    {
+        $raw = $error->getMessage();
+        if ($raw === 'setup_pdo_mysql_missing' || $raw === 'setup_pdo_pgsql_missing') {
+            return ErrorText::detail('setup_extension_missing', ['extension' => $raw === 'setup_pdo_mysql_missing' ? 'pdo_mysql' : 'pdo_pgsql']);
+        }
+        $lower = strtolower($raw);
+        if (str_contains($lower, 'timeout') || str_contains($lower, 'timed out')) {
+            return ErrorText::detail('setup_db_timeout');
+        }
+        if (
+            str_contains($lower, 'password authentication failed')
+            || str_contains($lower, 'access denied')
+            || str_contains($lower, '28p01')
+            || str_contains($lower, '1045')
+        ) {
+            return ErrorText::detail('setup_db_auth_failed');
+        }
+        if (
+            str_contains($lower, 'unknown database')
+            || str_contains($lower, 'does not exist')
+            || str_contains($lower, '3d000')
+            || str_contains($lower, '1049')
+        ) {
+            return ErrorText::detail('setup_db_not_found');
+        }
+        if (
+            str_contains($lower, 'ssl')
+            || str_contains($lower, 'tls')
+            || str_contains($lower, 'certificate')
+            || str_contains($lower, 'verify-full')
+        ) {
+            return ErrorText::detail('setup_db_tls_failed');
+        }
+
+        return ErrorText::detail('setup_db_connection_failed');
+    }
+
+    private function logSanitizedError(string $context, \Throwable $error, #[\SensitiveParameter] string $password): void
+    {
+        $message = $error->getMessage();
+        if ($password !== '') {
+            $message = str_replace($password, '***', $message);
+            $message = str_replace(rawurlencode($password), '***', $message);
+        }
+        error_log($context . ' ' . $error::class . ': ' . trim($message));
     }
 
     private function serverVersion(PDO $pdo): string
@@ -433,7 +663,7 @@ final class SetupService
             $type = 'pgsql';
         }
         $host = trim($this->stringValue($body, 'db_host'));
-        if ($host === '' || preg_match('/[;\x00-\x1f\x7f]/', $host) === 1) {
+        if ($host === '' || strlen($host) > 255 || preg_match('/[;\x00-\x1f\x7f]/', $host) === 1) {
             $fields['db_host'][] = ErrorText::detail('setup_db_host_invalid');
         }
         $portRaw = trim($this->stringValue($body, 'db_port', $type === 'mysql' ? '3306' : '5432'));
@@ -441,26 +671,30 @@ final class SetupService
             $fields['db_port'][] = ErrorText::detail('setup_db_port_invalid');
         }
         $name = trim($this->stringValue($body, 'db_name'));
-        if ($name === '' || preg_match('/[;\x00-\x1f\x7f]/', $name) === 1) {
+        if ($name === '' || strlen($name) > 128 || preg_match('/[;\x00-\x1f\x7f]/', $name) === 1) {
             $fields['db_name'][] = ErrorText::detail('setup_db_name_invalid');
         }
         $user = trim($this->stringValue($body, 'db_user'));
         if ($user === '') {
             $fields['db_user'][] = ErrorText::detail('setup_db_user_required');
+        } elseif (strlen($user) > 256 || preg_match('/[;\x00-\x1f\x7f]/', $user) === 1) {
+            $fields['db_user'][] = ErrorText::detail('setup_db_user_invalid');
         }
         $password = $this->stringValue($body, 'db_password');
+        if (strlen($password) > 256 || str_contains($password, "\0")) {
+            $fields['db_password'][] = ErrorText::detail('setup_db_password_invalid');
+        }
+
+        // 严禁网页安装向导接收任意服务器绝对路径 TLS 证书参数，防 Local File Oracle 与客户端证书外带。
         $tlsMode = strtolower(trim($this->stringValue($body, 'db_tls_mode')));
-        if (!in_array($tlsMode, ['', 'disable', 'verify-full'], true)) {
+        if ($tlsMode === 'verify-full') {
+            $fields['db_tls_mode'][] = ErrorText::detail('setup_tls_web_forbidden');
+        } elseif (!in_array($tlsMode, ['', 'disable'], true)) {
             $fields['db_tls_mode'][] = ErrorText::detail('setup_db_tls_mode_invalid');
         }
-        foreach ([
-            'db_tls_ca' => 'setup_tls_ca_label',
-            'db_tls_cert' => 'setup_tls_cert_label',
-            'db_tls_key' => 'setup_tls_key_label',
-        ] as $key => $labelKey) {
-            $value = trim($this->stringValue($body, $key));
-            if ($value !== '' && (!str_starts_with($value, '/') || preg_match('/[;\x00-\x1f\x7f]/', $value) === 1)) {
-                $fields[$key][] = ErrorText::detail('setup_tls_path_invalid', ['label' => ErrorText::detail($labelKey)]);
+        foreach (['db_tls_ca', 'db_tls_cert', 'db_tls_key'] as $key) {
+            if (trim($this->stringValue($body, $key)) !== '') {
+                $fields[$key][] = ErrorText::detail('setup_tls_web_forbidden');
             }
         }
         if ($fields !== []) {
@@ -475,9 +709,9 @@ final class SetupService
             'DB_USER' => $user,
             'DB_PASSWORD' => $password,
             'DB_TLS_MODE' => $tlsMode,
-            'DB_TLS_CA' => trim($this->stringValue($body, 'db_tls_ca')),
-            'DB_TLS_CERT' => trim($this->stringValue($body, 'db_tls_cert')),
-            'DB_TLS_KEY' => trim($this->stringValue($body, 'db_tls_key')),
+            'DB_TLS_CA' => '',
+            'DB_TLS_CERT' => '',
+            'DB_TLS_KEY' => '',
             'DB_CONNECT_TIMEOUT' => '3',
         ];
     }
@@ -498,22 +732,60 @@ final class SetupService
         if (preg_match('/^1[0-9]{10}$/', $phone) !== 1) {
             $fields['admin_phone'][] = ErrorText::detail('setup_admin_phone_invalid');
         }
+        if (preg_match('/\A[0-9]{11}\z/', $username) === 1 && $username !== $phone) {
+            $fields['admin_username'][] = ErrorText::detail('setup_admin_numeric_username');
+        }
         $nickname = trim($this->stringValue($body, 'admin_nickname'));
         if (mb_strlen($nickname) < 1 || mb_strlen($nickname) > 20) {
             $fields['admin_nickname'][] = ErrorText::detail('setup_admin_nickname_invalid');
         }
         $password = $this->stringValue($body, 'admin_password');
-        if (strlen($password) < 10 || preg_match('/[A-Za-z]/', $password) !== 1 || preg_match('/\d/', $password) !== 1) {
+        if (strlen($password) < 12 || preg_match('/[A-Za-z]/', $password) !== 1 || preg_match('/\d/', $password) !== 1) {
             $fields['admin_password'][] = ErrorText::detail('setup_admin_password_invalid');
         }
         if (strcasecmp($password, $username) === 0) {
             $fields['admin_password'][] = ErrorText::detail('setup_admin_password_same');
+        }
+        if ($this->isWeakPassword($password)) {
+            $fields['admin_password'][] = ErrorText::detail('setup_admin_password_weak');
         }
         if ($fields !== []) {
             throw SetupException::validation($fields);
         }
 
         return ['username' => $username, 'phone' => $phone, 'nickname' => $nickname, 'password' => $password];
+    }
+
+    /**
+     * 后台访问地址必须由安装表单显式提交并严格按 CsrfConfig::parseStrictOrigin() 校验，
+     * 严禁从 HTTP Origin 请求头自动推导写入 SAND_SITE_ORIGIN。
+     *
+     * @param array<string, mixed> $body
+     */
+    private function siteOriginInput(array $body): string
+    {
+        $raw = trim($this->stringValue($body, 'site_origin'));
+        $parsed = $raw === '' ? null : CsrfConfig::parseStrictOrigin($raw);
+        if ($parsed === null) {
+            throw SetupException::validation([
+                'site_origin' => [ErrorText::detail('setup_site_origin_invalid')],
+            ]);
+        }
+
+        return $parsed;
+    }
+
+    private function isWeakPassword(#[\SensitiveParameter] string $password): bool
+    {
+        if (WeakPasswordRuntime::isWeak($password)) {
+            return true;
+        }
+        if (WeakPasswordRuntime::ready()) {
+            return false;
+        }
+        $path = dirname(__DIR__, 3) . DIRECTORY_SEPARATOR . 'resource' . DIRECTORY_SEPARATOR . 'security' . DIRECTORY_SEPARATOR . 'weak-passwords.txt';
+
+        return WeakPasswordList::fromFile($path)->isWeak($password);
     }
 
     /** @param array<string, mixed> $body */
@@ -546,20 +818,5 @@ final class SetupService
             return;
         }
         SetupEnvironment::writePrivateFile($envPath, $previousEnv);
-    }
-
-    private function safeErrorMessage(\Throwable $error, string $password): string
-    {
-        $message = $error->getMessage();
-        if ($message === 'setup_pdo_mysql_missing' || $message === 'setup_pdo_pgsql_missing') {
-            return ErrorText::detail('setup_extension_missing', ['extension' => $message === 'setup_pdo_mysql_missing' ? 'pdo_mysql' : 'pdo_pgsql']);
-        }
-        if ($password !== '') {
-            $message = str_replace($password, '***', $message);
-            $message = str_replace(rawurlencode($password), '***', $message);
-        }
-        $trimmed = trim($message);
-
-        return $trimmed !== '' ? $trimmed : ErrorText::detail('setup_db_fallback_error');
     }
 }

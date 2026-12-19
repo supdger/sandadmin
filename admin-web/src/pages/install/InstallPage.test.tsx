@@ -25,6 +25,8 @@ const mockedEnvCheck = vi.mocked(getEnvironmentCheck);
 const mockedTestDatabase = vi.mocked(testDatabase);
 const mockedInstall = vi.mocked(installSystem);
 
+const TEST_TOKEN = 'a'.repeat(64);
+
 function renderInstall() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -53,10 +55,11 @@ async function walkToFormStep() {
 }
 
 async function fillValidForm(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(screen.getByPlaceholderText('从启动终端或 server/runtime/setup.token 复制'), TEST_TOKEN);
   await user.type(screen.getByPlaceholderText('11 位手机号'), '13900001111');
   await user.type(screen.getByPlaceholderText('比如 系统管理员'), '系统管理员');
-  await user.type(screen.getByPlaceholderText('至少 10 位，含字母和数字'), 'Admin123456');
-  await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'Admin123456');
+  await user.type(screen.getByPlaceholderText('至少 12 位，含字母和数字'), 'StrongAdmin9876');
+  await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'StrongAdmin9876');
 }
 
 function backendError(message: string, code = 'DB_CONNECTION_FAILED'): AdminApiError {
@@ -124,10 +127,11 @@ describe('InstallPage', () => {
     expect(screen.getByText('有环境项目没通过，请按提示处理后再继续。')).toBeInTheDocument();
   });
 
-  it('填好信息并测试连接后才能到完成安装', async () => {
+  it('不暴露服务器 TLS 路径输入框，填好令牌与信息并测试连接后才能到完成安装', async () => {
     renderInstall();
     const user = await walkToFormStep();
 
+    expect(screen.queryByPlaceholderText('比如 /etc/ssl/certs/db-ca.pem')).not.toBeInTheDocument();
     const next = screen.getByRole('button', { name: '下一步' });
     expect(next).toBeDisabled();
     await fillValidForm(user);
@@ -135,30 +139,19 @@ describe('InstallPage', () => {
 
     await user.click(screen.getByRole('button', { name: '测试连接' }));
     expect(await screen.findByText('连接成功：pgsql 15.8')).toBeInTheDocument();
+    expect(mockedTestDatabase).toHaveBeenCalledWith(
+      expect.objectContaining({
+        db_type: 'pgsql',
+        db_host: '127.0.0.1',
+      }),
+      TEST_TOKEN,
+    );
     await waitFor(() => expect(next).toBeEnabled());
     await user.click(next);
 
     expect(await screen.findByText('点击开始安装后请不要关闭页面。', { exact: false })).toBeInTheDocument();
     expect(screen.getByText('PostgreSQL')).toBeInTheDocument();
     expect(screen.getByText('127.0.0.1:5432')).toBeInTheDocument();
-  });
-
-  it('高级数据库加密配置会一起提交', async () => {
-    renderInstall();
-    const user = await walkToFormStep();
-    await fillValidForm(user);
-
-    await user.click(screen.getByRole('button', { name: '数据库加密（高级）' }));
-    await user.type(screen.getByPlaceholderText('比如 /etc/ssl/certs/db-ca.pem'), '/etc/ssl/certs/test-ca.pem');
-    await user.click(screen.getByRole('button', { name: '测试连接' }));
-
-    expect(await screen.findByText('连接成功：pgsql 15.8')).toBeInTheDocument();
-    expect(mockedTestDatabase).toHaveBeenCalledWith(
-      expect.objectContaining({
-        db_tls_ca: '/etc/ssl/certs/test-ca.pem',
-        db_tls_mode: '',
-      }),
-    );
   });
 
   it('数据库连接失败时给出后端中文原因', async () => {
@@ -173,28 +166,37 @@ describe('InstallPage', () => {
     expect(screen.getByRole('button', { name: '下一步' })).toBeDisabled();
   });
 
-  it('密码不合规或两次不一样时不能继续', async () => {
+  it('密码少于 12 位或两次不一样或站点地址非法时不能继续', async () => {
     renderInstall();
     const user = await walkToFormStep();
 
+    const originInput = screen.getByPlaceholderText('例如 https://admin.example.com');
+    await user.clear(originInput);
+    await user.type(originInput, 'https://admin.example.com/bad');
+    expect(screen.getByText('请填写完整协议和域名（如 https://admin.example.com），不要带路径')).toBeInTheDocument();
+
     await user.type(screen.getByPlaceholderText('11 位手机号'), '13900001111');
     await user.type(screen.getByPlaceholderText('比如 系统管理员'), '系统管理员');
-    await user.type(screen.getByPlaceholderText('至少 10 位，含字母和数字'), 'short1');
-    await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'short1');
-    expect(screen.getByText('密码至少 10 位，要同时有字母和数字')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText('至少 12 位，含字母和数字'), 'Abcdef12345');
+    await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'Abcdef12345');
+    expect(screen.getByText('密码至少 12 位，要同时有字母和数字')).toBeInTheDocument();
 
-    await user.clear(screen.getByPlaceholderText('至少 10 位，含字母和数字'));
+    await user.clear(screen.getByPlaceholderText('至少 12 位，含字母和数字'));
     await user.clear(screen.getByPlaceholderText('请再输入一次密码'));
-    await user.type(screen.getByPlaceholderText('至少 10 位，含字母和数字'), 'Admin123456');
-    await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'Admin123457');
+    await user.type(screen.getByPlaceholderText('至少 12 位，含字母和数字'), 'StrongAdmin9876');
+    await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'StrongAdmin9877');
     expect(screen.getByText('两次输入的密码不一样')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '下一步' })).toBeDisabled();
   });
 
-  it('一键安装成功后自动去登录页', async () => {
+  it('一键安装显式提交 site_origin 与一次性令牌并自动去登录页', async () => {
     const router = renderInstall();
     const user = await walkToFormStep();
     await fillValidForm(user);
+    const originInput = screen.getByPlaceholderText('例如 https://admin.example.com');
+    await user.clear(originInput);
+    await user.type(originInput, 'https://admin.example.com');
+
     await user.click(screen.getByRole('button', { name: '测试连接' }));
     await screen.findByText('连接成功：pgsql 15.8');
     await user.click(screen.getByRole('button', { name: '下一步' }));
@@ -203,13 +205,15 @@ describe('InstallPage', () => {
     expect(await screen.findByText('安装完成')).toBeInTheDocument();
     expect(mockedInstall).toHaveBeenCalledWith(
       expect.objectContaining({
+        site_origin: 'https://admin.example.com',
         db_type: 'pgsql',
         db_host: '127.0.0.1',
         db_port: '5432',
         admin_username: 'admin',
         admin_phone: '13900001111',
-        admin_password: 'Admin123456',
+        admin_password: 'StrongAdmin9876',
       }),
+      TEST_TOKEN,
     );
     await waitFor(() => expect(router.state.location.pathname).toBe('/login'), { timeout: 3000 });
   });

@@ -86,10 +86,7 @@ final class AdminInitializer
         return implode('', $characters);
     }
 
-    /**
-     * 双库并发初始化原子互斥：先幂等确保单行安装记录（id=1）存在，再以 FOR UPDATE 串行化，
-     * 防止并发执行 sand:install / sand:init-admin 同时读到空超管导致重复建号或冲突。
-     */
+    /** 双库并发初始化原子互斥：确保单行安装记录存在后加 FOR UPDATE 行锁。 */
     private function acquireInitLock(): void
     {
         $platform = $this->connection->getDatabasePlatform();

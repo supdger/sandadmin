@@ -11,19 +11,38 @@ use PDO;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Setup\SetupException;
 use Sandadmin\Module\Setup\SetupService;
+use Sandadmin\Module\Setup\SetupToken;
 
 final class SetupServiceTest extends TestCase
 {
     private string $root = '';
 
+    /** @var array<string, string|false> */
+    private array $envBackup = [];
+
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . '/sand-setup-test-' . bin2hex(random_bytes(6));
         mkdir($this->root . '/runtime', 0775, true);
+        $this->envBackup = [];
+        foreach (['DB_HOST', 'DB_URL', 'SAND_CRYPTO_KEY'] as $key) {
+            $this->envBackup[$key] = getenv($key);
+            putenv($key);
+            unset($_ENV[$key]);
+        }
     }
 
     protected function tearDown(): void
     {
+        foreach ($this->envBackup as $key => $value) {
+            if ($value === false) {
+                putenv($key);
+                unset($_ENV[$key]);
+            } else {
+                putenv($key . '=' . $value);
+                $_ENV[$key] = $value;
+            }
+        }
         foreach (glob($this->root . '/runtime/*') ?: [] as $file) {
             if (is_file($file)) {
                 unlink($file);
@@ -54,10 +73,9 @@ final class SetupServiceTest extends TestCase
         ], $service->status());
     }
 
-    public function testInstallLockShortcutDoesNotConnectDatabase(): void
+    public function testIsInstalledShortcutDoesNotConnectDatabaseWhenEnvOrLockExists(): void
     {
-        file_put_contents($this->root . '/runtime/install.lock', "{}\n");
-        file_put_contents($this->root . '/.env', "DB_TYPE=pgsql\n");
+        file_put_contents($this->root . '/.env', "DB_TYPE=pgsql\nDB_HOST=127.0.0.1\n");
         $connected = false;
         $service = $this->service(static function (array $values) use (&$connected): PDO {
             $connected = true;
@@ -66,6 +84,46 @@ final class SetupServiceTest extends TestCase
 
         self::assertTrue($service->isInstalled());
         self::assertFalse($connected);
+    }
+
+    public function testFailClosedWhenEnvExistsAndDatabaseUnreachable(): void
+    {
+        file_put_contents($this->root . '/.env', "DB_TYPE=pgsql\nDB_HOST=127.0.0.1\n");
+        $service = $this->service(static function (array $values): PDO {
+            throw new \RuntimeException('connection refused');
+        });
+
+        $status = $service->status();
+        self::assertTrue($status['installed']);
+        self::assertNull($status['admin_exists']);
+
+        try {
+            $service->install($this->validBody());
+            self::fail('已有 .env 且数据库不可达时必须 fail-closed 拒绝重装');
+        } catch (SetupException $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('DEPENDENCY_UNAVAILABLE', $error->errorCode);
+        }
+    }
+
+    public function testFailClosedWhenProcessEnvConfiguredAndDatabaseUnreachable(): void
+    {
+        putenv('DB_HOST=prod-db.internal');
+        putenv('SAND_CRYPTO_KEY=v1=' . base64_encode(random_bytes(32)));
+        $service = $this->service(static function (array $values): PDO {
+            throw new \RuntimeException('connection timeout');
+        });
+
+        self::assertTrue($service->isInstalled());
+        self::assertTrue($service->status()['installed']);
+
+        try {
+            $service->testDatabase($this->validBody());
+            self::fail('进程已配 DB_HOST/SAND_CRYPTO_KEY 且数据库不可达时必须拒绝');
+        } catch (SetupException $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('DEPENDENCY_UNAVAILABLE', $error->errorCode);
+        }
     }
 
     public function testEnvironmentCheckReturnsChineseItems(): void
@@ -101,7 +159,7 @@ final class SetupServiceTest extends TestCase
         file_put_contents($this->root . '/runtime/install.lock', "{}\n");
 
         try {
-            $this->service()->install([], null);
+            $this->service()->install([]);
             self::fail('已安装状态不能重放 install');
         } catch (SetupException $error) {
             self::assertSame(409, $error->status);
@@ -115,7 +173,7 @@ final class SetupServiceTest extends TestCase
         self::assertNotFalse($handle);
         self::assertTrue(flock($handle, LOCK_EX | LOCK_NB));
         try {
-            $this->service()->install($this->validBody(), null);
+            $this->service()->install($this->validBody());
             self::fail('安装中不能再次发起安装');
         } catch (SetupException $error) {
             self::assertSame(409, $error->status);
@@ -126,10 +184,10 @@ final class SetupServiceTest extends TestCase
         }
     }
 
-    public function testDatabaseFailureNeverEchoesPassword(): void
+    public function testDatabaseFailureSanitizesRawDriverExceptionText(): void
     {
         $service = $this->service(static function (array $values): PDO {
-            throw new \RuntimeException('authentication failed for secret123');
+            throw new \RuntimeException('SQLSTATE[08006] could not connect to /etc/shadow CN=internal-secret.corp secret123');
         });
 
         try {
@@ -138,7 +196,47 @@ final class SetupServiceTest extends TestCase
         } catch (SetupException $error) {
             self::assertSame('DB_CONNECTION_FAILED', $error->errorCode);
             self::assertStringNotContainsString('secret123', $error->getMessage());
-            self::assertStringContainsString('***', $error->getMessage());
+            self::assertStringNotContainsString('/etc/shadow', $error->getMessage());
+            self::assertStringNotContainsString('internal-secret.corp', $error->getMessage());
+            self::assertStringNotContainsString('SQLSTATE', $error->getMessage());
+        }
+    }
+
+    public function testWebSetupRejectsArbitraryTlsCertificatePaths(): void
+    {
+        $connected = false;
+        $service = $this->service(static function (array $values) use (&$connected): PDO {
+            $connected = true;
+            throw new \RuntimeException('不应触发连接');
+        });
+        $body = $this->validBody();
+        $body['db_tls_mode'] = 'verify-full';
+        $body['db_tls_ca'] = '/etc/shadow';
+
+        try {
+            $service->testDatabase($body);
+            self::fail('网页安装向导必须禁止传入任意服务器证书路径');
+        } catch (SetupException $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('VALIDATION_FAILED', $error->errorCode);
+            self::assertArrayHasKey('db_tls_ca', $error->fields);
+            self::assertArrayHasKey('db_tls_mode', $error->fields);
+        }
+        self::assertFalse($connected);
+    }
+
+    public function testSiteOriginMustBeStrictOriginFromForm(): void
+    {
+        $body = $this->validBody();
+        $body['site_origin'] = 'https://admin.example.com/with-path';
+
+        try {
+            $this->service()->install($body);
+            self::fail('含路径的 site_origin 必须被拒绝');
+        } catch (SetupException $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('VALIDATION_FAILED', $error->errorCode);
+            self::assertArrayHasKey('site_origin', $error->fields);
         }
     }
 
@@ -161,30 +259,69 @@ final class SetupServiceTest extends TestCase
         }
     }
 
-    public function testAdminInputIsValidatedBeforeAnyConnection(): void
+    public function testWeakAndShortPasswordsAreRejectedBeforeAnyConnection(): void
     {
         $connected = false;
         $service = $this->service(static function (array $values) use (&$connected): PDO {
             $connected = true;
             throw new \RuntimeException('不应走到连接');
         });
-        $body = $this->validBody();
-        $body['admin_password'] = 'short';
 
-        try {
-            $service->install($body, null);
-            self::fail('弱密码不能通过校验');
-        } catch (SetupException $error) {
-            self::assertSame('VALIDATION_FAILED', $error->errorCode);
-            self::assertArrayHasKey('admin_password', $error->fields);
+        foreach (['Abcdef12345', 'password1234'] as $badPassword) {
+            $body = $this->validBody();
+            $body['admin_password'] = $badPassword;
+            try {
+                $service->install($body);
+                self::fail('弱口令或短口令必须被拒绝：' . $badPassword);
+            } catch (SetupException $error) {
+                self::assertSame('VALIDATION_FAILED', $error->errorCode);
+                self::assertArrayHasKey('admin_password', $error->fields);
+            }
         }
         self::assertFalse($connected);
+    }
+
+    public function testInstallDestroysSetupTokenAndWritesSiteOriginAndLock(): void
+    {
+        $token = SetupToken::ensure($this->root);
+        self::assertTrue(SetupToken::verify($this->root, $token));
+
+        $pdo = new MysqlVersionPdo('8.4.3');
+        $service = new SetupService(
+            $this->root,
+            static fn (array $values): PDO => $pdo,
+            static fn (array $env, string $root): int => 0,
+            static fn (string $root): bool => true,
+            static fn (array $env, string $username, string $password, string $phone, string $nickname): array => [
+                'created' => true,
+                'username' => $username,
+                'user_id' => 7,
+                'existing_username' => null,
+            ],
+        );
+
+        $body = $this->validBody();
+        $body['db_type'] = 'mysql';
+        $body['db_port'] = '3306';
+        $body['site_origin'] = 'https://console.example.com';
+
+        $result = $service->install($body);
+        self::assertTrue($result['reload_signaled']);
+        self::assertSame(7, $result['admin_user_id']);
+        self::assertFileExists($this->root . '/runtime/install.lock');
+        self::assertFileDoesNotExist(SetupToken::path($this->root));
+        self::assertFalse(SetupToken::verify($this->root, $token));
+
+        $envContents = file_get_contents($this->root . '/.env');
+        self::assertIsString($envContents);
+        self::assertStringContainsString('SAND_SITE_ORIGIN="https://console.example.com"', $envContents);
     }
 
     /** @return array<string, string> */
     private function validBody(): array
     {
         return [
+            'site_origin' => 'https://admin.example.com',
             'db_type' => 'pgsql',
             'db_host' => '127.0.0.1',
             'db_port' => '5432',
@@ -194,7 +331,7 @@ final class SetupServiceTest extends TestCase
             'admin_username' => 'admin',
             'admin_phone' => '13900001111',
             'admin_nickname' => '系统管理员',
-            'admin_password' => 'Admin123456',
+            'admin_password' => 'StrongAdmin9876',
         ];
     }
 

@@ -8,14 +8,17 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Security\ClientIpBucket;
+use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Application\Security\CsrfConfig;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Setup\SetupException;
+use Sandadmin\Module\Setup\SetupRateLimiter;
 use Sandadmin\Module\Setup\SetupService;
 use support\Request;
 use support\Response;
 
-/** 首次网页安装向导；只在未安装状态开放，写接口要求浏览器自定义安全头。 */
+/** 首次网页安装向导；只在未安装状态开放，写接口强制校验自定义安全头、IP 限流与一次性安装令牌。 */
 final class SetupController
 {
     private readonly RequestContextStore $contexts;
@@ -24,11 +27,26 @@ final class SetupController
 
     private readonly CsrfConfig $csrf;
 
-    public function __construct(?RequestContextStore $contexts = null, ?SetupService $setup = null, ?CsrfConfig $csrf = null)
-    {
+    private readonly SetupRateLimiter $rateLimiter;
+
+    /** @var \Closure(Request): string */
+    private readonly \Closure $ipOf;
+
+    /**
+     * @param null|\Closure(Request): string $ipOf 测试注入客户端 IP 解析器
+     */
+    public function __construct(
+        ?RequestContextStore $contexts = null,
+        ?SetupService $setup = null,
+        ?CsrfConfig $csrf = null,
+        ?SetupRateLimiter $rateLimiter = null,
+        ?\Closure $ipOf = null,
+    ) {
         $this->contexts = $contexts ?? new RequestContextStore();
         $this->setup = $setup ?? SetupService::runtime();
         $this->csrf = $csrf ?? CsrfConfig::fromConfig();
+        $this->rateLimiter = $rateLimiter ?? SetupRateLimiter::forServerRoot($this->setup->serverRoot());
+        $this->ipOf = $ipOf ?? static fn (Request $request): string => ClientIpResolver::clientIp($request);
     }
 
     public function status(Request $request): Response
@@ -76,13 +94,21 @@ final class SetupController
             if (!$this->hasWriteMarker($request)) {
                 return $this->rejectUntrustedRequest($requestId);
             }
+            $ip = ClientIpBucket::normalize(($this->ipOf)($request));
+            $limit = $this->rateLimiter->consume($ip);
+            if (!$limit['allowed']) {
+                return $this->rejectRateLimited($requestId, $limit['retry_after']);
+            }
             $body = $request->post();
             if (!is_array($body)) {
                 $body = [];
             }
             /** @var array<string, mixed> $body */
+            $token = $this->extractSetupToken($request, $body);
+            $this->setup->verifySetupToken($token);
+
             $data = $install
-                ? $this->setup->install($body, $this->requestOrigin($request))
+                ? $this->setup->install($body)
                 : $this->setup->testDatabase($body);
 
             return $this->send(ApiOutcome::ok($data, $requestId));
@@ -93,6 +119,18 @@ final class SetupController
 
             return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
+    }
+
+    /** @param array<string, mixed> $body */
+    private function extractSetupToken(Request $request, array $body): string
+    {
+        $header = $request->header('x-setup-token');
+        if (is_string($header) && trim($header) !== '') {
+            return trim($header);
+        }
+        $field = $body['setup_token'] ?? '';
+
+        return is_string($field) ? trim($field) : '';
     }
 
     private function rejectUntrustedRequest(string $requestId): Response
@@ -111,6 +149,23 @@ final class SetupController
         ], (string) json_encode($rejected['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
+    private function rejectRateLimited(string $requestId, int $retryAfter): Response
+    {
+        $rejected = ApiOutcome::fail(
+            429,
+            ErrorCodeRegistry::RATE_LIMITED,
+            ErrorText::detail('setup_rate_limited'),
+            [],
+            $requestId,
+        );
+
+        return new Response(429, [
+            'Content-Type' => 'application/json; charset=utf-8',
+            'X-Request-Id' => $requestId,
+            'Retry-After' => (string) max(1, $retryAfter),
+        ], (string) json_encode($rejected['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    }
+
     private function hasWriteMarker(Request $request): bool
     {
         $value = $request->header($this->csrf->requiredHeaderName);
@@ -120,16 +175,6 @@ final class SetupController
         $expected = $this->csrf->requiredHeaderValue;
 
         return $expected === null || $value === $expected;
-    }
-
-    private function requestOrigin(Request $request): ?string
-    {
-        $origin = $request->header('origin');
-        if (!is_string($origin)) {
-            return null;
-        }
-
-        return CsrfConfig::parseStrictOrigin($origin);
     }
 
     /** @param array{status: int, body: array<string, mixed>} $outcome */

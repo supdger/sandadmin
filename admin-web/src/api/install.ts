@@ -50,13 +50,10 @@ export interface DatabaseInput {
   db_name: string;
   db_user: string;
   db_password: string;
-  db_tls_mode?: '' | 'verify-full' | 'disable';
-  db_tls_ca?: string;
-  db_tls_cert?: string;
-  db_tls_key?: string;
 }
 
 export interface InstallInput extends DatabaseInput {
+  site_origin: string;
   admin_username: string;
   admin_phone: string;
   admin_nickname: string;
@@ -110,12 +107,16 @@ async function request<T>(
   path: string,
   body: unknown,
   schema: z.ZodType<T>,
+  setupToken?: string,
 ): Promise<T> {
   const url = setupUrl(path);
   const headers: Record<string, string> = {
     Accept: 'application/json',
     [env.csrfHeaderName]: env.csrfHeaderValue,
   };
+  if (setupToken && setupToken.trim() !== '') {
+    headers['X-Setup-Token'] = setupToken.trim();
+  }
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -184,10 +185,10 @@ export function getEnvironmentCheck(): Promise<EnvCheckResult> {
   return request('GET', '/env-check', undefined, envCheckSchema);
 }
 
-export function testDatabase(input: DatabaseInput): Promise<TestDbResult> {
-  return request('POST', '/test-db', input, testDbSchema);
+export function testDatabase(input: DatabaseInput, setupToken: string): Promise<TestDbResult> {
+  return request('POST', '/test-db', input, testDbSchema, setupToken);
 }
 
-export function installSystem(input: InstallInput): Promise<InstallResult> {
-  return request('POST', '/install', input, installResultSchema);
+export function installSystem(input: InstallInput, setupToken: string): Promise<InstallResult> {
+  return request('POST', '/install', input, installResultSchema, setupToken);
 }

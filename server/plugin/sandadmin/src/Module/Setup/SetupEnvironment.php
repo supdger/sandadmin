@@ -7,10 +7,13 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Setup;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
 use PDO;
 use Sandadmin\Application\Error\ErrorText;
-use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Application\Security\CsrfConfig;
 use Sandadmin\Infra\Db\DatabaseTransport;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 
 /** 网页向导与命令行安装器共用的安装期环境读写、密钥生成与数据库连接判定。 */
 final class SetupEnvironment
@@ -111,31 +114,28 @@ final class SetupEnvironment
     }
 
     /**
-     * 新安装只写部署差异项；已有部署里明确设置过的运行值继续保留。
+     * 新安装只写部署差异项；重配置时保留既有部署键与合法密钥，数据库键以本次输入为准。
      *
      * @param array<string, string> $database
      * @param array<string, string> $existing 已有的部署设置；数据库键仍以本次输入为准
      * @return array<string, string>
      */
-    public static function defaultEnv(array $database, array $existing = [], ?string $siteOrigin = null): array
-    {
-        $port = (string) self::DEFAULT_PORT;
+    public static function defaultEnv(
+        #[\SensitiveParameter] array $database,
+        #[\SensitiveParameter] array $existing = [],
+        ?string $siteOrigin = null,
+    ): array {
+        $port = trim($existing['SANDADMIN_SERVER_PORT'] ?? '') !== '' ? trim($existing['SANDADMIN_SERVER_PORT']) : (string) self::DEFAULT_PORT;
         $type = self::normalizeDbType($database['DB_TYPE'] ?? 'pgsql');
         $values = [
-            'APP_ENV' => 'local',
-            'APP_DEBUG' => 'false',
+            'APP_ENV' => trim($existing['APP_ENV'] ?? '') !== '' ? trim($existing['APP_ENV']) : 'local',
+            'APP_DEBUG' => trim($existing['APP_DEBUG'] ?? '') !== '' ? trim($existing['APP_DEBUG']) : 'false',
             'DB_TYPE' => $type,
             'DB_HOST' => $database['DB_HOST'] ?? '127.0.0.1',
             'DB_PORT' => $database['DB_PORT'] ?? ($type === 'mysql' ? '3306' : '5432'),
             'DB_NAME' => $database['DB_NAME'] ?? 'sandadmin',
             'DB_USER' => $database['DB_USER'] ?? 'sandadmin',
             'DB_PASSWORD' => $database['DB_PASSWORD'] ?? '',
-            'SANDADMIN_SERVER_PORT' => $port,
-            'SANDADMIN_INSTANCES' => '1',
-            'SAND_IDGEN_ALLOCATION_MODE' => 'standalone',
-            'SAND_SITE_ORIGIN' => 'http://127.0.0.1:' . $port,
-            'DB_CURSOR_HMAC_KEY' => '',
-            'SAND_CRYPTO_KEY' => '',
         ];
         foreach (['DB_TLS_MODE', 'DB_TLS_CA', 'DB_TLS_CERT', 'DB_TLS_KEY'] as $key) {
             $value = $database[$key] ?? '';
@@ -143,26 +143,113 @@ final class SetupEnvironment
                 $values[$key] = $value;
             }
         }
-        foreach (self::PRESERVED_ENV_KEYS as $key) {
-            if (!array_key_exists($key, $existing)) {
+        $values['SANDADMIN_SERVER_PORT'] = $port;
+        $values['SANDADMIN_INSTANCES'] = trim($existing['SANDADMIN_INSTANCES'] ?? '') !== '' ? trim($existing['SANDADMIN_INSTANCES']) : '1';
+        $values['SAND_IDGEN_ALLOCATION_MODE'] = trim($existing['SAND_IDGEN_ALLOCATION_MODE'] ?? '') !== '' ? trim($existing['SAND_IDGEN_ALLOCATION_MODE']) : 'standalone';
+        $values['SAND_SITE_ORIGIN'] = 'http://127.0.0.1:' . $port;
+        $values['DB_CURSOR_HMAC_KEY'] = '';
+        $values['SAND_CRYPTO_KEY'] = '';
+
+        $managed = [
+            'APP_ENV' => true,
+            'APP_DEBUG' => true,
+            'DB_TYPE' => true,
+            'DB_HOST' => true,
+            'DB_PORT' => true,
+            'DB_NAME' => true,
+            'DB_USER' => true,
+            'DB_PASSWORD' => true,
+            'DB_TLS_MODE' => true,
+            'DB_TLS_CA' => true,
+            'DB_TLS_CERT' => true,
+            'DB_TLS_KEY' => true,
+            'DB_URL' => true,
+            'SANDADMIN_SERVER_PORT' => true,
+            'SANDADMIN_INSTANCES' => true,
+            'SAND_IDGEN_ALLOCATION_MODE' => true,
+            'SAND_SITE_ORIGIN' => true,
+            'DB_CURSOR_HMAC_KEY' => true,
+            'SAND_CRYPTO_KEY' => true,
+        ];
+        foreach ($existing as $key => $value) {
+            if (isset($managed[$key])) {
                 continue;
             }
-            if (trim($existing[$key]) !== '' || $key === 'SAND_CSRF_HEADER_VALUE') {
-                $values[$key] = $existing[$key];
-            }
-        }
-        foreach (['DB_CURSOR_HMAC_KEY', 'SAND_CRYPTO_KEY'] as $key) {
-            if (trim($existing[$key] ?? '') !== '') {
-                $values[$key] = $existing[$key];
-            }
-        }
-        if (trim($existing['SAND_SITE_ORIGIN'] ?? '') !== '') {
-            $values['SAND_SITE_ORIGIN'] = $existing['SAND_SITE_ORIGIN'];
-        } elseif ($siteOrigin !== null) {
-            $values['SAND_SITE_ORIGIN'] = $siteOrigin;
+            $values[$key] = $value;
         }
 
-        return self::fillMissingSecrets($values);
+        // 保留既有合法密钥，严禁静默轮换覆盖导致原库密文或游标失效；非法或缺失时重新生成。
+        $existingCrypto = trim($existing['SAND_CRYPTO_KEY'] ?? '');
+        $values['SAND_CRYPTO_KEY'] = self::isValidCryptoKey($existingCrypto)
+            ? $existingCrypto
+            : 'v1=' . base64_encode(random_bytes(32));
+        $existingHmac = trim($existing['DB_CURSOR_HMAC_KEY'] ?? '');
+        $values['DB_CURSOR_HMAC_KEY'] = self::isValidHmacKey($existingHmac)
+            ? $existingHmac
+            : base64_encode(random_bytes(32));
+
+        $parsedInputOrigin = $siteOrigin !== null ? CsrfConfig::parseStrictOrigin($siteOrigin) : null;
+        if ($parsedInputOrigin !== null) {
+            $values['SAND_SITE_ORIGIN'] = $parsedInputOrigin;
+        } else {
+            $existingOrigin = trim($existing['SAND_SITE_ORIGIN'] ?? '');
+            if ($existingOrigin !== '') {
+                $existingOrigin = self::expandReferences($existingOrigin, $existing);
+            }
+            $parsedExisting = $existingOrigin === '' ? null : CsrfConfig::parseStrictOrigin($existingOrigin);
+            if ($parsedExisting !== null) {
+                $values['SAND_SITE_ORIGIN'] = $parsedExisting;
+            }
+        }
+
+        return $values;
+    }
+
+    private static function isValidCryptoKey(string $value): bool
+    {
+        if (!str_starts_with($value, 'v1=')) {
+            return false;
+        }
+        $decoded = base64_decode(substr($value, 3), true);
+
+        return is_string($decoded) && strlen($decoded) === 32;
+    }
+
+    private static function isValidHmacKey(string $value): bool
+    {
+        if ($value === '') {
+            return false;
+        }
+        $decoded = base64_decode($value, true);
+
+        return is_string($decoded) && strlen($decoded) === 32;
+    }
+
+    /**
+     * Dotenv 允许引用既有变量；重写精简 .env 前先把引用落成具体值。
+     *
+     * @param array<string, string> $values
+     */
+    private static function expandReferences(string $value, array $values): string
+    {
+        $expanded = preg_replace_callback(
+            '/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/',
+            static function (array $match) use ($values): string {
+                $name = $match[1] !== '' ? $match[1] : (string) ($match[2] ?? '');
+                if ($name === '') {
+                    return $match[0];
+                }
+                if (array_key_exists($name, $values)) {
+                    return $values[$name];
+                }
+                $environment = $_ENV[$name] ?? getenv($name);
+
+                return is_string($environment) ? $environment : $match[0];
+            },
+            $value,
+        );
+
+        return is_string($expanded) ? $expanded : $value;
     }
 
     /**
@@ -404,10 +491,11 @@ final class SetupEnvironment
         if ($url === '') {
             return $values;
         }
-        $config = DatabaseConfig::normalize(['url' => $url]);
-        $params = $config['options'];
+        /** @var array<string, mixed> $params Doctrine 的静态类型没有覆盖全部 URL 查询键 */
+        $params = DatabaseUrlParser::parse($url);
         $normalized = $values;
-        $driver = $config['driver'] === 'pdo_mysql' ? 'mysql' : 'pgsql';
+        $parsedDriver = $params['driver'] ?? '';
+        $driver = is_string($parsedDriver) && $parsedDriver === 'pdo_mysql' ? 'mysql' : 'pgsql';
         if (trim($normalized['DB_TYPE'] ?? '') === '') {
             $normalized['DB_TYPE'] = $driver;
         }
@@ -417,12 +505,14 @@ final class SetupEnvironment
             'user' => 'DB_USER',
             'password' => 'DB_PASSWORD',
         ] as $source => $target) {
-            if (trim($normalized[$target] ?? '') === '') {
-                $normalized[$target] = $config[$source];
+            $value = $params[$source] ?? null;
+            if (is_scalar($value) && trim($normalized[$target] ?? '') === '') {
+                $normalized[$target] = (string) $value;
             }
         }
-        if (trim($normalized['DB_PORT'] ?? '') === '') {
-            $normalized['DB_PORT'] = (string) $config['port'];
+        $port = $params['port'] ?? null;
+        if (is_int($port) && trim($normalized['DB_PORT'] ?? '') === '') {
+            $normalized['DB_PORT'] = (string) $port;
         }
         if ($driver === 'pgsql') {
             foreach ([
@@ -459,12 +549,22 @@ final class SetupEnvironment
     /**
      * @param array<string, string> $values
      */
-    public static function connectDatabase(array $values): PDO
+    public static function connectDatabase(#[\SensitiveParameter] array $values): PDO
     {
         $transport = self::databaseTransport($values);
         $config = $transport->config();
 
         return new PDO($transport->dsn(), $config['user'], $config['password'], $transport->pdoOptions());
+    }
+
+    /**
+     * 创建 Doctrine DBAL 连接，供安装流程复用内核管理员初始化。
+     *
+     * @param array<string, string> $values
+     */
+    public static function connectDbal(#[\SensitiveParameter] array $values): Connection
+    {
+        return DriverManager::getConnection(DatabaseUrlParser::parse(self::databaseUrl($values)));
     }
 
     /**
