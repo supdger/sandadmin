@@ -41,7 +41,10 @@ final class AiStreamService
     ) {
     }
 
-    /** @param list<array{role:string,content:string,request_id?:string}> $history */
+    /**
+     * @param list<array{id?:string,role:string,content:string,request_id?:string}> $history
+     * @param array{key:string,request_hash:string,generation_key:string}|null $generation
+     */
     public function start(
         StreamSession $session,
         AiProviderConfig $provider,
@@ -54,6 +57,7 @@ final class AiStreamService
         string $requestId,
         AiChatPlan $plan,
         bool $userPromptStored = false,
+        ?array $generation = null,
     ): void {
         try {
             if (!$userPromptStored) {
@@ -94,13 +98,13 @@ final class AiStreamService
 
             return $session->send(new StreamEvent(null, $event, $json));
         };
-        $persistAssistant = function () use (&$answer, &$citations, &$promptTokens, &$completionTokens, &$settled, $conversationId, $orgId, $actorId, $provider, $requestId, $plan): bool {
+        $persistAssistant = function () use (&$answer, &$citations, &$promptTokens, &$completionTokens, &$settled, $conversationId, $orgId, $actorId, $provider, $requestId, $plan, $generation): bool {
             if ($settled) {
                 return false;
             }
             $settled = true;
             try {
-                $this->conversations->append($orgId, $actorId, $conversationId, [
+                $assistant = [
                     'role' => 'assistant',
                     'content' => $answer,
                     'prompt_tokens' => $promptTokens,
@@ -109,7 +113,12 @@ final class AiStreamService
                     'model' => $plan->model,
                     'request_id' => $requestId,
                     'citations' => $citations,
-                ]);
+                ];
+                if ($generation !== null) {
+                    $this->conversations->appendWithTrace($orgId, $actorId, $conversationId, $assistant, $generation);
+                } else {
+                    $this->conversations->append($orgId, $actorId, $conversationId, $assistant);
+                }
 
                 return true;
             } catch (\Throwable $error) {

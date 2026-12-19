@@ -266,6 +266,7 @@ final class KernelApiTest extends TestCase
         self::assertIsString($registry);
         $fragmentCodes = array_keys(ConflictCheck::collectPermissions(['' => $doc]));
         self::assertSame($fragmentCodes, self::registryCodes($registry, 'sand_hello:'));
+        self::assertStringContainsString("'menu_key' => 'sand_hello:page'", $registry);
 
         // 整包过 kernel_api：构建产物与片段、代码三面已对齐
         $problems = FragmentCheck::check($pluginDir, self::hostContract());

@@ -8,6 +8,15 @@ info:
 x-error-catalog:
   SAND_HELLO_NOTE_NOT_FOUND: {http_status: 404, summary: 记录不存在}
 
+# 角色配置树夹具：插件声明的节点必须并入宿主生成的权限树。
+x-permission-tree:
+  - group_key: plugin
+    group_title: 插件能力
+    menu_key: sand_hello:page
+    title: 示例记录
+    actions:
+      - {action: read, label: 查看}
+
 # 命名连接声明（合规样例）：账本记在本连接的库、outbox 随业务库且 relay
 # 按连接拉取、审计经队列异步落内核、每进程占用连接数进连接预算。
 x-connections:
