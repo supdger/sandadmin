@@ -144,9 +144,9 @@ final readonly class AiConversationService
      *
      * @param array{role:string,content:string,prompt_tokens?:int,completion_tokens?:int,cost_micros?:int,currency?:string,provider?:string,model?:string,request_id?:string,citations?:list<array<string,mixed>>} $message
      *
-     * @return bool true 表示本次新写入，false 表示同键重试命中既有提问
+     * @return array{reused:bool,request_id:?string} reused 表示同键重试命中既有提问，request_id 是首次提问的请求号
      */
-    public function appendUserOnce(int $orgId, int $actorId, int $conversationId, array $message, ?string $idempotencyKey, string $requestHash): bool
+    public function appendUserOnce(int $orgId, int $actorId, int $conversationId, array $message, ?string $idempotencyKey, string $requestHash): array
     {
         if ($idempotencyKey !== null && preg_match('/^[A-Za-z0-9._~-]{1,128}$/', $idempotencyKey) !== 1) {
             throw AiModuleException::invalid(['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]]);
@@ -157,29 +157,45 @@ final readonly class AiConversationService
         $store = $this->idempotency;
         if (!$store instanceof IdempotencyStore || $actorId <= 0 || $idempotencyKey === null) {
             $this->append($orgId, $actorId, $conversationId, $message);
-            return true;
+            return ['reused' => false, 'request_id' => null];
         }
         $found = $store->findActive($actorId, $idempotencyKey);
         if ($found !== null) {
             if ($found['request_hash'] === $requestHash) {
-                return false;
+                return ['reused' => true, 'request_id' => self::readStoredRequestId($found['response'])];
             }
             throw self::idempotencyReuse();
         }
         try {
             $this->conversations->runInTransaction(function () use ($orgId, $actorId, $conversationId, $message, $store, $idempotencyKey, $requestHash): void {
                 $this->append($orgId, $actorId, $conversationId, $message);
-                $store->record($actorId, $idempotencyKey, $requestHash, ['stored' => true]);
+                $store->record($actorId, $idempotencyKey, $requestHash, [
+                    'stored' => true,
+                    'request_id' => is_string($message['request_id'] ?? null) ? $message['request_id'] : '',
+                ]);
             });
         } catch (IdempotencyConflict) {
             $found = $store->findActive($actorId, $idempotencyKey);
             if ($found !== null && $found['request_hash'] === $requestHash) {
-                return false;
+                return ['reused' => true, 'request_id' => self::readStoredRequestId($found['response'])];
             }
             throw self::idempotencyReuse();
         }
 
-        return true;
+        return ['reused' => false, 'request_id' => null];
+    }
+
+    private static function readStoredRequestId(mixed $response): ?string
+    {
+        $value = null;
+        if (is_array($response)) {
+            $value = $response['request_id'] ?? null;
+        }
+        if ($response instanceof \stdClass) {
+            $value = $response->request_id ?? null;
+        }
+
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     private static function idempotencyReuse(): AiModuleException
@@ -202,7 +218,7 @@ final readonly class AiConversationService
         return $conversation;
     }
 
-    /** @return list<array{role:string,content:string}> */
+    /** @return list<array{role:string,content:string,request_id:string}> */
     public function history(int $orgId, int $actorId, int $conversationId): array
     {
         $this->require($orgId, $actorId, $conversationId);

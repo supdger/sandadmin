@@ -358,8 +358,11 @@ final class AiRealtimeIntegrationTest extends TestCase
                 'content' => '同一个问题',
                 'request_id' => 'req-retry-first',
             ];
-            self::assertTrue($factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('a', 64)));
-            self::assertFalse($factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('a', 64)));
+            $firstWrite = $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('a', 64));
+            self::assertFalse($firstWrite['reused']);
+            $retryWrite = $factory->conversations->appendUserOnce(1, $actorOne, (int) $retryConversation['id'], $retryMessage, 'retry-key-1', str_repeat('a', 64));
+            self::assertTrue($retryWrite['reused']);
+            self::assertSame('req-retry-first', $retryWrite['request_id']);
             $retryMessages = $factory->conversations->messages(1, $actorOne, (int) $retryConversation['id'], ['limit' => 10]);
             self::assertCount(1, $retryMessages['items'], '相同幂等键重试不能重复保存用户提问');
             try {

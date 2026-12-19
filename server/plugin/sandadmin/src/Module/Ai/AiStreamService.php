@@ -41,7 +41,7 @@ final class AiStreamService
     ) {
     }
 
-    /** @param list<array{role:string,content:string}> $history */
+    /** @param list<array{role:string,content:string,request_id?:string}> $history */
     public function start(
         StreamSession $session,
         AiProviderConfig $provider,

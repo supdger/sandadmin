@@ -146,13 +146,13 @@ final class AiAdminController
             }
             $rawIdempotencyKey = $request->header('idempotency-key');
             $idempotencyKey = is_string($rawIdempotencyKey) && trim($rawIdempotencyKey) !== '' ? trim($rawIdempotencyKey) : null;
-            $isInitialWrite = $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
+            $promptWrite = $factory->conversations->appendUserOnce(self::ORG_ID, $actorId, $conversationId, [
                 'role' => 'user',
                 'content' => $message,
                 'request_id' => $context->requestId,
             ], $idempotencyKey, self::hashStreamRequest($conversationId, $body));
-            if (!$isInitialWrite) {
-                $history = self::dropRetriedGeneration($history, $message);
+            if ($promptWrite['reused'] && $promptWrite['request_id'] !== null) {
+                $history = self::dropRetriedGeneration($history, $promptWrite['request_id']);
             }
             $writer = new SseStreamWriter($connection, $supervisor->profile()->backpressure());
             $session = $supervisor->open((string) $actorId, $user->authzVersion, $writer, $factory->streamProbe());
@@ -362,22 +362,31 @@ final class AiAdminController
     }
 
     /**
-     * 幂等重试重新生成回答：原提问和已经写出的半截回答不进模型上下文，当前 message 只在队尾出现一次。
+     * 幂等重试重新生成回答：只剪掉首次提问及其连续半截回答，之后产生的无关轮次完整保留。
      *
-     * @param list<array{role:string,content:string}> $history
+     * @param list<array{role:string,content:string,request_id?:string}> $history
      *
-     * @return list<array{role:string,content:string}>
+     * @return list<array{role:string,content:string,request_id?:string}>
      */
-    private static function dropRetriedGeneration(array $history, string $message): array
+    private static function dropRetriedGeneration(array $history, string $requestId): array
     {
+        $start = null;
         for ($index = count($history) - 1; $index >= 0; $index--) {
             $item = $history[$index];
-            if ($item['role'] === 'user' && $item['content'] === $message) {
-                return array_slice($history, 0, $index);
+            if ($item['role'] === 'user' && ($item['request_id'] ?? '') === $requestId) {
+                $start = $index;
+                break;
             }
         }
+        if ($start === null) {
+            return $history;
+        }
+        $end = $start + 1;
+        while ($end < count($history) && $history[$end]['role'] === 'assistant') {
+            $end++;
+        }
 
-        return $history;
+        return array_merge(array_slice($history, 0, $start), array_slice($history, $end));
     }
 
     /** @param array<string, mixed> $body */

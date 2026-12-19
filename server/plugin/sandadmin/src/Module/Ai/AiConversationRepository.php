@@ -170,11 +170,11 @@ final readonly class AiConversationRepository
         return $items;
     }
 
-    /** @return list<array{role:string,content:string}> */
+    /** @return list<array{role:string,content:string,request_id:string}> */
     public function history(int $conversationId, int $orgId, int $actorId, int $limit): array
     {
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT m.role, m.content FROM sand_ai_message m'
+            'SELECT m.role, m.content, m.request_id FROM sand_ai_message m'
             . ' INNER JOIN sand_ai_conversation c ON c.id = m.conversation_id'
             . ' WHERE m.conversation_id = :conversation AND m.org_id = :org AND m.actor_id = :actor AND c.actor_id = :actor'
             . ' AND c.delete_time IS NULL ORDER BY m.id DESC LIMIT :lim',
@@ -185,8 +185,9 @@ final readonly class AiConversationRepository
         foreach (array_reverse($rows) as $row) {
             $role = $row['role'] ?? '';
             $content = $row['content'] ?? '';
-            if (is_string($role) && is_string($content) && in_array($role, ['system', 'user', 'assistant'], true)) {
-                $items[] = ['role' => $role, 'content' => $content];
+            $requestId = $row['request_id'] ?? '';
+            if (is_string($role) && is_string($content) && is_string($requestId) && in_array($role, ['system', 'user', 'assistant'], true)) {
+                $items[] = ['role' => $role, 'content' => $content, 'request_id' => $requestId];
             }
         }
 

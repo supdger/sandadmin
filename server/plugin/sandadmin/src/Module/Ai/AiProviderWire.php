@@ -13,7 +13,7 @@ use Sandadmin\Application\Error\ErrorText;
 final readonly class AiProviderWire
 {
     /**
-     * @param list<array{role:string,content:string}> $history
+     * @param list<array{role:string,content:string,request_id?:string}> $history
      * @param list<array{text:string,calls:list<array{id:string,name:string,arguments:array<string,mixed>,state:string,error_code:?string,output:array<string,mixed>}>}> $toolRounds
      *
      * @return array{url:string,headers:array<string,string>,body:string}
@@ -67,9 +67,9 @@ final readonly class AiProviderWire
     }
 
     /**
-     * @param list<array{role:string,content:string}> $history
+     * @param list<array{role:string,content:string,request_id?:string}> $history
      *
-     * @return list<array{role:string,content:string}>
+     * @return list<array{role:string,content:string,request_id?:string}>
      */
     private static function openAiMessages(array $history): array
     {
@@ -84,7 +84,7 @@ final readonly class AiProviderWire
     }
 
     /**
-     * @param list<array{role:string,content:string}> $history
+     * @param list<array{role:string,content:string,request_id?:string}> $history
      * @param list<array{text:string,calls:list<array{id:string,name:string,arguments:array<string,mixed>,state:string,error_code:?string,output:array<string,mixed>}>}> $toolRounds
      *
      * @return list<array{role:string,content:mixed}>
