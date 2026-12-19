@@ -216,8 +216,10 @@ final readonly class CaseStore
     /** @return list<array<string,mixed>> */
     public function upcoming(int $orgId, int $days, ?string $docketNo = null): array
     {
-        $today = $this->clock->now()->format('Y-m-d');
-        $end = $this->clock->now()->modify('+' . $days . ' days')->format('Y-m-d');
+        $zone = new \DateTimeZone(date_default_timezone_get() ?: 'Asia/Shanghai');
+        $localNow = $this->clock->now()->setTimezone($zone);
+        $today = $localNow->format('Y-m-d');
+        $end = $localNow->modify('+' . $days . ' days')->format('Y-m-d');
         $builder = $this->connection->createQueryBuilder()
             ->select(...self::COLUMNS)
             ->from('sand_lvxu_case')

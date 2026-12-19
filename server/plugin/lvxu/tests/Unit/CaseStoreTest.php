@@ -68,6 +68,33 @@ final class CaseStoreTest extends TestCase
         }
     }
 
+    public function testDeadlineUsesLocalBusinessDate(): void
+    {
+        $previousZone = date_default_timezone_get();
+        date_default_timezone_set('Asia/Shanghai');
+        $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        try {
+            LvxuTestKit::createCaseSchema($connection);
+            $store = new CaseStore($connection, new SequenceIdSource(26), new FixedClock('2026-12-18 23:30:00'));
+            $store->create(1, 7, [
+                'docket_no' => 'T-1',
+                'title' => '今日期限案件',
+                'party_name' => '王某',
+                'cause' => '合同纠纷',
+                'stage' => 'evidence',
+                'evidence_due_date' => '2026-12-19',
+                'owner_name' => '赵律师',
+            ]);
+            $items = $store->upcoming(1, 1);
+            self::assertCount(1, $items);
+            self::assertSame('2026-12-19', $items[0]['due_date']);
+            self::assertSame(0, $items[0]['days_left']);
+        } finally {
+            $connection->close();
+            date_default_timezone_set($previousZone);
+        }
+    }
+
     public function testDuplicateDocketAndValidationFail(): void
     {
         $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
