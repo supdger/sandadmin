@@ -35,9 +35,9 @@ final readonly class CaseBookService
         return [
             'docket_no' => self::text($case, 'docket_no'),
             'found' => true,
-            'title' => self::text($case, 'title'),
+            'title' => self::maskParty(self::text($case, 'title'), self::text($case, 'party_name')),
             'party_name' => self::text($case, 'party_name'),
-            'summary' => self::text($case, 'note'),
+            'summary' => self::maskParty(self::text($case, 'note'), self::text($case, 'party_name')),
             'stage' => self::text($case, 'stage'),
         ];
     }
@@ -45,13 +45,29 @@ final readonly class CaseBookService
     /** @return array<string,mixed>|null */
     public function findCase(int $orgId, string $docketNo): ?array
     {
-        return $this->store()->findByDocketNo($orgId, trim($docketNo));
+        $case = $this->store()->findByDocketNo($orgId, trim($docketNo));
+        if ($case === null) {
+            return null;
+        }
+        $partyName = self::text($case, 'party_name');
+        foreach (['title', 'note'] as $key) {
+            $case[$key] = self::maskParty(self::text($case, $key), $partyName);
+        }
+
+        return $case;
     }
 
     /** @return list<array<string,mixed>> */
     public function upcoming(int $orgId, int $days, ?string $docketNo = null): array
     {
-        return $this->store()->upcoming($orgId, $days, $docketNo);
+        $items = $this->store()->upcoming($orgId, $days, $docketNo);
+        foreach ($items as $index => $item) {
+            $partyName = self::text($item, 'party_name');
+            $item['title'] = self::maskParty(self::text($item, 'title'), $partyName);
+            $items[$index] = $item;
+        }
+
+        return $items;
     }
 
     /** @param array<string,mixed> $case */
@@ -60,6 +76,30 @@ final readonly class CaseBookService
         $value = $case[$key] ?? '';
 
         return is_string($value) ? $value : '';
+    }
+
+
+    private static function maskParty(string $text, string $partyName): string
+    {
+        if ($text === '' || trim($partyName) === '') {
+            return $text;
+        }
+        $parts = preg_split('/[、,，;；\s]+/u', trim($partyName)) ?: [];
+        $parts[] = trim($partyName);
+        $tokens = [];
+        foreach ($parts as $part) {
+            $part = trim($part);
+            if (mb_strlen($part) >= 2) {
+                $tokens[$part] = true;
+            }
+        }
+        $names = array_keys($tokens);
+        usort($names, static fn (string $a, string $b): int => mb_strlen($b) <=> mb_strlen($a));
+        foreach ($names as $name) {
+            $text = str_replace($name, '[已脱敏]', $text);
+        }
+
+        return $text;
     }
 
     private function store(): CaseStore

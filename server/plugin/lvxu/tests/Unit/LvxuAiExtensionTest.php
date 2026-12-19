@@ -94,13 +94,13 @@ final class LvxuAiExtensionTest extends TestCase
             $store = new CaseStore($connection, new SequenceIdSource(24), new FixedClock('2026-12-19 08:00:00'));
             $store->create(1, 7, [
                 'docket_no' => self::CASE_NO,
-                'title' => '民间借贷纠纷',
+                'title' => '张三民间借贷纠纷',
                 'party_name' => '张三',
                 'cause' => '民间借贷纠纷',
                 'stage' => 'evidence',
                 'evidence_due_date' => '2026-12-25',
                 'owner_name' => '李律师',
-                'note' => '原告主张偿还借款本金及利息。',
+                'note' => '张三主张偿还借款本金及利息。',
             ]);
             [$tools, $agents, $knowledge] = $this->registries();
             (new AiExtensionCatalog([new LvxuAiExtension(new CaseBookService($store))]))->apply($tools, $agents, $knowledge);
@@ -128,6 +128,7 @@ final class LvxuAiExtensionTest extends TestCase
             $deadlineItems = LvxuTestKit::arrayListValue($deadline->output, 'items');
             self::assertSame('evidence', LvxuTestKit::stringValue($deadlineItems[0], 'deadline_type'));
             self::assertSame('[已脱敏]', LvxuTestKit::stringValue($deadlineItems[0], 'party_name'));
+            self::assertStringNotContainsString('张三', json_encode($deadline->output, JSON_UNESCAPED_UNICODE) ?: '');
 
             $draft = $sandbox->invoke($context, 'lvxu_document_draft', [
                 'docket_no' => self::CASE_NO,
