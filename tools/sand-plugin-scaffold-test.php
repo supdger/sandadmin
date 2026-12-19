@@ -112,6 +112,31 @@ try {
     }
     file_put_contents($manifestFile, $manifestRaw);
 
+    $migrationRoot = $pluginDir . '/database/migrations';
+    foreach (['pgsql', 'mysql'] as $database) {
+        if (!mkdir($migrationRoot . '/' . $database, 0755, true) && !is_dir($migrationRoot . '/' . $database)) {
+            throw new RuntimeException('无法创建分库迁移测试目录');
+        }
+        foreach (['0001_create_record.sql', '0001_create_record.down.sql'] as $migrationFile) {
+            copy($migrationRoot . '/' . $migrationFile, $migrationRoot . '/' . $database . '/' . $migrationFile);
+        }
+    }
+    unlink($migrationRoot . '/0001_create_record.sql');
+    unlink($migrationRoot . '/0001_create_record.down.sql');
+    $manifest = json_decode((string) $manifestRaw, true);
+    $manifest['migrations']['directories'] = [
+        'pgsql' => 'database/migrations/pgsql',
+        'mysql' => 'database/migrations/mysql',
+    ];
+    file_put_contents($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    mustPass($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), '分库迁移合规体检');
+    unlink($migrationRoot . '/mysql/0001_create_record.down.sql');
+    $lines = [];
+    $status = runCommand($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), $lines);
+    if ($status === 0) {
+        throw new RuntimeException('分库迁移缺少回退文件未被体检拦截');
+    }
+
     $rogue = $pluginDir . '/vendor/rogue/package';
     if (!mkdir($rogue, 0755, true) && !is_dir($rogue)) {
         throw new RuntimeException('无法制造 vendor 负例');

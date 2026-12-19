@@ -85,6 +85,29 @@ function pluginStem(string $app): string
     return str_replace('-', '_', $stem);
 }
 
+/** @return list<string> */
+function migrationDirectories(string $pluginDir): array
+{
+    $file = $pluginDir . '/manifest.json';
+    $raw = is_file($file) ? file_get_contents($file) : false;
+    $manifest = is_string($raw) ? json_decode($raw, true) : null;
+    $directories = [];
+    if (is_array($manifest)) {
+        $declared = $manifest['migrations']['directories'] ?? null;
+        if (is_array($declared)) {
+            foreach ($declared as $directory) {
+                if (!is_string($directory) || $directory === '' || str_starts_with($directory, '/') || str_contains($directory, '..')) {
+                    continue;
+                }
+                $directories[] = trim($directory, '/');
+            }
+        }
+    }
+    $directories = array_values(array_unique(array_filter($directories, static fn(string $dir): bool => $dir !== '')));
+
+    return $directories === [] ? ['database/migrations'] : $directories;
+}
+
 function checkManifest(string $pluginDir, array &$problems): void
 {
     $file = $pluginDir . '/manifest.json';
@@ -184,7 +207,15 @@ function checkManifest(string $pluginDir, array &$problems): void
                 continue;
             }
             $relative = is_array($dirs) && is_string($dirs[$database] ?? null) ? $dirs[$database] : null;
-            if ($relative === null || !is_dir($pluginDir . '/' . $relative)) {
+            if ($relative === null) {
+                addProblem($problems, '数据库 ' . $database . ' 缺少已声明的迁移目录');
+                continue;
+            }
+            if (str_starts_with($relative, '/') || str_contains($relative, '..')) {
+                addProblem($problems, '数据库 ' . $database . ' 的迁移目录必须是插件内相对路径');
+                continue;
+            }
+            if (!is_dir($pluginDir . '/' . $relative)) {
                 addProblem($problems, '数据库 ' . $database . ' 缺少已声明的迁移目录');
             }
         }
@@ -218,7 +249,6 @@ function checkStructure(string $pluginDir, array &$problems): void
         'config/route.php',
         'config/route.generated.php',
         'contract/openapi.yaml',
-        'database/migrations',
         'src',
         'tests',
     ];
@@ -229,8 +259,11 @@ function checkStructure(string $pluginDir, array &$problems): void
         }
     }
 
-    $migrationDir = $pluginDir . '/database/migrations';
-    if (is_dir($migrationDir)) {
+    foreach (migrationDirectories($pluginDir) as $relativeDir) {
+        $migrationDir = $pluginDir . '/' . $relativeDir;
+        if (!is_dir($migrationDir)) {
+            continue;
+        }
         $sqlFiles = glob($migrationDir . '/*.sql') ?: [];
         $upFiles = [];
         foreach ($sqlFiles as $file) {
@@ -239,16 +272,17 @@ function checkStructure(string $pluginDir, array &$problems): void
             }
         }
         if ($upFiles === []) {
-            addProblem($problems, 'database/migrations 里没有迁移文件');
+            addProblem($problems, $relativeDir . ' 里没有迁移文件');
         }
         foreach ($upFiles as $file) {
+            $label = $relativeDir . '/' . basename($file);
             $down = preg_replace('/\.sql$/', '.down.sql', $file);
             if (!is_string($down) || !is_file($down)) {
-                addProblem($problems, '迁移缺少同名回退文件：' . basename($file));
+                addProblem($problems, '迁移缺少同名回退文件：' . $label);
             }
             $sql = file_get_contents($file);
             if (is_string($sql) && preg_match('/sand_system_|GRANT\b|CREATE\s+FUNCTION|COPY\s+.*\bPROGRAM\b|LOAD\s+DATA/i', $sql) === 1) {
-                addProblem($problems, '迁移含禁止语句或内核表：' . basename($file));
+                addProblem($problems, '迁移含禁止语句或内核表：' . $label);
             }
         }
     }
