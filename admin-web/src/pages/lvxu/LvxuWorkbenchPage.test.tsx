@@ -134,13 +134,13 @@ function useBaseHandlers(options?: { emptyConversations?: boolean }) {
   );
 }
 
-function renderPage() {
+function renderPage(entry = '/lvxu') {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={['/lvxu']}>
+      <MemoryRouter initialEntries={[entry]}>
         <LvxuWorkbenchPage />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -222,6 +222,14 @@ describe('LvxuWorkbenchPage', () => {
     await userEvent.click(screen.getByRole('button', { name: /检索/ }));
 
     await waitFor(() => expect(searchBody).toMatchObject({ scope: 'lvxu:case', query: '借款利息', limit: 5 }));
+  });
+
+  it('从案件管理跳入时自动带出案号上下文', async () => {
+    useBaseHandlers();
+    renderPage(`/lvxu?case_no=${encodeURIComponent('（2026）鲁0202民初1001号')}`);
+
+    const caseInput = await screen.findByPlaceholderText('例如：（2026）鲁0202民初1001号');
+    expect(caseInput).toHaveValue('（2026）鲁0202民初1001号');
   });
 
   it('案号一键提问会自动建 locked 会话并展示脱敏案卷摘要与 A2UI 卡片', async () => {

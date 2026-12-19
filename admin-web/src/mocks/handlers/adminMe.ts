@@ -61,6 +61,9 @@ const MENU_PERMISSION: Record<string, string> = {
   'ai:provider': 'ai:provider:index',
   'ai:knowledge': 'ai:knowledge:index',
   'plugin:sand-hello:home': 'sand_hello:page:read',
+  'plugin:lvxu:cases': 'lvxu:case:index',
+  'plugin:lvxu:knowledge': 'lvxu:knowledge:index',
+  'plugin:lvxu:assistant': 'lvxu:assistant:chat',
 };
 
 function canSee(principal: { permissions: string[] }, key: string): boolean {

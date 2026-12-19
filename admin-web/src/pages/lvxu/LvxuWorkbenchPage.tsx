@@ -4,6 +4,7 @@ import { IconPlus, IconSend, IconStop } from '@douyinfe/semi-icons';
 import { Button, Card, Input, Select, Spin, Tag, TextArea, Toast, Typography } from '@douyinfe/semi-ui';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router';
 
 import {
   createAiConversation,
@@ -101,6 +102,7 @@ function conversationTitle(conversation: AiConversation, fallback: string): stri
 /** 律序案件助手入口：左侧法规/案库检索，右侧锁定 lvxu.case_assistant 的对话工作台。 */
 export function LvxuWorkbenchPage() {
   const { t } = useTranslation('lvxu');
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const canReadConversation = useCan('ai:conversation:index');
   const canCreateConversation = useCan(['ai:conversation:create', 'lvxu:assistant:chat']);
@@ -109,7 +111,7 @@ export function LvxuWorkbenchPage() {
 
   const [chosenConversationId, setChosenConversationId] = useState<string | null>(null);
   const [input, setInput] = useState('');
-  const [caseNo, setCaseNo] = useState('');
+  const [caseNo, setCaseNo] = useState(() => searchParams.get('case_no')?.trim() ?? '');
   const [draft, setDraft] = useState('');
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null);
   const [toolCalls, setToolCalls] = useState<ToolCallProgress[]>([]);

@@ -367,6 +367,34 @@ export const mockPermissionTree: PermissionGroup[] = [
       },
     ],
   },
+  {
+    group_key: 'lvxu',
+    group_title: '律序',
+    menus: [
+      {
+        menu_key: 'lvxu:case',
+        title: '案件管理',
+        actions: [
+          { code: 'lvxu:case:index', action: 'index', label: '查看' },
+          { code: 'lvxu:case:create', action: 'create', label: '新增' },
+          { code: 'lvxu:case:update', action: 'update', label: '编辑' },
+        ],
+      },
+      {
+        menu_key: 'lvxu:knowledge',
+        title: '法规与案卷库',
+        actions: [
+          { code: 'lvxu:knowledge:index', action: 'index', label: '查看' },
+          { code: 'lvxu:knowledge:create', action: 'create', label: '录入' },
+        ],
+      },
+      {
+        menu_key: 'lvxu:assistant',
+        title: 'AI 案件助手',
+        actions: [{ code: 'lvxu:assistant:chat', action: 'chat', label: '使用' }],
+      },
+    ],
+  },
 ];
 
 export function buildMenuTree(): MenuTree {
@@ -425,6 +453,20 @@ export function buildMenuTree(): MenuTree {
           { key: 'ai:conversation', type: 'page', title: 'AI 对话工作台', icon: 'mail', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ai/workbench' },
           { key: 'ai:provider', type: 'page', title: '模型供应商', icon: 'setting', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/ai/providers' },
           { key: 'ai:knowledge', type: 'page', title: '知识库管理', icon: 'book', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ai/knowledge' },
+        ],
+      },
+      {
+        key: 'plugin:lvxu',
+        type: 'group',
+        title: '律序',
+        icon: 'safe',
+        source: { kind: 'plugin', plugin_label: '律序' },
+        visible: true,
+        locked: { move: false, hide: false },
+        children: [
+          { key: 'plugin:lvxu:cases', type: 'page', title: '案件管理', icon: null, source: { kind: 'plugin', plugin_label: '律序' }, visible: true, locked: { move: false, hide: false }, url: '/plugin/lvxu/cases' },
+          { key: 'plugin:lvxu:knowledge', type: 'page', title: '法规与案卷库', icon: null, source: { kind: 'plugin', plugin_label: '律序' }, visible: true, locked: { move: false, hide: false }, url: '/plugin/lvxu/knowledge' },
+          { key: 'plugin:lvxu:assistant', type: 'page', title: 'AI 案件助手', icon: null, source: { kind: 'plugin', plugin_label: '律序' }, visible: true, locked: { move: false, hide: false }, url: '/plugin/lvxu/assistant' },
         ],
       },
       {
