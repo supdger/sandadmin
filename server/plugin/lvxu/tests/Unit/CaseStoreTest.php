@@ -203,6 +203,18 @@ final class CaseStoreTest extends TestCase
             self::assertSame('案卷摘要内容', $found['summary']);
             self::assertFalse($book->lookup(1, 'B-2')['found']);
             self::assertSame($created['id'], $book->findCase(1, 'B-1')['id'] ?? null);
+
+            $store->create(1, 7, [
+                'docket_no' => 'B-3',
+                'title' => '24 Hour Fitness 服务合同纠纷',
+                'party_name' => '24 Hour Fitness',
+                'cause' => '服务合同纠纷',
+                'stage' => 'accepted',
+                'owner_name' => '陈律师',
+            ]);
+            $numeric = $book->lookup(1, 'B-3');
+            self::assertTrue($numeric['found']);
+            self::assertStringNotContainsString('24 Hour Fitness', $numeric['title']);
         } finally {
             $connection->close();
         }

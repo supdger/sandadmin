@@ -89,11 +89,11 @@ final readonly class CaseBookService
         $tokens = [];
         foreach ($parts as $part) {
             $part = trim($part);
-            if (mb_strlen($part) >= 2) {
-                $tokens[$part] = true;
+            if (mb_strlen($part) >= 2 && !in_array($part, $tokens, true)) {
+                $tokens[] = $part;
             }
         }
-        $names = array_keys($tokens);
+        $names = $tokens;
         usort($names, static fn (string $a, string $b): int => mb_strlen($b) <=> mb_strlen($a));
         foreach ($names as $name) {
             $text = str_replace($name, '[已脱敏]', $text);
