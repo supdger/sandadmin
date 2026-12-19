@@ -1,0 +1,6 @@
+-- sandadmin 1.x 宿主 · 迁移 0033
+-- 迁移版本（release_version）：1.1.0；兼容标记：compatible
+-- 目标数据库：MySQL 8.4+；会话消息游标分页。
+
+CREATE INDEX ix_sand_ai_message_conversation_id
+    ON sand_ai_message (conversation_id, id);

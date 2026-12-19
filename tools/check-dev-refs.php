@@ -6,7 +6,7 @@ declare(strict_types=1);
 // 开发专用符号引用门禁。
 //   php tools/check-dev-refs.php            按 git ls-files 口径扫仓库源码
 //   php tools/check-dev-refs.php --dir DIR  改扫文件系统目录（构建产物复检用，
-//                                         DIR 需与仓库同构，即含 server/ web/ 等）
+//                                         DIR 需与仓库同构，即含 server/ admin-web/ 等）
 // 规则：清单 rm 条目整棵跳过；strip 条目按哨兵剔除后的内容再扫；
 // 白名单文件跳过；其余文件出现 dev-only 符号即失败。
 
@@ -57,7 +57,7 @@ const DEV_REF_PATTERNS = [
  */
 const DEV_REF_WHITELIST = [
     // 生产启动自检兜底：class_exists 判定标记类存在与否，按设计保留在制品中
-    'server/app/bootstrap/ProductionDebugGuard.php',
+    'server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php',
     // .gitattributes 注释需点名标记文件说明剔除口径归属
     '.gitattributes',
     // skill 与说明文档里对 dev 链规则的书面描述，不进入发布包或无代码语义
@@ -66,13 +66,13 @@ const DEV_REF_WHITELIST = [
     'RELEASE-NOTES-0.2.4.md',
     // 发布验收清单登记免登录入口断言本身，属门禁说明文字
     'RELEASE-CHECKLIST.md',
-    'web/README.md',
+    'admin-web/README.md',
     // TypePHP 整改盘点报告，逐条点名开发专用类作保留项说明，纯文档
     'tools/typephp-盘点.md',
     // 构建插件负责把 mockServiceWorker.js 从产物剔除，属构建工具逻辑
-    'web/vite.config.ts',
+    'admin-web/vite.config.ts',
     // lint 配置的忽略项点名 mock worker 产物文件
-    'web/eslint.config.js',
+    'admin-web/eslint.config.js',
 ];
 
 /** 不扫的第三方/运行目录：vendor 与 Composer 安装到位的插件源码不是本仓源码。 */
@@ -121,10 +121,13 @@ function scanDevRefs(array $files, array $manifest, callable $read, bool $requir
 {
     $violations = [];
     foreach ($files as $path) {
+        // server/plugin 同时容纳 Composer 安装的外部插件与 sandadmin 自包含业务插件：
+        // 前者跳过，后者是本仓源码必须继续扫。
+        $isSandadminCore = str_starts_with($path, 'server/plugin/sandadmin/');
         if (matchAnyDevPath($manifest['rm'], $path)
             || matchAnyDevPath(DEV_REF_WHITELIST, $path)
             || matchAnyDevPath(DEV_REF_AUDIT_METADATA, $path)
-            || matchAnyDevPath(DEV_REF_SKIP, $path)) {
+            || (!$isSandadminCore && matchAnyDevPath(DEV_REF_SKIP, $path))) {
             continue;
         }
         $content = $read($path);
@@ -158,19 +161,19 @@ function scanDevRefs(array $files, array $manifest, callable $read, bool $requir
  */
 function checkRouteShell(string $base): array
 {
-    $file = $base . '/server/config/route.php';
+    $file = $base . '/server/plugin/sandadmin/config/route.php';
     if (!is_file($file)) {
         return [];
     }
     $content = file_get_contents($file);
     if ($content === false) {
-        return ['server/config/route.php: 不可读'];
+        return ['server/plugin/sandadmin/config/route.php: 不可读'];
     }
     $violations = [];
     $begin = substr_count($content, '// SAND-DEV-BEGIN');
     $end = substr_count($content, '// SAND-DEV-END');
     if ($begin !== $end) {
-        $violations[] = "server/config/route.php: 哨兵不成对（{$begin} vs {$end}）";
+        $violations[] = "server/plugin/sandadmin/config/route.php: 哨兵不成对（{$begin} vs {$end}）";
     }
     $stripped = preg_replace('/\/\/ SAND-DEV-BEGIN.*?\/\/ SAND-DEV-END/s', '', $content);
     $stripped = $stripped === null ? $content : $stripped;
@@ -179,11 +182,11 @@ function checkRouteShell(string $base): array
     }
     foreach (($matches[1] ?? []) as $verb) {
         if (!in_array($verb, ['disableDefaultRoute', 'fallback'], true)) {
-            $violations[] = "server/config/route.php: 哨兵段外存在手写 Route::{$verb} 调用，路由必须走 route.generated.php";
+            $violations[] = "server/plugin/sandadmin/config/route.php: 哨兵段外存在手写 Route::{$verb} 调用，路由必须走 route.generated.php";
         }
     }
     if (!str_contains($stripped, 'route.generated.php')) {
-        $violations[] = 'server/config/route.php: 没有 require route.generated.php';
+        $violations[] = 'server/plugin/sandadmin/config/route.php: 没有 require route.generated.php';
     }
 
     return $violations;

@@ -84,6 +84,31 @@ const PUBLIC_GUARD_EVIDENCE = [
     '/deny\s*\(/',
 ];
 
+/**
+ * 全局限流中间件显式列名的公开认证端点，等价于 public 门禁证据。
+ * 只认中间件源码里的精确路径字符串，避免把未计数公开面误判成已保护。
+ */
+function hasRateLimitGuard(string $serverDir, string $path): bool
+{
+    static $covered = null;
+    if ($covered === null) {
+        $covered = [];
+        $middlewareConfig = (string) @file_get_contents($serverDir . '/config/middleware.php');
+        $source = (string) @file_get_contents($serverDir . '/plugin/sandadmin/src/Http/Middleware/RateLimitMiddleware.php');
+        if (str_contains($middlewareConfig, 'RateLimitMiddleware::class') && $source !== '') {
+            if (preg_match_all("/'((?:\/[^']+)+)'/", $source, $matches) !== false) {
+                foreach ($matches[1] as $candidate) {
+                    if (str_starts_with((string) $candidate, '/')) {
+                        $covered[(string) $candidate] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    return isset($covered[$path]);
+}
+
 // CLI 主流程：被 require（单测）时不执行，与 check-dev-refs.php 同一守卫口径。
 if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __FILE__) {
     $root = dirname(__DIR__);
@@ -104,10 +129,8 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         $ops[strtolower((string) $op['method']) . ' ' . (string) $op['path']] = $op;
     }
 
-    $classIndex = buildClassIndex($serverDir . '/src', $serverDir . '/app');
-    $routeFiles = [
-        'server/config/route.generated.php' => $serverDir . '/config/route.generated.php',
-    ];
+    $classIndex = buildClassIndex($serverDir . '/plugin/sandadmin/src', $serverDir . '/plugin/sandadmin/app', $serverDir . '/app');
+    $routeFiles = [];
     foreach (glob($serverDir . '/plugin/*/config/route.generated.php') ?: [] as $generated) {
         $routeFiles['server/' . substr($generated, strlen($serverDir . '/'))] = $generated;
     }
@@ -232,6 +255,9 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         if (!$hit && $kind === 'public' && (hasLivenessProbeCall($evidence) || hasReleaseProbeCall($evidence) || hasReadyProbeCall($evidence))) {
             $hit = true;
         }
+        if (!$hit && $kind === 'public' && hasRateLimitGuard($serverDir, (string) $op['path'])) {
+            $hit = true;
+        }
         if (!$hit) {
             $violations[] = "契约 {$label}: x-permission={$kindLabel}，但 handler {$handler} 可达代码中未见对应判定调用";
         }
@@ -239,7 +265,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
 
     // ── 2. route.php 哨兵段：dev 路由必须整体位于 DevBuild::enabled() 内 ──
 
-    $routePhp = $serverDir . '/config/route.php';
+    $routePhp = $serverDir . '/plugin/sandadmin/config/route.php';
     if (is_file($routePhp)) {
         $content = (string) file_get_contents($routePhp);
         if (preg_match_all('/\/\/ SAND-DEV-BEGIN(.*?)\/\/ SAND-DEV-END/s', $content, $segments) !== false) {
@@ -254,7 +280,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
                 }
                 // DevBuild::enabled() 通常写作 if (DevBuild::enabled()) {，条件右括号与块括号相邻
                 if (preg_match('/DevBuild::enabled\s*\([^)]*\)/', (string) $segment, $gate, PREG_OFFSET_CAPTURE) !== 1) {
-                    $violations[] = 'server/config/route.php: 哨兵段含 Route:: 但没有 DevBuild::enabled() 包裹';
+                    $violations[] = 'server/plugin/sandadmin/config/route.php: 哨兵段含 Route:: 但没有 DevBuild::enabled() 包裹';
                     continue;
                 }
                 $bracePos = strpos((string) $segment, '{', (int) $gate[0][1] + strlen((string) $gate[0][0]));
@@ -271,7 +297,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
                 foreach ($routeCalls[0] as $call) {
                     $pos = (int) $call[1];
                     if ($pos < $blockStart || $pos > $blockEnd) {
-                        $violations[] = 'server/config/route.php: 哨兵段内 Route:: 位于 DevBuild::enabled() 块外';
+                        $violations[] = 'server/plugin/sandadmin/config/route.php: 哨兵段内 Route:: 位于 DevBuild::enabled() 块外';
                         break;
                     }
                 }
@@ -284,10 +310,9 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
 
     // ── 3. 插件路由入口：plugin-routes.generated.json 登记一致 + dev 路径口径 ──
 
-    $pluginManifest = parseDevManifest($root . '/tools/dev-only-paths.sand-core.txt');
-    $routesJson = $serverDir . '/config/plugin-routes.generated.json';
+    $routesJson = $serverDir . '/plugin/sandadmin/config/plugin-routes.generated.json';
     if (!is_file($routesJson)) {
-        $violations[] = 'server/config/plugin-routes.generated.json 缺失';
+        $violations[] = 'server/plugin/sandadmin/config/plugin-routes.generated.json 缺失';
     } else {
         $decoded = json_decode((string) file_get_contents($routesJson), true);
         $pluginRoutes = is_array($decoded) && is_array($decoded['routes'] ?? null) ? $decoded['routes'] : [];
@@ -301,6 +326,9 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
                 continue;
             }
             $content = (string) file_get_contents($file);
+            // 开发哨兵段在发布构建中被物理剔除；这里按同一口径先剥离再判定。
+            $strippedContent = preg_replace('/\/\/ SAND-DEV-BEGIN.*?\/\/ SAND-DEV-END/s', '', $content);
+            $content = is_string($strippedContent) ? $strippedContent : $content;
             foreach (HOST_DEV_PATHS as $devPath) {
                 if (str_contains($content, $devPath)) {
                     $violations[] = "{$rel}: 插件路由注册了宿主 dev 路径 {$devPath}";
@@ -309,11 +337,8 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
             // 文件级特征：dev 路径字面量或 dev 类引用都算 dev 路由面
             $hasDevRoute = preg_match(PLUGIN_DEV_PATH_PATTERN, $content) === 1
                 || findDevRefs($content) !== [];
-            // 清单条目带 server/ 前缀（相对仓库根），rel 是相对 server/ 的
-            $manifestPath = 'server/' . $rel;
-            if ($hasDevRoute && !matchAnyDevPath($pluginManifest['rm'], $manifestPath)
-                && !matchAnyDevPath($pluginManifest['strip'], $manifestPath)) {
-                $violations[] = "{$rel}: 含 dev 路由但未登记 dev-only-paths.sand-core.txt 剔除清单";
+            if ($hasDevRoute) {
+                $violations[] = "{$rel}: 插件路由含 dev 入口";
             }
         }
     }

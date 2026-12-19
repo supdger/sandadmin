@@ -14,14 +14,14 @@
 | --- | --- | --- |
 | HTTP 路由 | `server/config/route.php` 手写 `Route::get/post/put/...`，共 105 条（100 常驻 + 5 开发构建专用） | **显式清单**；但插件路由是**运行期目录扫描**——`server/support/bootstrap.php` 末尾 `Util::scanDir(base_path().'/plugin')` 找每个插件的 `config` 目录交给 `Route::load` |
 | 权限码 | 散在控制器/装配层的字符串字面量里（`run($request, 'system:xxx', ...)`、`requirePermission()`、类常量）；展示树在 `RoleService::MENUS` 硬编码数组；角色↔权限关系存 `sand_system_role_permission` 表 | **显式（字面量）**，但**没有统一注册表**，同一个码在「判定处」「展示树」「数据库」三处各写一遍；无运行期扫描收集 |
-| MCP 工具 | `server/src/Infra 下 dev MCP 目录/dev 工具装配表.php` 手写 4 条 `ToolSpec`，装进 `Application/Mcp/ToolCatalog` | **显式清单**（代码注释自己写明「不是反射/注解扫描」）；但装配是每请求在 `dev MCP 控制器::handle()` 里现 new，仅开发构建存在 |
+| MCP 工具 | `server/plugin/sandadmin/src/Infra 下 dev MCP 目录/dev 工具装配表.php` 手写 4 条 `ToolSpec`，装进 `Application/Mcp/ToolCatalog` | **显式清单**（代码注释自己写明「不是反射/注解扫描」）；但装配是每请求在 `dev MCP 控制器::handle()` 里现 new，仅开发构建存在 |
 | 错误码 | 散在各模块异常类的工厂方法里（`OrgException`、`FileException`、`MenuException` 等）和 `ApiOutcome::fail(...)` 直接调用点 | **显式（字面量）**，没有错误码总表文件；各异常类用 `^[A-Z][A-Z0-9_]*$` 正则兜底形状，不查重、不登记 |
 
 补充几个重要事实：
 
 - `server/config/middleware.php` 返回 `[]`——**全局中间件链是空的**。
   `src/Http/Middleware/AuthMiddleware.php`、`ErrorMiddleware.php` 已经写好但
-  **没有挂进任何配置**（只在 `server/tests/` 的测试桩 `HttpStack` 里用）。
+  **没有挂进任何配置**（只在 `server/plugin/sandadmin/tests/` 的测试桩 `HttpStack` 里用）。
   所以现在的鉴权不是中间件做的，是每个控制器自己在方法里
   `principal->resolve($request)` 解析身份 + 查权限码。
 - 身份解析的生产实现是 `UnavailablePrincipalProvider`（恒返回 null → 一律
@@ -35,11 +35,11 @@
 
 ## 2. 路由清单（全量 105 条）
 
-全部出自 `server/config/route.php`；控制器在 `server/src/Http/`（命名空间
-`Sandadmin\Http`）和 `server/app/controller/`（命名空间 `app\controller`）。
+全部出自 `server/config/route.php`；控制器在 `server/plugin/sandadmin/src/Http/`（命名空间
+`Sandadmin\Http`）和 `server/plugin/sandadmin/src/Http/`（命名空间 `app\controller`）。
 `Route::disableDefaultRoute()`（第 39 行）已关闭 Webman 默认路由。
 
-### 2.1 文件（6 条，`app\controller\FileController`）
+### 2.1 文件（6 条，`Sandadmin\Http\FileController`）
 
 | 方法 | 路径 | 处理器 | 权限要求 |
 | --- | --- | --- | --- |
@@ -198,7 +198,7 @@
 
 | 方法 | 路径 | 处理器 | 说明 |
 | --- | --- | --- | --- |
-| POST | /api/auth/dev 登录 | app\controller\dev 登录控制器::dev 登录方法 | 开发免登录签发 |
+| POST | /api/auth/dev 登录 | Sandadmin\Http\dev 登录控制器::dev 登录方法 | 开发免登录签发 |
 | POST | /api/admin/v1/auth/dev 登录 | dev 登录控制器::dev 登录方法 | 同上（v1 前缀别名） |
 | GET | /api/auth/dev 登录/available | dev 登录控制器::available | 查 dev 登录 是否可用 |
 | GET | /api/admin/v1/auth/dev 登录/available | dev 登录控制器::available | 同上 |
@@ -275,7 +275,7 @@
 
 ### 3.2 权限树的出处（展示面 ≠ 判定面）
 
-`server/src/Module/Org/RoleService.php` 的 `MENUS` 常量（第 16-50 行）硬编码
+`server/plugin/sandadmin/src/Module/Org/RoleService.php` 的 `MENUS` 常量（第 16-50 行）硬编码
 7 个菜单 × 动作列表，`permissionTree()` 拼出 **35 个码**给角色配置页渲染。
 对比判定面可以发现：**6 个判定码不在权限树里**——`system:file:index`、
 `system:file:delete`、`system:file:cleanup`、`system:task:index`、
@@ -307,7 +307,7 @@
 
 ## 4. MCP 工具清单（全量 4 个）
 
-出处：`server/src/Infra 下 dev MCP 目录/dev 工具装配表.php`（`specs()` 显式返回数组），
+出处：`server/plugin/sandadmin/src/Infra 下 dev MCP 目录/dev 工具装配表.php`（`specs()` 显式返回数组），
 装进 `Application/Mcp/ToolCatalog`，只在开发构建由 `dev MCP 控制器` 装配。
 
 | 工具名 | 档位 | 权限码 | 对应 v1 接口 | 干什么 |
@@ -475,20 +475,20 @@
 
 ### 7.2 server/ 侧
 
-- `server/phpstan.neon.dist` — level: max，paths = src + tests + 两个 app 文件；
+- `server/plugin/sandadmin/phpstan.neon.dist` — level: max，paths = src + tests + 两个 app 文件；
   **没有 baseline 文件**（即当前零豁免硬过）
-- `server/phpunit.xml.dist` — unit（tests/Unit）+ integration（tests/Integration）
+- `server/plugin/sandadmin/phpunit.xml.dist` — unit（tests/Unit）+ integration（tests/Integration）
   两套件；集成套件要 `SAND_TEST_DB_URL`（PostgreSQL）
-- `server/tests/security/scan-dangerous-functions.php` — 危险函数扫描
-- `server/tests/security/dangerous-functions-allowlist.txt` — 危险函数白名单
+- `server/plugin/sandadmin/tests/security/scan-dangerous-functions.php` — 危险函数扫描
+- `server/plugin/sandadmin/tests/security/dangerous-functions-allowlist.txt` — 危险函数白名单
   （3 条：windows.php、app/process/Monitor.php、src/Infra 下 dev MCP 目录/Subprocess.php）
-- `server/tests/security/assert-no-http-terminal.php` — 断言无网页终端
-- `server/tests/security/ProductionDebugTest.php` — 生产 debug 守卫测试
-- `server/bin/ci/check-release-tags.php` — CI 用：workerman/webman 必须是
+- `server/plugin/sandadmin/tests/security/assert-no-http-terminal.php` — 断言无网页终端
+- `server/plugin/sandadmin/tests/security/ProductionDebugTest.php` — 生产 debug 守卫测试
+- `server/plugin/sandadmin/bin/ci/check-release-tags.php` — CI 用：workerman/webman 必须是
   release tag、禁 cweagans/composer-patches、禁 vendor 入库
-- `server/bin/task-cli-autoload.php`、`task-dispatch.php`、`task-run-once.php`、
+- `server/plugin/sandadmin/bin/task-cli-autoload.php`、`task-dispatch.php`、`task-run-once.php`、
   `task-show.php` — 任务 CLI（非门禁但属受控入口）
-- `server/app/bootstrap/ProductionDebugGuard.php`、`WeakPasswordGuard.php` —
+- `server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php`、`WeakPasswordGuard.php` —
   启动期守卫（生产开 debug / 缺弱密码表拒启）
 
 ### 7.3 仓库根 tests/ 与 CI
@@ -500,14 +500,14 @@
   前端 `pnpm audit --prod`
 - `catalog.json`、`RELEASE-CHECKLIST.md` — 插件目录与发布清单（流程类台账）
 
-测试目录结构：`server/tests/{Unit,Integration,Support,Fixtures,security}`，
+测试目录结构：`server/plugin/sandadmin/tests/{Unit,Integration,Support,Fixtures,security}`，
 单测/集成按模块对应 `src/` 分层；目前没有 `tests/contract/`（OpenAPI 生成
 测试的落地目录还不存在）。
 
 ## 8. 改造落点建议（U-6 构建期生成时要动的文件）
 
 契约权威：`openapi.yaml` + `api-conventions.md`（目前仓里都没有，要新建；
-建议放 `server/contracts/` 或仓根 `contracts/`）。
+建议放 `server/plugin/sandadmin/contracts/` 或仓根 `contracts/`）。
 
 ### 8.1 路由
 
@@ -561,7 +561,7 @@
 ### 8.5 门禁联动
 
 - `tools/pre-merge.sh` 加「生成物与 openapi.yaml 一致性」步骤；
-  `server/tests/` 下建 `contract/` 目录承接生成测试骨架。
+  `server/plugin/sandadmin/tests/` 下建 `contract/` 目录承接生成测试骨架。
 - 白名单类文件（typephp-allow、dev-only-paths、dangerous-functions
   allowlist、naming-allow、check-dev-refs 内嵌白名单）改契约后不应新增
   条目——生成物落在既有文件上即满足「只减不增」。

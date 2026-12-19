@@ -5,25 +5,19 @@
 # tests/Unit/ 下 *Test.php 的 eval/extract/magic/variable 四条是测试夹具误报：
 # 禁用写法只出现在喂给词法扫描器的字符串字面量里，grep 口径无法区分。
 server/app/process/Monitor.php	no-strict-types
-server/bin/task-cli-autoload.php	no-strict-types
-server/bin/task-dispatch.php	no-strict-types
-server/bin/task-run-once.php	no-strict-types
-server/bin/task-show.php	no-strict-types
-server/config/plugin/tinywan/storage/app.php	no-strict-types
-server/config/plugin/webman/channel/app.php	no-strict-types
-server/config/plugin/webman/channel/process.php	no-strict-types
+server/plugin/sandadmin/bin/task-cli-autoload.php	no-strict-types
+server/plugin/sandadmin/bin/task-dispatch.php	no-strict-types
+server/plugin/sandadmin/bin/task-run-once.php	no-strict-types
+server/plugin/sandadmin/bin/task-show.php	no-strict-types
 server/config/plugin/webman/console/app.php	no-strict-types
-server/config/plugin/webman/event/app.php	no-strict-types
-server/config/plugin/webman/event/bootstrap.php	no-strict-types
-server/config/plugin/webman/event/command.php	no-strict-types
 server/start.php	no-strict-types
 server/support/bootstrap.php	no-strict-types
 server/support/gssencmode.php	no-strict-types
-server/tests/Unit/Infra/Plugin/RegistrySourceConstraintsTest.php	eval-call
-server/tests/Unit/Infra/Plugin/RegistrySourceConstraintsTest.php	extract-call
-server/tests/Unit/Infra/Plugin/RegistrySourceConstraintsTest.php	magic-method
-server/tests/Unit/Tool/TypephpCheckTest.php	eval-call
-server/tests/Unit/Tool/TypephpCheckTest.php	extract-call
-server/tests/Unit/Tool/TypephpCheckTest.php	magic-method
-server/tests/Unit/Tool/TypephpCheckTest.php	variable-variable
+server/plugin/sandadmin/tests/Unit/Infra/Plugin/RegistrySourceConstraintsTest.php	eval-call
+server/plugin/sandadmin/tests/Unit/Infra/Plugin/RegistrySourceConstraintsTest.php	extract-call
+server/plugin/sandadmin/tests/Unit/Infra/Plugin/RegistrySourceConstraintsTest.php	magic-method
+server/plugin/sandadmin/tests/Unit/Tool/TypephpCheckTest.php	eval-call
+server/plugin/sandadmin/tests/Unit/Tool/TypephpCheckTest.php	extract-call
+server/plugin/sandadmin/tests/Unit/Tool/TypephpCheckTest.php	magic-method
+server/plugin/sandadmin/tests/Unit/Tool/TypephpCheckTest.php	variable-variable
 server/windows.php	no-strict-types
