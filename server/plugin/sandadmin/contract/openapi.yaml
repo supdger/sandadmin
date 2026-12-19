@@ -403,7 +403,7 @@ paths:
       tags: [ai]
       x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsStream'
       x-permission: ai:conversation:chat
-      x-error-codes: [NOT_FOUND, STREAM_LIMIT_REACHED]
+      x-error-codes: [NOT_FOUND, STREAM_LIMIT_REACHED, IDEMPOTENCY_KEY_REUSED]
       responses: {'200': {description: SSE 流式应答（非契约信封）}}
   /api/admin/v1/ai/conversations/{conversation_id}:
     put:
