@@ -24,7 +24,7 @@ interface IdempotencyStore
      * 查询留存窗口内记录；符合清理条件的记录顺手删除并视为不存在。
      *
      * @return array{request_hash: string, response: array<array-key, mixed>|\stdClass|string|int|float|bool|null}|null
-     *         response 为响应 data 快照（jsonb 解码值），无记录返回 null
+     *         response 为首次响应 data 快照（jsonb 解码值），无记录返回 null
      */
     public function findActive(int $userId, string $key): ?array;
 
@@ -35,12 +35,4 @@ interface IdempotencyStore
      * @param mixed $response 首次响应 data（jsonb 可序列化值）
      */
     public function record(int $userId, string $key, string $requestHash, mixed $response): void;
-
-    /**
-     * 替换同 hash 记录的响应快照；只供没有同步结果可重放的流式写接口补写生成链路，
-     * 普通写接口的首次响应快照不得改写。行不存在或 hash 不符时抛 RuntimeException。
-     *
-     * @param mixed $response 新响应 data（jsonb 可序列化值）
-     */
-    public function replaceResponse(int $userId, string $key, string $requestHash, mixed $response): void;
 }

@@ -105,34 +105,6 @@ final class ConnectionIdempotencyStore implements IdempotencyStore
         }
     }
 
-    public function replaceResponse(int $userId, string $key, string $requestHash, mixed $response): void
-    {
-        try {
-            $encoded = json_encode($response, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        } catch (\Throwable $error) {
-            throw new \RuntimeException('幂等结果序列化失败', 0, $error);
-        }
-        try {
-            $keyColumn = $this->dialect()->identifier('key');
-            $changedRows = $this->connection->executeStatement(
-                'UPDATE sand_system_idempotency_key SET response = ' . $this->dialect()->jsonParameter(':response')
-                . ' WHERE user_id = :user_id AND ' . $keyColumn . ' = :key AND request_hash = :request_hash',
-                ['user_id' => $userId, 'key' => $key, 'request_hash' => $requestHash, 'response' => $encoded],
-            );
-        } catch (\Throwable $error) {
-            throw new \RuntimeException('幂等记录更新失败', 0, $error);
-        }
-        if ((int) $changedRows !== 1) {
-            $hash = $this->connection->fetchOne(
-                'SELECT request_hash FROM sand_system_idempotency_key WHERE user_id = :user_id AND ' . $keyColumn . ' = :key',
-                ['user_id' => $userId, 'key' => $key],
-            );
-            if ($hash !== $requestHash) {
-                throw new \RuntimeException('幂等记录更新失败');
-            }
-        }
-    }
-
     private function resolveIdPolicy(): LegacyIdPolicy
     {
         return $this->idPolicy ??= LegacyIdPolicy::current();

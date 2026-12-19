@@ -140,7 +140,8 @@ final readonly class AiConversationService
 
     /**
      * 同一幂等键的用户提问只落一次；重试仍会继续生成，但不重复插入 user 消息。
-     * 流式回答无法同步重放，response 只存占用标记与各次生成的 request_id，不存消息正文。
+     * 流式回答无法同步重放；主记录只存首次 request_id，每次重试另占一条派生幂等记录，
+     * 用不可变行记下本次生成 request_id，不存消息正文。
      *
      * @param array{role:string,content:string,prompt_tokens?:int,completion_tokens?:int,cost_micros?:int,currency?:string,provider?:string,model?:string,request_id:string,citations?:list<array<string,mixed>>} $message
      *
@@ -162,6 +163,7 @@ final readonly class AiConversationService
             $this->append($orgId, $actorId, $conversationId, $message);
             return ['reused' => false, 'request_id' => null, 'generation_ids' => []];
         }
+        $generationKey = bin2hex(random_bytes(16));
         $found = $store->findActive($actorId, $idempotencyKey);
         if ($found !== null) {
             if ($found['request_hash'] === $requestHash) {
@@ -170,12 +172,12 @@ final readonly class AiConversationService
             throw self::idempotencyReuse();
         }
         try {
-            $this->conversations->runInTransaction(function () use ($orgId, $actorId, $conversationId, $message, $store, $idempotencyKey, $requestHash): void {
+            $this->conversations->runInTransaction(function () use ($orgId, $actorId, $conversationId, $message, $store, $idempotencyKey, $requestHash, $generationKey): void {
                 $this->append($orgId, $actorId, $conversationId, $message);
                 $store->record($actorId, $idempotencyKey, $requestHash, [
                     'stored' => true,
                     'request_id' => $message['request_id'],
-                    'generation_ids' => [$message['request_id']],
+                    'generation_key' => $generationKey,
                 ]);
             });
         } catch (IdempotencyConflict) {
@@ -194,47 +196,57 @@ final readonly class AiConversationService
      */
     private static function reuseStoredGeneration(IdempotencyStore $store, int $actorId, string $idempotencyKey, string $requestHash, mixed $response, string $currentRequestId): array
     {
-        $generationIds = self::readGenerationIds($response);
-        $firstRequestId = $generationIds[0] ?? null;
+        $firstRequestId = self::readStoredField($response, 'request_id');
         if ($firstRequestId === null) {
             throw new \RuntimeException('stream idempotency generation missing');
         }
-        $nextIds = in_array($currentRequestId, $generationIds, true) ? $generationIds : [...$generationIds, $currentRequestId];
-        $store->replaceResponse($actorId, $idempotencyKey, $requestHash, [
-            'stored' => true,
-            'request_id' => $firstRequestId,
-            'generation_ids' => $nextIds,
-        ]);
+        $generationKey = self::readStoredField($response, 'generation_key') ?? $firstRequestId;
+        $generationIds = [$firstRequestId];
+        $attempt = 1;
+        while (true) {
+            $attemptKey = self::buildAttemptKey($idempotencyKey, $generationKey, $attempt);
+            $found = $store->findActive($actorId, $attemptKey);
+            if ($found === null) {
+                try {
+                    $store->record($actorId, $attemptKey, $requestHash, ['request_id' => $currentRequestId]);
+                    break;
+                } catch (IdempotencyConflict) {
+                    continue;
+                }
+            }
+            if ($found['request_hash'] !== $requestHash) {
+                throw new \RuntimeException('stream idempotency generation corrupted');
+            }
+            $attemptRequestId = self::readStoredField($found['response'], 'request_id');
+            if ($attemptRequestId === null) {
+                throw new \RuntimeException('stream idempotency generation missing');
+            }
+            if (!in_array($attemptRequestId, $generationIds, true)) {
+                $generationIds[] = $attemptRequestId;
+            }
+            $attempt++;
+        }
 
         return ['reused' => true, 'request_id' => $firstRequestId, 'generation_ids' => $generationIds];
     }
 
-    /** @return list<string> */
-    private static function readGenerationIds(mixed $response): array
+    private static function buildAttemptKey(string $idempotencyKey, string $generationKey, int $attempt): string
+    {
+        // 外部键字符集不含 #，派生键不会和用户原文相撞。
+        return '#ai-stream-' . hash('sha256', 'ai.stream.retry|' . $idempotencyKey . '|' . $generationKey . '|' . $attempt);
+    }
+
+    private static function readStoredField(mixed $response, string $name): ?string
     {
         $value = null;
-        $requestId = null;
         if (is_array($response)) {
-            $value = $response['generation_ids'] ?? null;
-            $requestId = $response['request_id'] ?? null;
+            $value = $response[$name] ?? null;
         }
         if ($response instanceof \stdClass) {
-            $value = $response->generation_ids ?? null;
-            $requestId = $response->request_id ?? null;
-        }
-        $ids = [];
-        if (is_array($value)) {
-            foreach ($value as $item) {
-                if (is_string($item) && $item !== '' && !in_array($item, $ids, true)) {
-                    $ids[] = $item;
-                }
-            }
-        }
-        if ($ids === [] && is_string($requestId) && $requestId !== '') {
-            $ids[] = $requestId;
+            $value = $response->{$name} ?? null;
         }
 
-        return $ids;
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     private static function idempotencyReuse(): AiModuleException
