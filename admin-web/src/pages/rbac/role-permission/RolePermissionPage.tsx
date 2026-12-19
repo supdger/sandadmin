@@ -208,7 +208,7 @@ export function RolePermissionPage() {
   });
 
   const onToggleCode = (action: PermissionAction, siblings: PermissionAction[]) => {
-    setSelected((prev) => togglePermissionCode(prev, action, siblings));
+    setSelected((prev) => togglePermissionCode(prev, action, siblings, granted));
   };
 
   const onToggleGroup = (codes: string[], check: boolean) => {

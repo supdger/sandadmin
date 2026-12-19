@@ -15,13 +15,14 @@ export function viewActionOf(actions: PermissionAction[]): PermissionAction | un
 
 /**
  * 对权限码集合应用一次勾选切换，遵守联动规则：
- * 勾选任一非查看动作会连带勾上查看动作；取消查看动作会清掉
- * 同一菜单行的其余所有动作。
+ * 勾选任一非查看动作会连带勾上操作人也能授出的查看动作；
+ * 取消查看动作会清掉同一菜单行的其余所有动作。
  */
 export function togglePermissionCode(
   selected: ReadonlySet<string>,
   action: PermissionAction,
   siblings: PermissionAction[],
+  granted: ReadonlySet<string> | readonly string[] | '*',
 ): Set<string> {
   const next = new Set(selected);
   const view = viewActionOf(siblings);
@@ -40,7 +41,10 @@ export function togglePermissionCode(
   }
 
   next.add(action.code);
-  if (!isView && view) {
+  const grantedCodes = granted === '*' ? null : Array.from(granted);
+  const viewOwnable = view !== undefined
+    && (granted === '*' || (grantedCodes?.includes(view.code) ?? false));
+  if (!isView && view && viewOwnable) {
     next.add(view.code);
   }
   return next;
