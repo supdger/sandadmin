@@ -41,6 +41,32 @@ final class CollectPluginsTest extends TestCase
         self::assertFileExists($repo . '/server/plugin/sand-hello/config/route.generated.php');
     }
 
+    public function testZeroRouteFragmentStillWritesPluginRouteShell(): void
+    {
+        $repo = $this->makeRepo();
+        $this->writeFragment($repo, 'sand-empty', <<<'YAML'
+            openapi: 3.1.0
+            info: {title: empty, version: "0.1"}
+            x-permission-tree:
+              - group_key: plugin
+                group_title: 插件能力
+                menu_key: sand_empty:page
+                title: 空路由示例
+                actions:
+                  - {action: read, label: 查看}
+            paths: {}
+            YAML);
+
+        $report = ContractBuild::collectPlugins($repo);
+
+        self::assertSame('ok', $report['result'], implode("\n", $report['warnings']));
+        self::assertFileExists($repo . '/server/plugin/sand-empty/config/route.php');
+        self::assertFileExists($repo . '/server/plugin/sand-empty/config/route.generated.php');
+        $list = file_get_contents($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
+        self::assertIsString($list);
+        self::assertStringContainsString('plugin/sand-empty/config/route.php', $list);
+    }
+
     public function testConflictFailsBeforeAnyArtifact(): void
     {
         $repo = $this->makeRepo();
