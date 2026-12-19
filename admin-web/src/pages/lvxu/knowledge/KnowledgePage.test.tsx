@@ -163,6 +163,21 @@ describe('lvxu KnowledgePage', () => {
     expect(screen.getByDisplayValue(/发生法律效力的民事判决/)).toBeInTheDocument();
   });
 
+  it('非 UTF-8 文件不填入损坏文字并提示重存', async () => {
+    setToken('mock-admin-token');
+    useDocumentHandlers([]);
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: /录入文本/ }, { timeout: 5000 }));
+    const input = screen.getByLabelText('上传文本文件') as HTMLInputElement;
+    const gbkBytes = new Uint8Array([203, 223, 203, 207, 202, 177, 208, 167]);
+    fireEvent.change(input, { target: { files: [new File([gbkBytes], '诉讼时效.txt', { type: 'text/plain' })] } });
+
+    expect(await screen.findByText('这个文件读不出来，请换 UTF-8 文本文件')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue(/诉讼/)).not.toBeInTheDocument();
+  });
+
   it('侧边检索固定当前分类并把命中片段高亮带来源', async () => {
     setToken('mock-admin-token');
     useDocumentHandlers();

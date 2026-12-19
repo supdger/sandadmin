@@ -31,16 +31,21 @@ function buildEmptyValues(scope: LvxuKnowledgeScope): DocumentFormValues {
   return { scope, title: '', source_uri: '', content: '' };
 }
 
-function readFileText(file: File): Promise<string> {
-  if (typeof file.text === 'function') {
-    return file.text();
+function readFileBytes(file: File): Promise<ArrayBuffer> {
+  if (typeof file.arrayBuffer === 'function') {
+    return file.arrayBuffer();
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onload = () => resolve(reader.result instanceof ArrayBuffer ? reader.result : new ArrayBuffer(0));
     reader.onerror = () => reject(reader.error);
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
   });
+}
+
+async function readFileText(file: File): Promise<string> {
+  const bytes = await readFileBytes(file);
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
 /** 法规/案卷录入抽屉：正文可粘贴，也可用文本文件一键填入，来源编号由前端为本次录入自动生成。 */
