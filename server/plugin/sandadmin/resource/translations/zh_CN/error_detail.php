@@ -88,6 +88,7 @@ return [
     'setup_install_lock_failed' => '不能写入安装锁，请检查 server/runtime 权限',
     'setup_db_version_read_failed' => '没有读到数据库版本，无法确认数据库是否受支持',
     'setup_db_version_invalid' => '数据库版本格式无法识别',
+    'setup_db_mariadb_unsupported' => 'MariaDB 不是受支持的 MySQL，请改用 MySQL 8.4 或更高版本',
     'setup_mysql_requirement' => 'MySQL 8.4 或更高版本',
     'setup_pgsql_requirement' => 'PostgreSQL 15 或更高版本',
     'setup_db_version_low' => '数据库版本太低：当前 {{version}}，需要 {{need}}',

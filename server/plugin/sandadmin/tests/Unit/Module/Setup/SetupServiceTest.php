@@ -142,6 +142,25 @@ final class SetupServiceTest extends TestCase
         }
     }
 
+    public function testMariadbIsRejectedAsMysql(): void
+    {
+        $pdo = new MysqlVersionPdo('10.11.0-MariaDB');
+        $service = $this->service(static function (array $values) use ($pdo): PDO {
+            return $pdo;
+        });
+        $body = $this->validBody();
+        $body['db_type'] = 'mysql';
+        $body['db_port'] = '3306';
+
+        try {
+            $service->testDatabase($body);
+            self::fail('MariaDB 不能冒充受支持的 MySQL');
+        } catch (SetupException $error) {
+            self::assertSame('DB_CONNECTION_FAILED', $error->errorCode);
+            self::assertStringContainsString('MariaDB', $error->getMessage());
+        }
+    }
+
     public function testAdminInputIsValidatedBeforeAnyConnection(): void
     {
         $connected = false;
@@ -194,5 +213,33 @@ final class SetupServiceTest extends TestCase
                 return true;
             },
         );
+    }
+}
+
+/** SQLite 只负责承载 PDOStatement；驱动名与版本查询模拟 MySQL 连接。 */
+final class MysqlVersionPdo extends PDO
+{
+    public function __construct(private readonly string $version)
+    {
+        parent::__construct('sqlite::memory:');
+    }
+
+    public function getAttribute(int $attribute): mixed
+    {
+        if ($attribute === PDO::ATTR_DRIVER_NAME) {
+            return 'mysql';
+        }
+
+        return parent::getAttribute($attribute);
+    }
+
+    public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): \PDOStatement|false
+    {
+        $actual = $query === 'SELECT VERSION()' ? "SELECT '" . str_replace("'", "''", $this->version) . "'" : $query;
+        if ($fetchMode === null) {
+            return parent::query($actual);
+        }
+
+        return parent::query($actual, $fetchMode, ...$fetchModeArgs);
     }
 }

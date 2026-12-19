@@ -400,6 +400,14 @@ final class SetupService
         if (preg_match('/^(\d+)\.(\d+)/', $version, $match) !== 1) {
             throw new SetupException(ErrorText::detail('setup_db_version_invalid'), ErrorCodeRegistry::DB_CONNECTION_FAILED, 422);
         }
+        if ($driver === 'mysql' && stripos($version, 'mariadb') !== false) {
+            throw new SetupException(
+                ErrorText::detail('setup_db_mariadb_unsupported'),
+                ErrorCodeRegistry::DB_CONNECTION_FAILED,
+                422,
+                ['db_host' => [ErrorText::detail('setup_db_mariadb_unsupported')]],
+            );
+        }
         $major = (int) $match[1];
         $minor = (int) $match[2];
         $supported = $driver === 'mysql'
