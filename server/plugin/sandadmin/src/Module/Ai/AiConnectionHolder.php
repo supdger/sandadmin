@@ -10,7 +10,7 @@ namespace Sandadmin\Module\Ai;
 use Sandadmin\Infra\Http\SseUpstreamConnection;
 
 /** 多轮工具调用间共享当前上游连接；定时器与关流监听始终操作最新一轮。 */
-final class AiUpstreamConnectionHolder
+final class AiConnectionHolder
 {
     public ?SseUpstreamConnection $connection = null;
 }

@@ -48,7 +48,7 @@ final readonly class AiProviderWire
                     [['role' => 'system', 'content' => $plan->systemPrompt()]],
                     self::openAiMessages($history),
                     [['role' => 'user', 'content' => $message]],
-                    self::openAiToolRoundMessages($toolRounds),
+                    self::openAiToolMessages($toolRounds),
                 ),
                 'max_tokens' => $plan->agent->maxOutputTokens,
             ];
@@ -127,7 +127,7 @@ final readonly class AiProviderWire
      *
      * @return list<array<string, mixed>>
      */
-    private static function openAiToolRoundMessages(array $rounds): array
+    private static function openAiToolMessages(array $rounds): array
     {
         $messages = [];
         foreach ($rounds as $round) {

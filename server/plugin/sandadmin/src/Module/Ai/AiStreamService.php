@@ -74,7 +74,7 @@ final class AiStreamService
         $completionTokens = 0;
         $settled = false;
         $timerId = null;
-        $upstream = new AiUpstreamConnectionHolder();
+        $upstream = new AiConnectionHolder();
         /** @var list<ToolRound> $toolRounds */
         $toolRounds = [];
         /** @var list<ToolRoundCall> $roundCalls */

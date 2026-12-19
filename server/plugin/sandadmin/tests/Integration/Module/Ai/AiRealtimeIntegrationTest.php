@@ -254,9 +254,9 @@ final class AiRealtimeIntegrationTest extends TestCase
             self::assertSame(200, $optionsResponse->getStatusCode());
             $optionsBody = json_decode($optionsResponse->rawBody(), true);
             self::assertIsArray($optionsBody);
-            $optionsData = $optionsBody['data'] ?? null;
-            self::assertIsArray($optionsData);
-            $optionItems = $optionsData['items'] ?? null;
+            $optionPayload = $optionsBody['data'] ?? null;
+            self::assertIsArray($optionPayload);
+            $optionItems = $optionPayload['items'] ?? null;
             self::assertIsArray($optionItems);
             self::assertNotCount(0, $optionItems);
             $firstOption = $optionItems[0] ?? null;
