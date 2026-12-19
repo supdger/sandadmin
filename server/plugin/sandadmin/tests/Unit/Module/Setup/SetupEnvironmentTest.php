@@ -94,6 +94,8 @@ final class SetupEnvironmentTest extends TestCase
             'DB_USER',
             'DB_PASSWORD',
             'SANDADMIN_SERVER_PORT',
+            'SANDADMIN_INSTANCES',
+            'SAND_IDGEN_ALLOCATION_MODE',
             'SAND_SITE_ORIGIN',
             'DB_CURSOR_HMAC_KEY',
             'SAND_CRYPTO_KEY',

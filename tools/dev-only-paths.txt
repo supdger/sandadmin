@@ -20,6 +20,7 @@
 # ── 开发构建标记 ──────────────────────────────────────────────
 rm server/.sand-dev-build
 rm server/plugin/sandadmin/src/Infra/DevBuild.php
+rm server/plugin/sandadmin/src/Infra/Id/DevNodeCommand.php
 
 # ── 开发免登录链（T-5：路由、门禁、开发身份不进生产包）────────
 rm server/plugin/sandadmin/src/Infra/DevLoginGate.php

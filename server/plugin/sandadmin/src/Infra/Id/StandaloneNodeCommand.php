@@ -8,8 +8,10 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Id;
 
 /**
- * 单机非生产部署的进程内租约命令。它不访问网络或数据库，只在未显式配置
- * fixed/lease、非生产且声明单实例时由启动守卫装配；生产语义仍固定 fail-closed。
+ * 单机最小部署发号命令：不访问外部见证或注册库，仅用于显式配置
+ * SAND_IDGEN_ALLOCATION_MODE=standalone、非生产且单实例（SANDADMIN_INSTANCES=1）的
+ * 独立发布包最小安装场景。每个 worker 按 SnowflakeNodePlan 分配唯一槽位，
+ * 绝不进入生产多节点准入。
  */
 final class StandaloneNodeCommand extends IdNodeCommand
 {
@@ -20,10 +22,10 @@ final class StandaloneNodeCommand extends IdNodeCommand
     public function acquire(int $nodeId): LeaseWindow
     {
         $wall = (int) floor(microtime(true) * 1000);
-        // 单机许可没有外部租约截止；锚点与挂载时钟同用墙钟，避免 Linux 挂起后
-        // 单调钟不计休眠时间而把本机 worker 永久熔断。
+        // 单机最小许可没有外部租约截止；锚点与挂载时钟同用墙钟，避免系统休眠后
+        // 单调钟不计休眠时长导致单机 worker 误熔断。
         $mono = $wall;
-        $target = new IdNodeTarget('mysql', 'standalone', 'local', 'local', '127.0.0.1', 1);
+        $target = new IdNodeTarget('mysql', 'standalone', 'local', 'standalone', '127.0.0.1', 1);
 
         return new LeaseWindow(
             $nodeId,
@@ -43,7 +45,7 @@ final class StandaloneNodeCommand extends IdNodeCommand
 
     public function acquireAvailable(): ?LeaseWindow
     {
-        throw new SnowflakeConfigException('standalone id generator uses the fixed process slot only');
+        throw new SnowflakeConfigException('单机最小发号模式仅允许按进程槽位分配节点');
     }
 
     public function renew(LeaseWindow $window): LeaseWindow
@@ -57,6 +59,6 @@ final class StandaloneNodeCommand extends IdNodeCommand
 
     public function assertProductionAdmission(): void
     {
-        throw new SnowflakeConfigException('standalone id generator must never enter production admission');
+        throw new SnowflakeConfigException('单机最小发号模式禁止用于生产准入，请配置 fixed/lease 与独立见证');
     }
 }

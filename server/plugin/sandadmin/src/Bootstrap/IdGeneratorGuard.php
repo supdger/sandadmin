@@ -14,12 +14,14 @@ use Sandadmin\Infra\Id\IdNodeCommand;
 use Sandadmin\Infra\Id\IdNodeStoreFactory;
 use Sandadmin\Infra\Id\LeasedSnowflake;
 use Sandadmin\Infra\Id\LeaseWindow;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Id\SnowflakeConfig;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeNodePlan;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
+use Sandadmin\Infra\Id\StandaloneNodeCommand;
 use Sandadmin\Infra\Id\WorkermanIdHooks;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 use Webman\Bootstrap;
@@ -56,13 +58,21 @@ final class IdGeneratorGuard implements Bootstrap
         $hooks ??= new WorkermanIdHooks();
         $injectedCommand = $command;
         $rawIdgen = $idgenConfig ?? self::idgenConfig();
-        if (($rawIdgen['allocation_mode'] ?? '') === '') {
-            if (!self::hasExplicitIdgenConfig($rawIdgen) && self::standaloneFallbackAllowed()) {
-                self::startStandalone($worker, $processConfig, $pluginConfig, $hooks);
+        $mode = is_string($rawIdgen['allocation_mode'] ?? null) ? trim($rawIdgen['allocation_mode']) : '';
+        if ($mode === 'standalone') {
+            self::startStandalone($worker, $rawIdgen, $processConfig, $pluginConfig, $hooks);
+
+            return;
+        }
+        if ($mode === '') {
+            // SAND-DEV-BEGIN
+            if (!self::hasExplicitIdgenConfig($rawIdgen) && self::localDevFallbackAllowed()) {
+                self::startLocalDev($worker, $processConfig, $pluginConfig, $hooks);
 
                 return;
             }
-            // 未选择 fixed/lease 且不属于单机非生产部署时，发号能力未启用；Runtime::next 仍 fail-closed。
+            // SAND-DEV-END
+            // 未选择 standalone/fixed/lease 且不属于单机开发构建时，发号能力未启用；Runtime::next 仍 fail-closed。
             return;
         }
         try {
@@ -133,10 +143,12 @@ final class IdGeneratorGuard implements Bootstrap
             return;
         }
         $hooks->addTimer(self::RETRY_SECONDS, static function () use ($worker, $idgenConfig, $processConfig, $pluginConfig, $hooks, $command): void {
-            if (SnowflakeRuntime::hasGenerator()) {
-                return;
+            if (!SnowflakeRuntime::hasGenerator()) {
+                self::start($worker, $idgenConfig, $processConfig, $pluginConfig, $hooks, $command, true);
             }
-            self::start($worker, $idgenConfig, $processConfig, $pluginConfig, $hooks, $command, true);
+            if (SnowflakeRuntime::hasGenerator() && !LegacyIdPolicy::isReady()) {
+                LegacyIdGuard::start($worker, null, $hooks, true);
+            }
         });
     }
 
@@ -188,18 +200,17 @@ final class IdGeneratorGuard implements Bootstrap
     }
 
     /**
-     * 任一发号键显式配置都不算空白默认；残缺配置不得被单机兜底吞掉。
+     * 任一集群发号键显式配置都不算单机空白配置；残缺或混配配置不得被单机模式吞掉。
      *
      * @param array<mixed> $config
      */
-    private static function hasExplicitIdgenConfig(array $config): bool
+    private static function hasClusterIdgenConfig(array $config): bool
     {
         foreach ([
             'domain_key',
             'deployment_key',
             'node_range',
             'node_id',
-            'max_clock_backwards_ms',
             'registry_url',
             'witness_url',
             'witness_ca',
@@ -219,10 +230,117 @@ final class IdGeneratorGuard implements Bootstrap
         return false;
     }
 
-    /** 空白发号配置只允许非生产单实例单机兜底；生产与多实例仍 fail-closed。 */
-    private static function standaloneFallbackAllowed(): bool
+    private static function isSingleInstance(): bool
     {
-        if (self::isProduction()) {
+        $env = getenv('SANDADMIN_INSTANCES');
+        $value = $env === false ? ($_ENV['SANDADMIN_INSTANCES'] ?? null) : $env;
+        if (!is_string($value) && !is_int($value)) {
+            return false;
+        }
+
+        return trim((string) $value) === '1';
+    }
+
+    /**
+     * 正式发布包单机最小发号装配：显式 allocation_mode=standalone，严格限制非生产且单实例。
+     *
+     * @param array<mixed> $rawIdgen
+     * @param array<mixed>|null $processConfig
+     * @param array<mixed>|null $pluginConfig
+     */
+    private static function startStandalone(
+        mixed $worker,
+        array $rawIdgen,
+        ?array $processConfig,
+        ?array $pluginConfig,
+        IdWorkerHooks $hooks,
+    ): void {
+        try {
+            if (self::isProduction()) {
+                throw new SnowflakeConfigException('生产环境禁止使用 standalone 单机发号模式，请配置 fixed/lease 与独立见证');
+            }
+            if (!self::isSingleInstance()) {
+                throw new SnowflakeConfigException('standalone 单机发号模式要求 SANDADMIN_INSTANCES=1，多实例或未声明单实例禁止启动');
+            }
+            if (self::hasClusterIdgenConfig($rawIdgen)) {
+                throw new SnowflakeConfigException('standalone 单机发号模式禁止混配集群发号参数');
+            }
+            $maxBackwardsMs = self::standaloneBackwardsMs($rawIdgen['max_clock_backwards_ms'] ?? null);
+            $plan = SnowflakeNodePlan::fromConfigs(
+                $processConfig ?? self::processConfig(),
+                $pluginConfig ?? self::pluginConfig(),
+            );
+            if ($plan->workerTotal > SnowflakeGenerator::NODE_MAX + 1) {
+                throw new SnowflakeConfigException('单机发号进程总数超出雪花节点号上限，启动拒绝');
+            }
+            [$processName, $workerId] = self::workerIdentity($worker);
+            $nodeId = $plan->resolveNodeId(0, $processName, $workerId);
+            $command = new StandaloneNodeCommand();
+            self::mountStandalone($command, $command->acquire($nodeId), $maxBackwardsMs);
+        } catch (SnowflakeConfigException|SnowflakeUnavailableException $error) {
+            self::rejectStartup($worker, $hooks, $error);
+        } catch (\Throwable $error) {
+            self::rejectStartup($worker, $hooks, new SnowflakeConfigException('单机发号器初始化失败，启动拒绝', 0, $error), '单机发号器初始化失败');
+        }
+    }
+
+    private static function standaloneBackwardsMs(mixed $value): int
+    {
+        if ($value === null || (is_string($value) && trim($value) === '')) {
+            return 10;
+        }
+        if (is_int($value)) {
+            $ms = $value;
+        } elseif (is_string($value) && preg_match('/^\d+$/', trim($value)) === 1) {
+            $ms = (int) trim($value);
+        } else {
+            throw new SnowflakeConfigException('idgen.max_clock_backwards_ms 必须是 1..100 的整数毫秒，推荐值 10');
+        }
+        if ($ms < 1 || $ms > SnowflakeConfig::NEXT_WAIT_MS) {
+            throw new SnowflakeConfigException('idgen.max_clock_backwards_ms 必须是 1..100 的整数毫秒，推荐值 10');
+        }
+
+        return $ms;
+    }
+
+    private static function mountStandalone(StandaloneNodeCommand $command, LeaseWindow $window, int $maxBackwardsMs): void
+    {
+        $pid = getmypid();
+        if (!is_int($pid)) {
+            throw new SnowflakeConfigException('无法确认当前 worker 进程号，启动拒绝');
+        }
+        $wallClock = static fn (): int => (int) floor(microtime(true) * 1000);
+        SnowflakeRuntime::mount(new LeasedSnowflake(
+            new SnowflakeGenerator($window->nodeId),
+            $window,
+            $command,
+            $maxBackwardsMs,
+            $pid,
+            $wallClock,
+            $wallClock,
+        ));
+    }
+
+    // SAND-DEV-BEGIN
+    /**
+     * 任一发号键显式配置都不算空白默认；残缺配置不得被本地兜底吞掉。
+     *
+     * @param array<mixed> $config
+     */
+    private static function hasExplicitIdgenConfig(array $config): bool
+    {
+        if (self::hasClusterIdgenConfig($config)) {
+            return true;
+        }
+        $backwards = $config['max_clock_backwards_ms'] ?? null;
+
+        return (is_string($backwards) && trim($backwards) !== '') || (!is_string($backwards) && $backwards !== null);
+    }
+
+    /** 空白发号配置只允许源码开发构建的单实例本地兜底；生产与多实例仍 fail-closed。 */
+    private static function localDevFallbackAllowed(): bool
+    {
+        if (!class_exists(\Sandadmin\Infra\DevBuild::class) || !\Sandadmin\Infra\DevBuild::enabled() || self::isProduction()) {
             return false;
         }
         $env = getenv('SANDADMIN_INSTANCES');
@@ -245,7 +363,7 @@ final class IdGeneratorGuard implements Bootstrap
      * @param array<mixed>|null $processConfig
      * @param array<mixed>|null $pluginConfig
      */
-    private static function startStandalone(
+    private static function startLocalDev(
         mixed $worker,
         ?array $processConfig,
         ?array $pluginConfig,
@@ -258,24 +376,24 @@ final class IdGeneratorGuard implements Bootstrap
             );
             [$processName, $workerId] = self::workerIdentity($worker);
             $nodeId = $plan->resolveNodeId(0, $processName, $workerId);
-            $command = new \Sandadmin\Infra\Id\StandaloneNodeCommand();
-            self::mountStandalone($command, $command->acquire($nodeId));
+            $command = new \Sandadmin\Infra\Id\DevNodeCommand();
+            self::mountDev($command, $command->acquire($nodeId));
         } catch (SnowflakeConfigException|SnowflakeUnavailableException $error) {
             self::rejectStartup($worker, $hooks, $error);
         } catch (\Throwable $error) {
-            self::rejectStartup($worker, $hooks, new SnowflakeConfigException('单机发号器初始化失败，启动拒绝', 0, $error), '单机发号器初始化失败');
+            self::rejectStartup($worker, $hooks, new SnowflakeConfigException('单机开发发号器初始化失败，启动拒绝', 0, $error), '单机开发发号器初始化失败');
         }
     }
 
-    /** 单机许可没有外部租约可续或可释放；进程退出时许可随内存消失。 */
-    private static function mountStandalone(\Sandadmin\Infra\Id\StandaloneNodeCommand $command, LeaseWindow $window): void
+    /** 单机开发许可没有外部租约可续或可释放；进程退出时许可随内存消失。 */
+    private static function mountDev(\Sandadmin\Infra\Id\DevNodeCommand $command, LeaseWindow $window): void
     {
         $pid = getmypid();
         if (!is_int($pid)) {
             throw new SnowflakeConfigException('无法确认当前 worker 进程号，启动拒绝');
         }
-        // 单机许可没有外部租约截止；这里单调钟与墙钟同轨，只为保留统一
-        // LeasedSnowflake 外壳。Linux 挂起后真单调钟不计休眠，会把本机 worker 误熔断。
+        // 单机开发许可没有外部租约截止；这里单调钟与墙钟同轨，只为保留统一
+        // LeasedSnowflake 外壳。Linux 挂起后真单调钟不计休眠，会把本机开发 worker 误熔断。
         $wallClock = static fn (): int => (int) floor(microtime(true) * 1000);
         SnowflakeRuntime::mount(new LeasedSnowflake(
             new SnowflakeGenerator($window->nodeId),
@@ -287,6 +405,7 @@ final class IdGeneratorGuard implements Bootstrap
             $wallClock,
         ));
     }
+    // SAND-DEV-END
 
     /** 装配 worker/受控 CLI 共用的一次性专用租约协调器；返回前不发起网络或数据库写。 */
     public static function command(SnowflakeConfig $config): IdNodeCommand

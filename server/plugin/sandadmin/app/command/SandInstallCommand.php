@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace plugin\sandadmin\app\command;
 
 use Sandadmin\Infra\Migration\MigrationCommand;
+use Sandadmin\Module\Auth\AdminInitializer;
 use Sandadmin\Module\Setup\SetupLock;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -147,24 +148,30 @@ final class SandInstallCommand extends Command
 
         $admin = $this->adminAnswers($input, $output);
         try {
-            $result = InstallAdmin::create(
-                $pdo,
+            $dbal = InstallEnvironment::connectDbal($env);
+            $result = (new AdminInitializer($dbal))->initialize(
                 $admin['username'],
+                $admin['password'],
                 $admin['phone'],
                 $admin['nickname'],
-                $admin['password'],
             );
-            SetupLock::writeCompletion(InstallEnvironment::serverRoot(), $result['user_id']);
+            $userId = $result['user_id'];
+            if (!is_int($userId) || $userId < 1) {
+                throw new \RuntimeException('初始管理员编号缺失，安装落锁失败');
+            }
+            SetupLock::writeCompletion(InstallEnvironment::serverRoot(), $userId);
         } catch (\Throwable $error) {
             $output->writeln('<error>FAIL 初始管理员创建或安装落锁失败：' . $error->getMessage() . '</error>');
             $output->writeln('处理：修正参数后重跑同一条命令；已有管理员时命令会跳过，不会覆盖密码。');
             return Command::FAILURE;
         }
 
-        if ($result['state'] === 'skipped') {
-            $output->writeln('PASS 初始管理员已存在，按要求跳过且不覆盖密码（用户编号 ' . $result['user_id'] . '）');
+        if (!$result['created']) {
+            $existing = $result['existing_username'];
+            $label = is_string($existing) && $existing !== '' ? $existing : (string) ($result['user_id'] ?? '已有账号');
+            $output->writeln('PASS 初始管理员已存在，按要求跳过且不覆盖密码（' . $label . '）');
         } else {
-            $output->writeln('PASS 初始管理员已创建（用户编号 ' . $result['user_id'] . '）');
+            $output->writeln('PASS 初始管理员已创建（用户编号 ' . ($result['user_id'] ?? 0) . '）');
             if (!$admin['password_from_option']) {
                 $output->writeln('<comment>初始密码只显示这一次：' . $admin['password'] . '</comment>');
                 $output->writeln('请立即复制保存；登录后再改成自己的密码。');

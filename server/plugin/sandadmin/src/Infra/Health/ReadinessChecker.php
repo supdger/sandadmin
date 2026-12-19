@@ -16,6 +16,7 @@ use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationLedger;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 
 /**
@@ -47,7 +48,13 @@ final class ReadinessChecker
         $this->databaseProbe = Closure::fromCallable($databaseProbe);
         $this->migrationProbe = Closure::fromCallable($migrationProbe);
         $this->redisProbe = $redisProbe === null ? null : Closure::fromCallable($redisProbe);
-        $this->idGeneratorProbe = $idGeneratorProbe === null ? SnowflakeRuntime::isReady(...) : Closure::fromCallable($idGeneratorProbe);
+        $this->idGeneratorProbe = $idGeneratorProbe === null ? self::defaultIdGeneratorReady(...) : Closure::fromCallable($idGeneratorProbe);
+    }
+
+    /** 发号许可与存量编号策略作为同一组运行依赖同步校验，缺一即未就绪。 */
+    private static function defaultIdGeneratorReady(): bool
+    {
+        return SnowflakeRuntime::isReady() && LegacyIdPolicy::isReady();
     }
 
     public static function fromWebman(): ?self
