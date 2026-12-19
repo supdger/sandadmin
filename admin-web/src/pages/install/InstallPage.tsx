@@ -38,7 +38,7 @@ interface InstallDraft extends DatabaseInput {
 }
 
 const STEP_ENV = 0;
-const STEP_DATA = 1;
+const STEP_FORM = 1;
 const STEP_FINISH = 2;
 
 const USERNAME_RE = /^[A-Za-z0-9_]{4,20}$/;
@@ -321,14 +321,14 @@ export default function InstallPage() {
           ) : null}
           <div className="flex justify-between">
             <Button onClick={() => void envQuery.refetch()}>{t('env.retry')}</Button>
-            <Button theme="solid" type="primary" disabled={!envAllOk} onClick={() => setCurrent(STEP_DATA)}>
+            <Button theme="solid" type="primary" disabled={!envAllOk} onClick={() => setCurrent(STEP_FORM)}>
               {t('actions.next')}
             </Button>
           </div>
         </div>
       ) : null}
 
-      {current === STEP_DATA ? (
+      {current === STEP_FORM ? (
         <div className="flex flex-col gap-5">
           <div>
             <Typography.Title heading={6} style={{ margin: '0 0 4px' }}>
@@ -450,7 +450,7 @@ export default function InstallPage() {
             <Typography.Text type="secondary" size="small">{t('finish.installing')}</Typography.Text>
           ) : null}
           <div className="flex justify-between">
-            <Button disabled={installing} onClick={() => setCurrent(STEP_DATA)}>{t('actions.prev')}</Button>
+            <Button disabled={installing} onClick={() => setCurrent(STEP_FORM)}>{t('actions.prev')}</Button>
             <Button theme="solid" type="primary" loading={installing} onClick={() => void beginInstall()}>
               {installError ? t('finish.retry') : t('finish.start')}
             </Button>

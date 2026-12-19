@@ -44,7 +44,7 @@ function renderInstall() {
   return router;
 }
 
-async function walkToDataStep() {
+async function walkToFormStep() {
   const user = userEvent.setup();
   await screen.findByText('PHP 版本');
   await user.click(screen.getByRole('button', { name: '下一步' }));
@@ -126,7 +126,7 @@ describe('InstallPage', () => {
 
   it('填好信息并测试连接后才能到完成安装', async () => {
     renderInstall();
-    const user = await walkToDataStep();
+    const user = await walkToFormStep();
 
     const next = screen.getByRole('button', { name: '下一步' });
     expect(next).toBeDisabled();
@@ -146,7 +146,7 @@ describe('InstallPage', () => {
   it('数据库连接失败时给出后端中文原因', async () => {
     mockedTestDatabase.mockRejectedValue(backendError('数据库连不上，请检查主机和账号'));
     renderInstall();
-    const user = await walkToDataStep();
+    const user = await walkToFormStep();
     await fillValidForm(user);
 
     await user.click(screen.getByRole('button', { name: '测试连接' }));
@@ -157,7 +157,7 @@ describe('InstallPage', () => {
 
   it('密码不合规或两次不一样时不能继续', async () => {
     renderInstall();
-    const user = await walkToDataStep();
+    const user = await walkToFormStep();
 
     await user.type(screen.getByPlaceholderText('11 位手机号'), '13900001111');
     await user.type(screen.getByPlaceholderText('比如 系统管理员'), '系统管理员');
@@ -175,7 +175,7 @@ describe('InstallPage', () => {
 
   it('一键安装成功后自动去登录页', async () => {
     const router = renderInstall();
-    const user = await walkToDataStep();
+    const user = await walkToFormStep();
     await fillValidForm(user);
     await user.click(screen.getByRole('button', { name: '测试连接' }));
     await screen.findByText('连接成功：pgsql 15.8');
@@ -199,7 +199,7 @@ describe('InstallPage', () => {
   it('安装失败时显示原因并允许重试', async () => {
     mockedInstall.mockRejectedValue(backendError('已有安装正在进行，请稍等片刻后再试', 'SETUP_IN_PROGRESS'));
     renderInstall();
-    const user = await walkToDataStep();
+    const user = await walkToFormStep();
     await fillValidForm(user);
     await user.click(screen.getByRole('button', { name: '测试连接' }));
     await screen.findByText('连接成功：pgsql 15.8');

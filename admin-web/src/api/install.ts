@@ -6,7 +6,7 @@ import { AdminApiError } from '@/lib/adminClient';
 
 /** 首次安装接口不走 /api/admin/v1；未安装时后台还没有会话、权限和 v1 依赖。 */
 
-const envCheckItemSchema = z.object({
+const envItemSchema = z.object({
   key: z.string(),
   name: z.string(),
   ok: z.boolean(),
@@ -21,7 +21,7 @@ const statusSchema = z.object({
 
 const envCheckSchema = z.object({
   passed: z.boolean(),
-  items: z.array(envCheckItemSchema),
+  items: z.array(envItemSchema),
 });
 
 const testDbSchema = z.object({
