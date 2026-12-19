@@ -56,6 +56,7 @@ export function CasesPage() {
   const queryClient = useQueryClient();
   const canCreate = useCan('lvxu:case:create');
   const canUpdate = useCan('lvxu:case:update');
+  const canAssistant = useCan('lvxu:assistant:chat');
 
   const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
@@ -165,9 +166,11 @@ export function CasesPage() {
               {t('cases.actions.edit')}
             </Button>
           ) : null}
-          <Button size="small" theme="borderless" type="primary" onClick={() => openAssistant(item)}>
-            {t('cases.actions.assistant')}
-          </Button>
+          {canAssistant ? (
+            <Button size="small" theme="borderless" type="primary" onClick={() => openAssistant(item)}>
+              {t('cases.actions.assistant')}
+            </Button>
+          ) : null}
         </div>
       ),
     },

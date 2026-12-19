@@ -53,7 +53,7 @@ function LocationProbe() {
   return <div data-testid="location">{location.pathname}{location.search}</div>;
 }
 
-function seedAdminMe(queryClient: QueryClient) {
+function seedAdminMe(queryClient: QueryClient, permissions: string[] = ['*']) {
   queryClient.setQueryData(ME_QUERY_KEY, {
     id: '1',
     username: 'admin',
@@ -66,7 +66,7 @@ function seedAdminMe(queryClient: QueryClient) {
     is_admin: true,
     is_super: true,
     must_change_password: false,
-    permissions: ['*'],
+    permissions,
     dept_id: '1',
     dept_name: null,
     post_id: null,
@@ -78,9 +78,9 @@ function seedAdminMe(queryClient: QueryClient) {
   });
 }
 
-function renderPage(entry = '/lvxu/cases') {
+function renderPage(entry = '/lvxu/cases', permissions: string[] = ['*']) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  seedAdminMe(queryClient);
+  seedAdminMe(queryClient, permissions);
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[entry]}>
@@ -223,6 +223,15 @@ describe('CasesPage', () => {
         next_deadline_time: originalDeadline,
       });
     });
+  });
+
+  it('没有 AI 助手权限时不提供会进 403 的入口', async () => {
+    setToken('mock-admin-token');
+    useCasesHandlers();
+    renderPage('/lvxu/cases', ['lvxu:case:index']);
+
+    expect(await screen.findByText('（2026）鲁0202民初1001号')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'AI 助手' })).not.toBeInTheDocument();
   });
 
   it('AI 助手按钮带案号跳到律序工作台', async () => {
