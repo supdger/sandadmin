@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace plugin\sandadmin\app\command;
 
 use Sandadmin\Infra\Migration\MigrationCommand;
+use Sandadmin\Module\Setup\SetupToken;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -140,11 +141,52 @@ final class SandInstallCommand extends Command
             }
         }
 
+        $this->writeInstallLock((int) $result['user_id']);
+        SetupToken::destroy(InstallEnvironment::serverRoot());
+
         $port = (int) ($env['SANDADMIN_SERVER_PORT'] ?? InstallEnvironment::DEFAULT_PORT);
         $output->writeln('<info>安装完成。启动：cd server && php start.php start -d；后台入口：http://127.0.0.1:' . $port . '</info>');
         $output->writeln('注意：单机最小配置使用 APP_ENV=local 和本机文件存储；要严格生产模式，还需按 DEPLOYMENT.md 配数据库 TLS、站点源和独立发号见证。');
 
         return Command::SUCCESS;
+    }
+
+    /** CLI 安装完成同步写入 runtime/install.lock（0600），与网页安装向导共用同一锁定口径。 */
+    private function writeInstallLock(int $userId): void
+    {
+        $runtime = InstallEnvironment::serverRoot() . '/runtime';
+        if (!is_dir($runtime) && !@mkdir($runtime, 0775, true) && !is_dir($runtime)) {
+            return;
+        }
+        $path = $runtime . '/install.lock';
+        $payload = json_encode([
+            'installed_at' => gmdate('c'),
+            'host_version' => '1.0.0',
+            'admin_user_id' => $userId,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($payload)) {
+            return;
+        }
+        $temporary = $path . '.tmp-' . bin2hex(random_bytes(8));
+        $oldUmask = umask(0077);
+        try {
+            $handle = @fopen($temporary, 'xb');
+            if ($handle === false) {
+                return;
+            }
+            try {
+                fwrite($handle, $payload . "\n");
+            } finally {
+                fclose($handle);
+            }
+            @chmod($temporary, 0600);
+            @rename($temporary, $path);
+        } finally {
+            umask($oldUmask);
+            if (is_file($temporary)) {
+                @unlink($temporary);
+            }
+        }
     }
 
     private function basicPreflight(OutputInterface $output): bool

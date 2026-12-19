@@ -9,12 +9,11 @@ namespace Sandadmin\Tests\Integration\Module\Setup;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use PDO;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
-use Sandadmin\Module\Setup\InitialAdmin;
+use Sandadmin\Module\Auth\AdminInitializer;
 
-/** 初始管理员真实双库写入：网页安装与命令行安装共用同一套幂等语义。 */
+/** 初始管理员真实双库写入：网页安装与命令行安装统一复用内核 AdminInitializer。 */
 final class InitialAdminIntegrationTest extends TestCase
 {
     private Connection $conn;
@@ -43,22 +42,27 @@ final class InitialAdminIntegrationTest extends TestCase
         }
     }
 
-    public function testCreatesAdminOnceAndMarksInstallationComplete(): void
+    public function testCreatesAdminOnceBindsSuperRoleAndMarksInstallationComplete(): void
     {
-        $pdo = $this->pdo();
+        $initializer = new AdminInitializer($this->conn);
         $password = 'Aa1' . bin2hex(random_bytes(6));
 
-        $created = InitialAdmin::create($pdo, 'admin', '13900001111', '管理员', $password);
-        self::assertSame('created', $created['state']);
+        $created = $initializer->initialize('admin', $password, '13900001111', '管理员');
+        self::assertTrue($created['created']);
+        self::assertIsInt($created['user_id']);
         self::assertGreaterThan(0, $created['user_id']);
 
         $hash = $this->conn->fetchOne('SELECT password_hash FROM sand_system_user WHERE id = ?', [$created['user_id']]);
         self::assertIsString($hash);
         self::assertTrue(password_verify($password, $hash));
         self::assertSame('completed', $this->conn->fetchOne('SELECT setup_state FROM sand_system_installation WHERE id = 1'));
+        self::assertSame(
+            1,
+            $this->countRows('SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_role r ON r.id = ur.role_id WHERE r.is_super'),
+        );
 
-        $repeated = InitialAdmin::create($pdo, 'admin', '13900001111', '管理员', 'Bb2' . bin2hex(random_bytes(6)));
-        self::assertSame('skipped', $repeated['state']);
+        $repeated = $initializer->initialize('admin', 'Bb2' . bin2hex(random_bytes(6)), '13900001111', '管理员');
+        self::assertFalse($repeated['created']);
         self::assertSame($created['user_id'], $repeated['user_id']);
         self::assertSame(1, $this->countRows('SELECT COUNT(*) FROM sand_system_user'));
         self::assertSame(1, $this->countRows('SELECT COUNT(*) FROM sand_system_dept'));
@@ -66,8 +70,9 @@ final class InitialAdminIntegrationTest extends TestCase
 
     public function testWeakPasswordIsRejectedBeforeAnyWrite(): void
     {
+        $initializer = new AdminInitializer($this->conn);
         try {
-            InitialAdmin::create($this->pdo(), 'admin', '13900001111', '管理员', 'short');
+            $initializer->initialize('admin', 'password1234', '13900001111', '管理员');
             self::fail('弱密码必须被拒绝');
         } catch (\InvalidArgumentException) {
             self::addToAssertionCount(1);
@@ -83,13 +88,5 @@ final class InitialAdminIntegrationTest extends TestCase
         self::assertIsNumeric($count);
 
         return (int) $count;
-    }
-
-    private function pdo(): PDO
-    {
-        $native = $this->conn->getNativeConnection();
-        self::assertInstanceOf(PDO::class, $native);
-
-        return $native;
     }
 }

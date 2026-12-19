@@ -30,6 +30,8 @@ import { env } from '@/config/env';
 import { isAdminApiError } from '@/lib/adminClient';
 
 interface InstallDraft extends DatabaseInput {
+  setup_token: string;
+  site_origin: string;
   admin_username: string;
   admin_phone: string;
   admin_nickname: string;
@@ -47,7 +49,32 @@ const PASSWORD_LETTER_RE = /[A-Za-z]/;
 const PASSWORD_DIGIT_RE = /\d/;
 
 function validPassword(value: string): boolean {
-  return value.length >= 10 && PASSWORD_LETTER_RE.test(value) && PASSWORD_DIGIT_RE.test(value);
+  return value.length >= 12 && PASSWORD_LETTER_RE.test(value) && PASSWORD_DIGIT_RE.test(value);
+}
+
+function validSiteOrigin(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === '') {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.origin === trimmed &&
+      parsed.username === '' &&
+      parsed.password === ''
+    );
+  } catch {
+    return false;
+  }
+}
+
+function defaultSiteOrigin(): string {
+  if (typeof window !== 'undefined' && validSiteOrigin(window.location.origin)) {
+    return window.location.origin;
+  }
+  return 'http://127.0.0.1:8791';
 }
 
 function databaseInput(draft: InstallDraft): DatabaseInput {
@@ -58,10 +85,6 @@ function databaseInput(draft: InstallDraft): DatabaseInput {
     db_name: draft.db_name.trim(),
     db_user: draft.db_user.trim(),
     db_password: draft.db_password,
-    db_tls_mode: draft.db_tls_mode ?? '',
-    db_tls_ca: draft.db_tls_ca?.trim() ?? '',
-    db_tls_cert: draft.db_tls_cert?.trim() ?? '',
-    db_tls_key: draft.db_tls_key?.trim() ?? '',
   };
 }
 
@@ -81,6 +104,8 @@ export default function InstallPage() {
 
   const [current, setCurrent] = useState(STEP_ENV);
   const [draft, setDraft] = useState<InstallDraft>({
+    setup_token: '',
+    site_origin: defaultSiteOrigin(),
     db_type: 'pgsql',
     db_host: '127.0.0.1',
     db_port: '5432',
@@ -93,7 +118,6 @@ export default function InstallPage() {
     admin_password: '',
     confirm_password: '',
   });
-  const [showTls, setShowTls] = useState(false);
   const [testState, setTestState] = useState<{
     status: 'idle' | 'testing' | 'success' | 'error';
     fingerprint: string;
@@ -137,6 +161,8 @@ export default function InstallPage() {
     portNumber <= 65535 &&
     dbInput.db_name !== '' &&
     dbInput.db_user !== '';
+  const tokenValid = draft.setup_token.trim() !== '';
+  const siteOriginValid = validSiteOrigin(draft.site_origin);
   const usernameValid = USERNAME_RE.test(draft.admin_username.trim());
   const phoneValid = PHONE_RE.test(draft.admin_phone.trim());
   const nicknameValid =
@@ -145,7 +171,7 @@ export default function InstallPage() {
   const confirmMatches = draft.admin_password === draft.confirm_password;
   const adminValid = usernameValid && phoneValid && nicknameValid && passwordValid && confirmMatches;
   const connectionTested = testState.status === 'success' && testState.fingerprint === fingerprint;
-  const canContinue = databaseValid && adminValid && connectionTested;
+  const canContinue = tokenValid && siteOriginValid && databaseValid && adminValid && connectionTested;
 
   const updateDraft = (patch: Partial<InstallDraft>) => {
     setDraft((old) => ({ ...old, ...patch }));
@@ -166,7 +192,7 @@ export default function InstallPage() {
   const runConnectionTest = async () => {
     setTestState({ status: 'testing', fingerprint, message: '' });
     try {
-      const result = await testDatabase(dbInput);
+      const result = await testDatabase(dbInput, draft.setup_token.trim());
       setTestState({
         status: 'success',
         fingerprint,
@@ -185,13 +211,17 @@ export default function InstallPage() {
     setInstallError(null);
     setInstalling(true);
     try {
-      const result = await installSystem({
-        ...dbInput,
-        admin_username: draft.admin_username.trim(),
-        admin_phone: draft.admin_phone.trim(),
-        admin_nickname: draft.admin_nickname.trim(),
-        admin_password: draft.admin_password,
-      });
+      const result = await installSystem(
+        {
+          ...dbInput,
+          site_origin: draft.site_origin.trim(),
+          admin_username: draft.admin_username.trim(),
+          admin_phone: draft.admin_phone.trim(),
+          admin_nickname: draft.admin_nickname.trim(),
+          admin_password: draft.admin_password,
+        },
+        draft.setup_token.trim(),
+      );
       setRestartNeeded(!result.reload_signaled);
       setFinishMessage(result.message);
       setInstallDone(true);
@@ -341,6 +371,27 @@ export default function InstallPage() {
         <div className="flex flex-col gap-5">
           <div>
             <Typography.Title heading={6} style={{ margin: '0 0 4px' }}>
+              {t('security.title')}
+            </Typography.Title>
+            <Typography.Text type="secondary" size="small">
+              {t('security.tip')}
+            </Typography.Text>
+          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('security.token')}</Typography.Text>
+              <Input value={draft.setup_token} placeholder={t('security.tokenPlaceholder')} onChange={(value) => updateDraft({ setup_token: value })} />
+              {fieldError(!tokenValid, t('security.tokenRule'))}
+            </label>
+            <label className="flex flex-col gap-1">
+              <Typography.Text strong size="small">{t('security.siteOrigin')}</Typography.Text>
+              <Input value={draft.site_origin} placeholder={t('security.siteOriginPlaceholder')} onChange={(value) => updateDraft({ site_origin: value })} />
+              {fieldError(!siteOriginValid, t('security.siteOriginRule'))}
+            </label>
+          </div>
+
+          <div>
+            <Typography.Title heading={6} style={{ margin: '0 0 4px' }}>
               {t('database.title')}
             </Typography.Title>
             <Typography.Text type="secondary" size="small">
@@ -380,43 +431,11 @@ export default function InstallPage() {
               <Input type="password" value={draft.db_password} placeholder={t('database.passwordPlaceholder')} onChange={(value) => updateDraft({ db_password: value })} />
             </label>
           </div>
-          <div className="flex flex-col gap-3">
-            <div>
-              <Button theme="borderless" type="tertiary" onClick={() => setShowTls((old) => !old)}>
-                {showTls ? t('tls.hide') : t('tls.advanced')}
-              </Button>
-              {showTls ? (
-                <Typography.Text type="secondary" size="small">
-                  {t('tls.tip')}
-                </Typography.Text>
-              ) : null}
-            </div>
-            {showTls ? (
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <label className="flex flex-col gap-1">
-                  <Typography.Text strong size="small">{t('tls.mode')}</Typography.Text>
-                  <Select value={draft.db_tls_mode ?? ''} onChange={(value) => updateDraft({ db_tls_mode: String(value) === 'verify-full' ? 'verify-full' : '' })}>
-                    <Select.Option value="">{t('tls.automatic')}</Select.Option>
-                    <Select.Option value="verify-full">{t('tls.verifyFull')}</Select.Option>
-                  </Select>
-                </label>
-                <label className="flex flex-col gap-1">
-                  <Typography.Text strong size="small">{t('tls.ca')}</Typography.Text>
-                  <Input value={draft.db_tls_ca ?? ''} placeholder={t('tls.pathPlaceholder')} onChange={(value) => updateDraft({ db_tls_ca: value })} />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <Typography.Text strong size="small">{t('tls.cert')}</Typography.Text>
-                  <Input value={draft.db_tls_cert ?? ''} placeholder={t('tls.certPlaceholder')} onChange={(value) => updateDraft({ db_tls_cert: value })} />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <Typography.Text strong size="small">{t('tls.key')}</Typography.Text>
-                  <Input value={draft.db_tls_key ?? ''} placeholder={t('tls.keyPlaceholder')} onChange={(value) => updateDraft({ db_tls_key: value })} />
-                </label>
-              </div>
-            ) : null}
-          </div>
+          <Typography.Text type="secondary" size="small">
+            {t('tls.cliOnlyTip')}
+          </Typography.Text>
           <div className="flex flex-wrap items-center gap-3">
-            <Button theme="solid" type="primary" disabled={!databaseValid} loading={testState.status === 'testing'} onClick={() => void runConnectionTest()}>
+            <Button theme="solid" type="primary" disabled={!databaseValid || !tokenValid} loading={testState.status === 'testing'} onClick={() => void runConnectionTest()}>
               {testState.status === 'testing' ? t('database.testing') : t('database.test')}
             </Button>
             {connectionTested ? (
@@ -480,6 +499,7 @@ export default function InstallPage() {
           </Typography.Text>
           <Descriptions
             data={[
+              { key: t('finish.siteOrigin'), value: draft.site_origin.trim() },
               { key: t('finish.databaseType'), value: draft.db_type === 'mysql' ? 'MySQL' : 'PostgreSQL' },
               { key: t('finish.databaseHost'), value: `${draft.db_host}:${draft.db_port}` },
               { key: t('finish.databaseName'), value: draft.db_name },

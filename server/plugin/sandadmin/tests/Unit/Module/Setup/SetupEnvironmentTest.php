@@ -28,8 +28,10 @@ final class SetupEnvironmentTest extends TestCase
         self::assertSame('/etc/db-ca.pem', $values['DB_TLS_CA'] ?? null);
     }
 
-    public function testExistingDeploymentValuesArePreserved(): void
+    public function testExistingDeploymentKeysAndValidSecretsArePreserved(): void
     {
+        $existingCrypto = 'v1=' . base64_encode(str_repeat('k', 32));
+        $existingHmac = base64_encode(str_repeat('h', 32));
         $values = SetupEnvironment::defaultEnv(
             [
                 'DB_TYPE' => 'pgsql',
@@ -42,10 +44,16 @@ final class SetupEnvironmentTest extends TestCase
             [
                 'SANDADMIN_SERVER_PORT' => '9999',
                 'SANDADMIN_WEB_WORKERS' => '4',
-                'SAND_SITE_ORIGIN' => 'https://admin.example.com',
+                'SAND_SITE_ORIGIN' => 'https://old.example.com',
                 'APP_ENV' => 'production',
+                'SAND_CRYPTO_KEY' => $existingCrypto,
+                'DB_CURSOR_HMAC_KEY' => $existingHmac,
+                'SAND_CRYPTO_PREVIOUS_KEYS' => 'v0=oldkey',
+                'REDIS_HOST' => '10.0.0.8',
+                'REDIS_PASSWORD' => 'redis-pass',
+                'SAND_TRUSTED_PROXIES' => '10.0.0.1',
             ],
-            'http://127.0.0.1:9999',
+            'https://admin.example.com',
         );
 
         self::assertSame('9999', $values['SANDADMIN_SERVER_PORT'] ?? null);
@@ -53,9 +61,36 @@ final class SetupEnvironmentTest extends TestCase
         self::assertSame('https://admin.example.com', $values['SAND_SITE_ORIGIN'] ?? null);
         self::assertSame('production', $values['APP_ENV'] ?? null);
         self::assertSame('db.internal', $values['DB_HOST'] ?? null);
+        self::assertSame($existingCrypto, $values['SAND_CRYPTO_KEY'] ?? null);
+        self::assertSame($existingHmac, $values['DB_CURSOR_HMAC_KEY'] ?? null);
+        self::assertSame('v0=oldkey', $values['SAND_CRYPTO_PREVIOUS_KEYS'] ?? null);
+        self::assertSame('10.0.0.8', $values['REDIS_HOST'] ?? null);
+        self::assertSame('redis-pass', $values['REDIS_PASSWORD'] ?? null);
+        self::assertSame('10.0.0.1', $values['SAND_TRUSTED_PROXIES'] ?? null);
     }
 
-    public function testSiteOriginReferenceIsResolved(): void
+    public function testInvalidExistingSecretsAreReplacedWithValidRandomKeys(): void
+    {
+        $values = SetupEnvironment::defaultEnv(
+            [],
+            [
+                'SAND_CRYPTO_KEY' => 'broken',
+                'DB_CURSOR_HMAC_KEY' => 'short',
+            ],
+        );
+
+        $crypto = $values['SAND_CRYPTO_KEY'] ?? '';
+        self::assertStringStartsWith('v1=', $crypto);
+        $decodedCrypto = base64_decode(substr($crypto, 3), true);
+        self::assertIsString($decodedCrypto);
+        self::assertSame(32, strlen($decodedCrypto));
+
+        $decodedHmac = base64_decode($values['DB_CURSOR_HMAC_KEY'] ?? '', true);
+        self::assertIsString($decodedHmac);
+        self::assertSame(32, strlen($decodedHmac));
+    }
+
+    public function testSiteOriginReferenceIsResolvedWhenFormOriginOmitted(): void
     {
         $values = SetupEnvironment::defaultEnv(
             [],
@@ -63,21 +98,10 @@ final class SetupEnvironmentTest extends TestCase
                 'APP_URL' => 'https://admin.example.com',
                 'SAND_SITE_ORIGIN' => '${APP_URL}',
             ],
-            'http://127.0.0.1:8791',
+            null,
         );
 
         self::assertSame('https://admin.example.com', $values['SAND_SITE_ORIGIN'] ?? null);
-    }
-
-    public function testUnresolvedSiteOriginFallsBackToRequest(): void
-    {
-        $values = SetupEnvironment::defaultEnv(
-            [],
-            ['SAND_SITE_ORIGIN' => '${MISSING_SETUP_ORIGIN_VARIABLE}'],
-            'http://127.0.0.1:8791',
-        );
-
-        self::assertSame('http://127.0.0.1:8791', $values['SAND_SITE_ORIGIN'] ?? null);
     }
 
     public function testPresenceOnlyCsrfMarkerIsPreserved(): void
@@ -94,7 +118,7 @@ final class SetupEnvironmentTest extends TestCase
         self::assertSame('', $values['SAND_CSRF_HEADER_VALUE'] ?? null);
     }
 
-    public function testRequestOriginFillsMissingSiteOrigin(): void
+    public function testFormSiteOriginFillsSiteOrigin(): void
     {
         $values = SetupEnvironment::defaultEnv([], [], 'https://setup.example.com');
 

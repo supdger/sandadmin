@@ -36,4 +36,6 @@ return [
     Sandadmin\Bootstrap\LegacyIdGuard::class,
     // 常驻进程运行配置 schema 自检 + 内存水位回收定时器（3i P2）。
     Sandadmin\Bootstrap\RuntimeConfigGuard::class,
+    // 未安装实例启动时生成一次性安装令牌，已安装实例清理残留令牌。
+    Sandadmin\Bootstrap\SetupTokenGuard::class,
 ];

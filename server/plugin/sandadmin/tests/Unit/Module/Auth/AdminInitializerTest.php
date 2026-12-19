@@ -20,7 +20,7 @@ final class AdminInitializerTest extends TestCase
 
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('管理员密码太常见');
-        $initializer->initialize('adminuser', 'password123', '13900001111');
+        $initializer->initialize('adminuser', 'password1234', '13900001111');
     }
 
     public function testGeneratedPasswordIsLongAndMixed(): void
