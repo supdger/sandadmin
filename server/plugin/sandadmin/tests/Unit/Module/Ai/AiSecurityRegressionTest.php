@@ -76,7 +76,7 @@ final class AiSecurityRegressionTest extends TestCase
             'lvxu:assistant:chat',
             'lvxu:case:index',
         ]);
-        $noScopeActorId = $this->seedSqliteActor($conn, false, [
+        $unscopedId = $this->seedSqliteActor($conn, false, [
             'ai:knowledge:index',
             'ai:knowledge:search',
             'ai:conversation:chat',
@@ -146,7 +146,7 @@ final class AiSecurityRegressionTest extends TestCase
         self::assertSame('succeeded', $audit->events()[1]->state);
 
         // 5. 无任何获准知识库作用域的用户调用列举与检索一律 403 PERMISSION_DENIED
-        $contexts->set(new RequestContext(new AuthenticatedUser((string) $noScopeActorId, 1), 'req-no-scope'));
+        $contexts->set(new RequestContext(new AuthenticatedUser((string) $unscopedId, 1), 'req-no-scope'));
         $noScopeCol = $controller->knowledgeCollectionsIndex($this->httpRequest('GET', '/api/admin/v1/ai/knowledge/collections'));
         self::assertSame(403, $noScopeCol->getStatusCode());
         self::assertSame('PERMISSION_DENIED', $this->json($noScopeCol->rawBody())['code'] ?? null);
@@ -171,7 +171,7 @@ final class AiSecurityRegressionTest extends TestCase
     public function testMustChangePasswordBlockedInControllerAndPermissionProbe(): void
     {
         $conn = $this->sqliteAuthConnection();
-        $mustChangeActorId = $this->seedSqliteActor($conn, true, [
+        $blockedId = $this->seedSqliteActor($conn, true, [
             'ai:provider:index',
             'ai:conversation:chat',
             'ai:knowledge:index',
@@ -184,7 +184,7 @@ final class AiSecurityRegressionTest extends TestCase
         $controller = new AiAdminController($factory, $contexts, new SessionPrincipalProvider($conn, null, $contexts));
 
         // HTTP 入口：must_change_password = true 调用普通 AI 接口与流式接口一律 403
-        $contexts->set(new RequestContext(new AuthenticatedUser((string) $mustChangeActorId, 1), 'req-must-change'));
+        $contexts->set(new RequestContext(new AuthenticatedUser((string) $blockedId, 1), 'req-must-change'));
         $providersRes = $controller->providersIndex($this->httpRequest('GET', '/api/admin/v1/ai/providers'));
         self::assertSame(403, $providersRes->getStatusCode());
         self::assertSame('PERMISSION_DENIED', $this->json($providersRes->rawBody())['code'] ?? null);
@@ -198,19 +198,19 @@ final class AiSecurityRegressionTest extends TestCase
 
         // 非 HTTP 入口：DatabasePermissionProbe 直接拦截 must_change_password = true
         $probe = new DatabasePermissionProbe($conn);
-        self::assertFalse($probe->inOrg(1, $mustChangeActorId));
-        self::assertFalse($probe->hasPermission(1, $mustChangeActorId, 'ai:provider:index'));
-        self::assertFalse($probe->hasPermission(1, $mustChangeActorId, 'lvxu:case:index'));
+        self::assertFalse($probe->inOrg(1, $blockedId));
+        self::assertFalse($probe->hasPermission(1, $blockedId, 'ai:provider:index'));
+        self::assertFalse($probe->hasPermission(1, $blockedId, 'lvxu:case:index'));
     }
 
     public function testControllerAuthenticatesFromSessionCookieWithoutPrepopulatedContext(): void
     {
         $conn = $this->sqliteAuthConnection();
         $normalActorId = $this->seedSqliteActor($conn, false, ['ai:provider:index']);
-        $mustChangeActorId = $this->seedSqliteActor($conn, true, ['ai:provider:index']);
+        $blockedId = $this->seedSqliteActor($conn, true, ['ai:provider:index']);
         [$factory] = $this->factoryWithLvxuExtension($conn);
         $contexts = new RequestContextStore();
-        $authenticator = new class ($normalActorId, $mustChangeActorId) implements Authenticator {
+        $authenticator = new class ($normalActorId, $blockedId) implements Authenticator {
             public function __construct(private readonly int $normalId, private readonly int $mustChangeId)
             {
             }
