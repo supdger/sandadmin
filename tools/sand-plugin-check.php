@@ -40,6 +40,11 @@ function scanFiles(string $root): array
     return $files;
 }
 
+function legacyName(): string
+{
+    return 'sandadmin' . '-artd';
+}
+
 function validSemver(string $version): bool
 {
     return preg_match('/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/', $version) === 1;
@@ -278,8 +283,8 @@ function checkResidue(string $pluginDir, array &$problems): void
         if (in_array($base, $badFiles, true) || preg_match('/\.(log|tmp|bak|swp)$/i', $base) === 1) {
             addProblem($problems, '存在临时或旧安装器残留：' . $relative);
         }
-        if (str_contains(strtolower($relative), 'sandadmin-artd')) {
-            addProblem($problems, '存在 sandadmin-artd 路径残留：' . $relative);
+        if (str_contains(strtolower($relative), legacyName())) {
+            addProblem($problems, '存在 ' . legacyName() . ' 路径残留：' . $relative);
         }
     }
 }
@@ -302,8 +307,8 @@ function checkContents(string $pluginDir, array &$problems): void
         if (str_contains($content, '{{')) {
             addProblem($problems, '模板占位符未替换：' . $relative);
         }
-        if (stripos($content, 'sandadmin-artd') !== false) {
-            addProblem($problems, '内容含 sandadmin-artd 残留：' . $relative);
+        if (stripos($content, legacyName()) !== false) {
+            addProblem($problems, '内容含 ' . legacyName() . ' 残留：' . $relative);
         }
         if (preg_match('#(/Users/|/home/|[A-Za-z]:\\\\|\\.\\./\\.\\./server/|\\.\\./sandadmin/)#', $content) === 1) {
             addProblem($problems, '内容含跨仓硬路径依赖：' . $relative);
