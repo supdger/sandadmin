@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:7d0ac7983957ed85f4f722e74e4c694bfa754f6bb26bc4d9202e38baf4e120c4
+// 源哈希: sha256:f2d5b9b8295ab72c28dfca900c66155851f0e7a30197b6dd9b47482160734592
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;
@@ -87,8 +87,9 @@ final class PermissionRegistry
     public const SIDEBAR_MENU = 'system:menu';
     public const SIDEBAR_PLUGIN = 'system:plugin';
     public const SIDEBAR_UPDATE = 'system:update';
-    public const SIDEBAR_AI_PROVIDER = 'ai:provider';
     public const SIDEBAR_AI_CONVERSATION = 'ai:conversation';
+    public const SIDEBAR_AI_PROVIDER = 'ai:provider';
+    public const SIDEBAR_AI_KNOWLEDGE = 'ai:knowledge';
 
     /** @var list<string> 契约声明的全部权限码 */
     public const CODES = ['ai:audit:index', 'ai:conversation:chat', 'ai:conversation:create', 'ai:conversation:delete', 'ai:conversation:index', 'ai:conversation:update', 'ai:health:index', 'ai:knowledge:index', 'ai:knowledge:search', 'ai:org:index', 'ai:provider:create', 'ai:provider:delete', 'ai:provider:index', 'ai:provider:test', 'ai:provider:update', 'ai:task:index', 'mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
@@ -97,7 +98,7 @@ final class PermissionRegistry
     public const ADMIN_CODES = ['system:user:create', 'system:user:update', 'system:user:reset-password', 'system:user:assign-role', 'system:role:permission:update'];
 
     /** @var list<string> 侧栏菜单键（顶掉 MenuService 手写键） */
-    public const MENU_KEYS = ['system:user', 'system:dept', 'system:post', 'system:role', 'system:dict', 'system:announcement', 'system:menu', 'system:plugin', 'system:update', 'ai:provider', 'ai:conversation'];
+    public const MENU_KEYS = ['system:user', 'system:dept', 'system:post', 'system:role', 'system:dict', 'system:announcement', 'system:menu', 'system:plugin', 'system:update', 'ai:conversation', 'ai:provider', 'ai:knowledge'];
 
     /**
      * @var list<array{group_key: string, group_title: string, menu_key: string, title: string, actions: list<array{action: string, label: string}>}>
@@ -332,7 +333,7 @@ final class PermissionRegistry
             'group_key' => 'ai',
             'group_title' => 'SandAI',
             'menu_key' => 'ai:conversation',
-            'title' => 'AI 会话',
+            'title' => 'AI 对话工作台',
             'actions' => [
                 [
                     'action' => 'index',
@@ -408,7 +409,7 @@ final class PermissionRegistry
             'group_key' => 'ai',
             'group_title' => 'SandAI',
             'menu_key' => 'ai:knowledge',
-            'title' => 'AI 知识库',
+            'title' => '知识库管理',
             'actions' => [
                 [
                     'action' => 'index',
@@ -479,16 +480,22 @@ final class PermissionRegistry
             'path' => '/system/update',
         ],
         [
+            'key' => 'ai:conversation',
+            'title' => 'AI 对话工作台',
+            'icon' => 'mail',
+            'path' => '/ai/workbench',
+        ],
+        [
             'key' => 'ai:provider',
             'title' => '模型供应商',
             'icon' => 'setting',
             'path' => '/system/ai/providers',
         ],
         [
-            'key' => 'ai:conversation',
-            'title' => 'SandAI 对话',
-            'icon' => 'mail',
-            'path' => '/ai/workbench',
+            'key' => 'ai:knowledge',
+            'title' => '知识库管理',
+            'icon' => 'book',
+            'path' => '/ai/knowledge',
         ],
     ];
 

@@ -105,16 +105,23 @@ final class DatabaseKnowledgeCatalog implements AiKnowledgeCatalog
 
     public function listAll(int $orgId, ?string $scope = null): array
     {
-        $sql = 'SELECT ' . self::COLUMNS . ' FROM sand_ai_knowledge_collection WHERE org_id = :org AND delete_time IS NULL';
-        $params = ['org' => $orgId];
+        $sql = 'SELECT c.' . str_replace(', ', ', c.', self::COLUMNS)
+            . ', COALESCE(d.document_count, 0) AS document_count, COALESCE(d.chunk_count, 0) AS chunk_count'
+            . ' FROM sand_ai_knowledge_collection c'
+            . ' LEFT JOIN ('
+            . 'SELECT collection_id, COUNT(*) AS document_count, COALESCE(SUM(chunk_count), 0) AS chunk_count'
+            . ' FROM sand_ai_knowledge_document WHERE org_id = :document_org AND delete_time IS NULL GROUP BY collection_id'
+            . ') d ON d.collection_id = c.id'
+            . ' WHERE c.org_id = :org AND c.delete_time IS NULL';
+        $params = ['org' => $orgId, 'document_org' => $orgId];
         if ($scope !== null) {
             if (!AiKnowledgeQuery::isScope($scope)) {
                 throw new \InvalidArgumentException('知识库作用域非法');
             }
-            $sql .= ' AND scope = :scope';
+            $sql .= ' AND c.scope = :scope';
             $params['scope'] = $scope;
         }
-        $rows = $this->connection->fetchAllAssociative($sql . ' ORDER BY id LIMIT 500', $params);
+        $rows = $this->connection->fetchAllAssociative($sql . ' ORDER BY c.id LIMIT 500', $params);
 
         return array_map(self::collection(...), $rows);
     }
@@ -129,12 +136,25 @@ final class DatabaseKnowledgeCatalog implements AiKnowledgeCatalog
         $name = $row['name'] ?? null;
         $title = $row['title'] ?? null;
         $engine = $row['engine'] ?? null;
+        $documentCount = $row['document_count'] ?? 0;
+        $chunkCount = $row['chunk_count'] ?? 0;
         if (!is_numeric($id) || !is_numeric($org) || !is_numeric($status)
+            || !is_numeric($documentCount) || !is_numeric($chunkCount)
             || !is_string($scope) || !is_string($name) || !is_string($title) || !is_string($engine)) {
             throw new \RuntimeException('知识库集合行形状非法');
         }
 
-        return new AiKnowledgeCollection((int) $id, (int) $org, $scope, $name, $title, $engine, (int) $status);
+        return new AiKnowledgeCollection(
+            (int) $id,
+            (int) $org,
+            $scope,
+            $name,
+            $title,
+            $engine,
+            (int) $status,
+            (int) $documentCount,
+            (int) $chunkCount,
+        );
     }
 
     private function dialect(): SqlDialect

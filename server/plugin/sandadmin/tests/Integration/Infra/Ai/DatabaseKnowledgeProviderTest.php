@@ -65,7 +65,7 @@ final class DatabaseKnowledgeProviderTest extends TestCase
         );
         $first = $this->service->upsertDocument(1, $statute->id, $article);
         $again = $this->service->upsertDocument(1, $statute->id, $article);
-        $this->service->upsertDocument(1, $statute->id, new AiKnowledgeDocument('civil-1165', '《民法典》第一千一百六十五条', '行为人因过错侵害他人民事权益造成损害的，应当承担侵权责任。', '', ['book' => 'tort', 'article' => 1165]));
+        $second = $this->service->upsertDocument(1, $statute->id, new AiKnowledgeDocument('civil-1165', '《民法典》第一千一百六十五条', '行为人因过错侵害他人民事权益造成损害的，应当承担侵权责任。', '', ['book' => 'tort', 'article' => 1165]));
         $this->service->upsertDocument(2, $foreign->id, new AiKnowledgeDocument('civil-188', '另一组织', '诉讼时效期间为三年'));
 
         self::assertTrue($first->changed);
@@ -97,6 +97,9 @@ final class DatabaseKnowledgeProviderTest extends TestCase
         $collections = $this->service->collections(1, 'lvxu:statute');
         self::assertCount(1, $collections);
         self::assertSame('civil_code', $collections[0]->name);
+        self::assertSame(2, $collections[0]->documentCount);
+        self::assertSame($first->chunkCount + $second->chunkCount, $collections[0]->chunkCount);
+        self::assertSame(1, $this->service->collections(2, 'lvxu:statute')[0]->documentCount, '另一组织只看自己的文档统计');
     }
 
     public function testDuplicateCollectionNameIsRejected(): void

@@ -58,10 +58,6 @@ function parseFilters(text: string): KnowledgeFilters | null {
   return result;
 }
 
-function countText(value: number | null | undefined): string {
-  return typeof value === 'number' ? String(value) : '—';
-}
-
 /**
  * /ai/knowledge — SandAI 知识库集合查看与在线检索调试。
  * 集合列表按 scope 走服务端过滤，关键词在当前结果内做标题/名称/引擎匹配。
@@ -175,12 +171,12 @@ export function KnowledgePage() {
     {
       title: t('collections.columns.documentCount'),
       dataIndex: 'document_count',
-      render: (value) => countText(value as number | null | undefined),
+      render: (value) => String(value ?? 0),
     },
     {
       title: t('collections.columns.chunkCount'),
       dataIndex: 'chunk_count',
-      render: (value) => countText(value as number | null | undefined),
+      render: (value) => String(value ?? 0),
     },
     {
       title: t('collections.columns.actions'),

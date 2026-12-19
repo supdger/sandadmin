@@ -19,6 +19,8 @@ final readonly class AiKnowledgeCollection
         public string $title,
         public string $engine,
         public int $status = 1,
+        public int $documentCount = 0,
+        public int $chunkCount = 0,
     ) {
         if ($id < 1 || $orgId < 1) {
             throw new \InvalidArgumentException('知识库集合编号与组织号必须是正整数');
@@ -31,6 +33,9 @@ final readonly class AiKnowledgeCollection
         }
         if (preg_match('/^[a-z][a-z0-9_]{0,31}$/', $engine) !== 1) {
             throw new \InvalidArgumentException('知识库检索引擎标识非法');
+        }
+        if ($documentCount < 0 || $chunkCount < 0) {
+            throw new \InvalidArgumentException('知识库统计不能为负数');
         }
     }
 
@@ -49,6 +54,8 @@ final readonly class AiKnowledgeCollection
             'title' => $this->title,
             'engine' => $this->engine,
             'status' => $this->status,
+            'document_count' => $this->documentCount,
+            'chunk_count' => $this->chunkCount,
         ];
     }
 }

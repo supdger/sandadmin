@@ -27,6 +27,7 @@ export const PATH_SYSTEM_UPDATE = '/system/update';
 export const PATH_SYSTEM_TASKS = '/system/tasks';
 export const PATH_SYSTEM_AI_PROVIDERS = '/system/ai/providers';
 
+export const PATH_AI_WORKBENCH = '/ai/workbench';
 export const PATH_AI_KNOWLEDGE = '/ai/knowledge';
 
 export const PATH_DATA_DICT = '/data/dict';

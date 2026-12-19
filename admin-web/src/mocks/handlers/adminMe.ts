@@ -57,6 +57,8 @@ const MENU_PERMISSION: Record<string, string> = {
   'system:announcement': 'system:announcement:index',
   'system:plugin': 'system:plugin:index',
   'system:update': 'system:update:index',
+  'ai:conversation': 'ai:conversation:index',
+  'ai:provider': 'ai:provider:index',
   'ai:knowledge': 'ai:knowledge:index',
   'plugin:sand-hello:home': 'sand_hello:page:read',
 };

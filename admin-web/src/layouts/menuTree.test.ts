@@ -55,11 +55,23 @@ describe('filterMenuTree', () => {
         page('system:user', '/system/user'),
         page('ai:provider', '/system/ai/providers'),
         page('ai:conversation', '/ai/workbench'),
+        page('ai:knowledge', '/ai/knowledge'),
       ],
     };
 
     const withoutAi = filterMenuTree([group], ['system:user:index']);
     expect(withoutAi[0]?.children?.map((item) => item.key)).toEqual(['system:user']);
+
+    const withAllAi = filterMenuTree(
+      [group],
+      ['system:user:index', 'ai:provider:index', 'ai:conversation:index', 'ai:knowledge:index'],
+    );
+    expect(withAllAi[0]?.children?.map((item) => item.key)).toEqual([
+      'system:user',
+      'ai:provider',
+      'ai:conversation',
+      'ai:knowledge',
+    ]);
 
     const withProvider = filterMenuTree([group], ['system:user:index', 'ai:provider:index']);
     expect(withProvider[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'ai:provider']);
@@ -100,7 +112,7 @@ describe('filterMenuTree', () => {
   const knowledgePage: MyMenuNode = {
     key: 'ai:knowledge',
     type: 'page',
-    title: 'AI 知识库',
+    title: '知识库管理',
     icon: 'book',
     path: '/ai/knowledge',
     url: null,

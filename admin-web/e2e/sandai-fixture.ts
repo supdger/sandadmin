@@ -100,9 +100,20 @@ export async function installWorkbenchMock(page: Page, options: AiMockOptions = 
         },
       };
       const card = rawOptions.card ?? validCard;
+      const citationPayload = {
+        index: 1,
+        title: '验收法规库',
+        source_uri: 'https://example.com/law/1',
+        snippet: '第一条来源摘要',
+        score: 0.98,
+        collection_id: '1',
+        document_id: '2',
+        chunk_id: '3',
+        engine: 'database',
+      };
       const successBody = () => {
         const citation = rawOptions.includeCitationFrame
-          ? frame('citation', { index: 1, title: '验收法规库', summary: '第一条来源摘要' })
+          ? frame('citation', { tool_call_id: 'call-1', citations: [citationPayload] })
           : '';
         return (
           frame('delta', { text: '根据验收资料' }) +
@@ -137,15 +148,7 @@ export async function installWorkbenchMock(page: Page, options: AiMockOptions = 
             model: 'swe-2.1',
             request_id: `assistant-request-${state.seq}`,
             create_time: '2026-12-18 10:01:00',
-            citations: [
-              {
-                id: 'cite-1',
-                title: '验收法规库',
-                summary: '第一条来源摘要',
-                source: '知识库',
-                url: 'https://example.com/law/1',
-              },
-            ],
+            citations: [citationPayload],
           },
           {
             id: `user-${state.seq}`,
@@ -168,6 +171,22 @@ export async function installWorkbenchMock(page: Page, options: AiMockOptions = 
       };
 
       browserModule.worker.use(
+        msw.http.get('/api/admin/v1/ai/agents', () =>
+          ok({
+            items: [
+              {
+                key: 'sandadmin.assistant',
+                owner: 'sandadmin',
+                title: '沙盒助手',
+                description: '验收助手',
+                tools: ['knowledge_search'],
+                max_tier: 'read',
+                model: null,
+                knowledge_scopes: [],
+              },
+            ],
+          }),
+        ),
         msw.http.get('/api/admin/v1/ai/providers', () => ok([provider])),
         msw.http.get('/api/admin/v1/ai/conversations', () => ok({ items: state.conversations, next_cursor: null })),
         msw.http.post('/api/admin/v1/ai/conversations', async ({ request }) => {
@@ -179,6 +198,7 @@ export async function installWorkbenchMock(page: Page, options: AiMockOptions = 
             org_id: '1',
             actor_id: '2',
             provider_id: String(body.provider_id ?? provider.id),
+            agent_key: String(body.agent_key ?? 'sandadmin.assistant'),
             title: '',
             version: 1,
             last_message_time: null,

@@ -356,7 +356,7 @@ export const mockPermissionTree: PermissionGroup[] = [
     menus: [
       {
         menu_key: 'ai:provider',
-        title: 'AI 服务商',
+        title: '模型供应商',
         actions: [
           { code: 'ai:provider:index', action: 'index', label: '查看' },
           { code: 'ai:provider:create', action: 'create', label: '新增' },
@@ -422,7 +422,9 @@ export function buildMenuTree(): MenuTree {
         visible: true,
         locked: { move: false, hide: false },
         children: [
-          { key: 'ai:knowledge', type: 'page', title: 'AI 知识库', icon: 'book', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ai/knowledge' },
+          { key: 'ai:conversation', type: 'page', title: 'AI 对话工作台', icon: 'mail', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ai/workbench' },
+          { key: 'ai:provider', type: 'page', title: '模型供应商', icon: 'setting', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/ai/providers' },
+          { key: 'ai:knowledge', type: 'page', title: '知识库管理', icon: 'book', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ai/knowledge' },
         ],
       },
       {
@@ -436,7 +438,6 @@ export function buildMenuTree(): MenuTree {
         children: [
           { key: 'preferences', type: 'page', title: '偏好设置', icon: 'setting', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/preferences' },
           { key: 'custom:docs', type: 'link', title: '帮助文档', icon: null, source: { kind: 'custom' }, visible: true, locked: { move: false, hide: false }, url: 'https://docs.example.com' },
-          { key: 'ai:provider', type: 'page', title: 'AI 服务商', icon: 'star', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/ai/providers' },
           { key: 'system:plugin', type: 'page', title: '插件管理', icon: 'layers', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/plugins' },
           { key: 'system:update', type: 'page', title: '系统更新', icon: 'refresh', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/update' },
           { key: 'system:task', type: 'page', title: '任务中心', icon: 'clock', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/tasks' },

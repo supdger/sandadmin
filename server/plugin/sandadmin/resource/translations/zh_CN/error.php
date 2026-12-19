@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:7d0ac7983957ed85f4f722e74e4c694bfa754f6bb26bc4d9202e38baf4e120c4
+// 源哈希: sha256:f2d5b9b8295ab72c28dfca900c66155851f0e7a30197b6dd9b47482160734592
 // 生成器: contract-build v1
 
 // 错误码默认文案（domain=error）。key 是错误码小写蛇形。

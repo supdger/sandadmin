@@ -1,6 +1,6 @@
 import { adminGet, adminPost } from '@/lib/adminClient';
 
-/** AI 知识库集合；统计字段预留给检索引擎扩展，接口未下发时页面显示占位符。 */
+/** AI 知识库集合；统计数字由后端按组织实时聚合下发。 */
 export interface KnowledgeCollection {
   id: string;
   scope: string;
@@ -9,8 +9,8 @@ export interface KnowledgeCollection {
   engine: string;
   /** 1 启用 / 2 停用。 */
   status: number;
-  document_count?: number | null;
-  chunk_count?: number | null;
+  document_count: number;
+  chunk_count: number;
 }
 
 export interface KnowledgeCollectionList {
