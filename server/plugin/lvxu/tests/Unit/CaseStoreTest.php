@@ -68,7 +68,7 @@ final class CaseStoreTest extends TestCase
         }
     }
 
-    public function testDuplicateCaseNoAndValidationFail(): void
+    public function testDuplicateDocketAndValidationFail(): void
     {
         $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         try {
@@ -95,6 +95,12 @@ final class CaseStoreTest extends TestCase
                 self::fail('非法审理阶段应该被拒绝');
             } catch (LvxuException $error) {
                 self::assertArrayHasKey('stage', $error->fields);
+            }
+            try {
+                $store->search(1, ['state' => 'deleted']);
+                self::fail('非法状态筛选应该被拒绝');
+            } catch (LvxuException $error) {
+                self::assertArrayHasKey('state', $error->fields);
             }
         } finally {
             $connection->close();

@@ -325,9 +325,12 @@ final readonly class CaseStore
                     ->setParameter($key, '%' . self::likeText(trim($value)) . '%');
             }
         }
-        foreach (['stage', 'state'] as $key) {
+        foreach (['stage' => self::STAGES, 'state' => self::STATES] as $key => $allowed) {
             $value = $query[$key] ?? null;
             if (is_string($value) && $value !== '') {
+                if (!in_array($value, $allowed, true)) {
+                    throw LvxuException::invalid([$key => ['取值不正确']]);
+                }
                 $builder->andWhere($key . ' = :' . $key)->setParameter($key, $value);
             }
         }
