@@ -160,7 +160,8 @@ if (file_exists($target) && !is_dir($target)) {
 if (is_dir($target) && !isEmptyDir($target)) {
     pluginFail('输出目录非空，为避免覆盖已停止：' . $target);
 }
-if (!is_dir($target) && !mkdir($target, 0755, true) && !is_dir($target)) {
+$targetExisted = is_dir($target);
+if (!$targetExisted && !mkdir($target, 0755, true) && !is_dir($target)) {
     pluginFail('无法创建输出目录：' . $target);
 }
 $repoRoot = dirname(__DIR__);
@@ -170,6 +171,9 @@ $targetPath = is_string($resolvedTarget) ? str_replace('\\', '/', $resolvedTarge
 $pluginRootPath = is_string($resolvedPluginRoot) ? str_replace('\\', '/', $resolvedPluginRoot) : '';
 $inHost = $targetPath !== '' && $pluginRootPath !== '' && str_starts_with($targetPath, $pluginRootPath . '/');
 if ($inHost && !is_file($repoRoot . '/server/vendor/autoload.php')) {
+    if (!$targetExisted) {
+        removeTree($target);
+    }
     pluginFail('生成到宿主前需要先安装后端依赖：cd server && composer install');
 }
 
