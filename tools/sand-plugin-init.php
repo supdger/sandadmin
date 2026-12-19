@@ -73,7 +73,7 @@ function copyTree(string $source, string $target, array $replaces, bool $withAi)
             continue;
         }
         $relative = substr($item->getPathname(), strlen($source) + 1);
-        if (!$withAi && $relative === 'src/AiExtension.php.tpl') {
+        if (!$withAi && in_array($relative, ['src/AiExtension.php.tpl', 'src/RecordSearchTool.php.tpl', 'config/ai.php.tpl'], true)) {
             continue;
         }
         $outName = preg_replace('/\.tpl$/', '', $relative);
@@ -141,6 +141,9 @@ if (strlen($tableName) > 63) {
     pluginFail('示例表名超过 PostgreSQL 63 字节上限，请换短一点的插件标识');
 }
 $permission = 'sand_' . $pluginStem . ':record:read';
+if ($withAi && strlen('sand_' . $pluginStem) > 32) {
+    pluginFail('带 SandAI 的插件词干过长：归一后的插件域不能超过 32 字符，请换短一点的插件标识');
+}
 $errorPrefix = 'SAND_' . strtoupper($pluginStem);
 $namespace = 'plugin\\' . $namespaceStem . '\\src';
 $camelStem = str_replace(' ', '', ucwords(str_replace('_', ' ', $pluginStem)));

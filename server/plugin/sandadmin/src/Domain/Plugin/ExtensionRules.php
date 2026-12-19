@@ -39,6 +39,26 @@ final class ExtensionRules
         return $pluginCode;
     }
 
+    /** 插件 app 的连字符形态归一成蛇形：sand-demo 与 sand_demo 先视作同一插件。 */
+    public static function normalizedPluginCode(string $pluginCode): string
+    {
+        return str_replace('-', '_', $pluginCode);
+    }
+
+    /** 扩展注册使用的 canonical 插件标识；标准权限域、工具名与 Agent 前缀都带 sand_ 域根。 */
+    public static function canonicalPluginCode(string $pluginCode): string
+    {
+        $normalized = self::normalizedPluginCode($pluginCode);
+
+        return str_starts_with($normalized, 'sand_') ? $normalized : 'sand_' . $normalized;
+    }
+
+    /** 插件权限域与 canonical 插件标识同根；sand-demo 与 demo 都归一到 sand_demo 域。 */
+    public static function pluginPermissionDomain(string $pluginCode): string
+    {
+        return self::canonicalPluginCode($pluginCode);
+    }
+
     public static function key(string $key): string
     {
         self::slug($key, self::MAX_KEY, '/^[a-z][a-z0-9._-]*$/', 'key');
