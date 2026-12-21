@@ -55,4 +55,20 @@ describe('A2uiRenderer', () => {
     const { container } = render(<A2uiRenderer surface={surface} />);
     expect(container.querySelector('.a2ui-surface')).not.toBeNull();
   });
+
+  it('渲染过程抛错时降级成可读提示', () => {
+    const surface = makeSurface();
+    Object.defineProperty(surface.components, 'root', {
+      get() {
+        throw new Error('broken surface');
+      },
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      render(<A2uiRenderer surface={surface} />);
+      expect(screen.getByText('这张交互卡片渲染失败，已安全隐藏，不影响对话内容')).toBeInTheDocument();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
 });

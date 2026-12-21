@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Component, type ReactNode } from 'react';
 
 import { Button, Card, Divider, Typography } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
@@ -36,10 +36,19 @@ function flexAlign(value: string | undefined): string {
   return mapping[value ?? ''] ?? 'stretch';
 }
 
-/** A2UI v1.0 白名单渲染器；输入必须先经 validateA2uiEnvelope 校验。 */
-export function A2uiRenderer({ surface, onAction }: A2uiRendererProps) {
-  const { t } = useTranslation('ai');
+class A2uiErrorBoundary extends Component<{ children: ReactNode; fallback: ReactNode }, { hasError: boolean }> {
+  override state = { hasError: false };
 
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  override render(): ReactNode {
+    return this.state.hasError ? this.props.fallback : this.props.children;
+  }
+}
+
+function A2uiSurfaceView({ surface, onAction }: A2uiRendererProps) {
   const renderComponent = (id: string, depth: number, visiting: Set<string>, keyPrefix = id): ReactNode => {
     if (depth > MAX_RENDER_DEPTH || visiting.has(id)) {
       return null;
@@ -133,7 +142,22 @@ export function A2uiRenderer({ surface, onAction }: A2uiRendererProps) {
   };
 
   if (!surface.rootId) {
-    return <Typography.Text type="tertiary">{t('a2ui.empty')}</Typography.Text>;
+    return null;
   }
   return <div className="a2ui-surface min-w-0">{renderComponent(surface.rootId, 1, new Set())}</div>;
+}
+
+/** A2UI v1.0 白名单渲染器；输入必须先经 validateA2uiEnvelope 校验。 */
+export function A2uiRenderer({ surface, onAction }: A2uiRendererProps) {
+  const { t } = useTranslation('ai');
+
+  if (!surface.rootId) {
+    return <Typography.Text type="tertiary">{t('a2ui.empty')}</Typography.Text>;
+  }
+
+  return (
+    <A2uiErrorBoundary key={surface.surfaceId} fallback={<Typography.Text type="danger">{t('a2ui.renderFailed')}</Typography.Text>}>
+      <A2uiSurfaceView surface={surface} onAction={onAction} />
+    </A2uiErrorBoundary>
+  );
 }

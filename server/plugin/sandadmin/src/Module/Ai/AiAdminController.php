@@ -12,6 +12,8 @@ use Sandadmin\Application\Stream\StreamRuntime;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Ai\AiAgentSpec;
 use Sandadmin\Domain\Ai\AiDigest;
+use Sandadmin\Domain\Ai\AiKnowledgeCollection;
+use Sandadmin\Domain\Ai\AiKnowledgeDocument;
 use Sandadmin\Domain\Ai\AiKnowledgeQuery;
 use Sandadmin\Domain\Ai\AiToolEvent;
 use Sandadmin\Domain\Ai\AiToolOutcome;
@@ -86,6 +88,21 @@ final class AiAdminController
     public function knowledgeSearch(Request $request): Response
     {
         return $this->run($request, 'ai:knowledge:search', 'knowledge.search');
+    }
+
+    public function knowledgeDocumentsIndex(Request $request, string $collection_id): Response
+    {
+        return $this->run($request, 'ai:knowledge:index', 'knowledge.documents.index', $collection_id);
+    }
+
+    public function knowledgeDocumentsStore(Request $request, string $collection_id): Response
+    {
+        return $this->run($request, 'ai:knowledge-document:create', 'knowledge.documents.store', $collection_id);
+    }
+
+    public function knowledgeChunksShow(Request $request, string $chunk_id): Response
+    {
+        return $this->run($request, 'ai:knowledge:index', 'knowledge.chunks.show', $chunk_id);
     }
 
     public function conversationsIndex(Request $request): Response
@@ -234,6 +251,9 @@ final class AiAdminController
                 'agents.index' => ApiOutcome::ok(['items' => array_map(self::agentRow(...), $factory->usableAgents(self::ORG_ID, $actorId))], $requestId),
                 'knowledge.collections' => ApiOutcome::ok($this->collections($factory, $actorId, $requestId, $this->query($request)), $requestId),
                 'knowledge.search' => ApiOutcome::ok($this->searchKnowledge($factory, $actorId, $requestId, $this->body($request)), $requestId),
+                'knowledge.documents.index' => ApiOutcome::ok($this->documents($factory, $actorId, $requestId, $pathId), $requestId),
+                'knowledge.documents.store' => ApiOutcome::ok($this->ingestDocument($factory, $actorId, $requestId, $pathId, $this->body($request)), $requestId),
+                'knowledge.chunks.show' => ApiOutcome::ok($this->chunkDetail($factory, $actorId, $requestId, $pathId), $requestId),
                 'conversations.update' => $this->renameConversation($factory, $actorId, $pathId, $this->body($request), $requestId),
                 'conversations.destroy' => $this->deleteConversation($factory, $actorId, $pathId, $requestId),
                 'conversations.messages' => ApiOutcome::ok(
@@ -427,6 +447,189 @@ final class AiAdminController
         ));
 
         return $payload;
+    }
+
+    /** @return array<string, mixed> */
+    private function documents(AiModuleFactory $factory, int $actorId, string $requestId, string $pathId): array
+    {
+        $started = microtime(true);
+        $collectionId = AiInput::pathId($pathId, 'collection_id');
+        $input = ['collection_id' => (string) $collectionId];
+        $collection = $this->visibleKnowledgeCollection($factory, $actorId, $collectionId);
+        $payload = $factory->redactor->redactArray(['items' => $factory->knowledge->documents(self::ORG_ID, $collection->id)]);
+        $this->recordKnowledgeAudit(
+            $factory,
+            $actorId,
+            $requestId,
+            'knowledge_documents',
+            AiToolTier::Read,
+            AiToolOutcome::SUCCEEDED,
+            null,
+            $input,
+            $payload,
+            $started,
+        );
+
+        return $payload;
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     *
+     * @return array<string, mixed>
+     */
+    private function ingestDocument(AiModuleFactory $factory, int $actorId, string $requestId, string $pathId, array $body): array
+    {
+        $started = microtime(true);
+        $collectionId = AiInput::pathId($pathId, 'collection_id');
+        $collection = $this->visibleKnowledgeCollection($factory, $actorId, $collectionId);
+        $title = AiInput::text($body, 'title', 255);
+        $content = $body['content'] ?? null;
+        if (!is_string($content) || trim($content) === '') {
+            throw AiModuleException::invalid(['content' => [ErrorText::detail('field_required')]]);
+        }
+        if (strlen($content) > AiKnowledgeDocument::MAX_CONTENT_BYTES) {
+            throw AiModuleException::invalid(['content' => [ErrorText::detail('length_limit_exceeded')]]);
+        }
+        if ($title === null) {
+            throw AiModuleException::invalid(['title' => [ErrorText::detail('field_required')]]);
+        }
+        $sourceKey = AiInput::text($body, 'source_key', 191, false)
+            ?? 'manual-' . substr(hash('sha256', $collectionId . '|' . $title), 0, 32);
+        $sourceUri = AiInput::text($body, 'source_uri', 512, false) ?? '';
+        if ($sourceUri !== '' && preg_match('#^(https?://|/)[^\s<>"\x00-\x1F]*$#i', $sourceUri) !== 1) {
+            throw AiModuleException::invalid(['source_uri' => [ErrorText::detail('field_format_invalid')]]);
+        }
+        $metadata = [];
+        $rawMetadata = $body['metadata'] ?? [];
+        if (!is_array($rawMetadata)) {
+            throw AiModuleException::invalid(['metadata' => [ErrorText::detail('field_format_invalid')]]);
+        }
+        foreach ($rawMetadata as $key => $value) {
+            if (!is_string($key) || preg_match('/^[a-z][a-z0-9_]{0,63}$/', $key) !== 1
+                || !(is_string($value) || is_int($value) || is_float($value) || is_bool($value))) {
+                throw AiModuleException::invalid(['metadata' => [ErrorText::detail('field_format_invalid')]]);
+            }
+            $metadata[$key] = $value;
+        }
+
+        try {
+            $document = new AiKnowledgeDocument($sourceKey, $title, $content, $sourceUri, $metadata);
+        } catch (\InvalidArgumentException) {
+            throw AiModuleException::invalid(['content' => [ErrorText::detail('ai_knowledge_document_invalid')]]);
+        }
+        $receipt = $factory->knowledge->upsertDocument(self::ORG_ID, $collection->id, $document);
+        $payload = [
+            'document_id' => (string) $receipt->documentId,
+            'chunk_count' => $receipt->chunkCount,
+            'changed' => $receipt->changed,
+        ];
+        $this->recordKnowledgeAudit(
+            $factory,
+            $actorId,
+            $requestId,
+            'knowledge_document_ingest',
+            AiToolTier::Write,
+            AiToolOutcome::SUCCEEDED,
+            null,
+            [
+                'collection_id' => (string) $collectionId,
+                'title' => $title,
+                'source_key' => $sourceKey,
+                'source_uri' => $sourceUri,
+                'metadata' => $metadata,
+                'content_bytes' => strlen($content),
+            ],
+            $payload,
+            $started,
+        );
+
+        return $payload;
+    }
+
+    /** @return array<string, mixed> */
+    private function chunkDetail(AiModuleFactory $factory, int $actorId, string $requestId, string $pathId): array
+    {
+        $started = microtime(true);
+        $chunkId = AiInput::pathId($pathId, 'chunk_id');
+        $detail = $factory->knowledge->readChunk(self::ORG_ID, $chunkId);
+        if ($detail === null) {
+            throw AiModuleException::notFound();
+        }
+        $grantedScopes = $this->grantedKnowledgeScopes($factory, $actorId);
+        if (!in_array($detail['scope'], $grantedScopes, true)) {
+            $this->recordKnowledgeAudit(
+                $factory,
+                $actorId,
+                $requestId,
+                'knowledge_chunk',
+                AiToolTier::Read,
+                AiToolOutcome::REJECTED,
+                ErrorCodeRegistry::PERMISSION_DENIED,
+                ['chunk_id' => (string) $chunkId],
+                [],
+                $started,
+            );
+            throw AiModuleException::denied();
+        }
+        $payload = $factory->redactor->redactArray($detail);
+        $this->recordKnowledgeAudit(
+            $factory,
+            $actorId,
+            $requestId,
+            'knowledge_chunk',
+            AiToolTier::Read,
+            AiToolOutcome::SUCCEEDED,
+            null,
+            ['chunk_id' => (string) $chunkId],
+            $payload,
+            $started,
+        );
+
+        return $payload;
+    }
+
+    private function visibleKnowledgeCollection(AiModuleFactory $factory, int $actorId, int $collectionId): AiKnowledgeCollection
+    {
+        $collection = $factory->knowledge->collection(self::ORG_ID, $collectionId);
+        if (!$collection instanceof AiKnowledgeCollection) {
+            throw AiModuleException::notFound();
+        }
+        if (!in_array($collection->scope, $this->grantedKnowledgeScopes($factory, $actorId), true)) {
+            throw AiModuleException::denied();
+        }
+
+        return $collection;
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @param array<string, mixed> $output
+     */
+    private function recordKnowledgeAudit(
+        AiModuleFactory $factory,
+        int $actorId,
+        string $requestId,
+        string $tool,
+        AiToolTier $tier,
+        string $outcome,
+        ?string $errorCode,
+        array $input,
+        array $output,
+        float $started,
+    ): void {
+        $factory->toolAudit->record(new AiToolEvent(
+            self::ORG_ID,
+            $actorId,
+            $requestId,
+            $tool,
+            $tier,
+            $outcome,
+            $errorCode,
+            AiDigest::ofArguments($factory->redactor->redactArray($input)),
+            $output === [] ? hash('sha256', '{}') : AiDigest::ofArguments($factory->redactor->redactArray($output)),
+            (int) round((microtime(true) - $started) * 1000),
+        ));
     }
 
     /** @return list<string> */

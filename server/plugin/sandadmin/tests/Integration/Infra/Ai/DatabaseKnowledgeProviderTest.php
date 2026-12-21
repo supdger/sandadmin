@@ -88,6 +88,30 @@ final class DatabaseKnowledgeProviderTest extends TestCase
 
         self::assertSame([], $this->service->search(new AiKnowledgeQuery(1, ['lvxu:statute'], '%_')), '只有符号的检索词不产生候选，不会退化成全表 LIKE');
 
+        $documents = $this->service->documents(1, $statute->id);
+        self::assertCount(2, $documents);
+        self::assertEqualsCanonicalizing(
+            ['《民法典》第一百八十八条', '《民法典》第一千一百六十五条'],
+            array_column($documents, 'title'),
+        );
+        self::assertGreaterThanOrEqual(1, $documents[0]['chunk_count']);
+        self::assertNotSame('', $documents[0]['update_time']);
+        try {
+            $this->service->documents(2, $statute->id);
+            self::fail('另一组织不能读取本组织文档列表');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $chunkId = $hits[0]->chunkId;
+        self::assertNotNull($chunkId);
+        $chunk = $this->service->readChunk(1, $chunkId);
+        self::assertIsArray($chunk);
+        self::assertStringContainsString('诉讼时效期间', $chunk['content']);
+        self::assertSame('civil_code', $chunk['collection_name']);
+        self::assertSame('lvxu:statute', $chunk['scope']);
+        self::assertNull($this->service->readChunk(2, $chunkId), '另一组织不能读取切片原文');
+
         self::assertTrue($this->service->removeDocument(1, $statute->id, 'civil-188'));
         self::assertSame([], $this->service->search(new AiKnowledgeQuery(1, ['lvxu:statute'], '诉讼时效', 5, ['book' => 'general'])));
         $revived = $this->service->upsertDocument(1, $statute->id, $article);

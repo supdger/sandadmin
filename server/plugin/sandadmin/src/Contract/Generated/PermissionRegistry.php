@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:6780ddecad7cdf86fe235548c0fdf0f522928bad78b50129d590ac3308da2bde
+// 源哈希: sha256:47ee62d564d77e29fa5f6766f1b06fdd7f53e5dbe078526ac1f59bde512e863f
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;
@@ -23,6 +23,7 @@ final class PermissionRegistry
     public const AI_CONVERSATION_INDEX = 'ai:conversation:index';
     public const AI_CONVERSATION_UPDATE = 'ai:conversation:update';
     public const AI_HEALTH_INDEX = 'ai:health:index';
+    public const AI_KNOWLEDGE_DOCUMENT_CREATE = 'ai:knowledge-document:create';
     public const AI_KNOWLEDGE_INDEX = 'ai:knowledge:index';
     public const AI_KNOWLEDGE_SEARCH = 'ai:knowledge:search';
     public const AI_ORG_INDEX = 'ai:org:index';
@@ -92,7 +93,7 @@ final class PermissionRegistry
     public const SIDEBAR_AI_KNOWLEDGE = 'ai:knowledge';
 
     /** @var list<string> 契约声明的全部权限码 */
-    public const CODES = ['ai:audit:index', 'ai:conversation:chat', 'ai:conversation:create', 'ai:conversation:delete', 'ai:conversation:index', 'ai:conversation:update', 'ai:health:index', 'ai:knowledge:index', 'ai:knowledge:search', 'ai:org:index', 'ai:provider:create', 'ai:provider:delete', 'ai:provider:index', 'ai:provider:test', 'ai:provider:update', 'ai:task:index', 'mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
+    public const CODES = ['ai:audit:index', 'ai:conversation:chat', 'ai:conversation:create', 'ai:conversation:delete', 'ai:conversation:index', 'ai:conversation:update', 'ai:health:index', 'ai:knowledge-document:create', 'ai:knowledge:index', 'ai:knowledge:search', 'ai:org:index', 'ai:provider:create', 'ai:provider:delete', 'ai:provider:index', 'ai:provider:test', 'ai:provider:update', 'ai:task:index', 'mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
 
     /** @var list<string> 管理员高危码（顶掉 UserService::ADMIN_CODES） */
     public const ADMIN_CODES = ['system:user:create', 'system:user:update', 'system:user:reset-password', 'system:user:assign-role', 'system:role:permission:update'];

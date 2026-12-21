@@ -224,6 +224,7 @@ return [
     'ai_knowledge_query_required' => '请填写检索内容',
     'ai_knowledge_limit_invalid' => '检索条数应在 1 到 20 之间',
     'ai_knowledge_filters_invalid' => '检索过滤条件不正确',
+    'ai_knowledge_document_invalid' => '文档内容不符合入库要求，请检查标题、正文和来源地址',
     'ai_tool_knowledge_search_title' => '知识库检索',
     'ai_tool_knowledge_search_description' => '在当前助手被授权的知识库里检索相关条文或资料，返回带编号的引用来源',
     'ai_knowledge_citation_instruction' => '回答涉及知识库内容时，先调用 knowledge_search 检索，并在引用处用 [序号] 标注来源；检索不到就如实说明，不要编造出处。',

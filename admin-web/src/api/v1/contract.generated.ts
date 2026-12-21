@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:6780ddecad7cdf86fe235548c0fdf0f522928bad78b50129d590ac3308da2bde
+// 源哈希: sha256:47ee62d564d77e29fa5f6766f1b06fdd7f53e5dbe078526ac1f59bde512e863f
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -109,6 +109,7 @@ export type PermissionCode =
   | 'ai:conversation:index'
   | 'ai:conversation:update'
   | 'ai:health:index'
+  | 'ai:knowledge-document:create'
   | 'ai:knowledge:index'
   | 'ai:knowledge:search'
   | 'ai:org:index'
@@ -256,6 +257,33 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'single',
     permissionCodes: ['ai:knowledge:index'],
     errorCodes: [],
+    tags: ['ai'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ai/knowledge/collections/{collection_id}/documents',
+    operationId: 'aiKnowledgeDocumentsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['ai:knowledge:index'],
+    errorCodes: ['NOT_FOUND'],
+    tags: ['ai'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/ai/knowledge/collections/{collection_id}/documents',
+    operationId: 'aiKnowledgeDocumentsStore',
+    permissionKind: 'single',
+    permissionCodes: ['ai:knowledge-document:create'],
+    errorCodes: ['NOT_FOUND'],
+    tags: ['ai'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/ai/knowledge/chunks/{chunk_id}',
+    operationId: 'aiKnowledgeChunksShow',
+    permissionKind: 'single',
+    permissionCodes: ['ai:knowledge:index'],
+    errorCodes: ['NOT_FOUND'],
     tags: ['ai'],
   },
   {

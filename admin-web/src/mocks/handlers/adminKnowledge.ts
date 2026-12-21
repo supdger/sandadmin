@@ -1,7 +1,7 @@
 import type { HttpHandler } from 'msw';
 import { http } from 'msw';
 
-import type { KnowledgeCollection, KnowledgeHit } from '@/api/v1/knowledge';
+import type { KnowledgeCollection, KnowledgeDocument, KnowledgeHit } from '@/api/v1/knowledge';
 import { failV1, okV1, queryParam, requirePermission, v1Base } from './_v1';
 
 const COLLECTIONS: KnowledgeCollection[] = [
@@ -36,6 +36,46 @@ const COLLECTIONS: KnowledgeCollection[] = [
     chunk_count: 402,
   },
 ];
+
+interface MockDocument extends KnowledgeDocument {
+  collection_id: string;
+}
+
+const SEED_DOCUMENT: MockDocument = {
+  id: '1001',
+  collection_id: '101',
+  source_key: 'demo-onboarding-guide',
+  title: '入职流程指南',
+  source_uri: 'demo://docs/onboarding-guide',
+  chunk_count: 8,
+  version: 2,
+  create_time: '2026-12-18T10:00:00+08:00',
+  update_time: '2026-12-20T09:30:00+08:00',
+};
+
+const DOCUMENTS: MockDocument[] = [{ ...SEED_DOCUMENT }];
+
+const CHUNK_DETAILS: Record<string, { content: string; document_index: number }> = {
+  '2001': {
+    content: '新成员完成账号开通后，应在首个工作日完成安全培训并核对所属部门与岗位权限。完整流程还包括门禁开通、设备领取、导师确认和第一周目标同步。',
+    document_index: 0,
+  },
+  '2002': {
+    content: '本次评审确认发布前必须完成自动化测试、静态检查与人工验收清单核对。未完成项需要写明负责人与截止时间。',
+    document_index: 1,
+  },
+};
+
+let documentSequence = 3000;
+
+export function resetKnowledgeDocumentsMock(): void {
+  DOCUMENTS.splice(0, DOCUMENTS.length, { ...SEED_DOCUMENT });
+  documentSequence = 3000;
+}
+
+function isoNow(): string {
+  return new Date().toISOString();
+}
 
 interface MockHit extends KnowledgeHit {
   scope: string;
@@ -82,6 +122,89 @@ export default [
     const scope = queryParam(new URL(request.url), 'scope');
     const items = scope ? COLLECTIONS.filter((item) => item.scope === scope) : COLLECTIONS;
     return okV1({ items });
+  }),
+
+
+  http.get(`${v1Base}/ai/knowledge/collections/:collection_id/documents`, ({ request, params }) => {
+    const auth = requirePermission(request, 'ai:knowledge:index');
+    if ('response' in auth) return auth.response;
+    const collectionId = String(params.collection_id);
+    if (!COLLECTIONS.some((item) => item.id === collectionId)) {
+      return failV1(404, 'NOT_FOUND', '知识库不存在');
+    }
+    const items: KnowledgeDocument[] = DOCUMENTS.filter((item) => item.collection_id === collectionId);
+    return okV1({ items });
+  }),
+
+  http.post(`${v1Base}/ai/knowledge/collections/:collection_id/documents`, async ({ request, params }) => {
+    const auth = requirePermission(request, 'ai:knowledge-document:create');
+    if ('response' in auth) return auth.response;
+    const collectionId = String(params.collection_id);
+    if (!COLLECTIONS.some((item) => item.id === collectionId)) {
+      return failV1(404, 'NOT_FOUND', '知识库不存在');
+    }
+    const body = (await request.json()) as { title?: unknown; content?: unknown };
+    if (typeof body.title !== 'string' || body.title.trim() === '') {
+      return failV1(422, 'VALIDATION_FAILED', '文档内容不符合入库要求，请检查标题、正文和来源地址', {
+        title: ['必填项未填写'],
+      });
+    }
+    if (typeof body.content !== 'string' || body.content.trim() === '') {
+      return failV1(422, 'VALIDATION_FAILED', '文档内容不符合入库要求，请检查标题、正文和来源地址', {
+        content: ['必填项未填写'],
+      });
+    }
+    const title = body.title.trim();
+    const existing = DOCUMENTS.find((item) => item.collection_id === collectionId && item.title === title);
+    const now = isoNow();
+    const chunkCount = Math.max(1, Math.ceil(body.content.length / 800));
+    if (existing) {
+      existing.chunk_count = chunkCount;
+      existing.version += 1;
+      existing.update_time = now;
+      return okV1({ document_id: existing.id, chunk_count: chunkCount, changed: true });
+    }
+    documentSequence += 1;
+    const document: MockDocument = {
+      id: String(documentSequence),
+      collection_id: collectionId,
+      source_key: `manual-${documentSequence}-${collectionId}`,
+      title,
+      source_uri: '',
+      chunk_count: chunkCount,
+      version: 1,
+      create_time: now,
+      update_time: now,
+    };
+    DOCUMENTS.unshift(document);
+    return okV1({ document_id: document.id, chunk_count: chunkCount, changed: true });
+  }),
+
+  http.get(`${v1Base}/ai/knowledge/chunks/:chunk_id`, ({ request, params }) => {
+    const auth = requirePermission(request, 'ai:knowledge:index');
+    if ('response' in auth) return auth.response;
+    const chunkId = String(params.chunk_id);
+    const hit = HITS.find((item) => item.chunk_id === chunkId) ?? HITS[0];
+    const detail = CHUNK_DETAILS[chunkId] ?? {
+      content: '这是命中切片的完整原文。它包含比摘要更多的上下文，便于用户核对回答依据。',
+      document_index: 0,
+    };
+    const collection = COLLECTIONS.find((item) => item.id === hit.collection_id)!;
+    const document = DOCUMENTS[detail.document_index] ?? DOCUMENTS[0];
+    return okV1({
+      id: chunkId,
+      document_id: hit.document_id,
+      collection_id: hit.collection_id,
+      seq: 0,
+      content: detail.content,
+      token_count: detail.content.length,
+      create_time: document.create_time,
+      document_title: hit.title.replace(/ 第三章|摘录/g, ''),
+      source_uri: hit.source_uri,
+      collection_name: collection.name,
+      collection_title: collection.title,
+      scope: collection.scope,
+    });
   }),
 
   http.post(`${v1Base}/ai/knowledge/search`, async ({ request }) => {

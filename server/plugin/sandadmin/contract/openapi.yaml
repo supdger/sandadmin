@@ -375,6 +375,39 @@ paths:
       parameters:
         - {name: scope, in: query, required: false, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ai/knowledge/collections/{collection_id}/documents:
+    get:
+      operationId: aiKnowledgeDocumentsIndex
+      summary: AI 知识库文档列表
+      tags: [ai]
+      x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeDocumentsIndex'
+      x-permission: ai:knowledge:index
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: collection_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: aiKnowledgeDocumentsStore
+      summary: 粘贴或上传文本入库并切片
+      description: 请求体为 JSON；前端读取 .md/.txt 后以 content 提交，重复 source_key 按内容变化更新切片。
+      tags: [ai]
+      x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeDocumentsStore'
+      x-permission: ai:knowledge-document:create
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: collection_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ai/knowledge/chunks/{chunk_id}:
+    get:
+      operationId: aiKnowledgeChunksShow
+      summary: AI 知识库切片原文
+      tags: [ai]
+      x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeChunksShow'
+      x-permission: ai:knowledge:index
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: chunk_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
   /api/admin/v1/ai/knowledge/search:
     post:
       operationId: aiKnowledgeSearch

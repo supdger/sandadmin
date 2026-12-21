@@ -7,7 +7,6 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Support\Ai;
 
-
 use Sandadmin\Domain\Ai\AiKnowledgeCatalog;
 use Sandadmin\Domain\Ai\AiKnowledgeCollection;
 
@@ -77,5 +76,15 @@ final class MemoryKnowledgeCatalog implements AiKnowledgeCatalog
         }
 
         return $found;
+    }
+
+    public function listDocuments(int $orgId, int $collectionId): array
+    {
+        return [];
+    }
+
+    public function readChunk(int $orgId, int $chunkId): ?array
+    {
+        return null;
     }
 }

@@ -109,6 +109,29 @@ final readonly class AiKnowledgeService
         return $this->catalog->listAll($orgId, $scope);
     }
 
+    public function collection(int $orgId, int $collectionId): ?AiKnowledgeCollection
+    {
+        return $this->catalog->find($orgId, $collectionId);
+    }
+
+    /**
+     * @return list<array{id:string,source_key:string,title:string,source_uri:string,chunk_count:int,version:int,create_time:string,update_time:string}>
+     */
+    public function documents(int $orgId, int $collectionId): array
+    {
+        $this->requireCollection($orgId, $collectionId);
+
+        return $this->catalog->listDocuments($orgId, $collectionId);
+    }
+
+    /**
+     * @return array{id:string,document_id:string,collection_id:string,seq:int,content:string,token_count:int,create_time:string,document_title:string,source_uri:string,collection_name:string,collection_title:string,scope:string}|null
+     */
+    public function readChunk(int $orgId, int $chunkId): ?array
+    {
+        return $this->catalog->readChunk($orgId, $chunkId);
+    }
+
     /**
      * 把命中转成带序号的引用来源，序号从 1 起，对话回答里用 [n] 指向它。
      *
