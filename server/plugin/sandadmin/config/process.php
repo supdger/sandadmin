@@ -22,4 +22,11 @@ return [
         'count' => max(1, (int) env('SANDADMIN_CACHE_MAINTENANCE_WORKERS', 1)),
         'constructor' => [],
     ],
+    // 独立认领并执行 sand_system_lifecycle_request 中的插件生命周期申请；
+    // 网页只登记申请，由本进程在复核申请人资格后交由统一执行器执行。
+    'lifecycle_worker' => [
+        'handler' => Sandadmin\Module\Lifecycle\LifecycleWorker::class,
+        'count' => 1,
+        'constructor' => [],
+    ],
 ];

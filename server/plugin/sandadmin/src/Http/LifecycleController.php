@@ -9,18 +9,16 @@ namespace Sandadmin\Http;
 
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
-use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Lifecycle\LifecycleHttp;
 use Sandadmin\Module\Lifecycle\LifecycleRuntime;
-use Sandadmin\Module\Package\PackageOps;
 use support\Request;
 use support\Response;
 use Throwable;
 
 /**
  * GET /api/admin/v1/lifecycle-requests/{request_id}。
- * 可见性（申请人本人或 system:plugin:index/system:update:index）
- * 在 LifecycleHttp 内判定；契约不提供取消入口。
+ * 严格纯只读：绝不推进申请进度或产生任何写副作用；
+ * 可见性（申请人本人或 system:plugin:index/system:update:index）在 LifecycleHttp 内判定。
  */
 final class LifecycleController
 {
@@ -38,10 +36,6 @@ final class LifecycleController
             $runtime = LifecycleRuntime::fromWebman();
             if ($runtime === null) {
                 return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), $envelopeId);
-            }
-            $kernel = BizKernel::fromWebman();
-            if ($kernel !== null) {
-                (new PackageOps($kernel->connection))->advance($request_id);
             }
             $outcome = LifecycleHttp::show(
                 $runtime->requests,

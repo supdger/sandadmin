@@ -11,26 +11,35 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Driver\PDO\MySQL\Driver as MysqlDriver;
 use Doctrine\DBAL\Driver\PDO\PgSQL\Driver as PostgresqlDriver;
 use Doctrine\DBAL\Result;
-use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
-use Sandadmin\Infra\Id\SnowflakeGenerator;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Id\LeasedSnowflake;
+use Sandadmin\Infra\Id\SnowflakeGenerator;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Module\Lifecycle\MemorySudoStore;
+use Sandadmin\Module\Lifecycle\PackageQuarantine;
+use Sandadmin\Module\Lifecycle\SudoOperation;
+use Sandadmin\Module\Lifecycle\SudoScope;
+use Sandadmin\Module\Lifecycle\SudoService;
+use Sandadmin\Module\Lifecycle\SudoVerifier;
+use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Tests\Support\FakeNodeCommand;
 use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 use Sandadmin\Tests\Support\IdTestFactory;
-use Sandadmin\Module\Org\OrgActor;
-use Sandadmin\Module\Package\PackageOps;
-use Sandadmin\Task\SystemClock;
 
-/** PackageOps 落到两库时的 SQL 形状；不建真实连接，只录下 DBAL 入参。 */
+/** PackageOps 双库 SQL 形状、幂等重放/冲突、单飞与运行清单测试（免真实库连接）。 */
 final class PackageOpsDialectTest extends TestCase
 {
     private const PUBLIC_ID = '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed';
 
     /** @var array<string, string|false> */
     private array $envBackup = [];
+
+    private string $devManifest = '';
+
+    private string $quarantineDir = '';
 
     protected function setUp(): void
     {
@@ -54,6 +63,14 @@ final class PackageOpsDialectTest extends TestCase
         putenv('DB_LEGACY_SNOWFLAKE_DRAIN_FILE');
         \Sandadmin\Infra\Id\LegacyIdPolicy::resetForTests();
         SnowflakeRuntime::reset();
+
+        $manifest = tempnam(sys_get_temp_dir(), 'sand-dialect-manifest-');
+        if (!is_string($manifest)) {
+            self::fail('无法创建临时构建清单');
+        }
+        file_put_contents($manifest, '{"build_kind":"development"}');
+        $this->devManifest = $manifest;
+        $this->quarantineDir = sys_get_temp_dir() . '/sand-dialect-quarantine-' . bin2hex(random_bytes(4));
     }
 
     protected function tearDown(): void
@@ -65,11 +82,22 @@ final class PackageOpsDialectTest extends TestCase
                 putenv($name . '=' . $value);
             }
         }
+        if ($this->devManifest !== '' && is_file($this->devManifest)) {
+            unlink($this->devManifest);
+        }
+        if (is_dir($this->quarantineDir)) {
+            foreach (glob($this->quarantineDir . DIRECTORY_SEPARATOR . '*') ?: [] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+            rmdir($this->quarantineDir);
+        }
         SnowflakeRuntime::reset();
         SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
     }
 
-    public function testInstallPostgresqlUsesDialectInsert(): void
+    public function testInstallPostgresqlEnqueuesWithZeroPurgeAndAuthzStageKey(): void
     {
         $connection = $this->mockConnection(false);
         $connection->expects($this->exactly(2))
@@ -86,54 +114,30 @@ final class PackageOpsDialectTest extends TestCase
                 return $result;
             });
 
-        $accepted = (new PackageOps($connection))->install('flow', $this->actor(), 'req-pg');
+        $sudo = $this->sudoService();
+        $token = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '1.0.0', null, ['plugin_code' => 'sand-ai', 'target_version' => '1.0.0']);
+        $ops = new PackageOps($connection, null, $this->devManifest, null, $sudo);
+
+        $accepted = $ops->install('sand-ai', $this->actor(), 'req-pg', '127.0.0.1', $token, 'sess-1', 2, null, '1.0.0');
 
         self::assertSame(200, $accepted['status']);
         $data = $accepted['body']['data'] ?? null;
         self::assertIsArray($data);
         self::assertSame(self::PUBLIC_ID, $data['request_id'] ?? null);
+        self::assertSame('queued', $data['state'] ?? null);
         self::assertIsArray($executed);
-        self::assertStringContainsString('CAST(:items AS', $executed['sql']);
-        self::assertStringContainsString('(:purge <> 0), :package_file_id,', $executed['sql']);
-        self::assertStringEndsWith('"public_id"', $executed['sql']);
         self::assertSame(0, $executed['params']['purge'] ?? null);
-        self::assertNull($executed['params']['items'] ?? null);
-    }
-
-    public function testUpgradeAllPostgresqlBindsItemsAsJsonText(): void
-    {
-        $connection = $this->mockConnection(false);
-        $connection->expects($this->exactly(3))
-            ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, '1.0.0', false);
-        $result = $this->createMock(Result::class);
-        $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
-        $executed = null;
-        $connection->expects($this->once())
-            ->method('executeQuery')
-            ->willReturnCallback(function (string $sql, array $params) use (&$executed, $result): Result {
-                $executed = ['sql' => $sql, 'params' => $params];
-
-                return $result;
-            });
-
-        $accepted = (new PackageOps($connection))->upgradeAll($this->actor(), 'req-batch');
-
-        self::assertSame(200, $accepted['status']);
-        self::assertIsArray($executed);
-        self::assertSame(
-            '[{"code":"flow","from_version":"1.0.0","to_version":"1.1.0","state":"queued"}]',
-            $executed['params']['items'] ?? null,
-        );
+        self::assertSame('authz:2', $executed['params']['stage_key'] ?? null);
         self::assertStringContainsString('CAST(:items AS', $executed['sql']);
+        self::assertStringEndsWith('"public_id"', $executed['sql']);
     }
 
-    public function testUninstallMysqlReadsPublicIdBackByAutoId(): void
+    public function testUninstallMysqlEnqueuesKeepOnly(): void
     {
         $connection = $this->mockConnection(true);
-        $connection->expects($this->exactly(3))
+        $connection->expects($this->exactly(2))
             ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, '1.0.0', '1.0.0');
+            ->willReturnOnConsecutiveCalls(false, '1.0.0');
         $insert = null;
         $connection->expects($this->once())
             ->method('executeStatement')
@@ -145,163 +149,160 @@ final class PackageOpsDialectTest extends TestCase
         $connection->expects($this->once())->method('lastInsertId')->willReturn(84);
         $result = $this->createMock(Result::class);
         $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
-        $readBack = null;
-        $connection->expects($this->once())
-            ->method('executeQuery')
-            ->willReturnCallback(function (string $sql, array $params) use (&$readBack, $result): Result {
-                $readBack = ['sql' => $sql, 'params' => $params];
+        $connection->expects($this->once())->method('executeQuery')->willReturn($result);
 
-                return $result;
-            });
+        $sudo = $this->sudoService();
+        $token = $this->issueToken($sudo, SudoOperation::PluginUninstall, 'sand-ai', null, null, ['plugin_code' => 'sand-ai', 'purge_data' => false]);
+        $ops = new PackageOps($connection, null, $this->devManifest, null, $sudo);
 
-        $accepted = (new PackageOps($connection))->uninstall('flow', true, $this->actor(), 'req-mysql');
+        $accepted = $ops->uninstall('sand-ai', false, $this->actor(), 'req-mysql', '127.0.0.1', $token, 'sess-1', 2);
 
         self::assertSame(200, $accepted['status']);
-        $data = $accepted['body']['data'] ?? null;
-        self::assertIsArray($data);
-        self::assertSame(self::PUBLIC_ID, $data['request_id'] ?? null);
         self::assertIsArray($insert);
-        self::assertStringContainsString('(:purge <> 0), :package_file_id, :items,', $insert['sql']);
-        self::assertSame(1, $insert['params']['purge'] ?? null);
-        self::assertIsArray($readBack);
-        self::assertSame(
-            'SELECT `public_id` FROM `sand_system_lifecycle_request` WHERE `id` = :__sand_key',
-            $readBack['sql'],
-        );
-        self::assertSame(['__sand_key' => 84], $readBack['params']);
+        self::assertSame(0, $insert['params']['purge'] ?? null);
     }
 
-    public function testSystemUpgradeUpsertPostgresqlSql(): void
-    {
-        $executed = $this->upsertSql(false);
-
-        self::assertStringContainsString('INSERT INTO sand_system_setting ("key", "value", group_code)', $executed['sql']);
-        self::assertStringContainsString('CAST(:value AS', $executed['sql']);
-        self::assertStringContainsString('"value" = EXCLUDED."value"', $executed['sql']);
-        self::assertStringContainsString('"update_time" = CURRENT_TIMESTAMP', $executed['sql']);
-    }
-
-    public function testSystemUpgradeUpsertMysqlSql(): void
-    {
-        $executed = $this->upsertSql(true);
-
-        self::assertSame(
-            'INSERT INTO sand_system_setting (`key`, `value`, group_code) VALUES (\'host.version\', :value, \'basic\')'
-            . ' AS new ON DUPLICATE KEY UPDATE `value` = new.`value`, `update_time` = CURRENT_TIMESTAMP',
-            $executed['sql'],
-        );
-    }
-
-    /** @return array{sql: string, params: array<string, mixed>} */
-    private function upsertSql(bool $mysql): array
-    {
-        $connection = $this->mockConnection($mysql);
-        $executed = null;
-        $connection->expects($this->once())
-            ->method('executeStatement')
-            ->willReturnCallback(function (string $sql, array $params) use (&$executed): int {
-                $executed = ['sql' => $sql, 'params' => $params];
-
-                return 1;
-            });
-
-        self::invokePrivate(
-            new PackageOps($connection),
-            'apply',
-            [['kind' => 'system_upgrade', 'target_code' => 'host', 'to_version' => '1.2.0']],
-        );
-
-        self::assertIsArray($executed);
-        self::assertSame(['value' => '"1.2.0"'], $executed['params']);
-
-        return $executed;
-    }
-
-    #[DataProvider('publicIdTextCases')]
-    public function testRunningUpdateSelectsPublicIdAsText(bool $mysql, string $expected): void
-    {
-        $connection = $this->mockConnection($mysql);
-        $executedSql = null;
-        $connection->expects($this->once())
-            ->method('fetchAssociative')
-            ->willReturnCallback(function (string $sql) use (&$executedSql): false {
-                $executedSql = $sql;
-
-                return false;
-            });
-
-        self::invokePrivate(new PackageOps($connection), 'runningUpdate', []);
-
-        self::assertIsString($executedSql);
-        self::assertStringContainsString($expected, $executedSql);
-    }
-
-    /** @return iterable<string, array{bool, string}> */
-    public static function publicIdTextCases(): iterable
-    {
-        yield 'postgresql' => [false, 'public_id::text AS public_id'];
-        yield 'mysql' => [true, 'CAST(public_id AS CHAR) AS public_id'];
-    }
-
-    public function testApplyUninstallReadsMysqlBooleanOne(): void
-    {
-        $connection = $this->mockConnection(true);
-        $connection->expects($this->once())
-            ->method('executeStatement')
-            ->with('DELETE FROM sand_system_plugin WHERE code = ?', ['flow'])
-            ->willReturn(1);
-
-        self::invokePrivate(
-            new PackageOps($connection),
-            'apply',
-            [['kind' => 'plugin_uninstall', 'target_code' => 'flow', 'purge_data' => 1]],
-        );
-    }
-
-    public function testStorePackageMysqlUsesSnowflakeId(): void
-    {
-        SnowflakeRuntime::mount(new LeasedSnowflake(new SnowflakeGenerator(1), IdTestFactory::window(1), new FakeNodeCommand(), 10, getmypid() ?: 1));
-        $connection = $this->mockConnection(true);
-        $insert = null;
-        $connection->expects($this->once())
-            ->method('executeStatement')
-            ->willReturnCallback(function (string $sql, array $params) use (&$insert): int {
-                $insert = ['sql' => $sql, 'params' => $params];
-
-                return 1;
-            });
-        $connection->expects($this->never())->method('executeQuery');
-
-        $fileId = $this->storeInTemporaryRoot($connection);
-
-        self::assertIsArray($insert);
-        self::assertStringContainsString('id, original_name', $insert['sql']);
-        self::assertStringContainsString(':id, :original_name', $insert['sql']);
-        self::assertSame($fileId, $insert['params']['id'] ?? null);
-        self::assertGreaterThan(0, $fileId);
-    }
-
-    public function testStorePackagePostgresqlKeepsIdentityDefault(): void
+    public function testIdempotencyReplayAndConflict(): void
     {
         $connection = $this->mockConnection(false);
-        $result = $this->createMock(Result::class);
-        $result->method('fetchAssociative')->willReturn(['id' => 77]);
-        $insert = null;
-        $connection->expects($this->once())
-            ->method('executeQuery')
-            ->willReturnCallback(function (string $sql, array $params) use (&$insert, $result): Result {
-                $insert = ['sql' => $sql, 'params' => $params];
+        $connection->method('fetchAssociative')->willReturn([
+            'public_id' => self::PUBLIC_ID,
+            'kind' => 'plugin_install',
+            'target_code' => 'sand-ai',
+            'to_version' => '1.0.0',
+            'package_sha256' => null,
+            'state' => 'queued',
+        ]);
 
-                return $result;
-            });
+        $sudo = $this->sudoService();
+        $ops = new PackageOps($connection, null, $this->devManifest, null, $sudo);
 
-        $fileId = $this->storeInTemporaryRoot($connection);
+        // 同键同体 → 重放原申请
+        $tokenSame = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '1.0.0', null, ['plugin_code' => 'sand-ai', 'target_version' => '1.0.0']);
+        $replayed = $ops->install('sand-ai', $this->actor(), 'req-idem-1', '127.0.0.1', $tokenSame, 'sess-1', 2, 'idem-key-1', '1.0.0');
+        self::assertSame(200, $replayed['status']);
+        $replayedBody = $replayed['body']['data'] ?? null;
+        self::assertIsArray($replayedBody);
+        self::assertSame(self::PUBLIC_ID, $replayedBody['request_id'] ?? null);
 
-        self::assertSame(77, $fileId);
-        self::assertIsArray($insert);
-        self::assertStringNotContainsString('id, original_name', $insert['sql']);
-        self::assertArrayNotHasKey('id', $insert['params']);
-        self::assertStringEndsWith('"id"', $insert['sql']);
+        // 同键异体 → 409 IDEMPOTENCY_KEY_REUSED
+        $tokenDiff = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '2.0.0', null, ['plugin_code' => 'sand-ai', 'target_version' => '2.0.0']);
+        $conflict = $ops->install('sand-ai', $this->actor(), 'req-idem-2', '127.0.0.1', $tokenDiff, 'sess-1', 2, 'idem-key-1', '2.0.0');
+        self::assertSame(409, $conflict['status']);
+        self::assertSame(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, $conflict['body']['code']);
+    }
+
+    public function testSingleFlightBusyReturns409(): void
+    {
+        $connection = $this->mockConnection(false);
+        $connection->expects($this->once())->method('fetchOne')->willReturn(1);
+
+        $sudo = $this->sudoService();
+        $token = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', null, null, ['plugin_code' => 'sand-ai', 'target_version' => null]);
+        $ops = new PackageOps($connection, null, $this->devManifest, null, $sudo);
+
+        $busy = $ops->install('sand-ai', $this->actor(), 'req-busy', '127.0.0.1', $token, 'sess-1', 2);
+        self::assertSame(409, $busy['status']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_BUSY, $busy['body']['code']);
+    }
+
+    public function testRuntimeManifestMatchesContractSchema(): void
+    {
+        $connection = $this->mockConnection(false);
+        $connection->method('fetchOne')->willReturn('5');
+        $connection->method('fetchAllAssociative')->willReturn([
+            ['code' => 'sand-ai', 'version' => '1.0.0', 'state' => 'enabled'],
+        ]);
+
+        $ops = new PackageOps($connection, sys_get_temp_dir(), $this->devManifest);
+        $res = $ops->runtimeManifest(4, 'req-rt');
+
+        self::assertSame(200, $res['status']);
+        $data = $res['body']['data'] ?? null;
+        self::assertIsArray($data);
+        self::assertSame(5, $data['state_version']);
+        self::assertSame(4, $data['authz_version']);
+        $assemblySha = $data['assembly_sha256'] ?? null;
+        self::assertIsString($assemblySha);
+        self::assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $assemblySha);
+        $plugins = $data['plugins'] ?? null;
+        self::assertIsArray($plugins);
+        self::assertCount(1, $plugins);
+        $first = $plugins[0] ?? null;
+        self::assertIsArray($first);
+        self::assertSame('sand-ai', $first['app'] ?? null);
+        self::assertSame('/api/admin/v1/plugin/sand-ai/', $first['route_prefix'] ?? null);
+        self::assertSame('/plugin/sand-ai/', $first['frontend_route_prefix'] ?? null);
+    }
+
+    public function testUpdateStatusHasNoFakeVersion(): void
+    {
+        $connection = $this->mockConnection(false);
+        $connection->method('fetchOne')->willReturn('"1.0.0"');
+
+        $ops = new PackageOps($connection, null, $this->devManifest);
+        $res = $ops->updateStatus('req-upd');
+
+        self::assertSame(200, $res['status']);
+        $data = $res['body']['data'] ?? null;
+        self::assertIsArray($data);
+        self::assertSame('1.0.0', $data['current_version']);
+        self::assertNull($data['latest_version']);
+        self::assertFalse($data['update_available']);
+        self::assertTrue($data['online_update_retired']);
+        self::assertSame([], $data['changes']);
+    }
+
+    public function testUploadFileQuarantinesZipAndRecordsFileMysql(): void
+    {
+        SnowflakeRuntime::mount(new LeasedSnowflake(new SnowflakeGenerator(1), IdTestFactory::window(1), new FakeNodeCommand(), 10, getmypid() ?: 1));
+        $sourceZip = tempnam(sys_get_temp_dir(), 'sand-upload-src-');
+        self::assertIsString($sourceZip);
+        $zipBytes = "PK\x03\x04dummy-zip-payload";
+        file_put_contents($sourceZip, $zipBytes);
+
+        try {
+            $connection = $this->mockConnection(true);
+            $connection->expects($this->exactly(2))
+                ->method('fetchOne')
+                ->willReturnOnConsecutiveCalls(false, false);
+            $connection->expects($this->exactly(2))
+                ->method('executeStatement')
+                ->willReturn(1);
+            $connection->method('lastInsertId')->willReturn(91);
+            $result = $this->createMock(Result::class);
+            $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
+            $connection->expects($this->once())->method('executeQuery')->willReturn($result);
+
+            $hash = hash('sha256', $zipBytes);
+            $sudo = $this->sudoService();
+            $token = $this->issueToken(
+                $sudo,
+                SudoOperation::PluginInstall,
+                'sand-ai',
+                '1.0.0',
+                $hash,
+                ['plugin_code' => 'sand-ai', 'target_version' => '1.0.0', 'package_sha256' => $hash],
+            );
+            $ops = new PackageOps(
+                $connection,
+                null,
+                $this->devManifest,
+                null,
+                $sudo,
+                new PackageQuarantine($this->quarantineDir),
+            );
+
+            $res = $ops->uploadFile('sand-ai.zip', $sourceZip, 'sand-ai', $this->actor(), 'req-up', '127.0.0.1', $token, 'sess-1', 2, null, '1.0.0');
+            self::assertSame(200, $res['status']);
+            $resBody = $res['body']['data'] ?? null;
+            self::assertIsArray($resBody);
+            self::assertSame(self::PUBLIC_ID, $resBody['request_id'] ?? null);
+        } finally {
+            if (is_file($sourceZip)) {
+                unlink($sourceZip);
+            }
+        }
     }
 
     /** @return Connection&MockObject */
@@ -319,36 +320,45 @@ final class PackageOpsDialectTest extends TestCase
         return new OrgActor(7, '超管', null, true, ['*']);
     }
 
-    private function storeInTemporaryRoot(Connection $connection): int
+    private function sudoService(): SudoService
     {
-        $root = sys_get_temp_dir() . '/sand-package-dialect-' . bin2hex(random_bytes(4));
-        $oldRoot = getenv('SAND_FILE_ROOT');
-        putenv('SAND_FILE_ROOT=' . $root);
-        try {
-            $fileId = self::invokePrivate(new PackageOps($connection), 'storePackage', ['pack.json', '{}', 7]);
-        } finally {
-            if ($oldRoot === false) {
-                putenv('SAND_FILE_ROOT');
-            } else {
-                putenv('SAND_FILE_ROOT=' . $oldRoot);
+        $verifier = new class implements SudoVerifier {
+            public function verify(int $userId, int $authzVersion, string $method, string $credential, \DateTimeImmutable $now): bool
+            {
+                return $credential === 'ok-pass';
             }
-            foreach (glob($root . DIRECTORY_SEPARATOR . '*') ?: [] as $file) {
-                if (is_file($file)) {
-                    unlink($file);
-                }
-            }
-            if (is_dir($root)) {
-                rmdir($root);
-            }
-        }
-        self::assertIsInt($fileId);
 
-        return $fileId;
+            public function availableMethods(int $userId): array
+            {
+                return ['password'];
+            }
+        };
+
+        return new SudoService(new MemorySudoStore(), $verifier);
     }
 
-    /** @param list<mixed> $args */
-    private static function invokePrivate(object $object, string $method, array $args): mixed
-    {
-        return (new \ReflectionMethod($object, $method))->invokeArgs($object, $args);
+    /** @param array<string, mixed> $payload */
+    private function issueToken(
+        SudoService $sudo,
+        SudoOperation $operation,
+        string $pluginCode,
+        ?string $targetVersion,
+        ?string $packageHash,
+        array $payload,
+    ): string {
+        $scope = new SudoScope(
+            userId: 7,
+            sessionId: 'sess-1',
+            authzVersion: 2,
+            operation: $operation,
+            pluginCode: $pluginCode,
+            targetVersion: $targetVersion,
+            packageHash: $packageHash,
+            requestHash: SudoScope::hashPayload($payload),
+        );
+        $challenge = $sudo->createChallenge($scope);
+        $approval = $sudo->verifyChallenge($challenge['challenge_id'], 'password', 'ok-pass', 7, 'sess-1', 2);
+
+        return $approval['sudo_token'];
     }
 }

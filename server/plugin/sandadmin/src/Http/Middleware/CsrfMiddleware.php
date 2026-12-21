@@ -30,6 +30,12 @@ final class CsrfMiddleware implements MiddlewareInterface
 
     private const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 
+    private const METHOD_OVERRIDE_HEADERS = [
+        'x-http-method-override',
+        'x-method-override',
+        'x-original-method',
+    ];
+
     private readonly CsrfConfig $config;
 
     private readonly JsonErrorResponse $json;
@@ -70,8 +76,18 @@ final class CsrfMiddleware implements MiddlewareInterface
         if ($path !== self::V1_ROOT && !str_starts_with($path, self::V1_PREFIX)) {
             return false;
         }
+        $method = strtoupper($request->method());
+        if (!in_array($method, self::SAFE_METHODS, true)) {
+            return true;
+        }
+        foreach (self::METHOD_OVERRIDE_HEADERS as $overrideHeader) {
+            $raw = $request->header($overrideHeader);
+            if (is_string($raw) && trim($raw) !== '') {
+                return true;
+            }
+        }
 
-        return !in_array(strtoupper($request->method()), self::SAFE_METHODS, true);
+        return false;
     }
 
     /**

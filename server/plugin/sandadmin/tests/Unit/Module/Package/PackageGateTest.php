@@ -96,6 +96,19 @@ final class PackageGateTest extends TestCase
         self::assertFalse(PackageGate::opsEnabled($this->file . '.missing'), '清单缺失按编译制品');
     }
 
+    public function testTrustedNetworkAllowsLoopbackAndPrivateRangesAndRejectsPublic(): void
+    {
+        self::assertTrue(PackageGate::isTrustedNetwork('127.0.0.1'));
+        self::assertTrue(PackageGate::isTrustedNetwork('::1'));
+        self::assertTrue(PackageGate::isTrustedNetwork('10.20.30.40'));
+        self::assertTrue(PackageGate::isTrustedNetwork('192.168.1.50'));
+        self::assertFalse(PackageGate::isTrustedNetwork('203.0.113.5'));
+        self::assertFalse(PackageGate::isTrustedNetwork('not-an-ip'));
+        self::assertFalse(PackageGate::isTrustedNetwork(''));
+        self::assertTrue(PackageGate::isTrustedNetwork('203.0.113.5', ['203.0.113.0/24']));
+        self::assertFalse(PackageGate::isTrustedNetwork('127.0.0.1', ['10.0.0.0/8']));
+    }
+
     private function writeManifest(string $content): void
     {
         if (file_put_contents($this->file, $content) === false) {
