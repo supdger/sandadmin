@@ -306,9 +306,20 @@ if payload.get('code') in (None, 'OK'):
 PY
 
   step "登录并读取真实菜单：$db_type"
-  curl -sS -c "$work/cookies.txt" "$APP_URL/api/admin/v1/auth/captcha" \
-    -H 'X-Requested-With: XMLHttpRequest' -H "Origin: $APP_URL" >"$work/captcha.json"
-  json_code_is_ok "$work/captcha.json" || fail "登录验证码接口失败"
+  local captcha_ready=0
+  for _ in $(seq 1 30); do
+    curl -sS -c "$work/cookies.txt" "$APP_URL/api/admin/v1/auth/captcha" \
+      -H 'X-Requested-With: XMLHttpRequest' -H "Origin: $APP_URL" >"$work/captcha.json" 2>/dev/null || true
+    if json_code_is_ok "$work/captcha.json" 2>/dev/null; then
+      captcha_ready=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$captcha_ready" != 1 ]; then
+    sed -n '1,3p' "$work/captcha.json" >&2 || true
+    fail "登录验证码接口失败"
+  fi
   python3 - "$work/captcha.json" "$work/captcha-id.txt" <<'PY'
 import json
 import sys
