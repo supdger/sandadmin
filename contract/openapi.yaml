@@ -227,6 +227,12 @@ x-permission-tree:
     actions:
       - {action: index, label: 查看}
       - {action: search, label: 检索}
+  - group_key: ai
+    group_title: SandAI
+    menu_key: ai:knowledge-document
+    title: 知识库文档
+    actions:
+      - {action: create, label: 入库}
 
 # ── 侧栏菜单 key（顶掉 MenuService 手写键；key 也是权限绑定键）
 x-sidebar-menus:
