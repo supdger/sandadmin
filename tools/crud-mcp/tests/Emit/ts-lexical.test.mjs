@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { insertText, replace, scan } from './ts-lexical.mjs';
+import { insertText, replace, scan } from '../../node/ts-lexical.mjs';
 
 const source = `import { PostsPage } from '@/pages/org/posts/PostsPage';
 
