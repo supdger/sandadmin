@@ -20,6 +20,17 @@ final readonly class SpecNormalizer
     /** @var list<string> */
     private const array RESERVED = ['id', 'version', 'create_time', 'update_time', 'delete_time'];
 
+    /** @var list<string> PostgreSQL/MySQL 双库常见保留字；不生成需要逐方言引号逃逸的列名。 */
+    private const array SQL_RESERVED = [
+        'all', 'alter', 'and', 'as', 'between', 'case', 'check', 'column', 'constraint',
+        'create', 'cross', 'current_date', 'current_time', 'current_timestamp', 'default',
+        'delete', 'desc', 'distinct', 'drop', 'exists', 'foreign', 'from', 'full', 'group',
+        'having', 'in', 'index', 'inner', 'insert', 'intersect', 'into', 'join', 'key',
+        'left', 'like', 'limit', 'not', 'null', 'on', 'or', 'order', 'outer', 'primary',
+        'references', 'right', 'select', 'set', 'table', 'then', 'union', 'unique',
+        'update', 'user', 'using', 'values', 'when', 'where',
+    ];
+
     public function __construct(
         private NameMapFactory $names = new NameMapFactory(),
     ) {
@@ -98,6 +109,9 @@ final readonly class SpecNormalizer
             $name = $this->names->snake($rawName);
             if (in_array($name, self::RESERVED, true)) {
                 $this->reject('字段名与系统保留列冲突', ['name' => $name]);
+            }
+            if (in_array($name, self::SQL_RESERVED, true)) {
+                $this->reject('字段名命中 SQL 保留字，请改用业务语义明确的蛇形列名', ['name' => $name]);
             }
             if (isset($seen[$name])) {
                 $this->reject('字段名归一后重复', ['name' => $name, 'first' => $seen[$name], 'again' => $index]);

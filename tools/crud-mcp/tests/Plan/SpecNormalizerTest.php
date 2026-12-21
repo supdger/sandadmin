@@ -70,6 +70,7 @@ final class SpecNormalizerTest extends TestCase
             'newline_comment' => [array_merge($base, ['fields' => [['name' => 'name', 'type' => 'string', 'comment' => "名称\nCOMMENT"]]]), '换行'],
             'unique_text' => [array_merge($base, ['fields' => [['name' => 'body', 'type' => 'text', 'unique' => true]]]), '唯一索引'],
             'unique_json' => [array_merge($base, ['fields' => [['name' => 'config', 'type' => 'json', 'unique' => true]]]), '唯一索引'],
+            'sql_reserved_order' => [array_merge($base, ['fields' => [['name' => 'order', 'type' => 'integer']]]), 'SQL 保留字'],
         ];
     }
 
