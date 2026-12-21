@@ -34,6 +34,10 @@ fi
 if [ -z "$OUTPUT" ]; then
   OUTPUT="$SERVER/runtime/bench-dual-db/$(date -u +%Y%m%dT%H%M%SZ)"
 fi
+case "$OUTPUT" in
+  /*) ;;
+  *) OUTPUT="$PWD/$OUTPUT" ;;
+esac
 mkdir -p "$OUTPUT"
 
 command -v docker >/dev/null 2>&1 || { echo "缺少 docker" >&2; exit 2; }

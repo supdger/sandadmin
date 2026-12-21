@@ -24,6 +24,10 @@ done
 if [ -z "$OUTPUT" ]; then
   OUTPUT="$SERVER/runtime/bench-chaos/$(date -u +%Y%m%dT%H%M%SZ)-$DB_FAMILY"
 fi
+case "$OUTPUT" in
+  /*) ;;
+  *) OUTPUT="$PWD/$OUTPUT" ;;
+esac
 mkdir -p "$OUTPUT"
 command -v docker >/dev/null 2>&1 || { echo "缺少 docker" >&2; exit 2; }
 command -v openssl >/dev/null 2>&1 || { echo "缺少 openssl" >&2; exit 2; }
