@@ -10,14 +10,15 @@ namespace Sandadmin\Http;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Domain\Auth\SessionPolicy;
+use Sandadmin\Infra\Auth\SessionAuthenticator;
 use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Module\Auth\AuthLoginException;
 use Sandadmin\Module\Auth\LoginService;
-use Sandadmin\Module\Org\OrgActor;
 use support\Request;
 use support\Response;
 use Throwable;
@@ -121,7 +122,20 @@ final class AuthController
             unset($result['session_token']);
             $userId = $result['user_id'];
             unset($result['user_id']);
-            $result['user'] = $kernel->users->show($userId, new OrgActor($userId, '', null, false, []));
+            $authenticated = (new SessionAuthenticator($kernel->connection))->authenticate($token);
+            $context = $this->contexts->ensure($request);
+            $this->contexts->set(new RequestContext(
+                $authenticated,
+                $context->requestId,
+                $context->traceId,
+                $context->traceState,
+                $context->traceFlags,
+            ));
+            $actor = $kernel->principal->resolve($request);
+            if ($actor === null) {
+                throw new \LogicException('login principal resolution failed');
+            }
+            $result['user'] = $kernel->users->show($userId, $actor);
             $result['first_setup'] = false;
             $response = $this->send(ApiOutcome::ok($result, $requestId));
             $response->withHeader('Set-Cookie', $this->sessionCookie($token));

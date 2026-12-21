@@ -37,6 +37,14 @@ final class SessionPrincipalProviderTest extends TestCase
         self::assertSame(7, $actor->userId);
     }
 
+    public function testMustChangeUserCanFinishLogin(): void
+    {
+        $actor = $this->provider(true)->resolve($this->request('POST', '/api/admin/v1/auth/login'));
+
+        self::assertNotNull($actor);
+        self::assertSame(7, $actor->userId);
+    }
+
     public function testNormalUserCanOpenProtectedRoute(): void
     {
         $actor = $this->provider(false)->resolve($this->request('GET', '/api/admin/v1/users'));

@@ -14,6 +14,7 @@ final class MustChangePasswordPolicyTest extends TestCase
 {
     public function testAllowsPasswordAndLogoutRoutes(): void
     {
+        self::assertTrue(MustChangePasswordPolicy::allows('POST', '/api/admin/v1/auth/login'));
         self::assertTrue(MustChangePasswordPolicy::allows('POST', '/api/admin/v1/auth/password/change'));
         self::assertTrue(MustChangePasswordPolicy::allows('POST', '/api/admin/v1/auth/logout'));
         self::assertTrue(MustChangePasswordPolicy::allows('GET', '/api/admin/v1/auth/password-policy'));
