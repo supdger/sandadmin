@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
-  title: {{PLUGIN_TITLE}} 插件
-  version: "0.1"
-  description: {{PLUGIN_TITLE}} 的 SandAdmin 1.x 插件契约片段。
+  title: {{PLUGIN_TITLE}}插件
+  version: "0.1.0"
+  description: {{PLUGIN_TITLE}}的 SandAdmin 1.x N00 插件契约片段。
 
 x-error-catalog:
   {{ERROR_PREFIX}}_RECORD_NOT_FOUND: {http_status: 404, summary: 示例记录不存在}
@@ -19,4 +19,22 @@ paths:
       x-handler: '{{NAMESPACE}}\Controller\ExampleController::index'
       x-permission: {{PERMISSION}}
       x-error-codes: [{{ERROR_PREFIX}}_RECORD_NOT_FOUND]
-      responses: {'200': {description: 契约信封}}
+      responses:
+        '200':
+          description: 契约信封
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, data, request_id]
+                properties:
+                  code: {type: string, example: OK}
+                  message: {type: string}
+                  request_id: {type: string}
+                  data:
+                    type: object
+                    required: [plugin, state, table]
+                    properties:
+                      plugin: {type: string, example: {{PLUGIN_CODE}}}
+                      state: {type: string, example: ready}
+                      table: {type: string, example: {{TABLE_NAME}}}

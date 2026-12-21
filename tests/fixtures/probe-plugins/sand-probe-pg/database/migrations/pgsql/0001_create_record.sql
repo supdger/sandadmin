@@ -1,7 +1,7 @@
 -- target_version: 0.1.0
 -- change_kind: compatible
--- 双库通用写法：PostgreSQL 15+ 与 MySQL 8.4+ 都可执行；主键由应用层雪花发号。
-CREATE TABLE IF NOT EXISTS {{TABLE_NAME}} (
+-- PostgreSQL 15+；主键由应用层雪花发号。
+CREATE TABLE IF NOT EXISTS sand_probe_pg_record (
     id BIGINT PRIMARY KEY,
     title VARCHAR(128) NOT NULL,
     content TEXT NOT NULL,

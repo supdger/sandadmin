@@ -1,14 +1,19 @@
-# {{PLUGIN_TITLE}}插件
+# {{PLUGIN_TITLE}}
 
-这是 SandAdmin 1.x 标准 Webman 应用插件骨架，后端源码在 `src/`，配置在 `config/`，声明式迁移在 `database/migrations/`。
+这是按 SandAdmin 1.x N00 冻结契约生成的插件源码包。后端源码在 `src/`，前端源码在 `plugin-web/{{PLUGIN_CODE}}/`，声明式迁移在 `database/migrations/`。
 
-## 已包含
+## 已声明
 
-- `manifest.json`：MIT 许可、1.x 内核兼容范围、双库声明与权限码；插件间依赖按需加 `requires`，格式是 `"插件标识": "最低版本,最高版本"`。
-- `contract/openapi.yaml`：后台接口契约片段，路径在 `/api/admin/v1/plugin/{{PLUGIN_CODE}}/` 下。
-- `src/Controller/ExampleController.php` 与 `src/Service/ExampleService.php`：最小后端例子。
-- `database/migrations/`：PostgreSQL 15+ 与 MySQL 8.4+ 都能执行的建表模板和测试回退模板。
-- `tests/ExampleTest.php`：不依赖 PHPUnit 的最小测试。
+- `manifest.json`：插件标识、版本、MIT 许可、`kernel_api_min`、数据库支持、迁移目录、路由、菜单与权限。
+- `contract/openapi.yaml`：后台接口契约片段，统一挂在 `/api/admin/v1/plugin/{{PLUGIN_CODE}}/`。
+- `src/`：最小后端控制器、服务与自动加载入口，PHP 命名空间为 `{{NAMESPACE}}`。
+- `database/migrations/pgsql/` 与 `database/migrations/mysql/`：按方言拆分的迁移模板；每个目录都带 `schema-contract.json` 和测试回退脚本。
+- `plugin-web/{{PLUGIN_CODE}}/`：使用宿主共享 React/Semi 依赖的最小页面（用 `--with-frontend` 生成时存在）。
+- `composer.lock` 与 `sbom.cdx.json`：随源码冻结的依赖锁和 CycloneDX SBOM；当前骨架没有第三方运行依赖。
+
+## 数据库与卸载红线
+
+普通卸载永远保留业务数据和迁移历史快照；本插件不提供 `uninstall.sql`，也没有默认删表钩子。迁移里的 `.down.sql` 只用于测试库验证“升级→回退→再升级”，生产环境不执行。
 
 ## 本地检查
 
@@ -17,13 +22,13 @@
 ```bash
 php tools/sand-plugin-check.php <本插件目录>
 php <本插件目录>/tests/ExampleTest.php
+php tools/sand-plugin-init.php --package=<本插件目录> --zip=<输出目录>/{{PLUGIN_CODE}}-0.1.0.zip
+php tools/sand-plugin-check.php <输出目录>/{{PLUGIN_CODE}}-0.1.0.zip --json
 ```
 
-`app/` 只放宿主构建期权限扫描需要的声明；业务代码写在 `src/`。不要提交 `vendor/`、`node_modules/`、`.env`、日志或 `output/`。
+## 可选 AI 适配
 
-## AI 扩展
-
-如果用 `--with-ai` 生成，`src/AiExtension.php` 会声明工具、Agent 和知识库作用域。它只返回安装期声明，不在加载时连接模型或读写数据库。
+如果用 `--with-ai` 生成，`src/AiExtension.php` 只返回不可变声明，不导入或加载 SandAI 类；未安装 `sand-ai` 时不会触发运行期硬依赖或致命错误。
 
 ## 许可证
 
