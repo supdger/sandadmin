@@ -94,6 +94,16 @@ final readonly class CrudPlanner implements CrudPlannerInterface
         }
 
         $mode = $tableExists ? ($missing === [] ? 'noop' : 'extend') : 'create';
+        if ($mode === 'extend') {
+            foreach ($normalized->fields as $field) {
+                if (in_array($field->name, $missing, true) && !$field->nullable && !$field->hasDefault) {
+                    $this->blocked('扩展已有表的非空字段必须显式 nullable 或提供默认值，避免破坏已有数据行', [
+                        'field' => $field->name,
+                        'table' => $normalized->names->tableName,
+                    ]);
+                }
+            }
+        }
         if ($normalized->mode !== 'auto' && $normalized->mode !== $mode) {
             $this->blocked('指定模式与项目现状不一致', [
                 'expected' => $normalized->mode,

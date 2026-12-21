@@ -104,6 +104,9 @@ final readonly class MigrationEmitter
             if (!in_array($name, $missing, true)) {
                 continue;
             }
+            if (($field['nullable'] ?? false) !== true && ($field['has_default'] ?? false) !== true) {
+                throw new CrudMcpException(ErrorCode::INVALID_ARGUMENT, '扩展已有表的非空字段必须显式 nullable 或提供默认值', ['field' => $name]);
+            }
             $adds[] = '  ADD COLUMN ' . $this->columnLine($field, $dialect, true);
             if ($this->bool($field, 'unique')) {
                 $constraints[] = '  ADD CONSTRAINT uk_' . $table . '_' . $name . ' UNIQUE (' . $name . ')';

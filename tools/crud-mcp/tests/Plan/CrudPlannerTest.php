@@ -90,6 +90,22 @@ final class CrudPlannerTest extends TestCase
         self::assertContains('server/plugin/sandadmin/database/migrations/0002_add_post_fields.sql', $plan->writeSet);
     }
 
+
+    public function testExtendRequiredFieldWithoutDefaultIsHardBlocked(): void
+    {
+        $profile = PlannerFixture::profile(['server/plugin/sandadmin/database/migrations/0001_create_post.sql']);
+
+        $this->expectException(CrudMcpException::class);
+        $this->expectExceptionMessage('避免破坏已有数据行');
+        new CrudPlanner()->plan($profile, $this->spec([
+            'resource' => 'post',
+            'fields' => [
+                ['name' => 'name', 'type' => 'string'],
+                ['name' => 'summary', 'type' => 'string'],
+            ],
+        ]));
+    }
+
     public function testDuplicateCreateMigrationIsHardBlocked(): void
     {
         $profile = PlannerFixture::profile(['server/plugin/sandadmin/database/migrations/0001_create_mcp_server.sql']);

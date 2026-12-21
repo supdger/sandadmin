@@ -101,6 +101,14 @@ final class MigrationEmitterTest extends TestCase
         self::assertSame($sql, new MigrationEmitter()->create($spec, 44));
     }
 
+
+    public function testExtendRejectsRequiredFieldWithoutDefault(): void
+    {
+        $this->expectException(\Sandadmin\CrudMcp\Contract\CrudMcpException::class);
+        $this->expectExceptionMessage('非空字段');
+        new MigrationEmitter()->extend($this->spec(), 43, ['name']);
+    }
+
     public function testExtendContainsOnlyMissingFieldsAndExactDownDrops(): void
     {
         $sql = new MigrationEmitter()->extend($this->spec(), 43, ['port', 'config']);
