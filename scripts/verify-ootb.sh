@@ -32,7 +32,7 @@ cleanup() {
     (cd "$TMP_ROOT/src/server" && php start.php stop >/dev/null 2>&1) || true
   fi
   for id in "${CONTAINER_IDS[@]:-}"; do
-    [ -n "$id" ] && docker rm -f "$id" >/dev/null 2>&1 || true
+    [ -n "$id" ] && docker rm -f -v "$id" >/dev/null 2>&1 || true
   done
   if [ -n "$TMP_ROOT" ]; then
     rm -rf "$TMP_ROOT"
@@ -217,14 +217,21 @@ run_install_e2e() {
   reset_install_state
   assert_port_free
 
-  (cd "$TMP_ROOT/src/server" && php start.php start -d >"$work/start.log" 2>&1)
+  local start_output
+  local start_status=0
+  start_output=$(cd "$TMP_ROOT/src/server" && php start.php start -d 2>&1) || start_status=$?
+  printf '%s\n' "$start_output" | sed -E 's/[0-9a-f]{64}/<redacted>/g' >"$work/start.log"
+  [ "$start_status" = 0 ] || fail "后端首次启动失败（输出已隐去令牌，见 start.log）"
   SERVER_ACTIVE=1
   wait_http_live
 
   [ -f "$TMP_ROOT/src/server/runtime/setup.token" ] || fail "首次启动未生成一次性安装令牌"
   local token
   token=$(tr -d '[:space:]' < "$TMP_ROOT/src/server/runtime/setup.token")
-  grep -q "$token" "$work/start.log" || fail "首次启动终端没有显示一次性安装令牌"
+  grep -q "$token" <<<"$start_output" || fail "首次启动终端没有显示一次性安装令牌"
+  if grep -q "$token" "$work/start.log"; then
+    fail "启动日志不应保存一次性安装令牌"
+  fi
 
   local page
   page=$(curl -sS -o "$work/root.html" -w '%{http_code} %{redirect_url}' "$APP_URL/")
