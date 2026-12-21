@@ -15,10 +15,10 @@ if (PHP_SAPI !== 'cli') {
     exit(2);
 }
 
-require dirname(__DIR__, 2) . '/tests/Benchmark/BenchHttp.php';
-require dirname(__DIR__, 2) . '/tests/Benchmark/BenchDbProbe.php';
-require dirname(__DIR__, 2) . '/tests/Benchmark/BenchAuth.php';
-require dirname(__DIR__, 2) . '/tests/Benchmark/BenchLoadRunner.php';
+require __DIR__ . '/lib/BenchHttp.php';
+require __DIR__ . '/lib/BenchDbProbe.php';
+require __DIR__ . '/lib/BenchAuth.php';
+require __DIR__ . '/lib/BenchLoadRunner.php';
 
 $options = getopt('', [
     'mode:', 'base-url:', 'server-root:', 'out:', 'db-url:', 'admin-username:', 'admin-password:',
