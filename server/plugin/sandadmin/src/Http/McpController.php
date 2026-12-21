@@ -181,7 +181,7 @@ final class McpController
      */
     private static function envListConfig(string $key, array $default): array
     {
-        $value = config($key);
+        $value = config('plugin.sandadmin.' . $key);
         if (!is_array($value)) {
             return $default;
         }
@@ -198,7 +198,7 @@ final class McpController
     /** config() 返回 mixed；非整数或数值串一律回落默认值，配置写坏也不改语义。 */
     private static function intConfig(string $key, int $default): int
     {
-        $value = config($key);
+        $value = config('plugin.sandadmin.' . $key);
         if (is_int($value)) {
             return $value;
         }
