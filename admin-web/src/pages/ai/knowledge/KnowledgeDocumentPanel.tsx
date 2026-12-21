@@ -19,6 +19,7 @@ import { formatDateTime } from '@/lib/format';
 const MAX_CONTENT_BYTES = 2_000_000;
 
 interface IngestInput {
+  collectionId: string;
   title: string;
   content: string;
   origin: 'paste' | 'file';
@@ -51,7 +52,7 @@ export function KnowledgeDocumentPanel({ collections, canIngest }: KnowledgeDocu
   });
 
   const ingestMutation = useMutation({
-    mutationFn: (input: IngestInput) => ingestKnowledgeDocument(collectionId, {
+    mutationFn: (input: IngestInput) => ingestKnowledgeDocument(input.collectionId, {
       title: input.title,
       content: input.content,
       ...(input.replace === true ? { replace: true } : {}),
@@ -64,7 +65,7 @@ export function KnowledgeDocumentPanel({ collections, canIngest }: KnowledgeDocu
       }
       setFormError(null);
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['knowledge', 'documents', collectionId] }),
+        queryClient.invalidateQueries({ queryKey: ['knowledge', 'documents', input.collectionId] }),
         queryClient.invalidateQueries({ queryKey: ['v1', 'ai-knowledge-collections'] }),
       ]);
     },
@@ -101,7 +102,7 @@ export function KnowledgeDocumentPanel({ collections, canIngest }: KnowledgeDocu
       setFormError(t('documents.tooLarge'));
       return;
     }
-    ingestMutation.mutate({ title: cleanTitle, content: cleanContent, origin: 'paste' });
+    ingestMutation.mutate({ collectionId, title: cleanTitle, content: cleanContent, origin: 'paste' });
   };
 
   const submitFile = async (file: File | undefined) => {
@@ -131,7 +132,7 @@ export function KnowledgeDocumentPanel({ collections, canIngest }: KnowledgeDocu
       return;
     }
     const fileTitle = file.name.replace(/\.(md|txt)$/i, '').trim() || file.name;
-    ingestMutation.mutate({ title: fileTitle, content: text, origin: 'file' });
+    ingestMutation.mutate({ collectionId, title: fileTitle, content: text, origin: 'file' });
   };
 
   const columns = [

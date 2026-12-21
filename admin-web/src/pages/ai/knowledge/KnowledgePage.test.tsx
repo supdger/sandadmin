@@ -1,7 +1,7 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse, http } from 'msw';
 import { MemoryRouter } from 'react-router';
@@ -183,6 +183,49 @@ describe('KnowledgePage', () => {
     await user.click(screen.getByText('确认替换'));
 
     expect(await screen.findByText('v3')).toBeInTheDocument();
+  });
+
+  it('切换知识库后再确认替换，请求仍送回原知识库', async () => {
+    setToken('mock-admin-token');
+    const requestedCollections: string[] = [];
+    server.use(
+      http.post('/api/admin/v1/ai/knowledge/collections/:collection_id/documents', async ({ request, params }) => {
+        requestedCollections.push(String(params.collection_id));
+        const body = (await request.json()) as { replace?: unknown };
+        if (body.replace === true) {
+          return ok({ document_id: '1001', chunk_count: 1, changed: true });
+        }
+        return HttpResponse.json({
+          code: 'VALIDATION_FAILED',
+          message: '文档内容不符合入库要求，请检查标题、正文和来源地址',
+          fields: { replace: ['已有同来源文档，确认后再替换旧切片'] },
+          request_id: 'test-knowledge',
+        }, { status: 422 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByText('入职流程指南');
+    await user.type(screen.getByPlaceholderText('给这段内容起个容易认的名字'), '入职流程指南');
+    await user.type(screen.getByPlaceholderText('把要入库的纯文本或 Markdown 粘贴到这里'), '入职流程已经更新。');
+    await user.click(screen.getByRole('button', { name: '入库并切片' }));
+    await screen.findByText('替换已有同名文档？');
+
+    const selects = document.querySelectorAll('.semi-select');
+    expect(selects.length).toBeGreaterThan(1);
+    await user.click(selects[1] as HTMLElement);
+    let option: Element | undefined;
+    await waitFor(() => {
+      option = Array.from(document.querySelectorAll('.semi-select-option'))
+        .find((node) => node.textContent?.includes('示例会议纪要库'));
+      expect(option).toBeDefined();
+    });
+    await user.click(option as HTMLElement);
+    await screen.findByText('这个知识库还没有文档');
+
+    await user.click(screen.getByText('确认替换'));
+    await waitFor(() => expect(requestedCollections).toEqual(['101', '101']));
   });
 
   it('检索结果高亮命中关键词并保留四位相似度分值', async () => {
