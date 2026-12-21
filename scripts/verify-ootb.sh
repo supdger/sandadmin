@@ -111,7 +111,9 @@ start_pg() {
     sleep 1
   done
   [ "$ready" = 1 ] || fail "PostgreSQL 测试库没有就绪"
-  docker port "$id" 5432/tcp | awk -F: '{print $NF}' | tail -1
+  local port
+  port=$(docker port "$id" 5432/tcp | awk -F: '{print $NF}' | tail -1)
+  echo "$port $id"
 }
 
 start_mysql() {
@@ -129,7 +131,9 @@ start_mysql() {
     sleep 1
   done
   [ "$ready" = 1 ] || fail "MySQL 测试库没有就绪"
-  docker port "$id" 3306/tcp | awk -F: '{print $NF}' | tail -1
+  local port
+  port=$(docker port "$id" 3306/tcp | awk -F: '{print $NF}' | tail -1)
+  echo "$port $id"
 }
 
 stop_server() {
@@ -422,8 +426,12 @@ step "按用户路径安装依赖并构建前端"
 echo "PASS 依赖安装与前端构建；页面已自动并入 server/public"
 
 step "启动受控测试数据库（脚本结束自动删除）"
-PG_PORT=$(start_pg | tail -1)
-MYSQL_PORT=$(start_mysql | tail -1)
+PG_RESULT=$(start_pg | tail -1)
+PG_PORT=${PG_RESULT%% *}
+CONTAINER_IDS+=("${PG_RESULT##* }")
+MYSQL_RESULT=$(start_mysql | tail -1)
+MYSQL_PORT=${MYSQL_RESULT%% *}
+CONTAINER_IDS+=("${MYSQL_RESULT##* }")
 [ -n "$PG_PORT" ] || fail "PostgreSQL 测试库端口为空"
 [ -n "$MYSQL_PORT" ] || fail "MySQL 测试库端口为空"
 
