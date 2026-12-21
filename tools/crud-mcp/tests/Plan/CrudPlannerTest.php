@@ -63,6 +63,24 @@ final class CrudPlannerTest extends TestCase
         self::assertSame(1, $payload['sequence'] ?? null);
     }
 
+
+    public function testUnrelatedGeneratedContractTestsAreReadOnlyBaselines(): void
+    {
+        $profile = PlannerFixture::profile();
+        $dir = $profile->repoRoot . '/server/plugin/sandadmin/tests/Contract/Generated';
+        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
+            self::fail('无法创建生成契约测试夹具目录');
+        }
+        file_put_contents($dir . '/AiContractTest.php', "<?php
+// unrelated
+");
+        $plan = new CrudPlanner()->plan($profile, $this->spec(['run_contract_build' => true]));
+        $path = 'server/plugin/sandadmin/tests/Contract/Generated/AiContractTest.php';
+
+        self::assertArrayHasKey($path, $plan->readSet);
+        self::assertNotContains($path, $plan->writeSet);
+    }
+
     public function testNoopWhenTableAndApiAlreadyCoverFields(): void
     {
         $profile = PlannerFixture::profile(['server/plugin/sandadmin/database/migrations/0001_create_post.sql']);

@@ -384,6 +384,18 @@ final readonly class CrudPlanner implements CrudPlannerInterface
         foreach ($profile->publishedMigrations as $migration) {
             $paths[] = $migration;
         }
+        if ($spec->runContractBuild) {
+            $generated = $profile->repoRoot . '/' . $profile->backendRoot . '/tests/Contract/Generated';
+            $tests = glob($generated . '/*ContractTest.php');
+            if (is_array($tests)) {
+                sort($tests, SORT_STRING);
+                foreach ($tests as $test) {
+                    if (is_file($test)) {
+                        $paths[] = $profile->backendRoot . '/tests/Contract/Generated/' . basename($test);
+                    }
+                }
+            }
+        }
         foreach ($writeSet as $path) {
             $paths[] = $path;
         }
