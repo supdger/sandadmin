@@ -253,6 +253,21 @@ final class FixtureBuilder
             if (preg_match('/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/', (string) $version) !== 1) {
                 $problems[] = $key . ' 版本号不合法：' . $version;
             }
+            if (preg_match('/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/', (string) $version) === 1) {
+                $manifest = $this->manifest($key, (string) $version);
+                if (($manifest['source_dir'] ?? null) !== 'src'
+                    || !is_array($manifest['databases'] ?? null)
+                    || $manifest['databases'] === []
+                    || preg_match('/^plugin\\\\[a-z0-9_]+\\\\src\\\\$/', (string) ($manifest['namespace'] ?? '')) !== 1
+                    || !is_array($manifest['migrations']['directories'] ?? null)
+                    || !isset($manifest['migrations']['directories']['pgsql'], $manifest['migrations']['directories']['mysql'])
+                    || ($manifest['license'] ?? '') === '') {
+                    $problems[] = $key . '@' . $version . ' 生成的 manifest 不满足 N00 必填契约';
+                }
+                if (array_key_exists('kernel_api_max', $manifest) && $manifest['kernel_api_max'] === '1.9.9') {
+                    $problems[] = $key . '@' . $version . ' 使用凭空划定的 kernel_api_max';
+                }
+            }
             if (!is_array($migrations) || $migrations === []) {
                 $problems[] = $key . '@' . $version . ' 缺少迁移';
                 continue;

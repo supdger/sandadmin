@@ -76,7 +76,7 @@ final class RealWorld implements WorldInterface
         if ($this->hasCliContract()) {
             $caps[] = 'core_cli';
         }
-        if (($this->env['PLUGIN_ROOT'] ?? '') !== '' || ($this->env['SERVER_ROOT'] ?? '') !== '') {
+        if (($this->env['PLUGIN_ROOT'] ?? '') !== '' && ($this->env['SERVER_ROOT'] ?? '') !== '') {
             $caps[] = 'filesystem_probe';
         }
         if (($this->env['FAULT_HOOK_URL'] ?? '') !== '') {
