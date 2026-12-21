@@ -58,7 +58,10 @@ final class BusinessCatalogTest extends TestCase
             }
             self::assertArrayHasKey('idempotency_key', $properties, $entry['name']);
             self::assertArrayHasKey('dry_run', $properties, $entry['name']);
-            self::assertTrue($entry['input']['additionalProperties'], $entry['name']);
+            $required = $entry['input']['required'] ?? [];
+            self::assertIsArray($required, $entry['name']);
+            self::assertContains('idempotency_key', $required, $entry['name']);
+            self::assertSame($entry['name'] !== 'biz_role_delete', $entry['input']['additionalProperties'], $entry['name']);
             if ($entry['tier'] === ToolTier::Write) {
                 $writes++;
             }
@@ -66,9 +69,41 @@ final class BusinessCatalogTest extends TestCase
         self::assertGreaterThan(0, $writes);
     }
 
+    public function testStatusToolsRequireExplicitStatus(): void
+    {
+        foreach (['biz_user_status', 'biz_role_status', 'biz_dict_item_status'] as $name) {
+            $entry = null;
+            foreach (BusinessCatalog::entries() as $candidate) {
+                if ($candidate['name'] === $name) {
+                    $entry = $candidate;
+                    break;
+                }
+            }
+            self::assertNotNull($entry, $name);
+            $required = $entry['input']['required'] ?? [];
+            self::assertIsArray($required, $name);
+            self::assertContains('status', $required, $name);
+        }
+    }
+
+    public function testRoleDeleteDoesNotAdvertiseReplacement(): void
+    {
+        foreach (BusinessCatalog::entries() as $entry) {
+            if ($entry['name'] !== 'biz_role_delete') {
+                continue;
+            }
+            $properties = $entry['input']['properties'] ?? [];
+            self::assertIsArray($properties);
+            self::assertArrayNotHasKey('replacement_role_id', $properties);
+            self::assertFalse($entry['input']['additionalProperties']);
+            return;
+        }
+        self::fail('biz_role_delete 未登记');
+    }
+
     public function testEveryExecutableOperationHasDispatchPermission(): void
     {
-        $dispatched = BizDispatch::permissions();
+        $dispatched = BizDispatch::permissionOptions();
         foreach (BusinessCatalog::entries() as $entry) {
             if ($entry['tier'] === ToolTier::HighRisk) {
                 // 高危档在内核短路、不进派发表
@@ -76,7 +111,7 @@ final class BusinessCatalogTest extends TestCase
                 continue;
             }
             self::assertArrayHasKey($entry['operation'], $dispatched, $entry['name']);
-            self::assertSame($entry['permission'], $dispatched[$entry['operation']], $entry['name']);
+            self::assertSame($entry['permissions'], $dispatched[$entry['operation']], $entry['name']);
         }
     }
 
