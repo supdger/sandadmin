@@ -105,3 +105,20 @@ export default [
   assert.match(result.content, /\/auth\/mcp-servers/);
   assert.match(result.content, /satisfies RouteObject\[\]/);
 });
+
+test('inline arrays and objects without trailing commas receive separators', () => {
+  const routes = `export default [
+  { path: '/login', element: <LoginPage /> }
+] satisfies RouteObject[];
+`;
+  const item = "  { path: '/auth/mcp-servers', element: <McpServersPage /> },\n";
+  const routeResult = insertText(routes, { kind: 'array_end', target: 'routes' }, item, "path: '/auth/mcp-servers'");
+  assert.match(routeResult.content, /<LoginPage \/> \},\n  \{ path: '\/auth\/mcp-servers'/);
+
+  const locale = `export default {
+  posts: { title: '岗位管理' }
+};
+`;
+  const localeResult = insertText(locale, { kind: 'object_end', target: '' }, "  mcpServers: {},\n", '  mcpServers:');
+  assert.match(localeResult.content, /posts: \{ title: '岗位管理' \}\s*,\n\s*mcpServers:/);
+});

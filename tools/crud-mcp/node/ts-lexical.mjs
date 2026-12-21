@@ -78,6 +78,7 @@ function insertText(source, insertion, text, guard) {
     return { content: source, replaced: 0, remaining: 0, kind: 'already_present' };
   }
   let position = -1;
+  let listNode = null;
   if (insertion.kind === 'after_imports') {
     for (const statement of tree.statements) {
       if (ts.isImportDeclaration(statement)) {
@@ -92,6 +93,7 @@ function insertText(source, insertion, text, guard) {
         && node.initializer
         && ts.isArrayLiteralExpression(node.initializer)) {
         position = node.initializer.end - 1;
+        listNode = node.initializer;
       }
       ts.forEachChild(node, visit);
     }
@@ -110,6 +112,7 @@ function insertText(source, insertion, text, guard) {
         }
         if (ts.isArrayLiteralExpression(exported)) {
           position = exported.end - 1;
+          listNode = exported;
           break;
         }
       }
@@ -118,6 +121,7 @@ function insertText(source, insertion, text, guard) {
     for (const statement of tree.statements) {
       if (ts.isExportAssignment(statement) && ts.isObjectLiteralExpression(statement.expression)) {
         position = statement.expression.end - 1;
+        listNode = statement.expression;
         break;
       }
     }
@@ -125,6 +129,7 @@ function insertText(source, insertion, text, guard) {
       function visit(node) {
         if (ts.isObjectLiteralExpression(node) && position === -1) {
           position = node.end - 1;
+          listNode = node;
         }
         ts.forEachChild(node, visit);
       }
@@ -134,7 +139,13 @@ function insertText(source, insertion, text, guard) {
   if (position < 0) {
     throw new Error('词法插入锚点不存在，拒绝盲目拼接');
   }
-  const output = `${source.slice(0, position)}${text}${source.slice(position)}`;
+  let output = `${source.slice(0, position)}${text}${source.slice(position)}`;
+  const entries = listNode && (ts.isArrayLiteralExpression(listNode) ? listNode.elements : listNode.properties);
+  if (entries && entries.length > 0 && !entries.hasTrailingComma) {
+    const lastEnd = entries[entries.length - 1].end;
+    const close = listNode.end - 1;
+    output = `${source.slice(0, lastEnd)},${source.slice(lastEnd, close)}${text}${source.slice(close)}`;
+  }
   if (guard && !guardPresent(syntaxTree(output), guard)) {
     throw new Error('词法插入后目标片段缺失');
   }
