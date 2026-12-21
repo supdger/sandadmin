@@ -1,0 +1,105 @@
+fa1703d36388f3190df8c7 dd572e78c20b6479d2e9fd17a90e7c5be603769d
+    56	            return Command::FAILURE;
+    57	        }
+    58	        if (!$installing instanceof \SplFileObject) {
+    59	            $output->writeln('<error>FAIL 另一个安装正在执行；等它结束后再重跑，不要并发安装。</error>');
+    60	            return Command::FAILURE;
+    61	        }
+    62	
+    63	        $envFile = InstallEnvironment::envPath();
+    64	        $reconfigure = (bool) $input->getOption('reconfigure');
+    65	        $writeEnv = false;
+    66	        if (is_file($envFile) && !$reconfigure) {
+    67	            $output->writeln('PASS 发现现有 server/.env，原样使用；要重写请加 --reconfigure');
+    68	            $env = InstallEnvironment::parseEnvFile($envFile);
+    69	        } else {
+    70	            $database = $this->databaseAnswers($input, $output);
+    71	            try {
+    72	                $env = InstallEnvironment::reconfigureEnv($envFile, $database);
+    73	            } catch (\Throwable $error) {
+    74	                $output->writeln('<error>FAIL 读取现有 server/.env 失败：' . $error->getMessage() . '。为避免覆盖既有密钥，已中止重配置。</error>');
+    75	                return Command::FAILURE;
+    76	            }
+    77	            $writeEnv = true;
+    78	        }
+    79	
+    80	        $envWithSecrets = InstallEnvironment::fillMissingSecrets($env);
+    81	        if ($envWithSecrets !== $env) {
+    82	            $generatedSecrets = [];
+    83	            foreach (['DB_CURSOR_HMAC_KEY', 'SAND_CRYPTO_KEY'] as $key) {
+    84	                if (($env[$key] ?? null) !== ($envWithSecrets[$key] ?? null)) {
+    85	                    $generatedSecrets[$key] = $envWithSecrets[$key];
+    86	                }
+    87	            }
+    88	            $env = $envWithSecrets;
+    89	            try {
+    90	                InstallEnvironment::writeSecretValues(InstallEnvironment::envPath(), $generatedSecrets);
+    91	            } catch (\Throwable $error) {
+    92	                $output->writeln('<error>FAIL 自动写入本机密钥失败：' . $error->getMessage() . '。请检查 server/ 目录写权限；密钥明文不会显示在日志里。</error>');
+    93	                return Command::FAILURE;
+    94	            }
+    95	            $output->writeln('PASS 已自动生成并写入缺失的本机密钥（不回显明文）');
+    96	        }
+    97	
+    98	        $problems = InstallEnvironment::envProblems($env);
+    99	        if ($problems !== []) {
+   100	            $output->writeln('<error>FAIL .env 关键项不完整：' . implode('；', $problems) . '</error>');
+   101	            $output->writeln('处理：编辑 server/.env 后重新执行 php webman sand:install。');
+   102	            return Command::FAILURE;
+   103	        }
+   104	
+   105	        try {
+   106	            $pdo = InstallEnvironment::connectDatabase($env);
+   107	            $pdo->query('SELECT 1');
+   108	            $output->writeln('PASS 数据库连接成功');
+   109	        } catch (\Throwable $error) {
+   110	            $output->writeln('<error>FAIL 数据库连接失败：' . $error->getMessage() . '</error>');
+python3: warning: confstr() failed with code 5: couldn't get path of DARWIN_USER_TEMP_DIR; using /tmp instead
+python3: error: couldn't create cache file '/tmp/xcrun_db-TtPH5LGG' (errno=Operation not permitted)
+2026-12-20 21:29:26.829 xcodebuild[57883:5930375]  DVTFilePathFSEvents: Failed to start fs event stream.
+2026-12-20 21:29:26.919 xcodebuild[57883:5930373] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 "Input/output error". Using NSCachesDirectory instead.
+python3: warning: confstr() failed with code 5: couldn't get path of DARWIN_USER_TEMP_DIR; using /tmp instead
+python3: error: couldn't create cache file '/tmp/xcrun_db-djgUsNZp' (errno=Operation not permitted)
+2026-12-20 21:29:27.324 xcodebuild[57887:5930404]  DVTFilePathFSEvents: Failed to start fs event stream.
+2026-12-20 21:29:27.414 xcodebuild[57887:5930403] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 "Input/output error". Using NSCachesDirectory instead.
+模型记录：
+- 主 Agent：gpt-6.3-astra
+- 推理档位：high
+- 模型提供方：openai
+- provider 证据：thread_settings_applied.model_provider_id
+- 派发请求：根任务未单独记录（不推测）
+- 任务来源：根任务
+- 默认配置：gpt-6.3-astra / low / provider=未显式配置
+- 与默认配置：不同（只作对照，不作为实际模型证据）
+- 证据：当前线程 thread_settings_applied
+
+collab: Wait
+codex
+已核对 CLI 和网页两条重配置路径。空引用会在写入 `.env` 前抛错，网页端返回 `422 VALIDATION_FAILED`。三组新增单测都覆盖了两种密钥。单测会写临时文件，我会用内存样例补验双引号和链式引用，保持只读。
+collab: Wait
+codex
+`dd572e78..11d09f7e` 最终复核通过。
+
+1. 两种密钥引用展开为空均抛异常中止重配置，无静默换钥。新增三组回归单测，内存实测 6/6 通过。
+2. 未发现新增 P0/P1 安全回归。
+
+全程只读，未重跑会写文件的 PHPUnit。
+
+主审 `gpt-6.3-astra/high/openai`；子任务 `empty_refs`、`security_diff` 请求与实际均为 `gpt-6-astra/medium/openai`。
+
+**VERDICT: APPROVE**
+hook: Stop
+hook: Stop Completed
+tokens used
+53,272
+`dd572e78..11d09f7e` 最终复核通过。
+
+1. 两种密钥引用展开为空均抛异常中止重配置，无静默换钥。新增三组回归单测，内存实测 6/6 通过。
+2. 未发现新增 P0/P1 安全回归。
+
+全程只读，未重跑会写文件的 PHPUnit。
+
+主审 `gpt-6.3-astra/high/openai`；子任务 `empty_refs`、`security_diff` 请求与实际均为 `gpt-6-astra/medium/openai`。
+
+**VERDICT: APPROVE**
+=== RUN COMPLETE ===
