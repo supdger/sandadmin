@@ -16,19 +16,19 @@ require_once __DIR__ . '/check-dev-refs.php';
  */
 const DEV_LOGIN_WHITELIST = [
     // 生产启动自检兜底：class_exists 判定标记类存在与否，按设计保留在制品中
-    'server/app/bootstrap/ProductionDebugGuard.php',
+    'server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php',
     // 发版说明对开发链剔除口径的书面描述
     'RELEASE-NOTES-0.2.4.md',
     // 发布验收清单登记免登录入口断言本身，属门禁说明文字
     'RELEASE-CHECKLIST.md',
     // 前端说明文档对 dev 链规则的书面描述
-    'web/README.md',
+    'admin-web/README.md',
     // TypePHP 整改盘点报告点名开发专用类作保留项说明，纯文档
     'tools/typephp-盘点.md',
     // 构建配置负责把 mockServiceWorker.js 从产物剔除，属构建工具逻辑
-    'web/vite.config.ts',
+    'admin-web/vite.config.ts',
     // lint 配置的忽略项点名 mock worker 产物文件
-    'web/eslint.config.js',
+    'admin-web/eslint.config.js',
 ];
 
 /** tools/ 目录段整体跳过：构建与核查脚本不是运行入口（与既有 vendor 剔除 grep 同口径）。 */
@@ -39,9 +39,6 @@ function isToolsPath(string $path): bool
 
 function isPayloadWhitelisted(string $path): bool
 {
-    if (str_ends_with($path, '.sand-core-payload-manifest.json')) {
-        return true;
-    }
     if (matchAnyDevPath(DEV_LOGIN_WHITELIST, $path)) {
         return true;
     }

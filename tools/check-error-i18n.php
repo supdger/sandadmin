@@ -43,22 +43,29 @@ function errorI18nSurfaceFiles(string $root): array
     // 只扫描应答面：Application/Http/Module/Task 是接口装配与业务文案；Domain 的异常、
     // 文件与 MCP 回包会跨层传到响应；Infra 只收查询校验、文件上传校验和 MCP 应答。
     // Contract/Build、迁移、运行时与存储内部错误不进入接口错误信封，不纳入本门禁。
-    $collect($root . '/server/app/controller');
-    $collect($root . '/server/src/Application');
-    $collect($root . '/server/src/Http');
-    $collect($root . '/server/src/Module');
-    $collect($root . '/server/src/Task');
-    $collect($root . '/server/src/Domain/Exception');
-    $collect($root . '/server/src/Domain/File');
-    $collect($root . '/server/src/Domain/Mcp');
-    $collect($root . '/server/src/Infra/Db/Query');
-    $collect($root . '/server/src/Infra/Mcp');
-    $add($root . '/server/src/Infra/File/FinfoMimeSniffer.php');
-    $add($root . '/server/src/Infra/File/LocalFileStorage.php');
-    $add($root . '/server/src/Domain/Stream/StreamLimitException.php');
+    // 对照分支仍是 server/src 旧布局时按旧布局扫描，比较时再统一折到新路径。
+    $src = is_dir($root . '/server/plugin/sandadmin/src')
+        ? $root . '/server/plugin/sandadmin/src'
+        : $root . '/server/src';
+    $collect($src . '/Http');
+    $collect($src . '/Application');
+    $collect($src . '/Module');
+    $collect($src . '/Task');
+    $collect($src . '/Domain/Exception');
+    $collect($src . '/Domain/File');
+    $collect($src . '/Domain/Mcp');
+    $collect($src . '/Infra/Db/Query');
+    $collect($src . '/Infra/Mcp');
+    $add($src . '/Infra/File/FinfoMimeSniffer.php');
+    $add($src . '/Infra/File/LocalFileStorage.php');
+    $add($src . '/Domain/Stream/StreamLimitException.php');
+    if (!str_contains($src, '/plugin/sandadmin/')) {
+        // 归位前文件上传控制器在宿主薄壳 app/controller；它后来并入 Sandadmin\Http。
+        $add($root . '/server/app/controller/FileController.php');
+    }
 
     // 目录/工具目录文案不是接口错误信封；dev 登录是 PR121 收口中的核心登录面，本门禁不混入。
-    // TaskCli 只给 server/bin 的 CLI 装配返回错误，最终写 STDERR，不进接口或 MCP 应答面。
+    // TaskCli 只给 server/plugin/sandadmin/bin 的 CLI 装配返回错误，最终写 STDERR，不进接口或 MCP 应答面。
     $files = array_values(array_filter(array_unique($files), static function (string $file): bool {
         return !str_ends_with($file, 'BusinessCatalog.php')
             && !str_ends_with($file, 'Dev' . 'Catalog.php')
@@ -443,8 +450,8 @@ function errorI18nScan(string $root): array
 function errorI18nCoverageProblems(string $root): array
 {
     $problems = [];
-    $errorFile = $root . '/server/resource/translations/zh_CN/error.php';
-    $detailFile = $root . '/server/resource/translations/zh_CN/error_detail.php';
+    $errorFile = $root . '/server/plugin/sandadmin/resource/translations/zh_CN/error.php';
+    $detailFile = $root . '/server/plugin/sandadmin/resource/translations/zh_CN/error_detail.php';
     $errors = is_file($errorFile) ? require $errorFile : [];
     $details = is_file($detailFile) ? require $detailFile : [];
     if (!is_array($errors)) {
@@ -515,12 +522,38 @@ function errorI18nLoadBaseline(string $path): array
 }
 
 /**
+ * 2026-12-18 宿主归位路径映射：旧 server/src 与基线键统一折到 plugin/sandadmin/src，
+ * 纯搬家不改变硬编码文案存量口径。
+ *
+ * @param array<string, array<string, int>> $map
+ * @return array<string, array<string, int>>
+ */
+function errorI18nMovedPaths(array $map): array
+{
+    $normalized = [];
+    foreach ($map as $file => $literals) {
+        if ($file === 'server/app/controller/FileController.php') {
+            $file = 'server/plugin/sandadmin/src/Http/FileController.php';
+        }
+        $file = str_replace('server/src/', 'server/plugin/sandadmin/src/', $file);
+        foreach ($literals as $literal => $count) {
+            $normalized[$file][$literal] = ($normalized[$file][$literal] ?? 0) + $count;
+        }
+    }
+    ksort($normalized, SORT_STRING);
+
+    return $normalized;
+}
+
+/**
  * @param array<string, array<string, int>> $found
  * @param array<string, array<string, int>> $baseline
  * @return list<string>
  */
 function errorI18nBaselineExpansions(array $found, array $baseline, string $label): array
 {
+    $found = errorI18nMovedPaths($found);
+    $baseline = errorI18nMovedPaths($baseline);
     $problems = [];
     foreach ($found as $file => $literals) {
         foreach ($literals as $literal => $count) {

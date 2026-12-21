@@ -4,7 +4,7 @@
 
 ## 一、数据访问只有一套
 
-- 唯一入口：Doctrine DBAL + 自研仓储方言层（`server/src/Infra/Db`），抽象 `Repository<T>` + 字段白名单 + 参数绑定。
+- 唯一入口：Doctrine DBAL + 自研仓储方言层（`server/plugin/sandadmin/src/Infra/Db`），抽象 `Repository<T>` + 字段白名单 + 参数绑定。
 - 业务代码**禁止**：裸写 `new PDO`/`DriverManager::getConnection`、手写 SQL 拼接、`SELECT *`、读写 `fieldMap` 白名单之外的字段。
 - 方言层只放四件事：大小写不敏感搜索、upsert、JSON 查询、咨询锁。**除此之外的方言差异不许存在**。
 - `ON CONFLICT`/`ON DUPLICATE KEY`/`FOR UPDATE`/`SKIP LOCKED` 等方言字面量**只允许**出现在 `src/Infra/` 方言文件里（NoDialectSqlRule 静态检查会拦）。
@@ -127,7 +127,7 @@ Expand–Contract 固定顺序是 `expand → 可恢复回填 → 应用切读�
 
 `APP_ENV=test php tools/check-db-change.php --plan=<file>` 只做发布前置机检；当前阶段不执行生产在线 DDL、不写账本、不接续外部执行状态。计划 JSON 必须绑定：测试环境、目标库身份、候选文件 SHA-256、当前结构摘要、基线结构摘要、恢复点，以及每个受影响对象的规模证据。
 
-普通发布路径硬阈值：行数 `> 1000000`、整表加索引字节 `> 10000000000`、分区汇总超同阈值、大小无法确认、权限未验证、目标未验证或对象偏离基线，全部拒绝。统计优先来自只读目录；不足时只允许在硬超时内有界复核，最多探测 `1000001` 行。新建空表必须提供完整前态确认（`prestate_confirmed`）。测试夹具在 `server/tests/Unit/Infra/Migration/fixtures/online-change/`。
+普通发布路径硬阈值：行数 `> 1000000`、整表加索引字节 `> 10000000000`、分区汇总超同阈值、大小无法确认、权限未验证、目标未验证或对象偏离基线，全部拒绝。统计优先来自只读目录；不足时只允许在硬超时内有界复核，最多探测 `1000001` 行。新建空表必须提供完整前态确认（`prestate_confirmed`）。测试夹具在 `server/plugin/sandadmin/tests/Unit/Infra/Migration/fixtures/online-change/`。
 
 专用在线通道的最小交接清单为：物理目标、变更摘要、实际大小、工具及版本、锁预算、复制延迟暂停阈值、批进度、停止及恢复凭据、验证和切换人。MySQL 只在已验证外键、触发器、binlog 与切换行为的目标选择 gh-ost 或 pt-osc；PG `CREATE INDEX CONCURRENTLY` 是独立直连、事务外操作，必须验证有效索引状态和失败清理。两库共用 `planned/running/paused/verified/cutover/failed` 状态；复制状态未知或超过阈值即暂停。
 

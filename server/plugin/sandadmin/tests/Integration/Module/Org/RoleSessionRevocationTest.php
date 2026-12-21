@@ -1,0 +1,197 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Integration\Module\Org;
+
+use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Module\Org\OrgAudit;
+use Sandadmin\Module\Org\OrgException;
+use Sandadmin\Module\Org\OrgIdempotency;
+use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Module\Org\RoleService;
+use Sandadmin\Module\Org\UserService;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
+
+/** 角色授权变化会踢掉受影响会话，避免旧空闲分档继续放行。 */
+final class RoleSessionRevocationTest extends OrgCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        IntegrationSnowflakeFactory::ensureRuntime();
+    }
+
+    public function testAssignRolesRevokesTargetSessions(): void
+    {
+        $deptId = $this->addDept('角色会话部门');
+        $userId = $this->addUser($deptId, '13800018001', '被调角色用户');
+        $otherId = $this->addUser($deptId, '13800018002', '无关用户');
+        $roleId = $this->addRole('普通角色', 'self');
+        $this->addSession($userId, 'assign-target-token');
+        $this->addSession($otherId, 'assign-other-token');
+
+        $this->users()->assignRoles($userId, [$roleId], $this->actor(), 'req-assign-role', '127.0.0.1', 'phpunit');
+
+        self::assertSame('kicked', $this->revokedReason($userId, 'assign-target-token'));
+        self::assertSame(2, $this->authzVersion($userId));
+        self::assertNull($this->revokedReason($otherId, 'assign-other-token'));
+    }
+
+    public function testUserUpdateRevokesSessionsOnlyWhenRolesChange(): void
+    {
+        $deptId = $this->addDept('用户编辑部门');
+        $userId = $this->addUser($deptId, '13800018005', '被编辑用户');
+        $oldRoleId = $this->addRole('编辑前角色', 'self');
+        $nextRoleId = $this->addRole('编辑后角色', 'self');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $oldRoleId]);
+        $this->addSession($userId, 'update-role-token');
+
+        $this->users()->update($userId, [
+            'nickname' => '被编辑用户',
+            'phone' => '13800018005',
+            'dept_id' => $deptId,
+            'role_ids' => [$nextRoleId],
+        ], $this->actor(), 'req-update-role', '127.0.0.1', 'phpunit');
+
+        self::assertSame('kicked', $this->revokedReason($userId, 'update-role-token'));
+        self::assertSame(2, $this->authzVersion($userId));
+
+        $this->addSession($userId, 'update-profile-token');
+        $this->users()->update($userId, [
+            'nickname' => '被编辑用户改名',
+            'phone' => '13800018005',
+            'dept_id' => $deptId,
+            'role_ids' => [$nextRoleId],
+        ], $this->actor(), 'req-update-profile', '127.0.0.1', 'phpunit');
+
+        self::assertNull($this->revokedReason($userId, 'update-profile-token'));
+        self::assertSame(2, $this->authzVersion($userId));
+    }
+
+    public function testSavePermissionsRevokesHolderSessions(): void
+    {
+        $deptId = $this->addDept('权限会话部门');
+        $userId = $this->addUser($deptId, '13800018003', '角色持有人');
+        $otherId = $this->addUser($deptId, '13800018004', '无关用户');
+        $roleId = $this->addRole('权限角色', 'self');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
+        $this->addSession($userId, 'permission-target-token');
+        $this->addSession($otherId, 'permission-other-token');
+
+        $result = $this->roles()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_CREATE],
+            'base_version' => 1,
+        ], $this->actor(), 'req-save-permissions', '127.0.0.1', 'phpunit');
+
+        self::assertSame(1, $result['affected_users']);
+        self::assertSame('kicked', $this->revokedReason($userId, 'permission-target-token'));
+        self::assertSame(2, $this->authzVersion($userId));
+        self::assertNull($this->revokedReason($otherId, 'permission-other-token'));
+        self::assertSame(1, $this->authzVersion($otherId));
+    }
+
+    public function testSavePermissionsRejectsGrantOutsideActorPermissions(): void
+    {
+        $roleId = $this->addRole('受限授权角色', 'self');
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [PermissionRegistry::ROLE_PERMISSION_UPDATE]);
+
+        try {
+            $this->roles()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::USER_CREATE],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-denied', '127.0.0.1', 'phpunit');
+            $this->fail('操作人没有的权限不能授出');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+        $audit = $this->conn->fetchAssociative(
+            'SELECT succeeded, action_text FROM sand_system_audit_log WHERE request_id = ?',
+            ['req-save-denied'],
+        );
+        self::assertIsArray($audit);
+        self::assertTrue(in_array($audit['succeeded'], [false, 0, '0'], true));
+        self::assertSame('拒绝了角色受限授权角色的越级权限保存', $audit['action_text']);
+
+        $ownedActor = new OrgActor(0, '受限管理员', null, false, [
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+        $result = $this->roles()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_INDEX],
+            'base_version' => 1,
+        ], $ownedActor, 'req-save-owned', '127.0.0.1', 'phpunit');
+
+        self::assertSame(0, $result['affected_users']);
+        self::assertSame(
+            PermissionRegistry::USER_INDEX,
+            $this->conn->fetchOne('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$roleId]),
+        );
+    }
+
+    public function testSetStatusRevokesHolderSessions(): void
+    {
+        $deptId = $this->addDept('角色启停部门');
+        $userId = $this->addUser($deptId, '13800018006', '启停持有人');
+        $roleId = $this->addRole('启停角色', 'self');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
+        $this->addSession($userId, 'status-target-token');
+
+        $this->roles()->setStatus($roleId, 2, $this->actor(), 'req-role-disable', '127.0.0.1', 'phpunit');
+
+        self::assertSame('kicked', $this->revokedReason($userId, 'status-target-token'));
+        self::assertSame(2, $this->authzVersion($userId));
+    }
+
+    private function users(): UserService
+    {
+        return new UserService($this->conn, new OrgAudit($this->conn), new OrgIdempotency(null));
+    }
+
+    private function roles(): RoleService
+    {
+        return new RoleService($this->conn, new OrgAudit($this->conn), new OrgIdempotency(null));
+    }
+
+    private function actor(): OrgActor
+    {
+        return new OrgActor(0, '测试账号', null, true, ['*']);
+    }
+
+    private function addSession(int $userId, string $token): void
+    {
+        $dialect = SqlDialect::fromConnection($this->conn);
+        $this->conn->executeStatement(
+            'INSERT INTO sand_system_session (user_id, token_hash, auth_method, ip, expire_time)'
+            . ' VALUES (?, ?, \'password\', \'127.0.0.1\', CURRENT_TIMESTAMP + ' . $dialect->intervalExpression(1, 'hour') . ')',
+            [$userId, hash('sha256', $token)],
+        );
+    }
+
+    private function revokedReason(int $userId, string $token): ?string
+    {
+        $reason = $this->conn->fetchOne(
+            'SELECT revoked_reason FROM sand_system_session WHERE user_id = ? AND token_hash = ?',
+            [$userId, hash('sha256', $token)],
+        );
+
+        return is_string($reason) ? $reason : null;
+    }
+
+    private function authzVersion(int $userId): int
+    {
+        return OrgSql::int($this->conn->fetchOne(
+            'SELECT authz_version FROM sand_system_user WHERE id = ?',
+            [$userId],
+        ));
+    }
+}

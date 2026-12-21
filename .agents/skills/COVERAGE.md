@@ -14,7 +14,7 @@
 - 位置缩写（均指 `.agents/skills/` 下）：
   - `B/` = `sandadmin1x-backend/`：`SK`=SKILL.md、`BS`=references/backend-structure.md、`DB`=references/database.md、`SA`=references/security-auth.md、`TP`=references/typephp.md
   - `F/` = `sandadmin1x-frontend/`：`SK`=SKILL.md、`CV`=references/conventions.md、`PU`=references/permission-ui.md
-  - `P/` = `sandadmin1x-plugin/`：`SK`=SKILL.md、`CT`=references/contract.md、`PK`=references/packaging.md
+  - `P/` = `sandadmin1x-plugin/`：`SK`=SKILL.md、`CT`=references/contract.md、`PK`=references/packaging.md、`AI`=references/sandai-extension.md
   - `L/` = `sandadmin1x-ai-loop/`：`SK`=SKILL.md、`DL`=references/delivery-loop.md、`MCP`=references/mcp.md、`PS`=references/project-selfdesc.md
   - `LA` = `LEGACY-ABSORBED.md`（本仓专属补遗，不参与 skill-sync 比对）
 
@@ -30,10 +30,11 @@
 | 6 | 工作流（sand-workflow）进框架还是插件 | 总表 :90「当前按插件在做，不要写成老板已定必须集成进框架」 | `B/BS` §二「内核不做」列工作流归插件；与「按插件做」现状一致 | 未拍板-待老板 |
 | 7 | 独立架构审计模型 Fable vs Opus | 总表 :88/:60「工具 Fable→赛米改 Opus，见待确认 3」 | 无 skill 落点（对 skill 写法无直接影响） | 未拍板-登记即可 |
 | 8 | 1x-AGENTS.md 草案 vs 现行 AGENTS | 草案（`grokbot/1x-gap-review/1x-AGENTS.md`）含被推翻口径：全表 BIGINT 雪花主键禁自增、JWT（lcobucci `Auth\TokenService`）、`plugin.manifest.php` 清单、厚 AGENTS 形态；草案 PHP≥8.4 与 v4 SCM-10 现行口径一致，不属被推翻 | 现行 `AGENTS.md` + `L/PS` §一 薄入口口径；编号两类口径见 `B/DB` §三 | 已定-草案不采纳（口径被拍板 A1、manifest.json C6、服务端会话等取代），登记说明 |
-| 9 | AGENTS.md 写老现实 vs skill 写 1.x 目标 | 现行 AGENTS.md 目录清单只提 `sandadmin-artd/`（Vue3）未提 `web/`；`L/PS` §一 必写项要求「`web/` 是唯一前端、`sandadmin-artd/` 标退役」 | 本 PR 在目录清单补 `web/`（React 19 + Semi）并给 `sandadmin-artd/` 加退役括注；首句「Vue3 管理端前端工程」、命名节「Vue3/TS 前端」、skill 简介行「Vue3/TS」仍为老口径；另 `AGENTS.md` :19「PHP ≥8.2」、:57「Node ≥20.19」低于 v4 SCM-10（PHP ≥8.4、Node ≥24 LTS）同属旧口径，本 PR 按最小改范围不动，登记待改 | 已定-按 `L/PS` §一 必写项补齐事实描述；其余老口径残留登记待统一修订 |
+| 9 | AGENTS.md 写老现实 vs skill 写 1.x 目标 | 旧版目录清单只写 0.x Vue 前端、未写 1.x 宿主前端；现行 1.x 口径要求宿主前端统一为 `admin-web/` | 已在 AGENTS.md 与 skills 中统一为 `admin-web/`，旧 0.x Vue 前端目录名禁止再作为新目录、配置值或文档路径；插件包内部前端目录仍按插件契约单列 | 已定-1.x 现行口径 |
 | 10 | 插件路由前缀 `/api/admin/v1/plugin/<name>/` | 继承表 saiadmin6-frontend-03 注「随 C7 待总监定」；拍板处理 C7 判「已定（总监 11-17，采纳建议）」 | `P/CT` §5、`B/BS` §五、`F/CV` §4.2 均已写死该前缀 | 已定-按拍板处理 C7（继承表注为历史遗留措辞，落判已生效） |
 | 11 | 继承表判「继承」但现行落点缺失/冲突 | 聚合仓拆仓与退役步骤（repo-sp-ipr-06/07/09、ipr-16~21）继承表判继承；现行 `P/PK` §9 明示「聚合仓迁移/退役流程属 0.x 历史材料，不进 1.x 契约」 | 本表按现行 skill 口径改判「不适用」，逐条见 A4 节 | 已定-以现行 skill（P/PK§9）为准，属继承表之后的口径演进 |
 | 12 | Semi 官方手册的继承式扩展建议 | `~/.shared-skills/semi-ui-skills/BEST_PRACTICES.md` 推荐 class 组件继承 Semi 组件；1.x 组件规范为函数组件 + `PascalCase.tsx` | `F/CV` §二/§六（函数式组件、`<组件名>Props`） | 未拍板-手册留仓外使用，继承式扩展与 1.x 组件惯例兼容性未评审，登记备查 |
+| 13 | SandAI 扩展注册契约是否进框架仓 skill | 11-19 继承口径把插件间契约排除在框架 skill 外；老板 2026-12-19 新铁律明确要求沉淀 `AiExtension`、`AiToolRegistry`、`AiAgentRegistry`、`AiKnowledgeService` 接入指南，方便律序等业务插件按同一规范接入 | `P/AI` 已落地；老 SandIAM↔SandAI 端口契约、安装顺序和插件治理细则仍不进框架 skill | 已定-2026-12-19 老板新铁律；仅限 SandAI 扩展注册契约这一类跨插件标准 |
 
 ## A. 底稿 298 条对照
 
@@ -55,7 +56,7 @@
 | repo-sp-10 | SKILL.md:27 | 归属：通用管理/安装入口/扩展契约/兼容矩阵 → SandAdmin | 已收编 | `P/CT` §8 生命周期归内核 + `P/PK` §1 catalog |
 | repo-sp-11 | SKILL.md:28 | 归属：插件领域表/路由/菜单/权限/UI/生命周期 → 插件独立仓 | 已收编 | `P/CT` §2（「生命周期 SQL」更新为 migrations+manifest） |
 | repo-sp-12 | SKILL.md:29 | 归属：catalog schema/可信仓库/包校验/安装入口 → SandAdmin | 已收编 | `P/PK` §4 catalog 条目 + §6 安装闸 |
-| repo-sp-13 | SKILL.md:30 | 已安装 `server/plugin/*` 副本非权威源 | 已收编 | `P/CT` §2 + `B/BS` §一（server/plugin 是 Composer 产物目录） |
+| repo-sp-13 | SKILL.md:30 | 已安装 `server/plugin/*` 副本非权威源 | 已收编 | `P/CT` §2 + `B/BS` §一（server/plugin 是未发包代码与插件运行目录） |
 | repo-sp-14 | SKILL.md:31 | 归属：身份/授权/环境/访问审计 → SandIAM | 被取代（宿主身份/权限/审计归内核；SandIAM 只管产品侧） | `P/CT` §6 身份与权限 |
 | repo-sp-15 | SKILL.md:32 | 归属：provider/模型路由/AI 任务/溯源 → SandAI | 已收编（作边界句：AI 能力属插件不在框架） | `B/BS` §二 内核不做清单 |
 | repo-sp-16 | SKILL.md:34 | 拒绝 SandAdmin 对具名业务插件的运行时依赖 | 已收编 | `P/CT` §1 |
@@ -81,7 +82,7 @@
 | repo-sp-36 | SKILL.md:68 | 交付步骤 8 隔离安装验收 | 已收编（单库→双库验收矩阵按 `databases` 声明） | `P/PK` §8 + `P/CT` §3 |
 | repo-sp-37 | SKILL.md:69 | 交付步骤 9 单独提交 SandAdmin 证据 | 已收编 | `P/PK` §7 步 7 |
 | repo-sp-38 | SKILL.md:73 | 发布/安装前用 SandAI 守门 | 废弃 | 老板规矩 1：插件侧守门不进框架 skill（继承表） |
-| repo-sp-39 | SKILL.md:75 | SandIAM↔SandAI 端口契约 | 废弃 | 插件间契约不进框架 skill（继承表） |
+| repo-sp-39 | SKILL.md:75 | SandIAM↔SandAI 端口契约 | 废弃 | 老端口契约不进框架 skill（继承表）；2026-12-19 起仅 `P/AI` 的 SandAI 扩展注册契约为例外 |
 | repo-sp-40 | SKILL.md:76 | 缺身份/无效凭证 fail closed，不得匿名兜底 | 已收编（语境换内核会话/权限码） | `B/SA` §一 + `B/BS` §八 fail-closed |
 | repo-sp-41 | SKILL.md:77 | 不因冒烟过就装 SandIAM/迁移数据 | 废弃 | 插件侧安装顺序不进框架 skill（继承表） |
 | repo-sp-42 | SKILL.md:78 | 只有实际安装演练出证据才算运行验收 | 已收编 | `P/PK` §8 证据分级 |
@@ -167,7 +168,7 @@
 | repo-sp-sig-02 | sig:7 | 归属：SandIAM 管身份/授权/审计 | 已收编（改边界句） | `P/CT` §6：宿主身份归内核、产品侧归 SandIAM |
 | repo-sp-sig-03 | sig:8 | 归属：SandAI 管 provider/模型/检索/AI 任务/审计 | 已收编（作边界句） | `B/BS` §二 内核不做清单 |
 | repo-sp-sig-04 | sig:9 | 归属：业务应用管自己的记录/可见性/状态流转/人工审批 | 已收编（通用边界原则） | `P/CT` §3/§11：插件数据归插件前缀，不碰内核表 |
-| repo-sp-sig-05 | sig:13 | SandAI 不得跨库直读 sand_iam_* | 废弃 | 插件间数据边界属插件侧契约（继承表） |
+| repo-sp-sig-05 | sig:13 | SandAI 不得跨库直读 sand_iam_* | 已收编（泛化为不直读其他插件表） | `P/AI` 审查速查；`P/CT` §7 宿主数据经 SDK |
 | repo-sp-sig-06 | sig:14 | 身份上下文校验失败 fail closed | 已收编（语境换内核） | `B/SA` §一 + `B/BS` §八 |
 | repo-sp-sig-07 | sig:15 | 密钥 write-only；复制包≠已运行安装 | 已收编（「复制≠安装」保留；write-only 属 SandIAM 细节废弃） | `P/PK` §8 证据分级 |
 | repo-sp-sig-08 | sig:19 | 有序验收 1：确认权威 SandAI 包与修订 | 废弃 | 插件侧安装顺序（继承表） |
@@ -423,9 +424,9 @@
 
 | 条目ID | 老出处 | 老规则要点 | 处置 | 新位置/来源 |
 | --- | --- | --- | --- | --- |
-| diff-01 | 仓库版:3 ↔ 共享版:3 | description 增「Composer 基础包发布+消费验证」场景 | 被取代 | 拍板 E-13 已定：不发公共 Composer 基础包；description 按 1.x 重写（`P/SK`） |
+| diff-01 | 仓库版:3 ↔ 共享版:3 | description 增「Composer 基础包发布+消费验证」场景 | 被取代 | 1.x 现行口径：只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件进 `server/vendor/`；未发包代码放 `server/plugin/`（`P/SK`） |
 | diff-02 | 共享版:49 | 插件兼容范围以 `/Users/code/project/...` 本机绝对路径为权威 | 废弃 | 绝对路径不可继承；权威 = manifest `kernel_api_min/max`（`P/CT` §3） |
-| diff-03 | 共享版:61-70 | 「Composer foundation package consumption」6 步 | 废弃 | 拍板 E-13 已定：插件 SDK 随宿主内核版本提供（`P/CT` §10；`P/PK` §9 末行） |
+| diff-03 | 共享版:61-70 | 「Composer foundation package consumption」6 步 | 废弃 | 1.x 现行口径：标准 Webman 组件可走 Packagist + `server/composer.json` + `server/vendor/`；未发包代码一律 `server/plugin/`（`P/CT` §10；`P/PK` §9 末行） |
 
 ## B. 补盘 skills 逐条对照
 
@@ -549,7 +550,7 @@ Webman/Workerman 生产运行基线（SLO/IO/事件循环/连接池/背压/容�
 | SPC-02 | SKILL.md:8-20 | 一词干命名映射（sand-*/Sand*/sand_*） | 已收编（一词干原则） | `P/CT` §5 |
 | SPC-03 | SKILL.md:20 | 禁 sa_*、snake_case、术语一致、例外登记 | 已收编 | `P/CT` §5 + `B/DB` §二 + `naming-allow.txt` |
 | SPC-04 | SKILL.md:22-30 | 域归属表（SandIAM/SandAI/SandWorkflow 各管什么） | 不适用（插件生态归属；框架侧只留边界句） | `P/CT` §6 + `B/BS` §二 |
-| SPC-05 | SKILL.md:30 | 共享能力归拥有方，不复制表 | 不适用（插件间契约；「宿主数据经 SDK」见 `P/CT` §7） | — |
+| SPC-05 | SKILL.md:30 | 共享能力归拥有方，不复制表 | 已收编（SandAI 接入边界中禁止直读其他插件表；宿主数据经 SDK） | `P/AI` + `P/CT` §7 |
 | SPC-06 | SKILL.md:32-38 | 应用到服务授权层级模型 | 不适用（SandIAM 服务授权模型属插件） | — |
 | SPC-07 | SKILL.md:42 | 兼容范围权威链接 `/Users/code/project/...` | 废弃（本机绝对路径不可继承） | `P/CT` §3 kernel_api_min/max 为权威 |
 | SPC-08 | SKILL.md:44 | server/app/* 运行时边界、app\ 命名空间 | 不适用（老宿主结构） | `B/BS` §一 1.x 目录职责 |
