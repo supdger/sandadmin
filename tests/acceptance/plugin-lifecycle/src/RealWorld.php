@@ -138,7 +138,10 @@ final class RealWorld implements WorldInterface
 
     public function submitConcurrent(array $first, array $second): array
     {
-        if ($first['channel'] === 'cli' || $second['channel'] === 'cli') {
+        $useCli = $first['channel'] === 'cli' || $second['channel'] === 'cli'
+            || ($first['channel'] === 'auto' && in_array($first['action'], ['install', 'upgrade'], true) && $this->cliTemplate($first['action']) !== null)
+            || ($second['channel'] === 'auto' && in_array($second['action'], ['install', 'upgrade'], true) && $this->cliTemplate($second['action']) !== null);
+        if ($useCli) {
             return $this->submitConcurrentCli($first, $second);
         }
 
