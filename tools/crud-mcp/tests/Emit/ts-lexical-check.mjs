@@ -93,3 +93,15 @@ export default {
   assert.match(result.content, /const meta = \{ untouched: true \};/);
   assert.ok(result.content.indexOf('mcpServers') > result.content.indexOf('export default'));
 });
+
+test('inline export default route arrays can receive lexical entries', () => {
+  const input = `import type { RouteObject } from 'react-router';
+export default [
+  { path: '/login', element: <LoginPage /> },
+] satisfies RouteObject[];
+`;
+  const item = "  { path: '/auth/mcp-servers', element: <McpServersPage /> },\n";
+  const result = insertText(input, { kind: 'array_end', target: 'routes' }, item, "path: '/auth/mcp-servers'");
+  assert.match(result.content, /\/auth\/mcp-servers/);
+  assert.match(result.content, /satisfies RouteObject\[\]/);
+});

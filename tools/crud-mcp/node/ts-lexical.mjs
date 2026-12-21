@@ -96,6 +96,24 @@ function insertText(source, insertion, text, guard) {
       ts.forEachChild(node, visit);
     }
     visit(tree);
+    if (position === -1) {
+      for (const statement of tree.statements) {
+        if (!ts.isExportAssignment(statement)) {
+          continue;
+        }
+        let exported = statement.expression;
+        if (ts.isSatisfiesExpression(exported)) {
+          exported = exported.expression;
+        }
+        if (ts.isParenthesizedExpression(exported)) {
+          exported = exported.expression;
+        }
+        if (ts.isArrayLiteralExpression(exported)) {
+          position = exported.end - 1;
+          break;
+        }
+      }
+    }
   } else if (insertion.kind === 'object_end') {
     for (const statement of tree.statements) {
       if (ts.isExportAssignment(statement) && ts.isObjectLiteralExpression(statement.expression)) {
