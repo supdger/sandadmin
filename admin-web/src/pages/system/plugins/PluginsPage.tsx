@@ -699,7 +699,7 @@ export function PluginsPage() {
       />
 
       {compiled ? <Banner type="info" fullMode={false} description={t('compiledNotice')} closeIcon={null} /> : null}
-      {!compiled && !opsEnabled ? <Banner type="info" fullMode={false} description={t('opsDisabledNotice')} closeIcon={null} /> : null}
+      {overview.data && !compiled && !opsEnabled ? <Banner type="info" fullMode={false} description={t('opsDisabledNotice')} closeIcon={null} /> : null}
       {runtime.isError ? (
         <Banner
           type="warning"
