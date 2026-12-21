@@ -134,7 +134,7 @@ function spiYamlDoubleQuoted(string $value): string
     return $json;
 }
 
-function spiPhpSingleQuotedInner(string $value): string
+function spiPhpQuote(string $value): string
 {
     return str_replace(['\\', "'"], ['\\\\', "\\'"], $value);
 }
@@ -276,7 +276,7 @@ function spiBuildZip(string $sourceDir, string $zipPath): void
     if (!is_dir($zipDir) && !mkdir($zipDir, 0755, true) && !is_dir($zipDir)) {
         spiFail('无法创建 ZIP 输出目录：' . $zipDir);
     }
-    $temporaryZip = $zipPath . '.tmp-' . getmypid() . '-' . bin2hex(random_bytes(4));
+    $temporaryZip = $zipPath . '.tmp-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
     $zipComplete = false;
     register_shutdown_function(static function () use ($temporaryZip, &$zipComplete): void {
         if (!$zipComplete && is_file($temporaryZip)) {
@@ -317,6 +317,17 @@ function spiBuildZip(string $sourceDir, string $zipPath): void
     }
     if (!$zip->close()) {
         spiFail('无法关闭 ZIP：' . $zipPath);
+    }
+    if (is_file($checker)) {
+        $zipCheckLines = [];
+        $zipCheckStatus = 0;
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($checker) . ' --json ' . escapeshellarg($temporaryZip) . ' 2>&1', $zipCheckLines, $zipCheckStatus);
+        if ($zipCheckStatus !== 0) {
+            foreach ($zipCheckLines as $line) {
+                fwrite(STDERR, $line . "\n");
+            }
+            spiFail('新 ZIP 未通过发行校验，保留已有 ZIP 不发布');
+        }
     }
     if (!rename($temporaryZip, $zipPath)) {
         spiFail('无法替换已有 ZIP：' . $zipPath);
@@ -471,7 +482,7 @@ $replaces = [
     '{{PLUGIN_STEM}}' => $stem,
     '{{PLUGIN_TITLE}}' => $title,
     '{{PLUGIN_TITLE_JSON}}' => spiJsonInner($title),
-    '{{PLUGIN_TITLE_PHP}}' => spiPhpSingleQuotedInner($title),
+    '{{PLUGIN_TITLE_PHP}}' => spiPhpQuote($title),
     '{{PLUGIN_TITLE_HTML}}' => spiHtmlText($title),
     '{{PLUGIN_TITLE_YAML}}' => spiYamlDoubleQuoted($title),
     '{{PLUGIN_OPENAPI_TITLE_YAML}}' => spiYamlDoubleQuoted($title . '插件'),
