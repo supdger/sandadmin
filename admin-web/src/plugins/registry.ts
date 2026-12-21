@@ -122,14 +122,15 @@ export interface ResolvedPluginExtension {
 }
 
 export function pluginStem(code: string): string {
-  return code.replaceAll('-', '_');
+  const stem = code.startsWith('sand-') ? code.slice(5) : code;
+  return stem.replaceAll('-', '_');
 }
 
 export function extensionContributionId(
   pluginCode: string,
   contribution: PluginExtensionContribution,
 ): string {
-  return contribution.id ?? `${pluginStem(pluginCode)}.${contribution.slot}`;
+  return contribution.id ?? `sand_${pluginStem(pluginCode)}.${contribution.slot}`;
 }
 
 function runtimeDeclaresExtension(

@@ -77,6 +77,22 @@ describe('resolvePluginSlotContributions', () => {
     ).toEqual([]);
   });
 
+  it('derives the contracted sand_<stem> extension id for plugins without the sand- prefix', () => {
+    const modules = [
+      moduleWithExtensions('flow', [{ slot: 'settings', component: emptyComponent }]),
+    ];
+
+    const resolved = resolvePluginSlotContributions(
+      'settings',
+      [{ app: 'flow', extension_slots: ['sand_flow.settings'] }],
+      [],
+      modules,
+    );
+
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]?.extensionId).toBe('sand_flow.settings');
+  });
+
   it('accepts a full custom extension id declared by the runtime manifest', () => {
     const modules = [
       moduleWithExtensions('sand-one', [

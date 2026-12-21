@@ -46,11 +46,16 @@ function fail(message) {
   throw new Error(`collect:plugins ${message}`);
 }
 
+function pluginStem(app) {
+  const stem = app.startsWith('sand-') ? app.slice(5) : app;
+  return stem.replaceAll('-', '_');
+}
+
 export function validatePluginApp(app) {
   if (!APP_PATTERN.test(app)) {
     fail(`插件名 ${JSON.stringify(app)} 不符合小写连字符规范`);
   }
-  const stem = app.replaceAll('-', '_');
+  const stem = pluginStem(app);
   if (RESERVED_IDENTIFIERS.has(app) || RESERVED_IDENTIFIERS.has(stem)) {
     fail(`插件名 ${app} 占用保留字`);
   }
@@ -183,10 +188,27 @@ function cleanManagedOrphans(previousManifest, currentByApp, targetRoot) {
   }
 }
 
-function copyPluginFiles(plugin, targetRoot) {
+function copyPluginFiles(plugin, targetRoot, previousFiles) {
   const targetDir = join(targetRoot, plugin.app);
+  if (
+    previousFiles.length === 0 &&
+    existsSync(targetDir) &&
+    (!statSync(targetDir).isDirectory() || readdirSync(targetDir).length > 0)
+  ) {
+    fail(`插件 ${plugin.app} 的输出目录已被未受管内容占用，为避免覆盖已停止`);
+  }
+  const previousByPath = new Map(previousFiles.map((file) => [file.path, file.sha256]));
   for (const file of plugin.files) {
     const target = targetFilePath(targetRoot, plugin.app, file.path);
+    if (existsSync(target)) {
+      const previousHash = previousByPath.get(file.path);
+      if (!previousHash) {
+        fail(`插件 ${plugin.app} 的输出 ${file.path} 已被未受管文件占用，为避免覆盖已停止`);
+      }
+      if (!statSync(target).isFile() || sha256File(target) !== previousHash) {
+        fail(`插件 ${plugin.app} 的受管输出 ${file.path} 已被人工改动，为避免覆盖已停止`);
+      }
+    }
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(file.absolute, target);
   }
@@ -233,9 +255,12 @@ export function collectPluginPages({ pluginRoot, targetRoot, manifestPath }) {
   const currentByApp = new Map(plugins.map((plugin) => [plugin.app, plugin.files]));
   const previousManifest = readManagedManifest(manifestPath);
   cleanManagedOrphans(previousManifest, currentByApp, targetRoot);
+  const previousByApp = new Map(
+    previousManifest.plugins.map((plugin) => [plugin.app, plugin.files]),
+  );
 
   for (const plugin of plugins) {
-    copyPluginFiles(plugin, targetRoot);
+    copyPluginFiles(plugin, targetRoot, previousByApp.get(plugin.app) ?? []);
   }
 
   const manifest = {

@@ -93,8 +93,32 @@ test('只清理受管孤儿产物，保护未受管目录和人工改动', () =>
   }
 });
 
+test('拒绝覆盖未受管或人工改动的输出文件', () => {
+  const existing = fixture();
+  try {
+    writeSource(existing.pluginRoot, 'sand-demo', 'index.tsx', 'export default {}\n');
+    mkdirSync(join(existing.targetRoot, 'sand-demo'), { recursive: true });
+    writeFileSync(join(existing.targetRoot, 'sand-demo', 'index.tsx'), 'export default {}\n');
+    assert.throws(() => collect(existing), /未受管/);
+    assert.equal(readFileSync(join(existing.targetRoot, 'sand-demo', 'index.tsx'), 'utf8'), 'export default {}\n');
+  } finally {
+    existing.cleanup();
+  }
+
+  const edited = fixture();
+  try {
+    writeSource(edited.pluginRoot, 'sand-demo', 'index.tsx', 'export default {}\n');
+    collect(edited);
+    writeFileSync(join(edited.targetRoot, 'sand-demo', 'index.tsx'), 'edited\n');
+    assert.throws(() => collect(edited), /人工改动/);
+    assert.equal(readFileSync(join(edited.targetRoot, 'sand-demo', 'index.tsx'), 'utf8'), 'edited\n');
+  } finally {
+    edited.cleanup();
+  }
+});
+
 test('拒绝不规范插件名与保留字', () => {
-  for (const app of ['Bad_Name', 'system', 'sandadmin', 'system-x', 'host-x']) {
+  for (const app of ['Bad_Name', 'system', 'sandadmin', 'system-x', 'host-x', 'sand-system', 'sand-core-reports']) {
     const paths = fixture();
     try {
       writeSource(paths.pluginRoot, app, 'index.tsx', 'export default {}\n');
