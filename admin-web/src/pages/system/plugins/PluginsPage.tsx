@@ -152,6 +152,12 @@ function stateColor(state: Plugin['state']): 'green' | 'grey' | 'blue' | 'orange
   }
 }
 
+function batchDoneCount(operation: NonNullable<ReturnType<typeof usePluginOperation>['operation']>): number {
+  if (!operation.items) return 0;
+  if (operation.status === 'succeeded') return operation.items.length;
+  return operation.items.filter((item) => item.status === 'succeeded').length;
+}
+
 /** 插件管理页：市场清单、7 态生命周期、兼容诊断、启停卸载与二次确认。 */
 export function PluginsPage() {
   const { t } = useTranslation('plugins');
@@ -254,7 +260,7 @@ export function PluginsPage() {
     const name = action?.name ?? (operation.plugin_code ? nameOfCode(operation.plugin_code) : null) ?? '';
     if (operation.status === 'succeeded') {
       if (action?.kind === 'upgrade_all') {
-        const done = operation.items?.filter((item) => item.status === 'succeeded').length ?? 0;
+        const done = batchDoneCount(operation);
         Toast.success(t('success.batchDone', { count: done }));
       } else if (action?.kind === 'install') Toast.success(t('success.installed', { name }));
       else if (action?.kind === 'enable') Toast.success(t('success.enabled', { name }));
@@ -573,7 +579,7 @@ export function PluginsPage() {
         t('progress.doing', { action: t(`actions.${pendingAction.kind}`), name: pendingAction.name }),
         operation.progress === null ? null : t('progress.percent', { percent: operation.progress }),
         operation.items ? t('progress.batchSummary', {
-          done: operation.items.filter((item) => item.status === 'succeeded').length,
+          done: batchDoneCount(operation),
           total: operation.items.length,
         }) : null,
         operation.stage_text,

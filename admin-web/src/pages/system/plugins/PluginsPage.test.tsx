@@ -231,7 +231,7 @@ describe('PluginsPage', () => {
       kind: 'plugin_upgrade_batch',
       target_code: '*',
       to_version: null,
-      items: [{ code: 'flow', from_version: '1.0.0', to_version: '1.1.0', status: 'succeeded' }],
+      items: [{ code: 'flow', from_version: '1.0.0', to_version: '1.1.0', state: 'queued' }],
     });
     renderPage();
 
