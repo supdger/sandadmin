@@ -62,6 +62,7 @@ final class MigrationCommand
                 }
             }
 
+            $namespace = $options['namespace'] ?? 'host';
             $namedProvider = null;
             $provider = null;
             if (isset($options['connection'])) {
@@ -70,7 +71,7 @@ final class MigrationCommand
                     throw new \InvalidArgumentException('database 配置不是数组');
                 }
                 $namedProvider = NamedMigrationConnectionProvider::fromDatabaseConfig($databaseConfig);
-                $conn = $namedProvider->forMigration($options['connection']);
+                $conn = $namedProvider->forMigration($options['connection'], $namespace);
             } else {
                 $dsn = self::dsn($options, $command, $environment);
                 if ($dsn === null) {
@@ -82,8 +83,9 @@ final class MigrationCommand
                 $conn = $provider->connect($dsn);
             }
             try {
-                $baseDir = $options['migrations'] ?? $serverRoot . '/plugin/sandadmin/database/migrations';
+                $baseDir = $options['migrations'] ?? self::defaultMigrationsDir($serverRoot, $namespace);
                 $dialect = MigrationDialect::fromConnection($conn);
+                $schemaName = $options['schema'] ?? null;
                 if ($namedProvider instanceof NamedMigrationConnectionProvider) {
                     self::assertNamedTarget(
                         $conn,
@@ -92,12 +94,27 @@ final class MigrationCommand
                         $namedProvider->migrationServerId($options['connection']),
                         $namedProvider->migrationRole($options['connection']),
                     );
+                    if ($schemaName === null) {
+                        $schemaName = $namedProvider->migrationSchemaName($options['connection']);
+                    }
+                }
+                if ($dialect === MigrationDialect::Postgres && $schemaName !== null
+                    && !MigrationTarget::isValidPostgresSchemaIdentifier($schemaName)) {
+                    throw new \InvalidArgumentException("PostgreSQL schema 非法：{$schemaName}");
                 }
                 $dir = self::resolveMigrationsDir($baseDir, $dialect);
-                $catalog = MigrationCatalog::load(['host' => $dir]);
+                $catalog = MigrationCatalog::load([$namespace => $dir]);
                 $actor = self::actor($environment);
-                $runner = new MigrationRunner(
+                $connectionName = $options['connection'] ?? 'dsn';
+                $targetIdentity = $namedProvider instanceof NamedMigrationConnectionProvider
+                    ? $namedProvider->migrationTargetKey($options['connection'])
+                    : $dialect->value . ':' . ($schemaName ?? 'default');
+                $target = $namespace === 'host'
+                    ? MigrationTarget::forHost($connectionName, $dialect, $targetIdentity, $dir, $schemaName)
+                    : MigrationTarget::forPlugin($connectionName, $dialect, $targetIdentity, $namespace, $dir, $schemaName);
+                $runner = MigrationRunner::forTarget(
                     $conn,
+                    $target,
                     $catalog,
                     new ManualRecoveryPoint($options['recovery-point'] ?? ''),
                     $actor,
@@ -113,6 +130,9 @@ final class MigrationCommand
                 }
                 if ($command === 'reconcile') {
                     if (isset($options['adopt-legacy-baseline'])) {
+                        if ($namespace !== 'host') {
+                            throw new \InvalidArgumentException('adopt-legacy-baseline 只允许用于 host 命名空间');
+                        }
                         $runner->adoptLegacyBaseline($options['recovery-point'] ?? '', $options['evidence'] ?? '');
                         echo "基线接管结案完成\n";
 
@@ -135,12 +155,12 @@ final class MigrationCommand
                     return 0;
                 }
                 if ($command === 'up') {
-                    $report = $runner->upgrade($options['to'] ?? null);
+                    $report = $runner->upgrade($options['to'] ?? null, $namespace);
                     self::printReport('升级', $report);
 
                     return 0;
                 }
-                $report = $runner->downgrade($options['namespace'] ?? 'host', $options['to'] ?? '');
+                $report = $runner->downgrade($namespace, $options['to'] ?? '');
                 self::printReport('回退', $report);
 
                 return 0;
@@ -192,12 +212,12 @@ final class MigrationCommand
     private static function parseOptions(array $args, string $command): array
     {
         $allowed = [
-            'up' => ['dsn', 'migrations', 'recovery-point', 'to', 'connection'],
-            'down' => ['dsn', 'migrations', 'recovery-point', 'to', 'namespace', 'connection'],
-            'status' => ['dsn', 'migrations', 'connection'],
-            'diagnose' => ['dsn', 'migrations', 'attempt', 'connection'],
+            'up' => ['dsn', 'migrations', 'recovery-point', 'to', 'namespace', 'schema', 'connection'],
+            'down' => ['dsn', 'migrations', 'recovery-point', 'to', 'namespace', 'schema', 'connection'],
+            'status' => ['dsn', 'migrations', 'namespace', 'schema', 'connection'],
+            'diagnose' => ['dsn', 'migrations', 'attempt', 'namespace', 'schema', 'connection'],
             'reconcile' => [
-                'dsn', 'migrations', 'attempt', 'resolve', 'evidence', 'connection',
+                'dsn', 'migrations', 'attempt', 'resolve', 'evidence', 'namespace', 'schema', 'connection',
                 'adopt-legacy-baseline', 'recovery-point',
             ],
         ][$command];
@@ -237,6 +257,9 @@ final class MigrationCommand
         }
         if (isset($options['namespace']) && preg_match('/^[a-z0-9][a-z0-9\-]*$/', $options['namespace']) !== 1) {
             throw new \InvalidArgumentException('namespace 非法');
+        }
+        if (isset($options['schema']) && !MigrationTarget::isValidSchemaName($options['schema'])) {
+            throw new \InvalidArgumentException('schema 非法');
         }
         if (isset($options['recovery-point']) && !ManualRecoveryPoint::validReference($options['recovery-point'])) {
             throw new \InvalidArgumentException('恢复点引用格式非法');
@@ -422,6 +445,15 @@ final class MigrationCommand
         return $at !== false && $at > 0 && hash_equals($expectedRole, substr($observedRole, 0, $at));
     }
 
+    public static function defaultMigrationsDir(string $serverRoot, string $namespace): string
+    {
+        if ($namespace === 'host') {
+            return rtrim($serverRoot, '/') . '/plugin/sandadmin/database/migrations';
+        }
+
+        return rtrim($serverRoot, '/') . '/plugin/' . $namespace . '/database/migrations';
+    }
+
     /**
      * 按平台选迁移目录：PG 已发布文件在迁移目录根部；MySQL 对等文件在同名 mysql/ 子目录。
      */
@@ -451,6 +483,12 @@ final class MigrationCommand
                 echo '物理目标：' . $target['dialect'] . '/' . $target['database']
                     . '/' . $target['schema'] . "\n";
             }
+        }
+        if ($status['namespace'] !== null) {
+            echo '目标命名空间：' . $status['namespace'] . "\n";
+        }
+        if ($status['unknown_namespaces'] !== []) {
+            echo '未知命名空间：' . implode(', ', $status['unknown_namespaces']) . "\n";
         }
         if ($status['rows'] === []) {
             echo "账本为空\n";
@@ -515,6 +553,25 @@ final class MigrationCommand
             echo '指定意图：' . $attempt->id . ' state=' . $attempt->state
                 . ' plan=' . $attempt->planHash . "\n";
         }
+        $unknownNamespaces = $diagnosis['unknown_namespaces'] ?? [];
+        if (is_array($unknownNamespaces) && $unknownNamespaces !== []) {
+            $names = array_values(array_filter($unknownNamespaces, 'is_string'));
+            if ($names !== []) {
+                echo '未知命名空间：' . implode(', ', $names) . "\n";
+            }
+        }
+        $retiredDiagnostics = $diagnosis['retired_diagnostics'] ?? [];
+        if (is_array($retiredDiagnostics)) {
+            foreach ($retiredDiagnostics as $item) {
+                if (is_string($item)) {
+                    echo '退役区间诊断：' . self::sanitize($item) . "\n";
+                }
+            }
+        }
+        $classification = $diagnosis['failure_classification'] ?? null;
+        if (is_array($classification) && is_string($classification['scenario'] ?? null) && is_string($classification['summary'] ?? null)) {
+            echo '失败分类：' . $classification['scenario'] . ' — ' . self::sanitize($classification['summary']) . "\n";
+        }
         $actions = $diagnosis['available_actions'] ?? [];
         if (!is_array($actions)) {
             $actions = [];
@@ -564,15 +621,18 @@ final class MigrationCommand
     {
         fwrite(STDERR, <<<'TXT'
             用法：php plugin/sandadmin/bin/migrate.php <命令> [选项]
-              status                         只读打印物理目标、账本、pending 与开放意图
-              diagnose [--attempt=<id>]       只读打印结构清单问题、开放意图与可结案动作
-              up --recovery-point=<ref> [--to=0007]
+              status [--namespace=host]                         只读打印物理目标、账本、pending、未知命名空间与开放意图
+              diagnose [--attempt=<id>] [--namespace=host]       只读打印结构清单问题、失败分类、开放意图与可结案动作
+              up --recovery-point=<ref> [--to=0007] [--namespace=host]
               down --recovery-point=<ref> --to=0003 [--namespace=host]
-              reconcile --attempt=<id> --resolve=abort|finalize --evidence=<ref>
+              reconcile --attempt=<id> --resolve=abort|finalize --evidence=<ref> [--namespace=host]
               reconcile --adopt-legacy-baseline --recovery-point=<ref> --evidence=<ref>
             选项：
               --dsn=<scheme://u:p@host:port/db>  常规连接串；down 禁止显式传入
-              --migrations=<dir>                 迁移目录，默认 server/plugin/sandadmin/database/migrations
+              --connection=<name>                已登记的宿主或插件命名迁移连接（与 --dsn 二选一）
+              --namespace=<ns>                   目标迁移命名空间，默认 host
+              --schema=<name>                    目标 schema（PostgreSQL 可选，默认 public）
+              --migrations=<dir>                 迁移目录，默认宿主或对应插件的 database/migrations
             退出码：0 成功/一致；1 基础设施；2 用法；3 锁占用；4 不一致/开放意图/结果未知；
                     5 已知执行失败且开放意图保留；6 down 门禁拒绝
             TXT);

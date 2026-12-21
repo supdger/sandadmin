@@ -26,6 +26,8 @@ final class MigrationRunner
     private readonly MigrationDownPolicy $downPolicy;
     private ?MigrationDialect $dialect = null;
     private ?MigrationSchema $schema = null;
+    /** @var array<string, MigrationSchema> 按命名空间缓存的方言结构清单 */
+    private array $schemasByNamespace = [];
     /** @var array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string}|null */
     private ?array $protectedTarget = null;
 
@@ -38,12 +40,45 @@ final class MigrationRunner
         ?MigrationSchema $schema = null,
         ?MigrationDownPolicy $downPolicy = null,
         private readonly ?\Closure $onTableLocked = null,
+        private readonly ?MigrationTarget $target = null,
     ) {
         $this->ledger = new MigrationLedger($conn);
         $this->lock = new MigrationLock($conn);
         $this->journal = new MigrationJournal($conn);
         $this->schema = $schema;
         $this->downPolicy = $downPolicy ?? MigrationDownPolicy::production();
+    }
+
+    /**
+     * 按显式 MigrationTarget 构造单命名空间隔离执行器（P0-01）。
+     *
+     * @param (\Closure(string, string): void)|null $onTableLocked
+     */
+    public static function forTarget(
+        Connection $conn,
+        MigrationTarget $target,
+        MigrationCatalog $catalog,
+        RecoveryPointProvider $recoveryPoint,
+        string $actor,
+        ?MigrationSchema $schema = null,
+        ?MigrationDownPolicy $downPolicy = null,
+        ?\Closure $onTableLocked = null,
+    ): self {
+        return new self(
+            $conn,
+            $catalog,
+            $recoveryPoint,
+            $actor,
+            $schema,
+            $downPolicy,
+            $onTableLocked,
+            $target,
+        );
+    }
+
+    public function target(): ?MigrationTarget
+    {
+        return $this->target;
     }
 
     public function lockKey(): int
@@ -82,15 +117,16 @@ final class MigrationRunner
     }
 
     /**
-     * 升级：按命名空间、版本顺序执行所有未应用的迁移。
+     * 升级：严格限定在单一目标命名空间内按版本顺序执行未应用的迁移，禁止跨命名空间顺便执行。
      *
      * @return array{recovery_point: string, executed: list<array{namespace: string, version: string, execution_ms: int}>, batch_id: string|null}
      */
-    public function upgrade(?string $to = null): array
+    public function upgrade(?string $to = null, ?string $namespace = null): array
     {
         if ($to !== null && preg_match('/^\d{4}$/', $to) !== 1) {
             throw new MigrationException('目标版本必须是四位数字');
         }
+        $targetNamespace = $this->resolveTargetNamespace($namespace);
         $this->assertNoOuterTransaction();
         $this->assertSupportedPlatform();
 
@@ -99,31 +135,47 @@ final class MigrationRunner
         try {
             $this->beginProtectedSession();
             $this->assertNoOpenAttempt();
-            $this->assertLedgerConsistent();
+            $this->assertLedgerConsistent($targetNamespace);
             $this->assertLedgerBootstrapAllowed();
-            $pending = $this->pendingUpgrades($to);
+            $pending = $this->pendingUpgrades($targetNamespace, $to);
             if ($pending === []) {
-                $this->assertAppliedStructure();
+                $this->assertAppliedStructure($targetNamespace);
+
                 return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
             }
-            $schema = $this->requireVerifiedSchema();
+            $schema = $this->requireVerifiedSchema($targetNamespace);
             $target = $this->protectedTarget();
             $reference = $this->recoveryPoint->describe();
+            $ownershipScope = $this->ownershipScopeFor($targetNamespace);
+            if ($ownershipScope->isPlugin()) {
+                foreach ($pending as $file) {
+                    PluginMigrationSqlValidator::assertAllowed($file->sql(), $ownershipScope, $this->dialect());
+                }
+            }
             // 只核验当前批次入口边界；后续版本的前态由前一份迁移结案后的终态自然形成，
             // 不得在 0000 时提前要求 0001/0002 等中间结构已经存在。
             $first = $pending[0];
-            $this->assertStructureAt($first->namespace, $this->previousVersion($first->version));
+            $entryBoundary = $this->previousVersion($first->namespace, $first->version);
+            $this->assertStructureAt($first->namespace, $entryBoundary);
 
             $batchId = bin2hex(random_bytes(16));
             $planHash = $this->planHash('up', $pending, $schema, $target);
+            $plan = new MigrationPlan(
+                target: $this->effectiveTarget($targetNamespace, $target),
+                direction: 'up',
+                entryBoundaryVersion: $entryBoundary,
+                terminalBoundaryVersion: $pending[count($pending) - 1]->version,
+                files: $pending,
+                planHash: $planHash,
+            );
             $this->assertProtectedSession();
             $this->journal->bootstrap();
             $done = [];
-            foreach ($pending as $file) {
+            foreach ($plan->files as $file) {
                 $done[] = [
                     'namespace' => $file->namespace,
                     'version' => $file->version,
-                    'execution_ms' => $this->applyWithIntent($file, 'up', $batchId, $planHash, $schema, $target, $reference),
+                    'execution_ms' => $this->applyWithIntent($file, 'up', $batchId, $plan->planHash, $schema, $target, $reference),
                 ];
             }
 
@@ -146,6 +198,7 @@ final class MigrationRunner
         if (preg_match('/^\d{4}$/', $to) !== 1) {
             throw new MigrationException('目标版本必须是四位数字');
         }
+        $targetNamespace = $this->resolveTargetNamespace($namespace);
         $this->assertNoOuterTransaction();
         $this->assertSupportedPlatform();
         // 两层门禁都在取锁和任何写入前完成；建连前门由 CLI 先执行一次。
@@ -157,21 +210,21 @@ final class MigrationRunner
         try {
             $this->beginProtectedSession();
             $this->assertNoOpenAttempt();
-            $this->assertLedgerConsistent();
-            $files = $this->catalog->forNamespace($namespace);
+            $this->assertLedgerConsistent($targetNamespace);
+            $files = $this->catalog->forNamespace($targetNamespace);
             if ($files === []) {
-                throw new MigrationException("命名空间 {$namespace} 没有迁移文件");
+                throw new MigrationException("命名空间 {$targetNamespace} 没有迁移文件");
             }
             $fileByVersion = [];
             foreach ($files as $file) {
                 $fileByVersion[$file->version] = $file;
             }
             if (!isset($fileByVersion[$to])) {
-                throw new MigrationException("目标版本 {$to} 在命名空间 {$namespace} 里不存在");
+                throw new MigrationException("目标版本 {$to} 在命名空间 {$targetNamespace} 里不存在");
             }
             $appliedVersions = [];
             foreach ($this->ledger->rows() as $row) {
-                if ($row->namespace === $namespace && $row->status === 'applied') {
+                if ($row->namespace === $targetNamespace && $row->status === 'applied') {
                     $appliedVersions[] = $row->version;
                 }
             }
@@ -187,30 +240,44 @@ final class MigrationRunner
             foreach ($planVersions as $version) {
                 $file = $fileByVersion[$version] ?? null;
                 if (!$file instanceof MigrationFile || !$file->hasDown()) {
-                    throw new MigrationException("迁移 {$namespace}/{$version} 没有回退文件，无法回退到 {$to}");
+                    throw new MigrationException("迁移 {$targetNamespace}/{$version} 没有回退文件，无法回退到 {$to}");
                 }
                 $plan[] = $file;
             }
             if ($plan === []) {
                 return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
             }
-            $schema = $this->requireVerifiedSchema();
+            $schema = $this->requireVerifiedSchema($targetNamespace);
             $target = $this->protectedTarget();
             $reference = $this->recoveryPoint->describe();
+            $ownershipScope = $this->ownershipScopeFor($targetNamespace);
+            if ($ownershipScope->isPlugin()) {
+                foreach ($plan as $file) {
+                    PluginMigrationSqlValidator::assertAllowed($file->downSql(), $ownershipScope, $this->dialect());
+                }
+            }
             $this->assertDownPreflight($plan);
             $highest = $plan[0]->version;
-            $this->assertStructureAt($namespace, $highest);
+            $this->assertStructureAt($targetNamespace, $highest);
 
             $batchId = bin2hex(random_bytes(16));
             $planHash = $this->planHash('down', $plan, $schema, $target);
+            $migrationPlan = new MigrationPlan(
+                target: $this->effectiveTarget($targetNamespace, $target),
+                direction: 'down',
+                entryBoundaryVersion: $highest,
+                terminalBoundaryVersion: $to,
+                files: $plan,
+                planHash: $planHash,
+            );
             $this->assertProtectedSession();
             $this->journal->bootstrap();
             $done = [];
-            foreach ($plan as $file) {
+            foreach ($migrationPlan->files as $file) {
                 $done[] = [
-                    'namespace' => $namespace,
+                    'namespace' => $targetNamespace,
                     'version' => $file->version,
-                    'execution_ms' => $this->applyWithIntent($file, 'down', $batchId, $planHash, $schema, $target, $reference),
+                    'execution_ms' => $this->applyWithIntent($file, 'down', $batchId, $migrationPlan->planHash, $schema, $target, $reference),
                 ];
             }
 
@@ -226,25 +293,51 @@ final class MigrationRunner
     /**
      * 只读状态：不建表、不修数据、不写意图；仍在同一无等待会话锁内读取。
      *
-     * @return array{rows: list<LedgerRow>, pending: list<MigrationFile>, open_attempts: list<MigrationAttempt>, ledger_shape: string, target: array<string, mixed>|null}
+     * @return array{
+     *     rows: list<LedgerRow>,
+     *     pending: list<MigrationFile>,
+     *     open_attempts: list<MigrationAttempt>,
+     *     ledger_shape: string,
+     *     target: array<string, mixed>|null,
+     *     namespace: string|null,
+     *     unknown_namespaces: list<string>
+     * }
      */
-    public function status(): array
+    public function status(?string $namespace = null): array
     {
         $this->assertSupportedPlatform();
+        $scopedNamespace = $namespace ?? ($this->target?->namespace);
 
         $this->lock->acquire();
         $primaryError = null;
         try {
             $shape = $this->ledger->shape();
-            $rows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
+            $allRows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
                 ? $this->ledger->rows()
                 : [];
-            $applied = $this->appliedKeys($rows);
+            $unknownNamespaces = LedgerConsistency::unknownNamespaces($this->catalog->namespaces(), $allRows);
+            $rows = $scopedNamespace !== null
+                ? array_values(array_filter(
+                    $allRows,
+                    static fn (LedgerRow $row): bool => $row->namespace === $scopedNamespace,
+                ))
+                : $allRows;
+            $applied = $this->appliedKeys($allRows);
+            $catalogFiles = $scopedNamespace !== null
+                ? $this->catalog->forNamespace($scopedNamespace)
+                : $this->catalog->all();
             $pending = array_values(array_filter(
-                $this->catalog->all(),
+                $catalogFiles,
                 static fn (MigrationFile $file): bool
                     => !isset($applied[$file->namespace . "\0" . $file->version]),
             ));
+            $openAttempts = $this->journal->openAttempts();
+            if ($scopedNamespace !== null) {
+                $openAttempts = array_values(array_filter(
+                    $openAttempts,
+                    static fn (MigrationAttempt $attempt): bool => $attempt->namespace === $scopedNamespace,
+                ));
+            }
             $target = null;
             try {
                 $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
@@ -255,9 +348,11 @@ final class MigrationRunner
             return [
                 'rows' => $rows,
                 'pending' => $pending,
-                'open_attempts' => $this->journal->openAttempts(),
+                'open_attempts' => $openAttempts,
                 'ledger_shape' => $shape,
                 'target' => $target,
+                'namespace' => $scopedNamespace,
+                'unknown_namespaces' => $unknownNamespaces,
             ];
         } catch (\Throwable $error) {
             $primaryError = $error;
@@ -268,13 +363,14 @@ final class MigrationRunner
     }
 
     /**
-     * 只读诊断：返回形状、开放尝试、可行动作和结构差异路径。
+     * 只读诊断：返回形状、开放尝试、失败分类、未知命名空间、可行动作和结构差异路径。
      *
      * @return array<string, mixed>
      */
-    public function diagnose(?string $attemptId = null): array
+    public function diagnose(?string $attemptId = null, ?string $namespace = null): array
     {
         $this->assertSupportedPlatform();
+        $scopedNamespace = $namespace ?? ($this->target?->namespace);
 
         $this->lock->acquire();
         $primaryError = null;
@@ -282,22 +378,73 @@ final class MigrationRunner
             $attempt = $attemptId === null ? null : $this->journal->find($attemptId);
             $open = $this->journal->openAttempts();
             $shape = $this->ledger->shape();
-            $rows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
+            $allRows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
                 ? $this->ledger->rows()
                 : [];
+            $unknownNamespaces = LedgerConsistency::unknownNamespaces($this->catalog->namespaces(), $allRows);
+            $rows = $scopedNamespace !== null
+                ? array_values(array_filter(
+                    $allRows,
+                    static fn (LedgerRow $row): bool => $row->namespace === $scopedNamespace,
+                ))
+                : $allRows;
+            $namespacesToCheck = $scopedNamespace !== null
+                ? [$scopedNamespace]
+                : $this->catalog->namespaces();
+
+            $retiredDiagnostics = [];
+            foreach ($namespacesToCheck as $ns) {
+                $retired = $this->catalog->retiredRangesForNamespace($ns);
+                if ($retired !== []) {
+                    $retiredDiagnostics = array_merge(
+                        $retiredDiagnostics,
+                        LedgerConsistency::retiredLedgerDiagnostics($ns, $allRows, $retired),
+                    );
+                }
+            }
+
             $schemaProblems = [];
-            $schema = $this->loadSchema();
-            if (!$schema instanceof MigrationSchema) {
-                $schemaProblems[] = '结构清单缺失';
-            } else {
-                $liveAttempt = $attempt instanceof MigrationAttempt ? $attempt : ($open[0] ?? null);
-                $schemaProblems = $schema->catalogProblems($this->catalog);
+            $liveAttempt = $attempt instanceof MigrationAttempt ? $attempt : ($open[0] ?? null);
+            foreach ($namespacesToCheck as $ns) {
+                $schema = $this->loadSchemaForNamespace($ns);
+                if (!$schema instanceof MigrationSchema) {
+                    $schemaProblems[] = "结构清单缺失（{$ns}）";
+                    continue;
+                }
                 $schemaProblems = array_merge(
                     $schemaProblems,
-                    $this->diagnoseLiveStructure($liveAttempt, $rows, $shape),
+                    $schema->catalogProblems($this->catalog, $ns, $this->ownershipScopeFor($ns)),
                 );
             }
+            if ($namespacesToCheck === []) {
+                $schemaProblems[] = '结构清单缺失';
+            } else {
+                $schemaProblems = array_merge(
+                    $schemaProblems,
+                    $this->diagnoseLiveStructure($liveAttempt, $rows, $shape, $scopedNamespace),
+                );
+            }
+
             $actions = [];
+            $failureClassification = null;
+            if ($liveAttempt instanceof MigrationAttempt && $liveAttempt->isOpen()) {
+                $originalProblems = $this->collectStructureProblems(
+                    $liveAttempt->namespace,
+                    $this->resolveOriginalBoundary($liveAttempt),
+                );
+                $terminalProblems = $this->collectStructureProblems(
+                    $liveAttempt->namespace,
+                    $this->resolveTerminalBoundary($liveAttempt),
+                );
+                $hasPriorCommitted = $this->hasPriorCommittedInBatch($liveAttempt);
+                $failureClassification = MigrationFailureContract::classifyOpenAttempt(
+                    $liveAttempt,
+                    $this->dialect(),
+                    $hasPriorCommitted,
+                    $originalProblems === [],
+                    $terminalProblems === [],
+                );
+            }
             if ($attempt instanceof MigrationAttempt && $attempt->isOpen()) {
                 if ($attempt->state === MigrationAttempt::STATE_PREPARED) {
                     $actions[] = 'abort';
@@ -312,9 +459,12 @@ final class MigrationRunner
                 'ledger_shape' => $shape,
                 'open_attempts' => $open,
                 'attempt' => $attempt,
-                'schema_problems' => $schemaProblems,
+                'schema_problems' => array_values(array_unique($schemaProblems)),
                 'available_actions' => $actions,
                 'rows' => $rows,
+                'unknown_namespaces' => $unknownNamespaces,
+                'retired_diagnostics' => $retiredDiagnostics,
+                'failure_classification' => $failureClassification,
             ];
         } catch (\Throwable $error) {
             $primaryError = $error;
@@ -345,6 +495,11 @@ final class MigrationRunner
             if (!$attempt instanceof MigrationAttempt) {
                 throw new MigrationConsistencyException("迁移意图 {$attemptId} 不存在或标识非法");
             }
+            if ($this->target !== null && $attempt->namespace !== $this->target->namespace) {
+                throw new MigrationConsistencyException(
+                    "迁移意图归属命名空间 {$attempt->namespace}，与当前目标 {$this->target->namespace} 不一致，禁止跨命名空间结案"
+                );
+            }
             $target = $this->protectedTarget();
             if (!hash_equals($attempt->targetHash, self::hashCanonical($target))) {
                 throw new MigrationConsistencyException('迁移意图绑定的物理目标与当前连接不一致');
@@ -353,7 +508,7 @@ final class MigrationRunner
                 $this->downPolicy->assertEnvironment();
                 $this->downPolicy->assertTarget($this->conn, $this->dialect());
             }
-            $this->assertLedgerConsistent();
+            $this->assertLedgerConsistent($attempt->namespace);
             $this->assertAttemptEvidence($attempt);
             if (!$attempt->isOpen()) {
                 $this->assertTerminalAttemptConsistent($attempt, $resolve);
@@ -402,7 +557,7 @@ final class MigrationRunner
             if (!$file instanceof MigrationFile || $file->version !== '0001') {
                 throw new MigrationConsistencyException('迁移目录缺少 host/0001 基线文件');
             }
-            $schema = $this->requireVerifiedSchema();
+            $schema = $this->requireVerifiedSchema('host');
             $target = $this->protectedTarget();
             $this->assertStructureAt('host', '0001');
             $batchId = bin2hex(random_bytes(16));
@@ -485,12 +640,12 @@ final class MigrationRunner
     }
 
     /** @return list<MigrationFile> */
-    private function pendingUpgrades(?string $to): array
+    private function pendingUpgrades(string $namespace, ?string $to): array
     {
         $rows = $this->ledger->rows();
         $applied = $this->appliedKeys($rows);
         $pending = [];
-        foreach ($this->catalog->all() as $file) {
+        foreach ($this->catalog->forNamespace($namespace) as $file) {
             $key = $file->namespace . "\0" . $file->version;
             if (isset($applied[$key])) {
                 continue;
@@ -507,10 +662,11 @@ final class MigrationRunner
     /**
      * 账本已是最新也不能替代结构核验：人为改表、补表或漏表都必须 fail-closed。
      */
-    private function assertAppliedStructure(): void
+    private function assertAppliedStructure(string $namespace): void
     {
-        foreach ($this->resolveAppliedBoundaries($this->ledger->rows()) as $namespace => $version) {
-            $this->assertStructureAt($namespace, $version);
+        $boundaries = $this->resolveAppliedBoundaries($this->ledger->rows(), $namespace);
+        foreach ($boundaries as $ns => $version) {
+            $this->assertStructureAt($ns, $version);
         }
     }
 
@@ -518,11 +674,15 @@ final class MigrationRunner
      * @param list<LedgerRow> $rows
      * @return array<string, string>
      */
-    private function resolveAppliedBoundaries(array $rows): array
+    private function resolveAppliedBoundaries(array $rows, ?string $onlyNamespace = null): array
     {
         $namespaces = [];
-        foreach ($this->catalog->all() as $file) {
-            $namespaces[$file->namespace] = true;
+        if ($onlyNamespace !== null) {
+            $namespaces[$onlyNamespace] = true;
+        } else {
+            foreach ($this->catalog->all() as $file) {
+                $namespaces[$file->namespace] = true;
+            }
         }
         $applied = [];
         foreach (array_keys($namespaces) as $namespace) {
@@ -548,22 +708,27 @@ final class MigrationRunner
      * @param list<LedgerRow> $rows
      * @return list<string>
      */
-    private function diagnoseLiveStructure(?MigrationAttempt $attempt, array $rows, string $shape): array
-    {
+    private function diagnoseLiveStructure(
+        ?MigrationAttempt $attempt,
+        array $rows,
+        string $shape,
+        ?string $onlyNamespace = null,
+    ): array {
         $checks = [];
         if ($attempt instanceof MigrationAttempt && $attempt->isOpen()) {
             $checks['开放意图原边界'] = [$attempt->namespace, $this->resolveOriginalBoundary($attempt)];
             $checks['开放意图终态'] = [$attempt->namespace, $this->resolveTerminalBoundary($attempt)];
         } elseif ($shape === MigrationLedger::SHAPE_MISSING) {
-            foreach ($this->resolveAppliedBoundaries([]) as $namespace => $version) {
+            foreach ($this->resolveAppliedBoundaries([], $onlyNamespace) as $namespace => $version) {
                 $checks["账本应用边界 {$namespace}"] = [$namespace, $version];
             }
         } elseif ($shape === MigrationLedger::SHAPE_LEGACY) {
-            if ($this->catalog->forNamespace('host') !== []) {
+            if (($onlyNamespace === null || $onlyNamespace === 'host')
+                && $this->catalog->forNamespace('host') !== []) {
                 $checks['旧账本接管边界 host'] = ['host', '0001'];
             }
         } elseif (in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
-            foreach ($this->resolveAppliedBoundaries($rows) as $namespace => $version) {
+            foreach ($this->resolveAppliedBoundaries($rows, $onlyNamespace) as $namespace => $version) {
                 $checks["账本应用边界 {$namespace}"] = [$namespace, $version];
             }
         }
@@ -602,7 +767,7 @@ final class MigrationRunner
         }
 
         return $attempt->direction === 'up'
-            ? $this->previousVersion($attempt->version)
+            ? $this->previousVersion($attempt->namespace, $attempt->version)
             : $attempt->version;
     }
 
@@ -610,7 +775,7 @@ final class MigrationRunner
     {
         return $attempt->direction === 'up'
             ? $attempt->version
-            : $this->previousVersion($attempt->version);
+            : $this->previousVersion($attempt->namespace, $attempt->version);
     }
 
     /**
@@ -681,7 +846,7 @@ final class MigrationRunner
             }
             $this->execNative($sql);
             $this->ledger->ensureTable();
-            $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
+            $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->namespace, $file->version);
             $this->assertStructureAt($file->namespace, $terminalVersion);
             $this->assertProtectedSession();
             $elapsed = $this->elapsedMs($start);
@@ -747,7 +912,7 @@ final class MigrationRunner
                     }
                 }
                 foreach (SqlStatementSplitter::split($sql) as $statement) {
-                    if ($this->isMysqlDataStatement($statement)) {
+                    if ($this->isMysqlDataStatement($file, $statement)) {
                         $this->conn->beginTransaction();
                         try {
                             $this->execNative($statement);
@@ -782,7 +947,7 @@ final class MigrationRunner
                     }
                 }
             }
-            $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
+            $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->namespace, $file->version);
             if ($isBaseline) {
                 // 0001 先核验全部业务终态，再把空旧账本转换成定稿形；MySQL 的转换是
                 // 单条原子 ALTER，账本行与结案仍留在最后一个 DML 事务内提交。
@@ -852,9 +1017,11 @@ final class MigrationRunner
         return max(1, $count);
     }
 
-    private function isMysqlDataStatement(string $statement): bool
+    private function isMysqlDataStatement(MigrationFile $file, string $statement): bool
     {
-        return preg_match('/^\s*UPDATE\s+sand_system_metric_sample\b/i', $statement) === 1;
+        return $file->namespace === 'host'
+            && $file->version === '0007'
+            && preg_match('/^\s*UPDATE\s+sand_system_metric_sample\b/i', $statement) === 1;
     }
 
     private function assertMysqlNoWarnings(): void
@@ -886,7 +1053,7 @@ final class MigrationRunner
     private function assertDownPreflight(array $plan): void
     {
         foreach ($plan as $file) {
-            if ($file->version === '0004' && $this->tableExists('sand_system_announcement')) {
+            if ($file->namespace === 'host' && $file->version === '0004' && $this->tableExists('sand_system_announcement')) {
                 $expression = $this->dialect() === MigrationDialect::Mysql ? 'CHAR_LENGTH(level)' : 'length(level)';
                 $count = $this->conn->fetchOne(
                     "SELECT COUNT(*) FROM sand_system_announcement WHERE {$expression} > 8"
@@ -1011,7 +1178,7 @@ final class MigrationRunner
         }
     }
 
-    private function assertLedgerConsistent(): void
+    private function assertLedgerConsistent(?string $targetNamespace = null): void
     {
         $shape = $this->ledger->shape();
         if ($shape === MigrationLedger::SHAPE_UNKNOWN) {
@@ -1020,12 +1187,23 @@ final class MigrationRunner
         $rows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
             ? $this->ledger->rows()
             : [];
-        $problems = LedgerConsistency::problems($this->catalog->all(), $rows);
+        if ($targetNamespace !== null) {
+            $problems = LedgerConsistency::problemsForNamespace(
+                $targetNamespace,
+                $this->catalog->forNamespace($targetNamespace),
+                $rows,
+                $this->catalog->retiredRangesForNamespace($targetNamespace),
+            );
+            $filesToCheck = $this->catalog->forNamespace($targetNamespace);
+        } else {
+            $problems = LedgerConsistency::problems($this->catalog->all(), $rows);
+            $filesToCheck = $this->catalog->all();
+        }
         if ($problems !== []) {
             throw new MigrationConsistencyException(LedgerConsistency::guidance($problems));
         }
         if ($shape === MigrationLedger::SHAPE_CURRENT_UPGRADED) {
-            foreach ($this->catalog->all() as $file) {
+            foreach ($filesToCheck as $file) {
                 if ($file->releaseVersion === null) {
                     throw new MigrationConsistencyException(
                         '目标账本要求 release_version NOT NULL，但迁移头缺版本值：' . $file->name
@@ -1035,47 +1213,63 @@ final class MigrationRunner
         }
     }
 
-    private function requireVerifiedSchema(): MigrationSchema
+    private function requireVerifiedSchema(string $namespace): MigrationSchema
     {
-        $schema = $this->loadSchema();
+        $schema = $this->loadSchemaForNamespace($namespace);
         if (!$schema instanceof MigrationSchema) {
-            throw new MigrationConsistencyException('结构清单缺失，迁移运行必须拒绝');
+            throw new MigrationConsistencyException("结构清单缺失（{$namespace}），迁移运行必须拒绝");
         }
-        $problems = $schema->catalogProblems($this->catalog);
+        $problems = $schema->catalogProblems($this->catalog, $namespace, $this->ownershipScopeFor($namespace));
         if ($problems !== []) {
-            throw new MigrationConsistencyException("结构清单核验失败：\n" . implode("\n", $problems));
+            throw new MigrationConsistencyException("结构清单核验失败（{$namespace}）：\n" . implode("\n", $problems));
         }
 
         return $schema;
     }
 
-    private function loadSchema(): ?MigrationSchema
+    private function loadSchemaForNamespace(string $namespace): ?MigrationSchema
     {
+        if (isset($this->schemasByNamespace[$namespace])) {
+            return $this->schemasByNamespace[$namespace];
+        }
         if ($this->schema instanceof MigrationSchema) {
-            return $this->schema;
+            return $this->schemasByNamespace[$namespace] = $this->schema;
         }
-        $files = $this->catalog->all();
-        if ($files === []) {
+        $path = null;
+        if ($this->target !== null && $this->target->namespace === $namespace) {
+            $path = $this->target->schemaContractPath;
+        } else {
+            $dir = $this->catalog->directoryForNamespace($namespace);
+            if ($dir !== null) {
+                $path = rtrim($dir, '/') . '/schema-contract.json';
+            } else {
+                $files = $this->catalog->forNamespace($namespace);
+                if ($files !== []) {
+                    $path = dirname($files[0]->path) . '/schema-contract.json';
+                }
+            }
+        }
+        if ($path === null || !is_file($path)) {
             return null;
         }
-        $path = dirname($files[0]->path) . '/schema-contract.json';
-        if (!is_file($path)) {
-            return null;
-        }
-        $this->schema = MigrationSchema::fromFile($path, $this->dialect());
 
-        return $this->schema;
+        return $this->schemasByNamespace[$namespace] = MigrationSchema::fromFile($path, $this->dialect());
     }
 
     private function assertStructureAt(string $namespace, string $version): void
     {
-        $schema = $this->requireVerifiedSchema();
+        $schema = $this->requireVerifiedSchema($namespace);
         $expected = $schema->expectedObjects($namespace, $version);
-        $actualAll = MigrationSchema::probeObjects($this->conn, $this->dialect());
+        $actualAll = MigrationSchema::probeObjects($this->conn, $this->dialect(), $this->targetSchemaName());
+        $ownershipScope = $this->ownershipScopeFor($namespace);
         if ($version === '0000') {
-            $this->assertBoundaryObjects($actualAll, []);
+            $this->assertBoundaryObjects($actualAll, [], $ownershipScope);
         }
-        $actual = MigrationSchema::filterRelevantObjects($actualAll, $schema->managedObjectKeys($namespace));
+        $actual = MigrationSchema::filterRelevantObjects(
+            $actualAll,
+            $schema->managedObjectKeys($namespace),
+            $ownershipScope,
+        );
         $differences = MigrationSchema::diff($expected, $actual);
         if ($differences !== []) {
             $paths = array_map(
@@ -1089,20 +1283,38 @@ final class MigrationRunner
     }
 
     /**
+     * 0000 空边界核验（P0-01）：
+     * - host/0000：拒绝未登记的宿主表（sand_system_*），忽略控制表；
+     * - 插件/0000：仅检查该插件自身前缀下的未登记对象，不因已有宿主表而误判为空库边界异常。
+     *
      * @param array<string, mixed> $actualAll
      * @param list<string> $allowedKeys
      */
-    private function assertBoundaryObjects(array $actualAll, array $allowedKeys): void
-    {
+    private function assertBoundaryObjects(
+        array $actualAll,
+        array $allowedKeys,
+        MigrationOwnershipScope $ownershipScope,
+    ): void {
         foreach (array_keys($actualAll) as $key) {
-            if (!preg_match('/^table:[^.]+\.(sand_system_[a-z0-9_]+)$/', (string) $key, $match)) {
+            if (!preg_match('/^table:[^.]+\.([a-z0-9_]+)$/', (string) $key, $match)) {
                 continue;
             }
+            $tableName = $match[1];
             if (in_array($key, $allowedKeys, true)
-                || in_array($match[1], [MigrationLedger::TABLE, MigrationJournal::TABLE], true)) {
+                || in_array($tableName, [MigrationLedger::TABLE, MigrationJournal::TABLE], true)) {
                 continue;
             }
-            throw new MigrationConsistencyException('0000 边界存在未登记的宿主对象：' . $key);
+            if ($ownershipScope->isHost()) {
+                if (str_starts_with($tableName, MigrationOwnershipScope::HOST_TABLE_PREFIX)) {
+                    throw new MigrationConsistencyException('0000 边界存在未登记的宿主对象：' . $key);
+                }
+                continue;
+            }
+            if ($ownershipScope->allowsTableName($tableName)) {
+                throw new MigrationConsistencyException(
+                    "插件 {$ownershipScope->namespace} 的 0000 边界存在未登记的插件对象：{$key}"
+                );
+            }
         }
     }
 
@@ -1144,7 +1356,7 @@ final class MigrationRunner
         $terminalVersion = $this->resolveTerminalBoundary($attempt);
         $this->assertOriginalLedgerBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $terminalVersion);
-        if ($attempt->version === '0007' && $attempt->completedSteps < $attempt->stepCount) {
+        if ($attempt->namespace === 'host' && $attempt->version === '0007' && $attempt->completedSteps < $attempt->stepCount) {
             throw new MigrationConsistencyException('0007 缺少 DML 回执，完整结构不能代替缺失的提交证据');
         }
         $isBaseline = $attempt->operation === 'adopt_baseline'
@@ -1268,7 +1480,7 @@ final class MigrationRunner
         if (!hash_equals($file->checksum, $attempt->upChecksum)) {
             throw new MigrationConsistencyException('迁移意图绑定的 up checksum 与当前目录不一致');
         }
-        $schema = $this->requireVerifiedSchema();
+        $schema = $this->requireVerifiedSchema($attempt->namespace);
         if (!hash_equals($schema->manifestHash(), $attempt->manifestHash)) {
             throw new MigrationConsistencyException('迁移意图绑定的 manifest hash 与当前结构清单不一致');
         }
@@ -1282,8 +1494,7 @@ final class MigrationRunner
     }
 
     /**
-     * 用同批次已持久化尝试枚举可能的原计划。plan hash 是单向摘要，不能反解 --to；
-     * 但版本空间只有四位连续编号，可以枚举所有包含已创建尝试前缀的连续候选并逐一验摘要。
+     * 用同批次已持久化尝试在当前目录的实际有序序列中枚举候选计划（支持退役编号区间跨跳）。
      * 找不到唯一证据时拒绝结案，绝不按当前目录末尾反向猜测。
      *
      * @return list<list<MigrationFile>>
@@ -1291,14 +1502,14 @@ final class MigrationRunner
     private function candidatePlansForAttempt(MigrationAttempt $attempt): array
     {
         $files = $this->catalog->forNamespace($attempt->namespace);
-        $byVersion = [];
-        foreach ($files as $file) {
-            $byVersion[$file->version] = $file;
+        $indexByVersion = [];
+        foreach ($files as $idx => $file) {
+            $indexByVersion[$file->version] = $idx;
         }
         $batchVersions = [];
         $selfCount = 0;
         foreach ($this->journal->batchAttempts($attempt->batchId) as $item) {
-            if ($item->direction !== $attempt->direction) {
+            if ($item->direction !== $attempt->direction || $item->namespace !== $attempt->namespace) {
                 continue;
             }
             $batchVersions[] = $item->version;
@@ -1315,23 +1526,14 @@ final class MigrationRunner
 
         $candidates = [];
         if ($attempt->direction === 'up') {
-            $start = $batchVersions[0];
-            $highestBatch = $batchVersions[count($batchVersions) - 1];
-            foreach (array_keys($byVersion) as $end) {
-                if ($end < $highestBatch) {
-                    continue;
-                }
-                $plan = [];
-                $continuous = true;
-                for ($version = (int) $start; $version <= (int) $end; ++$version) {
-                    $key = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
-                    if (!isset($byVersion[$key])) {
-                        $continuous = false;
-                        break;
-                    }
-                    $plan[] = $byVersion[$key];
-                }
-                if (!$continuous || !$this->planContainsAttemptPrefix($plan, $batchVersions)) {
+            $startIndex = $indexByVersion[$batchVersions[0]] ?? null;
+            $highestIndex = $indexByVersion[$batchVersions[count($batchVersions) - 1]] ?? null;
+            if ($startIndex === null || $highestIndex === null) {
+                return [];
+            }
+            for ($endIndex = $highestIndex; $endIndex < count($files); ++$endIndex) {
+                $plan = array_slice($files, $startIndex, $endIndex - $startIndex + 1);
+                if (!$this->planContainsAttemptPrefix($plan, $batchVersions)) {
                     continue;
                 }
                 $candidates[] = $plan;
@@ -1340,20 +1542,22 @@ final class MigrationRunner
             return $candidates;
         }
 
-        $start = $batchVersions[count($batchVersions) - 1];
-        $lowestBatch = $batchVersions[0];
-        for ($end = (int) $lowestBatch; $end >= 1; --$end) {
+        $startIndex = $indexByVersion[$batchVersions[count($batchVersions) - 1]] ?? null;
+        $lowestIndex = $indexByVersion[$batchVersions[0]] ?? null;
+        if ($startIndex === null || $lowestIndex === null) {
+            return [];
+        }
+        for ($endIndex = $lowestIndex; $endIndex >= 0; --$endIndex) {
             $plan = [];
-            $continuous = true;
-            for ($version = (int) $start; $version >= $end; --$version) {
-                $key = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
-                if (!isset($byVersion[$key]) || !$byVersion[$key]->hasDown()) {
-                    $continuous = false;
+            $valid = true;
+            for ($idx = $startIndex; $idx >= $endIndex; --$idx) {
+                if (!$files[$idx]->hasDown()) {
+                    $valid = false;
                     break;
                 }
-                $plan[] = $byVersion[$key];
+                $plan[] = $files[$idx];
             }
-            if (!$continuous || !$this->planContainsAttemptPrefix($plan, $batchVersions)) {
+            if (!$valid || !$this->planContainsAttemptPrefix($plan, $batchVersions)) {
                 continue;
             }
             $candidates[] = $plan;
@@ -1553,7 +1757,11 @@ final class MigrationRunner
             if ((int) $version < 150000) {
                 throw new MigrationException('迁移执行器要求 PostgreSQL 15+');
             }
-            $this->conn->executeStatement('SET search_path TO public');
+            $pgSchema = $this->targetSchemaName() ?? 'public';
+            if (!MigrationTarget::isValidPostgresSchemaIdentifier($pgSchema)) {
+                throw new MigrationException("PostgreSQL 目标 schema 非法：{$pgSchema}");
+            }
+            $this->conn->executeStatement('SET search_path TO ' . $pgSchema);
             $this->conn->executeStatement("SET lock_timeout = '5s'");
 
             return;
@@ -1654,14 +1862,91 @@ final class MigrationRunner
         return $applied;
     }
 
-    private function previousVersion(string $version): string
+    private function previousVersion(string $namespace, string $version): string
     {
-        $number = (int) $version;
-        if ($number < 1) {
-            throw new MigrationException("非法迁移版本：{$version}");
+        return $this->catalog->previousVersion($namespace, $version);
+    }
+
+    private function resolveTargetNamespace(?string $requestedNamespace): string
+    {
+        if ($this->target !== null) {
+            if ($requestedNamespace !== null && $requestedNamespace !== $this->target->namespace) {
+                throw new MigrationConsistencyException(
+                    "禁止跨命名空间操作：当前目标限定为 {$this->target->namespace}，拒绝执行 {$requestedNamespace}"
+                );
+            }
+
+            return $this->target->namespace;
+        }
+        if ($requestedNamespace !== null) {
+            if (!in_array($requestedNamespace, $this->catalog->namespaces(), true)) {
+                throw new MigrationException("迁移目录未加载目标命名空间：{$requestedNamespace}");
+            }
+
+            return $requestedNamespace;
+        }
+        $namespaces = $this->catalog->namespaces();
+        if (count($namespaces) === 1) {
+            return $namespaces[0];
+        }
+        if ($namespaces === []) {
+            throw new MigrationException('迁移目录不包含任何命名空间');
         }
 
-        return str_pad((string) ($number - 1), 4, '0', STR_PAD_LEFT);
+        throw new MigrationConsistencyException(
+            '多命名空间目录必须显式指定单一目标命名空间或绑定 MigrationTarget，禁止一次批量跨命名空间执行'
+        );
+    }
+
+    private function ownershipScopeFor(string $namespace): MigrationOwnershipScope
+    {
+        if ($this->target !== null && $this->target->namespace === $namespace) {
+            return $this->target->ownershipScope;
+        }
+
+        return $namespace === 'host'
+            ? MigrationOwnershipScope::forHost()
+            : MigrationOwnershipScope::forPlugin($namespace);
+    }
+
+    private function targetSchemaName(): ?string
+    {
+        if ($this->target !== null && $this->dialect() === MigrationDialect::Postgres) {
+            return $this->target->schemaName;
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string} $probedTarget
+     */
+    private function effectiveTarget(string $namespace, array $probedTarget): MigrationTarget
+    {
+        if ($this->target !== null && $this->target->namespace === $namespace) {
+            return $this->target;
+        }
+        $dir = $this->catalog->directoryForNamespace($namespace) ?? '';
+        if ($dir === '') {
+            $files = $this->catalog->forNamespace($namespace);
+            $dir = $files !== [] ? dirname($files[0]->path) : '.';
+        }
+        $identity = $probedTarget['server_id'] . '/' . $probedTarget['database'];
+
+        return $namespace === 'host'
+            ? MigrationTarget::forHost('default', $this->dialect(), $identity, $dir, $probedTarget['schema'])
+            : MigrationTarget::forPlugin('default', $this->dialect(), $identity, $namespace, $dir, $probedTarget['schema']);
+    }
+
+    private function hasPriorCommittedInBatch(MigrationAttempt $attempt): bool
+    {
+        foreach ($this->journal->batchAttempts($attempt->batchId) as $item) {
+            if ($item->id !== $attempt->id && $item->state === MigrationAttempt::STATE_SUCCEEDED) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function markErrorQuietly(MigrationAttempt $attempt, string $errorCode, ?int $expectedProgress = null): void

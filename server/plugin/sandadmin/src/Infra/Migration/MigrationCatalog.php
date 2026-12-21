@@ -16,12 +16,29 @@ final class MigrationCatalog
     /** @var list<MigrationFile> 按命名空间、版本排序 */
     private array $files = [];
 
+    /** @var array<string, string> 命名空间 => 目录路径 */
+    private array $directories = [];
+
+    /** @var array<string, list<RetiredVersionRange>> 命名空间 => 已审定退役区间 */
+    private array $retiredRanges = [];
+
     /**
      * @param array<string, string> $sources 命名空间 => 迁移目录
+     * @param array<string, list<RetiredVersionRange>> $retiredRangesByNamespace 仅宿主允许声明的退役区间
      */
-    public static function load(array $sources): self
+    public static function load(array $sources, array $retiredRangesByNamespace = []): self
     {
         $catalog = new self();
+        foreach ($retiredRangesByNamespace as $ns => $ranges) {
+            if ($ranges === []) {
+                continue;
+            }
+            if ($ns !== 'host') {
+                throw new \InvalidArgumentException(
+                    "只有宿主命名空间 host 允许声明退役编号区间，拒绝插件声明：{$ns}"
+                );
+            }
+        }
         ksort($sources, SORT_STRING);
         foreach ($sources as $namespace => $dir) {
             if (preg_match('/^[a-z0-9][a-z0-9\-]*$/', $namespace) !== 1) {
@@ -30,6 +47,11 @@ final class MigrationCatalog
             if (!is_dir($dir)) {
                 throw new \InvalidArgumentException("迁移目录不存在：{$dir}");
             }
+            $catalog->directories[$namespace] = $dir;
+            $retired = $retiredRangesByNamespace[$namespace] ?? [];
+            usort($retired, static fn (RetiredVersionRange $a, RetiredVersionRange $b): int => $a->from <=> $b->from);
+            $catalog->retiredRanges[$namespace] = $retired;
+
             $upNames = [];
             $downNames = [];
             foreach (glob($dir . '/*.sql') ?: [] as $path) {
@@ -64,7 +86,7 @@ final class MigrationCatalog
                     '存在没有对应升级文件的回退文件：' . implode(', ', array_keys($downNames))
                 );
             }
-            self::assertVersionRules($namespace, $namespaceFiles);
+            self::assertVersionRules($namespace, $namespaceFiles, $retired);
         }
 
         return $catalog;
@@ -74,6 +96,56 @@ final class MigrationCatalog
     public function all(): array
     {
         return $this->files;
+    }
+
+    /** @return list<string> */
+    public function namespaces(): array
+    {
+        return array_keys($this->directories);
+    }
+
+    public function directoryForNamespace(string $namespace): ?string
+    {
+        return $this->directories[$namespace] ?? null;
+    }
+
+    /** @return list<RetiredVersionRange> */
+    public function retiredRangesForNamespace(string $namespace): array
+    {
+        return $this->retiredRanges[$namespace] ?? [];
+    }
+
+    public function isRetiredVersion(string $namespace, string $version): bool
+    {
+        foreach ($this->retiredRangesForNamespace($namespace) as $range) {
+            if ($range->containsVersion($version)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 按实际目录顺序查询前序版本（P0-09）：不再简单减一，支持退役编号区间跨跳。
+     * 首版本前序为 '0000'。
+     */
+    public function previousVersion(string $namespace, string $version): string
+    {
+        $files = $this->forNamespace($namespace);
+        $previous = '0000';
+        foreach ($files as $file) {
+            if ($file->version === $version) {
+                return $previous;
+            }
+            $previous = $file->version;
+        }
+        $number = (int) $version;
+        if ($number < 1) {
+            throw new \InvalidArgumentException("非法迁移版本：{$version}");
+        }
+
+        return str_pad((string) ($number - 1), 4, '0', STR_PAD_LEFT);
     }
 
     /** @return list<MigrationFile> */
@@ -87,12 +159,21 @@ final class MigrationCatalog
 
     /**
      * @param list<MigrationFile> $files
+     * @param list<RetiredVersionRange> $retiredRanges
      */
-    private static function assertVersionRules(string $namespace, array $files): void
+    private static function assertVersionRules(string $namespace, array $files, array $retiredRanges = []): void
     {
         $expected = 1;
         foreach ($files as $file) {
             $actual = (int) $file->version;
+            foreach ($retiredRanges as $range) {
+                if ($range->contains($actual)) {
+                    throw new \InvalidArgumentException(
+                        "命名空间 {$namespace} 禁止包含已退役编号区间 {$range->label()} 内的迁移文件：{$file->name}"
+                    );
+                }
+            }
+            $expected = self::skipRetired($expected, $retiredRanges);
             if ($actual !== $expected) {
                 throw new \InvalidArgumentException(
                     "命名空间 {$namespace} 的迁移版本必须从 0001 连续，"
@@ -108,5 +189,22 @@ final class MigrationCatalog
             }
             ++$expected;
         }
+    }
+
+    /** @param list<RetiredVersionRange> $retiredRanges */
+    private static function skipRetired(int $version, array $retiredRanges): int
+    {
+        $advanced = true;
+        while ($advanced) {
+            $advanced = false;
+            foreach ($retiredRanges as $range) {
+                if ($range->contains($version)) {
+                    $version = $range->to + 1;
+                    $advanced = true;
+                }
+            }
+        }
+
+        return $version;
     }
 }
