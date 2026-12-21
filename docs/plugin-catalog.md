@@ -77,7 +77,7 @@ MCP 工具前缀或错误码前缀。
 
 | 字段 | 规则 |
 | --- | --- |
-| `version` | 语义化版本；必须与包内 `manifest.json` 的版本一致 |
+| `version` | `x.y.z` 语义化版本（不带预发布或构建后缀）；必须与包内 `manifest.json` 的版本一致 |
 | `release_tag` | 不可变 release tag；不得复用 tag 发布不同资产 |
 | `release_time` | 真实发布时间 |
 | `artifact.file_name` | 精确 zip 资产文件名 |

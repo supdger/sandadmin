@@ -107,6 +107,7 @@ $invalidExpectations = [
     'unknown-dependency.json' => '依赖目录中不存在的插件',
     'missing-trusted-key.json' => '必须登记至少一个可信公钥标识',
     'retired-missing-retirement.json' => '必须携带退役说明',
+    'version-with-prerelease.json' => '.version 字符串格式不符合 pattern',
 ];
 foreach ($invalidExpectations as $file => $expected) {
     $assertInvalidCatalog('非法夹具 ' . $file, __DIR__ . '/fixtures/invalid/' . $file, $expected);
