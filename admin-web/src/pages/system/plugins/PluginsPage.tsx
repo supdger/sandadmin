@@ -30,6 +30,7 @@ import {
   listMarketPlugins,
   sha256HexBytes,
   uninstallPlugin,
+  upgradeAllPlugins,
   upgradePlugin,
   uploadPluginPackage,
   type Plugin,
@@ -60,7 +61,7 @@ import { usePluginOperation } from './usePluginOperation';
 const PLUGINS_QUERY_KEY = ['plugins'] as const;
 
 type PluginTab = 'all' | 'installed' | 'upgradeable';
-type ActionKind = 'install' | 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'upload';
+type ActionKind = 'install' | 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'upload' | 'upgrade_all';
 
 interface PluginAction {
   kind: ActionKind;
@@ -116,8 +117,10 @@ function sudoOperationOf(kind: ActionKind): SudoOperation | null {
       return 'plugin_disable';
     case 'uninstall':
       return 'plugin_uninstall';
-    default:
+    case 'upload':
       return 'plugin_install';
+    default:
+      return null;
   }
 }
 
@@ -232,6 +235,15 @@ export function PluginsPage() {
       ? t('progress.busyOther', { name: externalBusyItem.name })
       : null;
   const busy = busyText !== null || submittingAction !== null || sudoTarget !== null;
+  const hasExternalBusy = externalBusyItem !== undefined;
+
+  useEffect(() => {
+    if (!hasExternalBusy) return;
+    const timer = window.setInterval(() => {
+      void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [hasExternalBusy, queryClient]);
 
   useEffect(() => {
     if (!operation || isRequestRunning(operation.status)) return;
@@ -241,7 +253,10 @@ export function PluginsPage() {
     const action = pendingAction;
     const name = action?.name ?? (operation.plugin_code ? nameOfCode(operation.plugin_code) : null) ?? '';
     if (operation.status === 'succeeded') {
-      if (action?.kind === 'install') Toast.success(t('success.installed', { name }));
+      if (action?.kind === 'upgrade_all') {
+        const done = operation.items?.filter((item) => item.status === 'succeeded').length ?? 0;
+        Toast.success(t('success.batchDone', { count: done }));
+      } else if (action?.kind === 'install') Toast.success(t('success.installed', { name }));
       else if (action?.kind === 'enable') Toast.success(t('success.enabled', { name }));
       else if (action?.kind === 'disable') Toast.success(t('success.disabled', { name }));
       else if (action?.kind === 'uninstall') Toast.success(t('success.uninstalled', { name }));
@@ -322,6 +337,8 @@ export function PluginsPage() {
         acceptedId = (await disablePlugin(action.code, {}, options)).request_id;
       } else if (action.kind === 'uninstall') {
         acceptedId = (await uninstallPlugin(action.code, options)).request_id;
+      } else if (action.kind === 'upgrade_all') {
+        acceptedId = (await upgradeAllPlugins(options)).request_id;
       } else if (action.file) {
         acceptedId = (await uploadPluginPackage(action.file, 'install', options)).request_id;
       } else {
@@ -555,6 +572,10 @@ export function PluginsPage() {
       description={[
         t('progress.doing', { action: t(`actions.${pendingAction.kind}`), name: pendingAction.name }),
         operation.progress === null ? null : t('progress.percent', { percent: operation.progress }),
+        operation.items ? t('progress.batchSummary', {
+          done: operation.items.filter((item) => item.status === 'succeeded').length,
+          total: operation.items.length,
+        }) : null,
         operation.stage_text,
       ].filter((part) => part !== null).join(t('progress.separator'))}
     />
@@ -627,7 +648,7 @@ export function PluginsPage() {
     const compatibility = compatibilityOf(item, overview.data);
     const incompatible = compatibility.status === 'incompatible';
     const incompatibleReason = compatibility.reason ?? t('incompatibleAction');
-    const canUninstall = canPackageOps && item.state === 'disabled' && !pluginHasDiagnostic(item);
+    const canUninstall = canPackageOps && (item.state === 'disabled' || item.state === 'installed') && !pluginHasDiagnostic(item);
     return (
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap gap-2">
@@ -659,7 +680,7 @@ export function PluginsPage() {
             </Tooltip>
           ) : null}
         </div>
-        {isPluginEnabled(item) && canPackageOps ? (
+        {isPluginEnabled(item) && canPackageOps && !canUninstall ? (
           <Typography.Text type="tertiary" size="small">
             {t('uninstall.mustDisableFirst', { name: item.name })}
           </Typography.Text>
@@ -676,6 +697,19 @@ export function PluginsPage() {
         extra={
           canPackageOps ? (
             <>
+              {upgradeableCount > 0 ? (
+                <Button
+                  theme="light"
+                  onClick={() => startAction({
+                    kind: 'upgrade_all',
+                    code: '*',
+                    name: t('batchPlugins'),
+                  })}
+                  disabled={busy}
+                >
+                  {t('actions.upgradeAll', { count: upgradeableCount })}
+                </Button>
+              ) : null}
               <Button icon={<IconUpload />} onClick={() => uploadInput.current?.click()} disabled={busy}>
                 {t('actions.upload')}
               </Button>

@@ -74,7 +74,8 @@ export function SudoConfirmModal({ visible, target, onCancel, onVerified }: Sudo
   };
 
   const submit = () => {
-    if (!challenge || !credential.trim()) return;
+    const credentialValue = method === 'totp' ? credential.trim() : credential;
+    if (!challenge || credentialValue === '') return;
     setSubmitting(true);
     setErrorText(null);
     void (async () => {
@@ -82,7 +83,7 @@ export function SudoConfirmModal({ visible, target, onCancel, onVerified }: Sudo
         const approval = await verifySudoChallenge({
           challenge_id: challenge.challenge_id,
           method,
-          credential: credential.trim(),
+          credential: credentialValue,
         });
         setCredential('');
         onVerified(approval.sudo_token);
@@ -101,7 +102,7 @@ export function SudoConfirmModal({ visible, target, onCancel, onVerified }: Sudo
       okText={t('sudo.confirm')}
       cancelText={t('sudo.cancel')}
       confirmLoading={submitting}
-      okButtonProps={{ disabled: preparing || challenge === null || credential.trim() === '' }}
+      okButtonProps={{ disabled: preparing || challenge === null || credential === '' }}
       onCancel={close}
       onOk={submit}
     >

@@ -46,6 +46,7 @@ export default {
     cancelled: '已取消',
   },
   versionArrow: '{{from}} → {{to}}',
+  batchPlugins: '可升级插件',
 
   database: {
     title: '数据库支持',
@@ -71,6 +72,7 @@ export default {
     disable: '停用',
     open: '打开',
     upgradeAll: '全部升级（{{count}}）',
+    upgrade_all: '全部升级',
     upload: '上传安装包',
     detail: '详情',
     retry: '重试',

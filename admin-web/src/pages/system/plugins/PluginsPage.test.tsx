@@ -213,6 +213,35 @@ describe('PluginsPage', () => {
     expect(await screen.findByText(/已安装「数据看板」/)).toBeInTheDocument();
   });
 
+  it('一键升级真实提交批量申请并显示汇总', async () => {
+    mockPluginApi([
+      plugin({
+        code: 'flow', name: '流程审批', state: 'enabled', installed: true,
+        version: '1.0.0', latest_version: '1.1.0', upgrade_available: true,
+      }),
+    ]);
+    let batchBody: unknown = null;
+    server.use(
+      http.post(`${v1}/plugins/upgrade-all`, async ({ request }) => {
+        batchBody = await request.json();
+        return ok({ request_id: 'req-batch', state: 'queued' });
+      }),
+    );
+    mockLifecycle({
+      kind: 'plugin_upgrade_batch',
+      target_code: '*',
+      to_version: null,
+      items: [{ code: 'flow', from_version: '1.0.0', to_version: '1.1.0', status: 'succeeded' }],
+    });
+    renderPage();
+
+    await screen.findByText('流程审批');
+    await userEvent.click(screen.getByRole('button', { name: '全部升级（1）' }));
+
+    await waitFor(() => expect(batchBody).toEqual({}));
+    expect(await screen.findByText(/已升级 1 个插件/)).toBeInTheDocument();
+  });
+
   it('安装执行失败时展示失败原因和恢复引导', async () => {
     mockPluginApi([plugin({ code: 'stats', name: '数据看板' })]);
     server.use(
@@ -239,6 +268,8 @@ describe('PluginsPage', () => {
     mockPluginApi([
       plugin({ code: 'flow', name: '流程审批', state: 'enabled', installed: true }),
     ]);
+    const sudoToken = `sudo-${crypto.randomUUID()}`;
+    const password = `  ${crypto.randomUUID()}  `;
     let disableCalls = 0;
     let sawSudoHeader = false;
     let challengeBody: Record<string, unknown> | null = null;
@@ -248,7 +279,7 @@ describe('PluginsPage', () => {
         if (disableCalls === 1) {
           return fail(403, 'SUDO_REQUIRED', '这项高危操作需要先完成二次验证');
         }
-        sawSudoHeader = request.headers.get('x-sudo-token') === 'sudo-token-1';
+        sawSudoHeader = request.headers.get('x-sudo-token') === sudoToken;
         return ok({
           request_id: 'req-disable', request_hash: HASH, plugin_code: 'flow', kind: 'disable',
           status: 'queued', stage_key: 'queued', actor_type: 'user', actor_ref: 'u-admin',
@@ -262,9 +293,9 @@ describe('PluginsPage', () => {
       }),
       http.post(`${v1}/security/sudo/verify`, async ({ request }) => {
         const body = await request.json() as Record<string, unknown>;
-        expect(body).toMatchObject({ challenge_id: 'challenge-1', method: 'password', credential: 'secret' });
+        expect(body).toMatchObject({ challenge_id: 'challenge-1', method: 'password', credential: password });
         return ok({
-          approval_id: 'approval-1', sudo_token: 'sudo-token-1', user_id: 'u-admin', session_id: 's-1',
+          approval_id: 'approval-1', sudo_token: sudoToken, user_id: 'u-admin', session_id: 's-1',
           authz_version: 3, operation: 'plugin_disable', plugin_code: 'flow', request_hash: HASH,
           expires_at: '2026-12-21T00:05:00+08:00', consumed_at: null,
         });
@@ -275,8 +306,8 @@ describe('PluginsPage', () => {
 
     await screen.findByText('流程审批');
     await userEvent.click(await within(cardOf('flow')).findByRole('button', { name: '停用' }));
-    const password = await screen.findByPlaceholderText('当前密码');
-    await userEvent.type(password, 'secret');
+    const passwordInput = await screen.findByPlaceholderText('当前密码');
+    await userEvent.type(passwordInput, password);
     await userEvent.click(within(screen.getByRole('dialog', { name: '再次确认身份' })).getByLabelText('confirm'));
 
     await waitFor(() => expect(disableCalls).toBe(2));
@@ -287,8 +318,11 @@ describe('PluginsPage', () => {
 
   it('卸载确认明确保留业务数据且没有删表选项，提交 purge_data=false', async () => {
     mockPluginApi([
-      plugin({ code: 'flow', name: '流程审批', state: 'disabled', installed: true }),
+      plugin({ code: 'flow', name: '流程审批', state: 'installed', installed: true }),
     ]);
+    server.use(
+      http.get(`${v1}/plugins/runtime`, () => fail(404, 'NOT_FOUND', '接口不存在')),
+    );
     let uninstallBody: Record<string, unknown> | null = null;
     server.use(
       http.post(`${v1}/plugins/flow/uninstall`, async ({ request }) => {
@@ -325,6 +359,24 @@ describe('PluginsPage', () => {
     expect(screen.queryByRole('button', { name: '上传安装包' })).not.toBeInTheDocument();
     expect(within(cardOf('flow')).getByText('插件装配异常')).toBeInTheDocument();
     expect(within(cardOf('flow')).getByRole('button', { name: '停用' })).toBeEnabled();
+  });
+
+  it('别的会话还有操作时会继续刷新列表，不一直锁住页面', async () => {
+    const item = plugin({ code: 'flow', name: '流程审批', state: 'enabled', installed: true, task_state: 'running' });
+    let marketRequests = 0;
+    mockPluginApi([item]);
+    server.use(
+      http.get(`${v1}/plugins/market`, () => {
+        marketRequests += 1;
+        return ok({ items: [item] });
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('流程审批');
+    const firstCount = marketRequests;
+
+    await waitFor(() => expect(marketRequests).toBeGreaterThan(firstCount), { timeout: 4000 });
   });
 
   it('运行清单接口未就绪时不吞错，启停入口禁用并给出说明', async () => {
