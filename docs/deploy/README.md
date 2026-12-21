@@ -1,8 +1,8 @@
 # 宝塔 / Nginx 生产部署模板
 
-这里是可直接复制的生产模板。原则只有一个：Nginx 管静态页面和 HTTPS，Webman 只管 API。
+这里是可直接复制的生产模板。原则只有一个：简单部署直接用 8791 单端口；需要公网 HTTPS 时，Nginx 管静态页面和证书，Webman 只管 API。
 
-- 静态页面：`admin-web/dist`
+- 静态页面：`server/public`（`pnpm build` 已自动并入；发行包也直接带在这里）
 - API：`/api/` → `http://127.0.0.1:8791`
 - 上传文件：默认走 `/api/` 下载；确需静态直出时再用 `/uploads/` 只读 alias
 
@@ -56,7 +56,7 @@
 | --- | --- | --- |
 | API 反代 | `proxy_pass http://127.0.0.1:8791;` | 末尾多写 `/` 会把 `/api/` 前缀吃掉，接口 404 |
 | SSE | `proxy_buffering off;` + `gzip off;` | 流式内容会卡住，最后一次性出现 |
-| 前端路径 | `root .../admin-web/dist` | 指到源码目录会白屏或暴露源码 |
+| 前端路径 | `root .../server/public` | 指到源码目录会白屏或暴露源码 |
 | 上传直出 | `alias .../server/runtime/files/` | 指错路径会 404；放进可执行 PHP 的 Web 根会有安全风险 |
 | 转发头 | `Forwarded` 清空，`Host`、`X-Forwarded-For`、`X-Forwarded-Proto` 三行保留 | 客户端 IP、HTTPS、Origin 校验会异常；不清空 `Forwarded` 会让访客伪造 IP |
 

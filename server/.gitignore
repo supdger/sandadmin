@@ -8,6 +8,11 @@
 *.log
 .env
 /tests/tmp
+/public/index.html
+/public/assets/
+/public/favicon.svg
+/public/offline.html
+/public/offline-sw.js
 /tests/.phpunit.result.cache
 /.phpunit.result.cache
 /.phpunit.cache

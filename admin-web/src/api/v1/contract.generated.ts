@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:6780ddecad7cdf86fe235548c0fdf0f522928bad78b50129d590ac3308da2bde
+// 源哈希: sha256:6a63ef17af16bf1839dee2d3d7ddb824400200ca3cc30e2a76764f915ad61fc7
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -706,6 +706,24 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionKind: 'authenticated',
     permissionCodes: [],
     errorCodes: [],
+    tags: ['me'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/me/preferences',
+    operationId: 'mePreferences',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: [],
+    tags: ['me'],
+  },
+  {
+    method: 'PUT',
+    path: '/api/admin/v1/me/preferences',
+    operationId: 'meUpdatePreferences',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['VALIDATION_FAILED'],
     tags: ['me'],
   },
   {

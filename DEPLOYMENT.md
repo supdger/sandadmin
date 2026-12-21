@@ -17,16 +17,16 @@
 ## 目录与进程边界
 
 - `server/` 是标准 Webman 宿主；入口是 `server/start.php`。
-- `admin-web/dist` 是前端静态产物；生产由 Nginx/宝塔直接托管。
+- `server/public` 是前端静态产物；简单部署由后端 8791 直接托管，公网 HTTPS 部署可由 Nginx/宝塔直接托管。
 - 后端 API 固定监听 `8791`；反向代理把 `/api/` 转到 `127.0.0.1:8791`。
 - 只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件才进 `server/vendor/`；未发包代码全部放 `server/plugin/`。
 - 上传文件默认在 Web 根之外（当前配置为 `server/runtime/files`）。不要因为图方便把上传目录暴露成可执行 PHP 的目录；需要静态直出时只用 `docs/deploy/` 的 `/uploads/` 只读 alias，并确认该目录禁止执行脚本。
 
 ## 环境配置底线
 
-生产 `.env` 至少要核对：
+`.env` 至少要核对：
 
-- `APP_ENV=production`、`APP_DEBUG=false`；
+- 普通单机安装保留安装器写入的 `APP_ENV` 和 `APP_DEBUG=false`，不要手改；只有使用正式发行制品、并另外配好 fixed/lease 发号与独立见证时，才把环境切到 `production`；
 - `DB_*` 指向受支持数据库，密码不是占位值；
 - `SANDADMIN_SERVER_PORT=8791`；
 - `SAND_SITE_ORIGIN` 与最终访问地址完全一致（scheme、host、端口，无尾斜杠）；
@@ -38,7 +38,7 @@
 ## 升级与回退
 
 1. 升级前先确认数据库备份或快照可用；拿不到恢复点就不要迁移。
-2. 先停流量或进入维护窗口，再替换代码、安装依赖、构建或放置 `admin-web/dist`。
+2. 先停流量或进入维护窗口，再替换代码、安装依赖、构建或放置 `server/public/index.html`。
 3. 迁移只走仓库声明的 CLI 入口；不使用网页终端、不手工执行来历不明的 SQL。
 4. 生产回退 = 切回上一版可用制品并按需恢复备份；不要把迁移回退脚本当常规生产回滚手段。
 5. 升级后按普通使用者视角验收全站：登录、核心菜单、表单保存、上传/下载、流式输出、退出登录。
@@ -55,7 +55,7 @@
 
 - [ ] 数据库版本在支持矩阵内，空库/备份/账号权限正确；
 - [ ] `.env` 已填 8791、数据库和 `SAND_SITE_ORIGIN`，无占位口令；
-- [ ] `admin-web/dist` 存在且页面可由 Nginx 直接打开；
+- [ ] `server/public/index.html` 存在，8791 直开或 Nginx 打开都不是 404；
 - [ ] `/api/` 反代到 `127.0.0.1:8791`，SSE 关闭缓冲；
 - [ ] 上传大小限制、超时、客户端 IP 与 HTTPS 转发头正确；
 - [ ] 安装/迁移命令执行完成，管理员能登录；

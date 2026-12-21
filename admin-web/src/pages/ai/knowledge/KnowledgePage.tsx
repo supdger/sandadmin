@@ -16,6 +16,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
 
+import { listAiAgents } from '@/api/v1/ai';
 import {
   listKnowledgeCollections,
   searchKnowledge,
@@ -70,13 +71,24 @@ export function KnowledgePage() {
   const [scope, setScope] = useState('');
   const [keyword, setKeyword] = useState('');
 
+  const agentsQuery = useQuery({
+    queryKey: ['v1', 'ai-agents', 'knowledge-scopes'],
+    queryFn: listAiAgents,
+  });
+  const knowledgeScopes = useMemo(
+    () => Array.from(new Set((agentsQuery.data?.items ?? []).flatMap((item) => item.knowledge_scopes))).sort(),
+    [agentsQuery.data],
+  );
+  const collectionsEnabled = agentsQuery.isSuccess && knowledgeScopes.length > 0;
   const allCollectionsQuery = useQuery({
     queryKey: ['v1', 'ai-knowledge-collections', 'all'],
     queryFn: () => listKnowledgeCollections(),
+    enabled: collectionsEnabled,
   });
   const collectionsQuery = useQuery({
     queryKey: ['v1', 'ai-knowledge-collections', scope || 'all'],
     queryFn: () => listKnowledgeCollections(scope || undefined),
+    enabled: collectionsEnabled,
   });
 
   const collections = useMemo(() => collectionsQuery.data?.items ?? [], [collectionsQuery.data]);
@@ -108,6 +120,7 @@ export function KnowledgePage() {
   });
 
   const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['v1', 'ai-agents', 'knowledge-scopes'] });
     void queryClient.invalidateQueries({ queryKey: ['v1', 'ai-knowledge-collections'] });
   };
 
@@ -224,7 +237,7 @@ export function KnowledgePage() {
         title={t('title')}
         subtitle={t('subtitle')}
         extra={
-          <Button icon={<IconRefresh />} loading={collectionsQuery.isFetching} onClick={refresh}>
+          <Button icon={<IconRefresh />} loading={agentsQuery.isFetching || collectionsQuery.isFetching} onClick={refresh}>
             {t('actions.refresh')}
           </Button>
         }
@@ -252,12 +265,12 @@ export function KnowledgePage() {
             />
           </div>
 
-          {collectionsQuery.isPending ? (
+          {agentsQuery.isPending || (collectionsEnabled && collectionsQuery.isPending) ? (
             <Table columns={collectionColumns} dataSource={[]} loading pagination={false} />
-          ) : collectionsQuery.isError && collections.length === 0 ? (
+          ) : (agentsQuery.isError || (collectionsEnabled && collectionsQuery.isError)) && collections.length === 0 ? (
             <ErrorState
               kind="error"
-              error={collectionsQuery.error}
+              error={agentsQuery.error ?? collectionsQuery.error}
               onRetry={refresh}
               showHome={false}
             />

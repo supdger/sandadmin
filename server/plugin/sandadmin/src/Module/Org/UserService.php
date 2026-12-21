@@ -399,6 +399,155 @@ final class UserService
         return $this->profile($id);
     }
 
+    /** @return array{theme:string,density:string,tabs_enabled:bool,sider_open:bool,locale:string,email_notify:bool} */
+    public function preferences(int $id): array
+    {
+        return $this->preferenceValues($this->preferenceRow($id));
+    }
+
+    /**
+     * 保存本人界面与通知偏好；每项都可单独提交，未提交的保持原值。
+     *
+     * @param array<string, mixed> $body
+     *
+     * @return array{theme:string,density:string,tabs_enabled:bool,sider_open:bool,locale:string,email_notify:bool}
+     */
+    public function updatePreferences(int $id, array $body): array
+    {
+        /** @var array<string, list<string>> $fields */
+        $fields = [];
+        if (array_key_exists('theme', $body) && !in_array($body['theme'], ['light', 'dark', 'system'], true)) {
+            $fields['theme'][] = ErrorText::detail('preference_theme_invalid');
+        }
+        if (array_key_exists('density', $body) && !in_array($body['density'], ['standard', 'compact'], true)) {
+            $fields['density'][] = ErrorText::detail('preference_density_invalid');
+        }
+        foreach (['tabs_enabled', 'sider_open', 'email_notify'] as $flag) {
+            if (array_key_exists($flag, $body) && !is_bool($body[$flag])) {
+                $fields[$flag][] = ErrorText::detail('boolean_invalid');
+            }
+        }
+        if (array_key_exists('locale', $body) && $body['locale'] !== 'zh-CN') {
+            $fields['locale'][] = ErrorText::detail('preference_locale_unsupported');
+        }
+        if ($fields !== []) {
+            throw OrgException::invalid($fields);
+        }
+
+        $row = $this->preferenceRow($id);
+        $current = $this->preferenceValues($row);
+        $next = [
+            'theme' => array_key_exists('theme', $body) && is_string($body['theme']) ? $body['theme'] : $current['theme'],
+            'density' => array_key_exists('density', $body) && is_string($body['density']) ? $body['density'] : $current['density'],
+            'tabs_enabled' => array_key_exists('tabs_enabled', $body) && is_bool($body['tabs_enabled']) ? $body['tabs_enabled'] : $current['tabs_enabled'],
+            'sider_open' => array_key_exists('sider_open', $body) && is_bool($body['sider_open']) ? $body['sider_open'] : $current['sider_open'],
+            'locale' => array_key_exists('locale', $body) && is_string($body['locale']) ? $body['locale'] : $current['locale'],
+            'email_notify' => array_key_exists('email_notify', $body) && is_bool($body['email_notify']) ? $body['email_notify'] : $current['email_notify'],
+        ];
+        $extra = $this->preferenceExtra($row);
+        $extra['email_notify'] = $next['email_notify'];
+        $extraJson = json_encode($extra, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($extraJson)) {
+            throw new \RuntimeException('preferences extra encoding failed');
+        }
+        $params = [
+            'user' => $id,
+            'theme' => $next['theme'],
+            'density' => $next['density'],
+            'tabs' => $next['tabs_enabled'],
+            'sider' => $next['sider_open'],
+            'locale' => $next['locale'],
+            'extra' => $extraJson,
+        ];
+        $types = ['tabs' => ParameterType::BOOLEAN, 'sider' => ParameterType::BOOLEAN];
+        if ($row === null) {
+            $this->connection->executeStatement(
+                'INSERT INTO sand_system_user_preference (user_id, theme, density, tabs_enabled, sider_open, locale, extra, create_time, update_time)'
+                . ' VALUES (:user, :theme, :density, :tabs, :sider, :locale, ' . $this->dialect()->jsonParameter(':extra') . ', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+                $params,
+                $types,
+            );
+        } else {
+            $this->connection->executeStatement(
+                'UPDATE sand_system_user_preference SET theme = :theme, density = :density, tabs_enabled = :tabs,'
+                . ' sider_open = :sider, locale = :locale, extra = ' . $this->dialect()->jsonParameter(':extra') . ', update_time = CURRENT_TIMESTAMP'
+                . ' WHERE user_id = :user',
+                $params,
+                $types,
+            );
+        }
+
+        return $next;
+    }
+
+    /** @return array<string, mixed>|null */
+    private function preferenceRow(int $userId): ?array
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT user_id, theme, density, tabs_enabled, sider_open, locale, extra FROM sand_system_user_preference WHERE user_id = :user',
+            ['user' => $userId],
+        );
+
+        return is_array($row) ? $row : null;
+    }
+
+    /**
+     * @param array<string, mixed>|null $row
+     *
+     * @return array<string, mixed>
+     */
+    private function preferenceExtra(?array $row): array
+    {
+        $rawExtra = $row['extra'] ?? null;
+        if (is_string($rawExtra) && $rawExtra !== '') {
+            $decoded = json_decode($rawExtra, true);
+            return is_array($decoded) ? $this->stringKeyed($decoded) : [];
+        }
+
+        return is_array($rawExtra) ? $this->stringKeyed($rawExtra) : [];
+    }
+
+    /**
+     * @param array<array-key, mixed> $input
+     *
+     * @return array<string, mixed>
+     */
+    private function stringKeyed(array $input): array
+    {
+        $clean = [];
+        foreach ($input as $key => $value) {
+            if (is_string($key)) {
+                $clean[$key] = $value;
+            }
+        }
+
+        return $clean;
+    }
+
+    /**
+     * @param array<string, mixed>|null $row
+     *
+     * @return array{theme:string,density:string,tabs_enabled:bool,sider_open:bool,locale:string,email_notify:bool}
+     */
+    private function preferenceValues(?array $row): array
+    {
+        $extra = $this->preferenceExtra($row);
+
+        return [
+            'theme' => in_array($row['theme'] ?? null, ['light', 'dark', 'system'], true) ? (string) $row['theme'] : 'system',
+            'density' => in_array($row['density'] ?? null, ['standard', 'compact'], true) ? (string) $row['density'] : 'standard',
+            'tabs_enabled' => $this->truthy($row['tabs_enabled'] ?? false),
+            'sider_open' => $this->truthy($row['sider_open'] ?? true),
+            'locale' => is_string($row['locale'] ?? null) && $row['locale'] !== '' ? (string) $row['locale'] : 'zh-CN',
+            'email_notify' => ($extra['email_notify'] ?? false) === true,
+        ];
+    }
+
+    private function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
+    }
+
     /** @return array<string, mixed> */
     public function show(int $id): array
     {

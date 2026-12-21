@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:6780ddecad7cdf86fe235548c0fdf0f522928bad78b50129d590ac3308da2bde
+// 源哈希: sha256:6a63ef17af16bf1839dee2d3d7ddb824400200ca3cc30e2a76764f915ad61fc7
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -29,6 +29,8 @@ final class MeContractTest extends TestCase
             ['meProfile', 'GET', '/api/admin/v1/me/profile'],
             ['meUpdateProfile', 'PUT', '/api/admin/v1/me/profile'],
             ['meMenus', 'GET', '/api/admin/v1/me/menus'],
+            ['mePreferences', 'GET', '/api/admin/v1/me/preferences'],
+            ['meUpdatePreferences', 'PUT', '/api/admin/v1/me/preferences'],
         ];
     }
 
@@ -51,6 +53,7 @@ final class MeContractTest extends TestCase
     {
         $codes = [
             'USER_NOT_FOUND',
+            'VALIDATION_FAILED',
         ];
         self::assertSame([], array_diff($codes, ErrorCodeRegistry::ALL),
             '存在未进注册表的错误码');

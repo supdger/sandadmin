@@ -113,6 +113,30 @@ final class MeController
         });
     }
 
+    public function preferences(Request $request): Response
+    {
+        return $this->run($request, function (BizKernel $kernel, Request $request, string $requestId): array {
+            $actor = $kernel->principal->resolve($request);
+            if ($actor === null) {
+                throw OrgException::unauthenticated();
+            }
+
+            return ApiOutcome::ok($kernel->users->preferences($actor->userId), $requestId);
+        });
+    }
+
+    public function updatePreferences(Request $request): Response
+    {
+        return $this->run($request, function (BizKernel $kernel, Request $request, string $requestId): array {
+            $actor = $kernel->principal->resolve($request);
+            if ($actor === null) {
+                throw OrgException::unauthenticated();
+            }
+
+            return ApiOutcome::ok($kernel->users->updatePreferences($actor->userId, $this->body($request)), $requestId);
+        });
+    }
+
     public function menus(Request $request): Response
     {
         return $this->run($request, function (BizKernel $kernel, Request $request, string $requestId): array {

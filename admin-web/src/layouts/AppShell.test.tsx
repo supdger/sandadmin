@@ -30,8 +30,7 @@ if (typeof Range !== 'undefined' && !Range.prototype.getBoundingClientRect) {
     ({ width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0 }) as DOMRect;
 }
 
-// v1 接口在 /admin/v1 下；auth/preferences 仍是 legacy 路径。
-const base = env.apiBaseUrl;
+// v1 接口统一在 /admin/v1 下。
 const v1 = `${env.apiBaseUrl}/admin/v1`;
 
 function mockMe(permissions: string[] = ['*']) {
@@ -188,9 +187,9 @@ describe('AppShell', () => {
     mockMe();
     let putCalls = 0;
     server.use(
-      http.put(`${base}/me/preferences`, () => {
+      http.put(`${v1}/me/preferences`, () => {
         putCalls += 1;
-        return HttpResponse.json({ code: 200, message: 'ok', data: null });
+        return HttpResponse.json({ code: 'OK', message: '操作成功', data: null, request_id: 'test' });
       }),
     );
 

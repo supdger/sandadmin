@@ -7,7 +7,7 @@
 - PHP 8.4+（含 pdo_pgsql 或 pdo_mysql）与 Composer；
 - PostgreSQL 15+（推荐，示例按它写）或 MySQL 8.4 LTS+；
 - 一个已经创建好的空数据库和最小权限账号；
-- 从源码构建前端时：Node.js 24+ 与 pnpm；发行包已带 `admin-web/dist` 时不需要；
+- 从源码构建前端时：Node.js 24+ 与 pnpm；发行包已带 `server/public/index.html` 时不需要；
 - 不要为了安装擅自启动独立 MySQL/PostgreSQL 容器。
 
 先建好数据库。示例：
@@ -29,7 +29,7 @@ cd ../admin-web && pnpm install --frozen-lockfile && pnpm build
 cd ..
 ```
 
-发行 zip：解压后进入目录即可；如果里面已带 `server/vendor/` 和 `admin-web/dist/`，依赖安装与前端构建都跳过。
+发行 zip：解压后进入目录即可；如果里面已带 `server/vendor/` 和 `server/public/index.html`，依赖安装与前端构建都跳过。
 
 ## 2. 启动后端
 
@@ -91,6 +91,19 @@ php start.php reload   # 重载
 - 退出登录后再访问后台会回到登录页；
 - 服务器上没有遗留临时截图、安装日志、测试报告或 `output/`。
 
-## 反向代理
+## 开发验收：生产模式冒烟
 
-正式上线不要让用户直接访问 8791。用 Nginx 或宝塔终止 HTTPS，把静态页面交给 `admin-web/dist`，把 `/api/` 转发到 `127.0.0.1:8791`。直接复制 [deploy/README.md](deploy/README.md) 里的模板。
+只对一次性测试副本跑，不对真实生产数据库跑。测试副本需已按上面步骤完成网页安装，8791 后端正在运行；为让冒烟脚本用本机假模型上游验证 SSE，在测试副本的 `server/.env` 增加 `SAND_OUTBOUND_ALLOW_PRIVATE_HOSTS="127.0.0.1"` 后重启。这个值只用于隔离验收，正式部署不要加。
+
+```bash
+cd admin-web
+PROD_SMOKE_ADMIN_PASSWORD='测试管理员密码' pnpm test:smoke:prod
+```
+
+脚本不起 Vite dev server、不开 MSW：真实点选验证码登录，巡检全部已注册页面，检查 8791 静态托管、SPA 直刷、SSE 响应头、5xx、浏览器报错和桌面/手机横向溢出。系统 Chromium 不在标准位置时，再设 `PLAYWRIGHT_CHROME_EXECUTABLE` 指向浏览器。
+
+## 单端口与反向代理
+
+普通单机、内网或先试用时，不做反向代理：后端 8791 已经直接托管 `server/public` 里的前端页面和 `/api/`。这就是最少操作路径。
+
+要对公网提供 HTTPS 时，再用 Nginx 或宝塔终止证书，把静态页面交给 `server/public`，把 `/api/` 转发到 `127.0.0.1:8791`。直接复制 [deploy/README.md](deploy/README.md) 里的模板；SSE 的关闭缓冲配置已在模板里写好。

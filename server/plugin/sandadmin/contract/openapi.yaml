@@ -929,6 +929,23 @@ paths:
       x-permission: authenticated
       responses: {'200': {description: 契约信封}}
 
+  /api/admin/v1/me/preferences:
+    get:
+      operationId: mePreferences
+      summary: 当前登录人界面与通知偏好
+      tags: [me]
+      x-handler: 'Sandadmin\Http\MeController::preferences'
+      x-permission: authenticated
+      responses: {'200': {description: 契约信封}}
+    put:
+      operationId: meUpdatePreferences
+      summary: 更新当前登录人界面与通知偏好
+      tags: [me]
+      x-handler: 'Sandadmin\Http\MeController::updatePreferences'
+      x-permission: authenticated
+      x-error-codes: [VALIDATION_FAILED]
+      responses: {'200': {description: 契约信封}}
+
   # ── 菜单管理 ──
   /api/admin/v1/menus/tree:
     get:
