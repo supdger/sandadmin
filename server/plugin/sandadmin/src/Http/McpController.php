@@ -13,6 +13,8 @@ use Sandadmin\Application\Mcp\McpServerFactory;
 use Sandadmin\Application\Mcp\ToolCatalog;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Domain\Mcp\ToolSpec;
+use Sandadmin\Domain\Mcp\ToolTier;
 use Sandadmin\Domain\Stream\StreamWriterInterface;
 use Sandadmin\Infra\Mcp\Biz\BusinessCatalog;
 use Sandadmin\Infra\Mcp\Biz\KernelBizGateway;
@@ -109,8 +111,12 @@ final class McpController
     private function specs(): array
     {
         $gateway = new KernelBizGateway(BizKernel::fromWebman(...), new OrgActorSource());
+        $specs = [...$this->devSpecs(), ...BusinessCatalog::specs($gateway)];
+        if (self::boolConfig('mcp.dev.write_enabled', false)) {
+            return $specs;
+        }
 
-        return [...$this->devSpecs(), ...BusinessCatalog::specs($gateway)];
+        return array_values(array_filter($specs, static fn (ToolSpec $spec): bool => $spec->tier === ToolTier::Read));
     }
 
     /** @return list<\Sandadmin\Domain\Mcp\ToolSpec> */
@@ -204,6 +210,20 @@ final class McpController
         }
         if (is_string($value) && is_numeric($value)) {
             return (int) $value;
+        }
+
+        return $default;
+    }
+
+    /** config() 返回 mixed；只有明确布尔 true/'true'/'1' 才放开执行档。 */
+    private static function boolConfig(string $key, bool $default): bool
+    {
+        $value = config('plugin.sandadmin.' . $key);
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_string($value)) {
+            return filter_var($value, FILTER_VALIDATE_BOOLEAN);
         }
 
         return $default;
