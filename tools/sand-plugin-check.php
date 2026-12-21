@@ -604,6 +604,8 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
     $maxExpandedBytes = 128 * 1024 * 1024;
     if ($zip->numFiles > $maxEntries) {
         spcError($errors, 'E_ZIP_UNSAFE', 'ZIP 条目数超过安全上限 2048');
+        $zip->close();
+        return null;
     }
     for ($i = 0; $i < $zip->numFiles; $i++) {
         $stat = $zip->statIndex($i);
@@ -621,6 +623,8 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
         }
         if ($expandedBytes > $maxExpandedBytes) {
             spcError($errors, 'E_ZIP_UNSAFE', 'ZIP 展开体积超过安全上限 128MiB');
+            $zip->close();
+            return null;
         }
         if (str_starts_with($name, '/') || preg_match('/^[A-Za-z]:\//', $name) === 1 || str_contains($name, "\0") || str_contains($name, '../') || str_ends_with($name, '/..') || $name === '..') {
             spcError($errors, 'E_ZIP_UNSAFE', 'ZIP 含路径穿越或绝对路径：' . $name);
