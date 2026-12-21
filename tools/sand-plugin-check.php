@@ -684,11 +684,12 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
     }
 
     $extractDir = sys_get_temp_dir() . '/sand-plugin-check-' . getmypid() . '-' . bin2hex(random_bytes(4));
-    if (!mkdir($extractDir, 0755, true) && !is_dir($extractDir)) {
+    if (!mkdir($extractDir, 0700, true) && !is_dir($extractDir)) {
         spcError($errors, 'E_INPUT', '无法创建 ZIP 解包临时目录');
         $zip->close();
         return null;
     }
+    chmod($extractDir, 0700);
     if (!$zip->extractTo($extractDir)) {
         spcRemoveTree($extractDir);
         spcError($errors, 'E_INPUT', 'ZIP 解包失败');
