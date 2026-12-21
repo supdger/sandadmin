@@ -457,10 +457,11 @@ function spcCheckStructure(string $pluginDir, array $manifest, array &$errors): 
     $app = is_string($manifest['app'] ?? null) ? $manifest['app'] : '';
     $frontend = $manifest['frontend'] ?? null;
     if (is_array($frontend)) {
-        foreach (['plugin-web/' . $app . '/routes.ts', 'plugin-web/' . $app . '/pages/RecordsPage.tsx', 'plugin-web/' . $app . '/api/records.ts'] as $relative) {
-            if (!is_file($pluginDir . '/' . $relative)) {
-                spcError($errors, 'E_STRUCTURE_MISSING', '前端声明存在但缺少文件：' . $relative, $relative);
-            }
+        $frontendDir = $pluginDir . '/plugin-web/' . $app;
+        if (!is_dir($frontendDir)) {
+            spcError($errors, 'E_STRUCTURE_MISSING', '前端声明存在但缺少目录：' . 'plugin-web/' . $app, 'plugin-web/' . $app);
+        } elseif (!is_file($frontendDir . '/index.ts') && !is_file($frontendDir . '/index.tsx')) {
+            spcError($errors, 'E_STRUCTURE_MISSING', '前端声明存在但缺少宿主注册入口 index.ts(x)', 'plugin-web/' . $app . '/index.tsx');
         }
     }
 
@@ -597,6 +598,13 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
         return null;
     }
     $names = [];
+    $archiveFiles = [];
+    $expandedBytes = 0;
+    $maxEntries = 2048;
+    $maxExpandedBytes = 128 * 1024 * 1024;
+    if ($zip->numFiles > $maxEntries) {
+        spcError($errors, 'E_ZIP_UNSAFE', 'ZIP 条目数超过安全上限 2048');
+    }
     for ($i = 0; $i < $zip->numFiles; $i++) {
         $stat = $zip->statIndex($i);
         if (!is_array($stat) || !is_string($stat['name'] ?? null)) {
@@ -604,6 +612,16 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
         }
         $name = str_replace('\\', '/', $stat['name']);
         $names[] = $name;
+        if (!str_ends_with($name, '/')) {
+            $archiveFiles[$name] = true;
+        }
+        $size = $stat['size'] ?? 0;
+        if (is_int($size) && $size > 0) {
+            $expandedBytes += $size;
+        }
+        if ($expandedBytes > $maxExpandedBytes) {
+            spcError($errors, 'E_ZIP_UNSAFE', 'ZIP 展开体积超过安全上限 128MiB');
+        }
         if (str_starts_with($name, '/') || preg_match('/^[A-Za-z]:\//', $name) === 1 || str_contains($name, "\0") || str_contains($name, '../') || str_ends_with($name, '/..') || $name === '..') {
             spcError($errors, 'E_ZIP_UNSAFE', 'ZIP 含路径穿越或绝对路径：' . $name);
         }
@@ -687,8 +705,17 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
     } else {
         $covered = [];
         foreach ($checksums['files'] as $name => $expected) {
-            if (!is_string($name) || !is_string($expected)) {
+            if (!is_string($name) || !is_string($expected) || preg_match('/^[a-f0-9]{64}$/', $expected) !== 1) {
                 spcError($errors, 'E_CHECKSUM', 'checksums.json 条目非法');
+                continue;
+            }
+            $name = str_replace('\\', '/', $name);
+            if (str_starts_with($name, '/') || preg_match('/^[A-Za-z]:\//', $name) === 1 || str_contains($name, "\0") || str_contains($name, '../') || str_ends_with($name, '/..') || $name === '..' || str_ends_with($name, '/')) {
+                spcError($errors, 'E_CHECKSUM', '校验清单含非法路径：' . $name);
+                continue;
+            }
+            if (!isset($archiveFiles[$name])) {
+                spcError($errors, 'E_CHECKSUM', '校验清单指向非 ZIP 成员：' . $name);
                 continue;
             }
             $covered[$name] = true;

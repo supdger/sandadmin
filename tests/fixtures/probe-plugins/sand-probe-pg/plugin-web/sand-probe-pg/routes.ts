@@ -1,11 +1,6 @@
-import RecordsPage from './pages/RecordsPage';
+import { createElement, lazy } from 'react';
+import type { RouteObject } from 'react-router';
 
-export const pluginRoutes = [
-  {
-    path: '/plugin/sand-probe-pg',
-    permission: 'sand_probe_pg:record:read',
-    component: RecordsPage,
-  },
+export const pluginRoutes: RouteObject[] = [
+  { index: true, element: createElement(lazy(() => import('./pages/RecordsPage'))) },
 ];
-
-export default pluginRoutes;
