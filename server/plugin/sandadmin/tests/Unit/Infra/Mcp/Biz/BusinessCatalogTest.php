@@ -69,6 +69,23 @@ final class BusinessCatalogTest extends TestCase
         self::assertGreaterThan(0, $writes);
     }
 
+    public function testStatusToolsRequireExplicitStatus(): void
+    {
+        foreach (['biz_user_status', 'biz_role_status', 'biz_dict_item_status'] as $name) {
+            $entry = null;
+            foreach (BusinessCatalog::entries() as $candidate) {
+                if ($candidate['name'] === $name) {
+                    $entry = $candidate;
+                    break;
+                }
+            }
+            self::assertNotNull($entry, $name);
+            $required = $entry['input']['required'] ?? [];
+            self::assertIsArray($required, $name);
+            self::assertContains('status', $required, $name);
+        }
+    }
+
     public function testEveryExecutableOperationHasDispatchPermission(): void
     {
         $dispatched = BizDispatch::permissionOptions();

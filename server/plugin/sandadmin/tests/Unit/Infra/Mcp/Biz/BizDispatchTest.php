@@ -64,6 +64,18 @@ final class BizDispatchTest extends TestCase
         self::assertIsArray($reply->data);
     }
 
+    public function testMissingStatusThrowsBeforeWrite(): void
+    {
+        $this->expectException(OrgException::class);
+        BizDispatch::call(
+            BizKernel::fromConnection($this->createMock(Connection::class)),
+            $this->actor(),
+            'users_status',
+            ['user_id' => '2'],
+            $this->context(),
+        );
+    }
+
     public function testInvalidDeptStatusThrows(): void
     {
         $this->expectException(OrgException::class);

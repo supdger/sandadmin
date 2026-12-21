@@ -192,6 +192,16 @@ final class BizDispatch
     }
 
     /** @param array<string, mixed> $body */
+    private static function requiredStatus(array $body): int
+    {
+        if (!array_key_exists('status', $body) || $body['status'] === null || $body['status'] === '') {
+            throw OrgException::invalid(['status' => [ErrorText::detail('field_required')]]);
+        }
+
+        return OrgInput::status($body);
+    }
+
+    /** @param array<string, mixed> $body */
     private static function pathId(array $body, string $key): int
     {
         $value = $body[$key] ?? null;
@@ -257,7 +267,7 @@ final class BizDispatch
     /** @param array<string, mixed> $body */
     private static function changedUserStatus(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
     {
-        $kernel->users->setStatus(self::pathId($body, 'user_id'), OrgInput::status($body), $actor, $requestId, $ip, $device);
+        $kernel->users->setStatus(self::pathId($body, 'user_id'), self::requiredStatus($body), $actor, $requestId, $ip, $device);
 
         return new \stdClass();
     }
@@ -273,7 +283,7 @@ final class BizDispatch
     /** @param array<string, mixed> $body */
     private static function changedRoleStatus(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
     {
-        $kernel->roles->setStatus(self::pathId($body, 'role_id'), OrgInput::status($body), $actor, $requestId, $ip, $device);
+        $kernel->roles->setStatus(self::pathId($body, 'role_id'), self::requiredStatus($body), $actor, $requestId, $ip, $device);
 
         return new \stdClass();
     }
@@ -305,7 +315,7 @@ final class BizDispatch
     /** @param array<string, mixed> $body */
     private static function changedDictItemStatus(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
     {
-        $kernel->dicts->setItemStatus(self::pathId($body, 'item_id'), OrgInput::status($body), $actor, $requestId, $ip, $device);
+        $kernel->dicts->setItemStatus(self::pathId($body, 'item_id'), self::requiredStatus($body), $actor, $requestId, $ip, $device);
 
         return new \stdClass();
     }
