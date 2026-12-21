@@ -81,6 +81,10 @@ final class AiSecurityRegressionTest extends TestCase
             'ai:knowledge:search',
             'ai:conversation:chat',
         ]);
+        $viewerId = $this->seedSqliteActor($conn, false, [
+            'ai:knowledge:index',
+            'lvxu:assistant:chat',
+        ]);
 
         [$factory, $audit] = $this->factoryWithLvxuExtension($conn);
         $statute = $factory->knowledge->createCollection(1, 'lvxu:statute', 'civil_code', '民法典 13812345678 lawyer@example.com');
@@ -155,6 +159,13 @@ final class AiSecurityRegressionTest extends TestCase
         self::assertStringContainsString(AiRedactor::PLACEHOLDER, $rawOk);
         self::assertCount(4, $audit->events());
         self::assertSame('succeeded', $audit->events()[3]->state);
+
+        // 4b. 只有集合查看权、没有检索权的用户即使拿着切片编号，也不能读取切片原文
+        $contexts->set(new RequestContext(new AuthenticatedUser((string) $viewerId, 1), 'req-chunk-viewer'));
+        $viewerChunk = $controller->knowledgeChunksShow($this->httpRequest('GET', '/api/admin/v1/ai/knowledge/chunks/202612210000001001'), '202612210000001001');
+        self::assertSame(403, $viewerChunk->getStatusCode());
+        self::assertSame('PERMISSION_DENIED', $this->json($viewerChunk->rawBody())['code'] ?? null);
+        self::assertCount(4, $audit->events(), '入口权限拦截发生在业务审计前，不应伪造知识库读取审计');
 
         // 5. 无任何获准知识库作用域的用户调用列举与检索一律 403 PERMISSION_DENIED 且均落拒绝审计
         $contexts->set(new RequestContext(new AuthenticatedUser((string) $unscopedId, 1), 'req-no-scope'));

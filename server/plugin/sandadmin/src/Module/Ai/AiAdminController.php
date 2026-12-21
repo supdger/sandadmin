@@ -102,7 +102,7 @@ final class AiAdminController
 
     public function knowledgeChunksShow(Request $request, string $chunk_id): Response
     {
-        return $this->run($request, 'ai:knowledge:index', 'knowledge.chunks.show', $chunk_id);
+        return $this->run($request, 'ai:knowledge:search', 'knowledge.chunks.show', $chunk_id);
     }
 
     public function conversationsIndex(Request $request): Response

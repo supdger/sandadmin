@@ -403,7 +403,7 @@ paths:
       summary: AI 知识库切片原文
       tags: [ai]
       x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeChunksShow'
-      x-permission: ai:knowledge:index
+      x-permission: ai:knowledge:search
       x-error-codes: [NOT_FOUND]
       parameters:
         - {name: chunk_id, in: path, required: true, schema: {type: string}}

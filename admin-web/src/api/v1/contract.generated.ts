@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:47ee62d564d77e29fa5f6766f1b06fdd7f53e5dbe078526ac1f59bde512e863f
+// 源哈希: sha256:50ed0512a6638e7a35dd2ed9d70610548e68c3e45d260881fde155e53020fff0
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -282,7 +282,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     path: '/api/admin/v1/ai/knowledge/chunks/{chunk_id}',
     operationId: 'aiKnowledgeChunksShow',
     permissionKind: 'single',
-    permissionCodes: ['ai:knowledge:index'],
+    permissionCodes: ['ai:knowledge:search'],
     errorCodes: ['NOT_FOUND'],
     tags: ['ai'],
   },
