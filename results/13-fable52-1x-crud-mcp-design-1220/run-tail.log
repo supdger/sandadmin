@@ -1,0 +1,2 @@
+./run.sh: line 49: 29891 Terminated: 15          ( cd "$TASK_DIR/fable_work" || exit 1; "$DEVIN" --model claude-fable-5-2-medium --permission-mode dangerous --respect-workspace-trust false -p --prompt-file prompt.md > "$TASK_DIR/log_fable.txt" 2>&1 )
+=== RUN COMPLETE ===
