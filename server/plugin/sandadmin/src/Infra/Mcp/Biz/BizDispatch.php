@@ -39,6 +39,7 @@ final class BizDispatch
         return [
             'menus_tree' => 'system:menu:index',
             'depts_tree' => 'system:dept:index',
+            'depts_delete_check' => 'system:dept:delete',
             'roles_index' => 'system:role:index',
             'roles_show' => 'system:role:index',
             'roles_permissions' => 'system:role:index',
@@ -48,19 +49,54 @@ final class BizDispatch
             'posts_index' => 'system:post:index',
             'dicts_index' => 'system:dict:index',
             'dicts_show' => 'system:dict:index',
+            'users_create' => 'system:user:create',
+            'users_update' => 'system:user:update',
+            'users_delete' => 'system:user:delete',
+            'users_status' => 'system:user:update',
             'depts_create' => 'system:dept:create',
             'depts_update' => 'system:dept:update',
+            'depts_delete' => 'system:dept:delete',
+            'roles_create' => 'system:role:create',
+            'roles_update' => 'system:role:update',
+            'roles_delete' => 'system:role:delete',
+            'roles_copy' => 'system:role:create',
+            'roles_status' => 'system:role:update',
             'posts_create' => 'system:post:create',
             'posts_update' => 'system:post:update',
+            'posts_delete' => 'system:post:delete',
             'dicts_create' => 'system:dict:create',
             'dicts_update' => 'system:dict:update',
+            'dicts_delete' => 'system:dict:delete',
+            'dicts_item_create' => 'system:dict:create',
+            'dicts_item_update' => 'system:dict:update',
+            'dicts_item_delete' => 'system:dict:delete',
+            'dicts_item_status' => 'system:dict:update',
+            'dicts_items_sort' => 'system:dict:update',
             'menus_create_group' => 'system:menu:create',
             'menus_create_link' => 'system:menu:create',
             'menus_update' => 'system:menu:update',
+            'menus_delete' => 'system:menu:delete',
             'menus_move' => 'system:menu:update',
             'menus_visible' => 'system:menu:update',
             'menus_reset' => 'system:menu:reset',
         ];
+    }
+
+    /**
+     * 任一权限码满足即可的操作。users_disable_check 在契约里是 any_of，
+     * 其余操作保持单码；本表同时供网关与契约测试使用。
+     *
+     * @return array<string, list<string>>
+     */
+    public static function permissionOptions(): array
+    {
+        $map = [];
+        foreach (self::permissions() as $operation => $permission) {
+            $map[$operation] = [$permission];
+        }
+        $map['users_disable_check'] = ['system:user:update', 'system:user:delete'];
+
+        return $map;
     }
 
     /** @param array<string, mixed> $arguments */
@@ -75,24 +111,44 @@ final class BizDispatch
         return match ($operation) {
             'menus_tree' => $kernel->menus->loadTree(self::text($body, 'keyword'), self::text($body, 'source')),
             'depts_tree' => $kernel->depts->tree(self::text($body, 'keyword'), self::deptStatus($body)),
+            'depts_delete_check' => $kernel->depts->deleteCheck(self::pathId($body, 'dept_id')),
             'roles_index' => $kernel->roles->search($body),
             'roles_show' => $kernel->roles->show(self::pathId($body, 'role_id')),
             'roles_permissions' => $kernel->roles->permissions(self::pathId($body, 'role_id')),
             'permission_tree' => $kernel->roles->permissionTree(),
             'users_index' => $kernel->users->search($body),
             'users_show' => $kernel->users->show(self::pathId($body, 'user_id')),
+            'users_disable_check' => $kernel->users->disableCheck(self::pathId($body, 'user_id')),
             'posts_index' => $kernel->posts->search($body),
             'dicts_index' => $kernel->dicts->listTypes(self::text($body, 'keyword')),
             'dicts_show' => $kernel->dicts->showType(self::pathId($body, 'type_id')),
+            'users_create' => $kernel->users->create($body, $actor, $requestId, $ip, $device, $idempotencyKey),
+            'users_update' => $kernel->users->update(self::pathId($body, 'user_id'), $body, $actor, $requestId, $ip, $device),
+            'users_delete' => self::removedUser($kernel, $actor, $body, $requestId, $ip, $device),
+            'users_status' => self::changedUserStatus($kernel, $actor, $body, $requestId, $ip, $device),
             'depts_create' => $kernel->depts->create($body, $actor, $requestId, $ip, $device, $idempotencyKey),
             'depts_update' => $kernel->depts->update(self::pathId($body, 'dept_id'), $body, $actor, $requestId, $ip, $device),
+            'depts_delete' => self::removedDept($kernel, $actor, $body, $requestId, $ip, $device),
+            'roles_create' => $kernel->roles->create($body, $actor, $requestId, $ip, $device, $idempotencyKey),
+            'roles_update' => $kernel->roles->update(self::pathId($body, 'role_id'), $body, $actor, $requestId, $ip, $device),
+            'roles_delete' => $kernel->roles->remove(self::pathId($body, 'role_id'), OrgInput::optionalId($body, 'replacement_role_id'), $actor, $requestId, $ip, $device),
+            'roles_copy' => $kernel->roles->copy(self::pathId($body, 'role_id'), $body, $actor, $requestId, $ip, $device, $idempotencyKey),
+            'roles_status' => self::changedRoleStatus($kernel, $actor, $body, $requestId, $ip, $device),
             'posts_create' => $kernel->posts->create($body, $actor, $requestId, $ip, $device, $idempotencyKey),
             'posts_update' => $kernel->posts->update(self::pathId($body, 'post_id'), $body, $actor, $requestId, $ip, $device),
+            'posts_delete' => self::removedPost($kernel, $actor, $body, $requestId, $ip, $device),
             'dicts_create' => $kernel->dicts->createType($body, $actor, $requestId, $ip, $device, $idempotencyKey),
             'dicts_update' => $kernel->dicts->updateType(self::pathId($body, 'type_id'), $body, $actor, $requestId, $ip, $device),
+            'dicts_delete' => self::removedDictType($kernel, $actor, $body, $requestId, $ip, $device),
+            'dicts_item_create' => $kernel->dicts->createItem(self::pathId($body, 'type_id'), $body, $actor, $requestId, $ip, $device, $idempotencyKey),
+            'dicts_item_update' => $kernel->dicts->updateItem(self::pathId($body, 'item_id'), $body, $actor, $requestId, $ip, $device),
+            'dicts_item_delete' => self::removedDictItem($kernel, $actor, $body, $requestId, $ip, $device),
+            'dicts_item_status' => self::changedDictItemStatus($kernel, $actor, $body, $requestId, $ip, $device),
+            'dicts_items_sort' => self::sortedDictItems($kernel, $actor, $body, $requestId, $ip, $device),
             'menus_create_group' => $kernel->menus->createGroup($body, $actor, $requestId, $ip, $device, $idempotencyKey),
             'menus_create_link' => $kernel->menus->createLink($body, $actor, $requestId, $ip, $device, $idempotencyKey),
             'menus_update' => $kernel->menus->updateNode(self::menuKey($body), $body, $actor, $requestId, $ip, $device),
+            'menus_delete' => self::removedMenu($kernel, $actor, $body, $requestId, $ip, $device),
             'menus_move' => self::movedNode($kernel, $actor, $body, $requestId, $ip, $device),
             'menus_visible' => self::toggledVisible($kernel, $actor, $body, $requestId, $ip, $device),
             'menus_reset' => $kernel->menus->resetTree($actor, $requestId, $ip, $device),
@@ -163,6 +219,117 @@ final class BizDispatch
         $key = trim($key);
 
         return $key === '' ? null : $key;
+    }
+
+    /**
+     * MCP 没有 If-Match 头，version 字段承担同一并发校验语义。
+     *
+     * @param array<string, mixed> $body
+     */
+    private static function expectedVersion(array $body): ?int
+    {
+        $raw = $body['version'] ?? null;
+        if ($raw === null || $raw === '') {
+            return null;
+        }
+        if (is_int($raw) && $raw > 0) {
+            return $raw;
+        }
+        if (!is_string($raw) || preg_match('/^[1-9][0-9]{0,18}$/', $raw) !== 1) {
+            throw OrgException::invalid(['version' => ['版本格式不正确']]);
+        }
+        if (strlen($raw) === 19 && strcmp($raw, '9223372036854775807') > 0) {
+            throw OrgException::invalid(['version' => ['版本超出允许范围']]);
+        }
+
+        return (int) $raw;
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function removedUser(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    {
+        $kernel->users->remove(self::pathId($body, 'user_id'), $actor, $requestId, $ip, $device);
+
+        return new \stdClass();
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function changedUserStatus(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    {
+        $kernel->users->setStatus(self::pathId($body, 'user_id'), OrgInput::status($body), $actor, $requestId, $ip, $device);
+
+        return new \stdClass();
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function removedDept(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    {
+        $kernel->depts->remove(self::pathId($body, 'dept_id'), $actor, $requestId, $ip, $device, self::expectedVersion($body));
+
+        return new \stdClass();
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function changedRoleStatus(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    {
+        $kernel->roles->setStatus(self::pathId($body, 'role_id'), OrgInput::status($body), $actor, $requestId, $ip, $device);
+
+        return new \stdClass();
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function removedPost(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    {
+        $kernel->posts->remove(self::pathId($body, 'post_id'), $actor, $requestId, $ip, $device);
+
+        return new \stdClass();
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function removedDictType(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    {
+        $kernel->dicts->removeType(self::pathId($body, 'type_id'), $actor, $requestId, $ip, $device);
+
+        return new \stdClass();
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function removedDictItem(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    {
+        $kernel->dicts->removeItem(self::pathId($body, 'item_id'), $actor, $requestId, $ip, $device);
+
+        return new \stdClass();
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function changedDictItemStatus(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    {
+        $kernel->dicts->setItemStatus(self::pathId($body, 'item_id'), OrgInput::status($body), $actor, $requestId, $ip, $device);
+
+        return new \stdClass();
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function sortedDictItems(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    {
+        $kernel->dicts->sortItems(
+            OrgInput::requiredId($body, 'type_id'),
+            OrgInput::idList($body, 'item_ids', true),
+            $actor,
+            $requestId,
+            $ip,
+            $device,
+        );
+
+        return new \stdClass();
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function removedMenu(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    {
+        $kernel->menus->removeNode(self::menuKey($body), $actor, $requestId, $ip, $device);
+
+        return new \stdClass();
     }
 
     /**

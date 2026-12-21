@@ -16,7 +16,8 @@ namespace Sandadmin\Domain\Mcp;
 final readonly class ToolSpec
 {
     /**
-     * @param array<string, mixed> $inputSchema JSON Schema 对象形状
+     * @param array<string, mixed> $inputSchema      JSON Schema 对象形状
+     * @param list<string>         $permissionOptions 任一满足即可的权限码；空数组表示只看 permission
      */
     public function __construct(
         public string $name,
@@ -27,6 +28,8 @@ final readonly class ToolSpec
         public string $route,
         public array $inputSchema,
         public ToolRunner $runner,
+        public array $permissionOptions = [],
+        public string $method = '',
     ) {
         if ($this->name === '' || !preg_match('/^[A-Za-z0-9_-]{1,64}$/', $this->name)) {
             throw new \InvalidArgumentException('工具名只能含字母数字下划线连字符且不超过 64 字符');
@@ -34,5 +37,20 @@ final readonly class ToolSpec
         if ($this->permission === '') {
             throw new \InvalidArgumentException('工具必须绑定权限码');
         }
+        foreach ($this->permissionOptions as $option) {
+            if ($option === '') {
+                throw new \InvalidArgumentException('备选权限码不能为空');
+            }
+        }
+    }
+
+    /** @return list<string> 任一满足即可；单码工具恒只有一个元素。 */
+    public function requiredPermissions(): array
+    {
+        if ($this->permissionOptions === []) {
+            return [$this->permission];
+        }
+
+        return array_values(array_unique($this->permissionOptions));
     }
 }

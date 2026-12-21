@@ -58,6 +58,9 @@ final class BusinessCatalogTest extends TestCase
             }
             self::assertArrayHasKey('idempotency_key', $properties, $entry['name']);
             self::assertArrayHasKey('dry_run', $properties, $entry['name']);
+            $required = $entry['input']['required'] ?? [];
+            self::assertIsArray($required, $entry['name']);
+            self::assertContains('idempotency_key', $required, $entry['name']);
             self::assertTrue($entry['input']['additionalProperties'], $entry['name']);
             if ($entry['tier'] === ToolTier::Write) {
                 $writes++;
@@ -68,7 +71,7 @@ final class BusinessCatalogTest extends TestCase
 
     public function testEveryExecutableOperationHasDispatchPermission(): void
     {
-        $dispatched = BizDispatch::permissions();
+        $dispatched = BizDispatch::permissionOptions();
         foreach (BusinessCatalog::entries() as $entry) {
             if ($entry['tier'] === ToolTier::HighRisk) {
                 // 高危档在内核短路、不进派发表
@@ -76,7 +79,7 @@ final class BusinessCatalogTest extends TestCase
                 continue;
             }
             self::assertArrayHasKey($entry['operation'], $dispatched, $entry['name']);
-            self::assertSame($entry['permission'], $dispatched[$entry['operation']], $entry['name']);
+            self::assertSame($entry['permissions'], $dispatched[$entry['operation']], $entry['name']);
         }
     }
 

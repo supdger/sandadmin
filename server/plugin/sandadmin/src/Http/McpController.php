@@ -59,7 +59,7 @@ final class McpController
 
     public function handle(Request $request): Response
     {
-        if (!DevTokenVerifier::configured() || !McpGate::remoteAllowed($request)) {
+        if (!McpGate::runtimeAllowed(self::envListConfig('mcp.dev.deny_envs', ['prod', 'production'])) || !DevTokenVerifier::configured() || !McpGate::remoteAllowed($request)) {
             return $this->plain(404, 'Not Found');
         }
         $origin = $request->header('origin');
@@ -169,6 +169,30 @@ final class McpController
         }
 
         return is_string($callback) ? $callback : get_debug_type($callback);
+    }
+
+    /**
+     * config() 返回 mixed；只要配置不是非空字符串列表就回落安全默认值，
+     * 空列表不能用来重新放开生产环境。
+     *
+     * @param list<string> $default
+     *
+     * @return list<string>
+     */
+    private static function envListConfig(string $key, array $default): array
+    {
+        $value = config($key);
+        if (!is_array($value)) {
+            return $default;
+        }
+        $out = [];
+        foreach ($value as $item) {
+            if (is_string($item) && trim($item) !== '') {
+                $out[] = trim($item);
+            }
+        }
+
+        return $out === [] ? $default : array_values(array_unique([...$default, ...$out]));
     }
 
     /** config() 返回 mixed；非整数或数值串一律回落默认值，配置写坏也不改语义。 */

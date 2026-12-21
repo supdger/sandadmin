@@ -9,6 +9,8 @@ declare(strict_types=1);
  */
 return [
     'dev' => [
+        // 这些环境标识一律硬关闭开发 MCP；配置只能扩大拒绝面，不能重新放开生产
+        'deny_envs' => ['prod', 'production'],
         // 每凭据每分钟允许进入协议层的请求数（鉴权之后的总闸）
         'credential_limit' => 60,
         // 每凭据每工具每分钟的调用上限
