@@ -233,7 +233,7 @@ final class RbacSecurityTest extends SecurityCase
         self::assertSame('安测资料目标改名', $userPayload['nickname']);
     }
 
-    public function testDepartmentMoveRechecksUnchangedRoles(): void
+    public function testDeptMoveRechecksUnchangedRoles(): void
     {
         $startDeptId = $this->addDept('安测移动起点');
         $targetDeptId = $this->addDept('安测移动目标');
