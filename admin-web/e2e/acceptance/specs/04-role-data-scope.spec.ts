@@ -1,6 +1,6 @@
 import { RolesPage } from '../page-objects/RolesPage';
 import { apiFetch, expectHealthyPage, loginAsAdmin, watchPageProblems } from '../support/browser';
-import { roleTargetUserId } from '../support/env';
+import { roleUserId } from '../support/env';
 import { expect, test } from '../support/test';
 
 function dataOf<T>(body: unknown): T {
@@ -56,7 +56,7 @@ test.describe('@core 管理员角色与数据范围', () => {
     expect(savedPermissions.permission_codes).toContain('system:user:index');
     expect(savedPermissions.base_version).toBeGreaterThan(current.base_version);
 
-    const assigned = await apiFetch(page, `/api/admin/v1/users/${encodeURIComponent(roleTargetUserId)}/roles`, {
+    const assigned = await apiFetch(page, `/api/admin/v1/users/${encodeURIComponent(roleUserId)}/roles`, {
       method: 'PUT',
       body: { role_ids: [role.id] },
     });

@@ -24,7 +24,7 @@ export const installToken = process.env.SAND_ACCEPTANCE_SETUP_TOKEN ?? 'mock-set
 export const testPluginCode = process.env.SAND_ACCEPTANCE_PLUGIN_CODE ?? 'sand-hello';
 export const secondPluginCode = process.env.SAND_ACCEPTANCE_SECOND_PLUGIN_CODE ?? 'sand-demo';
 export const aiPluginCode = process.env.SAND_ACCEPTANCE_AI_PLUGIN_CODE ?? 'sand-ai';
-export const roleTargetUserId = process.env.SAND_ACCEPTANCE_ROLE_TARGET_USER_ID ?? 'u-lisi';
+export const roleUserId = process.env.SAND_ACCEPTANCE_ROLE_TARGET_USER_ID ?? 'u-lisi';
 
 export function missingRealAccount(account: AcceptanceAccount): boolean {
   return isRealAcceptance && account.password === '';

@@ -17,14 +17,14 @@ export async function createSudoToken(page: Page, operation: SudoOperation, plug
     },
   });
   expect(challenge.status, '发起二次验证挑战必须成功').toBe(200);
-  const challengeData = expectOkEnvelope(challenge.body);
-  expect(typeof challengeData.challenge_id, '挑战必须带 challenge_id').toBe('string');
-  expect(challengeData.methods, '挑战必须声明 password 或 totp').toEqual(expect.arrayContaining(['password']));
+  const challengePayload = expectOkEnvelope(challenge.body);
+  expect(typeof challengePayload.challenge_id, '挑战必须带 challenge_id').toBe('string');
+  expect(challengePayload.methods, '挑战必须声明 password 或 totp').toEqual(expect.arrayContaining(['password']));
 
   const verified = await apiFetch(page, '/api/admin/v1/security/sudo/verify', {
     method: 'POST',
     body: {
-      challenge_id: challengeData.challenge_id,
+      challenge_id: challengePayload.challenge_id,
       method: 'password',
       credential: adminAccount.password,
     },

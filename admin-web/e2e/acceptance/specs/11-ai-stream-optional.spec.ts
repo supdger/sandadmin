@@ -16,8 +16,8 @@ test.describe('@ai-optional 独立 AI 插件流式交互', () => {
     }
 
     const runtime = await apiFetch(page, '/api/admin/v1/plugins/runtime');
-    const runtimeData = runtime.status === 200 ? expectOkEnvelope(runtime.body) : { plugins: [] };
-    const aiEnabled = ((runtimeData.plugins ?? []) as Array<{ app?: string; state?: string }>).some(
+    const runtimePayload = runtime.status === 200 ? expectOkEnvelope(runtime.body) : { plugins: [] };
+    const aiEnabled = ((runtimePayload.plugins ?? []) as Array<{ app?: string; state?: string }>).some(
       (plugin) => plugin.app === aiPluginCode && plugin.state === 'enabled',
     );
     test.skip(!aiEnabled, `未检测到已启用的 ${aiPluginCode} 插件，这是条件跳过，不是失败`);

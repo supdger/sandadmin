@@ -78,9 +78,9 @@ test.describe('@plugin 多插件动态菜单与扩展槽', () => {
     await pollLifecycleUntilDone(page, String(request.request_id));
 
     const menus = await apiFetch(page, '/api/admin/v1/me/menus');
-    const menuData = expectOkEnvelope(menus.body);
-    expect(JSON.stringify(menuData.items)).not.toContain('验收插件一');
-    expect(JSON.stringify(menuData.items)).toContain('验收插件二');
+    const menuPayload = expectOkEnvelope(menus.body);
+    expect(JSON.stringify(menuPayload.items)).not.toContain('验收插件一');
+    expect(JSON.stringify(menuPayload.items)).toContain('验收插件二');
 
     const runtimeAfter = await apiFetch(page, '/api/admin/v1/plugins/runtime');
     const manifestAfter = expectOkEnvelope(runtimeAfter.body);

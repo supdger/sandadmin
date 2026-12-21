@@ -9,9 +9,9 @@ test.describe('@core 任务进度展示', () => {
 
     const accepted = await apiFetch(page, '/api/admin/v1/users/export', { method: 'POST', body: {} });
     expect([200, 202]).toContain(accepted.status);
-    const acceptedData = (accepted.body as { data?: { task_id?: string } }).data;
-    expect(typeof acceptedData?.task_id).toBe('string');
-    const taskId = String(acceptedData?.task_id);
+    const acceptedPayload = (accepted.body as { data?: { task_id?: string } }).data;
+    expect(typeof acceptedPayload?.task_id).toBe('string');
+    const taskId = String(acceptedPayload?.task_id);
 
     const tasks = new TasksPage(page);
     await tasks.open();
