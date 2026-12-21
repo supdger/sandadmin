@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sandadmin.dev/schemas/crud-mcp/verify_crud.schema.json",
+  "title": "verify_crud",
+  "description": "对指定 run_id 的 CRUD 落地结果执行静态分析、契约校验与测试门禁（冻结）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["input", "output"],
+  "properties": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo_root", "run_id"],
+      "properties": {
+        "repo_root": { "type": "string", "minLength": 1 },
+        "run_id": { "type": "string", "minLength": 1 },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["php_lint", "phpstan", "phpunit", "typephp", "naming", "contract_check"]
+          }
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "report": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["run_id", "passed", "checks", "summary"],
+          "properties": {
+            "run_id": { "type": "string" },
+            "passed": { "type": "boolean" },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "passed", "command", "summary"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "passed": { "type": "boolean" },
+                  "command": { "type": "string" },
+                  "summary": { "type": "string" }
+                }
+              }
+            },
+            "summary": { "type": "string" }
+          }
+        },
+        "error": { "$ref": "#/$defs/error" }
+      }
+    }
+  },
+  "$defs": {
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "context": { "type": "object" }
+      }
+    }
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sandadmin.dev/schemas/crud-mcp/inspect_project.schema.json",
+  "title": "inspect_project",
+  "description": "探测 SandAdmin 1.x 项目结构、Git 基线、已发布迁移与能力边界的只读工具契约（冻结）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["input", "output"],
+  "properties": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo_root"],
+      "properties": {
+        "repo_root": {
+          "type": "string",
+          "minLength": 1,
+          "description": "可信仓库根目录绝对路径。"
+        },
+        "include_migrations": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否扫描已发布数据库迁移列表。"
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "profile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "repo_root",
+            "branch",
+            "head_commit",
+            "backend_root",
+            "frontend_root",
+            "contract_path",
+            "migrations_dir",
+            "published_migrations",
+            "plugin_dirs",
+            "capabilities"
+          ],
+          "properties": {
+            "repo_root": { "type": "string" },
+            "branch": { "type": "string" },
+            "head_commit": { "type": "string" },
+            "backend_root": { "type": "string" },
+            "frontend_root": { "type": "string" },
+            "contract_path": { "type": "string" },
+            "migrations_dir": { "type": "string" },
+            "published_migrations": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "plugin_dirs": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "capabilities": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "error": { "$ref": "#/$defs/error" }
+      }
+    }
+  },
+  "$defs": {
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "context": { "type": "object" }
+      }
+    }
+  }
+}
