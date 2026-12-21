@@ -68,6 +68,8 @@ final class SpecNormalizerTest extends TestCase
             'bad_strategy' => [array_merge($base, ['id_strategy' => 'uuid']), '编号'],
             'newline_title' => [array_merge($base, ['title' => "好标题\nDROP TABLE x"]), '换行'],
             'newline_comment' => [array_merge($base, ['fields' => [['name' => 'name', 'type' => 'string', 'comment' => "名称\nCOMMENT"]]]), '换行'],
+            'unique_text' => [array_merge($base, ['fields' => [['name' => 'body', 'type' => 'text', 'unique' => true]]]), '唯一索引'],
+            'unique_json' => [array_merge($base, ['fields' => [['name' => 'config', 'type' => 'json', 'unique' => true]]]), '唯一索引'],
         ];
     }
 

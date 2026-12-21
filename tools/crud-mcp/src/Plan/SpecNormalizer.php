@@ -113,6 +113,9 @@ final readonly class SpecNormalizer
             if (!is_bool($nullable) || !is_bool($unique)) {
                 $this->reject('nullable/unique 必须是布尔值', ['name' => $name]);
             }
+            if ($unique && in_array($type, ['text', 'json'], true)) {
+                $this->reject('text/json 字段不支持唯一索引：MySQL 8.4 不允许整列索引且双库语义无法一致', ['name' => $name, 'type' => $type]);
+            }
             $comment = $raw['comment'] ?? $name;
             if (!is_string($comment)) {
                 $this->reject('comment 必须是字符串', ['name' => $name]);
