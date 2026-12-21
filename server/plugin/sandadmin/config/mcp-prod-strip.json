@@ -52,6 +52,8 @@
     "requires_dev_build_marker": true,
     "requires_token_env": "SAND_MCP_DEV_TOKEN",
     "requires_loopback_peer": true,
+    "write_enabled_default": false,
+    "write_enabled_env": "SAND_MCP_WRITE_ENABLED",
     "rejects_forwarded_headers": true,
     "origin_hosts": ["localhost", "127.0.0.1", "::1", "[::1]"],
     "closed_response": 404
