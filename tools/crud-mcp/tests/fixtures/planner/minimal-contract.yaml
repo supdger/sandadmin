@@ -1,0 +1,22 @@
+openapi: 3.1.0
+x-permission-tree:
+  - group_key: system
+    group_title: 系统
+    menu_key: system:post
+    title: 岗位管理
+    actions:
+      - {action: index, label: 查看}
+
+x-sidebar-menus:
+  - {key: system:post, title: 岗位管理, icon: post, path: /system/post}
+
+x-admin-permissions:
+  - system:user:create
+
+paths:
+  /api/admin/v1/posts:
+    post:
+      x-permission: system:post:create
+
+components:
+  schemas: {}
