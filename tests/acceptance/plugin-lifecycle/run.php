@@ -32,11 +32,14 @@ SAND_PLC_MYSQL84_ 前缀分别覆盖）：
   DB_URL                   验收数据库连接串（必须是可丢弃测试库）
   AUTH_HEADER              完整认证头；或用 COOKIE / CSRF_TOKEN
   CLI_BIN                  离线包 CLI；也可用 CLI_INSTALL_COMMAND 等模板逐项覆盖
-  CLI_ENABLE_COMMAND       CLI 模板，占位符 {plugin} {version} {package} {signature} {key} {request_id}
+  CLI_INSTALL_COMMAND      CLI 模板；ENABLE/DISABLE/UPGRADE/UNINSTALL/RECOVER/REQUEST 同理
+                           占位符 {plugin} {version} {package} {signature} {key} {request_id}；
+                           契约 CLI 最后一行须输出 JSON 申请记录，缺输出会如实 FAIL
   PLUGIN_ROOT              已装配插件目录（文件缺失故障注入用）
   SERVER_ROOT              服务根目录（装配摘要故障注入用）
   FAULT_HOOK_URL           测试环境租约故障注入钩子
-  PURGE_OFFLINE_COMMAND    离线清理命令模板，占位符 {plugin} {approved} {recovery_point}
+  PURGE_OFFLINE_COMMAND    离线清理命令模板，占位符 {plugin} {approved} {recovery_point}；
+                           须输出 affected_objects/host_tables_intact/error_code JSON
   SUDO_CREDENTIAL          网页二次验证口令；SUDO_METHOD 默认 password
 TEXT;
 }
@@ -171,12 +174,20 @@ if (is_string($args['scenario']) && $args['scenario'] !== '') {
 
 $fixtures = new FixtureBuilder();
 $runner = new Runner(\PlcAcceptance\plcScenarios());
+if ($only !== null) {
+    $valid = array_map(static fn (PlcAcceptance\ScenarioInterface $scenario): string => $scenario->id(), \PlcAcceptance\plcScenarios());
+    $unknown = array_values(array_diff($only, $valid));
+    if ($unknown !== []) {
+        fwrite(STDERR, '未知 scenario：' . implode(',', $unknown) . "\n");
+        exit(2);
+    }
+}
 $allReports = [];
 $failed = false;
 try {
     foreach ($drivers as $driver) {
         fwrite(STDERR, "[plc] mode={$args['mode']} driver={$driver} 开始\n");
-        $preflight = $driver === 'pgsql15' || $args['mode'] === 'matrix' ? plcFixtureProblems($fixtures) : [];
+        $preflight = $driver === $drivers[0] ? plcFixtureProblems($fixtures) : [];
         if ($args['mode'] === 'self-check') {
             $world = new OracleWorld($driver, $fixtures);
         } else {

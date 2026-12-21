@@ -333,7 +333,7 @@ final class RealWorld implements WorldInterface
             ];
         }
 
-        return ['affected_objects' => 0, 'host_tables_intact' => $this->hostTableCount() >= 0, 'error_code' => $run['exit_code'] === 0 ? null : 'PLUGIN_PURGE_PRECONDITION_FAILED'];
+        throw new \RuntimeException('离线清理命令未输出机器可读 JSON，不能核验受影响对象数');
     }
 
     /** @return array<string, mixed> */
@@ -381,7 +381,7 @@ final class RealWorld implements WorldInterface
             return ['accepted' => false, 'status' => $run['exit_code'], 'code' => 'CLI_FAILED', 'request_id' => null, 'request_hash' => null, 'channel' => 'cli', 'stderr' => $run['stderr']];
         }
 
-        return ['accepted' => true, 'status' => 200, 'code' => 'OK', 'request_id' => null, 'request_hash' => null, 'channel' => 'cli', 'request' => ['status' => 'succeeded']];
+        return ['accepted' => true, 'status' => 200, 'code' => 'OK', 'request_id' => null, 'request_hash' => null, 'channel' => 'cli', 'contract_output_missing' => true];
     }
 
     /** @return array{0:array<string,mixed>,1:array<string,mixed>} */

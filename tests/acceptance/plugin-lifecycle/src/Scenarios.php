@@ -176,7 +176,7 @@ final class UpgradeFailureRecovery extends LifecycleScenario
 {
     public function id(): string { return 'upgrade_failure_recovery'; }
     public function title(): string { return '升级失败与租约恢复'; }
-    public function capabilities(): array { return ['core_write', 'db_probe', 'reset']; }
+    public function capabilities(): array { return ['core_write', 'db_probe', 'fault_injection', 'reset']; }
 
     public function run(ScenarioContext $context): void
     {
@@ -313,7 +313,7 @@ final class PurgeGuardScenario extends LifecycleScenario
 {
     public function id(): string { return 'purge_guard'; }
     public function title(): string { return '清理误操作防护'; }
-    public function capabilities(): array { return ['core_write', 'db_probe', 'reset']; }
+    public function capabilities(): array { return ['core_write', 'db_probe', 'offline_purge', 'reset']; }
 
     public function run(ScenarioContext $context): void
     {
