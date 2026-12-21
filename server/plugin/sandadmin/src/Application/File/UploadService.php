@@ -144,6 +144,7 @@ final class UploadService
             'image/svg+xml' => ['svg'],
             'application/pdf' => ['pdf'],
             'text/plain' => ['txt', 'csv', 'md'],
+            'text/csv' => ['csv'],
             // 部分 libmagic 版本把 OOXML 包只识别成 zip 容器，这里仍按 zip 家族放行。
             'application/zip' => ['zip', 'xlsx', 'docx'],
             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => ['xlsx'],
