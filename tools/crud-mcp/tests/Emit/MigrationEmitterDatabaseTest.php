@@ -11,7 +11,7 @@ use Sandadmin\CrudMcp\Plan\SpecNormalizer;
 
 final class MigrationEmitterDatabaseTest extends TestCase
 {
-    private const TABLE = 'sand_system_post';
+    private const TABLE = 'sand_system_crud_probe';
 
     public function testRequiredExtensionMigrationOnPostgres15(): void
     {
@@ -89,7 +89,7 @@ final class MigrationEmitterDatabaseTest extends TestCase
     {
         $spec = new SpecNormalizer()->normalize([
             'module' => 'system',
-            'resource' => 'post',
+            'resource' => 'crud_probe',
             'fields' => [
                 ['name' => 'name', 'type' => 'string'],
                 ['name' => 'sort', 'type' => 'integer', 'default' => 0],
