@@ -21,6 +21,12 @@ SandAdmin 是衍生自 SaiAdmin 6.x 的 Webman/Workerman 管理后台宿主。�
 - 合并前静态检查、编译/构建检查、测试三关全过；门禁细节读 `.agents/skills/sandadmin1x-ai-loop/references/delivery-loop.md`。
 - 只 `git add` 具体文件，禁止 `git add -A` / `git add .`；每个提交必须带 DCO `Signed-off-by`。
 
+## 项目级 CRUD MCP 有界例外
+
+- 使用、开发或审查 `tools/crud-mcp/` 前必读 `.agents/skills/sandadmin1x-crud-mcp/SKILL.md`。
+- 本例外只适用于该目录下的本地 stdio 开发工具；在它明确列出的项目探测、变更规划、受限源码生成、验证、未提交变更恢复范围内，作为更具体的项目级例外优先适用。R-2/R-6/老板规矩 8（拍板 A5）继续约束例外之外的所有行为，无法判定时按更严格解释。
+- 硬边界不变：禁止网页表单代码生成器；禁止经运行期或生产实例生成源码；禁止绕过双库迁移、主键编号、门禁、人工审查与数据库操作授权；禁止注册为后台接口、生产 MCP 工具、插件运行期能力或发布制品。
+
 ## 学习基准
 
 - Webman 官方文档：<https://www.workerman.net/webman>
@@ -39,6 +45,7 @@ SandAdmin 是衍生自 SaiAdmin 6.x 的 Webman/Workerman 管理后台宿主。�
 | 写/改 `admin-web/` 或插件前端 | `.agents/skills/sandadmin1x-frontend/SKILL.md` |
 | 写/改/发包/安装插件；业务插件接 SandAI | `.agents/skills/sandadmin1x-plugin/SKILL.md` |
 | 写/审设计或方案 | `.agents/skills/sandadmin1x-design-standard/SKILL.md` |
+| 使用、开发或审查本地开发期 CRUD MCP | `.agents/skills/sandadmin1x-crud-mcp/SKILL.md` |
 | 写/改本文件或项目自带 skill | `.agents/skills/sandadmin1x-ai-loop/references/project-selfdesc.md` |
 
 `LEGACY-ABSORBED.md` 是老规则的仓内补充条款；读对应同步 skill 时必须一并遵守。命名细规用 `tools/naming_check.py` 与 `tools/naming-terms.tsv` 机械自查。
