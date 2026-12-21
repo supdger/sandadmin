@@ -47,3 +47,16 @@
 - 老出处：`sand-platform-conventions/SKILL.md`:59
 
 `status` 只在启停有业务语义时加，不对审计/事件等不可变记录机械加。
+
+## §6 项目级有界例外：本地开发期 CRUD MCP
+
+- 原落点：`sandadmin1x-ai-loop/references/delivery-loop.md` 的 R-2、`sandadmin1x-ai-loop/references/mcp.md` 的 R-6、COVERAGE B2 节 `saiadmin6-12`/`saiadmin6-13` 的老板规矩 8（拍板 A5）
+- 现行入口：`.agents/skills/sandadmin1x-crud-mcp/SKILL.md`
+
+逐项口径：
+
+1. **R-2**：构建期契约派生物不是代码生成器的原判继续有效；除 `tools/crud-mcp/` 明确列出的本地开发期受限源码生成外，其他业务代码生成器仍禁止。
+2. **R-6**：框架运行期 MCP 仍按「不做代码生成、只在开发构建存在」执行；本例外不授权通过运行实例、生产环境或 R-6 开发 MCP 生成源码。
+3. **老板规矩 8 / 拍板 A5**：旧脚手架与通用代码生成器的废弃结论继续有效；本例外不是恢复旧脚手架，而是只允许项目感知、stdio、本地、需人审且有操作账可恢复的 CRUD MCP。
+
+冲突时按窄例外处理：只有 `tools/crud-mcp/` 及本文件明确列出的动作适用例外；例外未覆盖或无法判定的行为一律按原禁令执行。
