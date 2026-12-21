@@ -431,13 +431,16 @@ final class BizDispatch
         return new \stdClass();
     }
 
-    /** @param array<string, mixed> $body */
-    private static function removedRole(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
+    /**
+     * @param array<string, mixed> $body
+     *
+     * @return array<string, mixed>
+     */
+    private static function removedRole(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): array
     {
         self::assertNoReplacement($body);
-        $kernel->roles->remove(self::pathId($body, 'role_id'), null, $actor, $requestId, $ip, $device);
 
-        return new \stdClass();
+        return $kernel->roles->remove(self::pathId($body, 'role_id'), null, $actor, $requestId, $ip, $device);
     }
 
     /** @param array<string, mixed> $body */

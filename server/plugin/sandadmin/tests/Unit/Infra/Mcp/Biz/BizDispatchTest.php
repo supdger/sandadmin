@@ -177,6 +177,34 @@ final class BizDispatchTest extends TestCase
         }
     }
 
+    public function testRoleDeleteKeepsServiceResult(): void
+    {
+        $connection = $this->postgresConnection();
+        $connection->method('fetchAssociative')->willReturn([
+            'id' => 2,
+            'name' => '测试角色',
+            'remark' => null,
+            'is_system' => false,
+            'is_super' => false,
+            'status' => 1,
+            'data_scope' => 'dept_and_child',
+            'authz_version' => 1,
+            'update_time' => null,
+            'user_count' => 0,
+        ]);
+        $connection->method('fetchFirstColumn')->willReturn([]);
+        $connection->method('executeStatement')->willReturn(1);
+        $connection->method('insert')->willReturn(1);
+        $connection->method('transactional')->willReturnCallback(static function (\Closure $write) use ($connection): mixed {
+            return $write->__invoke($connection);
+        });
+        $method = new \ReflectionMethod(BizDispatch::class, 'removedRole');
+
+        $result = $method->invoke(null, BizKernel::fromConnection($connection), $this->actor(), ['role_id' => '2'], 'req_dispatch', '127.0.0.1', 'mcp');
+
+        self::assertSame(['moved_count' => 0, 'replacement_role_name' => null], $result);
+    }
+
     /** @param array<string, mixed> $body */
     private function writeOnce(Connection $connection, string $key, array $body, string $operation = 'users_status'): mixed
     {
