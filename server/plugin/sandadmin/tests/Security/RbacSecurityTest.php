@@ -223,14 +223,14 @@ final class RbacSecurityTest extends SecurityCase
         $this->attachRole($targetId, $highRoleId);
         $lead = $this->actorFor($leadId);
 
-        $updated = $this->kernel->users->update($targetId, [
+        $userPayload = $this->kernel->users->update($targetId, [
             'nickname' => '安测资料目标改名',
             'phone' => '13800121502',
             'dept_id' => $deptId,
             'role_ids' => [$highRoleId],
         ], $lead, 'req-sec-unchanged-roles', '127.0.0.1', 'phpunit');
 
-        self::assertSame('安测资料目标改名', $updated['nickname']);
+        self::assertSame('安测资料目标改名', $userPayload['nickname']);
     }
 
     public function testRoleScopeExpansionDenied(): void
