@@ -159,9 +159,9 @@ final class AiSecurityRegressionTest extends TestCase
         self::assertStringNotContainsString('sk-live-secret9999', $rawOk, '密钥片段必须被 AiRedactor 脱敏');
         self::assertStringContainsString(AiRedactor::PLACEHOLDER, $rawOk);
         $okBody = $this->json($rawOk);
-        $okData = $okBody['data'] ?? null;
-        self::assertIsArray($okData);
-        $hits = $okData['hits'] ?? null;
+        $okPayload = $okBody['data'] ?? null;
+        self::assertIsArray($okPayload);
+        $hits = $okPayload['hits'] ?? null;
         self::assertIsArray($hits);
         $hit = $hits[0] ?? null;
         self::assertIsArray($hit);
