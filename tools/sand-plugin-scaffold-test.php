@@ -136,7 +136,7 @@ try {
         $fail,
     );
     foreach ([
-        'manifest.json', 'src/AiExtension.php', 'plugin-web/sand-demo/routes.ts',
+        'manifest.json', 'src/AiExtension.php', 'app/PermissionCatalog.php', 'plugin-web/sand-demo/index.tsx', 'plugin-web/sand-demo/routes.ts',
         'database/migrations/pgsql/0001_create_record.sql', 'database/migrations/pgsql/schema-contract.json',
         'database/migrations/mysql/0001_create_record.sql', 'database/migrations/mysql/schema-contract.json',
         'composer.lock', 'sbom.cdx.json', 'tests/ExampleTest.php',
@@ -165,6 +165,36 @@ try {
         $fail,
     );
     sstMustRun($php . ' ' . escapeshellarg($demoDir . '/tests/ExampleTest.php'), '生成插件最小自测', $pass, $fail);
+    $pgSchema = sstJsonFile($demoDir . '/database/migrations/pgsql/schema-contract.json');
+    $mysqlSchema = sstJsonFile($demoDir . '/database/migrations/mysql/schema-contract.json');
+    sstAssert(
+        is_array($pgSchema) && ($pgSchema['format_version'] ?? null) === 1 && ($pgSchema['dialect'] ?? null) === 'postgres' && isset($pgSchema['namespaces']['sand-demo'])
+        && is_array($mysqlSchema) && ($mysqlSchema['format_version'] ?? null) === 1 && ($mysqlSchema['dialect'] ?? null) === 'mysql' && isset($mysqlSchema['namespaces']['sand-demo']),
+        '迁移结构清单根格式正确',
+        'schema-contract 缺少 format_version/dialect/namespaces',
+        $pass,
+        $fail,
+    );
+
+    $quoteDir = $workDir . '/quoted/sand-quote';
+    sstMustRun(
+        $php . ' ' . escapeshellarg($init)
+        . ' --app=sand-quote --name=' . escapeshellarg('引用"测试')
+        . ' --db=pgsql --with-frontend --with-ai --out=' . escapeshellarg($workDir . '/quoted'),
+        '带引号显示名生成骨架',
+        $pass,
+        $fail,
+    );
+    $quoteManifest = sstJsonFile($quoteDir . '/manifest.json');
+    $quoteAi = is_file($quoteDir . '/src/AiExtension.php') ? file_get_contents($quoteDir . '/src/AiExtension.php') : false;
+    sstAssert(
+        is_array($quoteManifest) && ($quoteManifest['name'] ?? null) === '引用"测试' && ($quoteManifest['menus'][0]['title'] ?? null) === '引用"测试'
+        && is_string($quoteAi) && str_contains($quoteAi, '引用"测试助手'),
+        '带引号显示名 JSON 与 PHP 转义正确',
+        '显示名转义不符',
+        $pass,
+        $fail,
+    );
 
     $lines = [];
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($demoDir), $lines);
@@ -216,6 +246,44 @@ try {
     $zipCheck = sstJsonOutput($lines);
     sstAssert($status === 0 && is_array($zipCheck) && ($zipCheck['ok'] ?? false) === true, '校验器对合法发行 ZIP PASS', implode("\n", $lines), $pass, $fail);
 
+    $checkoutDir = $workDir . '/checkout';
+    mkdir($checkoutDir, 0755, true);
+    sstMustRun('cp -a ' . escapeshellarg($demoDir) . '/. ' . escapeshellarg($checkoutDir) . '/', '准备含 .git 的插件检出', $pass, $fail);
+    mkdir($checkoutDir . '/.git', 0755, true);
+    file_put_contents($checkoutDir . '/.git/config', "gitmeta\n");
+    $checkoutZip = $workDir . '/checkout.zip';
+    sstMustRun($php . ' ' . escapeshellarg($init) . ' --package=' . escapeshellarg($checkoutDir) . ' --zip=' . escapeshellarg($checkoutZip), '干净 Git 检出可打包', $pass, $fail);
+    $checkoutNames = sstZipNames($checkoutZip);
+    sstAssert(count(array_filter($checkoutNames, static fn(string $name): bool => str_contains($name, '/.git/') || str_starts_with($name, '.git/'))) === 0, '发行 ZIP 排除 .git 元数据', implode(',', $checkoutNames), $pass, $fail);
+    $checkoutDigest = is_file($checkoutZip) ? hash_file('sha256', $checkoutZip) : false;
+    file_put_contents($checkoutDir . '/.env', "SECRET=local\n");
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($init) . ' --package=' . escapeshellarg($checkoutDir) . ' --zip=' . escapeshellarg($checkoutZip), $lines);
+    sstAssert(
+        $status !== 0 && is_string($checkoutDigest) && hash_file('sha256', $checkoutZip) === $checkoutDigest,
+        '.env 拒绝入包且保留已有 ZIP',
+        implode("\n", $lines),
+        $pass,
+        $fail,
+    );
+
+    $badChecksumZip = $workDir . '/bad-checksum.zip';
+    copy($demoZip, $badChecksumZip);
+    $zip = new ZipArchive();
+    if ($zip->open($badChecksumZip) === true) {
+        $checksumRaw = $zip->getFromName('checksums.json');
+        $checksums = is_string($checksumRaw) ? json_decode($checksumRaw, true) : null;
+        if (is_array($checksums) && is_array($checksums['files'] ?? null)) {
+            $checksums['files']['../../../../etc/passwd'] = str_repeat('0', 64);
+            $zip->deleteName('checksums.json');
+            $zip->addFromString('checksums.json', json_encode($checksums, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+        }
+        $zip->close();
+    }
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($badChecksumZip), $lines);
+    sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_CHECKSUM'), '校验清单越界路径被拦截', implode("\n", $lines), $pass, $fail);
+
     foreach (['sand-probe', 'sand-probe-pg', 'sand-probe-dependent'] as $probe) {
         $lines = [];
         $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($probeRoot . '/' . $probe), $lines);
@@ -225,7 +293,7 @@ try {
     $probeManifest = sstJsonFile($probeRoot . '/sand-probe/manifest.json');
     $pgManifest = sstJsonFile($probeRoot . '/sand-probe-pg/manifest.json');
     $dependentManifest = sstJsonFile($probeRoot . '/sand-probe-dependent/manifest.json');
-    sstAssert(is_array($probeManifest) && isset($probeManifest['frontend'], $probeManifest['menus']) && is_file($probeRoot . '/sand-probe/plugin-web/sand-probe/routes.ts'), 'sand-probe 含最小前端、菜单与路由', 'sand-probe 前端声明缺失', $pass, $fail);
+    sstAssert(is_array($probeManifest) && isset($probeManifest['frontend'], $probeManifest['menus']) && is_file($probeRoot . '/sand-probe/plugin-web/sand-probe/index.tsx') && is_file($probeRoot . '/sand-probe/plugin-web/sand-probe/routes.ts'), 'sand-probe 含最小前端、菜单与路由', 'sand-probe 前端声明缺失', $pass, $fail);
     sstAssert(is_array($pgManifest) && ($pgManifest['databases'] ?? null) === ['pgsql'], 'sand-probe-pg 仅声明 PostgreSQL', 'databases 声明不符', $pass, $fail);
     sstAssert(is_array($dependentManifest) && is_string($dependentManifest['requires']['sand-probe'] ?? null), 'sand-probe-dependent 显式依赖 sand-probe', 'requires.sand-probe 缺失', $pass, $fail);
 
