@@ -1,0 +1,13 @@
+{
+    "dialect": "postgres",
+    "format_version": 1,
+    "namespaces": {
+        "host": {
+            "down_terminal": {},
+            "files": {},
+            "historical_variants": [],
+            "managed_objects": [],
+            "versions": {}
+        }
+    }
+}
