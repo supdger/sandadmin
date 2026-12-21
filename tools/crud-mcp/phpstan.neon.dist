@@ -1,0 +1,11 @@
+parameters:
+    level: max
+    phpVersion: 80400
+    bootstrapFiles:
+        - tests/bootstrap.php
+    paths:
+        - src
+        - tests
+    excludePaths:
+        - tests/fixtures/*
+    tmpDir: .phpstan.cache

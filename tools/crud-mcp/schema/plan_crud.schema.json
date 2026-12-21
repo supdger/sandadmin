@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sandadmin.dev/schemas/crud-mcp/plan_crud.schema.json",
+  "title": "plan_crud",
+  "description": "基于项目画像与业务规格生成冻结的 CRUD 变更计划（含 read_set / write_set 白名单）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["input", "output"],
+  "properties": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo_root", "module", "resource", "fields"],
+      "properties": {
+        "repo_root": { "type": "string", "minLength": 1 },
+        "module": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "resource": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,29}$" },
+              "type": {
+                "type": "string",
+                "enum": ["string", "integer", "bigint", "boolean", "decimal", "text", "date", "timestamp", "json"]
+              },
+              "nullable": { "type": "boolean", "default": false },
+              "unique": { "type": "boolean", "default": false },
+              "comment": { "type": "string" }
+            }
+          }
+        },
+        "run_contract_build": { "type": "boolean", "default": true }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "plan": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "plan_id",
+            "module",
+            "resource",
+            "base_head",
+            "read_set",
+            "write_set",
+            "files",
+            "run_contract_build"
+          ],
+          "properties": {
+            "plan_id": { "type": "string", "minLength": 1 },
+            "module": { "type": "string" },
+            "resource": { "type": "string" },
+            "base_head": { "type": "string" },
+            "read_set": {
+              "type": "object",
+              "additionalProperties": { "type": ["string", "null"] }
+            },
+            "write_set": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "action", "generated", "reason"],
+                "properties": {
+                  "path": { "type": "string" },
+                  "action": { "type": "string", "enum": ["create", "update", "delete"] },
+                  "generated": { "type": "boolean" },
+                  "reason": { "type": "string" }
+                }
+              }
+            },
+            "run_contract_build": { "type": "boolean" }
+          }
+        },
+        "error": { "$ref": "#/$defs/error" }
+      }
+    }
+  },
+  "$defs": {
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "context": { "type": "object" }
+      }
+    }
+  }
+}

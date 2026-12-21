@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sandadmin.dev/schemas/crud-mcp/apply_crud.schema.json",
+  "title": "apply_crud",
+  "description": "在独占写锁与白名单保护下原子应用 CRUD 候选变更并持久化运行清单（冻结）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["input", "output"],
+  "properties": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo_root", "plan_id"],
+      "properties": {
+        "repo_root": { "type": "string", "minLength": 1 },
+        "plan_id": { "type": "string", "minLength": 1 },
+        "dry_run": { "type": "boolean", "default": false }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["run_id", "plan_id", "status", "idempotent", "applied_files", "manifest_path", "message"],
+          "properties": {
+            "run_id": { "type": "string" },
+            "plan_id": { "type": "string" },
+            "status": {
+              "type": "string",
+              "enum": ["applied", "failed", "recovery_required"]
+            },
+            "idempotent": { "type": "boolean" },
+            "applied_files": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "manifest_path": { "type": "string" },
+            "message": { "type": "string" }
+          }
+        },
+        "error": { "$ref": "#/$defs/error" }
+      }
+    }
+  },
+  "$defs": {
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "context": { "type": "object" }
+      }
+    }
+  }
+}
