@@ -3,6 +3,7 @@ import '@douyinfe/semi-ui/react19-adapter';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -60,6 +61,41 @@ describe('KnowledgePage', () => {
     expect(screen.getByText('2316')).toBeInTheDocument();
     expect(screen.getAllByText('启用').length).toBeGreaterThan(0);
     expect(screen.getByText('停用')).toBeInTheDocument();
+  });
+
+
+  it('不依赖对话权限接口加载集合', async () => {
+    setToken('mock-admin-token');
+    let agentCalls = 0;
+    server.use(
+      http.get('/api/admin/v1/ai/agents', () => {
+        agentCalls += 1;
+        return HttpResponse.json({ code: 'OK', data: { items: [] }, request_id: 'test' });
+      }),
+    );
+
+    renderPage();
+
+    expect(await screen.findByText('示例产品手册库')).toBeInTheDocument();
+    expect(agentCalls).toBe(0);
+  });
+
+  it('没有获准知识库作用域时显示空态而不是错误页', async () => {
+    setToken('mock-admin-token');
+    server.use(
+      http.get('/api/admin/v1/ai/knowledge/collections', () =>
+        HttpResponse.json(
+          { code: 'PERMISSION_DENIED', message: '你没有权限做这个操作', request_id: 'test' },
+          { status: 403 },
+        ),
+      ),
+    );
+
+    renderPage();
+
+    expect(await screen.findByText('还没有知识库集合')).toBeInTheDocument();
+    expect(screen.getByText('业务插件登记知识库并授权助手后，会在这里显示。')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
   });
 
   it('按关键词筛选集合并显示清晰空态', async () => {
