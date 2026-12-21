@@ -19,23 +19,28 @@ final readonly class ReadinessReport
         public ?string $currentMigration,
         public ?string $expectedMigration,
         public bool $idGenerator = false,
+        public ?bool $runtimeBudget = null,
     ) {
     }
 
     public static function unavailable(): self
     {
-        return new self(false, false, false, 0, 0, null, null, false);
+        return new self(false, false, false, 0, 0, null, null, false, null);
     }
 
     public function ready(): bool
     {
-        return $this->database && $this->migrations && $this->redis !== false && $this->idGenerator;
+        return $this->database
+            && $this->migrations
+            && $this->redis !== false
+            && $this->idGenerator
+            && $this->runtimeBudget !== false;
     }
 
     /** @return array<string, array<string, mixed>> */
     public function checks(): array
     {
-        return [
+        $checks = [
             'database' => ['status' => $this->database ? 'ok' : 'fail'],
             'redis' => ['status' => $this->redis === null ? 'disabled' : ($this->redis ? 'ok' : 'fail')],
             'migration' => [
@@ -47,5 +52,10 @@ final readonly class ReadinessReport
             ],
             'id_generator' => ['status' => $this->idGenerator ? 'ok' : 'fail'],
         ];
+        if ($this->runtimeBudget !== null) {
+            $checks['runtime_budget'] = ['status' => $this->runtimeBudget ? 'ok' : 'fail'];
+        }
+
+        return $checks;
     }
 }

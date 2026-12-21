@@ -12,28 +12,29 @@ use Sandadmin\Application\Error\ErrorText;
 /** 网页向导与命令行安装器共用的安装互斥锁和完成锁。 */
 final class SetupLock
 {
-    public static function completionPath(string $serverRoot): string
+    public static function completionPath(string $serverRoot, ?SetupLayout $layout = null): string
     {
-        return $serverRoot . '/runtime/install.lock';
+        return ($layout ?? SetupLayout::fromServerRoot($serverRoot))->installLockPath();
     }
 
-    public static function completionExists(string $serverRoot): bool
+    public static function completionExists(string $serverRoot, ?SetupLayout $layout = null): bool
     {
-        return is_file(self::completionPath($serverRoot));
+        return is_file(self::completionPath($serverRoot, $layout));
     }
 
     /**
      * 返回已加锁的文件对象；对象离开作用域关闭后系统会释放文件锁。
      * 已有另一个安装在执行时返回 null。
      */
-    public static function acquireInstalling(string $serverRoot): ?\SplFileObject
+    public static function acquireInstalling(string $serverRoot, ?SetupLayout $layout = null): ?\SplFileObject
     {
-        $runtime = $serverRoot . '/runtime';
+        $resolved = $layout ?? SetupLayout::fromServerRoot($serverRoot);
+        $runtime = $resolved->runtimeRoot;
         if (!is_dir($runtime) && !@mkdir($runtime, 0775, true) && !is_dir($runtime)) {
             throw new \RuntimeException(ErrorText::detail('setup_runtime_create_failed'));
         }
         try {
-            $handle = new \SplFileObject($runtime . '/installing.lock', 'c');
+            $handle = new \SplFileObject($resolved->installingLockPath(), 'c');
         } catch (\Throwable) {
             throw new \RuntimeException(ErrorText::detail('setup_install_lock_failed'));
         }
@@ -49,7 +50,7 @@ final class SetupLock
         $handle->flock(LOCK_UN);
     }
 
-    public static function writeCompletion(string $serverRoot, int $userId): void
+    public static function writeCompletion(string $serverRoot, int $userId, ?SetupLayout $layout = null): void
     {
         $payload = json_encode([
             'installed_at' => gmdate('c'),
@@ -59,6 +60,6 @@ final class SetupLock
         if (!is_string($payload)) {
             throw new \RuntimeException(ErrorText::detail('setup_lock_encode_failed'));
         }
-        SetupEnvironment::writePrivateFile(self::completionPath($serverRoot), $payload . "\n");
+        SetupEnvironment::writePrivateFile(self::completionPath($serverRoot, $layout), $payload . "\n");
     }
 }

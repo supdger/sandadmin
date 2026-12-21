@@ -37,18 +37,28 @@ final class ReadinessChecker
     /** @var Closure(): bool */
     private readonly Closure $idGeneratorProbe;
 
+    /** @var Closure(): bool|null null 表示未启用运行预算就绪探针 */
+    private readonly ?Closure $budgetProbe;
+
     /**
      * @param callable(): bool $databaseProbe
      * @param callable(): array{ok: bool, applied: int, pending: int, current: ?string, expected: ?string} $migrationProbe
      * @param callable(): bool|null $redisProbe
      * @param callable(): bool|null $idGeneratorProbe 测试注入；空读当前 worker 的唯一发号许可
+     * @param callable(): bool|null $budgetProbe 可选连接预算与装配就绪探针
      */
-    public function __construct(callable $databaseProbe, callable $migrationProbe, ?callable $redisProbe, ?callable $idGeneratorProbe = null)
-    {
+    public function __construct(
+        callable $databaseProbe,
+        callable $migrationProbe,
+        ?callable $redisProbe,
+        ?callable $idGeneratorProbe = null,
+        ?callable $budgetProbe = null,
+    ) {
         $this->databaseProbe = Closure::fromCallable($databaseProbe);
         $this->migrationProbe = Closure::fromCallable($migrationProbe);
         $this->redisProbe = $redisProbe === null ? null : Closure::fromCallable($redisProbe);
         $this->idGeneratorProbe = $idGeneratorProbe === null ? self::defaultIdGeneratorReady(...) : Closure::fromCallable($idGeneratorProbe);
+        $this->budgetProbe = $budgetProbe === null ? null : Closure::fromCallable($budgetProbe);
     }
 
     /** 发号许可与存量编号策略作为同一组运行依赖同步校验，缺一即未就绪。 */
@@ -151,6 +161,15 @@ final class ReadinessChecker
             $idGenerator = false;
         }
 
+        $runtimeBudget = null;
+        if ($this->budgetProbe instanceof Closure) {
+            try {
+                $runtimeBudget = ($this->budgetProbe)() === true;
+            } catch (\Throwable) {
+                $runtimeBudget = false;
+            }
+        }
+
         return new ReadinessReport(
             $database,
             $redis,
@@ -160,6 +179,7 @@ final class ReadinessChecker
             is_string($migration['current']) ? $migration['current'] : null,
             is_string($migration['expected']) ? $migration['expected'] : null,
             $idGenerator,
+            $runtimeBudget,
         );
     }
 

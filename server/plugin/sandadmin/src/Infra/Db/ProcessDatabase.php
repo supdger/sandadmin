@@ -55,10 +55,18 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
 
     private bool $verified = false;
 
+    private bool $hasConnected = false;
+
+    /** @var null|\Closure(array<array-key, mixed>, string, DatabaseSessionGeneration, ?SqlObserverInterface, string, bool): \PDO */
+    private readonly ?\Closure $connector;
+
+    private readonly bool $requireWritable;
+
     /**
      * @param array<array-key, mixed> $databaseConfig 活动数据库连接配置形状
-     * @param string $purpose 连接用途：runtime 或 migration
+     * @param string $purpose 连接用途：runtime、migration 或 replica
      * @param string $connectionName 观测日志里的有界逻辑连接键，不是 DSN 或凭据
+     * @param null|\Closure(array<array-key, mixed>, string, DatabaseSessionGeneration, ?SqlObserverInterface, string, bool): \PDO $connector 连接建立器，测试注入
      */
     public function __construct(
         array $databaseConfig,
@@ -66,6 +74,8 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         private readonly ?SqlObserverInterface $sqlObserver = null,
         private readonly string $connectionName = 'default',
         private readonly ?MetricsRegistry $metrics = null,
+        ?\Closure $connector = null,
+        ?bool $requireWritable = null,
     ) {
         try {
             $normalized = DatabaseConfig::normalize($databaseConfig);
@@ -82,6 +92,8 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         }
         $this->databaseConfig = $databaseConfig;
         $this->purpose = $purpose;
+        $this->connector = $connector;
+        $this->requireWritable = $requireWritable ?? ($purpose !== DatabaseSession::PURPOSE_REPLICA);
         $this->driver = $normalized['driver'];
         $this->host = $normalized['host'];
         $this->port = $normalized['port'];
@@ -191,6 +203,21 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
     public function generation(): int
     {
         return $this->generation;
+    }
+
+    public function isBroken(): bool
+    {
+        return $this->broken;
+    }
+
+    public function isConnected(): bool
+    {
+        return $this->pdo instanceof \PDO && !$this->broken;
+    }
+
+    public function requiresWritable(): bool
+    {
+        return $this->requireWritable;
     }
 
     /** 执行单元或进程收尾时显式关闭物理连接；DBAL 外壳仍是稳定代理对象。 */
@@ -329,10 +356,10 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         }
     }
 
-    /** 记录底层异常；只有连接类故障才把连接标记为待重建。 */
+    /** 记录底层异常；连接故障或写连接主备降级只读时将连接标记为待重建。 */
     public function noteException(\PDOException $error): void
     {
-        if (PdoError::isConnectionFailure($error)) {
+        if (PdoError::isConnectionFailure($error) || ($this->requireWritable && PdoError::isReadOnlyFailover($error))) {
             $this->broken = true;
         }
         $this->metrics?->increment('sandadmin_db_errors_total', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()]);
@@ -340,6 +367,9 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
 
     private function ensureConnected(): void
     {
+        if ($this->purpose === DatabaseSession::PURPOSE_MIGRATION && $this->broken) {
+            throw new \RuntimeException('迁移物理连接已中断，禁止自动重连');
+        }
         if (!$this->pdo instanceof \PDO || $this->broken) {
             $this->connect();
             $this->verified = true;
@@ -353,6 +383,9 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
             }
         } catch (\PDOException $error) {
             $this->noteException($error);
+            if ($this->purpose === DatabaseSession::PURPOSE_MIGRATION) {
+                throw new \RuntimeException('迁移物理连接探活失败，禁止自动重连', 0, $error);
+            }
             if (!$this->broken) {
                 throw $error;
             }
@@ -363,15 +396,38 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
 
     private function connect(): void
     {
+        $isReconnect = $this->hasConnected;
+        $startedAt = microtime(true);
         $this->discard();
-        $this->pdo = DatabaseStartupCheck::connect(
-            $this->databaseConfig,
-            $this->purpose,
-            $this,
-            $this->sqlObserver,
-            $this->connectionName,
-        );
+        $this->pdo = $this->connector instanceof \Closure
+            ? ($this->connector)(
+                $this->databaseConfig,
+                $this->purpose,
+                $this,
+                $this->sqlObserver,
+                $this->connectionName,
+                $this->requireWritable,
+            )
+            : DatabaseStartupCheck::connect(
+                $this->databaseConfig,
+                $this->purpose,
+                $this,
+                $this->sqlObserver,
+                $this->connectionName,
+                $this->requireWritable,
+            );
+        $this->hasConnected = true;
         $this->metrics?->increment('sandadmin_db_connects_total', ['driver' => $this->driver]);
+        if ($isReconnect) {
+            $elapsed = max(0.0, microtime(true) - $startedAt);
+            $this->metrics?->increment('sandadmin_db_reconnects_total', ['driver' => $this->driver]);
+            $this->metrics?->observe(
+                'sandadmin_db_reconnect_duration_seconds',
+                $elapsed,
+                [0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 3.0, 5.0],
+                ['driver' => $this->driver],
+            );
+        }
         $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 1.0);
         $this->generation++;
         $this->broken = false;

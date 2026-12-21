@@ -550,6 +550,30 @@ final class SetupEnvironment
     }
 
     /**
+     * 检查传入的 .env 键值表是否混入固定框架配置项（违反「.env 只放环境差异项」铁律）。
+     * 返回不该出现在 .env 中的非法键名列表。
+     *
+     * @param array<string, string> $values
+     * @return list<string>
+     */
+    public static function forbiddenEnvKeys(array $values): array
+    {
+        $forbidden = [];
+        foreach (array_keys($values) as $key) {
+            if (in_array($key, [
+                'SAND_ADMIN_TOTP_REQUIRED',
+                'SAND_SECURITY_LOG_RETENTION_DAYS',
+                'SAND_SKIP_SIGNATURE_VERIFY',
+                'SAND_ALLOW_UNSIGNED_PLUGIN',
+            ], true)) {
+                $forbidden[] = $key;
+            }
+        }
+
+        return $forbidden;
+    }
+
+    /**
      * @param array<string, string> $values
      * @return list<string>
      */

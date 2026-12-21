@@ -361,7 +361,7 @@ final class SqlDialect
                 'SET SESSION lock_timeout = 5000',
                 'SET SESSION statement_timeout = ' . $statementTimeout,
             ];
-            if ($purpose === DatabaseSession::PURPOSE_RUNTIME) {
+            if ($purpose !== DatabaseSession::PURPOSE_MIGRATION) {
                 $statements[] = 'SET SESSION idle_in_transaction_session_timeout = 10000';
             }
 

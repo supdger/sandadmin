@@ -8,6 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Sandadmin\Infra\Observability\MetricsRegistry;
+use Sandadmin\Infra\Observability\WorkerMonitor;
+use Sandadmin\Infra\Runtime\ProcessRecycle;
+use Sandadmin\Infra\Runtime\WorkerDrain;
 use Sandadmin\Infra\Runtime\WorkerRecycleHistory;
 use support\Container;
 use support\Request;
@@ -20,6 +23,9 @@ final class MetricsController
         private readonly ?MetricsRegistry $registry = null,
         private readonly ?string $token = null,
         private readonly ?WorkerRecycleHistory $history = null,
+        private readonly ?WorkerMonitor $monitor = null,
+        private readonly ?ProcessRecycle $recycle = null,
+        private readonly ?WorkerDrain $drain = null,
     ) {
     }
 
@@ -29,9 +35,8 @@ final class MetricsController
             return new Response(403, ['Content-Type' => 'text/plain; charset=utf-8'], "forbidden\n");
         }
         $registry = $this->registry ?? $this->sharedRegistry();
-        $pid = function_exists('posix_getpid') ? posix_getpid() : 0;
-        $registry->setGauge('sandadmin_worker_memory_bytes', ['worker_pid' => (string) $pid], (float) memory_get_usage(true));
-        $registry->setGauge('sandadmin_worker_memory_peak_bytes', ['worker_pid' => (string) $pid], (float) memory_get_peak_usage(true));
+        $monitor = $this->monitor ?? new WorkerMonitor();
+        $monitor->publishMetrics($registry, $this->recycle, $this->drain);
         $this->applyRecycleTotals($registry);
 
         return new Response(200, [

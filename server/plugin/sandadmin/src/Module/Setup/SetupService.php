@@ -35,6 +35,8 @@ final class SetupService
     /** @var Closure(array<string, string>, string, string, string, string): array{created:bool,username:string,user_id:int|null,existing_username:string|null} */
     private readonly Closure $createAdmin;
 
+    private readonly SetupLayout $layout;
+
     /**
      * @param null|Closure(array<string, string>): PDO $connectDatabase 测试注入
      * @param null|Closure(array<string, string>, string): int $runMigration 测试注入
@@ -47,10 +49,12 @@ final class SetupService
         ?Closure $runMigration = null,
         ?Closure $signalReload = null,
         ?Closure $createAdmin = null,
+        ?SetupLayout $layout = null,
     ) {
         if (trim($serverRoot) === '') {
             throw new \InvalidArgumentException(ErrorText::detail('setup_server_root_required'));
         }
+        $this->layout = $layout ?? SetupLayout::fromServerRoot($serverRoot);
         $this->connectDatabase = $connectDatabase ?? self::connectRuntimeDatabase(...);
         $this->runMigration = $runMigration ?? self::runRuntimeMigration(...);
         $this->signalReload = $signalReload ?? self::signalRuntimeReload(...);
@@ -125,10 +129,15 @@ final class SetupService
         return $this->serverRoot;
     }
 
+    public function layout(): SetupLayout
+    {
+        return $this->layout;
+    }
+
     /** 校验一次性安装令牌；不匹配或令牌文件不存在一律 fail-closed 返回 403。 */
     public function verifySetupToken(#[\SensitiveParameter] string $token): void
     {
-        if (!SetupToken::verify($this->serverRoot, $token)) {
+        if (!SetupToken::verify($this->serverRoot, $token, $this->layout)) {
             throw new SetupException(
                 ErrorText::detail('setup_token_invalid'),
                 ErrorCodeRegistry::SETUP_TOKEN_INVALID,
@@ -140,7 +149,7 @@ final class SetupService
     /** 是否已写入安装完成锁（runtime/install.lock）。 */
     public function hasInstallLock(): bool
     {
-        return SetupLock::completionExists($this->serverRoot);
+        return SetupLock::completionExists($this->serverRoot, $this->layout);
     }
 
     /** 未落安装锁且存在既有配置时，状态检查才需要探测数据库，也代表可能处于安装中断待恢复状态。 */
@@ -159,7 +168,7 @@ final class SetupService
      */
     public function status(bool $probeDb = true): array
     {
-        if (SetupLock::completionExists($this->serverRoot)) {
+        if (SetupLock::completionExists($this->serverRoot, $this->layout)) {
             return [
                 'installed' => true,
                 'lock_exists' => true,
@@ -196,7 +205,7 @@ final class SetupService
      */
     public function isInstalled(): bool
     {
-        if (SetupLock::completionExists($this->serverRoot)) {
+        if (SetupLock::completionExists($this->serverRoot, $this->layout)) {
             return true;
         }
 
@@ -247,8 +256,7 @@ final class SetupService
             ];
         }
 
-        $runtimePath = $this->serverRoot . '/runtime';
-        $runtimeWritable = is_dir($runtimePath) ? is_writable($runtimePath) : is_writable($this->serverRoot);
+        $runtimeWritable = $this->layout->isRuntimeWritable();
         $items[] = [
             'key' => 'runtime_writable',
             'name' => ErrorText::detail('setup_runtime_writable_name'),
@@ -256,8 +264,8 @@ final class SetupService
             'detail' => ErrorText::detail($runtimeWritable ? 'setup_runtime_writable_ok' : 'setup_runtime_writable_fail'),
         ];
 
-        // 原子替换 .env 需要先在同目录写临时文件，所以这里必须检查目录而不是只检查已有文件。
-        $envWritable = is_writable($this->serverRoot);
+        // 原子替换 .env 需要先在目标目录写临时文件；只读宿主可通过独立可写卷挂载 SANDADMIN_ENV_FILE。
+        $envWritable = $this->layout->isEnvWritable();
         $items[] = [
             'key' => 'config_writable',
             'name' => ErrorText::detail('setup_config_writable_name'),
@@ -312,7 +320,7 @@ final class SetupService
         $siteOrigin = $this->siteOriginInput($body);
 
         try {
-            $lockHandle = SetupLock::acquireInstalling($this->serverRoot);
+            $lockHandle = SetupLock::acquireInstalling($this->serverRoot, $this->layout);
         } catch (\RuntimeException $error) {
             throw new SetupException($error->getMessage(), ErrorCodeRegistry::VALIDATION_FAILED, 422);
         }
@@ -342,6 +350,13 @@ final class SetupService
             $this->assertSupportedVersion($pdo, $version);
             unset($pdo);
 
+            if (!$this->layout->isEnvWritable()) {
+                throw new SetupException(
+                    ErrorText::detail('setup_config_writable_fail'),
+                    ErrorCodeRegistry::VALIDATION_FAILED,
+                    422,
+                );
+            }
             $renderedEnv = SetupEnvironment::renderEnv($env);
             SetupEnvironment::writePrivateFile($envPath, $renderedEnv);
             $migrationDone = false;
@@ -368,8 +383,8 @@ final class SetupService
                 if (!is_int($userId) || $userId <= 0) {
                     throw new \RuntimeException(ErrorText::detail('setup_admin_id_missing'));
                 }
-                SetupLock::writeCompletion($this->serverRoot, $userId);
-                SetupToken::destroy($this->serverRoot);
+                SetupLock::writeCompletion($this->serverRoot, $userId, $this->layout);
+                SetupToken::destroy($this->serverRoot, $this->layout);
             } catch (SetupException $error) {
                 if (!$migrationDone) {
                     $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
@@ -416,7 +431,7 @@ final class SetupService
      */
     private function assertNotInstalled(): void
     {
-        if (SetupLock::completionExists($this->serverRoot)) {
+        if (SetupLock::completionExists($this->serverRoot, $this->layout)) {
             throw new SetupException(
                 ErrorText::forCode(ErrorCodeRegistry::SETUP_ALREADY_INSTALLED),
                 ErrorCodeRegistry::SETUP_ALREADY_INSTALLED,
@@ -849,7 +864,7 @@ final class SetupService
 
     private function envPath(): string
     {
-        return $this->serverRoot . '/.env';
+        return $this->layout->envFile;
     }
 
     private function restoreEnv(string $envPath, ?string $previousEnv, string $renderedEnv): void

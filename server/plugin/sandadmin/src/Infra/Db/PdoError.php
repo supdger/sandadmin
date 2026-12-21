@@ -41,6 +41,29 @@ final class PdoError
             || str_contains($message, 'lost connection');
     }
 
+    /** 主备切换导致原主库降级只读时的错误识别，供写连接触发重建路由。 */
+    public static function isReadOnlyFailover(\PDOException $error): bool
+    {
+        if (self::sqlState($error) === '25006') {
+            return true;
+        }
+        $info = $error->errorInfo;
+        if (is_array($info)) {
+            $code = $info[1] ?? null;
+            if (is_string($code) && preg_match('/^\d+$/', $code) === 1) {
+                $code = (int) $code;
+            }
+            if (is_int($code) && in_array($code, [1290, 1836], true)) {
+                return true;
+            }
+        }
+        $message = strtolower($error->getMessage());
+
+        return str_contains($message, 'read-only transaction')
+            || str_contains($message, 'super_read_only')
+            || str_contains($message, 'running with the --read-only option');
+    }
+
     /** MySQL 连接故障常报 HY000，需要按错误信息的驱动错误码再分类。 */
     private static function isMysqlConnectionError(\PDOException $error): bool
     {
