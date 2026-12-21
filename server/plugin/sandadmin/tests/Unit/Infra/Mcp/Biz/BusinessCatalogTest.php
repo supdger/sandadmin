@@ -86,6 +86,20 @@ final class BusinessCatalogTest extends TestCase
         }
     }
 
+    public function testRoleDeleteDoesNotAdvertiseReplacement(): void
+    {
+        foreach (BusinessCatalog::entries() as $entry) {
+            if ($entry['name'] !== 'biz_role_delete') {
+                continue;
+            }
+            $properties = $entry['input']['properties'] ?? [];
+            self::assertIsArray($properties);
+            self::assertArrayNotHasKey('replacement_role_id', $properties);
+            return;
+        }
+        self::fail('biz_role_delete 未登记');
+    }
+
     public function testEveryExecutableOperationHasDispatchPermission(): void
     {
         $dispatched = BizDispatch::permissionOptions();
