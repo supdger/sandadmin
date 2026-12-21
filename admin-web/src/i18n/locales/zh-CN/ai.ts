@@ -10,7 +10,7 @@ export default {
   renameFailed: '名称没能保存',
   deleteFailed: '会话没能删除',
   sendFailed: '消息没能发送',
-  retry: '重试',
+  retry: '重试上一问',
   loadMore: '加载更多',
   loadingMore: '正在加载…',
   rename: '重命名',
@@ -27,6 +27,12 @@ export default {
   providerEmpty: '还没有可用模型',
   providerHint: '新会话会使用这里选中的模型',
   providerLoadFailed: '模型列表没能加载出来，已有会话仍可继续',
+  providerOnboarding: {
+    title: '先配置一个模型供应商',
+    description: '现在还没有启用的模型供应商。配置好后，对话和知识库能力就能直接使用。',
+    required: '只需填：名称、供应商类型、接口地址、模型名称和 API Key。',
+    action: '去配置模型供应商',
+  },
   agentLabel: '领域 Agent',
   agentEmpty: '还没有可用 Agent',
   agentHint: '新会话会绑定这里选中的 Agent',
@@ -50,6 +56,13 @@ export default {
   knowledge: '知识来源（{{count}}）',
   knowledgeEmpty: '没有摘要',
   knowledgeScore: '相关度 {{score}}',
+  viewOriginal: '查看原文',
+  originalTitle: '引用切片原文',
+  originalFailed: '原文没能加载出来',
+  collectionLabel: '知识库',
+  documentLabel: '文档',
+  chunkLabel: '切片',
+  networkError: '网络连接断了，请检查网络后重试',
   roles: {
     user: '我',
     assistant: 'SandAI',
@@ -61,5 +74,6 @@ export default {
   a2ui: {
     empty: '卡片内容为空',
     unsafe: '这条交互卡片含有不允许的内容，已被安全拦截',
+    renderFailed: '这张交互卡片渲染失败，已安全隐藏，不影响对话内容',
   },
 } as const;

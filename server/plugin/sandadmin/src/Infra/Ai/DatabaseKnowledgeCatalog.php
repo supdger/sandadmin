@@ -14,6 +14,7 @@ use Sandadmin\Domain\Ai\AiIdSource;
 use Sandadmin\Domain\Ai\AiKnowledgeCatalog;
 use Sandadmin\Domain\Ai\AiKnowledgeCollection;
 use Sandadmin\Domain\Ai\AiKnowledgeQuery;
+use Sandadmin\Infra\Db\Row;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Task\Clock;
 
@@ -124,6 +125,64 @@ final class DatabaseKnowledgeCatalog implements AiKnowledgeCatalog
         $rows = $this->connection->fetchAllAssociative($sql . ' ORDER BY c.id LIMIT 500', $params);
 
         return array_map(self::collection(...), $rows);
+    }
+
+    public function listDocuments(int $orgId, int $collectionId): array
+    {
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT id, source_key, title, source_uri, chunk_count, version, create_time, update_time'
+            . ' FROM sand_ai_knowledge_document WHERE org_id = :org AND collection_id = :collection AND delete_time IS NULL'
+            . ' ORDER BY id DESC LIMIT 100',
+            ['org' => $orgId, 'collection' => $collectionId],
+        );
+        $items = [];
+        foreach ($rows as $row) {
+            $typed = new Row($row);
+            $items[] = [
+                'id' => (string) $typed->int('id'),
+                'source_key' => $typed->string('source_key'),
+                'title' => $typed->string('title'),
+                'source_uri' => $typed->string('source_uri'),
+                'chunk_count' => $typed->int('chunk_count'),
+                'version' => $typed->int('version'),
+                'create_time' => $this->dialect()->formatTime($typed->dateTime('create_time')),
+                'update_time' => $this->dialect()->formatTime($typed->dateTime('update_time')),
+            ];
+        }
+
+        return $items;
+    }
+
+    public function readChunk(int $orgId, int $chunkId): ?array
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT c.id, c.collection_id, c.document_id, c.seq, c.content, c.token_count, c.create_time,'
+            . ' d.title AS document_title, d.source_uri, k.name AS collection_name, k.title AS collection_title, k.scope'
+            . ' FROM sand_ai_knowledge_chunk c'
+            . ' INNER JOIN sand_ai_knowledge_document d ON d.id = c.document_id AND d.org_id = c.org_id'
+            . ' INNER JOIN sand_ai_knowledge_collection k ON k.id = c.collection_id AND k.org_id = c.org_id'
+            . ' WHERE c.id = :chunk AND c.org_id = :org AND d.delete_time IS NULL AND k.delete_time IS NULL',
+            ['chunk' => $chunkId, 'org' => $orgId],
+        );
+        if (!is_array($row)) {
+            return null;
+        }
+        $typed = new Row($row);
+
+        return [
+            'id' => (string) $typed->int('id'),
+            'document_id' => (string) $typed->int('document_id'),
+            'collection_id' => (string) $typed->int('collection_id'),
+            'seq' => $typed->int('seq'),
+            'content' => $typed->string('content'),
+            'token_count' => $typed->int('token_count'),
+            'create_time' => $this->dialect()->formatTime($typed->dateTime('create_time')),
+            'document_title' => $typed->string('document_title'),
+            'source_uri' => $typed->string('source_uri'),
+            'collection_name' => $typed->string('collection_name'),
+            'collection_title' => $typed->string('collection_title'),
+            'scope' => $typed->string('scope'),
+        ];
     }
 
     /** @param array<string, mixed> $row */

@@ -16,6 +16,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
 
+import { listAiProviderOptions } from '@/api/v1/ai';
 import {
   listKnowledgeCollections,
   searchKnowledge,
@@ -24,11 +25,15 @@ import {
   type KnowledgeHit,
 } from '@/api/v1/knowledge';
 import { AdminErrorNotice } from '@/components/AdminErrorNotice';
+import { AiProviderOnboarding } from '@/components/ai/AiProviderOnboarding';
 import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
 import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage } from '@/lib/adminError';
+
+import { highlightKeywords } from './highlightText';
+import { KnowledgeDocumentPanel } from './KnowledgeDocumentPanel';
 
 const LIMIT_OPTIONS = [5, 10, 20];
 
@@ -66,6 +71,7 @@ export function KnowledgePage() {
   const { t } = useTranslation('knowledge');
   const queryClient = useQueryClient();
   const canSearch = useCan('ai:knowledge:search');
+  const canIngest = useCan('ai:knowledge-document:create');
 
   const [scope, setScope] = useState('');
   const [keyword, setKeyword] = useState('');
@@ -77,6 +83,11 @@ export function KnowledgePage() {
   const collectionsQuery = useQuery({
     queryKey: ['v1', 'ai-knowledge-collections', scope || 'all'],
     queryFn: () => listKnowledgeCollections(scope || undefined),
+  });
+  const providersQuery = useQuery({
+    queryKey: ['ai', 'provider-options'],
+    queryFn: listAiProviderOptions,
+    retry: 1,
   });
 
   const collections = useMemo(() => collectionsQuery.data?.items ?? [], [collectionsQuery.data]);
@@ -189,6 +200,7 @@ export function KnowledgePage() {
     },
   ];
 
+  const searchedQuery = search.variables?.query ?? queryText;
   const hitColumns: ColumnProps<KnowledgeHit>[] = [
     { title: t('searchPanel.columns.index'), dataIndex: 'index', width: 70 },
     {
@@ -211,12 +223,13 @@ export function KnowledgePage() {
       title: t('searchPanel.columns.snippet'),
       dataIndex: 'snippet',
       render: (value) => (
-        <Typography.Paragraph style={{ margin: 0 }}>{String(value ?? '')}</Typography.Paragraph>
+        <Typography.Paragraph style={{ margin: 0 }}>{highlightKeywords(String(value ?? ''), searchedQuery)}</Typography.Paragraph>
       ),
     },
   ];
 
   const hasCollectionFilter = scope !== '' || keyword.trim() !== '';
+  const showProviderOnboarding = providersQuery.isSuccess && (providersQuery.data?.items.length ?? 0) === 0;
 
   return (
     <div className="flex flex-col gap-4">
@@ -229,6 +242,8 @@ export function KnowledgePage() {
           </Button>
         }
       />
+
+      {showProviderOnboarding ? <AiProviderOnboarding /> : null}
 
       <Card title={t('collections.title')}>
         <div className="flex flex-col gap-4">
@@ -281,6 +296,8 @@ export function KnowledgePage() {
           )}
         </div>
       </Card>
+
+      <KnowledgeDocumentPanel collections={collections} canIngest={canIngest} />
 
       <div id="knowledge-search-panel">
         <Card title={t('searchPanel.title')}>

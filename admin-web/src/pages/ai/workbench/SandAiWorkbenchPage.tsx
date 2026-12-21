@@ -20,6 +20,7 @@ import {
   type AiToolResultEvent,
   type AiToolStartEvent,
 } from '@/api/v1/ai';
+import { AiProviderOnboarding } from '@/components/ai/AiProviderOnboarding';
 import { A2uiRenderer } from '@/components/a2ui/A2uiRenderer';
 import { applyA2uiMessage } from '@/components/a2ui/surface';
 import type { A2uiActionDispatch, A2uiSurfaceMap, JsonObject } from '@/components/a2ui/types';
@@ -39,6 +40,28 @@ import { ToolCallList, type ToolCallProgress } from './ToolCallList';
 
 const PAGE_SIZE = 20;
 const EMPTY_SURFACE_MAP: A2uiSurfaceMap = {};
+const CONVERSATION_STORAGE_KEY = 'sandai.workbench.conversationId';
+
+function readStoredConversationId(): string | null {
+  try {
+    const value = window.localStorage.getItem(CONVERSATION_STORAGE_KEY);
+    return value && /^[1-9][0-9]{0,18}$/.test(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredConversationId(conversationId: string | null): void {
+  try {
+    if (conversationId === null) {
+      window.localStorage.removeItem(CONVERSATION_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(CONVERSATION_STORAGE_KEY, conversationId);
+    }
+  } catch {
+    // 无痕模式禁用本地存储时，仅失去刷新保留会话这个增强体验。
+  }
+}
 
 interface RetryTurn {
   content: string;
@@ -102,7 +125,7 @@ export function SandAiWorkbenchPage() {
   const canRenameConversation = useCan('ai:conversation:update');
   const canDeleteConversation = useCan('ai:conversation:delete');
   const canChat = useCan('ai:conversation:chat');
-  const [chosenConversationId, setSelectedId] = useState<string | null>(null);
+  const [chosenConversationId, setSelectedId] = useState<string | null>(() => readStoredConversationId());
   const [chosenProviderId, setSelectedProviderId] = useState<string | null>(null);
   const [chosenAgentKey, setChosenAgentKey] = useState<string | null>(null);
   const [input, setInput] = useState('');
@@ -326,7 +349,7 @@ export function SandAiWorkbenchPage() {
       }
     } catch (error) {
       if (alive()) {
-        setStreamNotice(adminErrorMessage(error, t('sendFailed')));
+        setStreamNotice(error instanceof TypeError ? t('networkError') : adminErrorMessage(error, t('sendFailed')));
         setRetryTurn(retry);
       }
     } finally {
@@ -381,6 +404,10 @@ export function SandAiWorkbenchPage() {
     [],
   );
 
+  useEffect(() => {
+    writeStoredConversationId(selectedId);
+  }, [selectedId]);
+
   const providerOptions = enabledProviders.map((provider) => ({
     value: provider.id,
     label: `${provider.name} · ${provider.model}`,
@@ -391,6 +418,7 @@ export function SandAiWorkbenchPage() {
   }));
 
   const canUseWorkbench = !conversationsQuery.isError;
+  const showProviderOnboarding = providersQuery.isSuccess && enabledProviders.length === 0;
 
   return (
     <div className="flex h-full flex-col gap-4">
@@ -433,6 +461,8 @@ export function SandAiWorkbenchPage() {
         }
       />
 
+      {showProviderOnboarding ? <AiProviderOnboarding /> : null}
+
       {conversationsQuery.isError ? (
         <ErrorState
           kind="error"
@@ -463,7 +493,14 @@ export function SandAiWorkbenchPage() {
 
           <Card className="flex min-h-[560px] min-w-0 flex-col" bodyStyle={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 }}>
             <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pb-4">
-              {messagesQuery.isPending && selectedId ? (
+              {messagesQuery.isError ? (
+                <ErrorState
+                  kind="error"
+                  error={messagesQuery.error}
+                  onRetry={() => void messagesQuery.refetch()}
+                  showHome={false}
+                />
+              ) : messagesQuery.isPending && selectedId ? (
                 <Typography.Text type="tertiary">{t('loadingMore')}</Typography.Text>
               ) : messages.length === 0 && !draft && !pendingUserMessage ? (
                 <Empty title={t('emptyMessages')} />

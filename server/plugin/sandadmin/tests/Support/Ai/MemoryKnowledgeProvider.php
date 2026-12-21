@@ -14,6 +14,7 @@ use Sandadmin\Domain\Ai\AiKnowledgeHit;
 use Sandadmin\Domain\Ai\AiKnowledgeProvider;
 use Sandadmin\Domain\Ai\AiKnowledgeQuery;
 use Sandadmin\Domain\Ai\AiKnowledgeReceipt;
+use Sandadmin\Domain\Ai\AiKnowledgeReplaceException;
 use Sandadmin\Domain\Ai\AiKnowledgeText;
 
 /**
@@ -28,10 +29,11 @@ final class MemoryKnowledgeProvider implements AiKnowledgeProvider
     /** @var list<list<int>> */
     public array $searchedCollections = [];
 
-    private int $nextId = 1000;
+    private int $nextId;
 
-    public function __construct(private readonly string $engine = 'memory', private readonly float $scoreScale = 1.0)
+    public function __construct(private readonly string $engine = 'memory', private readonly float $scoreScale = 1.0, int $firstId = 1000)
     {
+        $this->nextId = $firstId;
     }
 
     public function engine(): string
@@ -72,6 +74,20 @@ final class MemoryKnowledgeProvider implements AiKnowledgeProvider
     public function upsert(AiKnowledgeCollection $collection, AiKnowledgeDocument $document): AiKnowledgeReceipt
     {
         $existing = $this->documents[$collection->id][$document->sourceKey] ?? null;
+        if ($existing !== null && !$document->shouldReplace) {
+            $before = $existing['document'];
+            $beforeMetadata = $before->metadata;
+            $afterMetadata = $document->metadata;
+            ksort($beforeMetadata);
+            ksort($afterMetadata);
+            $changed = $before->contentHash() !== $document->contentHash()
+                || $before->title !== $document->title
+                || $before->sourceUri !== $document->sourceUri
+                || $beforeMetadata !== $afterMetadata;
+            if ($changed) {
+                throw new AiKnowledgeReplaceException('knowledge document replace requires confirmation');
+            }
+        }
         $id = $existing['id'] ?? ++$this->nextId;
         $this->documents[$collection->id][$document->sourceKey] = ['id' => $id, 'document' => $document];
 

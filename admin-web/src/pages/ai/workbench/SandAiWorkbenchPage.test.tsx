@@ -1,5 +1,7 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
+import { Modal } from '@douyinfe/semi-ui';
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -157,6 +159,11 @@ describe('SandAiWorkbenchPage', () => {
 
   afterEach(() => {
     clearToken();
+    window.localStorage.clear();
+    Modal.destroyAll();
+    document.querySelectorAll('.semi-modal-confirm').forEach((node) => node.remove());
+    document.body.style.overflow = '';
+    document.body.style.width = '';
   });
 
   it('展示会话、Markdown 消息和知识来源', async () => {
@@ -372,4 +379,215 @@ describe('SandAiWorkbenchPage', () => {
     expect(screen.queryByRole('button', { name: '删除' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /新会话/ })).toBeDisabled();
   });
+
+  it('引用来源可打开完整切片原文并显示所属知识库', async () => {
+    useWorkbenchHandlers();
+    renderPage();
+
+    await screen.findByText('产品问题');
+    await userEvent.click(await screen.findByText('知识来源（1）'));
+    await userEvent.click(await screen.findByRole('button', { name: '查看原文' }));
+
+    expect(await screen.findByText('引用切片原文')).toBeInTheDocument();
+    expect(await screen.findByText(/这是命中切片的完整原文/)).toBeInTheDocument();
+    expect(screen.getByText(/示例产品手册库/)).toBeInTheDocument();
+  });
+
+  it('没有启用模型供应商时展示一步引导', async () => {
+    useWorkbenchHandlers();
+    server.use(
+      http.get('/api/admin/v1/ai/providers/enabled', () => ok({ items: [] })),
+    );
+    renderPage();
+
+    expect(await screen.findByText('先配置一个模型供应商')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /去配置模型供应商/ })).toBeInTheDocument();
+  });
+
+  it('切换会话加载历史消息，刷新后保留当前会话', async () => {
+    useWorkbenchHandlers();
+    server.use(
+      http.get('/api/admin/v1/ai/conversations', () =>
+        ok({
+          items: [
+            {
+              id: '21',
+              org_id: '1',
+              actor_id: '2',
+              provider_id: '11',
+              agent_key: 'sandadmin.assistant',
+              title: '产品问题',
+              version: 1,
+              last_message_time: '2026-12-18 10:00:00',
+              create_time: '2026-12-18 09:00:00',
+              update_time: '2026-12-18 10:00:00',
+            },
+            {
+              id: '22',
+              org_id: '1',
+              actor_id: '2',
+              provider_id: '11',
+              agent_key: 'sandadmin.assistant',
+              title: '研发问题',
+              version: 1,
+              last_message_time: '2026-12-18 11:00:00',
+              create_time: '2026-12-18 10:30:00',
+              update_time: '2026-12-18 11:00:00',
+            },
+          ],
+          next_cursor: null,
+        }),
+      ),
+      http.get('/api/admin/v1/ai/conversations/22/messages', () =>
+        ok({
+          items: [
+            {
+              id: '42',
+              conversation_id: '22',
+              org_id: '1',
+              actor_id: '2',
+              role: 'assistant',
+              content: '第二条历史回答',
+              prompt_tokens: 1,
+              completion_tokens: 2,
+              cost_micros: 0,
+              currency: 'USD',
+              provider: 'openai',
+              model: 'swe-2.1',
+              request_id: 'r22',
+              create_time: '2026-12-18 11:00:00',
+            },
+          ],
+          next_cursor: null,
+        }),
+      ),
+    );
+    const first = renderPage();
+
+    await userEvent.click(await screen.findByText('研发问题'));
+    expect(await screen.findByText('第二条历史回答')).toBeInTheDocument();
+    expect(window.localStorage.getItem('sandai.workbench.conversationId')).toBe('22');
+
+    first.unmount();
+    renderPage();
+    expect(await screen.findByText('第二条历史回答')).toBeInTheDocument();
+  });
+
+  it('重命名需要保存，删除前有明确确认', async () => {
+    useWorkbenchHandlers();
+    let renameBody: unknown;
+    let deleteCalled = false;
+    server.use(
+      http.put('/api/admin/v1/ai/conversations/21', async ({ request }) => {
+        renameBody = await request.json();
+        return ok({
+          id: '21',
+          org_id: '1',
+          actor_id: '2',
+          provider_id: '11',
+          agent_key: 'sandadmin.assistant',
+          title: '新的会话名',
+          version: 2,
+          last_message_time: '2026-12-18 10:00:00',
+          create_time: '2026-12-18 09:00:00',
+          update_time: '2026-12-18 10:00:00',
+        });
+      }),
+      http.delete('/api/admin/v1/ai/conversations/21', () => {
+        deleteCalled = true;
+        return ok({});
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('产品问题');
+    await userEvent.click(screen.getByRole('button', { name: '重命名' }));
+    const input = await screen.findByDisplayValue('产品问题');
+    await userEvent.clear(input);
+    await userEvent.type(input, '新的会话名');
+    await userEvent.click(screen.getByText('保存'));
+    await waitFor(() => expect(renameBody).toMatchObject({ title: '新的会话名', version: 1 }));
+
+    await userEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(await screen.findByText('删除这个会话？')).toBeInTheDocument();
+    expect(screen.getByText('删除后不能再打开这段对话。')).toBeInTheDocument();
+    await userEvent.click(screen.getByText('删除'));
+    await waitFor(() => expect(deleteCalled).toBe(true));
+  });
+
+  it('供应商异常时显示中文错误，点重试上一问会原样重发', async () => {
+    useWorkbenchHandlers();
+    let attempts = 0;
+    server.use(
+      http.post('/api/admin/v1/ai/conversations/stream', () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return HttpResponse.json(
+            { code: 'AI_UPSTREAM', message: '模型供应商暂时不可用', request_id: 'test-ai-error' },
+            { status: 502 },
+          );
+        }
+        return new HttpResponse(
+          sseFrame('delta', { text: '重试后的回答' }) +
+            sseFrame('done', { conversation_id: '21', agent_key: 'sandadmin.assistant', usage: { prompt_tokens: 1, completion_tokens: 2 } }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      }),
+    );
+    renderPage();
+
+    const input = await screen.findByPlaceholderText('输入消息，Enter 发送，Shift+Enter 换行');
+    await screen.findByText('产品问题');
+    await waitFor(() => expect(input).toBeEnabled());
+    await userEvent.type(input, '帮我查一下{enter}');
+
+    expect(await screen.findByText('模型供应商暂时不可用')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '重试上一问' })).toBeEnabled());
+    await userEvent.click(screen.getByRole('button', { name: '重试上一问' }));
+
+    await waitFor(() => expect(attempts).toBe(2));
+  });
+
+  it('流式输出期间可以停止生成', async () => {
+    useWorkbenchHandlers();
+    server.use(
+      http.post('/api/admin/v1/ai/conversations/stream', async () => {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return new HttpResponse(sseFrame('delta', { text: '不该继续生成' }), {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }),
+    );
+    renderPage();
+
+    const input = await screen.findByPlaceholderText('输入消息，Enter 发送，Shift+Enter 换行');
+    await screen.findByText('产品问题');
+    await waitFor(() => expect(input).toBeEnabled());
+    await userEvent.type(input, '写长一点{enter}');
+    await userEvent.click(await screen.findByRole('button', { name: /停止生成/ }));
+
+    expect(await screen.findByText('已停止生成')).toBeInTheDocument();
+  });
+
+  it('A2UI 卡片异常时降级为可读提示', async () => {
+    useWorkbenchHandlers();
+    server.use(
+      http.post('/api/admin/v1/ai/conversations/stream', () =>
+        new HttpResponse(
+          sseFrame('a2ui', { version: '1.0' }) +
+            sseFrame('done', { conversation_id: '21', agent_key: 'sandadmin.assistant', usage: { prompt_tokens: 1, completion_tokens: 1 } }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        ),
+      ),
+    );
+    renderPage();
+
+    const input = await screen.findByPlaceholderText('输入消息，Enter 发送，Shift+Enter 换行');
+    await screen.findByText('产品问题');
+    await waitFor(() => expect(input).toBeEnabled());
+    await userEvent.type(input, '给我看卡片{enter}');
+
+    expect(await screen.findByText('一张交互卡片没有通过安全检查，已拦截')).toBeInTheDocument();
+  });
+
 });

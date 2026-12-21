@@ -227,6 +227,12 @@ x-permission-tree:
     actions:
       - {action: index, label: 查看}
       - {action: search, label: 检索}
+  - group_key: ai
+    group_title: SandAI
+    menu_key: ai:knowledge-document
+    title: 知识库文档
+    actions:
+      - {action: create, label: 入库}
 
 # ── 侧栏菜单 key（顶掉 MenuService 手写键；key 也是权限绑定键）
 x-sidebar-menus:
@@ -374,6 +380,39 @@ paths:
       x-permission: ai:knowledge:index
       parameters:
         - {name: scope, in: query, required: false, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ai/knowledge/collections/{collection_id}/documents:
+    get:
+      operationId: aiKnowledgeDocumentsIndex
+      summary: AI 知识库文档列表
+      tags: [ai]
+      x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeDocumentsIndex'
+      x-permission: ai:knowledge:index
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: collection_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+    post:
+      operationId: aiKnowledgeDocumentsStore
+      summary: 粘贴或上传文本入库并切片
+      description: 请求体为 JSON；前端读取 .md/.txt 后以 content 提交，重复 source_key 内容变化时必须由调用方传 replace=true 确认替换。
+      tags: [ai]
+      x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeDocumentsStore'
+      x-permission: ai:knowledge-document:create
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: collection_id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/ai/knowledge/chunks/{chunk_id}:
+    get:
+      operationId: aiKnowledgeChunksShow
+      summary: AI 知识库切片原文
+      tags: [ai]
+      x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeChunksShow'
+      x-permission: ai:knowledge:search
+      x-error-codes: [NOT_FOUND]
+      parameters:
+        - {name: chunk_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/ai/knowledge/search:
     post:
