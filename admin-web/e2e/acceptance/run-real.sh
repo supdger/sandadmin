@@ -15,6 +15,11 @@ set -euo pipefail
 ADMIN_WEB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ADMIN_WEB_DIR"
 
+if [[ -z "${SAND_ACCEPTANCE_PASSWORD:-}" ]]; then
+  echo "真实验收必须显式设置 SAND_ACCEPTANCE_PASSWORD，禁止使用公开 mock 口令。" >&2
+  exit 1
+fi
+
 if ! curl -fsS --max-time 3 "http://127.0.0.1:8791/api/admin/v1/auth/captcha" >/dev/null 2>&1; then
   echo "8791 后端不可访问，请先启动真实后端。" >&2
   exit 1

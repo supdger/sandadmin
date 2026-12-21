@@ -7,7 +7,7 @@ export const isRealAcceptance = process.env.SAND_ACCEPTANCE_REAL === '1';
 
 export const adminAccount: AcceptanceAccount = {
   username: process.env.SAND_ACCEPTANCE_USERNAME ?? 'admin',
-  password: process.env.SAND_ACCEPTANCE_PASSWORD ?? 'Admin@123456',
+  password: process.env.SAND_ACCEPTANCE_PASSWORD ?? (isRealAcceptance ? '' : 'Admin@123456'),
 };
 
 export const viewerAccount: AcceptanceAccount = {
