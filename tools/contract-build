@@ -6,16 +6,24 @@ declare(strict_types=1);
 // Copyright (c) 2026 青岛沙盒创意网络科技有限公司
 // SPDX-License-Identifier: MIT
 
-// 契约构建薄壳：全部逻辑在 Sandadmin\Contract\Build，这里只解析参数。
-//   php tools/contract-build                    生成/覆盖全部产物
-//   php tools/contract-build --check            逐字节比对产物与源，不一致列文件并退出 1
-//   php tools/contract-build --plugins <dir>    校验 <dir>/*/contract/openapi.yaml 片段
-//   php tools/contract-build --kernel-api <dir> 校验外部插件仓 <dir>/plugin/*/contract/openapi.yaml
-//   php tools/contract-build [--check] --report <file>  把 JSON 报告写到 <file>
+// 契约构建与不可变 assembly 薄壳：全部逻辑在 Sandadmin\Contract\Build，这里只解析参数。
+//   php tools/contract-build                              生成/覆盖全部产物
+//   php tools/contract-build --check                      逐字节比对产物与源，不一致列文件并退出 1
+//   php tools/contract-build --plugins <dir>              校验 <dir>/*/contract/openapi.yaml 片段
+//   php tools/contract-build --kernel-api <dir>           校验外部插件仓 <dir>/plugin/*/contract/openapi.yaml
+//   php tools/contract-build --assembly <dir> [--activate <pointer>] [--release-id <id>]
+//                            [--managed-plugins <csv>] [--max-connections <n>]
+//   php tools/contract-build --verify-assembly <dir|ptr>  对不可变候选目录或激活指针做全量摘要校验
+//   php tools/contract-build [--check] --report <file>    把 JSON 报告写到 <file>
 
 require __DIR__ . '/../server/vendor/autoload.php';
 
+use Sandadmin\Contract\Build\AssemblyBuilder;
+use Sandadmin\Contract\Build\AssemblyConfig;
+use Sandadmin\Contract\Build\AssemblyManifest;
+use Sandadmin\Contract\Build\AssemblyPublisher;
 use Sandadmin\Contract\Build\ContractBuild;
+use Sandadmin\Contract\GeneratedIntegrity;
 
 $args = $_SERVER['argv'];
 array_shift($args);
@@ -24,6 +32,12 @@ $check = false;
 $reportFile = null;
 $pluginsDir = null;
 $kernelRoot = null;
+$assemblyRoot = null;
+$activatePointer = null;
+$releaseId = '';
+$managedCsv = null;
+$maxConnections = null;
+$verifyTarget = null;
 
 for ($i = 0; $i < count($args); $i++) {
     switch ($args[$i]) {
@@ -39,9 +53,32 @@ for ($i = 0; $i < count($args); $i++) {
         case '--kernel-api':
             $kernelRoot = $args[++$i] ?? null;
             break;
+        case '--assembly':
+            $assemblyRoot = $args[++$i] ?? null;
+            break;
+        case '--activate':
+            $activatePointer = $args[++$i] ?? null;
+            break;
+        case '--release-id':
+            $releaseId = (string) ($args[++$i] ?? '');
+            break;
+        case '--managed-plugins':
+            $managedCsv = (string) ($args[++$i] ?? '');
+            break;
+        case '--max-connections':
+            $rawLimit = $args[++$i] ?? null;
+            if ($rawLimit === null || !ctype_digit($rawLimit)) {
+                fwrite(STDERR, "--max-connections 必须为正整数\n");
+                exit(2);
+            }
+            $maxConnections = (int) $rawLimit;
+            break;
+        case '--verify-assembly':
+            $verifyTarget = $args[++$i] ?? null;
+            break;
         case '--help':
         case '-h':
-            echo "用法：php tools/contract-build [--check] [--plugins <dir>] [--kernel-api <dir>] [--report <file>]\n";
+            echo "用法：php tools/contract-build [--check] [--plugins <dir>] [--kernel-api <dir>] [--assembly <dir> [--activate <pointer>] [--release-id <id>] [--managed-plugins <csv>] [--max-connections <n>]] [--verify-assembly <dir|pointer>] [--report <file>]\n";
             exit(0);
         default:
             fwrite(STDERR, "未知参数：{$args[$i]}\n");
@@ -54,9 +91,74 @@ $hostContract = $repoRoot . '/contract/openapi.yaml';
 $exitCode = 0;
 $report = [];
 
-if ($kernelRoot !== null || $pluginsDir !== null) {
-    // --kernel-api 指向插件仓根（片段在 <根>/plugin/<app>/contract/），
-    // --plugins 直接指向插件容器目录（片段在 <dir>/<app>/contract/）
+if ($verifyTarget !== null) {
+    try {
+        if (is_dir($verifyTarget)) {
+            $manifest = AssemblyManifest::verifyDirectory($verifyTarget);
+            $report = [
+                'result' => 'ok',
+                'mode' => 'directory',
+                'release_id' => $manifest['release_id'],
+                'artifact_count' => count($manifest['artifact_paths']),
+            ];
+            echo 'PASS 不可变装配目录校验通过（' . $manifest['release_id'] . '）' . "\n";
+        } else {
+            $manifest = GeneratedIntegrity::assertAssembly($verifyTarget);
+            $report = [
+                'result' => 'ok',
+                'mode' => 'pointer',
+                'release_id' => $manifest['release_id'],
+                'artifact_count' => count($manifest['artifact_paths']),
+            ];
+            echo 'PASS 装配激活指针与全量产物摘要校验通过（' . $manifest['release_id'] . '）' . "\n";
+        }
+    } catch (\RuntimeException $error) {
+        $report = ['result' => 'failed', 'problems' => [$error->getMessage()]];
+        fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
+        $exitCode = 1;
+    }
+} elseif ($assemblyRoot !== null) {
+    $managedPlugins = [];
+    if ($managedCsv !== null && trim($managedCsv) !== '') {
+        foreach (explode(',', $managedCsv) as $item) {
+            $trimmed = trim($item);
+            if ($trimmed !== '') {
+                $managedPlugins[] = $trimmed;
+            }
+        }
+    }
+    try {
+        $config = new AssemblyConfig(
+            releaseId: $releaseId,
+            managedPlugins: $managedPlugins,
+            maxConnections: $maxConnections,
+        );
+        $report = AssemblyBuilder::buildCandidate($repoRoot, $assemblyRoot, $config);
+        foreach (array_merge($report['problems'], $report['conflicts']) as $problem) {
+            fwrite(STDERR, '  ' . $problem . "\n");
+        }
+        if ($report['result'] !== 'ok') {
+            fwrite(STDERR, "FAIL 不可变装配构建失败\n");
+            $exitCode = 1;
+        } else {
+            if ($activatePointer !== null) {
+                $pointer = AssemblyPublisher::activate(
+                    $report['candidate_dir'],
+                    $assemblyRoot,
+                    $activatePointer,
+                );
+                $report['activated'] = $pointer;
+                echo 'PASS 不可变装配构建并原子激活完成（' . $pointer['release_id'] . '）' . "\n";
+            } else {
+                echo 'PASS 不可变装配候选目录构建完成（' . $report['release_id'] . '，' . count($report['artifacts']) . ' 个成员）' . "\n";
+            }
+        }
+    } catch (\Throwable $error) {
+        $report = ['result' => 'failed', 'problems' => [$error->getMessage()]];
+        fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
+        $exitCode = 1;
+    }
+} elseif ($kernelRoot !== null || $pluginsDir !== null) {
     $pluginRoot = $kernelRoot !== null ? $kernelRoot . '/plugin' : (string) $pluginsDir;
     $report = ContractBuild::checkKernelApi($pluginRoot, $hostContract);
     foreach ($report['problems'] as $problem) {

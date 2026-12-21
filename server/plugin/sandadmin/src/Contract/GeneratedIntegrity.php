@@ -7,16 +7,19 @@ declare(strict_types=1);
 
 namespace Sandadmin\Contract;
 
+use Sandadmin\Contract\Build\AssemblyManifest;
+use Sandadmin\Contract\Build\AssemblyPublisher;
+
 /**
  * 启动期产物完整性校验（fail-closed）：
- * 复算当前契约源哈希，与每个产物头部记录的源哈希比对；
- * 改过契约没重跑构建、装了带契约的插件没重新收集，都会在这里拒启。
- * 只比头部哈希，不重新生成——启动路径不做写操作。
+ * 复算当前契约源哈希，与全部生成产物头部记录的源哈希比对，
+ * 并校验静态插件调用器、错误翻译包、插件路由表及不可变 assembly 清单摘要；
+ * 任一成员缺失或摘要异常直接拒启。启动路径不做写操作。
  */
 final class GeneratedIntegrity
 {
     /**
-     * @param list<string>|null $artifactFiles 覆盖校验清单（测试用）；默认六份产物
+     * @param list<string>|null $artifactFiles 覆盖校验清单（测试用）；默认全量核心产物
      * @throws \RuntimeException 不一致即抛，调用方负责拒启
      */
     public static function assert(string $serverRoot, ?array $artifactFiles = null): void
@@ -34,13 +37,9 @@ final class GeneratedIntegrity
                     'server/plugin/sandadmin/config/route.generated.php 缺失，请先运行 php tools/contract-build',
                 );
             }
-            // 契约面整体缺席（极简部署形态）：没有可比对的源，放行；
-            // route.php 自身缺 require 时由路由加载报错
             return;
         }
 
-        // server/ 独立部署没有上级源码仓契约。正常发布包带 server/plugin/sandadmin/contract/openapi.yaml
-        // 精确副本，仍按同一份源哈希校验；副本也缺席时只校验产物完整性，跳过源码一致性。
         $expected = null;
         if ($hasContract) {
             $sources = SourceHash::sourcesOf($repoRoot, $serverRoot);
@@ -48,36 +47,28 @@ final class GeneratedIntegrity
             $expected = SourceHash::compute($sources);
         }
 
+        $checkFull = $artifactFiles === null;
         $files = $artifactFiles ?? [
             $serverRoot . '/plugin/sandadmin/config/route.generated.php',
             $serverRoot . '/plugin/sandadmin/config/plugin-routes.generated.json',
+            $serverRoot . '/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php',
+            $serverRoot . '/plugin/sandadmin/config/connection-budget.generated.json',
             $serverRoot . '/plugin/sandadmin/src/Contract/Generated/PermissionRegistry.php',
             $serverRoot . '/plugin/sandadmin/src/Contract/Generated/McpToolRegistry.php',
             $serverRoot . '/plugin/sandadmin/src/Contract/Generated/ErrorCodeRegistry.php',
-            $serverRoot . '/plugin/sandadmin/config/connection-budget.generated.json',
+            $serverRoot . '/plugin/sandadmin/resource/translations/zh_CN/error.php',
         ];
         foreach ($files as $file) {
-            if (!is_file($file)) {
-                throw new \RuntimeException("契约产物缺失：{$file}，请运行 php tools/contract-build");
-            }
-            $content = file_get_contents($file);
-            $hash = $content === false ? null : SourceHash::parseHeader($content);
-            if ($hash === null) {
-                throw new \RuntimeException("契约产物缺少源哈希头：{$file}");
-            }
-            if ($expected !== null && $hash !== $expected) {
-                throw new \RuntimeException(
-                    "契约产物与源不一致：{$file}（产物头 sha256:{$hash}，当前源 sha256:{$expected}）。"
-                    . '改了契约或装了带契约的插件后必须重跑 php tools/contract-build',
-                );
-            }
+            self::assertFileSourceHash($file, $expected);
         }
 
-        // 清单是纯数据 JSON：装载点不允许 require 变量路径（TypePHP 门禁）
         $listFile = $serverRoot . '/plugin/sandadmin/config/plugin-routes.generated.json';
         $manifestRaw = file_get_contents($listFile);
         $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);
-        $entries = is_array($manifest) ? ($manifest['routes'] ?? null) : null;
+        if (!is_array($manifest)) {
+            throw new \RuntimeException('plugin-routes.generated.json 解析失败');
+        }
+        $entries = $manifest['routes'] ?? null;
         if (!is_array($entries)) {
             throw new \RuntimeException('plugin-routes.generated.json 的 routes 不是 list 结构');
         }
@@ -88,6 +79,98 @@ final class GeneratedIntegrity
                     . '，请运行 php tools/contract-build 重新收集',
                 );
             }
+            if ($checkFull && $entry !== 'plugin/sandadmin/config/route.php') {
+                self::assertFileSourceHash($serverRoot . '/' . $entry, $expected);
+                $generatedRoute = dirname($serverRoot . '/' . $entry) . '/route.generated.php';
+                self::assertFileSourceHash($generatedRoute, $expected);
+            }
+        }
+
+        if ($checkFull) {
+            $invokerFile = $serverRoot . '/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php';
+            $invokerRaw = file_get_contents($invokerFile);
+            if ($invokerRaw === false) {
+                throw new \RuntimeException('静态插件调用器不可读：' . $invokerFile);
+            }
+            $bindings = $manifest['bindings'] ?? [];
+            if (!is_array($bindings)) {
+                throw new \RuntimeException('plugin-routes.generated.json 的 bindings 不是 list 结构');
+            }
+            $routeHandlers = [];
+            foreach ($bindings as $binding) {
+                if (is_array($binding) && isset($binding['handler']) && is_string($binding['handler'])) {
+                    $routeHandlers[$binding['handler']] = true;
+                }
+            }
+            $expectedHandlers = array_keys($routeHandlers);
+            sort($expectedHandlers);
+            if ($expectedHandlers !== AssemblyManifest::parseInvokerHandlers($invokerRaw)) {
+                throw new \RuntimeException('静态插件调用器与 plugin-routes.generated.json 绑定不一致');
+            }
+
+            $defaultPointer = $serverRoot . '/config/plugin/sandadmin/assembly.php';
+            if (is_file($defaultPointer)) {
+                self::assertAssembly($defaultPointer);
+            }
+        }
+    }
+
+    /**
+     * 对激活指针指向的不可变 assembly 代次执行全量摘要校验（fail-closed）。
+     * @param list<string>|null $expectedPlugins 若非空，防止已声明插件静默降级为纯核心
+     * @return array<string, mixed>
+     */
+    public static function assertAssembly(
+        string $pointerFile,
+        ?string $signingSecret = null,
+        ?array $expectedPlugins = null,
+        bool $requireSignature = false,
+    ): array {
+        $pointer = AssemblyPublisher::readPointer($pointerFile);
+        if ($pointer === null) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 装配激活指针缺失：' . $pointerFile);
+        }
+
+        $releaseDir = $pointer['release_dir'];
+        $manifestPath = rtrim($releaseDir, '/') . '/' . AssemblyManifest::MANIFEST_FILE;
+        if (!is_file($manifestPath)) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 激活代次缺少装配清单：' . $manifestPath);
+        }
+        $observedHash = SourceHash::hashFile($manifestPath);
+        if (!hash_equals($pointer['manifest_sha256'], $observedHash)) {
+            throw new \RuntimeException(
+                "ASSEMBLY_INTEGRITY_FAILED: 装配清单摘要与指针不一致（期望 {$pointer['manifest_sha256']}，观测 {$observedHash}）",
+            );
+        }
+
+        $manifest = AssemblyManifest::verifyDirectory(
+            $releaseDir,
+            $signingSecret,
+            $expectedPlugins,
+            $requireSignature,
+        );
+        if (($manifest['release_id'] ?? null) !== $pointer['release_id']) {
+            throw new \RuntimeException('ASSEMBLY_MISMATCH: 激活指针 release_id 与装配清单不一致');
+        }
+
+        return $manifest;
+    }
+
+    private static function assertFileSourceHash(string $file, ?string $expected): void
+    {
+        if (!is_file($file)) {
+            throw new \RuntimeException("契约产物缺失：{$file}，请运行 php tools/contract-build");
+        }
+        $content = file_get_contents($file);
+        $hash = $content === false ? null : SourceHash::parseHeader($content);
+        if ($hash === null) {
+            throw new \RuntimeException("契约产物缺少源哈希头：{$file}");
+        }
+        if ($expected !== null && $hash !== $expected) {
+            throw new \RuntimeException(
+                "契约产物与源不一致：{$file}（产物头 sha256:{$hash}，当前源 sha256:{$expected}）。"
+                . '改了契约或装了带契约的插件后必须重跑 php tools/contract-build',
+            );
         }
     }
 }

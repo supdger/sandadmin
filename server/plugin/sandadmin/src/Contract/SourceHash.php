@@ -71,12 +71,64 @@ final class SourceHash
     }
 
     /**
-     * 宿主契约 + server/plugin 下全部片段，按相对路径排序的哈希输入表。
+     * 计算单个文件的原始内容 SHA-256 摘要。
+     */
+    public static function hashFile(string $path): string
+    {
+        $bytes = @file_get_contents($path);
+        if ($bytes === false) {
+            throw new \RuntimeException('文件不可读：' . $path);
+        }
+
+        return hash('sha256', $bytes);
+    }
+
+    /**
+     * 计算受管插件集合（插件名 + 版本 + 清单摘要）的确定性 SHA-256。
+     * @param array<string, string> $pluginVersions app => version
+     * @param array<string, string> $manifestHashes app => sha256
+     */
+    public static function hashPluginSet(array $pluginVersions, array $manifestHashes): string
+    {
+        $apps = array_values(array_unique(array_merge(array_keys($pluginVersions), array_keys($manifestHashes))));
+        sort($apps);
+        $lines = [];
+        foreach ($apps as $app) {
+            $version = $pluginVersions[$app] ?? '';
+            $digest = $manifestHashes[$app] ?? '';
+            $lines[] = $app . "\t" . $version . "\t" . $digest;
+        }
+        $lines[] = self::GENERATOR_LINE;
+
+        return hash('sha256', implode("\n", $lines) . "\n");
+    }
+
+    /**
+     * 宿主契约 + 插件片段，按相对路径排序的哈希输入表。
+     * 当 $managedPlugins 非 null 时严格按受管插件集合收集，绝不扫描目录兜底。
+     * @param list<string>|null $managedPlugins 受管插件 app 集合（null 时按现有目录读取）
      * @return array<string, string> 相对路径 => 绝对路径
      */
-    public static function sourcesOf(string $repoRoot, string $serverRoot): array
+    public static function sourcesOf(string $repoRoot, string $serverRoot, ?array $managedPlugins = null): array
     {
         $sources = ['contract/openapi.yaml' => $repoRoot . '/contract/openapi.yaml'];
+        if ($managedPlugins !== null) {
+            $apps = array_values(array_unique($managedPlugins));
+            sort($apps);
+            foreach ($apps as $app) {
+                if ($app === '' || $app === 'sandadmin') {
+                    continue;
+                }
+                $fragment = $serverRoot . '/plugin/' . $app . '/contract/openapi.yaml';
+                if (!is_file($fragment)) {
+                    throw new \RuntimeException("受管插件 {$app} 缺少契约片段：{$fragment}");
+                }
+                $sources['server/plugin/' . $app . '/contract/openapi.yaml'] = $fragment;
+            }
+
+            return $sources;
+        }
+
         $fragmentPattern = $serverRoot . '/plugin/*/contract/openapi.yaml';
         $fragments = glob($fragmentPattern);
         if ($fragments === false) {

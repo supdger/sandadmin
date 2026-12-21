@@ -29,6 +29,7 @@ use Sandadmin\Contract\KernelApi\RuntimeCheck;
 final class ContractBuild
 {
     /**
+     * @param list<string>|null $managedPlugins 受管插件集合；非 null 时严格按集合收集，不扫描目录
      * @return array{
      *   result: string,
      *   conflicts: list<string>,
@@ -40,7 +41,7 @@ final class ContractBuild
      *   source_hash: string,
      * }
      */
-    public static function build(string $repoRoot, bool $write = true): array
+    public static function build(string $repoRoot, bool $write = true, ?array $managedPlugins = null): array
     {
         $serverRoot = $repoRoot . '/server';
         $report = [
@@ -54,7 +55,9 @@ final class ContractBuild
             'source_hash' => '',
         ];
 
-        $collection = self::collect($repoRoot, $serverRoot);
+        $collection = $managedPlugins !== null
+            ? self::collectManaged($repoRoot, $serverRoot, $managedPlugins)
+            : self::collect($repoRoot, $serverRoot);
         $report['problems'] = $collection['problems'];
         $report['warnings'] = $collection['warnings'];
         $docs = $collection['docs'];
@@ -225,13 +228,12 @@ final class ContractBuild
 
     /**
      * 插件装/升/卸后由生命周期调用：重跑收集与产物落位。
-     * warnings 是全部提示（含 problems/conflicts），调用方写失败原因时
-     * 只取 problems + conflicts，免得把「无契约片段走旧机制」写进错误。
+     * @param list<string>|null $managedPlugins 受管插件集合（非 null 时严格按集合收集）
      * @return array{result: string, problems: list<string>, conflicts: list<string>, warnings: list<string>}
      */
-    public static function collectPlugins(string $repoRoot): array
+    public static function collectPlugins(string $repoRoot, ?array $managedPlugins = null): array
     {
-        $report = self::build($repoRoot, write: true);
+        $report = self::build($repoRoot, write: true, managedPlugins: $managedPlugins);
 
         return [
             'result' => $report['result'],
@@ -313,7 +315,8 @@ final class ContractBuild
     }
 
     /**
-     * 收集宿主契约 + server/plugin 下片段；插件词干表与路由入口清单一并算出。
+     * 严格按受管插件集合收集宿主契约与插件片段（零目录扫描兜底、绝不修改插件目录）。
+     * @param list<string> $managedPlugins 受管插件 app 集合（空数组表示零插件纯核心）
      * @return array{
      *   docs: array<string, ParsedDoc>,
      *   plugin_stems: array<string, string>,
@@ -323,7 +326,7 @@ final class ContractBuild
      *   warnings: list<string>,
      * }
      */
-    private static function collect(string $repoRoot, string $serverRoot): array
+    public static function collectManaged(string $repoRoot, string $serverRoot, array $managedPlugins): array
     {
         $docs = [];
         $stems = [];
@@ -337,58 +340,93 @@ final class ContractBuild
             $problems[] = $problem;
         }
 
+        if (is_file($serverRoot . '/plugin/sandadmin/config/route.php')) {
+            $routeEntries[] = 'plugin/sandadmin/config/route.php';
+        }
+
+        $apps = array_values(array_unique(array_filter(
+            $managedPlugins,
+            static fn(string $app): bool => $app !== '' && $app !== 'sandadmin',
+        )));
+        sort($apps);
+
+        $sources = ['contract/openapi.yaml' => $hostFile];
+        foreach ($apps as $app) {
+            if (preg_match('/^[a-z0-9][a-z0-9-]*$/', $app) !== 1) {
+                $problems[] = "受管插件标识非法：{$app}";
+                continue;
+            }
+            $appDir = $serverRoot . '/plugin/' . $app;
+            if (!is_dir($appDir)) {
+                $problems[] = "受管插件目录不存在：{$app}";
+                continue;
+            }
+            $fragment = $appDir . '/contract/openapi.yaml';
+            if (!is_file($fragment)) {
+                $problems[] = "受管插件 {$app} 缺少契约片段，已禁止走旧机制 config/route.php 兜底";
+                continue;
+            }
+            $docs[$app] = ContractDoc::parse($fragment, $app);
+            $stems[$app] = self::pluginStem($app);
+            foreach ($docs[$app]['problems'] as $problem) {
+                $problems[] = $problem;
+            }
+            $routeEntries[] = "plugin/{$app}/config/route.php";
+            $sources['server/plugin/' . $app . '/contract/openapi.yaml'] = $fragment;
+        }
+
+        return [
+            'docs' => $docs,
+            'plugin_stems' => $stems,
+            'sources' => $sources,
+            'route_entries' => $routeEntries,
+            'problems' => $problems,
+            'warnings' => $warnings,
+        ];
+    }
+
+    /**
+     * 收集宿主契约 + server/plugin 下片段；已彻底移除无契约插件走旧 config/route.php 的扫描兜底。
+     * @return array{
+     *   docs: array<string, ParsedDoc>,
+     *   plugin_stems: array<string, string>,
+     *   sources: array<string, string>,
+     *   route_entries: list<string>,
+     *   problems: list<string>,
+     *   warnings: list<string>,
+     * }
+     */
+    private static function collect(string $repoRoot, string $serverRoot): array
+    {
         $pluginRoot = $serverRoot . '/plugin';
         $apps = is_dir($pluginRoot) ? glob($pluginRoot . '/*', GLOB_ONLYDIR) : [];
         if ($apps === false) {
             $apps = [];
         }
         sort($apps);
+
+        $managed = [];
+        $legacyProblems = [];
         foreach ($apps as $appDir) {
             $app = basename($appDir);
             if ($app === 'sandadmin') {
-                // sandadmin 是宿主自包含业务插件：contract/openapi.yaml 是宿主契约副本，
-                // 不作为插件片段解析；但它的配置目录必须进路由装载清单。
-                if (is_file($appDir . '/config/route.php')) {
-                    $routeEntries[] = "plugin/{$app}/config/route.php";
-                }
                 continue;
             }
-            $fragment = $appDir . '/contract/openapi.yaml';
-            $legacyRoute = $appDir . '/config/route.php';
-            if (is_file($fragment)) {
-                $docs[$app] = ContractDoc::parse($fragment, $app);
-                $stems[$app] = self::pluginStem($app);
-                foreach ($docs[$app]['problems'] as $problem) {
-                    $problems[] = $problem;
-                }
-                // 契约插件入口是生成的薄壳 route.php（转发到 route.generated.php）
-                $routeEntries[] = "plugin/{$app}/config/route.php";
+            if (is_file($appDir . '/contract/openapi.yaml')) {
+                $managed[] = $app;
                 continue;
             }
-            if (is_file($legacyRoute)) {
-                // 无契约片段的插件回退旧机制，记录 warning 让清单可审计
-                $routeEntries[] = "plugin/{$app}/config/route.php";
-                $warnings[] = "插件 {$app} 无契约片段，路由走旧机制（config/route.php）";
+            if (is_file($appDir . '/config/route.php')) {
+                $legacyProblems[] = "插件 {$app} 缺少契约片段，已禁止走旧机制 config/route.php 兜底";
             }
         }
 
-        $sources = SourceHash::sourcesOf($repoRoot, $serverRoot);
-        // 只把解析到的片段计入哈希；目录存在但无 openapi.yaml 的目录不入参
-        $kept = [];
-        foreach ($sources as $rel => $abs) {
-            if ($rel === 'contract/openapi.yaml' || is_file($abs)) {
-                $kept[$rel] = $abs;
-            }
+        $result = self::collectManaged($repoRoot, $serverRoot, $managed);
+        if ($legacyProblems !== []) {
+            $result['problems'] = array_merge($result['problems'], $legacyProblems);
         }
 
-        return [
-            'docs' => $docs,
-            'plugin_stems' => $stems,
-            'sources' => $kept,
-            'route_entries' => $routeEntries,
-            'problems' => $problems,
-            'warnings' => $warnings,
-        ];
+        return $result;
     }
 
     // route.php 的哨兵结构与「哨兵段外不挂路由」断言在 tools/check-dev-refs.php：
