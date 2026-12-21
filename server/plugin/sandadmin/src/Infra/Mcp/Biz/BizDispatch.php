@@ -170,7 +170,7 @@ final class BizDispatch
             'depts_delete' => self::removedDept($kernel, $actor, $body, $requestId, $ip, $device),
             'roles_create' => $kernel->roles->create($body, $actor, $requestId, $ip, $device, $idempotencyKey),
             'roles_update' => $kernel->roles->update(self::pathId($body, 'role_id'), $body, $actor, $requestId, $ip, $device),
-            'roles_delete' => $kernel->roles->remove(self::pathId($body, 'role_id'), OrgInput::optionalId($body, 'replacement_role_id'), $actor, $requestId, $ip, $device),
+            'roles_delete' => $kernel->roles->remove(self::pathId($body, 'role_id'), self::replacementRole($body), $actor, $requestId, $ip, $device),
             'roles_copy' => $kernel->roles->copy(self::pathId($body, 'role_id'), $body, $actor, $requestId, $ip, $device, $idempotencyKey),
             'roles_status' => self::changedRoleStatus($kernel, $actor, $body, $requestId, $ip, $device),
             'posts_create' => $kernel->posts->create($body, $actor, $requestId, $ip, $device, $idempotencyKey),
@@ -321,6 +321,16 @@ final class BizDispatch
         }
 
         return OrgInput::status($body);
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function replacementRole(array $body): null
+    {
+        if (array_key_exists('replacement_role_id', $body)) {
+            throw OrgException::invalid(['replacement_role_id' => [ErrorText::detail('field_invalid')]]);
+        }
+
+        return null;
     }
 
     /** @param array<string, mixed> $body */

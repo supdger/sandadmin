@@ -79,6 +79,22 @@ final class BizDispatchTest extends TestCase
         );
     }
 
+    public function testRoleDeleteRejectsReplacementGrant(): void
+    {
+        try {
+            BizDispatch::call(
+                BizKernel::fromConnection($this->idempotentConnection()),
+                $this->actor(),
+                'roles_delete',
+                ['role_id' => '2', 'replacement_role_id' => '9', 'idempotency_key' => 'role_delete'],
+                $this->context(),
+            );
+            self::fail('删除角色不得顺带授予替代角色');
+        } catch (OrgException $error) {
+            self::assertSame(ErrorCodeRegistry::VALIDATION_FAILED, $error->errorCode);
+        }
+    }
+
     public function testInvalidDeptStatusThrows(): void
     {
         $this->expectException(OrgException::class);
