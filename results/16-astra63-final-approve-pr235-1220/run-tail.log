@@ -1,0 +1,146 @@
+ram non-empty-string $name
+     * @param string           $value
+     *
+     * @return bool
+     */
+    public function write(string $name, string $value)
+    {
+        // Don't overwrite existing environment variables
+        // Ruby's dotenv does this with `ENV[key] ||= value`
+        if ($this->isExternallyDefined($name)) {
+            return false;
+        }
+
+        // Set the value on the inner writer
+        if (!$this->writer->write($name, $value)) {
+            return false;
+        }
+
+        // Record that we have loaded the variable
+        $this->loaded[$name] = '';
+
+        return true;
+    }
+
+    /**
+     * Delete an environment variable, if possible.
+     *
+     * @param non-empty-string $name
+     *
+     * @return bool
+     */
+    public function delete(string $name)
+    {
+        // Don't clear existing environment variables
+        if ($this->isExternallyDefined($name)) {
+            return false;
+        }
+
+        // Clear the value on the inner writer
+        if (!$this->writer->delete($name)) {
+            return false;
+        }
+
+        // Leave the variable as fair game
+        unset($this->loaded[$name]);
+
+        return true;
+    }
+
+    /**
+     * Determine if the given variable is externally defined.
+     *
+     * That is, is it an "existing" variable.
+     *
+     * @param non-empty-string $name
+     *
+     * @return bool
+     */
+    private function isExternallyDefined(string $name)
+    {
+        return $this->reader->read($name)->isDefined() && !isset($this->loaded[$name]);
+    }
+}
+    public function addReader($reader)
+    {
+        if (!(\is_string($reader) && self::isAnAdapterClass($reader)) && !($reader instanceof ReaderInterface)) {
+            throw new InvalidArgumentException(
+                \sprintf(
+                    'Expected either an instance of %s or a class-string implementing %s',
+                    ReaderInterface::class,
+                    AdapterInterface::class
+                )
+            );
+        }
+
+        $optional = Some::create($reader)->flatMap(static function ($reader) {
+            return \is_string($reader) ? $reader::create() : Some::create($reader);
+        });
+
+        $readers = \array_merge($this->readers, \iterator_to_array($optional));
+
+**Tracking elapsed time**
+collab: Wait
+collab: Wait
+**Concluding need for agents**
+**Noticing instruction timing**
+collab: Wait
+hook: PreToolUse
+hook: PreToolUse Completed
+exec
+/bin/zsh -lc 'date -u; /usr/bin/python3 /Users/supdger/.codex/hooks/current_model_record.py' in /Users/supdger/agent-work/pub-sandadmin
+ succeeded in 1470ms:
+Mon Dec 21 04:42:52 UTC 2026
+python3: warning: confstr() failed with code 5: couldn't get path of DARWIN_USER_TEMP_DIR; using /tmp instead
+python3: error: couldn't create cache file '/tmp/xcrun_db-JHesBO7n' (errno=Operation not permitted)
+2026-12-20 20:42:53.106 xcodebuild[46533:5878870]  DVTFilePathFSEvents: Failed to start fs event stream.
+2026-12-20 20:42:53.236 xcodebuild[46533:5878869] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 "Input/output error". Using NSCachesDirectory instead.
+python3: warning: confstr() failed with code 5: couldn't get path of DARWIN_USER_TEMP_DIR; using /tmp instead
+python3: error: couldn't create cache file '/tmp/xcrun_db-4YuYU1S0' (errno=Operation not permitted)
+2026-12-20 20:42:53.662 xcodebuild[46535:5878881]  DVTFilePathFSEvents: Failed to start fs event stream.
+2026-12-20 20:42:53.762 xcodebuild[46535:5878879] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 "Input/output error". Using NSCachesDirectory instead.
+模型记录：
+- 主 Agent：gpt-6.3-astra
+- 推理档位：high
+- 模型提供方：openai
+- provider 证据：thread_settings_applied.model_provider_id
+- 派发请求：根任务未单独记录（不推测）
+- 任务来源：根任务
+- 默认配置：gpt-6.3-astra / low / provider=未显式配置
+- 与默认配置：不同（只作对照，不作为实际模型证据）
+- 证据：当前线程 thread_settings_applied
+
+codex
+已核对 PR 锁定的 phpdotenv 5.8.1 源码。未定义的引用会保留原文并触发拒绝，已定义但为空的引用会被展开为空串。后者会进入生成新钥的分支，足以阻断放行。现在核对另一个涉及合法密钥的读取顺序问题。
+collab: Wait
+collab: Wait
+collab: Wait
+collab: Wait
+collab: Wait
+**Separating agent timing and inspecting artifacts**
+codex
+两名审查者已交回结果。模型脚本记录主 Agent 为 `gpt-6.3-astra / high / openai`。`astramedium__dotenv` 和 `astramedium__recovery` 均请求 `gpt-6-astra / medium`，未取得子任务实际模型记录。本轮只读，未改文件。
+codex
+### PR #235 最终复审
+
+复审范围为本地 `a38bc50d..dd572e78`，远端 HEAD 与 CI 未能独立复核。
+
+| 剩余阻断项 | 复审结论 | 文件行号 |
+|---|---|---|
+| **P1-1 静默换钥** | `LOCAL_KEY=""` 且 `SAND_CRYPTO_KEY=${LOCAL_KEY}` 时，Dotenv 展开为空串，丢失原始引用信息，随后直接生成随机新钥。`DB_CURSOR_HMAC_KEY` 同样受影响。现有回归测试未覆盖该分支。 | `SetupEnvironment.php:118–127, 257–264`；`InstallEnvironment.php:62–64`；`SetupService.php:331–335` |
+
+**VERDICT: BLOCK**
+hook: Stop
+hook: Stop Completed
+tokens used
+81,978
+### PR #235 最终复审
+
+复审范围为本地 `a38bc50d..dd572e78`，远端 HEAD 与 CI 未能独立复核。
+
+| 剩余阻断项 | 复审结论 | 文件行号 |
+|---|---|---|
+| **P1-1 静默换钥** | `LOCAL_KEY=""` 且 `SAND_CRYPTO_KEY=${LOCAL_KEY}` 时，Dotenv 展开为空串，丢失原始引用信息，随后直接生成随机新钥。`DB_CURSOR_HMAC_KEY` 同样受影响。现有回归测试未覆盖该分支。 | `SetupEnvironment.php:118–127, 257–264`；`InstallEnvironment.php:62–64`；`SetupService.php:331–335` |
+
+**VERDICT: BLOCK**
+=== RUN COMPLETE ===
