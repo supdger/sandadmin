@@ -61,7 +61,7 @@ final class BusinessCatalogTest extends TestCase
             $required = $entry['input']['required'] ?? [];
             self::assertIsArray($required, $entry['name']);
             self::assertContains('idempotency_key', $required, $entry['name']);
-            self::assertTrue($entry['input']['additionalProperties'], $entry['name']);
+            self::assertSame($entry['name'] !== 'biz_role_delete', $entry['input']['additionalProperties'], $entry['name']);
             if ($entry['tier'] === ToolTier::Write) {
                 $writes++;
             }
@@ -95,6 +95,7 @@ final class BusinessCatalogTest extends TestCase
             $properties = $entry['input']['properties'] ?? [];
             self::assertIsArray($properties);
             self::assertArrayNotHasKey('replacement_role_id', $properties);
+            self::assertFalse($entry['input']['additionalProperties']);
             return;
         }
         self::fail('biz_role_delete 未登记');
