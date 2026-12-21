@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,7 +17,6 @@ function fixture() {
   mkdirSync(publicDir, { recursive: true });
   writeFileSync(join(distDir, 'index.html'), '<html>new</html>');
   writeFileSync(join(distDir, 'assets', 'app.js'), 'console.log(1)');
-  writeFileSync(join(distDir, 'mockServiceWorker.js'), 'mock');
   writeFileSync(join(publicDir, 'favicon.ico'), 'keep');
   return { root, distDir, publicDir };
 }
@@ -37,7 +36,6 @@ describe('publishDist', () => {
     expect(readFileSync(join(publicDir, 'index.html'), 'utf8')).toBe('<html>new</html>');
     expect(readFileSync(join(publicDir, 'assets', 'app.js'), 'utf8')).toBe('console.log(1)');
     expect(readFileSync(join(publicDir, 'favicon.ico'), 'utf8')).toBe('keep');
-    expect(existsSync(join(publicDir, 'mockServiceWorker.js'))).toBe(false);
   });
 
   it('缺少 index.html 时明确失败', () => {

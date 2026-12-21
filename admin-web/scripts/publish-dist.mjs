@@ -4,8 +4,6 @@ import { cpSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const skippedFiles = new Set(['mockServiceWorker.js']);
-
 export function publishDist(distDir, publicDir) {
   const indexFile = join(distDir, 'index.html');
   if (!existsSync(indexFile)) {
@@ -14,9 +12,6 @@ export function publishDist(distDir, publicDir) {
   mkdirSync(publicDir, { recursive: true });
   let copied = 0;
   for (const entry of readdirSync(distDir, { withFileTypes: true })) {
-    if (skippedFiles.has(entry.name)) {
-      continue;
-    }
     cpSync(join(distDir, entry.name), join(publicDir, entry.name), { recursive: true, force: true });
     copied += 1;
   }
